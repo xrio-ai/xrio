@@ -4,8 +4,10 @@ import { Content } from "@xrio/content"
 import { Page } from "@xrio/driver"
 import { Clock, Effect, Fiber } from "effect"
 import { TestClock } from "effect/testing"
+import * as Monotonic from "../src/Monotonic.ts"
 import * as WaitCondition from "../src/WaitCondition.ts"
 import { makeStandIn } from "./StandIn.ts"
+import { hour, withWallTime } from "./WallClock.ts"
 
 /**
  * A page of a stand-in browser that answers each read of its document at
@@ -25,22 +27,32 @@ const pageServing = (html: string) =>
  * a read the page holds while it runs a long task takes until the task ends;
  * the watch's own read, on the blank document, takes no time. Waits until
  * `deadlineMs` after it starts, the clock moved on that far: whether `#late`
- * held by then, and how long after the start each check began.
+ * held by then, and how long after the start each check began. With
+ * `stepAt`, the wait's wall clock steps an hour back as that check begins,
+ * its monotonic time going on.
  */
-const waitForLate = (takesMs: (check: number) => number, deadlineMs: number, appearsAt = Infinity) =>
+const waitForLate = (
+  takesMs: (check: number) => number,
+  deadlineMs: number,
+  { appearsAt = Infinity, stepAt }: { readonly appearsAt?: number; readonly stepAt?: number } = {}
+) =>
   Effect.gen(function*() {
     const content = yield* Content.Content
+    const testClock = yield* TestClock.testClockWith(Effect.succeed)
+    let offset = 0
+    const wall = withWallTime(testClock, () => testClock.currentTimeMillisUnsafe() + offset)
     const began: Array<number> = []
     let blank = true
-    let startedAt = 0
+    let startedAt = Monotonic.at(0)
     const { page } = yield* makeStandIn(({ method }) =>
       Effect.gen(function*() {
-        const now = (yield* Clock.currentTimeMillis) - startedAt
+        const now = (yield* Monotonic.now) - startedAt
         if (method === "DOM.querySelector") return { nodeId: now >= appearsAt ? 2 : 0 }
         if (method !== "DOM.getDocument") return {}
         if (blank) blank = false
         else {
           began.push(now)
+          if (began.length - 1 === stepAt) offset = -hour
           yield* Effect.sleep(takesMs(began.length - 1))
         }
         return { root: { nodeId: 1 } }
@@ -53,8 +65,11 @@ const waitForLate = (takesMs: (check: number) => number, deadlineMs: number, app
       content,
       Page.BodyBytes.make(100 * 1024 * 1024)
     )
-    startedAt = yield* Clock.currentTimeMillis
-    const waiting = yield* watched.until(startedAt + deadlineMs).pipe(Effect.forkChild)
+    startedAt = yield* Monotonic.now
+    const waiting = yield* watched.until(Monotonic.after(startedAt, deadlineMs)).pipe(
+      Effect.provideService(Clock.Clock, wall),
+      Effect.forkChild
+    )
     yield* TestClock.adjust(deadlineMs)
     return { held: yield* Fiber.join(waiting), began }
   }).pipe(Effect.provide(Content.layer))
@@ -63,7 +78,7 @@ describe("WaitCondition", () => {
   it.effect("checks again soon after a check the page held for less than a command's limit, not as long after", () =>
     Effect.gen(function*() {
       // The first check comes as the page starts a long task of 20 seconds, and the element 2 seconds after it ends.
-      const { held, began } = yield* waitForLate((check) => check === 0 ? 20_000 : 0, 30_000, 22_000)
+      const { held, began } = yield* waitForLate((check) => check === 0 ? 20_000 : 0, 30_000, { appearsAt: 22_000 })
       assert.isTrue(held)
       assert.deepStrictEqual(began.slice(0, 2), [0, 20_100])
     }))
@@ -73,6 +88,14 @@ describe("WaitCondition", () => {
       const { held, began } = yield* waitForLate(() => 1_000, 10_000)
       assert.isFalse(held)
       assert.deepStrictEqual(began, [0, 1_100, 3_100, 5_100, 7_100, 9_100])
+    }))
+
+  it.effect("reads a page whose every check is slow as long apart as its checks take, though the wall clock steps back during one", () =>
+    Effect.gen(function*() {
+      // A check's time, measured across the step on the wall clock, would come out below 0, and the pause after it
+      // the shortest.
+      const { began } = yield* waitForLate(() => 1_000, 10_000, { stepAt: 1 })
+      assert.deepStrictEqual(began.slice(0, 3), [0, 1_100, 3_100])
     }))
 
   it.live("does not count text found by a check that ended after the deadline", () =>
@@ -88,10 +111,10 @@ describe("WaitCondition", () => {
         content,
         Page.BodyBytes.make(100 * 1024 * 1024)
       )
-      const startedAt = yield* Clock.currentTimeMillis
-      assert.isFalse(yield* watched.until(startedAt + 5))
+      const startedAt = yield* Monotonic.now
+      assert.isFalse(yield* watched.until(Monotonic.after(startedAt, 5)))
       // The same text, given the time to read it, holds.
-      assert.isTrue(yield* watched.until((yield* Clock.currentTimeMillis) + 60_000))
+      assert.isTrue(yield* watched.until(Monotonic.after(yield* Monotonic.now, 60_000)))
     }).pipe(Effect.provide(Content.layer)))
 
   it.effect("fails a check of text on a page whose HTML is longer than it reads", () =>
@@ -108,7 +131,7 @@ describe("WaitCondition", () => {
         content,
         Page.BodyBytes.make(64 * 1024)
       )
-      const error = yield* Effect.flip(watched.until((yield* Clock.currentTimeMillis) + 60_000))
+      const error = yield* Effect.flip(watched.until(Monotonic.after(yield* Monotonic.now, 60_000)))
       assert.deepStrictEqual(error, new Page.HtmlTooLarge({ maxBytes: 64 * 1024 }))
     }).pipe(Effect.provide(Content.layer)))
 })

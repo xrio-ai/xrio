@@ -42,7 +42,6 @@ import {
 import {
   Array as Arr,
   Cause,
-  Clock,
   Context,
   Deferred,
   Duration,
@@ -65,6 +64,7 @@ import * as Cost from "./Cost.ts"
 import type { DiagnosticOptions, DiagnosticResult } from "./Diagnostic.ts"
 import { Guard } from "./Guard.ts"
 import * as HeldRead from "./HeldRead.ts"
+import * as Monotonic from "./Monotonic.ts"
 import * as NextAction from "./NextAction.ts"
 import type { PersonaUnavailable } from "./PersonaSelection.ts"
 import { autoModes, Playbooks } from "./Playbook.ts"
@@ -110,7 +110,8 @@ export interface FetchOptions {
  * The page's Site is held, by its errors or its `Retry-After`, past the time
  * the page has, until `heldUntil`, in milliseconds since the epoch, so the
  * page was not loaded: the error of `Fetcher.fetchUnlessHeld`, whose caller
- * can ask for the page again then.
+ * can ask for the page again then. `heldUntil` can be past the latest time a
+ * `Date` holds, as `NoTurnInTime` says.
  */
 export class SiteHeld extends Schema.TaggedError<SiteHeld>()("SiteHeld", {
   site: Schema.String,
@@ -1092,17 +1093,15 @@ const noTurn = (request: FetchRequest) => (error: NoTurnInTime) =>
 
 /**
  * The error of a request whose page the Site's limits give no turn or start
- * in time: `SiteHeld` when they hold the Site until no later than
- * `maxSiteWaitMs` from now, and otherwise as `noTurn` gives it.
+ * in time: `SiteHeld` when they hold the Site for no longer than
+ * `maxSiteWaitMs` after they reported the hold, as they measured it on the
+ * monotonic clock, and otherwise a `Timeout` that gives the limits' reason.
  */
-const heldOrNoTurn = (request: FetchRequest, maxSiteWaitMs: number) => (error: NoTurnInTime) =>
-  Effect.gen(function*() {
-    const now = yield* Clock.currentTimeMillis
-    if (error.heldUntil !== undefined && error.heldUntil - now <= maxSiteWaitMs) {
-      return yield* new SiteHeld({ site: error.site, heldUntil: error.heldUntil })
-    }
-    return yield* noTurn(request)(error)
-  })
+export const heldOrNoTurn =
+  (request: FetchRequest, maxSiteWaitMs: number) => (error: NoTurnInTime): Effect.Effect<never, SiteHeld | Timeout> =>
+    error.heldUntil !== undefined && error.heldForMs !== undefined && error.heldForMs <= maxSiteWaitMs
+      ? Effect.fail(new SiteHeld({ site: error.site, heldUntil: error.heldUntil }))
+      : Effect.fail(noTurn(request)(error))
 
 /** A navigation, with whether the site has answered it yet. */
 interface Watched<A, E, R> {
@@ -1120,13 +1119,13 @@ const answeredBy = Effect.fn("Fetcher.answeredBy")(function*<A, E, R>(
   page: Page.Page,
   { answered, navigation }: Watched<A, E, R>,
   url: string,
-  answerBy: number | undefined
+  answerBy: Monotonic.Moment | undefined
 ) {
   if (answerBy === undefined) return yield* navigation
   const reached = yield* Effect.raceFirst(
     navigation,
     Effect.gen(function*() {
-      yield* Effect.sleep(Duration.millis(Math.max(0, answerBy - (yield* Clock.currentTimeMillis))))
+      yield* Effect.sleep(Duration.millis(Math.max(0, answerBy - (yield* Monotonic.now))))
       return answered() ? yield* Effect.never : new NoAnswer({ url })
     })
   )
@@ -1136,20 +1135,22 @@ const answeredBy = Effect.fn("Fetcher.answeredBy")(function*<A, E, R>(
 })
 
 /**
- * Runs `closing` on a fiber of its own, begun at once, and waits for it
- * until `deadline` at most, a time in milliseconds on the Clock: so that
- * what an attempt found is the answer by then, however late the browser
+ * Runs `closing` on a fiber of its own, begun at once, and waits for it until
+ * `deadline` at most, in milliseconds on the monotonic clock (`Monotonic`): so
+ * that what an attempt found is the answer by then, however late the browser
  * answers what closing its page and Session asks of it. Past the deadline,
- * `closing` goes on unwaited; a scope it has begun to close is closed
- * already for its parent, which does not wait for it either. A failure of
- * `closing`, which nothing may be waiting for, is logged as a warning when
- * it ends (`loggedClose`), and leaves what the attempt found as it is.
+ * `closing` goes on unwaited; a scope it has begun to close is closed already
+ * for its parent, which does not wait for it either. A failure of `closing`,
+ * which nothing may be waiting for, is logged as a warning when it ends
+ * (`loggedClose`), and leaves what the attempt found as it is.
  */
-export const closeBy = Effect.fn("Fetcher.closeBy")(function*(closing: Effect.Effect<void>, deadline: number) {
-  const fiber = yield* Effect.forkDetach(loggedClose(closing), { startImmediately: true })
-  const left = Math.max(0, deadline - (yield* Clock.currentTimeMillis))
-  yield* Fiber.await(fiber).pipe(Effect.timeoutOption(Duration.millis(left)))
-})
+export const closeBy = Effect.fn("Fetcher.closeBy")(
+  function*(closing: Effect.Effect<void>, deadline: Monotonic.Moment) {
+    const fiber = yield* Effect.forkDetach(loggedClose(closing), { startImmediately: true })
+    const left = Math.max(0, deadline - (yield* Monotonic.now))
+    yield* Fiber.await(fiber).pipe(Effect.timeoutOption(Duration.millis(left)))
+  }
+)
 
 /**
  * `closing`, a failure of it logged as a warning, with its cause, rather
@@ -1190,7 +1191,7 @@ export const closeInOrder = Effect.fn("Fetcher.closeInOrder")(function*(scopes: 
 export const closeKeptAttempt = Effect.fn("Fetcher.closeKeptAttempt")(function*(
   page: Scope.Closeable | undefined,
   turn: Scope.Closeable,
-  deadline: number
+  deadline: Monotonic.Moment
 ) {
   yield* closeBy(closeInOrder([...(page === undefined ? [] : [page]), turn]), deadline)
 })
@@ -1228,7 +1229,8 @@ export const closeOnce = (closing: Effect.Effect<void>) => {
     )
   })
   return {
-    by: (deadline: number) => closeBy(Effect.asVoid(begin).pipe(Effect.andThen(Deferred.await(done))), deadline),
+    by: (deadline: Monotonic.Moment) =>
+      closeBy(Effect.asVoid(begin).pipe(Effect.andThen(Deferred.await(done))), deadline),
     last: Effect.gen(function*() {
       if (yield* begin) yield* Deferred.await(done)
     })
@@ -1311,7 +1313,7 @@ export const endAttempt = Effect.fn("Fetcher.endAttempt")(function*<A, E, R, B, 
   bodies: Pick<Page.DocumentBodies, "stopped" | "stopping" | "settled">,
   end: AttemptEnd,
   attempt: Effect.Effect<A, E, R>,
-  deadline: number,
+  deadline: Monotonic.Moment,
   learnOnce: (exit: Exit.Exit<A, E>) => Effect.Effect<void>,
   notGot: (response: Page.HeldResponse | Page.BodyTooLarge) => Effect.Effect<B, E2, R2>
 ) {
@@ -1332,14 +1334,14 @@ export const endAttempt = Effect.fn("Fetcher.endAttempt")(function*<A, E, R, B, 
     Effect.raceFirst(Effect.as(end.whenSet, Option.none())),
     Effect.raceFirst(
       Effect.gen(function*() {
-        yield* Effect.sleep(Duration.millis(Math.max(0, deadline - (yield* Clock.currentTimeMillis))))
+        yield* Effect.sleep(Duration.millis(Math.max(0, deadline - (yield* Monotonic.now))))
         Option.map(bodies.stopping(), end.set)
         return Option.isSome(end.get()) ? Option.none() : yield* Effect.never
       })
     ),
     Effect.exit
   )
-  const left = Math.max(0, deadline - (yield* Clock.currentTimeMillis))
+  const left = Math.max(0, deadline - (yield* Monotonic.now))
   // A response still being failed when the deadline comes counts as stopped,
   // as it was then, though the browser refuses its failing after.
   // Read in the timer's own arm, before the wait it ends is cut short.
@@ -1456,14 +1458,15 @@ export const failedOnItsExit = (error: Page.NavigationError): boolean =>
 const toldNothingOfItsSite = (error: Page.NavigationError): boolean => error.download || failedOnItsExit(error)
 
 /**
- * When the request's time for its page ends: `timeoutMs` past `startedAt`,
+ * When the request's time for its page ends, in milliseconds on the
+ * monotonic clock (`Monotonic`), as `startedAt` is: `timeoutMs` past `startedAt`,
  * less what reading and rendering keep, and less what drawing its Screenshot
  * keeps when it asks for one (`screenshotTimeMs`, at most half of
  * `timeoutMs`), so that every wait of the page, a block's included, ends with
  * time left to draw it.
  */
-const pageDeadline = (request: FetchRequest, startedAt: number) =>
-  startedAt + request.timeoutMs * (1 - renderShare) - Screenshot.timeKept(request)
+const pageDeadline = (request: FetchRequest, startedAt: Monotonic.Moment) =>
+  Monotonic.after(startedAt, request.timeoutMs * (1 - renderShare) - Screenshot.timeKept(request))
 
 /**
  * When a refused page's Formats must be made by, for `Blocked`: `timeoutMs`
@@ -1471,8 +1474,8 @@ const pageDeadline = (request: FetchRequest, startedAt: number) =>
  * rest is left for the Sessions to close. A page whose Formats take longer is
  * left out of `Blocked` (`refusedPageOf`).
  */
-const refusedPageDeadline = (request: FetchRequest, startedAt: number) =>
-  startedAt + request.timeoutMs * (1 - renderShare / 2)
+const refusedPageDeadline = (request: FetchRequest, startedAt: Monotonic.Moment) =>
+  Monotonic.after(startedAt, request.timeoutMs * (1 - renderShare / 2))
 
 /** Logs why a Fetch ends with the refusal it settled on, and fails with it. */
 const asSettled = (refusal: Blocked, reason: string) =>
@@ -1574,12 +1577,12 @@ export const withinTimeLimit = <A, E, R>(
   })
 
 /** When the Fetch ends, from its page's deadline: what reading, rendering and the Screenshot keep, after it. */
-const fetchEndOf = (request: FetchRequest, deadline: number) =>
-  deadline + request.timeoutMs * renderShare + Screenshot.timeKept(request)
+const fetchEndOf = (request: FetchRequest, deadline: Monotonic.Moment) =>
+  Monotonic.after(deadline, request.timeoutMs * renderShare + Screenshot.timeKept(request))
 
 /** The request's time left, past `startedAt`. */
-const timeLeft = Effect.fn("Fetcher.timeLeft")(function*(request: FetchRequest, startedAt: number) {
-  return request.timeoutMs - ((yield* Clock.currentTimeMillis) - startedAt)
+const timeLeft = Effect.fn("Fetcher.timeLeft")(function*(request: FetchRequest, startedAt: Monotonic.Moment) {
+  return request.timeoutMs - ((yield* Monotonic.now) - startedAt)
 })
 
 /**
@@ -1654,12 +1657,12 @@ const dataOf = Effect.fn("Fetcher.dataOf")(function*(request: FetchRequest, page
  * thread does, keeps the deadline's timer from firing until it returns, so it
  * can end after `deadline` and still win the race; it then counts as cut off.
  */
-export const madeBy = <A, E, R>(deadline: number, make: Effect.Effect<A, E, R>) =>
+export const madeBy = <A, E, R>(deadline: Monotonic.Moment, make: Effect.Effect<A, E, R>) =>
   Effect.gen(function*() {
-    const left = deadline - (yield* Clock.currentTimeMillis)
+    const left = deadline - (yield* Monotonic.now)
     if (left <= 0) return Option.none<A>()
     const made = yield* Effect.timeoutOption(make, Duration.millis(left))
-    return Option.isSome(made) && (yield* Clock.currentTimeMillis) > deadline ? Option.none<A>() : made
+    return Option.isSome(made) && (yield* Monotonic.now) > deadline ? Option.none<A>() : made
   })
 
 /** The tag of a failure, for the log, or what it is when it has none. */
@@ -1688,7 +1691,7 @@ const notDrawn = (reason: string) =>
  * its place.
  */
 export const refusedPageOf = Effect.fn("Fetcher.refusedPageOf")(
-  function*(request: FetchRequest, page: Fetched, renderBy: number) {
+  function*(request: FetchRequest, page: Fetched, renderBy: Monotonic.Moment) {
     const none: { readonly page?: FetchData } = {}
     if (page.noPage) return none
     const leftOut = (reason: string) =>
@@ -1734,7 +1737,7 @@ interface AttemptPlan {
    * When the rules' `wait` after a page read as `verdict` ends, the wait then
    * taken; or undefined, when the rules take no `wait` next.
    */
-  readonly waitUntil: (verdict: BlockVerdict) => Effect.Effect<number | undefined>
+  readonly waitUntil: (verdict: BlockVerdict) => Effect.Effect<Monotonic.Moment | undefined>
   /** Whether an action of the rules could follow, once the page has ended as `verdict`. */
   readonly retryActionCanFollow: (verdict: VerdictName) => boolean
   /**
@@ -1990,17 +1993,17 @@ export const pauseBeforeJudging = Effect.fn("Fetcher.pauseBeforeJudging")(functi
   snapshot: () => Effect.Effect<DocumentSeen, E>,
   pause: Effect.Effect<void>,
   navigated: Protocol.Network.LoaderId | undefined,
-  deadline: number
+  deadline: Monotonic.Moment
 ) {
   const waited = yield* pause.pipe(
-    Effect.timeoutOption(Duration.millis(Math.max(0, deadline - (yield* Clock.currentTimeMillis))))
+    Effect.timeoutOption(Duration.millis(Math.max(0, deadline - (yield* Monotonic.now))))
   )
   if (Option.isNone(waited)) return false
   while (true) {
     const current = yield* HeldRead.untilAnswered(snapshot())
     if (navigated !== undefined && current.loaderId === navigated) return true
     if (current.loaded && current.networkQuiet) return true
-    const left = deadline - (yield* Clock.currentTimeMillis)
+    const left = deadline - (yield* Monotonic.now)
     if (left <= 0) return true
     yield* Effect.sleep(Duration.millis(Math.min(100, left)))
   }
@@ -2043,7 +2046,7 @@ export const awaitOwnNavigation = Effect.fn("Fetcher.awaitOwnNavigation")(functi
   snapshot: () => Effect.Effect<S, E, R>,
   from: Protocol.Network.LoaderId | undefined,
   until: "load" | "networkQuiet",
-  deadline: number,
+  deadline: Monotonic.Moment,
   madeAgain: boolean,
   fromRevision?: number
 ) {
@@ -2051,7 +2054,7 @@ export const awaitOwnNavigation = Effect.fn("Fetcher.awaitOwnNavigation")(functi
     const current = madeAgain ? yield* HeldRead.untilAnswered(snapshot()) : yield* snapshot()
     const another = current.loaderId !== from || (fromRevision !== undefined && current.revision !== fromRevision)
     if (another && current.loaded && (until === "load" || current.networkQuiet)) return current
-    const left = deadline - (yield* Clock.currentTimeMillis)
+    const left = deadline - (yield* Monotonic.now)
     if (left <= 0) return current
     yield* Effect.sleep(Duration.millis(Math.min(100, left)))
   }
@@ -2582,7 +2585,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
    * with `--log-level info`.
    */
   const waitForCheck = Effect.fnUntraced(
-    function*(request: FetchRequest, opened: OpenedPage, keep: KeepRead, read: Read, waitEnds: number) {
+    function*(request: FetchRequest, opened: OpenedPage, keep: KeepRead, read: Read, waitEnds: Monotonic.Moment) {
       const took = yield* Stopwatch.start
       const began = { verdict: read.verdict, drawn: Verdict.drawsACaptcha(read.drawnSizes) }
       // The wait's end, logged with how it went.
@@ -2595,7 +2598,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
       const waitFor = Effect.gen(function*() {
         let current = read
         while (
-          isBlock(current.verdict) && !current.navigation.errorPage && (yield* Clock.currentTimeMillis) < waitEnds
+          isBlock(current.verdict) && !current.navigation.errorPage && (yield* Monotonic.now) < waitEnds
         ) {
           const reached = yield* awaitOwnNavigation(
             opened.snapshot,
@@ -2649,7 +2652,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
     keep: KeepRead,
     read: Read,
     ready: WaitCondition.Watched | undefined,
-    deadline: number,
+    deadline: Monotonic.Moment,
     blockedFor: Stopwatch.Elapsed | undefined,
     act: Act<E>
   ) {
@@ -2699,7 +2702,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
     keep: KeepRead,
     read: Read,
     ready: WaitCondition.Watched | undefined,
-    deadline: number,
+    deadline: Monotonic.Moment,
     blockedFor: Stopwatch.Elapsed | undefined,
     act: Act<E>,
     pageFailed: PageFailed,
@@ -2730,11 +2733,11 @@ export const make = Effect.fn("Fetcher.make")(function*(
         isBlock(verdict) ? { url: judgedRead.navigation.url, status: judgedRead.response.status, verdict } : undefined
       )
     }
-    const drawnBy = deadline + Screenshot.timeKept(request)
+    const drawnBy = Monotonic.after(deadline, Screenshot.timeKept(request))
     // Whether the page is now a refusal asked for whose time for drawing has
     // ended, which is then left as it is at once, with no wait for the cutoff.
     const pastItsTime = Effect.map(
-      Clock.currentTimeMillis,
+      Monotonic.now,
       (now) => request.blockedPage && isBlock(shown.verdict) && now >= drawnBy
     )
     const captures = Effect.gen(function*() {
@@ -2801,7 +2804,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
     // whenever its latest document judged is a block; while it is none, its
     // drawing goes on, bounded by the request's own time.
     const cutoff = Effect.gen(function*() {
-      yield* Effect.sleep(Duration.millis(Math.max(0, drawnBy - (yield* Clock.currentTimeMillis))))
+      yield* Effect.sleep(Duration.millis(Math.max(0, drawnBy - (yield* Monotonic.now))))
       while (!isBlock(shown.verdict)) yield* Effect.sleep("100 millis")
       return yield* asBlocked("it was not drawn by the end of the time kept for it")
     })
@@ -2888,7 +2891,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
   const underRetryRules = Effect.fn("Fetcher.underRetryRules")(
     function*<A extends { readonly verdict: VerdictName }, E>(
       request: FetchRequest,
-      startedAt: number,
+      startedAt: Monotonic.Moment,
       modes: ModeLadder,
       load: (
         mode: ResolvedMode
@@ -2995,7 +2998,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
             if (NextAction.next(rules, verdict, taken, situation(true)) !== "wait") return undefined
             taken.add("wait")
             return retryActionCanFollow(verdict)
-              ? Math.min((yield* Clock.currentTimeMillis) + rules.waitMs, deadline)
+              ? Monotonic.at(Math.min(Monotonic.after(yield* Monotonic.now, rules.waitMs), deadline))
               : deadline
           }),
           retryActionCanFollow,
@@ -3080,7 +3083,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
             )
             const giveUp = Effect.asVoid(Effect.forkDetach(Fiber.interrupt(preparing)))
             const fresh = yield* Fiber.join(preparing).pipe(
-              Effect.timeoutOption(Duration.millis(Math.max(0, deadline - (yield* Clock.currentTimeMillis)))),
+              Effect.timeoutOption(Duration.millis(Math.max(0, deadline - (yield* Monotonic.now)))),
               Effect.onInterrupt(() => giveUp)
             )
             if (Option.isNone(fresh)) {
@@ -3214,7 +3217,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
         const escalatesInSession = verdict !== undefined && retryAction === "escalate" && !isBlock(verdict) &&
           modes[rung + 1] !== "headed"
         const cleared = escalatesInSession && mode === "http" ? yield* clearEarlyHints(session, deadline) : true
-        if (endedWith === undefined || retryAction === undefined || (yield* Clock.currentTimeMillis) >= deadline) {
+        if (endedWith === undefined || retryAction === undefined || (yield* Monotonic.now) >= deadline) {
           // The request's last attempt, beside the line for each attempt
           // the rules acted on, so that every attempt's Mode, Verdict and
           // time can be read from the log; one with no Verdict failed. Its
@@ -3351,10 +3354,10 @@ export const make = Effect.fn("Fetcher.make")(function*(
   })
 
   /** When the page must give its first answer by, under `plan`: undefined when by `deadline`. */
-  const answerByOf = Effect.fn("Fetcher.answerByOf")(function*(plan: AttemptPlan, deadline: number) {
+  const answerByOf = Effect.fn("Fetcher.answerByOf")(function*(plan: AttemptPlan, deadline: Monotonic.Moment) {
     if (plan.answerShare >= 1) return undefined
-    const now = yield* Clock.currentTimeMillis
-    return now + (deadline - now) * plan.answerShare
+    const now = yield* Monotonic.now
+    return Monotonic.after(now, (deadline - now) * plan.answerShare)
   })
 
   /**
@@ -3375,7 +3378,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
       request: FetchRequest,
       session: Session,
       turn: Turn,
-      deadline: number,
+      deadline: Monotonic.Moment,
       plan: AttemptPlan,
       refused: (refusal: Page.BodyTooLarge) => void
     ) {
@@ -3425,7 +3428,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
           // The time left read now, once the page is open and the request has
           // started, so that the navigation ends by `deadline`.
           const watched = yield* watchInTurn(turn, page, request.url, {
-            maxWait: Duration.millis(deadline - (yield* Clock.currentTimeMillis)),
+            maxWait: Duration.millis(deadline - (yield* Monotonic.now)),
             ...navigateOptions(request, pool),
             onNavigating: plan.pageAskedFor
           }, told)
@@ -3442,7 +3445,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
             Effect.raceFirst(Effect.map(end.whenSet, stoppedWith)),
             Effect.raceFirst(
               Effect.gen(function*() {
-                yield* Effect.sleep(Duration.millis(Math.max(0, deadline - (yield* Clock.currentTimeMillis))))
+                yield* Effect.sleep(Duration.millis(Math.max(0, deadline - (yield* Monotonic.now))))
                 Option.map(bodies.stopping(), end.set)
                 const ended = end.get()
                 return Option.isSome(ended) ? stoppedWith(ended.value) : yield* Effect.never
@@ -3491,7 +3494,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
       readonly actions: Action.Prepared | undefined
     },
     plan: AttemptPlan,
-    deadline: number,
+    deadline: Monotonic.Moment,
     keep: KeepRead,
     beforeInput: (page: Learned) => Effect.Effect<void>,
     pageFailed: PageFailed
@@ -3644,9 +3647,9 @@ export const make = Effect.fn("Fetcher.make")(function*(
    * is not told, which counts as in time.
    */
   const setEarlyHintsIgnored = Effect.fn("Fetcher.setEarlyHintsIgnored")(
-    function*(session: Session, ignored: boolean, deadline: number) {
+    function*(session: Session, ignored: boolean, deadline: Monotonic.Moment) {
       if (!pool.xrioBrowser) return true
-      const left = Math.max(0, deadline - (yield* Clock.currentTimeMillis))
+      const left = Math.max(0, deadline - (yield* Monotonic.now))
       const answered = yield* BrowserContext.setEarlyHintsIgnored(session.browserContext, ignored).pipe(
         Effect.timeoutOption(Duration.millis(left))
       )
@@ -3662,7 +3665,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
    * logged as a warning with its reason. Both such a failure and an answer
    * that has not come by `deadline` count as not in time.
    */
-  const clearEarlyHints = Effect.fn("Fetcher.clearEarlyHints")(function*(session: Session, deadline: number) {
+  const clearEarlyHints = Effect.fn("Fetcher.clearEarlyHints")(function*(session: Session, deadline: Monotonic.Moment) {
     return yield* setEarlyHintsIgnored(session, false, deadline).pipe(
       Effect.catch((error) =>
         Effect.logWarning("Xrio Browser did not clear the Session's Early Hints setting").pipe(
@@ -3728,7 +3731,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
       request: FetchRequest,
       session: Session,
       turn: Turn,
-      deadline: number,
+      deadline: Monotonic.Moment,
       plan: AttemptPlan,
       refused: (refusal: Page.BodyTooLarge) => void
     ) {
@@ -3756,7 +3759,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
           // The time left read now, once the page is open and the request has
           // started, so that the navigation ends by `deadline`.
           const navigation = Page.navigateHeld(page, request.url, {
-            maxWait: Duration.millis(deadline - (yield* Clock.currentTimeMillis)),
+            maxWait: Duration.millis(deadline - (yield* Monotonic.now)),
             ...navigateOptions(request, pool),
             // As its headers arrive, so that a `Retry-After` holds the Site while its body still comes.
             onHeld: (response) => {
@@ -3884,7 +3887,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
    */
   const loadedPage = (
     request: FetchRequest,
-    deadline: number,
+    deadline: Monotonic.Moment,
     keep: KeepRead,
     mode: "headless" | "headed",
     refused: (refusal: Page.BodyTooLarge) => void
@@ -4029,7 +4032,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
   /** An attempt in `http` Mode: the page its Session's navigation held at its response gives, judged. */
   const heldPage = (
     request: FetchRequest,
-    deadline: number,
+    deadline: Monotonic.Moment,
     keep: KeepRead,
     refused: (refusal: Page.BodyTooLarge) => void
   ) =>
@@ -4148,7 +4151,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
         // The page's time counts from the live load's start, after any look
         // into the cache, as `timeoutMs` does. `total` counts from the Fetch's
         // start to its result, but not the time the cache then takes to keep it.
-        const loadStartedAt = yield* Clock.currentTimeMillis
+        const loadStartedAt = yield* Monotonic.now
         const deadline = pageDeadline(request, loadStartedAt)
         const keep = latestReadIn(yield* Scope.Scope)
         const load = (mode: ResolvedMode): (
@@ -4369,10 +4372,9 @@ export const make = Effect.fn("Fetcher.make")(function*(
   })
 
   const diagnose = Effect.fn("Fetcher.diagnose")(function*(request: FetchRequest, options: DiagnosticOptions) {
-    // The wall clock's time for the deadlines, which the politeness limits
-    // compare with moments such as a Site's hold, and the stopwatch for the
-    // timings.
-    const startedAt = yield* Clock.currentTimeMillis
+    // The monotonic clock's time for the deadlines, so that a step of the
+    // wall clock moves none, and the stopwatch for the timings.
+    const startedAt = yield* Monotonic.now
     const elapsed = yield* Stopwatch.start
     if (request.mode !== "auto" && request.mode !== "headless") {
       return yield* new InvalidRequest({
@@ -4397,7 +4399,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
     // Reserve time for partial-page capture rather than destroying the
     // Session when a wait consumes the request's entire budget.
     const remaining = Effect.fn("Fetcher.diagnosticBudget")(function*() {
-      return Math.max(0, pageDeadline(request, startedAt) - (yield* Clock.currentTimeMillis))
+      return Math.max(0, pageDeadline(request, startedAt) - (yield* Monotonic.now))
     })
 
     /** One diagnostic attempt in `session`: its page, its evidence and its Verdict. */
@@ -4512,7 +4514,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
       // `deadline`, a navigation it starts itself.
       const navigatedItself = Effect.fn("Fetcher.navigatedItself")(function*(
         from: Protocol.Network.LoaderId | undefined,
-        deadline: number
+        deadline: Monotonic.Moment
       ) {
         return yield* awaitOwnNavigation(snapshot, from, "load", deadline, false).pipe(
           Effect.map((reached) => reached.loaderId !== from && reached.loaded),
@@ -4561,7 +4563,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
           // that an action of the rules could follow, to the end of their wait,
           // or to nothing when they took none.
           const withinRules = Effect.fn("Fetcher.withinRules")(function*(budget: number) {
-            const now = yield* Clock.currentTimeMillis
+            const now = yield* Monotonic.now
             const actionEnds = block !== undefined && plan.retryActionCanFollow(block) ? waitEnds ?? now : Infinity
             return Math.max(0, Math.min(budget, yield* remaining(), actionEnds - now))
           })
@@ -4577,7 +4579,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
           if (waits) yield* awaitNetwork()
           if (waitEnds !== undefined) {
             // A failure to watch or read the page records its error and ends the wait.
-            while (block !== undefined && (yield* Clock.currentTimeMillis) < waitEnds) {
+            while (block !== undefined && (yield* Monotonic.now) < waitEnds) {
               const status = retained.navigation.response?.status
               if (!(yield* navigatedItself(retained.navigation.loaderId, waitEnds))) break
               notes.push(`the page navigated itself after its ${status}`)

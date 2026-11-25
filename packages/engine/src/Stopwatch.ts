@@ -12,9 +12,11 @@ export type Elapsed = Effect.Effect<number>
  * runtime's monotonic clock counts it. Rounded down, so that times one after
  * another never add up to more than the time around them.
  *
- * For how long something took. A moment, such as when a result was stored
- * or until when a Site is held, stays on the wall clock, which other
- * processes and other machines share.
+ * For how long something took. A deadline, or a moment the Engine keeps for
+ * itself, is a `Monotonic.Moment`. A moment that another process reads or a
+ * caller is told, such as when a result was stored, or when a hold ends as
+ * `SiteHeld` reports it, stays on the wall clock, which other processes and
+ * other machines share.
  */
 export const start: Effect.Effect<Elapsed> = Effect.map(
   Clock.monotonicTimeNanos,

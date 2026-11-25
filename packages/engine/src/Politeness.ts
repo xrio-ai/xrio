@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Clock, Context, Duration, Effect, Layer, Option, Schema, Scope, Semaphore } from "effect"
+import * as Monotonic from "./Monotonic.ts"
 import type { Site } from "./Site.ts"
 
 const Milliseconds = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
@@ -51,12 +52,20 @@ export class InvalidSiteLimits extends Schema.TaggedError<InvalidSiteLimits>()("
  * A request had no turn among its Site's requests by its deadline, and so
  * never started. When the Site's errors or its `Retry-After` held it,
  * `heldUntil` says until when, in milliseconds since the epoch, so that a
- * request that can wait knows how long.
+ * request that can wait knows how long, and `heldForMs` how much of the hold
+ * was left as it was reported, measured on the monotonic clock, so that how
+ * long the request would wait can be weighed without reading the wall clock
+ * again.
+ *
+ * `heldUntil` can be past the latest time a `Date` holds, for a hold kept to
+ * that time: after a step forward of the wall clock since the hold came, or
+ * by a millisecond as the two clocks round to the millisecond apart.
  */
 export class NoTurnInTime extends Schema.TaggedError<NoTurnInTime>()("NoTurnInTime", {
   site: Schema.String,
   reason: Schema.String,
-  heldUntil: Schema.optionalKey(Schema.Number)
+  heldUntil: Schema.optionalKey(Schema.Number),
+  heldForMs: Schema.optionalKey(Schema.Number)
 }) {}
 
 /**
@@ -112,18 +121,23 @@ export interface Turn {
  * one at a time, `intervalMs` apart, at most `maxInFlight` at once, and wait
  * while the Site's errors or its `Retry-After` hold it. Requests take their
  * places in flight in the order they ask, and each starts as soon as the
- * interval and the Site's holds allow.
+ * interval and the Site's holds allow. The interval and the holds are counted
+ * on the monotonic clock, so that a step of the wall clock, as from a time
+ * sync, neither keeps a request back nor lets it start early. A request the
+ * Site's hold keeps is told when the hold ends as a moment on the wall clock,
+ * with the time it has left (`NoTurnInTime`); a queue that waits out holds is
+ * given each hold's end on the monotonic clock (`holds`).
  */
 export class Politeness extends Context.Service<Politeness, {
   /**
-   * Waits for a turn for one of `site`'s requests: one of the Site's places
-   * in flight, held until the scope closes, taken before `deadline`, in
-   * milliseconds since the epoch, after which the turn's `start` waits for
-   * the request's start. Fails at once when the Site is held until
-   * `deadline` or later, and as the Site's hold when no place came in time
-   * and a hold that came meanwhile lasts that long.
+   * Waits for a turn for one of `site`'s requests: one of the Site's places in
+   * flight, held until the scope closes, taken before `deadline`, in
+   * milliseconds on the monotonic clock (`Monotonic`), after which the turn's
+   * `start` waits for the request's start. Fails at once when the Site is held
+   * until `deadline` or later, and as the Site's hold when no place came in
+   * time and a hold that came meanwhile lasts that long.
    */
-  readonly turn: (site: Site, deadline: number) => Effect.Effect<Turn, NoTurnInTime, Scope.Scope>
+  readonly turn: (site: Site, deadline: Monotonic.Moment) => Effect.Effect<Turn, NoTurnInTime, Scope.Scope>
   /**
    * Fails as `turn` would at once, so that a request that can have no turn
    * need not prepare one: as the Site's hold when an active hold lasts until
@@ -131,14 +145,15 @@ export class Politeness extends Context.Service<Politeness, {
    * come. Both are read at one moment, in one step, so that a hold recorded
    * meanwhile cannot be passed over for the deadline.
    */
-  readonly checkHold: (site: Site, deadline: number) => Effect.Effect<void, NoTurnInTime>
+  readonly checkHold: (site: Site, deadline: Monotonic.Moment) => Effect.Effect<void, NoTurnInTime>
   /**
    * The Sites their errors or their `Retry-After` hold now, until no later
-   * than `maxWaitMs` from now, each with when its hold ends, in milliseconds
-   * since the epoch: the holds that a request that may wait so long waits
-   * out, for a queue of such requests to start other Sites' first.
+   * than `maxWaitMs` from now, each with when its hold ends, on the
+   * monotonic clock, which the limits keep holds on: the holds that a
+   * request that may wait so long waits out, for a queue of such requests
+   * to start other Sites' first.
    */
-  readonly holds: (maxWaitMs: number) => Effect.Effect<ReadonlyMap<Site, number>>
+  readonly holds: (maxWaitMs: number) => Effect.Effect<ReadonlyMap<Site, Monotonic.Moment>>
   /** The limits, as the settings gave them and the defaults completed them. */
   readonly limits: SiteLimits
 }>()("xrio/engine/Politeness") {}
@@ -212,13 +227,29 @@ export const retryAfterOf = (value: string, now: number): number | undefined => 
 const isError = (answer: Answer) =>
   answer._tag === "NoResponse" || answer.status === 429 || (answer.status >= 500 && answer.status <= 599)
 
-/** The failure of a request whose Site is held past its deadline, until `until`. */
-const held = (site: Site, until: number) =>
-  new NoTurnInTime({
+// The latest time a Date holds: a hold is kept no longer than to it, as the
+// wall clock reads when the hold comes, so that it still reads as a date.
+const latestTime = 8_640_000_000_000_000
+
+/**
+ * The failure of a request whose Site is held past its deadline, until
+ * `until`, which the clocks read at one moment, `read`, report as a moment on
+ * the wall clock, and as the hold's time left.
+ */
+const held = (site: Site, until: Monotonic.Moment, read: Monotonic.Readings) => {
+  const heldUntil = Monotonic.toWallClock(until, read)
+  // A step forward of the wall clock since the hold came can put its end past
+  // the latest date, which the end is still reported as, exactly.
+  const when = heldUntil <= latestTime
+    ? `until ${new Date(heldUntil).toISOString()}`
+    : `past ${new Date(latestTime).toISOString()}, the latest date`
+  return new NoTurnInTime({
     site,
-    reason: `its errors or its Retry-After hold it until ${new Date(until).toISOString()}`,
-    heldUntil: until
+    reason: `its errors or its Retry-After hold it ${when}`,
+    heldUntil,
+    heldForMs: until - read.now
   })
+}
 
 /** The failure of a request asked for once its deadline has come. */
 const noTimeLeft = (site: Site) => new NoTurnInTime({ site, reason: "no time was left for the request" })
@@ -226,9 +257,9 @@ const noTimeLeft = (site: Site) => new NoTurnInTime({ site, reason: "no time was
 /**
  * When a hold read at `now` ends, if it keeps a request from starting before
  * `deadline`: only a hold that has not ended, and lasts until the deadline or
- * later. Undefined for any other.
+ * later. Undefined for any other. All three are on the monotonic clock.
  */
-const holdPast = (heldUntil: number, now: number, deadline: number) =>
+const holdPast = (heldUntil: Monotonic.Moment, now: Monotonic.Moment, deadline: Monotonic.Moment) =>
   heldUntil >= deadline && heldUntil > now ? heldUntil : undefined
 
 /** What the limits keep of a Site while it has requests, and until its holds have passed. */
@@ -237,10 +268,13 @@ interface SiteState {
   readonly places: Semaphore.Semaphore
   /** Its requests waiting for a turn or in flight. */
   requests: number
-  /** When its next request may start, `intervalMs` after the last one started. */
-  nextStart: number
-  /** Until when its errors or its `Retry-After` hold it: `neverHeld` while they never have. */
-  heldUntil: number
+  /** When its next request may start, `intervalMs` after the last one started, on the monotonic clock. */
+  nextStart: Monotonic.Moment
+  /**
+   * Until when its errors or its `Retry-After` hold it, on the monotonic
+   * clock: `neverHeld` while they never have.
+   */
+  heldUntil: Monotonic.Moment
   /** Its errors in a row. */
   errors: number
 }
@@ -249,14 +283,10 @@ interface SiteState {
  * A Site's `heldUntil` while it has never been held: earlier than any moment
  * of the clock, so that it neither holds nor delays a request.
  */
-const neverHeld = Number.NEGATIVE_INFINITY
+const neverHeld = Monotonic.at(Number.NEGATIVE_INFINITY)
 
 // How often the limits forget the Sites they no longer need to keep.
 const sweepMs = 60_000
-
-// The latest time a Date holds, so that the longest hold still reads as a
-// date in a message.
-const latestTime = 8_640_000_000_000_000
 
 /** Builds the politeness limits from the settings. */
 export const make = Effect.fn("Politeness.make")(function*(settings: SiteLimitsSettings) {
@@ -264,11 +294,11 @@ export const make = Effect.fn("Politeness.make")(function*(settings: SiteLimitsS
     Effect.mapError((error) => new InvalidSiteLimits({ reason: error.message }))
   )
   const sites = new Map<Site, SiteState>()
-  let sweptAt = yield* Clock.currentTimeMillis
+  let sweptAt = yield* Monotonic.now
 
   // A Site is forgotten once it has no request and its holds have passed by
   // the longest backoff, so that its errors in a row are forgotten too.
-  const sweep = (now: number) => {
+  const sweep = (now: Monotonic.Moment) => {
     if (now - sweptAt < sweepMs) return
     sweptAt = now
     for (const [site, state] of sites) {
@@ -279,7 +309,7 @@ export const make = Effect.fn("Politeness.make")(function*(settings: SiteLimitsS
   }
 
   // The Site's state, counting one more request, which `leave` counts out.
-  const enter = (site: Site, now: number): SiteState => {
+  const enter = (site: Site, now: Monotonic.Moment): SiteState => {
     sweep(now)
     const known = sites.get(site)
     const state = known ?? {
@@ -302,7 +332,9 @@ export const make = Effect.fn("Politeness.make")(function*(settings: SiteLimitsS
       state.errors = 0
       return
     }
-    const now = yield* Clock.currentTimeMillis
+    // The wall clock for a `Retry-After` date, which is its time; the
+    // monotonic clock for the hold, which only this Engine reads.
+    const { now, wallNow } = yield* Clock.clockWith((clock) => Effect.sync(() => Monotonic.bothOf(clock)))
     state.errors++
     // The exponent stops at 1,000, short of 2 ** 1024, which is Infinity,
     // and 0 * Infinity is NaN: a backoff of 0 stays 0 however many errors
@@ -310,10 +342,12 @@ export const make = Effect.fn("Politeness.make")(function*(settings: SiteLimitsS
     const backoff = Math.min(limits.maxBackoffMs, limits.backoffMs * 2 ** Math.min(state.errors - 1, 1_000))
     const asked = answer._tag === "Responded" && (answer.status === 429 || answer.status === 503)
         && answer.retryAfter !== undefined
-      ? retryAfterOf(answer.retryAfter, now)
+      ? retryAfterOf(answer.retryAfter, wallNow)
       : undefined
     const retryAfter = Math.min(limits.maxRetryAfterMs ?? Infinity, asked ?? 0)
-    state.heldUntil = Math.min(latestTime, Math.max(state.heldUntil, now + Math.max(backoff, retryAfter)))
+    // No longer than to the latest time a date holds, as the wall clock now reads, so that the end reads as a date.
+    const holdMs = Math.min(Math.max(backoff, retryAfter), latestTime - wallNow)
+    state.heldUntil = Monotonic.at(Math.max(state.heldUntil, Monotonic.after(now, holdMs)))
     yield* Effect.logInfo("The Site's next request waits after its error").pipe(
       Effect.annotateLogs({
         site,
@@ -325,10 +359,12 @@ export const make = Effect.fn("Politeness.make")(function*(settings: SiteLimitsS
   })
 
   /**
-   * Why a request cannot start before `deadline`, from the clock and its Site's
-   * hold read at one moment, `now`; undefined when neither keeps it. With
-   * `nextStart`, the interval is weighed too. When a hold, the deadline and
-   * the interval meet, the first of these that applies is the reason:
+   * Why a request cannot start before `deadline`, from the clocks and its
+   * Site's hold read at one moment, `now` on the monotonic clock and `wallNow`
+   * on the wall clock, by which a hold is reported; undefined when neither
+   * keeps it. With `nextStart`, the interval is weighed too. When a hold, the
+   * deadline and the interval meet, the first of these that applies is the
+   * reason:
    *
    * 1. A hold that has not ended and lasts until the deadline or later, even
    *    at the deadline and whatever the interval, because its end is what a
@@ -340,11 +376,16 @@ export const make = Effect.fn("Politeness.make")(function*(settings: SiteLimitsS
    */
   const noStart = (
     site: Site,
-    deadline: number,
-    read: { readonly now: number; readonly heldUntil: number; readonly nextStart?: number }
+    deadline: Monotonic.Moment,
+    read: {
+      readonly now: Monotonic.Moment
+      readonly wallNow: number
+      readonly heldUntil: Monotonic.Moment
+      readonly nextStart?: Monotonic.Moment
+    }
   ): NoTurnInTime | undefined => {
     const until = holdPast(read.heldUntil, read.now, deadline)
-    if (until !== undefined) return held(site, until)
+    if (until !== undefined) return held(site, until, read)
     if (read.now >= deadline) return noTimeLeft(site)
     if (read.nextStart !== undefined && read.nextStart >= deadline) {
       return new NoTurnInTime({ site, reason: `its requests start ${limits.intervalMs} ms apart` })
@@ -354,20 +395,22 @@ export const make = Effect.fn("Politeness.make")(function*(settings: SiteLimitsS
 
   // Another request may start first, or an error hold the Site, while this
   // one waits, so the wait is checked again when it ends.
-  const start = Effect.fn("Politeness.start")(function*(site: Site, state: SiteState, deadline: number) {
+  const start = Effect.fn("Politeness.start")(function*(site: Site, state: SiteState, deadline: Monotonic.Moment) {
     while (true) {
-      // One synchronous step from reading the clock and the Site to taking
+      // One synchronous step from reading the clocks and the Site to taking
       // the start, so that no other request can start, and no hold come,
       // between them.
       const { now, startsAt, failure } = yield* Clock.clockWith((clock) =>
         Effect.sync(() => {
-          const at = clock.currentTimeMillisUnsafe()
+          const read = Monotonic.bothOf(clock)
           const step = {
-            now: at,
-            startsAt: Math.max(at, state.nextStart, state.heldUntil),
-            failure: noStart(site, deadline, { now: at, heldUntil: state.heldUntil, nextStart: state.nextStart })
+            now: read.now,
+            startsAt: Math.max(read.now, state.nextStart, state.heldUntil),
+            failure: noStart(site, deadline, { ...read, heldUntil: state.heldUntil, nextStart: state.nextStart })
           }
-          if (step.failure === undefined && step.startsAt === at) state.nextStart = at + limits.intervalMs
+          if (step.failure === undefined && step.startsAt === read.now) {
+            state.nextStart = Monotonic.after(read.now, limits.intervalMs)
+          }
           return step
         })
       )
@@ -379,11 +422,11 @@ export const make = Effect.fn("Politeness.make")(function*(settings: SiteLimitsS
     }
   })
 
-  const checkHold = Effect.fn("Politeness.checkHold")(function*(site: Site, deadline: number) {
+  const checkHold = Effect.fn("Politeness.checkHold")(function*(site: Site, deadline: Monotonic.Moment) {
     return yield* Clock.clockWith((clock) =>
       Effect.suspend(() => {
         const failure = noStart(site, deadline, {
-          now: clock.currentTimeMillisUnsafe(),
+          ...Monotonic.bothOf(clock),
           heldUntil: sites.get(site)?.heldUntil ?? neverHeld
         })
         return failure === undefined ? Effect.void : Effect.fail(failure)
@@ -392,24 +435,24 @@ export const make = Effect.fn("Politeness.make")(function*(settings: SiteLimitsS
   })
 
   const holds = Effect.fn("Politeness.holds")(function*(maxWaitMs: number) {
-    const now = yield* Clock.currentTimeMillis
-    const holding = new Map<Site, number>()
+    const now = yield* Monotonic.now
+    const holding = new Map<Site, Monotonic.Moment>()
     for (const [site, { heldUntil }] of sites) {
       if (heldUntil > now && heldUntil - now <= maxWaitMs) holding.set(site, heldUntil)
     }
     return holding
   })
 
-  const turn = Effect.fn("Politeness.turn")(function*(site: Site, deadline: number) {
+  const turn = Effect.fn("Politeness.turn")(function*(site: Site, deadline: Monotonic.Moment) {
     const scope = yield* Scope.Scope
     const state = yield* Effect.acquireRelease(
-      Effect.flatMap(Clock.currentTimeMillis, (now) => Effect.sync(() => enter(site, now))),
+      Effect.flatMap(Monotonic.now, (now) => Effect.sync(() => enter(site, now))),
       (entered) => Effect.sync(() => leave(entered))
     )
     yield* checkHold(site, deadline)
 
     // A place in flight, in the order asked for, kept until the scope closes.
-    const waitMs = deadline - (yield* Clock.currentTimeMillis)
+    const waitMs = deadline - (yield* Monotonic.now)
     // A place that came at the deadline, after a hold that came meanwhile,
     // fails the turn as at its start, with the hold or for no time left, and
     // goes back at once, so that another request can take it while this
@@ -433,9 +476,13 @@ export const make = Effect.fn("Politeness.make")(function*(settings: SiteLimitsS
       // The hold and the clock read in one step, so that a hold extended
       // meanwhile is the one reported.
       const holding = yield* Clock.clockWith((clock) =>
-        Effect.sync(() => holdPast(state.heldUntil, clock.currentTimeMillisUnsafe(), deadline))
+        Effect.sync(() => {
+          const read = Monotonic.bothOf(clock)
+          const until = holdPast(state.heldUntil, read.now, deadline)
+          return until === undefined ? undefined : held(site, until, read)
+        })
       )
-      if (holding !== undefined) return yield* held(site, holding)
+      if (holding !== undefined) return yield* holding
       return yield* new NoTurnInTime({
         site,
         reason: limits.maxInFlight === 1
@@ -468,7 +515,7 @@ export const make = Effect.fn("Politeness.make")(function*(settings: SiteLimitsS
 export const turnAfter = Effect.fn("Politeness.turnAfter")(function*<A, E, R>(
   politeness: Politeness["Service"],
   site: Site,
-  deadline: number,
+  deadline: Monotonic.Moment,
   prepare: Effect.Effect<A, E, R>
 ) {
   const place = yield* Scope.fork(yield* Scope.Scope)

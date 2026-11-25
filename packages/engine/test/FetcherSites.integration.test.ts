@@ -23,6 +23,7 @@ import {
 } from "./Fetchers.ts"
 import { eventually, makeStalledSite, makeTextSite, unusedPort } from "./Servers.ts"
 import { timeScale } from "./TimeScale.ts"
+import { hour, steppingBy } from "./WallClock.ts"
 
 // The Fetcher's tests with a browser of the Site limits, a site's 429s and
 // backoffs, an echo endpoint that never answers, and a slow cache. What they
@@ -298,6 +299,15 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
         const heldUntil = held._tag === "SiteHeld" ? held.heldUntil : 0
         assert.isAtLeast(heldUntil, askedAt + retryAfterMs)
         assert.isAtMost(heldUntil, Date.now() + retryAfterMs)
+        // The same, though the wall clock has stepped an hour back since the hold came: the hold's own time left
+        // decides, not the wall clock's distance to when it ends, which the step lengthened by the hour.
+        const live = yield* Clock.Clock
+        const heldAfterStep = yield* Effect.flip(
+          fetcher.fetchUnlessHeld(article, { maxSiteWaitMs: 60_000 }).pipe(
+            Effect.provideService(Clock.Clock, steppingBy(live, -hour, () => true))
+          )
+        )
+        assert.strictEqual(heldAfterStep._tag, "SiteHeld")
 
         // Once the hold has ended, the page loads.
         yield* Effect.sleep(Duration.millis(Math.max(0, heldUntil - Date.now())))

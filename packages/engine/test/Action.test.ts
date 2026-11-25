@@ -6,7 +6,9 @@ import { Page } from "@xrio/driver"
 import { Clock, Deferred, Effect, Exit, Fiber, Random, Schema, Scope } from "effect"
 import { TestClock } from "effect/testing"
 import * as Action from "../src/Action.ts"
+import * as Monotonic from "../src/Monotonic.ts"
 import { type Emit, makeStandIn, type Received, Refusal } from "./StandIn.ts"
+import { hour } from "./WallClock.ts"
 
 const Released = Schema.Struct({ type: Schema.Literal("mouseReleased") })
 const isReleased = Schema.is(Released)
@@ -177,7 +179,7 @@ const crashingPage = (at: CrashAt) =>
 const prepared = (
   page: Page.Page,
   actions: ReadonlyArray<ActionRequest>,
-  closeBy = Number.MAX_SAFE_INTEGER,
+  closeBy = Monotonic.at(Number.MAX_SAFE_INTEGER),
   humanize = false
 ) =>
   Effect.gen(function*() {
@@ -268,7 +270,7 @@ describe("Action", () => {
     Effect.gen(function*() {
       const { page, sent } = yield* heldPage()
       const scope = yield* Scope.make()
-      const deadline = (yield* Clock.currentTimeMillis) + 300
+      const deadline = Monotonic.after(yield* Monotonic.now, 300)
       // The Fetch's time ends with its page's.
       const actions = yield* prepared(page, [looping], deadline).pipe(Scope.provide(scope))
       const running = yield* actions.run(deadline, Effect.void).pipe(Effect.flip, Effect.forkScoped)
@@ -286,8 +288,8 @@ describe("Action", () => {
       const { page, sent } = yield* heldPage(true)
       const scope = yield* Scope.make()
       const actions = yield* prepared(page, [looping]).pipe(Scope.provide(scope))
-      const startedAt = yield* Clock.currentTimeMillis
-      const error = yield* Effect.flip(actions.run(startedAt + 300, Effect.void))
+      const startedAt = yield* Monotonic.now
+      const error = yield* Effect.flip(actions.run(Monotonic.after(startedAt, 300), Effect.void))
       assert.strictEqual(error._tag, "ActionOutOfTime")
       yield* Scope.close(scope, Exit.void)
       // The code was sent once, the browser said it never ran, and the world made again never answered.
@@ -300,7 +302,7 @@ describe("Action", () => {
       const { page, runDeadlines } = yield* heldPage()
       const actions = yield* prepared(page, [looping])
       // A deadline far past the wait below, so that the run is still under way when it is read.
-      const running = yield* Effect.forkChild(actions.run((yield* Clock.currentTimeMillis) + 10_000, Effect.void))
+      const running = yield* Effect.forkChild(actions.run(Monotonic.after(yield* Monotonic.now, 10_000), Effect.void))
       assert.deepStrictEqual(actions.scripts(), [])
       // Its own run sent, which awaits its promise, and which the browser never answers: waited for a while at most.
       for (let turn = 0; turn < 1_000 && runDeadlines.length === 0; turn++) yield* Effect.sleep("5 millis")
@@ -313,38 +315,42 @@ describe("Action", () => {
       const { page } = yield* heldPage(true)
       const actions = yield* prepared(page, [looping])
       const steps: Array<string> = []
-      const startedAt = yield* Clock.currentTimeMillis
+      const startedAt = yield* Monotonic.now
       yield* Effect.flip(
-        actions.run(startedAt + 300, Effect.void, { onStep: (index, reached) => steps.push(`${index} ${reached}`) })
+        actions.run(Monotonic.after(startedAt, 300), Effect.void, {
+          onStep: (index, reached) => steps.push(`${index} ${reached}`)
+        })
       )
       // Sent as the code went out, then not, as the browser said it never ran, and the world made again never answered.
       assert.deepStrictEqual(steps, ["0 began", "0 sent", "0 began"])
     }).pipe(Effect.scoped, Effect.provide(Content.layer)))
 
-  it.live("sends the script's code with the page's own deadline, not a share of it read later", () =>
+  it.live("sends the script's code with the page's own deadline, told as a moment on the wall clock, not a share of it", () =>
     Effect.gen(function*() {
       const { page, runDeadlines } = yield* heldPage()
       const actions = yield* prepared(page, [looping])
-      const deadline = (yield* Clock.currentTimeMillis) + 300
-      // Each reading of the wall clock is a millisecond later than the one before, so that a deadline read again
-      // from the time left, later, would come out past the page's.
+      const deadline = Monotonic.after(yield* Monotonic.now, 300)
+      // A wall clock that reads an hour past the monotonic clock's last reading, so that both are of one instant:
+      // the page's own deadline is told the driver as that hour past it exactly, where a share of it would come
+      // out a good part of its 300 ms sooner.
       const base = yield* Clock.Clock
-      let readings = 0
-      const creeping = (): number => base.currentTimeMillisUnsafe() + ++readings
+      let last = base.monotonicTimeNanosUnsafe()
+      const monotonic = () => (last = base.monotonicTimeNanosUnsafe())
+      const wall = () => Number(last / 1_000_000n) + hour
       const clock: Clock.Clock = {
-        currentTimeMillisUnsafe: creeping,
-        currentTimeMillis: Effect.sync(creeping),
-        currentTimeNanosUnsafe: () => base.currentTimeNanosUnsafe(),
-        currentTimeNanos: base.currentTimeNanos,
-        monotonicTimeNanosUnsafe: () => base.monotonicTimeNanosUnsafe(),
-        monotonicTimeNanos: base.monotonicTimeNanos,
+        currentTimeMillisUnsafe: wall,
+        currentTimeMillis: Effect.sync(wall),
+        currentTimeNanosUnsafe: () => BigInt(wall()) * 1_000_000n,
+        currentTimeNanos: Effect.sync(() => BigInt(wall()) * 1_000_000n),
+        monotonicTimeNanosUnsafe: monotonic,
+        monotonicTimeNanos: Effect.sync(monotonic),
         sleep: (duration) => base.sleep(duration)
       }
       const error = yield* Effect.flip(
         actions.run(deadline, Effect.void).pipe(Effect.provideService(Clock.Clock, clock))
       )
       assert.strictEqual(error._tag, "ActionOutOfTime")
-      assert.deepStrictEqual(runDeadlines, [deadline])
+      assert.deepStrictEqual(runDeadlines, [deadline + hour])
     }).pipe(Effect.scoped, Effect.provide(Content.layer)))
 
   it.live("sends no stop when its time runs out before the caller's code could be sent", () =>
@@ -354,8 +360,8 @@ describe("Action", () => {
       const actions = yield* prepared(page, [looping]).pipe(Scope.provide(scope))
       // The browser holds the read of the page's document that comes before the script is sent.
       yield* holdReads
-      const startedAt = yield* Clock.currentTimeMillis
-      const error = yield* Effect.flip(actions.run(startedAt + 300, Effect.void))
+      const startedAt = yield* Monotonic.now
+      const error = yield* Effect.flip(actions.run(Monotonic.after(startedAt, 300), Effect.void))
       assert.strictEqual(error._tag, "ActionOutOfTime")
       yield* Scope.close(scope, Exit.void)
       assert.deepStrictEqual(stops(sent), [])
@@ -368,9 +374,9 @@ describe("Action", () => {
       for (const leftMs of [10, 0]) {
         const { page, sent } = yield* heldPage()
         const scope = yield* Scope.make()
-        const startedAt = yield* Clock.currentTimeMillis
-        const deadline = startedAt + 300
-        const actions = yield* prepared(page, [looping], deadline + leftMs).pipe(
+        const startedAt = yield* Monotonic.now
+        const deadline = Monotonic.after(startedAt, 300)
+        const actions = yield* prepared(page, [looping], Monotonic.after(deadline, leftMs)).pipe(
           Scope.provide(scope)
         )
         const error = yield* Effect.flip(actions.run(deadline, Effect.void))
@@ -396,21 +402,21 @@ describe("Action", () => {
     Effect.gen(function*() {
       const page = yield* clickedPage("commits")
       const actions = yield* prepared(page, [click])
-      const startedAt = yield* Clock.currentTimeMillis
+      const startedAt = yield* Monotonic.now
       // It ends, settled on the new document, rather than with its timeout.
-      yield* actions.run(startedAt + 500, Effect.void)
+      yield* actions.run(Monotonic.after(startedAt, 500), Effect.void)
       // Not the two seconds the wait for an active page takes on its own.
-      assert.isBelow((yield* Clock.currentTimeMillis) - startedAt, 1_000)
+      assert.isBelow((yield* Monotonic.now) - startedAt, 1_000)
     }).pipe(Effect.scoped, Effect.provide(Content.layer)))
 
   it.effect("sends no input when a Humanized action's pause outlasts the action's time", () =>
     Effect.gen(function*() {
       const sent: Array<string> = []
       const page = yield* clickedPage("commits", sent)
-      const actions = yield* prepared(page, [click], Number.MAX_SAFE_INTEGER, true)
+      const actions = yield* prepared(page, [click], Monotonic.at(Number.MAX_SAFE_INTEGER), true)
       // 300 ms, where the pause before an action takes at least 500: by 400 ms, before any pause could have ended,
       // the action has run out of time, with no input sent.
-      const running = yield* actions.run((yield* Clock.currentTimeMillis) + 300, Effect.void).pipe(
+      const running = yield* actions.run(Monotonic.after(yield* Monotonic.now, 300), Effect.void).pipe(
         Effect.flip,
         Effect.forkScoped
       )
@@ -433,7 +439,8 @@ describe("Action", () => {
           const page = actions.some((action) => action.type === "script")
             ? (yield* heldPage()).page
             : yield* clickedPage("commits")
-          return (yield* prepared(page, actions, Number.MAX_SAFE_INTEGER, humanize)).pauseFirst !== undefined
+          return (yield* prepared(page, actions, Monotonic.at(Number.MAX_SAFE_INTEGER), humanize)).pauseFirst !==
+            undefined
         })
       assert.deepStrictEqual(
         [
@@ -448,10 +455,11 @@ describe("Action", () => {
       // Told it was taken, a scroll moves the pointer within 300 ms, where its own pause would take 500 at least.
       const sent: Array<string> = []
       const page = yield* clickedPage("commits", sent)
-      const actions = yield* prepared(page, [scroll], Number.MAX_SAFE_INTEGER, true)
-      const running = yield* actions.run((yield* Clock.currentTimeMillis) + 10_000, Effect.void, { paused: true }).pipe(
-        Effect.forkScoped
-      )
+      const actions = yield* prepared(page, [scroll], Monotonic.at(Number.MAX_SAFE_INTEGER), true)
+      const running = yield* actions.run(Monotonic.after(yield* Monotonic.now, 10_000), Effect.void, { paused: true })
+        .pipe(
+          Effect.forkScoped
+        )
       for (let ms = 0; ms < 300 && !sent.includes("Input.dispatchMouseEvent"); ms += 10) {
         yield* TestClock.adjust("10 millis")
         for (let turn = 0; turn < 20; turn++) yield* Effect.yieldNow
@@ -464,9 +472,14 @@ describe("Action", () => {
     Effect.gen(function*() {
       const timed: Array<{ readonly type: string; readonly at: number }> = []
       const page = yield* clickedPage("commits", [], timed)
-      const actions = yield* prepared(page, [{ type: "scroll", x: 0, y: 100 }], Number.MAX_SAFE_INTEGER, true)
-      const startedAt = yield* Clock.currentTimeMillis
-      const running = yield* actions.run(startedAt + 60_000, Effect.void).pipe(Effect.forkScoped)
+      const actions = yield* prepared(
+        page,
+        [{ type: "scroll", x: 0, y: 100 }],
+        Monotonic.at(Number.MAX_SAFE_INTEGER),
+        true
+      )
+      const startedAt = yield* Monotonic.now
+      const running = yield* actions.run(Monotonic.after(startedAt, 60_000), Effect.void).pipe(Effect.forkScoped)
       // The pause, of 2 s at most, and the pointer's travel to the viewport's center, the clock turned 10 ms at a time.
       for (let ms = 0; ms < 3_000; ms += 10) {
         yield* TestClock.adjust("10 millis")
@@ -486,7 +499,7 @@ describe("Action", () => {
       const actions = yield* prepared(page, [click])
       const told: Array<string> = []
       yield* actions.run(
-        (yield* Clock.currentTimeMillis) + 500,
+        Monotonic.after(yield* Monotonic.now, 500),
         Effect.void,
         { onStep: (index, reached) => void told.push(`${index} ${reached}`) }
       )
@@ -542,7 +555,7 @@ describe("Action", () => {
         armed = true
         const told: Array<string> = []
         const running = yield* Effect.forkChild(actions.run(
-          (yield* Clock.currentTimeMillis) + 5_000,
+          Monotonic.after(yield* Monotonic.now, 5_000),
           Effect.void,
           { onStep: (index, step) => void told.push(`${index} ${step}`) }
         ))
@@ -593,7 +606,7 @@ describe("Action", () => {
         armed = true
         const told: Array<string> = []
         const running = yield* Effect.forkChild(actions.run(
-          (yield* Clock.currentTimeMillis) + 5_000,
+          Monotonic.after(yield* Monotonic.now, 5_000),
           Effect.void,
           { onStep: (index, step) => void told.push(`${index} ${step}`) }
         ))
@@ -608,14 +621,14 @@ describe("Action", () => {
       for (const actions of [[click], [click, click]]) {
         const page = yield* clickedPage("neverCommits")
         const run = yield* prepared(page, actions)
-        const startedAt = yield* Clock.currentTimeMillis
-        const error = yield* Effect.flip(run.run(startedAt + 500, Effect.void))
+        const startedAt = yield* Monotonic.now
+        const error = yield* Effect.flip(run.run(Monotonic.after(startedAt, 500), Effect.void))
         assert.deepStrictEqual(
           [error._tag, error._tag === "ActionOutOfTime" ? error.action : ""],
           ["ActionOutOfTime", "actions[0], a click on a"],
           `${actions.length} actions`
         )
-        assert.isBelow((yield* Clock.currentTimeMillis) - startedAt, 1_000)
+        assert.isBelow((yield* Monotonic.now) - startedAt, 1_000)
       }
     }).pipe(Effect.scoped, Effect.provide(Content.layer)))
 
@@ -628,15 +641,15 @@ describe("Action", () => {
       for (const [name, actions, at] of cases) {
         const { page } = yield* crashingPage(at)
         const run = yield* prepared(page, actions)
-        const startedAt = yield* Clock.currentTimeMillis
-        const error = yield* Effect.flip(run.run(startedAt + 3_000, Effect.void))
+        const startedAt = yield* Monotonic.now
+        const error = yield* Effect.flip(run.run(Monotonic.after(startedAt, 3_000), Effect.void))
         assert.deepStrictEqual(
           [error._tag, error._tag === "PageCrashed" ? error.url : ""],
           ["PageCrashed", first.url],
           name
         )
         // Not the deadline's three seconds, which a crashed renderer's silence would otherwise take.
-        assert.isBelow((yield* Clock.currentTimeMillis) - startedAt, 1_000, name)
+        assert.isBelow((yield* Monotonic.now) - startedAt, 1_000, name)
       }
     }).pipe(Effect.scoped, Effect.provide(Content.layer)))
 
@@ -656,7 +669,7 @@ describe("Action", () => {
         let inputBegun = false
         const error = yield* Effect.flip(
           run.run(
-            (yield* Clock.currentTimeMillis) + 1_000,
+            Monotonic.after(yield* Monotonic.now, 1_000),
             Effect.sync(() => {
               inputBegun = true
             })
@@ -676,11 +689,11 @@ describe("Action", () => {
       ]
       for (const [name, actions, waitMs] of cases) {
         const { crash, page } = yield* crashingPage("whenTold")
-        const run = yield* prepared(page, actions, Number.MAX_SAFE_INTEGER, true)
+        const run = yield* prepared(page, actions, Monotonic.at(Number.MAX_SAFE_INTEGER), true)
         let inputBegun = false
         const steps: Array<string> = []
         const running = yield* run.run(
-          (yield* Clock.currentTimeMillis) + 5_000,
+          Monotonic.after(yield* Monotonic.now, 5_000),
           Effect.sync(() => {
             inputBegun = true
           }),
@@ -714,7 +727,7 @@ describe("Action", () => {
     Effect.gen(function*() {
       const { crash, page } = yield* crashingPage("whenTold")
       const run = yield* prepared(page, [click])
-      const deadline = (yield* Clock.currentTimeMillis) + 500
+      const deadline = Monotonic.after(yield* Monotonic.now, 500)
       // The crash comes inside the step, as its input begins, and the bookkeeping holds the step past the deadline.
       const error = yield* Effect.flip(
         run.run(deadline, Effect.andThen(crash, Effect.sleep("700 millis")))
@@ -726,7 +739,7 @@ describe("Action", () => {
     Effect.gen(function*() {
       const { page } = yield* crashingPage("secondRelease")
       const run = yield* prepared(page, [click, click])
-      const error = yield* Effect.flip(run.run((yield* Clock.currentTimeMillis) + 3_000, Effect.void))
+      const error = yield* Effect.flip(run.run(Monotonic.after(yield* Monotonic.now, 3_000), Effect.void))
       assert.deepStrictEqual([error._tag, error._tag === "PageCrashed" ? error.url : ""], ["PageCrashed", second.url])
     }).pipe(Effect.scoped, Effect.provide(Content.layer)))
 })

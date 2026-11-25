@@ -42,6 +42,7 @@ import {
   unusedPort
 } from "./Servers.ts"
 import { timeScale } from "./TimeScale.ts"
+import { afterMs, hour, steppingBy } from "./WallClock.ts"
 
 // The Fetcher's tests with a browser of a site over HTTPS, and a Proxy Source.
 // What they share with the other Fetcher files is in Fetchers.ts.
@@ -470,6 +471,23 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           // where the second Session alone takes a few seconds at most.
           assert.isAtLeast(meta.cost.browserMs, timeoutMs * 0.35)
           assert.isAtMost(meta.cost.browserMs, meta.timingsMs.total)
+        })
+    )
+
+    it.effect.skipIf(process.platform === "win32")(
+      "waits half the page's time for a first answer though the wall clock steps an hour forward as the Session is prepared",
+      () =>
+        Effect.gen(function*() {
+          const { fetcher, httpsSite, proxy } = yield* throughProxy(["stalling"])
+          const live = yield* Clock.Clock
+          const timeoutMs = 20_000 * timeScale
+          // The step comes as the first Session is prepared, before the page's first answer's share is read.
+          const { meta } = yield* fetcher.fetch(yield* request({ url: `${httpsSite.origin}/article`, timeoutMs })).pipe(
+            Effect.provideService(Clock.Clock, steppingBy(live, hour, afterMs(live, 50)))
+          )
+          assert.deepStrictEqual([meta.status, meta.verdict, meta.attempts, proxy.exits().length], [200, "ok", 2, 2])
+          // The first page waited for its answer for half the time it had, as with a steady clock, not none of it.
+          assert.isAtLeast(meta.cost.browserMs, timeoutMs * 0.35)
         })
     )
 

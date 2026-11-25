@@ -30,7 +30,7 @@ import { pinnedLibrary } from "./Library.ts"
 import { maxMindDb, temporaryFile } from "./MaxMindDb.ts"
 import { eventually, listen, makeStalledSite, makeTextSite, unusedPort } from "./Servers.ts"
 import { timeScale } from "./TimeScale.ts"
-import { afterMs, steppingBack } from "./WallClock.ts"
+import { afterMs, hour, steppingBack, steppingBy } from "./WallClock.ts"
 
 // The Fetcher's tests with a browser of how a Fetch tries a page again: after
 // its browser exits, in a diagnosis, and in the Retry Rules' waits. What they
@@ -925,6 +925,56 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           assert.isAtLeast(sessionMs, 0)
           assert.isAtLeast(pageMs, 0)
           assert.isAtMost(sessionMs + pageMs, diagnosisTotal)
+        }))
+
+      it.effect("prepares, loads and waits out its page though the wall clock steps an hour forward as its Session is prepared", () =>
+        Effect.gen(function*() {
+          const { origin } = yield* LocalSite
+          const live = yield* Clock.Clock
+          // An Engine of its own, as for the timings above.
+          const engine = yield* Layer.build(engineLayer({ echoEndpoint: `${origin}/trace` }))
+          // Preparing the Session takes longer than 50 ms, so the step comes before the navigation, whose time left,
+          // first answer's share and wait condition are all read after it.
+          const fetched = yield* fetchPath("/article", {
+            mode: "headless",
+            timeoutMs: 20_000 * timeScale,
+            waitFor: { type: "time", ms: 1_000 }
+          }).pipe(Effect.provideService(Clock.Clock, steppingBy(live, hour, afterMs(live, 50))), Effect.provide(engine))
+          assert.strictEqual(fetched.meta.verdict, "ok")
+        }))
+
+      it.effect("loads the page of a diagnosis though the wall clock steps an hour forward as its Session is prepared", () =>
+        Effect.gen(function*() {
+          const { origin } = yield* LocalSite
+          const live = yield* Clock.Clock
+          const engine = yield* Layer.build(engineLayer({ echoEndpoint: `${origin}/trace` }))
+          // A step that cut the diagnosis's budget would leave its load no time, and the page unloaded.
+          const result = yield* fetcherDiagnose(`${origin}/article`).pipe(
+            Effect.provideService(Clock.Clock, steppingBy(live, hour, afterMs(live, 50))),
+            Effect.provide(engine)
+          )
+          assert.strictEqual(result.verdict, "ok")
+          assert.notInclude(result.notes, "load event timed out")
+        }))
+
+      it.effect("ends a wait condition that never holds at the page's time, though the wall clock steps an hour back", () =>
+        Effect.gen(function*() {
+          const { origin } = yield* LocalSite
+          const live = yield* Clock.Clock
+          const engine = yield* Layer.build(engineLayer({ echoEndpoint: `${origin}/trace` }))
+          // Ended by the page's time, not by the request's own timer, which would end it as "The fetch took longer".
+          const failed = yield* Effect.flip(
+            fetchPath("/article", {
+              mode: "headless",
+              timeoutMs: 6_000 * timeScale,
+              waitFor: { type: "selector", selector: "#never-there" }
+            }).pipe(
+              Effect.provideService(Clock.Clock, steppingBy(live, -hour, afterMs(live, 50))),
+              Effect.provide(engine)
+            )
+          )
+          assert.strictEqual(failed._tag, "Timeout")
+          assert.include(failed.message, "the wait for the element #never-there did not end within the page's time")
         }))
     }
   )

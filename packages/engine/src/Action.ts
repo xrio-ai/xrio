@@ -9,9 +9,10 @@ import {
   type ScriptResult
 } from "@xrio/contract"
 import { Humanize, Input, IsolatedWorld, Page } from "@xrio/driver"
-import { Clock, Duration, Effect, Option, Schema, type Scope } from "effect"
+import { Duration, Effect, Option, Schema, type Scope } from "effect"
 import { Buffer } from "node:buffer"
 import * as HeldRead from "./HeldRead.ts"
+import * as Monotonic from "./Monotonic.ts"
 import * as WaitCondition from "./WaitCondition.ts"
 
 /**
@@ -91,7 +92,7 @@ type Document = Effect.Success<ReturnType<Page.CurrentDocument>>
  * page to read, quiet or not.
  */
 const settle = Effect.fn("Action.settle")(
-  function*(page: Page.Page, snapshot: Page.CurrentDocument, before: Document, deadline: number) {
+  function*(page: Page.Page, snapshot: Page.CurrentDocument, before: Document, deadline: Monotonic.Moment) {
     let last: Document | undefined
     // Whether the page settled, once the deadline has come.
     const atDeadline = () => last !== undefined && !last.navigating && last.loaded
@@ -103,11 +104,11 @@ const settle = Effect.fn("Action.settle")(
       if (!last.navigating && !moved) return true
       if (!last.navigating && last.loaded && last.networkQuiet) {
         // By the deadline: the document has loaded, so the page is read whether or not the browser answers in time.
-        const left = deadline - (yield* Clock.currentTimeMillis)
+        const left = deadline - (yield* Monotonic.now)
         if (left > 0) yield* Page.untilActive(page).pipe(Effect.timeoutOption(Duration.millis(left)))
         return true
       }
-      const now = yield* Clock.currentTimeMillis
+      const now = yield* Monotonic.now
       if (now >= deadline) return atDeadline()
       yield* Effect.sleep(Duration.millis(Math.min(50, deadline - now)))
     }
@@ -141,7 +142,7 @@ interface Step {
    * starts.
    */
   readonly run: (
-    deadline: number,
+    deadline: Monotonic.Moment,
     reached: (state: "began" | "sent") => void,
     paused: boolean,
     begins: Effect.Effect<void>
@@ -178,29 +179,30 @@ export interface Prepared {
    */
   readonly pauseFirst: Effect.Effect<void> | undefined
   /**
-   * Runs the actions in order, each by `deadline`, in milliseconds since the
-   * epoch, and returns what their scripts returned, in order; it runs them
-   * once. `beforeInput` runs at most once, as the first action that sends input
-   * to the page, a script included, begins it, as `Step.run` says: for a click,
-   * typing or scroll, after its pause, so that a renderer that crashes during
-   * that pause has had no input, and not at all should that action run out of
-   * time first; and `onStep`, if given, with each action's index as it begins
-   * (`began`) and, for one that sends input, just before what changes the page
-   * goes to it (`sent`): a click's press or a scroll's first notch, the pointer
-   * moved there; for typing, after the click that focuses its element, its
-   * first character, as a key, after any Shift that key needs, or as text no
-   * key types, as `é`; for a script, its code, as the driver sends it, and
-   * `began` again should it find that the code never ran. `onStep` is called as
-   * each happens, in the same step, and must neither wait nor fail. Fails with
-   * `ActionFailed` for an action whose element is not there or cannot be aimed
-   * at, and for a script that throws or whose value cannot be returned; with
-   * `ActionOutOfTime` for one that does not end by `deadline`, a script still
-   * running being stopped as the scope closes; and with `PageCrashed` as soon
-   * as the page's renderer has crashed. With `paused`, the caller has taken
-   * `pauseFirst`, and the first action takes no pause of its own.
+   * Runs the actions in order, each by `deadline`, in milliseconds on the
+   * monotonic clock (`Monotonic`), and returns what their scripts returned, in
+   * order; it runs them once. `beforeInput` runs at most once, as the first
+   * action that sends input to the page, a script included, begins it, as
+   * `Step.run` says: for a click, typing or scroll, after its pause, so that a
+   * renderer that crashes during that pause has had no input, and not at all
+   * should that action run out of time first; and `onStep`, if given, with each
+   * action's index as it begins (`began`) and, for one that sends input, just
+   * before what changes the page goes to it (`sent`): a click's press or a
+   * scroll's first notch, the pointer moved there; for typing, after the click
+   * that focuses its element, its first character, as a key, after any Shift
+   * that key needs, or as text no key types, as `é`; for a script, its code, as
+   * the driver sends it, and `began` again should it find that the code never
+   * ran. `onStep` is called as each happens, in the same step, and must neither
+   * wait nor fail. Fails with `ActionFailed` for an action whose element is not
+   * there or cannot be aimed at, and for a script that throws or whose value
+   * cannot be returned; with `ActionOutOfTime` for one that does not end by
+   * `deadline`, a script still running being stopped as the scope closes; and
+   * with `PageCrashed` as soon as the page's renderer has crashed. With
+   * `paused`, the caller has taken `pauseFirst`, and the first action takes no
+   * pause of its own.
    */
   readonly run: (
-    deadline: number,
+    deadline: Monotonic.Moment,
     beforeInput: Effect.Effect<void>,
     options?: RunOptions
   ) => Effect.Effect<ReadonlyArray<ScriptResult>, StepError | ActionOutOfTime>
@@ -290,10 +292,11 @@ const scriptFailed = (
  * the page goes to another site at that moment. Once a script has begun,
  * whatever runs in the renderer is stopped, once, as the scope closes, which
  * closes the page, the close waiting for its commands' answers only until
- * `closeBy`, when the Fetch ends, read once their sends have started, and with
- * none left, for neither: a script can leave code behind, such as a timer's,
- * that holds the renderer, and every command to the page with it, those that
- * close it included. With nothing running, the stop changes nothing.
+ * `closeBy`, when the Fetch ends, on the monotonic clock (`Monotonic`), read
+ * once their sends have started, and with none left, for neither: a script can
+ * leave code behind, such as a timer's, that holds the renderer, and every
+ * command to the page with it, those that close it included. With nothing
+ * running, the stop changes nothing.
  */
 // Annotated, since the type TypeScript infers for it names a protocol type of
 // the driver's that no package exports.
@@ -304,7 +307,7 @@ export const prepare: (
   input: InputOptions,
   url: string,
   content: Content.Content["Service"],
-  closeBy: number,
+  closeBy: Monotonic.Moment,
   maxHtmlBytes: Page.BodyBytes
 ) => Effect.Effect<Prepared, WaitCondition.CheckError | InvalidScript | ActionFailed, Scope.Scope> = Effect.fn(
   "Action.prepare"
@@ -315,7 +318,7 @@ export const prepare: (
   input: InputOptions,
   url: string,
   content: Content.Content["Service"],
-  closeBy: number,
+  closeBy: Monotonic.Moment,
   maxHtmlBytes: Page.BodyBytes
 ) {
   // A crashed renderer answers no command passed to it, so an action waiting
@@ -354,7 +357,7 @@ export const prepare: (
       description,
       input: true,
       run: Effect.fn("Action.input")(function*(
-        deadline: number,
+        deadline: Monotonic.Moment,
         reached: (state: "began" | "sent") => void,
         paused: boolean,
         begins: Effect.Effect<void>
@@ -362,7 +365,7 @@ export const prepare: (
         // A person's pause before acting, unless the caller took it, which the action's deadline bounds as it bounds
         // the input; the document read after it, so that it is the one the input goes to.
         const waited = yield* (paused ? Effect.void : pause(Humanize.beforeAction)).pipe(
-          Effect.timeoutOption(Duration.millis(Math.max(0, deadline - (yield* Clock.currentTimeMillis))))
+          Effect.timeoutOption(Duration.millis(Math.max(0, deadline - (yield* Monotonic.now))))
         )
         if (Option.isNone(waited)) return false
         const read = yield* HeldRead.by(snapshot(), deadline)
@@ -376,7 +379,7 @@ export const prepare: (
             ["ElementUnavailable", "InputStuck"],
             (error) => Effect.fail(new ActionFailed({ message: `${description}: ${error.message}`, index }))
           ),
-          Effect.timeoutOption(Duration.millis(Math.max(0, deadline - (yield* Clock.currentTimeMillis))))
+          Effect.timeoutOption(Duration.millis(Math.max(0, deadline - (yield* Monotonic.now))))
         )
         return Option.isSome(sent) && (yield* settle(page, snapshot, before, deadline))
       })
@@ -456,10 +459,15 @@ export const prepare: (
           const made = yield* IsolatedWorld.make(page, { closesWithPage: true })
           world = made
           // As the scope closes, before the page's own steps of closing, which a held renderer would hold.
+          // The driver reads its deadlines on the wall clock, so the Fetch's end is told it as a moment there, as
+          // the stop begins: a step of the wall clock during the stop moves its wait.
           yield* Effect.addFinalizer(() =>
             scriptBegun
               // Waited for until the Fetch's own end, read once the stop's sends have started, at most its own time.
-              ? Effect.ignore(made.stop(Duration.millis(stopMs), closeBy))
+              ? Effect.flatMap(
+                Monotonic.onWallClock(closeBy),
+                (by) => Effect.ignore(made.stop(Duration.millis(stopMs), by))
+              )
               : Effect.void
           )
         }
@@ -484,7 +492,7 @@ export const prepare: (
           // A script can send input of its own, such as a form's submission.
           input: true,
           run: Effect.fn("Action.script")(function*(
-            deadline: number,
+            deadline: Monotonic.Moment,
             reached: (state: "began" | "sent") => void,
             _paused: boolean,
             begins: Effect.Effect<void>
@@ -493,7 +501,7 @@ export const prepare: (
             const read = yield* HeldRead.by(snapshot(), deadline)
             if (Option.isNone(read)) return false
             const before = read.value
-            if (deadline - (yield* Clock.currentTimeMillis) <= 0) return false
+            if (deadline - (yield* Monotonic.now) <= 0) return false
             // The stop as the scope closes is armed from when the code is sent, and disarmed again, unless an
             // earlier script armed it, when the code never ran: the browser answered so, or it was never sent.
             let armedHere = false
@@ -510,9 +518,11 @@ export const prepare: (
                 armedHere = false
               }
             }
-            // The page's deadline as it is, so that no time before the driver reads its clock moves it.
+            // The page's deadline as it is, so that no time before the driver reads its clock moves it. The driver
+            // reads its deadlines on the wall clock, so the deadline is told it as a moment there, as the script
+            // starts: a step of the wall clock while the script runs moves its wait.
             const ran = yield* scriptWorld.evaluate(called(action.code), {
-              deadline,
+              deadline: yield* Monotonic.onWallClock(deadline),
               maxBytes: scriptBytesLeft,
               onRunning
             })
@@ -563,7 +573,7 @@ export const prepare: (
       ? Humanize.pause(Humanize.beforeAction)
       : undefined,
     run: Effect.fn("Action.run")(function*(
-      deadline: number,
+      deadline: Monotonic.Moment,
       beforeInput: Effect.Effect<void>,
       { onStep, paused = false }: RunOptions = {}
     ) {
@@ -576,7 +586,7 @@ export const prepare: (
         if (first) inputSent = true
         onStep?.(index, "began")
         const reached = (state: "began" | "sent") => onStep?.(index, state)
-        const ended = (yield* Clock.currentTimeMillis) < deadline &&
+        const ended = (yield* Monotonic.now) < deadline &&
           (yield* Effect.raceFirst(
             step.run(deadline, reached, paused && index === 0, first ? beforeInput : Effect.void),
             crash.crashed

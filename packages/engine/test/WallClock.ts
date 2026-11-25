@@ -39,23 +39,28 @@ export const steppedBy = (live: Clock.Clock, stepMs: number) => {
 }
 
 /**
- * `live`, but for its wall time, which steps back an hour, as a time sync
- * can, at its first reading once `when` holds, and stays an hour behind; its
- * monotonic time goes on as it was. A difference of two readings of its wall
- * time across the step is below 0.
+ * `live`, but for its wall time, which steps by `stepMs`, as a time sync or a
+ * wake from sleep can, at its first reading once `when` holds, and stays
+ * stepped; its monotonic time goes on as it was.
  *
  * One step, not one every so often: the waits that compare the wall clock
- * with a moment, such as a Site's hold or when the page's network went quiet,
- * would not end before the Fetch's own timer under a clock that kept
- * stepping back.
+ * with a moment, such as when the page's network went quiet, would not end
+ * before the Fetch's own timer under a clock that kept stepping back.
  */
-export const steppingBack = (live: Clock.Clock, when: () => boolean): Clock.Clock => {
+export const steppingBy = (live: Clock.Clock, stepMs: number, when: () => boolean): Clock.Clock => {
   let stepped = false
   return withWallTime(live, () => {
     stepped ||= when()
-    return live.currentTimeMillisUnsafe() - (stepped ? hour : 0)
+    return live.currentTimeMillisUnsafe() + (stepped ? stepMs : 0)
   })
 }
+
+/**
+ * `live`, but for its wall time, which steps back an hour at its first
+ * reading once `when` holds (`steppingBy`). A difference of two readings of
+ * its wall time across the step is below 0.
+ */
+export const steppingBack = (live: Clock.Clock, when: () => boolean): Clock.Clock => steppingBy(live, -hour, when)
 
 /** Whether `ms` have passed on `live`'s monotonic clock since it was asked for. */
 export const afterMs = (live: Clock.Clock, ms: number): () => boolean => {

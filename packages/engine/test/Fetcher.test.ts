@@ -57,6 +57,7 @@ import {
   failedOnItsExit,
   failedOrRefused,
   heldOrLost,
+  heldOrNoTurn,
   InvalidMaxBodyBytes,
   madeBy,
   make,
@@ -78,8 +79,10 @@ import {
   withinTimeLimit
 } from "../src/Fetcher.ts"
 import * as Guard from "../src/Guard.ts"
+import * as Monotonic from "../src/Monotonic.ts"
 import * as Politeness from "../src/Politeness.ts"
 import { Site } from "../src/Site.ts"
+import { hour, withWallTime } from "./WallClock.ts"
 
 const failure = (reason: string, requestSent = false) =>
   new Page.NavigationError({ url: "https://a.test/", reason, download: false, requestSent })
@@ -621,14 +624,15 @@ describe("awaitOwnNavigation", () => {
   it.effect("takes a document the page came back to, as from its cache, as the page's own, given the revision it left", () =>
     Effect.gen(function*() {
       const back = cameBack
-      const started = yield* Clock.currentTimeMillis
-      const reached = yield* awaitOwnNavigation(back, "L1", "networkQuiet", started + 1_000, false, 0)
-      assert.deepStrictEqual([reached.revision, (yield* Clock.currentTimeMillis) - started], [2, 0])
+      const started = yield* Monotonic.now
+      const deadline = Monotonic.after(started, 1_000)
+      const reached = yield* awaitOwnNavigation(back, "L1", "networkQuiet", deadline, false, 0)
+      assert.deepStrictEqual([reached.revision, (yield* Monotonic.now) - started], [2, 0])
       // Without the revision it left, the same document is waited past until the deadline.
-      const waiting = yield* Effect.forkChild(awaitOwnNavigation(back, "L1", "networkQuiet", started + 1_000, false))
+      const waiting = yield* Effect.forkChild(awaitOwnNavigation(back, "L1", "networkQuiet", deadline, false))
       yield* TestClock.adjust("1 second")
       yield* Fiber.join(waiting)
-      assert.strictEqual((yield* Clock.currentTimeMillis) - started, 1_000)
+      assert.strictEqual((yield* Monotonic.now) - started, 1_000)
     }))
 })
 
@@ -997,7 +1001,7 @@ describe("closeBy", () => {
           yield* Scope.close(session, Exit.void)
           order.push("turn")
         }),
-        (yield* Clock.currentTimeMillis) + 1_000
+        Monotonic.after(yield* Monotonic.now, 1_000)
       ))
       yield* TestClock.adjust("999 millis")
       assert.isUndefined(closing.pollUnsafe())
@@ -1016,7 +1020,7 @@ describe("closeBy", () => {
 
   it.effect("ends with a close that ends before the deadline", () =>
     Effect.gen(function*() {
-      const closing = yield* Effect.forkChild(closeBy(Effect.void, (yield* Clock.currentTimeMillis) + 1_000))
+      const closing = yield* Effect.forkChild(closeBy(Effect.void, Monotonic.after(yield* Monotonic.now, 1_000)))
       yield* Effect.yieldNow
       assert.deepStrictEqual(closing.pollUnsafe(), Exit.void)
     }))
@@ -1044,17 +1048,17 @@ describe("closeKeptAttempt", () => {
     Effect.gen(function*() {
       const site = Site.make("shop.test")
       const politeness = yield* Politeness.make({ maxInFlight: 1, intervalMs: 0 })
-      const now = yield* Clock.currentTimeMillis
+      const now = yield* Monotonic.now
       // The attempt's turn, which holds the Site's one place, and its page, whose close fails.
       const turnScope = yield* Scope.make()
-      const turn = yield* politeness.turn(site, now + 10_000).pipe(Scope.provide(turnScope))
+      const turn = yield* politeness.turn(site, Monotonic.after(now, 10_000)).pipe(Scope.provide(turnScope))
       yield* turn.start
       const page = yield* Scope.make()
       yield* Scope.addFinalizer(page, Effect.die("the page's close failed"))
-      yield* closeKeptAttempt(page, turnScope, now + 1_000)
+      yield* closeKeptAttempt(page, turnScope, Monotonic.after(now, 1_000))
       // The next attempt, in the same Session, has the place at once.
       const next = yield* Effect.forkChild(
-        Effect.scoped(Effect.flatMap(politeness.turn(site, now + 5_000), (each) => each.start))
+        Effect.scoped(Effect.flatMap(politeness.turn(site, Monotonic.after(now, 5_000)), (each) => each.start))
       )
       yield* Effect.yieldNow
       assert.deepStrictEqual(yield* Fiber.await(next), Exit.void)
@@ -1084,7 +1088,7 @@ describe("closeOnce", () => {
   it.effect("leaves a close it began by the deadline going, its page's and its Session's held, and the request's close waits for neither", () =>
     Effect.gen(function*() {
       const { closing, order, pageAnswered, request, sessionAnswered } = yield* scopes
-      const attempt = yield* Effect.forkChild(closing.by((yield* Clock.currentTimeMillis) + 1_000))
+      const attempt = yield* Effect.forkChild(closing.by(Monotonic.after(yield* Monotonic.now, 1_000)))
       yield* TestClock.adjust("999 millis")
       assert.isUndefined(attempt.pollUnsafe())
       yield* TestClock.adjust("1 millis")
@@ -1116,7 +1120,7 @@ describe("closeOnce", () => {
         yield* Scope.addFinalizer(session, Effect.sync(() => order.push("session")))
         const closing = closeOnce(closeInOrder([page, session]))
         yield* Scope.addFinalizer(request, closing.last)
-        if (began === "an attempt") yield* closing.by((yield* Clock.currentTimeMillis) + 1_000)
+        if (began === "an attempt") yield* closing.by(Monotonic.after(yield* Monotonic.now, 1_000))
         const exit = yield* Effect.exit(Scope.close(request, Exit.void))
         yield* Effect.yieldNow
         assert.deepStrictEqual(order, ["session"])
@@ -1182,7 +1186,7 @@ describe("attemptEnd", () => {
         bodies,
         attemptEnd(bodies),
         Effect.never,
-        (yield* Clock.currentTimeMillis) + 1_000,
+        Monotonic.after(yield* Monotonic.now, 1_000),
         () => Effect.void,
         (response) => Effect.succeed(response instanceof Page.BodyTooLarge ? "too large" : "held")
       ))
@@ -1199,7 +1203,7 @@ describe("endAttempt", () => {
         bodies,
         end,
         Effect.never.pipe(Effect.onInterrupt(() => stoppedAgain)),
-        (yield* Clock.currentTimeMillis) + 10_000,
+        Monotonic.after(yield* Monotonic.now, 10_000),
         () => Effect.void,
         (response) => Effect.succeed(response instanceof Page.BodyTooLarge ? "too large" : "held")
       ))
@@ -1217,7 +1221,7 @@ describe("endAttempt", () => {
         bodies,
         end,
         Effect.never.pipe(Effect.onInterrupt(() => Effect.andThen(stoppingAgain, Effect.sleep("2 seconds")))),
-        (yield* Clock.currentTimeMillis) + 1_000,
+        Monotonic.after(yield* Monotonic.now, 1_000),
         () => Effect.void,
         (response) => Effect.succeed(response instanceof Page.BodyTooLarge ? "too large" : "held")
       ))
@@ -1235,7 +1239,7 @@ describe("endAttempt", () => {
         { ...bodies, settled: Effect.never },
         end,
         Effect.never.pipe(Effect.onInterrupt(() => Effect.andThen(stoppingAgain, Effect.sleep("10 millis")))),
-        (yield* Clock.currentTimeMillis) + 10_000,
+        Monotonic.after(yield* Monotonic.now, 10_000),
         () => Effect.void,
         (response) => Effect.succeed(response instanceof Page.BodyTooLarge ? "too large" : "held")
       ))
@@ -1253,7 +1257,7 @@ describe("endAttempt", () => {
         bodies,
         end,
         Effect.succeed("the page"),
-        (yield* Clock.currentTimeMillis) + 10_000,
+        Monotonic.after(yield* Monotonic.now, 10_000),
         () => Effect.void,
         (response) => Effect.succeed(response instanceof Page.BodyTooLarge ? "too large" : "held")
       ))
@@ -1266,7 +1270,7 @@ describe("endAttempt", () => {
   it.effect("keeps a response still being failed at the deadline, the page read, though the browser refuses it just after", () =>
     Effect.gen(function*() {
       const { answered, bodies, end } = yield* failingBodies
-      const deadline = (yield* Clock.currentTimeMillis) + 1_000
+      const deadline = Monotonic.after(yield* Monotonic.now, 1_000)
       // The refusal comes as the wait for the browser's answer is cut at the deadline.
       const ending = yield* Effect.forkChild(endAttempt(
         { ...bodies, settled: bodies.settled.pipe(Effect.onInterrupt(() => answered(false))) },
@@ -1289,7 +1293,7 @@ describe("endAttempt", () => {
         bodies,
         end,
         Effect.never.pipe(Effect.onInterrupt(() => answered(false))),
-        (yield* Clock.currentTimeMillis) + 1_000,
+        Monotonic.after(yield* Monotonic.now, 1_000),
         () => Effect.void,
         (response) => Effect.succeed(response instanceof Page.BodyTooLarge ? "too large" : "held")
       ))
@@ -1306,7 +1310,7 @@ describe("endAttempt", () => {
         bodies,
         end,
         Effect.never,
-        (yield* Clock.currentTimeMillis) + 1_000,
+        Monotonic.after(yield* Monotonic.now, 1_000),
         () => Effect.void,
         () => Effect.succeed("not got")
       ))
@@ -1324,7 +1328,7 @@ describe("endAttempt", () => {
         bodies,
         end,
         Effect.succeed("the page"),
-        (yield* Clock.currentTimeMillis) + 10_000,
+        Monotonic.after(yield* Monotonic.now, 10_000),
         (exit) => Effect.sync(() => void learned.push(exit)),
         () => Effect.succeed("not got")
       ))
@@ -1344,7 +1348,7 @@ describe("endAttempt", () => {
         bodies,
         end,
         Effect.succeed("the page"),
-        (yield* Clock.currentTimeMillis) + 10_000,
+        Monotonic.after(yield* Monotonic.now, 10_000),
         (exit) => Effect.sync(() => void learned.push(exit)),
         (response) => Effect.succeed(response instanceof Page.BodyTooLarge ? "BodyTooLarge" : "held")
       ))
@@ -1361,7 +1365,7 @@ describe("endAttempt", () => {
         bodies,
         end,
         Effect.succeed("the page"),
-        (yield* Clock.currentTimeMillis) + 1_000,
+        Monotonic.after(yield* Monotonic.now, 1_000),
         () => Effect.void,
         (response) => Effect.succeed(response instanceof Page.BodyTooLarge ? "BodyTooLarge" : "held")
       ))
@@ -1798,13 +1802,13 @@ describe("refusedPageOf", () => {
 
   it.effect("carries the page in the request's Formats when they are made by the cutoff", () =>
     Effect.gen(function*() {
-      const { page } = yield* refusedPageOf(request, yield* refused, (yield* Clock.currentTimeMillis) + 60_000)
+      const { page } = yield* refusedPageOf(request, yield* refused, Monotonic.after(yield* Monotonic.now, 60_000))
       assert.include(page?.markdown ?? "", "Three rooms by the river.")
     }).pipe(Effect.scoped, Effect.provide(Content.layer)))
 
   it.effect("leaves out a page whose cutoff has passed", () =>
     Effect.gen(function*() {
-      const { page } = yield* refusedPageOf(request, yield* refused, (yield* Clock.currentTimeMillis) - 1)
+      const { page } = yield* refusedPageOf(request, yield* refused, Monotonic.after(yield* Monotonic.now, -1))
       assert.isUndefined(page)
     }).pipe(Effect.scoped, Effect.provide(Content.layer)))
 
@@ -1823,9 +1827,10 @@ describe("refusedPageOf", () => {
       const logger = Logger.make((options) => {
         reasons.push(options.fiber.getRef(References.CurrentLogAnnotations)["reason"])
       })
-      const { page: carried } = yield* refusedPageOf(request, tooDeep, (yield* Clock.currentTimeMillis) + 60_000).pipe(
-        Effect.provide(Logger.layer([logger]))
-      )
+      const { page: carried } = yield* refusedPageOf(request, tooDeep, Monotonic.after(yield* Monotonic.now, 60_000))
+        .pipe(
+          Effect.provide(Logger.layer([logger]))
+        )
       assert.isUndefined(carried)
       assert.deepStrictEqual(reasons, [
         `it could not be read into its Formats: it holds more than ${
@@ -1837,7 +1842,7 @@ describe("refusedPageOf", () => {
   it.effect("carries no page of a response that was no page", () =>
     Effect.gen(function*() {
       const noPage = { ...(yield* refused), noPage: true as const }
-      const { page } = yield* refusedPageOf(request, noPage, (yield* Clock.currentTimeMillis) + 60_000)
+      const { page } = yield* refusedPageOf(request, noPage, Monotonic.after(yield* Monotonic.now, 60_000))
       assert.isUndefined(page)
     }).pipe(Effect.scoped, Effect.provide(Content.layer)))
 })
@@ -1859,11 +1864,38 @@ const holdingTheThread = (ms: number, began: { value: boolean }) =>
 /** What `madeBy` gives of work that takes `ms` milliseconds, with a deadline one second away. */
 const madeIn = (ms: number) =>
   Effect.gen(function*() {
-    const deadline = (yield* Clock.currentTimeMillis) + 1_000
+    const deadline = Monotonic.after(yield* Monotonic.now, 1_000)
     const fiber = yield* madeBy(deadline, Effect.sleep(ms).pipe(Effect.as("made"))).pipe(Effect.forkChild)
     yield* TestClock.adjust(2_000)
     return yield* Fiber.join(fiber)
   })
+
+describe("heldOrNoTurn", () => {
+  it.effect("weighs a hold by the time left the limits reported, though the wall clock stepped back since", () =>
+    Effect.gen(function*() {
+      // A hold reported with 30 seconds left, at a moment on the wall clock 30 seconds on; then the wall clock steps
+      // an hour back before the hold is weighed. Measured against the wall clock, the hold would seem an hour and
+      // 30 seconds long, past a caller's minute.
+      const wallNow = yield* Clock.currentTimeMillis
+      const error = new Politeness.NoTurnInTime({
+        site: "shop.test",
+        reason: "its errors or its Retry-After hold it",
+        heldUntil: wallNow + 30_000,
+        heldForMs: 30_000
+      })
+      const request = new FetchRequest({ url: Schema.decodeSync(HttpUrl)("https://shop.test/") })
+      const weighed = yield* Effect.flip(heldOrNoTurn(request, 60_000)(error)).pipe(
+        Effect.provideService(Clock.Clock, withWallTime(yield* Clock.Clock, () => wallNow - hour))
+      )
+      assert.deepStrictEqual([weighed._tag, weighed._tag === "SiteHeld" ? weighed.heldUntil : 0], [
+        "SiteHeld",
+        wallNow + 30_000
+      ])
+      // A hold longer than the caller's wait is no turn in time.
+      const longer = yield* Effect.flip(heldOrNoTurn(request, 29_999)(error))
+      assert.strictEqual(longer._tag, "Timeout")
+    }))
+})
 
 describe("madeBy", () => {
   it.effect("gives what is made by the deadline", () =>
@@ -1880,7 +1912,7 @@ describe("madeBy", () => {
     Effect.gen(function*() {
       let began = false
       const made = yield* madeBy(
-        yield* Clock.currentTimeMillis,
+        yield* Monotonic.now,
         Effect.sync(() => {
           began = true
         })
@@ -1892,7 +1924,7 @@ describe("madeBy", () => {
     Effect.gen(function*() {
       const began = { value: false }
       // A deadline far enough off that the work begins before it, however late this test runs.
-      const made = yield* madeBy((yield* Clock.currentTimeMillis) + 200, holdingTheThread(400, began))
+      const made = yield* madeBy(Monotonic.after(yield* Monotonic.now, 200), holdingTheThread(400, began))
       assert.deepStrictEqual([made, began.value], [Option.none(), true])
     }))
 })
@@ -1914,7 +1946,7 @@ describe("pauseBeforeJudging", () => {
           current = documentAt("L2", false, false)
         })
       ))
-      const deadline = (yield* Clock.currentTimeMillis) + 60_000
+      const deadline = Monotonic.after(yield* Monotonic.now, 60_000)
       const pausing = yield* Effect.forkChild(pauseBeforeJudging(snapshot, pause, "L1", deadline))
       yield* TestClock.adjust("1 second")
       yield* TestClock.adjust("500 millis")
@@ -1933,7 +1965,7 @@ describe("pauseBeforeJudging", () => {
       // The navigation ended on L1; as the pause begins, the page is already on L2, loaded, its network still busy.
       let current = documentAt("L2", true, false)
       const snapshot = () => Effect.sync(() => current)
-      const deadline = (yield* Clock.currentTimeMillis) + 60_000
+      const deadline = Monotonic.after(yield* Monotonic.now, 60_000)
       const pausing = yield* Effect.forkChild(pauseBeforeJudging(snapshot, Effect.sleep("1 second"), "L1", deadline))
       yield* TestClock.adjust("1 second")
       yield* TestClock.adjust("500 millis")
@@ -1954,7 +1986,7 @@ describe("pauseBeforeJudging", () => {
           current = documentAt("L2", false, false)
         })
       ))
-      const deadline = (yield* Clock.currentTimeMillis) + 60_000
+      const deadline = Monotonic.after(yield* Monotonic.now, 60_000)
       const pausing = yield* Effect.forkChild(pauseBeforeJudging(snapshot, pause, "L1", deadline))
       yield* TestClock.adjust("1 second")
       yield* TestClock.adjust("200 millis")
@@ -1970,14 +2002,14 @@ describe("pauseBeforeJudging", () => {
     Effect.gen(function*() {
       // A page whose network has not gone quiet since: the navigation's own document is not waited for again.
       const snapshot = busyAtFirst
-      const deadline = (yield* Clock.currentTimeMillis) + 60_000
+      const deadline = Monotonic.after(yield* Monotonic.now, 60_000)
       const pausing = yield* Effect.forkChild(pauseBeforeJudging(snapshot, Effect.sleep("1 second"), "L1", deadline))
       yield* TestClock.adjust("1 second")
       assert.isDefined(pausing.pollUnsafe())
       assert.isTrue(yield* Fiber.join(pausing))
       // A pause the deadline cuts short.
       const short = yield* Effect.forkChild(
-        pauseBeforeJudging(snapshot, Effect.sleep("1 second"), "L1", (yield* Clock.currentTimeMillis) + 300)
+        pauseBeforeJudging(snapshot, Effect.sleep("1 second"), "L1", Monotonic.after(yield* Monotonic.now, 300))
       )
       yield* TestClock.adjust("1 second")
       assert.isFalse(yield* Fiber.join(short))

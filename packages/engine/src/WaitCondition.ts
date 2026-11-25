@@ -2,8 +2,10 @@
 import type { Content } from "@xrio/content"
 import type { WaitCondition } from "@xrio/contract"
 import { type CdpError, Page } from "@xrio/driver"
-import { Clock, Duration, Effect, Option } from "effect"
+import { Duration, Effect, Option } from "effect"
 import * as HeldRead from "./HeldRead.ts"
+import * as Monotonic from "./Monotonic.ts"
+import * as Stopwatch from "./Stopwatch.ts"
 
 /**
  * The least time between two checks of a condition read from the page's
@@ -21,14 +23,14 @@ export interface Watched {
   /** What waiting for it waits for, as a message says it, such as `the element #price to be visible`. */
   readonly description: string
   /**
-   * Waits until the condition holds, or until `deadline`, in milliseconds
-   * since the epoch: whether it held by then. A selector, or text, is checked
-   * against the page's document as it is at each check, each check within the
-   * time left; the network is watched from the start of the watch on; a time
-   * counts from the call, and does not hold, at once, if it would end after
-   * `deadline`.
+   * Waits until the condition holds, or until `deadline`, in milliseconds on
+   * the monotonic clock (`Monotonic`): whether it held by then. A selector, or
+   * text, is checked against the page's document as it is at each check, each
+   * check within the time left; the network is watched from the start of the
+   * watch on; a time counts from the call, and does not hold, at once, if it
+   * would end after `deadline`.
    */
-  readonly until: (deadline: number) => Effect.Effect<boolean, CheckError>
+  readonly until: (deadline: Monotonic.Moment) => Effect.Effect<boolean, CheckError>
 }
 
 const describe = (condition: WaitCondition): string => {
@@ -65,19 +67,19 @@ const describe = (condition: WaitCondition): string => {
  */
 const polled = (description: string, check: Effect.Effect<boolean, CheckError>): Watched => ({
   description,
-  until: Effect.fn("WaitCondition.until")(function*(deadline: number) {
+  until: Effect.fn("WaitCondition.until")(function*(deadline: Monotonic.Moment) {
     // A check, with how long its answered try took.
     const timed = Effect.gen(function*() {
-      const startedAt = yield* Clock.currentTimeMillis
+      const took = yield* Stopwatch.start
       const held = yield* check
-      return { held, tookMs: (yield* Clock.currentTimeMillis) - startedAt }
+      return { held, tookMs: yield* took }
     })
     // The first check has none before it, so the pause after it is the least.
     let previousTookMs = checkInterval
     while (true) {
       const checked = yield* HeldRead.by(timed, deadline)
       if (Option.isNone(checked)) return false
-      const now = yield* Clock.currentTimeMillis
+      const now = yield* Monotonic.now
       // Read on the Engine's thread, as with no Content workers, the page's
       // text is read by work no timeout can cut short, so a check may still
       // end past the deadline: it counts only by then.
@@ -133,8 +135,8 @@ export const watch = Effect.fn("WaitCondition.watch")(function*(
       const quiet = yield* Page.observeNetwork(page)
       const watched: Watched = {
         description,
-        until: Effect.fn("WaitCondition.until")(function*(deadline: number) {
-          return yield* quiet(Duration.millis(Math.max(0, deadline - (yield* Clock.currentTimeMillis))))
+        until: Effect.fn("WaitCondition.until")(function*(deadline: Monotonic.Moment) {
+          return yield* quiet(Duration.millis(Math.max(0, deadline - (yield* Monotonic.now))))
         })
       }
       return watched
@@ -142,9 +144,9 @@ export const watch = Effect.fn("WaitCondition.watch")(function*(
     case "time": {
       const watched: Watched = {
         description,
-        until: Effect.fn("WaitCondition.until")(function*(deadline: number) {
+        until: Effect.fn("WaitCondition.until")(function*(deadline: Monotonic.Moment) {
           // A time that would end after the deadline cannot hold: no need to wait it out.
-          if ((yield* Clock.currentTimeMillis) + condition.ms > deadline) return false
+          if ((yield* Monotonic.now) + condition.ms > deadline) return false
           yield* Effect.sleep(Duration.millis(condition.ms))
           return true
         })

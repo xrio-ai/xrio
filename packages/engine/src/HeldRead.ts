@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { Clock, Duration, Effect, Option } from "effect"
+import { Duration, Effect, Option } from "effect"
+import * as Monotonic from "./Monotonic.ts"
 
 /**
  * Whether a read of a page failed only because the browser held it past a
@@ -13,15 +14,16 @@ import { Clock, Duration, Effect, Option } from "effect"
 const heldPastItsLimit = (error: { readonly _tag: string }): boolean => error._tag === "CdpTimeout"
 
 /**
- * `read` by `deadline`, in milliseconds since the epoch, made again while the
- * browser holds it past a command's limit ({@link heldPastItsLimit}): none
- * when no time is left for it, or when no read has answered by then.
+ * `read` by `deadline`, in milliseconds on the monotonic clock (`Monotonic`),
+ * made again while the browser holds it past a command's limit ({@link
+ * heldPastItsLimit}): none when no time is left for it, or when no read has
+ * answered by then.
  */
 export const by = Effect.fn("HeldRead.by")(function*<A, E extends { readonly _tag: string }, R>(
   read: Effect.Effect<A, E, R>,
-  deadline: number
+  deadline: Monotonic.Moment
 ) {
-  const left = deadline - (yield* Clock.currentTimeMillis)
+  const left = deadline - (yield* Monotonic.now)
   if (left <= 0) return Option.none<A>()
   return yield* read.pipe(Effect.retry({ while: heldPastItsLimit }), Effect.timeoutOption(Duration.millis(left)))
 })

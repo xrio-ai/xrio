@@ -733,8 +733,12 @@ export interface SiteGate {
   readonly maxInFlight: number
   /** The least time between two of a Site's items starting in this Engine: as between its requests' starts. */
   readonly intervalMs: number
-  /** The Sites whose items wait in the queue for now, each with when they may start again, in milliseconds since the epoch. */
-  readonly holds: Effect.Effect<ReadonlyMap<Site, number>>
+  /**
+   * The Sites whose items wait in the queue for now, each with when they may
+   * start again, on the monotonic clock (`Monotonic`), as the politeness
+   * limits keep their holds.
+   */
+  readonly holds: Effect.Effect<ReadonlyMap<Site, Monotonic.Moment>>
 }
 
 /** How the Engine runs jobs. */
@@ -961,35 +965,22 @@ interface Claim {
 }
 
 /**
- * When a Site kept back may start an item again: once both have passed, its
- * hold or its places, `until`, a moment on the wall clock, which is Infinity
- * while all its places here are taken, until one ends; and the queue's own
- * interval after its last claim of one, `intervalEnds`, in milliseconds on
- * the monotonic clock (`Monotonic`). Either is left out when it does not
- * keep the Site.
- */
-interface SiteWait {
-  readonly until?: number
-  readonly intervalEnds?: number
-}
-
-/**
  * What a claim gave: an item, or, when it took none, when it looked, on the
- * wall clock, and the Sites it kept back, each with when it may start one,
- * so that the idle loop wakes for what this claim refused, however long it
- * took.
+ * wall clock, and the Sites it kept back, each with when it may start one, on
+ * the monotonic clock (`Monotonic`), so that the idle loop wakes for what
+ * this claim refused, however long it took.
  */
 type ClaimResult =
   | { readonly _tag: "Claimed"; readonly claim: Claim }
   | {
     readonly _tag: "NoneReady"
     readonly at: number
-    readonly kept: ReadonlyMap<Site, SiteWait>
+    readonly kept: ReadonlyMap<Site, Monotonic.Moment>
     /**
      * When to look again, on the monotonic clock: at the room, while items
      * wait for it, or for an item whose end was refused.
      */
-    readonly recheckAt?: number
+    readonly recheckAt?: Monotonic.Moment
   }
 
 // A running item's lease was taken from it: its job was cancelled, or its
@@ -1147,7 +1138,7 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
       // clock, as this Engine's own moments are, so that a step of the wall
       // clock, as from a time sync, neither holds back nor brings early the
       // Site's next item.
-      const lastClaimOfSite = new Map<Site, number>()
+      const lastClaimOfSite = new Map<Site, Monotonic.Moment>()
       const claiming = yield* Semaphore.make(1)
       // Told that the database changed, by this Engine after each commit, or
       // by another, as `watchOtherEngines` finds: followers and idle item
@@ -1606,17 +1597,17 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
       // an item claimed here less than the interval ago, as of
       // `nowMonotonic`, and those with as many items running here as they
       // allow, until one ends.
-      const keptBack = Effect.fn("JobQueue.keptBack")(function*(nowMonotonic: number) {
-        const kept = new Map<Site, SiteWait>()
+      const keptBack = Effect.fn("JobQueue.keptBack")(function*(nowMonotonic: Monotonic.Moment) {
+        const kept = new Map<Site, Monotonic.Moment>()
         if (sites === undefined) return kept
-        for (const [site, until] of yield* sites.holds) kept.set(site, { until })
+        for (const [site, until] of yield* sites.holds) kept.set(site, until)
         for (const [site, claimedAt] of lastClaimOfSite) {
-          const intervalEnds = claimedAt + sites.intervalMs
+          const intervalEnds = Monotonic.after(claimedAt, sites.intervalMs)
           if (intervalEnds <= nowMonotonic) lastClaimOfSite.delete(site)
-          else kept.set(site, { ...kept.get(site), intervalEnds })
+          else kept.set(site, Monotonic.at(Math.max(intervalEnds, kept.get(site) ?? intervalEnds)))
         }
         for (const [site, running] of runningOfSite) {
-          if (running >= sites.maxInFlight) kept.set(site, { ...kept.get(site), until: Infinity })
+          if (running >= sites.maxInFlight) kept.set(site, Monotonic.at(Infinity))
         }
         return kept
       })
@@ -1659,79 +1650,81 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
       // tried again one job at a time, so that the events that fit are
       // written; a job refused alone is left for the next claim. Gives
       // whether it marked any.
-      const markWaiting = Effect.fn("JobQueue.markWaiting")(function*(guard: Floor, now: number, nowMonotonic: number) {
-        // A job that may be marked: running, of a kind run here, not at its
-        // bound, not waiting yet, with an item left to start that has an
-        // attempt left. Checked in the transaction that marks it too, so that
-        // a job cancelled or ended meanwhile is never told it waits after it
-        // ended; whether a claim would start its item is checked there.
-        const markable = (kept: ReadonlyArray<Site>) =>
-          sql`status = 'running' AND bounded = 0 AND waiting_for_room = 0 AND ${sql.in("kind", kinds)}
+      const markWaiting = Effect.fn("JobQueue.markWaiting")(
+        function*(guard: Floor, now: number, nowMonotonic: Monotonic.Moment) {
+          // A job that may be marked: running, of a kind run here, not at its
+          // bound, not waiting yet, with an item left to start that has an
+          // attempt left. Checked in the transaction that marks it too, so that
+          // a job cancelled or ended meanwhile is never told it waits after it
+          // ended; whether a claim would start its item is checked there.
+          const markable = (kept: ReadonlyArray<Site>) =>
+            sql`status = 'running' AND bounded = 0 AND waiting_for_room = 0 AND ${sql.in("kind", kinds)}
             AND EXISTS (
               SELECT 1 FROM job_items i WHERE i.job_id = jobs.id AND ${startableItem(now, kept, sql`jobs.kind`)}
             )`
-        // Marks those of `jobs` that may still be marked and have an item a
-        // claim would start, unless the room holds an item or cannot be
-        // read: gives how many it marked, or that it should mark no more.
-        // The Sites held back are read after the room, so that one held as
-        // the room is read is counted.
-        const markGroup = (jobs: ReadonlyArray<{ readonly id: JobId }>) =>
-          transaction(Effect.gen(function*() {
-            const read = yield* readRoom(guard, now, Effect.map(keptBack(nowMonotonic), (held) => [...held.keys()]))
-            if (read.room === undefined || holdsOne(guard, read, read.room)) return "stop" as const
-            // One held only by the margin of those that wait already is not
-            // marked: it waits without an event, as one held for the items
-            // running does, so that it never waits and goes on again and
-            // again at their margin's edge, and starts once that ends.
-            const reason = waitOf(guard, read, read.room)
-            if (reason === "margin") return "stop" as const
-            const marked = yield* sql`UPDATE jobs SET waiting_for_room = ${markOf[reason]}
+          // Marks those of `jobs` that may still be marked and have an item a
+          // claim would start, unless the room holds an item or cannot be
+          // read: gives how many it marked, or that it should mark no more.
+          // The Sites held back are read after the room, so that one held as
+          // the room is read is counted.
+          const markGroup = (jobs: ReadonlyArray<{ readonly id: JobId }>) =>
+            transaction(Effect.gen(function*() {
+              const read = yield* readRoom(guard, now, Effect.map(keptBack(nowMonotonic), (held) => [...held.keys()]))
+              if (read.room === undefined || holdsOne(guard, read, read.room)) return "stop" as const
+              // One held only by the margin of those that wait already is not
+              // marked: it waits without an event, as one held for the items
+              // running does, so that it never waits and goes on again and
+              // again at their margin's edge, and starts once that ends.
+              const reason = waitOf(guard, read, read.room)
+              if (reason === "margin") return "stop" as const
+              const marked = yield* sql`UPDATE jobs SET waiting_for_room = ${markOf[reason]}
               WHERE ${sql.in("id", jobs.map(({ id }) => id))} AND ${markable(read.kept)} RETURNING id`.pipe(
-              Effect.flatMap(decode(DueRows))
-            )
-            for (const { id } of marked) yield* appendEvent(id, "JobWaiting", null)
-            return marked.length
-          }))
-        // Each group is looked for after the last, whose jobs were marked or
-        // refused: a cursor, not a list of those refused, so that the
-        // query's size never grows with them.
-        let after = 0
-        let markedAny = false
-        let refusal: JobQueueFailed | undefined
-        while (true) {
-          const candidates = yield* sql`SELECT id, sequence FROM jobs WHERE sequence > ${after} AND ${markable([])}
+                Effect.flatMap(decode(DueRows))
+              )
+              for (const { id } of marked) yield* appendEvent(id, "JobWaiting", null)
+              return marked.length
+            }))
+          // Each group is looked for after the last, whose jobs were marked or
+          // refused: a cursor, not a list of those refused, so that the
+          // query's size never grows with them.
+          let after = 0
+          let markedAny = false
+          let refusal: JobQueueFailed | undefined
+          while (true) {
+            const candidates = yield* sql`SELECT id, sequence FROM jobs WHERE sequence > ${after} AND ${markable([])}
             ORDER BY sequence LIMIT ${marksPerTransaction}`.pipe(
-            Effect.mapError(storageFailed),
-            Effect.flatMap(decode(MarkableRows))
-          )
-          const last = candidates.at(-1)
-          if (last === undefined) break
-          after = last.sequence
-          const group = yield* Effect.result(markGroup(candidates))
-          if (Result.isSuccess(group)) {
-            if (group.success === "stop") break
-            if (group.success > 0) markedAny = true
-            continue
+              Effect.mapError(storageFailed),
+              Effect.flatMap(decode(MarkableRows))
+            )
+            const last = candidates.at(-1)
+            if (last === undefined) break
+            after = last.sequence
+            const group = yield* Effect.result(markGroup(candidates))
+            if (Result.isSuccess(group)) {
+              if (group.success === "stop") break
+              if (group.success > 0) markedAny = true
+              continue
+            }
+            let stop = false
+            for (const candidate of candidates) {
+              const one = yield* Effect.result(markGroup([candidate]))
+              if (Result.isFailure(one)) {
+                refusal = one.failure
+              } else if (one.success === "stop") {
+                stop = true
+                break
+              } else if (one.success > 0) markedAny = true
+            }
+            if (stop) break
           }
-          let stop = false
-          for (const candidate of candidates) {
-            const one = yield* Effect.result(markGroup([candidate]))
-            if (Result.isFailure(one)) {
-              refusal = one.failure
-            } else if (one.success === "stop") {
-              stop = true
-              break
-            } else if (one.success > 0) markedAny = true
+          if (refusal === undefined) marksRefused = false
+          else if (!marksRefused) {
+            marksRefused = true
+            yield* logWarning("The job queue could not tell every job that waits for room that it waits", refusal)
           }
-          if (stop) break
+          return markedAny
         }
-        if (refusal === undefined) marksRefused = false
-        else if (!marksRefused) {
-          marksRefused = true
-          yield* logWarning("The job queue could not tell every job that waits for room that it waits", refusal)
-        }
-        return markedAny
-      })
+      )
 
       // The room, read in the claim's transaction, so that no other Engine on
       // the database claims or submits between the read and the claim: the
@@ -1869,7 +1862,7 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
       // with when it was last refused, so that the next calls end others
       // first, and try a refused one again only a while after its refusal.
       // The moment is this Engine's own, on the monotonic clock (`Monotonic`).
-      const refusedEnds = new Map<string, number>()
+      const refusedEnds = new Map<string, Monotonic.Moment>()
 
       // Ends up to `endsPerCall` items waiting in the queue of jobs that keep
       // no more, each with its kind's error for it: one never started, or one
@@ -1883,7 +1876,7 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
       // the idle loop should look again, on the monotonic clock. `now` and
       // `nowMonotonic` are the claim's readings of the two clocks.
       const endWaitingOfBounded = Effect.fn("JobQueue.endWaitingOfBounded")(
-        function*(now: number, nowMonotonic: number) {
+        function*(now: number, nowMonotonic: Monotonic.Moment) {
           const limit = endsPerCall + refusedEnds.size
           const candidates = yield* sql`SELECT i.job_id, i.position, i.started, j.kind, j.max_stored_bytes
           FROM jobs j JOIN job_items i ON i.job_id = j.id
@@ -1942,9 +1935,9 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
           }
           // The oldest refusal, read one at a time: a call of `Math.min` with
           // every one as an argument would fail for very many.
-          let oldest = Infinity
-          for (const at of refusedEnds.values()) if (at < oldest) oldest = at
-          return { endedAny, ...(oldest === Infinity ? {} : { recheckAt: oldest + recheck }) }
+          let oldest: Monotonic.Moment | undefined
+          for (const at of refusedEnds.values()) if (oldest === undefined || at < oldest) oldest = at
+          return { endedAny, ...(oldest === undefined ? {} : { recheckAt: Monotonic.after(oldest, recheck) }) }
         }
       )
 
@@ -2103,7 +2096,12 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
           // Items held for room look again as an item ends, which tells the
           // loops, or a second later, for room freed elsewhere.
           const recheckAt = noRoom !== undefined || watchRoom
-            ? Math.min(nowMonotonic + Duration.toMillis(recheckRoomEvery), bounded.recheckAt ?? Infinity)
+            ? Monotonic.at(
+              Math.min(
+                Monotonic.after(nowMonotonic, Duration.toMillis(recheckRoomEvery)),
+                bounded.recheckAt ?? Infinity
+              )
+            )
             : bounded.recheckAt
           return {
             _tag: "NoneReady",
@@ -2303,19 +2301,15 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
         // How long until the first of them, each against its own clock, both
         // read now in one step. A lease is a moment on the wall clock, which
         // other Engines set and read, so a step of that clock moves what it
-        // means for every Engine; a hold is measured so too, because the
-        // politeness limits give their holds as moments on the wall clock.
-        // The queue's own times are on the monotonic clock, which no step
-        // moves. Once begun, the sleep is a timer, which no step moves either.
+        // means for every Engine. The Sites' holds, which the politeness
+        // limits give on the monotonic clock, and the queue's own times are
+        // on the monotonic clock, which no step moves. Once begun, the sleep
+        // is a timer, which no step moves either.
         const waitMs = yield* Clock.clockWith((clock) =>
           Effect.sync(() => {
-            const wallNow = clock.currentTimeMillisUnsafe()
-            const monotonicNow = Monotonic.nowOf(clock)
-            let wait = Math.min((next ?? Infinity) - wallNow, (refused.recheckAt ?? Infinity) - monotonicNow)
-            for (const { until, intervalEnds } of refused.kept.values()) {
-              const siteWait = Math.max((until ?? -Infinity) - wallNow, (intervalEnds ?? -Infinity) - monotonicNow)
-              if (siteWait < wait) wait = siteWait
-            }
+            const { now, wallNow } = Monotonic.bothOf(clock)
+            let wait = Math.min((next ?? Infinity) - wallNow, (refused.recheckAt ?? Infinity) - now)
+            for (const until of refused.kept.values()) if (until - now < wait) wait = until - now
             return wait
           })
         )

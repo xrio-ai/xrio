@@ -20,6 +20,7 @@ import {
 } from "./Fetchers.ts"
 import { listen } from "./Servers.ts"
 import { timeScale } from "./TimeScale.ts"
+import { hour, steppingBy } from "./WallClock.ts"
 
 // The Fetcher's tests with a browser of how a Fetch ends a refused page, and
 // the request's wait conditions. What they share with the other Fetcher files
@@ -226,6 +227,27 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           const bodiless = yield* Effect.flip(fetcher.fetch(bodilessRequest))
           assert.strictEqual(bodiless._tag, "Blocked")
           assert.isBelow((yield* Clock.currentTimeMillis) - bodilessStartedAt, 10_000 * timeScale)
+        }))
+
+      it.effect("waits the Retry Rules' whole wait on a refusal though the wall clock steps an hour forward as it begins", () =>
+        Effect.gen(function*() {
+          const { origin } = yield* makeBlockSite
+          const live = yield* Clock.Clock
+          const fetcher = yield* Fetcher.Fetcher
+          // A CAPTCHA drawn over the page, which never goes, so that the first wait runs its `waitMs` out.
+          const overlaid = yield* request({
+            url: `${origin}/captcha-over-the-page`,
+            timeoutMs: 15_000 * timeScale,
+            retryRules: { maxAttempts: 2, waitMs: 3_000 }
+          })
+          const expired = yield* waitsOf((logged) =>
+            Effect.flip(fetcher.fetch(overlaid)).pipe(
+              Effect.provideService(Clock.Clock, steppingBy(live, hour, () => logged.began.length > 0))
+            )
+          )
+          assert.deepInclude(expired.waits[0], { outcome: "expired" })
+          // Its `waitMs`, less what the attempt took between reading the page's time and starting the wait.
+          assert.isAtLeast(Number(expired.waits[0]?.["waitedMs"]), 2_900)
         }))
 
       it.effect("records each wait of the Retry Rules: the Verdict that began it, a drawn CAPTCHA, cleared or expired, and its time", () =>

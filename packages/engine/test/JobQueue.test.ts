@@ -35,8 +35,10 @@ import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
 import { maxPageOutcomeBytes } from "../src/Batcher.ts"
 import * as JobQueue from "../src/JobQueue.ts"
+import * as Monotonic from "../src/Monotonic.ts"
 import * as Politeness from "../src/Politeness.ts"
 import { maxSiteBytes, Site } from "../src/Site.ts"
+import * as Stopwatch from "../src/Stopwatch.ts"
 import * as Storage from "../src/Storage.ts"
 import { capRoomAt, floorFor, roomUnderCap, setRoom } from "./SmallDisk.ts"
 import { hour, steppedBy } from "./WallClock.ts"
@@ -2473,7 +2475,7 @@ describe("JobQueue", () => {
           intervalMs: 0,
           holds: Effect.sync(() => {
             if ((holdReads += 1) === 2) heldSites.add("late.test")
-            return new Map([...heldSites].map((site) => [Site.make(site), Number.POSITIVE_INFINITY]))
+            return new Map([...heldSites].map((site) => [Site.make(site), Monotonic.at(Number.POSITIVE_INFINITY)]))
           })
         }
       })
@@ -2531,7 +2533,9 @@ describe("JobQueue", () => {
         sites: {
           maxInFlight: 16,
           intervalMs: 0,
-          holds: Effect.sync(() => new Map([...heldSites].map((site) => [Site.make(site), Number.POSITIVE_INFINITY])))
+          holds: Effect.sync(() =>
+            new Map([...heldSites].map((site) => [Site.make(site), Monotonic.at(Number.POSITIVE_INFINITY)]))
+          )
         }
       })
       yield* waitUntil(
@@ -2626,7 +2630,7 @@ describe("JobQueue", () => {
         sites: {
           maxInFlight: 16,
           intervalMs: 0,
-          holds: Effect.succeed(new Map([[Site.make("held.test"), Number.POSITIVE_INFINITY]]))
+          holds: Effect.succeed(new Map([[Site.make("held.test"), Monotonic.at(Number.POSITIVE_INFINITY)]]))
         }
       })
       const siteless = storage.sql<{ readonly n: number }>`SELECT COUNT(*) AS n FROM job_items WHERE site IS NULL`
@@ -2658,7 +2662,9 @@ describe("JobQueue", () => {
         sites: {
           maxInFlight: 16,
           intervalMs: 0,
-          holds: Effect.sync(() => new Map([...heldSites].map((site) => [Site.make(site), Number.POSITIVE_INFINITY])))
+          holds: Effect.sync(() =>
+            new Map([...heldSites].map((site) => [Site.make(site), Monotonic.at(Number.POSITIVE_INFINITY)]))
+          )
         }
       }).pipe(Effect.provide(returned.layer))
       // Its events' tags, until one `until` takes.
@@ -2717,7 +2723,9 @@ describe("JobQueue", () => {
         sites: {
           maxInFlight: 16,
           intervalMs: 0,
-          holds: Effect.sync(() => new Map([...heldSites].map((site) => [Site.make(site), Number.POSITIVE_INFINITY])))
+          holds: Effect.sync(() =>
+            new Map([...heldSites].map((site) => [Site.make(site), Monotonic.at(Number.POSITIVE_INFINITY)]))
+          )
         }
       })
       yield* waitUntil(
@@ -2807,7 +2815,7 @@ describe("JobQueue", () => {
         sites: {
           maxInFlight: 16,
           intervalMs: 0,
-          holds: Effect.succeed(new Map([[Site.make("held.test"), Number.POSITIVE_INFINITY]]))
+          holds: Effect.succeed(new Map([[Site.make("held.test"), Monotonic.at(Number.POSITIVE_INFINITY)]]))
         }
       }).pipe(Effect.provide(returned.layer))
       yield* tagsOfSited(queue, first, (tag) => tag === "JobWaiting")
@@ -4240,7 +4248,7 @@ const visitQueue = (options: {
     let holdReads = 0
     const handler = JobQueue.handle(Visit, ({ site, page }) =>
       Effect.scoped(Effect.gen(function*() {
-        const deadline = (yield* Clock.currentTimeMillis) + 20_000
+        const deadline = Monotonic.after(yield* Monotonic.now, 20_000)
         if (page === "late") yield* Effect.sleep("11 seconds")
         const turn = yield* politeness.turn(site, deadline)
         yield* turn.start
@@ -4326,7 +4334,7 @@ describe("JobQueue with its Sites' politeness limits", () => {
         }).pipe(Effect.andThen(page === "2" ? Deferred.succeed(second, undefined) : Effect.void), Effect.as(page)))
       const holds = Effect.sync(() => {
         if (started) wall.step()
-        return new Map<Site, number>()
+        return new Map<Site, Monotonic.Moment>()
       })
       const queue = yield* openQueue(yield* memoryStorage, {
         handlers: [handler],
@@ -4336,6 +4344,38 @@ describe("JobQueue with its Sites' politeness limits", () => {
       yield* queue.submit(Visit, ["shop/1", "shop/2"].map(visitTo))
       // Half a second after the first, not an hour and half a second.
       yield* Deferred.await(second).pipe(Effect.timeout("4 seconds"))
+    }).pipe(Effect.scoped))
+
+  it.live("starts a held Site's item as its hold ends though the wall clock stepped back as the queue read the holds", () =>
+    Effect.gen(function*() {
+      // A 429 holds the Site for a second, in the politeness limits, timed from before it is answered.
+      const politeness = yield* Politeness.make({ maxInFlight: 1, intervalMs: 0 })
+      const held = yield* Stopwatch.start
+      yield* Effect.scoped(Effect.gen(function*() {
+        // A deadline far past the test, on either clock.
+        const turn = yield* politeness.turn(Site.make("shop"), Monotonic.at(Number.MAX_SAFE_INTEGER))
+        yield* turn.start
+        yield* turn.answered({ _tag: "Responded", status: 429, retryAfter: "1" })
+      }))
+      // The live clock, but for its wall time, which steps an hour back as the
+      // queue first reads the holds, after the claim has read both clocks.
+      const wall = steppedBy(yield* Clock.Clock, -hour)
+      const started = yield* Deferred.make<void>()
+      const queue = yield* openQueue(yield* memoryStorage, {
+        handlers: [JobQueue.handle(Visit, (visit) => Effect.as(Deferred.succeed(started, undefined), visit.page))],
+        concurrency: 1,
+        sites: {
+          maxInFlight: 1,
+          intervalMs: 0,
+          holds: Effect.tap(politeness.holds(60_000), () => Effect.sync(wall.step))
+        }
+      }).pipe(Effect.provideService(Clock.Clock, wall.clock))
+      yield* queue.submit(Visit, [visitTo("shop/1")])
+      // As the hold ends, a second on, not an hour and a second on, and not before it: a queue that ignored the
+      // hold would start the item within milliseconds. Not exactly a second, since the hold's start is read
+      // rounded down to the millisecond.
+      yield* Deferred.await(started).pipe(Effect.timeout("4 seconds"))
+      assert.isAtLeast(yield* held, 900)
     }).pipe(Effect.scoped))
 
   it.live("starts an item whose lease ran out though the wall clock stepped past it after the claim looked", () =>
@@ -4356,7 +4396,7 @@ describe("JobQueue with its Sites' politeness limits", () => {
       const wall = steppedBy(yield* Clock.Clock, hour + 1_000)
       const holds = Effect.sync(() => {
         wall.step()
-        return new Map<Site, number>()
+        return new Map<Site, Monotonic.Moment>()
       })
       const queue = yield* openQueue(storage, {
         handlers: [JobQueue.handle(Visit, (visit) => Effect.succeed(visit.page))],

@@ -601,7 +601,7 @@ export const make = Effect.fn("Relay.make")(function*(options: RelayOptions = {}
   // milliseconds on the monotonic clock, so that a step of the wall clock,
   // as from a time sync, neither holds the next line back nor lets it come
   // early.
-  const refusals = new Map<string, { nextLog: number; refused: number }>()
+  const refusals = new Map<string, { nextLog: Monotonic.Moment; refused: number }>()
   const logRefusal = Effect.fn("Relay.logRefusal")(
     function*(
       kind: string,
@@ -618,7 +618,7 @@ export const make = Effect.fn("Relay.make")(function*(options: RelayOptions = {}
       // moment cannot both log.
       const refused = counted.refused
       counted.refused = 0
-      counted.nextLog = now + Duration.toMillis(refusalLogInterval)
+      counted.nextLog = Monotonic.after(now, Duration.toMillis(refusalLogInterval))
       yield* Effect.logWithLevel(level)(message).pipe(Effect.annotateLogs({ ...annotations, refused }))
     }
   )
