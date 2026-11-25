@@ -401,7 +401,9 @@ addEventListener("scroll", () => log("scrolled page " + scrollY))
  * pixels to scroll up; a transformed box with 40 pixels to scroll and a
  * fixed element in it, which it holds; a box drawn only when on screen
  * (`content-visibility: auto`) with 40 pixels to scroll and a fixed
- * element in it, which it holds too; an element whose closed shadow root
+ * element in it, which it holds too, each fixed element wholly in view at
+ * either end of its box, so that the scroll ends with it in view and does
+ * not bring it back; an element whose closed shadow root
  * holds a box with 120 pixels to scroll; a frame of the page's own site
  * drawn at half its size, whose document is a box with 120 pixels to scroll
  * in a page with 200; a frame holding a box with 600 pixels to scroll
@@ -437,9 +439,9 @@ const inputScrollingMore = `<style>body { margin: 0; display: flex; flex-wrap: w
 <div class="box" id="vlr" style="writing-mode: vertical-lr; display: flex; flex-direction: row-reverse">
 <div style="height: 400px; width: 10px; flex: none"></div></div>
 <div class="box" id="transformed" style="transform: translateZ(0)"><div style="height: 140px"></div>
-<div id="pinned" style="position: fixed; top: 0; left: 0; width: 200px; height: 50px"></div></div>
+<div id="pinned" style="position: fixed; top: 40px; left: 0; width: 200px; height: 60px"></div></div>
 <div class="box" id="skipped" style="content-visibility: auto"><div style="height: 140px"></div>
-<div id="pinned-skipped" style="position: fixed; top: 0; left: 0; width: 200px; height: 50px"></div></div>
+<div id="pinned-skipped" style="position: fixed; top: 40px; left: 0; width: 200px; height: 60px"></div></div>
 <div id="closed-host" style="display: block; width: 300px; height: 100px"></div>
 <div id="swapping" style="width: 300px; height: 100px; position: relative"></div>
 <div class="box" id="long"><div style="height: 500px"></div></div>
@@ -612,11 +614,17 @@ addEventListener("wheel", () => {
 }, { passive: false })
 </script>`
 
-/** The document `inputRefreshing` goes to, as tall, telling its parent it has come and of each turn of the wheel. */
+/**
+ * The document `inputRefreshing` goes to, as tall, telling its parent of
+ * each turn of the wheel, and then, in `inputRefreshedCame`, that it has
+ * come. The server sends the last half a second after the rest.
+ */
 const inputRefreshed = `<style>body { margin: 0 }</style><div style="height: 3000px"></div><script>
-parent.log("refreshed")
 addEventListener("wheel", () => parent.log("wheel refreshed"))
 </script>`
+
+/** The end of `inputRefreshed`'s document, which tells its parent the document has come. */
+const inputRefreshedCame = `<script>parent.log("refreshed")</script>`
 
 /**
  * A frame's document in quirks mode whose root and body both scroll, so
@@ -944,8 +952,18 @@ root.innerHTML = '<div style="width: 200px; height: 40px; background: silver"></
       )
     case "/input-refreshing":
       return send(response, 200, inputRefreshing)
-    case "/input-refreshed":
-      return send(response, 200, inputRefreshed)
+    case "/input-refreshed": {
+      // Its content and its listener for the wheel at once, and the line telling the document has come half a
+      // second later, so that the scroll ends before that line on a fast machine as on a slow one.
+      const whole = html(inputRefreshed + inputRefreshedCame)
+      const came = whole.indexOf(inputRefreshedCame)
+      response.writeHead(200, { "content-type": "text/html; charset=utf-8" })
+      response.write(whole.slice(0, came))
+      setTimeout(() => {
+        if (!response.destroyed) response.end(whole.slice(came))
+      }, 500)
+      return
+    }
     case "/input-hiding-frame":
       return send(response, 200, inputHidingFrame)
     case "/input-boxed-object":

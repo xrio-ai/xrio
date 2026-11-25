@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
-import { Effect, Option, Random } from "effect"
+import { Effect, Option, Random, Schedule } from "effect"
 import * as Browser from "../src/Browser.ts"
 import * as BrowserContext from "../src/BrowserContext.ts"
 import * as HitTest from "../src/HitTest.ts"
@@ -78,28 +78,22 @@ const scrolledTo = (page: Page.Page) =>
 /** A hand on `page` that sends its input at once, as a hand does without Humanize. */
 const instant = (page: Page.Page) => Input.makeHand(page, { humanize: false })
 
+/** The first value `read` gives that is `done`, read every 20 milliseconds, within `maxWait`. */
+const polled = <A, E>(read: Effect.Effect<A, E>, done: (value: A) => boolean) =>
+  read.pipe(Effect.repeat({ schedule: Schedule.spaced("20 millis"), until: done }), Effect.timeout(maxWait))
+
 /** The document once no navigation the page asked for is still on its way, within `maxWait`. */
-const settled = (snapshot: Page.CurrentDocument) =>
-  Effect.gen(function*() {
-    while (true) {
-      const current = yield* snapshot()
-      if (!current.navigating) return current
-      yield* Effect.sleep("20 millis")
-    }
-  }).pipe(Effect.timeout(maxWait))
+const settled = (snapshot: Page.CurrentDocument) => polled(snapshot(), (current) => !current.navigating)
 
 /**
  * The document the page arrives at: the first the snapshot reads loaded,
  * with no navigation under way, within `maxWait`.
  */
 const arrival = (snapshot: Page.CurrentDocument) =>
-  Effect.gen(function*() {
-    while (true) {
-      const current = yield* snapshot()
-      if (!current.navigating && current.loaded) return current
-      yield* Effect.sleep("20 millis")
-    }
-  }).pipe(Effect.timeout(maxWait))
+  polled(snapshot(), (current) => !current.navigating && current.loaded)
+
+/** The lines the input page has logged, as `logged` gives them, once they include `line`, within `maxWait`. */
+const untilLogged = (page: Page.Page, line: string) => polled(logged(page), (lines) => lines.includes(line))
 
 layer(NodeServices.layer, { excludeTestServices: true })("Input", (it) => {
   it.effect.skipIf(executablePath === undefined)(
@@ -777,6 +771,13 @@ layer(NodeServices.layer, { excludeTestServices: true })("Input", (it) => {
           })
         const last = (box: string) =>
           logged(page).pipe(Effect.map((lines) => lines.findLast((line) => line.startsWith(`scrolled ${box} `))))
+        // Where a box ends up once the page has drawn two more frames: a scroll a command started, as the one that
+        // brings an element back into view, fires its event with the next frame, after the command has returned, and
+        // before that frame's callbacks; the second frame is margin.
+        const lastDrawn = (box: string) =>
+          world.evaluate("new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))").pipe(
+            Effect.andThen(last(box))
+          )
         // Its content shrinks to 120 pixels of room at the first notch, so the second finds it at its end.
         yield* scroll("#shrinking", 0, 480)
         assert.strictEqual(yield* last("shrinking"), "scrolled shrinking 120 0")
@@ -793,10 +794,10 @@ layer(NodeServices.layer, { excludeTestServices: true })("Input", (it) => {
         assert.strictEqual(yield* last("vlr"), "scrolled vlr -300 0")
         // A fixed element in a transformed box is laid out in it, so the box takes the scroll, and stops at its end.
         yield* scroll("#pinned", 0, 480)
-        assert.strictEqual(yield* last("transformed"), "scrolled transformed 40 0")
+        assert.strictEqual(yield* lastDrawn("transformed"), "scrolled transformed 40 0")
         // So does a box drawn only when on screen, which takes layout containment.
         yield* scroll("#pinned-skipped", 0, 480)
-        assert.strictEqual(yield* last("skipped"), "scrolled skipped 40 0")
+        assert.strictEqual(yield* lastDrawn("skipped"), "scrolled skipped 40 0")
         assert.isUndefined(yield* last("page"))
         assert.deepStrictEqual(yield* scrolledTo(page), { x: 0, y: 0 })
         // A frame drawn at half its size: the box under the pointer in it scrolls to its end, and neither the
@@ -886,9 +887,11 @@ layer(NodeServices.layer, { excludeTestServices: true })("Input", (it) => {
         yield* scroll("#refreshing-frame", 0, 0)
         const refreshingInView = yield* scrolledTo(page)
         yield* scroll("#refreshing-frame", 0, 1_200)
-        const refreshed = yield* logged(page)
-        // It came during the scroll, which it ended short of the ten notches asked.
-        assert.include(refreshed, "refreshed")
+        // The new document came during the scroll, which it ended short of the ten notches asked once the frame
+        // showed it. That can be before the document's last script runs, as here, where the line that logs
+        // "refreshed" is sent half a second after the rest: a scroll does not wait for a frame's new document to
+        // finish loading, so the test does.
+        const refreshed = yield* untilLogged(page, "refreshed")
         assert.isBelow(refreshed.filter((line) => line === "wheel refreshing").length, 10)
         assert.isAtMost(refreshed.filter((line) => line === "wheel refreshed").length, 1)
         assert.deepStrictEqual(yield* scrolledTo(page), refreshingInView)
