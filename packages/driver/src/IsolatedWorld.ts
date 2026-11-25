@@ -73,10 +73,17 @@ export interface IsolatedWorld {
    * node for as long as the world's context lives, so that `callOn` reads no
    * other the node's id, or a selector, would name by then, and names
    * nothing once the context has gone with its document. Each command waits
-   * as `options` say. Fails with `DocumentLeft` when the world's context has
-   * gone with its document, the world then made again by the next call;
-   * with `WorldUnavailable` as `evaluate` does; and with another `CdpError`
-   * when the browser refuses a command, as for a node that has gone.
+   * as `options` say. Should the world's context have gone with a document
+   * the frame has left, the world is made again in the current document and
+   * the node asked for once more there, as `evaluate` runs its code once
+   * more. The browser either answers that the context has gone, or, for a
+   * context of a document it keeps to show again, as on going back, refuses
+   * every node of the current one; a call on the world's global then tells
+   * which. Fails with `DocumentLeft` when the context has gone again, told
+   * either way, or the frame went to another document while it was asked,
+   * the world then made again by the next call; with `WorldUnavailable` as
+   * `evaluate` does; and with another `CdpError` when the browser refuses a
+   * command, as for a node that has gone.
    */
   readonly holdNode: (
     nodeId: DOM.NodeId,
@@ -84,19 +91,20 @@ export interface IsolatedWorld {
   ) => Effect.Effect<HeldNode, DocumentLeft | WorldUnavailable | CdpError, Scope.Scope>
   /**
    * Calls `functionDeclaration` in the world, with `this` the node `held`
-   * holds and `args` its arguments, and returns what it returns, by value:
-   * `None` for `undefined`. The call goes through the world's own global,
-   * with the node as its argument, so that the browser refuses a node of any
-   * other world, and in the node's group, so that whatever it returns or
-   * throws is let go of with the node. A `timeout` bounds the call: on the
-   * monotonic clock, checked before the command goes and once its answer
-   * has come, so that no command goes, and no answer is taken, past it.
+   * holds and `args` its arguments, waits for the promise it returns, if it
+   * returns one, and returns its value, by value: `None` for `undefined`.
+   * The call goes through the world's own global, with the node as its
+   * argument, so that the browser refuses a node of any other world, and in
+   * the node's group, so that whatever it returns or throws is let go of
+   * with the node. A `timeout` bounds the call: on the monotonic clock,
+   * checked before the command goes and once its answer has come, so that
+   * no command goes, and no answer is taken, past it.
    *
-   * Fails with `EvaluationError` when the function throws; with
-   * `DocumentLeft` when the world's context has gone with its document, the
-   * world then made again by the next hold; with `CdpTimeout` past
-   * `timeout`, whatever the answer was; and with another `CdpError` when the
-   * browser refuses the command.
+   * Fails with `EvaluationError` when the function throws or its promise
+   * rejects; with `DocumentLeft` when the world's context has gone with its
+   * document, the world then made again by the next hold; with `CdpTimeout`
+   * past `timeout`, whatever the answer was; and with another `CdpError`
+   * when the browser refuses the command.
    */
   readonly callOn: (
     held: HeldNode,
@@ -868,21 +876,53 @@ export const make = Effect.fn("IsolatedWorld.make")(function*(page: Page, option
         Effect.ignore(page.send("Runtime.releaseObjectGroup", { objectGroup }, { timeout: closingTimeout }))
       )
     )
-    const made = yield* ensure(undefined, holdOptions)
-    const { object } = yield* page.send(
-      "DOM.resolveNode",
-      { nodeId, executionContextId: made.contextId, objectGroup },
-      holdOptions
-    ).pipe(
-      // The world's context gone with its document: the world is let go of, so that the next call makes it again in
-      // the document then, and this one fails, as the node the id named went with that document.
-      Effect.catchIf(
-        (error) => error._tag === "CdpProtocolError" && (isContextGone(error) || isDocumentGone(error)),
-        () =>
-          Ref.update(handles, (handle) => Option.contains(handle, made) ? Option.none() : handle).pipe(
-            Effect.andThen(Effect.fail(new DocumentLeft({ frameId })))
-          )
+    type Made = Effect.Success<ReturnType<typeof ensure>>
+    const resolveIn = (made: Made) =>
+      page.send("DOM.resolveNode", { nodeId, executionContextId: made.contextId, objectGroup }, holdOptions).pipe(
+        Effect.map(({ object }) => ({ object, made }))
       )
+    const forget = (made: Made) =>
+      Ref.update(handles, (handle) => Option.contains(handle, made) ? Option.none() : handle)
+    // The world let go of, so that the next call makes it again in the document then, and this hold failed.
+    const left = (made: Made) => forget(made).pipe(Effect.andThen(Effect.fail(new DocumentLeft({ frameId }))))
+    // Whether a refusal leaves the world's context gone. The browser either answers so, or, for a context of a
+    // document it keeps to show again, refuses every node of the current one; a call on the world's global, asking
+    // nothing, then tells which. Should the page go to another document as the call is answered, that answer is passed
+    // on, so that the world is let go of and the hold fails as `DocumentLeft`, as for the same answer to the node's own
+    // request.
+    const contextGoneWith = (made: Made, refused: CdpError) =>
+      isContextGone(refused)
+        ? Effect.succeed(true)
+        : page.send("Runtime.callFunctionOn", {
+          objectId: made.global,
+          functionDeclaration: "function () {}",
+          silent: true
+        }, holdOptions).pipe(
+          Effect.as(false),
+          Effect.catchIf(isContextGone, () => Effect.succeed(true)),
+          Effect.catchIf((error) => !isDocumentGone(error), () => Effect.succeed(false))
+        )
+    const refusal = (error: CdpError) => error._tag === "CdpProtocolError" && !isDocumentGone(error)
+    const first = yield* ensure(undefined, holdOptions)
+    const { object, made } = yield* resolveIn(first).pipe(
+      // The world's context gone: the world is made again in the frame's current document, and the node asked for
+      // there once more. A refusal that leaves the context found stands, as for a node that has gone.
+      Effect.catchIf(refusal, (refused) =>
+        Effect.gen(function*() {
+          if (!(yield* contextGoneWith(first, refused))) return yield* Effect.fail(refused)
+          yield* forget(first)
+          const again = yield* ensure(undefined, holdOptions)
+          // Gone again, however the browser tells it, or the page went to another document meanwhile: this hold fails.
+          return yield* resolveIn(again).pipe(
+            Effect.catchIf(refusal, (refusedAgain) =>
+              Effect.flatMap(
+                contextGoneWith(again, refusedAgain),
+                (gone): Effect.Effect<never, DocumentLeft | CdpError> => gone ? left(again) : Effect.fail(refusedAgain)
+              )),
+            Effect.catchIf(isDocumentGone, () => left(again))
+          )
+        })),
+      Effect.catchIf(isDocumentGone, () => left(first))
     )
     if (object.objectId === undefined) return yield* new DocumentLeft({ frameId })
     const held: HeldNode = { objectId: object.objectId, global: made.global, objectGroup }
@@ -911,6 +951,7 @@ export const make = Effect.fn("IsolatedWorld.make")(function*(page: Page, option
       functionDeclaration: `function (node, ...args) { return (${functionDeclaration}).apply(node, args) }`,
       arguments: [{ objectId: held.objectId }, ...args.map((value) => ({ value }))],
       returnByValue: true,
+      awaitPromise: true,
       objectGroup: held.objectGroup,
       silent: true
     }, timeout === undefined ? {} : { timeout: Number.isFinite(timeoutMs) ? timeout : Duration.infinity }).pipe(

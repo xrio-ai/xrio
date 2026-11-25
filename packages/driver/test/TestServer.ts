@@ -402,8 +402,8 @@ addEventListener("scroll", () => log("scrolled page " + scrollY))
  * fixed element in it, which it holds; a box drawn only when on screen
  * (`content-visibility: auto`) with 40 pixels to scroll and a fixed
  * element in it, which it holds too, each fixed element wholly in view at
- * either end of its box, so that the scroll ends with it in view and does
- * not bring it back; an element whose closed shadow root
+ * either end of its box, so that the scroll's box is the only one that
+ * moves and nothing is brought back; an element whose closed shadow root
  * holds a box with 120 pixels to scroll; a frame of the page's own site
  * drawn at half its size, whose document is a box with 120 pixels to scroll
  * in a page with 200; a frame holding a box with 600 pixels to scroll
@@ -949,6 +949,43 @@ root.innerHTML = '<div style="width: 200px; height: 40px; background: silver"></
         response,
         200,
         `<style>body { margin: 0 }</style><p id="target" style="margin: 20px 0 0; height: 16px">Target</p><div style="height: 5000px"></div>`
+      )
+    case "/input-taller-than-view":
+      // An element 1,200 pixels tall, taller than the viewport, at the top of a page 5,000 tall.
+      return send(
+        response,
+        200,
+        `<style>body { margin: 0 }</style><div id="tall" style="height: 1200px"></div><div style="height: 3800px"></div>`
+      )
+    case "/input-turned":
+      // A square 100 wide turned 45 degrees, its center 45 left of the page and 300 down, at the top of a page 5,000
+      // tall: once the page has scrolled 345, its center is 45 above and 45 left of the viewport's corner, so that
+      // none of the square is in view, though the upright box around it reaches about 25 pixels into view each way.
+      return send(
+        response,
+        200,
+        `<style>body { margin: 0 }</style><div id="turned" style="position: absolute; left: -95px; top: 250px; width: 100px; height: 100px; transform: rotate(45deg); background: gray"></div><div style="height: 5000px"></div>`
+      )
+    case "/input-boxed":
+      // Two boxes 300 by 100 that scroll, each holding an element 20 below its top, above 500 pixels: one 60 tall, the
+      // other 20.
+      return send(
+        response,
+        200,
+        `<style>body { margin: 0 } .box { width: 300px; height: 100px; overflow: auto } .box > div { margin-top: 20px }</style><div class="box" id="partly-box"><div id="partly" style="height: 60px"></div><div style="height: 500px"></div></div><div class="box" id="short-box"><div id="short" style="height: 20px"></div><div style="height: 500px"></div></div>`
+      )
+    case "/input-framed-tall":
+      // A frame of the page's own site 300 tall, whose document holds an element 600 tall at its top.
+      return send(
+        response,
+        200,
+        `<style>body { margin: 0 }</style><iframe id="framed-tall" src="/input-framed-tall-inner" style="width: 400px; height: 300px; border: 0"></iframe>`
+      )
+    case "/input-framed-tall-inner":
+      return send(
+        response,
+        200,
+        `<style>body { margin: 0 }</style><div id="tall" style="height: 600px"></div><div style="height: 3000px"></div>`
       )
     case "/input-refreshing":
       return send(response, 200, inputRefreshing)

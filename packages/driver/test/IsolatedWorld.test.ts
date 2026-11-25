@@ -65,6 +65,8 @@ interface Behavior {
   readonly resolved?: (contextId: number) => Answer
   /** The answer to `callOn`'s call on a world's global object, or none: by default, the value `"called"`. */
   readonly calledOnNode?: (global: string) => Answer | undefined
+  /** The answer to a hold's check, asking nothing, of a world's global object: by default, found. */
+  readonly checked?: (global: string) => Answer
 }
 
 /** The parameters of `callOn`'s call among `sent`, failing the test without one. */
@@ -119,6 +121,9 @@ const setUp = (behavior: Behavior = {}, options: IsolatedWorld.IsolatedWorldOpti
             return behavior.calledOnNode === undefined ? valued("called") : behavior.calledOnNode(objectId)
           }
           if (runsCallersCode(command)) return behavior.ran === undefined ? json(42) : behavior.ran(objectId)
+          if (params["functionDeclaration"] === "function () {}") {
+            return behavior.checked?.(objectId) ?? remote({ type: "undefined" })
+          }
           if (callsWriter(command)) return "described" in behavior ? behavior.described : valued("{}")
           // The world's own setup on its global object: its console, then its writer.
           if (String(params["functionDeclaration"]).includes("asText")) {
@@ -341,30 +346,162 @@ describe("IsolatedWorld", () => {
       // On the world's own global, so that the browser refuses a node of any other world.
       assert.strictEqual(call["objectId"], "G1")
       assert.deepStrictEqual(call["arguments"], [{ objectId: "N1" }, { value: 7 }])
+      // Its value once a promise it returns has settled, as the scroll's read of its element needs.
+      assert.strictEqual(call["awaitPromise"], true)
       // Whatever it returns or throws held in the node's own group, released with it as the holding scope closes.
       assert.strictEqual(call["objectGroup"], resolve["objectGroup"])
       yield* Effect.yieldNow.pipe(Effect.repeat({ times: 50 }))
       assert.strictEqual(firstOf(sent, "Runtime.releaseObjectGroup")["objectGroup"], resolve["objectGroup"])
     }))
 
-  it.effect("fails a hold whose world's context has gone with its document, and makes the world again for the next", () =>
+  it.effect("makes the world again for a hold whose world's context has gone, and asks for the node there", () =>
     Effect.gen(function*() {
       const { world, sent } = yield* setUp({
         resolved: (contextId) =>
           contextId === 1 ? contextGone : { result: { object: { type: "object", objectId: `N${contextId}` } } }
       })
       yield* world.evaluate("1")
-      // The node the id named went with the document: this hold fails, and resolves nothing in another world.
+      // The world's context went with an earlier document; the node the id names is the current document's.
+      const value = yield* Effect.scoped(Effect.gen(function*() {
+        return yield* world.callOn(yield* world.holdNode(5), "function () { return 1 }", [])
+      }))
+      assert.deepStrictEqual(value, Option.some("called"))
+      assert.deepStrictEqual(
+        sent.filter((command) => command.method === "DOM.resolveNode").map((command) =>
+          paramsOf(command)["executionContextId"]
+        ),
+        [1, 2]
+      )
+      assert.strictEqual(creations(sent), 2)
+      assert.strictEqual(callOnNodeOf(sent)["objectId"], "G2")
+    }))
+
+  it.effect("fails a hold whose world's context has gone again, and makes the world again for the next", () =>
+    Effect.gen(function*() {
+      const gone = { now: true }
+      const { world, sent } = yield* setUp({
+        resolved: (contextId) =>
+          gone.now ? contextGone : { result: { object: { type: "object", objectId: `N${contextId}` } } }
+      })
+      yield* world.evaluate("1")
       const first = yield* Effect.flip(Effect.scoped(world.holdNode(5)))
       assert.strictEqual(first._tag, "DocumentLeft")
-      assert.strictEqual(sent.filter((command) => command.method === "DOM.resolveNode").length, 1)
-      // The next hold, of a node of the document now, makes the world again there.
+      assert.strictEqual(sent.filter((command) => command.method === "DOM.resolveNode").length, 2)
+      // The next hold, once the document has settled, makes the world again there.
+      gone.now = false
       const value = yield* Effect.scoped(Effect.gen(function*() {
         return yield* world.callOn(yield* world.holdNode(6), "function () { return 1 }", [])
       }))
       assert.deepStrictEqual(value, Option.some("called"))
+      assert.strictEqual(creations(sent), 3)
+      assert.strictEqual(callOnNodeOf(sent)["objectId"], "G3")
+    }))
+
+  it.effect("makes the world again when the browser refuses the node and the world's global is gone, as a kept document's context", () =>
+    Effect.gen(function*() {
+      const { world, sent } = yield* setUp({
+        resolved: (contextId) =>
+          contextId === 1
+            ? { error: { code: -32000, message: "Node with given id does not belong to the document" } }
+            : { result: { object: { type: "object", objectId: `N${contextId}` } } },
+        checked: (global) => global === "G1" ? contextGone : remote({ type: "undefined" })
+      })
+      yield* world.evaluate("1")
+      const value = yield* Effect.scoped(Effect.gen(function*() {
+        return yield* world.callOn(yield* world.holdNode(5), "function () { return 1 }", [])
+      }))
+      assert.deepStrictEqual(value, Option.some("called"))
       assert.strictEqual(creations(sent), 2)
       assert.strictEqual(callOnNodeOf(sent)["objectId"], "G2")
+    }))
+
+  it.effect("fails a hold whose node the browser refuses twice with both worlds' contexts gone, and lets the second go", () =>
+    Effect.gen(function*() {
+      const kept = { now: true }
+      const { world, sent } = yield* setUp({
+        resolved: (contextId) =>
+          kept.now
+            ? { error: { code: -32000, message: "No node with given id found" } }
+            : { result: { object: { type: "object", objectId: `N${contextId}` } } },
+        checked: () => kept.now ? contextGone : remote({ type: "undefined" })
+      })
+      yield* world.evaluate("1")
+      // Each world's context of a document the browser kept, as after two navigations in a row.
+      const first = yield* Effect.flip(Effect.scoped(world.holdNode(5)))
+      assert.strictEqual(first._tag, "DocumentLeft")
+      assert.strictEqual(creations(sent), 2)
+      // The second world is let go of too, so that the next hold makes a third, and not the stale second, again.
+      kept.now = false
+      const value = yield* Effect.scoped(Effect.gen(function*() {
+        return yield* world.callOn(yield* world.holdNode(6), "function () { return 1 }", [])
+      }))
+      assert.deepStrictEqual(value, Option.some("called"))
+      assert.strictEqual(creations(sent), 3)
+      assert.strictEqual(callOnNodeOf(sent)["objectId"], "G3")
+    }))
+
+  it.effect("fails a hold, and lets each world go, when the page leaves its document as the world's global is checked", () =>
+    Effect.gen(function*() {
+      const leaving = { now: true }
+      const { world, sent } = yield* setUp({
+        resolved: (contextId) =>
+          leaving.now
+            ? { error: { code: -32000, message: "No node with given id found" } }
+            : { result: { object: { type: "object", objectId: `N${contextId}` } } },
+        // The first world's context found gone; the second's check answered as the page goes to another document.
+        checked: (global) =>
+          !leaving.now
+            ? remote({ type: "undefined" })
+            : global === "G1"
+            ? contextGone
+            : { error: { code: -32000, message: "Inspected target navigated or closed" } }
+      })
+      yield* world.evaluate("1")
+      const first = yield* Effect.flip(Effect.scoped(world.holdNode(5)))
+      assert.strictEqual(first._tag, "DocumentLeft")
+      assert.strictEqual(creations(sent), 2)
+      // The second world let go of too: the next hold makes a third.
+      leaving.now = false
+      yield* Effect.scoped(world.holdNode(6))
+      assert.strictEqual(creations(sent), 3)
+    }))
+
+  it.effect("fails a hold, and lets its world go, when the page leaves its document as the first world's global is checked", () =>
+    Effect.gen(function*() {
+      const leaving = { now: true }
+      const { world, sent } = yield* setUp({
+        resolved: (contextId) =>
+          leaving.now
+            ? { error: { code: -32000, message: "No node with given id found" } }
+            : { result: { object: { type: "object", objectId: `N${contextId}` } } },
+        checked: () =>
+          leaving.now
+            ? { error: { code: -32000, message: "Inspected target navigated or closed" } }
+            : remote({ type: "undefined" })
+      })
+      yield* world.evaluate("1")
+      const first = yield* Effect.flip(Effect.scoped(world.holdNode(5)))
+      assert.strictEqual(first._tag, "DocumentLeft")
+      // No world made again during the hold, and the first let go of: the next hold makes a second.
+      assert.strictEqual(creations(sent), 1)
+      leaving.now = false
+      yield* Effect.scoped(world.holdNode(6))
+      assert.strictEqual(creations(sent), 2)
+    }))
+
+  it.effect("keeps the browser's refusal of a node while the world's global is found, as for a node that has gone", () =>
+    Effect.gen(function*() {
+      const { world, sent } = yield* setUp({
+        resolved: () => ({ error: { code: -32000, message: "No node with given id found" } })
+      })
+      yield* world.evaluate("1")
+      const failure = yield* Effect.flip(Effect.scoped(world.holdNode(5)))
+      assert.deepStrictEqual(
+        [failure._tag, "message" in failure ? failure.message : ""],
+        ["CdpProtocolError", "No node with given id found"]
+      )
+      assert.strictEqual(sent.filter((command) => command.method === "DOM.resolveNode").length, 1)
+      assert.strictEqual(creations(sent), 1)
     }))
 
   it.effect("lets go of a world whose context a call found gone, so that the next hold makes it again", () =>

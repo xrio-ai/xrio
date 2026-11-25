@@ -32,7 +32,9 @@ const framesOf = (element: ElementSelector): ReadonlyArray<string> =>
  * as long as it takes. The browser answers an input event once the page has
  * handled it, and a command that reads the page waits while the page runs a
  * long task, or while a navigation is under way, any of which can take longer
- * than a command's usual 30 seconds. So the caller bounds them.
+ * than a command's usual 30 seconds. So the caller bounds them. The one
+ * exception among the commands the action waits for is a scroll's read of
+ * whether its element is in view, which `shownTimeout` bounds.
  */
 const untilHandled = { timeout: Duration.infinity }
 
@@ -507,10 +509,16 @@ const aimOnce = Effect.fn("Input.aimOnce")(function*(page: Page.Page, element: E
  * document, in another renderer included, as a backend id might not. Both
  * read again together, up to twice, should a navigation replace the
  * document, or a read of it end the node's id, between two commands. The
- * reference is made in `objectGroup`, which `releaseAimed` lets go of.
+ * reference is made in `objectGroup`, which `releaseAimed` lets go of. The
+ * node is also held in `world`, the scroll's, as `IsolatedWorld.holdNode`
+ * holds it, until the calling scope closes, for the read of whether the
+ * wheel leaves it in view, `ScrollWatch.shown`; read in the same retry, by
+ * the aim's own node id, and not held when the world cannot be reached, as
+ * `unreadAsNone` says. Any other refusal of the hold, as for an id a read of
+ * the document ended, reads both again, as for the reference.
  */
 const aimScroll = Effect.fn("Input.aimScroll")(
-  function*(hand: Hand, element: ElementSelector, objectGroup: string) {
+  function*(hand: Hand, world: IsolatedWorld.IsolatedWorld, element: ElementSelector, objectGroup: string) {
     const { page } = hand
     const scope = yield* Effect.scope
     return yield* Page.onCurrentDocument(Effect.gen(function*() {
@@ -518,8 +526,48 @@ const aimScroll = Effect.fn("Input.aimScroll")(
       const { object } = yield* page.send("DOM.resolveNode", { nodeId: read.nodeId, objectGroup }, untilHandled)
       // Held in the hand's world for the landing's hit tests, as `holdAimed` says.
       const aim = yield* holdAimed(hand, element, read, scope)
-      return { aim, element, objectId: object.objectId }
+      // A hold the world cannot make, as `unreadAsNone` says, is none; a refusal, as for an id a read of the document
+      // ended, aims again.
+      const shownNode = yield* world.holdNode(read.nodeId, untilHandled).pipe(
+        Effect.map(Option.some),
+        unreadAsNone,
+        Scope.provide(scope)
+      )
+      return { aim, element, objectId: object.objectId, shownNode }
     }))
+  }
+)
+
+const decodeShown: (input: unknown) => Option.Option<ScrollWatch.Shown> = Schema.decodeUnknownOption(
+  Schema.Literals(["some", "none", "unseen"])
+)
+
+/**
+ * The longest the read of whether a scroll's element is in view may take, on
+ * the driver's clock: the world's own half a second for the page's next frame,
+ * and as long again for the answer, so that a renderer too busy to run the
+ * world's timer leaves the scroll done, with nothing brought back, rather than
+ * holding it to its caller's bound.
+ */
+const shownTimeout = "1 second"
+
+/**
+ * Whether the wheel has left none of the element `shownNode` holds in view, as
+ * the world's read, `ScrollWatch.shown`, finds it once the wheel has
+ * stopped. False when that cannot be told: for a node not held, a read that
+ * cannot be made, as `unreadAsNone` says, a page that drew no frame, and a
+ * read that takes longer than `shownTimeout`. Fails with `EvaluationError`
+ * should the world's code fail.
+ */
+const leftOutOfView = Effect.fn("Input.leftOutOfView")(
+  function*(world: IsolatedWorld.IsolatedWorld, shownNode: Option.Option<IsolatedWorld.HeldNode>) {
+    if (Option.isNone(shownNode)) return false
+    const answer = yield* world.callOn(shownNode.value, ScrollWatch.shown, [], { timeout: shownTimeout }).pipe(
+      Effect.map(Option.flatMap(decodeShown)),
+      unreadAsNone,
+      Effect.catchTag("CdpTimeout", () => Effect.succeedNone)
+    )
+    return Option.contains(answer, "none")
   }
 )
 
@@ -1386,10 +1434,11 @@ const goneMessages: ReadonlySet<string> = new Set([
  * browser answered that the frame or context it named has gone. Any other
  * failure still fails it, the world's code failing included.
  */
-const unreadAsNone = <A, E extends { readonly _tag: string }>(
+const unreadAsNone = <A, E extends { readonly _tag: string }, R>(
   read: Effect.Effect<
     Option.Option<A>,
-    E | IsolatedWorld.DocumentLeft | IsolatedWorld.WorldUnavailable | CdpError
+    E | IsolatedWorld.DocumentLeft | IsolatedWorld.WorldUnavailable | CdpError,
+    R
   >
 ) =>
   read.pipe(
@@ -1448,11 +1497,20 @@ const notchPauses = Effect.fn("Input.notchPauses")(function*(count: number) {
  * as to a target a third of its shorter side across, and the wheel turns
  * whole notches, the nearest number to the distance, at least one, in turns
  * of the finger through both axes' notches, as `notchPauses` says, so that
- * the wheel pauses as it goes from one axis to the other. A scroll over
- * `over` ends with it in view: should the wheel have taken it out of view,
- * it is scrolled back into view as for a click, which changes nothing when
- * it is in view, unless it has gone, as it has with a document the page has
- * left since.
+ * the wheel pauses as it goes from one axis to the other. A scroll over an
+ * element scrolls nothing back while any part of the element is in view,
+ * within the viewport and each box and frame that clips it; should the
+ * wheel have left none of it in view, it is brought back into view, as for
+ * a click, unless it has gone with its document, been taken out of the
+ * document, or renders no box. Where it cannot be told whether any of the
+ * element is in view, as when the page draws no frame within half a second
+ * once the wheel has stopped or does not answer within a second, nothing is
+ * brought back. An element drawn turned is measured by the upright box
+ * around it, which can reach into view where the element does not. The
+ * world reads it, as `ScrollWatch.shown` says, on the node it holds from the
+ * aim, as `aimScroll` says, within `shownTimeout`; a node it could not hold,
+ * or a read that cannot be made, as with a document the page has left
+ * since, brings nothing back either.
  *
  * A device's notches within a turn of the wheel keep to the box the first
  * took, so that a box at its end stops the scroll. Each of these notches is
@@ -1460,9 +1518,9 @@ const notchPauses = Effect.fn("Input.notchPauses")(function*(count: number) {
  * under the pointer then. So `world`, the driver's world in the page's main
  * frame, watches where the boxes it can see have scrolled to, and after each
  * notch, once the page's next frame has its scroll, which moved, as
- * `scrollGoesOn` says: the wheel keeps to the box the first notch moved, and
- * stops at that box's end, without the notch that would go past it, or
- * when another box moves. One notch can so reach another box before the
+ * `ScrollWatch.goesOn` says: the wheel keeps to the box the first notch
+ * moved, and stops at that box's end, without the notch that would go past
+ * it, or when another box moves. One notch can so reach another box before the
  * wheel stops: one the page put under the pointer, or the box around one
  * whose end the world cannot see, as in a frame of another site or a closed
  * shadow root. Where no box moves, the wheel turns as asked, for a page that
@@ -1477,7 +1535,8 @@ const notchPauses = Effect.fn("Input.notchPauses")(function*(count: number) {
  * sends the page no event, so that what is read next is where the scroll
  * ended. Measured on Chrome 156, a read right after the last notch's answer
  * found the scroll ended 0 times in 20, and one after the page's next frame
- * 20 times in 20. Its commands wait as long as the page takes, and its
+ * 20 times in 20. Its commands wait as long as the page takes, but for the
+ * read of whether its element is in view, as `shownTimeout` says, and its
  * caller bounds them, as it bounds a click and typing. Fails as `click` does
  * for `over`, and with `InputStuck` as it does. `dispatching` runs once,
  * just before the first notch goes to the page, as `click`'s runs before its
@@ -1505,7 +1564,7 @@ export const scroll = Effect.fn("Input.scroll")(
     // The references to the element, let go of however the scroll ends, as soon as one can have been asked for.
     const objectGroup = `_${randomBytes(8).toString("hex")}`
     yield* Effect.gen(function*() {
-      yield* scrollAimed(hand, world, options, yield* aimScroll(hand, over, objectGroup), dispatching)
+      yield* scrollAimed(hand, world, options, yield* aimScroll(hand, world, over, objectGroup), dispatching)
     }).pipe(Effect.scoped, Effect.ensuring(releaseAimed(page, objectGroup)))
   }
 )
@@ -1604,10 +1663,11 @@ const scrollAimed = Effect.fn("Input.scrollAimed")(
         }
       }
     })
-    // A scroll over an element ends with that element in view, brought back as for a click should the wheel have
-    // taken it out of view: the very node it aimed at, by its reference, not another the selector matches now. A
-    // node of a document the page has left, one taken out of its document, and one with no box are left.
-    if (aimed?.objectId !== undefined) {
+    // A scroll over an element scrolls nothing back while any part of the element is in view; one the wheel left none
+    // of in view is brought back as for a click: the very node it aimed at, by its reference, not another the
+    // selector matches now. A node of a document the page has left, one taken out of its document, and one with no
+    // box are left.
+    if (aimed?.objectId !== undefined && (yield* leftOutOfView(world, aimed.shownNode))) {
       yield* page.send("DOM.scrollIntoViewIfNeeded", { objectId: aimed.objectId }, untilHandled).pipe(
         Effect.catchIf(
           (error) => error._tag === "CdpProtocolError" && nodeGoneMessages.has(error.message),

@@ -127,7 +127,79 @@ layer(NodeServices.layer, { excludeTestServices: true })("Input", (it) => {
   )
 
   it.effect.skipIf(executablePath === undefined)(
-    "ends a scroll over an element with the element in view, should the wheel have taken it out of view",
+    "leaves the page where the wheel put it while any part of the element it scrolled over is in view, with Humanize and without",
+    () =>
+      Effect.gen(function*() {
+        const server = yield* makeTestServer
+        const page = yield* openPage
+        // Where each scroll left its box, all read before any is compared, so that one that fails names every other
+        // that does.
+        const left: Array<readonly [string, unknown]> = []
+        for (const humanize of [false, true]) {
+          const world = yield* IsolatedWorld.make(page)
+          const hand = humanize ? yield* Input.makeHand(page, { humanize, world }) : yield* instant(page)
+          // Whole notches, which a Humanized wheel turns as asked.
+          const scroll = (selector: string, y: number, notch: number, frame?: string) =>
+            Input.scroll(hand, world, {
+              x: Input.ScrollDistance.make(0),
+              y: Input.ScrollDistance.make(y),
+              notch: Input.WheelNotch.make(notch),
+              over: frame === undefined ? { selector } : { selector, frame }
+            })
+          const read = (expression: string) => world.evaluate(expression).pipe(Effect.map(Option.getOrUndefined))
+          const how = humanize ? "with Humanize" : "without Humanize"
+          // An element taller than the viewport, 600 of whose 1,200 pixels the wheel leaves in view at the top.
+          yield* Page.navigate(page, `${server.origin}/input-taller-than-view`, { maxWait })
+          yield* scroll("#tall", 600, 100)
+          left.push([`taller than the viewport, ${how}`, (yield* scrolledTo(page)).y])
+          // In a box, an element 60 tall, 40 of which the wheel leaves in view.
+          yield* Page.navigate(page, `${server.origin}/input-boxed`, { maxWait })
+          yield* scroll("#partly", 40, 40)
+          left.push([`partly in a box, ${how}`, yield* read(`document.getElementById("partly-box").scrollTop`)])
+          // In a frame 300 tall, an element 600 tall, 200 of which the wheel leaves in view.
+          yield* Page.navigate(page, `${server.origin}/input-framed-tall`, { maxWait })
+          yield* scroll("#tall", 400, 100, "#framed-tall")
+          left.push([
+            `in a frame, ${how}`,
+            yield* read(`document.getElementById("framed-tall").contentWindow.scrollY`)
+          ])
+        }
+        assert.deepStrictEqual(left, [
+          ["taller than the viewport, without Humanize", 600],
+          ["partly in a box, without Humanize", 40],
+          ["in a frame, without Humanize", 400],
+          ["taller than the viewport, with Humanize", 600],
+          ["partly in a box, with Humanize", 40],
+          ["in a frame, with Humanize", 400]
+        ])
+      })
+  )
+
+  it.effect.skipIf(executablePath === undefined)(
+    "brings back no turned element the wheel left out of view while the upright box around it reaches into view, a stated limit",
+    () =>
+      Effect.gen(function*() {
+        const server = yield* makeTestServer
+        const page = yield* openPage
+        yield* Page.navigate(page, `${server.origin}/input-turned`, { maxWait })
+        const world = yield* IsolatedWorld.make(page)
+        yield* Input.scroll(yield* instant(page), world, {
+          x: Input.ScrollDistance.make(0),
+          y: Input.ScrollDistance.make(345),
+          notch: Input.WheelNotch.make(115),
+          over: { selector: "#turned" }
+        })
+        // None of the square shows: the corner of the view, nearest its center, is outside it.
+        assert.deepStrictEqual(
+          yield* world.evaluate(`document.elementFromPoint(0, 0) === document.getElementById("turned")`),
+          Option.some(false)
+        )
+        assert.deepStrictEqual(yield* scrolledTo(page), { x: 0, y: 345 })
+      })
+  )
+
+  it.effect.skipIf(executablePath === undefined)(
+    "brings the element it scrolled over back into view when the wheel left none of it in view",
     () =>
       Effect.gen(function*() {
         const server = yield* makeTestServer
@@ -142,6 +214,20 @@ layer(NodeServices.layer, { excludeTestServices: true })("Input", (it) => {
           over: { selector: "#target" }
         })
         assert.deepStrictEqual(yield* scrolledTo(page), { x: 0, y: 0 })
+        // A box the wheel scrolls past its element, the box itself still in view: what the box clips is not in view,
+        // so the element is brought back.
+        yield* Page.navigate(page, `${server.origin}/input-boxed`, { maxWait })
+        const world = yield* IsolatedWorld.make(page)
+        yield* Input.scroll(yield* instant(page), world, {
+          x: Input.ScrollDistance.make(0),
+          y: Input.ScrollDistance.make(200),
+          notch: Input.WheelNotch.make(100),
+          over: { selector: "#short" }
+        })
+        assert.deepStrictEqual(
+          yield* world.evaluate(`document.getElementById("short-box").scrollTop`),
+          Option.some(0)
+        )
         // An element that takes itself out of the document as the wheel turns is left gone, and the scroll succeeds.
         yield* Page.navigate(page, `${server.origin}/input-out-of-view-gone`, { maxWait })
         yield* Input.scroll(yield* instant(page), yield* IsolatedWorld.make(page), {

@@ -382,6 +382,11 @@ interface FakePageOptions {
   readonly nodes?: ReadonlyArray<number>
   /** What each read of a scroll's watch answers after the first, by its place: by default `go`. */
   readonly answer?: (read: number) => "go" | "stop" | "unseen" | "lost"
+  /**
+   * What the world's read of whether a scroll's element is in view answers once the wheel has stopped, `gone` for
+   * the world's context gone with its document: by default `some`, as for the element, wholly in the viewport.
+   */
+  readonly shown?: "some" | "none" | "unseen" | "gone"
   /** How long the page holds its answer to the first key's press, in milliseconds: by default it answers at once. */
   readonly slowKeyMs?: number
   /** Until when the page holds its answer to the first key's press: by default it answers at once. */
@@ -411,6 +416,8 @@ interface FakePageOptions {
   readonly scale?: number
   /** The commands the page refuses, as the browser refuses a command it cannot carry out. */
   readonly refused?: (method: string, params: Record<string, unknown>) => boolean
+  /** The message of each refusal of `refused`: by default `Refused by the test`. */
+  readonly refusal?: string
   /** The first command, by what it asks, that the page refuses once it has received it and `when` has ended. */
   readonly refusedLater?: {
     readonly which: (method: string, params: Record<string, unknown>) => boolean
@@ -509,7 +516,7 @@ const onFakePage = (
         return { error: { code: -32000, message: "Refused by the test" } }
       }
       if (options.refused?.(command.method, params) === true) {
-        return { error: { code: -32000, message: "Refused by the test" } }
+        return { error: { code: -32000, message: options.refusal ?? "Refused by the test" } }
       }
       switch (command.method) {
         case "DOM.getDocument":
@@ -563,7 +570,8 @@ const onFakePage = (
           return { result: { result: { type: "object", objectId: "G1" } } }
         case "Runtime.callFunctionOn": {
           // The world's own setup, its console and then its runner; then each read: a landing's hit test, as `hit`
-          // answers, or the watch, then `answer`'s.
+          // answers, the read of whether a scroll's element is in view, as `shown` answers, or the watch, then
+          // `answer`'s; and a hold's check of the world's global after a refusal, answered below as found.
           const declaration = String(params["functionDeclaration"])
           if (declaration.includes("return \"unread\"")) {
             // The node, by its handle, and then the point's two numbers.
@@ -574,6 +582,12 @@ const onFakePage = (
               : []
             const value = options.hit?.(x ?? NaN, y ?? NaN, moves) ?? "on"
             // The world's context gone with its document, as after a navigation.
+            if (value === "gone") return { error: { code: -32000, message: "Cannot find context with specified id" } }
+            return { result: { result: { type: "string", value } } }
+          }
+          // The read, once the wheel has stopped, of whether the scroll's element is in view.
+          if (declaration.includes("IntersectionObserver")) {
+            const value = options.shown ?? "some"
             if (value === "gone") return { error: { code: -32000, message: "Cannot find context with specified id" } }
             return { result: { result: { type: "string", value } } }
           }
@@ -839,11 +853,15 @@ const down = (y: number, notch: number) => ({
 /**
  * The nodes a scroll of 240 pixels over the element `a`, at once, brings into
  * view, by their ids or their references, on a fake page whose selector
- * finds node 2, its reference `node-2`, and then node 9, its watch's reads
- * answering as `answer` says and the browser refusing the restore as
- * `restoreError` says; and whether the scroll succeeded.
+ * finds node 2, its reference `node-2`, and then node 9, as `options` say:
+ * its watch's reads answering as `answer` says, the world's read of whether
+ * the element is in view as `shown` says, and the browser refusing the
+ * restore as `restoreError` says, and the commands of `refused` as `refusal`
+ * says; and whether the scroll succeeded.
  */
-const nodesIntoView = (answer?: (read: number) => "go" | "lost", restoreError?: string) =>
+const nodesIntoView = (
+  options: Pick<FakePageOptions, "answer" | "shown" | "restoreError" | "refused" | "refusal"> = {}
+) =>
   Effect.gen(function*() {
     const nodes: Array<unknown> = []
     const groups: Array<unknown> = []
@@ -852,14 +870,13 @@ const nodesIntoView = (answer?: (read: number) => "go" | "lost", restoreError?: 
       false,
       (hand, world) =>
         Input.scroll(hand, world, { ...down(240, 120), over: { selector: "a" } }).pipe(
-          // Until the release, which goes in a fiber of its own, has reached the page, or 2 s.
-          Effect.ensuring(until(() => released.length > 0))
+          // Until the releases, which go in fibers of their own, have reached the page, or 2 s.
+          Effect.ensuring(until(() => groups.length > 0 && new Set(released).size >= new Set(groups).size))
         ),
       "over",
       {
         nodes: [2, 9],
-        ...(answer === undefined ? {} : { answer }),
-        ...(restoreError === undefined ? {} : { restoreError }),
+        ...options,
         seen: (method, params) => {
           if (method === "DOM.scrollIntoViewIfNeeded") {
             nodes.push(params["nodeId"] ?? `object ${String(params["objectId"])}`)
@@ -869,9 +886,12 @@ const nodesIntoView = (answer?: (read: number) => "go" | "lost", restoreError?: 
         }
       }
     ))
-    // The references let go of once the scroll has ended, however it ended: their group, as they were made in.
-    assert.lengthOf(groups, 1)
-    assert.deepStrictEqual(released, groups)
+    // The references let go of once the scroll has ended, however it ended, by the groups they were made in: the
+    // reference to bring the node back by, and the node held in the world for its read, in a group of its own however
+    // many times it is asked for.
+    const made = [...new Set(groups)]
+    assert.lengthOf(made, 2)
+    assert.sameMembers([...new Set(released)], made)
     return { nodes, succeeded: ended._tag === "Success" }
   })
 
@@ -2091,21 +2111,95 @@ describe("Input with Humanize", () => {
 
   it.live("brings the node it scrolled over back into view by its reference, which outlasts a read of the document", () =>
     Effect.gen(function*() {
-      // Into view to aim, by its id; then back after the wheel by its reference, which the next read of the document
-      // leaves good where its id would not, and not another node the selector finds later.
-      assert.deepStrictEqual(yield* nodesIntoView(), { nodes: [2, "object node-2"], succeeded: true })
+      // Into view to aim, by its id; then, the world finding none of it in view after the wheel, back by its
+      // reference, which the next read of the document leaves good where its id would not, and not another node the
+      // selector finds later.
+      assert.deepStrictEqual(yield* nodesIntoView({ shown: "none" }), { nodes: [2, "object node-2"], succeeded: true })
       // A watch that ended early, as one whose time ran out in the same document: the node is still brought back.
-      assert.deepStrictEqual(yield* nodesIntoView(() => "lost"), { nodes: [2, "object node-2"], succeeded: true })
+      assert.deepStrictEqual(yield* nodesIntoView({ shown: "none", answer: () => "lost" }), {
+        nodes: [2, "object node-2"],
+        succeeded: true
+      })
       // A node of a document the page has left, whose script context has gone, as in another renderer, or one taken
       // out of its document: left alone, and the scroll succeeds.
       for (const gone of ["Cannot find context with specified id", "Node is detached from document"]) {
-        assert.deepStrictEqual(yield* nodesIntoView(undefined, gone), { nodes: [2, "object node-2"], succeeded: true })
+        assert.deepStrictEqual(yield* nodesIntoView({ shown: "none", restoreError: gone }), {
+          nodes: [2, "object node-2"],
+          succeeded: true
+        })
       }
       // Any other refusal fails the scroll.
-      assert.deepStrictEqual(yield* nodesIntoView(undefined, "Internal error"), {
+      assert.deepStrictEqual(yield* nodesIntoView({ shown: "none", restoreError: "Internal error" }), {
         nodes: [2, "object node-2"],
         succeeded: false
       })
+    }))
+
+  it.live("brings nothing back while any of the node it scrolled over is in view, or when that cannot be told", () =>
+    Effect.gen(function*() {
+      // Some of it in view, a page that drew no frame, and a world whose context has gone with its document.
+      for (const shown of ["some", "unseen", "gone"] as const) {
+        assert.deepStrictEqual(yield* nodesIntoView({ shown }), { nodes: [2], succeeded: true }, shown)
+      }
+      // A node the world could not hold, its context gone with its document, which it does not read.
+      assert.deepStrictEqual(
+        yield* nodesIntoView({
+          shown: "none",
+          refused: (method, params) => method === "DOM.resolveNode" && params["executionContextId"] !== undefined,
+          refusal: "Cannot find context with specified id"
+        }),
+        { nodes: [2], succeeded: true }
+      )
+    }))
+
+  it.live("aims again when the world refuses to hold the node it scrolls over, as for an id a read of the document ended", () =>
+    Effect.gen(function*() {
+      const intoView: Array<unknown> = []
+      const received = yield* onFakePage(
+        false,
+        (hand, world) => Input.scroll(hand, world, { ...down(240, 120), over: { selector: "a" } }),
+        "hold refused",
+        {
+          nodes: [2, 9],
+          shown: "none",
+          refusedFirst: (method, params) => method === "DOM.resolveNode" && params["executionContextId"] !== undefined,
+          seen: (method, params) => {
+            if (method === "DOM.scrollIntoViewIfNeeded") intoView.push(params["nodeId"] ?? params["objectId"])
+          }
+        }
+      )
+      // The aim read again, on the node the selector finds then, which the world holds and reads, and so brings back.
+      assert.deepStrictEqual(intoView, [2, 9, "node-9"])
+      assert.deepStrictEqual(wheels(received), [120, 120])
+    }))
+
+  it.effect("brings nothing back, and ends the scroll, once the read of its element has taken a second", () =>
+    Effect.gen(function*() {
+      // On the test's clock, which the test turns: the read never answered, as by a renderer too busy to run it.
+      const intoView: Array<unknown> = []
+      const scrolling = yield* onFakePage(
+        false,
+        (hand, world) => Input.scroll(hand, world, { ...down(240, 120), over: { selector: "a" } }),
+        "unanswered read",
+        {
+          unansweredIf: (method, params) =>
+            method === "Runtime.callFunctionOn" &&
+            String(params["functionDeclaration"]).includes("IntersectionObserver"),
+          seen: (method, params) => {
+            if (method === "DOM.scrollIntoViewIfNeeded") intoView.push(params["nodeId"] ?? params["objectId"])
+          }
+        }
+      ).pipe(Effect.forkScoped)
+      yield* settle
+      // Waiting all but the bound's last millisecond, and then ended with it.
+      yield* TestClock.adjust("999 millis")
+      yield* settle
+      assert.isUndefined(scrolling.pollUnsafe(), "the scroll waits for the read until its second is up")
+      yield* TestClock.adjust("1 millis")
+      yield* settle
+      const ended = scrolling.pollUnsafe()
+      assert.isTrue(ended !== undefined && Exit.isSuccess(ended), `the scroll ended: ${String(ended)}`)
+      assert.deepStrictEqual(intoView, [2])
     }))
 
   it.effect("ends a scroll over an element without waiting for the browser to let go of its reference", () =>
@@ -2130,7 +2224,8 @@ describe("Input with Humanize", () => {
         ended !== undefined && Exit.isSuccess(ended),
         `the scroll succeeded with its release unanswered: ${String(ended)}`
       )
-      assert.lengthOf(released, 1)
+      // The reference to bring the node back by, and the node held in the world for its read.
+      assert.lengthOf(released, 2)
     }))
 
   it.effect("lets go of its reference to the element when it ends before the browser has said what the reference is", () =>

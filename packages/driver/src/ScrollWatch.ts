@@ -13,8 +13,9 @@
  * move: the box the first notch moved is the scroll's box, and the wheel
  * keeps to it.
  *
- * Each is an expression, for `IsolatedWorld.evaluate`, whose value is one
- * of `Answer`.
+ * Each read of the wheel is an expression, for `IsolatedWorld.evaluate`,
+ * whose value is one of `Answer`. Once the wheel has stopped, `shown` reads
+ * whether the element the scroll aimed at is still in view.
  */
 
 /** A point in the page's viewport, in CSS pixels. */
@@ -399,3 +400,42 @@ export const goesOn = (key: string, point: Point, axis: "x" | "y", last: boolean
   expire(kept, name)
   return "go"
 })()`
+
+/**
+ * What the read of a scroll's element answers once the wheel has stopped:
+ * `some`, part of the element is in view; `none`, none of it is; `unseen`,
+ * the page drew no frame within half a second, as a hidden one, so that what
+ * it shows cannot be seen.
+ */
+export type Shown = "some" | "none" | "unseen"
+
+/**
+ * The read, once the wheel has stopped, of whether any part of the element a
+ * scroll aimed at is in view: a function, for `IsolatedWorld.callOn` on the
+ * very node the scroll aimed at, whose value is one of `Shown`. The browser's
+ * own intersection observer, the world's, which the page cannot reach,
+ * measures at the page's next frame the part of the element's box within the
+ * viewport and within each box and frame that clips it, a box the wheel has
+ * scrolled included. Some of it is in view when that part has an area: an
+ * element that only touches the viewport's edge, or a box's, shows nothing.
+ * The observer measures the element by the upright box around it as drawn,
+ * so a turned element can count as in view where only that box reaches.
+ * The observer notes the element once and is let go of.
+ */
+export const shown = `function () {
+  const target = this
+  return new Promise((done) => {
+    let timer
+    const observer = new IntersectionObserver((entries) => {
+      const { width, height } = entries[entries.length - 1].intersectionRect
+      finish(width > 0 && height > 0 ? "some" : "none")
+    })
+    const finish = (answer) => {
+      clearTimeout(timer)
+      observer.disconnect()
+      done(answer)
+    }
+    timer = setTimeout(() => finish("unseen"), 500)
+    observer.observe(target)
+  })
+}`

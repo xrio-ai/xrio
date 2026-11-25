@@ -726,3 +726,75 @@ describe("ScrollWatch", () => {
       assert.strictEqual(yield* run(ScrollWatch.goesOn("k", point, "y", false)), "lost")
     }))
 })
+
+/**
+ * Runs `ScrollWatch.shown` on a target in a world of its own whose
+ * intersection observer, once it observes, notes the target with
+ * `intersection`, the part of its box in view, or notes nothing for none;
+ * and whose timer runs at once: its answer, with whether each observer it
+ * made was let go of and whether the timer was cleared.
+ */
+const shownWith = (intersection: { readonly width: number; readonly height: number } | undefined) =>
+  Effect.promise(async () => {
+    const target = {}
+    const observers: Array<{ disconnected: boolean }> = []
+    const timers = { pending: new Set<number>(), set: 0, cleared: 0 }
+    class IntersectionObserver {
+      disconnected = false
+      readonly noted: (entries: ReadonlyArray<unknown>) => void
+      constructor(noted: (entries: ReadonlyArray<unknown>) => void) {
+        this.noted = noted
+        observers.push(this)
+      }
+      observe(observed: unknown) {
+        if (observed === target && intersection !== undefined) {
+          this.noted([{ intersectionRect: intersection }])
+        }
+      }
+      disconnect() {
+        this.disconnected = true
+      }
+    }
+    const context = createContext({
+      IntersectionObserver,
+      // A timer whose time has come by the time the observer has observed, as on a page that draws no frame, unless
+      // it was cleared by then.
+      setTimeout: (run: () => void) => {
+        const id = ++timers.set
+        timers.pending.add(id)
+        queueMicrotask(() => {
+          if (timers.pending.delete(id)) run()
+        })
+        return id
+      },
+      clearTimeout: (id: number) => {
+        if (timers.pending.delete(id)) timers.cleared += 1
+      }
+    })
+    const read: (node: object) => Promise<unknown> = runInContext(
+      `(node) => (${ScrollWatch.shown}).call(node)`,
+      context
+    )
+    const answer = await read(target)
+    return { answer, disconnected: observers.map(({ disconnected }) => disconnected), cleared: timers.cleared }
+  })
+
+describe("ScrollWatch.shown", () => {
+  it.effect("answers some for a part in view with an area, and none for one with no area, as at an edge", () =>
+    Effect.gen(function*() {
+      assert.deepStrictEqual(yield* shownWith({ width: 300, height: 20 }), {
+        answer: "some",
+        disconnected: [true],
+        cleared: 1
+      })
+      // Touching the viewport's edge, or a box's: a part with no height, or no width.
+      for (const edge of [{ width: 300, height: 0 }, { width: 0, height: 20 }, { width: 0, height: 0 }]) {
+        assert.deepStrictEqual(yield* shownWith(edge), { answer: "none", disconnected: [true], cleared: 1 })
+      }
+    }))
+
+  it.effect("answers unseen when the observer notes nothing within its time, and lets the observer go", () =>
+    Effect.gen(function*() {
+      assert.deepStrictEqual(yield* shownWith(undefined), { answer: "unseen", disconnected: [true], cleared: 0 })
+    }))
+})

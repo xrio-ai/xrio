@@ -198,9 +198,15 @@ const defaultDistance = Effect.succeed(0)
  *   page whose own script puts a box back, keeps its `scroll` events from other
  *   listeners, or scrolls or restyles a box as a notch comes can steer the
  *   wheel, and then more than one notch can reach another box. A scroll over
- *   an element ends with the element in view: should the wheel have taken it
- *   out of view, it is brought back into view, as for a click, unless it has
- *   gone with its document, been taken out of the document, or renders no box.
+ *   an element scrolls nothing back while any part of the element is in view,
+ *   within the viewport and each box and frame that clips it; should the wheel
+ *   have left none of it in view, it is brought back into view, as for a
+ *   click, unless it has gone with its document, been taken out of the
+ *   document, or renders no box. Where it cannot be told whether any of the
+ *   element is in view, as when the page draws no frame within half a second
+ *   once the wheel has stopped or does not answer within a second, nothing is
+ *   brought back. An element drawn turned is measured by the upright box
+ *   around it, which can reach into view where the element does not.
  * - `wait`: until `for` holds, a `WaitCondition` as the request's `waitFor`
  *   takes, checked from the action on; a quiet network counts the page's
  *   requests from before it was asked for.

@@ -128,6 +128,55 @@ const messageOf = (failure: { readonly _tag: string; readonly thrown?: string })
 
 layer(NodeServices.layer, { excludeTestServices: true })("IsolatedWorld", (it) => {
   it.effect.skipIf(executablePath === undefined)(
+    "holds a node of the frame's current document once it has left one the browser keeps to show again",
+    () =>
+      Effect.gen(function*() {
+        const server = yield* makeTestServer
+        const { page } = yield* openPage
+        const world = yield* IsolatedWorld.make(page)
+        // The world made in a document of the site, which the browser keeps as the page goes on to another of it.
+        yield* Page.navigate(page, `${server.origin}/input-boxed`, { maxWait })
+        yield* world.evaluate("1")
+        yield* Page.navigate(page, `${server.origin}/`, { maxWait })
+        const { root } = yield* page.send("DOM.getDocument", { depth: 0 })
+        const marker = yield* Page.querySelector(page, root.nodeId, "#marker")
+        const text = yield* Effect.scoped(
+          Effect.flatMap(world.holdNode(marker), (held) =>
+            world.callOn(held, "function () { return this.textContent }", []))
+        )
+        assert.deepStrictEqual(text, Option.some("Home"))
+      })
+  )
+
+  it.effect.skipIf(executablePath === undefined)(
+    "calls on a node it holds, and waits for the promise the call returns, or fails with what it rejected with",
+    () =>
+      Effect.gen(function*() {
+        const server = yield* makeTestServer
+        const { page } = yield* openPage
+        yield* Page.navigate(page, `${server.origin}/`, { maxWait })
+        const world = yield* IsolatedWorld.make(page)
+        const { root } = yield* page.send("DOM.getDocument", { depth: 0 })
+        const marker = yield* Page.querySelector(page, root.nodeId, "#marker")
+        yield* Effect.scoped(Effect.gen(function*() {
+          const held = yield* world.holdNode(marker)
+          assert.deepStrictEqual(
+            yield* world.callOn(
+              held,
+              "function (suffix) { return new Promise((done) => setTimeout(() => done(this.textContent + suffix), 10)) }",
+              ["!"]
+            ),
+            Option.some("Home!")
+          )
+          const rejected = yield* Effect.flip(
+            world.callOn(held, "function () { return Promise.reject(new RangeError(\"later\")) }", [])
+          )
+          assert.match(messageOf(rejected), /^RangeError: later\n/)
+        }))
+      })
+  )
+
+  it.effect.skipIf(executablePath === undefined)(
     "evaluates in the main frame's world, reading and changing the DOM the page shares, and returns JSON or why not",
     () =>
       Effect.gen(function*() {
