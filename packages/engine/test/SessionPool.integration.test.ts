@@ -5,7 +5,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
 import { Content } from "@xrio/content"
 import { CountryCode } from "@xrio/contract"
-import { Browser, BrowserContext, type Connection, Page } from "@xrio/driver"
+import { Browser, BrowserContext, type Connection, Page, type Protocol } from "@xrio/driver"
 import {
   Clock,
   Duration,
@@ -15,11 +15,13 @@ import {
   FileSystem,
   Layer,
   Logger,
+  Option,
   Path,
   References,
   Schedule,
   Schema,
-  Scope
+  Scope,
+  Stream
 } from "effect"
 import * as Guard from "../src/Guard.ts"
 import * as LocationDatabase from "../src/LocationDatabase.ts"
@@ -1021,24 +1023,31 @@ layer(NodeServices.layer, { excludeTestServices: true })("SessionPool with a bro
         const endpoint = yield* makeStalledSite(`h=${"a".repeat(4096)}\n`)
         const pool = yield* makePool({ echoEndpoint: endpoint.origin })
         const { connection, pagesBefore } = yield* sharedBrowser(pool)
+        // Followed from before the check starts, so that no change of its page is missed.
+        const changes = yield* connection.listen("Target.targetInfoChanged")
         // Far past what the case allows, so that a check that runs to its time fails the case.
         const checking = yield* Effect.forkChild(withWarnings(pool.fresh({ checkMaxWait: "60 seconds" })))
-        // The check's page, the one page that came since, once it shows the endpoint's answer.
-        const shown = Effect.map(
-          connection.send("Target.getTargets"),
-          ({ targetInfos }) =>
-            targetInfos.filter((target) =>
-              target.type === "page" && !pagesBefore.has(target.targetId) && target.url === endpoint.origin
-            )
-        )
-        const checks = yield* shown.pipe(
-          Effect.repeat({ until: (pages) => pages.length > 0, schedule: Schedule.spaced("20 millis") }),
+        const isNewPage = (target: Protocol.Target.TargetInfo) =>
+          target.type === "page" && !pagesBefore.has(target.targetId)
+        // Closed once `Target.targetInfoChanged` gives the page the endpoint's address, which the browser sends
+        // only after it has answered the check's navigation: the check then waits for that answer, if the driver
+        // has not taken it yet, or for the load, and either wait ends when the page goes. `Target.getTargets` lists
+        // the address as the page's before the browser has answered the navigation, and a close that reaches the
+        // browser just before that answer can leave the page open, so that the check waits for a load that never
+        // comes.
+        const changed = yield* changes.pipe(
+          Stream.filter(({ targetInfo }) => isNewPage(targetInfo) && targetInfo.url === endpoint.origin),
+          Stream.runHead,
           Effect.timeout(Duration.seconds(10 * timeScale))
         )
-        assert.lengthOf(checks, 1)
+        assert(Option.isSome(changed), "The browser reported no page at the endpoint's address")
+        const { targetId } = changed.value.targetInfo
+        // The check's page is the one page that came since.
+        const { targetInfos } = yield* connection.send("Target.getTargets")
+        assert.deepStrictEqual(targetInfos.filter(isNewPage).map((target) => target.targetId), [targetId])
         const [elapsed, { value: session, reasons }] = yield* Effect.timed(
           Effect.andThen(
-            connection.send("Target.closeTarget", { targetId: checks[0]?.targetId ?? "" }),
+            connection.send("Target.closeTarget", { targetId }),
             Fiber.join(checking)
           )
         )
