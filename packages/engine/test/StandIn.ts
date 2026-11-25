@@ -37,6 +37,21 @@ export class Refusal {
 const pageChannel = "S1"
 
 /**
+ * The message a browser sends, at its own level, to report a page's channel
+ * attached, as it does before it answers the `Target.attachToTarget` that
+ * asked for it.
+ */
+export const pageAttached = (sessionId: string, targetId: string) =>
+  JSON.stringify({
+    method: "Target.attachedToTarget",
+    params: {
+      sessionId,
+      targetInfo: { targetId, type: "page", title: "", url: "", attached: true, canAccessOpener: false },
+      waitingForDebugger: false
+    }
+  })
+
+/**
  * A connection to a stand-in browser, and its one page, a local fixture for
  * tests that need a browser's answers without a browser. `answer` gives each
  * command's result, a `Refusal`, or undefined to leave it unanswered, and may
@@ -70,6 +85,13 @@ export const makeStandIn = (answer: (command: Received, emit: Emit) => Effect.Ef
         })
     }
     const connection = yield* Connection.make(transport)
+    // Reported attached, as a browser reports a page it is asked to attach before it answers, and read by the
+    // connection before the page is made, so that the page's channel is a live one.
+    yield* Effect.scoped(Effect.gen(function*() {
+      const read = yield* connection.listen("Target.attachedToTarget")
+      yield* Queue.offer(incoming, pageAttached(pageChannel, "F1"))
+      yield* Stream.runHead(read)
+    }))
     // The stand-in's one page, on its channel.
     const page: Page.Page = {
       type: "page",

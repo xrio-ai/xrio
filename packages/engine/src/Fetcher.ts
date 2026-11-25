@@ -909,25 +909,24 @@ type PageFailed = Effect.Effect<
 >
 
 /**
- * Fails once the browser has failed `page`, which then answers nothing
- * more: its renderer crashed (`snapshot.crashed`), or the Session's
- * connection to the browser closed, with why it closed
- * (`Page.connectionEnded`); it never succeeds. An attempt races all it does
+ * Fails once the browser has failed the page `snapshot` observes, which then
+ * answers nothing more: its renderer crashed (`snapshot.crashed`), or the
+ * Session's connection to the browser closed, with why it closed
+ * (`connectionLost`); it never succeeds. An attempt races all it does
  * with the page once its document is observed with this, so that the
  * browser's failure ends whatever it waits for, a read, a navigation or the
  * network going quiet, while time is left for another Session.
  */
-const browserLost = (session: Session, page: Page.Page, snapshot: Page.CurrentDocument) =>
-  Effect.raceFirst(snapshot.crashed, connectionLost(session, page))
+const browserLost = (session: Session, snapshot: Page.CurrentDocument) =>
+  Effect.raceFirst(snapshot.crashed, connectionLost(session))
 
 /**
  * Fails once the Session's connection to the browser has closed, with why it
- * closed (`Page.connectionEnded`); it never succeeds. Of `browserLost`, what
- * an attempt with no document observer, in `http` Mode, races: its held
- * navigation races the crash itself.
+ * closed, as the connection's own channel ends; it never succeeds. Of
+ * `browserLost`, what an attempt with no document observer, in `http` Mode,
+ * races: its held navigation races the crash itself.
  */
-const connectionLost = (session: Session, page: Page.Page) =>
-  Effect.andThen(session.browserContext.connection.closed, Page.connectionEnded(page))
+const connectionLost = (session: Session) => session.browserContext.connection.ended()
 
 /**
  * `hold`, an `http` Mode attempt's held navigation, raced with `lost`, the
@@ -3422,7 +3421,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
               fetchEndOf(request, deadline),
               maxHtmlAnswerBytes
             )
-          yield* startTurn(turn, browserLost(session, page, snapshot))
+          yield* startTurn(turn, browserLost(session, snapshot))
           // The time left read now, once the page is open and the request has
           // started, so that the navigation ends by `deadline`.
           const watched = yield* watchInTurn(turn, page, request.url, {
@@ -3452,7 +3451,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
           )
           return { page, snapshot, bodies, end, navigation, ready, actions }
         }),
-        browserLost(session, page, snapshot)
+        browserLost(session, snapshot)
       )
     }
   )
@@ -3752,7 +3751,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
           const toldInTime = yield* setEarlyHintsIgnored(session, true, deadline)
           if (!toldInTime) return yield* noTimeLeft(request)
           yield* warnOfEarlyHints(session, page, request)
-          yield* startTurn(turn, connectionLost(session, page))
+          yield* startTurn(turn, connectionLost(session))
           let answered = false
           // The time left read now, once the page is open and the request has
           // started, so that the navigation ends by `deadline`.
@@ -3794,7 +3793,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
           }
           return held
         }),
-        connectionLost(session, page),
+        connectionLost(session),
         () => tooLarge
       )
     }
@@ -3933,7 +3932,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
           session,
           Effect.raceFirst(
             attemptHeld(request, Option.some(response), keep, plan.refused),
-            browserLost(session, loaded.page, loaded.snapshot)
+            browserLost(session, loaded.snapshot)
           )
         ).pipe(
           Effect.flatMap((page): Effect.Effect<Fetched, ActionFailed | InvalidRequest> => {
@@ -4007,7 +4006,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
             Effect.sync(() => {
               beforeInput = page
             }),
-          Effect.raceFirst(session.failed, browserLost(session, loaded.page, loaded.snapshot))
+          Effect.raceFirst(session.failed, browserLost(session, loaded.snapshot))
         ),
         deadline,
         learnOnce,
@@ -4426,10 +4425,10 @@ export const make = Effect.fn("Fetcher.make")(function*(
           // Its set-up reads the page, which a crashed renderer would leave unanswered.
           const openedNetwork = yield* Effect.raceFirst(
             Page.observeNetwork(opened),
-            browserLost(session, opened, openedSnapshot)
+            browserLost(session, openedSnapshot)
           )
           // Raced with the browser's failure, so that a Session whose browser is gone takes no turn.
-          yield* startTurn(turn, browserLost(session, opened, openedSnapshot))
+          yield* startTurn(turn, browserLost(session, openedSnapshot))
           const openedAfterMs = yield* elapsed
           const loadBudget = Math.min(options.loadTimeoutMs, yield* remaining())
           const watched = yield* watchInTurn(turn, opened, request.url, {
@@ -4442,7 +4441,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
           const answerBy = yield* answerByOf(plan, pageDeadline(request, startedAt))
           const reached = yield* Effect.raceFirst(
             answeredBy(opened, watched, request.url, answerBy),
-            browserLost(session, opened, openedSnapshot)
+            browserLost(session, openedSnapshot)
           ).pipe(
             // No answer by the rules' bound, or by the load budget, which stops the page as it ends.
             Effect.map((navigation) =>
@@ -4619,7 +4618,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
           }
           yield* capture()
         }),
-        browserLost(session, page, snapshot)
+        browserLost(session, snapshot)
       ).pipe(Effect.catch((error) => {
         const failure = recordFailure(error)
         operationError ??= failure
@@ -4663,7 +4662,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
         // Raced with the browser's failure too, the last wait on the page.
         screenshotBase64 = yield* Effect.raceFirst(
           Page.screenshot(page, { format: "jpeg" }),
-          browserLost(session, page, snapshot)
+          browserLost(session, snapshot)
         ).pipe(Effect.catch((error) => {
           notes.push(`screenshot failed: ${error._tag}`)
           return Effect.succeed(undefined)

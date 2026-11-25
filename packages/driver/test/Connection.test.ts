@@ -11,6 +11,7 @@ import {
   Logger,
   Queue,
   References,
+  Scheduler,
   Schema,
   Scope,
   Stream
@@ -604,6 +605,182 @@ describe("Connection", () => {
       yield* browser.reply({ method: "Page.loadEventFired", params: { timestamp: 1 } })
       yield* browser.close
       assert.deepStrictEqual((yield* Fiber.join(collected)).map((event) => event.timestamp), [1])
+    }))
+
+  it.effect("ends a target's event streams, after the events that came before, once the browser says it detached, with those of the channels below it, and no other channel's nor every channel's", () =>
+    Effect.gen(function*() {
+      const browser = yield* makeFakeBrowser(() => ({ result: {} }))
+      const connection = yield* Connection.make(browser.transport)
+      yield* attach(browser, undefined, "S1", targetInfo("P1", "page"))
+      yield* attach(browser, "S1", "S2", targetInfo("F1", "iframe"))
+      yield* attach(browser, undefined, "S3", targetInfo("P2", "page"))
+      const page = yield* connection.attached("S1").listenAll(["Page.lifecycleEvent", "Page.loadEventFired"])
+      const frame = yield* connection.attached("S2").listen("Page.loadEventFired")
+      const other = yield* connection.attached("S3").listen("Page.loadEventFired")
+      const browserWide = yield* connection.listen("Target.targetDestroyed")
+      // Target following reads every channel through one subscription, which must outlive every target.
+      const everywhere = yield* connection.listenEverywhere(["Page.loadEventFired"])
+      yield* browser.emit("Page.loadEventFired", { timestamp: 1 }, "S1")
+      yield* browser.emit("Page.loadEventFired", { timestamp: 2 }, "S2")
+      // The browser may report the page alone.
+      yield* browser.emit("Target.detachedFromTarget", { sessionId: "S1", targetId: "P1" })
+      yield* browser.emit("Page.loadEventFired", { timestamp: 3 }, "S3")
+      yield* browser.emit("Target.targetDestroyed", { targetId: "P1" })
+      // Answered after the events, so that they have all arrived once the answer has.
+      yield* connection.send("Browser.getVersion")
+      assert.deepStrictEqual((yield* Stream.runCollect(page)).map(({ params }) => params), [{ timestamp: 1 }])
+      assert.deepStrictEqual(yield* Stream.runCollect(frame), [{ timestamp: 2 }])
+      // The others go on: each gives what came, and nothing has ended it.
+      assert.deepStrictEqual(yield* Stream.runCollect(Stream.take(other, 1)), [{ timestamp: 3 }])
+      assert.deepStrictEqual(yield* Stream.runCollect(Stream.take(browserWide, 1)), [{ targetId: "P1" }])
+      assert.deepStrictEqual(
+        (yield* Stream.runCollect(Stream.take(everywhere, 3))).map(({ cdpSessionId }) => cdpSessionId),
+        ["S1", "S2", "S3"]
+      )
+    }))
+
+  it.effect("tells a target's channel ended, as its detach or the connection's close, without asking the browser, and keeps the detach", () =>
+    Effect.gen(function*() {
+      // A browser that answers only the marker, so that an end known only by asking would not come.
+      const browser = yield* makeFakeBrowser((command) =>
+        command.method === "Browser.getVersion" ? { result: {} } : undefined
+      )
+      const connection = yield* Connection.make(browser.transport)
+      yield* attach(browser, undefined, "S1", targetInfo("P1", "page"))
+      yield* attach(browser, "S1", "S2", targetInfo("F1", "iframe"))
+      yield* attach(browser, undefined, "S3", targetInfo("P2", "page"))
+      // Answered after the attachments, so that the connection has read them before the channels are made, which
+      // then keep them.
+      yield* connection.send("Browser.getVersion")
+      const page = connection.attached("S1")
+      const pageEnded = yield* Effect.forkChild(Effect.flip(page.ended("Page.navigate")))
+      const frameEnded = yield* Effect.forkChild(Effect.flip(connection.attached("S2").ended("DOM.getDocument")))
+      const otherEnded = yield* Effect.forkChild(Effect.flip(connection.attached("S3").ended("Page.navigate")))
+      const browserEnded = yield* Effect.forkChild(Effect.flip(connection.ended()))
+      yield* connection.send("Browser.getVersion")
+      // None has ended before the browser says so.
+      assert.deepStrictEqual(
+        [pageEnded, frameEnded, otherEnded, browserEnded].map((fiber) => fiber.pollUnsafe()),
+        [undefined, undefined, undefined, undefined]
+      )
+      yield* browser.emit("Target.detachedFromTarget", { sessionId: "S1", targetId: "P1" })
+      assert.deepStrictEqual(
+        [yield* Fiber.join(pageEnded), yield* Fiber.join(frameEnded)],
+        [new CdpTargetGone({ method: "Page.navigate" }), new CdpTargetGone({ method: "DOM.getDocument" })]
+      )
+      assert.isUndefined(otherEnded.pollUnsafe())
+      assert.isUndefined(browserEnded.pollUnsafe())
+      yield* browser.close
+      yield* connection.closed
+      const closing = new CdpConnectionClosed({ reason: "The browser closed the connection" })
+      assert.deepStrictEqual(
+        [
+          // The close, for the channels it found attached, and the browser's own.
+          yield* Fiber.join(otherEnded),
+          yield* Fiber.join(browserEnded),
+          // The detach, for the page's channel, which kept it, though the connection has closed since.
+          yield* Effect.flip(page.ended("Page.navigate")),
+          // The close, for a channel made after both, which never found the page attached.
+          yield* Effect.flip(connection.attached("S1").ended("Page.navigate"))
+        ],
+        [closing, closing, new CdpTargetGone({ method: "Page.navigate" }), closing]
+      )
+    }))
+
+  it.effect("tells a target's channel has ended in the step the connection reads its detach, before anything after it", () =>
+    Effect.gen(function*() {
+      const browser = yield* makeFakeBrowser(() => ({ result: {} }))
+      const connection = yield* Connection.make(browser.transport)
+      yield* attach(browser, undefined, "S1", targetInfo("P1", "page"))
+      // Answered after the attachment, so that the connection has read it.
+      yield* connection.send("Browser.getVersion")
+      const page = connection.attached("S1")
+      // What the channel says as the connection reads the detach, in that same step: no later message is read yet.
+      const seen: Array<boolean> = []
+      yield* connection.observe(["Target.detachedFromTarget"], () => seen.push(page.hasEnded()))
+      const read = yield* connection.listen("Target.detachedFromTarget")
+      assert.isFalse(page.hasEnded())
+      yield* browser.emit("Target.detachedFromTarget", { sessionId: "S1", targetId: "P1" })
+      yield* Stream.runHead(read)
+      assert.deepStrictEqual(seen, [true])
+      yield* browser.close
+      yield* connection.closed
+      assert.isTrue(connection.hasEnded())
+    }))
+
+  it.effect("records every channel below a detached target as ended, and takes their commands, before it wakes anything", () =>
+    Effect.gen(function*() {
+      // A browser that answers only the marker, so that the page's command stays pending.
+      const browser = yield* makeFakeBrowser((command) =>
+        command.method === "Browser.getVersion" ? { result: {} } : undefined
+      )
+      const connection = yield* Connection.make(browser.transport)
+      yield* attach(browser, undefined, "S1", targetInfo("P1", "page"))
+      yield* attach(browser, "S1", "S2", targetInfo("F1", "iframe"))
+      // Answered after the attachments, so that the connection has read them.
+      yield* connection.send("Browser.getVersion")
+      const page = connection.attached("S1")
+      const frame = connection.attached("S2")
+      const command = yield* Effect.forkChild(Effect.flip(page.send("DOM.getDocument")), { startImmediately: true })
+      // A waiter on the page's end that, woken, reads its frame's end and closes the connection at once.
+      const frameEnded: Array<boolean> = []
+      const waiter = yield* Effect.forkChild(
+        Effect.flip(page.ended("Page.navigate")).pipe(
+          Effect.tap(() => Effect.sync(() => frameEnded.push(frame.hasEnded()))),
+          Effect.tap(() => connection.abandon("The waiter closed it"))
+        ),
+        { startImmediately: true }
+      )
+      yield* browser.waitFor("DOM.getDocument")
+      // The browser may report the page alone.
+      yield* browser.emit("Target.detachedFromTarget", { sessionId: "S1", targetId: "P1" })
+      yield* Fiber.join(waiter)
+      // Before, a waiter woken in the middle could find the frame live, and a close it made took the page's command.
+      assert.deepStrictEqual([frameEnded, yield* Fiber.join(command)], [
+        [true],
+        new CdpTargetGone({ method: "DOM.getDocument" })
+      ])
+    }))
+
+  it.effect("keeps the reason a target's channel ended for, though the connection closes after", () =>
+    Effect.gen(function*() {
+      const browser = yield* makeFakeBrowser(() => ({ result: {} }))
+      const connection = yield* Connection.make(browser.transport)
+      yield* attach(browser, undefined, "S1", targetInfo("P1", "page"))
+      // Answered after the attachment, so that the connection has read it.
+      yield* connection.send("Browser.getVersion")
+      const page = connection.attached("S1")
+      // The waiter yielding after every step, so that the connection reads the close before it runs again.
+      const waiting = yield* Effect.forkChild(
+        Effect.flip(page.ended("Page.navigate")).pipe(Effect.provideService(Scheduler.MaxOpsBeforeYield, 1)),
+        { startImmediately: true }
+      )
+      // Until it waits on the channel's end.
+      for (let yielded = 0; yielded < 50; yielded++) yield* Effect.yieldNow
+      // Read one after the other.
+      yield* browser.emit("Target.detachedFromTarget", { sessionId: "S1", targetId: "P1" })
+      yield* browser.close
+      yield* connection.closed
+      // Before, the waiter read why only once it ran again, and took the connection's close for its end.
+      assert.deepStrictEqual(yield* Fiber.join(waiting), new CdpTargetGone({ method: "Page.navigate" }))
+    }))
+
+  it.effect("gives a channel made after its target ended as ended at once", () =>
+    Effect.gen(function*() {
+      // A browser that answers nothing, so that an end known only by asking would not come.
+      const browser = yield* makeFakeBrowser()
+      const connection = yield* Connection.make(browser.transport)
+      // An event after the attachment and its end, so that the connection has read both once it is delivered:
+      // as target following's reader can come to an attachment after the connection has read its end.
+      const read = yield* connection.listen("Page.loadEventFired")
+      yield* attach(browser, undefined, "S1", targetInfo("P1", "page"))
+      yield* browser.emit("Target.detachedFromTarget", { sessionId: "S1", targetId: "P1" })
+      yield* browser.emit("Page.loadEventFired", { timestamp: 1 })
+      yield* Stream.runHead(read)
+      assert.deepStrictEqual(
+        yield* Effect.flip(connection.attached("S1").ended("Page.navigate")),
+        new CdpTargetGone({ method: "Page.navigate" })
+      )
     }))
 
   it.effect("ends a subscription's stream, after the events that came before, when its scope closes", () =>

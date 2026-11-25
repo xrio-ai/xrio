@@ -19,7 +19,7 @@ import {
 import type { BrowserContext } from "./BrowserContext.ts"
 import type { CdpSessionId, Channel, EventMessage, SendOptions } from "./Connection.ts"
 import { acquireMade, defaultTimeout, MessageBytes } from "./Connection.ts"
-import { CdpConnectionClosed, type CdpError, type CdpMessageTooLarge, type CdpTargetGone } from "./Errors.ts"
+import type { CdpConnectionClosed, CdpError, CdpMessageTooLarge, CdpTargetGone } from "./Errors.ts"
 import { checkedFrom } from "./Framing.ts"
 import type { DOM, Fetch, IO, Network, Page as PageDomain, Target } from "./generated/protocol.ts"
 import { nowMs, sleepUntil } from "./HandClock.ts"
@@ -738,6 +738,24 @@ export const stopLoading = Effect.fn("Page.stopLoading")(function*(page: Page) {
 })
 
 /**
+ * `Effect.timeoutOption` for a wait on `page`: `None` when the wait's time
+ * runs out, unless the connection has read the page's end by then, when it
+ * fails with that end, for `during`, as `page.ended` gives it. The end's
+ * failure can still be on its way to the wait as its time runs out, and a
+ * page that has gone is no wait left unfinished.
+ */
+const timeoutUnlessEnded = (page: Page, during: string, duration: Duration.Input) =>
+<A, E, R>(
+  wait: Effect.Effect<A, E, R>
+): Effect.Effect<Option.Option<A>, E | CdpConnectionClosed | CdpTargetGone, R> =>
+  wait.pipe(
+    Effect.timeoutOption(duration),
+    Effect.flatMap((reached) =>
+      Option.isNone(reached) && page.hasEnded() ? page.ended(during) : Effect.succeed(reached)
+    )
+  )
+
+/**
  * Navigates the page and waits for it to load and the network to go quiet,
  * following redirects, scripted ones included, to the final document, for at
  * most `maxWait`, or for a failed navigation as `maxWait` describes. A page
@@ -768,7 +786,7 @@ export const navigate = Effect.fn("Page.navigate")(function*(page: Page, url: st
 
     // Bounded by `maxWait`, not by a timeout of its own.
     const answer = yield* Effect.raceFirst(startNavigation(page, url, options), crash.crashed).pipe(
-      Effect.timeoutOption(options.maxWait)
+      timeoutUnlessEnded(page, "Page.navigate", options.maxWait)
     )
     if (Option.isNone(answer)) {
       // The server never answered: stop the navigation, so that the page does
@@ -803,45 +821,31 @@ export const navigate = Effect.fn("Page.navigate")(function*(page: Page, url: st
       crashed: false
     })
     const settled = yield* Effect.gen(function*() {
-      yield* events.pipe(
-        Stream.mapEffect((item) => Ref.updateAndGet(progress, (current) => advance(current, item))),
-        Stream.takeUntil((current) => current.crashed || isSettled(current, until)),
-        Stream.runDrain
+      yield* Effect.raceFirst(
+        events.pipe(
+          Stream.mapEffect((item) => Ref.updateAndGet(progress, (current) => advance(current, item))),
+          Stream.takeUntil((current) => current.crashed || isSettled(current, until)),
+          Stream.runDrain
+        ),
+        // The page's end as soon as the connection reads it, though the events that came before it are still
+        // being read: a page that has gone gives nothing more to wait for.
+        page.ended("Page.navigate")
       )
       const reached = yield* Ref.get(progress)
       if (reached.crashed) return yield* new PageCrashed({ url })
-      // The events end before the page settles only when the connection closes.
-      if (!isSettled(reached, until)) return yield* connectionEnded(page)
+      // The events end before the page settles only when the connection
+      // closes or the page has gone, as when it closed, which the channel
+      // tells without a command the browser might leave unanswered.
+      if (!isSettled(reached, until)) return yield* page.ended("Page.navigate")
       // The browser answers the page's history itself, not the renderer; the
       // read races the crash still, should a browser leave it unanswered once
       // the renderer has gone.
       yield* Effect.raceFirst(untilActive(page), crash.crashed)
       return toNavigation(reached)
-    }).pipe(Effect.timeoutOption(left))
+    }).pipe(timeoutUnlessEnded(page, "Page.navigate", left))
     return Option.isSome(settled) ? settled.value : toNavigation(yield* Ref.get(progress))
   }))
 })
-
-/**
- * Fails with what ended a page's connection, once it has ended, as when its
- * events end before what they were awaited for: the connection's closing,
- * with why it closed, a defect of its own included, as a command sent now
- * fails with it at once; or its target gone. Should the command be answered
- * after all, the connection closed for no reason it gives.
- */
-export const connectionEnded: (page: Page) => Effect.Effect<never, CdpConnectionClosed | CdpTargetGone> = Effect.fn(
-  "Page.connectionEnded"
-)((page: Page) =>
-  page.send("Page.getFrameTree").pipe(
-    Effect.matchEffect({
-      onFailure: (error) =>
-        error._tag === "CdpConnectionClosed" || error._tag === "CdpTargetGone"
-          ? Effect.fail(error)
-          : Effect.fail(new CdpConnectionClosed({ reason: "The connection to the browser closed" })),
-      onSuccess: () => Effect.fail(new CdpConnectionClosed({ reason: "The connection to the browser closed" }))
-    })
-  )
-)
 
 /** The response a held navigation stopped at: the document as the server sent it. */
 export interface HeldResponse {
@@ -1103,9 +1107,10 @@ export const navigateHeld = Effect.fn("Page.navigateHeld")(function*(page: Page,
       }),
       Stream.filter((response) => response !== undefined),
       Stream.runHead,
-      // The events end before a response is held only when the connection closes.
+      // The events end before a response is held only when the connection
+      // closes or the page has gone, as when it closed.
       Effect.flatMap(Option.match({
-        onNone: () => connectionEnded(page),
+        onNone: () => page.ended("Page.navigate"),
         onSome: Effect.succeed
       }))
     )
@@ -2100,6 +2105,11 @@ const quietFor = Duration.millis(500)
  * Child frames and workers are not tracked. A cross-site frame's navigation
  * starts on the parent channel but completes on its own, so counting that
  * request here would leave a completed navigation in flight forever.
+ * Once the page has gone, or the connection has closed, the wait fails at
+ * once with what ended it, as the page's `ended` gives it, a wait already
+ * under way included, whatever the tracking has read of the events before:
+ * its requests in flight would otherwise never end, and a page with none
+ * would be given as quiet.
  */
 export const observeNetwork = Effect.fn("Page.observeNetwork")(function*(page: Page) {
   const events = yield* page.listenAll([
@@ -2130,20 +2140,35 @@ export const observeNetwork = Effect.fn("Page.observeNetwork")(function*(page: P
     ),
     Effect.forkScoped
   )
+  // Why the page's channel ended, as the channel itself tells it, which learns it as the connection reads it,
+  // not the events' reader, which can be behind.
+  const ended = page.ended("Page.waitForNetworkQuiet")
   return Effect.fn("Page.waitForNetworkQuiet")(function*(maxWait: Duration.Input) {
     return yield* Effect.gen(function*() {
       while (true) {
-        const current = yield* Ref.get(state)
-        const now = yield* Clock.monotonicTimeNanos
-        if (
-          current.requests.size === 0 &&
-          Duration.isGreaterThanOrEqualTo(Duration.nanos(now - current.quietSince), quietFor)
-        ) {
-          return true
-        }
-        yield* Effect.sleep("50 millis")
+        // In one step, the channel's end read first, so that no message the connection reads can come between it
+        // and the verdict: a page that has gone is never given as quiet, and fails it at once.
+        const quiet = yield* Clock.clockWith((clock) =>
+          Effect.suspend(() => {
+            if (page.hasEnded()) return ended
+            const current = Ref.getUnsafe(state)
+            return Effect.succeed(
+              current.requests.size === 0 &&
+                Duration.isGreaterThanOrEqualTo(
+                  Duration.nanos(clock.monotonicTimeNanosUnsafe() - current.quietSince),
+                  quietFor
+                )
+            )
+          })
+        )
+        if (quiet) return true
+        // Ended by the page's end too, at once.
+        yield* Effect.raceFirst(Effect.sleep("50 millis"), ended)
       }
-    }).pipe(Effect.timeoutOption(maxWait), Effect.map(Option.isSome))
+    }).pipe(
+      timeoutUnlessEnded(page, "Page.waitForNetworkQuiet", maxWait),
+      Effect.map(Option.isSome)
+    )
   })
 })
 

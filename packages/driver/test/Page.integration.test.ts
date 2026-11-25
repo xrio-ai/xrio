@@ -8,6 +8,7 @@ import { constants } from "node:buffer"
 import * as Browser from "../src/Browser.ts"
 import * as BrowserContext from "../src/BrowserContext.ts"
 import * as Connection from "../src/Connection.ts"
+import { CdpTargetGone } from "../src/Errors.ts"
 import * as Framing from "../src/Framing.ts"
 import * as Page from "../src/Page.ts"
 import * as Png from "../src/Png.ts"
@@ -16,8 +17,8 @@ import { makeTestServer, unusedPort } from "./TestServer.ts"
 // The browser to test, usually a build of Xrio Browser.
 const executablePath = process.env["XRIO_BROWSER_PATH"]
 
-/** Launches a browser and opens a page in a new BrowserContext. */
-const openPage = (options: BrowserContext.BrowserContextOptions = {}, pageOptions: Page.OpenOptions = {}) =>
+/** Launches a browser and opens a page in a new BrowserContext, with the connection it is on. */
+const openPageOn = (options: BrowserContext.BrowserContextOptions = {}, pageOptions: Page.OpenOptions = {}) =>
   Effect.gen(function*() {
     const { connection } = yield* Browser.launch({
       executablePath: executablePath ?? "",
@@ -26,8 +27,12 @@ const openPage = (options: BrowserContext.BrowserContextOptions = {}, pageOption
       webRtcPolicy: "default",
       environment: Browser.environmentFrom(process.env)
     })
-    return yield* Page.open(yield* BrowserContext.make(connection, options), pageOptions)
+    return { connection, page: yield* Page.open(yield* BrowserContext.make(connection, options), pageOptions) }
   })
+
+/** Launches a browser and opens a page in a new BrowserContext. */
+const openPage = (options: BrowserContext.BrowserContextOptions = {}, pageOptions: Page.OpenOptions = {}) =>
+  Effect.map(openPageOn(options, pageOptions), ({ page }) => page)
 
 const maxWait = "10 seconds"
 
@@ -387,6 +392,47 @@ layer(NodeServices.layer, { excludeTestServices: true })("Page", (it) => {
         const crash = Effect.andThen(page.send("Page.crash"), Effect.never)
         const [elapsed, error] = yield* Effect.timed(Effect.raceFirst(Fiber.join(navigating), crash))
         assert.strictEqual(error._tag, "PageCrashed")
+        assert.isBelow(Duration.toMillis(elapsed), 5_000)
+      })
+  )
+
+  it.effect.skipIf(executablePath === undefined)(
+    "fails at once with CdpTargetGone, its load and its quiet network waited for, when the page closes while they wait",
+    () =>
+      Effect.gen(function*() {
+        const server = yield* makeTestServer
+        const { connection, page } = yield* openPageOn()
+        // The browser reported the page attached before it answered its attaching, so its channel has not ended.
+        assert.deepStrictEqual(
+          yield* Effect.timeoutOption(Effect.flip(page.ended("Page.open")), "200 millis"),
+          Option.none()
+        )
+        const url = `${server.origin}/never-loads`
+        const requested = yield* page.listen("Network.requestWillBeSent")
+        const waitForNetwork = yield* Page.observeNetwork(page)
+        // Far past what the case allows, so that a wait that runs to it fails the case.
+        const navigating = yield* Effect.forkChild(
+          Effect.flip(Page.navigate(page, url, { maxWait: "30 seconds", until: "load" }))
+        )
+        // Closed once the document, committed, has asked for its image, which never comes: only the wait for its
+        // load is left, with the image's request in flight, so the network never goes quiet either. A navigation
+        // that ends before then fails the case at once with its result.
+        const imageAsked = requested.pipe(
+          Stream.filter(({ request }) => request.url === `${server.origin}/hang`),
+          Stream.runHead
+        )
+        yield* Effect.raceFirst(imageAsked, Effect.flatMap(Fiber.join(navigating), (ended) => Effect.fail(ended)))
+        const waiting = yield* Effect.forkChild(Effect.flip(waitForNetwork("30 seconds")))
+        const [elapsed, errors] = yield* Effect.timed(
+          Effect.andThen(
+            connection.send("Target.closeTarget", { targetId: page.targetId }),
+            Effect.all([Fiber.join(navigating), Fiber.join(waiting)], { concurrency: 2 })
+          )
+        )
+        assert.deepStrictEqual(errors, [
+          new CdpTargetGone({ method: "Page.navigate" }),
+          new CdpTargetGone({ method: "Page.waitForNetworkQuiet" })
+        ])
         assert.isBelow(Duration.toMillis(elapsed), 5_000)
       })
   )

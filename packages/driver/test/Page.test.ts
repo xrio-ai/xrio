@@ -96,6 +96,7 @@ const openPage = (script: Script = { navigate: { frameId: "F1", loaderId: "L1" }
     const emit = (method: string, params: object) => browser.emit(method, params, "S1")
     return {
       browser,
+      connection,
       page,
       lifecycle: (name: string, loaderId = "L1", frameId = "F1") =>
         emit("Page.lifecycleEvent", { frameId, loaderId, name, timestamp: 1 }),
@@ -354,25 +355,31 @@ const opening = (type: "alert" | "confirm") => ({
 /** Lets every fiber that can run take its turns, as the module's do once an event arrives. */
 const drain = Effect.yieldNow.pipe(Effect.repeat({ times: 50 }))
 
+/** The clock `base`, but for the members `except` gives. */
+const clockExcept = (base: Clock.Clock, except: Partial<Clock.Clock>): Clock.Clock => ({
+  currentTimeMillisUnsafe: () => base.currentTimeMillisUnsafe(),
+  currentTimeMillis: base.currentTimeMillis,
+  currentTimeNanosUnsafe: () => base.currentTimeNanosUnsafe(),
+  currentTimeNanos: base.currentTimeNanos,
+  monotonicTimeNanosUnsafe: () => base.monotonicTimeNanosUnsafe(),
+  monotonicTimeNanos: base.monotonicTimeNanos,
+  sleep: (duration) => base.sleep(duration),
+  ...except
+})
+
 describe("Page's dialogs, further", () => {
   it.effect("answers a dialog only once its whole wait has passed, should the timer wake early", () =>
     Effect.gen(function*() {
       // The test's clock, but for the first sleep once armed, which wakes at once.
       const turned = yield* Clock.Clock
       let armed = false
-      const early: Clock.Clock = {
-        currentTimeMillisUnsafe: () => turned.currentTimeMillisUnsafe(),
-        currentTimeMillis: turned.currentTimeMillis,
-        currentTimeNanosUnsafe: () => turned.currentTimeNanosUnsafe(),
-        currentTimeNanos: turned.currentTimeNanos,
-        monotonicTimeNanosUnsafe: () => turned.monotonicTimeNanosUnsafe(),
-        monotonicTimeNanos: turned.monotonicTimeNanos,
+      const early = clockExcept(turned, {
         sleep: (duration) => {
           if (!armed) return turned.sleep(duration)
           armed = false
           return Effect.void
         }
-      }
+      })
       let answered = 0
       const script = answers({ navigate: { frameId: "F1", loaderId: "L1" } })
       const browser = yield* makeFakeBrowser((command) => {
@@ -402,20 +409,14 @@ describe("Page's dialogs, further", () => {
       const turned = yield* Clock.Clock
       const go = yield* Deferred.make<void>()
       const hold = { armed: false, holding: false }
-      const gated: Clock.Clock = {
-        currentTimeMillisUnsafe: () => turned.currentTimeMillisUnsafe(),
+      const gated = clockExcept(turned, {
         currentTimeMillis: Effect.suspend(() => {
           if (!hold.armed) return turned.currentTimeMillis
           hold.armed = false
           hold.holding = true
           return Effect.andThen(Deferred.await(go), turned.currentTimeMillis)
-        }),
-        currentTimeNanosUnsafe: () => turned.currentTimeNanosUnsafe(),
-        currentTimeNanos: turned.currentTimeNanos,
-        monotonicTimeNanosUnsafe: () => turned.monotonicTimeNanosUnsafe(),
-        monotonicTimeNanos: turned.monotonicTimeNanos,
-        sleep: (duration) => turned.sleep(duration)
-      }
+        })
+      })
       const answered: Array<unknown> = []
       const script = answers({ navigate: { frameId: "F1", loaderId: "L1" } })
       const browser = yield* makeFakeBrowser((command) => {
@@ -620,6 +621,54 @@ describe("Page's dialogs, further", () => {
     }))
 })
 
+/**
+ * The test's clock, but for a sleep of `duration`, which ends only when
+ * `gate` opens: a wait's time, ended at the step a test chooses.
+ */
+const gatedSleep = (base: Clock.Clock, duration: Duration.Duration, gate: Deferred.Deferred<void>) =>
+  clockExcept(base, {
+    sleep: (slept) =>
+      Duration.toMillis(slept) === Duration.toMillis(duration) ? Deferred.await(gate) : base.sleep(slept)
+  })
+
+/**
+ * How a navigation to a page that closes ends, when the navigation's time
+ * runs out in the step the connection reads the page's end, the navigation
+ * yielding after every step: `answered`, the browser answers the navigation
+ * and the page commits first, so that its time runs out as it waits for the
+ * load; otherwise its time runs out as it waits for the answer. `thenClosed`,
+ * the connection closes right after, before the navigation has ended.
+ */
+const navigationEndedAsTimeRunsOut = (answered: boolean, thenClosed = false) =>
+  Effect.gen(function*() {
+    const { browser, committed, connection, lifecycle, page, responded } = yield* openPage({
+      navigate: { frameId: "F1", loaderId: "L1" },
+      unanswered: answered ? ["Page.getFrameTree"] : ["Page.getFrameTree", "Page.navigate"]
+    })
+    // A time no command's own timeout shares, so that the gate holds the navigation's alone.
+    const navigationTime = Duration.seconds(7)
+    const gate = yield* Deferred.make<void>()
+    // Opened as the connection reads the page's end, in that same step, once the end is recorded.
+    yield* connection.observe(["Target.detachedFromTarget"], () => Deferred.doneUnsafe(gate, Exit.void))
+    const fiber = yield* Effect.forkChild(
+      Effect.result(Page.navigate(page, "https://a.test/", { maxWait: navigationTime, until: "load" })).pipe(
+        Effect.provideService(Clock.Clock, gatedSleep(yield* Clock.Clock, navigationTime, gate)),
+        Effect.provideService(Scheduler.MaxOpsBeforeYield, 1)
+      )
+    )
+    yield* browser.waitFor("Page.navigate")
+    if (answered) {
+      yield* responded("https://a.test/", 200)
+      yield* committed("https://a.test/")
+      yield* lifecycle("init")
+    }
+    yield* drain
+    yield* browser.emit("Target.detachedFromTarget", { sessionId: "S1", targetId: "F1" })
+    if (thenClosed) yield* browser.close
+    const ended = yield* Fiber.join(fiber)
+    return Result.isFailure(ended) ? ended.failure : summary(ended.success)
+  })
+
 describe("Page.navigate", () => {
   it.effect("waits for the document to load and the network to go quiet", () =>
     Effect.gen(function*() {
@@ -677,6 +726,26 @@ describe("Page.navigate", () => {
       yield* browser.waitFor("Page.navigate")
       yield* crashed
       assert.strictEqual((yield* Fiber.join(fiber))._tag, "PageCrashed")
+    }))
+
+  it.effect("ends a held navigation at once with CdpTargetGone when the page closes before anything is held", () =>
+    Effect.gen(function*() {
+      const { browser, connection, page } = yield* openPage({ unanswered: ["Page.navigate", "Page.getFrameTree"] })
+      // Timed by the test's clock, which moves only once the page has closed: an end at once takes none of it.
+      const fiber = yield* Effect.forkChild(
+        Effect.timed(
+          Effect.flip(Page.navigateHeld(page, "https://a.test/", { maxWait, maxBodyBytes: Page.BodyBytes.make(1024) }))
+        )
+      )
+      yield* browser.waitFor("Page.navigate")
+      yield* browser.emit("Target.detachedFromTarget", { sessionId: "S1", targetId: "F1" })
+      // Answered after the detach, so that the connection has read it; then what follows it runs.
+      yield* connection.send("Browser.getVersion")
+      yield* drain
+      yield* TestClock.adjust(maxWait)
+      const [took, error] = yield* Fiber.join(fiber)
+      // The held responses' end and the navigation's command give the same error, whichever comes first.
+      assert.deepStrictEqual([Duration.toMillis(took), error], [0, new CdpTargetGone({ method: "Page.navigate" })])
     }))
 
   it.effect("ends a held navigation with PageCrashed when the renderer crashes after its response is held", () =>
@@ -963,6 +1032,88 @@ describe("Page.navigate", () => {
       assert.strictEqual((yield* Fiber.join(fiber))._tag, "PageCrashed")
     }))
 
+  it.effect("fails at once with CdpTargetGone when the page closes while its load is waited for", () =>
+    Effect.gen(function*() {
+      // The browser answers no read of the page's frame, so that a navigation that asked the browser why the
+      // page's events ended would get no answer.
+      const { browser, committed, connection, lifecycle, page, responded } = yield* openPage({
+        navigate: { frameId: "F1", loaderId: "L1" },
+        unanswered: ["Page.getFrameTree"]
+      })
+      // Timed by the test's clock, which moves only once the page has closed: an end at once takes none of it.
+      const fiber = yield* Effect.forkChild(
+        Effect.timed(Effect.result(Page.navigate(page, "https://a.test/", { maxWait, until: "load" })))
+      )
+      yield* browser.waitFor("Page.navigate")
+      yield* responded("https://a.test/", 200)
+      yield* committed("https://a.test/")
+      yield* lifecycle("init")
+      // The page closes before its load event, as a script's `window.close()` or the browser can close it.
+      yield* browser.emit("Target.detachedFromTarget", { sessionId: "S1", targetId: "F1" })
+      // Answered after the detach, so that the connection has read it; then what follows it runs.
+      yield* connection.send("Browser.getVersion")
+      yield* drain
+      yield* TestClock.adjust(maxWait)
+      const [took, ended] = yield* Fiber.join(fiber)
+      // Before the fix, the wait went on to `maxWait` and gave the page as not loaded.
+      assert.deepStrictEqual(
+        [Duration.toMillis(took), Result.isFailure(ended) ? ended.failure : summary(ended.success)],
+        [0, new CdpTargetGone({ method: "Page.navigate" })]
+      )
+    }))
+
+  it.effect("fails at once with CdpTargetGone when the page closes behind events its wait has yet to read", () =>
+    Effect.gen(function*() {
+      const { browser, committed, connection, lifecycle, page, responded } = yield* openPage({
+        navigate: { frameId: "F1", loaderId: "L1" },
+        unanswered: ["Page.getFrameTree"]
+      })
+      // Timed by the test's clock, which moves only once the page has closed: an end at once takes none of it.
+      const fiber = yield* Effect.forkChild(
+        Effect.timed(Effect.result(Page.navigate(page, "https://a.test/", { maxWait, until: "load" })))
+      )
+      yield* browser.waitFor("Page.navigate")
+      yield* responded("https://a.test/", 200)
+      yield* committed("https://a.test/")
+      // Many of the page's events, of a frame of its own, which the wait reads one by one after the connection has
+      // read them all.
+      for (let event = 0; event < 500; event++) yield* lifecycle("DOMContentLoaded", "L9", "F9")
+      yield* browser.emit("Target.detachedFromTarget", { sessionId: "S1", targetId: "F1" })
+      // Answered after the detach, so that the connection has read it; the wait's reader is let fall behind.
+      yield* connection.send("Browser.getVersion")
+      yield* TestClock.adjust(maxWait)
+      const [took, ended] = yield* Fiber.join(fiber)
+      // Before, the wait learned the page's end only once its reader had read every event before it.
+      assert.deepStrictEqual(
+        [Duration.toMillis(took), Result.isFailure(ended) ? ended.failure : summary(ended.success)],
+        [0, new CdpTargetGone({ method: "Page.navigate" })]
+      )
+    }))
+
+  it.effect("keeps the page's end, not the connection's later close, when its time runs out between them", () =>
+    Effect.gen(function*() {
+      // Before, a navigation whose time ran out asked anew why its page ended, and took the later close for it.
+      for (const answered of [true, false]) {
+        assert.deepStrictEqual(
+          yield* navigationEndedAsTimeRunsOut(answered, true),
+          new CdpTargetGone({ method: "Page.navigate" }),
+          answered ? "waiting for the load" : "waiting for the answer"
+        )
+      }
+    }))
+
+  it.effect("fails with CdpTargetGone when its time runs out in the step the connection reads the page's end, as it waits for the load", () =>
+    Effect.gen(function*() {
+      // Before, the time won, and the navigation came back as not loaded.
+      assert.deepStrictEqual(yield* navigationEndedAsTimeRunsOut(true), new CdpTargetGone({ method: "Page.navigate" }))
+    }))
+
+  it.effect("fails with CdpTargetGone when its time runs out in the step the connection reads the page's end, as it waits for the answer", () =>
+    Effect.gen(function*() {
+      // Before, the time won, and the navigation came back as one the server never answered.
+      assert.deepStrictEqual(yield* navigationEndedAsTimeRunsOut(false), new CdpTargetGone({ method: "Page.navigate" }))
+    }))
+
   it.effect("fails when the connection closes while the page loads", () =>
     Effect.gen(function*() {
       const { browser, page } = yield* openPage()
@@ -1132,6 +1283,35 @@ describe("Page.navigate", () => {
     }))
 })
 
+/** How long `wait` took by the test's clock, with what it gave: its failure, or whether the network was quiet. */
+const timedWait = <E>(wait: Effect.Effect<boolean, E>) =>
+  Effect.map(
+    Effect.timed(Effect.result(wait)),
+    ([duration, ended]) =>
+      [Duration.toMillis(duration), Result.isFailure(ended) ? ended.failure : ended.success] as const
+  )
+
+/**
+ * A page's wait for a quiet network, its network quiet for a second by the
+ * test's clock, or, `inFlight`, with a request of its document's in flight.
+ * Once the wait is set up, the browser answers no read of the page's frame,
+ * so that a wait that asked the browser why the page's events ended would
+ * get no answer.
+ */
+const networkWaitOf = (inFlight: boolean) =>
+  Effect.gen(function*() {
+    const unanswered: Array<string> = []
+    const opened = yield* openPage({ document: { loaderId: "L1", url: "https://a.test/" }, unanswered })
+    const waitForNetwork = yield* Page.observeNetwork(opened.page)
+    unanswered.push("Page.getFrameTree")
+    if (inFlight) {
+      const { method, params } = documentRequest("L1", "https://a.test/")
+      yield* opened.browser.emit(method, params, "S1")
+    }
+    yield* TestClock.adjust("1 second")
+    return { ...opened, waitForNetwork }
+  })
+
 describe("Page.observeNetwork", () => {
   it.effect("counts the page quiet 500 ms after its last request, whichever way the wall clock steps", () =>
     Effect.gen(function*() {
@@ -1139,6 +1319,151 @@ describe("Page.observeNetwork", () => {
         assert.isFalse(yield* quietAfterStep(stepMs, 400), `a step of ${stepMs} ms, a wait of 400 ms`)
         assert.isTrue(yield* quietAfterStep(stepMs, 600), `a step of ${stepMs} ms, a wait of 600 ms`)
       }
+    }))
+
+  it.effect("fails a wait at once with CdpTargetGone when the page closes with a request in flight, asking the browser nothing", () =>
+    Effect.gen(function*() {
+      const { browser, connection, waitForNetwork } = yield* networkWaitOf(true)
+      const waiting = yield* Effect.forkChild(timedWait(waitForNetwork(maxWait)))
+      yield* browser.emit("Target.detachedFromTarget", { sessionId: "S1", targetId: "F1" })
+      // Answered after the detach, so that the connection has read it; then what follows it runs.
+      yield* connection.send("Browser.getVersion")
+      yield* drain
+      yield* TestClock.adjust(maxWait)
+      // Before, the wait went on to `maxWait` and gave the network as not quiet.
+      assert.deepStrictEqual(yield* Fiber.join(waiting), [0, new CdpTargetGone({ method: "Page.waitForNetworkQuiet" })])
+    }))
+
+  it.effect("fails a wait at once with the connection's closing when it closes with a request in flight", () =>
+    Effect.gen(function*() {
+      const { browser, waitForNetwork } = yield* networkWaitOf(true)
+      const waiting = yield* Effect.forkChild(timedWait(waitForNetwork(maxWait)))
+      yield* browser.close
+      yield* drain
+      yield* TestClock.adjust(maxWait)
+      const [ms, ended] = yield* Fiber.join(waiting)
+      // Before, the wait went on to `maxWait` and gave the network as not quiet.
+      assert.deepStrictEqual([ms, typeof ended === "boolean" ? ended : ended._tag], [0, "CdpConnectionClosed"])
+    }))
+
+  it.effect("gives a page that has gone as gone, though the page's events before its end are still being read", () =>
+    Effect.gen(function*() {
+      const { browser, connection, waitForNetwork } = yield* networkWaitOf(false)
+      // Many events of the page's, which the wait's reader takes one by one after the connection has read them all.
+      for (let request = 0; request < 500; request++) {
+        yield* browser.emit("Network.loadingFinished", {
+          requestId: `R${request}`,
+          timestamp: 1,
+          encodedDataLength: 0
+        }, "S1")
+      }
+      yield* browser.emit("Target.detachedFromTarget", { sessionId: "S1", targetId: "F1" })
+      // Answered after the detach, so that the connection has read it; the reader is let fall behind.
+      yield* connection.send("Browser.getVersion")
+      // Before, the wait learned the page's end from its reader, behind, and gave the network as quiet.
+      assert.deepStrictEqual(
+        yield* Effect.flip(waitForNetwork(maxWait)),
+        new CdpTargetGone({ method: "Page.waitForNetworkQuiet" })
+      )
+    }))
+
+  it.effect("fails a wait with CdpTargetGone, not as a network that did not go quiet, when its time runs out once the page has gone", () =>
+    Effect.gen(function*() {
+      // The time runs out at each point of the end's way to the wait, as for a navigation; a short wait, so that its
+      // polls before the end are few.
+      const shortWait = Duration.millis(200)
+      for (let yields = 0; yields < 40; yields++) {
+        const { browser, connection, waitForNetwork } = yield* networkWaitOf(true)
+        const waiting = yield* Effect.forkChild(
+          Effect.result(waitForNetwork(shortWait)).pipe(Effect.provideService(Scheduler.MaxOpsBeforeYield, 1))
+        )
+        yield* drain
+        yield* TestClock.adjust(Duration.subtract(shortWait, Duration.millis(1)))
+        yield* browser.emit("Target.detachedFromTarget", { sessionId: "S1", targetId: "F1" })
+        yield* connection.send("Browser.getVersion")
+        for (let yielded = 0; yielded < yields; yielded++) yield* Effect.yieldNow
+        yield* TestClock.adjust("1 millis")
+        const ended = yield* Fiber.join(waiting)
+        // Before, the time could win, and the wait answered that the network did not go quiet.
+        assert.deepStrictEqual(
+          Result.isFailure(ended) ? ended.failure : ended.success,
+          new CdpTargetGone({ method: "Page.waitForNetworkQuiet" }),
+          `${yields} yields`
+        )
+      }
+    }))
+
+  it.effect("gives its verdict on a page's network in one step, so that an end the connection reads meanwhile is never taken for quiet", () =>
+    Effect.gen(function*() {
+      const { browser, connection, waitForNetwork } = yield* networkWaitOf(false)
+      const base = yield* Clock.Clock
+      const reached = yield* Deferred.make<void>()
+      const gate = yield* Deferred.make<void>()
+      // The test's clock, but for its effectful read of monotonic time, which holds until the gate opens: where a
+      // wait that read the time apart from the rest of its verdict would let the connection read a message between.
+      const gated = clockExcept(base, {
+        monotonicTimeNanos: Deferred.succeed(reached, undefined).pipe(
+          Effect.andThen(Deferred.await(gate)),
+          Effect.andThen(base.monotonicTimeNanos)
+        )
+      })
+      const waiting = yield* Effect.forkChild(
+        Effect.result(waitForNetwork(maxWait).pipe(Effect.provideService(Clock.Clock, gated)))
+      )
+      // Held at the gate, or given its verdict already.
+      const first = yield* Effect.raceFirst(
+        Effect.as(Deferred.await(reached), "held" as const),
+        Effect.as(Fiber.await(waiting), "ended" as const)
+      )
+      yield* browser.emit("Target.detachedFromTarget", { sessionId: "S1", targetId: "F1" })
+      // Answered after the detach, so that the connection has read it before the gate opens.
+      yield* connection.send("Browser.getVersion")
+      yield* Deferred.succeed(gate, undefined)
+      const ended = yield* Fiber.join(waiting)
+      // Before, the wait was held between its check of the page's end and the rest of its verdict, and gave the page
+      // as quiet after the connection had read its end.
+      assert.deepStrictEqual(
+        [first, Result.isFailure(ended) ? ended.failure : ended.success],
+        ["ended", true]
+      )
+    }))
+
+  it.effect("keeps a page's end, not the connection's later close, when a wait's time runs out between them", () =>
+    Effect.gen(function*() {
+      const { browser, connection, waitForNetwork } = yield* networkWaitOf(true)
+      // A time no poll's sleep shares, ended in the step the connection reads the page's end, as for a navigation.
+      const waitTime = Duration.seconds(7)
+      const gate = yield* Deferred.make<void>()
+      yield* connection.observe(["Target.detachedFromTarget"], () => Deferred.doneUnsafe(gate, Exit.void))
+      const waiting = yield* Effect.forkChild(
+        Effect.result(waitForNetwork(waitTime)).pipe(
+          Effect.provideService(Clock.Clock, gatedSleep(yield* Clock.Clock, waitTime, gate)),
+          Effect.provideService(Scheduler.MaxOpsBeforeYield, 1)
+        )
+      )
+      yield* drain
+      // The page closes, then at once the connection, before the wait has ended.
+      yield* browser.emit("Target.detachedFromTarget", { sessionId: "S1", targetId: "F1" })
+      yield* browser.close
+      const ended = yield* Fiber.join(waiting)
+      // Before, a wait whose time ran out asked anew why its page ended, and took the later close for it.
+      assert.deepStrictEqual(
+        Result.isFailure(ended) ? ended.failure : ended.success,
+        new CdpTargetGone({ method: "Page.waitForNetworkQuiet" })
+      )
+    }))
+
+  it.effect("gives a page that has gone as gone, not quiet, though its network went quiet before", () =>
+    Effect.gen(function*() {
+      const { browser, connection, waitForNetwork } = yield* networkWaitOf(false)
+      yield* browser.emit("Target.detachedFromTarget", { sessionId: "S1", targetId: "F1" })
+      yield* connection.send("Browser.getVersion")
+      yield* drain
+      // Before, a wait begun now gave the network as quiet.
+      assert.deepStrictEqual(
+        yield* Effect.flip(waitForNetwork(maxWait)),
+        new CdpTargetGone({ method: "Page.waitForNetworkQuiet" })
+      )
     }))
 })
 

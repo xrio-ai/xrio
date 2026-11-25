@@ -160,7 +160,12 @@ export interface Channel<Failure extends CdpError = CdpError> {
    * subscribe before sending the command that triggers the event. Events are
    * queued until the stream reads them; the stream ends after the last event
    * that arrived before the connection closed, or before the subscription's
-   * scope closed.
+   * scope closed. On a target's channel, it also ends after the last event
+   * that arrived before the browser said that the target detached, or that
+   * the target it was attached below did, as when its page closed: no event
+   * comes on that channel after, so a wait on its events alone ends then
+   * instead of at its own time. A subscription made after that is not ended:
+   * no event comes to it.
    */
   readonly listen: <E extends EventName>(event: E) => Effect.Effect<Stream.Stream<EventParams<E>>, never, Scope.Scope>
   /** Subscribes to several events at once, delivered in the order they arrived, as `listen` does. */
@@ -180,6 +185,35 @@ export interface Channel<Failure extends CdpError = CdpError> {
     events: ReadonlyArray<E>,
     handle: (event: EventMessage<E>) => void
   ) => Effect.Effect<void, never, Scope.Scope>
+  /**
+   * Fails once nothing more comes on the channel, at once when nothing does
+   * already, and never succeeds, with why it ended. On a target's channel,
+   * with `CdpTargetGone` naming `during`, the command or wait it ends, once
+   * the browser has said that the target detached, or that the target it was
+   * attached below did: the channel keeps that reason though the connection
+   * closes after. With the connection's own `CdpConnectionClosed`, with why
+   * it closed, once it has closed, on the browser's own channel, on a
+   * target's channel whose target the close found attached, and on one that
+   * never found its target attached, as a command sent then fails. So a wait
+   * whose events have ended learns why without sending anything, which a
+   * channel that has gone could leave unanswered past the wait's time.
+   *
+   * A target's channel finds its target's attachment, which the browser
+   * reports by `Target.attachedToTarget` before it answers
+   * `Target.attachToTarget`, when the channel is made, or else as this
+   * effect runs or `hasEnded` is called, and keeps it. One that finds none,
+   * its target not reported attached, has ended already, as one made after
+   * its target ended has.
+   */
+  readonly ended: (during: string) => Effect.Effect<never, Extract<Failure, CdpConnectionClosed | CdpTargetGone>>
+  /**
+   * Whether the channel has ended, so that `ended` fails at once: read in the
+   * step it is called in, as the connection has read the browser's messages
+   * so far. For a decision that must not take a channel that has ended for
+   * one still live, made in that same step. A target's channel that has not
+   * found its attachment yet looks for it, as `ended` does, and keeps it.
+   */
+  readonly hasEnded: () => boolean
 }
 
 /**
@@ -187,7 +221,9 @@ export interface Channel<Failure extends CdpError = CdpError> {
  * it reaches the browser itself, whose channel lasts as long as the connection.
  */
 export interface Connection extends Channel<CdpBrowserError> {
-  /** The channel of one attached target. */
+  /** Fails once the connection has closed, with why it closed; the browser's own channel ends only so. */
+  readonly ended: () => Effect.Effect<never, CdpConnectionClosed>
+  /** The channel of one target, which `ended` and `hasEnded` read as attached while the browser reports it so. */
   readonly attached: (cdpSessionId: CdpSessionId) => Channel
   /**
    * Subscribes to events on every channel at once, the browser's and every
@@ -355,9 +391,17 @@ export const make = Effect.fn("Connection.make")(function*(
   const closed = yield* Deferred.make<void>()
   // Each target's channel the browser has reported attached and not yet
   // detached, with the channel it was attached below, the browser's (none)
-  // for a page. A target's channel ends with that of the target it was
-  // attached below, which the browser may report alone.
-  const channels = new Map<CdpSessionId, CdpSessionId | undefined>()
+  // for a page, and its end: done once the browser says the channel ended,
+  // or failed with why the connection closed, once it has. So a wait whose
+  // events have ended learns why without asking the browser, and keeps the
+  // reason it ended for, whatever the connection reads after. A target's
+  // channel ends with that of the target it was attached below, which the
+  // browser may report alone. Kept only while attached, so that nothing of
+  // an ended channel stays here.
+  const channels = new Map<
+    CdpSessionId,
+    { readonly parent: CdpSessionId | undefined; readonly end: Deferred.Deferred<void, CdpConnectionClosed> }
+  >()
   let nextId = 1
   // Why the connection closed, once it has, which every command after fails with.
   let closedBy: CdpConnectionClosed | undefined
@@ -398,29 +442,55 @@ export const make = Effect.fn("Connection.make")(function*(
   // The channel and those attached below it, below them included.
   const below = (cdpSessionId: CdpSessionId): ReadonlyArray<CdpSessionId> => [
     cdpSessionId,
-    ...[...channels].filter(([, parent]) => parent === cdpSessionId).flatMap(([child]) => below(child))
+    ...[...channels].filter(([, { parent }]) => parent === cdpSessionId).flatMap(([child]) => below(child))
   ]
 
   // Keeps the channels the browser opens and ends, and fails at once the
   // commands waiting on a channel that ended, which the browser never
-  // answers.
+  // answers, and ends the subscriptions to its events, which it never sends.
   const track = (frame: Frames.Event) => {
     if (frame.method !== "Target.attachedToTarget" && frame.method !== "Target.detachedFromTarget") return
     const event = decodeChannelEvent(frame.params)
     if (Option.isNone(event)) return
     const { sessionId: cdpSessionId } = event.value
     if (frame.method === "Target.attachedToTarget") {
-      channels.set(cdpSessionId, frame.sessionId)
+      channels.set(cdpSessionId, {
+        parent: frame.sessionId,
+        end: Deferred.makeUnsafe<void, CdpConnectionClosed>()
+      })
       return
     }
     const ended = new Set(below(cdpSessionId))
-    for (const channel of ended) channels.delete(channel)
+    // Every channel below is recorded as ended, its commands and listeners
+    // taken, before anything waiting on them is woken: a waiter a completion
+    // resumes at once finds every channel below ended, and a close it makes
+    // finds none of their commands still pending.
+    const ends: Array<Deferred.Deferred<void, CdpConnectionClosed>> = []
+    for (const channel of ended) {
+      const attachment = channels.get(channel)
+      channels.delete(channel)
+      if (attachment !== undefined) ends.push(attachment.end)
+    }
+    const gone: Array<() => void> = []
     for (const [id, request] of pending) {
       if (request.target === undefined || !ended.has(request.target.cdpSessionId)) continue
       // The browser never answers them: it drops a channel's commands with the channel.
       pending.delete(id)
-      request.target.gone()
+      gone.push(request.target.gone)
     }
+    const stopping: Array<Listener> = []
+    for (const group of listeners.values()) {
+      for (const listener of group) {
+        if (typeof listener.channel !== "string" || !ended.has(listener.channel)) continue
+        group.delete(listener)
+        stopping.push(listener)
+      }
+    }
+    // The ends before the streams, so that a reader whose stream ends finds why; the streams after the events that
+    // came before, which they still give.
+    for (const end of ends) Deferred.doneUnsafe(end, Exit.void)
+    for (const fail of gone) fail()
+    for (const listener of stopping) listener.end()
   }
 
   const dispatch = (frame: Frames.Event) => {
@@ -511,14 +581,17 @@ export const make = Effect.fn("Connection.make")(function*(
     if (closedBy !== undefined) return
     const closing = new CdpConnectionClosed(defect ? { reason, defect } : { reason })
     closedBy = closing
-    for (const request of pending.values()) {
-      request.settle(Exit.fail(closing))
-    }
+    // Everything taken before anything waiting on it is woken, as on a target's detach.
+    const requests = [...pending.values()]
     pending.clear()
-    for (const group of listeners.values()) {
-      for (const listener of group) listener.end()
-    }
+    const ends = [...channels.values()].map(({ end }) => end)
+    channels.clear()
+    const stopping = [...listeners.values()].flatMap((group) => [...group])
     listeners.clear()
+    for (const request of requests) request.settle(Exit.fail(closing))
+    // Before the streams end, as on a target's detach; each then finds the connection's reason.
+    for (const end of ends) Deferred.doneUnsafe(end, Exit.fail(closing))
+    for (const listener of stopping) listener.end()
     Deferred.doneUnsafe(closed, Exit.void)
   }
   const shutDown = (reason: string, defect = false) => Effect.sync(() => shutDownNow(reason, defect))
@@ -699,10 +772,45 @@ export const make = Effect.fn("Connection.make")(function*(
         return { entry, deferred }
       })
 
+  // Fails with why the connection closed, as recorded when it closed, for a wait that gives the close as its end.
+  const connectionClosed = Effect.suspend(() =>
+    Effect.fail(closedBy ?? new CdpConnectionClosed({ reason: "The connection was closed" }))
+  )
+
+  // The end of one channel `attached` makes for a target: its attachment's, which it keeps once it has found it,
+  // so that, once the attachment has gone with its target, the channel still gives the reason it ended for, though
+  // the connection closes after. Taken as the channel is made, as the driver makes a page's once the browser has
+  // reported it attached, or else looked for as each `ended` runs and each `hasEnded` is called, until found, so
+  // that a channel made before its attachment was reported finds it.
+  const targetEnd = (cdpSessionId: CdpSessionId) => {
+    let kept = channels.get(cdpSessionId)?.end
+    const keptAttachment = () => kept ??= channels.get(cdpSessionId)?.end
+    const ended = (during: string) =>
+      Effect.suspend((): Effect.Effect<never, CdpConnectionClosed | CdpTargetGone> => {
+        const attachment = keptAttachment()
+        if (attachment === undefined) {
+          return closedBy === undefined ? Effect.fail(new CdpTargetGone({ method: during })) : connectionClosed
+        }
+        // The reason the channel ended for, as it ended, whatever the connection reads after.
+        return Effect.andThen(Deferred.await(attachment), Effect.fail(new CdpTargetGone({ method: during })))
+      })
+    // Read from the attachments, which a detach updates whole before it wakes anything, so that a waiter it wakes
+    // finds every channel below ended though their ends are still being completed; the attachment is kept too.
+    const hasEnded = () => {
+      keptAttachment()
+      return closedBy !== undefined || !channels.has(cdpSessionId)
+    }
+    return { ended, hasEnded }
+  }
+
   const channel = <Failure extends CdpError>(
     cdpSessionId: CdpSessionId | undefined,
-    send: (method: string, params: unknown, options: SendOptions | undefined) => Effect.Effect<unknown, Failure>
+    send: (method: string, params: unknown, options: SendOptions | undefined) => Effect.Effect<unknown, Failure>,
+    ended: Channel<Failure>["ended"],
+    hasEnded: () => boolean
   ): Channel<Failure> => ({
+    ended,
+    hasEnded,
     send: <M extends CommandName>(method: M, ...[params, options]: CommandArgs<M>) =>
       send(method, params, options).pipe(
         // One of the two places where payloads are trusted to match the
@@ -737,9 +845,14 @@ export const make = Effect.fn("Connection.make")(function*(
     )
   })
 
+  const browserEnded = () => Effect.andThen(Deferred.await(closed), connectionClosed)
   const connection: Connection = {
-    ...channel(undefined, browserRequest),
-    attached: (cdpSessionId) => channel(cdpSessionId, targetRequest(cdpSessionId)),
+    ...channel(undefined, browserRequest, browserEnded, () => closedBy !== undefined),
+    ended: browserEnded,
+    attached: (cdpSessionId) => {
+      const { ended, hasEnded } = targetEnd(cdpSessionId)
+      return channel(cdpSessionId, targetRequest(cdpSessionId), ended, hasEnded)
+    },
     listenEverywhere: <const E extends EventName>(events: ReadonlyArray<E>) =>
       subscribe(events, everyChannel).pipe(
         // Trusted like `listen`: the method names an event of the same protocol.

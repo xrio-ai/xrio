@@ -303,6 +303,20 @@ const poolWithExits = (exits: ReadonlyArray<ExitTo>) =>
     return { pool, proxy: { ...proxy, endpoint: inBerlin.origin } }
   })
 
+/**
+ * The browser `pool`'s next Session shares, reached through a Session with no
+ * check, with the targets it holds now, so that a page the next Session's
+ * check opens is the one page that comes since.
+ */
+const sharedBrowser = (pool: Effect.Success<ReturnType<typeof makePool>>) =>
+  Effect.gen(function*() {
+    const { connection } = (yield* pool.fresh({ checkMaxWait: Duration.zero })).browserContext
+    const pagesBefore = new Set(
+      (yield* connection.send("Target.getTargets")).targetInfos.map((target) => target.targetId)
+    )
+    return { connection, pagesBefore }
+  })
+
 /** What `effect` gives, with the warnings it logged, and each one's reason. */
 const withWarnings = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
   Effect.gen(function*() {
@@ -974,12 +988,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("SessionPool with a bro
         // An answer that loads at once, then keeps its page busy for four seconds, which the read of its text waits
         // for: a command the page's target leaves unanswered when it goes away.
         const pool = yield* makePool({ echoEndpoint: `${origin}/trace-busy` })
-        // A Session with no check, so that its browser, which the next Session shares, can be reached.
-        const first = yield* pool.fresh({ checkMaxWait: Duration.zero })
-        const { connection } = first.browserContext
-        const pagesBefore = new Set(
-          (yield* connection.send("Target.getTargets")).targetInfos.map((target) => target.targetId)
-        )
+        const { connection, pagesBefore } = yield* sharedBrowser(pool)
         const askedFor = () => received.filter(({ line }) => line.startsWith("GET /trace-busy ")).length
         const askedBefore = askedFor()
         const asked = () => askedFor() > askedBefore
@@ -993,6 +1002,47 @@ layer(NodeServices.layer, { excludeTestServices: true })("SessionPool with a bro
         assert.lengthOf(checks, 1)
         yield* connection.send("Target.detachFromTarget", { targetId: checks[0]?.targetId ?? "" })
         const { value: session, reasons } = yield* Fiber.join(checking)
+        assert.isUndefined(session.exitIp)
+        assert.deepStrictEqual(
+          reasons.filter(({ message }) => message.startsWith("The Session's Exit IP could not be learned")),
+          [{
+            message: "The Session's Exit IP could not be learned, so it keeps the browser's own timezone",
+            reason: "the check's page went away"
+          }]
+        )
+      })
+  )
+
+  it.effect.skipIf(executablePath === undefined)(
+    "ends the check at once, and goes on without an Exit IP, when the check's page closes while its load is waited for",
+    () =>
+      Effect.gen(function*() {
+        // An answer that shows its page, then never ends, so that the check waits for its load.
+        const endpoint = yield* makeStalledSite(`h=${"a".repeat(4096)}\n`)
+        const pool = yield* makePool({ echoEndpoint: endpoint.origin })
+        const { connection, pagesBefore } = yield* sharedBrowser(pool)
+        // Far past what the case allows, so that a check that runs to its time fails the case.
+        const checking = yield* Effect.forkChild(withWarnings(pool.fresh({ checkMaxWait: "60 seconds" })))
+        // The check's page, the one page that came since, once it shows the endpoint's answer.
+        const shown = Effect.map(
+          connection.send("Target.getTargets"),
+          ({ targetInfos }) =>
+            targetInfos.filter((target) =>
+              target.type === "page" && !pagesBefore.has(target.targetId) && target.url === endpoint.origin
+            )
+        )
+        const checks = yield* shown.pipe(
+          Effect.repeat({ until: (pages) => pages.length > 0, schedule: Schedule.spaced("20 millis") }),
+          Effect.timeout(Duration.seconds(10 * timeScale))
+        )
+        assert.lengthOf(checks, 1)
+        const [elapsed, { value: session, reasons }] = yield* Effect.timed(
+          Effect.andThen(
+            connection.send("Target.closeTarget", { targetId: checks[0]?.targetId ?? "" }),
+            Fiber.join(checking)
+          )
+        )
+        assert.isBelow(Duration.toMillis(elapsed), 5_000 * timeScale)
         assert.isUndefined(session.exitIp)
         assert.deepStrictEqual(
           reasons.filter(({ message }) => message.startsWith("The Session's Exit IP could not be learned")),

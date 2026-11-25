@@ -20,9 +20,13 @@ export type Answer =
   | { readonly result: object }
   | { readonly error: { readonly code: number; readonly message: string } }
 
-/** The target a `Target.closeTarget` names, if it names one. */
-const ClosedTarget = Schema.Struct({ targetId: Schema.String })
-const decodeClosedTarget = Schema.decodeUnknownOption(ClosedTarget)
+/** The target a command names, as `Target.closeTarget` and `Target.attachToTarget` do, if it names one. */
+const NamedTarget = Schema.Struct({ targetId: Schema.String })
+const decodeNamedTarget = Schema.decodeUnknownOption(NamedTarget)
+
+/** The session an answer to `Target.attachToTarget` gives. */
+const AttachedSession = Schema.Struct({ sessionId: Schema.String })
+const decodeAttachedSession = Schema.decodeUnknownOption(AttachedSession)
 
 /** A page's session and target, as `Target.attachedToTarget` reports them. */
 const AttachedTarget = Schema.Struct({
@@ -34,9 +38,10 @@ const decodeAttached = Schema.decodeUnknownOption(AttachedTarget)
 /**
  * An in-memory browser for tests. It records every command sent to it,
  * answers at once those that `answer` returns an answer for, and sends the
- * messages a test asks it to. As a browser does, once it has answered
- * `Target.closeTarget` for a page it reported attached at its own level,
- * it reports that page's session detached.
+ * messages a test asks it to. As a browser does, it reports a page's
+ * session attached before it answers `Target.attachToTarget` with it, and
+ * once it has answered `Target.closeTarget` for a page it reported attached
+ * at its own level, it reports that page's session detached.
  */
 export const makeFakeBrowser = (answer: (command: SentCommand) => Answer | undefined = () => undefined) =>
   Effect.gen(function*() {
@@ -54,6 +59,18 @@ export const makeFakeBrowser = (answer: (command: SentCommand) => Answer | undef
           const command = { ...decodeSent(message), ...(deadline === undefined ? {} : { deadline }) }
           yield* Queue.offer(sent, command)
           const answered = answer(command)
+          // Reported before the answer, as Chrome reports it.
+          const attaching = command.method === "Target.attachToTarget" && answered !== undefined && "result" in answered
+            ? Option.all({ target: decodeNamedTarget(command.params), session: decodeAttachedSession(answered.result) })
+            : Option.none()
+          if (Option.isSome(attaching)) {
+            const { target: { targetId }, session: { sessionId } } = attaching.value
+            pageSessions.set(targetId, sessionId)
+            yield* reply({
+              method: "Target.attachedToTarget",
+              params: { sessionId, targetInfo: targetInfo(targetId, "page"), waitingForDebugger: false }
+            })
+          }
           if (answered !== undefined) {
             yield* reply({
               id: command.id,
@@ -62,7 +79,7 @@ export const makeFakeBrowser = (answer: (command: SentCommand) => Answer | undef
             })
           }
           const closed = command.method === "Target.closeTarget" && answered !== undefined && "result" in answered
-            ? Option.flatMapNullishOr(decodeClosedTarget(command.params), ({ targetId }) => pageSessions.get(targetId))
+            ? Option.flatMapNullishOr(decodeNamedTarget(command.params), ({ targetId }) => pageSessions.get(targetId))
             : Option.none()
           if (Option.isSome(closed)) {
             yield* reply({ method: "Target.detachedFromTarget", params: { sessionId: closed.value } })

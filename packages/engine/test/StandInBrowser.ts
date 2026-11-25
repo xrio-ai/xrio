@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { type Browser, type CdpConnectionClosed, Connection } from "@xrio/driver"
 import { type Cause, Deferred, Effect, Exit, Queue, Schema, Scope, Stream } from "effect"
-import { Refusal } from "./StandIn.ts"
+import { pageAttached, Refusal } from "./StandIn.ts"
 
 const Message = Schema.fromJsonString(Schema.Struct({
   id: Schema.Int,
@@ -131,6 +131,16 @@ export const makeStandInBrowser = (answer: Answer = () => Effect.succeed(undefin
           }
           yield* answer(command, browser).pipe(
             Effect.map((result) => result ?? own(command)),
+            // A page's session is reported attached before the answer that gives it, as Chrome reports it.
+            Effect.tap((result) => {
+              const attached = method === "Target.attachToTarget" && !(result instanceof Refusal) &&
+                  "sessionId" in result && typeof result.sessionId === "string"
+                ? result.sessionId
+                : undefined
+              return attached === undefined
+                ? Effect.void
+                : Queue.offer(incoming, pageAttached(attached, String(params["targetId"])))
+            }),
             Effect.flatMap((result) =>
               Queue.offer(
                 incoming,

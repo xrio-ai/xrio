@@ -38,12 +38,15 @@ export class CdpTimeout extends Schema.TaggedError<CdpTimeout>()("CdpTimeout", {
 }) {}
 
 /**
- * The target a command was sent to has gone, or the driver's attachment to it
- * has ended: the browser said so, and answers nothing more on its channel. A
- * command waiting for its answer then fails at once, rather than waiting out
- * its time, and so does any command sent on that channel later.
+ * The target a command was sent to, or whose events a wait followed, has
+ * gone, or the driver's attachment to it has ended: the browser said so, and
+ * answers and sends nothing more on its channel. A command waiting for its
+ * answer then fails at once, rather than waiting out its time, and so does
+ * any command sent on that channel later; so does a wait on the channel's
+ * events, which the channel's `ended` tells.
  */
 export class CdpTargetGone extends Schema.TaggedError<CdpTargetGone>()("CdpTargetGone", {
+  /** The protocol command that failed, or the driver's wait that ended, as `Page.waitForNetworkQuiet`. */
   method: Schema.String
 }) {}
 

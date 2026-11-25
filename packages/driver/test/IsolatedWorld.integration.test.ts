@@ -31,6 +31,8 @@ const recordedChannel = <Failure extends CdpError>(
 const recorded = (connection: Connection, sent: Array<string>): Connection => ({
   ...connection,
   ...recordedChannel(connection, sent),
+  // The connection's own, which a channel's would take the place of.
+  ended: connection.ended,
   attached: (cdpSessionId) => recordedChannel(connection.attached(cdpSessionId), sent)
 })
 
