@@ -43,6 +43,7 @@ import {
   autoModesFrom,
   awaitOwnNavigation,
   browserFailureOf,
+  captureNote,
   captureOfJudged,
   captureWhileShown,
   checkRequest,
@@ -130,13 +131,59 @@ const notSetUpFrame = new Targets.TargetNotSetUp({
   message: "Setting up the page's frame took longer than 30s, so the page is closed rather than run"
 })
 
+/** The browser's own closed connection. */
+const browserClosed = new CdpConnectionClosed({ reason: "The browser closed the connection" })
+
+/** A connection closed on a defect of the driver's own, which is no failure of the browser's. */
+const closedOnDefect = new CdpConnectionClosed({
+  reason: "The connection stopped reading the browser's messages",
+  defect: true
+})
+
 /** One of each of the browser's failures, as an attempt can end with them. */
 const browserFailed = [
   new Page.PageCrashed({ url: "https://a.test/" }),
   notSetUpFrame,
   new CdpTargetGone({ method: "DOM.getDocument" }),
-  new CdpConnectionClosed({ reason: "The browser closed the connection" })
+  browserClosed
 ]
+
+describe("captureNote", () => {
+  const captureFailed = "final capture failed; retained the last observed document"
+
+  it("notes a page that could not be read any more for a connection closed on the driver's own defect", () => {
+    for (const recorded of [false, true]) {
+      assert.strictEqual(
+        captureNote(closedOnDefect, recorded),
+        "the page could not be read any more; retained the last observed document"
+      )
+    }
+  })
+
+  it("notes the browser's failure for its closed connection only when the diagnosis recorded the browser's failure", () => {
+    assert.strictEqual(
+      captureNote(browserClosed, true),
+      "the browser failed the attempt; retained the last observed document"
+    )
+    // An earlier failure, not the browser's, was recorded first, so nothing recorded the browser's failure.
+    assert.strictEqual(captureNote(browserClosed, false), captureFailed)
+  })
+
+  it("keeps the capture's own note for any other failure, the browser's included", () => {
+    for (
+      const failed of [
+        new CdpTargetGone({ method: "Page.getFrameTree" }),
+        new Page.PageCrashed({ url: "https://a.test/" }),
+        new CdpTimeout({ method: "DOM.getOuterHTML", timeoutMs: 30_000 }),
+        new CdpProtocolError({ method: "DOM.getOuterHTML", code: -32000, message: "No node found" })
+      ]
+    ) {
+      for (const recorded of [false, true]) {
+        assert.strictEqual(captureNote(failed, recorded), captureFailed, failed._tag)
+      }
+    }
+  })
+})
 
 describe("verdictOf", () => {
   it("is the Verdict of the page an attempt judged, a block's included", () => {
@@ -230,10 +277,6 @@ describe("browserFailureOf", () => {
       pageId: "P1",
       reason: "failed",
       message: "Setting up the page's frame failed, so the page is closed rather than run"
-    })
-    const closedOnDefect = new CdpConnectionClosed({
-      reason: "The connection stopped reading the browser's messages",
-      defect: true
     })
     for (
       const failed of [

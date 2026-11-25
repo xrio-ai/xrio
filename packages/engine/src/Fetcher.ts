@@ -2276,6 +2276,27 @@ const browserFailureIn = (error: unknown): string | undefined =>
     : undefined
 
 /**
+ * The note a capture of a diagnosis gives when its read failed, so that the
+ * diagnosis keeps what it observed before, if anything. A closed connection
+ * ends every read, and a capture can meet it before the race with the page's
+ * loss does. For a connection closed on a defect of the driver's own, the
+ * capture notes that the page could not be read any more, as the race would.
+ * For the browser's own closed connection, it notes that the browser failed
+ * the attempt only where the diagnosis has recorded the browser's failure
+ * (`browserFailed`), the record the retry and the screenshot read, unless a
+ * target's set-up failure decides otherwise after the race. After an earlier
+ * failure that is not the browser's, nothing records it, and the capture keeps
+ * its own note where the race would give the browser's. Any other failure
+ * keeps the capture's own note.
+ */
+export const captureNote = (error: unknown, browserFailed: boolean): string =>
+  error instanceof CdpConnectionClosed && error.defect === true
+    ? "the page could not be read any more; retained the last observed document"
+    : error instanceof CdpConnectionClosed && browserFailed
+    ? "the browser failed the attempt; retained the last observed document"
+    : "final capture failed; retained the last observed document"
+
+/**
  * How the browser failed an attempt, if it did, rather than the page's site
  * or the Engine: the page's renderer crashed, a target of its Session was not
  * set up in time, as when the browser stops answering, the page's target went
@@ -4505,7 +4526,11 @@ export const make = Effect.fn("Fetcher.make")(function*(
           }),
           Effect.catch((error) => {
             operationError ??= recordFailure(error)
-            notes.push("final capture failed; retained the last observed document")
+            // The browser's note follows only a browser failure the diagnosis
+            // has recorded by now. After an earlier failure that is not the
+            // browser's, the `??=` above records nothing, and the capture keeps
+            // its own note.
+            notes.push(captureNote(error, browserFailure !== undefined))
             return Effect.succeed(false)
           })
         )
