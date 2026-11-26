@@ -100,6 +100,26 @@ const sendAndLeave = (port: number, head: string) =>
     return Effect.sync(() => socket.destroy())
   })
 
+describe("Relay.checkRoute", () => {
+  // A word a URL parser reads as a scheme, or a path, when the scheme is left out.
+  const Word = Schema.String.check(Schema.isPattern(/^[a-z0-9-]{0,20}$/u))
+
+  it.effect.prop(
+    "refuses a proxy written without its scheme without naming any part of it",
+    [Word, Word],
+    ([userWord, passwordWord]) =>
+      Effect.gen(function*() {
+        // Marked so that no word of the reason's own can be taken for them.
+        const user = `qx${userWord}`
+        const secret = `qz${passwordWord}`
+        const error = yield* Effect.flip(
+          Relay.checkRoute({ _tag: "ProxySource", url: `${user}:${secret}@proxy.example:8000` })
+        )
+        for (const part of [user, secret, "proxy.example"]) assert.notInclude(error.reason, part)
+      })
+  )
+})
+
 describe("Relay through a Proxy Source", () => {
   it.live("opens tunnels through the proxy with the source's credentials", () =>
     Effect.gen(function*() {

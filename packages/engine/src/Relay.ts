@@ -34,7 +34,11 @@ export type Route =
    */
   | { readonly _tag: "ProxySource"; readonly url: string }
 
-/** A Proxy Source address the Relay cannot use. Never carries the password. */
+/**
+ * A Proxy Source address the Relay cannot use. Its reason never carries any
+ * part of the address, so that neither its credentials nor its host reach a
+ * message or a log.
+ */
 export class InvalidProxySource extends Schema.TaggedError<InvalidProxySource>()("InvalidProxySource", {
   reason: Schema.String
 }) {}
@@ -271,9 +275,11 @@ const parseProxySource = (url: string) =>
     // URL.parse returns null rather than throwing on a malformed address.
     const parsed = URL.parse(url)
     if (parsed === null) return yield* new InvalidProxySource({ reason: "not a URL" })
+    // The scheme is not named: a URL written without one, as user:password@host,
+    // has its user name read as the scheme.
     if (parsed.protocol !== "http:" && parsed.protocol !== "socks5:") {
       return yield* new InvalidProxySource({
-        reason: `${parsed.protocol} proxies are not supported, only http: and socks5:`
+        reason: "it does not start with http: or socks5:, the only kinds of proxy supported"
       })
     }
     // A URL of a scheme the parser does not know, such as socks5:, may lack a host.

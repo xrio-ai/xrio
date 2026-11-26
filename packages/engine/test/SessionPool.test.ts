@@ -273,17 +273,21 @@ layer(NodeServices.layer, { excludeTestServices: true })("SessionPool.make", (it
         const url of [
           "http://user-country-us:secret@proxy.example:8000",
           "proxy.example:8000",
-          "https://user-session-abc:secret@proxy.example:8443"
+          "https://user-session-abc:secret@proxy.example:8443",
+          // Written without its scheme, the user name reads as one.
+          "user-session-abc:secret@proxy.example:8000"
         ]
       ) {
         const error = yield* Effect.flip(makePool({ url }))
         reasons.push(error._tag === "InvalidProxySource" ? error.reason : error._tag)
       }
-      // Each with its own reason: the Relay reads the address before -session- is looked for.
+      // Each refused for its own fault: the Relay reads the address before -session- is looked for.
+      const otherScheme = "it does not start with http: or socks5:, the only kinds of proxy supported"
       assert.deepStrictEqual(reasons, [
         "its user name has no -session-, with which each Session gets an Exit IP of its own",
-        "proxy.example: proxies are not supported, only http: and socks5:",
-        "https: proxies are not supported, only http: and socks5:"
+        otherScheme,
+        otherScheme,
+        otherScheme
       ])
       // A usable one gets as far as starting the browser.
       assert.strictEqual((yield* Effect.flip(makePool({ url: proxy })))._tag, "BrowserLaunchError")
