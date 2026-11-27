@@ -78,6 +78,21 @@ const answerWith = (
 const digest = (key: string) => createHash("sha256").update(key).digest()
 
 /**
+ * Whether a request's `Authorization` header gives `key`: the key's digest
+ * made once for this check, and each header's key compared with it in
+ * constant time. Every check of a request's key, `authenticate`'s, the
+ * server span's and `answerConnect`'s, is built with this from the same key,
+ * so that each lets in the same requests.
+ */
+const keyCheck = (key: Redacted.Redacted) => {
+  const expected = digest(Redacted.value(key))
+  return (header: string | undefined) => {
+    const given = bearerKey(header)
+    return given !== undefined && timingSafeEqual(digest(given), expected)
+  }
+}
+
+/**
  * The key an `Authorization` header gives, as `Bearer <key>`: the scheme's
  * name in any case, one or more spaces after it, the key, which holds no
  * whitespace, and any spaces after that; nothing for any other header.
@@ -185,9 +200,14 @@ const recordRoute = HttpRouter.middleware((app) =>
  * router found, `http.route`, such as `/v1/jobs/:id` (`recordRoute`), and
  * `url.path` and `url.full` as the route's template, `/v1/jobs/{id}`; the
  * answer's status; and the caller's trace, which it joins when the request's
- * headers carry one, as Effect's does. It records no parameter's value,
- * query, header or address: a handler that has decoded and accepted a
- * parameter may record it in a span of its own.
+ * headers carry one, as Effect's does, and the request gives `key`, the key
+ * `routes` was given. A request without the key, which `authenticate`
+ * refuses, starts a trace of the Engine's own, its span a root, whatever its
+ * headers name or the span it is served in, so that a client without the key
+ * cannot put the Engine's span into a trace it chose, at the user's
+ * collector. It records no parameter's value, query, header or address: a
+ * handler that has decoded and accepted a parameter may record it in a span
+ * of its own.
  *
  * Through the listener it ends once the answer is sent, a stream's included;
  * through a handler of the Web's requests, once the answer is handed back. It
@@ -204,16 +224,28 @@ const recordRoute = HttpRouter.middleware((app) =>
  * a collector or without one: an answer `authenticate` gives first, as a
  * request without the key, has no route.
  */
-export const inServerSpan = <E, R>(
-  httpApp: Effect.Effect<HttpServerResponse.HttpServerResponse, E, HttpServerRequest.HttpServerRequest | R>
+export const inServerSpan = (key: Redacted.Redacted) => {
+  const givesKey = keyCheck(key)
+  return <E, R>(
+    httpApp: Effect.Effect<HttpServerResponse.HttpServerResponse, E, HttpServerRequest.HttpServerRequest | R>
+  ) => servedInSpan(httpApp, givesKey)
+}
+
+/** `inServerSpan` for the key `givesKey` checks a request's `Authorization` header for (`keyCheck`). */
+const servedInSpan = <E, R>(
+  httpApp: Effect.Effect<HttpServerResponse.HttpServerResponse, E, HttpServerRequest.HttpServerRequest | R>,
+  givesKey: (header: string | undefined) => boolean
 ) =>
   Effect.gen(function*() {
     const request = yield* HttpServerRequest.HttpServerRequest
-    const parent = HttpTraceContext.fromHeaders(request.headers)
+    const authorized = givesKey(request.headers["authorization"])
+    const parent = authorized ? HttpTraceContext.fromHeaders(request.headers) : Option.none()
     const span = yield* Effect.makeSpan(request.method, {
       kind: "server",
       attributes: { "http.request.method": request.method },
-      ...(Option.isSome(parent) ? { parent: parent.value } : {})
+      ...(Option.isSome(parent) ? { parent: parent.value } : {}),
+      // Without the key, not even a span the Engine runs in is a parent, as Effect would otherwise take one.
+      ...(authorized ? {} : { root: true })
     })
     let route: string | undefined
     const exit = yield* httpApp.pipe(
@@ -267,12 +299,12 @@ export const inServerSpan = <E, R>(
  * response, a log line or a span.
  */
 const authenticate = (key: Redacted.Redacted) => {
-  const expected = digest(Redacted.value(key))
+  const givesKey = keyCheck(key)
   return HttpRouter.middleware(
     (app) =>
       Effect.gen(function*() {
         const request = yield* HttpServerRequest.HttpServerRequest
-        if (givesKey(request.headers["authorization"], expected)) {
+        if (givesKey(request.headers["authorization"])) {
           // A target in absolute form, as a proxy takes, would be read as a URL first, its `.` and `..`
           // segments taken out, and so name a path other than the one written: the Engine takes a path alone.
           if (!inOriginForm(request.source)) {
@@ -330,9 +362,10 @@ const routerConfig = { caseSensitive: true, ignoreDuplicateSlashes: false, ignor
  * How the Engine's server serves its routes, the listener and a handler of
  * the Web's requests alike, so that the tests' handler runs the chain
  * `xrio serve` runs: paths read as `routerConfig` says, and Effect's log
- * line turned off, which records the URL. Each also takes `inServerSpan` as
- * its middleware, given beside these, since a generic middleware held in an
- * object loses the types each server infers for it.
+ * line turned off, which records the URL. Each also takes `inServerSpan`,
+ * with the Engine's key, as its middleware, given beside these, since a
+ * generic middleware held in an object loses the types each server infers
+ * for it.
  */
 export const serveOptions = { disableLogger: true, routerConfig } as const
 
@@ -358,12 +391,6 @@ export const routes = (
     effectsServerSpanOff
   )
 
-/** Whether `header`, a request's `Authorization`, gives the key whose digest is `expected`. */
-const givesKey = (header: string | undefined, expected: Buffer) => {
-  const given = bearerKey(header)
-  return given !== undefined && timingSafeEqual(digest(given), expected)
-}
-
 const encodeErrorBody = Schema.encodeSync(ErrorBody)
 
 /**
@@ -387,10 +414,10 @@ const encodeErrorBody = Schema.encodeSync(ErrorBody)
  */
 export const answerConnect = (key: Redacted.Redacted) =>
   Effect.map(Effect.context(), (services) => {
-    const expected = digest(Redacted.value(key))
+    const givesKey = keyCheck(key)
     const run = Effect.runForkWith(services)
     const answer = Effect.fn("Server.connect")(function*(request: IncomingMessage, socket: Duplex) {
-      const authorized = givesKey(request.headers["authorization"], expected)
+      const authorized = givesKey(request.headers["authorization"])
       const error = authorized
         ? new NotFound({ message: "The Engine serves no CONNECT: it is no proxy" })
         : new Unauthorized({ message: unauthorizedMessage(bearerKey(request.headers["authorization"])) })
@@ -455,7 +482,7 @@ export const layer = (
     }
     return HttpRouter.serve(routes(options.key), {
       ...serveOptions,
-      middleware: inServerSpan,
+      middleware: inServerSpan(options.key),
       disableListenLog: true
     }).pipe(
       // The server's requests run in the context it is served in, apart from the routes' own.

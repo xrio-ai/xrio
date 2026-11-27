@@ -43,7 +43,9 @@ export const withHandler = <A>(use: (handler: Handler) => Promise<A>, telemetry:
       Layer.provide(Layer.succeedContext(services))
     )
     return yield* Effect.acquireUseRelease(
-      Effect.sync(() => HttpRouter.toWebHandler(routes, { ...Server.serveOptions, middleware: Server.inServerSpan })),
+      Effect.sync(() =>
+        HttpRouter.toWebHandler(routes, { ...Server.serveOptions, middleware: Server.inServerSpan(Redacted.make(key)) })
+      ),
       ({ handler }) => Effect.promise(() => use(handler)),
       ({ dispose }) => Effect.promise(dispose)
     )

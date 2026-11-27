@@ -257,6 +257,63 @@ describe("The Engine's server span", () => {
       assert.strictEqual(valueOf(line?.attributes ?? [], "http.status"), "499")
     }).pipe(Effect.scoped, isolated))
 
+  it.effect("starts a trace of its own for a request without the key, whatever trace it names or span it runs in", () =>
+    Effect.gen(function*() {
+      const { collector, telemetry } = yield* collected
+      // A trace each request names, by each header Effect reads one from, with and without the key.
+      const noKey = { trace: "1a2b3c4d5e6f708192a3b4c5d6e7f801", span: "1a2b3c4d5e6f7081" }
+      const wrongKey = { trace: "2a2b3c4d5e6f708192a3b4c5d6e7f802", span: "2a2b3c4d5e6f7082" }
+      const inB3 = { trace: "3a2b3c4d5e6f708192a3b4c5d6e7f803", span: "3a2b3c4d5e6f7083" }
+      const inB3Headers = { trace: "4a2b3c4d5e6f708192a3b4c5d6e7f804", span: "4a2b3c4d5e6f7084" }
+      const withKey = { trace: "5a2b3c4d5e6f708192a3b4c5d6e7f805", span: "5a2b3c4d5e6f7085" }
+      const refusedNamed = [noKey, wrongKey, inB3, inB3Headers]
+      const sent: ReadonlyArray<Readonly<Record<string, string>>> = [
+        { traceparent: `00-${noKey.trace}-${noKey.span}-01` },
+        { authorization: "Bearer not-the-key", traceparent: `00-${wrongKey.trace}-${wrongKey.span}-01` },
+        { b3: `${inB3.trace}-${inB3.span}-1` },
+        { "x-b3-traceid": inB3Headers.trace, "x-b3-spanid": inB3Headers.span, "x-b3-sampled": "1" },
+        { authorization: `Bearer ${key}`, traceparent: `00-${withKey.trace}-${withKey.span}-01` }
+      ]
+      // The listener runs inside a span, as an Engine run in one would, which Effect takes for a parent unless told not to.
+      const { answered, around } = yield* Effect.gen(function*() {
+        const port = yield* listenerPort
+        const span = yield* Effect.currentSpan
+        const statuses = yield* Effect.promise(() =>
+          Promise.all(sent.map(async (headers) => {
+            const response = await fetch(`http://127.0.0.1:${port}/v1/health`, { headers })
+            await response.text()
+            return response.status
+          }))
+        )
+        return { answered: statuses, around: span.traceId }
+      }).pipe(
+        Effect.provide(Layer.provideMerge(listening, Layer.merge(idleEngine, telemetry))),
+        Effect.scoped,
+        Effect.withSpan("test.around")
+      )
+      assert.deepStrictEqual(answered, [401, 401, 401, 401, 200])
+      const { spans, text } = exported(collector.received)
+
+      // Each request without the key has a root span, of a trace neither a request nor the span around it named.
+      const refused = spans.filter((span) => valueOf(span.attributes, "http.response.status_code") === "401")
+      assert.strictEqual(refused.length, refusedNamed.length)
+      for (const span of refused) {
+        assert.notInclude([...refusedNamed, withKey].map(({ trace }) => trace), span.traceId)
+        assert.notStrictEqual(span.traceId, around)
+        assert.isUndefined(span.parentSpanId)
+      }
+      // Nothing exported, a log line's trace included, holds a trace or span a request without the key named.
+      for (const { trace, span } of refusedNamed) {
+        assert.notInclude(text, trace)
+        assert.notInclude(text, span)
+      }
+
+      // The request with the key joins the trace it names.
+      const joined = spans.find((span) => valueOf(span.attributes, "http.response.status_code") === "200")
+      assert.strictEqual(joined?.traceId, withKey.trace)
+      assert.strictEqual(joined?.parentSpanId, withKey.span)
+    }).pipe(Effect.scoped, isolated))
+
   it.effect("writes each answer's log line with its route and no URL, with no collector", () =>
     Effect.gen(function*() {
       const lines: Array<string> = []
