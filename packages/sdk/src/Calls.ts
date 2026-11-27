@@ -517,7 +517,8 @@ export const make = Effect.fn("Calls.make")(function*(httpClient: HttpClient.Htt
   })
 
   /**
-   * A Batch's events after `after`, as the Engine streams them. A failure
+   * A Batch's events after `after`, as the Engine streams them, or, at or
+   * past an ended Batch's `batchEnded`, that end again. A failure
    * once the stream has begun is the stream's: its connection cut, or what
    * arrived on it not decoding. Once the Batch's `batchEnded` has arrived,
    * the stream ends there, whether or not the Engine has closed it.

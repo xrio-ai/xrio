@@ -85,12 +85,11 @@ export interface Client {
      * or from the first without it. It ends with the Batch's `batchEnded`; an
      * Engine that ends it sooner, as by stopping, makes it throw
      * `EngineUnreachable`, after which it can be followed again after the
-     * last event it gave. Until the Engine ends a follow of an ended Batch
-     * explicitly, one after that Batch's last event, its `batchEnded`,
-     * throws so too, and again each time it is followed: `get` tells whether
-     * the Batch has ended. An error the Engine reports on the stream carries
-     * the stream's own status, 200. Leaving the loop that reads them closes
-     * the request's connection, as the signal does.
+     * last event it gave. A follow at or past an ended Batch's last event, its
+     * `batchEnded`, is given that `batchEnded` again, and ends there. An
+     * error the Engine reports on the stream carries the stream's own status,
+     * 200. Leaving the loop that reads them closes the request's connection,
+     * as the signal does.
      */
     events(id: string, options?: CallOptions & { readonly after?: number }): AsyncIterable<BatchEvent>
     /** Cancels a Batch, and answers with it as it then stands. */

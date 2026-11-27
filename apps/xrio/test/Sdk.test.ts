@@ -238,8 +238,6 @@ describe("The SDK's clients", () => {
           sequence: 1,
           status: "cancelled"
         }])
-        // A follow after the Batch's last event is to end on the explicit end the Engine is to give it, and is
-        // tested with that.
 
         const promised = yield* Effect.promise(() => createClient({ url, key }))
         const other = yield* Effect.promise(() => promised.batch.submit({ urls: ["https://example.com/c"] }))
@@ -253,6 +251,16 @@ describe("The SDK's clients", () => {
         const followed = yield* Effect.promise(() => collected(promised.batch.events(other.data.id)))
         assert.deepStrictEqual(followed.map((event) => event.data.type), ["batchEnded"])
         assert.isNotEmpty(followed[0]?.meta.requestId)
+
+        // A follow at the Batch's last event, and one past it, is given its end again, under its own id, and ends
+        // there, through both clients.
+        const end = { type: "batchEnded", sequence: 1, status: "cancelled" } as const
+        for (const after of [1, 2]) {
+          const again = yield* Stream.runCollect(client.batch.events(submitted.data.id, { after }))
+          assert.deepStrictEqual(again.map((event) => event.data), [end], `Effect, after ${after}`)
+          const promisedAgain = yield* Effect.promise(() => collected(promised.batch.events(other.data.id, { after })))
+          assert.deepStrictEqual(promisedAgain.map((event) => event.data), [end], `Promise, after ${after}`)
+        }
 
         for (const missing of [client.batch.get("none"), client.batch.cancel("none")]) {
           assert.strictEqual((yield* Effect.flip(missing))._tag, "NotFound")
@@ -454,9 +462,10 @@ describe("The SDK's clients", () => {
 
   it.live("end a Batch's events with its end, and fail those the Engine ends sooner, or cuts, as unreachable", () =>
     Effect.gen(function*() {
-      // A stand-in of an Engine, in the REST API's wire format: each Batch has its events, those after the
-      // request's Last-Event-ID sent, and then its stream is ended, cut once the client has had time to read
-      // them, or held open; a read of the Batch says `status`. It records when a client closes a stream.
+      // A stand-in of an Engine, in the REST API's wire format. Each Batch has its events. A follow is sent those
+      // after its Last-Event-ID, or, at or past the Batch's `batchEnded`, that end again under its own id, as the
+      // Engine does. Then its stream is ended, cut once the client has had time to read them, or held open. A read
+      // of the Batch says `status`, and the stand-in records when a client closes a stream.
       const batches: Record<
         string,
         {
@@ -486,6 +495,8 @@ describe("The SDK's clients", () => {
         }
       }
       const closed: Array<string> = []
+      // Each follow's Last-Event-ID, as the stand-in received it, or `undefined` when a follow sent none.
+      const cursors: Array<string | undefined> = []
       const server: Server = createServer((request, response) => {
         const [, , , id = "", events] = (request.url ?? "").split("/")
         const batch = batches[id]
@@ -507,9 +518,15 @@ describe("The SDK's clients", () => {
           return
         }
         request.socket.once("close", () => closed.push(id))
-        const after = Number(request.headers["last-event-id"] ?? "0")
+        const cursor = request.headers["last-event-id"]
+        cursors.push(Array.isArray(cursor) ? cursor.join(",") : cursor)
+        const after = Number(cursor ?? "0")
         response.writeHead(200, { "content-type": "text/event-stream" })
-        for (const { id: written, name, ...event } of batch.events.filter(({ sequence }) => sequence > after)) {
+        const end = batch.events.find(({ type }) => type === "batchEnded")
+        const sent = end !== undefined && after >= end.sequence
+          ? [end]
+          : batch.events.filter(({ sequence }) => sequence > after)
+        for (const { id: written, name, ...event } of sent) {
           const data = JSON.stringify({ data: event, meta: { requestId: "r2" } })
           const eventId = typeof written === "string" ? written : String(event.sequence)
           response.write(`id: ${eventId}\nevent: ${typeof name === "string" ? name : event.type}\ndata: ${data}\n\n`)
@@ -519,6 +536,7 @@ describe("The SDK's clients", () => {
       })
       const url = `http://127.0.0.1:${yield* listen(server, new Set<Socket>())}`
       const client = yield* effectClient({ url, key })
+      const promised = yield* Effect.promise(() => createClient({ url, key }))
       /** The events a follow gave, and how it ended: `undefined` for an end, or its failure. */
       const followed = (id: string, after?: number) =>
         Effect.gen(function*() {
@@ -531,18 +549,33 @@ describe("The SDK's clients", () => {
           )
           return { given, failure: exit._tag === "Failure" ? Cause.squash(exit.cause) : undefined }
         })
+      /** The sequences of the events a follow through the Promise client gave. */
+      const promisedFollowed = (id: string, after?: number) =>
+        Effect.promise(() => collected(promised.batch.events(id, after === undefined ? {} : { after }))).pipe(
+          Effect.map((events) => events.map((event) => event.data.sequence))
+        )
 
-      // Ended with the Batch's end, whether or not the Engine closes the stream. A follow at or past the Batch's last
-      // event is to end on the explicit end the Engine is to give it, and is tested with that.
+      // Ended with the Batch's end, whether or not the Engine closes the stream, and a follow at or past the Batch's
+      // last event with that end again. Both clients are checked, and each sends its `after` as Last-Event-ID, or no
+      // Last-Event-ID when it has no `after`.
       for (
         const [id, after, given] of [
           ["ended", undefined, [1, 2]],
           ["held", undefined, [1, 2]],
-          ["ended", 1, [2]]
+          ["ended", 1, [2]],
+          ["ended", 2, [2]],
+          ["ended", 5, [2]],
+          ["held", 1, [2]],
+          ["held", 2, [2]],
+          ["held", 5, [2]]
         ] as const
       ) {
+        cursors.length = 0
         const result = yield* followed(id, after)
-        assert.deepStrictEqual(result, { given: [...given], failure: undefined }, `${id} after ${after}`)
+        assert.deepStrictEqual(result, { given: [...given], failure: undefined }, `Effect, ${id} after ${after}`)
+        assert.deepStrictEqual(yield* promisedFollowed(id, after), [...given], `Promise, ${id} after ${after}`)
+        const expectedCursor = after === undefined ? undefined : String(after)
+        assert.deepStrictEqual(cursors, [expectedCursor, expectedCursor], `the cursors sent, ${id} after ${after}`)
       }
       // Every other end fails, naming where to follow again from: a stream the Engine ended or cut after an event,
       // one with no event though the caller asked from the first, and one with none after an event before the end.
@@ -574,7 +607,6 @@ describe("The SDK's clients", () => {
         assert.instanceOf(result.failure, UnexpectedResponse, id)
         assert.include(result.failure instanceof Error ? result.failure.message : "", reason, id)
       }
-      const promised = yield* Effect.promise(() => createClient({ url, key }))
       assert.instanceOf(yield* rejection(() => collected(promised.batch.events("early"))), EngineUnreachable)
 
       // A loop that stops reading closes the stream's connection, as taking the first event alone does.
