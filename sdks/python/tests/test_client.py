@@ -1,0 +1,280 @@
+# SPDX-License-Identifier: MIT
+"""``Xrio``, the client that waits for each answer, against a real Engine."""
+
+import base64
+import logging
+from collections.abc import Iterator
+from contextlib import closing
+from pathlib import Path
+
+import httpx
+import pytest
+from conftest import Engine, Site
+from pydantic import ValidationError
+
+from xrio import (
+    BatchEndedEvent,
+    BlockedError,
+    EngineConnectionError,
+    FailedPage,
+    ForbiddenTargetError,
+    InvalidRequestError,
+    NavigationFailedError,
+    NotFoundError,
+    PageEndedEvent,
+    RetryRules,
+    ScreenshotRequest,
+    ScriptAction,
+    SelectorCondition,
+    SucceededPage,
+    UnauthorizedError,
+    Xrio,
+    error_from,
+)
+
+# A port on this machine where nothing listens.
+NOWHERE = "http://127.0.0.1:2/"
+
+# One attempt, so that a page that fails fails at once.
+ONCE = RetryRules(max_attempts=1)
+
+
+@pytest.fixture
+def client(engine: Engine) -> Iterator[Xrio]:
+    with Xrio(engine.url, state_directory=engine.state_directory) as client:
+        yield client
+
+
+def test_answers_its_health_with_the_key_in_the_key_file(client: Xrio) -> None:
+    health = client.health()
+    assert health.data.status == "ok"
+    assert health.meta.request_id
+
+
+def test_reads_the_key_file_of_the_state_directory_xrio_state_directory_names(
+    engine: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("XRIO_STATE_DIRECTORY", str(engine.state_directory))
+    with Xrio(engine.url) as client:
+        assert client.health().data.status == "ok"
+
+
+def test_reaches_an_engine_on_this_machine_directly_whatever_proxy_the_environment_names(
+    engine: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A proxy that is not there: a request sent through it would fail, and carry the key to it.
+    for variable in ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"]:
+        monkeypatch.setenv(variable, NOWHERE)
+    for variable in ["NO_PROXY", "no_proxy"]:
+        monkeypatch.delenv(variable, raising=False)
+    with Xrio(engine.url, state_directory=engine.state_directory) as client:
+        assert client.health().data.status == "ok"
+    # At localhost too, whose key is given, since a name is not known to be this machine.
+    at_localhost = engine.url.replace("127.0.0.1", "localhost")
+    with Xrio(at_localhost, api_key=engine.key) as client:
+        assert client.health().data.status == "ok"
+
+
+def test_takes_a_key_given_without_reading_a_key_file(engine: Engine, tmp_path: Path) -> None:
+    # tmp_path holds no key file: the key given is the one sent.
+    with Xrio(engine.url, api_key=engine.key, state_directory=tmp_path) as client:
+        assert client.health().data.status == "ok"
+
+
+def test_a_wrong_key_is_unauthorized(engine: Engine) -> None:
+    with Xrio(engine.url, api_key="A" * 43) as client, pytest.raises(UnauthorizedError) as raised:
+        client.health()
+    assert raised.value.status == 401
+    assert raised.value.retryable is False
+
+
+class _Lines(logging.Handler):
+    """The lines logged while it is attached, at every level, kept here alone."""
+
+    def __init__(self) -> None:
+        super().__init__(logging.DEBUG)
+        self.lines: list[str] = []
+
+    def emit(self, record: logging.LogRecord) -> None:
+        self.lines.append(self.format(record))
+
+
+def test_never_writes_the_key_in_a_log_a_repr_or_an_error(engine: Engine, site: Site) -> None:
+    # Every logger at DEBUG, through the root logger, whose handlers are the test's own while it runs: so that what
+    # any library logs is kept, and pytest's own handlers, whose report of a failure would show it, see none of it.
+    # Each text is reported by its name alone, for the same reason.
+    lines = _Lines()
+    root = logging.getLogger()
+    kept = (root.level, root.handlers[:])
+    root.handlers[:] = [lines]
+    root.setLevel(logging.DEBUG)
+    try:
+        with Xrio(engine.url, state_directory=engine.state_directory) as client:
+            client.health()
+            with pytest.raises(InvalidRequestError) as raised:
+                client.fetch(site.url("/article/keys"), timeout_ms=10)
+            shown = {
+                "the client's repr": repr(client),
+                "the error's message": str(raised.value),
+                "the error's repr": repr(raised.value),
+                "the error's details": str(raised.value.details),
+                "the log": "\n".join(lines.lines),
+            }
+    finally:
+        root.setLevel(kept[0])
+        root.handlers[:] = kept[1]
+    assert any("httpcore" in line for line in lines.lines), "httpcore logged nothing at DEBUG: the log was not checked"
+    holding_the_key = [name for name, text in shown.items() if engine.key in text]
+    assert holding_the_key == []
+
+
+def test_fetches_a_page_in_http_mode(client: Xrio, site: Site) -> None:
+    url = site.url("/article/rivers")
+    page = client.fetch(url, mode="http", formats=["markdown", "links", "metadata"])
+    assert "This page is about rivers" in (page.data.markdown or "")
+    assert page.data.metadata is not None
+    assert page.data.metadata.title == "About rivers"
+    assert site.url("/article/rivers-more") in (page.data.links or [])
+    assert page.data.url == url
+    assert (page.meta.mode, page.meta.verdict, page.meta.status, page.meta.cached) == ("http", "ok", 200, False)
+    assert page.meta.request_id
+
+
+def test_fetches_a_page_in_a_browser_with_its_wait_its_script_and_its_screenshot(client: Xrio, site: Site) -> None:
+    page = client.fetch(
+        site.url("/article/lakes"),
+        formats=["text"],
+        wait_for=SelectorCondition(selector="h1"),
+        actions=[ScriptAction(code="return document.title")],
+        screenshot=ScreenshotRequest(),
+    )
+    assert page.meta.mode == "headless"
+    assert "This page is about lakes" in (page.data.text or "")
+    assert [(script.index, script.value) for script in page.data.scripts or []] == [(0, "About lakes")]
+    assert page.data.screenshot is not None
+    assert page.data.screenshot.media_type == "image/png"
+    assert base64.b64decode(page.data.screenshot.data).startswith(b"\x89PNG")
+
+
+def test_a_request_the_engine_refuses_is_invalid_request(client: Xrio, site: Site) -> None:
+    with pytest.raises(InvalidRequestError) as raised:
+        client.fetch(site.url("/article/limits"), timeout_ms=10)
+    assert (raised.value.type, raised.value.status, raised.value.retryable) == ("invalid_request", 400, False)
+    assert raised.value.request_id
+    assert raised.value.meta is None
+
+
+@pytest.mark.parametrize(
+    "timeout_ms", [10**400, -(10**400), -31_000], ids=["too long for a float", "negative", "below"]
+)
+def test_a_time_out_of_any_size_is_sent_as_it_is_and_the_engine_refuses_it(
+    client: Xrio, site: Site, timeout_ms: int
+) -> None:
+    # Held to the contract's bounds for the client's own wait alone: a value cut down there would have been fetched.
+    with pytest.raises(InvalidRequestError):
+        client.fetch(site.url("/article/bounds"), timeout_ms=timeout_ms)
+
+
+def test_an_option_the_fetch_does_not_take_is_refused_before_it_is_sent(client: Xrio, site: Site) -> None:
+    with pytest.raises(ValidationError, match="timeout"):
+        client.fetch(site.url("/article/options"), timeout=5)  # type: ignore[call-arg]
+
+
+def test_a_private_address_the_engine_may_not_fetch_is_a_forbidden_target(client: Xrio) -> None:
+    with pytest.raises(ForbiddenTargetError) as raised:
+        client.fetch("http://10.255.255.1/")
+    assert raised.value.status == 403
+    assert raised.value.details["url"] == "http://10.255.255.1/"
+
+
+def test_a_page_that_cannot_be_loaded_failed_its_navigation_and_says_how_its_fetch_ran(client: Xrio) -> None:
+    with pytest.raises(NavigationFailedError) as raised:
+        client.fetch(NOWHERE, mode="http", retry_rules=ONCE)
+    assert (raised.value.status, raised.value.retryable) == (502, True)
+    assert raised.value.details["reason"]
+    assert raised.value.meta is not None
+    assert (raised.value.meta.mode, raised.value.meta.attempts) == ("http", 1)
+
+
+def test_a_page_the_site_refuses_is_blocked_with_its_page_when_asked_for(client: Xrio, site: Site) -> None:
+    with pytest.raises(BlockedError) as raised:
+        client.fetch(site.url("/refused"), mode="http", retry_rules=ONCE, blocked_page=True)
+    assert (raised.value.status, raised.value.retryable) == (502, True)
+    assert (raised.value.details["verdict"], raised.value.details["status"]) == ("blocked", 403)
+    assert "Access denied" in raised.value.details["page"]["markdown"]
+
+
+def test_fetches_several_urls_with_each_ones_content_or_error(client: Xrio, site: Site) -> None:
+    answer = client.fetch_urls([site.url("/article/seas"), NOWHERE], mode="http", retry_rules=ONCE)
+    succeeded, failed = answer.data.pages
+    assert isinstance(succeeded, SucceededPage)
+    assert "This page is about seas" in (succeeded.data.markdown or "")
+    assert isinstance(failed, FailedPage)
+    assert failed.url == NOWHERE
+    assert isinstance(error_from(failed.error, meta=failed.meta), NavigationFailedError)
+    assert answer.meta.request_id
+
+
+def test_follows_a_batch_from_its_submission_to_its_end(client: Xrio, site: Site) -> None:
+    urls = [site.url("/article/hills"), site.url("/article/valleys")]
+    submitted = client.submit_batch(urls, mode="http")
+    assert submitted.data.status == "running"
+    assert submitted.data.pages.total == 2
+    events = [event.data for event in client.batch_events(submitted.data.id)]
+    ended = [event for event in events if isinstance(event, PageEndedEvent)]
+    assert sorted(event.position for event in ended) == [0, 1]
+    assert all(isinstance(event.page, SucceededPage) for event in ended)
+    assert isinstance(events[-1], BatchEndedEvent)
+    assert events[-1].status == "completed"
+    assert [event.sequence for event in events] == sorted(event.sequence for event in events)
+    batch = client.get_batch(submitted.data.id).data
+    assert (batch.status, batch.pages.succeeded, batch.pages.total) == ("completed", 2, 2)
+    assert batch.ended_at is not None
+
+    # Followed again after its first event, it gives those after it alone. Following on from its last event closes
+    # with an explicit end once the route gives one, which its own test will show.
+    later = [event.data for event in client.batch_events(submitted.data.id, after=events[0].sequence)]
+    assert later == events[1:]
+
+
+def test_a_batchs_events_close_their_connection_before_they_give_its_end(engine: Engine, site: Site) -> None:
+    # One connection, and no wait for it: a request can be sent only once the events have let theirs go.
+    http = httpx.Client(limits=httpx.Limits(max_connections=1), timeout=httpx.Timeout(30.0, pool=1.0))
+    with http, Xrio(engine.url, state_directory=engine.state_directory, http_client=http) as client:
+        submitted = client.submit_batch([site.url("/article/tides")], mode="http")
+        events = client.batch_events(submitted.data.id)
+        while not isinstance(next(events).data, BatchEndedEvent):
+            pass
+        # The generator has not been asked past its end, yet its connection is free.
+        assert client.get_batch(submitted.data.id).data.status == "completed"
+        events.close()
+
+        # Closed before its end, after the quick page's event and with the slow page still to come, as a caller that
+        # stops reading closes it, it lets its connection go too.
+        slow = client.submit_batch([site.url("/article/shores"), site.url("/slow")], mode="http")
+        with closing(client.batch_events(slow.data.id)) as early:
+            for _ in early:
+                break
+        assert client.cancel_batch(slow.data.id).data.status == "cancelled"
+
+
+def test_cancels_a_batch_and_its_events_end_with_it(client: Xrio, site: Site) -> None:
+    submitted = client.submit_batch([site.url("/slow"), site.url("/slow")], mode="http")
+    cancelled = client.cancel_batch(submitted.data.id)
+    assert cancelled.data.status == "cancelled"
+    events = [event.data for event in client.batch_events(submitted.data.id)]
+    assert isinstance(events[-1], BatchEndedEvent)
+    assert events[-1].status == "cancelled"
+
+
+def test_a_batch_the_engine_does_not_have_is_not_found(client: Xrio) -> None:
+    with pytest.raises(NotFoundError) as raised:
+        client.get_batch("no-such-batch")
+    assert raised.value.status == 404
+    with pytest.raises(NotFoundError):
+        next(iter(client.batch_events("no-such-batch")))
+
+
+def test_an_engine_that_is_not_there_cannot_be_reached() -> None:
+    with Xrio(NOWHERE, api_key="A" * 43) as client, pytest.raises(EngineConnectionError, match="could not be reached"):
+        client.health()

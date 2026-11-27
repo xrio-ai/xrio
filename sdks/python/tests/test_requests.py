@@ -1,0 +1,109 @@
+# SPDX-License-Identifier: MIT
+"""What the clients refuse before they send anything, and the errors they raise, without an Engine."""
+
+import asyncio
+import pickle
+from pathlib import Path
+from typing import get_args
+
+import pytest
+from pydantic import ValidationError
+
+from xrio import AsyncXrio, ErrorReport, ErrorType, FailureMeta, KeyFileError, Xrio, error_from
+from xrio._client import _Engine
+
+# Nothing listens there: each case is refused before anything is sent.
+NOWHERE = "http://127.0.0.1:2"
+KEY = "A" * 43
+
+
+@pytest.mark.parametrize("client", [Xrio, AsyncXrio])
+@pytest.mark.parametrize("key", [f"{KEY}\n", f" {KEY}", f"{KEY}é"])
+def test_refuses_a_key_no_header_can_carry_without_quoting_it(client: type[Xrio | AsyncXrio], key: str) -> None:
+    with pytest.raises(ValueError, match="cannot carry") as raised:
+        client(NOWHERE, api_key=key)
+    assert KEY not in str(raised.value)
+    assert raised.value.__cause__ is None
+
+
+def test_reads_the_key_file_when_no_key_is_given(tmp_path: Path) -> None:
+    with pytest.raises(KeyFileError, match="does not exist"):
+        Xrio(NOWHERE, state_directory=str(tmp_path))
+
+
+@pytest.mark.parametrize(
+    "options",
+    [{"full_page": "false"}, {"timeout_ms": "5000"}, {"timeout_ms": 5000.0}, {"formats": "markdown"}],
+)
+def test_refuses_an_option_not_of_its_type_rather_than_change_it(options: dict[str, object]) -> None:
+    with Xrio(NOWHERE, api_key=KEY) as client, pytest.raises(ValidationError):
+        client.fetch("https://example.com/", **options)  # type: ignore[arg-type]
+
+
+def test_refuses_one_url_given_as_the_list_of_several() -> None:
+    with Xrio(NOWHERE, api_key=KEY) as client:
+        with pytest.raises(TypeError, match="list of URLs"):
+            client.fetch_urls("https://example.com/")
+        with pytest.raises(TypeError, match="list of URLs"):
+            client.submit_batch("https://example.com/")
+
+
+@pytest.mark.parametrize("error_type", get_args(ErrorType))
+def test_each_engine_error_survives_pickle_as_a_process_pool_hands_it_back(error_type: ErrorType) -> None:
+    report = ErrorReport(type=error_type, message="m", retryable=True, request_id="r", details={"a": 1})
+    meta = FailureMeta.model_validate(
+        {
+            "mode": "http",
+            "attempts": 1,
+            "timingsMs": {"total": 1.5},
+            "cost": {"bytes": 1, "browserMs": 0, "llmTokens": 0},
+        }
+    )
+    error = error_from(report, status=502, meta=meta)
+    again = pickle.loads(pickle.dumps(error))
+    assert type(again) is type(error)
+    assert (again.message, again.retryable, again.request_id, again.details, again.status, again.meta) == (
+        "m",
+        True,
+        "r",
+        {"a": 1},
+        502,
+        meta,
+    )
+
+
+def test_takes_no_proxy_from_the_environment_for_this_machine() -> None:
+    # A key sent to this machine's Engine goes to no proxy, which would hold it, and could not reach this machine.
+    for base_url in [
+        "http://127.0.0.1:41231",
+        "http://[::1]:41231",
+        "http://localhost:41231",
+        "http://LOCALHOST:41231",
+        "http://localhost.:41231",
+    ]:
+        assert not _Engine(base_url, KEY, None).trusts_environment, base_url
+    for base_url in ["https://engine.example.com", "http://localhost.example.com:41231", "http://0.0.0.0:41231"]:
+        assert _Engine(base_url, KEY, None).trusts_environment, base_url
+
+
+@pytest.mark.parametrize("client", [Xrio, AsyncXrio])
+def test_reads_the_key_file_for_a_loopback_address_alone(client: type[Xrio | AsyncXrio], tmp_path: Path) -> None:
+    # A key file there would hold this machine's Engine's key, which another Engine must never be sent.
+    (tmp_path / "engine.key").write_text(KEY)
+    (tmp_path / "engine.key").chmod(0o600)
+    for base_url in ["https://engine.example.com", "http://localhost:41231", "http://0.0.0.0:41231"]:
+        # Neither a name, localhost included, nor an address off loopback is known to be this machine.
+        with pytest.raises(KeyFileError, match="not a loopback address: give its api_key"):
+            client(base_url, state_directory=str(tmp_path))
+    for loopback in ["http://127.0.0.1:41231", "http://127.0.0.2:41231", "http://[::1]:41231"]:
+        made = client(loopback, state_directory=str(tmp_path))
+        if isinstance(made, Xrio):
+            made.close()
+        else:
+            asyncio.run(made.close())
+    # Given its key, the same client is made, and closed.
+    made = client("https://engine.example.com", api_key=KEY)
+    if isinstance(made, Xrio):
+        made.close()
+    else:
+        asyncio.run(made.close())

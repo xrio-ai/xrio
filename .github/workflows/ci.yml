@@ -48,6 +48,11 @@ jobs:
         run: bash infra/ci-runner/cleanup-tmp.sh
       - run: pnpm install --frozen-lockfile
       - run: pnpm check
+      # The Python SDK's format, lint, types and package, on the oldest Python
+      # it supports; its tests need the browser, and run with the others below.
+      - name: Check the Python SDK
+        run: bash sdks/python/check.sh
+      - run: bash sdks/python/test-check.sh
       - name: Check TypeScript project membership
         run: pnpm exec python3 infra/ci-runner/check-typescript-projects.py
       - run: pnpm exec python3 infra/ci-runner/test-typescript-projects.py
@@ -112,6 +117,17 @@ jobs:
         env:
           XRIO_LOCATION_DATABASE: /opt/xrio/dbip-city-lite.mmdb
           XRIO_MEMORY_CHECK: integration
+      # The Python SDK's tests, each run against a real Engine, xrio serve
+      # from this checkout, on the oldest Python the SDK supports and the
+      # newest, both from the runner image.
+      - name: Test the Python SDK on Python 3.10
+        run: exec bash infra/ci-runner/run-browser-tests.sh uv run --directory sdks/python --locked --python 3.10 pytest
+        env:
+          XRIO_LOCATION_DATABASE: /opt/xrio/dbip-city-lite.mmdb
+      - name: Test the Python SDK on Python 3.15
+        run: exec bash infra/ci-runner/run-browser-tests.sh uv run --directory sdks/python --locked --python 3.15 pytest
+        env:
+          XRIO_LOCATION_DATABASE: /opt/xrio/dbip-city-lite.mmdb
       - run: exec bash infra/ci-runner/run-browser-tests.sh pnpm test:parity
       # The parity harness, in a network namespace with loopback alone, so
       # that no browser reaches outside the host. Its report is kept either way.

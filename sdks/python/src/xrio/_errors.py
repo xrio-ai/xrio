@@ -1,0 +1,192 @@
+# SPDX-License-Identifier: MIT
+"""The errors a client raises: one class for each type of error the Engine answers with, and the client's own."""
+
+from typing import Any, ClassVar
+
+from xrio._models import ErrorReport, ErrorType, FailureMeta
+
+
+class XrioError(Exception):
+    """The base of every error this package defines.
+
+    A caller's own mistakes are Python's: a request's option the operation
+    does not take, or a value not of its type, is pydantic's
+    ``ValidationError``; a key no header can carry is a ``ValueError``; and
+    one URL given where a list of them goes is a ``TypeError``.
+    """
+
+
+class EngineError(XrioError):
+    """An error the Engine answered with, in the contract's shape.
+
+    Each type of error has a class of its own, named for it, so that a caller
+    catches the ones it handles, such as ``BlockedError``.
+    """
+
+    type: ClassVar[ErrorType]
+    """The error's type, as the Engine writes it."""
+
+    def __init__(
+        self,
+        report: ErrorReport,
+        *,
+        status: int | None = None,
+        meta: FailureMeta | None = None,
+    ) -> None:
+        """Makes the error from the Engine's report of it.
+
+        Args:
+            report: The error, as the Engine reported it.
+            status: The HTTP status of the response that carried it, when one did.
+            meta: How the Fetch that ended with it ran, when one of its attempts began.
+        """
+        super().__init__(report.message)
+        self.message: str = report.message
+        """What went wrong."""
+        self.retryable: bool = report.retryable
+        """Whether the same request may succeed if sent again."""
+        self.request_id: str | None = report.request_id
+        """The id of the request that ended with it, which the Engine's logs and traces carry."""
+        self.details: dict[str, Any] = dict(report.details or {})
+        """The error's other fields, by its type, such as a ``blocked`` error's ``verdict``."""
+        self.status: int | None = status
+        """The HTTP status of the response that carried it; ``None`` for one a Batch's events carried."""
+        self.meta: FailureMeta | None = meta
+        """How the Fetch that ended with it ran, and what it cost, when one of its attempts began."""
+        self._report = report
+
+    def __reduce__(self) -> tuple[object, ...]:
+        """How to make the error again, as ``pickle`` does to give a worker process's error to another."""
+        return (_remade, (type(self), self._report, self.status, self.meta))
+
+
+class InvalidRequestError(EngineError):
+    """The request is malformed or asks for something unsupported, or its page is one Xrio cannot read."""
+
+    type = "invalid_request"
+
+
+class UnauthorizedError(EngineError):
+    """The API key is missing or wrong."""
+
+    type = "unauthorized"
+
+
+class ForbiddenTargetError(EngineError):
+    """The target is not allowed, such as a private network address."""
+
+    type = "forbidden_target"
+
+
+class NotFoundError(EngineError):
+    """A resource Xrio owns, such as a job, does not exist."""
+
+    type = "not_found"
+
+
+class RateLimitedError(EngineError):
+    """Xrio's own limits were exceeded; retry later."""
+
+    type = "rate_limited"
+
+
+class BlockedError(EngineError):
+    """The site refused the page, and the Retry Rules had nothing left to take."""
+
+    type = "blocked"
+
+
+class NavigationFailedError(EngineError):
+    """The page could not be loaded: DNS, TLS, connection or proxy failure, or its renderer crashed."""
+
+    type = "navigation_failed"
+
+
+class RequestTimeoutError(EngineError):
+    """The request did not finish within its time limit: the contract's ``timeout``.
+
+    Named apart from Python's own ``TimeoutError``, which a caller may catch beside it.
+    """
+
+    type = "timeout"
+
+
+class ActionFailedError(EngineError):
+    """One of the request's actions could not be carried out on the page."""
+
+    type = "action_failed"
+
+
+class ExtractionFailedError(EngineError):
+    """The language model could not produce output that matches the requested schema."""
+
+    type = "extraction_failed"
+
+
+class InternalError(EngineError):
+    """An unexpected failure inside the Engine."""
+
+    type = "internal"
+
+
+_by_type: dict[ErrorType, type[EngineError]] = {
+    error.type: error
+    for error in (
+        InvalidRequestError,
+        UnauthorizedError,
+        ForbiddenTargetError,
+        NotFoundError,
+        RateLimitedError,
+        BlockedError,
+        NavigationFailedError,
+        RequestTimeoutError,
+        ActionFailedError,
+        ExtractionFailedError,
+        InternalError,
+    )
+}
+
+
+def _remade(kind: type[EngineError], report: ErrorReport, status: int | None, meta: FailureMeta | None) -> EngineError:
+    return kind(report, status=status, meta=meta)
+
+
+def error_from(report: ErrorReport, *, status: int | None = None, meta: FailureMeta | None = None) -> EngineError:
+    """The error of the class for ``report``'s type.
+
+    Args:
+        report: The error, as the Engine reported it, such as a failed page's ``error``.
+        status: The HTTP status of the response that carried it, when one did.
+        meta: How the Fetch that ended with it ran, when one of its attempts began.
+
+    Returns:
+        The error, ready to raise.
+    """
+    return _by_type[report.type](report, status=status, meta=meta)
+
+
+class EngineConnectionError(XrioError):
+    """The Engine could not be reached, did not answer in time, or its connection ended before its answer did."""
+
+
+class UnexpectedResponseError(XrioError):
+    """The Engine answered with something that is not in the contract's shape."""
+
+    def __init__(self, message: str, *, status: int | None = None) -> None:
+        """Makes the error.
+
+        Args:
+            message: What was unexpected.
+            status: The HTTP status of the response, when there was one.
+        """
+        super().__init__(message)
+        self.status: int | None = status
+        """The HTTP status of the response, when there was one."""
+
+
+class KeyFileError(XrioError):
+    """No API key was given, and the Engine's key file could not be read, or is not one to read.
+
+    As for an Engine not on a loopback address, whose key the key file does not hold, or a default state
+    directory that a relative ``HOME`` would make.
+    """

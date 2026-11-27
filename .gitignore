@@ -10,5 +10,13 @@ dist/
 coverage/
 *.tsbuildinfo
 
+# Python
+.venv/
+__pycache__/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.hypothesis/
+
 # OS files
 .DS_Store

@@ -4,6 +4,6 @@ Xrio is an open-source scraping and search engine for AI agents, built on its ow
 
 ## License
 
-The Engine, the `xrio` command and Xrio Browser are licensed under the [GNU Affero General Public License v3.0 only](LICENSE). The contract package is licensed under the [MIT License](packages/contract/LICENSE). Each patch in `patches/` keeps the license of the npm package it patches, and `infra/ci-runner/seccomp.json` is Docker's default seccomp profile (Apache-2.0, from `moby/moby` at `docker-v29.1.3`) with one rule added. The Xrio name and logo are not covered by these licenses.
+The Engine, the `xrio` command and Xrio Browser are licensed under the [GNU Affero General Public License v3.0 only](LICENSE). The contract package and the Python SDK are licensed under the MIT License ([the contract](packages/contract/LICENSE), [the SDK](sdks/python/LICENSE)). Each patch in `patches/` keeps the license of the npm package it patches, and `infra/ci-runner/seccomp.json` is Docker's default seccomp profile (Apache-2.0, from `moby/moby` at `docker-v29.1.3`) with one rule added. The Xrio name and logo are not covered by these licenses.
 
 Xrio finds where an IP address is with [IP Geolocation by DB-IP](https://db-ip.com), licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).

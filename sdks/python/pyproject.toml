@@ -1,0 +1,76 @@
+# SPDX-License-Identifier: MIT
+[project]
+name = "xrio"
+# Every package of Xrio shares one version, released together.
+version = "0.0.0"
+description = "A client of the Xrio Engine's REST API: Fetch, a Fetch of several URLs, and Batch"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.10"
+dependencies = ["httpx>=0.28,<1", "pydantic>=2.12,<3", "typing-extensions>=4.12"]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Intended Audience :: Developers",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3 :: Only",
+  "Typing :: Typed",
+]
+
+# The lock pins each version; these bounds only keep it from going back.
+[dependency-groups]
+dev = ["hypothesis>=6.100", "mypy>=2.4", "packaging>=24", "pytest>=9.2", "ruff>=0.17.6", "twine>=7"]
+
+[build-system]
+# The build backend uv ships, so that `uv build` builds with uv itself and
+# fetches no other backend.
+requires = ["uv_build>=0.13.10,<0.14"]
+build-backend = "uv_build"
+
+[tool.uv]
+# A version is installed only once it is a day old, as for the workspace's
+# npm packages.
+exclude-newer = "1 day"
+# The interpreters are the runner image's, or the developer's own: uv never
+# downloads one.
+python-downloads = "never"
+
+[tool.ruff]
+line-length = 120
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["ALL"]
+ignore = [
+  # Conflicts with the formatter, which writes trailing commas itself.
+  "COM812",
+]
+
+[tool.ruff.lint.flake8-copyright]
+# Every source file starts with its license's SPDX identifier, which stands for the notice.
+notice-rgx = "(?i)# SPDX-License-Identifier: MIT"
+
+[tool.ruff.lint.per-file-ignores]
+# A test's name says what it checks; its fixtures need no documentation of their own.
+# They are not a package: pytest puts their folder on the path, which conftest's imports read.
+"tests/**" = ["D", "INP001", "PLR2004", "S"]
+
+[tool.ruff.lint.pydocstyle]
+convention = "google"
+
+[tool.mypy]
+strict = true
+python_version = "3.10"
+plugins = ["pydantic.mypy"]
+files = ["src", "tests"]
+
+[tool.pydantic-mypy]
+init_forbid_extra = true
+init_typed = true
+warn_required_dynamic_aliases = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = ["--strict-markers", "--strict-config", "-ra"]
+xfail_strict = true
+filterwarnings = ["error"]
