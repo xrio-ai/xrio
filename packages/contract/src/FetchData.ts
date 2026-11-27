@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 import { Schema } from "effect"
+import { described } from "./Field.ts"
 import { Screenshot } from "./Screenshot.ts"
 
 // A page's content has a module of its own because both a result and the
@@ -10,17 +11,20 @@ import { Screenshot } from "./Screenshot.ts"
  * says of itself.
  */
 export const PageMetadata = Schema.Struct({
-  title: Schema.optionalKey(Schema.String),
-  description: Schema.optionalKey(Schema.String),
-  language: Schema.optionalKey(Schema.String),
-  canonicalUrl: Schema.optionalKey(Schema.String)
+  title: Schema.optionalKey(described(Schema.String, "The page's title")),
+  description: Schema.optionalKey(described(Schema.String, "The page's own description of itself")),
+  language: Schema.optionalKey(described(Schema.String, "The language the page says it is in")),
+  canonicalUrl: Schema.optionalKey(described(Schema.String, "The URL the page names as its canonical one"))
 })
 export type PageMetadata = typeof PageMetadata.Type
 
 /** What one `script` action returned. */
 export const ScriptResult = Schema.Struct({
   /** The action's place in the request's `actions`, from 0, as `ActionFailed`'s `index` counts it. */
-  index: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  index: described(
+    Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+    "The script's place among the request's actions, from 0"
+  ),
   /**
    * Its value, as `JSON.stringify` writes it: `toJSON` is called, a `Date`
    * becomes its text, a `Map` or a `Set` an empty object, `NaN` and the
@@ -33,7 +37,9 @@ export const ScriptResult = Schema.Struct({
    * back rounded, and one past their range, such as `1e400`, fails as JSON
    * cannot hold.
    */
-  value: Schema.optionalKey(Schema.Json)
+  value: Schema.optionalKey(
+    described(Schema.Json, "The script's value, as JSON.stringify writes it; none when it writes nothing")
+  )
 })
 export type ScriptResult = typeof ScriptResult.Type
 
@@ -45,16 +51,16 @@ export type ScriptResult = typeof ScriptResult.Type
  */
 export const FetchData = Schema.Struct({
   /** The URL of the page that was finally loaded, after redirects. */
-  url: Schema.String,
+  url: described(Schema.String, "The URL of the page that was read, after any redirects"),
   /** The page's main content as Markdown, or the whole page, as `fullPage` says. */
-  markdown: Schema.optionalKey(Schema.String),
+  markdown: Schema.optionalKey(described(Schema.String, "The page's content as Markdown")),
   /**
    * The whole page, without what it never shows (scripts, styles, comments),
    * its URLs absolute. In `http` Mode, where no script runs, it keeps what
    * `<noscript>` holds, as a browser with scripting off shows it, and so do
    * `markdown`, `text` and `links`; in a browser Mode, none of them does.
    */
-  html: Schema.optionalKey(Schema.String),
+  html: Schema.optionalKey(described(Schema.String, "The page's content as cleaned HTML")),
   /**
    * The page's HTML before any cleaning: in a browser Mode, the document as
    * the browser built it, the content of shadow roots included; in `http`
@@ -63,27 +69,29 @@ export const FetchData = Schema.Struct({
    * every Mode, the HTML document Xrio makes of its text, which the other
    * Formats come from.
    */
-  rawHtml: Schema.optionalKey(Schema.String),
+  rawHtml: Schema.optionalKey(described(Schema.String, "The page's HTML as it was read")),
   /** The same content as `markdown`, as plain text. */
-  text: Schema.optionalKey(Schema.String),
+  text: Schema.optionalKey(described(Schema.String, "The page's content as plain text")),
   /**
    * The pages the page links to: absolute http and https URLs, without
    * fragments, each once. A PDF's links are not read, so it has none.
    */
-  links: Schema.optionalKey(Schema.Array(Schema.String)),
-  metadata: Schema.optionalKey(PageMetadata),
+  links: Schema.optionalKey(described(Schema.Array(Schema.String), "The absolute URLs the page links to")),
+  metadata: Schema.optionalKey(described(PageMetadata, "What the page says of itself")),
   /**
    * What the request's scripts returned (see `Action`), one entry for each
    * `script` action, in the order they ran, when it has any. A result from
    * the cache has those of the load it came from.
    */
-  scripts: Schema.optionalKey(Schema.NonEmptyArray(ScriptResult)),
+  scripts: Schema.optionalKey(
+    described(Schema.NonEmptyArray(ScriptResult), "The values of the request's script actions, in their order")
+  ),
   /**
    * The page's Screenshot, when the request asked for one and one was drawn:
    * a result's has one whenever its response showed a page, and a refused
    * page in `Blocked` can be without one (see `Blocked.page`); no Format
    * (see `FetchRequest.screenshot`).
    */
-  screenshot: Schema.optionalKey(Screenshot)
+  screenshot: Schema.optionalKey(described(Screenshot, "The Screenshot the request asked for"))
 })
 export type FetchData = typeof FetchData.Type

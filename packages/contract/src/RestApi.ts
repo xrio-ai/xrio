@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-import { Record, Schema, SchemaTransformation } from "effect"
+import { type JsonSchema, Record, Schema, SchemaTransformation } from "effect"
 import { HttpApi, HttpApiEndpoint, HttpApiGroup, HttpApiSchema, OpenApi } from "effect/http-api"
 import {
   BatchEvent,
@@ -12,11 +12,10 @@ import {
   maxBatchUrls
 } from "./Batch.ts"
 import { RequestMeta } from "./Common.ts"
-import { carriesMeta, ErrorBody, errorInfo, ErrorReport, type XrioError } from "./Errors.ts"
+import { carriesMeta, ErrorBody, errorInfo, ErrorReport, errorTypeDescription, type XrioError } from "./Errors.ts"
 import { FetchRequest, FetchResponse, FetchUrlsRequest, FetchUrlsResponse, maxFetchUrls } from "./Fetch.ts"
-import { FailureMeta } from "./FetchMeta.ts"
+import { described } from "./Field.ts"
 import { HealthResponse } from "./Health.ts"
-import { JobId } from "./Job.ts"
 
 /**
  * The response for an error of the kind `tag`: `ErrorBody` with that kind's
@@ -27,10 +26,11 @@ import { JobId } from "./Job.ts"
  */
 const errorResponse = (tag: XrioError["_tag"]) => {
   const { status, type } = errorInfo[tag]
-  const error = Schema.Struct({ ...ErrorReport.fields, type: Schema.Literal(type) })
-  const body = carriesMeta(type)
-    ? Schema.Struct({ error, meta: Schema.optionalKey(FailureMeta) })
-    : Schema.Struct({ error })
+  const error = described(
+    Schema.Struct({ ...ErrorReport.fields, type: described(Schema.Literal(type), errorTypeDescription) }),
+    "The error"
+  )
+  const body = carriesMeta(type) ? Schema.Struct({ error, meta: ErrorBody.fields.meta }) : Schema.Struct({ error })
   return body.pipe(HttpApiSchema.status(status), (schema) => schema.annotate({ identifier: `${tag}Error` }))
 }
 
@@ -86,14 +86,17 @@ export const LastEventId = Schema.String.check(
 ).pipe(Schema.decodeTo(Schema.Natural, SchemaTransformation.numberFromString))
 
 /** A job's id, as the path names it. */
-const jobParams = { id: JobId }
+const jobParams = { id: BatchPartRequest.fields.id }
 
 /**
  * One step of a Batch's progress as its stream of events carries it, a
  * result as every other: the `BatchEvent` in `data`, and in `meta` the id of
  * the request that follows the Batch.
  */
-export const BatchEventResponse = Schema.Struct({ data: BatchEvent, meta: RequestMeta })
+export const BatchEventResponse = Schema.Struct({
+  data: described(BatchEvent, "The event"),
+  meta: described(RequestMeta, "The id of the request that follows the Batch")
+})
 export type BatchEventResponse = typeof BatchEventResponse.Type
 
 /**
@@ -115,11 +118,17 @@ export type BatchEventResponse = typeof BatchEventResponse.Type
  */
 export const BatchServerEvent = Schema.Union([
   Schema.Struct({
-    id: Schema.String,
-    event: Schema.Literals(BatchEvent.members.map((member) => member.fields.type.literal)),
-    data: Schema.fromJsonString(Schema.toCodecJson(BatchEventResponse))
+    id: described(Schema.String, "The event's sequence, which Last-Event-ID takes back to follow on after it"),
+    event: described(
+      Schema.Literals(BatchEvent.members.map((member) => member.fields.type.literal)),
+      "The event's type"
+    ),
+    data: described(Schema.fromJsonString(Schema.toCodecJson(BatchEventResponse)), "The event, as JSON")
   }),
-  Schema.Struct({ event: Schema.Literal("failed"), data: Schema.fromJsonString(Schema.toCodecJson(ErrorBody)) })
+  Schema.Struct({
+    event: described(Schema.Literal("failed"), "The stream failed once it had begun, and ends"),
+    data: described(Schema.fromJsonString(Schema.toCodecJson(ErrorBody)), "The error, as JSON")
+  })
 ])
 export type BatchServerEvent = typeof BatchServerEvent.Type
 
@@ -134,9 +143,9 @@ export const toServerEvent = (event: BatchEvent, meta: RequestMeta): BatchServer
 export const toServerErrorEvent = (error: ErrorBody): BatchServerEvent => ({ event: "failed", data: error })
 
 /**
- * How long a stream of server-sent events goes without writing before it
- * writes a comment, which a client ignores, so that a proxy or a client that
- * closes a quiet connection keeps it while a Batch waits.
+ * How often a stream of server-sent events writes a comment, events or not,
+ * which a client ignores, so that a proxy or a client that closes a quiet
+ * connection keeps it while a Batch is quiet.
  */
 export const serverEventsKeepAliveMs = 15_000
 
@@ -231,7 +240,14 @@ export class BatchGroup extends HttpApiGroup.make("batch").add(
     .annotate(HttpApi.QueryParseOptions, { onExcessProperty: "error" }),
   HttpApiEndpoint.get("events", "/v1/jobs/:id/events", {
     params: jobParams,
-    headers: { "last-event-id": Schema.optionalKey(LastEventId) },
+    headers: {
+      "last-event-id": Schema.optionalKey(
+        described(
+          LastEventId,
+          "The id of the last event the follower saw: the stream gives the events after it, or, for a Batch that has ended, its batchEnded again under its own id when this is at it or past it"
+        )
+      )
+    },
     success: HttpApiSchema.StreamSse({ events: BatchServerEvent, keepAlive: serverEventsKeepAliveMs }),
     error: aboutAJob
   }).annotate(
@@ -250,6 +266,49 @@ const bearer = { bearer: { type: "http", scheme: "bearer" } }
 
 /** The methods a path item of the document can hold an operation under. */
 const methods = ["get", "put", "post", "delete", "options", "head", "patch", "trace"] as const
+
+/** Whether `node` is a JSON Schema, an object of the document's. */
+const isSchema = (node: unknown): node is JsonSchema.JsonSchema =>
+  typeof node === "object" && node !== null && !Array.isArray(node)
+
+/** Whether `node` is `{ "type": "null" }` alone, as Effect writes `undefined`. */
+const isNullAlone = (node: unknown) => isSchema(node) && Object.keys(node).length === 1 && node["type"] === "null"
+
+/**
+ * A property's schema without the `null` Effect 4.1.4 writes for the
+ * `undefined` a decoding default takes: `anyOf` of the field's schema and
+ * `{ "type": "null" }`, for a field whose schema, or the component its
+ * `$ref` names, has a `default`. A body is JSON, which carries no
+ * `undefined`, and the contract's decoders refuse `null` there, so the
+ * document gives such a field as optional and not nullable. A field that
+ * takes `null`, as `referer`, has no default, and keeps its `null`.
+ */
+const withoutUndefined = (
+  property: unknown,
+  components: Record.ReadonlyRecord<string, unknown>
+): unknown => {
+  if (!isSchema(property)) return property
+  const members = property["anyOf"]
+  if (!Array.isArray(members) || members.length !== 2) return property
+  const field = members.find((member) => !isNullAlone(member))
+  if (!isSchema(field) || !members.some(isNullAlone)) return property
+  const ref = field["$ref"]
+  const target = typeof ref === "string" ? components[ref.replace("#/components/schemas/", "")] : undefined
+  if (!("default" in field) && !(isSchema(target) && "default" in target)) return property
+  const { anyOf: _members, ...rest } = property
+  return { ...field, ...rest }
+}
+
+/** `node` and every schema within it, each property `withoutUndefined`. */
+const withoutUndefinedWithin = (node: unknown, components: Record.ReadonlyRecord<string, unknown>): unknown => {
+  if (Array.isArray(node)) return node.map((each) => withoutUndefinedWithin(each, components))
+  if (!isSchema(node)) return node
+  const out = Record.map(node, (each) => withoutUndefinedWithin(each, components))
+  const properties = out["properties"]
+  return isSchema(properties)
+    ? { ...out, properties: Record.map(properties, (property) => withoutUndefined(property, components)) }
+    : out
+}
 
 /** A path item of the document whose every operation asks for the key. */
 const askingForTheKey = (item: OpenApi.OpenAPISpecPathItem): OpenApi.OpenAPISpecPathItem => {
@@ -283,7 +342,16 @@ export class RestApi extends HttpApi.make("xrio")
     // Each operation asks for the key too: the generator writes each an empty requirement, which would override
     // the document's own and say that it needs none.
     paths: Record.map(spec.paths, askingForTheKey),
-    components: { ...spec.components, securitySchemes: { ...spec.components.securitySchemes, ...bearer } },
+    components: {
+      ...spec.components,
+      // The requests' bodies are components, so their defaulted fields are there, inline ones included.
+      schemas: Record.map(
+        spec.components.schemas,
+        // A component that is a defaulted field's schema alone, as the Retry Rules', is written as one property is.
+        (schema) => withoutUndefined(withoutUndefinedWithin(schema, spec.components.schemas), spec.components.schemas)
+      ),
+      securitySchemes: { ...spec.components.securitySchemes, ...bearer }
+    },
     security: [{ bearer: [] }]
   }))
 {}

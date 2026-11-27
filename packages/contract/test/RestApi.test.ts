@@ -1,18 +1,28 @@
 // SPDX-License-Identifier: MIT
 import { assert, describe, it } from "@effect/vitest"
 import { Validator } from "@seriousme/openapi-schema-validator"
+import { Ajv2020 } from "ajv/dist/2020.js"
 import { Effect, Option, Schema } from "effect"
 import { OpenApi } from "effect/http-api"
+import { isDeepStrictEqual } from "node:util"
 import {
+  Action,
+  BatchRequest,
   BatchServerEvent,
   errorInfo,
+  FetchRequest,
+  FetchUrlsRequest,
   Internal,
   LastEventId,
   maxRequestBodyBytes,
+  PersonaRequest,
   RestApi,
+  RetryRules,
+  ScreenshotRequest,
   toErrorBody,
   toServerErrorEvent,
   toServerEvent,
+  WaitCondition,
   type XrioError
 } from "../src/index.ts"
 
@@ -25,6 +35,12 @@ const operation = (method: "get" | "post" | "delete", path: string) => {
   return found
 }
 
+/** A schema of the document as a record, or none for anything else. */
+const asSchema = (node: unknown): Record<string, unknown> | undefined =>
+  typeof node === "object" && node !== null && !Array.isArray(node)
+    ? Object.fromEntries(Object.entries(node))
+    : undefined
+
 /**
  * The error types the document gives at `status` for an operation: those of
  * the error schemas its response there refers to, each named for its error
@@ -33,10 +49,9 @@ const operation = (method: "get" | "post" | "delete", path: string) => {
 const typesAt = (method: "get" | "post" | "delete", path: string, status: number): ReadonlyArray<string> => {
   const response = JSON.stringify(operation(method, path).responses[status] ?? {})
   return [...response.matchAll(/#\/components\/schemas\/(\w+Error)"/g)].flatMap(([, name]) => {
-    const type = /"type":\{"type":"string","enum":\["(\w+)"\]\}/.exec(
-      JSON.stringify(spec.components.schemas[name ?? ""])
-    )
-    return type?.[1] === undefined ? [] : [type[1]]
+    const error = asSchema(asSchema(asSchema(spec.components.schemas[name ?? ""])?.["properties"])?.["error"])
+    const type = asSchema(asSchema(error?.["properties"])?.["type"])?.["enum"]
+    return Array.isArray(type) && typeof type[0] === "string" ? [type[0]] : []
   })
 }
 
@@ -246,5 +261,653 @@ describe("BatchServerEvent", () => {
   it("writes the error that ends a stream as a failed event in the contract's shape, with no id", () => {
     const body = toErrorBody(new Internal({ message: "The Batch's events could not be read" }), "r2")
     assert.deepStrictEqual(encode(toServerErrorEvent(body)), { event: "failed", data: JSON.stringify(body) })
+  })
+})
+
+/**
+ * Every property the document gives, by where it is, with its schema there:
+ * each object schema's properties, in the components and inline in the
+ * paths, followed through `anyOf`, `oneOf`, `allOf`, `items` and the like.
+ * An extension of the document's, a key that starts with `x-`, is Effect's
+ * own, as the schema of a stream's failure, and no field of the contract.
+ */
+const documentedProperties = (): ReadonlyArray<{ readonly at: string; readonly schema: Record<string, unknown> }> => {
+  const found: Array<{ readonly at: string; readonly schema: Record<string, unknown> }> = []
+  const walk = (node: unknown, at: string): void => {
+    if (Array.isArray(node)) {
+      node.forEach((each, index) => walk(each, `${at}[${index}]`))
+      return
+    }
+    if (typeof node !== "object" || node === null) return
+    for (const [key, value] of Object.entries(node)) {
+      if (key === "properties" && typeof value === "object" && value !== null) {
+        for (const [name, schema] of Object.entries(value)) {
+          if (typeof schema === "object" && schema !== null) {
+            found.push({ at: `${at}.${name}`, schema: Object.fromEntries(Object.entries(schema)) })
+          } else if (typeof schema === "boolean") {
+            // A boolean schema, which OpenAPI 3.1 allows, says nothing of its field.
+            found.push({ at: `${at}.${name}`, schema: {} })
+          }
+          walk(schema, `${at}.${name}`)
+        }
+      } else if (!key.startsWith("x-")) walk(value, `${at}/${key}`)
+    }
+  }
+  walk(spec.components.schemas, "components")
+  walk(spec.paths, "paths")
+  return found
+}
+
+/** Whether a property's schema, or what it refers to, describes it. */
+const describes = (schema: Record<string, unknown>): boolean => {
+  if (typeof schema["description"] === "string" && schema["description"] !== "") return true
+  if (typeof schema["$ref"] === "string") return describes(resolved(schema))
+  const members = schema["anyOf"] ?? schema["oneOf"]
+  return Array.isArray(members) && members.length > 0 &&
+    members.every((member) =>
+      typeof member === "object" && member !== null && describes(Object.fromEntries(Object.entries(member)))
+    )
+}
+
+/** `schema`, or the component its `$ref` names. */
+const resolved = (schema: Record<string, unknown>): Record<string, unknown> => {
+  const ref = schema["$ref"]
+  if (typeof ref !== "string") return schema
+  return asSchema(spec.components.schemas[ref.replace("#/components/schemas/", "")]) ?? {}
+}
+
+/** The values a member of a union of the document's takes as its `type`, by `const` or by `enum`. */
+const documentedTypeOf = (member: unknown): ReadonlyArray<unknown> => {
+  const type = asSchema(asSchema(asSchema(member)?.["properties"])?.["type"])
+  if (type === undefined) return []
+  if ("const" in type) return [type["const"]]
+  const values: unknown = type["enum"]
+  return Array.isArray(values) ? values : []
+}
+
+/** The member of a union in the document whose `type` property is `type`. */
+const memberOfType = (union: Record<string, unknown> | undefined, type: string): Record<string, unknown> => {
+  const members = union?.["anyOf"]
+  assert.isTrue(Array.isArray(members))
+  const member = (Array.isArray(members) ? members : []).map(asSchema).find((each) =>
+    documentedTypeOf(each).includes(type)
+  )
+  assert.isDefined(member, `a member of type ${type}`)
+  return member ?? {}
+}
+
+/** Whether a property's schema in the document takes `null`. */
+const takesNull = (property: Record<string, unknown>): boolean => {
+  const type = property["type"]
+  const values: unknown = property["enum"]
+  const members: unknown = property["anyOf"] ?? property["oneOf"]
+  return type === "null" || (Array.isArray(type) && type.includes("null")) ||
+    ("const" in property && property["const"] === null) || (Array.isArray(values) && values.includes(null)) ||
+    (Array.isArray(members) && members.some((member) => takesNull(asSchema(member) ?? {})))
+}
+
+/**
+ * Each property of `inDocument`, an object schema of the document, that
+ * decoding with `schema` lets `input` leave out, whether or not `input`
+ * gives it: whether the document gives it as required; the value a client
+ * that sends the default the document gives it gets, and the value one that
+ * leaves it out gets, each decoded with `schema` and encoded again; and
+ * whether the document gives it as taking `null`. A property given by
+ * reference has its component's default, or its own beside the reference,
+ * and two that differ count as no default decoding gives. A property whose
+ * absence decoding refuses, as one `input` needs, is given when the document
+ * requires it and gives it a default, which it must not; and, as unsettled,
+ * comparing nothing, when the document gives it as optional with a default,
+ * which another case must then compare on the same object.
+ */
+const defaultsFor = (
+  inDocument: Record<string, unknown>,
+  schema: Schema.Codec<unknown, unknown>,
+  input: Record<string, unknown>,
+  at: string
+): ReadonlyArray<
+  {
+    readonly at: string
+    readonly inDocument: Record<string, unknown>
+    readonly required: boolean
+    readonly documented: unknown
+    readonly decoded: unknown
+    readonly nullable: boolean
+    readonly unsettled?: true
+  }
+> => {
+  const roundTrip = (given: Record<string, unknown>) =>
+    // It refuses a field the schema does not take, as the contract's decoders do.
+    Option.map(
+      Schema.decodeUnknownOption(schema, { onExcessProperty: "error" })(given),
+      (value) => asSchema(Schema.encodeSync(schema)(value)) ?? {}
+    )
+  const object = resolved(inDocument)
+  const required = new Set(Array.isArray(object["required"]) ? object["required"] : [])
+  return Object.entries(asSchema(object["properties"]) ?? {}).flatMap(([name, node]) => {
+    const { [name]: _given, ...without } = input
+    const left = roundTrip(without)
+    const property = asSchema(node) ?? {}
+    // A default beside a reference is the property's own; one that differs from its component's is no default
+    // decoding could give.
+    const own = property["default"]
+    const referred = resolved(property)["default"]
+    const byDefault = own !== undefined && referred !== undefined && !isDeepStrictEqual(own, referred)
+      ? { conflicting: [own, referred] }
+      : own ?? referred
+    if (Option.isNone(left)) {
+      // A field the document requires has no default there either. One the document gives as optional, with a
+      // default, whose absence decoding refuses here may be refused for another field's sake, as a scroll's distance
+      // when the other is left out too: another case must then leave it out and compare its default.
+      if (byDefault !== undefined && !required.has(name)) {
+        return [{
+          at: `${at}.${name}`,
+          inDocument: object,
+          required: false,
+          documented: undefined,
+          decoded: undefined,
+          nullable: false,
+          unsettled: true
+        }]
+      }
+      return byDefault === undefined ? [] : [{
+        at: `${at}.${name}`,
+        inDocument: object,
+        // Reported by the comparison of defaults, under its marker, not as a field decoding lets a request leave out.
+        required: false,
+        documented: { onARequiredField: byDefault },
+        decoded: undefined,
+        nullable: takesNull(property)
+      }]
+    }
+    return [{
+      at: `${at}.${name}`,
+      inDocument: object,
+      required: required.has(name),
+      // A default the document gives that decoding refuses differs from anything decoding gives.
+      documented: byDefault === undefined ? undefined : Option.match(roundTrip({ ...without, [name]: byDefault }), {
+        onNone: () => ({ refused: byDefault }),
+        onSome: (value) => value[name]
+      }),
+      decoded: left.value[name],
+      nullable: takesNull(property)
+    }]
+  })
+}
+
+/**
+ * The names of the fields `schema` decodes `input` with: a struct's, or, for
+ * a union, those of its member whose `type` is `input`'s.
+ */
+const fieldNamesOf = (schema: unknown, input: Record<string, unknown>): ReadonlyArray<string> => {
+  const fields = asSchema(Reflect.get(Object(schema), "fields"))
+  if (fields !== undefined) return Object.keys(fields)
+  const member = membersOf(schema).find((each) => typeLiteralOf(each) === input["type"])
+  return member === undefined ? [] : fieldNamesOf(member, input)
+}
+
+/** The members of a union schema of the decoder's, or none for any other schema. */
+const membersOf = (schema: unknown): ReadonlyArray<unknown> => {
+  const members: unknown = Reflect.get(Object(schema), "members")
+  return Array.isArray(members) ? members : []
+}
+
+/** The literal of a struct's `type` field, as `click` for a click action, or none. */
+const typeLiteralOf = (member: unknown): unknown =>
+  Reflect.get(Object(asSchema(Reflect.get(Object(member), "fields"))?.["type"]), "literal")
+
+/** Every value the members of a union of the document's take as their `type`, each member's every one. */
+const documentedTypes = (union: Record<string, unknown>): ReadonlyArray<unknown> => {
+  const members = union["anyOf"]
+  return (Array.isArray(members) ? members : []).flatMap((member) => {
+    const types = documentedTypeOf(member)
+    // A member of no `type` would take what none of the decoder's does.
+    assert.isNotEmpty(types, JSON.stringify(member))
+    return types
+  })
+}
+
+/** The JSON type of each member of a union of the document's, as `string` and `null` for a URL or none. */
+const memberKinds = (union: Record<string, unknown>): ReadonlyArray<unknown> => {
+  const members = union["anyOf"]
+  return (Array.isArray(members) ? members : []).map((member) => asSchema(member)?.["type"])
+}
+
+/**
+ * A validator of JSON Schema 2020-12, which OpenAPI 3.1 uses, as a client's
+ * reads the document, with the document's components as the schema
+ * `document`. It is strict, but for two checks: an unknown keyword, since
+ * `components` and its `securitySchemes` are no JSON Schema keyword; and a
+ * tuple of `prefixItems` followed by `items`, which is how Effect writes a
+ * non-empty array, and which JSON Schema allows.
+ */
+const documentValidator = () => {
+  const validator = new Ajv2020({ strict: true, strictSchema: false, strictTuples: false })
+  validator.addSchema({ components: spec.components }, "document")
+  return validator
+}
+
+/** The schema of the JSON body `path`'s POST takes, as the document gives it. */
+const bodyOf = (path: string) =>
+  asSchema(
+    asSchema(asSchema(asSchema(operation("post", path).requestBody)?.["content"])?.["application/json"])?.["schema"]
+  ) ?? {}
+
+/** The description the document gives the property `name` of `properties`, or none. */
+const describedAs = (properties: Record<string, unknown> | undefined, name: string): string => {
+  const description = asSchema(properties?.[name])?.["description"]
+  return typeof description === "string" ? description : ""
+}
+
+/** The component `name` of the document, which must be there. */
+const component = (name: string): Record<string, unknown> => {
+  const found = asSchema(spec.components.schemas[name])
+  assert.isDefined(found, name)
+  return found ?? {}
+}
+
+const fetchProperty = (name: string): Record<string, unknown> =>
+  asSchema(asSchema(component("FetchRequestEncoded")["properties"])?.[name]) ?? {}
+
+/** An action of `type` as the document gives it. */
+const action = (type: string) => memberOfType(asSchema(fetchProperty("actions")["items"]), type)
+
+/**
+ * Every object schema a request's body can hold, at any depth: the
+ * requests' components, followed through their properties, unions, items
+ * and references, each once. Each request's own are among them, so one
+ * whose object differs from another's, as by a field it requires, is too.
+ */
+const requestObjects = (): ReadonlyArray<Record<string, unknown>> => {
+  const found = new Map<string, Record<string, unknown>>()
+  const walk = (node: unknown): void => {
+    if (Array.isArray(node)) return node.forEach(walk)
+    const schema = asSchema(node)
+    if (schema === undefined) return
+    const target = resolved(schema)
+    if (target !== schema) return walk(target)
+    const properties = asSchema(schema["properties"])
+    const key = JSON.stringify(schema)
+    if (found.has(key)) return
+    if (properties !== undefined) found.set(key, schema)
+    Object.values(schema).forEach(walk)
+  }
+  for (const name of ["FetchRequestEncoded", "FetchUrlsRequestEncoded", "BatchRequestEncoded"]) walk(component(name))
+  return [...found.values()]
+}
+
+describe("RestApi's document, field by field", () => {
+  it("describes every property it gives, so that a client reads what each field is", () => {
+    const undescribed = documentedProperties().filter(({ schema }) => !describes(schema)).map(({ at }) => at)
+    assert.deepStrictEqual(undescribed, [])
+  })
+
+  it("gives a country code's pattern, which Effect writes only for a regular expression with the u flag", () => {
+    assert.strictEqual(fetchProperty("country")["pattern"], "^[A-Z]{2}$")
+  })
+
+  it("gives each field a request may leave out the default its decoding gives, and none to a field without one", () => {
+    const url = "https://example.com/"
+    // Each object schema a case compares, whether or not it has a field decoding lets a request leave out.
+    const covered = new Set<string>()
+    const compare = (...args: Parameters<typeof defaultsFor>) => {
+      const [inDocument, schema, input, at] = args
+      covered.add(JSON.stringify(resolved(inDocument)))
+      // The document gives each field the decoder takes, and none it does not.
+      const names = Object.keys(asSchema(resolved(inDocument)["properties"]) ?? {})
+      const decoderNames = fieldNamesOf(schema, input)
+      assert.isNotEmpty(decoderNames, at)
+      assert.sameMembers(names, [...decoderNames], at)
+      return defaultsFor(...args)
+    }
+    const cases = [
+      ...compare(component("FetchRequestEncoded"), FetchRequest, { url }, "FetchRequest"),
+      ...compare(component("FetchUrlsRequestEncoded"), FetchUrlsRequest, { urls: [url] }, "FetchUrls"),
+      ...compare(component("BatchRequestEncoded"), BatchRequest, { urls: [url] }, "BatchRequest"),
+      ...compare(component("RetryRulesEncoded"), RetryRules, {}, "RetryRules"),
+      ...compare(fetchProperty("screenshot"), ScreenshotRequest, {}, "screenshot"),
+      ...compare(
+        memberOfType(fetchProperty("waitFor"), "selector"),
+        WaitCondition,
+        { type: "selector", selector: "#a" },
+        "waitFor"
+      ),
+      ...compare(fetchProperty("persona"), PersonaRequest, {}, "persona"),
+      ...compare(memberOfType(fetchProperty("waitFor"), "text"), WaitCondition, { type: "text", text: "a" }, "waitFor"),
+      ...compare(
+        memberOfType(fetchProperty("waitFor"), "networkQuiet"),
+        WaitCondition,
+        { type: "networkQuiet" },
+        "waitFor"
+      ),
+      ...compare(memberOfType(fetchProperty("waitFor"), "time"), WaitCondition, { type: "time", ms: 1 }, "waitFor"),
+      ...compare(action("wait"), Action, { type: "wait", for: { type: "networkQuiet" } }, "actions[]"),
+      ...compare(action("script"), Action, { type: "script", code: "return 1" }, "actions[]"),
+      ...compare(action("click"), Action, { type: "click", selector: "#a" }, "actions[]"),
+      ...compare(action("type"), Action, { type: "type", selector: "#a", text: "a" }, "actions[]"),
+      // A scroll needs one of its distances, so each is left out in turn.
+      ...compare(action("scroll"), Action, { type: "scroll", y: 600 }, "actions[]"),
+      ...compare(action("scroll"), Action, { type: "scroll", x: 600 }, "actions[]")
+    ]
+    // Every object a request can hold has a case here, so that a default added to one at any depth, in any of the
+    // requests, is compared.
+    assert.deepStrictEqual(requestObjects().filter((schema) => !covered.has(JSON.stringify(schema))), [])
+    // A default one case could not compare, another case compares, on the same object and field.
+    const fieldOf = (each: (typeof cases)[number]) => `${JSON.stringify(each.inDocument)} ${each.at}`
+    const settled = new Set(cases.filter((each) => each.unsettled !== true).map(fieldOf))
+    assert.deepStrictEqual(
+      cases.filter((each) => each.unsettled === true && !settled.has(fieldOf(each))).map(({ at }) => at),
+      []
+    )
+    // A field decoding lets a request leave out is optional in the document too.
+    assert.deepStrictEqual(cases.filter((each) => each.required).map(({ at }) => at), [])
+    const differing = cases.filter((each) => !isDeepStrictEqual(each.documented, each.decoded))
+    assert.deepStrictEqual(
+      differing.map((each) => ({ at: each.at, decoded: each.decoded, inDocument: each.documented })),
+      []
+    )
+    // A defaulted field is optional, not nullable: a body is JSON, and the decoders refuse null there.
+    assert.deepStrictEqual(cases.filter((each) => each.decoded !== undefined && each.nullable).map(({ at }) => at), [])
+    // The defaults this compares, so that a case that compares nothing fails.
+    assert.includeMembers(cases.filter(({ decoded }) => decoded !== undefined).map(({ at }) => at), [
+      "FetchRequest.mode",
+      "FetchUrls.formats",
+      "FetchRequest.retryRules",
+      "BatchRequest.retryRules",
+      "RetryRules.maxAttempts",
+      "RetryRules.timeout",
+      "screenshot.area",
+      "waitFor.visible",
+      "actions[].x",
+      "actions[].y"
+    ])
+  })
+
+  it("gives each operation's body, its wait conditions, actions, frames and referer the variants its decoder has", () => {
+    // Each operation's body is its own requests', and no other's.
+    const fetchBody: unknown = bodyOf("/v1/fetch")["anyOf"]
+    assert.sameMembers(
+      (Array.isArray(fetchBody) ? fetchBody : []).map((each) => asSchema(each)?.["$ref"]),
+      ["#/components/schemas/FetchRequestEncoded", "#/components/schemas/FetchUrlsRequestEncoded"]
+    )
+    assert.strictEqual(bodyOf("/v1/batch")["$ref"], "#/components/schemas/BatchRequestEncoded")
+    const waits = WaitCondition.members.map((member) => member.fields.type.literal)
+    const actions = Action.members.map((member) => member.fields.type.literal)
+    // A frame is a selector or a list of them, and a referer a URL or none, as the decoder takes each.
+    const url = "https://example.com/"
+    for (const frame of ["#frame", ["#outer", "#inner"]]) {
+      assert.isTrue(Option.isSome(Schema.decodeUnknownOption(Action)({ type: "click", selector: "#a", frame })))
+    }
+    for (const referer of [url, null]) {
+      assert.isTrue(Option.isSome(Schema.decodeUnknownOption(FetchRequest)({ url, referer })))
+    }
+    for (const name of ["FetchRequestEncoded", "FetchUrlsRequestEncoded", "BatchRequestEncoded"]) {
+      const properties = asSchema(component(name)["properties"]) ?? {}
+      const actionsOf = asSchema(asSchema(properties["actions"])?.["items"]) ?? {}
+      const waitAction = memberOfType(actionsOf, "wait")
+      for (
+        const [at, union, decoded] of [
+          ["waitFor", asSchema(properties["waitFor"]) ?? {}, waits],
+          ["actions[]", actionsOf, actions],
+          ["actions[].for", asSchema(asSchema(waitAction["properties"])?.["for"]) ?? {}, waits]
+        ] as const
+      ) {
+        assert.sameMembers([...documentedTypes(union)], [...decoded], `${name} ${at}`)
+      }
+      assert.sameMembers([...memberKinds(asSchema(properties["referer"]) ?? {})], ["string", "null"], `${name} referer`)
+      for (
+        const type of Action.members.filter((member) => "frame" in member.fields).map((member) =>
+          member.fields.type.literal
+        )
+      ) {
+        const frame = asSchema(asSchema(memberOfType(actionsOf, type)["properties"])?.["frame"]) ?? {}
+        assert.sameMembers([...memberKinds(frame)], ["string", "array"], `${name} ${type}.frame`)
+      }
+    }
+  })
+
+  it("takes in the document each request the decoders take, and refuses what they refuse, by JSON Schema", () => {
+    // OpenAPI 3.1's schemas are JSON Schema 2020-12, read here as a client's validator reads them.
+    const validator = documentValidator()
+    const validatorOf = (name: string) => validator.compile({ $ref: `document#/components/schemas/${name}` })
+    const url = "https://example.com/"
+    const actions = [
+      { type: "click", selector: "#a" },
+      { type: "click", selector: "#a", frame: "#frame" },
+      { type: "type", selector: "#a", text: "rivers", frame: ["#outer", "#inner"] },
+      { type: "scroll", y: 600 },
+      { type: "scroll", x: -40, selector: "#a", frame: "#frame" },
+      { type: "wait", for: { type: "networkQuiet" } },
+      { type: "script", code: "return document.title" }
+    ]
+    const waits = [
+      { type: "selector", selector: "#a" },
+      { type: "selector", selector: "#a", visible: true },
+      { type: "text", text: "rivers" },
+      { type: "networkQuiet" },
+      { type: "time", ms: 500 }
+    ]
+    const options: ReadonlyArray<Record<string, unknown>> = [
+      {},
+      { formats: ["markdown", "html", "rawHtml", "text", "links", "metadata"] },
+      ...["auto", "http", "headless", "headed"].map((mode) => ({ mode })),
+      { httpInAuto: true, fullPage: true, humanize: false, blockedPage: true },
+      { country: "US" },
+      { persona: {} },
+      { persona: { os: "linux" } },
+      { referer: url },
+      { referer: null },
+      { timeoutMs: 1_000 },
+      { maxAgeMs: 0 },
+      { retryRules: {} },
+      { retryRules: { maxAttempts: 2, waitMs: 0, blocked: ["wait", "new-exit"], empty: ["escalate"] } },
+      ...waits.map((waitFor) => ({ waitFor })),
+      { actions },
+      ...waits.map((condition) => ({ actions: [{ type: "wait", for: condition }] }))
+    ]
+    // What the decoders refuse: each defaulted field as null, a variant of no known type or without a field it needs,
+    // a field no schema takes and one of the wrong type, and a Format or a retry action given twice; and, after this
+    // list, a request with no URL.
+    const refused: ReadonlyArray<Record<string, unknown>> = [
+      ...["formats", "mode", "httpInAuto", "fullPage", "timeoutMs", "humanize", "retryRules", "blockedPage"].map((
+        name
+      ) => ({ [name]: null })),
+      ...Object.keys(RetryRules.fields).map((name) => ({ retryRules: { [name]: null } })),
+      { waitFor: { type: "selector", selector: "#a", visible: null } },
+      { actions: [{ type: "scroll", x: null, y: 600 }] },
+      { actions: [{ type: "scroll", x: 600, y: null }] },
+      // Each variant without a field it needs.
+      { actions: [{ type: "click" }] },
+      { actions: [{ type: "type", selector: "#a" }] },
+      { actions: [{ type: "type", text: "rivers" }] },
+      { actions: [{ type: "script" }] },
+      { actions: [{ type: "wait" }] },
+      { waitFor: { type: "selector" } },
+      { waitFor: { type: "text" } },
+      { waitFor: { type: "time" } },
+      { waitFor: { type: "other" } },
+      { actions: [{ type: "other" }] },
+      { actions: [{ type: "wait", for: { type: "other" } }] },
+      { waitFor: { type: "networkQuiet", extra: 1 } },
+      { unknown: 1 },
+      { referer: 5 },
+      // Each Format and each retry action once, which the document holds as uniqueItems.
+      { formats: ["markdown", "markdown"] },
+      { retryRules: { blocked: ["wait", "wait"] } }
+    ]
+    // A Screenshot, which a Fetch of one URL or several takes, and a Batch refuses.
+    const screenshots = {
+      taken: [{ screenshot: {} }, { screenshot: { area: "page" } }],
+      refused: [{ screenshot: { area: null } }]
+    }
+    const requests = [
+      {
+        name: "FetchRequestEncoded",
+        schema: FetchRequest,
+        given: (option: object) => ({ url, ...option }),
+        taken: screenshots.taken,
+        refusedToo: screenshots.refused
+      },
+      {
+        name: "FetchUrlsRequestEncoded",
+        schema: FetchUrlsRequest,
+        given: (option: object) => ({ urls: [url], ...option }),
+        taken: screenshots.taken,
+        refusedToo: screenshots.refused
+      },
+      {
+        name: "BatchRequestEncoded",
+        schema: BatchRequest,
+        given: (option: object) => ({ urls: [url], ...option }),
+        taken: [],
+        refusedToo: screenshots.taken
+      }
+    ] as const
+    for (const { given, name, refusedToo, schema, taken } of requests) {
+      const validate = validatorOf(name)
+      const decodes = (request: unknown) =>
+        Option.isSome(Schema.decodeUnknownOption(schema, { onExcessProperty: "error" })(request))
+      for (const option of [...options, ...taken]) {
+        const request = given(option)
+        assert.isTrue(decodes(request), `${name} decodes ${JSON.stringify(option)}`)
+        assert.isTrue(
+          validate(request),
+          `${name} takes ${JSON.stringify(option)}: ${JSON.stringify(validate.errors)}`
+        )
+      }
+      for (const option of [...refused, ...refusedToo]) {
+        const request = given(option)
+        assert.isFalse(decodes(request), `${name} refuses ${JSON.stringify(option)}`)
+        assert.isFalse(validate(request), `${name}'s document refuses ${JSON.stringify(option)}`)
+      }
+      // A request with no URL, which every request needs.
+      assert.isFalse(decodes({}), `${name} refuses {}`)
+      assert.isFalse(validate({}), `${name}'s document refuses {}`)
+    }
+  })
+
+  it("states in words each refusal its JSON Schema cannot hold, which the document still takes", () => {
+    const validator = documentValidator()
+    const url = "https://example.com/"
+    // A URL the decoder refuses whose refusal the generator cannot write, each with the words that state its rule,
+    // written here apart from the contract's own text of it.
+    const badUrls = [
+      ["ftp://example.com/", "http or https"],
+      ["/relative", "absolute"],
+      [` ${url}`, "no surrounding whitespace"],
+      ["https://user:secret@example.com/", "no user name or password"]
+    ] as const
+    const requests = [
+      { name: "FetchRequestEncoded", schema: FetchRequest, given: (option: object) => ({ url, ...option }) },
+      {
+        name: "FetchUrlsRequestEncoded",
+        schema: FetchUrlsRequest,
+        given: (option: object) => ({ urls: [url], ...option })
+      },
+      { name: "BatchRequestEncoded", schema: BatchRequest, given: (option: object) => ({ urls: [url], ...option }) }
+    ] as const
+    // Each is a check of the decoder's the generator cannot write into the document: the decoder refuses the
+    // request, the document's schema takes it, and the field's description, in that request's own document, says
+    // so. Should the document come to hold one, this fails, and it moves to the check by JSON Schema.
+    for (const { given, name, schema } of requests) {
+      const validate = validator.compile({ $ref: `document#/components/schemas/${name}` })
+      const properties = asSchema(component(name)["properties"])
+      const scroll = asSchema(
+        memberOfType(asSchema(asSchema(properties?.["actions"])?.["items"]), "scroll")["properties"]
+      )
+      const urlField = name === "FetchRequestEncoded" ? "url" : "urls"
+      const cases: ReadonlyArray<readonly [Record<string, unknown>, string, string]> = [
+        ...badUrls.map(([bad, words]) =>
+          [
+            urlField === "url" ? { url: bad } : { urls: [bad] },
+            describedAs(properties, urlField),
+            words
+          ] as const
+        ),
+        ...badUrls.map(([bad, words]) => [given({ referer: bad }), describedAs(properties, "referer"), words] as const),
+        [given({ actions: [{ type: "scroll" }] }), describedAs(scroll, "y"), "a scroll needs x or y other than 0"],
+        [
+          given({ actions: [{ type: "scroll", x: 0, y: 0 }] }),
+          describedAs(scroll, "x"),
+          "a scroll needs x or y other than 0"
+        ],
+        [
+          given({ actions: [{ type: "scroll", y: 600, frame: "#frame" }] }),
+          describedAs(scroll, "selector"),
+          "a scroll with a frame needs it"
+        ]
+      ]
+      for (const [request, description, words] of cases) {
+        const label = `${name} ${JSON.stringify(request)}`
+        assert.isTrue(Option.isNone(Schema.decodeUnknownOption(schema)(request)), `decoder refuses ${label}`)
+        assert.isTrue(validate(request), `document takes ${label}`)
+        assert.include(description, words, label)
+      }
+    }
+  })
+
+  it("gives as each default a value its own schema in the document takes", () => {
+    const validator = documentValidator()
+    // Every property the document gives with a default: its own, and for a reference its component's, each
+    // validated against the property's whole schema, its references resolved in the document.
+    const defaulted = documentedProperties().flatMap(({ at, schema }) => {
+      const referred = resolved(schema)
+      const defaults = [
+        "default" in schema ? [schema["default"]] : [],
+        referred !== schema && "default" in referred ? [referred["default"]] : []
+      ].flat()
+      return defaults.map((value) => ({ at, schema, value }))
+    })
+    const refused = defaulted.flatMap(({ at, schema, value }) => {
+      const referred =
+        asSchema(JSON.parse(JSON.stringify(schema).replaceAll("\"#/components/", "\"document#/components/"))) ?? {}
+      return validator.compile(referred)(value) ? [] : [at]
+    })
+    assert.deepStrictEqual(refused, [])
+    // The defaults it reads, so that a walk that finds nothing fails.
+    assert.includeMembers(defaulted.map(({ at }) => at), [
+      "components/FetchRequestEncoded.mode",
+      "components/FetchRequestEncoded.retryRules",
+      "components/RetryRulesEncoded.maxAttempts",
+      "components/FetchRequestEncoded.screenshot.area"
+    ])
+  })
+
+  it("says beside a Batch's cursor, as a parameter and as a part's next, that a client holds it to no pattern", () => {
+    const pages = operation("get", "/v1/jobs/{id}/pages")
+    const cursor = (pages.parameters ?? []).find((each) => each.name === "cursor")
+    const answer = asSchema(asSchema(asSchema(pages.responses[200])?.["content"])?.["application/json"])?.["schema"]
+    const data = resolved(asSchema(asSchema(resolved(asSchema(answer) ?? {})["properties"])?.["data"]) ?? {})
+    const described: ReadonlyArray<readonly [string, string]> = [
+      ["cursor", `${cursor?.description ?? ""} ${describedAs({ schema: cursor?.schema }, "schema")}`],
+      ["next", describedAs(asSchema(data["properties"]), "next")]
+    ]
+    for (const [at, description] of described) {
+      assert.include(description, "opaque text", at)
+      assert.include(description, "holds it to no pattern", at)
+    }
+  })
+
+  it("describes each parameter of every operation", () => {
+    const methods = ["get", "put", "post", "delete", "options", "head", "patch", "trace"] as const
+    const undescribed = Object.entries(spec.paths).flatMap(([path, item]) =>
+      methods.flatMap((method) =>
+        (item[method]?.parameters ?? []).flatMap((parameter) =>
+          describes(asSchema(parameter) ?? {}) || describes(asSchema(parameter.schema) ?? {})
+            ? []
+            : [`${method} ${path} ${parameter.name}`]
+        )
+      )
+    )
+    assert.deepStrictEqual(undescribed, [])
+    // The job routes' parameters are among them: the events route's two and the pages route's two.
+    assert.sameMembers(
+      (operation("get", "/v1/jobs/{id}/events").parameters ?? []).map((parameter) => parameter.name),
+      ["id", "last-event-id"]
+    )
+    assert.sameMembers(
+      (operation("get", "/v1/jobs/{id}/pages").parameters ?? []).map((parameter) => parameter.name),
+      ["id", "cursor"]
+    )
   })
 })

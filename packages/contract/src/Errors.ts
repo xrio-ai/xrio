@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: MIT
 import { type Effect, Schema } from "effect"
-import { BlockVerdict } from "./Common.ts"
+import { BlockVerdict, RequestId } from "./Common.ts"
 import { cutAt, leftOut } from "./Cut.ts"
 import { FetchData } from "./FetchData.ts"
 import { FailureMeta } from "./FetchMeta.ts"
+import { described } from "./Field.ts"
 
 /**
  * The most characters, as JavaScript counts a string's length, of a script's
@@ -281,17 +282,23 @@ export const errorInfo: { readonly [Tag in XrioError["_tag"]]: ErrorInfo } = {
   Internal: { type: "internal", status: 500, retryable: false }
 }
 
+/** What an error's `type` is, as the document says it. */
+export const errorTypeDescription =
+  "The error's type; a response that is this error's own has the HTTP status the type gives"
+
 /**
  * An error as every interface reports it: its wire type, its message, whether
  * the same request may succeed if sent again, the request's id, and the
  * error's other fields as `details`.
  */
 export const ErrorReport = Schema.Struct({
-  type: ErrorType,
-  message: Schema.String,
-  retryable: Schema.Boolean,
-  requestId: Schema.optionalKey(Schema.String),
-  details: Schema.optionalKey(Schema.Record(Schema.String, Schema.Unknown))
+  type: described(ErrorType, errorTypeDescription),
+  message: described(Schema.String, "What went wrong, for a person to read"),
+  retryable: described(Schema.Boolean, "Whether the same request may succeed if it is sent again"),
+  requestId: Schema.optionalKey(RequestId),
+  details: Schema.optionalKey(
+    described(Schema.Record(Schema.String, Schema.Unknown), "The error's other fields, as its type gives them")
+  )
 })
 export type ErrorReport = typeof ErrorReport.Type
 
@@ -323,7 +330,12 @@ export const metaOnlyAfterAttempts = () =>
  * Fetch ran and what it cost beside it, `{ "error": { ... }, "meta": { ... } }`,
  * as a result's `meta` sits beside its `data`.
  */
-export const ErrorBody = Schema.Struct({ error: ErrorReport, meta: Schema.optionalKey(FailureMeta) }).check(
+export const ErrorBody = Schema.Struct({
+  error: described(ErrorReport, "The error"),
+  meta: Schema.optionalKey(
+    described(FailureMeta, "How the Fetch ran, when it ended with the error once one of its attempts began")
+  )
+}).check(
   metaOnlyAfterAttempts()
 )
 export type ErrorBody = typeof ErrorBody.Type

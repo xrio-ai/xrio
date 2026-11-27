@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 import { Effect, Schema } from "effect"
+import { described } from "./Field.ts"
 
 /**
  * What a Fetch can do after an attempt whose Verdict is not `ok`:
@@ -34,27 +35,30 @@ export type RetryAction = typeof RetryAction.Type
 /** The actions open after a Verdict that is no block, which a Fetch never waits on. */
 const ActionWithoutWait = RetryAction.pick(["escalate", "new-session", "new-exit", "switch-source"])
 
-const eachOnce = Schema.makeFilter((actions: ReadonlyArray<string>) =>
-  new Set(actions).size === actions.length ? undefined : "Expected each action once"
-)
+const eachOnce = Schema.isUnique({ message: "Expected each action once" })
 
 /** A Retry Rule: the actions to take, in order, after an attempt that ended with its Verdict. */
 const rule = <S extends typeof RetryAction | typeof ActionWithoutWait>(
   action: S,
-  defaults: ReadonlyArray<S["Type"]>
+  defaults: ReadonlyArray<S["Type"]>,
+  verdict: string
 ) => {
   const value = Effect.succeed(defaults)
-  return Schema.Array(action).check(eachOnce).pipe(
+  return described(
+    Schema.Array(action).check(eachOnce),
+    `The actions to take, in order, each once, after an attempt whose Verdict is ${verdict}`,
+    { default: defaults }
+  ).pipe(
     Schema.withDecodingDefault(value),
     Schema.withConstructorDefault(value)
   )
 }
 
-const defaultMaxAttempts = Effect.succeed(4)
+const maxAttemptsByDefault = 4
 // Checks in the browser that pass were seen to replace themselves within
 // about 2 to 15 seconds of the check, in Chrome as in a Session, so a check
 // that has not passed by then is better left for a new Session.
-const defaultWaitMs = Effect.succeed(15_000)
+const waitMsByDefault = 15_000
 
 /**
  * The Retry Rules: what a Fetch does when an attempt ends with a Verdict
@@ -111,9 +115,13 @@ export class RetryRules extends Schema.Class<RetryRules>("RetryRules")({
    * Fetch's `meta` gives the number of its last attempt that began, which
    * counts it only when a later attempt began.
    */
-  maxAttempts: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 10 })).pipe(
-    Schema.withDecodingDefault(defaultMaxAttempts),
-    Schema.withConstructorDefault(defaultMaxAttempts)
+  maxAttempts: described(
+    Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 10 })),
+    "The most attempts the Fetch of a page makes, the first included; each page's own in a Fetch of several URLs or a Batch",
+    { default: maxAttemptsByDefault }
+  ).pipe(
+    Schema.withDecodingDefault(Effect.succeed(maxAttemptsByDefault)),
+    Schema.withConstructorDefault(Effect.succeed(maxAttemptsByDefault))
   ),
   /**
    * How long a `wait` lasts when an action after it in its rule can still
@@ -121,24 +129,28 @@ export class RetryRules extends Schema.Class<RetryRules>("RetryRules")({
    * `wait` that nothing could follow lasts until the time the request gives
    * the page runs out.
    */
-  waitMs: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 300_000 })).pipe(
-    Schema.withDecodingDefault(defaultWaitMs),
-    Schema.withConstructorDefault(defaultWaitMs)
+  waitMs: described(
+    Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 300_000 })),
+    "How long a wait lasts, in milliseconds, when an action after it in its rule can still run",
+    { default: waitMsByDefault }
+  ).pipe(
+    Schema.withDecodingDefault(Effect.succeed(waitMsByDefault)),
+    Schema.withConstructorDefault(Effect.succeed(waitMsByDefault))
   ),
   /** A check page still running: by default `wait`, `escalate`, `new-session`. */
-  challenge: rule(RetryAction, ["wait", "escalate", "new-session"]),
+  challenge: rule(RetryAction, ["wait", "escalate", "new-session"], "challenge, a check page still running"),
   /**
    * A refusal: by default `wait`, `new-session`, `escalate`, `switch-source`.
    * It waits first because a check in the browser that loads the page again
    * by script, rather than by a refresh, reads as `blocked` until it passes.
    */
-  blocked: rule(RetryAction, ["wait", "new-session", "escalate", "switch-source"]),
+  blocked: rule(RetryAction, ["wait", "new-session", "escalate", "switch-source"], "blocked, a refusal"),
   /**
    * A CAPTCHA, which Xrio never solves: by default `wait`, `new-session`,
    * `escalate`. It waits first because a check in the browser that runs in a
    * frame whose address names a CAPTCHA reads as `captcha` until it passes.
    */
-  captcha: rule(RetryAction, ["wait", "new-session", "escalate"]),
+  captcha: rule(RetryAction, ["wait", "new-session", "escalate"], "captcha, which Xrio never solves"),
   /**
    * A page with no content: by default `escalate`, since a page that its
    * scripts fill shows nothing in `http` Mode, which runs none. `escalate`
@@ -155,7 +167,7 @@ export class RetryRules extends Schema.Class<RetryRules>("RetryRules")({
    * Session, so loading it again would be one more request to its Site that
    * cannot change the result.
    */
-  empty: rule(ActionWithoutWait, ["escalate"]),
+  empty: rule(ActionWithoutWait, ["escalate"], "empty, a page with no content"),
   /**
    * A page that could not be loaded, or one served as a success that says
    * only that it failed: by default `new-exit`, since another exit may reach
@@ -164,7 +176,7 @@ export class RetryRules extends Schema.Class<RetryRules>("RetryRules")({
    * new Session whatever the rules say, but for a refused page asked for
    * whose drawing it failed, which stays refused (see `RetryRules`).
    */
-  error: rule(ActionWithoutWait, ["new-exit"]),
+  error: rule(ActionWithoutWait, ["new-exit"], "error, a page that could not be loaded"),
   /** A page that did not answer in time: by default `new-exit`. */
-  timeout: rule(ActionWithoutWait, ["new-exit"])
+  timeout: rule(ActionWithoutWait, ["new-exit"], "timeout, a page that did not answer in time")
 }) {}

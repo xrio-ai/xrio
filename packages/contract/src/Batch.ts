@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: MIT
 import { Effect, Result, Schema } from "effect"
 import { Base64Url } from "effect/encoding"
-import { HttpUrl, RequestMeta } from "./Common.ts"
+import { HttpUrl, httpUrlRule, requestMetaAlone } from "./Common.ts"
 import { requestDecoder } from "./Decoding.ts"
 import { InvalidRequest } from "./Errors.ts"
-import { EndedPage, fetchOptionFields, maxFetchUrls, maxFormatsLength, maxScriptBytes } from "./Fetch.ts"
+import { EndedPage, fetchOptionFields, maxFetchUrls, maxFormatsLength, maxScriptBytes, SucceededPage } from "./Fetch.ts"
+import { described } from "./Field.ts"
 import { JobId, JobStatus } from "./Job.ts"
 
 /** The most URLs one Batch takes. */
@@ -65,14 +66,24 @@ export const maxBatchPageRequestBytes = 16 * 2 ** 20
  */
 export class BatchRequest extends Schema.Class<BatchRequest>("BatchRequest")({
   /** The URLs, each a page of its own, in the order the results give them; up to 10,000. */
-  urls: Schema.NonEmptyArray(HttpUrl).check(Schema.isMaxLength(maxBatchUrls)),
+  urls: described(
+    Schema.NonEmptyArray(HttpUrl).check(Schema.isMaxLength(maxBatchUrls)),
+    `The URLs to fetch, up to ${
+      maxBatchUrls.toLocaleString("en-US")
+    }, each a page of its own and ${httpUrlRule}, in the order the results give them`
+  ),
   ...fetchOptionFields,
   /**
    * Never given: a Batch takes no Screenshot. Declared in place of a
    * Fetch's so that the schema refuses one by name, where it would leave out
    * a field it does not know.
    */
-  screenshot: Schema.optionalKey(Schema.Never.annotate({ message: "A Batch takes no Screenshot" }))
+  screenshot: Schema.optionalKey(
+    Schema.Never.annotate({
+      message: "A Batch takes no Screenshot",
+      description: "Never given: a Batch takes no Screenshot"
+    })
+  )
 }) {}
 
 /**
@@ -85,43 +96,54 @@ export class BatchRequest extends Schema.Class<BatchRequest>("BatchRequest")({
  */
 export const decodeBatchRequest = Effect.fn("BatchRequest.decode")(requestDecoder(BatchRequest))
 
-/** The URL of a Batch's page, as its request gave it. */
-const pageUrl = { url: HttpUrl }
-
 /**
  * One page of a Batch: waiting for its turn, being fetched, ended with its
  * result or its error, or cancelled before it ended. A page whose Engine
  * stopped while fetching it is fetched again, from the start, by the next.
  */
 export const BatchPage = Schema.Union([
-  Schema.Struct({ ...pageUrl, status: Schema.Literals(["queued", "running", "cancelled"]) }),
+  Schema.Struct({
+    url: SucceededPage.fields.url,
+    status: described(
+      Schema.Literals(["queued", "running", "cancelled"]),
+      "Where the page is: waiting for its turn, being fetched, or cancelled before it ended"
+    )
+  }),
   ...EndedPage.members
 ])
 export type BatchPage = typeof BatchPage.Type
 
 const Count = Schema.Natural
 
+/** An event's sequence, from 1 within its Batch, which a stream gives as the event's id. */
+const sequence = described(Count, "The event's place among the Batch's events, from 1, and its id in a stream")
+
 /** A Batch, and how many of its pages are where. */
 export const Batch = Schema.Struct({
-  id: JobId,
-  status: JobStatus,
-  submittedAt: Schema.DateTimeUtcFromString,
+  id: described(JobId, "The Batch's id"),
+  status: described(JobStatus, "Where the Batch is"),
+  submittedAt: described(Schema.DateTimeUtcFromString, "When the Batch was submitted"),
   /** When it completed or was cancelled. */
-  endedAt: Schema.optionalKey(Schema.DateTimeUtcFromString),
+  endedAt: Schema.optionalKey(described(Schema.DateTimeUtcFromString, "When the Batch completed or was cancelled")),
   /**
    * When it is removed, with its results, once it has ended: by default 7
    * days after it ended (`defaultJobRetentionMs`). Its results must be read
    * before then.
    */
-  expiresAt: Schema.optionalKey(Schema.DateTimeUtcFromString),
-  pages: Schema.Struct({
-    total: Count,
-    queued: Count,
-    running: Count,
-    succeeded: Count,
-    failed: Count,
-    cancelled: Count
-  })
+  expiresAt: Schema.optionalKey(
+    described(Schema.DateTimeUtcFromString, "When the ended Batch is removed, with its results")
+  ),
+  pages: described(
+    Schema.Struct({
+      total: described(Count, "How many pages the Batch has"),
+      queued: described(Count, "How many wait for their turn"),
+      running: described(Count, "How many are being fetched"),
+      succeeded: described(Count, "How many ended with a result"),
+      failed: described(Count, "How many ended with an error"),
+      cancelled: described(Count, "How many were cancelled before they ended")
+    }),
+    "How many of the Batch's pages are where"
+  )
 })
 export type Batch = typeof Batch.Type
 
@@ -131,7 +153,10 @@ export type Batch = typeof Batch.Type
  * the request's id alone, since a request that only reports on a job
  * obtained nothing of its own. Its pages' results are read apart from it.
  */
-export const BatchResponse = Schema.Struct({ data: Batch, meta: RequestMeta })
+export const BatchResponse = Schema.Struct({
+  data: described(Batch, "The Batch and how many of its pages are where"),
+  meta: requestMetaAlone
+})
 export type BatchResponse = typeof BatchResponse.Type
 
 /**
@@ -144,14 +169,19 @@ export type BatchResponse = typeof BatchResponse.Type
  */
 export const maxBatchPageResultBytes = 3 * maxFormatsLength + maxScriptBytes + 65_536
 
+/** What a client does with a cursor, as the document says it beside each field that holds one. */
+const cursorIsOpaque =
+  "A client treats a cursor as opaque text: it sends one back as it came and holds it to no pattern, the one given here included, which is the form the Engine writes today and may change"
+
 /**
  * Where a read of a Batch's pages goes on: a string the Engine gives as a
  * part's `next`, which names the Batch and the last page that part gave, for
  * the client to send back unchanged to read the part after it. Its form is
- * the Engine's and may change, so a client never makes one. It is base64url,
- * without padding, of the last page's position, from 0, a `.`, and the
- * Batch's id (`batchCursor`), and a client's is read only for the Batch it
- * names (`readBatchCursor`).
+ * the Engine's and may change, so a client never makes one, and treats one as
+ * opaque text, held to no pattern, this schema's own included. It is
+ * base64url, without padding, of the last page's position, from 0, a `.`, and
+ * the Batch's id (`batchCursor`), and a client's is read only for the Batch
+ * it names (`readBatchCursor`).
  */
 export const BatchCursor = Schema.String.check(
   Schema.isPattern(/^[A-Za-z0-9_-]+$/u, { message: "Expected a cursor, as a part of a Batch's pages gives one" })
@@ -223,7 +253,15 @@ export const readBatchCursor = Effect.fn("BatchCursor.read")(function*(cursor: B
  * refuses a parameter it does not take: a client that misspelled `cursor`
  * would otherwise read the first part again each time.
  */
-export const BatchPartRequest = Schema.Struct({ id: JobId, cursor: Schema.optionalKey(BatchCursor) })
+export const BatchPartRequest = Schema.Struct({
+  id: described(JobId, "The Batch's id, as its submission gave it"),
+  cursor: Schema.optionalKey(
+    described(
+      BatchCursor,
+      `Where the part to read starts, as the part before it gave it; none for the first part. ${cursorIsOpaque}`
+    )
+  )
+})
 export type BatchPartRequest = typeof BatchPartRequest.Type
 
 /**
@@ -262,8 +300,13 @@ export const maxBatchPartBytes = 128 * 2 ** 20
  * again once the Batch has ended, or follows its events.
  */
 export const BatchPart = Schema.Struct({
-  pages: Schema.NonEmptyArray(BatchPage).check(Schema.isMaxLength(maxFetchUrls)),
-  next: Schema.optionalKey(BatchCursor)
+  pages: described(
+    Schema.NonEmptyArray(BatchPage).check(Schema.isMaxLength(maxFetchUrls)),
+    "The part's pages, in the order of the Batch's URLs, each where it is, an ended one with its result or its error"
+  ),
+  next: Schema.optionalKey(
+    described(BatchCursor, `The cursor to the next part, while pages remain after this one. ${cursorIsOpaque}`)
+  )
 })
 export type BatchPart = typeof BatchPart.Type
 
@@ -271,7 +314,10 @@ export type BatchPart = typeof BatchPart.Type
  * The answer to a read of a part of a Batch's pages: the part in `data`,
  * and in `meta` the request's id alone.
  */
-export const BatchPartResponse = Schema.Struct({ data: BatchPart, meta: RequestMeta })
+export const BatchPartResponse = Schema.Struct({
+  data: described(BatchPart, "A part of the Batch's pages"),
+  meta: requestMetaAlone
+})
 export type BatchPartResponse = typeof BatchPartResponse.Type
 
 /**
@@ -297,23 +343,26 @@ export type BatchPartResponse = typeof BatchPartResponse.Type
  */
 export const BatchEvent = Schema.Union([
   Schema.Struct({
-    type: Schema.Literal("pageEnded"),
-    sequence: Count,
+    type: described(Schema.Literal("pageEnded"), "A page ended, with its result or its error"),
+    sequence,
     /** The page's place among the request's URLs, from 0. */
-    position: Count,
-    page: EndedPage
+    position: described(Count, "The page's place among the request's URLs, from 0"),
+    page: described(EndedPage, "The page, with its result or its error")
   }),
   Schema.Struct({
-    type: Schema.Literal("batchEnded"),
-    sequence: Count,
-    status: JobStatus.pick(["completed", "cancelled"])
+    type: described(Schema.Literal("batchEnded"), "The Batch ended; no event follows"),
+    sequence,
+    status: described(JobStatus.pick(["completed", "cancelled"]), "How it ended: every page ended, or it was cancelled")
   }),
   Schema.Struct({
-    type: Schema.Literal("batchWaiting"),
-    sequence: Count,
+    type: described(Schema.Literal("batchWaiting"), "The Batch's pages wait, and none starts until it resumes"),
+    sequence,
     /** Why the Batch's pages wait; another reason may be added. */
-    reason: Schema.Literal("storage")
+    reason: described(Schema.Literal("storage"), "Why: the disk has too little room for their results")
   }),
-  Schema.Struct({ type: Schema.Literal("batchResumed"), sequence: Count })
+  Schema.Struct({
+    type: described(Schema.Literal("batchResumed"), "The Batch's pages start again after it waited"),
+    sequence
+  })
 ])
 export type BatchEvent = typeof BatchEvent.Type

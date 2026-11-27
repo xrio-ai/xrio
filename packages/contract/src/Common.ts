@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 import { Schema } from "effect"
+import { described } from "./Field.ts"
 
 const httpUrlFilter = Schema.makeFilter((value: string) => {
   if (value !== value.trim()) return "Expected a URL without surrounding whitespace"
@@ -12,6 +13,9 @@ const httpUrlFilter = Schema.makeFilter((value: string) => {
   return undefined
 })
 
+/** What a request's URL must be, as the document says it beside each field that takes one. */
+export const httpUrlRule = "an absolute http or https URL, with no surrounding whitespace and no user name or password"
+
 /** An absolute `http:` or `https:` URL without credentials, as a string. */
 export const HttpUrl = Schema.String.check(httpUrlFilter).pipe(Schema.brand("HttpUrl"))
 export type HttpUrl = typeof HttpUrl.Type
@@ -21,7 +25,7 @@ export type HttpUrl = typeof HttpUrl.Type
  * available in that country is checked when the request runs.
  */
 export const CountryCode = Schema.String.check(
-  Schema.isPattern(/^[A-Z]{2}$/, { message: "Expected a two-letter country code in upper case, such as US" })
+  Schema.isPattern(/^[A-Z]{2}$/u, { message: "Expected a two-letter country code in upper case, such as US" })
 ).pipe(Schema.brand("CountryCode"))
 export type CountryCode = typeof CountryCode.Type
 
@@ -76,10 +80,29 @@ export const PersonaOs = Schema.Literals(["windows", "macos", "linux"])
 export type PersonaOs = typeof PersonaOs.Type
 
 /**
+ * A request's id, as each answer names it: the span and log lines of the
+ * operation the request reached carry it, and a request refused before any
+ * operation ran has one that nothing else carries.
+ */
+export const RequestId = described(
+  Schema.String,
+  "The request's id, which the span and log lines of the operation it reached carry"
+)
+export type RequestId = typeof RequestId.Type
+
+/**
  * How a result that obtained nothing of its own was answered, as the health
  * request's, a job's, or a Fetch of several URLs', whose pages each carry
  * their own `Meta` or error: its request's id alone. Every result carries a
  * `meta`, so that a client decodes one envelope, `{ data, meta }`, for each.
  */
-export const RequestMeta = Schema.Struct({ requestId: Schema.String })
+export const RequestMeta = Schema.Struct({
+  requestId: RequestId
+})
 export type RequestMeta = typeof RequestMeta.Type
+
+/** `RequestMeta` as a result that obtained nothing of its own gives it, described for the document. */
+export const requestMetaAlone = described(
+  RequestMeta,
+  "The request's id alone, since the request obtained nothing of its own"
+)

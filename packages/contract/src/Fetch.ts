@@ -1,25 +1,26 @@
 // SPDX-License-Identifier: MIT
 import { Effect, Schema } from "effect"
-import { CountryCode, Format, HttpUrl, Mode, PersonaOs, RequestMeta } from "./Common.ts"
+import { CountryCode, Format, HttpUrl, httpUrlRule, Mode, PersonaOs, requestMetaAlone } from "./Common.ts"
 import { requestDecoder } from "./Decoding.ts"
 import { ErrorBody, type InvalidRequest, metaOnlyAfterAttempts } from "./Errors.ts"
 import { FetchData } from "./FetchData.ts"
 import { Meta } from "./FetchMeta.ts"
+import { described } from "./Field.ts"
 import { RetryRules } from "./RetryRules.ts"
 import { ScreenshotRequest } from "./Screenshot.ts"
 
-// Each default applies when a request is decoded from its wire form, where
-// the field may be left out, and when one is constructed in code.
-const defaultFormats = Effect.succeed<readonly [Format, ...Array<Format>]>(["markdown"])
-const defaultMode = Effect.succeed<Mode>("auto")
-const defaultFullPage = Effect.succeed(false)
-const defaultHumanize = Effect.succeed(true)
-const defaultHttpInAuto = Effect.succeed(false)
-const defaultTimeoutMs = Effect.succeed(60_000)
-// The Retry Rules' defaults, as a request leaves them out and as code makes them.
-const defaultRetryRulesEncoded = Effect.succeed({})
-const defaultRetryRules = Effect.sync(() => new RetryRules({}))
-const defaultBlockedPage = Effect.succeed(false)
+// Each default, written once: the value a field a request leaves out takes,
+// when the request is decoded from its wire form and when one is constructed
+// in code, and the default the OpenAPI document gives it.
+const formatsByDefault: readonly [Format, ...Array<Format>] = ["markdown"]
+const modeByDefault: Mode = "auto"
+const fullPageByDefault = false
+const humanizeByDefault = true
+const httpInAutoByDefault = false
+const timeoutMsByDefault = 60_000
+const blockedPageByDefault = false
+// Every rule left out keeps its own default.
+const retryRulesByDefault = {}
 
 /**
  * How old, in milliseconds, a cached result may be for a request to take it
@@ -48,11 +49,11 @@ export const PersonaRequest = Schema.Struct({
    * in Xrio Browser, and otherwise the machine's own. One the Session cannot
    * present fails the request rather than presenting another.
    */
-  os: Schema.optionalKey(PersonaOs)
+  os: Schema.optionalKey(described(PersonaOs, "The operating system the Session presents: windows, macos or linux"))
 })
 export type PersonaRequest = typeof PersonaRequest.Type
 
-const defaultVisible = Effect.succeed(false)
+const visibleByDefault = false
 
 /**
  * A condition that says when a page is ready to read, beyond the default wait:
@@ -80,18 +81,29 @@ const defaultVisible = Effect.succeed(false)
  */
 export const WaitCondition = Schema.Union([
   Schema.Struct({
-    type: Schema.Literal("selector"),
-    selector: Schema.NonEmptyString,
-    visible: Schema.Boolean.pipe(
-      Schema.withDecodingDefault(defaultVisible),
-      Schema.withConstructorDefault(defaultVisible)
+    type: described(Schema.Literal("selector"), "Wait for an element a CSS selector matches"),
+    selector: described(Schema.NonEmptyString, "The CSS selector"),
+    visible: described(Schema.Boolean, "Whether the first element it matches must also be visible", {
+      default: visibleByDefault
+    })
+      .pipe(
+        Schema.withDecodingDefault(Effect.succeed(visibleByDefault)),
+        Schema.withConstructorDefault(Effect.succeed(visibleByDefault))
+      )
+  }),
+  Schema.Struct({
+    type: described(Schema.Literal("text"), "Wait for the page's text to hold a text"),
+    text: described(Schema.NonEmptyString, "The text, as written")
+  }),
+  Schema.Struct({
+    type: described(
+      Schema.Literal("networkQuiet"),
+      "Wait until none of the page's own requests has been in flight for half a second"
     )
   }),
-  Schema.Struct({ type: Schema.Literal("text"), text: Schema.NonEmptyString }),
-  Schema.Struct({ type: Schema.Literal("networkQuiet") }),
   Schema.Struct({
-    type: Schema.Literal("time"),
-    ms: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 300_000 }))
+    type: described(Schema.Literal("time"), "Wait for a time after the page's default wait"),
+    ms: described(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 300_000 })), "How long, in milliseconds")
   })
 ])
 export type WaitCondition = typeof WaitCondition.Type
@@ -105,12 +117,15 @@ const maxFrameDepth = 10
  * within a frame, each read in the document of the frame before it; up to
  * 10.
  */
-const FrameSelector = Schema.Union([
-  Schema.NonEmptyString,
-  Schema.NonEmptyArray(Schema.NonEmptyString).check(
-    Schema.isMaxLength(maxFrameDepth, { message: `Expected at most ${maxFrameDepth} frames, one within another` })
-  )
-])
+const FrameSelector = described(
+  Schema.Union([
+    Schema.NonEmptyString,
+    Schema.NonEmptyArray(Schema.NonEmptyString).check(
+      Schema.isMaxLength(maxFrameDepth, { message: `Expected at most ${maxFrameDepth} frames, one within another` })
+    )
+  ]),
+  "The frame the element is in: a CSS selector of its frame element, or one for each frame, outermost first"
+)
 
 /**
  * Where an action's element is: the first one `selector`, a CSS selector,
@@ -120,13 +135,23 @@ const FrameSelector = Schema.Union([
  * `allow-same-origin`. Elements in shadow roots are not searched.
  */
 const elementFields = {
-  selector: Schema.NonEmptyString,
+  selector: described(Schema.NonEmptyString, "A CSS selector of the element the action acts on"),
   frame: Schema.optionalKey(FrameSelector)
 }
 
 /** The farthest one scroll goes in each direction, in CSS pixels. */
 const scrollDistance = Schema.Int.check(Schema.isBetween({ minimum: -100_000, maximum: 100_000 }))
-const defaultDistance = Effect.succeed(0)
+
+const distanceByDefault = 0
+
+/** The field of one direction of a scroll, in CSS pixels, 0 when it is left out. */
+const scrollDistanceField = (direction: string) =>
+  described(scrollDistance, `How far to scroll ${direction}, in CSS pixels; a scroll needs x or y other than 0`, {
+    default: distanceByDefault
+  }).pipe(
+    Schema.withDecodingDefault(Effect.succeed(distanceByDefault)),
+    Schema.withConstructorDefault(Effect.succeed(distanceByDefault))
+  )
 
 /**
  * One step on the page: input, sent as a person's input, which the page reads
@@ -167,47 +192,49 @@ const defaultDistance = Effect.succeed(0)
  * - `scroll`: the mouse wheel, turned `x` pixels right and then `y` down,
  *   negative for left and up, with the pointer over the element `selector`
  *   names, scrolled into view first, as for a click, or over the viewport's
- *   center without one. It turns in notches, each of what a wheel's notch
- *   scrolls on the operating system the Session presents: 100 pixels on
- *   Windows, 120 on Linux and 40 on macOS. With `humanize`, it turns whole
- *   notches, so the wheel turns up to half a notch more or less than asked, and
- *   at least one notch, so a scroll shorter than half a notch turns a whole
- *   one; without it, the last notch is cut short, so that the wheel turns the
- *   distance asked. How far each notch moves a box is the browser's and the
- *   page's, and the wheel can stop early, as below. As a device's wheel does,
- *   it keeps to the box its first notch scrolls, the first under the pointer
- *   that can scroll that way, the page's included, and stops at that box's end.
- *   A page in quirks mode whose root and body both scroll, whose viewport's end
- *   the browser does not give, takes one notch that way. One notch can reach
- *   another box before it stops: one the page puts under the pointer, or the
- *   box around one whose end cannot be seen. Frames here are `iframe`, `frame`
- *   and `object` elements holding a document. A box in a frame whose document
- *   the page cannot read, as one of another origin or one sandboxed without
- *   `allow-same-origin`, in an `embed`'s document, or in a closed shadow root,
- *   cannot be seen at all, so there the wheel turns as asked until a box around
- *   it moves. Inside a frame the page can read, every box of the frame counts,
- *   so a box there that scrolls itself as the wheel turns, beside the one under
- *   the pointer, can stop it early, and a first notch there that moves no box
- *   ends the turns that way, before the other axis's. Elsewhere, where no box
- *   moves, the wheel turns all the same, for a page that scrolls on it itself,
- *   while the boxes under the pointer stay the same. A page that draws no frame
- *   within half a second of a notch, as a hidden one, ends the scroll there,
- *   both ways, since where it went cannot be seen, and so do 30 seconds between
- *   two of the wheel's reads of the page, as after a notch the page takes that
- *   long to answer. Where the wheel cannot tell where a notch went, it stops
- *   rather than turn on, so a scroll can end short of the distance asked. A
- *   page whose own script puts a box back, keeps its `scroll` events from other
- *   listeners, or scrolls or restyles a box as a notch comes can steer the
- *   wheel, and then more than one notch can reach another box. A scroll over
- *   an element scrolls nothing back while any part of the element is in view,
- *   within the viewport and each box and frame that clips it; should the wheel
- *   have left none of it in view, it is brought back into view, as for a
- *   click, unless it has gone with its document, been taken out of the
- *   document, or renders no box. Where it cannot be told whether any of the
- *   element is in view, as when the page draws no frame within half a second
- *   once the wheel has stopped or does not answer within a second, nothing is
- *   brought back. An element drawn turned is measured by the upright box
- *   around it, which can reach into view where the element does not.
+ *   center without one. It needs `x` or `y` other than 0. It turns in
+ *   notches, each of what a wheel's notch scrolls on the operating system the
+ *   Session presents: 100 pixels on Windows, 120 on Linux and 40 on macOS.
+ *   With `humanize`, it turns whole notches, so the wheel turns up to half a
+ *   notch more or less than asked, and at least one notch, so a scroll
+ *   shorter than half a notch turns a whole one; without it, the last notch
+ *   is cut short, so that the wheel turns the distance asked. How far each
+ *   notch moves a box is the browser's and the page's, and the wheel can stop
+ *   early, as below. As a device's wheel does, it keeps to the box its first
+ *   notch scrolls, the first under the pointer that can scroll that way, the
+ *   page's included, and stops at that box's end. A page in quirks mode whose
+ *   root and body both scroll, whose viewport's end the browser does not
+ *   give, takes one notch that way. One notch can reach another box before it
+ *   stops: one the page puts under the pointer, or the box around one whose
+ *   end cannot be seen. Frames here are `iframe`, `frame` and `object`
+ *   elements holding a document. A box in a frame whose document the page
+ *   cannot read, as one of another origin or one sandboxed without
+ *   `allow-same-origin`, in an `embed`'s document, or in a closed shadow
+ *   root, cannot be seen at all, so there the wheel turns as asked until a
+ *   box around it moves. Inside a frame the page can read, every box of the
+ *   frame counts, so a box there that scrolls itself as the wheel turns,
+ *   beside the one under the pointer, can stop it early, and a first notch
+ *   there that moves no box ends the turns that way, before the other axis's.
+ *   Elsewhere, where no box moves, the wheel turns all the same, for a page
+ *   that scrolls on it itself, while the boxes under the pointer stay the
+ *   same. A page that draws no frame within half a second of a notch, as a
+ *   hidden one, ends the scroll there, both ways, since where it went cannot
+ *   be seen, and so do 30 seconds between two of the wheel's reads of the
+ *   page, as after a notch the page takes that long to answer. Where the
+ *   wheel cannot tell where a notch went, it stops rather than turn on, so a
+ *   scroll can end short of the distance asked. A page whose own script puts
+ *   a box back, keeps its `scroll` events from other listeners, or scrolls or
+ *   restyles a box as a notch comes can steer the wheel, and then more than
+ *   one notch can reach another box. A scroll over an element scrolls nothing
+ *   back while any part of the element is in view, within the viewport and
+ *   each box and frame that clips it; should the wheel have left none of it
+ *   in view, it is brought back into view, as for a click, unless it has gone
+ *   with its document, been taken out of the document, or renders no box.
+ *   Where it cannot be told whether any of the element is in view, as when
+ *   the page draws no frame within half a second once the wheel has stopped
+ *   or does not answer within a second, nothing is brought back. An element
+ *   drawn turned is measured by the upright box around it, which can reach
+ *   into view where the element does not.
  * - `wait`: until `for` holds, a `WaitCondition` as the request's `waitFor`
  *   takes, checked from the action on; a quiet network counts the page's
  *   requests from before it was asked for.
@@ -266,13 +293,22 @@ const defaultDistance = Effect.succeed(0)
  * value.
  */
 export const Action = Schema.Union([
-  Schema.Struct({ type: Schema.Literal("click"), ...elementFields }),
-  Schema.Struct({ type: Schema.Literal("type"), ...elementFields, text: Schema.NonEmptyString }),
+  Schema.Struct({ type: described(Schema.Literal("click"), "Click an element"), ...elementFields }),
   Schema.Struct({
-    type: Schema.Literal("scroll"),
-    x: scrollDistance.pipe(Schema.withDecodingDefault(defaultDistance), Schema.withConstructorDefault(defaultDistance)),
-    y: scrollDistance.pipe(Schema.withDecodingDefault(defaultDistance), Schema.withConstructorDefault(defaultDistance)),
-    selector: Schema.optionalKey(Schema.NonEmptyString),
+    type: described(Schema.Literal("type"), "Type a text into an element"),
+    ...elementFields,
+    text: described(Schema.NonEmptyString, "The text to type; a line break presses Enter")
+  }),
+  Schema.Struct({
+    type: described(Schema.Literal("scroll"), "Scroll the page, or the element the pointer is over"),
+    x: scrollDistanceField("sideways, right when positive"),
+    y: scrollDistanceField("down when positive"),
+    selector: Schema.optionalKey(
+      described(
+        Schema.NonEmptyString,
+        "A CSS selector of the element the pointer is over; a scroll with a frame needs it"
+      )
+    ),
     frame: Schema.optionalKey(FrameSelector)
   }).check(
     Schema.makeFilter((scroll) => scroll.x !== 0 || scroll.y !== 0 ? undefined : "Expected x or y to scroll"),
@@ -280,8 +316,14 @@ export const Action = Schema.Union([
       scroll.frame === undefined || scroll.selector !== undefined ? undefined : "Expected a selector with the frame"
     )
   ),
-  Schema.Struct({ type: Schema.Literal("wait"), for: WaitCondition }),
-  Schema.Struct({ type: Schema.Literal("script"), code: Schema.NonEmptyString })
+  Schema.Struct({
+    type: described(Schema.Literal("wait"), "Wait for a condition"),
+    for: described(WaitCondition, "The condition to wait for")
+  }),
+  Schema.Struct({
+    type: described(Schema.Literal("script"), "Run a script in the page, apart from the page's own scripts"),
+    code: described(Schema.NonEmptyString, "The script's code, a function body whose return value is kept")
+  })
 ])
 export type Action = typeof Action.Type
 
@@ -322,11 +364,22 @@ export const maxActions = 50
  * interface decodes a request with `decodeFetchRequest`, which refuses it.
  */
 export class FetchRequest extends Schema.Class<FetchRequest>("FetchRequest")({
-  url: HttpUrl,
-  formats: Schema.NonEmptyArray(Format).check(
-    Schema.makeFilter((formats) => new Set(formats).size === formats.length ? undefined : "Expected each Format once")
-  ).pipe(Schema.withDecodingDefault(defaultFormats), Schema.withConstructorDefault(defaultFormats)),
-  mode: Mode.pipe(Schema.withDecodingDefault(defaultMode), Schema.withConstructorDefault(defaultMode)),
+  url: described(HttpUrl, `The URL to fetch: ${httpUrlRule}`),
+  formats: described(
+    Schema.NonEmptyArray(Format).check(
+      Schema.isUnique({ message: "Expected each Format once" })
+    ),
+    "The Formats to answer with, each once",
+    { default: formatsByDefault }
+  ).pipe(
+    Schema.withDecodingDefault(Effect.succeed(formatsByDefault)),
+    Schema.withConstructorDefault(Effect.succeed(formatsByDefault))
+  ),
+  mode: described(Mode, "How to carry the request out: auto, http, headless or headed", { default: modeByDefault })
+    .pipe(
+      Schema.withDecodingDefault(Effect.succeed(modeByDefault)),
+      Schema.withConstructorDefault(Effect.succeed(modeByDefault))
+    ),
   /**
    * Lets `auto` read the page in `http` Mode, as the server sent it, without
    * running it: the request starts there when the Site's Playbook expects
@@ -341,20 +394,28 @@ export class FetchRequest extends Schema.Class<FetchRequest>("FetchRequest")({
    * browser, and the Verdict cannot always tell. Without it, `auto` starts in
    * `headless`, starts no attempt in `http`, and moves on to `headed` as its
    * Retry Rules say, but for a Site the Engine's settings pin to `http` (see
-   * the Playbooks' `pinnedModes`), the Engine operator's own choice. A
-   * browser Mode still reads some responses as `http` Mode reads one (see
-   * `Meta.mode`).
+   * the Playbooks' `pinnedModes`), the Engine operator's own choice. Such a
+   * Site still starts in `headless` for a request that waits, acts or asks
+   * for a Screenshot, which only a browser Mode can do, and, with this set,
+   * when its Playbook cannot be read. A browser Mode still reads some
+   * responses as `http` Mode reads one (see `Meta.mode`).
    *
-   * Only `auto` takes it: a request that names another Mode and sets it
-   * fails with `InvalidRequest`.
+   * Only `auto` takes it: a request that names another Mode and sets it to
+   * `true` fails with `InvalidRequest`.
    */
-  httpInAuto: Schema.Boolean.pipe(
-    Schema.withDecodingDefault(defaultHttpInAuto),
-    Schema.withConstructorDefault(defaultHttpInAuto)
+  httpInAuto: described(
+    Schema.Boolean,
+    "Whether auto may read the page in http, as the server sent it. A Site the Engine's settings pin to a Mode starts in that Mode either way, except that a request to a Site pinned to http starts in headless when it waits, acts or asks for a Screenshot, or, with this set, when the Site's Playbook cannot be read. Only auto takes it: a request that names another Mode and sets it to true is refused",
+    {
+      default: httpInAutoByDefault
+    }
+  ).pipe(
+    Schema.withDecodingDefault(Effect.succeed(httpInAutoByDefault)),
+    Schema.withConstructorDefault(Effect.succeed(httpInAutoByDefault))
   ),
   /** Where the Exit IP should be. Timezone and language follow it. */
-  country: Schema.optionalKey(CountryCode),
-  persona: Schema.optionalKey(PersonaRequest),
+  country: Schema.optionalKey(described(CountryCode, "The country the Exit IP is to be in, such as US")),
+  persona: Schema.optionalKey(described(PersonaRequest, "What the Session is to present")),
   /**
    * The page the Fetch arrives from, such as a search's results. The Session
    * then reaches `url` as a link on that page opened in a new tab: its
@@ -365,7 +426,9 @@ export class FetchRequest extends Schema.Class<FetchRequest>("FetchRequest")({
    * https page. For an https `url`, name a page whose own policy sends its
    * origin alone, as some search engines' results do, by that origin. Only
    * Xrio Browser arrives that way, so with another browser a referer named
-   * here fails the request.
+   * here fails with `InvalidRequest` each page the Guard lets through: the
+   * request's one page, or, of several URLs or a Batch, every such page, the
+   * Batch being accepted first.
    *
    * Without one, the Fetch arrives from Google's results as a click on one
    * of them does: under the results page's policy, its `Referer` is
@@ -374,7 +437,12 @@ export class FetchRequest extends Schema.Class<FetchRequest>("FetchRequest")({
    * any browser other than Xrio Browser it sends no referer. With `null`, it
    * arrives from no page and sends no referer, in any browser.
    */
-  referer: Schema.optionalKey(Schema.NullOr(HttpUrl)),
+  referer: Schema.optionalKey(
+    described(
+      Schema.NullOr(HttpUrl),
+      `The page the Fetch arrives from, as a link on it opened, ${httpUrlRule}. Only Xrio Browser arrives that way, so with another browser a referer named here fails with invalid_request each page the Guard lets through: the request's one page, or, of several URLs or a Batch, every such page, the Batch being accepted first. Without one, the Fetch arrives from Google's results in Xrio Browser, and with no referer in another; with null, from no page`
+    )
+  ),
   /**
    * Markdown and text of the whole page instead of its main content. A
    * PDF's Markdown and text are of the whole PDF either way, and so are those
@@ -386,9 +454,15 @@ export class FetchRequest extends Schema.Class<FetchRequest>("FetchRequest")({
    * how deep it nests; 128 is twice the depth of the deepest of about 8,900
    * real pages measured.
    */
-  fullPage: Schema.Boolean.pipe(
-    Schema.withDecodingDefault(defaultFullPage),
-    Schema.withConstructorDefault(defaultFullPage)
+  fullPage: described(
+    Schema.Boolean,
+    "Whether markdown and text hold the whole page, not its main content alone; without it they still hold the whole page where its main content cannot be found, as for a PDF, or a page too large or too deep to search",
+    {
+      default: fullPageByDefault
+    }
+  ).pipe(
+    Schema.withDecodingDefault(Effect.succeed(fullPageByDefault)),
+    Schema.withConstructorDefault(Effect.succeed(fullPageByDefault))
   ),
   /**
    * An image of the page as rendered, beside the Formats, in
@@ -424,7 +498,9 @@ export class FetchRequest extends Schema.Class<FetchRequest>("FetchRequest")({
    * longer than 72 MiB or refused by the browser as it was handed back,
    * whose `meta.mode` is `http` (see `Meta.mode`).
    */
-  screenshot: Schema.optionalKey(ScreenshotRequest),
+  screenshot: Schema.optionalKey(
+    described(ScreenshotRequest, "A Screenshot of the page as rendered, as PNG; http Mode refuses it")
+  ),
   /**
    * How long the request may take, in milliseconds, from 1,000 to 300,000,
    * 60,000 by default, counted from the start of its live load, after any
@@ -443,9 +519,13 @@ export class FetchRequest extends Schema.Class<FetchRequest>("FetchRequest")({
    * rendering it, and less the time kept for its Screenshot when the request
    * asks for one (`screenshotTimeMs`); see `waitFor` and `actions`.
    */
-  timeoutMs: Schema.Int.check(Schema.isBetween({ minimum: 1_000, maximum: 300_000 })).pipe(
-    Schema.withDecodingDefault(defaultTimeoutMs),
-    Schema.withConstructorDefault(defaultTimeoutMs)
+  timeoutMs: described(
+    Schema.Int.check(Schema.isBetween({ minimum: 1_000, maximum: 300_000 })),
+    "How long the Fetch of a page may take, in milliseconds, counted from the start of its live load; reading and writing the cache come on top. In a Fetch of several URLs or a Batch, it is each page's own",
+    { default: timeoutMsByDefault }
+  ).pipe(
+    Schema.withDecodingDefault(Effect.succeed(timeoutMsByDefault)),
+    Schema.withConstructorDefault(Effect.succeed(timeoutMsByDefault))
   ),
   /**
    * When the page is ready to read (see `WaitCondition`). Without one, it is
@@ -469,7 +549,12 @@ export class FetchRequest extends Schema.Class<FetchRequest>("FetchRequest")({
    * fails the request with `InvalidRequest`, in `headless` and `headed` Mode
    * alike, rather than with `Timeout`.
    */
-  waitFor: Schema.optionalKey(WaitCondition),
+  waitFor: Schema.optionalKey(
+    described(
+      WaitCondition,
+      "A condition to wait for before the page is read; a PDF is read without waiting for it, and http Mode refuses it"
+    )
+  ),
   /**
    * Input to send to the page, and scripts to run in it, before it is read,
    * in order, up to 50 (see `Action`). They run once the default wait has
@@ -506,13 +591,16 @@ export class FetchRequest extends Schema.Class<FetchRequest>("FetchRequest")({
    * start, runs them again. Only a browser Mode renders the page, so `auto`
    * then uses one, and `http` fails the request with `InvalidRequest`.
    *
-   * A PDF's text is read from its body and is never in the page, so a
-   * request whose page is a PDF, one Chrome shows or one it would save,
-   * fails with `ActionFailed` for its first action, before any runs. An
-   * action may take the page on to a PDF Chrome shows, which is then read as
-   * the document the actions left, without `waitFor`; the actions after it
-   * act on Chrome's viewer, which holds none of the PDF's text. A PDF Chrome
-   * would save leaves the page where it was, as in Chrome.
+   * A PDF's text is read from its body and is never in the page, so a request
+   * whose page is a PDF, one Chrome shows or one it would save, fails with
+   * `ActionFailed` for its first action, before any runs. Its text is read
+   * first, so one whose text cannot be read fails with `InvalidRequest` (see
+   * `InvalidRequest`); and a readable one is judged as any page is, so one the
+   * site refused fails with `Blocked`. An action may take the page on to a PDF
+   * Chrome shows, which is then read as the document the actions left, without
+   * `waitFor`; the actions after it act on Chrome's viewer, which holds none
+   * of the PDF's text. A PDF Chrome would save leaves the page where it was,
+   * as in Chrome.
    *
    * A response the Engine reads whole (see `InvalidRequest`) that is past
    * the body's bound (`maxBodyMiB`) ends the request with `InvalidRequest`.
@@ -542,9 +630,12 @@ export class FetchRequest extends Schema.Class<FetchRequest>("FetchRequest")({
    * the browser left the page.
    */
   actions: Schema.optionalKey(
-    Schema.Array(Action).check(
-      Schema.isMinLength(1, { message: "Expected an action; leave actions out for none" }),
-      Schema.isMaxLength(maxActions, { message: `Expected at most ${maxActions} actions` })
+    described(
+      Schema.Array(Action).check(
+        Schema.isMinLength(1, { message: "Expected an action; leave actions out for none" }),
+        Schema.isMaxLength(maxActions, { message: `Expected at most ${maxActions} actions` })
+      ),
+      "Actions to run on the page, in order, before it is read. http Mode refuses them. A page that is a PDF before the first action fails with action_failed once its text is read; one whose text cannot be read, as a damaged or locked PDF, with invalid_request; and a readable one the site refused fails with blocked, as any refused page does. A PDF Chrome shows, reached by the page during the actions, is read as the page the actions left, and the actions after it run on its viewer; but one the browser cannot be given fails, with action_failed, the first action it keeps from completing, and one past the Engine's bound on a body, 100 MiB unless its settings say otherwise, fails with invalid_request. Each such failure is that page's own: the request's one page, or, of several URLs or a Batch, that page alone"
     )
   ),
   /**
@@ -605,9 +696,11 @@ export class FetchRequest extends Schema.Class<FetchRequest>("FetchRequest")({
    * turns the wheel the distance asked, its last notch cut short, though it
    * can still stop early, as `scroll` says.
    */
-  humanize: Schema.Boolean.pipe(
-    Schema.withDecodingDefault(defaultHumanize),
-    Schema.withConstructorDefault(defaultHumanize)
+  humanize: described(Schema.Boolean, "Whether actions' input, and answers to dialogs, come at a person's pace", {
+    default: humanizeByDefault
+  }).pipe(
+    Schema.withDecodingDefault(Effect.succeed(humanizeByDefault)),
+    Schema.withConstructorDefault(Effect.succeed(humanizeByDefault))
   ),
   /**
    * The oldest cached result the request takes, in milliseconds, instead of
@@ -640,15 +733,24 @@ export class FetchRequest extends Schema.Class<FetchRequest>("FetchRequest")({
    * its settings say otherwise (`defaultCacheRetentionMs`), and returns it
    * no longer than that, so a request that allows more takes none older.
    */
-  maxAgeMs: Schema.optionalKey(MaxAgeMs),
+  maxAgeMs: Schema.optionalKey(
+    described(
+      MaxAgeMs,
+      "How old, in milliseconds, a cached result may be; 0 for a live load. Without it, the Engine's own setting, 0 unless changed"
+    )
+  ),
   /**
    * What to do when an attempt's Verdict is not `ok` (see `RetryRules`):
    * each rule or limit given replaces its default, and the others keep
    * theirs. Every attempt runs within `timeoutMs`.
    */
-  retryRules: RetryRules.pipe(
-    Schema.withDecodingDefault(defaultRetryRulesEncoded),
-    Schema.withConstructorDefault(defaultRetryRules)
+  retryRules: described(
+    RetryRules,
+    "What to do when an attempt's Verdict is not ok; each rule left out keeps its default",
+    { default: retryRulesByDefault }
+  ).pipe(
+    Schema.withDecodingDefault(Effect.succeed(retryRulesByDefault)),
+    Schema.withConstructorDefault(Effect.sync(() => new RetryRules(retryRulesByDefault)))
   ),
   /**
    * Also the page the site refused, which is never a result: a Fetch that
@@ -659,9 +761,11 @@ export class FetchRequest extends Schema.Class<FetchRequest>("FetchRequest")({
    * none, and no Screenshot of the block is drawn. The pages of earlier
    * attempts are not kept, and nothing of a refused page is cached.
    */
-  blockedPage: Schema.Boolean.pipe(
-    Schema.withDecodingDefault(defaultBlockedPage),
-    Schema.withConstructorDefault(defaultBlockedPage)
+  blockedPage: described(Schema.Boolean, "Whether a page the site refused is carried in the blocked error", {
+    default: blockedPageByDefault
+  }).pipe(
+    Schema.withDecodingDefault(Effect.succeed(blockedPageByDefault)),
+    Schema.withConstructorDefault(Effect.succeed(blockedPageByDefault))
   )
 }) {}
 
@@ -754,6 +858,12 @@ export const maxPageDepth = 4096
  */
 export const maxFormatsLength = 33_554_432
 
+/** A page's content and how it was obtained, as each result of one gives them. */
+const pageResult = {
+  data: described(FetchData, "The page's content in the requested Formats"),
+  meta: described(Meta, "How the result was obtained")
+}
+
 /**
  * The most elements Xrio's parse of a page of `characters` characters makes
  * from the page's markup: one for each two of them, and 6. A page whose parse
@@ -797,7 +907,13 @@ export const maxFormatsLength = 33_554_432
  */
 export const maxPageElements = (characters: number): number => Math.floor(characters / 2) + 6
 
-export const FetchResponse = Schema.Struct({ data: FetchData, meta: Meta })
+/**
+ * The result of a Fetch of one URL: the page's content in the request's
+ * Formats in `data`, and how it was obtained in `meta`.
+ */
+export const FetchResponse = Schema.Struct({
+  ...pageResult
+})
 export type FetchResponse = typeof FetchResponse.Type
 
 /**
@@ -846,8 +962,11 @@ export const maxFetchUrls = 10
  */
 export class FetchUrlsRequest extends Schema.Class<FetchUrlsRequest>("FetchUrlsRequest")({
   /** The URLs, each a page of its own, in the order the response gives them; up to 10. */
-  urls: Schema.NonEmptyArray(HttpUrl).check(
-    Schema.isMaxLength(maxFetchUrls, { message: `Expected at most ${maxFetchUrls} URLs; a Batch takes more` })
+  urls: described(
+    Schema.NonEmptyArray(HttpUrl).check(
+      Schema.isMaxLength(maxFetchUrls, { message: `Expected at most ${maxFetchUrls} URLs; a Batch takes more` })
+    ),
+    `The URLs to fetch, up to ${maxFetchUrls}, each a page of its own and ${httpUrlRule}`
   ),
   ...fetchOptionFields
 }) {}
@@ -860,7 +979,7 @@ export class FetchUrlsRequest extends Schema.Class<FetchUrlsRequest>("FetchUrlsR
 export const decodeFetchUrlsRequest = Effect.fn("FetchUrlsRequest.decode")(requestDecoder(FetchUrlsRequest))
 
 /** The URL of a page, as its request gave it. */
-const pageUrl = { url: HttpUrl }
+const pageUrl = { url: described(HttpUrl, "The page's URL, as its request gave it") }
 
 /**
  * A page of a `FetchUrlsResponse` or a Batch that succeeded: the response a Fetch
@@ -870,9 +989,8 @@ const pageUrl = { url: HttpUrl }
  */
 export const SucceededPage = Schema.Struct({
   ...pageUrl,
-  status: Schema.Literal("succeeded"),
-  data: FetchData,
-  meta: Meta
+  status: described(Schema.Literal("succeeded"), "The page was fetched"),
+  ...pageResult
 })
 export type SucceededPage = typeof SucceededPage.Type
 
@@ -887,7 +1005,11 @@ export type SucceededPage = typeof SucceededPage.Type
  * refused, whose `Blocked.page` would pass them, is that error without the
  * page's Screenshot.
  */
-export const FailedPage = Schema.Struct({ ...pageUrl, status: Schema.Literal("failed"), ...ErrorBody.fields }).check(
+export const FailedPage = Schema.Struct({
+  ...pageUrl,
+  status: described(Schema.Literal("failed"), "The page ended with an error"),
+  ...ErrorBody.fields
+}).check(
   metaOnlyAfterAttempts()
 )
 export type FailedPage = typeof FailedPage.Type
@@ -898,7 +1020,10 @@ export type EndedPage = typeof EndedPage.Type
 
 /** What a `FetchUrlsRequest` obtained: one page for each of its URLs, in their order. */
 export const FetchUrlsData = Schema.Struct({
-  pages: Schema.NonEmptyArray(EndedPage).check(Schema.isMaxLength(maxFetchUrls))
+  pages: described(
+    Schema.NonEmptyArray(EndedPage).check(Schema.isMaxLength(maxFetchUrls)),
+    "One page for each URL, in their order, each with its result or its error"
+  )
 })
 export type FetchUrlsData = typeof FetchUrlsData.Type
 
@@ -908,7 +1033,10 @@ export type FetchUrlsData = typeof FetchUrlsData.Type
  * request as a whole obtained nothing of its own. One page's failure leaves
  * the response a result.
  */
-export const FetchUrlsResponse = Schema.Struct({ data: FetchUrlsData, meta: RequestMeta })
+export const FetchUrlsResponse = Schema.Struct({
+  data: described(FetchUrlsData, "The pages"),
+  meta: requestMetaAlone
+})
 export type FetchUrlsResponse = typeof FetchUrlsResponse.Type
 
 /**

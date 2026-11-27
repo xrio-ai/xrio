@@ -1,8 +1,16 @@
 // SPDX-License-Identifier: MIT
 import { Schema } from "effect"
-import { CountryCode, PersonaOs, ResolvedMode, Verdict } from "./Common.ts"
+import { CountryCode, PersonaOs, RequestId, ResolvedMode, Verdict } from "./Common.ts"
+import { described } from "./Field.ts"
 
 const NonNegativeInt = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
+
+const timings = Schema.Struct({
+  total: described(
+    Schema.Finite,
+    "How long the request took, in milliseconds, from its start, any look into the cache included, until its result or error was made; a write to the cache comes after"
+  )
+})
 
 /**
  * What a Fetch cost to obtain, whether it gave a result or ended with an
@@ -25,7 +33,7 @@ export const Cost = Schema.Struct({
    * all of it. A request counts this excess for each of its connections, in
    * one Session or across its attempts.
    */
-  bytes: NonNegativeInt,
+  bytes: described(NonNegativeInt, "Bytes sent and received through the request's routes, every Session counted"),
   /**
    * Browser time, in milliseconds: how long the request's Sessions held a
    * place in the browser, each from when it began preparing, its Exit IP's
@@ -39,9 +47,12 @@ export const Cost = Schema.Struct({
    * included, in every Mode, since `http` Mode also loads its page in a
    * Session. A wait for the browser itself to start is not counted.
    */
-  browserMs: NonNegativeInt,
+  browserMs: described(
+    NonNegativeInt,
+    "How long the request's Sessions held a place in the browser, in milliseconds"
+  ),
   /** Tokens of language models the request used. */
-  llmTokens: NonNegativeInt,
+  llmTokens: described(NonNegativeInt, "Tokens of language models the request used"),
   /**
    * An estimate of what the request cost, from the rates the Engine was
    * given: one for a gigabyte (1,000,000,000 bytes) of its Proxy Source's
@@ -51,23 +62,28 @@ export const Cost = Schema.Struct({
    * Proxy Source, the rate for traffic prices none of their bytes, though it
    * still gives a price. Without either rate, there is no price.
    */
-  price: Schema.optionalKey(Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0)))
+  price: Schema.optionalKey(
+    described(
+      Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0)),
+      "An estimate of the cost from the rates the Engine was given, in their currency; none without a rate"
+    )
+  )
 })
 export type Cost = typeof Cost.Type
 
 /** A Session as `meta` names it. */
 const MetaSession = Schema.Struct({
-  id: Schema.String,
-  os: PersonaOs,
-  exitCountry: Schema.optionalKey(CountryCode)
+  id: described(Schema.String, "The Session's id"),
+  os: described(PersonaOs, "The operating system the Session presented"),
+  exitCountry: Schema.optionalKey(described(CountryCode, "The country of the Session's Exit IP, when it is known"))
 })
 
 /** How a result was obtained. */
 export const Meta = Schema.Struct({
-  requestId: Schema.String,
+  requestId: RequestId,
   /** The HTTP status of the site's final response. */
-  status: Schema.Int,
-  verdict: Verdict,
+  status: described(Schema.Int, "The HTTP status of the site's final response"),
+  verdict: described(Verdict, "What the Engine made of the page: ok, or why it is not"),
   /**
    * The Mode that read the page: that of the attempt that gave the result,
    * which in `auto` may be a later one than the first, after the Retry Rules'
@@ -82,25 +98,30 @@ export const Meta = Schema.Struct({
    * PDF's Formats are made of its text as in any Mode, and the result has no
    * `screenshot`.
    */
-  mode: ResolvedMode,
+  mode: described(ResolvedMode, "The Mode that read the page"),
   /** The Session of the attempt that gave the result. */
-  session: MetaSession,
+  session: described(MetaSession, "The Session of the attempt that gave the result"),
   /** Whether the result came from the cache, rather than from loading the page now. */
-  cached: Schema.Boolean,
+  cached: described(Schema.Boolean, "Whether the result came from the cache, rather than from loading the page now"),
   /**
    * With `cached`, how long ago the page was loaded, in milliseconds. A
    * cached result's `status`, `verdict`, `mode` and `session` are those of
    * that load, as are its `attempts`, and its `cost` is 0, since nothing was
    * loaded for it.
    */
-  ageMs: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+  ageMs: Schema.optionalKey(
+    described(
+      Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+      "With cached, how long ago the page was loaded, in milliseconds"
+    )
+  ),
   /**
    * How many attempts the result took, the first included (see `RetryRules`).
    * A cached result keeps those of the load it came from.
    */
-  attempts: Schema.Int,
-  timingsMs: Schema.Struct({ total: Schema.Finite }),
-  cost: Cost
+  attempts: described(Schema.Int, "How many attempts the result took, the first included"),
+  timingsMs: described(timings, "How long the request took, until its result was made"),
+  cost: described(Cost, "What the request cost to obtain")
 })
 export type Meta = typeof Meta.Type
 
@@ -122,24 +143,27 @@ export type Meta = typeof Meta.Type
  */
 export const FailureMeta = Schema.Struct({
   /** The Mode of the last attempt that began. */
-  mode: ResolvedMode,
+  mode: described(ResolvedMode, "The Mode of the last attempt that began"),
   /** The Session of the last attempt that began, when one opened. */
-  session: Schema.optionalKey(MetaSession),
+  session: Schema.optionalKey(described(MetaSession, "The Session of the last attempt that began, when one opened")),
   /**
    * The number of the last attempt that began, every attempt before it
    * counted, the first included (see `RetryRules`): at least one, since one
    * began. A later attempt that did not begin, as one whose page the browser
    * failed before it was asked for, is not counted.
    */
-  attempts: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+  attempts: described(
+    Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+    "The number of the last attempt that began, the first included"
+  ),
   /** From the Fetch's start until it ended with the error. */
-  timingsMs: Schema.Struct({ total: Schema.Finite }),
+  timingsMs: described(timings, "How long the whole Fetch took, until it ended with the error"),
   /**
    * What every attempt cost, as a result's `cost` counts it: every Session
    * the Fetch used, each until it closed, or, for one still closing as the
    * Fetch ended, until then.
    */
-  cost: Cost
+  cost: described(Cost, "What every attempt of the Fetch cost")
 })
 export type FailureMeta = typeof FailureMeta.Type
 

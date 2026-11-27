@@ -105,7 +105,7 @@ def shape(schema: Schema, definitions: Schema, *, client: bool, request: bool = 
         fields: dict[str, Shape] = {}
         for field_name, field in schema.get("properties", {}).items():
             # A field the operation refuses, as a Batch's ``screenshot``.
-            if field == {"not": {}}:
+            if field.get("not") == {}:
                 continue
             field_shape = shape(field, definitions, client=client, request=request, part=part)
             if client and part:
@@ -315,5 +315,7 @@ def test_each_error_is_read_as_the_engine_answers_it(document: Schema) -> None:
 def test_the_client_waits_for_a_fetch_as_long_as_the_engine_may_take(document: Schema) -> None:
     # The client's own wait for a Fetch is held to the longest time the contract gives its pages.
     taken = resolved(content(document["paths"]["/v1/fetch"]["post"]["requestBody"])["anyOf"][0], document)
-    (bounded,) = (each for each in taken["properties"]["timeoutMs"]["anyOf"] if each.get("type") == "integer")
+    (bounded,) = (
+        each for each in alternatives(taken["properties"]["timeoutMs"], document) if each.get("type") == "integer"
+    )
     assert bounded["maximum"] == _MAX_PAGE_MS

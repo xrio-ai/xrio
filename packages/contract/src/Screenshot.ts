@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 import { Effect, Schema } from "effect"
+import { described } from "./Field.ts"
 
 /**
  * The widest and the tallest, in the image's own pixels, that a Screenshot of
@@ -79,7 +80,7 @@ export const maxScreenshotsLength = 100_663_296
 export const ScreenshotArea = Schema.Literals(["viewport", "page"])
 export type ScreenshotArea = typeof ScreenshotArea.Type
 
-const defaultArea = Effect.succeed<ScreenshotArea>("viewport")
+const areaByDefault: ScreenshotArea = "viewport"
 
 /** What a request asks of its Screenshot. */
 export const ScreenshotRequest = Schema.Struct({
@@ -181,7 +182,14 @@ export const ScreenshotRequest = Schema.Struct({
    * threshold and back within one frame. A viewport Screenshot fires none of
    * them.
    */
-  area: ScreenshotArea.pipe(Schema.withDecodingDefault(defaultArea), Schema.withConstructorDefault(defaultArea))
+  area: described(
+    ScreenshotArea,
+    "What to draw: the viewport, or the whole page; a PDF the browser shows is drawn as one screen of its viewer either way",
+    { default: areaByDefault }
+  ).pipe(
+    Schema.withDecodingDefault(Effect.succeed(areaByDefault)),
+    Schema.withConstructorDefault(Effect.succeed(areaByDefault))
+  )
 })
 export type ScreenshotRequest = typeof ScreenshotRequest.Type
 
@@ -193,10 +201,10 @@ const Pixels = Schema.Int.check(Schema.isGreaterThan(0))
  * Session's device pixel ratio, rounded to whole pixels.
  */
 export const Screenshot = Schema.Struct({
-  mediaType: Schema.Literal("image/png"),
+  mediaType: described(Schema.Literal("image/png"), "The image's media type"),
   /** The image's bytes, in base64. */
-  data: Schema.String.check(Schema.isBase64()),
-  width: Pixels,
-  height: Pixels
+  data: described(Schema.String.check(Schema.isBase64()), "The image, in base64"),
+  width: described(Pixels, "The image's width, in pixels"),
+  height: described(Pixels, "The image's height, in pixels")
 })
 export type Screenshot = typeof Screenshot.Type
