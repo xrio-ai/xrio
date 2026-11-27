@@ -121,6 +121,33 @@ RUN set -eu; \
   if [ -n "${NEXT_REFERENCE_VERSION}" ]; then \
     install_reference "${NEXT_REFERENCE_VERSION}" "${NEXT_REFERENCE_SHA256}"; \
   fi
+
+# uv from the official release, checked against a checksum pinned here, and
+# with it the Pythons the Python SDK is tested on: the oldest it supports and
+# the newest. uv installs a Python from the list of downloads and checksums
+# its own release carries, so PYTHON_VERSIONS names only versions that
+# UV_VERSION's release lists: a newer Python can need a newer uv. Each is
+# linked into /usr/local/bin as python<major>.<minor>, where the jobs' uv
+# finds it, and UV_PYTHON_DOWNLOADS keeps the jobs' uv from downloading
+# another. After the reference browser, so that moving these rebuilds nothing
+# as large.
+ARG UV_VERSION=0.13.10
+ARG UV_SHA256=bf65ac1a0af10f92c522d91ac096c7c0a39657647b155577e7836c2cbbb4526c
+ARG PYTHON_VERSIONS="3.10.22 3.15.2"
+RUN set -eu; \
+  cd /tmp; \
+  archive="uv-x86_64-unknown-linux-gnu.tar.gz"; \
+  curl -fsSLO "https://github.com/astral-sh/uv/releases/download/${UV_VERSION}/${archive}"; \
+  echo "${UV_SHA256}  ${archive}" | sha256sum -c -; \
+  tar -xzf "${archive}" --strip-components=1 --no-same-owner -C /usr/local/bin \
+    uv-x86_64-unknown-linux-gnu/uv uv-x86_64-unknown-linux-gnu/uvx; \
+  rm -f "${archive}"; \
+  UV_PYTHON_INSTALL_DIR=/opt/uv/python UV_PYTHON_BIN_DIR=/usr/local/bin UV_CACHE_DIR=/tmp/uv-cache \
+    uv python install ${PYTHON_VERSIONS}; \
+  rm -rf /tmp/uv-cache; \
+  uv --version; \
+  for version in ${PYTHON_VERSIONS}; do "python${version%.*}" --version; done
+ENV UV_PYTHON_DOWNLOADS=never
 COPY entrypoint.sh /usr/local/bin/xrio-runner-start
 COPY register.sh /usr/local/bin/xrio-runner-register
 
