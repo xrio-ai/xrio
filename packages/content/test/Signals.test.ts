@@ -468,7 +468,27 @@ describe("Content.inspect", () => {
           `<body><p>Our system thinks that you are a bot.</p></body>`,
           // A conditional in a sentence before it does not reach it, nor one in the title.
           `<body><p>If you see this page often, tell us. Something made us think you were a bot.</p></body>`,
-          `<head><title>When you visit our store</title></head><body><h1>We think you are a bot</h1></body>`
+          `<head><title>When you visit our store</title></head><body><h1>We think you are a bot</h1></body>`,
+          // Drawn: in a drawing's own text, or beside a frame whose fallback says nothing.
+          `<body><svg><text x="0" y="20">We think you are a bot.</text></svg></body>`,
+          `<body><iframe src="/check">Your browser shows no frames.</iframe><p>We think you are a bot.</p></body>`,
+          // The page's own title, wherever it sits: in a video's fallback, or in a drawing's description, which holds
+          // HTML's elements.
+          `<body><video src="/intro.mp4"><title>We think you are a bot.</title></video><p>Sorry.</p></body>`,
+          `<body><svg><desc><title>We think you are a bot.</title></desc></svg><p>Sorry.</p></body>`,
+          // A formula's element of a fallback's name is no fallback.
+          `<body><math><video>We think you are a bot.</video></math></body>`,
+          // Text a drawing defines in its `<defs>` and draws with a `<use>`. No `<use>` is followed: each is read
+          // in the `<defs>`, however the `<use>` names it, and these guard that a notice so drawn stays read.
+          `<body><svg><defs><text id="notice" y="20">We think you are a bot.</text></defs><use href="#notice"/></svg></body>`,
+          `<body><svg><defs><g id="notice"><text y="20">We think you are a bot.</text></g></defs><use xlink:href="#notice"/></svg></body>`,
+          `<body><svg><defs><text id="notice" y="20">We think you are a bot.</text></defs><use href="#%6Eotice"/></svg></body>`,
+          // Through a `<use>` that a used element holds.
+          `<body><svg><defs><text id="notice" y="20">We think you are a bot.</text><g id="banner"><use href="#notice"/></g></defs><use href="#banner"/></svg></body>`,
+          // Limits: a drawing's `<defs>` is read whether or not a `<use>` draws it, and so is the text a `<use>`
+          // under `hidden` names, which is read where it sits.
+          `<body><svg><defs><text y="20">We think you are a bot.</text></defs></svg></body>`,
+          `<body><svg><defs><text id="notice" y="20">We think you are a bot.</text></defs><g hidden><use href="#notice"/></g></svg></body>`
         ]
       ) {
         const signals = yield* inspect(page)
@@ -493,7 +513,32 @@ describe("Content.inspect", () => {
           `<body><p>We don't think you're a bot.</p></body>`,
           `<body><p>Your orders</p><p hidden>Our system thinks you are a bot.</p></body>`,
           `<body><div hidden><section><p>We think you are a bot.</p></section></div></body>`,
-          `<body><p>Welcome.</p><script>var text = "made us think you were a bot"</script></body>`
+          `<body><p>Welcome.</p><script>var text = "made us think you were a bot"</script></body>`,
+          // Text a browser never draws: the fallback a frame, a page of frames, a plugin, a video or a sound holds, and
+          // a drawing's or a formula's names, descriptions, metadata, definitions and annotations.
+          `<body><p>Welcome.</p><iframe src="/help">We think you are a bot.</iframe></body>`,
+          `<body><p>Welcome.</p><noframes>We think you are a bot.</noframes></body>`,
+          `<body><p>Welcome.</p><noembed>We think you are a bot.</noembed></body>`,
+          `<body><p>Welcome.</p><video src="/intro.mp4">We think you are a bot.</video></body>`,
+          `<body><p>Welcome.</p><audio src="/intro.mp3">We think you are a bot.</audio></body>`,
+          `<body><p>Welcome.</p><svg><desc>We think you are a bot.</desc></svg></body>`,
+          `<body><p>Welcome.</p><svg><title>We think you are a bot.</title></svg></body>`,
+          `<body><p>Welcome.</p><svg><metadata>We think you are a bot.</metadata></svg></body>`,
+          `<body><p>Welcome.</p><math><annotation>We think you are a bot.</annotation></math></body>`,
+          // Text the `hidden` attribute hides from the root down, and a title it hides.
+          `<html hidden><body><p>We think you are a bot.</p></body></html>`,
+          `<head><title hidden>We think you are a bot.</title></head><body><p>Sorry.</p></body>`,
+          `<body><div hidden><title>We think you are a bot.</title></div><p>Sorry.</p></body>`,
+          // The page's second title is no title.
+          `<head><title>Opening hours</title></head><body><title>We think you are a bot.</title><p>Sorry.</p></body>`,
+          // What `hidden` holds stays out, also where a `<use>` draws it: a limit, as a browser draws it there.
+          `<body><div hidden><svg><text id="notice" y="20">We think you are a bot.</text></svg></div><svg><use href="#notice"/></svg></body>`,
+          `<body><svg><defs><g id="notice"><text hidden y="20">We think you are a bot.</text></g></defs><use href="#notice"/></svg></body>`,
+          // What a used element holds and a browser does not draw, what a browser that runs scripts never builds,
+          // and a fallback a `<use>` names, which it cannot draw.
+          `<body><svg><defs><g id="notice"><circle r="4"/><desc>We think you are a bot.</desc></g></defs><use href="#notice"/></svg></body>`,
+          `<body><p hidden>We think you are a bot.</p><noscript><svg><text id="notice" y="20">We think you are a bot.</text></svg></noscript><svg><use href="#notice"/></svg></body>`,
+          `<body><svg><use href="#notice"/></svg><video><p id="notice">We think you are a bot.</p></video></body>`
         ]
       ) {
         assert.isFalse((yield* inspect(page)).suspectsABot, page)

@@ -16,7 +16,8 @@ import {
   protectedCheckPage,
   refusalStatusPage,
   robotHelpPage,
-  statusReferencePage
+  statusReferencePage,
+  undrawnBotPhrasePage
 } from "./BlockSite.ts"
 
 const thin = 30
@@ -228,6 +229,8 @@ describe("judge", () => {
     assert.strictEqual(loaded(200, { links: many, suspectsABot: true }), "ok")
     assert.strictEqual(loaded(200, { words: 105, links: 0, suspectsABot: true, passwordField: true }), "ok")
     assert.strictEqual(loaded(401, { words: thin, links: 0, suspectsABot: true }, undefined, true), "ok")
+    // A 401 sign-in page, which asks for no HTTP authentication but has a password field, only asks for credentials.
+    assert.strictEqual(loaded(401, { words: thin, links: 0, suspectsABot: true, passwordField: true }), "ok")
   })
 
   it("calls a page that leads nowhere and states it was refused with 403 a block, at any length and with any status", () => {
@@ -280,6 +283,16 @@ describe("judge", () => {
       assert.strictEqual(suspicion.links, 0)
       assert.strictEqual(loaded(200, suspicion), "blocked")
       assert.strictEqual(loaded(200, yield* signalsOf(protectedCheckPage)), "challenge")
+    }).pipe(Effect.provide(Content.layer)))
+
+  it.effect("reads the site's own page whose only bot phrase is in text a browser never draws as the site's own, from the HTML a server sends", () =>
+    Effect.gen(function*() {
+      // Past thin and leading nowhere, as the refusal above is.
+      const undrawn = yield* signalsOf(undrawnBotPhrasePage)
+      assert.isAtLeast(undrawn.words, 100)
+      assert.isBelow(undrawn.links, 10)
+      assert.isFalse(undrawn.suspectsABot)
+      assert.strictEqual(loaded(200, undrawn), "ok")
     }).pipe(Effect.provide(Content.layer)))
 
   it.effect("reads a check in the site's own words that asks its visitor to press and hold a button, and not a device's, a robot's or a keyboard's help, from the HTML a server sends", () =>

@@ -68,6 +68,23 @@ export const botSuspicionPage = page(
 )
 
 /**
+ * A site's own long page with few links, whose only words that it took its
+ * visitor for a bot are in what a browser never draws: a drawing's
+ * description and a frame's fallback. Written for these tests.
+ */
+export const undrawnBotPhrasePage = page(
+  "<h1>Opening hours</h1><svg role=\"img\" width=\"24\" height=\"24\"><desc>Our systems think you are a bot." +
+    "</desc><circle cx=\"12\" cy=\"12\" r=\"10\"></circle></svg><p>The shop opens at nine every morning and " +
+    "closes at six, but for Sundays, when it opens at ten and closes at four. On the days before a holiday it " +
+    "stays open an hour later, and on the holiday itself it is closed. Orders placed while it is closed are " +
+    "packed the next morning and leave the same day. If you come to collect one, bring the message we sent you, " +
+    "on paper or on your phone, and the name the order was placed in. Parking is free for the first hour, at " +
+    "the back of the building.</p><iframe src=\"/map\">We think you are a bot.</iframe>" +
+    "<p><a href=\"/contact\">Write to us</a></p>",
+  "<title>Opening hours</title>"
+)
+
+/**
  * A check served in place of a site's page, as it shows while it waits:
  * an empty hidden element where such a check puts its content, and words
  * that say only that a service powers and protects it, with one link, to
@@ -354,6 +371,13 @@ export const blockPages: ReadonlyArray<BlockPage> = [
       "a refusal served with 200 that says the site took its visitor for a bot, explains why at length, and leads nowhere",
     expected: { _tag: "Blocked", verdict: "blocked" },
     answer: (response) => send(response, 200, botSuspicionPage)
+  },
+  {
+    path: "/undrawn-bot-phrase",
+    about:
+      "the site's own long page with few links, whose only words that it took its visitor for a bot are in a drawing's description and a frame's fallback",
+    expected: { _tag: "Result", status: 200, verdict: "ok" },
+    answer: (response) => send(response, 200, undrawnBotPhrasePage)
   },
   {
     path: "/served-protected-check",

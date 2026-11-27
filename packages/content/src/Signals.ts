@@ -101,20 +101,32 @@ export const PageSignals = Schema.Struct({
    */
   namesAProtection: Schema.Boolean,
   /**
-   * Whether the page's title, or text it does not hide with the `hidden`
-   * attribute, says the site took its visitor for a bot: that the site, as
-   * "we", "made us" or "our system", "site" or "website", thinks the visitor
-   * is one. It is not read in a sentence in which "if", "when", "whenever",
-   * "unless" or "whether" comes before it; nor after a quotation mark earlier
-   * in its sentence, in the same text node, that no mark has closed before
-   * it, "’" closing a single one, and a straight single one opening one only
-   * at the sentence's start or after white space, so not after a bracket, as
-   * in "('…')"; nor across two text nodes, as a title and the text after it.
-   * A quotation that opened in an earlier sentence or another element, as
-   * HTML's `<q>`, is read as any other text. A sentence ends at ".", "!" or
-   * "?" and white space before a capital letter. A site says that of its
-   * reader only on a page that stands in place of the one asked for; a
-   * message it keeps hidden until it is needed is not shown.
+   * Whether the page's title, or text it draws outside elements with the
+   * `hidden` attribute, says the site took its visitor for a bot: that the
+   * site, as "we", "made us" or "our system", "site" or "website", thinks the
+   * visitor is one. It is not read in a sentence in which "if", "when",
+   * "whenever", "unless" or "whether" comes before it; nor after a quotation
+   * mark earlier in its sentence, in the same text node, that no mark has
+   * closed before it, "’" closing a single one, and a straight single one
+   * opening one only at the sentence's start or after white space, so not
+   * after a bracket, as in "('…')"; nor across two text nodes, as a title and
+   * the text after it. A quotation that opened in an earlier sentence or
+   * another element, as HTML's `<q>`, is read as any other text. A sentence
+   * ends at ".", "!" or "?" and white space before a capital letter. A site
+   * says that of its reader only on a page that stands in place of the one
+   * asked for; a message it keeps hidden until it is needed is not shown, nor
+   * is a title that has the `hidden` attribute or sits under an element that
+   * has it, as for the rest of its text. Neither is text a browser never
+   * draws, as `characters` leaves it out: the fallback of a frame, a page of
+   * frames, a plugin, a video or a sound, and what a drawing or a formula
+   * holds and does not draw where it sits; but a drawing's `<defs>` is read,
+   * since a `<use>` draws it elsewhere. The limits:
+   * - Text under any other element is read as drawn, as a closed
+   *   `<details>`'s, or a `<canvas>`'s fallback.
+   * - A drawing's `<defs>` is read whether or not a `<use>` draws it, and
+   *   also where the only `<use>` that draws it has the `hidden` attribute.
+   * - What `hidden` holds stays out even where a `<use>` draws it, and a
+   *   `<use>` that draws a fallback or a drawing's description is missed.
    */
   suspectsABot: Schema.Boolean,
   /**
@@ -227,44 +239,111 @@ const notDrawnNames: ReadonlySet<string> = new Set([
   "annotation-xml"
 ])
 
+/** A page's title and the text under `root` that a browser draws, as `pageTextOf` reads them. */
+interface PageText {
+  /** The page's title: the first HTML `<title>` a browser that runs scripts has, wherever it sits. */
+  readonly title: Element | undefined
+  /** Whether that title has the `hidden` attribute or sits under an element that has it, when that is read. */
+  readonly titleHidden: boolean
+  /** The text nodes under `root` that a browser draws. */
+  readonly drawn: ReadonlyArray<Text>
+  /**
+   * With `readsShown`, the text nodes a reader may be shown: those of
+   * `drawn` that no element with the `hidden` attribute holds, and, on the
+   * same terms, the text of a drawing's `<defs>`, which a `<use>` draws
+   * elsewhere; otherwise none.
+   */
+  readonly shown: ReadonlyArray<Text>
+}
+
 /**
- * The characters of the text a page shows, as `PageSignals.characters`
- * counts them: its title's, and its body's, from `root`. One walk over the
- * document looks at each node once and knows each element's place, as a
- * parser placed it, so that it tells an HTML element from a drawing's or a
- * formula's of the same name, as the page's DOM does not.
+ * The page's title and the text nodes under `root` that a browser draws, in
+ * document order: not a fallback (`fallbackNames`), nor what a drawing or a
+ * formula holds and does not draw where it sits (`notDrawnNames`). With
+ * `readsShown`, it also keeps apart the text a reader may be shown: what no
+ * element with the `hidden` attribute holds, from `<html>` down, and the text
+ * of a drawing's `<defs>`, which a `<use>` draws elsewhere and which `drawn`
+ * leaves out; and it notes whether the title has the attribute or sits under
+ * an element that has it. That reads an attribute of every element, which
+ * linkedom makes slow on a large page, so it is asked for only where it is
+ * needed. One walk over the document looks at each node once and knows each
+ * element's place, as a parser placed it, so that it tells an HTML element
+ * from a drawing's or a formula's of the same name, as the page's DOM does
+ * not. Text under any other element is read as drawn, as a closed
+ * `<details>`'s, or a `<canvas>`'s fallback.
  */
-const charactersOf = (document: Document, root: Node): number => {
+const pageTextOf = (
+  document: Document,
+  root: Node,
+  { readsShown }: { readonly readsShown: boolean }
+): PageText => {
   let title: Element | undefined
-  const texts: Array<string> = []
-  // `counted`: whether the node's text is the body's that a browser draws. What it does not draw is still
-  // searched for the page's title, which a browser takes from anywhere in its document.
-  const pending: Array<{ readonly node: Node; readonly place: Place; readonly counted: boolean }> = childrenOf(document)
-    .toReversed().map((node) => ({ node, place: "html", counted: false }))
+  let titleHidden = false
+  const drawn: Array<Text> = []
+  const shown: Array<Text> = []
+  // Each node's place, whether it is under `root`, whether every element around it draws its children, the
+  // same with a drawing's `<defs>` taken as drawn, and whether an element around it has the `hidden`
+  // attribute. What is not drawn is still searched for the page's title, which a browser takes from anywhere
+  // in its document.
+  const pending: Array<{
+    readonly node: Node
+    readonly place: Place
+    readonly underRoot: boolean
+    readonly drawn: boolean
+    readonly drawnOrDefined: boolean
+    readonly hidden: boolean
+  }> = childrenOf(document).toReversed().map((node) => ({
+    node,
+    place: "html",
+    underRoot: false,
+    drawn: true,
+    drawnOrDefined: true,
+    hidden: false
+  }))
   for (let entry = pending.pop(); entry !== undefined; entry = pending.pop()) {
     const { node, place } = entry
-    const counted = entry.counted || node === root
+    const underRoot = entry.underRoot || node === root
     if (isText(node)) {
-      if (counted) texts.push(node.data)
+      if (underRoot && entry.drawn) drawn.push(node)
+      if (readsShown && underRoot && entry.drawnOrDefined && !entry.hidden) shown.push(node)
       continue
     }
     // A template's content and a `<noscript>`'s are not in the document a browser that runs scripts builds.
     if (!isElement(node) || unshown.has(node.localName)) continue
     const html = isHtmlIn(node, place)
+    const hidden = entry.hidden || (readsShown && node.hasAttribute("hidden"))
     if (html && node.localName === "title") {
       // The page's name, the first HTML `<title>` a browser that runs scripts has, wherever it sits; any other
       // HTML `<title>` it hides.
-      title ??= node
+      if (title === undefined) {
+        title = node
+        titleHidden = hidden
+      }
       continue
     }
     const childrenDrawn = !(html ? fallbackNames.has(node.localName) : notDrawnNames.has(node.localName))
+    const childrenDrawnOrDefined = childrenDrawn || (!html && node.localName === "defs")
     const within = placeWithin(node, html)
     for (const child of childrenOf(node).toReversed()) {
-      pending.push({ node: child, place: within, counted: counted && childrenDrawn })
+      pending.push({
+        node: child,
+        place: within,
+        underRoot,
+        drawn: entry.drawn && childrenDrawn,
+        drawnOrDefined: entry.drawnOrDefined && childrenDrawnOrDefined,
+        hidden
+      })
     }
   }
-  return codePointsIn(collapseWhiteSpace([title?.textContent ?? "", ...texts].join(" ")))
+  return { title, titleHidden, drawn, shown }
 }
+
+/**
+ * The characters of the text a page shows, as `PageSignals.characters`
+ * counts them: its title's, and its body's that a browser draws.
+ */
+const charactersOf = ({ drawn, title }: PageText): number =>
+  codePointsIn(collapseWhiteSpace([title?.textContent ?? "", ...drawn.map((node) => node.data)].join(" ")))
 
 /**
  * The elements named for a CAPTCHA, as a CSS selector: an id, class or name
@@ -362,18 +441,18 @@ const quotationReader = () => {
 }
 
 /**
- * Whether one of `texts`, the text nodes a page shows outside elements with
- * the `hidden` attribute, says the site took its visitor for a bot. Each node
- * is read apart, so that a title does not run on into the text after it, and
- * sentence by sentence. The phrase is not read after a conditional earlier in
- * its sentence, which speaks of what a site might think or would do, as "if,
- * for example, we think you are a bot"; nor after a quotation mark earlier in
- * its sentence, in the same text node, that no mark has closed before it, as
- * a page quoting such a notice; nor in "we don't think". A quotation that
- * opened in an earlier sentence or another element, as HTML's `<q>`, is read
- * as any other text. Each sentence is read in one pass, so the time grows
- * with the text's length; `signalsOf` reads the nodes only when the page's
- * whole text holds the phrase somewhere.
+ * Whether one of `texts`, the text nodes a page shows (`shownTextsOf`),
+ * says the site took its visitor for a bot. Each node is read apart, so that
+ * a title does not run on into the text after it, and sentence by sentence.
+ * The phrase is not read after a conditional earlier in its sentence, which
+ * speaks of what a site might think or would do, as "if, for example, we
+ * think you are a bot"; nor after a quotation mark earlier in its sentence,
+ * in the same text node, that no mark has closed before it, as a page
+ * quoting such a notice; nor in "we don't think". A quotation that opened in
+ * an earlier sentence or another element, as HTML's `<q>`, is read as any
+ * other text. Each sentence is read in one pass, so the time grows with the
+ * text's length; `signalsOf` reads the nodes only when the page's whole text
+ * holds the phrase somewhere.
  */
 const suspectsABotIn = (texts: ReadonlyArray<Text>): boolean =>
   texts.some((node) =>
@@ -451,6 +530,17 @@ const unhiddenTextsUnder = (root: Node): Array<Text> =>
     .filter(isText)
 
 /**
+ * The text nodes a page shows its reader, from a walk with `readsShown`
+ * (`pageTextOf`): its title's, unless the title has the `hidden` attribute
+ * or sits under an element that has it, as for the rest of its text; and the
+ * body's.
+ */
+const shownTextsOf = ({ shown, title, titleHidden }: PageText): Array<Text> => [
+  ...(title === undefined || titleHidden ? [] : childrenOf(title).filter(isText)),
+  ...shown
+]
+
+/**
  * The text of `texts`, the text nodes a page shows, its title included, as
  * one line in lower case, with typographic apostrophes as the ASCII one the
  * phrases above are written with.
@@ -513,9 +603,14 @@ export const signalsOf = (document: Document): PageSignals => {
   const named = new Set(document.querySelectorAll(captchaSelector))
   // Not `document.body`: in linkedom it adds a `<body>` to a page of frames.
   const body = document.querySelector("body") ?? document.documentElement
+  // The page's text holds every node's, joined with spaces, so a page whose
+  // text holds no phrase has no node that does. So only a page whose text
+  // holds it is walked for what the `hidden` attribute hides, in the one walk.
+  const holdsBotPhrase = botSuspicionAnywhere.test(text)
+  const pageText = pageTextOf(document, body, { readsShown: holdsBotPhrase })
   return {
     words: wordsIn(body),
-    characters: charactersOf(document, body),
+    characters: charactersOf(pageText),
     captcha: elements.some((element) => named.has(element)),
     refreshAfter: refreshAfterOf(elements),
     // An input's type is matched in any case, but with nothing around it: a
@@ -530,10 +625,7 @@ export const signalsOf = (document: Document): PageSignals => {
       ).length,
     namesACheck: checkPhrases.test(text) || (holdPhrase.test(text) && humanOrNoBot.test(text)),
     namesAProtection: protectionPhrase.test(text),
-    // The page's text holds every node's, joined with spaces, so a page
-    // whose text holds no phrase has no node that does, and its nodes need
-    // not be read.
-    suspectsABot: botSuspicionAnywhere.test(text) && suspectsABotIn(unhiddenTextsUnder(document)),
+    suspectsABot: holdsBotPhrase && suspectsABotIn(shownTextsOf(pageText)),
     namesARefusal: refusalPhrases.test(text),
     // The nodes are read only when the page's text holds 403, as every statement does.
     statesItIsForbidden: text.includes("403") && statesItIsForbiddenIn(unhiddenTextsUnder(document)),

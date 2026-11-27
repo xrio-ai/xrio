@@ -155,9 +155,10 @@ const blockOf = (attempt: Loaded): Verdict => {
  *   check of its visitor or a refusal of access, or only that a service
  *   powers and protects it, as such a check says of itself while it runs.
  * - With any status and at any length, the page leads nowhere and the site
- *   says, in text no element with the `hidden` attribute holds, that it took
- *   its visitor for a bot: a site says that of its reader only in place of
- *   the page asked for, and such a page may explain at length why, as a long
+ *   says, in its title or text it draws outside elements with the `hidden`
+ *   attribute, as `PageSignals.suspectsABot` reads it, that it took its
+ *   visitor for a bot: a site says that of its reader only in place of the
+ *   page asked for, and such a page may explain at length why, as a long
  *   refusal does. The rule reads sentences, not what they mean: a site's own
  *   page that leads nowhere and says this of its reader, with no conditional
  *   before it in its sentence and no quotation open there, such as a help
