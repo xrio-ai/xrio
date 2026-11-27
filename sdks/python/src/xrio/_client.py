@@ -127,11 +127,15 @@ def _after(after: int) -> int:
 
 
 def _text(name: str, value: str) -> str:
-    """``value``, refused unless it is a string: bytes or a number would be sent as text the caller did not write."""
+    """``value``'s own text, refused unless it is a string: bytes or a number would be sent as other text.
+
+    The text is the string's own, read by ``str``'s own method, so that a subclass's ``__str__`` or ``encode``, which
+    the HTTP client would call, sends nothing else.
+    """
     if not isinstance(value, str):
         message = f"{name} takes a string, not {type(value).__name__}"
         raise TypeError(message)
-    return value
+    return str.__str__(value)
 
 
 def _fetch_read_seconds(body: dict[str, Any]) -> float:
@@ -175,8 +179,15 @@ def _cancel_batch(batch_id: str) -> _Call[BatchResponse]:
 
 
 def _get_batch_pages(batch_id: str, cursor: str | None) -> _Call[BatchPartResponse]:
-    # Sent as given: its form is the Engine's, which refuses one it did not write.
-    query = None if cursor is None else {"cursor": _text("cursor", cursor)}
+    # Sent as given: its form is the Engine's, which refuses one it did not write. An empty one names no part, as no
+    # part's next is empty, and is refused here, once it is known to be text and read as the string's own.
+    query = None
+    if cursor is not None:
+        given = _text("cursor", cursor)
+        if not given:
+            message = "cursor is empty: give a part's next as it came, or None for the first part"
+            raise ValueError(message)
+        query = {"cursor": given}
     return _Call("GET", _job_path(batch_id, "/pages"), BatchPartResponse, query=query)
 
 
@@ -270,9 +281,10 @@ def _timeout(client: httpx.Timeout, read: float | None) -> httpx.Timeout:
 def _named(error: ValidationError) -> str:
     """``, at <where>: <why>`` for ``error``'s first failure, or ``: <why>`` for a body that failed as a whole.
 
-    The place is the path of the contract's names, with pydantic's name for a
-    member of a union where the path enters one, such as ``pageEnded``. It
-    never holds the value, which can hold a page.
+    The place is the path of the contract's names, with the member's class's
+    name where the path enters a union, such as ``PageEndedEvent``. It holds
+    no value from the answer, which can hold a page, but for a known value of
+    the contract's refused where the contract never gives it, as ``auto``.
     """
     first = error.errors(include_url=False, include_input=False)[0]
     where = ".".join(str(part) for part in first["loc"])
@@ -343,8 +355,11 @@ class _Events:
 
         Raises:
             EngineError: A ``failed`` event's error.
-            UnexpectedResponseError: An event not in the contract's shape, or
-                whose name or id is not its kind's or its sequence's.
+            UnexpectedResponseError: An event of a known kind not in the
+                contract's shape, one of any kind without a type and a
+                sequence, or one whose name or id is not its kind's or its
+                sequence's. An event of a kind this package does not know is
+                an ``UnknownEvent``, and the stream goes on.
         """
         for event in self._reader.feed(chunk):
             if event.event == FAILED_EVENT:
@@ -566,6 +581,7 @@ class Xrio:
             InvalidRequestError: The cursor is not one a part of this Batch gave.
             EngineConnectionError: The Engine could not be reached.
             TypeError: ``batch_id`` or ``cursor`` is not a string.
+            ValueError: ``cursor`` is empty.
         """
         return self._send(_get_batch_pages(batch_id, cursor))
 
@@ -814,6 +830,7 @@ class AsyncXrio:
             InvalidRequestError: The cursor is not one a part of this Batch gave.
             EngineConnectionError: The Engine could not be reached.
             TypeError: ``batch_id`` or ``cursor`` is not a string.
+            ValueError: ``cursor`` is empty.
         """
         return await self._send(_get_batch_pages(batch_id, cursor))
 

@@ -20,11 +20,13 @@ class EngineError(XrioError):
     """An error the Engine answered with, in the contract's shape.
 
     Each type of error has a class of its own, named for it, so that a caller
-    catches the ones it handles, such as ``BlockedError``.
+    catches the ones it handles, such as ``BlockedError``. An error of a type
+    this package does not know, as from a newer Engine, is an ``EngineError``
+    itself, with the wire's ``type`` and its other fields.
     """
 
-    type: ClassVar[ErrorType]
-    """The error's type, as the Engine writes it."""
+    kind: ClassVar[ErrorType | None] = None
+    """The type a subclass is for; ``None`` here, where an error of a type this package does not know arrives."""
 
     def __init__(
         self,
@@ -41,6 +43,8 @@ class EngineError(XrioError):
             meta: How the Fetch that ended with it ran, when one of its attempts began.
         """
         super().__init__(report.message)
+        self.type: str = report.type
+        """The error's type, as the Engine wrote it: one of ``ErrorType``, or one a newer Engine has."""
         self.message: str = report.message
         """What went wrong."""
         self.retryable: bool = report.retryable
@@ -63,43 +67,43 @@ class EngineError(XrioError):
 class InvalidRequestError(EngineError):
     """The request is malformed or asks for something unsupported, or its page is one Xrio cannot read."""
 
-    type = "invalid_request"
+    kind = "invalid_request"
 
 
 class UnauthorizedError(EngineError):
     """The API key is missing or wrong."""
 
-    type = "unauthorized"
+    kind = "unauthorized"
 
 
 class ForbiddenTargetError(EngineError):
     """The target is not allowed, such as a private network address."""
 
-    type = "forbidden_target"
+    kind = "forbidden_target"
 
 
 class NotFoundError(EngineError):
     """A resource Xrio owns, such as a job, does not exist."""
 
-    type = "not_found"
+    kind = "not_found"
 
 
 class RateLimitedError(EngineError):
     """Xrio's own limits were exceeded; retry later."""
 
-    type = "rate_limited"
+    kind = "rate_limited"
 
 
 class BlockedError(EngineError):
     """The site refused the page, and the Retry Rules had nothing left to take."""
 
-    type = "blocked"
+    kind = "blocked"
 
 
 class NavigationFailedError(EngineError):
     """The page could not be loaded: DNS, TLS, connection or proxy failure, or its renderer crashed."""
 
-    type = "navigation_failed"
+    kind = "navigation_failed"
 
 
 class RequestTimeoutError(EngineError):
@@ -108,29 +112,29 @@ class RequestTimeoutError(EngineError):
     Named apart from Python's own ``TimeoutError``, which a caller may catch beside it.
     """
 
-    type = "timeout"
+    kind = "timeout"
 
 
 class ActionFailedError(EngineError):
     """One of the request's actions could not be carried out on the page."""
 
-    type = "action_failed"
+    kind = "action_failed"
 
 
 class ExtractionFailedError(EngineError):
     """The language model could not produce output that matches the requested schema."""
 
-    type = "extraction_failed"
+    kind = "extraction_failed"
 
 
 class InternalError(EngineError):
     """An unexpected failure inside the Engine."""
 
-    type = "internal"
+    kind = "internal"
 
 
-_by_type: dict[ErrorType, type[EngineError]] = {
-    error.type: error
+_by_type: dict[str, type[EngineError]] = {
+    error.kind: error
     for error in (
         InvalidRequestError,
         UnauthorizedError,
@@ -152,7 +156,7 @@ def _remade(kind: type[EngineError], report: ErrorReport, status: int | None, me
 
 
 def error_from(report: ErrorReport, *, status: int | None = None, meta: FailureMeta | None = None) -> EngineError:
-    """The error of the class for ``report``'s type.
+    """The error of the class for ``report``'s type, or an ``EngineError`` for a type this package does not know.
 
     Args:
         report: The error, as the Engine reported it, such as a failed page's ``error``.
@@ -162,7 +166,7 @@ def error_from(report: ErrorReport, *, status: int | None = None, meta: FailureM
     Returns:
         The error, ready to raise.
     """
-    return _by_type[report.type](report, status=status, meta=meta)
+    return _by_type.get(report.type, EngineError)(report, status=status, meta=meta)
 
 
 class EngineConnectionError(XrioError):

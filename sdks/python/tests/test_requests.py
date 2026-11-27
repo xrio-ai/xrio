@@ -9,6 +9,7 @@ import pickle
 from array import array
 from pathlib import Path
 from typing import get_args
+from unittest import mock
 
 import pytest
 from pydantic import ValidationError
@@ -52,6 +53,11 @@ def test_refuses_one_url_given_as_the_list_of_several() -> None:
             client.submit_batch("https://example.com/")  # type: ignore[arg-type]
 
 
+async def _get_pages_with(cursor: object) -> None:
+    async with AsyncXrio(NOWHERE, api_key=KEY) as client:
+        await client.get_batch_pages("b", cursor=cursor)  # type: ignore[arg-type]
+
+
 def test_refuses_what_would_be_sent_as_other_than_the_caller_wrote() -> None:
     # Iterated, a mapping gives its keys, and a buffer of bytes or a range numbers or, empty, no URL; bytes or a
     # number would be written as text; and an after of another type would fail at the Engine, naming the header, or
@@ -76,8 +82,19 @@ def test_refuses_what_would_be_sent_as_other_than_the_caller_wrote() -> None:
             client.get_batch(b"b")  # type: ignore[arg-type]
         with pytest.raises(TypeError, match="batch_id takes a string, not bytes"):
             client.get_batch_pages(b"b")  # type: ignore[arg-type]
+        with pytest.raises(ValueError, match="cursor is empty"):
+            client.get_batch_pages("b", cursor="")
+        # Its type is checked first, so that a value that only compares equal to the empty text is no cursor at all.
+        with pytest.raises(TypeError, match=f"cursor takes a string, not {type(mock.ANY).__name__}"):
+            client.get_batch_pages("b", cursor=mock.ANY)
         with pytest.raises(TypeError, match="cursor takes a string, not int"):
             client.get_batch_pages("b", cursor=1)  # type: ignore[arg-type]
+    # The client that awaits refuses the same, before anything is sent.
+    with pytest.raises(ValueError, match="cursor is empty"):
+        asyncio.run(_get_pages_with(""))
+    for not_text in [mock.ANY, 1]:
+        with pytest.raises(TypeError, match=f"cursor takes a string, not {type(not_text).__name__}"):
+            asyncio.run(_get_pages_with(not_text))
 
 
 @pytest.mark.parametrize("error_type", get_args(ErrorType))

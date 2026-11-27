@@ -1,0 +1,412 @@
+# SPDX-License-Identifier: MIT
+"""A client against a newer Engine: what it does not know is read, not refused, and what is malformed still fails.
+
+The newer Engine is a stand-in, httpx's ``MockTransport``, which answers in
+the process as a server would, with one value of each kind this client
+does not know, so that no socket is opened. Each case that reads an answer
+runs through both clients; the last checks the unions they read with. What
+the Engine gives on demand is tested against the real Engine.
+"""
+
+import asyncio
+import json
+from collections.abc import Awaitable, Callable
+from typing import Any, get_args
+
+import httpx
+import pytest
+from conftest import ENGINE, KEY, frame
+from hypothesis import given
+from hypothesis import strategies as st
+from pydantic import Discriminator
+
+from xrio import (
+    AsyncXrio,
+    BatchEndedEvent,
+    BatchEvent,
+    BatchPage,
+    BatchWaitingEvent,
+    EndedPage,
+    EngineError,
+    PageEndedEvent,
+    PendingPage,
+    SucceededPage,
+    UnexpectedResponseError,
+    UnknownEvent,
+    UnknownPage,
+    Xrio,
+    XrioError,
+)
+
+pytestmark = pytest.mark.anyio
+
+Answer = Callable[[httpx.Request], httpx.Response]
+
+META = {
+    "requestId": "r",
+    "status": 200,
+    "verdict": "throttled",
+    "mode": "remote",
+    "session": {"id": "s", "os": "android", "region": "eu"},
+    "cached": False,
+    "attempts": 1,
+    "timingsMs": {"total": 1.0},
+    "cost": {"bytes": 1, "browserMs": 0, "llmTokens": 0},
+    "carbonGrams": 0.1,
+}
+"""A result's meta from a newer Engine: a Verdict, a Mode and a system of its own, and fields this client lacks."""
+
+BATCH = {
+    "id": "b",
+    "status": "paused",
+    "submittedAt": "2026-11-27T08:00:00.000Z",
+    "pages": {"total": 1, "queued": 1, "running": 0, "succeeded": 0, "failed": 0, "cancelled": 0, "paused": 0},
+}
+"""A Batch from a newer Engine, in a status of its own."""
+
+SUCCEEDED = {"url": "https://example.com/a", "status": "succeeded", "data": {"url": "https://example.com/a"}}
+"""A page of several that was fetched, but for its meta."""
+
+
+def json_answer(status: int, body: object) -> Answer:
+    return lambda _: httpx.Response(status, json=body)
+
+
+def events(*steps: dict[str, Any]) -> Answer:
+    written = "".join(frame(step) for step in steps)
+    return lambda _: httpx.Response(200, headers={"content-type": "text/event-stream"}, content=written.encode())
+
+
+async def both(
+    answer: Answer, call: Callable[[Xrio], object], awaited: Callable[[AsyncXrio], Awaitable[object]]
+) -> list[Any]:
+    """What each client gives for the same answer, the one that waits and the one that awaits, or what it raises."""
+    given: list[object] = []
+    with (
+        httpx.Client(transport=httpx.MockTransport(answer)) as http,
+        Xrio(ENGINE, api_key=KEY, http_client=http) as client,
+    ):
+        try:
+            given.append(call(client))
+        except XrioError as error:
+            given.append(error)
+    async with (
+        httpx.AsyncClient(transport=httpx.MockTransport(answer)) as async_http,
+        AsyncXrio(ENGINE, api_key=KEY, http_client=async_http) as async_client,
+    ):
+        try:
+            given.append(await awaited(async_client))
+        except XrioError as error:
+            given.append(error)
+    return given
+
+
+async def fetched(answer: Answer) -> list[Any]:
+    async def awaited(client: AsyncXrio) -> object:
+        return await client.fetch("https://example.com/")
+
+    return await both(answer, lambda client: client.fetch("https://example.com/"), awaited)
+
+
+async def fetched_urls(answer: Answer) -> list[Any]:
+    urls = ["https://example.com/a", "https://example.com/b"]
+
+    async def awaited(client: AsyncXrio) -> object:
+        return await client.fetch_urls(urls)
+
+    return await both(answer, lambda client: client.fetch_urls(urls), awaited)
+
+
+async def health(answer: Answer) -> list[Any]:
+    async def awaited(client: AsyncXrio) -> object:
+        return await client.health()
+
+    return await both(answer, lambda client: client.health(), awaited)
+
+
+async def batch(answer: Answer) -> list[Any]:
+    async def awaited(client: AsyncXrio) -> object:
+        return await client.get_batch("b")
+
+    return await both(answer, lambda client: client.get_batch("b"), awaited)
+
+
+async def followed(answer: Answer) -> list[Any]:
+    async def awaited(client: AsyncXrio) -> object:
+        return [step.data async for step in client.batch_events("b")]
+
+    return await both(answer, lambda client: [step.data for step in client.batch_events("b")], awaited)
+
+
+async def pages_read(answer: Answer) -> list[Any]:
+    async def awaited(client: AsyncXrio) -> object:
+        return [page async for page in client.batch_pages("b")]
+
+    return await both(answer, lambda client: list(client.batch_pages("b")), awaited)
+
+
+async def test_reads_a_verdict_a_mode_and_a_system_it_does_not_know_as_their_text_and_ignores_new_fields() -> None:
+    page = {"data": {"url": "https://example.com/", "markdown": "m", "summary": "new"}, "meta": META}
+    for answer in await fetched(json_answer(200, page)):
+        assert (answer.meta.verdict, answer.meta.mode, answer.meta.session.os) == ("throttled", "remote", "android")
+        assert answer.data.markdown == "m"
+
+
+async def test_reads_a_screenshot_of_a_media_type_it_does_not_know_as_its_text() -> None:
+    screenshot = {"mediaType": "image/webp", "data": "UklGRg==", "width": 1, "height": 1}
+    page = {"data": {"url": "https://example.com/", "screenshot": screenshot}, "meta": META}
+    for answer in await fetched(json_answer(200, page)):
+        assert answer.data.screenshot.media_type == "image/webp"
+
+
+async def test_reads_an_error_of_a_type_it_does_not_know_as_a_general_engine_error_with_the_wires_fields() -> None:
+    error = {
+        "error": {
+            "type": "quota_exceeded",
+            "message": "No more today",
+            "retryable": True,
+            "requestId": "r",
+            "details": {"resetsAt": "tomorrow"},
+        }
+    }
+    for raised in await health(json_answer(429, error)):
+        assert type(raised) is EngineError
+        assert (raised.type, raised.message, raised.retryable, raised.request_id) == (
+            "quota_exceeded",
+            "No more today",
+            True,
+            "r",
+        )
+        assert (raised.details, raised.status) == ({"resetsAt": "tomorrow"}, 429)
+
+
+async def test_reads_a_failed_fetchs_mode_and_system_it_does_not_know_as_their_text() -> None:
+    meta = {key: META[key] for key in ["mode", "session", "attempts", "timingsMs", "cost"]}
+    error = {"error": {"type": "navigation_failed", "message": "m", "retryable": True}, "meta": meta}
+    for raised in await fetched(json_answer(502, error)):
+        assert isinstance(raised, EngineError)
+        assert raised.meta is not None
+        assert raised.meta.session is not None
+        assert (raised.meta.mode, raised.meta.session.os) == ("remote", "android")
+
+
+async def test_reads_a_job_status_and_a_health_it_does_not_know_as_their_text() -> None:
+    for answer in await batch(json_answer(200, {"data": BATCH, "meta": {"requestId": "r"}})):
+        assert answer.data.status == "paused"
+    for answer in await health(json_answer(200, {"data": {"status": "degraded"}, "meta": {"requestId": "r"}})):
+        assert answer.data.status == "degraded"
+
+
+async def test_hands_on_an_event_of_a_kind_it_does_not_know_and_reads_on_to_the_batchs_end() -> None:
+    stream = events(
+        {"type": "pageRetried", "sequence": 1, "position": 0, "payload": "its own"},
+        {"type": "batchWaiting", "sequence": 2, "reason": "network"},
+        {"type": "batchEnded", "sequence": 3, "status": "expired"},
+    )
+    for unknown, waiting, ended in await followed(stream):
+        assert isinstance(unknown, UnknownEvent)
+        assert (unknown.type, unknown.sequence) == ("pageRetried", 1)
+        assert unknown.payload == {"type": "pageRetried", "sequence": 1, "position": 0, "payload": "its own"}
+        assert isinstance(waiting, BatchWaitingEvent)
+        assert waiting.reason == "network"
+        assert isinstance(ended, BatchEndedEvent)
+        assert ended.status == "expired"
+
+
+async def test_an_event_of_a_kind_it_knows_is_read_as_that_kind() -> None:
+    page = {**SUCCEEDED, "meta": META}
+    stream = events(
+        {"type": "pageEnded", "sequence": 1, "position": 0, "page": page},
+        {"type": "batchEnded", "sequence": 2, "status": "completed"},
+    )
+    for steps in await followed(stream):
+        assert [type(step) for step in steps] == [PageEndedEvent, BatchEndedEvent]
+        assert type(steps[0].page) is SucceededPage
+
+
+async def test_reads_a_page_in_a_status_it_does_not_know_and_the_rest_of_the_answer_stands() -> None:
+    unknown = {"url": "https://example.com/b", "status": "deferred", "until": "tomorrow"}
+    answer = {"data": {"pages": [{**SUCCEEDED, "meta": META}, unknown]}, "meta": {"requestId": "r"}}
+    for read in await fetched_urls(json_answer(200, answer)):
+        succeeded, deferred = read.data.pages
+        assert type(succeeded) is SucceededPage
+        assert isinstance(deferred, UnknownPage)
+        assert (deferred.url, deferred.status, deferred.payload) == ("https://example.com/b", "deferred", unknown)
+
+
+async def test_reads_a_part_of_a_batchs_pages_with_a_page_in_a_status_it_does_not_know() -> None:
+    known = {"url": "https://example.com/a", "status": "queued"}
+    unknown = {"url": "https://example.com/b", "status": "deferred", "reason": "capacity"}
+    for queued, deferred in await pages_read(
+        json_answer(200, {"data": {"pages": [known, unknown]}, "meta": {"requestId": "r"}})
+    ):
+        assert type(queued) is PendingPage
+        assert (queued.url, queued.status) == ("https://example.com/a", "queued")
+        assert isinstance(deferred, UnknownPage)
+        assert (deferred.url, deferred.status, deferred.payload) == ("https://example.com/b", "deferred", unknown)
+
+
+async def test_hands_on_a_page_ended_event_whose_page_is_in_a_status_it_does_not_know() -> None:
+    stream = events(
+        {
+            "type": "pageEnded",
+            "sequence": 1,
+            "position": 1,
+            "page": {"url": "https://example.com/b", "status": "deferred"},
+        },
+        {"type": "batchEnded", "sequence": 2, "status": "completed"},
+    )
+    for ended, _ in await followed(stream):
+        assert isinstance(ended, PageEndedEvent)
+        assert isinstance(ended.page, UnknownPage)
+        assert ended.page.status == "deferred"
+
+
+async def test_an_unknown_page_written_back_reads_as_it_was() -> None:
+    unknown = {"url": "https://example.com/b", "status": "deferred", "payload": "its own"}
+    for read in await fetched_urls(json_answer(200, {"data": {"pages": [unknown]}, "meta": {"requestId": "r"}})):
+        (page,) = read.data.pages
+        written = page.model_dump(by_alias=True)
+        assert written == unknown
+        assert UnknownPage.model_validate(written) == page
+
+
+async def test_a_known_value_that_is_malformed_still_fails_saying_what_it_should_be() -> None:
+    page = {"data": {"url": "https://example.com/"}, "meta": {**META, "verdict": 5}}
+    for raised in await fetched(json_answer(200, page)):
+        assert isinstance(raised, UnexpectedResponseError)
+        assert "at meta.verdict: Input should be text, not int" in str(raised)
+
+
+async def test_an_event_of_a_known_kind_that_is_malformed_still_fails_naming_where() -> None:
+    for raised in await followed(events({"type": "pageEnded", "sequence": 1, "position": "first", "page": {}})):
+        assert isinstance(raised, UnexpectedResponseError)
+        assert "at data.PageEndedEvent.position" in str(raised)
+
+
+@pytest.mark.parametrize("value", [[], {}], ids=["a list", "an object"])
+async def test_a_value_that_selects_a_shape_and_is_not_text_fails_naming_where(value: object) -> None:
+    pages = {"data": {"pages": [{"url": "https://example.com/a", "status": value}]}, "meta": {"requestId": "r"}}
+    ended = {
+        "type": "pageEnded",
+        "sequence": 1,
+        "position": 0,
+        "page": {"url": "https://example.com/u", "status": value},
+    }
+    stepped = {"type": value, "sequence": 1}
+    cases = [
+        (await fetched_urls(json_answer(200, pages)), "at data.pages.0.UnknownPage.status"),
+        (await pages_read(json_answer(200, pages)), "at data.pages.0.UnknownPage.status"),
+        (await followed(events(ended)), "at data.PageEndedEvent.page.UnknownPage.status"),
+        (await followed(events(stepped)), "at data.UnknownEvent.type"),
+    ]
+    for given_by_both, where in cases:
+        for raised in given_by_both:
+            assert isinstance(raised, UnexpectedResponseError), raised
+            assert where in str(raised)
+
+
+async def test_a_known_value_the_contract_never_gives_there_is_refused() -> None:
+    queued = {"url": "https://example.com/a", "status": "queued"}
+    cases = [
+        (
+            await fetched(
+                json_answer(200, {"data": {"url": "https://example.com/u"}, "meta": {**META, "mode": "auto"}})
+            ),
+            "at meta.mode",
+        ),
+        (
+            await fetched_urls(json_answer(200, {"data": {"pages": [queued]}, "meta": {"requestId": "r"}})),
+            "at data.pages.0: A page that has not ended, where an ended page goes",
+        ),
+        (
+            await followed(events({"type": "pageEnded", "sequence": 1, "position": 0, "page": queued})),
+            "at data.PageEndedEvent.page: A page that has not ended, where an ended page goes",
+        ),
+        (
+            await followed(events({"type": "batchEnded", "sequence": 1, "status": "running"})),
+            "at data.BatchEndedEvent.status",
+        ),
+    ]
+    for given_by_both, where in cases:
+        for raised in given_by_both:
+            assert isinstance(raised, UnexpectedResponseError), raised
+            assert where in str(raised)
+
+
+@pytest.mark.parametrize("sequence", [-1, 2**53], ids=["below 0", "past what Last-Event-ID takes"])
+async def test_an_event_of_a_kind_it_does_not_know_with_no_sequence_to_follow_on_from_is_refused(sequence: int) -> None:
+    for raised in await followed(events({"type": "pageRetried", "sequence": sequence})):
+        assert isinstance(raised, UnexpectedResponseError)
+        assert "at data.UnknownEvent.sequence" in str(raised)
+
+
+async def test_a_page_with_any_url_reads_it_as_text() -> None:
+    # A page's URL is the one its request named, which the Engine checked as it came in and gives back as written: the
+    # client reads it as text, on every page, known or not.
+    for url in ["https:example.com", "https://example.com\\@example.org/", "not a URL"]:
+        for page in [{"url": url, "status": "deferred"}, {**SUCCEEDED, "url": url, "meta": META}]:
+            answer = json_answer(200, {"data": {"pages": [page]}, "meta": {"requestId": "r"}})
+            for read in [*await fetched_urls(answer), *await pages_read(answer)]:
+                assert not isinstance(read, XrioError), read
+                pages = read.data.pages if hasattr(read, "data") else read
+                assert [each.url for each in pages] == [url]
+
+
+JSON = st.recursive(
+    st.none() | st.booleans() | st.integers() | st.floats(allow_nan=False, allow_infinity=False) | st.text(),
+    lambda inner: st.lists(inner, max_size=3) | st.dictionaries(st.text(), inner, max_size=3),
+    max_leaves=5,
+)
+"""Any value JSON can carry."""
+
+
+def selecting(value: object) -> tuple[Answer, Answer]:
+    """Pages, of several URLs or of a Batch, whose one page's status is ``value``, and events led by its type."""
+    pages = {"data": {"pages": [{"url": "https://example.com/a", "status": value}]}, "meta": {"requestId": "r"}}
+    # Named by its type where a line can carry it, so that a text type reaches the reader; another name refuses it.
+    name = value if isinstance(value, str) and not any(mark in value for mark in "\r\n") else "step"
+    step = json.dumps({"data": {"type": value, "sequence": 1}, "meta": {"requestId": "r"}})
+    stream = f"id: 1\nevent: {name}\ndata: {step}\n\n" + frame(
+        {"type": "batchEnded", "sequence": 2, "status": "completed"}
+    )
+    return json_answer(200, pages), lambda _: httpx.Response(
+        200, headers={"content-type": "text/event-stream"}, content=stream.encode()
+    )
+
+
+@given(JSON)
+def test_any_value_where_a_page_or_an_event_selects_its_shape_reads_or_is_refused(value: object) -> None:
+    # Read, or refused as not in the contract's shape, through both clients: never another error.
+    pages, stream = selecting(value)
+    given_by_both = [
+        *asyncio.run(fetched_urls(pages)),
+        *asyncio.run(pages_read(pages)),
+        *asyncio.run(followed(stream)),
+    ]
+    for given_by_one in given_by_both:
+        assert not isinstance(given_by_one, XrioError) or isinstance(given_by_one, UnexpectedResponseError), (
+            given_by_one
+        )
+
+
+@pytest.mark.parametrize(
+    ("union", "field"),
+    [(EndedPage, "status"), (BatchPage, "status"), (BatchEvent, "type")],
+    ids=["ended page", "page of a Batch", "event"],
+)
+def test_each_value_a_member_names_selects_that_member(union: object, field: str) -> None:
+    # Each member is tagged by its class's name, and selected by the values its own Literal names, so that a member
+    # whose tag and values disagree fails here rather than reading its answers as unknown.
+    members, discriminator = get_args(union)
+    assert isinstance(discriminator, Discriminator)
+    select = discriminator.discriminator
+    assert callable(select)
+    for member in get_args(members):
+        model, tag = get_args(member)
+        assert tag.tag == model.__name__
+        if model in {UnknownPage, UnknownEvent}:
+            assert select({field: "of a newer Engine"}) == model.__name__
+            continue
+        for value in get_args(model.model_fields[field].annotation):
+            assert select({field: value}) == model.__name__, value

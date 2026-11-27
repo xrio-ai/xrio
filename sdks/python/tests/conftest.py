@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: MIT
-"""A real Engine for the tests, ``xrio serve`` from this repository, and a site on this machine for it to fetch.
+"""A real Engine for the tests, ``xrio serve`` from this repository, a site on this machine for it to fetch, and what
+the stand-ins share.
 
 The Engine needs a browser, named by ``XRIO_BROWSER_PATH``, and a location
 database, named by ``XRIO_LOCATION_DATABASE``. Without them the tests that
@@ -19,6 +20,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -32,6 +34,20 @@ STARTING_SECONDS = 120
 
 STOPPING_SECONDS = 30
 """How long ``xrio serve`` may take to stop, its browser included, before it is killed."""
+
+
+KEY = "A" * 43
+"""A key of the Engine's form, for a stand-in, which takes any."""
+
+ENGINE = "http://127.0.0.1:41231"
+"""Where a stand-in answers: no socket is opened at it."""
+
+
+def frame(step: dict[str, Any], *, event_id: str | None = "own") -> str:
+    """A step of a Batch's progress as a server-sent event, with its sequence as its id unless told otherwise."""
+    data = json.dumps({"data": step, "meta": {"requestId": "r"}})
+    own = str(step["sequence"]) if event_id == "own" else event_id
+    return ("" if own is None else f"id: {own}\n") + f"event: {step['type']}\ndata: {data}\n\n"
 
 
 @dataclass(frozen=True)

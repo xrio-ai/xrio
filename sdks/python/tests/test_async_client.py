@@ -92,7 +92,7 @@ async def test_reaches_an_engine_on_this_machine_directly_whatever_proxy_the_env
         assert (await client.health()).data.status == "ok"
 
 
-async def test_follows_a_batch_on_from_its_first_event(engine: Engine, site: Site) -> None:
+async def test_follows_a_batch_on_from_an_event_and_from_its_end(engine: Engine, site: Site) -> None:
     async with AsyncXrio(engine.url, state_directory=engine.state_directory) as client:
         submitted = await client.submit_batch([site.url("/article/dunes"), site.url("/article/cliffs")], mode="http")
         events = [event.data async for event in client.batch_events(submitted.data.id)]

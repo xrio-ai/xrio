@@ -17,6 +17,7 @@ from typing import Any
 
 import httpx
 import pytest
+from conftest import ENGINE, KEY, frame
 
 from xrio import (
     AsyncXrio,
@@ -37,8 +38,6 @@ from xrio import (
 )
 from xrio._client import LAST_EVENT_ID
 
-KEY = "A" * 43
-ENGINE = "http://127.0.0.1:41231"
 Answer = Callable[[httpx.Request], httpx.Response]
 
 META = {
@@ -54,15 +53,13 @@ META = {
 }
 
 
-def frame(step: dict[str, Any], *, event_id: str | None = "own") -> str:
-    """A step of a Batch's progress as a server-sent event, with its sequence as its id unless told otherwise."""
-    data = json.dumps({"data": step, "meta": {"requestId": "r"}})
-    own = str(step["sequence"]) if event_id == "own" else event_id
-    return ("" if own is None else f"id: {own}\n") + f"event: {step['type']}\ndata: {data}\n\n"
-
-
 def page_ended(sequence: int, *, event_id: str | None = "own") -> str:
-    page = {"url": "u", "status": "succeeded", "data": {"url": "u"}, "meta": META}
+    page = {
+        "url": "https://example.com/u",
+        "status": "succeeded",
+        "data": {"url": "https://example.com/u"},
+        "meta": META,
+    }
     step = {"type": "pageEnded", "sequence": sequence, "position": sequence, "page": page}
     return frame(step, event_id=event_id)
 
@@ -416,8 +413,14 @@ class _Parts:
 # The first part's cursor is outside the form the Engine writes today: it is sent back as given, since the client keeps
 # no copy of that form.
 PARTS: list[dict[str, Any]] = [
-    {"pages": [{"url": "u0", "status": "running"}, {"url": "u1", "status": "queued"}], "next": "MS5i.x~"},
-    {"pages": [{"url": "u2", "status": "cancelled"}]},
+    {
+        "pages": [
+            {"url": "https://example.com/u0", "status": "running"},
+            {"url": "https://example.com/u1", "status": "queued"},
+        ],
+        "next": "MS5i.x~",
+    },
+    {"pages": [{"url": "https://example.com/u2", "status": "cancelled"}]},
 ]
 # An HTTP client's own parameters, which it would add to every request: a saved cursor among them.
 DEFAULT_QUERY = {"cursor": "saved", "other": "x"}
@@ -444,7 +447,11 @@ async def test_reads_every_part_by_the_cursor_each_gives_holding_one_part_at_mos
             async_read_pages.append((async_page.url, async_page.status))
             del async_page
     for pages_read, stand_in in [(read_pages, engine), (async_read_pages, async_engine)]:
-        assert pages_read == [("u0", "running"), ("u1", "queued"), ("u2", "cancelled")]
+        assert pages_read == [
+            ("https://example.com/u0", "running"),
+            ("https://example.com/u1", "queued"),
+            ("https://example.com/u2", "cancelled"),
+        ]
         # Each read carries its own query alone, none of the HTTP client's.
         assert stand_in.queries == ["", "cursor=MS5i.x~"]
         assert stand_in.kept == []
@@ -473,11 +480,53 @@ def test_sends_no_query_or_event_to_follow_on_from_but_its_own_whatever_the_http
     assert [request.headers.get(LAST_EVENT_ID) for request in seen[1:]] == [None, "2", "2", "2"]
 
 
-def test_a_part_with_no_page_is_refused() -> None:
+class _Loose(str):
+    """Text that compares equal to any other once both are stripped, as a caller's own class of string may."""
+
+    __slots__ = ()
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, str) and self.strip() == other.strip()
+
+    __hash__ = str.__hash__
+
+
+class _Disguised(str):
+    """Text whose own ``__str__`` gives other text, as the HTTP client would write it."""
+
+    __slots__ = ()
+
+    def __str__(self) -> str:
+        return ""
+
+
+def test_a_cursor_of_any_non_empty_text_is_sent_as_given_whatever_its_class_compares() -> None:
+    # A space is text the Engine may judge; a class whose equality says it is empty does not make it so.
+    engine = _Parts([{"pages": [{"url": "https://example.com/u0", "status": "queued"}]}] * 2)
     with (
-        answering(200, {"data": {"pages": []}, "meta": {"requestId": "r"}}) as http,
+        httpx.Client(transport=httpx.MockTransport(engine)) as http,
         Xrio(ENGINE, api_key=KEY, http_client=http) as client,
-        pytest.raises(UnexpectedResponseError, match=r"at data\.pages"),
+    ):
+        client.get_batch_pages("b/c", cursor=_Loose(" "))
+        # And its own text is what goes, not what its class's __str__ would write.
+        client.get_batch_pages("b/c", cursor=_Disguised("MS5i"))
+    assert engine.queries == ["cursor=+", "cursor=MS5i"]
+
+
+@pytest.mark.parametrize(
+    ("part", "where"),
+    [
+        ({"pages": []}, r"at data\.pages"),
+        ({"pages": [{"url": "https://example.com/u", "status": "queued"}], "next": ""}, r"at data\.next"),
+    ],
+    ids=["no page", "an empty cursor"],
+)
+def test_a_part_with_no_page_or_an_empty_cursor_is_refused(part: dict[str, Any], where: str) -> None:
+    # A cursor is the Engine's own text, read as any but the empty, which names no part and would be sent as none.
+    with (
+        answering(200, {"data": part, "meta": {"requestId": "r"}}) as http,
+        Xrio(ENGINE, api_key=KEY, http_client=http) as client,
+        pytest.raises(UnexpectedResponseError, match=where),
     ):
         client.get_batch_pages("b")
 

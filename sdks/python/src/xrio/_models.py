@@ -4,15 +4,38 @@
 Each model's fields are the contract's, in snake_case, and each is sent and
 read under the contract's own name in camelCase. A request leaves out every
 field it is not given, so that the Engine applies its own default, the one
-every interface of Xrio applies. A result keeps the fields this package knows
-and ignores any other, as from a newer Engine.
+every interface of Xrio applies.
+
+A request is checked strictly, and sends only what this version of the
+contract has. A result is read openly, so that a newer Engine's answer still
+reads: a field this package does not know is ignored, and where the contract
+can grow by a value, a value it does not know is the wire's own text, an
+error type it does not know is a general ``EngineError``, an event of a kind
+it does not know is an ``UnknownEvent``, and a page of a status it does not
+know an ``UnknownPage``. A value of a known kind that is malformed, such as a
+number where a Verdict goes, still fails, as does a known value the contract
+gives elsewhere and never there, such as ``auto`` as the Mode an attempt ran
+in.
 """
 
+from collections.abc import Callable, Iterable
 from datetime import datetime
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, get_args
 
-from pydantic import BaseModel, ConfigDict, Field, SerializerFunctionWrapHandler, model_serializer, with_config
+from pydantic import (
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Discriminator,
+    Field,
+    SerializerFunctionWrapHandler,
+    Tag,
+    model_serializer,
+    model_validator,
+    with_config,
+)
 from pydantic.alias_generators import to_camel
+from pydantic_core import PydanticCustomError
 from typing_extensions import Required, TypedDict
 
 Format = Literal["markdown", "html", "rawHtml", "text", "links", "metadata"]
@@ -54,8 +77,56 @@ ErrorType = Literal[
 ]
 """The type of an error the Engine answers with."""
 
+ScreenshotMediaType = Literal["image/png"]
+"""The media type of a Screenshot."""
+
+EndedJobStatus = Literal["completed", "cancelled"]
+"""How a job ended."""
+
+WaitReason = Literal["storage"]
+"""Why a Batch's pages wait: for room in the Engine's storage."""
+
+PendingStatus = Literal["queued", "running", "cancelled"]
+"""Where a page of a Batch that has not ended is."""
+
+HealthStatus = Literal["ok"]
+"""The Engine's health: running and taking requests."""
+
 JobStatus = Literal["running", "completed", "cancelled"]
 """Where a job is: running until each of its pages has ended, then completed, or cancelled before that."""
+
+
+_OPEN_VALUE = "open_value"
+"""The kind of a failure to read a value the contract can grow by."""
+
+
+def _read_open(refused: Iterable[str] = ()) -> BeforeValidator:
+    """How a value the contract can grow by is read: as any text, but for one the contract gives elsewhere alone.
+
+    A value that is not text fails saying so, where the known values' own check would name them as if no other text
+    were taken.
+    """
+    not_here = frozenset(refused)
+
+    def read(value: object) -> object:
+        if not isinstance(value, str):
+            message = "Input should be text, not {kind}"
+            raise PydanticCustomError(_OPEN_VALUE, message, {"kind": type(value).__name__})
+        if value in not_here:
+            message = "'{value}' is a value the contract never gives here"
+            raise PydanticCustomError(_OPEN_VALUE, message, {"value": value})
+        return value
+
+    return BeforeValidator(read)
+
+
+_OPEN = _read_open()
+_ATTEMPT_MODE = _read_open(set(get_args(Mode)) - set(get_args(ResolvedMode)))
+"""A Mode an attempt ran in: never ``auto``, which picks one of the others."""
+
+
+_LAST_SEQUENCE = 2**53 - 1
+"""The largest event sequence a follower can send back, as the contract's ``Last-Event-ID`` takes it."""
 
 
 class _Request(BaseModel):
@@ -337,7 +408,7 @@ class ScriptResult(_Result):
 class Screenshot(_Result):
     """An image of the page as rendered."""
 
-    media_type: Literal["image/png"]
+    media_type: Annotated[ScreenshotMediaType | str, _OPEN]
     """The image's media type."""
     data: str
     """The image, in base64."""
@@ -375,7 +446,7 @@ class MetaSession(_Result):
 
     id: str
     """The Session's id."""
-    os: PersonaOs
+    os: Annotated[PersonaOs | str, _OPEN]
     """The operating system it presented."""
     exit_country: str | None = None
     """Where its Exit IP was, as a two-letter country code, when it went through a proxy."""
@@ -408,9 +479,9 @@ class Meta(_Result):
     """The request's id, which the Engine's logs and traces carry."""
     status: int
     """The HTTP status of the last attempt's response."""
-    verdict: Verdict
+    verdict: Annotated[Verdict | str, _OPEN]
     """What the Engine read the last attempt's page as."""
-    mode: ResolvedMode
+    mode: Annotated[ResolvedMode | str, _ATTEMPT_MODE]
     """The Mode of the last attempt."""
     session: MetaSession
     """The Session of the last attempt."""
@@ -429,7 +500,7 @@ class Meta(_Result):
 class FailureMeta(_Result):
     """How a Fetch that failed after one of its attempts began ran, and what it cost."""
 
-    mode: ResolvedMode
+    mode: Annotated[ResolvedMode | str, _ATTEMPT_MODE]
     """The Mode of the last attempt."""
     session: MetaSession | None = None
     """The Session of the last attempt, when one opened."""
@@ -444,7 +515,7 @@ class FailureMeta(_Result):
 class ErrorReport(_Result):
     """An error, as every interface of Xrio reports it."""
 
-    type: ErrorType
+    type: Annotated[ErrorType | str, _OPEN]
     """The error's type."""
     message: str
     """What went wrong."""
@@ -500,8 +571,71 @@ class FailedPage(_Result):
     """How its Fetch ran, and what it cost, when one of its attempts began."""
 
 
-EndedPage = Annotated[SucceededPage | FailedPage, Field(discriminator="status")]
-"""A page of several, once it has ended: with its content, or with its error."""
+class _Unknown(_Result):
+    """What a newer Engine wrote of a kind this package does not know, with all it held.
+
+    It is written back as the Engine wrote it, so that a dump of it reads back as it was.
+    """
+
+    payload: dict[str, Any]
+    """The whole of it, as the Engine wrote it, under the contract's names."""
+
+    @model_validator(mode="before")
+    @classmethod
+    def _with_payload(cls, value: Any) -> Any:  # noqa: ANN401 (whatever the wire holds)
+        # The whole of it, even one that has a field of its own named payload, which it then holds.
+        return {**value, "payload": dict(value)} if isinstance(value, dict) else value
+
+    @model_serializer(mode="plain")
+    def _as_written(self) -> dict[str, Any]:
+        return dict(self.payload)
+
+
+class UnknownPage(_Unknown):
+    """A page in a status this package does not know, as from a newer Engine: of several, or of a Batch."""
+
+    url: str
+    """The URL the request named."""
+    status: str
+    """The page's status, as the Engine names it."""
+
+
+def _open_kind(
+    field: str, *members: type[BaseModel], unknown: type[BaseModel], refused: Iterable[str] = ()
+) -> Callable[[Any], str]:
+    """A union's discriminator that reads ``field``, whose values each of ``members`` names in its own ``Literal``.
+
+    Each member is tagged by its class's name. A text value no member names selects ``unknown``, the union's member
+    for what this package does not know, so that the rest of the answer stands; a value that is not text does too,
+    and fails there as text, its own check, rather than here. A value in ``refused``, which the contract gives
+    elsewhere and never in this union, selects no member, and fails.
+    """
+    tags = {value: member.__name__ for member in members for value in get_args(member.model_fields[field].annotation)}
+    not_here = frozenset(refused)
+
+    def kind(value: Any) -> str:  # noqa: ANN401 (whatever the wire holds)
+        given = value.get(field) if isinstance(value, dict) else getattr(value, field, None)
+        if not isinstance(given, str):
+            return unknown.__name__
+        if given in not_here:
+            return given
+        return tags.get(given, unknown.__name__)
+
+    return kind
+
+
+EndedPage = Annotated[
+    Annotated[SucceededPage, Tag("SucceededPage")]
+    | Annotated[FailedPage, Tag("FailedPage")]
+    | Annotated[UnknownPage, Tag("UnknownPage")],
+    Discriminator(
+        _open_kind("status", SucceededPage, FailedPage, unknown=UnknownPage, refused=get_args(PendingStatus)),
+        custom_error_type="ended_page",
+        custom_error_message="A page that has not ended, where an ended page goes",
+    ),
+]
+"""A page of several, once it has ended: with its content, or with its error, or an ``UnknownPage`` for a status
+this package does not know."""
 
 
 class FetchUrlsData(_Result):
@@ -542,7 +676,7 @@ class Batch(_Result):
 
     id: str
     """The Batch's id."""
-    status: JobStatus
+    status: Annotated[JobStatus | str, _OPEN]
     """Where it is."""
     submitted_at: datetime
     """When it was submitted."""
@@ -568,12 +702,19 @@ class PendingPage(_Result):
 
     url: str
     """The URL the request named."""
-    status: Literal["queued", "running", "cancelled"]
+    status: PendingStatus
     """Where the page is."""
 
 
-BatchPage = Annotated[PendingPage | SucceededPage | FailedPage, Field(discriminator="status")]
-"""One page of a Batch, as it stood when it was read: not ended, or ended with its content or with its error."""
+BatchPage = Annotated[
+    Annotated[PendingPage, Tag("PendingPage")]
+    | Annotated[SucceededPage, Tag("SucceededPage")]
+    | Annotated[FailedPage, Tag("FailedPage")]
+    | Annotated[UnknownPage, Tag("UnknownPage")],
+    Discriminator(_open_kind("status", PendingPage, SucceededPage, FailedPage, unknown=UnknownPage)),
+]
+"""One page of a Batch, as it stood when it was read: not ended, or ended with its content or with its error, or an
+``UnknownPage`` for a status this package does not know."""
 
 
 class BatchPart(_Result):
@@ -581,8 +722,11 @@ class BatchPart(_Result):
 
     pages: Annotated[list[BatchPage], Field(min_length=1)]
     """Up to ten pages, fewer when they are large, and always at least one."""
-    next: str | None = None
-    """The cursor to the part after this one, while pages follow it, to give back unchanged."""
+    next: Annotated[str, Field(min_length=1)] | None = None
+    """The cursor to the part after this one, while pages follow it, to give back unchanged.
+
+    Text whose form is the Engine's alone: any but the empty, which names no part.
+    """
 
 
 class BatchPartResponse(_Result):
@@ -599,12 +743,12 @@ class PageEndedEvent(_Result):
 
     type: Literal["pageEnded"]
     """The event's kind."""
-    sequence: int
+    sequence: Annotated[int, Field(ge=0, le=_LAST_SEQUENCE)]
     """The event's place among the Batch's events, from 1: the id to follow on from."""
     position: int
     """The page's place among the request's URLs, from 0."""
     page: EndedPage
-    """The page, with its content or its error."""
+    """The page, with its content or its error, or an ``UnknownPage`` for a status this package does not know."""
 
 
 class BatchEndedEvent(_Result):
@@ -612,9 +756,9 @@ class BatchEndedEvent(_Result):
 
     type: Literal["batchEnded"]
     """The event's kind."""
-    sequence: int
+    sequence: Annotated[int, Field(ge=0, le=_LAST_SEQUENCE)]
     """The event's place among the Batch's events, from 1: the id to follow on from."""
-    status: Literal["completed", "cancelled"]
+    status: Annotated[EndedJobStatus | str, _read_open(set(get_args(JobStatus)) - set(get_args(EndedJobStatus)))]
     """How it ended."""
 
 
@@ -623,9 +767,9 @@ class BatchWaitingEvent(_Result):
 
     type: Literal["batchWaiting"]
     """The event's kind."""
-    sequence: int
+    sequence: Annotated[int, Field(ge=0, le=_LAST_SEQUENCE)]
     """The event's place among the Batch's events, from 1: the id to follow on from."""
-    reason: Literal["storage"]
+    reason: Annotated[WaitReason | str, _OPEN]
     """Why they wait."""
 
 
@@ -634,15 +778,30 @@ class BatchResumedEvent(_Result):
 
     type: Literal["batchResumed"]
     """The event's kind."""
-    sequence: int
+    sequence: Annotated[int, Field(ge=0, le=_LAST_SEQUENCE)]
+    """The event's place among the Batch's events, from 1: the id to follow on from."""
+
+
+class UnknownEvent(_Unknown):
+    """A step of a Batch's progress of a kind this package does not know, as from a newer Engine."""
+
+    type: str
+    """The event's kind, as the Engine names it."""
+    sequence: Annotated[int, Field(ge=0, le=_LAST_SEQUENCE)]
     """The event's place among the Batch's events, from 1: the id to follow on from."""
 
 
 BatchEvent = Annotated[
-    PageEndedEvent | BatchEndedEvent | BatchWaitingEvent | BatchResumedEvent,
-    Field(discriminator="type"),
+    Annotated[PageEndedEvent, Tag("PageEndedEvent")]
+    | Annotated[BatchEndedEvent, Tag("BatchEndedEvent")]
+    | Annotated[BatchWaitingEvent, Tag("BatchWaitingEvent")]
+    | Annotated[BatchResumedEvent, Tag("BatchResumedEvent")]
+    | Annotated[UnknownEvent, Tag("UnknownEvent")],
+    Discriminator(
+        _open_kind("type", PageEndedEvent, BatchEndedEvent, BatchWaitingEvent, BatchResumedEvent, unknown=UnknownEvent)
+    ),
 ]
-"""One step of a Batch's progress."""
+"""One step of a Batch's progress, or an ``UnknownEvent`` for a kind this package does not know."""
 
 
 class BatchEventResponse(_Result):
@@ -657,8 +816,8 @@ class BatchEventResponse(_Result):
 class Health(_Result):
     """The Engine's health."""
 
-    status: Literal["ok"]
-    """It is running and takes requests."""
+    status: Annotated[HealthStatus | str, _OPEN]
+    """``ok`` while it is running and takes requests."""
 
 
 class HealthResponse(_Result):

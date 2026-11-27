@@ -16,6 +16,13 @@ wherever the Engine may write it. A part of a request, every model a request
 holds, leaves a field it is not given out rather than sending ``null``, so
 its fields send no ``null``.
 
+The client reads openly where the contract can grow by a value, so that a
+newer Engine's answer still reads: a result's literal that also takes any
+text is compared by its known values all the same, and may not be sent; and
+``UnknownEvent`` and ``UnknownPage``, which take an event of a kind and a
+page of a status the client does not know, are the reader's own and match
+none of the Engine's.
+
 So a field added to the contract, or one whose name, type, values or
 ``null`` change, fails a test here until the client has it.
 """
@@ -43,6 +50,7 @@ from xrio._models import (
     FetchUrlsRequest,
     FetchUrlsResponse,
     HealthResponse,
+    UnknownEvent,
 )
 
 Schema = dict[str, Any]
@@ -76,7 +84,7 @@ def document(engine: Engine) -> Schema:
     return cast("Schema", response.json())
 
 
-def shape(schema: Schema, definitions: Schema, *, client: bool, request: bool = False, part: bool = False) -> Shape:  # noqa: C901, PLR0911 (one case for each kind of schema)
+def shape(schema: Schema, definitions: Schema, *, client: bool, request: bool = False, part: bool = False) -> Shape:  # noqa: C901, PLR0911, PLR0912 (one case for each kind of schema)
     """``schema``'s shape, its references read in ``definitions``, as the client's side or the Engine's reads it."""
     name = None
     while "$ref" in schema:
@@ -84,6 +92,9 @@ def shape(schema: Schema, definitions: Schema, *, client: bool, request: bool = 
         schema = definitions[name]
     # In a request, a model reached through a reference is one of its parts, and so is all it holds.
     part = part or (request and name is not None)
+    # The reader's own fallback for what a newer Engine may add, in a result alone: in a request it would be sent.
+    if client and not request and schema.get("title", name) in {"UnknownEvent", "UnknownPage"}:
+        return {"kind": "fallback"}
     members = schema.get("anyOf", schema.get("oneOf"))
     if members is not None:
         shapes = [shape(member, definitions, client=client, request=request, part=part) for member in members]
@@ -91,6 +102,11 @@ def shape(schema: Schema, definitions: Schema, *, client: bool, request: bool = 
         flat = [member for each in taken for member in (each["members"] if each["kind"] == "union" else [each])]
         nullable = len(taken) < len(shapes) or any(each.get("nullable") for each in flat)
         flat = [{**each, "nullable": False} for each in flat]
+        kinds = sorted(each["kind"] for each in flat)
+        if kinds == ["literal", "string"]:
+            # A literal open to any text: read by its known values, and any other the wire has.
+            (known,) = (each for each in flat if each["kind"] == "literal")
+            flat = [{**known, "open": True}]
         whole = flat[0] if len(flat) == 1 else {"kind": "union", "members": flat}
         return {**whole, "nullable": nullable}
     if "const" in schema:
@@ -126,7 +142,7 @@ def shape(schema: Schema, definitions: Schema, *, client: bool, request: bool = 
     return {"kind": kind or "any"}
 
 
-def differences(ours: Shape, theirs: Shape, *, sending: bool, at: str = "") -> list[str]:  # noqa: C901 (a case for each kind of shape)
+def differences(ours: Shape, theirs: Shape, *, sending: bool, at: str = "") -> list[str]:  # noqa: C901, PLR0912 (a case for each kind of shape)
     """How the client's shape ``ours`` differs from the Engine's ``theirs``, each with where; none when they agree."""
     found: list[str] = []
     if sending and ours.get("nullable") and not theirs.get("nullable"):
@@ -135,8 +151,14 @@ def differences(ours: Shape, theirs: Shape, *, sending: bool, at: str = "") -> l
         found.append(f"{at or '.'}: the Engine may write null, which the client does not read")
     if ours["kind"] != theirs["kind"]:
         return [*found, f"{at or '.'}: the client has {ours['kind']}, the Engine {theirs['kind']}"]
-    if ours["kind"] == "literal" and ours["values"] != theirs["values"]:
-        found.append(f"{at}: the client has {sorted(ours['values'])}, the Engine {sorted(theirs['values'])}")
+    if ours["kind"] == "literal":
+        if ours["values"] != theirs["values"]:
+            found.append(f"{at}: the client has {sorted(ours['values'])}, the Engine {sorted(theirs['values'])}")
+        if sending and ours.get("open"):
+            found.append(f"{at}: the client may send any text, where the Engine takes {sorted(theirs['values'])}")
+        # A value the Engine has opened to any text, which a client that is closed there would refuse, or not send.
+        if theirs.get("open") and not ours.get("open"):
+            found.append(f"{at}: the Engine takes or writes any text, where the client has {sorted(ours['values'])}")
     elif ours["kind"] == "array":
         found += differences(ours["items"], theirs["items"], sending=sending, at=f"{at}[]")
     elif ours["kind"] == "json":
@@ -156,9 +178,11 @@ def differences(ours: Shape, theirs: Shape, *, sending: bool, at: str = "") -> l
                 ours.get("values", any_value), theirs.get("values", any_value), sending=sending, at=f"{at}{{}}"
             )
     elif ours["kind"] == "union":
+        # The reader's fallback for what the Engine may add matches none of the Engine's members.
+        mine = {**ours, "members": [member for member in ours["members"] if member["kind"] != "fallback"]}
         unmatched = [
             (side, member)
-            for side, members, others in [("client", ours, theirs), ("Engine", theirs, ours)]
+            for side, members, others in [("client", mine, theirs), ("Engine", theirs, mine)]
             for member in members["members"]
             if not any(
                 not differences(*((member, other) if side == "client" else (other, member)), sending=sending)
@@ -167,6 +191,23 @@ def differences(ours: Shape, theirs: Shape, *, sending: bool, at: str = "") -> l
         ]
         found += [f"{at or '.'}: a member only the {side} has: {member}" for side, member in unmatched]
     return found
+
+
+def test_a_fallback_is_the_readers_own_in_a_result_alone() -> None:
+    # In a request, an UnknownEvent is a member the Engine does not take, and fails the comparison.
+    schema = TypeAdapter(UnknownEvent).json_schema(by_alias=True, mode="validation")
+    assert shape(schema, {}, client=True)["kind"] == "fallback"
+    assert shape(schema, {}, client=True, request=True)["kind"] == "object"
+
+
+def test_a_value_the_engine_opens_to_any_text_fails_a_client_that_is_closed_there() -> None:
+    closed = {"kind": "literal", "values": {"ok"}}
+    opened = {"kind": "literal", "values": {"ok"}, "open": True}
+    for sending in [True, False]:
+        assert differences(closed, opened, sending=sending) != []
+        assert differences(closed, closed, sending=sending) == []
+    assert differences(opened, closed, sending=False) == []
+    assert differences(opened, closed, sending=True) != []
 
 
 def sdk(model: type[Any], *, request: bool = False) -> Shape:
@@ -281,14 +322,16 @@ def test_a_batchs_events_are_read_as_the_engine_writes_them(document: Schema) ->
     )
     # Each step is named by its type.
     (kinds, _) = get_args(BatchEvent)
-    names = {get_args(kind.model_fields["type"].annotation)[0] for kind in get_args(kinds)}
+    known = [get_args(kind)[0] for kind in get_args(kinds) if get_args(kind)[0] is not UnknownEvent]
+    names = {get_args(kind.model_fields["type"].annotation)[0] for kind in known}
     assert engine_shape(step["properties"]["event"], document)["values"] == names
 
 
 def test_each_type_of_error_has_a_class_of_its_own() -> None:
+    # Its class's own kind, not the error's type, which a general EngineError takes from the wire for any type.
     for error_type in get_args(ErrorType):
         error = error_from(ErrorReport(type=error_type, message="m", retryable=False))
-        assert error.type == error_type
+        assert type(error).kind == error_type
 
 
 def test_each_error_is_read_as_the_engine_answers_it(document: Schema) -> None:
