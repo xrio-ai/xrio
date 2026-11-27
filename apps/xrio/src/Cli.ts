@@ -5,6 +5,7 @@ import { createRequire } from "node:module"
 import { configCommand } from "./ConfigCommand.ts"
 import { Exit, usageError } from "./ExitCode.ts"
 import { fetchCommand } from "./FetchCommand.ts"
+import { jsonLogger, withFormatCharactersEscaped } from "./Output.ts"
 import { serveCommand } from "./ServeCommand.ts"
 
 // The package's own version, which releases set.
@@ -25,6 +26,12 @@ const asksForOutput = (args: ReadonlyArray<string>) =>
     ["--help", "-h", "--version", "-v", "--completions"].includes(arg) || arg.startsWith("--completions=")
   )
 
+/** `write` with each text it is given written by `escape` first. */
+const escapingWith =
+  (escape: (text: string) => string) =>
+  (write: (...items: ReadonlyArray<unknown>) => void) =>
+  (...items: ReadonlyArray<unknown>) => write(...items.map((item) => typeof item === "string" ? escape(item) : item))
+
 /**
  * Runs the command line, so that standard output carries only what was asked
  * for. Log lines go to standard error as JSON, warnings and worse unless
@@ -32,27 +39,41 @@ const asksForOutput = (args: ReadonlyArray<string>) =>
  * the help shown for a command line that cannot be read, goes to standard
  * error too, unless the command line asks for help, the version or shell
  * completions. A command line that cannot be read exits with the code of an
- * invalid request.
+ * invalid request. What the console writes, such as the parser's help and
+ * its errors, which quote an argument as given, has Unicode's format
+ * characters escaped, and nothing else, so that the parser's colours and
+ * line breaks stay and a shell completion script keeps its backslashes
+ * (`withFormatCharactersEscaped`). The parser renders an argument before
+ * `xrio` sees it, so a character and the text of its escape can show alike
+ * there. The log's lines are written as JSON that reads back the same
+ * (`jsonLogger`).
  */
 const running = <A, R>(args: ReadonlyArray<string>, program: Effect.Effect<A, Exit | CliError.CliError, R>) =>
   Effect.gen(function*() {
     const console = yield* Console.Console
-    // The same console, writing what it would log to standard error.
-    const toStandardError = new Proxy(console, {
+    const escaping = escapingWith(withFormatCharactersEscaped)
+    // The same console, with the format characters of what it writes escaped; and, unless the command line asks for
+    // output, writing what it would log to standard error.
+    const asked = asksForOutput(args)
+    const escapedConsole = new Proxy(console, {
       get: (target, key, receiver) =>
-        key === "log" || key === "info" ? target.error.bind(target) : Reflect.get(target, key, receiver)
+        key === "log" || key === "info"
+          ? escaping(asked ? target.log.bind(target) : target.error.bind(target))
+          : key === "error" || key === "warn"
+          ? escaping(target[key].bind(target))
+          : Reflect.get(target, key, receiver)
     })
+    // The log's lines, JSON, go to the console with what JSON leaves raw escaped, so that they read back the same.
+    const logger = jsonLogger((line) => console.error(line))
     return yield* program.pipe(
       Effect.catchTag(
         "ShowHelp",
         (help) => help.errors.length === 0 ? Effect.void : Effect.fail(new Exit({ code: usageError }))
       ),
-      asksForOutput(args) ? (effect) => effect : Effect.provideService(Console.Console, toStandardError)
+      Effect.provideService(Console.Console, escapedConsole),
+      Effect.provide(Logger.layer([logger]))
     )
-  }).pipe(
-    Effect.provide(Logger.layer([Logger.withConsoleError(Logger.formatJson)])),
-    Effect.provideService(References.MinimumLogLevel, "Warn")
-  )
+  }).pipe(Effect.provideService(References.MinimumLogLevel, "Warn"))
 
 /** Runs `xrio` with the command line it was started with. */
 export const run = Effect.flatMap(Stdio.Stdio, (stdio) => stdio.args).pipe(

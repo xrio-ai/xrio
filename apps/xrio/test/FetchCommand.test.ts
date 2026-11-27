@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
-import { BrowserHealth, Cache, Engine, Guard, Relay, Storage } from "@xrio/engine"
+import { Browser } from "@xrio/driver"
+import { BrowserHealth, Cache, Engine, Guard, LocationDatabase, Relay, Storage } from "@xrio/engine"
 import { Option } from "effect"
-import { startProblem } from "../src/FetchCommand.ts"
+import { startOutput, startProblem } from "../src/FetchCommand.ts"
+import { printableLine } from "../src/Output.ts"
 import type { Source } from "../src/Settings.ts"
 
 /**
@@ -37,6 +39,25 @@ const readFrom = (source: Source, proxySource: Source) => ({
 const input = readFrom({ _tag: "Flag" }, { _tag: "Variable" })
 
 describe("startProblem", () => {
+  it("names each path as given, which xrio escapes as it writes it, and keeps the browser's lines apart", () => {
+    const launch = new Browser.BrowserLaunchError({
+      message: "Could not start the browser at /opt/\u200Bchrome",
+      stderr: "its first line \u202E\nits second",
+      cause: undefined
+    })
+    assert.strictEqual(startProblem(launch, input), "Could not start the browser at /opt/\u200Bchrome")
+    // As written, a character and the text of its escape show apart.
+    assert.strictEqual(printableLine(startProblem(launch, input)), "Could not start the browser at /opt/\\u200bchrome")
+    // The browser's own lines are apart, as it wrote them, for failToStart to write each on its line.
+    assert.deepStrictEqual(startOutput(launch), ["its first line \u202E", "its second"])
+    assert.deepStrictEqual(startOutput(new Storage.MigrationFailed({ reason: "version 9" })), [])
+    const database = startProblem(
+      new LocationDatabase.LocationDatabaseUnavailable({ path: "/srv/\\u200bdb.mmdb", reason: "missing" }),
+      input
+    )
+    assert.include(printableLine(database), "No location database at /srv/\\\\u200bdb.mmdb (missing); ")
+  })
+
   it("names the state directory, its database, the cache's settings and the browser limits as what stopped the Engine", () => {
     const storage = startProblem(
       new Storage.StorageUnavailable({ path: "/var/xrio/state", reason: "permission denied" }),

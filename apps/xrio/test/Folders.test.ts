@@ -1,13 +1,24 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
-import { type Config, ConfigProvider, Effect } from "effect"
-import { defaultLocationDatabase, defaultStateDirectory, joinedAsWritten, userConfigFiles } from "../src/Folders.ts"
+import { ConfigProvider, Effect, Predicate } from "effect"
+import {
+  defaultLocationDatabase,
+  defaultStateDirectory,
+  joinedAsWritten,
+  type RelativeHome,
+  userConfigFiles
+} from "../src/Folders.ts"
 
-/** What `config` reads in an environment of `env` alone. */
-const readWith = <A>(config: Config.Config<A>, env: Record<string, string>) =>
-  Effect.gen(function*() {
-    return yield* config
-  }).pipe(Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromEnv({ env })))
+/** What `folder` reads in an environment of `env` alone. */
+const readWith = <A, E>(folder: Effect.Effect<A, E>, env: Record<string, string>) =>
+  folder.pipe(Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromEnv({ env })))
+
+/** Why `folder` is refused for a relative home folder, in an environment of `env` alone. */
+const reasonOf = <A, E>(folder: Effect.Effect<A, E | RelativeHome>, env: Record<string, string>) =>
+  Effect.map(
+    Effect.flip(readWith(folder, env)),
+    (error) => Predicate.isTagged(error, "RelativeHome") ? error.reason : "refused, but not for HOME"
+  )
 
 /** A home folder of the tests' own, on Linux and on macOS. */
 const homes = { linux: "/home/u", darwin: "/Users/u" } as const
@@ -47,6 +58,27 @@ describe("defaultStateDirectory", () => {
     }))
 })
 
+describe("the defaults made from a relative home folder", () => {
+  it.effect("are refused, naming HOME and the XDG variable that would be used instead on Linux", () =>
+    Effect.gen(function*() {
+      for (const home of ["", "relative-home"]) {
+        assert.strictEqual(
+          yield* reasonOf(defaultStateDirectory("linux", home), {}),
+          "HOME is not an absolute path, and XDG_DATA_HOME is unset, empty or relative"
+        )
+        assert.strictEqual(
+          yield* reasonOf(defaultLocationDatabase("linux", home), { XDG_CACHE_HOME: "cache" }),
+          "HOME is not an absolute path, and XDG_CACHE_HOME is unset, empty or relative"
+        )
+        assert.strictEqual(yield* reasonOf(defaultStateDirectory("darwin", home), {}), "HOME is not an absolute path")
+        assert.strictEqual(
+          yield* readWith(defaultStateDirectory("linux", home), { XDG_DATA_HOME: "/srv" }),
+          "/srv/xrio"
+        )
+      }
+    }))
+})
+
 describe("defaultLocationDatabase", () => {
   it.effect("is under xrio in XDG_CACHE_HOME on Linux, or in ~/.cache when that is unset, empty or relative", () =>
     Effect.gen(function*() {
@@ -81,6 +113,24 @@ describe("defaultLocationDatabase", () => {
 })
 
 describe("userConfigFiles", () => {
+  it.effect("refuses an empty or relative home folder, rather than reading the file from the working directory", () =>
+    Effect.gen(function*() {
+      for (const home of ["", "relative-home"]) {
+        assert.strictEqual(
+          yield* reasonOf(userConfigFiles("linux", home), {}),
+          "HOME is not an absolute path, and XDG_CONFIG_HOME is unset, empty or relative"
+        )
+        assert.strictEqual(
+          yield* reasonOf(userConfigFiles("darwin", home), { XDG_CONFIG_HOME: "/srv/settings" }),
+          "HOME is not an absolute path"
+        )
+        // An absolute XDG_CONFIG_HOME is used on Linux, and needs no home folder.
+        assert.deepStrictEqual(yield* readWith(userConfigFiles("linux", home), { XDG_CONFIG_HOME: "/srv/settings" }), [
+          "/srv/settings/xrio/xrio.yaml"
+        ])
+      }
+    }))
+
   it.effect("is joined as written, a .. after a link in XDG_CONFIG_HOME kept for the system to read", () =>
     Effect.gen(function*() {
       assert.deepStrictEqual(
@@ -122,9 +172,4 @@ describe("joinedAsWritten", () => {
     assert.strictEqual(joinedAsWritten("/", "xrio.yaml"), "/xrio.yaml")
     assert.strictEqual(joinedAsWritten("/srv/", "xrio"), "/srv/xrio")
   })
-
-  it.effect("builds the user's own file from the root for an empty home folder, as a shell reads ~/", () =>
-    Effect.gen(function*() {
-      assert.deepStrictEqual(yield* readWith(userConfigFiles("linux", ""), {}), ["/.config/xrio/xrio.yaml"])
-    }))
 })

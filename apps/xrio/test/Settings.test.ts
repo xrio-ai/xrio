@@ -4,15 +4,17 @@ import { assert, describe, it } from "@effect/vitest"
 import { HttpUrl } from "@xrio/contract"
 import { Engine, Relay, Site, Telemetry } from "@xrio/engine"
 import { Ajv2020 } from "ajv/dist/2020.js"
-import { ConfigProvider, Effect, Metric, Option, Redacted, Result, Schema } from "effect"
+import { ConfigProvider, Effect, FileSystem, Metric, Option, Redacted, Result, Schema } from "effect"
 import { Command } from "effect/cli"
 import { readFileSync } from "node:fs"
+import { basename, dirname } from "node:path"
 import { parse } from "yaml"
 import { Place } from "../src/ConfigFile.ts"
 import {
   allowFromText,
   collectorHeadersOf,
   engineOptions,
+  engineOptionsFor,
   fileJsonSchema,
   readSettings,
   settingKinds,
@@ -63,28 +65,58 @@ const settings: Settings = {
 const browser = "/opt/xrio/chrome"
 
 /**
- * The cache's partition for the Engine `xrio` would run with the command
- * line `args`, in `workingDirectory`, with no variable and no config file.
+ * `effect` with this process's `PATH` set to `path`, or unset, as the
+ * browser's launch takes it (`Browser.environmentFrom`), and put back after.
  */
-const partitionFor = (args: ReadonlyArray<string>, workingDirectory: string) =>
+const withPath = <A, E, R>(path: string | undefined, effect: Effect.Effect<A, E, R>) =>
+  Effect.acquireUseRelease(
+    Effect.sync(() => {
+      const before = process.env["PATH"]
+      if (path === undefined) delete process.env["PATH"]
+      else process.env["PATH"] = path
+      return before
+    }),
+    () => effect,
+    (before) =>
+      Effect.sync(() => {
+        if (before === undefined) delete process.env["PATH"]
+        else process.env["PATH"] = before
+      })
+  )
+
+/**
+ * The cache's partition for the Engine `xrio` would run with the command
+ * line `args`, in `workingDirectory`, with `path` as the launch's `PATH`, no
+ * other variable and no config file, its options built as every command
+ * builds them (`engineOptionsFor`).
+ */
+const partitionFor = (args: ReadonlyArray<string>, workingDirectory: string, path?: string) =>
   Effect.gen(function*() {
     const partitions: Array<string> = []
     const probe = Command.make("probe", { settings: settingsFlags }, ({ settings: flags }) =>
-      Effect.map(readSettings(Option.none(), flags), ({ reads }) => {
-        const read = valuesOf(reads)
-        partitions.push(Engine.cachePartition(engineOptions(
-          read,
-          Option.getOrElse(read.browser, () =>
-            "unnamed")
-        )))
+      Effect.gen(function*() {
+        const read = valuesOf((yield* readSettings(Option.none(), flags)).reads)
+        partitions.push(
+          Engine.cachePartition(yield* engineOptionsFor(read, Option.getOrElse(read.browser, () => "unnamed")))
+        )
       }))
-    yield* Command.runWith(probe, { version: "test" })(args)
+    yield* withPath(path, Command.runWith(probe, { version: "test" })(args))
     return partitions[0]
   }).pipe(
     Effect.provideService(Place, { workingDirectory, platform: "linux", home: "/nonexistent-home" }),
     Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromEnv({ env: {} })),
     Effect.provide(NodeServices.layer)
   )
+
+/** A folder of the test's own holding a program named `name`, which does nothing. */
+const folderWithProgram = (name: string) =>
+  Effect.gen(function*() {
+    const fileSystem = yield* FileSystem.FileSystem
+    const folder = yield* fileSystem.makeTempDirectoryScoped()
+    yield* fileSystem.writeFileString(`${folder}/${name}`, "#!/bin/sh\n")
+    yield* fileSystem.chmod(`${folder}/${name}`, 0o755)
+    return folder
+  })
 
 describe("the cache's partition", () => {
   it.effect("tells apart the files a relative path names from two working directories", () =>
@@ -95,13 +127,59 @@ describe("the cache's partition", () => {
         assert.isString(fromA, args.join(" "))
         assert.notStrictEqual(fromA, fromB, args.join(" "))
       }
-      // A name looked up in PATH, and an absolute path, are the same wherever xrio runs.
-      for (const args of [["--browser", "chrome"], ["--location-database", "/srv/db.mmdb"]]) {
+      // A name no folder of PATH holds, and an absolute path, are the same wherever xrio runs.
+      for (const args of [["--browser", "xrio-no-such-browser"], ["--location-database", "/srv/db.mmdb"]]) {
         const fromA = yield* partitionFor(args, "/checkout-a")
         assert.isString(fromA, args.join(" "))
         assert.strictEqual(fromA, yield* partitionFor(args, "/checkout-b"), args.join(" "))
       }
     }))
+})
+
+describe("a browser named without a /", () => {
+  it.effect("is keyed by the file PATH holds of that name, so that two PATHs finding two programs do not share results", () =>
+    Effect.gen(function*() {
+      const first = yield* folderWithProgram("xrio-test-browser")
+      const second = yield* folderWithProgram("xrio-test-browser")
+      const args = ["--browser", "xrio-test-browser"]
+      const fromFirst = yield* partitionFor(args, "/checkout", `/nonexistent:${first}:${second}`)
+      const fromSecond = yield* partitionFor(args, "/checkout", second)
+      assert.include(fromFirst, JSON.stringify(`${first}/xrio-test-browser`))
+      assert.include(fromSecond, JSON.stringify(`${second}/xrio-test-browser`))
+      assert.notStrictEqual(fromFirst, fromSecond)
+      // A relative folder, and an empty one, are read from the working directory, a `:` in its name included.
+      assert.include(
+        yield* partitionFor(args, dirname(first), basename(first)),
+        JSON.stringify(`${first}/xrio-test-browser`)
+      )
+      const fileSystem = yield* FileSystem.FileSystem
+      const timed = `${first}/10:00`
+      yield* fileSystem.makeDirectory(timed)
+      yield* fileSystem.writeFileString(`${timed}/xrio-test-browser`, "#!/bin/sh\n")
+      assert.include(yield* partitionFor(args, timed, ""), JSON.stringify(`${timed}/xrio-test-browser`))
+      // A name no folder holds, and any name without PATH, are keyed by the name alone.
+      assert.include(
+        yield* partitionFor(["--browser", "xrio-no-such-browser"], "/checkout", first),
+        "\"xrio-no-such-browser\""
+      )
+      assert.include(yield* partitionFor(args, first), "\"xrio-test-browser\"")
+      // A folder, not a file, of that name is passed over.
+      yield* fileSystem.makeDirectory(`${second}/xrio-test-folder`)
+      assert.include(
+        yield* partitionFor(["--browser", "xrio-test-folder"], "/checkout", second),
+        "\"xrio-test-folder\""
+      )
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("is given to the Engine by its name, for its launch to look up in PATH", () =>
+    Effect.gen(function*() {
+      const folder = yield* folderWithProgram("xrio-test-browser")
+      const options = yield* withPath(folder, engineOptionsFor(settings, "xrio-test-browser"))
+      assert.strictEqual(options.browser.executablePath, "xrio-test-browser")
+      assert.strictEqual(options.browserFoundAt, `${folder}/xrio-test-browser`)
+      const given = yield* withPath(folder, engineOptionsFor(settings, `${folder}/xrio-test-browser`))
+      assert.notProperty(given, "browserFoundAt")
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 })
 
 describe("engineOptions", () => {

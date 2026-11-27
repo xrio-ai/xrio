@@ -5,6 +5,8 @@ import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
 import { Effect, FileSystem } from "effect"
 import { usageError } from "../src/ExitCode.ts"
+import { printableLine } from "../src/Output.ts"
+import { keyFileProblem } from "../src/ServeCommand.ts"
 import { xrio } from "./Xrio.ts"
 
 // A browser that does not exist, which these commands never reach.
@@ -61,4 +63,33 @@ describe("xrio serve, refusing what it can before anything starts", () => {
       assert.include(ran.stderr, "--site-max-in-flight")
       assert.isFalse(yield* fileSystem.exists(stateDirectory))
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+})
+
+describe("xrio serve's refusals", () => {
+  it("name the key file as given, which xrio escapes as it writes it", () => {
+    assert.strictEqual(
+      printableLine(keyFileProblem({ path: "/state/\u200Bengine.key", reason: "denied" })),
+      "The key file /state/\\u200bengine.key cannot be used: denied"
+    )
+    assert.strictEqual(
+      printableLine(keyFileProblem({ path: "/state/\\u200bengine.key", reason: "denied" })),
+      "The key file /state/\\\\u200bengine.key cannot be used: denied"
+    )
+  })
+
+  it.effect("name an address off loopback so that it shows apart from the text of its escapes, on one line", () =>
+    Effect.gen(function*() {
+      const character = yield* xrio(["serve", ...noBrowser, "--host", "local\u200Bhost"])
+      const text = yield* xrio(["serve", ...noBrowser, "--host", "local\\u200bhost"])
+      assert.strictEqual(character.code, usageError)
+      assert.include(character.stderr, "--host local\\u200bhost is not")
+      assert.include(text.stderr, "--host local\\\\u200bhost is not")
+      const forged = yield* xrio([
+        "serve",
+        ...noBrowser,
+        "--host",
+        "0.0.0.0\nxrio: listening on http://127.0.0.1:4000/"
+      ])
+      assert.strictEqual(forged.stderr.trimEnd().split("\n").length, 1)
+    }))
 })

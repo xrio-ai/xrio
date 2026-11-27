@@ -7,12 +7,12 @@ import { NetAddress } from "effect/net"
 import { randomUUID } from "node:crypto"
 import { configFlag } from "./ConfigFile.ts"
 import { engineUnavailable, usageError } from "./ExitCode.ts"
-import { startProblem } from "./FetchCommand.ts"
+import { startOutput, startProblem } from "./FetchCommand.ts"
 import * as KeyFile from "./KeyFile.ts"
 import { failToStart, writeListening } from "./Output.ts"
 import * as Server from "./Server.ts"
 import {
-  engineOptions,
+  engineOptionsFor,
   type Reads,
   readSettings,
   settingsFlags,
@@ -47,7 +47,12 @@ const serveFlags = {
 type ServeInput = Command.Command.Config.Infer<typeof serveFlags>
 
 /** Ends `xrio serve` with `message`, as the Engine not starting. */
-const refuse = (message: string) => failToStart(message, randomUUID(), false, engineUnavailable)
+const refuse = (message: string, output: ReadonlyArray<string> = []) =>
+  failToStart(message, randomUUID(), false, engineUnavailable, output)
+
+/** Why the key file cannot be used, naming it; `failToStart` escapes it as it writes it. */
+export const keyFileProblem = (error: { readonly path: string; readonly reason: string }) =>
+  `The key file ${error.path} cannot be used: ${error.reason}`
 
 /**
  * Ends `xrio serve` with `message`, as a setting that cannot be used, with
@@ -70,7 +75,7 @@ const run = Effect.fn("xrio.serve")(function*(input: ServeInput, reads: Reads) {
   if (Option.isNone(settings.browser)) {
     return yield* refuseSetting("Name the browser to run: --browser, XRIO_BROWSER_PATH or browser in xrio.yaml")
   }
-  const base = engineOptions(settings, settings.browser.value)
+  const base = yield* engineOptionsFor(settings, settings.browser.value)
   // The command's Engine runs jobs, at the Engine's default concurrency: `xrio fetch` leaves them to it.
   const { concurrency: _leftToJobs, ...jobs } = base.jobs ?? {}
   const options: Engine.EngineOptions = { ...base, jobs }
@@ -92,7 +97,7 @@ const run = Effect.fn("xrio.serve")(function*(input: ServeInput, reads: Reads) {
         case "Exit":
           return Effect.fail(error)
         case "KeyFileUnavailable":
-          return refuse(`The key file ${error.path} cannot be used: ${error.reason}`)
+          return refuse(keyFileProblem(error))
         case "OffLoopback":
           return refuseSetting(offLoopback(error.host))
         case "ServeError":
@@ -100,7 +105,7 @@ const run = Effect.fn("xrio.serve")(function*(input: ServeInput, reads: Reads) {
         case "NetAddressError":
           return refuse(`The Engine's address cannot be written as a URL: ${error.message}`)
         default:
-          return refuse(startProblem(error, reads))
+          return refuse(startProblem(error, reads), startOutput(error))
       }
     })
   )

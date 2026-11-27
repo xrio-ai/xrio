@@ -4,8 +4,7 @@ import { Flag } from "effect/cli"
 import { homedir } from "node:os"
 import { isAbsolute } from "node:path"
 import { isNode, isScalar, parseDocument, Parser, visit } from "yaml"
-import { joinedAsWritten, userConfigFiles } from "./Folders.ts"
-import { printableLine } from "./Output.ts"
+import { joinedAsWritten, type RelativeHome, userConfigFiles } from "./Folders.ts"
 
 /**
  * A setting's key in `xrio.yaml`: a key of the file's own, such as
@@ -102,7 +101,7 @@ const readIfThere = Effect.fn("ConfigFile.readIfThere")(function*(path: string) 
         ? Effect.succeed(Option.none())
         : Effect.fail(
           new SettingProblem({
-            message: `The config file ${printableLine(path)} cannot be read: ${printableLine(error.message)}`
+            message: `The config file ${path} cannot be read: ${error.message}`
           })
         ))
   )
@@ -149,7 +148,7 @@ const matchingUserFile = Effect.fn("ConfigFile.matchingUserFile")(
 
 /** The file at `path` cannot be used, and `why`. */
 const unusable = (path: string, why: string) =>
-  new SettingProblem({ message: `The config file ${printableLine(path)} cannot be used: ${why}` })
+  new SettingProblem({ message: `The config file ${path} cannot be used: ${why}` })
 
 /** The line of `text` that holds its character at `offset`, counted from 1. */
 const lineAt = (text: string, offset: number) => text.slice(0, offset).split("\n").length
@@ -228,7 +227,7 @@ export const parse = Effect.fn("ConfigFile.parse")(
     }
     const values = new Map<string, unknown>()
     for (const [name, value] of Object.entries(contents)) {
-      if (!known.has(name)) return yield* unusable(path, `${printableLine(name)} is no setting of xrio's`)
+      if (!known.has(name)) return yield* unusable(path, `${name} is no setting of xrio's`)
       // A group with no value is refused here; a setting with none, by the setting that reads it.
       if (value === null && known.get(name) !== undefined) return yield* unusable(path, `${name} has no value`)
       const group = known.get(name)
@@ -238,7 +237,7 @@ export const parse = Effect.fn("ConfigFile.parse")(
       }
       if (!isMapping(value)) return yield* unusable(path, `${name} must be a mapping of its settings to their values`)
       for (const [member, memberValue] of Object.entries(value)) {
-        if (!group.has(member)) return yield* unusable(path, `${name}.${printableLine(member)} is no setting of xrio's`)
+        if (!group.has(member)) return yield* unusable(path, `${name}.${member} is no setting of xrio's`)
         values.set(keyText([name, member]), memberValue)
       }
     }
@@ -252,7 +251,10 @@ export const parse = Effect.fn("ConfigFile.parse")(
  * `place.workingDirectory`; or else the user's own, in the order
  * `userConfigFiles` gives for `place`'s system and home folder. The first
  * found is the only one read. Without any, settings are read from
- * elsewhere. Every key in it must be one of `keys`.
+ * elsewhere. Every key in it must be one of `keys`. A `HOME` that is not an
+ * absolute path, from which the user's own file would be made, is refused
+ * only when that file would be looked for: when neither `--config` nor
+ * `XRIO_CONFIG` names one and the working directory holds none.
  */
 export const load = Effect.fn("ConfigFile.load")(
   function*(
@@ -264,17 +266,23 @@ export const load = Effect.fn("ConfigFile.load")(
     const given = Option.isSome(flagged)
       ? Option.some({ path: flagged.value, by: "--config" })
       : Option.map(yield* Config.option(Config.String(configVariable)), (path) => ({ path, by: configVariable }))
-    const userFiles = yield* userConfigFiles(place.platform, place.home)
+    // A relative HOME is refused only where the user's own file would be looked for: after the working directory's.
+    const { ownFiles, refused } = Option.isSome(given)
+      ? { ownFiles: [], refused: Option.none<RelativeHome>() }
+      : yield* userConfigFiles(place.platform, place.home).pipe(
+        Effect.map((files) => ({ ownFiles: files, refused: Option.none<RelativeHome>() })),
+        Effect.catchTag("RelativeHome", (error) => Effect.succeed({ ownFiles: [], refused: Option.some(error) }))
+      )
     const inWorkingDirectory = joinedAsWritten(workingDirectory, fileName)
     const candidates = Option.isSome(given)
       ? [{ path: fromWorkingDirectory(workingDirectory, given.value.path), foundInWorkingDirectory: false }]
       : [
         // The user's own file is still theirs when xrio runs in its folder, through a link too, and read by its own path.
-        Option.match(yield* matchingUserFile(inWorkingDirectory, userFiles), {
+        Option.match(yield* matchingUserFile(inWorkingDirectory, ownFiles), {
           onNone: () => ({ path: inWorkingDirectory, foundInWorkingDirectory: true }),
           onSome: (path) => ({ path, foundInWorkingDirectory: false })
         }),
-        ...userFiles.map((path) => ({ path, foundInWorkingDirectory: false }))
+        ...ownFiles.map((path) => ({ path, foundInWorkingDirectory: false }))
       ]
     for (const { foundInWorkingDirectory, path } of candidates) {
       const text = yield* readIfThere(path)
@@ -288,7 +296,14 @@ export const load = Effect.fn("ConfigFile.load")(
     }
     if (Option.isSome(given)) {
       return yield* new SettingProblem({
-        message: `No config file at ${printableLine(given.value.path)}, which ${given.value.by} names`
+        message: `No config file at ${given.value.path}, which ${given.value.by} names`
+      })
+    }
+    if (Option.isSome(refused)) {
+      return yield* new SettingProblem({
+        message: `The user's own config file cannot be found: ${
+          refused.value.advice("name a config file with --config or XRIO_CONFIG")
+        }`
       })
     }
     return ConfigFile.of(Option.none())

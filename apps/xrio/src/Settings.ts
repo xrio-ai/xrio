@@ -19,6 +19,7 @@ import {
 import {
   Config,
   Effect,
+  FileSystem,
   type JsonSchema,
   type Layer,
   Option,
@@ -29,10 +30,15 @@ import {
   Struct
 } from "effect"
 import { type Command, Flag } from "effect/cli"
-import { dirname, isAbsolute, sep } from "node:path"
+import { delimiter, dirname, isAbsolute, sep } from "node:path"
 import { ConfigFile, type Key, keyText, load, Place, SettingProblem } from "./ConfigFile.ts"
-import { defaultLocationDatabase, defaultStateDirectory, joinedAsWritten } from "./Folders.ts"
-import { printableLine } from "./Output.ts"
+import {
+  defaultLocationDatabase,
+  defaultStateDirectory,
+  inHome,
+  joinedAsWritten,
+  type RelativeHome
+} from "./Folders.ts"
 
 /**
  * Where a setting's value came from, in the order `xrio` looks: its flag, its
@@ -133,7 +139,7 @@ export const sourceName = (names: SettingNames, source: Source): string => {
 export const describeSource = (names: SettingNames, source: Source): string => {
   switch (source._tag) {
     case "File":
-      return `${keyText(names.key)} in ${printableLine(source.path)}`
+      return `${keyText(names.key)} in ${source.path}`
     case "Default":
       return "the default"
     default:
@@ -159,12 +165,12 @@ interface Described {
 
 /** A setting with a flag, whose value, once parsed, says how to read the setting. */
 interface Flagged<A> extends Described {
-  readonly flag: Flag.Flag<Effect.Effect<Read<A>, SettingProblem, ConfigFile>>
+  readonly flag: Flag.Flag<Effect.Effect<Read<A>, SettingProblem, ConfigFile | FileSystem.FileSystem>>
 }
 
 /** A setting with no flag, read from its variable or the file alone. */
 interface Unflagged<A> extends Described {
-  readonly read: Effect.Effect<Read<A>, SettingProblem, ConfigFile>
+  readonly read: Effect.Effect<Read<A>, SettingProblem, ConfigFile | FileSystem.FileSystem>
 }
 
 /** A setting's value fails a check of the Engine's beyond its schema, and why. */
@@ -188,6 +194,8 @@ interface Reading<A> {
   readonly names: SettingNames
   readonly schema: Schema.Codec<A, unknown>
   readonly check?: Check<A>
+  /** How a value of a path setting is made absolute where it is read from, or refused (`Anchor`). */
+  readonly anchor?: Anchor<A>
   readonly fromText?: FromText
   /**
    * Why a value already parsed, as the file or a repeated flag gives it,
@@ -218,8 +226,8 @@ type Written =
 const checked = <A>(
   reading: Reading<A>,
   written: Written
-): Effect.Effect<{ readonly value: A; readonly source: Source }, SettingProblem> => {
-  const { check, fromText, names, precheck, schema } = reading
+): Effect.Effect<{ readonly value: A; readonly source: Source }, SettingProblem, FileSystem.FileSystem> => {
+  const { anchor, check, fromText, names, precheck, schema } = reading
   const refuse = (why: string) =>
     new SettingProblem({ message: `${describeSource(names, written.source)} cannot be used: ${why}` })
   const problem = written._tag === "Parsed" ? precheck?.(written.value) : undefined
@@ -233,6 +241,12 @@ const checked = <A>(
     Effect.mapError((error) => refuse(error.message)),
     Effect.tap((found) =>
       check === undefined ? Effect.void : Effect.mapError(check(found), (error) => refuse(error.reason))
+    ),
+    Effect.flatMap((found) =>
+      anchor === undefined
+        ? Effect.succeed(found)
+        : Effect.flatMap(readFromOf(written.source), (from) =>
+          Effect.mapError(anchor(found, from), (error) => refuse(error.reason)))
     ),
     Effect.map((found) => ({ value: found, source: written.source }))
   )
@@ -287,7 +301,11 @@ const fromVariable = (names: SettingNames) =>
 const given = <A>(
   reading: Reading<A>,
   fromFlag: Option.Option<Written>
-): Effect.Effect<Option.Option<{ readonly value: A; readonly source: Source }>, SettingProblem, ConfigFile> =>
+): Effect.Effect<
+  Option.Option<{ readonly value: A; readonly source: Source }>,
+  SettingProblem,
+  ConfigFile | FileSystem.FileSystem
+> =>
   Effect.gen(function*() {
     const each = (written: Option.Option<Written>) =>
       Effect.transposeOption(Option.map(written, (found) => checked(reading, found)))
@@ -316,14 +334,8 @@ interface FlaggedDefinition<A> {
   /** What the setting is for, without the variable or the key, which every flag's description adds. */
   readonly description: string
   readonly jsonSchema?: JsonSchema.JsonSchema
-  /**
-   * The value made absolute against `base`, the folder its source is read
-   * from: the config file's own folder for the file, the working directory
-   * for a flag or a variable. A path setting's (`anchoredPath`, or for a
-   * program `anchoredCommand`), so that the Engine is given an absolute
-   * path, the one meant wherever `xrio` runs.
-   */
-  readonly anchor?: (value: A, base: string) => A
+  /** How a value is made absolute where it is read from, or refused: a path setting's (`Anchor`). */
+  readonly anchor?: Anchor<A>
 }
 
 /**
@@ -342,20 +354,16 @@ const flagged = <A, B>(
     secret: false,
     kind: definition.kind
   }
-  const reading: Reading<A> = { names, schema: definition.schema }
+  const reading: Reading<A> = {
+    names,
+    schema: definition.schema,
+    ...(definition.anchor === undefined ? {} : { anchor: definition.anchor })
+  }
   const read = (flag: Option.Option<string>) =>
     given(reading, Option.map(flag, (text): Written => ({ _tag: "Text", text, source: { _tag: "Flag" } }))).pipe(
       Effect.flatMap(Option.match({
         onNone: () => Effect.map(fallback, (found): Read<B> => ({ names, value: found, source: { _tag: "Default" } })),
-        onSome: (found) =>
-          Effect.map(
-            baseOf(found.source),
-            (base): Read<B> => ({
-              names,
-              value: value(definition.anchor === undefined ? found.value : definition.anchor(found.value, base)),
-              source: found.source
-            })
-          )
+        onSome: (found) => Effect.succeed<Read<B>>({ names, value: value(found.value), source: found.source })
       }))
     )
   return {
@@ -375,39 +383,99 @@ const flagged = <A, B>(
 }
 
 /**
- * The folder a value from `source` is read from: the config file's own, for
- * a path written in it, so that the file means the same wherever `xrio`
- * runs; and the working directory for a flag or a variable, as a shell reads
- * a path it is given.
+ * Where a value from one source is read from: `base`, the config file's own
+ * folder for a path written in it, so that the file means the same wherever
+ * `xrio` runs, and the working directory for a flag or a variable, as a shell
+ * reads a path it is given; and whether it is the file's, whose leading `~/`
+ * is the home folder.
  */
-const baseOf = (source: Source) =>
-  source._tag === "File"
-    ? Effect.succeed(dirname(source.path))
-    : Effect.gen(function*() {
-      return (yield* Place).workingDirectory
-    })
+interface ReadFrom {
+  readonly base: string
+  readonly inFile: boolean
+}
+
+const readFromOf = (source: Source) =>
+  Effect.gen(function*(): Effect.fn.Return<ReadFrom> {
+    return source._tag === "File"
+      ? { base: dirname(source.path), inFile: true }
+      : { base: (yield* Place).workingDirectory, inFile: false }
+  })
 
 /**
- * `path` made absolute against `base`: an absolute one as it is, and a
- * relative one joined to `base` as written, not normalized
- * (`joinedAsWritten`), as the system would read it from there.
+ * A path setting's value made absolute where it was read from (`ReadFrom`),
+ * so that the Engine is given the path meant wherever `xrio` runs, or why it
+ * cannot be. Run for each source that gives the setting, whether or not
+ * another wins, as every check is.
  */
-const anchoredPath = (path: string, base: string): string => isAbsolute(path) ? path : joinedAsWritten(base, path)
+type Anchor<A> = (value: A, from: ReadFrom) => Effect.Effect<A, CheckFailed, FileSystem.FileSystem>
 
 /**
- * A program to run, `command`, made absolute against `base` as a path is
- * (`anchoredPath`) when it names a file, with a `/` or the system's own
- * separator; a name alone, such as `chrome`, is left as it is, to be looked
- * up in `PATH`, as a shell does.
+ * `path` made absolute where it is read from (`ReadFrom`): an absolute one
+ * as it is, and a relative one joined to `base` as written, not normalized
+ * (`joinedAsWritten`), as the system would read it from there. In the file,
+ * a leading `~/`, or `~` alone, is the home folder, as a shell reads it,
+ * since a folder named `~` beside the file is never what was meant; in a
+ * flag or a variable it is left as it is, as a shell has read it already
+ * where it would. `~` before a user's name is refused, rather than looked up
+ * among the system's users, and so is `~` when `HOME` is not an absolute
+ * path (`inHome`).
  */
-const anchoredCommand = (command: string, base: string): string =>
+const anchoredPath = Effect.fn("Settings.anchoredPath")(function*(path: string, from: ReadFrom) {
+  if (from.inFile && path.startsWith("~")) {
+    if (path !== "~" && !path.startsWith("~/")) {
+      return yield* new CheckFailed({
+        reason: "a path that starts with ~ and a user's name is not read: write the folder's absolute path, or ~/ "
+          + "for your own home folder"
+      })
+    }
+    const { home } = yield* Place
+    return yield* inHome(home, path === "~" ? [] : [path.slice(2)], Option.none()).pipe(
+      Effect.mapError((error) => new CheckFailed({ reason: `it starts with ~, and ${error.reason}` }))
+    )
+  }
+  return isAbsolute(path) ? path : joinedAsWritten(from.base, path)
+})
+
+/**
+ * A program to run, `command`, made absolute as a path is (`anchoredPath`)
+ * when it names a file, with a `/` or the system's own separator, or starts
+ * with `~` in the file; a name alone, such as `chrome`, is left as it is,
+ * for its launch to look up in `PATH` (`browserFoundAt`).
+ */
+const anchoredCommand = (command: string, from: ReadFrom) =>
   // `sep` is `/` except on Windows, where `xrio` does not run yet, so no test reaches `includes(sep)` where it differs.
-  command.includes("/") || command.includes(sep) ? anchoredPath(command, base) : command
+  command.includes("/") || command.includes(sep) || (from.inFile && command.startsWith("~"))
+    ? anchoredPath(command, from)
+    : Effect.succeed(command)
+
+/**
+ * For a browser named alone, `command`, the file of that name in the first
+ * folder of `path`, the `PATH` its launch is given, that holds one, made
+ * absolute against the working directory (`Place`), for the cache to key its
+ * results by (`Engine.EngineOptions.browserFoundAt`); none for a browser
+ * given by a path, or a name no folder holds, or without `PATH`. Only
+ * whether a file is there is asked, not whether the launch would run it.
+ */
+const browserFoundAt = Effect.fn("Settings.browserFoundAt")(function*(command: string, path: string | undefined) {
+  if (command.includes("/") || command.includes(sep)) return Option.none<string>()
+  const { workingDirectory } = yield* Place
+  const fileSystem = yield* FileSystem.FileSystem
+  for (const folder of path?.split(delimiter) ?? []) {
+    const absolute = folder === ""
+      ? workingDirectory
+      : isAbsolute(folder)
+      ? folder
+      : joinedAsWritten(workingDirectory, folder)
+    const file = joinedAsWritten(absolute, command)
+    const info = yield* fileSystem.stat(file).pipe(Effect.option)
+    if (Option.isSome(info) && info.value.type === "File") return Option.some(file)
+  }
+  return Option.none<string>()
+})
 
 /** The clause of each path setting's description that says how a relative path is read (`anchoredPath`). */
-const relativePathClause =
-  "; a relative path is read from the config file's folder, or for a flag or a variable from the "
-  + "working directory"
+const relativePathClause = "; a relative path is read from the config file's folder, or for a flag or a variable from "
+  + "the working directory, and in the file a leading ~/ is the home folder"
 
 /** A setting with a flag that the Engine, or nothing, gives a value to when no flag, variable or file does. */
 const optional = <A>(definition: FlaggedDefinition<A>): Flagged<Option.Option<A>> =>
@@ -435,16 +503,28 @@ const engineDefault = <A>(schema: Schema.Codec<A, unknown>, value: unknown, what
 const defaultsOf = <A>(group: Schema.Codec<A, unknown>, what: string) => engineDefault(group, {}, what)
 
 /**
- * A default that `xrio` reads from the environment with `config`, given the
+ * A default that `xrio` makes from the environment with `folder`, given the
  * system and the home folder it runs with (`Place`), such as one of the
- * system's folders.
+ * system's folders. One that would be made from a relative `HOME` is
+ * refused, naming the variable and where else the setting is given,
+ * `instead`, rather than read from the working directory.
  */
-const fromConfig = (config: (platform: NodeJS.Platform, home: string) => Config.Config<string>, what: string) =>
+const fromFolders = (
+  folder: (platform: NodeJS.Platform, home: string) => Effect.Effect<string, RelativeHome | Config.ConfigError>,
+  what: string,
+  instead: string
+) =>
   Effect.gen(function*() {
     const { home, platform } = yield* Place
-    return yield* config(platform, home)
+    return yield* folder(platform, home)
   }).pipe(
-    Effect.mapError((error) => new SettingProblem({ message: `The default ${what} cannot be found: ${error.message}` }))
+    Effect.mapError((error) =>
+      new SettingProblem({
+        message: error._tag === "RelativeHome"
+          ? `The default ${what} cannot be made: ${error.advice(`name the ${what} with ${instead}`)}`
+          : `The default ${what} cannot be found: ${error.message}`
+      })
+    )
   )
 
 // What a URL setting's JSON Schema checks: its scheme, and no user name or
@@ -512,31 +592,46 @@ const flaggedSettings = {
       + "looked up in PATH"
       + relativePathClause
   }),
-  locationDatabase: withDefault({
-    key: ["locationDatabase"],
-    flag: "location-database",
-    kind: "state",
-    variable: "XRIO_LOCATION_DATABASE",
-    metavar: "string",
-    schema: Path,
-    anchor: anchoredPath,
-    description: "The location database, a MaxMind DB file: by default xrio/dbip-city-lite.mmdb in ~/Library/Caches "
-      + "on macOS and in XDG_CACHE_HOME or ~/.cache on Linux, where "
-      + "packages/engine/tools/fetch-location-database.sh saves it"
-      + relativePathClause
-  }, fromConfig(defaultLocationDatabase, "location database")),
-  stateDirectory: withDefault({
-    key: ["stateDirectory"],
-    flag: "state-directory",
-    kind: "state",
-    variable: "XRIO_STATE_DIRECTORY",
-    metavar: "string",
-    schema: Path,
-    anchor: anchoredPath,
-    description: "Where the Engine keeps its state, such as Playbooks, cached pages and jobs, private to this user: by "
-      + "default xrio in ~/Library/Application Support on macOS and in XDG_DATA_HOME or ~/.local/share on Linux"
-      + relativePathClause
-  }, fromConfig(defaultStateDirectory, "state directory")),
+  locationDatabase: withDefault(
+    {
+      key: ["locationDatabase"],
+      flag: "location-database",
+      kind: "state",
+      variable: "XRIO_LOCATION_DATABASE",
+      metavar: "string",
+      schema: Path,
+      anchor: anchoredPath,
+      description: "The location database, a MaxMind DB file: by default xrio/dbip-city-lite.mmdb in ~/Library/Caches "
+        + "on macOS and in XDG_CACHE_HOME or ~/.cache on Linux, where "
+        + "packages/engine/tools/fetch-location-database.sh saves it"
+        + relativePathClause
+    },
+    fromFolders(
+      defaultLocationDatabase,
+      "location database",
+      "--location-database, XRIO_LOCATION_DATABASE or locationDatabase in xrio.yaml"
+    )
+  ),
+  stateDirectory: withDefault(
+    {
+      key: ["stateDirectory"],
+      flag: "state-directory",
+      kind: "state",
+      variable: "XRIO_STATE_DIRECTORY",
+      metavar: "string",
+      schema: Path,
+      anchor: anchoredPath,
+      description:
+        "Where the Engine keeps its state, such as Playbooks, cached pages and jobs, private to this user: by "
+        + "default xrio in ~/Library/Application Support on macOS and in XDG_DATA_HOME or ~/.local/share on Linux"
+        + relativePathClause
+    },
+    fromFolders(
+      defaultStateDirectory,
+      "state directory",
+      "--state-directory, XRIO_STATE_DIRECTORY or stateDirectory in xrio.yaml"
+    )
+  ),
   maxAge: withDefault({
     key: ["maxAge"],
     flag: "max-age",
@@ -915,7 +1010,7 @@ const referenced = (
     const reference = yield* Schema.decodeUnknownEffect(Reference)(written.value).pipe(
       Effect.mapError(() =>
         new SettingProblem({
-          message: `${key} in ${printableLine(path)} must name the environment variable that holds ${what}, `
+          message: `${key} in ${path} must name the environment variable that holds ${what}, `
             + `as \${${example}}: the file holds no secret`
         })
       )
@@ -923,7 +1018,7 @@ const referenced = (
     const variable = reference.slice(2, -1)
     if (shownVariables().has(variable)) {
       return yield* new SettingProblem({
-        message: `${key} in ${printableLine(path)} names ${variable}, a variable xrio reads for another setting `
+        message: `${key} in ${path} names ${variable}, a variable xrio reads for another setting `
           + "or a default it shows: name one of its own"
       })
     }
@@ -931,28 +1026,28 @@ const referenced = (
     // XRIO_HOST, whose value xrio may print.
     if (/^XRIO_/i.test(variable)) {
       return yield* new SettingProblem({
-        message: `${key} in ${printableLine(path)} names ${variable}, one of xrio's own variables: name one that `
+        message: `${key} in ${path} names ${variable}, one of xrio's own variables: name one that `
           + "is not xrio's"
       })
     }
     // The browser is given a few of the Engine's variables, which a page that took a renderer could read.
     if (Object.keys(Browser.environmentFrom({ [variable]: "" })).length > 0) {
       return yield* new SettingProblem({
-        message: `${key} in ${printableLine(path)} names ${variable}, a variable the browser is given: `
+        message: `${key} in ${path} names ${variable}, a variable the browser is given: `
           + "name one of its own"
       })
     }
     // OpenTelemetry's own variables are left unread.
     if (/^OTEL_/i.test(variable)) {
       return yield* new SettingProblem({
-        message: `${key} in ${printableLine(path)} names ${variable}, one of OpenTelemetry's own, which xrio `
+        message: `${key} in ${path} names ${variable}, one of OpenTelemetry's own, which xrio `
           + "leaves unread: name one of its own"
       })
     }
     const value = yield* secret(variable)
     if (Option.isNone(value)) {
       return yield* new SettingProblem({
-        message: `${key} in ${printableLine(path)} names ${variable}, which is unset or empty`
+        message: `${key} in ${path} names ${variable}, which is unset or empty`
       })
     }
     return { value: value.value, source: written.source }
@@ -1404,4 +1499,21 @@ export const engineOptions = (settings: Settings, executablePath: string): Engin
     maxSiteWaitMs: settings.jobMaxSiteWaitMs,
     maxStoredBytes: settings.jobMaxStoredBytes
   }
+})
+
+/**
+ * The Engine's options for the browser at `executablePath`, as
+ * `engineOptions` gives them, and, for a browser named alone, the file its
+ * launch's `PATH` holds of that name (`browserFoundAt`), which the cache keys
+ * its results by in the name's place, so that two `PATH`s that find two
+ * programs share none. Every command that runs the Engine builds its options
+ * here, so that none leaves the lookup out.
+ */
+export const engineOptionsFor = Effect.fn("Settings.engineOptionsFor")(function*(
+  settings: Settings,
+  executablePath: string
+) {
+  const options = engineOptions(settings, executablePath)
+  const found = yield* browserFoundAt(executablePath, options.browser.environment["PATH"])
+  return Option.isSome(found) ? { ...options, browserFoundAt: found.value } : options
 })

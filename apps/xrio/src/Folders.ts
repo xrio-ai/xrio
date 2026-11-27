@@ -1,32 +1,67 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { Config, Option } from "effect"
+import { Config, Effect, Option, Schema } from "effect"
 import { isAbsolute, join, sep } from "node:path"
 
 /**
  * `base` and `parts` joined as written, not normalized, as the system reads a
  * path, so that `..` after a symbolic link in `base`, as in a variable the
  * user set, goes up from where the link leads; and with no second separator
- * after one `base` ends with, as at the root. An empty `base` gives a path
- * from the root, as a shell reads `~/` with an empty `HOME`.
+ * after one `base` ends with, as at the root.
  */
 export const joinedAsWritten = (base: string, ...parts: ReadonlyArray<string>): string =>
-  [base.endsWith(sep) ? base.slice(0, -1) : base, ...parts].join(sep)
+  // With no part to join, `base` as it is, so that the root stays `/`.
+  parts.length === 0 ? base : [base.endsWith(sep) ? base.slice(0, -1) : base, ...parts].join(sep)
+
+/**
+ * A folder would be made from `HOME`, which is not an absolute path, so that
+ * it would move with the working directory: `variable` names the XDG Base
+ * Directory Specification's variable that, set to an absolute path, would
+ * have been used instead, on a system that reads it.
+ */
+export class RelativeHome extends Schema.TaggedError<RelativeHome>()("RelativeHome", {
+  variable: Schema.Option(Schema.String)
+}) {
+  /** Why, in words, for a message that says what could not be made from it. */
+  get reason(): string {
+    return Option.match(this.variable, {
+      onNone: () => "HOME is not an absolute path",
+      onSome: (variable) => `HOME is not an absolute path, and ${variable} is unset, empty or relative`
+    })
+  }
+
+  /** Why, and what to do instead: set `HOME` to an absolute path, or `otherwise`, such as naming the setting. */
+  advice(otherwise: string): string {
+    return `${this.reason}. Set HOME to an absolute path, or ${otherwise}`
+  }
+}
+
+/**
+ * `parts` in the home folder, `home`, joined as written; refused when `home`
+ * is not an absolute path, as an empty or relative `HOME` is, rather than
+ * read from the working directory. `variable` is the XDG variable that would
+ * have been used instead, if any.
+ */
+export const inHome = (
+  home: string,
+  parts: ReadonlyArray<string>,
+  variable: Option.Option<string>
+): Effect.Effect<string, RelativeHome> =>
+  isAbsolute(home) ? Effect.succeed(joinedAsWritten(home, ...parts)) : Effect.fail(new RelativeHome({ variable }))
 
 /**
  * The directory the XDG Base Directory Specification's variable
  * `where.variable` names, or `where.fallback` in the home folder, `home`,
  * when it is unset, empty or relative, which the specification says to
- * ignore.
+ * ignore; refused when that would be made from a relative `home`.
  */
 const xdgFolder = (
   where: { readonly variable: string; readonly fallback: string },
   home: string
-): Config.Config<string> =>
-  Config.option(Config.String(where.variable)).pipe(
-    Config.map((value) =>
-      Option.getOrElse(Option.filter(value, isAbsolute), () => joinedAsWritten(home, where.fallback))
-    )
-  )
+): Effect.Effect<string, RelativeHome | Config.ConfigError> =>
+  Effect.gen(function*() {
+    const value = Option.filter(yield* Config.option(Config.String(where.variable)), isAbsolute)
+    return Option.isSome(value) ? value.value : yield* inHome(home, [where.fallback], Option.some(where.variable))
+  })
 
 /**
  * A per-user folder of the kind each system gives applications, for a user
@@ -40,8 +75,8 @@ const userFolder = (
   platform: NodeJS.Platform,
   home: string,
   where: { readonly macOS: string; readonly variable: string; readonly fallback: string }
-): Config.Config<string> =>
-  platform === "darwin" ? Config.succeed(joinedAsWritten(home, "Library", where.macOS)) : xdgFolder(where, home)
+): Effect.Effect<string, RelativeHome | Config.ConfigError> =>
+  platform === "darwin" ? inHome(home, ["Library", where.macOS], Option.none()) : xdgFolder(where, home)
 
 /**
  * Where the location database is by default, in the system's folder for an
@@ -50,11 +85,15 @@ const userFolder = (
  * macOS; on Linux, and on any other system until it has its own, in
  * `XDG_CACHE_HOME`, or in `~/.cache` when that is unset, empty or relative.
  * Joined as written (`joinedAsWritten`), as the system reads one file by its
- * path and as the script saves it.
+ * path and as the script saves it. Refused when it would be made from a
+ * relative `home` (`RelativeHome`).
  */
-export const defaultLocationDatabase = (platform: NodeJS.Platform, home: string): Config.Config<string> =>
+export const defaultLocationDatabase = (
+  platform: NodeJS.Platform,
+  home: string
+): Effect.Effect<string, RelativeHome | Config.ConfigError> =>
   userFolder(platform, home, { macOS: "Caches", variable: "XDG_CACHE_HOME", fallback: ".cache" }).pipe(
-    Config.map((cache) => joinedAsWritten(cache, "xrio", "dbip-city-lite.mmdb"))
+    Effect.map((cache) => joinedAsWritten(cache, "xrio", "dbip-city-lite.mmdb"))
   )
 
 /**
@@ -65,11 +104,15 @@ export const defaultLocationDatabase = (platform: NodeJS.Platform, home: string)
  * relative. Joined with the platform's join, which normalizes, as the Engine
  * joins the database, its log and the cache inside it: a `..` in the
  * variable is read by its text, so that the Engine opens the files of the
- * folder it made.
+ * folder it made. Refused when it would be made from a relative `home`
+ * (`RelativeHome`).
  */
-export const defaultStateDirectory = (platform: NodeJS.Platform, home: string): Config.Config<string> =>
+export const defaultStateDirectory = (
+  platform: NodeJS.Platform,
+  home: string
+): Effect.Effect<string, RelativeHome | Config.ConfigError> =>
   userFolder(platform, home, { macOS: "Application Support", variable: "XDG_DATA_HOME", fallback: `.local${sep}share` })
-    .pipe(Config.map((data) => join(data, "xrio")))
+    .pipe(Effect.map((data) => join(data, "xrio")))
 
 /**
  * Where the user's own config file may be, in the order it is looked for in,
@@ -80,13 +123,17 @@ export const defaultStateDirectory = (platform: NodeJS.Platform, home: string): 
  * Directory Specification's `XDG_CONFIG_HOME` names, or in `~/.config` when
  * that is unset, empty or relative. Never in the default state directory, so
  * that removing the Engine's state to start over keeps the user's settings.
+ * Refused when one would be made from a relative `home` (`RelativeHome`).
  */
-export const userConfigFiles = (platform: NodeJS.Platform, home: string): Config.Config<ReadonlyArray<string>> =>
+export const userConfigFiles = (
+  platform: NodeJS.Platform,
+  home: string
+): Effect.Effect<ReadonlyArray<string>, RelativeHome | Config.ConfigError> =>
   platform === "darwin"
-    ? Config.succeed([
-      joinedAsWritten(home, ".config", "xrio", "xrio.yaml"),
-      joinedAsWritten(home, "Library", "Preferences", "xrio", "xrio.yaml")
+    ? Effect.all([
+      inHome(home, [".config", "xrio", "xrio.yaml"], Option.none()),
+      inHome(home, ["Library", "Preferences", "xrio", "xrio.yaml"], Option.none())
     ])
     : xdgFolder({ variable: "XDG_CONFIG_HOME", fallback: ".config" }, home).pipe(
-      Config.map((settings) => [joinedAsWritten(settings, "xrio", "xrio.yaml")])
+      Effect.map((settings) => [joinedAsWritten(settings, "xrio", "xrio.yaml")])
     )

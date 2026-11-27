@@ -418,11 +418,166 @@ describe("xrio's settings", () => {
       assert.isTrue(ran.stderr.startsWith(`xrio: The Engine's state cannot be kept at ${folder}/state: `), ran.stderr)
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
-  it.effect("reads a relative path in a flag or a variable from the working directory, and a browser's name in PATH", () =>
+  it.effect("reads a leading ~/ in the config file's paths as the home folder, and refuses ~ before a user's name", () =>
+    Effect.gen(function*() {
+      // A bare ~ is YAML's null, which has no value, so the home folder alone is written in quotes.
+      const file = yield* configFile("stateDirectory: ~/state\nlocationDatabase: \"~\"\nbrowser: ~/bin/chrome\n")
+      const env = { XRIO_STATE_DIRECTORY: undefined, XRIO_LOCATION_DATABASE: undefined, XRIO_BROWSER_PATH: undefined }
+      const place = { workingDirectory: "/work/here", platform: "linux", home: "/home/someone" } as const
+      // The root as the home folder stays the root.
+      const root = yield* xrio(["config", "show", "--config", file], { env, place: { ...place, home: "/" } })
+      assert.strictEqual(JSON.parse(shownRow(root.stdout, "locationDatabase").value ?? ""), "/")
+      const shown = yield* xrio(["config", "show", "--config", file], { env, place })
+      assert.strictEqual(shown.code, 0, shown.stderr)
+      assert.deepStrictEqual(
+        ["stateDirectory", "locationDatabase", "browser"].map((key) =>
+          JSON.parse(shownRow(shown.stdout, key).value ?? "")
+        ),
+        ["/home/someone/state", "/home/someone", "/home/someone/bin/chrome"]
+      )
+      // In a flag, the shell has read ~ already, so one left is a folder's name.
+      const flagged = yield* xrio(["config", "show", "--state-directory", "~/state"], { env, place })
+      assert.strictEqual(JSON.parse(shownRow(flagged.stdout, "stateDirectory").value ?? ""), "/work/here/~/state")
+      for (
+        const [text, key, flag] of [
+          ["stateDirectory: ~other/state\n", "stateDirectory", "--state-directory"],
+          ["browser: ~other\n", "browser", "--browser"]
+        ] as const
+      ) {
+        // Refused though a flag gives the setting, as every value is checked where it is written.
+        const refused = yield* xrio(["config", "show", "--config", yield* configFile(text), flag, "/srv/given"], {
+          env,
+          place
+        })
+        assert.strictEqual(refused.code, usageError, text)
+        assert.include(refused.stderr, `${key} in `, text)
+        assert.include(refused.stderr, "a path that starts with ~ and a user's name is not read", text)
+        assert.notInclude(refused.stderr, "other", text)
+      }
+    }).pipe(Effect.scoped))
+
+  it.effect("shows a format character as an escape, in config show and in a refusal, so that no path reads as another", () =>
+    Effect.gen(function*() {
+      // A right-to-left override, a zero-width space, a byte order mark, a soft hyphen and a language tag.
+      const browser = "/opt/\u202Eexe.chrome\u200B\uFEFF\u00AD\u{E0001}"
+      const shown = yield* xrio(["config", "show", "--browser", browser])
+      assert.strictEqual(shown.code, 0, shown.stderr)
+      const value = shownRow(shown.stdout, "browser").value ?? ""
+      assert.strictEqual(value, "\"/opt/\\u202eexe.chrome\\u200b\\ufeff\\u00ad\\udb40\\udc01\"")
+      assert.strictEqual(JSON.parse(value), browser)
+      const refused = yield* xrio(["config", "show", "--config", "/nonexistent/\u202Elmay.yaml"])
+      assert.strictEqual(refused.code, usageError)
+      assert.include(refused.stderr, "No config file at /nonexistent/\\u202elmay.yaml, which --config names")
+      assert.notInclude(refused.stdout + refused.stderr + shown.stdout, "\u202E")
+      // The text of an escape is told apart from the character, its backslash doubled.
+      const written = yield* xrio(["config", "show", "--config", "/nonexistent/\\u202elmay.yaml"])
+      assert.include(written.stderr, "No config file at /nonexistent/\\\\u202elmay.yaml, which --config names")
+      // A refusal as the Engine starts too, with --json as well.
+      const fileSystem = yield* FileSystem.FileSystem
+      const state = `${yield* fileSystem.makeTempDirectoryScoped()}/\u200Bstate`
+      yield* fileSystem.writeFileString(state, "")
+      for (const json of [[], ["--json"]]) {
+        const started = yield* xrio([
+          "fetch",
+          "https://example.com/",
+          ...noBrowser,
+          "--state-directory",
+          state,
+          ...json
+        ])
+        assert.strictEqual(started.code, engineUnavailable, started.stderr)
+        assert.include(started.stdout + started.stderr, "\\u200bstate")
+        assert.notInclude(started.stdout + started.stderr, "\u200B")
+      }
+      // There too, the text of an escape shows apart from the character.
+      const textual = `${dirname(state)}/\\u200bstate`
+      yield* fileSystem.writeFileString(textual, "")
+      const apart = yield* xrio(["fetch", "https://example.com/", ...noBrowser, "--state-directory", textual])
+      assert.include(apart.stderr, "\\\\u200bstate")
+      // And in a refused --action, which xrio builds itself.
+      const action = yield* xrio(["fetch", "https://example.com/", ...noBrowser, "--action", "bad\u200Bvalue"])
+      const actionText = yield* xrio(["fetch", "https://example.com/", ...noBrowser, "--action", "bad\\u200bvalue"])
+      assert.include(action.stderr, "--action bad\\u200bvalue is not JSON")
+      assert.include(actionText.stderr, "--action bad\\\\u200bvalue is not JSON")
+      // And in what the command line's parser says of an argument.
+      const parsed = yield* xrio(["serve", "--port", "12\u200B"])
+      assert.strictEqual(parsed.code, usageError)
+      assert.include(parsed.stderr, "\"12\\u200b\"")
+      assert.notInclude(parsed.stderr, "\u200B")
+      // And where the command line asks for shell completions.
+      for (const args of [["--completions", "bash\u200B"], ["--completions=bash\u200B"]]) {
+        const completions = yield* xrio(args)
+        assert.notInclude(completions.stdout + completions.stderr, "\u200B", args.join(" "))
+      }
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("writes a config file's key on one line, though it holds what reads as a refused field's line", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const folder = yield* fileSystem.makeTempDirectoryScoped()
+      yield* fileSystem.writeFileString(
+        `${folder}/xrio.yaml`,
+        "\"x\\n  at [\\\"y\\\"]\\nxrio: listening on http://127.0.0.1:4000/\": 1\n"
+      )
+      const place = { workingDirectory: folder, platform: "linux", home: folder } as const
+      const ran = yield* xrio(["config", "show"], { env: { XRIO_CONFIG: undefined }, place })
+      assert.strictEqual(ran.code, usageError)
+      assert.strictEqual(ran.stderr.trimEnd().split("\n").length, 1, ran.stderr)
+      assert.include(ran.stderr, "x\\u000a  at [\"y\"]\\u000axrio: listening")
+      const host = yield* xrio(["serve", ...noBrowser, "--host", "0.0.0.0\n  at [x]\nxrio: listening"])
+      assert.strictEqual(host.stderr.trimEnd().split("\n").length, 1, host.stderr)
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("writes a refused request's field on a line of its own, as the contract puts it", () =>
+    Effect.gen(function*() {
+      const ran = yield* xrio(["fetch", "https://example.com/", ...noBrowser, "--country", "usa"])
+      assert.strictEqual(ran.code, usageError, ran.stderr)
+      const lines = ran.stderr.trimEnd().split("\n")
+      assert.strictEqual(lines.at(-1), "  at [\"country\"]", ran.stderr)
+    }))
+
+  it.effect("refuses a default or the user's own file made from a relative HOME, naming it", () =>
+    Effect.gen(function*() {
+      const place = { workingDirectory: "/work/here", platform: "linux", home: "relative-home" } as const
+      const unset = { XDG_DATA_HOME: undefined, XDG_CACHE_HOME: undefined, XDG_CONFIG_HOME: undefined }
+      const state = yield* xrio(["config", "show", "--location-database", "/srv/db.mmdb"], {
+        env: { ...unset, XRIO_STATE_DIRECTORY: undefined },
+        place
+      })
+      assert.strictEqual(state.code, usageError)
+      assert.include(
+        state.stderr,
+        "The default state directory cannot be made: HOME is not an absolute path, and XDG_DATA_HOME is unset, empty "
+          + "or relative. Set HOME to an absolute path, or name the state directory with --state-directory, "
+          + "XRIO_STATE_DIRECTORY or stateDirectory in xrio.yaml"
+      )
+      const file = yield* xrio(["config", "show"], { env: { ...unset, XRIO_CONFIG: undefined }, place })
+      assert.strictEqual(file.code, usageError)
+      assert.include(
+        file.stderr,
+        "The user's own config file cannot be found: HOME is not an absolute path, and XDG_CONFIG_HOME is unset, "
+          + "empty or relative. Set HOME to an absolute path, or name a config file with --config or XRIO_CONFIG"
+      )
+      // Named elsewhere, nothing is made from HOME, and it is not refused.
+      const named = yield* xrio(["config", "show", "--location-database", "/srv/db.mmdb"], { env: unset, place })
+      assert.strictEqual(named.code, 0, named.stderr)
+      // The working directory's file is read before the user's own would be looked for.
+      const fileSystem = yield* FileSystem.FileSystem
+      const folder = yield* fileSystem.makeTempDirectoryScoped()
+      yield* fileSystem.writeFileString(`${folder}/xrio.yaml`, "pricePerGigabyte: 4.5\n")
+      const local = yield* xrio(["config", "show", "--location-database", "/srv/db.mmdb"], {
+        env: { ...unset, XRIO_CONFIG: undefined },
+        place: { ...place, workingDirectory: folder }
+      })
+      assert.strictEqual(local.code, 0, local.stderr)
+      assert.deepStrictEqual(shownRow(local.stdout, "pricePerGigabyte"), { source: "file", value: "4.5" })
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("reads a relative path in a flag or a variable from the working directory, and shows a browser's name as given", () =>
     Effect.gen(function*() {
       const place = { workingDirectory: "/work/here", platform: "linux", home: "/home/someone" } as const
       const ran = yield* xrio(
-        ["config", "show", "--state-directory", "state", "--browser", "chrome"],
+        ["config", "show", "--state-directory", "state", "--browser", "xrio-no-such-browser"],
         { env: { XRIO_LOCATION_DATABASE: "data/../db.mmdb" }, place }
       )
       assert.strictEqual(ran.code, 0, ran.stderr)
@@ -430,7 +585,7 @@ describe("xrio's settings", () => {
         ["stateDirectory", "locationDatabase", "browser"].map((key) =>
           JSON.parse(shownRow(ran.stdout, key).value ?? "")
         ),
-        ["/work/here/state", "/work/here/data/../db.mmdb", "chrome"]
+        ["/work/here/state", "/work/here/data/../db.mmdb", "xrio-no-such-browser"]
       )
       const absolute = yield* xrio(["config", "show", "--state-directory", "/srv/xrio/", "--browser", "./chrome"], {
         place

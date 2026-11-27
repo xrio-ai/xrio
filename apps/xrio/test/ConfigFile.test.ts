@@ -12,10 +12,11 @@ import { printableLine } from "../src/Output.ts"
 const keys: ReadonlyArray<Key> = [["maxAge"], ["proxy"], ["siteLimits", "maxInFlight"], ["siteLimits", "intervalMs"]]
 
 /** Why the file `text` cannot be used, as `parse` says. */
+/** Why `parse` refuses `text`, as `xrio` writes it to the terminal (`printableLine`). */
 const refusal = (text: string) =>
   parse("/etc/xrio.yaml", text, keys).pipe(
     Effect.flip,
-    Effect.map((problem) => problem.message)
+    Effect.map((problem) => printableLine(problem.message))
   )
 
 describe("parse", () => {

@@ -35,7 +35,7 @@ import {
 import {
   allowEntryProblem,
   describeSource,
-  engineOptions,
+  engineOptionsFor,
   proxyProblem,
   proxySourceOf,
   type Reads,
@@ -194,6 +194,15 @@ const allowProblem = (entry: string, reads: Pick<Reads, "allow">) =>
   }`
 
 /**
+ * What another program wrote as the Engine could not start, for its lines to
+ * follow `startProblem`'s, each as it wrote it (`failToStart`): the
+ * browser's last lines of output, for a browser that did not start; none
+ * otherwise.
+ */
+export const startOutput = (error: Engine.EngineUnavailable): ReadonlyArray<string> =>
+  error._tag === "BrowserLaunchError" && error.stderr !== "" ? error.stderr.split("\n") : []
+
+/**
  * Why the Engine did not start, in words for the person who set it up,
  * naming where a setting it could not use came from. Each reason is named
  * for what it is: a reason the Engine gains fails to compile here until it
@@ -205,7 +214,8 @@ export const startProblem = (
 ): string => {
   switch (error._tag) {
     case "BrowserLaunchError":
-      return `${error.message}${error.stderr === "" ? "" : `\n${error.stderr}`}`
+      // Its message names the browser's path; the browser's own lines are `startOutput`.
+      return error.message
     case "LocationDatabaseUnavailable":
       return `No location database at ${error.path} (${error.reason}); `
         + "packages/engine/tools/fetch-location-database.sh downloads one, or name yours with --location-database"
@@ -253,6 +263,8 @@ export const startProblem = (
 const run = Effect.fn("xrio.fetch")(function*(input: FetchInput, reads: Reads, requestId: string) {
   const settings = valuesOf(reads)
   const refuse = (error: XrioError) => failWith(error, requestId, input.json)
+  // The request's own refusal, whose lines name its fields and quote none of its values, keeps them.
+  const refuseRequest = (error: XrioError) => failWith(error, requestId, input.json, undefined, true)
   if (Option.isNone(settings.browser)) {
     return yield* refuse(
       new InvalidRequest({ message: "Name the browser to run: --browser, XRIO_BROWSER_PATH or browser in xrio.yaml" })
@@ -308,8 +320,8 @@ const run = Effect.fn("xrio.fetch")(function*(input: FetchInput, reads: Reads, r
   // of a `FetchUrlsRequest`, written as JSON. Decoded as every interface
   // decodes a request, so that a field an action does not take is refused.
   const request: FetchRequest | FetchUrlsRequest = input.urls.length === 1
-    ? yield* decodeFetchRequest({ url: input.urls[0], ...pageOptions }).pipe(Effect.catch(refuse))
-    : yield* decodeFetchUrlsRequest({ urls: input.urls, ...pageOptions }).pipe(Effect.catch(refuse))
+    ? yield* decodeFetchRequest({ url: input.urls[0], ...pageOptions }).pipe(Effect.catch(refuseRequest))
+    : yield* decodeFetchUrlsRequest({ urls: input.urls, ...pageOptions }).pipe(Effect.catch(refuseRequest))
   const [format, ...moreFormats] = request.formats
   if (request instanceof FetchUrlsRequest && !input.json) {
     return yield* refuse(new InvalidRequest({ message: "Several URLs are written only as JSON: add --json" }))
@@ -332,14 +344,15 @@ const run = Effect.fn("xrio.fetch")(function*(input: FetchInput, reads: Reads, r
   yield* SessionPool.routeFor(Option.getOrUndefined(source), "check", request.country).pipe(
     Effect.catchTags({
       CountryUnavailable: (error) => refuse(Fetcher.countryRefused(error)),
-      InvalidProxySource: (error) => failToStart(startProblem(error, reads), requestId, input.json, engineUnavailable)
+      InvalidProxySource: (error) =>
+        failToStart(startProblem(error, reads), requestId, input.json, engineUnavailable, startOutput(error))
     })
   )
   yield* SessionPool.checkOs(request.persona?.os).pipe(
     Effect.catchTag("OsUnavailable", (error) => refuse(Fetcher.osRefused(error)))
   )
   // Built once, so that the check reads the environment the browser starts with.
-  const options = engineOptions(settings, browser)
+  const options = yield* engineOptionsFor(settings, browser)
   yield* SessionPool.checkHeaded(request.mode === "headed", options.browser.environment).pipe(
     Effect.catchTag("HeadedUnavailable", (error) => refuse(Fetcher.headedRefused(error)))
   )
@@ -394,7 +407,7 @@ const run = Effect.fn("xrio.fetch")(function*(input: FetchInput, reads: Reads, r
         })
       }
       if (isXrioError(error)) return refuse(error)
-      return failToStart(startProblem(error, reads), requestId, input.json, engineUnavailable)
+      return failToStart(startProblem(error, reads), requestId, input.json, engineUnavailable, startOutput(error))
     })
   )
 })
