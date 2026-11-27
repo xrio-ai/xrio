@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { errorInfo, HttpUrl, type Meta, type ResolvedMode, type Verdict } from "@xrio/contract"
 import { Cause, ConfigProvider, Duration, Effect, Exit, Layer, Metric, Option, Redacted, Result, Schema } from "effect"
-import { FetchHttpClient } from "effect/http"
+import { FetchHttpClient, HttpClient } from "effect/http"
 import { Otlp } from "effect/observability"
 import { randomUUID } from "node:crypto"
+import * as ExportClient from "./ExportClient.ts"
 import * as Site from "./Site.ts"
 import * as Stopwatch from "./Stopwatch.ts"
 import * as TelemetryExport from "./TelemetryExport.ts"
@@ -438,13 +439,20 @@ export interface TelemetryOptions {
 }
 
 /**
- * The HTTP client the exporters send with: the platform's `fetch`, set to
- * follow no redirect, so that what is sent, and the headers sent with it,
- * reach only the collector the user named.
+ * The HTTP client the exporters of one Layer send with: the platform's
+ * `fetch`, set to follow no redirect, so that what is sent, and the headers
+ * sent with it, reach only the collector the user named; and bounded
+ * (`ExportClient`), so that a collector that does not take the exports, or
+ * does not answer, holds at most a few batches of each signal, for a
+ * bounded time. Made for each Layer, since one Layer is built once for a
+ * memo map, and every build that shares the map shares it, so that two
+ * Layers' collectors share no bound.
  */
-const exportClient = FetchHttpClient.layer.pipe(
-  Layer.provide(Layer.succeed(FetchHttpClient.RequestInit, { redirect: "error" }))
-)
+const exportClient = () =>
+  Layer.effect(HttpClient.HttpClient, Effect.flatMap(HttpClient.HttpClient, ExportClient.bounded)).pipe(
+    Layer.provide(FetchHttpClient.layer),
+    Layer.provide(Layer.succeed(FetchHttpClient.RequestInit, { redirect: "error" }))
+  )
 
 /**
  * Sends the traces, metrics and logs of everything it is provided to, over
@@ -455,8 +463,19 @@ const exportClient = FetchHttpClient.layer.pipe(
  * minimum log level. Closing the Layer sends what is left, the metrics' last
  * values included, for at most a few seconds for each. No redirect is
  * followed, so the host a collector's redirect names gets nothing; the
- * exporter retries it, as it does any failure to connect, then, as after a
- * refusal, sends nothing for a minute.
+ * export is sent four times, as after any failure to connect, then dropped.
+ * While a collector does not take the exports, or takes them slowly, the
+ * Engine holds at most two of each signal at once, each for a bounded time,
+ * and what it records past that is dropped, the last export at the close
+ * included. The client's drops are told as warnings, naming the signal and
+ * no collector or header: at most one a minute saying that drops of a signal
+ * began, each followed by one line when its exports are sent again; for
+ * drops no warning told, a line when its exports are sent again, at most one
+ * a minute; and a last line at the stop (`ExportClient`). An answer the
+ * collector will not change, such as a 401 or a 501, is passed on, and the
+ * exporter then starts no new export for a minute, dropping what it holds
+ * then and what is recorded meanwhile; those drops are the exporter's:
+ * Effect logs the pause, once, at `Debug`, and none of the drops.
  *
  * Every text it sends, whatever made it, a browser's error or a defect
  * included, names each URL it finds in it without its user name and
@@ -602,7 +621,7 @@ const built = ({ collector, headers, metricSites }: CheckedOptions): Layer.Layer
     })
   )).pipe(
     // Every string it sends is cleaned of a URL's secrets as it leaves (`TelemetryExport`).
-    Layer.provide([TelemetryExport.serialization, exportClient, ConfigProvider.layer(ConfigProvider.fromUnknown({}))])
+    Layer.provide([TelemetryExport.serialization, exportClient(), ConfigProvider.layer(ConfigProvider.fromUnknown({}))])
   )
   return Layer.provideMerge(exporters, metrics)
 }
