@@ -1377,8 +1377,8 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
           // The items' own rows, written a group at a time after their
           // inputs, so that a job takes about one statement an item, as
           // before its inputs had a table of their own: a transaction yields
-          // between statements, and another Engine in this process waiting
-          // for the lock waits without yielding.
+          // between its statements, where the Engine's other fibers take
+          // their turns.
           const rows: Array<{ readonly position: number; readonly site: string | null }> = []
           for (const [position, item] of items.entries()) {
             const input = yield* encode(item, position)
@@ -2370,9 +2370,8 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
       // The first job whose time to be kept passed by `now`, after `after`
       // in the order of their times and ids, if any. It looks before taking
       // the database's write lock, which a removal takes only for a job it
-      // found: SQLite waits for another Engine's lock without yielding, which
-      // holds this Engine's every fiber, so a look that finds nothing due
-      // never waits. A cursor, not a list of the jobs passed over, so that
+      // found, so that a look that finds nothing due never waits for another
+      // Engine's lock. A cursor, not a list of the jobs passed over, so that
       // the query's size never grows with them.
       const nextDue = (now: number, after: { readonly expiresAt: number; readonly id: JobId } | undefined) =>
         sql`SELECT id, expires_at FROM jobs WHERE expires_at <= ${now}

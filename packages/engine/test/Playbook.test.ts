@@ -6,9 +6,10 @@ import { assert, describe, it, layer } from "@effect/vitest"
 import { ResolvedMode, Verdict } from "@xrio/contract"
 import {
   Context,
-  type Duration,
+  Duration,
   Effect,
   Exit,
+  Fiber,
   FileSystem,
   Layer,
   Logger,
@@ -154,6 +155,7 @@ describe("Playbooks", () => {
         service.record({ site: acme, mode: "headless", verdict: "ok", clearedAfterMs: -1 })
       )
       assert.instanceOf(error, Playbook.PlaybookFailed)
+      assert.isFalse(error.locked)
       assert.deepStrictEqual((yield* service.show(acme)).modes, {})
     }).pipe(Effect.scoped))
 
@@ -386,8 +388,8 @@ describe("Playbooks", () => {
       yield* Effect.addFinalizer(() => Effect.sync(() => other.close()))
       other.exec("BEGIN IMMEDIATE")
       // Each of the 58 looks until acme.example's time finds nothing to
-      // forget, so takes no write lock: had one waited, SQLite would have
-      // given up after its busy timeout of seconds, and the look would have
+      // forget, so takes no write lock: had one waited, it would have given
+      // up after Storage's wait for a lock, which the 58 minutes pass, and
       // warned.
       yield* later("58 minutes")
       assert.strictEqual(yield* warnings.count, 0)
@@ -402,17 +404,16 @@ describe("Playbooks", () => {
       const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
       const onDisk = Storage.layer(directory).pipe(Layer.build, Effect.map(Context.get(Storage.Storage)))
       const storage = yield* onDisk
-      // The SQLite client waits 5 seconds for a lock by default; how long
-      // does not matter here, only that the other Engine holds it for longer.
-      yield* storage.sql`PRAGMA busy_timeout = 100`
       const service = yield* openPlaybooks(storage, { forgetAfterMs: hour }).pipe(Effect.provide(warnings.logger))
       yield* recordAll(service, acme, "http", ["ok"])
       yield* later("59 minutes")
-      // Another Engine holds the write lock for longer than SQLite waits, as
-      // acme.example's time comes.
+      // Another Engine holds the write lock for longer than a statement
+      // waits, as acme.example's time comes.
       const other = yield* onDisk
       yield* other.sql`BEGIN IMMEDIATE`
       yield* later("1 minute")
+      assert.strictEqual(yield* warnings.count, 0)
+      yield* later(Storage.lockWait)
       assert.strictEqual(yield* warnings.count, 1)
       assert.deepStrictEqual(yield* keptOf(storage, acme), { attempts: 1, sites: 1 })
       yield* other.sql`ROLLBACK`
@@ -422,6 +423,28 @@ describe("Playbooks", () => {
       yield* later("1 minute")
       assert.deepStrictEqual(yield* keptOf(storage, acme), { attempts: 0, sites: 0 })
       assert.strictEqual((yield* service.show(news)).modes.http?.attempts, 1)
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("fails a recording with PlaybookFailed once another Engine's lock outlasts its wait, and records the next", () =>
+    Effect.gen(function*() {
+      const path = yield* Path.Path
+      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const storage = yield* Storage.layer(directory).pipe(Layer.build, Effect.map(Context.get(Storage.Storage)))
+      const service = yield* openPlaybooks(storage, { forgetAfterMs: hour })
+      // Another Engine holds the write lock for longer than a statement
+      // waits. The Fetch logs the failure and returns its page
+      // (`FetcherCrashes.integration.test.ts`).
+      const other = new DatabaseSync(path.join(directory, Storage.databaseFile))
+      yield* Effect.addFinalizer(() => Effect.sync(() => other.close()))
+      other.exec("BEGIN IMMEDIATE")
+      const recording = yield* Effect.forkScoped(Effect.flip(recordAll(service, acme, "http", ["ok"])))
+      yield* later(Storage.lockWait)
+      const error = yield* Fiber.join(recording)
+      assert.instanceOf(error, Playbook.PlaybookFailed)
+      assert.isTrue(error.locked)
+      other.exec("ROLLBACK")
+      yield* recordAll(service, acme, "http", ["ok"])
+      assert.strictEqual((yield* service.show(acme)).modes.http?.attempts, 1)
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
   it.effect("forgets by the shortest setting of the Engines that share a database", () =>

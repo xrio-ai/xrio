@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
 import { Content } from "@xrio/content"
 import {
@@ -25,11 +26,14 @@ import {
 import {
   Cause,
   Clock,
+  Context,
   Deferred,
   Duration,
   Effect,
   Exit,
   Fiber,
+  FileSystem,
+  Layer,
   Logger,
   Option,
   References,
@@ -37,7 +41,10 @@ import {
   Schema,
   Scope
 } from "effect"
+import { MaxOpsBeforeYield } from "effect/Scheduler"
 import { TestClock } from "effect/testing"
+import { join } from "node:path"
+import { DatabaseSync } from "node:sqlite"
 import {
   attemptEnd,
   autoModesFrom,
@@ -60,8 +67,11 @@ import {
   heldOrLost,
   heldOrNoTurn,
   InvalidMaxBodyBytes,
+  keptForAnswerMs,
+  lateRecordingMs,
   madeBy,
   make,
+  makeRecordings,
   mebibyte,
   NoAnswer,
   notSetUp,
@@ -69,6 +79,8 @@ import {
   pauseBeforeJudging,
   pauseCreditedTo,
   pdfRefused,
+  type Recordings,
+  recordWithin,
   refusedPageOf,
   rendererCrashed,
   retryVerdictOf,
@@ -81,12 +93,415 @@ import {
 } from "../src/Fetcher.ts"
 import * as Guard from "../src/Guard.ts"
 import * as Monotonic from "../src/Monotonic.ts"
+import * as Playbook from "../src/Playbook.ts"
 import * as Politeness from "../src/Politeness.ts"
 import { Site } from "../src/Site.ts"
+import * as Storage from "../src/Storage.ts"
+import { openPlaybooks, unlearned } from "./Playbooks.ts"
 import { hour, withWallTime } from "./WallClock.ts"
 
 const failure = (reason: string, requestSent = false) =>
   new Page.NavigationError({ url: "https://a.test/", reason, download: false, requestSent })
+
+describe("recordWithin", () => {
+  it.effect("does not wait for a recording, nor stop it, which lands later and logs nothing", () =>
+    Effect.gen(function*() {
+      const { layer, reasons } = yield* unlearned
+      const deadline = Monotonic.after(yield* Monotonic.now, 1_000)
+      let landed = false
+      let stopped = false
+      const committing = Effect.sleep("2 seconds").pipe(
+        Effect.tap(() =>
+          Effect.sync(() => {
+            landed = true
+          })
+        ),
+        Effect.onInterrupt(() =>
+          Effect.sync(() => {
+            stopped = true
+          })
+        )
+      )
+      // The attempt returns with the test's clock unmoved.
+      yield* recordWithin(committing, deadline, yield* makeRecordings).pipe(Effect.provide(layer))
+      assert.isFalse(landed)
+      // Storage ends a real recording's waits at the cut, so it ends by
+      // itself; it is never stopped, so that its failure is logged.
+      yield* TestClock.adjust("2 seconds")
+      assert.isTrue(landed)
+      assert.isFalse(stopped)
+      assert.deepStrictEqual(yield* reasons, [])
+    }).pipe(Effect.scoped))
+
+  it.effect("logs the failure of a recording that fails after the cut, as a COMMIT that fails late, with its reason", () =>
+    Effect.gen(function*() {
+      const { layer, next } = yield* unlearned
+      const deadline = Monotonic.after(yield* Monotonic.now, 1_000)
+      const committing = Effect.sleep("2 seconds").pipe(
+        Effect.andThen(Effect.fail(new Playbook.PlaybookFailed({ reason: "FOREIGN KEY constraint failed" })))
+      )
+      yield* recordWithin(committing, deadline, yield* makeRecordings).pipe(Effect.provide(layer))
+      yield* TestClock.adjust("2 seconds")
+      assert.strictEqual(yield* next, "FOREIGN KEY constraint failed")
+    }).pipe(Effect.scoped))
+
+  it.effect("makes the Fetcher's close wait for a recording to end, which lands", () =>
+    Effect.gen(function*() {
+      const deadline = Monotonic.after(yield* Monotonic.now, 1_000)
+      let landed = false
+      const recording = Effect.sleep("500 millis").pipe(Effect.andThen(Effect.sync(() => {
+        landed = true
+      })))
+      const fetcher = yield* Scope.make()
+      const recordings = yield* makeRecordings.pipe(Scope.provide(fetcher))
+      yield* recordWithin(recording, deadline, recordings).pipe(Effect.forkChild)
+      yield* TestClock.adjust("100 millis")
+      const closing = yield* Effect.forkChild(Scope.close(fetcher, Exit.void))
+      yield* TestClock.adjust("100 millis")
+      assert.isUndefined(closing.pollUnsafe())
+      yield* TestClock.adjust("300 millis")
+      yield* Fiber.join(closing)
+      assert.isTrue(landed)
+    }).pipe(Effect.scoped))
+
+  it.effect("logs a recording that ends with a defect, as a failed COMMIT whose rollback failed too, with its cause", () =>
+    Effect.gen(function*() {
+      const { layer, next, causes } = yield* unlearned
+      const deadline = Monotonic.after(yield* Monotonic.now, 1_000)
+      yield* recordWithin(
+        Effect.die(new Error("the rollback failed")),
+        deadline,
+        yield* makeRecordings
+      ).pipe(
+        Effect.provide(layer)
+      )
+      assert.strictEqual(yield* next, "the recording failed")
+      const [cause] = yield* causes
+      assert.isTrue(cause !== undefined && Cause.hasDies(cause))
+    }).pipe(Effect.scoped))
+
+  it.effect("gives a recording that comes after the page's cut lateRecordingMs from then, and the attempt does not wait for it", () =>
+    Effect.gen(function*() {
+      const { layer, next, reasons } = yield* unlearned
+      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const storage = yield* Storage.layer(directory).pipe(Layer.build, Effect.map(Context.get(Storage.Storage)))
+      const playbooks = yield* openPlaybooks(storage, { forgetAfterMs: hour })
+      const site = Site.make("example.com")
+      const record = playbooks.record({ site, mode: "http", verdict: "timeout" })
+      const recordings = yield* makeRecordings
+      // Past the page's deadline, as an attempt that ended there comes. Each
+      // attempt below returns with the test's clock unmoved: one that waited
+      // for its recording would wait for the clock.
+      const late = Effect.flatMap(
+        Monotonic.now,
+        (now) => recordWithin(record, Monotonic.after(now, -1), recordings).pipe(Effect.provide(layer))
+      )
+      // With the connection free, it lands.
+      yield* late
+      assert.strictEqual((yield* playbooks.show(site)).modes.http?.attempts, 1)
+      // Beside another Engine's lock, the recording waits on, and lands once
+      // the lock is let go before its cut.
+      const other = new DatabaseSync(join(directory, Storage.databaseFile))
+      yield* Effect.addFinalizer(() => Effect.sync(() => other.close()))
+      other.exec("BEGIN IMMEDIATE")
+      yield* late
+      yield* TestClock.adjust(lateRecordingMs - Duration.toMillis(Storage.longestLockRetrySleep))
+      other.exec("ROLLBACK")
+      yield* TestClock.adjust(Storage.longestLockRetrySleep)
+      assert.strictEqual((yield* playbooks.show(site)).modes.http?.attempts, 2)
+      assert.deepStrictEqual(yield* reasons, [])
+      // Held past its cut, the lock ends it there, without its 5 s.
+      other.exec("BEGIN IMMEDIATE")
+      yield* late
+      yield* TestClock.adjust(lateRecordingMs)
+      assert.strictEqual(yield* next, "a lock, or this Engine's own work, outlasted the time a late recording is given")
+      other.exec("ROLLBACK")
+      yield* TestClock.adjust(Storage.longestLockRetrySleep)
+      assert.strictEqual((yield* playbooks.show(site)).modes.http?.attempts, 2)
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("counts a recording that comes at its page's cut, or between it and the page's deadline, as late, and one a millisecond before it as on time", () =>
+    Effect.gen(function*() {
+      const { layer, next } = yield* unlearned
+      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const storage = yield* Storage.layer(directory).pipe(Layer.build, Effect.map(Context.get(Storage.Storage)))
+      const playbooks = yield* openPlaybooks(storage, { forgetAfterMs: hour })
+      const site = Site.make("example.com")
+      const recordings = yield* makeRecordings
+      const other = new DatabaseSync(join(directory, Storage.databaseFile))
+      yield* Effect.addFinalizer(() => Effect.sync(() => other.close()))
+      // Another Engine's lock, let go 30 ms after the recording comes: a late
+      // recording, given lateRecordingMs, lands; an on-time one, whose cut
+      // is 1 ms after it comes, is ended there.
+      const comingWith = (leftMs: number) =>
+        Effect.gen(function*() {
+          other.exec("BEGIN IMMEDIATE")
+          const deadline = Monotonic.after(yield* Monotonic.now, leftMs)
+          yield* recordWithin(playbooks.record({ site, mode: "http", verdict: "timeout" }), deadline, recordings).pipe(
+            Effect.provide(layer)
+          )
+          yield* TestClock.adjust(30)
+          other.exec("ROLLBACK")
+          yield* TestClock.adjust(Storage.longestLockRetrySleep)
+          return (yield* playbooks.show(site)).modes.http?.attempts ?? 0
+        })
+      // At the cut, and between it and the deadline.
+      assert.strictEqual(yield* comingWith(keptForAnswerMs), 1)
+      assert.strictEqual(yield* comingWith(keptForAnswerMs - 20), 2)
+      // A millisecond before the cut.
+      assert.strictEqual(yield* comingWith(keptForAnswerMs + 1), 2)
+      assert.strictEqual(yield* next, "the page's time ran out before the attempt was recorded")
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("lands a late recording that gets this Engine's connection before its cut, and starts no transaction of one that gets it after, and the attempt waits for neither", () =>
+    Effect.gen(function*() {
+      const { layer, next } = yield* unlearned
+      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const storage = yield* Storage.layer(directory).pipe(Layer.build, Effect.map(Context.get(Storage.Storage)))
+      const playbooks = yield* openPlaybooks(storage, { forgetAfterMs: hour })
+      const site = Site.make("example.com")
+      const recordings = yield* makeRecordings
+      const late = Effect.flatMap(Monotonic.now, (now) =>
+        recordWithin(
+          playbooks.record({ site, mode: "http", verdict: "timeout" }),
+          Monotonic.after(now, -1),
+          recordings
+        ).pipe(Effect.provide(layer)))
+      for (const heldMs of [lateRecordingMs - 1, lateRecordingMs + 1]) {
+        // This Engine's own work holds the connection; the attempt returns
+        // with the test's clock unmoved.
+        const held = yield* Scope.make()
+        yield* storage.sql.reserve.pipe(Scope.provide(held))
+        yield* late
+        yield* TestClock.adjust(heldMs)
+        yield* Scope.close(held, Exit.void)
+        yield* TestClock.adjust(Storage.longestLockRetrySleep)
+        if (heldMs > lateRecordingMs) {
+          assert.strictEqual(
+            yield* next,
+            "a lock, or this Engine's own work, outlasted the time a late recording is given"
+          )
+        }
+        assert.strictEqual((yield* playbooks.show(site)).modes.http?.attempts, 1)
+      }
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("starts no recording once the recordings' own close has begun", () =>
+    Effect.gen(function*() {
+      const { layer, next } = yield* unlearned
+      let ran = 0
+      const recording = Effect.sync(() => {
+        ran++
+      })
+      const fetcher = yield* Scope.make()
+      const recordings = yield* makeRecordings.pipe(Scope.provide(fetcher))
+      yield* Scope.close(fetcher, Exit.void)
+      yield* recordWithin(recording, Monotonic.after(yield* Monotonic.now, 1_000), recordings).pipe(
+        Effect.provide(layer)
+      )
+      assert.strictEqual(yield* next, "the Fetcher was closing before the attempt was recorded")
+      assert.strictEqual(ran, 0)
+    }).pipe(Effect.scoped))
+
+  it.effect("logs every recording the Fetcher's close refuses, however soon its caller is stopped, one step at a time", () =>
+    Effect.gen(function*() {
+      const { layer, reasons } = yield* unlearned
+      const fetcher = yield* Scope.make()
+      const closed = yield* makeRecordings.pipe(Scope.provide(fetcher))
+      yield* Scope.close(fetcher, Exit.void)
+      let refused = 0
+      // Counts each refusal in the step that makes it, which no stop enters.
+      const recordings: Recordings = {
+        start: (recording) =>
+          Effect.uninterruptible(Effect.tap(closed.start(recording), (started) =>
+            Effect.sync(() => {
+              if (!started) refused++
+            })))
+      }
+      for (let steps = 0; steps < 40; steps++) {
+        const caller = yield* Effect.forkChild(
+          recordWithin(Effect.void, Monotonic.after(yield* Monotonic.now, 1_000), recordings).pipe(
+            Effect.provide(layer),
+            Effect.provideService(MaxOpsBeforeYield, 1)
+          )
+        )
+        for (let step = 0; step < steps; step++) yield* Effect.yieldNow
+        yield* Fiber.interrupt(caller)
+        const logged = (yield* reasons).length
+        assert.strictEqual(logged, refused, `stopped after ${steps} steps`)
+      }
+      assert.isAbove(refused, 0)
+    }).pipe(Effect.scoped))
+
+  it.effect("records the attempt of a Fetch the Fetcher's close drains, and waits for that recording", () =>
+    Effect.gen(function*() {
+      const { layer, reasons } = yield* unlearned
+      const fetcher = yield* Scope.make()
+      const recordings = yield* makeRecordings.pipe(Scope.provide(fetcher))
+      let landed = false
+      const recording = Effect.sleep("100 millis").pipe(Effect.andThen(Effect.sync(() => {
+        landed = true
+      })))
+      const deadline = Monotonic.after(yield* Monotonic.now, 10_000)
+      // A Fetch whose attempt the close stops, in the Fetcher's scope as a
+      // live load is, and which records as it ends: the close stops it before
+      // it closes the recordings, so the recording is taken, and waited for.
+      yield* Effect.forkIn(
+        Effect.never.pipe(
+          Effect.onExit(() => recordWithin(recording, deadline, recordings).pipe(Effect.provide(layer)))
+        ),
+        fetcher
+      )
+      yield* Effect.yieldNow
+      const close = yield* Effect.forkChild(Scope.close(fetcher, Exit.void))
+      yield* TestClock.adjust("50 millis")
+      assert.isUndefined(close.pollUnsafe())
+      yield* TestClock.adjust("50 millis")
+      yield* Fiber.join(close)
+      assert.isTrue(landed)
+      assert.deepStrictEqual(yield* reasons, [])
+    }).pipe(Effect.scoped))
+
+  it.effect("makes the Fetcher's close, begun from a recording's first step, wait for that recording", () =>
+    Effect.gen(function*() {
+      const fetcher = yield* Scope.make()
+      const recordings = yield* makeRecordings.pipe(Scope.provide(fetcher))
+      let landed = false
+      const closing = yield* Deferred.make<Fiber.Fiber<void>>()
+      const recording = Effect.gen(function*() {
+        yield* Deferred.succeed(
+          closing,
+          yield* Effect.forkDetach(Scope.close(fetcher, Exit.void), { startImmediately: true })
+        )
+        yield* Effect.sleep("100 millis")
+        landed = true
+      })
+      yield* recordWithin(recording, Monotonic.after(yield* Monotonic.now, 1_000), recordings).pipe(Effect.forkChild)
+      const close = yield* Deferred.await(closing)
+      yield* TestClock.adjust("50 millis")
+      assert.isUndefined(close.pollUnsafe())
+      yield* TestClock.adjust("50 millis")
+      yield* Fiber.join(close)
+      assert.isTrue(landed)
+    }).pipe(Effect.scoped))
+
+  it.effect("lets the Fetcher's close end, however soon a recording's caller is stopped, one step at a time", () =>
+    Effect.gen(function*() {
+      for (let steps = 0; steps < 40; steps++) {
+        const fetcher = yield* Scope.make()
+        const recordings = yield* makeRecordings.pipe(Scope.provide(fetcher))
+        const caller = yield* Effect.forkChild(
+          recordWithin(Effect.sleep("10 millis"), Monotonic.after(yield* Monotonic.now, 1_000), recordings).pipe(
+            Effect.provideService(MaxOpsBeforeYield, 1)
+          )
+        )
+        for (let step = 0; step < steps; step++) yield* Effect.yieldNow
+        yield* Fiber.interrupt(caller)
+        const close = yield* Effect.forkChild(Scope.close(fetcher, Exit.void))
+        // A recording counted but never started would hold the close for
+        // good, and the test with it.
+        yield* TestClock.adjust("10 millis")
+        yield* Fiber.join(close)
+      }
+    }).pipe(Effect.scoped))
+
+  it.effect("logs a lock's failure at the cut as the cut's, and any other failure there with its own reason", () =>
+    Effect.gen(function*() {
+      const { layer, next } = yield* unlearned
+      for (
+        const [error, reason] of [
+          [
+            new Playbook.PlaybookFailed({ reason: "database is locked", locked: true }),
+            "the page's time ran out before the attempt was recorded"
+          ],
+          [new Playbook.PlaybookFailed({ reason: "the disk is full" }), "the disk is full"]
+        ] as const
+      ) {
+        const deadline = Monotonic.after(yield* Monotonic.now, 1_000)
+        // A failure that comes at the cut.
+        const failing = Effect.sleep(Duration.millis(1_000 - keptForAnswerMs)).pipe(Effect.andThen(Effect.fail(error)))
+        const fiber = yield* Effect.forkChild(
+          recordWithin(failing, deadline, yield* makeRecordings).pipe(Effect.provide(layer))
+        )
+        yield* TestClock.adjust(1_000 - keptForAnswerMs)
+        yield* Fiber.join(fiber)
+        assert.strictEqual(yield* next, reason)
+      }
+    }).pipe(Effect.scoped))
+
+  it.effect("starts no transaction of a recording that waits for this Engine's connection past the cut", () =>
+    Effect.gen(function*() {
+      const { layer, next } = yield* unlearned
+      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const storage = yield* Storage.layer(directory).pipe(Layer.build, Effect.map(Context.get(Storage.Storage)))
+      const playbooks = yield* openPlaybooks(storage, { forgetAfterMs: hour })
+      const site = Site.make("example.com")
+      // This Engine's own work holds the connection past the cut.
+      const held = yield* Scope.make()
+      yield* storage.sql.reserve.pipe(Scope.provide(held))
+      const deadline = Monotonic.after(yield* Monotonic.now, 300)
+      const fiber = yield* Effect.forkChild(
+        recordWithin(
+          playbooks.record({ site, mode: "http", verdict: "ok" }),
+          deadline,
+          yield* makeRecordings
+        ).pipe(
+          Effect.provide(layer)
+        )
+      )
+      yield* TestClock.adjust(300 - keptForAnswerMs)
+      yield* Fiber.join(fiber)
+      yield* TestClock.adjust("100 millis")
+      yield* Scope.close(held, Exit.void)
+      // Storage's refusal at the cut, which `PlaybookFailed` marks as a
+      // lock's, is logged as the cut's.
+      assert.strictEqual(yield* next, "the page's time ran out before the attempt was recorded")
+      assert.deepStrictEqual((yield* playbooks.show(site)).modes, {})
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("logs a recording that fails, with its reason", () =>
+    Effect.gen(function*() {
+      const { layer, next } = yield* unlearned
+      const deadline = Monotonic.after(yield* Monotonic.now, 1_000)
+      yield* recordWithin(
+        Effect.fail(new Playbook.PlaybookFailed({ reason: "the disk is full" })),
+        deadline,
+        yield* makeRecordings
+      ).pipe(Effect.provide(layer))
+      assert.strictEqual(yield* next, "the disk is full")
+    }).pipe(Effect.scoped))
+
+  it.effect("ends a recording another Engine's lock holds up at its cut, keptForAnswerMs before the page's deadline, and leaves none of it", () =>
+    Effect.gen(function*() {
+      const { layer, next } = yield* unlearned
+      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const storage = yield* Storage.layer(directory).pipe(Layer.build, Effect.map(Context.get(Storage.Storage)))
+      const playbooks = yield* openPlaybooks(storage, { forgetAfterMs: hour })
+      const other = new DatabaseSync(join(directory, Storage.databaseFile))
+      yield* Effect.addFinalizer(() => Effect.sync(() => other.close()))
+      other.exec("BEGIN IMMEDIATE")
+      const site = Site.make("example.com")
+      // A page with 300 ms of its time left, under the lock's 5 s wait.
+      const deadline = Monotonic.after(yield* Monotonic.now, 300)
+      const fiber = yield* Effect.forkChild(
+        recordWithin(
+          playbooks.record({ site, mode: "http", verdict: "ok" }),
+          deadline,
+          yield* makeRecordings
+        ).pipe(
+          Effect.provide(layer)
+        )
+      )
+      yield* TestClock.adjust(300 - keptForAnswerMs)
+      yield* Fiber.join(fiber)
+      // Ended by the cut, which ends the lock's wait, not by its 5 s.
+      assert.strictEqual(yield* next, "the page's time ran out before the attempt was recorded")
+      other.exec("ROLLBACK")
+      // A recording still trying would now take the lock and land.
+      yield* TestClock.adjust(Storage.longestLockRetrySleep)
+      assert.deepStrictEqual((yield* playbooks.show(site)).modes, {})
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+})
 
 describe("failedOnItsExit", () => {
   it("is true for a failed TLS handshake or tunnel, which no site has read a request on", () => {

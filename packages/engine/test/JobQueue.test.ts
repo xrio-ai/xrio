@@ -9,7 +9,7 @@ import {
   Clock,
   Context,
   Deferred,
-  type Duration,
+  Duration,
   Effect,
   Exit,
   Fiber,
@@ -4167,6 +4167,59 @@ describe("JobQueue", () => {
       assert.deepStrictEqual(steps, [1_800_006, 1_800_006, 1_800_006, 600_002, 3_000_002], JSON.stringify(steps))
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
+  it.effect("removes at its next look a job another Engine's lock kept a look from removing past its wait", () =>
+    Effect.gen(function*() {
+      const warnings = warningsOf("The job queue could not remove the jobs it no longer keeps")
+      const path = yield* Path.Path
+      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const storage = yield* diskStorage(directory)
+      const queue = yield* openQueue<never>(storage, { handlers: [], concurrency: 0, keepEndedFor: "1 hour" }).pipe(
+        Effect.provide(warnings.layer)
+      )
+      yield* queue.cancel(yield* queue.submit(Echo, ["one"]))
+      yield* later("59 minutes")
+      // Another Engine holds the write lock as the job's time comes, for
+      // longer than a statement waits.
+      const other = new DatabaseSync(path.join(directory, Storage.databaseFile))
+      yield* Effect.addFinalizer(() => Effect.sync(() => other.close()))
+      other.exec("BEGIN IMMEDIATE")
+      yield* later("1 minute")
+      yield* later(Storage.lockWait)
+      assert.strictEqual(yield* warnings.count, 1)
+      other.exec("ROLLBACK")
+      const jobs = storage.sql<{ readonly jobs: number }>`SELECT COUNT(*) AS jobs FROM jobs`
+      assert.strictEqual((yield* jobs)[0]?.jobs, 1)
+      yield* later("1 minute")
+      assert.strictEqual((yield* jobs)[0]?.jobs, 0)
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("leaves to its lease an item whose outcome another Engine's lock keeps from being written past its wait, and runs it again", () =>
+    Effect.gen(function*() {
+      const path = yield* Path.Path
+      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const storage = yield* diskStorage(directory)
+      const { handler, awaitStarted, release } = yield* heldHandler
+      const queue = yield* openQueue(storage, { handlers: [handler], concurrency: 1 })
+      const job = yield* queue.submit(Echo, ["one"])
+      yield* awaitStarted("one")
+      // Another Engine takes the write lock while the item runs, and holds it
+      // for longer than a statement waits, past the item's end.
+      const other = new DatabaseSync(path.join(directory, Storage.databaseFile))
+      yield* Effect.addFinalizer(() => Effect.sync(() => other.close()))
+      other.exec("BEGIN IMMEDIATE")
+      yield* release("one")
+      yield* later(Storage.lockWait)
+      other.exec("ROLLBACK")
+      // No outcome in its place, as for an outcome refused for good: the item
+      // keeps its lease, and its start counts.
+      const [held] = yield* everyItem(queue, Echo, job)
+      assert.deepStrictEqual([held?.status, held?.attempts], ["running", 1])
+      // Once its lease runs out, it starts again, and ends.
+      yield* later("1 minute")
+      const [ended] = yield* everyItem(queue, Echo, job)
+      assert.deepStrictEqual([ended?.status, ended?.attempts], ["succeeded", 2])
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
   it.effect("never waits for another Engine's write lock in a look that finds nothing to remove", () =>
     Effect.gen(function*() {
       const warnings = warningsOf("The job queue could not remove the jobs it no longer keeps")
@@ -4188,8 +4241,8 @@ describe("JobQueue", () => {
       yield* Effect.addFinalizer(() => Effect.sync(() => other.close()))
       other.exec("BEGIN IMMEDIATE")
       // Each of the 58 looks until the job's time finds nothing to remove,
-      // so takes no write lock: had one waited, SQLite would have given up
-      // after its busy timeout of seconds, and the look would have warned.
+      // so takes no write lock: had one waited, it would have given up after
+      // Storage's wait for a lock, which the 58 minutes pass, and warned.
       yield* later("58 minutes")
       assert.strictEqual(yield* warnings.count, 0)
       other.exec("ROLLBACK")
@@ -4642,9 +4695,8 @@ layer(NodeServices.layer, { excludeTestServices: true })("JobQueue, two Engines 
     Effect.gen(function*() {
       const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
       // Each with a connection of its own and the room as the Engine reads
-      // it, which each reads while it holds the database's lock: one that
-      // waited for that read would wait while the other, waiting for the
-      // lock, held the process's one thread.
+      // it, which each reads while it holds the database's lock, so that
+      // the transactions of each wait for the other's in turn.
       const engine = Effect.gen(function*() {
         const storage = yield* diskStorage(directory)
         const room = yield* Storage.roomLayer(directory).pipe(

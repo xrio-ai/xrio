@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { ResolvedMode, Verdict } from "@xrio/contract"
 import { Clock, Context, Duration, Effect, Layer, Random, Schema } from "effect"
+import { SqlError } from "effect/sql/SqlError"
 import * as Site from "./Site.ts"
 import {
   type Floor,
   holdsRemoval,
+  isLocked,
   keptBesideRemoval,
   reasonOf,
   Storage,
@@ -125,7 +127,13 @@ export interface Playbook {
  * was not one it can keep, such as one cleared after a negative time.
  */
 export class PlaybookFailed extends Schema.TaggedError<PlaybookFailed>()("PlaybookFailed", {
-  reason: Schema.String
+  reason: Schema.String,
+  /**
+   * Whether Storage gave up on the work for a lock: another connection's, at
+   * the end of its wait, or, under a `CurrentLockCutoff`, this Engine's
+   * connection, which the work got only after that cutoff.
+   */
+  locked: Schema.optional(Schema.Boolean)
 }) {}
 
 /**
@@ -262,7 +270,9 @@ export class Playbooks extends Context.Service<Playbooks, {
   /**
    * Forgets every attempt at a Site, and when its latest one was, so that
    * its Playbook is learned again from scratch. A pinned Mode stays, since
-   * the settings give it. Gives how many attempts were forgotten.
+   * the settings give it. Gives how many attempts were forgotten. A
+   * recording of an attempt made before it, still waiting for another
+   * Engine's lock, can land after it (`Storage.lockWait`).
    */
   readonly reset: (site: Site.Site) => Effect.Effect<number, PlaybookFailed>
 }>()("xrio/engine/Playbooks") {}
@@ -281,7 +291,8 @@ const countsAsSuccess = (row: typeof Rows.Type[number]): boolean =>
 
 const Sites = Schema.Array(Schema.Struct({ site: Schema.String }))
 
-const failed = (error: { readonly message: string }) => new PlaybookFailed({ reason: reasonOf(error) })
+const failed = (error: { readonly message: string }) =>
+  new PlaybookFailed({ reason: reasonOf(error), locked: error instanceof SqlError && isLocked(error) })
 
 // How often the Playbooks look for Sites to forget, from their start.
 const forgetEvery = Duration.minutes(1)
@@ -420,9 +431,8 @@ export const make = Effect.fn("Playbooks.make")(function*(input: PlaybookSetting
 
   // Forgets up to `forgetPerTransaction` of the Sites whose latest attempt
   // is at `cutoff` or before. It looks for them before taking the
-  // database's write lock, and takes it only when there are some: SQLite
-  // waits for another Engine's lock without yielding, which holds this
-  // Engine's every fiber, so a look that finds nothing never waits. The
+  // database's write lock, and takes it only when there are some, so that a
+  // look that finds nothing never waits for another Engine's lock. The
   // transaction checks each Site's time again, so one attempted in between
   // is kept. Gives how many Sites it found, and how many it forgot.
   const forgetSome = Effect.fn("Playbooks.forgetSome")(function*(cutoff: number) {

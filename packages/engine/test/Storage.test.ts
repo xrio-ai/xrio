@@ -3,7 +3,22 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it, layer } from "@effect/vitest"
-import { Context, Effect, Exit, FileSystem, Layer, Logger, Path, Schema } from "effect"
+import {
+  Clock,
+  Context,
+  Deferred,
+  Duration,
+  Effect,
+  Exit,
+  Fiber,
+  FileSystem,
+  Layer,
+  Logger,
+  Path,
+  Schema,
+  Scope
+} from "effect"
+import { MaxOpsBeforeYield } from "effect/Scheduler"
 import * as SqlClient from "effect/sql/SqlClient"
 import { TestClock } from "effect/testing"
 import { execFile } from "node:child_process"
@@ -12,8 +27,10 @@ import { statfsSync, statSync } from "node:fs"
 import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
 import { kind } from "../src/Batcher.ts"
+import * as Monotonic from "../src/Monotonic.ts"
 import { maxSiteBytes } from "../src/Site.ts"
 import * as Storage from "../src/Storage.ts"
+import { hour, steppingBy } from "./WallClock.ts"
 
 // Steps that record, in a table the first creates, the order they ran in.
 const steps: ReadonlyArray<Storage.Migration> = [1, 2, 3].map((step) =>
@@ -673,10 +690,6 @@ describe("Storage, removing", () => {
       const path = yield* Path.Path
       const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
       const storage = yield* open(directory).pipe(Effect.provide(Logger.layer([warnings.logger, failures.logger])))
-      // The SQLite client waits 5 seconds for a lock by default; a short
-      // wait keeps the test fast, since the other connection holds the lock
-      // for longer than any.
-      yield* storage.sql`PRAGMA busy_timeout = 100`
       const text = "a-site-the-user-fetched.example"
       yield* storage.sql`CREATE TABLE notes (value TEXT NOT NULL)`
       // The checkpoint from the opening has run.
@@ -686,11 +699,13 @@ describe("Storage, removing", () => {
       yield* storage.sql`INSERT INTO notes (value) VALUES (${text})`
       yield* storage.sql`DELETE FROM notes`
       // Another connection, which runs no checkpoint of its own, holds the
-      // write lock for longer than SQLite waits.
+      // write lock for longer than a checkpoint waits.
       const other = new DatabaseSync(path.join(directory, Storage.databaseFile))
       yield* Effect.addFinalizer(() => Effect.sync(() => other.close()))
       other.exec("BEGIN IMMEDIATE")
       yield* TestClock.adjust("1 minute")
+      assert.strictEqual(yield* warnings.count, 0)
+      yield* TestClock.adjust(Storage.lockWait)
       // The passive checkpoint, which needs no write lock, copied the page
       // without the row into the database; truncating the log waited for
       // the other connection, gave up, and was logged.
@@ -700,6 +715,298 @@ describe("Storage, removing", () => {
       other.exec("ROLLBACK")
       yield* TestClock.adjust("1 minute")
       assert.deepStrictEqual(yield* filesHolding(directory, text), [])
+      assert.deepStrictEqual(yield* storage.sql`SELECT value FROM notes`, [])
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+})
+
+// SQLite's primary result code for a lock another connection holds.
+const sqliteBusy = 5
+
+layer(NodeServices.layer, { excludeTestServices: true })("Storage, beside another connection's lock", (it) => {
+  it.effect("goes on turning the Engine's thread while another connection holds the write lock, and writes once it is let go", () =>
+    Effect.gen(function*() {
+      const path = yield* Path.Path
+      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const storage = yield* open(directory)
+      yield* storage.sql`CREATE TABLE notes (value TEXT NOT NULL)`
+      // Another connection, as another Engine's transaction, holds the write
+      // lock, and only a timer on this thread lets it go: had the write
+      // waited on the thread, the timer could not have fired until the wait
+      // gave up, and the write would have failed.
+      const other = new DatabaseSync(path.join(directory, Storage.databaseFile))
+      yield* Effect.addFinalizer(() => Effect.sync(() => other.close()))
+      other.exec("BEGIN IMMEDIATE")
+      const heldMs = 300
+      const letGo = setTimeout(() => other.exec("ROLLBACK"), heldMs)
+      yield* Effect.addFinalizer(() => Effect.sync(() => clearTimeout(letGo)))
+      // A fiber that counts its turns, a few milliseconds apart, while the
+      // write waits.
+      let turns = 0
+      const counting = yield* Effect.forkScoped(
+        Effect.forever(
+          Effect.sleep("5 millis").pipe(Effect.andThen(Effect.sync(() => {
+            turns += 1
+          })))
+        )
+      )
+      const started = performance.now()
+      yield* storage.sql`INSERT INTO notes (value) VALUES ('kept')`
+      const tookMs = performance.now() - started
+      yield* Fiber.interrupt(counting)
+      assert.isAtLeast(tookMs, heldMs - 5)
+      // 60 turns at most in 300 ms; a third of them, under a loaded machine.
+      assert.isAtLeast(turns, 20)
+      assert.deepStrictEqual(yield* storage.sql`SELECT value FROM notes`, [{ value: "kept" }])
+    }).pipe(Effect.scoped))
+
+  it.effect("leaves no transaction open, nor the write lock held, wherever a transaction's start is interrupted", () =>
+    Effect.gen(function*() {
+      const path = yield* Path.Path
+      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const storage = yield* open(directory)
+      yield* storage.sql`CREATE TABLE notes (value TEXT NOT NULL)`
+      // Another connection that waits for no lock, to find whether this
+      // Engine's connection still holds the write lock.
+      const other = new DatabaseSync(path.join(directory, Storage.databaseFile), { timeout: 0 })
+      yield* Effect.addFinalizer(() => Effect.sync(() => other.close()))
+      // A fiber that yields after every step, interrupted after each of the
+      // first steps of its transaction in turn, from before its lease to
+      // after its `BEGIN IMMEDIATE`.
+      for (let interruptedAfter = 0; interruptedAfter < 60; interruptedAfter++) {
+        const transaction = yield* Effect.forkChild(
+          storage.sql.withTransaction(storage.sql`INSERT INTO notes (value) VALUES ('interrupted')`).pipe(
+            Effect.provideService(MaxOpsBeforeYield, 1)
+          )
+        )
+        for (let step = 0; step < interruptedAfter; step++) yield* Effect.yieldNow
+        yield* Fiber.interrupt(transaction)
+        other.exec("BEGIN IMMEDIATE")
+        other.exec("ROLLBACK")
+      }
+      // The Engine's next transaction begins, and its write lands.
+      yield* storage.sql.withTransaction(storage.sql`INSERT INTO notes (value) VALUES ('kept')`)
+      const [kept] = yield* storage.sql<{ readonly count: number }>`SELECT COUNT(*) AS count FROM notes
+        WHERE value = 'kept'`
+      assert.strictEqual(kept?.count, 1)
+    }).pipe(Effect.scoped))
+
+  it.effect("opens a database another connection is creating once it lets go, turning the Engine's thread meanwhile", () =>
+    Effect.gen(function*() {
+      const path = yield* Path.Path
+      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      // Another Engine creating the database holds it whole, before its
+      // switch to the write-ahead log, which needs that lock too; only a
+      // timer on this thread lets it go.
+      const other = new DatabaseSync(path.join(directory, Storage.databaseFile))
+      yield* Effect.addFinalizer(() => Effect.sync(() => other.close()))
+      other.exec("BEGIN EXCLUSIVE")
+      other.exec("CREATE TABLE other_notes (value TEXT NOT NULL)")
+      const heldMs = 300
+      const letGo = setTimeout(() => other.exec("COMMIT"), heldMs)
+      yield* Effect.addFinalizer(() => Effect.sync(() => clearTimeout(letGo)))
+      const started = performance.now()
+      const storage = yield* open(directory)
+      assert.isAtLeast(performance.now() - started, heldMs - 5)
+      const [mode] = yield* storage.sql<{ readonly journal_mode: string }>`PRAGMA journal_mode`
+      assert.strictEqual(mode?.journal_mode, "wal")
+    }).pipe(Effect.scoped))
+
+  it.effect("lets another Engine in the same process go on with a transaction that yields between its statements", () =>
+    Effect.gen(function*() {
+      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const first = yield* open(directory)
+      const second = yield* open(directory)
+      yield* first.sql`CREATE TABLE notes (value TEXT NOT NULL)`
+      const holding = yield* Deferred.make<void>()
+      // The first Engine's transaction takes the write lock, then waits
+      // before its next statement, as one that reads the room or another
+      // fiber's work between its statements does.
+      const transaction = yield* Effect.forkScoped(first.sql.withTransaction(Effect.gen(function*() {
+        yield* first.sql`INSERT INTO notes (value) VALUES ('first')`
+        yield* Deferred.succeed(holding, undefined)
+        yield* Effect.sleep("100 millis")
+        yield* first.sql`INSERT INTO notes (value) VALUES ('first, again')`
+      })))
+      yield* Deferred.await(holding)
+      // The second Engine's write, which had it waited on the thread, would
+      // have kept the first from its next statement until the wait gave up.
+      const started = performance.now()
+      yield* second.sql`INSERT INTO notes (value) VALUES ('second')`
+      const tookMs = performance.now() - started
+      yield* Fiber.join(transaction)
+      assert.isBelow(tookMs, Duration.toMillis(Storage.lockWait) / 2)
+      assert.deepStrictEqual(yield* second.sql`SELECT value FROM notes ORDER BY rowid`, [
+        { value: "first" },
+        { value: "first, again" },
+        { value: "second" }
+      ])
+    }).pipe(Effect.scoped))
+})
+
+describe("Storage, beside a lock held past its wait", () => {
+  it.effect("runs no try that got its own Engine's connection only after the wait for the lock ended", () =>
+    Effect.gen(function*() {
+      const path = yield* Path.Path
+      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const storage = yield* open(directory)
+      yield* storage.sql`CREATE TABLE notes (value TEXT NOT NULL)`
+      const other = new DatabaseSync(path.join(directory, Storage.databaseFile))
+      yield* Effect.addFinalizer(() => Effect.sync(() => other.close()))
+      other.exec("BEGIN IMMEDIATE")
+      // The write tries at 0, 1, 3, 7, 15 and 31 ms, then every 25 ms: its
+      // last try starts at 4,981 ms, within the wait's 5 s.
+      const write = yield* Effect.forkScoped(Effect.flip(storage.sql`INSERT INTO notes (value) VALUES ('late')`))
+      yield* TestClock.adjust("4970 millis")
+      // This Engine's own work takes the connection before that last try,
+      // which waits for it until the lock and the connection are both let
+      // go, after the wait has ended.
+      const held = yield* Scope.make()
+      yield* storage.sql.reserve.pipe(Scope.provide(held))
+      yield* TestClock.adjust("130 millis")
+      assert.isUndefined(write.pollUnsafe())
+      other.exec("ROLLBACK")
+      yield* Scope.close(held, Exit.void)
+      const error = yield* Fiber.join(write)
+      assert.strictEqual((Storage.sqliteCodeOf(error) ?? 0) & 0xff, sqliteBusy)
+      assert.deepStrictEqual(yield* storage.sql`SELECT value FROM notes`, [])
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("reads while its write waits for another connection's lock, on its own and as a transaction's start", () =>
+    Effect.gen(function*() {
+      const path = yield* Path.Path
+      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const storage = yield* open(directory)
+      yield* storage.sql`CREATE TABLE notes (value TEXT NOT NULL)`
+      yield* storage.sql`INSERT INTO notes (value) VALUES ('kept')`
+      const other = new DatabaseSync(path.join(directory, Storage.databaseFile))
+      yield* Effect.addFinalizer(() => Effect.sync(() => other.close()))
+      other.exec("BEGIN IMMEDIATE")
+      const writes = [
+        storage.sql`INSERT INTO notes (value) VALUES ('alone')`,
+        storage.sql.withTransaction(storage.sql`INSERT INTO notes (value) VALUES ('in a transaction')`)
+      ]
+      for (const write of writes) {
+        const waiting = yield* Effect.forkScoped(Effect.flip(write))
+        yield* TestClock.adjust("100 millis")
+        // The read takes the connection between the write's tries, with the
+        // test's clock where it was, and the write goes on waiting.
+        assert.deepStrictEqual(yield* storage.sql`SELECT value FROM notes`, [{ value: "kept" }])
+        assert.isUndefined(waiting.pollUnsafe())
+        yield* TestClock.adjust(Storage.lockWait)
+        const error = yield* Fiber.join(waiting)
+        assert.strictEqual((Storage.sqliteCodeOf(error) ?? 0) & 0xff, sqliteBusy)
+      }
+      other.exec("ROLLBACK")
+      // Their tries left the connection as it was: the next write lands.
+      yield* storage.sql.withTransaction(storage.sql`INSERT INTO notes (value) VALUES ('after')`)
+      assert.deepStrictEqual(yield* storage.sql`SELECT value FROM notes ORDER BY rowid`, [
+        { value: "kept" },
+        { value: "after" }
+      ])
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("starts no try after a cutoff it is given, and runs no first try once it has passed", () =>
+    Effect.gen(function*() {
+      const path = yield* Path.Path
+      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const storage = yield* open(directory)
+      yield* storage.sql`CREATE TABLE notes (value TEXT NOT NULL)`
+      const other = new DatabaseSync(path.join(directory, Storage.databaseFile))
+      yield* Effect.addFinalizer(() => Effect.sync(() => other.close()))
+      other.exec("BEGIN IMMEDIATE")
+      const insert = storage.sql`INSERT INTO notes (value) VALUES ('late')`
+      const cutoff = Monotonic.after(yield* Monotonic.now, 100)
+      const write = yield* Effect.forkScoped(
+        Effect.flip(insert).pipe(Effect.provideService(Storage.CurrentLockCutoff, cutoff))
+      )
+      yield* TestClock.adjust("99 millis")
+      assert.isUndefined(write.pollUnsafe())
+      yield* TestClock.adjust("1 millis")
+      assert.strictEqual((Storage.sqliteCodeOf(yield* Fiber.join(write)) ?? 0) & 0xff, sqliteBusy)
+      // With the connection free and the cutoff passed, a first try runs
+      // nothing.
+      yield* TestClock.adjust("1 millis")
+      const error = yield* Effect.flip(insert).pipe(Effect.provideService(Storage.CurrentLockCutoff, cutoff))
+      assert.strictEqual((Storage.sqliteCodeOf(error) ?? 0) & 0xff, sqliteBusy)
+      other.exec("ROLLBACK")
+      assert.deepStrictEqual(yield* storage.sql`SELECT value FROM notes`, [])
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("runs no first try that gets its own Engine's connection only after a cutoff it is given, on its own or as a transaction's start", () =>
+    Effect.gen(function*() {
+      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const storage = yield* open(directory)
+      yield* storage.sql`CREATE TABLE notes (value TEXT NOT NULL)`
+      const writes = [
+        storage.sql`INSERT INTO notes (value) VALUES ('late')`,
+        storage.sql.withTransaction(storage.sql`INSERT INTO notes (value) VALUES ('late, in a transaction')`)
+      ]
+      for (const insert of writes) {
+        // No other connection holds anything: this Engine's own work holds
+        // its connection past the cutoff.
+        const held = yield* Scope.make()
+        yield* storage.sql.reserve.pipe(Scope.provide(held))
+        const cutoff = Monotonic.after(yield* Monotonic.now, 100)
+        const write = yield* Effect.forkScoped(
+          Effect.flip(insert).pipe(Effect.provideService(Storage.CurrentLockCutoff, cutoff))
+        )
+        yield* TestClock.adjust("200 millis")
+        yield* Scope.close(held, Exit.void)
+        assert.strictEqual((Storage.sqliteCodeOf(yield* Fiber.join(write)) ?? 0) & 0xff, sqliteBusy)
+      }
+      assert.deepStrictEqual(yield* storage.sql`SELECT value FROM notes`, [])
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("starts no try once the wait has passed, though the lock is let go just before it ends", () =>
+    Effect.gen(function*() {
+      const path = yield* Path.Path
+      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const storage = yield* open(directory)
+      yield* storage.sql`CREATE TABLE notes (value TEXT NOT NULL)`
+      const other = new DatabaseSync(path.join(directory, Storage.databaseFile))
+      yield* Effect.addFinalizer(() => Effect.sync(() => other.close()))
+      other.exec("BEGIN IMMEDIATE")
+      // The write tries at 0, 1, 3, 7, 15 and 31 ms, then every 25 ms: its
+      // last try starts at 4,981 ms, and the sleep after it ends at 5,000.
+      const write = yield* Effect.forkScoped(Effect.flip(storage.sql`INSERT INTO notes (value) VALUES ('late')`))
+      yield* TestClock.adjust("4990 millis")
+      // Let go after the last try and before the wait ends: a try started
+      // at 5,000 ms would take the lock and write the row.
+      other.exec("ROLLBACK")
+      yield* TestClock.adjust("100 millis")
+      const error = yield* Fiber.join(write)
+      assert.strictEqual((Storage.sqliteCodeOf(error) ?? 0) & 0xff, sqliteBusy)
+      assert.deepStrictEqual(yield* storage.sql`SELECT value FROM notes`, [])
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("fails a statement with SQLite's busy code at the end of the wait, counted on the monotonic clock", () =>
+    Effect.gen(function*() {
+      const path = yield* Path.Path
+      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const storage = yield* open(directory)
+      yield* storage.sql`CREATE TABLE notes (value TEXT NOT NULL)`
+      const other = new DatabaseSync(path.join(directory, Storage.databaseFile))
+      yield* Effect.addFinalizer(() => Effect.sync(() => other.close()))
+      other.exec("BEGIN IMMEDIATE")
+      // A step of the wall clock back an hour once the write has met the
+      // lock, as a time sync can make, neither lengthens the wait nor
+      // shortens it.
+      let met = false
+      const clock = steppingBy(yield* Clock.clockWith(Effect.succeed), -hour, () => met)
+      const write = yield* Effect.forkScoped(
+        Effect.flip(storage.sql`INSERT INTO notes (value) VALUES ('late')`).pipe(
+          Effect.provideService(Clock.Clock, clock)
+        )
+      )
+      yield* TestClock.adjust("1 millis")
+      met = true
+      // Still trying just before the wait ends.
+      yield* TestClock.adjust(Duration.subtract(Storage.lockWait, Duration.millis(2)))
+      assert.isUndefined(write.pollUnsafe())
+      yield* TestClock.adjust(Duration.millis(2))
+      const error = yield* Fiber.join(write)
+      assert.strictEqual((Storage.sqliteCodeOf(error) ?? 0) & 0xff, sqliteBusy)
+      other.exec("ROLLBACK")
       assert.deepStrictEqual(yield* storage.sql`SELECT value FROM notes`, [])
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 })

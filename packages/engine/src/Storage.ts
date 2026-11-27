@@ -1,10 +1,29 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { Clock, Context, Duration, Effect, FileSystem, Layer, Path, Ref, Schema, type Scope, Semaphore } from "effect"
+import type * as SqliteClient from "@effect/sql-sqlite-node/SqliteClient"
+import {
+  Cause,
+  Clock,
+  Context,
+  Duration,
+  Effect,
+  Exit,
+  FileSystem,
+  Layer,
+  Option,
+  Path,
+  Ref,
+  Schema,
+  Scope,
+  Semaphore
+} from "effect"
 import * as Reactivity from "effect/reactivity/Reactivity"
 import * as SqlClient from "effect/sql/SqlClient"
-import { SqlError } from "effect/sql/SqlError"
+import type * as Connection from "effect/sql/SqlConnection"
+import { LockTimeoutError, SqlError } from "effect/sql/SqlError"
+import * as Statement from "effect/sql/Statement"
 import { statfsSync, statSync } from "node:fs"
 import { join } from "node:path"
+import * as Monotonic from "./Monotonic.ts"
 import { maxSiteBytes } from "./Site.ts"
 
 /**
@@ -296,7 +315,8 @@ export const reasonOf = (error: { readonly message: string }) => {
 }
 
 /**
- * SQLite's result code of a statement it refused, as Node's driver gives it:
+ * SQLite's result code of a statement it refused, as Node's driver gives it,
+ * or `SQLITE_BUSY`, which Storage gives a try past its `CurrentLockCutoff`:
  * an extended code, whose low byte is its primary code, such as 13,
  * `SQLITE_FULL`, for a full disk or database. Effect's client sorts most
  * refusals into one kind of error, a full disk and a failed write among
@@ -355,6 +375,312 @@ const checkpointEvery = Duration.minutes(1)
 // log, so a passive checkpoint's own `busy` needs no warning.
 const CheckpointRows = Schema.Tuple([Schema.Struct({ busy: Schema.Int, log: Schema.Int })])
 
+// Whether another connection kept a checkpoint from finishing.
+const checkpointBlocked = ([{ busy }]: typeof CheckpointRows.Type) => busy !== 0
+
+/**
+ * How long a statement goes on trying for a lock another connection holds,
+ * as SQLite's own wait in Effect's client did: a write that meets another
+ * Engine's transaction, or a truncating checkpoint that meets its reads.
+ * Counted on the monotonic clock from the first try that met the lock, so
+ * that a step of the system's clock neither cuts it short nor lengthens it.
+ * It bounds when a statement may still try: no try starts once it has
+ * passed, and the statement then fails with SQLite's `SQLITE_BUSY`. It is
+ * not a bound on the moment that failure is returned. A try that waits for
+ * this Engine's own connection when the wait ends fails once it gets the
+ * connection, as late as the Engine's own statement ahead of it holds it:
+ * about 20 ms for the job queue's removals, up to about a second for the
+ * largest outcome of a Batch's page. And a transaction's `BEGIN IMMEDIATE`
+ * whose try started within the wait can reach SQLite a few milliseconds
+ * after it, across a pause of the scheduler, and then has the lock. While a
+ * write waits, a later write of this Engine's can land before it
+ * (`lockWaitsOffTheThread`).
+ */
+export const lockWait = Duration.seconds(5)
+
+/**
+ * A moment on the monotonic clock after which an effect's statements on
+ * their own, and its transactions' starts, run no more. A try, first or
+ * not, that gets this Engine's connection only after it fails with
+ * `SQLITE_BUSY`. One that met a lock tries no more once it, or the end of
+ * `lockWait`, has come, whichever is first. For a write that must give up
+ * by a moment of its own, as a Fetch's Playbook recording does by its
+ * page's deadline (`Fetcher.recordWithin`). A statement inside a
+ * transaction under way, and its `COMMIT`, are not held to it. None unless
+ * given.
+ */
+export const CurrentLockCutoff = Context.Reference<Monotonic.Moment | undefined>(
+  "xrio/engine/Storage/CurrentLockCutoff",
+  { defaultValue: () => undefined }
+)
+
+/**
+ * The longest a statement that met a lock sleeps between its tries: it tries
+ * again after 1 ms, doubling to this, so that one that meets a short
+ * transaction goes on soon after it ends, and one that waits long costs a
+ * try this often.
+ */
+export const longestLockRetrySleep = Duration.millis(25)
+
+const firstLockRetrySleep = Duration.millis(1)
+
+// SQLite's primary result code for a lock another connection holds.
+const sqliteBusy = 5
+
+/**
+ * Whether `error`'s statement gave up for a lock: SQLite refused it for one
+ * another connection holds, or Storage refused it with the same code at its
+ * cutoff (`CurrentLockCutoff`).
+ */
+export const isLocked = (error: SqlError) => ((sqliteCodeOf(error) ?? 0) & 0xff) === sqliteBusy
+
+const failedLocked = <A, E>(exit: Exit.Exit<A, E>) =>
+  Exit.isFailure(exit) &&
+  Option.exists(Cause.findErrorOption(exit.cause), (error) => error instanceof SqlError && isLocked(error))
+
+/**
+ * One try of what may meet a lock. `inTime` fails with the last try's
+ * failure once the wait for the lock is over, and, for a first try, with
+ * `beforeCutoff`'s once a `CurrentLockCutoff` has passed: a statement on its
+ * own and a transaction's start, which first wait for this Engine's
+ * connection, ask it once they hold the connection, so that one that got it
+ * only after the wait ended runs nothing. The wait runs from the first try
+ * that met the lock, so a later try's wait for this Engine's connection,
+ * behind the Engine's own statements, counts against it; the first try's
+ * does not, as no statement's did when SQLite waited.
+ */
+type Try<A, E, R> = (inTime: Effect.Effect<void, E>) => Effect.Effect<A, E, R>
+
+// What lets a sleep between tries be interrupted where the tries run under
+// a mask, as a transaction's start does: its `restore`.
+type Interruptible = <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>
+
+const asItIs: Interruptible = (effect) => effect
+
+// Tries `attempt` again after `first`, its try that met a lock, as
+// `retryingOnLock` says.
+const waitForUnlock = Effect.fn("Storage.waitForUnlock")(function*<A, E, R>(
+  attempt: Try<A, E, R>,
+  locked: (exit: Exit.Exit<A, E>) => boolean,
+  first: Exit.Exit<A, E>,
+  interruptible: Interruptible
+) {
+  const cutoff = yield* CurrentLockCutoff
+  const waited = Monotonic.after(yield* Monotonic.now, Duration.toMillis(lockWait))
+  const deadline = cutoff === undefined || waited < cutoff ? waited : cutoff
+  let last = first
+  const inTime = Effect.flatMap(Monotonic.now, (now) => now < deadline ? Effect.void : Effect.asVoid(last))
+  let sleep = Duration.toMillis(firstLockRetrySleep)
+  while (true) {
+    const left = deadline - (yield* Monotonic.now)
+    if (left <= 0) return yield* last
+    yield* interruptible(Effect.sleep(Duration.millis(Math.min(sleep, left))))
+    if ((yield* Monotonic.now) >= deadline) return yield* last
+    last = yield* Effect.exit(attempt(inTime))
+    if (!locked(last)) return yield* last
+    sleep = Math.min(2 * sleep, Duration.toMillis(longestLockRetrySleep))
+  }
+})
+
+/**
+ * Runs `attempt`, and, for as long as `locked` says another connection kept
+ * it from its work, again after a sleep of 1 ms doubling up to
+ * `longestLockRetrySleep`, until `lockWait` has passed on the monotonic
+ * clock since its first try, or `CurrentLockCutoff` has come, whichever is
+ * first; gives its last outcome. No try starts after that, and a try that
+ * asks `inTime` runs nothing once it is past (`Try`); one that does not, as
+ * the log's checkpoint, may run once after it. `firstInTime` is the first
+ * try's `inTime`: for a statement on its own and a transaction's start,
+ * `beforeCutoff`, which reads the clock only under a `CurrentLockCutoff`.
+ * Only the sleeps are made `interruptible`. Otherwise an attempt that meets
+ * no lock, as most do, runs as it would without this: the clock is read
+ * only once one has.
+ */
+const retryingOnLock = <A, E, R>(
+  attempt: Try<A, E, R>,
+  locked: (exit: Exit.Exit<A, E>) => boolean,
+  interruptible: Interruptible = asItIs,
+  firstInTime: Effect.Effect<void, E> = Effect.void
+) =>
+  Effect.flatMap(
+    Effect.exit(attempt(firstInTime)),
+    (first) => locked(first) ? waitForUnlock(attempt, locked, first, interruptible) : first
+  )
+
+/**
+ * What a first try that holds the connection asks before its statement when
+ * the effect has a `CurrentLockCutoff`: it fails, as a statement that met a
+ * lock to the end of its wait does, with SQLite's `SQLITE_BUSY`, once the
+ * cutoff has passed, so that a write held to a moment of its own starts
+ * nothing after it, even one that waited for this Engine's connection.
+ */
+const beforeCutoff = Effect.flatMap(CurrentLockCutoff, (cutoff) =>
+  cutoff === undefined
+    ? Effect.void
+    : Effect.flatMap(Monotonic.now, (now) =>
+      now <= cutoff
+        ? Effect.void
+        : Effect.fail(
+          new SqlError({
+            reason: new LockTimeoutError({
+              message: "The statement's cutoff had passed when it got this Engine's connection",
+              operation: "execute",
+              cause: Object.assign(new Error("SQLITE_BUSY"), { errcode: sqliteBusy })
+            })
+          })
+        )))
+
+/**
+ * `effect` in a scope of its own, within the current one, which closes as
+ * soon as `effect` fails, so that a failed try leaves nothing it opened
+ * open: a connection, or this Engine's lease of one.
+ */
+const inScopeOfItsOwn = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+  Effect.flatMap(Effect.scope, (outer) =>
+    Effect.flatMap(Scope.fork(outer), (own) =>
+      effect.pipe(
+        Scope.provide(own),
+        Effect.onError((cause) => Scope.close(own, Exit.failCause(cause)))
+      )))
+
+// Whether the SQLite client's connection is in a transaction, as SQLite
+// reports it: Effect's client keeps it on the connection it lends, for its
+// own acquirers, which Storage's client takes the place of.
+const transactionOpen = (connection: Connection.Connection): (() => boolean) | undefined => {
+  const isTransaction: unknown = Reflect.get(connection, "isTransaction")
+  return typeof isTransaction === "function"
+    ? () => Reflect.apply(isTransaction, connection, []) === true
+    : undefined
+}
+
+/**
+ * Effect's SQLite client on `filename`, opened with no wait for a lock on
+ * the thread (`busy_timeout` 0): the opening's switch to the write-ahead log
+ * gives up at once when another connection, such as another Engine creating
+ * the database, holds a lock, and the opening is tried again as a statement
+ * is (`retryingOnLock`), each try in a scope of its own.
+ */
+const open = (make: typeof SqliteClient.make, filename: string) =>
+  retryingOnLock(() => inScopeOfItsOwn(make({ filename, busyTimeout: Duration.zero })), failedLocked)
+
+// Runs a statement of transaction control on `connection`, unprepared, as
+// Effect's client runs its own.
+const unprepared = (connection: Connection.Connection, statement: string) =>
+  Effect.asVoid(connection.executeUnprepared(statement, [], undefined))
+
+// What every span of Storage's statements carries, as Effect's SQLite client sets it.
+const spanAttributes: ReadonlyArray<readonly [string, unknown]> = [["db.system.name", "sqlite"]]
+
+// How Storage begins a transaction, unless the effect is given another
+// statement: with the write lock from its start, as Effect's SQLite client
+// does, so that no statement inside it meets another writer.
+const beginImmediate = "BEGIN IMMEDIATE"
+
+/**
+ * The SQL client on `client`'s connection, whose statements never wait for a
+ * lock on the Engine's thread, nor keep the connection from the Engine's
+ * other work while they wait. `node:sqlite` runs each statement on the
+ * process's one thread, and SQLite waits for another connection's lock
+ * there without yielding, which holds every fiber of the Engine for as long
+ * as the other's transaction, and, when that other connection is another
+ * Engine in the same process, keeps its transaction from going on at all
+ * until the wait gives up. So the connection waits for none (`open`), and
+ * what meets a lock tries again after a sleep, which yields the thread
+ * (`retryingOnLock`): a statement outside a transaction, and a
+ * transaction's `BEGIN IMMEDIATE`, each of which holds the connection only
+ * for its try, so that the Engine's reads, which the write-ahead log lets
+ * run beside another connection's write, go on between them. A statement
+ * inside a transaction, which already holds the write lock, is not tried
+ * again: SQLite asks that its transaction be rolled back instead, as a
+ * failure does; nor is its `COMMIT`, which, holding that lock, meets none.
+ * Past `lockWait`, what met the lock fails with SQLite's `SQLITE_BUSY`, as
+ * it did when SQLite waited.
+ *
+ * So a write of this Engine's that waits for another Engine's lock can land
+ * after a later write of this Engine's, which may meet no lock at all, as
+ * one does that starts, once the lock is let go, while the first sleeps
+ * between its tries: each tries on its own, and lets the connection go
+ * between its tries, where SQLite's wait held the thread and so kept this
+ * Engine's writes in the order they began. For the Site Playbooks, a
+ * recording of an attempt can land after a reset of its Site has returned,
+ * so that an attempt made before the reset is in its Playbook after it, or
+ * after a later recording of its Site in the same Mode, so that the Playbook
+ * keeps it among that Mode's latest attempts in place of a newer one. What
+ * bounds either is when the waiting recording may still begin a try, not
+ * when it lands: until its page's cut, or `Fetcher.lateRecordingMs` from its
+ * coming for one that came after the cut (`Fetcher.recordWithin`), and one
+ * whose transaction began by then can still commit after it.
+ */
+const lockWaitsOffTheThread = Effect.fnUntraced(function*(filename: string, client: SqlClient.SqlClient) {
+  const connection = yield* client.reserve.pipe(Effect.mapError(unavailable(filename)))
+  const isTransaction = transactionOpen(connection)
+  if (isTransaction === undefined) {
+    return yield* new StorageUnavailable({
+      path: filename,
+      reason: "its SQLite client does not say whether a transaction is open"
+    })
+  }
+  const acquirers = SqlClient.makeSqliteAcquirers({
+    connection: Effect.succeed(connection),
+    semaphore: yield* Semaphore.make(1),
+    isTransaction
+  })
+  // A statement outside a transaction borrows the connection for each try;
+  // one inside a transaction runs on the transaction's connection, which
+  // the client lends it without the borrower.
+  const borrower: Connection.Borrower = <A, E, R>(run: (connection: Connection.Connection) => Effect.Effect<A, E, R>) =>
+    retryingOnLock<A, E | SqlError, R>(
+      (inTime) => acquirers.borrower((borrowed) => Effect.andThen(inTime, run(borrowed))),
+      failedLocked,
+      asItIs,
+      beforeCutoff
+    )
+  const sql = yield* SqlClient.make({
+    driver: client.driver,
+    acquirer: acquirers.acquirer,
+    borrower,
+    transactionAcquirer: acquirers.transactionAcquirer,
+    compiler: Statement.makeCompilerSqlite(),
+    spanAttributes
+  })
+  // A statement that ends a transaction or a savepoint, run only while
+  // SQLite still has the transaction open, as Effect's client runs its own:
+  // a failure such as a full disk may have rolled it back already.
+  const ifTransactionOpen = (leased: Connection.Connection, statement: string) =>
+    isTransaction() ? unprepared(leased, statement) : Effect.void
+  // A transaction leases the connection and begins in one try, which lets
+  // the connection go when its `BEGIN` meets a lock, so that the Engine's
+  // other statements run while it sleeps; then it holds the lease until it
+  // ends, as the client's own transactions do. Only the wait for the lease
+  // and the sleeps can be interrupted: a `BEGIN` that SQLite took always
+  // reaches the transaction, whose end rolls it back.
+  const leaseAndBegin = (restore: Interruptible) => (inTime: Effect.Effect<void, SqlError>) =>
+    inScopeOfItsOwn(Effect.gen(function*() {
+      const statement = (yield* SqlClient.BeginTransaction) ?? beginImmediate
+      const leased = yield* restore(acquirers.transactionAcquirer)
+      yield* inTime
+      yield* unprepared(leased, statement)
+      return leased
+    }))
+  // In place of the client's own transactions, which would wait for the
+  // lock holding the lease. They run these statements as Effect's client
+  // runs its own, on this client's connection and transaction service.
+  const withTransaction = SqlClient.makeWithTransaction({
+    transactionService: sql.transactionService,
+    spanAttributes,
+    acquireConnection: (restore) => retryingOnLock(leaseAndBegin(restore), failedLocked, restore, beforeCutoff),
+    // Begun as its connection was leased.
+    begin: () => Effect.void,
+    savepoint: (leased, id) => unprepared(leased, `SAVEPOINT effect_sql_${id}`),
+    releaseSavepoint: (leased, id) => ifTransactionOpen(leased, `RELEASE SAVEPOINT effect_sql_${id}`),
+    commit: (leased) => unprepared(leased, "COMMIT"),
+    onCommitFailure: acquirers.onCommitFailure,
+    rollback: (leased) => ifTransactionOpen(leased, "ROLLBACK"),
+    rollbackSavepoint: (leased, id) => ifTransactionOpen(leased, `ROLLBACK TO SAVEPOINT effect_sql_${id}`)
+  })
+  return Object.assign(sql, { withTransaction })
+})
+
 /**
  * Opens the SQLite database at `filename`, or a new one in memory for
  * `:memory:`, and migrates it with `steps`. Closing the scope closes it. A
@@ -380,25 +706,30 @@ const connect = Effect.fn("Storage.connect")(function*(filename: string, steps: 
     // Such as a Node built without SQLite.
     catch: (cause) => new StorageUnavailable({ path: filename, reason: `SQLite cannot be loaded: ${String(cause)}` })
   })
-  const sql = yield* make({ filename }).pipe(
+  const sql = yield* open(make, filename).pipe(
     Effect.mapError(unavailable(filename)),
+    Effect.flatMap((client) => lockWaitsOffTheThread(filename, client)),
     Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make)
   )
   yield* sql`PRAGMA secure_delete = ON`.pipe(Effect.mapError(unavailable(filename)))
   yield* migrate(steps).pipe(Effect.provideService(SqlClient.SqlClient, sql))
   // A passive checkpoint never waits for another connection, and says how
   // many pages the log holds. Only a log that holds some is truncated: a
-  // truncating checkpoint waits for other connections, and even of an empty
-  // log it changes the data version every other Engine on the database
-  // reads as a commit of another's. Another Engine's open transaction can
-  // keep a checkpoint from finishing; the next one tries again.
+  // truncating checkpoint needs other connections to be done with the log,
+  // and even of an empty log it changes the data version every other Engine
+  // on the database reads as a commit of another's. One another connection
+  // keeps from finishing tries again as a statement that meets a lock does,
+  // and past `lockWait` the next minute's tries again.
   const checkpoint = (mode: "PASSIVE" | "TRUNCATE") =>
     sql.unsafe(`PRAGMA wal_checkpoint(${mode})`).pipe(Effect.flatMap(Schema.decodeUnknownEffect(CheckpointRows)))
-  const truncate = checkpoint("TRUNCATE").pipe(
-    Effect.flatMap(([{ busy }]) =>
-      busy === 0
-        ? Effect.void
-        : Effect.logWarning("Storage could not checkpoint its write-ahead log while another connection used it")
+  const truncate = retryingOnLock(
+    () => checkpoint("TRUNCATE"),
+    (exit) => Exit.isSuccess(exit) && checkpointBlocked(exit.value)
+  ).pipe(
+    Effect.flatMap((rows) =>
+      checkpointBlocked(rows)
+        ? Effect.logWarning("Storage could not checkpoint its write-ahead log while another connection used it")
+        : Effect.void
     )
   )
   const checkpointWriteAheadLog = checkpoint("PASSIVE").pipe(
@@ -800,8 +1131,7 @@ const FreePagesRows = Schema.Tuple([Schema.Struct({ free: Schema.Int.check(Schem
  * this user, the database's free pages times their size, and the job items
  * running (`runningItems`). The free space is read at once, not awaited,
  * since the job queue reads it in a transaction that holds the database's
- * lock: an Engine in the same process waiting for that lock blocks the
- * thread, and an awaited read would wait for it in turn.
+ * lock, which every other Engine's write waits for meanwhile.
  */
 export const roomLayer = (directory: string): Layer.Layer<StorageRoom, never, Storage> =>
   Layer.effect(

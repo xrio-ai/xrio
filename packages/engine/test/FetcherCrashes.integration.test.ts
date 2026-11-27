@@ -6,6 +6,8 @@ import { assert, describe, layer } from "@effect/vitest"
 import { Clock, Context, Duration, Effect, Fiber, FileSystem, Layer } from "effect"
 import { existsSync, readFileSync, writeFileSync } from "node:fs"
 import { createServer } from "node:http"
+import { join } from "node:path"
+import { DatabaseSync } from "node:sqlite"
 import { DiagnosticOptions } from "../src/Diagnostic.ts"
 import * as Fetcher from "../src/Fetcher.ts"
 import { Playbooks } from "../src/Playbook.ts"
@@ -24,6 +26,7 @@ import {
   request,
   site
 } from "./Fetchers.ts"
+import { unlearned } from "./Playbooks.ts"
 import { eventually, listen } from "./Servers.ts"
 import { timeScale } from "./TimeScale.ts"
 
@@ -126,6 +129,42 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
         assert.deepStrictEqual([headed.value.meta.verdict, headed.value.meta.mode], ["ok", "headed"])
         assert.include(headed.messages, "The Site's Playbook could not be read, so the Fetch starts in headed")
       }))
+
+    // Not under ASan, which scales the other tests' times: launching the
+    // browser and preparing a Session there can take longer than this
+    // test's 4 s, which stay shorter than a write's wait for the lock.
+    it.effect.skipIf(timeScale > 1)(
+      "returns a page whose Playbook another Engine's lock keeps from learning in the page's time, and logs it",
+      () =>
+        Effect.gen(function*() {
+          const { origin } = yield* site
+          const stateDirectory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+          const engine = yield* Layer.build(engineLayer({ echoEndpoint: `${origin}/trace`, stateDirectory }))
+          // Another Engine holds the database's write lock for the whole
+          // Fetch. The Fetch's time, shorter than a write's wait for the lock,
+          // leaves its page's deadline 3.6 s after the load starts.
+          const other = new DatabaseSync(join(stateDirectory, Storage.databaseFile))
+          yield* Effect.addFinalizer(() => Effect.sync(() => other.close()))
+          other.exec("BEGIN IMMEDIATE")
+          const fetcher = Context.get(engine, Fetcher.Fetcher)
+          const timeoutMs = Duration.toMillis(Storage.lockWait) - 1_000
+          for (const mode of ["http", "headless"] as const) {
+            const warnings = yield* unlearned
+            const { meta } = yield* fetcher.fetch(yield* request({ url: `${origin}/article`, mode, timeoutMs })).pipe(
+              Effect.provide(warnings.layer)
+            )
+            assert.deepStrictEqual([meta.verdict, meta.mode], ["ok", mode])
+            // The Fetch returns without waiting for its recording, which
+            // ends at the page's cut, within the Fetch's time and so before
+            // the lock's 5 s wait, and is logged as it ends.
+            assert.strictEqual(
+              yield* warnings.next.pipe(Effect.timeout(Duration.millis(timeoutMs))),
+              "the page's time ran out before the attempt was recorded"
+            )
+          }
+          other.exec("ROLLBACK")
+        })
+    )
 
     it.effect(
       "ends a Fetch with the attempt before when the next attempt's Session cannot be prepared, as when its browser fails to launch",

@@ -679,9 +679,61 @@ describe("Cache", () => {
           Layer.build
         )
       )
-      // A pass that waited for the lock would end in a warning after SQLite's busy timeout instead.
+      // A pass that took the lock would wait for it, under a test clock that
+      // nothing moves, and the test would end on its own timeout instead.
       assert.deepStrictEqual(yield* Effect.raceFirst(removed.next, removed.warning), { results: 0, strayFiles: 0 })
       yield* other.sql`ROLLBACK`
+    })))
+
+  it.effect("keeps nothing, and returns the page, when another Engine holds the write lock past a write's wait", () =>
+    run(Effect.gen(function*() {
+      const { directory, fetch, loads } = yield* setUp()
+      // Another Engine on the same state directory, in the middle of a write.
+      const other = new DatabaseSync(join(directory, Storage.databaseFile))
+      yield* Effect.addFinalizer(() => Effect.sync(() => other.close()))
+      other.exec("BEGIN IMMEDIATE")
+      const fetched = yield* Effect.forkScoped(logging(fetch({ maxAgeMs: hour })))
+      yield* TestClock.adjust(Storage.lockWait)
+      const { value, messages } = yield* Fiber.join(fetched)
+      assert.isFalse(value.meta.cached)
+      assert.deepStrictEqual(messages, ["The result could not be cached"])
+      other.exec("ROLLBACK")
+      assert.isFalse((yield* fetch({ maxAgeMs: hour })).meta.cached)
+      assert.strictEqual(yield* loads, 2)
+    })))
+
+  it.effect("removes at its next pass what another Engine's lock kept a pass from removing past its wait", () =>
+    run(Effect.gen(function*() {
+      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const removed = yield* removals
+      const cache = yield* removed.logging(open(directory, { keepCachedForMs: hour }))
+      assert.deepStrictEqual(yield* removed.next, { results: 0, strayFiles: 0 })
+      const { fetch } = yield* fetchingThrough(cache)
+      yield* fetch({ maxAgeMs: hour })
+      // The pass an hour after the opening finds the result an hour old, and
+      // removes it; the one an hour later is held up.
+      yield* TestClock.adjust(hour)
+      assert.deepStrictEqual(yield* removed.next, { results: 1, strayFiles: 0 })
+      yield* fetch({ maxAgeMs: hour })
+      yield* TestClock.adjust(hour - minute)
+      const other = new DatabaseSync(join(directory, Storage.databaseFile))
+      yield* Effect.addFinalizer(() => Effect.sync(() => other.close()))
+      other.exec("BEGIN IMMEDIATE")
+      yield* TestClock.adjust(minute)
+      // The pass removes the result's file first, outside the test clock's
+      // time, and only then meets the lock at its row, so the clock moves on
+      // a retry's sleep at a time until the pass gives up, whenever it began
+      // to wait.
+      const warning = yield* Effect.raceFirst(
+        removed.warning,
+        Effect.forever(TestClock.adjust(Storage.longestLockRetrySleep).pipe(Effect.andThen(Effect.yieldNow)))
+      )
+      assert.strictEqual(warning, "The cache could not remove what it no longer keeps")
+      other.exec("ROLLBACK")
+      // Its file went first, so the row left is no result, and the next pass removes it.
+      yield* TestClock.adjust(hour)
+      yield* removed.next
+      assert.deepStrictEqual(yield* keptIn(directory), { files: [], keys: [] })
     })))
 
   it.effect("with no time to keep results beyond a maximum age of 0, keeps nothing", () =>

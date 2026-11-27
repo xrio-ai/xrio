@@ -68,7 +68,7 @@ import * as HeldRead from "./HeldRead.ts"
 import * as Monotonic from "./Monotonic.ts"
 import * as NextAction from "./NextAction.ts"
 import type { PersonaUnavailable } from "./PersonaSelection.ts"
-import { autoModes, Playbooks } from "./Playbook.ts"
+import { autoModes, type PlaybookFailed, Playbooks } from "./Playbook.ts"
 import { type Answer, NoTurnInTime, Politeness, type Turn, turnAfter } from "./Politeness.ts"
 import { recorded, together } from "./Recorded.ts"
 import type { InvalidProxySource, RelayUnavailable } from "./Relay.ts"
@@ -83,6 +83,7 @@ import {
 } from "./SessionPool.ts"
 import * as Site from "./Site.ts"
 import * as Stopwatch from "./Stopwatch.ts"
+import { CurrentLockCutoff } from "./Storage.ts"
 import * as Telemetry from "./Telemetry.ts"
 import * as TimeLimit from "./TimeLimit.ts"
 import * as Verdict from "./Verdict.ts"
@@ -410,6 +411,164 @@ const renderShare = 0.1
 // first answer when an action of the Retry Rules could follow its `timeout`:
 // an exit that answers nothing then leaves the rest to another.
 const answerShare = 0.5
+
+/**
+ * How long before its page's deadline an attempt's Playbook recording gives
+ * up (`recordWithin`). An attempt records how it ended once it has read its
+ * page and taken any Screenshot; after the recording, it ends, which can
+ * still wait, up to the page's deadline, for the browser to answer a
+ * response it is failing. So a recording that comes before the page's last
+ * `keptForAnswerMs` starts no try once they have begun, but for a first try
+ * that gets this Engine's connection in the cut's own millisecond, which
+ * still runs. One that comes in them, or later, is given `lateRecordingMs`,
+ * and its statements run on the Engine's thread beside the rest of the
+ * Fetch.
+ */
+export const keptForAnswerMs = 50
+
+/**
+ * How long a Playbook recording that comes after its page's cut, as an
+ * attempt's that ended at the page's deadline does, is given from when it
+ * comes (`recordWithin`). This bounds what it may still start after its
+ * attempt, and so how late it can land behind a later recording of its Site,
+ * or after a reset of the Site's Playbook, and how long the Fetcher's close
+ * waits for it, apart from its wait for this Engine's connection and a
+ * transaction of it already under way. Beside another Engine's lock, its
+ * tries come at 0, 1, 3, 7, 15 and 31 ms, so a lock held past about 31 ms
+ * keeps it out, and the timed-out attempt teaches nothing: 50 ms trades that
+ * loss against how long it may run on.
+ */
+export const lateRecordingMs = 50
+
+// Why a recording did not land that a lock kept from its work to its cut:
+// another Engine's, or this Engine's connection, which it got only after,
+// as Storage refuses a try past the cut.
+const cutBeforeRecorded = "the page's time ran out before the attempt was recorded"
+
+// The same, for a recording that came after its page's cut: its page's time
+// had run out before it came, and a lock, or this Engine's own work,
+// outlasted its `lateRecordingMs`.
+const lateCutBeforeRecorded = "a lock, or this Engine's own work, outlasted the time a late recording is given"
+
+// Why a recording did not start: the Fetcher's close had begun.
+const closedBeforeRecorded = "the Fetcher was closing before the attempt was recorded"
+
+/**
+ * Logs that the Site's Playbook could not learn from an attempt, and why,
+ * and, for a recording that ended with a defect, its cause.
+ */
+const logUnlearned = (reason: string, cause: Cause.Cause<unknown> = Cause.empty) =>
+  Effect.logWarning("The Site's Playbook could not learn from the attempt", cause).pipe(
+    Effect.annotateLogs({ reason })
+  )
+
+/**
+ * Where a Fetcher's Playbook recordings run (`recordWithin`): each in a fiber
+ * no scope stops, so that no stop can drop a failure of its `COMMIT`, and
+ * the Fetcher's close waits for all of them to end, as it waits for its
+ * stopped loads.
+ */
+export interface Recordings {
+  /**
+   * Starts `recording`, and gives whether it did: not once the close of
+   * these recordings has begun. A recording is counted before its fiber
+   * starts, in one step, so that the close waits for every recording it has
+   * not refused.
+   */
+  readonly start: (recording: Effect.Effect<void>) => Effect.Effect<boolean>
+}
+
+/** Recordings that the scope's close waits for. */
+export const makeRecordings: Effect.Effect<Recordings, never, Scope.Scope> = Effect.gen(function*() {
+  const running = new Set<Deferred.Deferred<void>>()
+  let closing = false
+  yield* Effect.addFinalizer(() =>
+    Effect.suspend(() => {
+      closing = true
+      return Effect.forEach([...running], Deferred.await, { discard: true })
+    })
+  )
+  return {
+    start: (recording) =>
+      Effect.uninterruptible(Effect.suspend(() => {
+        if (closing) return Effect.succeed(false)
+        const ended = Deferred.makeUnsafe<void>()
+        running.add(ended)
+        const done = Effect.sync(() => {
+          running.delete(ended)
+          Deferred.doneUnsafe(ended, Effect.void)
+        })
+        return Effect.as(
+          // Its fiber is interruptible, as `forkDetach` makes its fibers by
+          // default, though nothing holds it that would stop it.
+          Effect.forkDetach(Effect.ensuring(recording, done), { startImmediately: true }),
+          true
+        )
+      }))
+  }
+})
+
+/**
+ * A Fetch's `recording` of how an attempt ended in its Site's Playbook,
+ * given until its cut: `keptForAnswerMs` before `deadline`, the page's
+ * deadline, or, for one that comes after that, as an attempt's that ended at
+ * the page's deadline does, `lateRecordingMs` after it comes. It runs among
+ * `recordings`, which take it as long as their own close has not begun; a
+ * Fetch that the Fetcher's close stops records as it ends only when its
+ * attempt tells something of its Site, as one does that had taken its
+ * Verdict from before its first input action; that recording comes before
+ * the recordings close, and they take it and wait for it. One that comes
+ * once they are closing is not started, and that is logged. The cut is its
+ * `Storage.CurrentLockCutoff`, which bounds what it may still start: each
+ * try of it, first or not, runs nothing once it gets this Engine's
+ * connection after the cut, and its wait for another Engine's lock ends
+ * there. A transaction of it that began before the cut may end after it, its
+ * `COMMIT` included. Its wait for this Engine's connection can go on past
+ * the cut, as long as the statement ahead of it holds the connection, as
+ * `Storage.lockWait`'s documentation gives for the 5 s.
+ *
+ * The attempt does not wait for the recording, so that no wait of the
+ * recording's costs the Fetch its page, nor any of the time its page keeps;
+ * a `COMMIT`'s own work, which runs on the Engine's thread, still can. An
+ * attempt that waited for its recording past the Fetch's time would end a
+ * Fetch whose page had loaded with `Timeout`. Nothing stops the recording,
+ * its caller's stop and the Fetcher's close included, which waits for it: it
+ * ends by itself, so that every failure of it is logged, a lock's at the cut
+ * as the cut's and any other with its reason, and one that ends with a
+ * defect with its cause.
+ */
+export const recordWithin = Effect.fn("Fetcher.recordWithin")(function*(
+  recording: Effect.Effect<void, PlaybookFailed>,
+  deadline: Monotonic.Moment,
+  recordings: Recordings
+) {
+  const pageCut = Monotonic.at(deadline - keptForAnswerMs)
+  const comes = yield* Monotonic.now
+  const late = comes >= pageCut
+  const cut = late ? Monotonic.after(comes, lateRecordingMs) : pageCut
+  const lockedOut = late ? lateCutBeforeRecorded : cutBeforeRecorded
+  // A refusal is logged in the same uninterruptible step as the refusal, so
+  // that no stop of the caller drops its warning.
+  yield* Effect.uninterruptible(Effect.tap(
+    recordings.start(
+      recording.pipe(
+        // A lock's failure at the cut is the cut's: the lock's wait for the
+        // recording ends there. Any other failure keeps its reason.
+        Effect.catchTag(
+          "PlaybookFailed",
+          (error) =>
+            Effect.flatMap(
+              Monotonic.now,
+              (now) => logUnlearned(error.locked === true && now >= cut ? lockedOut : error.reason)
+            )
+        ),
+        Effect.catchCause((cause) => logUnlearned("the recording failed", cause)),
+        Effect.provideService(CurrentLockCutoff, cut)
+      )
+    ),
+    (started) => started ? Effect.void : logUnlearned(closedBeforeRecorded)
+  ))
+})
 
 const isBlock = Schema.is(BlockVerdict)
 
@@ -2510,6 +2669,8 @@ export const make = Effect.fn("Fetcher.make")(function*(
   // pages and Sessions close, once its caller has been answered: the
   // Fetcher's own scope, so that the Engine waits for them as it stops.
   const stoppedLoads = yield* Effect.scope
+  // And its Playbook recordings, which it waits for too.
+  const recordings = yield* makeRecordings
 
   /**
    * Judges a page read in `mode`, from its HTML and, where a browser laid
@@ -3635,10 +3796,14 @@ export const make = Effect.fn("Fetcher.make")(function*(
    * Teaches the Site's Playbook how an attempt in `mode` ended, if it tells
    * anything of which Mode works at the Site ({@link verdictOf}), and counts
    * it in the Engine's metrics. A Playbook that cannot learn is logged, and
-   * the Fetch goes on: its page is no worse for it.
+   * the Fetch goes on: its page is no worse for it. Its recording starts
+   * nothing after `keptForAnswerMs` before `deadline`, the page's deadline,
+   * or, for one that comes later, after `lateRecordingMs` from then, and the
+   * attempt does not wait for it (`recordWithin`).
    */
   const learn = Effect.fn("Fetcher.learn")(function*(
     request: FetchRequest,
+    deadline: Monotonic.Moment,
     mode: ResolvedMode,
     exit: Exit.Exit<Learned, { readonly _tag: string }>
   ) {
@@ -3651,20 +3816,16 @@ export const make = Effect.fn("Fetcher.make")(function*(
     const shownCharacters = Exit.isSuccess(exit) && !exit.value.pdf && exit.value.shownAsText === undefined
       ? exit.value.inspected?.signals.characters
       : undefined
-    yield* playbooks.record({
-      site,
-      mode,
-      verdict,
-      ...(clearedAfterMs === undefined ? {} : { clearedAfterMs }),
-      ...(shownCharacters === undefined ? {} : { shownCharacters })
-    }).pipe(
-      Effect.catchTag(
-        "PlaybookFailed",
-        (error) =>
-          Effect.logWarning("The Site's Playbook could not learn from the attempt").pipe(
-            Effect.annotateLogs({ reason: error.reason })
-          )
-      )
+    yield* recordWithin(
+      playbooks.record({
+        site,
+        mode,
+        verdict,
+        ...(clearedAfterMs === undefined ? {} : { clearedAfterMs }),
+        ...(shownCharacters === undefined ? {} : { shownCharacters })
+      }),
+      deadline,
+      recordings
     )
   })
 
@@ -3929,7 +4090,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
         Effect.suspend(() => {
           if (learned) return Effect.void
           learned = true
-          return learn(request, mode, beforeInput === undefined ? exit : Exit.succeed<Learned>(beforeInput))
+          return learn(request, deadline, mode, beforeInput === undefined ? exit : Exit.succeed<Learned>(beforeInput))
         })
       // Which of the actions has begun, whether it has sent its input, and whether all have ended.
       let running: number | undefined
@@ -4067,7 +4228,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
     Effect.fn("Fetcher.heldPage")(function*(session: Session, turn: Turn, plan: AttemptPlan) {
       const held = yield* whileSetUp(session, holdIn(request, session, turn, deadline, plan, refused))
       const fetched: Fetched = yield* whileSetUp(session, attemptHeld(request, held, keep, plan.refused)).pipe(
-        Effect.onExit((exit) => learn(request, "http", exit))
+        Effect.onExit((exit) => learn(request, deadline, "http", exit))
       )
       return fetched
     })
