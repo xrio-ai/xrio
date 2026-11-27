@@ -7,6 +7,11 @@ packages:
 # All Effect packages share one exact version, because a program must never
 # load two versions of Effect.
 catalog:
+  # Checks that a packed package's types resolve as Node's ESM resolution and
+  # a bundler resolve them: for the contract and the SDK, before anything is
+  # published. Run by infra/packages/check-packed.sh, which knip does not
+  # read, so knip's configuration names it as used.
+  "@arethetypeswrong/cli": 0.18.5
   "@changesets/cli": 3.0.3
   "@effect/language-service": 0.87.3
   "@effect/platform-node": 4.1.4
@@ -48,6 +53,10 @@ catalog:
   # Mozilla's PDF reader, pdf.js, in JavaScript: a PDF's text, with each run's
   # font and position, its metadata and its structure. Apache-2.0.
   pdfjs-dist: 6.5.438
+  # Checks that a packed package's manifest, exports and files are as a
+  # registry and its installers read them: for the contract and the SDK. Run
+  # by infra/packages/check-packed.sh, as attw (above) is.
+  publint: 0.3.25
   # The Public Suffix List, to find a host's registrable domain, its Site.
   tldts: 7.5.4
   typescript: 7.0.2

@@ -16,11 +16,13 @@
     "test:persona": "vitest run --project persona",
     "test:watch": "vitest --project unit --project ratios",
     "knip": "knip",
-    "check": "pnpm fmt:check && pnpm lint && pnpm typecheck && pnpm test && pnpm knip",
+    "check:packages": "bash infra/packages/check-packed.sh packages/contract packages/sdk",
+    "check": "pnpm fmt:check && pnpm lint && pnpm typecheck && pnpm test && pnpm knip && pnpm check:packages",
     "changeset": "changeset",
     "xrio": "node --env-file-if-exists=.env apps/xrio/src/main.ts"
   },
   "devDependencies": {
+    "@arethetypeswrong/cli": "catalog:",
     "@changesets/cli": "catalog:",
     "@effect/language-service": "catalog:",
     "@effect/tsgo": "catalog:",
@@ -30,6 +32,7 @@
     "knip": "catalog:",
     "oxlint": "catalog:",
     "oxlint-tsgolint": "catalog:",
+    "publint": "catalog:",
     "typescript": "catalog:",
     "vitest": "catalog:",
     "yaml": "catalog:"
@@ -43,11 +46,16 @@
       ".": {
         "entry": [
           "infra/ci-runner/job-limits.mjs"
+        ],
+        "ignoreDependencies": [
+          "@arethetypeswrong/cli",
+          "publint"
         ]
       }
     },
     "ignore": [
-      "tests/reference/detectors/**"
+      "tests/reference/detectors/**",
+      "infra/packages/runtime-check.mjs"
     ],
     "ignoreBinaries": [
       "mkfifo"

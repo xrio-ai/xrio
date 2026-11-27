@@ -8,14 +8,32 @@
   "exports": {
     ".": "./src/index.ts"
   },
-  "dependencies": {
-    "effect": "catalog:"
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json"
   },
   "devDependencies": {
     "@effect/vitest": "catalog:",
     "@seriousme/openapi-schema-validator": "catalog:",
     "@types/node": "catalog:",
     "ajv": "catalog:",
+    "effect": "catalog:",
     "vitest": "catalog:"
+  },
+  "peerDependencies": {
+    "effect": "catalog:"
+  },
+  "engines": {
+    "node": ">=24.15"
+  },
+  "publishConfig": {
+    "exports": {
+      ".": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      }
+    }
   }
 }

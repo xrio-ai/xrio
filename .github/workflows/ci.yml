@@ -53,6 +53,10 @@ jobs:
       - name: Check the Python SDK
         run: bash sdks/python/check.sh
       - run: bash sdks/python/test-check.sh
+      - run: bash infra/packages/test-check-packed.sh
+      # The packed SDK in each runtime it is checked on: Node at its floor, Bun
+      # and Deno, each downloaded by pnpm at an exact version.
+      - run: bash infra/packages/check-runtimes.sh
       - name: Check TypeScript project membership
         run: pnpm exec python3 infra/ci-runner/check-typescript-projects.py
       - run: pnpm exec python3 infra/ci-runner/test-typescript-projects.py
