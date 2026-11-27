@@ -303,6 +303,13 @@ export interface EngineOptions {
    */
   readonly browserLimits?: BrowserHealth.BrowserLimitsSettings
   /**
+   * How each browser starts: `Browser.launch` if not given. Another is for
+   * tests that run the Engine on a stand-in browser, as the Session Pool's
+   * own tests do, so that what is answered before any page is loaded can be
+   * tested through the Engine's interfaces without a browser.
+   */
+  readonly launch?: SessionPool.SessionPoolOptions["launch"]
+  /**
    * The maximum age, in milliseconds, of the cached results a request that
    * names none takes: 0 unless given, so that every page is fetched live.
    */
@@ -600,7 +607,8 @@ export const layer = (
     browser: options.browser,
     ...(options.proxySource === undefined ? {} : { proxySource: options.proxySource }),
     ...(options.echoEndpoint === undefined ? {} : { echoEndpoint: options.echoEndpoint }),
-    ...(options.browserLimits === undefined ? {} : { browserLimits: options.browserLimits })
+    ...(options.browserLimits === undefined ? {} : { browserLimits: options.browserLimits }),
+    ...(options.launch === undefined ? {} : { launch: options.launch })
   }).pipe(
     Layer.provide(Layer.mergeAll(
       Relay.layer(options.nameResolver === undefined ? {} : { nameResolver: options.nameResolver }).pipe(

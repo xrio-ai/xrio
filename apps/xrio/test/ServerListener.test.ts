@@ -3,13 +3,13 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
-import { ErrorBody } from "@xrio/contract"
+import { ErrorBody, maxRequestBodyBytes } from "@xrio/contract"
 import { Effect, Layer, Redacted, Schema } from "effect"
 import { HttpServer } from "effect/http"
 import * as Server from "../src/Server.ts"
+import { idleEngine } from "./IdleEngine.ts"
 import { answerTo, connection, connectRequest, exchange, firstAnswer } from "./RawHttp.ts"
-
-const key = "q7Vh0cX2mB9sLr4tYw1nE8aKp5zJ3uGdF6iOxCeT0Hb"
+import { key } from "./RestClient.ts"
 
 const loopback = "127.0.0.1"
 
@@ -21,6 +21,12 @@ const listenerPort = Effect.map(
 
 const host = "Host: 127.0.0.1\r\n"
 const withKey = `Authorization: Bearer ${key}\r\n`
+
+/** A Fetch whose body is `body`, with the key, framed by its length or in one chunk. */
+const fetchWith = (body: string, framing: "length" | "chunked") =>
+  `POST /v1/fetch HTTP/1.1\r\n${host}${withKey}Content-Type: application/json\r\n` + (framing === "length"
+    ? `Content-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`
+    : `Transfer-Encoding: chunked\r\n\r\n${Buffer.byteLength(body).toString(16)}\r\n${body}\r\n0\r\n\r\n`)
 
 /** The error type of an answer's body, in the contract's error shape. */
 const errorType = (body: string) => Schema.decodeUnknownSync(Schema.fromJsonString(ErrorBody))(body).error.type
@@ -42,11 +48,30 @@ const upgrades = [
   ]
 ] as const
 
-// On this machine's loopback alone, at a port the system picks, as `xrio serve` listens, with no Engine behind it.
+// On this machine's loopback alone, at a port the system picks, as `xrio serve` listens, with an Engine that starts no browser.
 layer(
-  Server.layer({ host: loopback, port: 0, key: Redacted.make(key) }).pipe(Layer.provideMerge(NodeServices.layer)),
+  Server.layer({ host: loopback, port: 0, key: Redacted.make(key) }).pipe(
+    Layer.provide(idleEngine),
+    Layer.provideMerge(NodeServices.layer)
+  ),
   { excludeTestServices: true }
 )("Server.layer on a socket", (it) => {
+  it.effect("reads a request's body through Node within the bound, and refuses a longer one with invalid_request", () =>
+    Effect.gen(function*() {
+      const port = yield* listenerPort
+      const refusedHost = JSON.stringify({ url: "http://10.0.0.1/" })
+      const tooLong = `{"url":"http://10.0.0.1/"${" ".repeat(maxRequestBodyBytes)}}`
+      for (const framing of ["length", "chunked"] as const) {
+        const read = yield* answerTo(loopback, port, fetchWith(refusedHost, framing))
+        assert.deepStrictEqual([read.statusLine, errorType(read.body)], ["HTTP/1.1 403 Forbidden", "forbidden_target"])
+        const refused = yield* answerTo(loopback, port, fetchWith(tooLong, framing))
+        assert.deepStrictEqual([refused.statusLine, errorType(refused.body)], [
+          "HTTP/1.1 400 Bad Request",
+          "invalid_request"
+        ], framing)
+      }
+    }).pipe(Effect.scoped))
+
   it.effect("refuses a target in absolute form, which would be read as a URL with its . segments taken out", () =>
     Effect.gen(function*() {
       const port = yield* listenerPort

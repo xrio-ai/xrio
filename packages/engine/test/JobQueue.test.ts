@@ -627,7 +627,8 @@ describe("JobQueue", () => {
       yield* held.release("four")
       yield* eventsOf(queue, after)
       assert.deepStrictEqual(yield* held.started, ["one", "two", "four"])
-      yield* queue.cancel(job)
+      // Cancelling gives the job as it then stands, as reading it does.
+      assert.deepStrictEqual(yield* queue.cancel(job), yield* queue.get(job))
       const cancelled = yield* queue.get(job)
       assert.strictEqual(cancelled.status, "cancelled")
       assert.isDefined(cancelled.endedAt)
@@ -640,6 +641,72 @@ describe("JobQueue", () => {
         abandoned: 0,
         cancelled: 2
       })
+    }).pipe(Effect.scoped))
+
+  it.live("gives a job it keeps for no time once it ends as cancelled, though reading it then finds nothing", () =>
+    Effect.gen(function*() {
+      const storage = yield* memoryStorage
+      const queue = yield* openQueue<never>(storage, { handlers: [], concurrency: 0, keepEndedFor: 0 })
+      const job = yield* queue.submit(Echo, ["one", "two"])
+      const cancelled = yield* queue.cancel(job)
+      assert.deepStrictEqual([cancelled.status, cancelled.items.cancelled, cancelled.expiresAt], [
+        "cancelled",
+        2,
+        cancelled.endedAt
+      ])
+      assert.deepStrictEqual(yield* Effect.flip(queue.get(job)), new JobQueue.JobNotFound({ job }))
+    }).pipe(Effect.scoped))
+
+  it.live("gives a job as it was queued, even one that ends and is past its time as it is queued", () =>
+    Effect.gen(function*() {
+      const storage = yield* memoryStorage
+      const queue = yield* openQueue<never>(storage, { handlers: [], concurrency: 0, keepEndedFor: 0 })
+      const waiting = yield* queue.submitAndRead(Echo, ["one", "two"])
+      assert.deepStrictEqual([waiting.status, waiting.items.total, waiting.items.queued], ["running", 2, 2])
+      assert.deepStrictEqual(yield* queue.get(waiting.id), waiting)
+      // A job without items ends as it is queued, and one kept for no time is gone before anyone could read it.
+      const ended = yield* queue.submitAndRead(Echo, [])
+      assert.deepStrictEqual([ended.status, ended.items.total], ["completed", 0])
+      assert.deepStrictEqual(yield* Effect.flip(queue.get(ended.id)), new JobQueue.JobNotFound({ job: ended.id }))
+    }).pipe(Effect.scoped))
+
+  it.live("finds no job another cancel ended and its time passed while this cancel waited between its check and its transaction", () =>
+    Effect.gen(function*() {
+      const storage = yield* memoryStorage
+      const queue = yield* openQueue<never>(storage, { handlers: [], concurrency: 0, keepEndedFor: 0 })
+      const job = yield* queue.submit(Echo, ["one"])
+      // A clock of the first cancel's own, which holds it at its second reading, the one after its check that the
+      // job is there and before its transaction, until the other cancel has ended the job.
+      const real = yield* Clock.Clock
+      const reached = yield* Deferred.make<void>()
+      const go = yield* Deferred.make<void>()
+      let readings = 0
+      const holding: Clock.Clock = {
+        currentTimeMillisUnsafe: () => real.currentTimeMillisUnsafe(),
+        currentTimeMillis: Effect.suspend(() => {
+          readings += 1
+          return readings === 2
+            ? Deferred.succeed(reached, undefined).pipe(
+              Effect.andThen(Deferred.await(go)),
+              Effect.andThen(real.currentTimeMillis)
+            )
+            : real.currentTimeMillis
+        }),
+        currentTimeNanosUnsafe: () => real.currentTimeNanosUnsafe(),
+        currentTimeNanos: real.currentTimeNanos,
+        monotonicTimeNanosUnsafe: () => real.monotonicTimeNanosUnsafe(),
+        monotonicTimeNanos: real.monotonicTimeNanos,
+        sleep: (duration) => real.sleep(duration)
+      }
+      const first = yield* Effect.forkChild(queue.cancel(job).pipe(Effect.provideService(Clock.Clock, holding)))
+      yield* Deferred.await(reached)
+      // The other ends it, kept for no time, so that it is past its time at once.
+      assert.strictEqual((yield* queue.cancel(job)).status, "cancelled")
+      yield* Deferred.succeed(go, undefined)
+      // The first changed nothing, so it reads the job as any read finds it: not at all, its removal free to begin.
+      assert.deepStrictEqual(yield* Effect.flip(Fiber.join(first)), new JobQueue.JobNotFound({ job }))
+      // Held at its second of three readings: were the readings to move, the hold would no longer be where it tests.
+      assert.strictEqual(readings, 3)
     }).pipe(Effect.scoped))
 
   it.live("leaves a job that ended as it was when it is cancelled", () =>

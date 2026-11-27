@@ -8,8 +8,10 @@
   "exports": {
     ".": "./src/index.ts",
     "./test/ArticleSite": "./test/ArticleSite.ts",
+    "./test/Collector": "./test/Collector.ts",
     "./test/MaxMindDb": "./test/MaxMindDb.ts",
-    "./test/Servers": "./test/Servers.ts"
+    "./test/Servers": "./test/Servers.ts",
+    "./test/StandInBrowser": "./test/StandInBrowser.ts"
   },
   "scripts": {
     "generate:chrome-locales": "node scripts/generate-chrome-locales.ts",

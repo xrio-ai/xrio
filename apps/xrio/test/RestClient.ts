@@ -1,0 +1,163 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import type { Batcher, Fetcher } from "@xrio/engine"
+import { Effect, Layer, Redacted, Schema } from "effect"
+import { HttpRouter, HttpServer } from "effect/http"
+import * as Server from "../src/Server.ts"
+
+/** The Engine's key in these tests. */
+export const key = "q7Vh0cX2mB9sLr4tYw1nE8aKp5zJ3uGdF6iOxCeT0Hb"
+
+/** A request to what the Engine serves. */
+export interface Sent {
+  readonly path: string
+  readonly method?: string
+  /** The `Authorization` header; the key's, as `Bearer <key>`, when not given, and none when `null`. */
+  readonly authorization?: string | null
+  /** A body, written as JSON unless it is a string. */
+  readonly body?: unknown
+  readonly headers?: Readonly<Record<string, string>>
+}
+
+/** What the Engine answered: its status, headers and body as text. */
+export interface Answered {
+  readonly status: number
+  readonly headers: Headers
+  readonly text: string
+}
+
+/** A handler of the Web's requests, as `HttpRouter.toWebHandler` makes one. */
+export type Handler = (request: Request) => Promise<Response>
+
+/**
+ * Runs `use` with a handler of what the Engine serves (`Server.routes`) with
+ * the key `key`, run with the Engine this test provides and with
+ * `telemetry`, through the Web's requests and responses, so that nothing
+ * listens; the handler is disposed of once `use` has ended, which closes
+ * `telemetry`, so that it sends what it holds.
+ */
+export const withHandler = <A>(use: (handler: Handler) => Promise<A>, telemetry: Layer.Layer<never> = Layer.empty) =>
+  Effect.gen(function*() {
+    const services = yield* Effect.context<Fetcher.Fetcher | Batcher.Batcher>()
+    const routes = Layer.merge(Server.routes(Redacted.make(key)), telemetry).pipe(
+      Layer.provide(Layer.succeedContext(services))
+    )
+    return yield* Effect.acquireUseRelease(
+      Effect.sync(() => HttpRouter.toWebHandler(routes, { disableLogger: true, routerConfig: Server.routerConfig })),
+      ({ handler }) => Effect.promise(() => use(handler)),
+      ({ dispose }) => Effect.promise(dispose)
+    )
+  })
+
+/** `sent` as a request of the Web's, its body written as JSON unless it is a string. */
+export const requestOf = (sent: Sent): Request => {
+  const authorization = sent.authorization === undefined ? `Bearer ${key}` : sent.authorization
+  const body = sent.body === undefined
+    ? undefined
+    : typeof sent.body === "string"
+    ? sent.body
+    : JSON.stringify(sent.body)
+  return new Request(`http://127.0.0.1${sent.path}`, {
+    method: sent.method ?? (body === undefined ? "GET" : "POST"),
+    headers: {
+      ...(authorization === null ? {} : { authorization }),
+      ...(body === undefined ? {} : { "content-type": "application/json" }),
+      ...sent.headers
+    },
+    ...(body === undefined ? {} : { body })
+  })
+}
+
+/**
+ * Sends `sent` to what the Engine serves, as `withHandler` does, and reads
+ * the answer's body whole, so that a stream of events is read until it ends.
+ */
+export const send = (sent: Sent) =>
+  withHandler(async (handler): Promise<Answered> => {
+    const response = await handler(requestOf(sent))
+    return { status: response.status, headers: response.headers, text: await response.text() }
+  })
+
+/** An answer's body read as JSON. */
+export const jsonOf = (answered: Answered): unknown => JSON.parse(answered.text)
+
+/** Decodes `schema` as a client reads an answer, refusing any field it does not declare. */
+export const decoder = <S extends Schema.Constraint & { readonly DecodingServices: never }>(schema: S) =>
+  Schema.decodeUnknownSync(schema, { onExcessProperty: "error" })
+
+/**
+ * The whole server-sent events in `text`, each with its id, its name and its
+ * data read as JSON: those ended by their blank line, so that one still
+ * arriving is not read in part.
+ */
+export const serverEvents = (text: string) =>
+  text.split("\n\n").slice(0, -1).filter((block) => block.trim() !== "" && !block.startsWith(":")).map((block) => {
+    const fields = Object.fromEntries(
+      block.split("\n").map((line) => [line.slice(0, line.indexOf(":")), line.slice(line.indexOf(":") + 1).trim()])
+    )
+    return { id: fields["id"], event: fields["event"], data: JSON.parse(fields["data"] ?? "null") as unknown }
+  })
+
+/**
+ * The Engine's listener on this machine's loopback, at a port the system
+ * picks, as `xrio serve` listens, with the key `key`: for tests whose
+ * requests go through Node's own server, as a client's do.
+ */
+export const listening = Server.layer({ host: "127.0.0.1", port: 0, key: Redacted.make(key) })
+
+/** The port the listener this test runs (`listening`) listens on. */
+const listenerPort = Effect.map(
+  HttpServer.HttpServer,
+  ({ address }) => address._tag === "UnixPathAddress" ? 0 : address.port
+)
+
+/**
+ * Sends `sent` to the listener this test runs (`listening`), over a
+ * connection of its own, and reads the answer's body whole, so that a
+ * stream of events is read until it ends.
+ */
+export const sendOver = (sent: Sent) =>
+  Effect.gen(function*() {
+    const port = yield* listenerPort
+    const request = requestOf(sent)
+    return yield* Effect.promise(async (): Promise<Answered> => {
+      const response = await fetch(`http://127.0.0.1:${port}${sent.path}`, {
+        method: request.method,
+        headers: request.headers,
+        ...(request.body === null ? {} : { body: await request.text() })
+      })
+      return { status: response.status, headers: response.headers, text: await response.text() }
+    })
+  })
+
+/**
+ * Opens `path`'s stream of events on the listener this test runs, with the
+ * key, and gives a reader of it: `until` reads until a whole event named
+ * `name` has arrived, and gives every whole event read so far; the
+ * connection closes with the scope.
+ */
+export const openEvents = (path: string) =>
+  Effect.gen(function*() {
+    const port = yield* listenerPort
+    const controller = new AbortController()
+    yield* Effect.addFinalizer(() => Effect.sync(() => controller.abort()))
+    const response = yield* Effect.promise(() =>
+      fetch(`http://127.0.0.1:${port}${path}`, {
+        headers: { authorization: `Bearer ${key}` },
+        signal: controller.signal
+      })
+    )
+    const reader = response.body?.getReader()
+    const text = new TextDecoder()
+    let read = ""
+    const until = (name: string) =>
+      Effect.promise(async () => {
+        if (reader === undefined) return serverEvents(read)
+        while (!serverEvents(read).some((event) => event.event === name)) {
+          const { done, value } = await reader.read()
+          if (done) break
+          read += text.decode(value, { stream: true })
+        }
+        return serverEvents(read)
+      })
+    return { status: response.status, until }
+  })

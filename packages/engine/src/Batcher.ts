@@ -183,6 +183,13 @@ export class Batcher extends Context.Service<Batcher, {
    * free space it keeps fails with `Internal`; neither is queued.
    */
   readonly submit: (request: BatchRequest) => Effect.Effect<JobId, InvalidRequest | Internal>
+  /**
+   * Queues a Batch as `submit` does, and gives it as it was queued, read as
+   * it was queued: so that a caller has it even when the Batch ends, and an
+   * Engine that keeps no ended job removes it, before the caller could read
+   * it.
+   */
+  readonly submitAndRead: (request: BatchRequest) => Effect.Effect<Batch, InvalidRequest | Internal>
   /** A Batch, and how many of its pages are where. */
   readonly get: (batch: JobId) => Effect.Effect<Batch, NotFound | Internal>
   /**
@@ -210,9 +217,11 @@ export class Batcher extends Context.Service<Batcher, {
   /**
    * Cancels a Batch: its pages that have not started never will, those
    * being fetched stop, and those that ended keep their results. A Batch
-   * that already ended is left as it is.
+   * that already ended is left as it is. Gives the Batch as it then stands,
+   * even one the Engine keeps for no time once it ends, which `get` finds no
+   * more.
    */
-  readonly cancel: (batch: JobId) => Effect.Effect<void, NotFound | Internal>
+  readonly cancel: (batch: JobId) => Effect.Effect<Batch, NotFound | Internal>
 }>()("xrio/engine/Batcher") {}
 
 /** How Batches fetch their pages. */
@@ -274,16 +283,34 @@ const asContractError = (batch: JobId) => (error: JobQueue.JobNotFound | JobQueu
     ? notFound(batch)
     : new Internal({ message: `The Batch ${batch} could not be read or changed: ${error.reason}` })
 
+/** A Batch's job's summary as the Batch. */
+const batchFrom = (summary: JobQueue.JobSummary): Batch => {
+  const { total, queued, running, succeeded, failed, abandoned, cancelled } = summary.items
+  return {
+    id: summary.id,
+    status: summary.status,
+    submittedAt: summary.submittedAt,
+    ...(summary.endedAt === undefined ? {} : { endedAt: summary.endedAt }),
+    ...(summary.expiresAt === undefined ? {} : { expiresAt: summary.expiresAt }),
+    // A page the queue gave up on failed, as its result says.
+    pages: { total, queued, running, succeeded, failed: failed + abandoned, cancelled }
+  }
+}
+
+/** A job's summary as a Batch: another kind's job is no Batch. */
+const batchOf = (batch: JobId, summary: JobQueue.JobSummary) =>
+  summary.kind === kind.name ? Effect.succeed(batchFrom(summary)) : Effect.fail(notFound(batch))
+
 /** Builds the Batcher on the job queue. */
 export const make = Effect.fn("Batcher.make")(function*() {
   const queue = yield* JobQueue.JobQueue
 
-  const submit = Effect.fn("Batcher.submit")(function*(request: BatchRequest) {
+  const submitAndRead = Effect.fn("Batcher.submitAndRead")(function*(request: BatchRequest) {
     const { urls, ...options } = request
     // What every page would fail with is refused before anything is queued:
     // no caller waits on a Batch, so its pages' errors would be the first it heard.
     yield* checkPageOptions(options)
-    const batch = yield* queue.submit(kind, urls.map((url) => new FetchRequest({ ...options, url }))).pipe(
+    const summary = yield* queue.submitAndRead(kind, urls.map((url) => new FetchRequest({ ...options, url }))).pipe(
       Effect.mapError((error) =>
         error._tag === "JobOverBound"
           ? new InvalidRequest({
@@ -307,24 +334,16 @@ export const make = Effect.fn("Batcher.make")(function*() {
           : new Internal({ message: `The Batch could not be queued: ${error.reason}` })
       )
     )
-    yield* Effect.annotateCurrentSpan({ batch, pages: urls.length })
-    return batch
+    yield* Effect.annotateCurrentSpan({ batch: summary.id, pages: urls.length })
+    return batchFrom(summary)
+  })
+
+  const submit = Effect.fn("Batcher.submit")(function*(request: BatchRequest) {
+    return (yield* submitAndRead(request)).id
   })
 
   const get = Effect.fn("Batcher.get")(function*(batch: JobId) {
-    const summary = yield* queue.get(batch).pipe(Effect.mapError(asContractError(batch)))
-    // Another kind's job is no Batch.
-    if (summary.kind !== kind.name) return yield* notFound(batch)
-    const { total, queued, running, succeeded, failed, abandoned, cancelled } = summary.items
-    return {
-      id: summary.id,
-      status: summary.status,
-      submittedAt: summary.submittedAt,
-      ...(summary.endedAt === undefined ? {} : { endedAt: summary.endedAt }),
-      ...(summary.expiresAt === undefined ? {} : { expiresAt: summary.expiresAt }),
-      // A page the queue gave up on failed, as its result says.
-      pages: { total, queued, running, succeeded, failed: failed + abandoned, cancelled }
-    } satisfies Batch
+    return yield* batchOf(batch, yield* queue.get(batch).pipe(Effect.mapError(asContractError(batch))))
   })
 
   const pages = Effect.fn("Batcher.pages")(function*(batch: JobId, options: { readonly after?: number } = {}) {
@@ -376,10 +395,10 @@ export const make = Effect.fn("Batcher.make")(function*() {
 
   const cancel = Effect.fn("Batcher.cancel")(function*(batch: JobId) {
     yield* get(batch)
-    yield* queue.cancel(batch).pipe(Effect.mapError(asContractError(batch)))
+    return yield* batchOf(batch, yield* queue.cancel(batch).pipe(Effect.mapError(asContractError(batch))))
   })
 
-  return Batcher.of({ submit, get, pages, events, cancel })
+  return Batcher.of({ submit, submitAndRead, get, pages, events, cancel })
 })
 
 /** The Batcher as a Layer, on the job queue, whose Engine runs a `handler`. */

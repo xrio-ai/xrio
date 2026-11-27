@@ -302,6 +302,9 @@ const typesWithMeta: ReadonlySet<ErrorType> = new Set(
   )
 )
 
+/** Whether an error of the wire type `type` can carry a `meta`: one a Fetch ends with after an attempt began. */
+export const carriesMeta = (type: ErrorType): boolean => typesWithMeta.has(type)
+
 /**
  * Refuses a response that gives a `meta` beside an error no Fetch ends with
  * after an attempt began, such as `forbidden_target`, which would count an
@@ -309,7 +312,7 @@ const typesWithMeta: ReadonlySet<ErrorType> = new Set(
  */
 export const metaOnlyAfterAttempts = () =>
   Schema.makeFilter((body: { readonly error: ErrorReport; readonly meta?: FailureMeta }) =>
-    body.meta === undefined || typesWithMeta.has(body.error.type)
+    body.meta === undefined || carriesMeta(body.error.type)
       ? undefined
       : `Expected no meta beside a ${body.error.type} error, which a Fetch ends with only before any attempt began`
   )

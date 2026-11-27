@@ -25,6 +25,9 @@ catalog:
   # A timezone from coordinates, for location databases that have none (DB-IP
   # Lite City). Its boundaries are compiled into the package: no file to load.
   "@photostructure/tz-lookup": 11.7.0
+  # Validates an OpenAPI document against the OpenAPI Initiative's own JSON
+  # schemas, 3.1's among them: for the test of the REST API's document.
+  "@seriousme/openapi-schema-validator": 2.12.0
   # The oldest Node line we support (engines: >=24.15), so code cannot use newer APIs.
   "@types/node": 24.19.1
   "@types/whatwg-mimetype": 5.0.0

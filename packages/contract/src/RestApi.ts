@@ -1,0 +1,248 @@
+// SPDX-License-Identifier: MIT
+import { Record, Schema, SchemaTransformation } from "effect"
+import { HttpApi, HttpApiEndpoint, HttpApiGroup, HttpApiSchema, OpenApi } from "effect/http-api"
+import { BatchEvent, BatchRequest, BatchResponse, maxBatchPageRequestBytes, maxBatchUrls } from "./Batch.ts"
+import { RequestMeta } from "./Common.ts"
+import { carriesMeta, ErrorBody, errorInfo, ErrorReport, type XrioError } from "./Errors.ts"
+import { FetchRequest, FetchResponse, FetchUrlsRequest, FetchUrlsResponse, maxFetchUrls } from "./Fetch.ts"
+import { FailureMeta } from "./FetchMeta.ts"
+import { HealthResponse } from "./Health.ts"
+import { JobId } from "./Job.ts"
+
+/**
+ * The response for an error of the kind `tag`: `ErrorBody` with that kind's
+ * wire type, and a `meta` only for a kind that can carry one, at the HTTP
+ * status `errorInfo` gives it. One for each kind, so that the OpenAPI
+ * document lists each status with the errors it carries, and so that a
+ * response is written at its own error's status.
+ */
+const errorResponse = (tag: XrioError["_tag"]) => {
+  const { status, type } = errorInfo[tag]
+  const error = Schema.Struct({ ...ErrorReport.fields, type: Schema.Literal(type) })
+  const body = carriesMeta(type)
+    ? Schema.Struct({ error, meta: Schema.optionalKey(FailureMeta) })
+    : Schema.Struct({ error })
+  return body.pipe(HttpApiSchema.status(status), (schema) => schema.annotate({ identifier: `${tag}Error` }))
+}
+
+/**
+ * The errors every request can end with, before or apart from its
+ * operation: `unauthorized` without the Engine's key, `invalid_request` for
+ * a request that does not decode, as one with a field the operation does not
+ * take, and `internal`.
+ */
+const everyRequest = [errorResponse("Unauthorized"), errorResponse("InvalidRequest"), errorResponse("Internal")]
+
+/** The errors a request about a job can end with: those of every request, and `not_found` for a job there is not. */
+const aboutAJob = [...everyRequest, errorResponse("NotFound")]
+
+/** A pattern's digit from `low` to `high`. */
+const digitFrom = (low: number, high: number) => low === high ? String(low) : `[${low}-${high}]`
+
+/** A pattern's `count` digits of any value. */
+const anyDigits = (count: number) => count === 0 ? "" : count === 1 ? "[0-9]" : `[0-9]{${count}}`
+
+/**
+ * The source of a regular expression that takes a natural number written in
+ * decimal digits with no leading zero, of at most `bound`, which must be
+ * written the same way: every number with fewer digits than `bound`; for
+ * each position where `bound`'s digit can be lowered, every number with
+ * `bound`'s digits before that position, a lower digit there, and any
+ * digits after; and `bound` itself. So a pattern can hold a bound on a
+ * number that a string carries, as a header does, where a JSON Schema's own
+ * `maximum` holds only for a number.
+ */
+const naturalUpToPattern = (bound: string) => {
+  const shorter = bound.length === 1 ? [] : [`[1-9][0-9]{0,${bound.length - 2}}`]
+  const asLong = bound.split("").flatMap((digit, index) => {
+    const lowest = index === 0 ? 1 : 0
+    if (Number(digit) <= lowest) return []
+    return [`${bound.slice(0, index)}${digitFrom(lowest, Number(digit) - 1)}${anyDigits(bound.length - index - 1)}`]
+  })
+  return `^(0|${[...shorter, ...asLong, bound].join("|")})$`
+}
+
+/**
+ * The id of the last event a follower saw, as `Last-Event-ID` gives it: an
+ * event's sequence, as `BatchServerEvent` writes it, a natural number of at
+ * most `Number.MAX_SAFE_INTEGER` in decimal digits, decoded to that number.
+ * The digits' pattern holds the bound, and is the document's too, so that a
+ * client reads there exactly what the Engine takes: Effect writes a pattern
+ * into a JSON Schema only from a regular expression with the `u` flag.
+ */
+export const LastEventId = Schema.String.check(
+  Schema.isPattern(new RegExp(naturalUpToPattern(String(Number.MAX_SAFE_INTEGER)), "u"), {
+    message: `Expected an event's id, a whole number of at most ${Number.MAX_SAFE_INTEGER}`
+  })
+).pipe(Schema.decodeTo(Schema.Natural, SchemaTransformation.numberFromString))
+
+/** A job's id, as the path names it. */
+const jobParams = { id: JobId }
+
+/**
+ * One step of a Batch's progress as its stream of events carries it, a
+ * result as every other: the `BatchEvent` in `data`, and in `meta` the id of
+ * the request that follows the Batch.
+ */
+export const BatchEventResponse = Schema.Struct({ data: BatchEvent, meta: RequestMeta })
+export type BatchEventResponse = typeof BatchEventResponse.Type
+
+/**
+ * A Batch's progress as server-sent events: each `BatchEvent` as an event
+ * named by its `type`, its `sequence` as the event's id, and its
+ * `BatchEventResponse`, as JSON, as its data. A follower that sends its last
+ * event's id back in `Last-Event-ID`, as a browser's `EventSource` does when
+ * it reconnects, gets the events after it. A stream that fails once it has
+ * begun, as when the Batch cannot be read, ends with one event named
+ * `failed`, whose data is the error's `ErrorBody`, and no id: a name apart
+ * from the `error` a browser's `EventSource` gives its own connection's
+ * failures.
+ */
+export const BatchServerEvent = Schema.Union([
+  Schema.Struct({
+    id: Schema.String,
+    event: Schema.Literals(BatchEvent.members.map((member) => member.fields.type.literal)),
+    data: Schema.fromJsonString(Schema.toCodecJson(BatchEventResponse))
+  }),
+  Schema.Struct({ event: Schema.Literal("failed"), data: Schema.fromJsonString(Schema.toCodecJson(ErrorBody)) })
+])
+export type BatchServerEvent = typeof BatchServerEvent.Type
+
+/** A Batch's progress event, followed under `meta`, as a server-sent event (`BatchServerEvent`). */
+export const toServerEvent = (event: BatchEvent, meta: RequestMeta): BatchServerEvent => ({
+  id: String(event.sequence),
+  event: event.type,
+  data: { data: event, meta }
+})
+
+/** The error that ends a stream of a Batch's events as a server-sent event (`BatchServerEvent`). */
+export const toServerErrorEvent = (error: ErrorBody): BatchServerEvent => ({ event: "failed", data: error })
+
+/**
+ * How long a stream of server-sent events goes without writing before it
+ * writes a comment, which a client ignores, so that a proxy or a client that
+ * closes a quiet connection keeps it while a Batch waits.
+ */
+export const serverEventsKeepAliveMs = 15_000
+
+/**
+ * The most bytes the body of one request to the REST API takes: 64 MiB, four
+ * times the most one page's request of a Batch takes as the Batch keeps it
+ * (`maxBatchPageRequestBytes`). A Batch of 10,000 URLs, the most one takes,
+ * then holds about 5 KB of URL for each beside options as long as one page's
+ * request may be; a longer one is submitted as several Batches. A longer body
+ * is refused with `invalid_request` once the Engine has read that much of
+ * it, so that no request makes the Engine hold more.
+ */
+export const maxRequestBodyBytes = 4 * maxBatchPageRequestBytes
+
+/** What the document says of a body's bound (`maxRequestBodyBytes`). */
+const bodyBound = `The body is JSON of at most ${
+  maxRequestBodyBytes.toLocaleString("en-US")
+} bytes; a longer one is refused with invalid_request.`
+
+/** The path the Engine serves its OpenAPI document at. */
+export const openApiPath = "/openapi.json"
+
+/** The Engine itself: its health, and the OpenAPI document of what it serves. */
+export class EngineGroup extends HttpApiGroup.make("engine").add(
+  HttpApiEndpoint.get("health", "/v1/health", {
+    success: HealthResponse,
+    error: everyRequest
+  }).annotate(OpenApi.Summary, "The Engine's health: it is running and takes requests"),
+  HttpApiEndpoint.get("openApi", openApiPath, {
+    success: Schema.Record(Schema.String, Schema.Unknown),
+    error: everyRequest
+  }).annotate(OpenApi.Summary, "This document: the OpenAPI 3.1 description of every operation the Engine serves")
+) {}
+
+/** Fetch: one URL, or up to `maxFetchUrls`, answered within the request. */
+export class FetchGroup extends HttpApiGroup.make("fetch").add(
+  HttpApiEndpoint.post("fetch", "/v1/fetch", {
+    payload: Schema.Union([FetchRequest, FetchUrlsRequest]),
+    success: Schema.Union([FetchResponse, FetchUrlsResponse]),
+    error: [
+      ...everyRequest,
+      errorResponse("ForbiddenTarget"),
+      errorResponse("Blocked"),
+      errorResponse("NavigationFailed"),
+      errorResponse("Timeout"),
+      errorResponse("ActionFailed")
+    ]
+  }).annotate(
+    OpenApi.Summary,
+    `Fetch one URL, given as url, or up to ${maxFetchUrls}, given as urls, and answer with each one's content or error`
+  ).annotate(OpenApi.Description, bodyBound)
+) {}
+
+/** Batch, a job: submitted, then followed, read and cancelled by its id. */
+export class BatchGroup extends HttpApiGroup.make("batch").add(
+  HttpApiEndpoint.post("submit", "/v1/batch", {
+    payload: BatchRequest,
+    success: BatchResponse.pipe(HttpApiSchema.status(202)),
+    error: everyRequest
+  }).annotate(
+    OpenApi.Summary,
+    `Submit a Batch of up to ${maxBatchUrls.toLocaleString("en-US")} URLs as a job, and answer with it at once`
+  ).annotate(OpenApi.Description, bodyBound),
+  HttpApiEndpoint.get("get", "/v1/jobs/:id", {
+    params: jobParams,
+    success: BatchResponse,
+    error: aboutAJob
+  }).annotate(OpenApi.Summary, "A Batch, and how many of its pages are where"),
+  HttpApiEndpoint.get("events", "/v1/jobs/:id/events", {
+    params: jobParams,
+    headers: { "last-event-id": Schema.optionalKey(LastEventId) },
+    success: HttpApiSchema.StreamSse({ events: BatchServerEvent, keepAlive: serverEventsKeepAliveMs }),
+    error: aboutAJob
+  }).annotate(
+    OpenApi.Summary,
+    "A Batch's progress as server-sent events, those recorded first and then each as it happens, until it ends"
+  ),
+  HttpApiEndpoint.delete("cancel", "/v1/jobs/:id", {
+    params: jobParams,
+    success: BatchResponse,
+    error: aboutAJob
+  }).annotate(OpenApi.Summary, "Cancel a Batch, and answer with it as it then stands")
+) {}
+
+/** How every request gives the Engine's key, as the OpenAPI document names it. */
+const bearer = { bearer: { type: "http", scheme: "bearer" } }
+
+/** The methods a path item of the document can hold an operation under. */
+const methods = ["get", "put", "post", "delete", "options", "head", "patch", "trace"] as const
+
+/** A path item of the document whose every operation asks for the key. */
+const askingForTheKey = (item: OpenApi.OpenAPISpecPathItem): OpenApi.OpenAPISpecPathItem => {
+  const asking: OpenApi.OpenAPISpecPathItem = { ...item }
+  for (const method of methods) {
+    const operation = item[method]
+    if (operation !== undefined) asking[method] = { ...operation, security: [{ bearer: [] }] }
+  }
+  return asking
+}
+
+/**
+ * The Engine's REST API: each operation's route, its request, its result
+ * and its errors, which the Engine encodes with, and its OpenAPI document is
+ * made from (`OpenApi.fromApi`), so that no second definition exists. Every
+ * request needs the Engine's key, as `Authorization: Bearer <key>`. A body is
+ * decoded by the contract's own decoders (`decodeFetchBody`,
+ * `decodeBatchRequest`), which refuse a field the operation does not take,
+ * at any depth, while a header it does not name is left as it is.
+ */
+export class RestApi extends HttpApi.make("xrio")
+  .add(EngineGroup)
+  .add(FetchGroup)
+  .add(BatchGroup)
+  .annotate(OpenApi.Title, "Xrio Engine")
+  .annotate(OpenApi.Version, "1")
+  .annotate(OpenApi.Transform, (spec) => ({
+    ...spec,
+    // Each operation asks for the key too: the generator writes each an empty requirement, which would override
+    // the document's own and say that it needs none.
+    paths: Record.map(spec.paths, askingForTheKey),
+    components: { ...spec.components, securitySchemes: { ...spec.components.securitySchemes, ...bearer } },
+    security: [{ bearer: [] }]
+  }))
+{}

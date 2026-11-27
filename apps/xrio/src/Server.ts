@@ -5,20 +5,24 @@ import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer"
 import {
   ErrorBody,
   errorInfo,
-  HealthResponse,
+  Internal,
   InvalidRequest,
   NotFound,
+  RestApi,
   toErrorBody,
   Unauthorized,
   type XrioError
 } from "@xrio/contract"
 import { CallerText } from "@xrio/driver"
-import { Effect, Layer, Redacted, Schema } from "effect"
-import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http"
+import type { Batcher, Fetcher } from "@xrio/engine"
+import { Cause, Effect, Layer, Redacted, Schema, type Types } from "effect"
+import { HttpRouter, type HttpServer, type HttpServerError, HttpServerRequest, HttpServerResponse } from "effect/http"
+import { HttpApiBuilder, HttpApiError } from "effect/http-api"
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto"
 import { createServer, IncomingMessage, STATUS_CODES } from "node:http"
 import { BlockList, isIP } from "node:net"
 import type { Duplex } from "node:stream"
+import * as RestHandlers from "./RestHandlers.ts"
 
 /** The address the Engine listens on unless its settings name another: this machine's own, over IPv4. */
 export const defaultHost = "127.0.0.1"
@@ -49,14 +53,19 @@ const errorResponse = HttpServerResponse.schemaJson(ErrorBody)
 
 /**
  * An error as the response to a request: its wire form, encoded by the
- * contract's schema, under a request id of its own, as every answer the
- * routes and `answerConnect` write is, with the HTTP status of its type. An
- * error the contract builds always encodes, so a failure to is a defect.
+ * contract's schema, under `requestId` or else a new request id, as every
+ * answer the routes and `answerConnect` write has one, with the HTTP status
+ * of its type. An error the contract builds always encodes, so a failure to
+ * is a defect.
  */
-const answerWith = (error: XrioError, headers: Readonly<Record<string, string>> = {}) =>
-  Effect.suspend(() =>
-    errorResponse(toErrorBody(error, randomUUID()), { status: errorInfo[error._tag].status, headers })
-  ).pipe(Effect.orDie)
+const answerWith = (
+  error: XrioError,
+  options: { readonly headers?: Readonly<Record<string, string>>; readonly requestId?: string } = {}
+) =>
+  errorResponse(toErrorBody(error, options.requestId ?? randomUUID()), {
+    status: errorInfo[error._tag].status,
+    headers: options.headers ?? {}
+  }).pipe(Effect.orDie)
 
 /** A key, hashed, so that comparing two takes the same time whatever their lengths. */
 const digest = (key: string) => createHash("sha256").update(key).digest()
@@ -97,6 +106,28 @@ const unauthorizedMessage = (given: string | undefined) =>
     : "The key is not the key in this Engine's key file"
 
 /**
+ * Answers a request with the key that the REST API failed on with a defect
+ * rather than an answer, where Effect would answer with a bare 400 or 500:
+ * a path, query or headers that do not decode, as a `Last-Event-ID` that is
+ * no number, with `invalid_request` and the schema's message; any other
+ * defect, a response the Engine cannot encode among them, with `internal`,
+ * its cause logged first under the request id the answer gives, so that
+ * every answer of the routes has the contract's shape. A defect inside an
+ * operation never reaches it: the operation answers it under its own id.
+ */
+export const answerDefects = (app: Effect.Effect<HttpServerResponse.HttpServerResponse, Types.unhandled>) =>
+  Effect.catchDefect(app, (defect) => {
+    if (HttpApiError.HttpApiSchemaError.is(defect) && defect.kind !== "Body" && defect.kind !== "ResponseHeaders") {
+      return answerWith(new InvalidRequest({ message: defect.cause.message }))
+    }
+    const requestId = randomUUID()
+    return Effect.logError("The Engine failed to answer a request", Cause.die(defect)).pipe(
+      Effect.annotateLogs({ requestId }),
+      Effect.andThen(answerWith(new Internal({ message: "The Engine failed to answer the request" }), { requestId }))
+    )
+  })
+
+/**
  * Refuses every request without the Engine's key, before its route is looked
  * up, so that a client without it learns nothing, not even which paths exist.
  * The key is compared in constant time, and never written anywhere: not in a
@@ -128,21 +159,16 @@ const authenticate = (key: Redacted.Redacted) => {
           if (path.includes(";")) {
             return yield* answerWith(new NotFound({ message: `The Engine serves no ${request.method} ${path}` }))
           }
-          return yield* app
+          return yield* answerDefects(app)
         }
         return yield* answerWith(
           new Unauthorized({ message: unauthorizedMessage(bearerKey(request.headers["authorization"])) }),
-          { "www-authenticate": "Bearer" }
+          { headers: { "www-authenticate": "Bearer" } }
         )
       }),
     { global: true }
   )
 }
-
-/** The health request's answer, under a request id of its own, as every answer the routes write is. */
-const health = Effect.suspend(() =>
-  HttpServerResponse.schemaJson(HealthResponse)({ data: { status: "ok" }, meta: { requestId: randomUUID() } })
-)
 
 /** A request with the key for anything the Engine does not serve: `not_found`, in the contract's shape. */
 const notServed = Effect.flatMap(
@@ -162,16 +188,21 @@ const notServed = Effect.flatMap(
 export const routerConfig = { caseSensitive: true, ignoreDuplicateSlashes: false, ignoreTrailingSlash: false }
 
 /**
- * What the Engine serves, every request needing its key: for now, its
- * health, `GET /v1/health`, which answers
- * `{ "data": { "status": "ok" }, "meta": { "requestId": ... } }` once the
- * Engine has started, `not_found` for any other path, read as
- * `routerConfig` says, one holding a `;` included, and `invalid_request` for
- * a path that does not decode. Served with `routerConfig`.
+ * What the Engine serves, every request needing its key: the REST API
+ * (`RestApi`), its health and its OpenAPI document among its operations,
+ * which answer once the Engine has started; `not_found` for any other path,
+ * read as `routerConfig` says, one holding a `;` included; and
+ * `invalid_request` for a path that does not decode, or a request the REST
+ * API cannot decode. Served with `routerConfig`, and run with the Engine's
+ * Fetcher and Batcher.
  */
-export const routes = (key: Redacted.Redacted) =>
+export const routes = (
+  key: Redacted.Redacted
+): Layer.Layer<never, never, HttpRouter.HttpRouter | Fetcher.Fetcher | Batcher.Batcher> =>
   Layer.mergeAll(
-    HttpRouter.add("GET", "/v1/health", health),
+    HttpApiBuilder.layer(RestApi).pipe(
+      Layer.provide([RestHandlers.layer, NodeHttpServer.layerHttpServices])
+    ),
     HttpRouter.add("*", "/*", notServed),
     authenticate(key)
   )
@@ -261,7 +292,9 @@ export interface ServerOptions {
  * (`OffLoopback`), so that nothing it starts is reachable from another
  * machine. The address it listens on is the `HttpServer`'s.
  */
-export const layer = (options: ServerOptions) =>
+export const layer = (
+  options: ServerOptions
+): Layer.Layer<HttpServer.HttpServer, OffLoopback | HttpServerError.ServeError, Fetcher.Fetcher | Batcher.Batcher> =>
   Layer.unwrap(Effect.gen(function*() {
     if (!isLoopback(options.host)) return yield* new OffLoopback({ host: options.host })
     const onConnect = yield* answerConnect(options.key)

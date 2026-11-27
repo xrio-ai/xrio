@@ -1,49 +1,30 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { assert, describe, it } from "@effect/vitest"
+import { assert, describe, it, layer } from "@effect/vitest"
 import { ErrorBody, HealthResponse } from "@xrio/contract"
-import { Effect, Logger, Redacted, Schema } from "effect"
-import { HttpRouter } from "effect/http"
+import { Effect, Logger, Redacted, Result, Schema } from "effect"
 import { IncomingMessage } from "node:http"
 import { Socket } from "node:net"
 import { Duplex, PassThrough } from "node:stream"
 import * as Server from "../src/Server.ts"
+import { idleEngine } from "./IdleEngine.ts"
+import { logged } from "./Logged.ts"
+import * as Rest from "./RestClient.ts"
 
-const key = "q7Vh0cX2mB9sLr4tYw1nE8aKp5zJ3uGdF6iOxCeT0Hb"
-
-/**
- * Runs `use` with a handler of what the Engine serves with the key `key`, a
- * handler of the Web's requests and responses, so that nothing listens; the
- * handler is disposed of once `use` has ended.
- */
-const withRoutes = <A>(use: (handler: (request: Request) => Promise<Response>) => Promise<A>) =>
-  Effect.acquireUseRelease(
-    Effect.sync(() =>
-      HttpRouter.toWebHandler(Server.routes(Redacted.make(key)), {
-        disableLogger: true,
-        routerConfig: Server.routerConfig
-      })
-    ),
-    ({ handler }) => Effect.promise(() => use(handler)),
-    ({ dispose }) => Effect.promise(dispose)
-  )
-
-/** `path` as a request, with `authorization` as its header when given. */
-const requestOf = (path: string, authorization?: string, method = "GET") =>
-  new Request(`http://127.0.0.1${path}`, { method, headers: authorization === undefined ? {} : { authorization } })
+const key = Rest.key
 
 /** Sends `path` to what the Engine serves, with `authorization` as its header when given, and reads its JSON. */
 const send = (path: string, authorization?: string, method = "GET") =>
-  withRoutes(async (handler) => {
-    const response = await handler(requestOf(path, authorization, method))
-    return { status: response.status, headers: response.headers, body: await response.json() }
-  })
+  Effect.map(
+    Rest.send({ path, method, authorization: authorization ?? null }),
+    (answered) => ({ ...answered, body: Rest.jsonOf(answered) })
+  )
 
 const decodeError = Schema.decodeUnknownSync(ErrorBody)
 
 /** Decodes a health answer refusing any field `HealthResponse` does not declare, so that a test reads what was written. */
 const decodeHealth = Schema.decodeUnknownSync(HealthResponse, { onExcessProperty: "error" })
 
-describe("Server.routes", () => {
+layer(idleEngine)("Server.routes", (it) => {
   it.effect("answers its health to a request with the key", () =>
     Effect.gen(function*() {
       const answer = yield* send("/v1/health", `Bearer ${key}`)
@@ -51,9 +32,9 @@ describe("Server.routes", () => {
       assert.deepStrictEqual(decodeHealth(answer.body).data, { status: "ok" })
       // A request that obtained nothing has a meta of its id alone, as written, and each request, through one
       // handler, an id of its own.
-      const ids = yield* withRoutes((handler) =>
+      const ids = yield* Rest.withHandler((handler) =>
         Promise.all(Array.from({ length: 2 }, async () => {
-          const response = await handler(requestOf("/v1/health", `Bearer ${key}`))
+          const response = await handler(Rest.requestOf({ path: "/v1/health" }))
           return decodeHealth(await response.json()).meta.requestId
         }))
       )
@@ -95,7 +76,7 @@ describe("Server.routes", () => {
     Effect.gen(function*() {
       for (
         const [path, method] of [
-          ["/v1/fetch", "POST"],
+          ["/v1/search", "POST"],
           ["/", "GET"],
           ["/v1/health", "POST"],
           ["/v1//health", "GET"],
@@ -200,13 +181,13 @@ describe("Server.isLoopback", () => {
  */
 const connect = (authorization?: string) =>
   Effect.gen(function*() {
-    const logged: Array<string> = []
+    const messages: Array<string> = []
     const onConnect = yield* Server.answerConnect(Redacted.make(key)).pipe(
       Effect.provide(Logger.layer([Logger.make(({ message }) => {
-        logged.push(String(message))
+        messages.push(String(message))
       })]))
     )
-    return { ...yield* connectThrough(onConnect, authorization), logged }
+    return { ...yield* connectThrough(onConnect, authorization), logged: messages }
   })
 
 /**
@@ -282,9 +263,9 @@ describe("Server.answerConnect", () => {
 
   it.effect("logs a CONNECT's target without its query, fragment, user name or password", () =>
     Effect.gen(function*() {
-      const logged: Array<string> = []
+      const lines: Array<string> = []
       const onConnect = yield* Server.answerConnect(Redacted.make(key)).pipe(
-        Effect.provide(Logger.layer([Logger.map(Logger.formatJson, (line) => void logged.push(line))]))
+        Effect.provide(Logger.layer([Logger.map(Logger.formatJson, (line) => void lines.push(line))]))
       )
       const targets = [
         ["/page?token=TARGETSECRET2290#part", "/page"],
@@ -301,9 +282,9 @@ describe("Server.answerConnect", () => {
         ["reader@shop.example:443", "shop.example:443"]
       ] as const
       for (const [target, kept] of targets) {
-        logged.length = 0
+        lines.length = 0
         yield* connectThrough(onConnect, undefined, target)
-        const line = logged.find((entry) => entry.includes("Sent HTTP response")) ?? ""
+        const line = lines.find((entry) => entry.includes("Sent HTTP response")) ?? ""
         assert.include(line, `"http.url":"${kept} [cut: what may hold a URL's secrets left out]"`, target)
         for (const secret of ["TARGETSECRET2290", "FRAGMENTSECRET4418", "PASSWORDSECRET6161", "reader"]) {
           assert.notInclude(line, secret)
@@ -322,12 +303,27 @@ describe("Server.answerConnect", () => {
     }))
 })
 
-describe("Server.layer", () => {
+layer(idleEngine)("Server.layer", (it) => {
   it.effect("refuses an address off loopback before it listens", () =>
     Effect.gen(function*() {
       const error = yield* Effect.flip(
         Effect.provide(Effect.void, Server.layer({ host: "0.0.0.0", port: 0, key: Redacted.make(key) }))
       )
       assert.deepStrictEqual(error, new Server.OffLoopback({ host: "0.0.0.0" }))
+    }))
+})
+
+describe("Server.answerDefects", () => {
+  it.effect("answers an app that dies with internal, in the contract's shape, its cause logged under the id it gives", () =>
+    Effect.gen(function*() {
+      const { lines, result } = yield* logged(Server.answerDefects(Effect.die(new Error("a bug"))))
+      const response = Result.isSuccess(result) ? result.success : undefined
+      assert.strictEqual(response?.status, 500)
+      const body = decodeError(JSON.parse(new TextDecoder().decode(
+        response?.body._tag === "Uint8Array" ? response.body.body : new Uint8Array()
+      )))
+      assert.strictEqual(body.error.type, "internal")
+      assert.isNotEmpty(body.error.requestId ?? "")
+      assert.deepStrictEqual(lines.map(({ requestId }) => requestId), [body.error.requestId])
     }))
 })

@@ -2,7 +2,7 @@
 import { Effect, Schema } from "effect"
 import { CountryCode, Format, HttpUrl, Mode, PersonaOs, RequestMeta } from "./Common.ts"
 import { requestDecoder } from "./Decoding.ts"
-import { ErrorBody, metaOnlyAfterAttempts } from "./Errors.ts"
+import { ErrorBody, type InvalidRequest, metaOnlyAfterAttempts } from "./Errors.ts"
 import { FetchData } from "./FetchData.ts"
 import { Meta } from "./FetchMeta.ts"
 import { RetryRules } from "./RetryRules.ts"
@@ -910,3 +910,15 @@ export type FetchUrlsData = typeof FetchUrlsData.Type
  */
 export const FetchUrlsResponse = Schema.Struct({ data: FetchUrlsData, meta: RequestMeta })
 export type FetchUrlsResponse = typeof FetchUrlsResponse.Type
+
+/**
+ * Decodes a Fetch as the REST API receives one, of one URL or of several:
+ * a request that names `urls` as a `FetchUrlsRequest` (`decodeFetchUrlsRequest`),
+ * and any other as a `FetchRequest` (`decodeFetchRequest`), so that a refusal
+ * names the request's own problem, as `xrio fetch` chooses by how many URLs
+ * it was given.
+ */
+export const decodeFetchBody = (input: unknown): Effect.Effect<FetchRequest | FetchUrlsRequest, InvalidRequest> =>
+  typeof input === "object" && input !== null && "urls" in input
+    ? decodeFetchUrlsRequest(input)
+    : decodeFetchRequest(input)

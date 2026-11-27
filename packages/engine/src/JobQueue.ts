@@ -359,6 +359,15 @@ export class JobQueue extends Context.Service<JobQueue, {
     kind: JobKind<Item, Result, Failure>,
     items: ReadonlyArray<Item>
   ) => Effect.Effect<JobId, JobOverBound | JobItemOverBound | JobSiteOverBound | JobNoRoom | JobQueueFailed>
+  /**
+   * Queues a job as `submit` does, and gives it as it was queued, read in the
+   * same transaction: so that a caller has it even when the job ends, and an
+   * Engine that keeps no ended job removes it, before the caller could read it.
+   */
+  readonly submitAndRead: <Item, Result, Failure>(
+    kind: JobKind<Item, Result, Failure>,
+    items: ReadonlyArray<Item>
+  ) => Effect.Effect<JobSummary, JobOverBound | JobItemOverBound | JobSiteOverBound | JobNoRoom | JobQueueFailed>
   /** A job, of any kind. */
   readonly get: (job: JobId) => Effect.Effect<JobSummary, JobNotFound | JobQueueFailed>
   /** Every job, of any kind, oldest first. */
@@ -398,9 +407,11 @@ export class JobQueue extends Context.Service<JobQueue, {
    * Cancels a job, of any kind: its items that have not started never will,
    * and those that ended keep their outcomes. Its items running in this
    * Engine stop at once; in another Engine, at that Engine's next renewal of
-   * their leases. A job that already ended is left as it is.
+   * their leases. A job that already ended is left as it is. Gives the job as
+   * it then stands, read in the same transaction, even one kept for no time
+   * once it ends, which asking for it after finds no more.
    */
-  readonly cancel: (job: JobId) => Effect.Effect<void, JobNotFound | JobQueueFailed>
+  readonly cancel: (job: JobId) => Effect.Effect<JobSummary, JobNotFound | JobQueueFailed>
 }>()("xrio/engine/JobQueue") {}
 
 /**
@@ -1294,7 +1305,7 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
           )
         )
 
-      const submit = Effect.fn("JobQueue.submit")(function*<Item, Result, Failure>(
+      const submitAndRead = Effect.fn("JobQueue.submitAndRead")(function*<Item, Result, Failure>(
         kind: JobKind<Item, Result, Failure>,
         items: ReadonlyArray<Item>
       ) {
@@ -1328,7 +1339,7 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
         }
         const job = JobId.make(randomUUID())
         const now = yield* Clock.currentTimeMillis
-        yield* transaction(Effect.gen(function*() {
+        const summary = yield* transaction(Effect.gen(function*() {
           // The room is read in the transaction, which holds the database's
           // lock, so that another submit or claim, in this Engine or another,
           // never spends the same room. It must keep the floor once the
@@ -1416,14 +1427,26 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
           }
           if (written !== bytes) yield* sql`UPDATE jobs SET stored_bytes = ${written} WHERE id = ${job}`
           // A job without items has nothing to wait for.
-          return yield* completeIfDone(job, now)
+          yield* completeIfDone(job, now)
+          // Read in the transaction, so that the job is read as it was queued, before any Engine starts it.
+          const [queued] = yield* summaries(job, true)
+          return queued ?? (yield* new JobQueueFailed({ reason: `the job ${job} it queued could not be read` }))
         }))
         yield* notify
         yield* Effect.annotateCurrentSpan({ job, kind: kind.name, items: items.length })
-        return job
+        return summary
       })
 
-      const summaries = (job?: JobId) =>
+      const submit = Effect.fn("JobQueue.submit")(function*<Item, Result, Failure>(
+        kind: JobKind<Item, Result, Failure>,
+        items: ReadonlyArray<Item>
+      ) {
+        return (yield* submitAndRead(kind, items)).id
+      })
+
+      // Every job still kept, or the job `job`; with `evenIfRemoved`, that job as
+      // its rows stand, though it is past its time and asking for it finds nothing.
+      const summaries = (job?: JobId, evenIfRemoved = false) =>
         Effect.flatMap(
           Clock.currentTimeMillis,
           (now) =>
@@ -1436,7 +1459,7 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
             COUNT(CASE WHEN i.status = 'abandoned' THEN 1 END) AS abandoned,
             COUNT(CASE WHEN i.status = 'cancelled' THEN 1 END) AS cancelled
           FROM jobs j LEFT JOIN job_items i ON i.job_id = j.id
-          WHERE ${jobStillKept(now)} ${job === undefined ? sql`` : sql`AND j.id = ${job}`}
+          WHERE ${evenIfRemoved ? sql`1` : jobStillKept(now)} ${job === undefined ? sql`` : sql`AND j.id = ${job}`}
           GROUP BY j.sequence ORDER BY j.sequence`
         ).pipe(
           Effect.mapError(storageFailed),
@@ -1574,22 +1597,33 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
       const cancel = Effect.fn("JobQueue.cancel")(function*(job: JobId) {
         yield* findJob(job)
         const now = yield* Clock.currentTimeMillis
-        const cancelled = yield* transaction(Effect.gen(function*() {
+        const { cancelled, summary } = yield* transaction(Effect.gen(function*() {
+          // Read in the transaction, which no removal of the job can
+          // come into. The job this cancel ended is read even past its
+          // time, as one kept for no time is at once; one that had ended
+          // before is read as any read finds it, so that one already past
+          // its time, whose removal may have begun, is no longer found.
+          const read = (evenIfRemoved: boolean) =>
+            Effect.flatMap(
+              summaries(job, evenIfRemoved),
+              ([found]) => found === undefined ? Effect.fail(new JobNotFound({ job })) : Effect.succeed(found)
+            )
           const updated = yield* sql`UPDATE jobs
             SET status = 'cancelled', ended_at = ${now}, expires_at = ${now + keepEndedForMillis}
             WHERE id = ${job} AND status = 'running' RETURNING id`
-          if (updated.length === 0) return false
+          if (updated.length === 0) return { cancelled: false, summary: yield* read(false) }
           // Clearing the leases takes running items from their Engines, which
           // stop them: this one at once, and others at their next renewal.
           yield* sql`UPDATE job_items SET status = 'cancelled', lease = NULL, lease_expires_at = NULL, ended_at = ${now}
             WHERE job_id = ${job} AND status IN ('queued', 'running')`
           yield* appendEvent(job, "JobEnded", null)
-          return true
+          return { cancelled: true, summary: yield* read(true) }
         }))
         if (cancelled) {
           yield* PubSub.publish(cancellations, job)
           yield* notify
         }
+        return summary
       })
 
       // The Sites whose items wait in the queue for now, each with when it
@@ -2489,6 +2523,6 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
         ))
       }
 
-      return JobQueue.of({ submit, get, list, items, inputs, events, cancel })
+      return JobQueue.of({ submit, submitAndRead, get, list, items, inputs, events, cancel })
     })
   )

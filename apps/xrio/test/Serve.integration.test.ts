@@ -3,7 +3,7 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
-import { BatchRequest, ErrorBody, HealthResponse, HttpUrl } from "@xrio/contract"
+import { BatchRequest, ErrorBody, HealthResponse, HttpUrl, maxRequestBodyBytes } from "@xrio/contract"
 import { Batcher } from "@xrio/engine"
 import { ArticleSite, engineLayer } from "@xrio/engine/test/ArticleSite"
 import { maxMindDb, temporaryFile } from "@xrio/engine/test/MaxMindDb"
@@ -114,6 +114,17 @@ const get = (url: string, path: string, authorization?: string) =>
     return { status: response.status, body: await response.json() }
   })
 
+/** Sends `POST path` to `url` with `body` as its body, and the key `key`, and gives the status and the JSON body. */
+const post = (url: string, path: string, key: string, body: string) =>
+  Effect.promise(async () => {
+    const response = await fetch(`${url}${path}`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${key}`, "content-type": "application/json" },
+      body
+    })
+    return { status: response.status, body: await response.json() }
+  })
+
 /**
  * Sends a `CONNECT` to the Engine at `address`, with `authorization` when
  * given, keeping its own side of the connection open, and gives all it
@@ -161,6 +172,20 @@ describe.skipIf(executablePath === undefined)("xrio serve", () => {
         const refused = yield* get(url, "/v1/health", authorization)
         assert.strictEqual(refused.status, 401)
         assert.strictEqual(Schema.decodeUnknownSync(ErrorBody)(refused.body).error.type, "unauthorized")
+      }
+
+      // The REST API over the listener: a Fetch is decoded from its body and refused for what it asks, and a
+      // body longer than the Engine reads, or one with a field no Fetch takes, is refused in the contract's shape.
+      for (
+        const [body, status, type] of [
+          [JSON.stringify({ url: "http://10.0.0.1/" }), 403, "forbidden_target"],
+          [JSON.stringify({ url: "http://10.0.0.1/", visibel: true }), 400, "invalid_request"],
+          [`{"url":"http://10.0.0.1/"${" ".repeat(maxRequestBodyBytes)}}`, 400, "invalid_request"]
+        ] as const
+      ) {
+        const answered = yield* post(url, "/v1/fetch", key, body)
+        assert.strictEqual(answered.status, status, type)
+        assert.strictEqual(Schema.decodeUnknownSync(ErrorBody)(answered.body).error.type, type)
       }
 
       // A CONNECT, which Node hands the server apart from every other request, is answered too, and its

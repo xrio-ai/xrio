@@ -13,6 +13,7 @@
   },
   "devDependencies": {
     "@effect/vitest": "catalog:",
+    "@seriousme/openapi-schema-validator": "catalog:",
     "@types/node": "catalog:",
     "ajv": "catalog:",
     "vitest": "catalog:"
