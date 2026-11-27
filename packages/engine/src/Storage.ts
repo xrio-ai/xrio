@@ -22,13 +22,15 @@ import type * as Connection from "effect/sql/SqlConnection"
 import { LockTimeoutError, SqlError } from "effect/sql/SqlError"
 import * as Statement from "effect/sql/Statement"
 import { statfsSync, statSync } from "node:fs"
+import { realpath } from "node:fs/promises"
 import { join } from "node:path"
 import * as Monotonic from "./Monotonic.ts"
 import { maxSiteBytes } from "./Site.ts"
 
 /**
- * The Engine's state is out of reach: its directory or database could not be
- * created, made private to the Engine's user, or opened as a SQLite database.
+ * The Engine's state is out of reach: its directory is not a folder, belongs
+ * to another user, or could not be created or made private to the Engine's
+ * user, or its database could not be opened as a SQLite database.
  */
 export class StorageUnavailable extends Schema.TaggedError<StorageUnavailable>()("StorageUnavailable", {
   path: Schema.String,
@@ -1126,18 +1128,21 @@ export const runningItems = Effect.fn("Storage.runningItems")((sql: SqlClient.Sq
 const FreePagesRows = Schema.Tuple([Schema.Struct({ free: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)) })])
 
 /**
- * The room left in `directory`, the state directory, and in the database
+ * The room left in the state directory as Storage opened it, and in the database
  * Storage holds there: the file system's free space as `statfs` gives it to
  * this user, the database's free pages times their size, and the job items
  * running (`runningItems`). The free space is read at once, not awaited,
  * since the job queue reads it in a transaction that holds the database's
- * lock, which every other Engine's write waits for meanwhile.
+ * lock, which every other Engine's write waits for meanwhile. Each call makes a
+ * Layer of its own, so that an Engine built where another's Layers are
+ * reads its own room, not the other's.
  */
-export const roomLayer = (directory: string): Layer.Layer<StorageRoom, never, Storage> =>
+export const roomLayer = (): Layer.Layer<StorageRoom, never, Storage | StateDirectory> =>
   Layer.effect(
     StorageRoom,
     Effect.gen(function*() {
       const { sql } = yield* Storage
+      const { path: directory } = yield* StateDirectory
       // What only falls as writes land, the items running, is read before
       // the free space, so that one that lands in between is counted twice
       // rather than not at all.
@@ -1202,35 +1207,158 @@ export const makePrivateDirectory = Effect.fn("Storage.makePrivateDirectory")(fu
   yield* fileSystem.chmod(directory, privateDirectory)
 })
 
-const prepare = Effect.fn("Storage.prepare")(function*(directory: string) {
+/** How `openStateDirectory` checks the state directory. */
+export interface StateDirectoryOptions {
+  /** The user who must own the state directory: this process's effective user by default. */
+  readonly owner?: number | undefined
+}
+
+/**
+ * `path` as the system reads it, by `fs.promises.realpath`, which has
+ * `realpath(3)`'s reading: Effect's `realPath` is Node's JavaScript
+ * `fs.realpath`, which reads a `..` by the path's text. A missing entry
+ * gives `undefined`. The result is read as bytes and taken only when they
+ * are UTF-8, as decoding and encoding them again gives them back: Node would
+ * put U+FFFD in place of a byte that is not, giving the path of another
+ * folder, or of none.
+ */
+const realPathOf = (path: string) =>
+  Effect.tryPromise({
+    try: () =>
+      realpath(path, { encoding: "buffer" }).then(
+        (bytes) => {
+          const text = bytes.toString("utf8")
+          return Buffer.from(text, "utf8").equals(bytes) ? text : Promise.reject(notUtf8)
+        },
+        (cause: unknown) => (isMissing(cause) ? undefined : Promise.reject(cause))
+      ),
+    catch: (cause) =>
+      new StorageUnavailable({
+        path,
+        reason: cause === notUtf8
+          ? "the system resolves it to a path whose name is not UTF-8, which Node cannot give back as it is"
+          : cause instanceof Error
+          ? cause.message
+          : String(cause)
+      })
+  })
+
+/** What `realPathOf` rejects with for a resolved path whose bytes are not UTF-8: a value of its own, which no error of Node's can be. */
+const notUtf8 = Symbol("not UTF-8")
+
+/** Whether `cause` is Node's error for an entry that does not exist. */
+const isMissing = (cause: unknown) => cause instanceof Error && "code" in cause && cause.code === "ENOENT"
+
+/**
+ * Opens `directory` as the state directory and gives its path as the system
+ * resolves it, each symbolic link followed and each `..` read where the path
+ * has reached, as `realpath(3)` reads it. Storage opens its database there,
+ * and gives the path as `StateDirectory` for every other user of the state
+ * directory, so that the folder made private, the database and its log, the
+ * cache's folder, the key file and the disk whose free space is read are one
+ * folder. Node's `path.join`, and the `fs.realpath` Effect's file system
+ * calls, read a `..` by the path's text instead, as the folder the link is
+ * in, so neither is given the path as written.
+ *
+ * A folder that exists is checked before anything is written in it or its
+ * permissions changed: an entry that is not a folder is refused, and so is a
+ * folder another user owns, since what it holds, a key file among it, is only
+ * as private as the folder; where the system gives no user id, as on Windows,
+ * the owner is not checked. A folder that is missing is created with its
+ * parents, as `mkdir(2)` reads the path; a `..` among its parts still missing
+ * is refused, since it would lead back to a folder that exists, perhaps
+ * another user's, after a folder had been created in it, and the path can be
+ * written without it. The folder is then made readable, writable and
+ * searchable by this user only.
+ */
+export const openStateDirectory = Effect.fn("Storage.openStateDirectory")(function*(
+  directory: string,
+  options: StateDirectoryOptions = {}
+) {
   const fileSystem = yield* FileSystem.FileSystem
   const path = yield* Path.Path
+  let resolved = yield* realPathOf(directory)
+  if (resolved === undefined) {
+    // The parts after the last folder that exists, which `mkdir` creates.
+    let reached = path.dirname(directory)
+    const missing = [path.basename(directory)]
+    while (path.dirname(reached) !== reached && (yield* realPathOf(reached)) === undefined) {
+      missing.unshift(path.basename(reached))
+      reached = path.dirname(reached)
+    }
+    const up = missing.indexOf("..")
+    if (up >= 0) {
+      // With no second separator after one `reached` ends with, as at the root.
+      const from = [reached.endsWith(path.sep) ? reached.slice(0, -1) : reached, ...missing.slice(0, up)].join(path.sep)
+      return yield* new StorageUnavailable({ path: directory, reason: `it goes up from ${from}, which does not exist` })
+    }
+    yield* fileSystem.makeDirectory(directory, { recursive: true, mode: privateDirectory }).pipe(
+      Effect.mapError(unavailable(directory))
+    )
+    resolved = yield* realPathOf(directory)
+    if (resolved === undefined) {
+      return yield* new StorageUnavailable({ path: directory, reason: "it was gone once created" })
+    }
+  }
+  const info = yield* fileSystem.stat(resolved).pipe(Effect.mapError(unavailable(resolved)))
+  if (info.type !== "Directory") return yield* new StorageUnavailable({ path: resolved, reason: "it is not a folder" })
+  const owner = options.owner ?? process.geteuid?.()
+  if (owner !== undefined && Option.isSome(info.uid) && info.uid.value !== owner) {
+    return yield* new StorageUnavailable({
+      path: resolved,
+      reason:
+        `it belongs to another user (uid ${info.uid.value}), not to this one (uid ${owner}), so what the Engine keeps `
+        + "there would not be private: name a folder of this user's own"
+    })
+  }
+  yield* fileSystem.chmod(resolved, privateDirectory).pipe(Effect.mapError(unavailable(resolved)))
+  return resolved
+})
+
+/**
+ * The state directory as Storage opened it (`openStateDirectory`): the one
+ * path, as the system resolves it, of its database, which the Engine's
+ * cache, its measure of free space and whatever else keeps a file there,
+ * such as the key file of `xrio serve`, take too.
+ */
+export class StateDirectory extends Context.Service<StateDirectory, {
+  readonly path: string
+}>()("xrio/engine/StateDirectory") {}
+
+const prepare = Effect.fn("Storage.prepare")(function*(given: string) {
+  const fileSystem = yield* FileSystem.FileSystem
+  const path = yield* Path.Path
+  const directory = yield* openStateDirectory(given)
   const file = path.join(directory, databaseFile)
-  yield* makePrivateDirectory(directory).pipe(Effect.mapError(unavailable(directory)))
   // Created before SQLite opens it, so it is never readable by others, even
   // for a moment. SQLite gives its journal files the database's permissions.
   yield* fileSystem.writeFile(file, new Uint8Array(), { flag: "a", mode: privateFile }).pipe(
     Effect.andThen(fileSystem.chmod(file, privateFile)),
     Effect.mapError(unavailable(file))
   )
-  return file
+  return { directory, file }
 })
 
 /**
- * Storage in `directory`, the state directory, which it creates if needed,
- * with the database in `engine.db`. Both are made readable and writable by
- * this user only. A row removed from it is overwritten with zeros in
- * `engine.db`, and leaves its write-ahead log within about a minute while
- * the database is open, later while another connection keeps a checkpoint
- * from finishing, or as the last connection to it closes; after an Engine
- * stops without closing it, when it next opens. What the file system or
- * the disk keeps of earlier copies of the files is beyond it. Closing the
- * Layer closes the database.
+ * Storage in `directory`, the state directory, which it opens once, as
+ * `openStateDirectory` does, with the database in `engine.db` there, and
+ * gives the path it opened as `StateDirectory`. The folder and `engine.db`
+ * are made readable and writable by this user only. A row removed from it is
+ * overwritten with zeros in `engine.db`, and leaves its write-ahead log
+ * within about a minute while the database is open, later while another
+ * connection keeps a checkpoint from finishing, or as the last connection to
+ * it closes; after an Engine stops without closing it, when it next opens.
+ * What the file system or the disk keeps of earlier copies of the files is
+ * beyond it. Closing the Layer closes the database.
  */
 export const layer = (
   directory: string
-): Layer.Layer<Storage, StorageUnavailable | MigrationFailed, FileSystem.FileSystem | Path.Path> =>
-  Layer.effect(Storage, Effect.flatMap(prepare(directory), (file) => connect(file, migrations)))
+): Layer.Layer<Storage | StateDirectory, StorageUnavailable | MigrationFailed, FileSystem.FileSystem | Path.Path> =>
+  Layer.unwrap(Effect.map(prepare(directory), (opened) =>
+    Layer.merge(
+      Layer.effect(Storage, connect(opened.file, migrations)),
+      Layer.succeed(StateDirectory, StateDirectory.of({ path: opened.directory }))
+    )))
 
 /** Storage in a new database in memory, gone when the Layer closes: for tests of the features that use it. */
 export const layerMemory: Layer.Layer<Storage, StorageUnavailable | MigrationFailed> = Layer.effect(

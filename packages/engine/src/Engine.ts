@@ -603,12 +603,15 @@ const jobQueue = (settings: typeof JobSettings.Type, floor: Storage.Floor | unde
  * stops the browser, and then closes the database. Before the browser
  * starts, on Linux, it lowers this process's core size limit to 1 byte, so
  * that the browser and every other process it starts inherit it
- * (`CoreSizeLimit`).
+ * (`CoreSizeLimit`). Storage opens the state directory once, after the
+ * settings are read and before anything else, and every part of the Engine
+ * takes the path it resolved to, which the Layer also gives as
+ * `Storage.StateDirectory`.
  */
 export const layer = (
   options: EngineOptions
 ): Layer.Layer<
-  Fetcher.Fetcher | Playbook.Playbooks | Batcher.Batcher,
+  Fetcher.Fetcher | Playbook.Playbooks | Batcher.Batcher | Storage.StateDirectory,
   EngineUnavailable,
   FileSystem.FileSystem | Path.Path | ChildProcessSpawner.ChildProcessSpawner
 > => {
@@ -632,18 +635,17 @@ export const layer = (
     ))
   )
   // One Storage, so that the Playbooks, the cache and the job queue share one
-  // database.
-  const storage = Storage.layer(options.stateDirectory)
-  // Storage with the room left on its disk, which the floor of free space reads.
-  const storageAndRoom = Storage.roomLayer(options.stateDirectory).pipe(Layer.provideMerge(storage))
+  // database, with the room left on its disk, which the floor of free space
+  // reads, and the state directory as it opened it.
+  const storage = Storage.roomLayer().pipe(Layer.provideMerge(Storage.layer(options.stateDirectory)))
   const playbooks = (floor: Storage.Floor | undefined) => Playbook.layer(options.playbooks, floor)
-  const cache = (floor: Storage.Floor | undefined) =>
-    Cache.layer(options.stateDirectory, { ...cacheSettings(options), ...(floor === undefined ? {} : { floor }) })
+  const cache = (directory: string, floor: Storage.Floor | undefined) =>
+    Cache.layer(directory, { ...cacheSettings(options), ...(floor === undefined ? {} : { floor }) })
   // One set of politeness limits, so that the job queue reads the limits
   // the Fetcher keeps to.
-  const fetcher = (rates: Cost.Rates, maxBodyMiB: number, floor: Storage.Floor | undefined) =>
+  const fetcher = (directory: string, rates: Cost.Rates, maxBodyMiB: number, floor: Storage.Floor | undefined) =>
     Fetcher.layer({ rates, maxBodyBytes: maxBodyMiB * Fetcher.mebibyte }).pipe(
-      Layer.provide(Layer.mergeAll(pool, content, guard, cache(floor))),
+      Layer.provide(Layer.mergeAll(pool, content, guard, cache(directory, floor))),
       Layer.provideMerge(Layer.merge(playbooks(floor), Politeness.layer(options.siteLimits))),
       Layer.provide(CoreSizeLimit.layer)
     )
@@ -670,12 +672,14 @@ export const layer = (
       Effect.map(([settings, rates, maxBodyMiB, minFreeBytes]) =>
         Layer.unwrap(Effect.gen(function*() {
           const room = yield* Storage.StorageRoom
+          const stateDirectory = yield* Storage.StateDirectory
           const floor = yield* floorOf(minFreeBytes, room.read)
           return Batcher.layer.pipe(
             Layer.provide(jobQueue(settings, floor)),
-            Layer.provideMerge(fetcher(rates, maxBodyMiB, floor))
+            Layer.provideMerge(fetcher(stateDirectory.path, rates, maxBodyMiB, floor)),
+            Layer.provideMerge(Layer.succeed(Storage.StateDirectory, stateDirectory))
           )
-        })).pipe(Layer.provide(storageAndRoom))
+        })).pipe(Layer.provide(storage))
       )
     )
   )

@@ -3,11 +3,19 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime"
 import * as NodeServices from "@effect/platform-node/NodeServices"
+import { Storage } from "@xrio/engine"
 import { Console, Effect, FileSystem, Layer } from "effect"
 import { execFileSync } from "node:child_process"
 import { dirname } from "node:path"
 import { fileURLToPath } from "node:url"
 import * as KeyFile from "../src/KeyFile.ts"
+
+/**
+ * The key `KeyFile.ensure` gives in `stateDirectory` once it is opened as the
+ * Engine's Storage opens it, as for an Engine.
+ */
+export const ensureOpened = (stateDirectory: string, options?: KeyFile.EnsureOptions) =>
+  Effect.flatMap(Storage.openStateDirectory(stateDirectory), (opened) => KeyFile.ensure(opened, options))
 
 /**
  * A process that starts on the key file of the state directory its first
@@ -18,7 +26,7 @@ import * as KeyFile from "../src/KeyFile.ts"
  * pipe would, past any interruption.
  */
 const main = Effect.gen(function*() {
-  const outcome = yield* Effect.match(KeyFile.ensure(process.argv[2] ?? ""), {
+  const outcome = yield* Effect.match(ensureOpened(process.argv[2] ?? ""), {
     onFailure: (error) => `refused: ${error.reason}`,
     onSuccess: () => "key"
   })

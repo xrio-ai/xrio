@@ -6,11 +6,13 @@ import { assert, describe, it } from "@effect/vitest"
 import { BatchRequest, ErrorBody, HealthResponse, HttpUrl, maxRequestBodyBytes } from "@xrio/contract"
 import { Batcher } from "@xrio/engine"
 import { ArticleSite, engineLayer } from "@xrio/engine/test/ArticleSite"
+import { type Export, makeCollector } from "@xrio/engine/test/Collector"
 import { maxMindDb, temporaryFile } from "@xrio/engine/test/MaxMindDb"
+import { systemPath } from "@xrio/engine/test/Paths"
 import { freePort } from "@xrio/engine/test/Servers"
 import { Deferred, Duration, Effect, Fiber, FileSystem, Schedule, Schema, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
-import { join } from "node:path"
+import { dirname, join, sep } from "node:path"
 import { fileURLToPath } from "node:url"
 import * as KeyFile from "../src/KeyFile.ts"
 import { answerTo, connection, connectRequest, exchange } from "./RawHttp.ts"
@@ -30,7 +32,9 @@ const executablePath = process.env["XRIO_BROWSER_PATH"]
  */
 const places = Effect.gen(function*() {
   const fileSystem = yield* FileSystem.FileSystem
-  const folder = yield* fileSystem.makeTempDirectoryScoped()
+  // As the system resolves it, as the Engine will, so that the system and the path's text read every path joined
+  // below it alike.
+  const folder = yield* systemPath(yield* fileSystem.makeTempDirectoryScoped())
   const locationDatabase = yield* temporaryFile(maxMindDb([]))
   const configFile = join(folder, "xrio.yaml")
   yield* fileSystem.writeFileString(configFile, `locationDatabase: ${JSON.stringify(locationDatabase)}\n`)
@@ -39,14 +43,17 @@ const places = Effect.gen(function*() {
 
 /**
  * Starts `xrio serve` with `args` as a process of its own on `stateDirectory`,
- * logging everything, with the browser `XRIO_BROWSER_PATH` names. Gives the
+ * or, with none, on what its config file names, or else the default, with
+ * `HOME` and `XDG_DATA_HOME` pointed at folders beside `cacheFolder`, so that
+ * no test runs on a developer's own state directory, on Linux or macOS. It
+ * logs everything, with the browser `XRIO_BROWSER_PATH` names. Gives the
  * URL it writes once it listens, its handle, and `drained`, which waits until
  * both its standard output and its standard error have ended and gives all
  * they held; it fails the test if the process ends before it listens. It is
  * stopped when the scope closes, if it still runs.
  */
 const serve = (
-  where: { readonly stateDirectory: string; readonly cacheFolder: string; readonly configFile: string },
+  where: { readonly stateDirectory: string | undefined; readonly cacheFolder: string; readonly configFile: string },
   args: ReadonlyArray<string> = []
 ) =>
   Effect.gen(function*() {
@@ -58,7 +65,9 @@ const serve = (
       ChildProcess.make(process.execPath, [main, "serve", "--log-level", "all", ...args], {
         env: {
           ...environment,
-          XRIO_STATE_DIRECTORY: where.stateDirectory,
+          ...(where.stateDirectory === undefined ? {} : { XRIO_STATE_DIRECTORY: where.stateDirectory }),
+          HOME: join(dirname(where.cacheFolder), "home"),
+          XDG_DATA_HOME: join(dirname(where.cacheFolder), "data"),
           // Its location database comes from its own config file alone: the default place, in a cache folder of
           // the test's own, holds none.
           XRIO_CONFIG: where.configFile,
@@ -147,6 +156,33 @@ const connectTo = (address: URL, authorization?: string, reset = false) =>
 /** Sends `request`, written whole, to the Engine at `address` and gives its answer's status line. */
 const sendRaw = (address: URL, request: string) =>
   Effect.map(answerTo(address.hostname, Number(address.port), request), (answer) => answer.statusLine)
+
+/** A span as OTLP/HTTP's JSON gives it, with what these tests read of it. */
+const ExportedSpan = Schema.Struct({
+  traceId: Schema.String,
+  parentSpanId: Schema.optional(Schema.String),
+  name: Schema.String,
+  kind: Schema.optional(Schema.Number)
+})
+
+/** The body of a request to a collector's `/v1/traces`, with what these tests read of it. */
+const TracesBody = Schema.Struct({
+  resourceSpans: Schema.optional(Schema.Array(Schema.Struct({
+    scopeSpans: Schema.optional(Schema.Array(Schema.Struct({ spans: Schema.optional(Schema.Array(ExportedSpan)) })))
+  })))
+})
+
+/** Every span in the traces a collector received, from each request's JSON body. */
+const exportedSpans = (received: ReadonlyArray<Export>): ReadonlyArray<typeof ExportedSpan.Type> =>
+  received.filter((sent) => sent.path === "/v1/traces").flatMap((sent) => {
+    const body = Schema.decodeUnknownSync(TracesBody)(JSON.parse(sent.body))
+    return (body.resourceSpans ?? []).flatMap((resource) =>
+      (resource.scopeSpans ?? []).flatMap((scope) => scope.spans ?? [])
+    )
+  })
+
+// OTLP's number for a span a server made for a request it took.
+const serverKind = 2
 
 /** `key` with its last character changed, so that it is another key of the same form. */
 const otherKey = (key: string) => `${key.slice(0, -1)}${key.endsWith("A") ? "B" : "A"}`
@@ -246,6 +282,80 @@ describe.skipIf(executablePath === undefined)("xrio serve", () => {
       assert.include(written.stderr, `"http.method":"CONNECT"`)
       assert.notInclude(written.stderr, key)
       assert.strictEqual(written.stdout, `${url}\n`)
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.live("opens a state directory given with .. after a symbolic link once, its database, its key file and its private folder one folder", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const where = yield* places
+      const folder = dirname(where.stateDirectory)
+      // `link/..` is `outer` for the system, which follows the link to `outer/inner` first, and `folder` for
+      // the path's text.
+      yield* fileSystem.makeDirectory(join(folder, "outer", "inner"), { recursive: true })
+      yield* fileSystem.symlink(join(folder, "outer", "inner"), join(folder, "link"))
+      const given = `${join(folder, "link")}${sep}..${sep}state`
+      const resolved = join(folder, "outer", "state")
+      const { handle, url } = yield* serve({ ...where, stateDirectory: given })
+      assert.includeMembers(yield* fileSystem.readDirectory(resolved), ["engine.db", KeyFile.fileName])
+      assert.strictEqual((yield* fileSystem.stat(resolved)).mode & 0o777, 0o700)
+      assert.isFalse(yield* fileSystem.exists(join(folder, "state")))
+      const key = (yield* fileSystem.readFileString(join(resolved, KeyFile.fileName))).trim()
+      assert.strictEqual((yield* get(url, "/v1/health", `Bearer ${key}`)).status, 200)
+      yield* handle.kill({ killSignal: "SIGTERM" })
+      assert.strictEqual(yield* handle.exitCode, 130)
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.live("opens the state directory a config file named through a symbolic link and .. gives, relative to its folder, as the system reads it", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const where = yield* places
+      const folder = dirname(where.configFile)
+      // The file is in `outer/conf`, named as `link/../conf`: its `stateDirectory: state` is made absolute
+      // against the folder as written, so the Engine is given a `..` after a link the user never wrote there.
+      yield* fileSystem.makeDirectory(join(folder, "outer", "inner"), { recursive: true })
+      yield* fileSystem.makeDirectory(join(folder, "outer", "conf"))
+      yield* fileSystem.symlink(join(folder, "outer", "inner"), join(folder, "link"))
+      const settings = yield* fileSystem.readFileString(where.configFile)
+      yield* fileSystem.writeFileString(
+        join(folder, "outer", "conf", "xrio.yaml"),
+        `${settings}stateDirectory: state\n`
+      )
+      const configFile = `${join(folder, "link")}${sep}..${sep}conf${sep}xrio.yaml`
+      const resolved = join(folder, "outer", "conf", "state")
+      const { handle, url } = yield* serve({ ...where, stateDirectory: undefined, configFile })
+      assert.includeMembers(yield* fileSystem.readDirectory(resolved), ["engine.db", KeyFile.fileName])
+      assert.strictEqual((yield* fileSystem.stat(resolved)).mode & 0o777, 0o700)
+      assert.isFalse(yield* fileSystem.exists(join(folder, "conf")))
+      const key = (yield* fileSystem.readFileString(join(resolved, KeyFile.fileName))).trim()
+      assert.strictEqual((yield* get(url, "/v1/health", `Bearer ${key}`)).status, 200)
+      yield* handle.kill({ killSignal: "SIGTERM" })
+      assert.strictEqual(yield* handle.exitCode, 130)
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.live("sends each request that carries no trace context as a trace of its own while it runs, under no span of the Engine's life", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const collector = yield* makeCollector()
+      const where = yield* places
+      const { handle, url } = yield* serve(where, ["--otlp-endpoint", collector.endpoint])
+      const key = (yield* fileSystem.readFileString(join(where.stateDirectory, KeyFile.fileName))).trim()
+      for (const _ of [1, 2]) assert.strictEqual((yield* get(url, "/v1/health", `Bearer ${key}`)).status, 200)
+      // Both requests' spans reach the collector while the Engine still runs, each the root of its own trace.
+      const requests = yield* Effect.sync(() =>
+        exportedSpans(collector.received).filter((span) => span.kind === serverKind)
+      ).pipe(
+        Effect.repeat({ until: (spans) => spans.length >= 2, schedule: Schedule.spaced("250 millis") }),
+        Effect.timeoutOrElse({
+          duration: Duration.seconds(30),
+          orElse: () => Effect.die("the requests' spans were not sent while the Engine ran")
+        })
+      )
+      assert.strictEqual(new Set(requests.map((span) => span.traceId)).size, requests.length)
+      for (const span of requests) assert.isTrue(span.parentSpanId === undefined || span.parentSpanId === "")
+      yield* handle.kill({ killSignal: "SIGTERM" })
+      assert.strictEqual(yield* handle.exitCode, 130)
+      // A span of the Engine's life would be sent as it stops, with what is left: there is none.
+      assert.notInclude(exportedSpans(collector.received).map((span) => span.name), "xrio.serve")
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
   it.live("listens on another loopback address and the port it is given", () =>

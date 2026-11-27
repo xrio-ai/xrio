@@ -22,14 +22,16 @@ import { MaxOpsBeforeYield } from "effect/Scheduler"
 import * as SqlClient from "effect/sql/SqlClient"
 import { TestClock } from "effect/testing"
 import { execFile } from "node:child_process"
-import { createHash } from "node:crypto"
-import { statfsSync, statSync } from "node:fs"
+import { createHash, randomUUID } from "node:crypto"
+import { mkdirSync, statfsSync, statSync, symlinkSync } from "node:fs"
+import { realpath } from "node:fs/promises"
 import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
 import { kind } from "../src/Batcher.ts"
 import * as Monotonic from "../src/Monotonic.ts"
 import { maxSiteBytes } from "../src/Site.ts"
 import * as Storage from "../src/Storage.ts"
+import { systemPath } from "./Paths.ts"
 import { hour, steppingBy } from "./WallClock.ts"
 
 // Steps that record, in a table the first creates, the order they ran in.
@@ -153,6 +155,21 @@ describe("Storage, in a process of its own", () => {
     }))
 })
 
+/**
+ * The machine's file system, with `makeDirectory` and `chmod`, the two calls
+ * `openStateDirectory` writes with, failing as a defect: every other call writes
+ * as the machine's does.
+ */
+const makingNoFolder = Layer.effect(
+  FileSystem.FileSystem,
+  Effect.map(FileSystem.FileSystem, (real) =>
+    FileSystem.FileSystem.of({
+      ...real,
+      makeDirectory: () => Effect.die("a test that should write nothing made a folder"),
+      chmod: () => Effect.die("a test that should write nothing changed a mode")
+    }))
+)
+
 /** Storage in `directory`, open until the scope closes. */
 const open = (directory: string) => Storage.layer(directory).pipe(Layer.build, Effect.map(Context.get(Storage.Storage)))
 
@@ -209,7 +226,8 @@ layer(NodeServices.layer, { excludeTestServices: true })("Storage, on disk", (it
     Effect.gen(function*() {
       const fileSystem = yield* FileSystem.FileSystem
       const path = yield* Path.Path
-      const directory = yield* fileSystem.makeTempDirectoryScoped()
+      // As the system resolves it, as Storage does, since a temporary folder may be under a link, as on macOS.
+      const directory = yield* systemPath(yield* fileSystem.makeTempDirectoryScoped())
       const file = path.join(directory, Storage.databaseFile)
       yield* fileSystem.writeFileString(file, "These are not the pages of a SQLite database. ".repeat(100))
       const error = yield* Effect.flip(open(directory))
@@ -228,6 +246,168 @@ layer(NodeServices.layer, { excludeTestServices: true })("Storage, on disk", (it
       const error = yield* Effect.flip(open(directory))
       assert.instanceOf(error, Storage.StorageUnavailable)
       assert.strictEqual(error.path, directory)
+    }).pipe(Effect.scoped))
+
+  it.effect("opens a state directory written with .. after a symbolic link where the system reads it, the database and the private folder one folder", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const path = yield* Path.Path
+      const folder = yield* systemPath(yield* fileSystem.makeTempDirectoryScoped())
+      // `link/..` is `inner/..`, the folder `outer`, for the system, but `folder` for the path's text.
+      yield* fileSystem.makeDirectory(path.join(folder, "outer", "inner"), { recursive: true })
+      yield* fileSystem.symlink(path.join(folder, "outer", "inner"), path.join(folder, "link"))
+      const given = path.join(folder, "link") + path.sep + ".." + path.sep + "state"
+      const resolved = path.join(folder, "outer", "state")
+      assert.strictEqual(yield* Storage.openStateDirectory(given), resolved)
+      const storage = yield* open(given)
+      yield* storage.sql`CREATE TABLE kept (value TEXT NOT NULL)`
+      assert.includeMembers(yield* fileSystem.readDirectory(resolved), [Storage.databaseFile])
+      assert.strictEqual(yield* modeOf(resolved), 0o700)
+      assert.isFalse(yield* fileSystem.exists(path.join(folder, "state")))
+    }).pipe(Effect.scoped))
+
+  it.effect("reads a .. in a link's own target where the system reads it", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const path = yield* Path.Path
+      const folder = yield* systemPath(yield* fileSystem.makeTempDirectoryScoped())
+      yield* fileSystem.makeDirectory(path.join(folder, "outer", "inner"), { recursive: true })
+      yield* fileSystem.symlink(path.join(folder, "outer", "inner"), path.join(folder, "entry"))
+      // `alias` leads to `entry/..`: the system follows `entry` first, to `outer/inner`, and goes up from there.
+      yield* fileSystem.symlink(`entry${path.sep}..`, path.join(folder, "alias"))
+      const outerState = path.join(folder, "outer", "state")
+      assert.strictEqual(yield* Storage.openStateDirectory(path.join(folder, "alias", "state")), outerState)
+      assert.isFalse(yield* fileSystem.exists(path.join(folder, "state")))
+    }).pipe(Effect.scoped))
+
+  it.effect("refuses a path that goes up from a folder still missing, creating nothing, as one that would lead into another user's folder", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const path = yield* Path.Path
+      const folder = yield* systemPath(yield* fileSystem.makeTempDirectoryScoped())
+      const owner = process.geteuid?.() ?? 0
+      // `folder/scratch/..` is `folder` once `scratch` exists: made first, it would be written in a folder that,
+      // given as another user's, is refused only after.
+      const given = path.join(folder, "scratch") + path.sep + ".."
+      const error = yield* Effect.flip(Storage.openStateDirectory(given, { owner: owner + 1 }))
+      assert.instanceOf(error, Storage.StorageUnavailable)
+      assert.include(error.reason, "does not exist")
+      assert.deepStrictEqual(yield* fileSystem.readDirectory(folder), [])
+      const further = ["missing", "..", "state"].join(path.sep)
+      yield* Effect.flip(Storage.openStateDirectory(`${folder}${path.sep}${further}`))
+      assert.deepStrictEqual(yield* fileSystem.readDirectory(folder), [])
+      // The refusal names the path as written, up to the `..`, not as its text would read a `..` before it.
+      yield* fileSystem.makeDirectory(path.join(folder, "outer", "inner"), { recursive: true })
+      yield* fileSystem.symlink(path.join(folder, "outer", "inner"), path.join(folder, "link"))
+      const afterLink = ["link", "..", "new", "..", "state"].join(path.sep)
+      const named = yield* Effect.flip(Storage.openStateDirectory(`${folder}${path.sep}${afterLink}`))
+      assert.include(
+        named.reason,
+        `it goes up from ${[folder, "link", "..", "new"].join(path.sep)}, which does not exist`
+      )
+      assert.isFalse(yield* fileSystem.exists(path.join(folder, "outer", "new")))
+      // At the root, with one separator before the missing part, not two. A file system that makes no folder and
+      // changes no mode, should a folder of that name exist after all, keeps the case from changing the root.
+      const name = `xrio-missing-${randomUUID()}`
+      const atRoot = yield* Effect.flip(
+        Storage.openStateDirectory(`${path.sep}${name}${path.sep}..${path.sep}state`).pipe(
+          Effect.provide(makingNoFolder)
+        )
+      )
+      assert.include(atRoot.reason, `it goes up from ${path.sep}${name}, which does not exist`)
+    }).pipe(Effect.scoped))
+
+  it.effect("creates a missing state directory whose missing parts hold a .", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const path = yield* Path.Path
+      const folder = yield* systemPath(yield* fileSystem.makeTempDirectoryScoped())
+      const given = ["new", ".", "state"].join(path.sep)
+      assert.strictEqual(
+        yield* Storage.openStateDirectory(`${folder}${path.sep}${given}`),
+        path.join(folder, "new", "state")
+      )
+    }).pipe(Effect.scoped))
+
+  it.effect.skipIf(process.platform !== "linux")(
+    "refuses a link to a folder whose name is not UTF-8, as Node could give back only another path",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const path = yield* Path.Path
+        const folder = yield* systemPath(yield* fileSystem.makeTempDirectoryScoped())
+        // `state\xff`, a name Linux takes, which UTF-8 cannot hold: Node would read it as `state\ufffd`.
+        const target = Buffer.concat([Buffer.from(path.join(folder, "state")), Buffer.from([0xff])])
+        mkdirSync(target)
+        symlinkSync(target, path.join(folder, "link"))
+        // Its stand-in, the folder Node's reading would name, exists, is this user's, and is not yet private.
+        const standIn = path.join(folder, "state\ufffd")
+        yield* fileSystem.makeDirectory(standIn)
+        yield* fileSystem.chmod(standIn, 0o755)
+        const error = yield* Effect.flip(Storage.openStateDirectory(path.join(folder, "link")))
+        assert.instanceOf(error, Storage.StorageUnavailable)
+        assert.include(error.reason, "is not UTF-8")
+        assert.deepStrictEqual(yield* fileSystem.readDirectory(standIn), [])
+        assert.strictEqual(yield* modeOf(standIn), 0o755)
+      }).pipe(Effect.scoped)
+  )
+
+  it.effect("refuses a path Node itself refuses, as one with a NUL in it, with Node's own reason", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const path = yield* Path.Path
+      const given = `${yield* systemPath(yield* fileSystem.makeTempDirectoryScoped())}\0${path.sep}state`
+      const nodesReason = yield* Effect.flip(Effect.tryPromise({
+        try: () => realpath(given),
+        catch: (cause) => (cause instanceof Error ? cause.message : String(cause))
+      }))
+      const error = yield* Effect.flip(Storage.openStateDirectory(given))
+      assert.instanceOf(error, Storage.StorageUnavailable)
+      assert.strictEqual(error.reason, nodesReason)
+    }).pipe(Effect.scoped))
+
+  it.effect("refuses a path that goes up from a file, changing nothing in the folder the file is in", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const path = yield* Path.Path
+      const folder = yield* systemPath(yield* fileSystem.makeTempDirectoryScoped())
+      yield* fileSystem.chmod(folder, 0o755)
+      yield* fileSystem.writeFileString(path.join(folder, "a file"), "")
+      const error = yield* Effect.flip(Storage.openStateDirectory(path.join(folder, "a file") + path.sep + ".."))
+      assert.instanceOf(error, Storage.StorageUnavailable)
+      assert.include(error.reason, "ENOTDIR")
+      assert.strictEqual(yield* modeOf(folder), 0o755)
+    }).pipe(Effect.scoped))
+
+  it.effect.skipIf(process.geteuid === undefined)(
+    "refuses a state directory another user owns before it changes anything there, naming it and its owner",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const directory = yield* systemPath(yield* fileSystem.makeTempDirectoryScoped())
+        yield* fileSystem.chmod(directory, 0o755)
+        const owner = process.geteuid?.() ?? 0
+        // Another user's folder cannot be made without being root, so this user's own folder stands for one,
+        // with the user it must belong to given as another.
+        const error = yield* Effect.flip(Storage.openStateDirectory(directory, { owner: owner + 1 }))
+        assert.instanceOf(error, Storage.StorageUnavailable)
+        assert.strictEqual(error.path, directory)
+        assert.include(error.reason, `it belongs to another user (uid ${owner}), not to this one (uid ${owner + 1})`)
+        assert.strictEqual(yield* modeOf(directory), 0o755)
+        assert.deepStrictEqual(yield* fileSystem.readDirectory(directory), [])
+      }).pipe(Effect.scoped)
+  )
+
+  it.effect("refuses a state directory that is a file", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const path = yield* Path.Path
+      const file = path.join(yield* systemPath(yield* fileSystem.makeTempDirectoryScoped()), "a file")
+      yield* fileSystem.writeFileString(file, "")
+      const error = yield* Effect.flip(Storage.openStateDirectory(file))
+      assert.instanceOf(error, Storage.StorageUnavailable)
+      assert.strictEqual(error.path, file)
+      assert.strictEqual(error.reason, "it is not a folder")
     }).pipe(Effect.scoped))
 })
 
@@ -487,12 +667,49 @@ describe("Storage, the step that keeps each item's input in a table of its own",
     }).pipe(Effect.scoped))
 })
 
+/** Storage in `directory` with its room, as the Engine has them. */
+const storageAndRoom = (directory: string) => Storage.roomLayer().pipe(Layer.provideMerge(Storage.layer(directory)))
+
 describe("Storage's room", () => {
+  it.effect("is each Storage's own, and reads the log of the folder a link and .. lead to", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const path = yield* Path.Path
+      const folder = yield* systemPath(yield* fileSystem.makeTempDirectoryScoped())
+      yield* fileSystem.makeDirectory(path.join(folder, "outer", "inner"), { recursive: true })
+      yield* fileSystem.symlink(path.join(folder, "outer", "inner"), path.join(folder, "link"))
+      const read = Effect.gen(function*() {
+        const { sql } = yield* Storage.Storage
+        const room = yield* Storage.StorageRoom
+        return { sql, room }
+      })
+      // A Storage built where another's Layers are, as an Engine of a test's own is in a block's Engine.
+      yield* Effect.gen(function*() {
+        const first = yield* read
+        const built = yield* Layer.build(
+          storageAndRoom(`${path.join(folder, "link")}${path.sep}..${path.sep}second`)
+        )
+        const second = yield* read.pipe(Effect.provideContext(built))
+        const firstBefore = yield* first.room.read
+        const secondBefore = yield* second.room.read
+        yield* second.sql`CREATE TABLE filler (value TEXT NOT NULL)`
+        for (let row = 0; row < 64; row++) yield* second.sql`INSERT INTO filler (value) VALUES (hex(randomblob(4096)))`
+        yield* second.sql`DELETE FROM filler`
+        // The second's room sees its own pages freed and its own log; the first's sees neither.
+        const ofSecond = yield* second.room.read
+        assert.isAbove(ofSecond.database, secondBefore.database)
+        assert.isAbove(ofSecond.checkpointBytes ?? 0, 0)
+        const ofFirst = yield* first.room.read
+        assert.strictEqual(ofFirst.database, firstBefore.database)
+        assert.strictEqual(ofFirst.checkpointBytes, firstBefore.checkpointBytes)
+      }).pipe(Effect.provide(storageAndRoom(path.join(folder, "first"))))
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
   it.effect("reads its file system's free space, its database's free pages, which a removal leaves, and the job items running", () =>
     Effect.gen(function*() {
       const fileSystem = yield* FileSystem.FileSystem
       const directory = yield* fileSystem.makeTempDirectoryScoped()
-      const read = yield* Storage.roomLayer(directory).pipe(
+      const read = yield* Storage.roomLayer().pipe(
         Layer.provideMerge(Storage.layer(directory)),
         Layer.build,
         Effect.map((context) => ({

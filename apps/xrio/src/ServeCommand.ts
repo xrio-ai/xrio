@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { Engine } from "@xrio/engine"
+import { Engine, Storage } from "@xrio/engine"
 import { Config, Effect, Layer, Option, Schema } from "effect"
 import { Command, Flag } from "effect/cli"
 import { HttpServer } from "effect/http"
@@ -66,7 +66,10 @@ const offLoopback = (host: string) =>
   `--host ${host} is not an IP address of this machine's loopback interface: the Engine listens on this machine `
   + "alone, in 127.0.0.0/8 or on ::1, until server mode, where every client needs an API key"
 
-const run = Effect.fn("xrio.serve")(function*(input: ServeInput, reads: Reads) {
+// No span lasts the Engine's life: under one, every request that carried no
+// trace context of its own, and every job, would be a span of a single trace,
+// whose root no collector receives while the Engine runs.
+const run = Effect.fnUntraced(function*(input: ServeInput, reads: Reads) {
   // Refused before anything starts, so that nothing listens off loopback even for a moment.
   if (!Server.isLoopback(input.host)) {
     return yield* refuseSetting(offLoopback(input.host))
@@ -79,11 +82,13 @@ const run = Effect.fn("xrio.serve")(function*(input: ServeInput, reads: Reads) {
   // The command's Engine runs jobs, at the Engine's default concurrency: `xrio fetch` leaves them to it.
   const { concurrency: _leftToJobs, ...jobs } = base.jobs ?? {}
   const options: Engine.EngineOptions = { ...base, jobs }
+  // The key file is in the state directory as the Engine's Storage opened it, which it does not open again.
   const listener = Layer.unwrap(
-    Effect.map(
-      KeyFile.ensure(options.stateDirectory),
-      (key) => Server.layer({ host: input.host, port: input.port, key })
-    )
+    Effect.gen(function*() {
+      const stateDirectory = yield* Storage.StateDirectory
+      const key = yield* KeyFile.ensure(stateDirectory.path)
+      return Server.layer({ host: input.host, port: input.port, key })
+    })
   )
   return yield* Effect.gen(function*() {
     const server = yield* HttpServer.HttpServer

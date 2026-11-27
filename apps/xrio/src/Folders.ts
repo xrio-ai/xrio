@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Config, Effect, Option, Schema } from "effect"
-import { isAbsolute, join, sep } from "node:path"
+import { isAbsolute, sep } from "node:path"
 
 /**
  * `base` and `parts` joined as written, not normalized, as the system reads a
@@ -101,18 +101,18 @@ export const defaultLocationDatabase = (
  * application's data: `xrio` in `~/Library/Application Support` on macOS; on
  * Linux, and on any other system until it has its own, such as Windows, in
  * `XDG_DATA_HOME`, or in `~/.local/share` when that is unset, empty or
- * relative. Joined with the platform's join, which normalizes, as the Engine
- * joins the database, its log and the cache inside it: a `..` in the
- * variable is read by its text, so that the Engine opens the files of the
- * folder it made. Refused when it would be made from a relative `home`
- * (`RelativeHome`).
+ * relative. Joined as written, as the config file and the location
+ * database are, so that a `..` in the variable reaches the Engine, which
+ * reads it as the system does, where the path has reached, as it reads one
+ * in a state directory a setting names. Refused when it would be made from
+ * a relative `home` (`RelativeHome`).
  */
 export const defaultStateDirectory = (
   platform: NodeJS.Platform,
   home: string
 ): Effect.Effect<string, RelativeHome | Config.ConfigError> =>
   userFolder(platform, home, { macOS: "Application Support", variable: "XDG_DATA_HOME", fallback: `.local${sep}share` })
-    .pipe(Effect.map((data) => join(data, "xrio")))
+    .pipe(Effect.map((data) => joinedAsWritten(data, "xrio")))
 
 /**
  * Where the user's own config file may be, in the order it is looked for in,

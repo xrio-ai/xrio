@@ -10,6 +10,7 @@
     "./test/ArticleSite": "./test/ArticleSite.ts",
     "./test/Collector": "./test/Collector.ts",
     "./test/MaxMindDb": "./test/MaxMindDb.ts",
+    "./test/Paths": "./test/Paths.ts",
     "./test/Servers": "./test/Servers.ts",
     "./test/StandInBrowser": "./test/StandInBrowser.ts"
   },

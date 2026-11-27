@@ -108,29 +108,33 @@ export class KeyFileUnavailable extends Schema.TaggedError<KeyFileUnavailable>()
 }) {}
 
 /**
- * The key in the key file of `stateDirectory`, made when the file is missing,
- * and kept from one start of the Engine to the next, so that a client that
- * read it keeps working across a restart. The directory is made private to
- * this user, tightened if it is looser, whatever the umask, as Storage makes
- * its own. A new key is written whole to a file of its own, created `0600`,
- * and then linked into place, which fails if a key is there already, so that
- * a client never reads half of one and Engines starting at once on one state
- * directory end with the key of the first to link it.
+ * The key in the key file of `stateDirectory`, made when the file is
+ * missing, and kept from one start of the Engine to the next, so that a
+ * client that read it keeps working across a restart. `stateDirectory` is a
+ * state directory already opened, as the Engine's Storage opens it
+ * (`Storage.openStateDirectory`, `Storage.StateDirectory`), and so private
+ * to this user, which this neither creates nor changes, so that the key file
+ * is in the one folder the database is. A new key is written whole to a file
+ * of its own, created `0600`, and then linked into place, which fails if a
+ * key is there already, so that a client never reads half of one and Engines
+ * starting at once on one state directory end with the key of the first to
+ * link it.
  *
  * A key file that other users may read or change, that belongs to another
  * user, or that holds no key, is refused rather than replaced: its key may
  * have been read, and replacing it while another Engine starts could leave
- * that Engine with a key the file no longer holds. So is anything at its place
- * that is not a regular file, such as a directory, a named pipe, a device or a
- * symbolic link, which is neither read nor followed: a pipe or a device would
- * hold a read until another process wrote to it, and a link could name a file
- * outside the private state directory. The file is opened without following a
- * link and without waiting on a pipe, and its kind, its permissions and its
- * key are read through the one handle, so that what is checked is what is
- * read: a pipe or a device put in its place between the check and the open is
- * refused unread, and a file longer than `maxKeyFileBytes` is refused without
- * being read whole. Removing the file with every Engine stopped makes a new
- * key at the next start. Keys a stopped Engine left half written are removed.
+ * that Engine with a key the file no longer holds. So is anything at its
+ * place that is not a regular file, such as a directory, a named pipe, a
+ * device or a symbolic link, which is neither read nor followed: a pipe or a
+ * device would hold a read until another process wrote to it, and a link
+ * could name a file outside the private state directory. The file is opened
+ * without following a link and without waiting on a pipe, and its kind, its
+ * permissions and its key are read through the one handle, so that what is
+ * checked is what is read: a pipe or a device put in its place between the
+ * check and the open is refused unread, and a file longer than
+ * `maxKeyFileBytes` is refused without being read whole. Removing the file
+ * with every Engine stopped makes a new key at the next start. Keys a
+ * stopped Engine left half written are removed.
  */
 export const ensure = Effect.fn("KeyFile.ensure")(function*(
   stateDirectory: string,
@@ -142,7 +146,6 @@ export const ensure = Effect.fn("KeyFile.ensure")(function*(
   const owner = options.owner ?? process.geteuid?.()
   const refuse = (reason: string) => new KeyFileUnavailable({ path: file, reason })
   const unavailable = (error: { readonly message: string }) => refuse(error.message)
-  yield* Storage.makePrivateDirectory(stateDirectory).pipe(Effect.mapError(unavailable))
   yield* removeStrays(stateDirectory)
 
   // The entry's own kind first, not that of what a link there names; then the

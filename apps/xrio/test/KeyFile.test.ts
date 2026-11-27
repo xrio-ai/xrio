@@ -46,7 +46,7 @@ describe("KeyFile.ensure", () => {
     Effect.gen(function*() {
       const fileSystem = yield* FileSystem.FileSystem
       const stateDirectory = yield* missingStateDirectory
-      const key = yield* underUmask(0o000, KeyFile.ensure(stateDirectory))
+      const key = yield* underUmask(0o000, KeyFileProcess.ensureOpened(stateDirectory))
       const file = join(stateDirectory, KeyFile.fileName)
       assert.strictEqual(yield* modeOf(file), 0o600)
       assert.strictEqual(yield* modeOf(stateDirectory), 0o700)
@@ -62,9 +62,9 @@ describe("KeyFile.ensure", () => {
     Effect.gen(function*() {
       const fileSystem = yield* FileSystem.FileSystem
       const stateDirectory = yield* missingStateDirectory
-      const first = yield* KeyFile.ensure(stateDirectory)
+      const first = yield* KeyFileProcess.ensureOpened(stateDirectory)
       yield* fileSystem.chmod(stateDirectory, 0o755)
-      const second = yield* KeyFile.ensure(stateDirectory)
+      const second = yield* KeyFileProcess.ensureOpened(stateDirectory)
       assert.strictEqual(Redacted.value(second), Redacted.value(first))
       assert.strictEqual(yield* modeOf(join(stateDirectory, KeyFile.fileName)), 0o600)
       assert.strictEqual(yield* modeOf(stateDirectory), 0o700)
@@ -74,11 +74,11 @@ describe("KeyFile.ensure", () => {
     Effect.gen(function*() {
       const fileSystem = yield* FileSystem.FileSystem
       const stateDirectory = yield* missingStateDirectory
-      const key = yield* KeyFile.ensure(stateDirectory)
+      const key = yield* KeyFileProcess.ensureOpened(stateDirectory)
       const file = join(stateDirectory, KeyFile.fileName)
       for (const mode of [0o644, 0o640, 0o602, 0o660]) {
         yield* fileSystem.chmod(file, mode)
-        const error = yield* Effect.flip(KeyFile.ensure(stateDirectory))
+        const error = yield* Effect.flip(KeyFileProcess.ensureOpened(stateDirectory))
         assert.instanceOf(error, KeyFile.KeyFileUnavailable)
         assert.include(error.reason, `mode ${mode.toString(8).padStart(4, "0")}`)
         assert.include(error.reason, "remove it")
@@ -97,14 +97,17 @@ describe("KeyFile.ensure", () => {
       for (const text of ["", "not a key\n", "q7Vh0cX2mB9sLr4tYw1nE8aKp5zJ3uGdF6iOxCe"]) {
         yield* fileSystem.writeFileString(file, text, { mode: 0o600 })
         // Engines starting at once on it are all refused, so none runs with a key the file does not hold.
-        const errors = yield* Effect.all(Array.from({ length: 8 }, () => Effect.flip(KeyFile.ensure(stateDirectory))), {
-          concurrency: "unbounded"
-        })
+        const errors = yield* Effect.all(
+          Array.from({ length: 8 }, () => Effect.flip(KeyFileProcess.ensureOpened(stateDirectory))),
+          {
+            concurrency: "unbounded"
+          }
+        )
         for (const error of errors) assert.include(error.reason, "it holds no key")
         assert.strictEqual(yield* fileSystem.readFileString(file), text)
       }
       yield* fileSystem.remove(file)
-      const key = yield* KeyFile.ensure(stateDirectory)
+      const key = yield* KeyFileProcess.ensureOpened(stateDirectory)
       assert.isTrue(Schema.is(KeyFile.Key)(Redacted.value(key)))
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
@@ -122,7 +125,7 @@ describe("KeyFile.ensure", () => {
         yield* fileSystem.writeFileString(join(stateDirectory, file), "q7Vh0cX2mB9sL", { mode: 0o600 })
         if (file !== beingWritten) yield* fileSystem.utimes(join(stateDirectory, file), twoMinutesAgo, twoMinutesAgo)
       }
-      yield* KeyFile.ensure(stateDirectory)
+      yield* KeyFileProcess.ensureOpened(stateDirectory)
       assert.sameMembers(yield* fileSystem.readDirectory(stateDirectory), [
         KeyFile.fileName,
         beingWritten,
@@ -135,7 +138,7 @@ describe("KeyFile.ensure", () => {
     Effect.gen(function*() {
       const fileSystem = yield* FileSystem.FileSystem
       const stateDirectory = yield* missingStateDirectory
-      const keys = yield* Effect.all(Array.from({ length: 16 }, () => KeyFile.ensure(stateDirectory)), {
+      const keys = yield* Effect.all(Array.from({ length: 16 }, () => KeyFileProcess.ensureOpened(stateDirectory)), {
         concurrency: "unbounded"
       })
       assert.strictEqual(new Set(keys.map(Redacted.value)).size, 1)
@@ -161,7 +164,7 @@ describe("KeyFile.ensure", () => {
     return Effect.gen(function*() {
       const fileSystem = yield* FileSystem.FileSystem
       const stateDirectory = yield* missingStateDirectory
-      const key = yield* KeyFile.ensure(stateDirectory)
+      const key = yield* KeyFileProcess.ensureOpened(stateDirectory)
       assert.strictEqual(links, 2)
       assert.strictEqual(
         yield* fileSystem.readFileString(join(stateDirectory, KeyFile.fileName)),
@@ -180,7 +183,7 @@ describe("KeyFile.ensure", () => {
   it.effect("fails with the system's own reason when the state directory goes away as the key is written", () =>
     Effect.gen(function*() {
       const stateDirectory = yield* missingStateDirectory
-      const error = yield* Effect.flip(KeyFile.ensure(stateDirectory))
+      const error = yield* Effect.flip(KeyFileProcess.ensureOpened(stateDirectory))
       assert.instanceOf(error, KeyFile.KeyFileUnavailable)
       assert.include(error.reason, "NotFound")
       assert.notInclude(error.reason, "each time")
@@ -200,7 +203,7 @@ describe("KeyFile.ensure", () => {
       const fileSystem = yield* FileSystem.FileSystem
       const stateDirectory = yield* missingStateDirectory
       const file = join(stateDirectory, KeyFile.fileName)
-      const refused = Effect.flip(KeyFile.ensure(stateDirectory)).pipe(
+      const refused = Effect.flip(KeyFileProcess.ensureOpened(stateDirectory)).pipe(
         Effect.timeoutOrElse({ duration: "1 second", orElse: () => Effect.die("the start waited on the key file") })
       )
       yield* fileSystem.makeDirectory(file, { recursive: true })
@@ -227,7 +230,7 @@ describe("KeyFile.ensure", () => {
       const stray = join(stateDirectory, besideKey("0d9c5a3e-8f6b-4e21-9a7d-3c4b5e6f7a81"))
       yield* fileSystem.writeFileString(stray, "q7Vh0cX2mB9sL", { mode: 0o600 })
       yield* fileSystem.utimes(stray, new Date(0), new Date(0))
-      const { result: key, logged } = yield* withLogged(KeyFile.ensure(stateDirectory))
+      const { result: key, logged } = yield* withLogged(KeyFileProcess.ensureOpened(stateDirectory))
       assert.isTrue(Schema.is(KeyFile.Key)(Redacted.value(key)))
       assert.isTrue(yield* fileSystem.exists(stray))
       assert.isTrue(logged.some((line) => line.includes("cannot be removed")), logged.join("\n"))
@@ -246,7 +249,7 @@ describe("KeyFile.ensure", () => {
   it.effect("starts when the state directory cannot be listed for keys left half written, and says so", () =>
     Effect.gen(function*() {
       const stateDirectory = yield* missingStateDirectory
-      const { result: key, logged } = yield* withLogged(KeyFile.ensure(stateDirectory))
+      const { result: key, logged } = yield* withLogged(KeyFileProcess.ensureOpened(stateDirectory))
       assert.isTrue(Schema.is(KeyFile.Key)(Redacted.value(key)))
       assert.isTrue(logged.some((line) => line.includes("cannot be looked for")), logged.join("\n"))
     }).pipe(
@@ -266,7 +269,7 @@ describe("KeyFile.ensure", () => {
       yield* fileSystem.makeDirectory(stateDirectory, { recursive: true })
       yield* fileSystem.writeFileString(join(stateDirectory, KeyFile.fileName), `${"q".repeat(43)}\n`, { mode: 0o600 })
       yield* fileSystem.writeFileString(join(stateDirectory, "checked.key"), `${"q".repeat(43)}\n`, { mode: 0o600 })
-      const error = yield* Effect.flip(KeyFile.ensure(stateDirectory))
+      const error = yield* Effect.flip(KeyFileProcess.ensureOpened(stateDirectory))
       assert.include(error.reason, "it was replaced as it was read")
     }).pipe(
       Effect.scoped,
@@ -299,21 +302,21 @@ describe("KeyFile.ensure", () => {
       const key = "q7Vh0cX2mB9sLr4tYw1nE8aKp5zJ3uGdF6iOxCeT0Hb"
       // A key, spaces to the most a key file holds, and then more.
       yield* fileSystem.writeFileString(file, `${key}${" ".repeat(1_024 - key.length)}not a key`, { mode: 0o600 })
-      assert.include((yield* Effect.flip(KeyFile.ensure(stateDirectory))).reason, "it holds no key")
+      assert.include((yield* Effect.flip(KeyFileProcess.ensureOpened(stateDirectory))).reason, "it holds no key")
       // Up to the most, with spaces around the key, it is the key.
       yield* fileSystem.writeFileString(file, `  ${key}${" ".repeat(1_024 - key.length - 2)}`, { mode: 0o600 })
-      assert.strictEqual(Redacted.value(yield* KeyFile.ensure(stateDirectory)), key)
+      assert.strictEqual(Redacted.value(yield* KeyFileProcess.ensureOpened(stateDirectory)), key)
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
   it.effect("refuses a key file that belongs to another user, and leaves it as it was", () =>
     Effect.gen(function*() {
       const fileSystem = yield* FileSystem.FileSystem
       const stateDirectory = yield* missingStateDirectory
-      const key = yield* KeyFile.ensure(stateDirectory)
+      const key = yield* KeyFileProcess.ensureOpened(stateDirectory)
       const file = join(stateDirectory, KeyFile.fileName)
       // Its own file, taken for another user's: the check is by owner, read through the handle the key is read from.
       const another = (process.geteuid?.() ?? 0) + 1
-      const error = yield* Effect.flip(KeyFile.ensure(stateDirectory, { owner: another }))
+      const error = yield* Effect.flip(KeyFileProcess.ensureOpened(stateDirectory, { owner: another }))
       assert.include(error.reason, "it belongs to another user")
       assert.include(error.reason, "remove it")
       assert.notInclude(error.reason, Redacted.value(key))

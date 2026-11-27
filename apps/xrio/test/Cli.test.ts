@@ -5,8 +5,9 @@ import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
 import { ErrorBody } from "@xrio/contract"
 import { Browser } from "@xrio/driver"
+import { exportedAt, makeCollector } from "@xrio/engine/test/Collector"
+import { systemPath } from "@xrio/engine/test/Paths"
 import { Effect, FileSystem, Schema } from "effect"
-import { createServer, type Server } from "node:http"
 import { dirname } from "node:path"
 import { DatabaseSync } from "node:sqlite"
 import { engineUnavailable, exitCodes, usageError } from "../src/ExitCode.ts"
@@ -229,7 +230,9 @@ describe("xrio fetch, refusing what it can before the browser starts", () => {
       yield* fileSystem.writeFileString(file, "")
       const ran = yield* xrio(["fetch", "https://example.com/", "--state-directory", file, ...noBrowser])
       assert.strictEqual(ran.code, engineUnavailable)
-      assert.isTrue(ran.stderr.startsWith(`xrio: The Engine's state cannot be kept at ${file}: `), ran.stderr)
+      // Named as the system resolves it, as the Engine checked it, where a temporary folder may be under a link.
+      const named = yield* systemPath(file)
+      assert.isTrue(ran.stderr.startsWith(`xrio: The Engine's state cannot be kept at ${named}: `), ran.stderr)
       assert.include(ran.stderr, "--state-directory names where to keep it")
     }).pipe(Effect.provide(NodeServices.layer)))
 
@@ -388,7 +391,8 @@ describe("xrio's settings", () => {
         env: { XRIO_CONFIG: file, XRIO_STATE_DIRECTORY: undefined }
       })
       assert.strictEqual(ran.code, engineUnavailable, ran.stderr)
-      assert.isTrue(ran.stderr.startsWith(`xrio: The Engine's state cannot be kept at ${state}: `), ran.stderr)
+      const named = yield* systemPath(state)
+      assert.isTrue(ran.stderr.startsWith(`xrio: The Engine's state cannot be kept at ${named}: `), ran.stderr)
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
   it.effect("reads a relative path in the config file from the file's folder, wherever xrio runs", () =>
@@ -415,7 +419,8 @@ describe("xrio's settings", () => {
         place
       })
       assert.strictEqual(ran.code, engineUnavailable, ran.stderr)
-      assert.isTrue(ran.stderr.startsWith(`xrio: The Engine's state cannot be kept at ${folder}/state: `), ran.stderr)
+      const named = yield* systemPath(`${folder}/state`)
+      assert.isTrue(ran.stderr.startsWith(`xrio: The Engine's state cannot be kept at ${named}: `), ran.stderr)
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
   it.effect("reads a leading ~/ in the config file's paths as the home folder, and refuses ~ before a user's name", () =>
@@ -1211,55 +1216,6 @@ describe("xrio's settings", () => {
     }).pipe(Effect.provide(NodeServices.layer)))
 })
 
-/**
- * A stand-in OpenTelemetry collector at 127.0.0.1, at `endpoint`, which
- * keeps the path and body of each request it receives in `received` and
- * answers it with success, until the scope closes. With `requires`, a header
- * by its name in lowercase and its value, it refuses a request without them
- * with 401, as a hosted collector refuses one without its credentials, and
- * keeps it in `refused` instead. The Engine's tests have one too, which
- * these tests cannot import: each package's tests compile on their own.
- */
-const makeCollector = (requires?: { readonly name: string; readonly value: string }) =>
-  Effect.acquireRelease(
-    Effect.callback<{
-      readonly endpoint: string
-      readonly received: Array<string>
-      readonly refused: Array<string>
-      readonly server: Server
-    }>(
-      (resume) => {
-        const received: Array<string> = []
-        const refused: Array<string> = []
-        const server = createServer((req, res) => {
-          let body = ""
-          req.setEncoding("utf8")
-          req.on("data", (chunk: string) => {
-            body += chunk
-          })
-          req.on("end", () => {
-            const accepted = requires === undefined || req.headers[requires.name] === requires.value
-            ;(accepted ? received : refused).push(`${req.url} ${body}`)
-            res.writeHead(accepted ? 200 : 401, { "content-type": "application/json" })
-            res.end("{}")
-          })
-        })
-        server.listen(0, "127.0.0.1", () => {
-          const address = server.address()
-          resume(
-            address === null || typeof address === "string"
-              ? Effect.die("no port")
-              : Effect.succeed({ endpoint: `http://127.0.0.1:${address.port}`, received, refused, server })
-          )
-        })
-      }
-    ),
-    ({ server }) =>
-      Effect.callback<void>((resume) => {
-        server.close(() => resume(Effect.void))
-      })
-  )
-
 describe("xrio fetch's messages of what it was given", () => {
   it.effect("names an action it cannot read without a URL's query or user info", () =>
     Effect.gen(function*() {
@@ -1314,10 +1270,10 @@ describe("xrio fetch's telemetry", () => {
     Effect.gen(function*() {
       const flagged = yield* makeCollector()
       yield* xrio(["fetch", "not-a-url", ...noBrowser, "--otlp-endpoint", flagged.endpoint])
-      assert.isTrue(flagged.received.some((sent) => sent.startsWith("/v1/traces ") && sent.includes("xrio.fetch")))
+      assert.include(exportedAt(flagged.received, "/v1/traces"), "xrio.fetch")
       const variable = yield* makeCollector()
       yield* xrio(["fetch", "not-a-url", ...noBrowser], { env: { XRIO_OTLP_ENDPOINT: variable.endpoint } })
-      assert.isTrue(variable.received.some((sent) => sent.startsWith("/v1/traces ") && sent.includes("xrio.fetch")))
+      assert.include(exportedAt(variable.received, "/v1/traces"), "xrio.fetch")
     }).pipe(Effect.scoped))
 
   it.effect("sends nothing to a collector that only OpenTelemetry's own variables name", () =>
@@ -1336,7 +1292,9 @@ describe("xrio fetch's telemetry", () => {
 
   it.effect("sends the headers XRIO_OTLP_HEADERS gives to a collector that refuses a request without them", () =>
     Effect.gen(function*() {
-      const collector = yield* makeCollector({ name: "authorization", value: "Bearer COLLECTORSECRET7319" })
+      const collector = yield* makeCollector({
+        requires: { name: "authorization", value: "Bearer COLLECTORSECRET7319" }
+      })
       const fetch = ["fetch", "not-a-url", ...noBrowser, "--otlp-endpoint", collector.endpoint]
       yield* xrio(fetch)
       assert.deepStrictEqual(collector.received, [])
@@ -1344,7 +1302,7 @@ describe("xrio fetch's telemetry", () => {
       const ran = yield* xrio(fetch, {
         env: { XRIO_OTLP_HEADERS: "Authorization=Bearer%20COLLECTORSECRET7319, X-Scope-OrgID = team-1" }
       })
-      assert.isTrue(collector.received.some((sent) => sent.startsWith("/v1/traces ") && sent.includes("xrio.fetch")))
+      assert.include(exportedAt(collector.received, "/v1/traces"), "xrio.fetch")
       assert.notInclude(ran.stdout + ran.stderr, "COLLECTORSECRET7319")
     }).pipe(Effect.scoped))
 

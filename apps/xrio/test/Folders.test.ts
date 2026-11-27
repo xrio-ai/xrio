@@ -48,12 +48,12 @@ describe("defaultStateDirectory", () => {
       assert.strictEqual(yield* stateDirectoryWith("darwin", { XDG_DATA_HOME: "/srv/data" }), expected)
     }))
 
-  it.effect("is joined as the Engine joins the files inside it, normalized, from XDG_DATA_HOME or HOME", () =>
+  it.effect("is joined as written to XDG_DATA_HOME or HOME, a .. left for the Engine to read as the system does", () =>
     Effect.gen(function*() {
-      assert.strictEqual(yield* stateDirectoryWith("linux", { XDG_DATA_HOME: "/work/link/.." }), "/work/xrio")
+      assert.strictEqual(yield* stateDirectoryWith("linux", { XDG_DATA_HOME: "/work/link/.." }), "/work/link/../xrio")
       assert.strictEqual(
         yield* readWith(defaultStateDirectory("linux", "/work/link/.."), {}),
-        "/work/.local/share/xrio"
+        "/work/link/../.local/share/xrio"
       )
     }))
 })

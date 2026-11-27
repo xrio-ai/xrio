@@ -4766,8 +4766,9 @@ layer(NodeServices.layer, { excludeTestServices: true })("JobQueue, two Engines 
       // the transactions of each wait for the other's in turn.
       const engine = Effect.gen(function*() {
         const storage = yield* diskStorage(directory)
-        const room = yield* Storage.roomLayer(directory).pipe(
+        const room = yield* Storage.roomLayer().pipe(
           Layer.provide(Layer.succeed(Storage.Storage, storage)),
+          Layer.provide(Layer.succeed(Storage.StateDirectory, Storage.StateDirectory.of({ path: directory }))),
           Layer.build,
           Effect.map(Context.get(Storage.StorageRoom))
         )
