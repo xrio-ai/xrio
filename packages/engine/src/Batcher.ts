@@ -15,9 +15,8 @@ import {
   InvalidRequest,
   type JobId,
   maxBatchPageRequestBytes,
+  maxBatchPageResultBytes,
   maxFetchUrls,
-  maxFormatsLength,
-  maxScriptBytes,
   NotFound,
   toErrorBody,
   toErrorReport,
@@ -73,14 +72,8 @@ const batchBoundPhrase = (maxStoredBytes: number) =>
   `the ${byteCount(maxStoredBytes)} a Batch keeps at most of its pages' requests and results, as the Engine's job ` +
   "setting maxStoredBytes sets"
 
-/**
- * The most bytes one page's result, or its error, may take as a Batch keeps
- * it, in UTF-8: its Formats, at most `maxFormatsLength` characters of JSON,
- * as Content bounds them, at most three bytes each; its scripts' values, at
- * most `maxScriptBytes`, and their entries; and its `meta` and the rest, a
- * few hundred bytes, within 64 KiB. A Batch keeps no larger one.
- */
-export const maxPageOutcomeBytes = 3 * maxFormatsLength + maxScriptBytes + 65_536
+/** The most bytes one page's outcome, its result or its error, takes as a Batch keeps it (`maxBatchPageResultBytes`). */
+export const maxPageOutcomeBytes = maxBatchPageResultBytes
 
 /**
  * How a page ran, from the outcome that was not kept, for its error: its

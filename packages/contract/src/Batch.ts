@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: MIT
-import { Effect, Schema } from "effect"
+import { Effect, Result, Schema } from "effect"
+import { Base64Url } from "effect/encoding"
 import { HttpUrl, RequestMeta } from "./Common.ts"
 import { requestDecoder } from "./Decoding.ts"
-import { EndedPage, fetchOptionFields } from "./Fetch.ts"
+import { InvalidRequest } from "./Errors.ts"
+import { EndedPage, fetchOptionFields, maxFetchUrls, maxFormatsLength, maxScriptBytes } from "./Fetch.ts"
 import { JobId, JobStatus } from "./Job.ts"
 
 /** The most URLs one Batch takes. */
@@ -131,6 +133,143 @@ export type Batch = typeof Batch.Type
  */
 export const BatchResponse = Schema.Struct({ data: Batch, meta: RequestMeta })
 export type BatchResponse = typeof BatchResponse.Type
+
+/**
+ * The most bytes one page's result, or its error, takes as a Batch keeps
+ * it, in UTF-8: its Formats, at most `maxFormatsLength` characters of JSON,
+ * as Content bounds them, at most three bytes each; its scripts' values, at
+ * most `maxScriptBytes`, and their entries; and its `meta` and the rest, a
+ * few hundred bytes, within 64 KiB. A Batch keeps no larger one: the page
+ * ends with `InvalidRequest` in its place.
+ */
+export const maxBatchPageResultBytes = 3 * maxFormatsLength + maxScriptBytes + 65_536
+
+/**
+ * Where a read of a Batch's pages goes on: a string the Engine gives as a
+ * part's `next`, which names the Batch and the last page that part gave, for
+ * the client to send back unchanged to read the part after it. Its form is
+ * the Engine's and may change, so a client never makes one. It is base64url,
+ * without padding, of the last page's position, from 0, a `.`, and the
+ * Batch's id (`batchCursor`), and a client's is read only for the Batch it
+ * names (`readBatchCursor`).
+ */
+export const BatchCursor = Schema.String.check(
+  Schema.isPattern(/^[A-Za-z0-9_-]+$/u, { message: "Expected a cursor, as a part of a Batch's pages gives one" })
+).pipe(Schema.brand("BatchCursor"))
+export type BatchCursor = typeof BatchCursor.Type
+
+/** The cursor to the part of `batch`'s pages after the one at `position`. */
+export const batchCursor = (batch: JobId, position: number): BatchCursor =>
+  BatchCursor.make(Base64Url.encode(`${position}.${batch}`))
+
+/**
+ * A cursor's text: a position in decimal digits, a `.`, and a Batch's id.
+ * The one form `batchCursor` writes, with no leading zero, is held by
+ * writing the cursor again from what it reads (`readBatchCursor`).
+ */
+const cursorText = /^(?<position>[0-9]+)\.(?<batch>.+)$/su
+
+/**
+ * The last position a cursor can name: that of the next to last page of
+ * the longest Batch, since no part follows a Batch's last page.
+ */
+const lastCursorPosition = maxBatchUrls - 2
+
+/**
+ * The position a client's `cursor` gives in `batch`, that of the last page
+ * of the part before the one it asks for, for a cursor that `batchCursor`
+ * wrote for `batch` at a position some Batch has a page after. Any other is
+ * refused with `InvalidRequest`, so that a cursor is never read as a
+ * position in a Batch it was not given for: one written for another Batch
+ * with a message that says so, and every other, as one that does not read
+ * as a cursor or is not in the one form `batchCursor` writes, with one that
+ * says it is no cursor. This holds when `batch` and the id the cursor was
+ * written for are both not empty and well-formed UTF-16, as the Engine's
+ * ids are: the cursor holds its id as UTF-8, which writes every lone
+ * surrogate as U+FFFD, so ids that differ only there give one cursor.
+ * Whether `batch` has a page after the position is for the read of its
+ * part to say (`BatchPartRequest`).
+ */
+export const readBatchCursor = Effect.fn("BatchCursor.read")(function*(cursor: BatchCursor, batch: JobId) {
+  const decoded = Result.getOrUndefined(Base64Url.decodeString(cursor))
+  const read = decoded === undefined ? undefined : cursorText.exec(decoded)?.groups
+  const position = read?.["position"] === undefined ? undefined : Number(read["position"])
+  const named = read?.["batch"]
+  // Read back as written, so that each cursor has one form: base64url can
+  // write the same bytes in more than one, and a decoder takes bytes that
+  // are not UTF-8.
+  const writtenFor = (id: string) =>
+    position !== undefined && position <= lastCursorPosition && batchCursor(JobId.make(id), position) === cursor
+  if (position !== undefined && writtenFor(batch)) return position
+  return yield* new InvalidRequest({
+    message: named !== undefined && named !== batch && writtenFor(named)
+      ? "The cursor is one of another Batch's, so it names no part of this one"
+      : "The cursor is not one a part of a Batch's pages gives"
+  })
+})
+
+/**
+ * A read of a part of a Batch's pages: the Batch's `id`, and the `cursor` a
+ * part before gave as its `next`, to read the part after it, or none, to
+ * read the first part. A cursor is taken only when it names a page of this
+ * Batch with a page after it, as every `next` does: one that
+ * `readBatchCursor` refuses, or that names this Batch's last page or a
+ * position past it, after which no part follows, is refused with
+ * `InvalidRequest`.
+ *
+ * Decoding this schema leaves out any other field a request names, so an
+ * interface decodes a request with `decodeBatchPartRequest`, which refuses
+ * it: a client that misspelled `cursor` would otherwise read the first
+ * part again each time.
+ */
+export const BatchPartRequest = Schema.Struct({ id: JobId, cursor: Schema.optionalKey(BatchCursor) })
+export type BatchPartRequest = typeof BatchPartRequest.Type
+
+/**
+ * Decodes a read of a part of a Batch's pages as an interface receives it,
+ * refusing a field it does not take with `InvalidRequest`, as
+ * `decodeBatchRequest` does.
+ */
+export const decodeBatchPartRequest = Effect.fn("BatchPartRequest.decode")(requestDecoder(BatchPartRequest))
+
+/**
+ * The most bytes the body of an answer to a read of a part of a Batch's
+ * pages takes, as JSON, in UTF-8: 128 MiB. A part holds as many of the
+ * Batch's pages, from the one after the page its cursor names, as fit
+ * within it, up to `maxFetchUrls`, and always at least one, which always
+ * fits: the largest page a Batch keeps, its result of at most
+ * `maxBatchPageResultBytes`, 110,728,832 bytes, and its URL within its
+ * request's `maxBatchPageRequestBytes`, 16,777,216, take 127,506,048 bytes
+ * together, which leaves 6,711,680 for what the answer writes around them.
+ * So a part of small pages holds ten, and one of large pages fewer, and
+ * neither the Engine nor its client holds more than one part's pages for a
+ * read.
+ */
+export const maxBatchPartBytes = 128 * 2 ** 20
+
+/**
+ * A part of a Batch's pages, in the order of its URLs, as they stood when
+ * it was read: each `queued`, `running` or `cancelled`, with its URL alone,
+ * or ended, with its result and its `meta`, or with its error and, when it
+ * has one, its `meta` (`FailedPage`). Up to `maxFetchUrls` of them, and
+ * only as many as keep the answer within `maxBatchPartBytes`; and, while
+ * pages follow them, the `next` cursor, which reads the part after the
+ * last page given. A page that had not ended may have ended when the part
+ * after is read: a client that wants every page's outcome reads the parts
+ * again once the Batch has ended, or follows its events.
+ */
+export const BatchPart = Schema.Struct({
+  pages: Schema.NonEmptyArray(BatchPage).check(Schema.isMaxLength(maxFetchUrls)),
+  next: Schema.optionalKey(BatchCursor)
+})
+export type BatchPart = typeof BatchPart.Type
+
+/**
+ * The answer to a read of a part of a Batch's pages: the part in `data`,
+ * and in `meta` the request's id alone.
+ */
+export const BatchPartResponse = Schema.Struct({ data: BatchPart, meta: RequestMeta })
+export type BatchPartResponse = typeof BatchPartResponse.Type
 
 /**
  * A step in a Batch's progress, numbered from 1 within the Batch, so that a
