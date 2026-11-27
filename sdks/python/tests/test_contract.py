@@ -34,6 +34,7 @@ from xrio import BatchEvent, ErrorReport, ErrorType, error_from
 from xrio._client import _MAX_PAGE_MS, FAILED_EVENT, LAST_EVENT_ID
 from xrio._models import (
     BatchEventResponse,
+    BatchPartResponse,
     BatchRequest,
     BatchResponse,
     ErrorBody,
@@ -57,14 +58,12 @@ OPERATIONS = {
     ("post", "/v1/batch"): ({}, {"202"}),
     ("get", "/v1/jobs/{id}"): ({("path", "id"): (True, TEXT)}, {"200"}),
     ("delete", "/v1/jobs/{id}"): ({("path", "id"): (True, TEXT)}, {"200"}),
+    ("get", "/v1/jobs/{id}/pages"): ({("path", "id"): (True, TEXT), ("query", "cursor"): (False, TEXT)}, {"200"}),
     ("get", "/v1/jobs/{id}/events"): (
         {("path", "id"): (True, TEXT), ("header", LAST_EVENT_ID): (False, TEXT)},
         {"200"},
     ),
 }
-# What the Engine serves that the client does not send yet: a read of a part of a Batch's pages, which the next change
-# to the client adds.
-NOT_SENT_YET = {("get", "/v1/jobs/{id}/pages")}
 
 
 @pytest.fixture(scope="module")
@@ -212,7 +211,7 @@ def test_the_client_sends_each_operation_the_engine_serves_and_reads_each_succes
         )
         for path, item in document["paths"].items()
         for method, operation in item.items()
-        if path != "/openapi.json" and (method, path) not in NOT_SENT_YET
+        if path != "/openapi.json"
     }
     assert served == OPERATIONS
 
@@ -243,6 +242,11 @@ def test_a_fetch_of_one_url_or_several_is_read_as_the_engine_answers_it(document
 def test_a_batch_is_read_as_the_engine_answers_it(document: Schema, method: str, path: str, status: str) -> None:
     answered = content(document["paths"][path][method]["responses"][status])
     assert differences(sdk(BatchResponse), engine_shape(answered, document), sending=False) == []
+
+
+def test_a_part_of_a_batchs_pages_is_read_as_the_engine_answers_it(document: Schema) -> None:
+    answered = content(document["paths"]["/v1/jobs/{id}/pages"]["get"]["responses"]["200"])
+    assert differences(sdk(BatchPartResponse), engine_shape(answered, document), sending=False) == []
 
 
 def test_the_health_is_read_as_the_engine_answers_it(document: Schema) -> None:

@@ -1,8 +1,12 @@
 # SPDX-License-Identifier: MIT
-"""What the clients refuse before they send anything, and the errors they raise, without an Engine."""
+"""What the clients refuse before they send anything, the errors they raise, and how they will reach an Engine.
+
+None of it needs an Engine.
+"""
 
 import asyncio
 import pickle
+from array import array
 from pathlib import Path
 from typing import get_args
 
@@ -43,9 +47,37 @@ def test_refuses_an_option_not_of_its_type_rather_than_change_it(options: dict[s
 def test_refuses_one_url_given_as_the_list_of_several() -> None:
     with Xrio(NOWHERE, api_key=KEY) as client:
         with pytest.raises(TypeError, match="list of URLs"):
-            client.fetch_urls("https://example.com/")
+            client.fetch_urls("https://example.com/")  # type: ignore[arg-type]
         with pytest.raises(TypeError, match="list of URLs"):
-            client.submit_batch("https://example.com/")
+            client.submit_batch("https://example.com/")  # type: ignore[arg-type]
+
+
+def test_refuses_what_would_be_sent_as_other_than_the_caller_wrote() -> None:
+    # Iterated, a mapping gives its keys, and a buffer of bytes or a range numbers or, empty, no URL; bytes or a
+    # number would be written as text; and an after of another type would fail at the Engine, naming the header, or
+    # not at all: none is sent.
+    urls = {"https://example.com/": "a page"}
+    with Xrio(NOWHERE, api_key=KEY) as client:
+        with pytest.raises(TypeError, match="urls takes a list of URLs, not dict"):
+            client.fetch_urls(urls)  # type: ignore[arg-type]
+        with pytest.raises(TypeError, match="urls takes a list of URLs, not dict"):
+            client.submit_batch(urls)  # type: ignore[arg-type]
+        for no_list in [b"", bytearray(b"https://example.com/"), memoryview(b""), array("B"), range(0)]:
+            with pytest.raises(TypeError, match=f"urls takes a list of URLs, not {type(no_list).__name__}$"):
+                client.fetch_urls(no_list)  # type: ignore[arg-type]
+            with pytest.raises(TypeError, match=f"urls takes a list of URLs, not {type(no_list).__name__}$"):
+                client.submit_batch(no_list)  # type: ignore[arg-type]
+        for not_an_int in ["2", True]:
+            with pytest.raises(
+                TypeError, match=f"after takes an event's sequence, an int, not {type(not_an_int).__name__}$"
+            ):
+                next(client.batch_events("b", after=not_an_int))  # type: ignore[arg-type]
+        with pytest.raises(TypeError, match="batch_id takes a string, not bytes"):
+            client.get_batch(b"b")  # type: ignore[arg-type]
+        with pytest.raises(TypeError, match="batch_id takes a string, not bytes"):
+            client.get_batch_pages(b"b")  # type: ignore[arg-type]
+        with pytest.raises(TypeError, match="cursor takes a string, not int"):
+            client.get_batch_pages("b", cursor=1)  # type: ignore[arg-type]
 
 
 @pytest.mark.parametrize("error_type", get_args(ErrorType))

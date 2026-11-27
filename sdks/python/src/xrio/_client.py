@@ -9,7 +9,7 @@ clients cannot differ in what they send or read.
 import ipaddress
 import os
 import re
-from collections.abc import AsyncGenerator, Generator, Iterator, Sequence
+from collections.abc import AsyncGenerator, Generator, Iterator
 from dataclasses import dataclass
 from importlib.metadata import version
 from types import TracebackType
@@ -24,6 +24,8 @@ from xrio._errors import EngineConnectionError, KeyFileError, UnexpectedResponse
 from xrio._key_file import default_state_directory, read_key
 from xrio._models import (
     BatchEventResponse,
+    BatchPage,
+    BatchPartResponse,
     BatchRequest,
     BatchResponse,
     ErrorBody,
@@ -70,6 +72,9 @@ _fetch_request = TypeAdapter(FetchRequest)
 _fetch_urls_request = TypeAdapter(FetchUrlsRequest)
 _batch_request = TypeAdapter(BatchRequest)
 
+_Urls = list[str] | tuple[str, ...]
+"""URLs, as a list or a tuple: one string, or any other iterable, is refused."""
+
 _ResultModel = TypeVar("_ResultModel", bound=BaseModel)
 _RequestBody = TypeVar("_RequestBody", FetchRequest, FetchUrlsRequest, BatchRequest)
 
@@ -84,6 +89,8 @@ class _Call(Generic[_ResultModel]):
     body: dict[str, Any] | None = None
     read: float | None = None
     """How long its answer is waited for, in seconds; ``None`` for the HTTP client's own limit."""
+    query: dict[str, str] | None = None
+    """The parameters of its URL's query."""
 
 
 def _body(adapter: TypeAdapter[_RequestBody], request: dict[str, object]) -> dict[str, Any]:
@@ -92,12 +99,39 @@ def _body(adapter: TypeAdapter[_RequestBody], request: dict[str, object]) -> dic
     return written
 
 
-def _urls(urls: Sequence[str]) -> list[str]:
+def _urls(urls: _Urls) -> list[str]:
     # A string is a sequence of strings too: one URL given alone would be sent as a URL for each of its characters.
     if isinstance(urls, str):
         message = "urls takes a list of URLs: give one URL as [url], or fetch it with fetch(url)"
         raise TypeError(message)
+    # A list or a tuple alone: any other iterable would be sent as what iterating it gives, a mapping as its keys, and
+    # a buffer of bytes, which counts as a sequence, as no URL at all when empty.
+    if not isinstance(urls, (list, tuple)):
+        message = f"urls takes a list of URLs, not {type(urls).__name__}"
+        raise TypeError(message)
     return list(urls)
+
+
+def _after(after: int) -> int:
+    """``after`` as an int, refused unless it is one, so that the error names it.
+
+    Text would be sent as written, and ``True``, an int to ``isinstance``, as ``True``, which the Engine refuses as no
+    event's id. An int of another class is sent as the number it holds: an ``IntEnum``'s member, which Python 3.10's
+    ``str()`` writes as its name, and one whose own ``__int__`` or ``__str__`` gives another.
+    """
+    if isinstance(after, bool) or not isinstance(after, int):
+        message = f"after takes an event's sequence, an int, not {type(after).__name__}"
+        raise TypeError(message)
+    # int's own reading of the value, which no subclass's methods take part in.
+    return int.__int__(after)
+
+
+def _text(name: str, value: str) -> str:
+    """``value``, refused unless it is a string: bytes or a number would be sent as text the caller did not write."""
+    if not isinstance(value, str):
+        message = f"{name} takes a string, not {type(value).__name__}"
+        raise TypeError(message)
+    return value
 
 
 def _fetch_read_seconds(body: dict[str, Any]) -> float:
@@ -119,17 +153,17 @@ def _fetch(url: str, options: FetchOptions) -> _Call[FetchResponse]:
     return _Call("POST", "/v1/fetch", FetchResponse, body, _fetch_read_seconds(body))
 
 
-def _fetch_urls(urls: Sequence[str], options: FetchOptions) -> _Call[FetchUrlsResponse]:
+def _fetch_urls(urls: _Urls, options: FetchOptions) -> _Call[FetchUrlsResponse]:
     body = _body(_fetch_urls_request, {**options, "urls": _urls(urls)})
     return _Call("POST", "/v1/fetch", FetchUrlsResponse, body, _fetch_read_seconds(body))
 
 
-def _submit_batch(urls: Sequence[str], options: PageOptions) -> _Call[BatchResponse]:
+def _submit_batch(urls: _Urls, options: PageOptions) -> _Call[BatchResponse]:
     return _Call("POST", "/v1/batch", BatchResponse, _body(_batch_request, {**options, "urls": _urls(urls)}))
 
 
 def _job_path(batch_id: str, rest: str = "") -> str:
-    return f"/v1/jobs/{quote(batch_id, safe='')}{rest}"
+    return f"/v1/jobs/{quote(_text('batch_id', batch_id), safe='')}{rest}"
 
 
 def _get_batch(batch_id: str) -> _Call[BatchResponse]:
@@ -138,6 +172,12 @@ def _get_batch(batch_id: str) -> _Call[BatchResponse]:
 
 def _cancel_batch(batch_id: str) -> _Call[BatchResponse]:
     return _Call("DELETE", _job_path(batch_id), BatchResponse)
+
+
+def _get_batch_pages(batch_id: str, cursor: str | None) -> _Call[BatchPartResponse]:
+    # Sent as given: its form is the Engine's, which refuses one it did not write.
+    query = None if cursor is None else {"cursor": _text("cursor", cursor)}
+    return _Call("GET", _job_path(batch_id, "/pages"), BatchPartResponse, query=query)
 
 
 def _is_loopback(base_url: str) -> bool:
@@ -186,23 +226,40 @@ class _Engine:
 
     def request(self, http: httpx.Client | httpx.AsyncClient, call: _Call[_ResultModel]) -> httpx.Request:
         read = call.read if call.read is not None else http.timeout.read
-        return http.build_request(
+        request = http.build_request(
             call.method,
             f"{self.base_url}{call.path}",
             json=call.body,
             headers=self.headers,
             timeout=_timeout(http.timeout, read),
         )
+        _set_query(request, call.query)
+        return request
 
     def events_request(self, http: httpx.Client | httpx.AsyncClient, batch_id: str, after: int | None) -> httpx.Request:
         headers = {**self.headers, "accept": "text/event-stream"}
         if after is not None:
             headers[LAST_EVENT_ID] = str(after)
         url = f"{self.base_url}{_job_path(batch_id, '/events')}"
-        return http.build_request("GET", url, headers=headers, timeout=_timeout(http.timeout, _EVENTS_READ_SECONDS))
+        request = http.build_request("GET", url, headers=headers, timeout=_timeout(http.timeout, _EVENTS_READ_SECONDS))
+        _set_query(request, None)
+        if after is None:
+            # Nor an HTTP client's own: it would follow on from an event the caller did not name.
+            request.headers.pop(LAST_EVENT_ID, None)
+        return request
 
     def unreachable(self, error: httpx.TransportError) -> EngineConnectionError:
         return EngineConnectionError(f"The Engine at {self.base_url} could not be reached, or did not answer: {error}")
+
+
+def _set_query(request: httpx.Request, query: dict[str, str] | None) -> None:
+    """Sets ``query`` as ``request``'s whole query, or none.
+
+    An HTTP client's own default parameters, which it adds to every request, would otherwise go with it: a cursor
+    among them would read a Batch's pages from a part the caller did not ask for, and any other the read of a Batch's
+    pages refuses.
+    """
+    request.url = request.url.copy_with(params=query or {})
 
 
 def _timeout(client: httpx.Timeout, read: float | None) -> httpx.Timeout:
@@ -259,16 +316,17 @@ def _error(status: int, content: bytes) -> XrioError:
 class _Events:
     """A Batch's events as a client follows them, whichever client reads them.
 
-    A follow ends on ``batchEnded`` alone: a stream that closes without one is
-    taken as cut short, and is an error that says where to follow on from. The
-    Engine's route is to close every read of an ended job's events with an
-    explicit end; until it does, a follow on from an ended Batch's last event
-    gets nothing, and so raises this error too.
+    A follow ends on ``batchEnded``, or on a ``failed`` event, which raises its
+    error: a stream that closes with neither was cut, and is an error that
+    says where to follow on from. The Engine ends every read of an ended
+    Batch's events explicitly, and gives a follower at or past its
+    ``batchEnded`` that event again, under its own id.
     """
 
     def __init__(self, after: int | None) -> None:
         self._reader = ServerEventReader()
-        self._after = after
+        # Read once, so that the request and an error's word on where to follow on from name the same event.
+        self._after = None if after is None else _after(after)
         self.last: BatchEventResponse | None = None
         self.ended: BatchEventResponse | None = None
 
@@ -366,9 +424,12 @@ class Xrio:
                 machine, whose key file holds its key: by default
                 ``XRIO_STATE_DIRECTORY``, or the Engine's own default.
             http_client: The HTTP client to send requests with, which the
-                caller closes. Otherwise one of the client's own, with
-                ``DEFAULT_TIMEOUT``, which reaches an Engine at a loopback
-                address or ``localhost`` directly, whatever proxy the environment names.
+                caller closes. Its own query parameters are not sent, since
+                each request's query is the call's own, and a follow of a
+                Batch's events sends no ``Last-Event-ID`` but the call's.
+                Otherwise one of the client's own, with ``DEFAULT_TIMEOUT``,
+                which reaches an Engine at a loopback address or
+                ``localhost`` directly, whatever proxy the environment names.
 
         Raises:
             KeyFileError: No key was given, and the key file could not be read, or
@@ -428,7 +489,7 @@ class Xrio:
         """
         return self._send(_fetch(url, options))
 
-    def fetch_urls(self, urls: Sequence[str], **options: Unpack[FetchOptions]) -> FetchUrlsResponse:
+    def fetch_urls(self, urls: list[str] | tuple[str, ...], **options: Unpack[FetchOptions]) -> FetchUrlsResponse:
         """Fetches up to 10 pages side by side, each with the same options, and gives each one's content or error.
 
         One page's failure is its own: its page in the result holds its error,
@@ -442,11 +503,11 @@ class Xrio:
             EngineError: The request's error, as for an option the pages cannot share.
             EngineConnectionError: The Engine could not be reached, or did not answer in time.
             pydantic.ValidationError: An option is not one the Fetch takes, or not of its type.
-            TypeError: ``urls`` is one string, not a list of them.
+            TypeError: ``urls`` is one string, or not a list or tuple of them.
         """
         return self._send(_fetch_urls(urls, options))
 
-    def submit_batch(self, urls: Sequence[str], **options: Unpack[PageOptions]) -> BatchResponse:
+    def submit_batch(self, urls: list[str] | tuple[str, ...], **options: Unpack[PageOptions]) -> BatchResponse:
         """Submits a Batch of up to 10,000 pages as a job, each with the same options, and gives it at once.
 
         Args:
@@ -457,7 +518,7 @@ class Xrio:
             EngineError: The submission's error, of the class for its type.
             EngineConnectionError: The Engine could not be reached.
             pydantic.ValidationError: An option is not one a Batch takes, or not of its type.
-            TypeError: ``urls`` is one string, not a list of them.
+            TypeError: ``urls`` is one string, or not a list or tuple of them.
         """
         return self._send(_submit_batch(urls, options))
 
@@ -470,6 +531,7 @@ class Xrio:
         Raises:
             NotFoundError: The Engine has no Batch of that id.
             EngineConnectionError: The Engine could not be reached.
+            TypeError: ``batch_id`` is not a string.
         """
         return self._send(_get_batch(batch_id))
 
@@ -482,8 +544,60 @@ class Xrio:
         Raises:
             NotFoundError: The Engine has no Batch of that id.
             EngineConnectionError: The Engine could not be reached.
+            TypeError: ``batch_id`` is not a string.
         """
         return self._send(_cancel_batch(batch_id))
+
+    def get_batch_pages(self, batch_id: str, *, cursor: str | None = None) -> BatchPartResponse:
+        """A part of a Batch's pages, in the order of its URLs, each with its result or error once it has ended.
+
+        A part holds up to ten pages, fewer when they are large, and while
+        pages follow it, ``next``, the cursor to the part after it. A page
+        that had not ended when its part was read may have ended since: a
+        caller that wants every page's outcome reads the parts again once the
+        Batch has ended, or follows its events.
+
+        Args:
+            batch_id: The Batch's id.
+            cursor: A part's ``next``, as it was given, to read the part after that part; ``None`` for the first.
+
+        Raises:
+            NotFoundError: The Engine has no Batch of that id.
+            InvalidRequestError: The cursor is not one a part of this Batch gave.
+            EngineConnectionError: The Engine could not be reached.
+            TypeError: ``batch_id`` or ``cursor`` is not a string.
+        """
+        return self._send(_get_batch_pages(batch_id, cursor))
+
+    def batch_pages(self, batch_id: str) -> Generator[BatchPage, None, None]:
+        """Each of a Batch's pages, in the order of its URLs, read a part at a time as they are asked for.
+
+        Each part is read whole as its first page is asked for, as
+        ``get_batch_pages`` reads it, and let go before the next is read, so
+        that one part at most is held. No answer stays open between parts, so
+        a caller that stops early has nothing to close, unlike ``batch_events``.
+
+        Args:
+            batch_id: The Batch's id.
+
+        Yields:
+            Each page, as it stood when its part was read.
+
+        Raises:
+            NotFoundError: The Engine has no Batch of that id.
+            EngineConnectionError: The Engine could not be reached.
+            TypeError: ``batch_id`` is not a string.
+        """
+        cursor: str | None = None
+        while True:
+            part = self.get_batch_pages(batch_id, cursor=cursor).data
+            # Only the pages not yet given are kept: neither the part nor a page given stays while the next is read.
+            cursor, pages = part.next, part.pages[::-1]
+            del part
+            while pages:
+                yield pages.pop()
+            if cursor is None:
+                return
 
     def batch_events(self, batch_id: str, *, after: int | None = None) -> Generator[BatchEventResponse, None, None]:
         """A Batch's progress: the events recorded, then each as it happens, until the Batch ends.
@@ -498,16 +612,18 @@ class Xrio:
             after: The ``sequence`` of the last event already seen, to follow on from it.
 
         Yields:
-            Each event, the last a ``batchEnded``. A stream that closes
-            without one is taken as cut short, and raises; so, until the
-            Engine's route ends every read of an ended Batch's events
-            explicitly, does a follow on from its ``batchEnded``'s own sequence.
+            Each event, the last a ``batchEnded``, which ends the follow. A
+            ``failed`` event raises the Engine's error, and a stream that
+            closes with neither was cut, and raises ``EngineConnectionError``.
+            A follow on from an ended Batch's ``batchEnded``, or from past
+            it, gives that event alone.
 
         Raises:
             NotFoundError: The Engine has no Batch of that id.
             EngineError: The error that ended the events, of the class for its type.
             EngineConnectionError: The Engine could not be reached, or the
                 events ended before the Batch did; its message says where to follow on from.
+            TypeError: ``batch_id`` is not a string, or ``after`` not an int.
         """
         events = _Events(after)
         answered = False
@@ -554,9 +670,12 @@ class AsyncXrio:
                 machine, whose key file holds its key: by default
                 ``XRIO_STATE_DIRECTORY``, or the Engine's own default.
             http_client: The HTTP client to send requests with, which the
-                caller closes. Otherwise one of the client's own, with
-                ``DEFAULT_TIMEOUT``, which reaches an Engine at a loopback
-                address or ``localhost`` directly, whatever proxy the environment names.
+                caller closes. Its own query parameters are not sent, since
+                each request's query is the call's own, and a follow of a
+                Batch's events sends no ``Last-Event-ID`` but the call's.
+                Otherwise one of the client's own, with ``DEFAULT_TIMEOUT``,
+                which reaches an Engine at a loopback address or
+                ``localhost`` directly, whatever proxy the environment names.
 
         Raises:
             KeyFileError: No key was given, and the key file could not be read, or
@@ -618,7 +737,7 @@ class AsyncXrio:
         """
         return await self._send(_fetch(url, options))
 
-    async def fetch_urls(self, urls: Sequence[str], **options: Unpack[FetchOptions]) -> FetchUrlsResponse:
+    async def fetch_urls(self, urls: list[str] | tuple[str, ...], **options: Unpack[FetchOptions]) -> FetchUrlsResponse:
         """Fetches up to 10 pages side by side, each with the same options, and gives each one's content or error.
 
         One page's failure is its own: its page in the result holds its error,
@@ -632,11 +751,11 @@ class AsyncXrio:
             EngineError: The request's error, as for an option the pages cannot share.
             EngineConnectionError: The Engine could not be reached, or did not answer in time.
             pydantic.ValidationError: An option is not one the Fetch takes, or not of its type.
-            TypeError: ``urls`` is one string, not a list of them.
+            TypeError: ``urls`` is one string, or not a list or tuple of them.
         """
         return await self._send(_fetch_urls(urls, options))
 
-    async def submit_batch(self, urls: Sequence[str], **options: Unpack[PageOptions]) -> BatchResponse:
+    async def submit_batch(self, urls: list[str] | tuple[str, ...], **options: Unpack[PageOptions]) -> BatchResponse:
         """Submits a Batch of up to 10,000 pages as a job, each with the same options, and gives it at once.
 
         Args:
@@ -647,7 +766,7 @@ class AsyncXrio:
             EngineError: The submission's error, of the class for its type.
             EngineConnectionError: The Engine could not be reached.
             pydantic.ValidationError: An option is not one a Batch takes, or not of its type.
-            TypeError: ``urls`` is one string, not a list of them.
+            TypeError: ``urls`` is one string, or not a list or tuple of them.
         """
         return await self._send(_submit_batch(urls, options))
 
@@ -660,6 +779,7 @@ class AsyncXrio:
         Raises:
             NotFoundError: The Engine has no Batch of that id.
             EngineConnectionError: The Engine could not be reached.
+            TypeError: ``batch_id`` is not a string.
         """
         return await self._send(_get_batch(batch_id))
 
@@ -672,17 +792,72 @@ class AsyncXrio:
         Raises:
             NotFoundError: The Engine has no Batch of that id.
             EngineConnectionError: The Engine could not be reached.
+            TypeError: ``batch_id`` is not a string.
         """
         return await self._send(_cancel_batch(batch_id))
+
+    async def get_batch_pages(self, batch_id: str, *, cursor: str | None = None) -> BatchPartResponse:
+        """A part of a Batch's pages, in the order of its URLs, each with its result or error once it has ended.
+
+        A part holds up to ten pages, fewer when they are large, and while
+        pages follow it, ``next``, the cursor to the part after it. A page
+        that had not ended when its part was read may have ended since: a
+        caller that wants every page's outcome reads the parts again once the
+        Batch has ended, or follows its events.
+
+        Args:
+            batch_id: The Batch's id.
+            cursor: A part's ``next``, as it was given, to read the part after that part; ``None`` for the first.
+
+        Raises:
+            NotFoundError: The Engine has no Batch of that id.
+            InvalidRequestError: The cursor is not one a part of this Batch gave.
+            EngineConnectionError: The Engine could not be reached.
+            TypeError: ``batch_id`` or ``cursor`` is not a string.
+        """
+        return await self._send(_get_batch_pages(batch_id, cursor))
+
+    async def batch_pages(self, batch_id: str) -> AsyncGenerator[BatchPage, None]:
+        """Each of a Batch's pages, in the order of its URLs, read a part at a time as they are asked for.
+
+        An async generator, read with ``async for``.
+
+        Each part is read whole as its first page is asked for, as
+        ``get_batch_pages`` reads it, and let go before the next is read, so
+        that one part at most is held. No answer stays open between parts, so
+        a caller that stops early has nothing to close, unlike ``batch_events``.
+
+        Args:
+            batch_id: The Batch's id.
+
+        Yields:
+            Each page, as it stood when its part was read.
+
+        Raises:
+            NotFoundError: The Engine has no Batch of that id.
+            EngineConnectionError: The Engine could not be reached.
+            TypeError: ``batch_id`` is not a string.
+        """
+        cursor: str | None = None
+        while True:
+            part = (await self.get_batch_pages(batch_id, cursor=cursor)).data
+            # Only the pages not yet given are kept: neither the part nor a page given stays while the next is read.
+            cursor, pages = part.next, part.pages[::-1]
+            del part
+            while pages:
+                yield pages.pop()
+            if cursor is None:
+                return
 
     async def batch_events(
         self, batch_id: str, *, after: int | None = None
     ) -> AsyncGenerator[BatchEventResponse, None]:
         """A Batch's progress: the events recorded, then each as it happens, until the Batch ends.
 
-        The request is sent as the first event is asked for. The connection
-        closes before ``batchEnded`` is given; a caller that stops reading
-        before then closes the generator, with ``aclose()`` or
+        An async generator, read with ``async for``. The request is sent as
+        the first event is asked for. The connection closes before
+        ``batchEnded`` is given; a caller that stops reading before then
+        closes the generator, with ``aclose()`` or
         ``contextlib.aclosing``, so that the connection closes at once.
 
         Args:
@@ -690,16 +865,18 @@ class AsyncXrio:
             after: The ``sequence`` of the last event already seen, to follow on from it.
 
         Yields:
-            Each event, the last a ``batchEnded``. A stream that closes
-            without one is taken as cut short, and raises; so, until the
-            Engine's route ends every read of an ended Batch's events
-            explicitly, does a follow on from its ``batchEnded``'s own sequence.
+            Each event, the last a ``batchEnded``, which ends the follow. A
+            ``failed`` event raises the Engine's error, and a stream that
+            closes with neither was cut, and raises ``EngineConnectionError``.
+            A follow on from an ended Batch's ``batchEnded``, or from past
+            it, gives that event alone.
 
         Raises:
             NotFoundError: The Engine has no Batch of that id.
             EngineError: The error that ended the events, of the class for its type.
             EngineConnectionError: The Engine could not be reached, or the
                 events ended before the Batch did; its message says where to follow on from.
+            TypeError: ``batch_id`` is not a string, or ``after`` not an int.
         """
         events = _Events(after)
         answered = False

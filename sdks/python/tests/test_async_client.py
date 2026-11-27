@@ -54,6 +54,23 @@ async def test_follows_a_batch_from_its_submission_to_its_end(engine: Engine, si
     assert batch.data.status == "completed"
 
 
+async def test_reads_a_batchs_pages_a_part_at_a_time(engine: Engine, site: Site) -> None:
+    urls = [site.url(f"/article/part-{number}") for number in range(12)]
+    async with AsyncXrio(engine.url, state_directory=engine.state_directory) as client:
+        submitted = await client.submit_batch(urls, mode="http")
+        async for _ in client.batch_events(submitted.data.id):
+            pass
+        first = await client.get_batch_pages(submitted.data.id)
+        second = await client.get_batch_pages(submitted.data.id, cursor=first.data.next)
+        pages = [page async for page in client.batch_pages(submitted.data.id)]
+        with pytest.raises(NotFoundError):
+            await anext(aiter(client.batch_pages("no-such-batch")))
+    assert (len(first.data.pages), len(second.data.pages), second.data.next) == (10, 2, None)
+    assert pages == [*first.data.pages, *second.data.pages]
+    assert [page.url for page in pages] == urls
+    assert all(isinstance(page, SucceededPage) for page in pages)
+
+
 async def test_an_engine_that_is_not_there_cannot_be_reached() -> None:
     async with AsyncXrio("http://127.0.0.1:2/", api_key="A" * 43) as client:
         with pytest.raises(EngineConnectionError, match="could not be reached"):
@@ -80,7 +97,11 @@ async def test_follows_a_batch_on_from_its_first_event(engine: Engine, site: Sit
         submitted = await client.submit_batch([site.url("/article/dunes"), site.url("/article/cliffs")], mode="http")
         events = [event.data async for event in client.batch_events(submitted.data.id)]
         later = [event.data async for event in client.batch_events(submitted.data.id, after=events[0].sequence)]
+        # On from its batchEnded, and from past it.
+        at_end = [event.data async for event in client.batch_events(submitted.data.id, after=events[-1].sequence)]
+        past_end = [event.data async for event in client.batch_events(submitted.data.id, after=events[-1].sequence + 5)]
     assert later == events[1:]
+    assert at_end == past_end == [events[-1]]
 
 
 async def test_a_batchs_events_close_their_connection_before_they_give_its_end(engine: Engine, site: Site) -> None:

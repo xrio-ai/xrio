@@ -7,8 +7,12 @@ answers in the process as a server would and opens no socket. Everything the
 Engine gives on demand is tested against the real Engine instead.
 """
 
+import gc
 import json
+import weakref
 from collections.abc import AsyncIterator, Callable, Iterator
+from contextlib import closing
+from enum import IntEnum
 from typing import Any
 
 import httpx
@@ -16,6 +20,8 @@ import pytest
 
 from xrio import (
     AsyncXrio,
+    BatchPage,
+    BatchPart,
     BlockedError,
     ClickAction,
     EngineConnectionError,
@@ -29,6 +35,7 @@ from xrio import (
     UnexpectedResponseError,
     Xrio,
 )
+from xrio._client import LAST_EVENT_ID
 
 KEY = "A" * 43
 ENGINE = "http://127.0.0.1:41231"
@@ -133,6 +140,20 @@ async def read(reader: str, answer: Answer, after: int | None = None) -> tuple[l
     return read_sync(answer, after) if reader == "sync" else await read_async(answer, after)
 
 
+class _Sequence(IntEnum):
+    SECOND = 2
+
+
+class _Overriding(int):
+    """An int whose own methods give another number than the one it holds."""
+
+    def __int__(self) -> int:
+        return 9
+
+    def __str__(self) -> str:
+        return "9"
+
+
 pytestmark = pytest.mark.anyio
 both = pytest.mark.parametrize("reader", ["sync", "async"])
 
@@ -167,10 +188,14 @@ async def test_a_stream_that_follows_on_from_nothing_and_gives_nothing_is_an_err
 
 
 @both
-async def test_a_stream_that_gives_nothing_after_its_cursor_is_an_error_saying_where_to_follow_on(reader: str) -> None:
-    # A stream that closes without batchEnded is taken as cut short. The route is to close every read of an ended job's
-    # events with an explicit end; until it does, a follow on from an ended Batch's last event gets this error too.
-    steps, error = await read(reader, _Engine([]), after=7)
+@pytest.mark.parametrize("after", [7, _Overriding(7)], ids=["an int", "an int whose own methods say 9"])
+async def test_a_stream_that_gives_nothing_after_its_cursor_is_an_error_saying_where_to_follow_on(
+    reader: str, after: int
+) -> None:
+    # A stream that closes without batchEnded or failed was cut, since the Engine ends every read of an ended Batch's
+    # events explicitly. The error names the event the request followed on from, even for an int whose own methods
+    # give another number.
+    steps, error = await read(reader, _Engine([]), after=after)
     assert steps == []
     assert isinstance(error, EngineConnectionError)
     assert "follow on with after=7" in str(error)
@@ -362,3 +387,122 @@ def test_reads_a_null_where_the_contract_has_an_optional_field_as_absent() -> No
     ):
         client.health()
     assert (raised.value.request_id, raised.value.details) == (None, {})
+
+
+class _Parts:
+    """A stand-in that answers each read of a Batch's pages with the next of ``parts``, and keeps each query.
+
+    As it answers the second, it records the pages and parts of the first still alive, which should be none: the
+    reader has let them go, and the caller holds none.
+    """
+
+    def __init__(self, parts: list[dict[str, Any]]) -> None:
+        self._parts = iter(parts)
+        self.queries: list[str] = []
+        self.given_pages: list[weakref.ref[BatchPage]] = []
+        self.kept: list[object] = []
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        # The id is one segment of the path, its slash encoded.
+        assert (request.method, request.url.raw_path.partition(b"?")[0]) == ("GET", b"/v1/jobs/b%2Fc/pages")
+        self.queries.append(request.url.query.decode())
+        if len(self.queries) == 2:
+            gc.collect()
+            self.kept = [page for page in (ref() for ref in self.given_pages) if page is not None]
+            self.kept += [kept for kept in gc.get_objects() if isinstance(kept, BatchPart)]
+        return httpx.Response(200, json={"data": next(self._parts), "meta": {"requestId": "r"}})
+
+
+# The first part's cursor is outside the form the Engine writes today: it is sent back as given, since the client keeps
+# no copy of that form.
+PARTS: list[dict[str, Any]] = [
+    {"pages": [{"url": "u0", "status": "running"}, {"url": "u1", "status": "queued"}], "next": "MS5i.x~"},
+    {"pages": [{"url": "u2", "status": "cancelled"}]},
+]
+# An HTTP client's own parameters, which it would add to every request: a saved cursor among them.
+DEFAULT_QUERY = {"cursor": "saved", "other": "x"}
+
+
+async def test_reads_every_part_by_the_cursor_each_gives_holding_one_part_at_most() -> None:
+    engine, async_engine = _Parts(PARTS), _Parts(PARTS)
+    with (
+        httpx.Client(transport=httpx.MockTransport(engine), params=DEFAULT_QUERY) as http,
+        Xrio(ENGINE, api_key=KEY, http_client=http) as client,
+    ):
+        read_pages = []
+        for page in client.batch_pages("b/c"):
+            engine.given_pages.append(weakref.ref(page))
+            read_pages.append((page.url, page.status))
+            del page
+    async with (
+        httpx.AsyncClient(transport=httpx.MockTransport(async_engine), params=DEFAULT_QUERY) as async_http,
+        AsyncXrio(ENGINE, api_key=KEY, http_client=async_http) as async_client,
+    ):
+        async_read_pages = []
+        async for async_page in async_client.batch_pages("b/c"):
+            async_engine.given_pages.append(weakref.ref(async_page))
+            async_read_pages.append((async_page.url, async_page.status))
+            del async_page
+    for pages_read, stand_in in [(read_pages, engine), (async_read_pages, async_engine)]:
+        assert pages_read == [("u0", "running"), ("u1", "queued"), ("u2", "cancelled")]
+        # Each read carries its own query alone, none of the HTTP client's.
+        assert stand_in.queries == ["", "cursor=MS5i.x~"]
+        assert stand_in.kept == []
+
+
+def test_sends_no_query_or_event_to_follow_on_from_but_its_own_whatever_the_http_client_adds() -> None:
+    seen: list[httpx.Request] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        if request.url.path == "/v1/health":
+            return httpx.Response(200, json={"data": {"status": "ok"}, "meta": {"requestId": "r"}})
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=_Chunks([page_ended(3)]))
+
+    with (
+        httpx.Client(transport=httpx.MockTransport(answer), params=DEFAULT_QUERY, headers={LAST_EVENT_ID: "5"}) as http,
+        Xrio(ENGINE, api_key=KEY, http_client=http) as client,
+    ):
+        client.health()
+        for after in [None, 2, _Sequence.SECOND, _Overriding(2)]:
+            with closing(client.batch_events("b", after=after)) as events:
+                next(events)
+    assert [str(request.url) for request in seen] == [f"{ENGINE}/v1/health"] + [f"{ENGINE}/v1/jobs/b/events"] * 4
+    # The HTTP client's Last-Event-ID goes with no read of the events: a follow from the start sends none, and one on
+    # from an event sends the call's own, by the number the int holds, whatever its class's methods say.
+    assert [request.headers.get(LAST_EVENT_ID) for request in seen[1:]] == [None, "2", "2", "2"]
+
+
+def test_a_part_with_no_page_is_refused() -> None:
+    with (
+        answering(200, {"data": {"pages": []}, "meta": {"requestId": "r"}}) as http,
+        Xrio(ENGINE, api_key=KEY, http_client=http) as client,
+        pytest.raises(UnexpectedResponseError, match=r"at data\.pages"),
+    ):
+        client.get_batch_pages("b")
+
+
+async def test_an_error_keeps_the_request_id_its_answer_carried() -> None:
+    # The id the Engine's logs and traces carry, as the body gave it: an answer's error, through both clients, and the
+    # error a Batch's events ended with.
+    error = {"type": "blocked", "message": "m", "retryable": True, "requestId": "req-7", "details": {"verdict": "x"}}
+    with (
+        answering(502, {"error": error}) as http,
+        Xrio(ENGINE, api_key=KEY, http_client=http) as client,
+        pytest.raises(BlockedError) as raised,
+    ):
+        client.health()
+    async with (
+        httpx.AsyncClient(
+            transport=httpx.MockTransport(lambda _: httpx.Response(502, json={"error": error}))
+        ) as async_http,
+        AsyncXrio(ENGINE, api_key=KEY, http_client=async_http) as async_client,
+    ):
+        with pytest.raises(BlockedError) as async_raised:
+            await async_client.health()
+    failed = "event: failed\ndata: {}\n\n".format(json.dumps({"error": {**error, "type": "internal"}}))
+    for reader in ["sync", "async"]:
+        _, ended = await read(reader, _Engine([page_ended(1), failed]))
+        assert isinstance(ended, InternalError)
+        assert ended.request_id == "req-7"
+    assert (raised.value.request_id, async_raised.value.request_id) == ("req-7", "req-7")

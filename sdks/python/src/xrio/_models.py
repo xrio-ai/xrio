@@ -563,13 +563,44 @@ class BatchResponse(_Result):
     """How the request was answered."""
 
 
+class PendingPage(_Result):
+    """A page of a Batch that has not ended: waiting for its turn, being fetched, or cancelled before it ended."""
+
+    url: str
+    """The URL the request named."""
+    status: Literal["queued", "running", "cancelled"]
+    """Where the page is."""
+
+
+BatchPage = Annotated[PendingPage | SucceededPage | FailedPage, Field(discriminator="status")]
+"""One page of a Batch, as it stood when it was read: not ended, or ended with its content or with its error."""
+
+
+class BatchPart(_Result):
+    """A part of a Batch's pages, in the order of its URLs, and the cursor to the part after it."""
+
+    pages: Annotated[list[BatchPage], Field(min_length=1)]
+    """Up to ten pages, fewer when they are large, and always at least one."""
+    next: str | None = None
+    """The cursor to the part after this one, while pages follow it, to give back unchanged."""
+
+
+class BatchPartResponse(_Result):
+    """The answer to a read of a part of a Batch's pages."""
+
+    data: BatchPart
+    """The part."""
+    meta: RequestMeta
+    """How the request was answered."""
+
+
 class PageEndedEvent(_Result):
     """One of a Batch's pages has ended."""
 
     type: Literal["pageEnded"]
     """The event's kind."""
     sequence: int
-    """The event's place among the Batch's events, from 0: the id to follow on from."""
+    """The event's place among the Batch's events, from 1: the id to follow on from."""
     position: int
     """The page's place among the request's URLs, from 0."""
     page: EndedPage
@@ -582,7 +613,7 @@ class BatchEndedEvent(_Result):
     type: Literal["batchEnded"]
     """The event's kind."""
     sequence: int
-    """The event's place among the Batch's events, from 0: the id to follow on from."""
+    """The event's place among the Batch's events, from 1: the id to follow on from."""
     status: Literal["completed", "cancelled"]
     """How it ended."""
 
@@ -593,7 +624,7 @@ class BatchWaitingEvent(_Result):
     type: Literal["batchWaiting"]
     """The event's kind."""
     sequence: int
-    """The event's place among the Batch's events, from 0: the id to follow on from."""
+    """The event's place among the Batch's events, from 1: the id to follow on from."""
     reason: Literal["storage"]
     """Why they wait."""
 
@@ -604,7 +635,7 @@ class BatchResumedEvent(_Result):
     type: Literal["batchResumed"]
     """The event's kind."""
     sequence: int
-    """The event's place among the Batch's events, from 0: the id to follow on from."""
+    """The event's place among the Batch's events, from 1: the id to follow on from."""
 
 
 BatchEvent = Annotated[
