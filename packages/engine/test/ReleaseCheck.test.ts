@@ -5,10 +5,16 @@ import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
 import { Clock, Context, Deferred, Duration, Effect, Fiber, FileSystem, Layer, Logger, Scheduler, Schema } from "effect"
 import { TestClock } from "effect/testing"
+import { fileURLToPath } from "node:url"
+import * as Engine from "../src/Engine.ts"
+import * as PersonaLibrary from "../src/PersonaLibrary.ts"
 import * as ReleaseCheck from "../src/ReleaseCheck.ts"
 import * as ReleaseList from "../src/ReleaseList.ts"
 import * as Storage from "../src/Storage.ts"
-import { type Answer, serveReleases } from "./ReleaseServer.ts"
+import { maxMindDb, temporaryFile } from "./MaxMindDb.ts"
+import { type Answer, listOf, serveReleases } from "./ReleaseServer.ts"
+import { makeFakeProxy } from "./Servers.ts"
+import { makeStandInBrowser } from "./StandInBrowser.ts"
 
 const json = { "content-type": "application/json" }
 
@@ -45,9 +51,19 @@ const warnings = () => {
 /** A pause on the live clock, which a test clock does not hold, as while the server answers. */
 const pause = (ms: number) => Effect.promise(() => new Promise((resolve) => setTimeout(resolve, ms)))
 
-/** Waits, on the live clock, until `holds` does, for 5 seconds at most. */
-const eventually = (holds: () => boolean, tries = 1_000): Effect.Effect<void> =>
-  Effect.suspend(() => holds() || tries === 0 ? Effect.void : Effect.andThen(pause(5), eventually(holds, tries - 1)))
+/**
+ * Waits, on the live clock, until `holds` does, looking up to `tries` times
+ * 5 ms apart, about 5 seconds, and fails the test after its last look,
+ * naming `what` it waited for.
+ */
+const eventually = (holds: () => boolean, what = "the condition", tries = 1_000): Effect.Effect<void> =>
+  Effect.suspend(() =>
+    holds()
+      ? Effect.void
+      : tries === 0
+      ? Effect.sync(() => assert.fail(`${what} never held, after its tries 5 ms apart`))
+      : Effect.andThen(pause(5), eventually(holds, what, tries - 1))
+  )
 
 /** A moment on the live clock, for whatever the server or the check would still do, were it to do anything. */
 const settle = pause(100)
@@ -392,6 +408,43 @@ describe("ReleaseCheck", () => {
       assert.lengthOf(server.received, 1)
     }).pipe(Effect.scoped, Effect.provide(layer))
   })
+
+  it.effect("waits twice as long after each failure of its database in a row, up to a day", () => {
+    const { layer, logged } = warnings()
+    return Effect.gen(function*() {
+      const { server, storage } = yield* setUp()
+      yield* withStorage(storage, (sql) => sql`ALTER TABLE release_checks RENAME TO release_checks_held`)
+      yield* checking(storage, `${server.origin}/releases.json`)
+      yield* eventually(() => logged.length === 1, "the first failure")
+      // A minute, doubled after each failure: 1, 2, 4 and so on to 1,024 minutes, then a day, and a day again.
+      const waits = [...Array.from({ length: 11 }, (_, failures) => 2 ** failures), 1_440, 1_440]
+      for (const [index, minutes] of waits.entries()) {
+        yield* TestClock.adjust(Duration.millis(minutes * 60_000 - 1))
+        yield* settle
+        assert.lengthOf(logged, index + 1, `tried again before ${minutes} minutes had passed`)
+        yield* TestClock.adjust("1 millis")
+        yield* eventually(() => logged.length === index + 2, `the try after ${minutes} minutes`)
+      }
+      const failed = "The release check could not use its database, and tries again later"
+      assert.deepStrictEqual(logged, Array.from({ length: waits.length + 1 }, () => failed))
+      // Once the database works, the next try a day later goes on.
+      yield* withStorage(storage, (sql) => sql`ALTER TABLE release_checks_held RENAME TO release_checks`)
+      yield* TestClock.adjust("1 day")
+      yield* eventually(() => logged.length === waits.length + 2, "the turn that works once the database does")
+      assert.strictEqual(logged.at(-1), newer)
+      assert.lengthOf(server.received, 1)
+      // A failure after that starts again from a minute: the turn that worked ended the run of failures.
+      yield* withStorage(storage, (sql) => sql`ALTER TABLE release_checks RENAME TO release_checks_held`)
+      yield* TestClock.adjust(claimApart)
+      yield* eventually(() => logged.length === waits.length + 3, "the turn a day after the one that worked")
+      yield* TestClock.adjust(Duration.millis(60_000 - 1))
+      yield* settle
+      assert.lengthOf(logged, waits.length + 3, "tried again before a minute had passed")
+      yield* TestClock.adjust("1 millis")
+      yield* eventually(() => logged.length === waits.length + 4, "the try a minute after the failure")
+      assert.deepStrictEqual(logged.slice(-2), [failed, failed])
+    }).pipe(Effect.scoped, Effect.provide(layer))
+  }, { timeout: 30_000 })
 
   it.effect("claims nothing when another Engine's claim is ahead of its clock by less than a day", () =>
     Effect.gen(function*() {
@@ -1091,4 +1144,52 @@ describe("ReleaseCheck", () => {
       yield* settle
       assert.lengthOf(server.received, 0)
     }).pipe(Effect.scoped))
+
+  // On the live clock, with a whole Engine: its Proxy Source a server on 127.0.0.1 that counts what reaches it.
+  it.live("reads the list over this machine's own connection, not through the Engine's Proxy Source", () => {
+    const { layer, logged } = warnings()
+    return Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      // The Engine's Proxy Source, which takes each connection that reaches it and keeps each request's head.
+      const proxy = yield* makeFakeProxy()
+      // Xrio Browser, as the release check reads only for it, of the one version the Persona library is for.
+      const versions = new Set(
+        (yield* PersonaLibrary.read(fileURLToPath(new URL("../personas", import.meta.url)))).map(([, entry]) =>
+          entry.device.browserVersion
+        )
+      )
+      assert.strictEqual(versions.size, 1)
+      const [libraryVersion = ""] = versions
+      const [major, minor, build, patch = 0] = libraryVersion.split(".").map(Number)
+      const next = `${major}.${minor}.${build}.${patch + 1}`
+      const server = yield* serveReleases(() => [200, json, listOf([next], ReleaseList.thisPlatform())])
+      const browser = yield* makeStandInBrowser(
+        (command) =>
+          Effect.succeed(command.method === "Xrio.createSessionContext" ? { browserContextId: "persona" } : undefined),
+        { product: `HeadlessChrome/${libraryVersion}` }
+      )
+      yield* Layer.build(Engine.layer({
+        browser: { executablePath: "/nonexistent/stand-in", screen: { width: 1920, height: 1080 }, environment: {} },
+        launch: browser.launch,
+        locationDatabase: yield* temporaryFile(maxMindDb([])),
+        stateDirectory: yield* fileSystem.makeTempDirectoryScoped(),
+        allow: [],
+        jobs: { concurrency: 0 },
+        proxySource: { url: `http://user-session-route:secret@127.0.0.1:${proxy.port}` },
+        releaseCheck: { list: urlOf(`${server.origin}/releases.json`) }
+      }))
+      yield* eventually(() => logged.length === 1)
+      // Read and warned of: where Sessions present Personas, on Linux, as needing the release made for it.
+      assert.deepStrictEqual(logged, [
+        process.platform === "linux"
+          ? `A newer security build of Xrio Browser, ${next}, is available for a newer release of xrio: this Engine `
+            + `runs ${libraryVersion}`
+          : `A newer security build of Xrio Browser, ${next}, is available: this Engine runs ${libraryVersion}`
+      ])
+      // Asked for its own path, of the list's own server, with no proxy's form of the request.
+      assert.deepStrictEqual(server.received.map(({ line }) => line), ["GET /releases.json HTTP/1.1"])
+      assert.strictEqual(proxy.accepted(), 0)
+      assert.deepStrictEqual(proxy.received, [])
+    }).pipe(Effect.scoped, Effect.provide(Layer.merge(layer, NodeServices.layer)))
+  }, { timeout: 30_000 })
 })

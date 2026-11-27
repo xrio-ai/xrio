@@ -42,24 +42,31 @@ export interface StandInBrowser {
 // The browser's code for a method it does not know.
 const methodNotFound = -32601
 
-/** What the stand-in says it is: Chrome, so that the pool presents the machine. */
-const version: Browser.Browser["version"] = {
-  protocolVersion: "1.3",
-  product: "HeadlessChrome/156.0.0.0",
-  revision: "",
-  userAgent: "",
-  jsVersion: ""
+/** What the stand-in says it is by default: Chrome, so that the pool presents the machine. */
+const chrome = "HeadlessChrome/156.0.0.0"
+
+/** How a stand-in differs from the default one. */
+export interface StandInOptions {
+  /** The product it says it is, such as `HeadlessChrome/156.0.8078.80`: `HeadlessChrome/156.0.0.0` by default. */
+  readonly product?: string
 }
 
 /**
  * A browser in memory for the Session Pool's tests: it makes BrowserContexts
  * and pages as any Chrome does, refuses Xrio Browser's own commands, and
  * gives every other command an empty result, unless `answer` answers it. It
- * answers until the calling scope has closed what was made in it after the
- * stand-in.
+ * says it is Chrome, or the product `options` gives. It answers until the
+ * calling scope has closed what was made in it after the stand-in.
  */
-export const makeStandInBrowser = (answer: Answer = () => Effect.succeed(undefined)) =>
+export const makeStandInBrowser = (answer: Answer = () => Effect.succeed(undefined), options: StandInOptions = {}) =>
   Effect.gen(function*() {
+    const version: Browser.Browser["version"] = {
+      protocolVersion: "1.3",
+      product: options.product ?? chrome,
+      revision: "",
+      userAgent: "",
+      jsVersion: ""
+    }
     const incoming = yield* Queue.unbounded<string, CdpConnectionClosed | Cause.Done>()
     const received: Array<Command> = []
     const waiting = new Set<

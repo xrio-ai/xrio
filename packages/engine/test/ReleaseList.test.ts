@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
-import { type Duration, Effect, Result, Schema } from "effect"
+import { Duration, Effect, Result, Schema } from "effect"
 import * as ReleaseList from "../src/ReleaseList.ts"
 import { type Answer, serveReleases } from "./ReleaseServer.ts"
 
@@ -114,6 +114,49 @@ describe("ReleaseList", () => {
     Effect.gen(function*() {
       assert.strictEqual(yield* refusal("stall", "200 millis"), "it did not answer in time")
     }))
+
+  // On the live clock, whose time passes as the server holds its answer's end.
+  it.live(
+    "gives an answer that began in time as long again to end, and gives up on one that does not end in it",
+    () =>
+      Effect.gen(function*() {
+        const body = JSON.stringify(list)
+        // Begun at 600 ms and ended 600 ms later, past one wait of 1 second in all and within each of the two.
+        const { origin } = yield* serveReleases(() => ({ body, beginsAfterMs: 600, endsAfterMs: 600 }))
+        assert.deepStrictEqual(yield* ReleaseList.read(urlOf(`${origin}/releases.json`), "1 second"), list)
+        // Begun at once and ended after its wait, or never, or ended late while it sends a little every 300 ms:
+        // given up when its wait to end is over, which counts from its start, not from the last that came.
+        const late = [{ endsAfterMs: 1_500 }, { endsAfterMs: "never" }, { endsAfterMs: 1_500, everyMs: 300 }] as const
+        for (const answer of late) {
+          assert.strictEqual(
+            yield* refusal({ body, beginsAfterMs: 0, ...answer }, "1 second"),
+            "its answer did not end in time"
+          )
+        }
+        // The default: 30 seconds, for each of the two.
+        assert.strictEqual(Duration.toMillis(Duration.fromInputUnsafe(ReleaseList.defaultMaxWait)), 30_000)
+      }).pipe(Effect.scoped),
+    { timeout: 15_000 }
+  )
+
+  // On the live clock: a client that gives up before an answer begins leaves the server none of its timers.
+  it.live("ends a split answer's timers when its client gives up before the answer begins", () =>
+    Effect.gen(function*() {
+      // A wait of half a second, wide enough for the request to reach the server on a loaded machine.
+      const server = yield* serveReleases(() => ({
+        body: "{}",
+        beginsAfterMs: 1_000,
+        endsAfterMs: "never",
+        everyMs: 20
+      }))
+      const error = yield* Effect.flip(ReleaseList.read(urlOf(`${server.origin}/releases.json`), "500 millis"))
+      assert.strictEqual(error.reason, "it did not answer in time")
+      // The answer was asked for and its timer armed, so that its cleanup is what this case tests.
+      assert.lengthOf(server.received, 1)
+      // Past the wait to begin, when the answer's interval would have started.
+      yield* Effect.sleep("700 millis")
+      assert.strictEqual(server.timers(), 0)
+    }).pipe(Effect.scoped))
 
   it.effect("refuses an answer other than 200, a long answer and one that is no list", () =>
     Effect.gen(function*() {
