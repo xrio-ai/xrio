@@ -127,6 +127,58 @@ export const keyboardHelpPage = page(
 )
 
 /**
+ * A refusal served with 200 that states only its status, beside a long notice
+ * of the site's own about cookies, past what a thin page holds, with one link.
+ * Written for these tests.
+ */
+export const refusalStatusPage = page(
+  "<main><p>STATUS: 403</p></main>" +
+    "<div class=\"cookie-settings\"><h2>Your choices</h2><p>The shop keeps a few small files on this device. One " +
+    "remembers what is in your basket, one keeps you signed in between pages, and one tells us how many people " +
+    "looked at each page last week. We never sell what they hold, and we keep none of it for more than a year. " +
+    "Tick the boxes below to say which of them the shop may keep, and press the button to keep your choice. You " +
+    "can come back and change it at any time from the link at the foot of every page.</p><h3>The basket</h3><p>" +
+    "Without it, the shop forgets what you chose as soon as you leave the page.</p><h3>Counting visits</h3><p>It " +
+    "tells us which pages people read, and nothing about who they are.</p><a href=\"/choices\">More about your " +
+    "choices</a><button>Keep my choice</button></div>"
+)
+
+/**
+ * A site's own reference page that lists HTTP statuses, each its own term,
+ * 403 among them, with few links. Written for these tests.
+ */
+export const statusReferencePage = page(
+  "<h1>HTTP statuses</h1><p>Every answer a server gives starts with a status, a number that says how the " +
+    "request went. The first digit names the class: success, a redirect, a mistake in the request, or a failure " +
+    "of the server.</p><dl>" +
+    [
+      ["200 OK", "The request succeeded, and the answer holds what was asked for."],
+      ["301 Moved Permanently", "The page has a new address, which the answer gives."],
+      ["403 Forbidden", "The server understood the request and refuses to answer it."],
+      ["404 Not Found", "The server has nothing at this address."],
+      ["500 Internal Server Error", "The server failed while answering."]
+    ].map(([status, meaning]) => `<dt>${status}</dt><dd>${meaning}</dd>`).join("") +
+    "</dl><p>A browser shows most of these only when something goes wrong. See " +
+    "<a href=\"/redirects\">redirects</a> and <a href=\"/caching\">caching</a> for more.</p>",
+  "<title>HTTP statuses</title>"
+)
+
+/**
+ * A site's own article whose heading alone names 403, "403 Forbidden", with few links.
+ * Written for these tests.
+ */
+export const forbiddenArticlePage = page(
+  "<article><h1>403 Forbidden</h1><p>A server answers with this status when it understood the request and will not " +
+    "answer it. Unlike a request that needs signing in, signing in again rarely helps: the server has decided " +
+    "that this visitor may not have this page. It is often a setting on the server, such as a folder that " +
+    "lists no files, or a rule that turns away some networks.</p><p>If you run the site, look at the server's " +
+    "settings for the folder and at the rules in front of it. If you only visit it, the people who run it are " +
+    "the ones who can say why. Waiting rarely changes the answer, though a rule that turned away your network " +
+    "may lift after a while.</p><p><a href=\"/articles\">More articles</a></p></article>",
+  "<title>Forbidden, explained</title>"
+)
+
+/**
  * A page served with 200 that says only that it failed, with a code to give
  * whoever runs the site, and nothing to follow or fill in. Written for these
  * tests.
@@ -485,6 +537,25 @@ export const blockPages: ReadonlyArray<BlockPage> = [
           }</article>`
         )
       )
+  },
+  {
+    path: "/served-refusal-status",
+    about:
+      "a refusal served with 200 that states only its status, 403, beside a long notice about cookies, and leads nowhere",
+    expected: { _tag: "Blocked", verdict: "blocked" },
+    answer: (response) => send(response, 200, refusalStatusPage)
+  },
+  {
+    path: "/status-reference",
+    about: "the site's own reference page that lists HTTP statuses, 403 among them, with few links",
+    expected: { _tag: "Result", status: 200, verdict: "ok" },
+    answer: (response) => send(response, 200, statusReferencePage)
+  },
+  {
+    path: "/forbidden-article",
+    about: "the site's own article whose heading is \"403 Forbidden\", with few links",
+    expected: { _tag: "Result", status: 200, verdict: "ok" },
+    answer: (response) => send(response, 200, forbiddenArticlePage)
   },
   {
     path: "/served-error",

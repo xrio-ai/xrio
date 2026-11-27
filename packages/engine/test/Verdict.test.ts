@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
 import { Content } from "@xrio/content"
+import type { Verdict } from "@xrio/contract"
 import type { Page } from "@xrio/driver"
 import { Effect } from "effect"
 import { judge } from "../src/Verdict.ts"
@@ -8,11 +9,14 @@ import {
   botSuspicionPage,
   deviceHelpPage,
   failedPage,
+  forbiddenArticlePage,
   keyboardHelpPage,
   noErrorsPage,
   pressAndHoldPage,
   protectedCheckPage,
-  robotHelpPage
+  refusalStatusPage,
+  robotHelpPage,
+  statusReferencePage
 } from "./BlockSite.ts"
 
 const thin = 30
@@ -43,6 +47,7 @@ const loaded = (
       namesAProtection: false,
       suspectsABot: false,
       namesARefusal: false,
+      statesItIsForbidden: false,
       namesAnError: false,
       ...signals
     },
@@ -225,6 +230,23 @@ describe("judge", () => {
     assert.strictEqual(loaded(401, { words: thin, links: 0, suspectsABot: true }, undefined, true), "ok")
   })
 
+  it("calls a page that leads nowhere and states it was refused with 403 a block, at any length and with any status", () => {
+    assert.strictEqual(loaded(200, { words: 2, links: 0, statesItIsForbidden: true }), "blocked")
+    // Beside a long notice of the site's own, about cookies.
+    assert.strictEqual(loaded(200, { words: 500, links: 1, statesItIsForbidden: true }), "blocked")
+    assert.strictEqual(loaded(404, { words: full, links: few, statesItIsForbidden: true }), "blocked")
+    // Its kind is read as any block's.
+    assert.strictEqual(loaded(200, { words: 500, links: 1, statesItIsForbidden: true, captcha: true }), "captcha")
+    // A page that leads on into its site, and a sign-in page, are the site's own.
+    assert.strictEqual(loaded(200, { links: many, statesItIsForbidden: true }), "ok")
+    assert.strictEqual(loaded(200, { words: 500, links: 1, statesItIsForbidden: true, passwordField: true }), "ok")
+    assert.strictEqual(loaded(401, { words: thin, links: 0, statesItIsForbidden: true }, undefined, true), "ok")
+    // A page whose body is empty and whose title alone states it is a block, not `empty`.
+    assert.strictEqual(loaded(200, { words: 0, links: 0, statesItIsForbidden: true }), "blocked")
+    // A block is read before an error: a page that states 403 and also says something went wrong is a block.
+    assert.strictEqual(loaded(200, { words: 5, links: 0, statesItIsForbidden: true, namesAnError: true }), "blocked")
+  })
+
   it("calls a thin page served as a success, with no link and no form, that says an error happened an error", () => {
     for (const status of [200, 203]) {
       assert.strictEqual(loaded(status, { words: 12, links: 0, namesAnError: true }), "error", String(status))
@@ -276,6 +298,22 @@ describe("judge", () => {
         assert.isBelow(help.links, 10, page)
         assert.isFalse(help.passwordField, page)
         assert.strictEqual(loaded(200, help), "ok", page)
+      }
+    }).pipe(Effect.provide(Content.layer)))
+
+  it.effect("reads a refusal served with 200 that states its status beside a long notice, and no page about HTTP statuses, from the HTML a server sends", () =>
+    Effect.gen(function*() {
+      const pages: ReadonlyArray<readonly [string, Verdict]> = [
+        [refusalStatusPage, "blocked"],
+        [statusReferencePage, "ok"],
+        [forbiddenArticlePage, "ok"]
+      ]
+      // Each past thin, and leading nowhere in its site.
+      for (const [html, verdict] of pages) {
+        const signals = yield* signalsOf(html)
+        assert.isAtLeast(signals.words, 100)
+        assert.isBelow(signals.links, 10)
+        assert.strictEqual(loaded(200, signals), verdict)
       }
     }).pipe(Effect.provide(Content.layer)))
 

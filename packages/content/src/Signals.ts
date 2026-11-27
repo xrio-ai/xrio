@@ -124,6 +124,32 @@ export const PageSignals = Schema.Struct({
    */
   namesARefusal: Schema.Boolean,
   /**
+   * Whether the page states that it was refused with status 403, and names
+   * no other status. One text node it shows, its title's included, outside
+   * a heading (`<h1>` to `<h6>`, or an element whose `role` attribute holds
+   * the word `heading`, in any case) and elements with the `hidden`
+   * attribute, holds nothing but 403:
+   * - with "status", "error" or "HTTP" before it, then an optional " code",
+   *   an optional colon and an optional space, as "Status: 403", "Error
+   *   code: 403" or "HTTP403";
+   * - or with "Forbidden" or "error" after it, as "403 Forbidden".
+   *
+   * And the text it shows outside elements with the `hidden` attribute, its
+   * title included, names no other number from 100 to 599, a run of three
+   * digits. A page about HTTP statuses names other statuses, or 403 again
+   * where it explains it, or names it in a heading. The limits:
+   *
+   * - A page that names 403 once, in such a text node outside a heading,
+   *   and no other such number, is read as stating its own; so is a page
+   *   whose title alone states it.
+   * - A refusal that states its status in a heading, or that names any other
+   *   such number, as "180 days", "1,250" or a title of "Error 403", is
+   *   missed.
+   * - Text a browser does not draw but that no `hidden` attribute hides, as
+   *   a frame's fallback, is read as shown, and a field's value is not read.
+   */
+  statesItIsForbidden: Schema.Boolean,
+  /**
    * Whether the page's title, or text it does not hide with the `hidden`
    * attribute, says an error happened: "something went wrong", or "a
    * client-side exception has occurred". A page that says only that an error
@@ -380,6 +406,32 @@ const refusalPhrases = new RegExp(
   ].join("|") + ")\\b"
 )
 
+// The elements a page marks as headings: HTML's, and any other whose `role`
+// attribute holds the word "heading", in any case. That is wider than what
+// assistive technology reads as a heading, which takes the first role it
+// knows. Text under such an element states no status, so a wider match only
+// keeps the sign from reading it.
+const headingSelector = "h1, h2, h3, h4, h5, h6, [role~=heading i]"
+// A text node that states a refusal's status and nothing else, in lower case with its white space collapsed.
+const forbiddenStatusText = /^(?:(?:http|status|error)(?: code)?:? ?403|403 (?:forbidden|error))$/
+// The numbers a status could be: runs of exactly three digits from 100 to 599.
+const statusNumbers = /(?<!\d)[1-5]\d\d(?!\d)/g
+
+/**
+ * Whether `texts`, the text nodes a page shows outside elements with the
+ * `hidden` attribute, its title's included, state that the page was refused
+ * with 403 and name no other status, as `PageSignals.statesItIsForbidden`
+ * says.
+ */
+const statesItIsForbiddenIn = (texts: ReadonlyArray<Text>): boolean => {
+  const normalized = texts.map((node) => collapseWhiteSpace(node.data.normalize("NFKC").toLowerCase()))
+  // A second statement names 403 a second time, which the count of numbers stops.
+  return normalized.flatMap((data) => data.match(statusNumbers) ?? []).length === 1 &&
+    texts.some((node, at) =>
+      forbiddenStatusText.test(normalized[at] ?? "") && node.parentElement?.closest(headingSelector) == null
+    )
+}
+
 // What a page says when it failed, in the words such pages use. Each names an
 // error, and none a site or a vendor; a page that only could not load a part
 // of itself, as a check's hidden fallback says, names none. English only, for
@@ -483,6 +535,8 @@ export const signalsOf = (document: Document): PageSignals => {
     // not be read.
     suspectsABot: botSuspicionAnywhere.test(text) && suspectsABotIn(unhiddenTextsUnder(document)),
     namesARefusal: refusalPhrases.test(text),
+    // The nodes are read only when the page's text holds 403, as every statement does.
+    statesItIsForbidden: text.includes("403") && statesItIsForbiddenIn(unhiddenTextsUnder(document)),
     // Text nodes are read with a space between them, so a word in the
     // unhidden text is in one node, which the page's text also holds: a page
     // whose text has no word a phrase ends in names no error.

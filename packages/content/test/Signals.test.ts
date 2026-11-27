@@ -34,6 +34,7 @@ describe("Content.inspect", () => {
         namesAProtection: false,
         suspectsABot: false,
         namesARefusal: false,
+        statesItIsForbidden: false,
         namesAnError: false
       })
     }))
@@ -496,6 +497,62 @@ describe("Content.inspect", () => {
         ]
       ) {
         assert.isFalse((yield* inspect(page)).suspectsABot, page)
+      }
+    }))
+
+  it.effect("notices a page that states it was refused with 403 and names no other status", () =>
+    Effect.gen(function*() {
+      for (
+        const page of [
+          `<body><p>\n  STATUS: 403\n</p></body>`,
+          `<body><p>Error 403</p><p>Sorry about that.</p></body>`,
+          `<body><div>HTTP 403</div></body>`,
+          `<body><p>Error code: 403</p></body>`,
+          `<body><p>403 Forbidden</p></body>`,
+          `<body><p>HTTP403</p></body>`,
+          // Beside a long notice of its own, and numbers that are none from 100 to 599: shorter, longer, or past the
+          // range; and in full-width digits.
+          `<body><p>Status: 403</p><p>We keep your settings for a year.</p><p>Save 20% on 2 items</p></body>`,
+          `<body><p>Status: 403</p><p>\u00a9 2026 The Shop</p><p>Order 10450</p><p>Over 900 shops</p></body>`,
+          `<body><p>Status: \uff14\uff10\uff13</p></body>`,
+          // Where the `hidden` attribute hides another status.
+          `<body><p>Status: 403</p><p hidden>404 Not Found</p></body>`,
+          // In the title alone, of a page whose body is empty.
+          `<head><title>Error 403</title></head><body></body>`
+        ]
+      ) {
+        assert.isTrue((yield* inspect(page)).statesItIsForbidden, page)
+      }
+      for (
+        const page of [
+          // A page about statuses names 403 again, or others beside it, in a sentence or alone.
+          `<body><p>403 Forbidden</p><p>A server answers 403 when it refuses a request.</p></body>`,
+          `<body><dl><dt>403 Forbidden</dt><dd>Refused.</dd><dt>404 Not Found</dt><dd>Nothing here.</dd></dl></body>`,
+          `<body><p>Status: 403</p><p>A page that is not there answers 404.</p></body>`,
+          `<body><p>Status: 403</p><p>Status: 403</p></body>`,
+          // Or names it in a heading, as an article does its subject.
+          ...["h1", "h2", "h3", "h4", "h5", "h6"].map((heading) =>
+            `<body><${heading}>403 Forbidden</${heading}><p>A server sends this response.</p></body>`
+          ),
+          `<body><h1><span>403 Forbidden</span></h1></body>`,
+          `<body><div role="heading" aria-level="1">403 Forbidden</div><p>A server sends this response.</p></body>`,
+          `<body><div role="Heading">403 Forbidden</div></body>`,
+          `<body><div role="presentation heading">403 Forbidden</div></body>`,
+          // A title that names another number of the kind, or 403 beside the statement, which counts it twice.
+          `<head><title>HTTP 401 and 403</title></head><body><pre>403 Forbidden</pre></body>`,
+          `<head><title>Error 403</title></head><body><p>Status: 403</p></body>`,
+          // A refusal beside another number of the kind, which is missed.
+          `<body><p>Status: 403</p><p>We keep your choice for 180 days.</p></body>`,
+          `<body><p>Status: 403</p><p>More than 1,250 visitors chose these settings.</p></body>`,
+          // Not alone in its node, not its status, hidden, or not shown.
+          `<body><p>The server answered with error 403.</p></body>`,
+          `<body><p>403</p></body>`,
+          `<body><p>Error 404</p></body>`,
+          `<body><p>Welcome.</p><p hidden>Error 403</p></body>`,
+          `<body><p>Welcome.</p><script>var text = "Error 403"</script></body>`
+        ]
+      ) {
+        assert.isFalse((yield* inspect(page)).statesItIsForbidden, page)
       }
     }))
 

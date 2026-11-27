@@ -89,7 +89,7 @@ const asksOnlyForCredentials = (attempt: Loaded): boolean =>
   attempt.status === 401 && (attempt.asksForAuthentication || attempt.signals.passwordField)
 
 /**
- * Whether the page stands in place of the site's own, in any of the three
+ * Whether the page stands in place of the site's own, in any of the four
  * ways `judge` describes.
  */
 const standsInForTheSite = (attempt: Loaded): boolean => {
@@ -100,7 +100,7 @@ const standsInForTheSite = (attempt: Loaded): boolean => {
   if (asksOnlyForCredentials(attempt)) return false
   if (refusals.has(status) && thin) return true
   if (!leadsNowhere || signals.passwordField) return false
-  if (signals.suspectsABot) return true
+  if (signals.suspectsABot || signals.statesItIsForbidden) return true
   return refusals.has(status) ? saysSo || signals.captcha : thin && (saysSo || signals.namesAProtection)
 }
 
@@ -144,7 +144,7 @@ const blockOf = (attempt: Loaded): Verdict => {
  * root.
  *
  * A page is a block when it stands in place of the site's own, which it shows
- * in one of three ways:
+ * in one of four ways:
  *
  * - The site refused it (401, 403, 405 or 429) or answered it with 202, as
  *   sites hold a page back while a check in the browser runs, and the page is
@@ -162,6 +162,14 @@ const blockOf = (attempt: Loaded): Verdict => {
  *   page that leads nowhere and says this of its reader, with no conditional
  *   before it in its sentence and no quotation open there, such as a help
  *   page in `http` Mode whose menu a script builds, is read as a block.
+ * - With any status and at any length, the page leads nowhere and states
+ *   that it was refused with status 403, as "Status: 403" or "403
+ *   Forbidden", in a text node of its own outside a heading, and names no
+ *   other number from 100 to 599: a site whose refusal is served with 200
+ *   says so, sometimes beside a long notice of its own, such as one about
+ *   cookies. A page about HTTP statuses names others, or 403 again, or names
+ *   it in a heading, and is not read so; its limits are
+ *   `PageSignals.statesItIsForbidden`'s.
  *
  * What a page says, and a CAPTCHA on a long one, never make a page with a
  * password field a block: that is a sign-in page, which may say access is
