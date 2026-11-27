@@ -253,7 +253,7 @@ describe("xrio fetch, refusing what it can before the browser starts", () => {
       const noSession = yield* xrio(["fetch", "https://example.com/", ...noBrowser], {
         env: { XRIO_PROXY: "http://user-country-us:secret@127.0.0.1:8000" }
       })
-      assert.strictEqual(noSession.code, engineUnavailable)
+      assert.strictEqual(noSession.code, usageError)
       assert.include(noSession.stderr, "XRIO_PROXY cannot be used: its user name has no -session-")
       assert.notInclude(direct.stderr + proxied.stderr + noSession.stderr, "secret")
     }))
@@ -316,6 +316,545 @@ describe("xrio fetch, refusing what it can before the browser starts", () => {
       assert.strictEqual(ran.code, exitCodes.internal)
       assert.include(ran.stderr, "cannot write to stdout")
     }))
+})
+
+/** A config file of `text`, in a directory of its own, removed with the scope. */
+const configFile = (text: string) =>
+  Effect.gen(function*() {
+    const fileSystem = yield* FileSystem.FileSystem
+    const path = `${yield* fileSystem.makeTempDirectoryScoped()}/xrio.yaml`
+    yield* fileSystem.writeFileString(path, text)
+    return path
+  }).pipe(Effect.provide(NodeServices.layer))
+
+/** The row `xrio config show` writes for `key`: where the setting came from, and its value. */
+const shownRow = (stdout: string, key: string) => {
+  const row = stdout.split("\n").find((line) => line.split(/ {2,}/)[0] === key)
+  const [, source, value] = row?.split(/ {2,}/) ?? []
+  return { source, value }
+}
+
+/** Where `xrio config show`, with `args` and the variables `env`, says the Site's most requests in flight came from. */
+const show = (args: ReadonlyArray<string>, env: Record<string, string | undefined>) =>
+  Effect.map(xrio(["config", "show", ...args], { env }), (ran) => shownRow(ran.stdout, "siteLimits.maxInFlight"))
+
+describe("xrio's settings", () => {
+  it.effect("takes each setting from its flag, or else its variable, or else the config file, or else its default", () =>
+    Effect.gen(function*() {
+      const file = yield* configFile("siteLimits:\n  maxInFlight: 3\n")
+      assert.deepStrictEqual(yield* show([], {}), { source: "default", value: "2" })
+      assert.deepStrictEqual(yield* show([], { XRIO_CONFIG: file }), { source: "file", value: "3" })
+      assert.deepStrictEqual(yield* show(["--config", file], {}), { source: "file", value: "3" })
+      assert.deepStrictEqual(
+        yield* show(["--config", file], { XRIO_SITE_MAX_IN_FLIGHT: "4" }),
+        { source: "XRIO_SITE_MAX_IN_FLIGHT", value: "4" }
+      )
+      assert.deepStrictEqual(
+        yield* show(["--config", file, "--site-max-in-flight", "5"], { XRIO_SITE_MAX_IN_FLIGHT: "4" }),
+        { source: "--site-max-in-flight", value: "5" }
+      )
+      const ran = yield* xrio(["config", "show", "--config", file])
+      assert.include(ran.stdout, `Config file: ${file}`)
+      assert.strictEqual(ran.code, 0)
+    }).pipe(Effect.scoped))
+
+  it.effect("gives the Engine the settings of the config file, as it does its flags'", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      // A file where the directory should be.
+      const state = `${yield* fileSystem.makeTempDirectoryScoped()}/state`
+      yield* fileSystem.writeFileString(state, "")
+      const file = yield* configFile(`stateDirectory: ${state}\n`)
+      const ran = yield* xrio(["fetch", "https://example.com/", ...noBrowser], {
+        env: { XRIO_CONFIG: file, XRIO_STATE_DIRECTORY: undefined }
+      })
+      assert.strictEqual(ran.code, engineUnavailable, ran.stderr)
+      assert.isTrue(ran.stderr.startsWith(`xrio: The Engine's state cannot be kept at ${state}: `), ran.stderr)
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("refuses a value its setting cannot take, from a flag, a variable or the file, naming where it came from", () =>
+    Effect.gen(function*() {
+      for (
+        const [key, flag, variable, value] of [
+          ["siteLimits.maxInFlight", "--site-max-in-flight", "XRIO_SITE_MAX_IN_FLIGHT", "0"],
+          ["siteLimits.intervalMs", "--site-interval-ms", "XRIO_SITE_INTERVAL_MS", "-1"],
+          ["browserLimits.maxMemoryMiB", "--browser-max-memory-mib", "XRIO_BROWSER_MAX_MEMORY_MIB", "0"],
+          ["browserLimits.checkIntervalMs", "--browser-check-interval-ms", "XRIO_BROWSER_CHECK_INTERVAL_MS", "0"],
+          ["minFreeBytes", "--min-free-bytes", "XRIO_MIN_FREE_BYTES", "-1"],
+          ["jobs.maxStoredBytes", "--job-max-stored-bytes", "XRIO_JOB_MAX_STORED_BYTES", "0"]
+        ] as const
+      ) {
+        const fromFlag = yield* xrio(["fetch", "https://example.com/", flag, value, ...noBrowser])
+        assert.strictEqual(fromFlag.code, usageError, `${flag} ${value}: ${fromFlag.stderr}`)
+        assert.include(fromFlag.stderr, flag)
+        const fromVariable = yield* xrio(["fetch", "https://example.com/", ...noBrowser], {
+          env: { [variable]: value }
+        })
+        assert.strictEqual(fromVariable.code, usageError, `${variable}=${value}`)
+        assert.match(fromVariable.stderr, new RegExp(`^xrio: invalid_request: ${variable} cannot be used: Expected `))
+        const [group, name] = key.split(".")
+        const file = yield* configFile(name === undefined ? `${group}: ${value}\n` : `${group}:\n  ${name}: ${value}\n`)
+        const fromFile = yield* xrio(["fetch", "https://example.com/", "--config", file, ...noBrowser])
+        assert.strictEqual(fromFile.code, usageError, `${key}: ${value}`)
+        assert.include(fromFile.stderr, `xrio: invalid_request: ${key} in ${file} cannot be used: Expected `)
+        assert.strictEqual(fromVariable.stdout + fromFile.stdout, "")
+      }
+      // Each is taken at its bound.
+      const bounds = yield* configFile("siteLimits:\n  maxInFlight: 1\n  intervalMs: 0\nminFreeBytes: 0\n")
+      assert.strictEqual(
+        (yield* xrio(["fetch", "https://example.com/", "--config", bounds, ...noBrowser])).code,
+        engineUnavailable
+      )
+    }).pipe(Effect.scoped))
+
+  it.effect("refuses a value the file holds that it cannot take, even where a flag or a variable wins over it", () =>
+    Effect.gen(function*() {
+      const file = yield* configFile("siteLimits:\n  maxInFlight: 0\n")
+      for (
+        const [args, env] of [
+          [["--site-max-in-flight", "3"], {}],
+          [[], { XRIO_SITE_MAX_IN_FLIGHT: "3" }]
+        ] as const
+      ) {
+        const ran = yield* xrio(["fetch", "https://example.com/", "--config", file, ...args, ...noBrowser], { env })
+        assert.strictEqual(ran.code, usageError)
+        assert.include(ran.stderr, `siteLimits.maxInFlight in ${file} cannot be used: Expected `)
+      }
+      const variable = yield* xrio(["fetch", "https://example.com/", "--site-max-in-flight", "3", ...noBrowser], {
+        env: { XRIO_SITE_MAX_IN_FLIGHT: "0" }
+      })
+      assert.strictEqual(variable.code, usageError)
+      assert.include(variable.stderr, "XRIO_SITE_MAX_IN_FLIGHT cannot be used: Expected ")
+    }).pipe(Effect.scoped))
+
+  it.effect("refuses a pinned Mode whose key is no Site, or whose Mode is none, by its place, before the Engine starts", () =>
+    Effect.gen(function*() {
+      const file = yield* configFile("playbooks:\n  pinnedModes:\n    example.org: http\n    www.example.com: headed\n")
+      const ran = yield* xrio(["fetch", "https://example.com/", "--config", file, ...noBrowser])
+      assert.strictEqual(ran.code, usageError)
+      assert.include(
+        ran.stderr,
+        `playbooks.pinnedModes in ${file} cannot be used: its entry 2 is not written as its Site is`
+      )
+      // A key is never written: a mistaken one, as a URL, can hold a password.
+      const listed = yield* configFile("playbooks:\n  pinnedModes: [example.com]\n")
+      assert.include(
+        (yield* xrio(["config", "show", "--config", listed])).stderr,
+        "it must be a mapping of Sites to Modes"
+      )
+      for (
+        const pins of [
+          "\"http://user:secret-password@example.com/\": headed",
+          "\"user:secret-password@example.com\": headed",
+          "example.com: fast",
+          "\"http://user:secret-password@example.com/\": fast"
+        ]
+      ) {
+        const mistaken = yield* configFile(`playbooks:\n  pinnedModes:\n    ${pins}\n`)
+        const refused = yield* xrio(["config", "show", "--config", mistaken])
+        assert.strictEqual(refused.code, usageError, pins)
+        assert.include(refused.stderr, `playbooks.pinnedModes in ${mistaken} cannot be used: its entry 1`)
+        assert.notInclude(refused.stdout + refused.stderr, "secret-password")
+      }
+      const pinned = yield* configFile("playbooks:\n  pinnedModes:\n    example.com: headed\n")
+      const shown = yield* xrio(["config", "show", "--config", pinned])
+      assert.deepStrictEqual(shownRow(shown.stdout, "playbooks.pinnedModes"), {
+        source: "file",
+        value: "{\"example.com\":\"headed\"}"
+      })
+    }).pipe(Effect.scoped))
+
+  it.effect("shows beside a setting what the Engine makes of it, where that is another value", () =>
+    Effect.gen(function*() {
+      const unset = yield* xrio(["config", "show"])
+      assert.deepStrictEqual(shownRow(unset.stdout, "keepCachedForMs"), {
+        source: "default",
+        value: "(unset) (in effect: 604800000)"
+      })
+      assert.match(shownRow(unset.stdout, "contentWorkers").value ?? "", /^\(unset\) \(in effect: \d+\)$/)
+      assert.deepStrictEqual(shownRow(unset.stdout, "nameResolver"), { source: "default", value: "(unset)" })
+      // The cache keeps a result at least as long as it may be returned.
+      const longer = yield* xrio(["config", "show", "--max-age", "864000"])
+      assert.strictEqual(shownRow(longer.stdout, "keepCachedForMs").value, "(unset) (in effect: 864000000)")
+      const shorter = yield* xrio(["config", "show", "--max-age", "60", "--keep-cached-for-ms", "1"])
+      assert.strictEqual(shownRow(shorter.stdout, "keepCachedForMs").value, "1 (in effect: 60000)")
+      const given = yield* xrio(["config", "show", "--content-workers", "3"])
+      assert.deepStrictEqual(shownRow(given.stdout, "contentWorkers"), { source: "--content-workers", value: "3" })
+    }))
+
+  it.effect("reads the private destinations from --allow, or else XRIO_ALLOW, separated by commas, or else the file", () =>
+    Effect.gen(function*() {
+      const file = yield* configFile("allow: [intranet.test]\n")
+      const fromFile = yield* xrio(["config", "show", "--config", file])
+      assert.deepStrictEqual(shownRow(fromFile.stdout, "allow"), { source: "file", value: "intranet.test" })
+      const fromVariable = yield* xrio(["config", "show", "--config", file], {
+        env: { XRIO_ALLOW: "10.0.0.0/8, ,192.168.1.5" }
+      })
+      assert.deepStrictEqual(shownRow(fromVariable.stdout, "allow"), {
+        source: "XRIO_ALLOW",
+        value: "10.0.0.0/8, 192.168.1.5"
+      })
+      const fromFlag = yield* xrio(["config", "show", "--config", file, "--allow", "a.test", "--allow", "b.test"], {
+        env: { XRIO_ALLOW: "10.0.0.0/8" }
+      })
+      assert.deepStrictEqual(shownRow(fromFlag.stdout, "allow"), { source: "--allow", value: "a.test, b.test" })
+    }).pipe(Effect.scoped))
+
+  it.effect("refuses a private destination the Guard cannot read, wherever it is written", () =>
+    Effect.gen(function*() {
+      const file = yield* configFile("allow: [bad/site]\n")
+      for (
+        const args of [
+          ["config", "show", "--config", file],
+          ["config", "show", "--config", file, "--allow", "10.0.0.0/8"],
+          ["fetch", "https://example.com/", "--config", file, ...noBrowser]
+        ]
+      ) {
+        const ran = yield* xrio(args)
+        assert.strictEqual(ran.code, usageError, args.join(" "))
+        assert.include(
+          ran.stderr,
+          `allow in ${file} cannot be used: its entry 1 is not a host name, an IP address or a CIDR range`
+        )
+      }
+      const flagged = yield* xrio(["config", "show", "--allow", "10.0.0.0/8", "--allow", "bad/site"])
+      assert.include(flagged.stderr, "--allow cannot be used: its entry 2 is not a host name")
+      const variable = yield* xrio(["config", "show"], { env: { XRIO_ALLOW: "10.0.0.0/8, bad/site" } })
+      assert.strictEqual(variable.code, usageError)
+      assert.include(variable.stderr, "XRIO_ALLOW cannot be used: its entry 2 is not a host name")
+      // An entry is never written: a mistaken one, as a URL, can hold a password.
+      const url = yield* configFile("allow: [\"http://user:secret-password@intranet.test/\"]\n")
+      const shown = yield* xrio(["config", "show", "--config", url])
+      assert.strictEqual(shown.code, usageError)
+      assert.notInclude(shown.stdout + shown.stderr, "secret-password")
+    }).pipe(Effect.scoped))
+
+  it.effect("refuses a URL flag with credentials without writing them", () =>
+    Effect.gen(function*() {
+      for (const args of [["config", "show"], ["fetch", "https://example.com/", ...noBrowser]]) {
+        const ran = yield* xrio([...args, "--otlp-endpoint", "http://user:secret-password@127.0.0.1:4318"])
+        assert.strictEqual(ran.code, usageError)
+        assert.include(ran.stderr, "--otlp-endpoint cannot be used: Expected a URL without a user name or password")
+        assert.notInclude(ran.stdout + ran.stderr, "secret-password")
+      }
+    }))
+
+  it.effect("refuses a config file with an unknown key, or one --config names that is not there, as JSON with --json", () =>
+    Effect.gen(function*() {
+      const file = yield* configFile("siteLimits:\n  maxInflight: 3\n")
+      const ran = yield* xrio(["fetch", "https://example.com/", "--config", file, ...noBrowser])
+      assert.strictEqual(ran.code, usageError)
+      assert.strictEqual(
+        ran.stderr,
+        `xrio: invalid_request: The config file ${file} cannot be used: siteLimits.maxInflight is no setting of xrio's\n`
+      )
+      const json = yield* xrio(["fetch", "https://example.com/", "--json", "--config", `${file}.missing`, ...noBrowser])
+      const body = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(ErrorBody))(json.stdout.trim())
+      assert.deepStrictEqual([json.code, body.error.type], [usageError, "invalid_request"])
+      assert.strictEqual(body.error.message, `No config file at ${file}.missing, which --config names`)
+      const shown = yield* xrio(["config", "show", "--config", file])
+      assert.strictEqual(shown.code, usageError)
+      assert.include(shown.stderr, "siteLimits.maxInflight is no setting of xrio's")
+    }).pipe(Effect.scoped))
+
+  it.effect("refuses a number flag it cannot read as an invalid request, written as JSON with --json", () =>
+    Effect.gen(function*() {
+      for (const [flag, value] of [["--site-max-in-flight", "2.5"], ["--playbook-probe-share", "invalid"]] as const) {
+        const ran = yield* xrio(["fetch", "https://example.com/", "--json", flag, value, ...noBrowser])
+        assert.strictEqual(ran.code, usageError)
+        const body = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(ErrorBody))(ran.stdout.trim())
+        assert.strictEqual(body.error.type, "invalid_request")
+        assert.include(body.error.message, `${flag} cannot be used: Expected `)
+        assert.notInclude(body.error.message, value)
+      }
+    }))
+
+  it.effect("writes a config file's path on one line, its control characters escaped", () =>
+    Effect.gen(function*() {
+      const ran = yield* xrio(["config", "show", "--config", "/nonexistent/\u001b[2Jnew\nline.yaml"])
+      assert.strictEqual(ran.code, usageError)
+      assert.include(ran.stderr, "No config file at /nonexistent/\\u001b[2Jnew\\u000aline.yaml, which --config names")
+      assert.notInclude(ran.stderr, "\u001b")
+      assert.strictEqual(ran.stderr.trimEnd().split("\n").length, 1)
+    }))
+
+  it.effect("refuses a URL setting with a control character or space at either end, which the URL Standard reads otherwise", () =>
+    Effect.gen(function*() {
+      for (
+        const url of [
+          "https://:\t@collector.test/",
+          "https:/\t/user:secret-password@collector.test/",
+          "\u0000https://collector.test/",
+          "https://collector.test/ "
+        ]
+      ) {
+        const ran = yield* xrio(["config", "show", "--otlp-endpoint", url])
+        assert.strictEqual(ran.code, usageError, url)
+        assert.include(ran.stderr, "--otlp-endpoint cannot be used: Expected ")
+        assert.notInclude(ran.stderr, "secret-password")
+      }
+    }))
+
+  it.effect("writes each setting's value on one line, so that no value makes a row of its own", () =>
+    Effect.gen(function*() {
+      const ran = yield* xrio(["config", "show", "--browser", "/opt/chrome\nproxy XRIO_PROXY (unset)\tx\u2028y\u2029z"])
+      assert.strictEqual(ran.code, 0, ran.stderr)
+      assert.deepStrictEqual(shownRow(ran.stdout, "browser"), {
+        source: "--browser",
+        value: "/opt/chrome\\u000aproxy XRIO_PROXY (unset)\\u0009x\\u2028y\\u2029z"
+      })
+      assert.strictEqual(ran.stdout.split("\n").filter((line) => line.startsWith("proxy ")).length, 1)
+    }))
+
+  it.effect("refuses a setting the file gives no value, whichever file it is", () =>
+    Effect.gen(function*() {
+      for (
+        const [text, key] of [["siteLimits:\n  maxInFlight:\n", "siteLimits.maxInFlight"], [
+          "proxy:\n",
+          "proxy"
+        ]] as const
+      ) {
+        const file = yield* configFile(text)
+        const ran = yield* xrio(["config", "show", "--config", file])
+        assert.strictEqual(ran.code, usageError, key)
+        assert.include(ran.stderr, `${key} in ${file} cannot be used: it has no value`)
+      }
+    }).pipe(Effect.scoped))
+
+  it.effect("refuses an empty path, or one with a NUL, naming where it came from", () =>
+    Effect.gen(function*() {
+      const file = yield* configFile("browser: \"\"\n")
+      for (const args of [["config", "show", "--config", file], ["fetch", "https://example.com/", "--config", file]]) {
+        const ran = yield* xrio(args, { env: { XRIO_BROWSER_PATH: undefined } })
+        assert.strictEqual(ran.code, usageError)
+        assert.include(ran.stderr, `browser in ${file} cannot be used: Expected a value with a length of at least 1`)
+      }
+      const nul = yield* configFile("stateDirectory: \"/srv/xrio\\0\"\n")
+      const withNul = yield* xrio(["config", "show", "--config", nul])
+      assert.strictEqual(withNul.code, usageError)
+      assert.include(withNul.stderr, `stateDirectory in ${nul} cannot be used: Expected a path without a NUL character`)
+      const flagged = yield* xrio(["config", "show", "--state-directory", ""])
+      assert.strictEqual(flagged.code, usageError)
+      assert.include(flagged.stderr, "--state-directory cannot be used: Expected a value with a length of at least 1")
+    }).pipe(Effect.scoped))
+
+  it.effect("refuses from a file found in the working directory a key of each of the four kinds, naming where to set it", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const directory = yield* fileSystem.makeTempDirectoryScoped()
+      const home = yield* fileSystem.makeTempDirectoryScoped()
+      const path = `${directory}/xrio.yaml`
+      // Neither --config nor XRIO_CONFIG; a home folder of the test's own, whatever system runs it.
+      const env = { XRIO_CONFIG: undefined, XDG_CONFIG_HOME: undefined }
+      const place = { workingDirectory: directory, platform: "linux", home } as const
+      const proxy = "http://user-session-a:secret@127.0.0.1:8000"
+      const run = (args: ReadonlyArray<string>, extra: Record<string, string | undefined> = {}) =>
+        xrio(args, { env: { ...env, XRIO_TEST_PROXY: proxy, ...extra }, place })
+      for (
+        const [text, key, words, instead] of [
+          ["browser: /tmp/not-a-browser\n", "browser", "names a program to run", "--browser, XRIO_BROWSER_PATH"],
+          [
+            "otlpEndpoint: http://127.0.0.1:4318\n",
+            "otlpEndpoint",
+            "names a place data is sent",
+            "--otlp-endpoint, XRIO_OTLP_ENDPOINT"
+          ],
+          ["proxy: ${XRIO_TEST_PROXY}\n", "proxy", "names a place data is sent", "XRIO_PROXY"],
+          [
+            "stateDirectory: /tmp/elsewhere\n",
+            "stateDirectory",
+            "names where state lives or how long it is kept, or a file the Engine reads as its own",
+            "--state-directory, XRIO_STATE_DIRECTORY"
+          ],
+          [
+            "keepCachedForMs: 0\n",
+            "keepCachedForMs",
+            "names where state lives or how long it is kept, or a file the Engine reads as its own",
+            "--keep-cached-for-ms, XRIO_KEEP_CACHED_FOR_MS"
+          ],
+          ["allow: [10.0.0.0/8]\n", "allow", "relaxes a refusal or a bound", "--allow, XRIO_ALLOW"],
+          [
+            "siteLimits:\n  maxInFlight: 50\n",
+            "siteLimits.maxInFlight",
+            "relaxes a refusal or a bound",
+            "--site-max-in-flight, XRIO_SITE_MAX_IN_FLIGHT"
+          ],
+          [
+            "browserLimits:\n  maxMemoryMiB: 65536\n",
+            "browserLimits.maxMemoryMiB",
+            "relaxes a refusal or a bound",
+            "--browser-max-memory-mib, XRIO_BROWSER_MAX_MEMORY_MIB"
+          ],
+          // One with neither a flag nor a variable, whose only other place is the user's own file.
+          [
+            "playbooks:\n  pinnedModes:\n    example.com: http\n",
+            "playbooks.pinnedModes",
+            "relaxes a refusal or a bound",
+            ""
+          ],
+          // One with no value is refused as one of its kind, with where to set it.
+          ["browser:\n", "browser", "names a program to run", "--browser, XRIO_BROWSER_PATH"]
+        ] as const
+      ) {
+        yield* fileSystem.writeFileString(path, text)
+        for (const args of [["config", "show"], ["fetch", "https://example.com/", ...noBrowser]]) {
+          const ran = yield* run(args)
+          assert.strictEqual(ran.code, usageError, `${key}: ${args.join(" ")}`)
+          assert.include(
+            ran.stderr,
+            `${key} in ${path} cannot be set there: a file found in the working directory, which someone else may `
+              + `have written, may not set a key that ${words}. Remove it from this file and set it with `
+              + `${instead === "" ? "" : `${instead} or `}the user's own file, or name this file with --config or `
+              + "XRIO_CONFIG\n"
+          )
+        }
+        if (text.endsWith(":\n")) continue
+        // Named with --config or XRIO_CONFIG, the same file sets it: without the harness's own variables,
+        // which would win over the file.
+        const unset = { XRIO_STATE_DIRECTORY: undefined, XRIO_BROWSER_PATH: undefined }
+        const named = yield* run(["config", "show", "--config", path], unset)
+        assert.strictEqual(named.code, 0, named.stderr)
+        assert.strictEqual(shownRow(named.stdout, key).source, "file", key)
+        const variable = yield* run(["config", "show"], { ...unset, XRIO_CONFIG: path })
+        assert.strictEqual(variable.code, 0, variable.stderr)
+        assert.strictEqual(shownRow(variable.stdout, key).source, "file", key)
+      }
+      // A key of none of the four kinds it sets, and config show names the file as found there.
+      yield* fileSystem.writeFileString(path, "pricePerGigabyte: 4.5\n")
+      const harmless = yield* run(["config", "show"])
+      assert.strictEqual(harmless.code, 0, harmless.stderr)
+      assert.deepStrictEqual(shownRow(harmless.stdout, "pricePerGigabyte"), { source: "file", value: "4.5" })
+      assert.include(
+        harmless.stdout,
+        `Config file: ${path}, found in the working directory: it may set no key that names a program to run; or `
+          + "that names a place data is sent"
+      )
+      // A key with no value, of none of the kinds, is refused as before.
+      yield* fileSystem.writeFileString(path, "pricePerGigabyte:\n")
+      const empty = yield* run(["config", "show"])
+      assert.strictEqual(empty.code, usageError)
+      assert.include(
+        empty.stderr,
+        `pricePerGigabyte in ${path} cannot be used: it has no value`
+      )
+      // The user's own file takes every key, and is still theirs when xrio runs in its folder.
+      yield* fileSystem.remove(path)
+      const own = `${home}/.config/xrio`
+      yield* fileSystem.makeDirectory(own, { recursive: true })
+      yield* fileSystem.writeFileString(`${own}/xrio.yaml`, "allow: [10.0.0.0/8]\n")
+      for (const workingDirectory of [directory, own]) {
+        const ran = yield* xrio(["config", "show"], { env, place: { ...place, workingDirectory } })
+        assert.strictEqual(ran.code, 0, ran.stderr)
+        assert.deepStrictEqual(shownRow(ran.stdout, "allow"), { source: "file", value: "10.0.0.0/8" })
+        assert.notInclude(ran.stdout, "found in the working directory")
+      }
+      // On macOS too, where the user's file is ~/.config/xrio/xrio.yaml itself.
+      const macOS = yield* xrio(["config", "show"], { env, place: { ...place, platform: "darwin" } })
+      assert.deepStrictEqual(shownRow(macOS.stdout, "allow"), { source: "file", value: "10.0.0.0/8" })
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("asks for the browser when nothing names it", () =>
+    Effect.gen(function*() {
+      const ran = yield* xrio(["fetch", "https://example.com/"], { env: { XRIO_BROWSER_PATH: undefined } })
+      assert.strictEqual(ran.code, usageError)
+      assert.include(ran.stderr, "Name the browser to run: --browser, XRIO_BROWSER_PATH or browser in xrio.yaml")
+    }))
+
+  it.effect("reads the proxy from XRIO_PROXY, or from the variable the file names, and never shows it", () =>
+    Effect.gen(function*() {
+      const proxy = "http://user-session-abc:secret-password@127.0.0.1:8000"
+      const fromVariable = yield* xrio(["config", "show"], { env: { XRIO_PROXY: proxy } })
+      assert.deepStrictEqual(shownRow(fromVariable.stdout, "proxy"), {
+        source: "XRIO_PROXY",
+        value: "(set, not shown)"
+      })
+      const file = yield* configFile("proxy: ${XRIO_TEST_PROXY}\n")
+      const fromFile = yield* xrio(["config", "show", "--config", file], { env: { XRIO_TEST_PROXY: proxy } })
+      assert.deepStrictEqual(shownRow(fromFile.stdout, "proxy"), { source: "file", value: "(set, not shown)" })
+      assert.deepStrictEqual(shownRow((yield* xrio(["config", "show"])).stdout, "proxy"), {
+        source: "default",
+        value: "(unset)"
+      })
+      // XRIO_PROXY wins over the file.
+      const both = yield* xrio(["config", "show", "--config", file], {
+        env: { XRIO_PROXY: proxy, XRIO_TEST_PROXY: proxy }
+      })
+      assert.strictEqual(shownRow(both.stdout, "proxy").source, "XRIO_PROXY")
+      // Taken from the file's variable: one without -session- cannot be used, said without the URL.
+      const noSession = yield* xrio(["fetch", "https://example.com/", "--config", file, ...noBrowser], {
+        env: { XRIO_TEST_PROXY: "http://user-country-us:secret-password@127.0.0.1:8000" }
+      })
+      assert.strictEqual(noSession.code, usageError)
+      assert.include(noSession.stderr, `proxy in ${file} cannot be used: its user name has no -session-`)
+      // xrio config show refuses it as fetch does, and one the file names even where XRIO_PROXY wins.
+      const shownNoSession = yield* xrio(["config", "show"], {
+        env: { XRIO_PROXY: "http://user-country-us:secret-password@127.0.0.1:8000" }
+      })
+      assert.strictEqual(shownNoSession.code, usageError)
+      assert.include(shownNoSession.stderr, "XRIO_PROXY cannot be used: its user name has no -session-")
+      const overridden = yield* xrio(["config", "show", "--config", file], {
+        env: { XRIO_PROXY: proxy, XRIO_TEST_PROXY: "http://user-country-us:secret-password@127.0.0.1:8000" }
+      })
+      assert.strictEqual(overridden.code, usageError)
+      assert.include(overridden.stderr, `proxy in ${file} cannot be used: its user name has no -session-`)
+      // Written without its scheme, its user name reads as one, which the refusal does not name.
+      const schemeless = yield* xrio(["config", "show", "--config", file], {
+        env: { XRIO_TEST_PROXY: "user-session-abc:secret-password@127.0.0.1:8000" }
+      })
+      assert.strictEqual(schemeless.code, usageError)
+      assert.include(schemeless.stderr, `proxy in ${file} cannot be used: it does not start with http: or socks5:`)
+      assert.notInclude(schemeless.stderr, "user-session-abc")
+      for (const ran of [fromVariable, fromFile, both, noSession, shownNoSession, overridden, schemeless]) {
+        assert.notInclude(ran.stdout + ran.stderr, "secret-password")
+      }
+    }).pipe(Effect.scoped))
+
+  it.effect("refuses a proxy the file names by another setting's variable, which xrio config show would show", () =>
+    Effect.gen(function*() {
+      const proxy = "http://user-session-abc:secret-password@127.0.0.1:8000"
+      // Another setting's variable, or one a default path xrio shows is made of.
+      for (const variable of ["XRIO_BROWSER_PATH", "HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XRIO_CONFIG"]) {
+        const file = yield* configFile(`proxy: \${${variable}}\n`)
+        for (
+          const args of [["config", "show", "--config", file], ["fetch", "https://example.com/", "--config", file]]
+        ) {
+          const ran = yield* xrio(args, { env: { [variable]: proxy } })
+          assert.strictEqual(ran.code, usageError, `${variable}: ${args.join(" ")}`)
+          assert.include(ran.stderr, `proxy in ${file} names ${variable}, a variable xrio reads for another setting`)
+          assert.notInclude(ran.stdout + ran.stderr, "secret-password")
+        }
+      }
+    }).pipe(Effect.scoped))
+
+  it.effect("refuses a proxy the file holds itself, or a variable it names that is unset, without showing either", () =>
+    Effect.gen(function*() {
+      const written = yield* configFile("proxy: http://user-session-abc:secret-password@127.0.0.1:8000\n")
+      // Refused even where XRIO_PROXY wins over it: the file holds no secret.
+      for (const env of [{}, { XRIO_PROXY: "http://user-session-abc:other@127.0.0.1:8000" }]) {
+        for (const args of [["fetch", "https://example.com/", ...noBrowser], ["config", "show"]]) {
+          const literal = yield* xrio([...args, "--config", written], { env })
+          assert.strictEqual(literal.code, usageError)
+          assert.include(literal.stderr, `proxy in ${written} must name the environment variable that holds the proxy`)
+          assert.notInclude(literal.stdout + literal.stderr, "secret-password")
+        }
+      }
+      const unset = yield* configFile("proxy: ${XRIO_TEST_UNSET_PROXY}\n")
+      for (const env of [{}, { XRIO_TEST_UNSET_PROXY: "" }]) {
+        const ran = yield* xrio(["fetch", "https://example.com/", "--config", unset, ...noBrowser], { env })
+        assert.strictEqual(ran.code, usageError)
+        assert.include(ran.stderr, `proxy in ${unset} names XRIO_TEST_UNSET_PROXY, which is unset or empty`)
+      }
+    }).pipe(Effect.scoped))
+
+  it.effect("writes the JSON Schema of xrio.yaml that the repository publishes", () =>
+    Effect.gen(function*() {
+      const ran = yield* xrio(["config", "schema"])
+      assert.strictEqual(ran.code, 0)
+      const published = yield* (yield* FileSystem.FileSystem).readFileString(
+        new URL("../generated/xrio.schema.json", import.meta.url).pathname
+      )
+      assert.strictEqual(ran.stdout, published)
+    }).pipe(Effect.provide(NodeServices.layer)))
 })
 
 /**

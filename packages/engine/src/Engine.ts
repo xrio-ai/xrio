@@ -163,6 +163,13 @@ export interface ContentMachine {
   readonly processors: number
 }
 
+/** The machine this process runs on, as `contentWorkersFor` reads it. */
+export const thisMachine = (): ContentMachine => ({
+  memory: totalmem(),
+  constrained: process.constrainedMemory(),
+  processors: availableParallelism()
+})
+
 /**
  * How the Engine runs its Content workers for the setting `workers` on
  * `machine`: how many, the number given or else `defaultContentWorkers` of
@@ -186,11 +193,7 @@ export const contentWorkersFor = (workers: number | undefined, machine: ContentM
  */
 const contentLayer = (workers: number | undefined) =>
   Layer.unwrap(Effect.gen(function*() {
-    const plan = contentWorkersFor(workers, {
-      memory: totalmem(),
-      constrained: process.constrainedMemory(),
-      processors: availableParallelism()
-    })
+    const plan = contentWorkersFor(workers, thisMachine())
     const size = yield* Schema.decodeEffect(ContentWorkers)(plan.size).pipe(
       Effect.mapError((error) => new InvalidContentWorkers({ reason: error.message }))
     )

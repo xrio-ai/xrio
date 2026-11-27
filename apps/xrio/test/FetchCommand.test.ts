@@ -1,9 +1,40 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
-import { BrowserHealth, Cache, Storage } from "@xrio/engine"
+import { BrowserHealth, Cache, Engine, Guard, Relay, Storage } from "@xrio/engine"
+import { Option } from "effect"
 import { startProblem } from "../src/FetchCommand.ts"
+import type { Source } from "../src/Settings.ts"
 
-const input = { allow: [] }
+/**
+ * The settings `startProblem` names, as read: the proxy from `proxySource`,
+ * and the others from `source`.
+ */
+const readFrom = (source: Source, proxySource: Source) => ({
+  allow: { names: { key: ["allow"], flag: "allow", secret: false, kind: "relaxes" }, value: ["intranet.test"], source },
+  proxy: {
+    names: { key: ["proxy"], variable: "XRIO_PROXY", secret: true, kind: "destination" },
+    value: Option.none(),
+    source: proxySource
+  },
+  contentWorkers: {
+    names: {
+      key: ["contentWorkers"],
+      flag: "content-workers",
+      variable: "XRIO_CONTENT_WORKERS",
+      secret: false,
+      kind: "relaxes"
+    },
+    value: Option.some(2),
+    source
+  },
+  maxBodyMiB: {
+    names: { key: ["maxBodyMiB"], flag: "max-body-mib", variable: "XRIO_MAX_BODY_MIB", secret: false, kind: "none" },
+    value: 100,
+    source
+  }
+} as const)
+
+const input = readFrom({ _tag: "Flag" }, { _tag: "Variable" })
 
 describe("startProblem", () => {
   it("names the state directory, its database, the cache's settings and the browser limits as what stopped the Engine", () => {
@@ -30,5 +61,28 @@ describe("startProblem", () => {
       "The browser limits cannot be used: sessionsPerBrowser: Expected a value greater than or equal to 1"
     )
     for (const problem of [storage, migration, settings, limits]) assert.notInclude(problem, "XRIO_PROXY")
+  })
+
+  it("names where a private destination or the proxy it could not use came from", () => {
+    const entry = new Guard.InvalidAllowEntry({ entry: "intranet.test" })
+    const proxy = new Relay.InvalidProxySource({ reason: "its user name has no -session-" })
+    assert.strictEqual(
+      startProblem(entry, input),
+      "--allow cannot be used: its entry 1 is not a host name, an IP address or a CIDR range"
+    )
+    assert.strictEqual(startProblem(proxy, input), "XRIO_PROXY cannot be used: its user name has no -session-")
+    const file = { _tag: "File", path: "/etc/xrio/xrio.yaml" } as const
+    const fromFile = readFrom(file, file)
+    assert.include(startProblem(entry, fromFile), "allow in /etc/xrio/xrio.yaml cannot be used: its entry 1 ")
+    const workers = new Engine.InvalidContentWorkers({ reason: "Expected a value at most 64" })
+    assert.strictEqual(startProblem(workers, input), "--content-workers cannot be used: Expected a value at most 64")
+    assert.strictEqual(
+      startProblem(workers, fromFile),
+      "contentWorkers in /etc/xrio/xrio.yaml cannot be used: Expected a value at most 64"
+    )
+    assert.strictEqual(
+      startProblem(proxy, fromFile),
+      "proxy in /etc/xrio/xrio.yaml cannot be used: its user name has no -session-"
+    )
   })
 })

@@ -16,6 +16,7 @@ import { Engine, Fetcher, Guard, SessionPool } from "@xrio/engine"
 import { Effect, Option, Schema } from "effect"
 import { Argument, Command, Flag } from "effect/cli"
 import { randomUUID } from "node:crypto"
+import { configFlag } from "./ConfigFile.ts"
 import { engineUnavailable } from "./ExitCode.ts"
 import {
   failToStart,
@@ -28,7 +29,18 @@ import {
   writePages,
   writeScreenshotOf
 } from "./Output.ts"
-import { engineOptions, proxySource, settingsFlags, telemetry } from "./Settings.ts"
+import {
+  allowEntryProblem,
+  describeSource,
+  engineOptions,
+  proxyProblem,
+  proxySourceOf,
+  type Reads,
+  readSettings,
+  settingsFlags,
+  telemetry,
+  valuesOf
+} from "./Settings.ts"
 
 const fetchFlags = {
   urls: Argument.String("url").pipe(
@@ -141,7 +153,8 @@ const fetchFlags = {
     Flag.withDefault(false),
     Flag.withDescription("Write the response as JSON, with how it was obtained, or the error as JSON")
   ),
-  ...settingsFlags
+  config: configFlag,
+  settings: settingsFlags
 }
 
 type FetchInput = Command.Command.Config.Infer<typeof fetchFlags>
@@ -170,12 +183,22 @@ const ActionJson = Schema.fromJsonString(Schema.Unknown)
 
 const isXrioError = Schema.is(XrioError)
 
+/** Why the Guard cannot take a private destination of the settings', naming where it came from. */
+const allowProblem = (entry: string, reads: Pick<Reads, "allow">) =>
+  `${describeSource(reads.allow.names, reads.allow.source)} cannot be used: ${
+    allowEntryProblem(reads.allow.value, entry)
+  }`
+
 /**
- * Why the Engine did not start, in words for the person who set it up. Each
- * reason is named for what it is: a reason the Engine gains fails to compile
- * here until it has its own words.
+ * Why the Engine did not start, in words for the person who set it up,
+ * naming where a setting it could not use came from. Each reason is named
+ * for what it is: a reason the Engine gains fails to compile here until it
+ * has its own words.
  */
-export const startProblem = (error: Engine.EngineUnavailable, input: Pick<FetchInput, "allow">): string => {
+export const startProblem = (
+  error: Engine.EngineUnavailable,
+  reads: Pick<Reads, "allow" | "proxy" | "contentWorkers" | "maxBodyMiB">
+): string => {
   switch (error._tag) {
     case "BrowserLaunchError":
       return `${error.message}${error.stderr === "" ? "" : `\n${error.stderr}`}`
@@ -183,7 +206,7 @@ export const startProblem = (error: Engine.EngineUnavailable, input: Pick<FetchI
       return `No location database at ${error.path} (${error.reason}); `
         + "packages/engine/tools/fetch-location-database.sh downloads one, or name yours with --location-database"
     case "InvalidAllowEntry":
-      return `--allow ${error.entry} is not a host name, an IP address or a CIDR range (${input.allow.join(", ")})`
+      return allowProblem(error.entry, reads)
     case "PersonaLibraryError":
       return `The Persona library's ${error.entry} does not fit this browser: ${error.reason}`
     case "InvalidSiteLimits":
@@ -195,11 +218,13 @@ export const startProblem = (error: Engine.EngineUnavailable, input: Pick<FetchI
     case "InvalidJobSettings":
       return `The job settings cannot be used: ${error.reason}`
     case "InvalidContentWorkers":
-      return `--content-workers cannot be used: ${error.reason}`
+      return `${
+        describeSource(reads.contentWorkers.names, reads.contentWorkers.source)
+      } cannot be used: ${error.reason}`
     case "InvalidMaxBodyMiB":
     // The Fetcher's own refusal of the same setting, which the Engine reads as MiB first.
     case "InvalidMaxBodyBytes":
-      return `--max-body-mib cannot be used: ${error.reason}`
+      return `${describeSource(reads.maxBodyMiB.names, reads.maxBodyMiB.source)} cannot be used: ${error.reason}`
     case "StorageUnavailable":
       // Its path is the state directory or its database; its reason says
       // which failed, SQLite itself included.
@@ -215,15 +240,21 @@ export const startProblem = (error: Engine.EngineUnavailable, input: Pick<FetchI
     // Both come from the proxy's URL: its form, or the country its user name names.
     case "InvalidProxySource":
     case "CountryUnavailable":
-      return `XRIO_PROXY cannot be used: ${error.reason}`
+      return proxyProblem(reads.proxy, error.reason)
     default:
       return error satisfies never
   }
 }
 
-const run = Effect.fn("xrio.fetch")(function*(input: FetchInput) {
-  const requestId = randomUUID()
+const run = Effect.fn("xrio.fetch")(function*(input: FetchInput, reads: Reads, requestId: string) {
+  const settings = valuesOf(reads)
   const refuse = (error: XrioError) => failWith(error, requestId, input.json)
+  if (Option.isNone(settings.browser)) {
+    return yield* refuse(
+      new InvalidRequest({ message: "Name the browser to run: --browser, XRIO_BROWSER_PATH or browser in xrio.yaml" })
+    )
+  }
+  const browser = settings.browser.value
   if (input.noReferer && Option.isSome(input.referer)) {
     return yield* refuse(new InvalidRequest({ message: "Give --referer or --no-referer, not both" }))
   }
@@ -283,19 +314,13 @@ const run = Effect.fn("xrio.fetch")(function*(input: FetchInput) {
   if (moreFormats.length > 0 && !input.json) {
     return yield* refuse(new InvalidRequest({ message: "Several Formats are written only as JSON: add --json" }))
   }
-  const source = yield* proxySource.pipe(
-    Effect.catch((problem) => failToStart(problem.message, requestId, input.json, engineUnavailable))
-  )
+  const source = proxySourceOf(settings)
 
   // What can be refused without the browser is refused before it starts:
   // for several URLs, what their pages share, since a URL the Guard refuses
   // fails its own page alone.
-  const guard = yield* Guard.make({ allow: input.allow }).pipe(
-    Effect.catch((error) =>
-      refuse(
-        new InvalidRequest({ message: `--allow ${error.entry} is not a host name, an IP address or a CIDR range` })
-      )
-    )
+  const guard = yield* Guard.make({ allow: settings.allow }).pipe(
+    Effect.catch((error) => refuse(new InvalidRequest({ message: allowProblem(error.entry, reads) })))
   )
   yield* (request instanceof FetchUrlsRequest
     ? Fetcher.checkPageOptions(request)
@@ -304,14 +329,14 @@ const run = Effect.fn("xrio.fetch")(function*(input: FetchInput) {
   yield* SessionPool.routeFor(Option.getOrUndefined(source), "check", request.country).pipe(
     Effect.catchTags({
       CountryUnavailable: (error) => refuse(Fetcher.countryRefused(error)),
-      InvalidProxySource: (error) => failToStart(startProblem(error, input), requestId, input.json, engineUnavailable)
+      InvalidProxySource: (error) => failToStart(startProblem(error, reads), requestId, input.json, engineUnavailable)
     })
   )
   yield* SessionPool.checkOs(request.persona?.os).pipe(
     Effect.catchTag("OsUnavailable", (error) => refuse(Fetcher.osRefused(error)))
   )
   // Built once, so that the check reads the environment the browser starts with.
-  const options = engineOptions(input, source)
+  const options = engineOptions(settings, browser)
   yield* SessionPool.checkHeaded(request.mode === "headed", options.browser.environment).pipe(
     Effect.catchTag("HeadedUnavailable", (error) => refuse(Fetcher.headedRefused(error)))
   )
@@ -366,7 +391,7 @@ const run = Effect.fn("xrio.fetch")(function*(input: FetchInput) {
         })
       }
       if (isXrioError(error)) return refuse(error)
-      return failToStart(startProblem(error, input), requestId, input.json, engineUnavailable)
+      return failToStart(startProblem(error, reads), requestId, input.json, engineUnavailable)
     })
   )
 })
@@ -375,11 +400,16 @@ const run = Effect.fn("xrio.fetch")(function*(input: FetchInput) {
  * `xrio fetch <url>...`: fetches one page and writes its content to standard
  * output, or up to 10 pages side by side and writes each one's result or
  * error as JSON, sending what it records to the collector the settings name.
+ * A setting that cannot be used is refused as an invalid request, before
+ * anything else.
  */
-export const fetchCommand = Command.make(
-  "fetch",
-  fetchFlags,
-  (input) => run(input).pipe(Effect.provide(telemetry(input)))
-).pipe(
-  Command.withDescription("Fetch one page, or up to 10, and write their content to standard output")
-)
+export const fetchCommand = Command.make("fetch", fetchFlags, (input) =>
+  Effect.gen(function*() {
+    const requestId = randomUUID()
+    const { reads } = yield* readSettings(input.config, input.settings).pipe(
+      Effect.catch((problem) => failWith(new InvalidRequest({ message: problem.message }), requestId, input.json))
+    )
+    return yield* run(input, reads, requestId).pipe(Effect.provide(telemetry(valuesOf(reads))))
+  })).pipe(
+    Command.withDescription("Fetch one page, or up to 10, and write their content to standard output")
+  )

@@ -13,12 +13,14 @@
     "@xrio/contract": "workspace:*",
     "@xrio/driver": "workspace:*",
     "@xrio/engine": "workspace:*",
-    "effect": "catalog:"
+    "effect": "catalog:",
+    "yaml": "catalog:"
   },
   "devDependencies": {
     "@effect/vitest": "catalog:",
     "@types/node": "catalog:",
     "@xrio/content": "workspace:*",
+    "ajv": "catalog:",
     "vitest": "catalog:"
   }
 }

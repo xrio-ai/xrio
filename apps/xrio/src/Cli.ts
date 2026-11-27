@@ -2,6 +2,7 @@
 import { Console, Effect, Logger, Option, References, Schema, Stdio } from "effect"
 import { type CliError, Command } from "effect/cli"
 import { createRequire } from "node:module"
+import { configCommand } from "./ConfigCommand.ts"
 import { Exit, usageError } from "./ExitCode.ts"
 import { fetchCommand } from "./FetchCommand.ts"
 
@@ -14,7 +15,7 @@ const version = Schema.decodeUnknownOption(Schema.Struct({ version: Schema.Strin
 /** The `xrio` command and its subcommands. */
 const xrio = Command.make("xrio").pipe(
   Command.withDescription("Xrio: fetch pages through a coherent, current browser"),
-  Command.withSubcommands([fetchCommand])
+  Command.withSubcommands([fetchCommand, configCommand])
 )
 
 // Flags whose answer is the output asked for, which goes to standard output.

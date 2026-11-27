@@ -1,0 +1,119 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import { defaultCacheRetentionMs } from "@xrio/contract"
+import { Cache, Engine } from "@xrio/engine"
+import { Effect, Option, Redacted, Struct } from "effect"
+import { Command } from "effect/cli"
+import { configFlag, keyText } from "./ConfigFile.ts"
+import { Exit, usageError } from "./ExitCode.ts"
+import { printableLine, warn, writeOutput } from "./Output.ts"
+import {
+  fileJsonSchema,
+  type Read,
+  readSettings,
+  type Settings,
+  settingsFlags,
+  sourceName,
+  untrustedFileLimits,
+  valuesOf
+} from "./Settings.ts"
+
+/**
+ * A setting's value in words: as it is for text, a list's entries joined,
+ * and anything else as JSON. A secret, and anything redacted, is never
+ * shown: only whether it is set.
+ */
+const shown = (value: unknown): string => {
+  if (Redacted.isRedacted(value)) return "(set, not shown)"
+  if (Option.isOption(value)) return Option.match(value, { onNone: () => "(unset)", onSome: shown })
+  if (typeof value === "string") return value
+  if (Array.isArray(value)) return value.length === 0 ? "(none)" : value.map(shown).join(", ")
+  if (typeof value === "object" && value !== null && Object.keys(value).length === 0) return "(none)"
+  return JSON.stringify(value)
+}
+
+/** A read setting's value in words, a secret's never shown whatever its type. */
+const valueOf = (read: Read<unknown>): string =>
+  read.names.secret && !(Option.isOption(read.value) && Option.isNone(read.value))
+    ? "(set, not shown)"
+    : shown(read.value)
+
+/**
+ * What is in effect, where the Engine makes it of the settings rather than
+ * taking one as it is: how long a cached result is kept, at least the
+ * maximum age, 7 days unless given; and how many Content workers run, the
+ * Engine's own number for this machine unless given.
+ */
+const inEffect = (settings: Settings): Partial<Record<keyof Settings, string>> => {
+  const keptForMs = Cache.retentionOf(
+    Option.getOrElse(settings.keepCachedForMs, () => defaultCacheRetentionMs),
+    settings.maxAge * 1_000
+  )
+  const workers = Engine.contentWorkersFor(Option.getOrUndefined(settings.contentWorkers), Engine.thisMachine()).size
+  return { keepCachedForMs: `${keptForMs}`, contentWorkers: `${workers}` }
+}
+
+/** A read setting's value in words, and what is in effect beside it when that is another (`inEffect`). */
+const shownWith = (read: Read<unknown>, effective: string | undefined): string => {
+  const value = valueOf(read)
+  return effective === undefined || effective === value ? value : `${value} (in effect: ${effective})`
+}
+
+/**
+ * `xrio config show`: the settings in effect for the flags given, the
+ * environment and the config file, each with its key in `xrio.yaml`, where
+ * it came from, and its value; a secret's only as set or unset. Values come
+ * from the command line, the environment and the file, so each one's control
+ * characters are escaped, as `xrio` writes any such text. What the Engine
+ * makes of a setting is shown beside it where it differs (`inEffect`). A
+ * setting that cannot be used ends it with code 2, as for `xrio fetch`.
+ */
+const show = Command.make("show", { config: configFlag, settings: settingsFlags }, (input) =>
+  Effect.gen(function*() {
+    const { file, reads } = yield* readSettings(input.config, input.settings).pipe(
+      Effect.catch((problem) => Effect.andThen(warn(problem.message), Effect.fail(new Exit({ code: usageError }))))
+    )
+    const effective = inEffect(valuesOf(reads))
+    const rows: ReadonlyArray<readonly [string, string, string]> = Struct.keys(reads).map((name) => {
+      const read: Read<unknown> = reads[name]
+      return [
+        keyText(read.names.key),
+        sourceName(read.names, read.source),
+        // On one line: a line break or a tab in a value would make a row of its own, or move the columns.
+        printableLine(shownWith(read, effective[name]))
+      ]
+    })
+    const keyWidth = Math.max(...rows.map(([key]) => key.length))
+    const sourceWidth = Math.max(...rows.map(([, source]) => source.length))
+    yield* writeOutput(
+      [
+        `Config file: ${
+          Option.match(file, {
+            onNone: () => "none",
+            onSome: ({ foundInWorkingDirectory, path }) =>
+              `${printableLine(path)}${
+                foundInWorkingDirectory
+                  ? `, found in the working directory: ${untrustedFileLimits}`
+                  : ""
+              }`
+          })
+        }`,
+        ...rows.map(([key, source, value]) => `${key.padEnd(keyWidth)}  ${source.padEnd(sourceWidth)}  ${value}`)
+      ].join("\n")
+    )
+  })).pipe(
+    Command.withDescription(
+      "Show the settings in effect, with the flags given: each one's key in xrio.yaml, where it came from, its flag, "
+        + "its variable, the file or the default, and its value; a secret only as set or not"
+    )
+  )
+
+/** `xrio config schema`: the JSON Schema of `xrio.yaml`, for an editor to check the file with. */
+const schema = Command.make("schema", {}, () => writeOutput(JSON.stringify(fileJsonSchema(), null, 2))).pipe(
+  Command.withDescription("Write the JSON Schema of xrio.yaml, the config file, to standard output")
+)
+
+/** `xrio config`: what the settings are, and what the config file may hold. */
+export const configCommand = Command.make("config").pipe(
+  Command.withDescription("Show the settings in effect, or the JSON Schema of the config file, xrio.yaml"),
+  Command.withSubcommands([show, schema])
+)

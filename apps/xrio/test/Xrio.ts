@@ -5,6 +5,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices"
 import { Clock, ConfigProvider, Console, Effect, FileSystem, Layer, PlatformError, Runtime, Sink, Stdio } from "effect"
 import { format } from "node:util"
 import { runWith } from "../src/Cli.ts"
+import { Place, type Whereabouts } from "../src/ConfigFile.ts"
 
 /** What `xrio` wrote, and the code it would have exited with. */
 interface Ran {
@@ -17,15 +18,21 @@ interface Ran {
 interface XrioOptions {
   /**
    * Variables over this process's environment, `undefined` to leave one out.
-   * `XRIO_PROXY` is always left out unless given here, so that a developer's
-   * own proxy does not change what tests do, `XRIO_MAX_AGE` and
-   * `XRIO_CONTENT_WORKERS` likewise,
-   * `XRIO_OTLP_ENDPOINT` so that no test sends to a developer's collector, and
+   * Every `XRIO_*` variable of this process's is left out unless given here,
+   * so that a developer's own settings, such as a proxy or a collector, do not
+   * change what tests do or send, but `XRIO_BROWSER_PATH` and
+   * `XRIO_LOCATION_DATABASE`, which name what is installed; and
    * `XRIO_STATE_DIRECTORY` is a new directory of the run's own, removed after
    * it, so that no test reads or writes a developer's state, such as its
-   * Playbooks, cached pages or jobs.
+   * Playbooks, cached pages or jobs. `XRIO_CONFIG` names an empty config file
+   * of the run's own, so that no test reads a developer's `xrio.yaml`.
    */
   readonly env?: Readonly<Record<string, string | undefined>>
+  /**
+   * Where `xrio` runs, as it looks for `xrio.yaml`: the folder, the system and
+   * the home folder; this process's own if left out.
+   */
+  readonly place?: Whereabouts
   /** Whether writing to standard output fails, as on a full disk. */
   readonly failingStdout?: boolean
   /** Whether writing to standard error fails, as when it is closed. */
@@ -70,18 +77,19 @@ export const xrio = (args: ReadonlyArray<string>, options: XrioOptions = {}) =>
         return Reflect.get(target, key, receiver)
       }
     })
+    const { stateDirectory, configFile } = yield* Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const file = `${yield* fileSystem.makeTempDirectoryScoped()}/xrio.yaml`
+      yield* fileSystem.writeFileString(file, "")
+      return { stateDirectory: yield* fileSystem.makeTempDirectoryScoped(), configFile: file }
+    }).pipe(Effect.provide(NodeServices.layer))
+    const installed = new Set(["XRIO_BROWSER_PATH", "XRIO_LOCATION_DATABASE"])
     const variables: Readonly<Record<string, string | undefined>> = {
-      ...process.env,
-      XRIO_PROXY: undefined,
-      XRIO_MAX_AGE: undefined,
-      XRIO_CONTENT_WORKERS: undefined,
-      XRIO_OTLP_ENDPOINT: undefined,
-      XRIO_PRICE_PER_GIGABYTE: undefined,
-      XRIO_PRICE_PER_BROWSER_HOUR: undefined,
-      XRIO_STATE_DIRECTORY: yield* FileSystem.FileSystem.pipe(
-        Effect.flatMap((fileSystem) => fileSystem.makeTempDirectoryScoped()),
-        Effect.provide(NodeServices.layer)
+      ...Object.fromEntries(
+        Object.entries(process.env).filter(([name]) => !name.startsWith("XRIO_") || installed.has(name))
       ),
+      XRIO_STATE_DIRECTORY: stateDirectory,
+      XRIO_CONFIG: configFile,
       ...options.env
     }
     const env = Object.fromEntries(
@@ -92,6 +100,7 @@ export const xrio = (args: ReadonlyArray<string>, options: XrioOptions = {}) =>
         Effect.provide(Layer.merge(NodeServices.layer, stdio)),
         Effect.provideService(Console.Console, console),
         Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromEnv({ env })),
+        options.place === undefined ? (effect) => effect : Effect.provideService(Place, options.place),
         Effect.provideService(Clock.Clock, Clock.Clock.defaultValue())
       )
     )

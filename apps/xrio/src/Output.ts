@@ -84,17 +84,30 @@ export const writePages = Effect.fn("Output.writePages")(function*(response: Fet
   return failed === undefined ? undefined : yield* new Exit({ code: exitCodes[failed.error.type] })
 })
 
+/** Writes `text` as a line to standard output, as `writeLine` does. */
+export const writeOutput = (text: string) => writeLine("stdout", text)
+
+/** `text` with each character `characters` finds written as its JavaScript escape, such as `\u001b`. */
+const escaped = (text: string, characters: RegExp) =>
+  text.replaceAll(characters, (character) => `\\u${(character.codePointAt(0) ?? 0).toString(16).padStart(4, "0")}`)
+
 /**
  * `text` with each control character but the line break and the tab written
  * as its JavaScript escape, such as `\u001b`, so that the terminal shows it
  * rather than acts on it.
  */
-const printable = (text: string) =>
-  text.replaceAll(
-    // oxlint-disable-next-line no-control-regex -- the control characters are what it finds.
-    /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/gu,
-    (character) => `\\u${(character.codePointAt(0) ?? 0).toString(16).padStart(4, "0")}`
-  )
+// oxlint-disable-next-line no-control-regex -- the control characters are what it finds.
+const printable = (text: string) => escaped(text, /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/gu)
+
+/**
+ * `text` as one line: each control character, the line break and the tab
+ * included, and Unicode's line and paragraph separators, written as its
+ * JavaScript escape, so that text from outside, such as a file's key or
+ * path, can neither act on the terminal nor make a line of its own in
+ * `xrio`'s message.
+ */
+// oxlint-disable-next-line no-control-regex -- the control characters are what it finds.
+export const printableLine = (text: string) => escaped(text, /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/gu)
 
 /**
  * Writes an error and ends with `code`: with `--json` as the error body every

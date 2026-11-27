@@ -1,211 +1,1084 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { HttpUrl } from "@xrio/contract"
+import { HttpUrl, ResolvedMode } from "@xrio/contract"
 import { Browser } from "@xrio/driver"
-import { Cost, Engine, Relay, type SessionPool, Telemetry } from "@xrio/engine"
-import { Config, Effect, type Layer, Option, Redacted, Schema } from "effect"
+import {
+  BrowserHealth,
+  Cache,
+  Cost,
+  Engine,
+  ExitIp,
+  Fetcher,
+  Guard,
+  Playbook,
+  Politeness,
+  Relay,
+  SessionPool,
+  Site,
+  Telemetry
+} from "@xrio/engine"
+import { Config, Effect, type JsonSchema, type Layer, Option, Predicate, Redacted, Schema, Struct } from "effect"
 import { type Command, Flag } from "effect/cli"
-import { homedir } from "node:os"
-import { isAbsolute, join } from "node:path"
+import { ConfigFile, type Key, keyText, load, Place, SettingProblem } from "./ConfigFile.ts"
+import { defaultLocationDatabase, defaultStateDirectory } from "./Folders.ts"
+import { printableLine } from "./Output.ts"
 
 /**
- * A per-user folder of the kind each system gives applications: on macOS,
- * `where.macOS` in `~/Library`; on Linux, and on any other system until it has
- * its own, the directory the XDG Base Directory Specification's variable
- * `where.variable` names, or `where.fallback` in the home folder when it is
- * unset, empty or relative, which the specification says to ignore.
+ * Where a setting's value came from, in the order `xrio` looks: its flag, its
+ * environment variable, the config file, or else its default. A request's
+ * own options, such as a Fetch's `maxAgeMs`, are the Engine's to weigh, and
+ * win over all of these.
  */
-const userFolder = (
-  platform: NodeJS.Platform,
-  where: { readonly macOS: string; readonly variable: string; readonly fallback: string }
-): Config.Config<string> =>
-  platform === "darwin"
-    ? Config.succeed(join(homedir(), "Library", where.macOS))
-    : Config.option(Config.String(where.variable)).pipe(
-      Config.map((value) => Option.getOrElse(Option.filter(value, isAbsolute), () => join(homedir(), where.fallback)))
+export type Source =
+  | { readonly _tag: "Flag" }
+  | { readonly _tag: "Variable" }
+  | { readonly _tag: "File"; readonly path: string }
+  | { readonly _tag: "Default" }
+
+/** Where `xrio` looks for one setting. */
+export interface SettingNames {
+  /** Its key in `xrio.yaml`. */
+  readonly key: Key
+  /** Its flag, without its dashes, if it has one. */
+  readonly flag?: string
+  /** Its environment variable, if it has one. */
+  readonly variable?: string
+  /**
+   * Whether its value is a secret: one is never shown or logged, and is never
+   * written in the file, which names the variable that holds it instead.
+   */
+  readonly secret: boolean
+  /** Which of the four kinds a file found in the working directory may not set the setting is of, if any. */
+  readonly kind: Kind
+}
+
+/**
+ * The kinds of setting that a file found by itself in the working directory
+ * may not set, since someone else may have written it, as in a cloned
+ * repository: one that names a program to run; one that names a place data
+ * is sent; one that names where state lives or how long it is kept, or a
+ * file the Engine reads as its own, so that such a file can neither move nor
+ * discard what the user's Engine keeps; and one that relaxes a refusal or a
+ * bound, a limit loosened included, whatever value it holds, as one that
+ * can send a Site more requests than the user chose, or raise a bound the
+ * user's own file lowered, since a file found there is read in its place.
+ * `none` is a setting of none of them: one that changes only a price.
+ */
+export type Kind = "program" | "destination" | "state" | "relaxes" | "none"
+
+/** A kind of setting in words, for the refusal of one set where it may not be. */
+const kindWords: { readonly [K in Exclude<Kind, "none">]: string } = {
+  program: "names a program to run",
+  destination: "names a place data is sent",
+  state: "names where state lives or how long it is kept, or a file the Engine reads as its own",
+  relaxes: "relaxes a refusal or a bound"
+}
+
+/**
+ * Where a setting of a kind a file found in the working directory may not
+ * set may be set instead: its flag, its variable, or the user's own file,
+ * joined with "or" before the last. The caller adds the same file named with
+ * `--config` or `XRIO_CONFIG`.
+ */
+const whereInstead = (names: SettingNames) => {
+  const places = [
+    ...(names.flag === undefined ? [] : [`--${names.flag}`]),
+    ...(names.variable === undefined ? [] : [names.variable]),
+    "the user's own file"
+  ]
+  return `${places.slice(0, -1).join(", ")}${places.length > 1 ? " or " : ""}${places.at(-1)}`
+}
+
+/**
+ * What a file found by itself in the working directory may not set, in
+ * words, as `xrio config show` says it of such a file (`Kind`).
+ */
+export const untrustedFileLimits = `it may set no key that ${Object.values(kindWords).join("; or that ")}`
+
+/** A setting's value as `xrio` read it, and where it came from. */
+export interface Read<A> {
+  readonly names: SettingNames
+  readonly value: A
+  readonly source: Source
+}
+
+/** Where a setting was read from, in a word: its flag, such as `--max-age`, its variable, `file` or `default`. */
+export const sourceName = (names: SettingNames, source: Source): string => {
+  switch (source._tag) {
+    case "Flag":
+      return `--${names.flag}`
+    case "Variable":
+      return names.variable ?? "its variable"
+    case "File":
+      return "file"
+    case "Default":
+      return "default"
+    default:
+      return source satisfies never
+  }
+}
+
+/** Where a setting was read from, in words: such as `--max-age`, or `siteLimits.maxInFlight in /etc/xrio.yaml`. */
+export const describeSource = (names: SettingNames, source: Source): string => {
+  switch (source._tag) {
+    case "File":
+      return `${keyText(names.key)} in ${printableLine(source.path)}`
+    case "Default":
+      return "the default"
+    default:
+      return sourceName(names, source)
+  }
+}
+
+/** Why the proxy, `read`, cannot be used, naming where it came from and never its URL. */
+export const proxyProblem = (read: { readonly names: SettingNames; readonly source: Source }, reason: string) =>
+  `${describeSource(read.names, read.source)} cannot be used: ${reason}`
+
+/** A setting as `xrio.yaml` holds it: where `xrio` looks for it, what its value must be, and what it is for. */
+interface Described {
+  readonly names: SettingNames
+  readonly schema: Schema.Top
+  readonly description: string
+  /**
+   * What the JSON Schema of `xrio.yaml` adds to the one made from `schema`,
+   * for a check the schema has no JSON Schema of, as a URL's.
+   */
+  readonly jsonSchema?: JsonSchema.JsonSchema
+}
+
+/** A setting with a flag, whose value, once parsed, says how to read the setting. */
+interface Flagged<A> extends Described {
+  readonly flag: Flag.Flag<Effect.Effect<Read<A>, SettingProblem, ConfigFile>>
+}
+
+/** A setting with no flag, read from its variable or the file alone. */
+interface Unflagged<A> extends Described {
+  readonly read: Effect.Effect<Read<A>, SettingProblem, ConfigFile>
+}
+
+/** A setting's value fails a check of the Engine's beyond its schema, and why. */
+class CheckFailed extends Schema.TaggedError<CheckFailed>()("CheckFailed", { reason: Schema.String }) {}
+
+/**
+ * A check of a setting's value beyond its schema, such as the Guard's of a
+ * private destination, which fails with why the value cannot be used.
+ */
+type Check<A> = (value: A) => Effect.Effect<void, CheckFailed>
+
+/** How a setting's variable writes its value, when not as the schema reads text: a list's, for one. */
+type FromText = (text: string) => unknown
+
+/**
+ * How to read one setting's value wherever it is written: where `xrio`
+ * looks, what the value must be, any check of the Engine's beyond that, and
+ * how its variable writes it, when not as `schema` reads text.
+ */
+interface Reading<A> {
+  readonly names: SettingNames
+  readonly schema: Schema.Codec<A, unknown>
+  readonly check?: Check<A>
+  readonly fromText?: FromText
+  /**
+   * Why a value already parsed, as the file or a repeated flag gives it,
+   * cannot be used, before `schema` reads it, for a setting whose schema's
+   * refusal would name part of it in the issue's path, as a map's key: none
+   * when it can.
+   */
+  readonly precheck?: (value: unknown) => string | undefined
+}
+
+/**
+ * A value as one source gives it: text, as a flag or a variable writes it,
+ * or a value already parsed, as the file or a repeated flag gives it.
+ */
+type Written =
+  | { readonly _tag: "Text"; readonly source: Source; readonly text: string }
+  | { readonly _tag: "Parsed"; readonly source: Source; readonly value: unknown }
+
+/**
+ * `written`, a value given for a setting, checked by its precheck, if any,
+ * then by its schema, as text if it is text, and then by its check, if any.
+ * A refusal names where the value came from and quotes none of it: a
+ * precheck runs first for a setting whose schema's refusal would name part
+ * of the value in its path, as a map's key; a schema's refusal otherwise
+ * names no value, since Effect adds the value to an issue's message only
+ * when asked; and a check names what it refuses by its place.
+ */
+const checked = <A>(
+  reading: Reading<A>,
+  written: Written
+): Effect.Effect<{ readonly value: A; readonly source: Source }, SettingProblem> => {
+  const { check, fromText, names, precheck, schema } = reading
+  const refuse = (why: string) =>
+    new SettingProblem({ message: `${describeSource(names, written.source)} cannot be used: ${why}` })
+  const problem = written._tag === "Parsed" ? precheck?.(written.value) : undefined
+  if (problem !== undefined) return Effect.fail(refuse(problem))
+  const decoded = written._tag === "Parsed"
+    ? Schema.decodeUnknownEffect(schema)(written.value)
+    : fromText === undefined
+    ? Schema.decodeUnknownEffect(Schema.toCodecStringTree(schema))(written.text)
+    : Schema.decodeUnknownEffect(schema)(fromText(written.text))
+  return decoded.pipe(
+    Effect.mapError((error) => refuse(error.message)),
+    Effect.tap((found) =>
+      check === undefined ? Effect.void : Effect.mapError(check(found), (error) => refuse(error.reason))
+    ),
+    Effect.map((found) => ({ value: found, source: written.source }))
+  )
+}
+
+/**
+ * The value the config file, if any, holds for a setting, as it is written
+ * there; refused when the file was found in the working directory and the
+ * setting is of a kind such a file may not set (`Kind`), and when the file
+ * gives it no value.
+ */
+const fromFile = (names: SettingNames) =>
+  Effect.gen(function*() {
+    const file = yield* ConfigFile
+    if (Option.isNone(file)) return Option.none()
+    const { foundInWorkingDirectory, lookup, path } = file.value
+    const value = lookup(names.key)
+    if (Option.isNone(value)) return Option.none()
+    const source = { _tag: "File", path } as const
+    if (foundInWorkingDirectory && names.kind !== "none") {
+      return yield* new SettingProblem({
+        message: `${describeSource(names, source)} cannot be set there: a file found in the working directory, `
+          + `which someone else may have written, may not set a key that ${kindWords[names.kind]}. `
+          + `Remove it from this file and set it with ${whereInstead(names)}, or name this file with --config or `
+          + "XRIO_CONFIG"
+      })
+    }
+    if (value.value === null) {
+      return yield* new SettingProblem({ message: `${describeSource(names, source)} cannot be used: it has no value` })
+    }
+    return Option.some({ _tag: "Parsed", value: value.value, source } as const)
+  })
+
+/** The text a setting's variable, if it has one, holds; none when it is unset or empty. */
+const fromVariable = (names: SettingNames) =>
+  Effect.gen(function*() {
+    const variable = names.variable
+    if (variable === undefined) return Option.none()
+    const text = yield* Config.option(Config.String(variable)).pipe(
+      Effect.mapError((error) => new SettingProblem({ message: `${variable} cannot be read: ${error.message}` }))
     )
+    return Option.map(text, (found): Written => ({ _tag: "Text", text: found, source: { _tag: "Variable" } }))
+  })
 
 /**
- * Where the location database is by default, in the system's folder for an
- * application's caches, where packages/engine/tools/fetch-location-database.sh
- * saves DB-IP Lite City: `xrio/dbip-city-lite.mmdb` in `~/Library/Caches` on
- * macOS; on Linux, and on any other system until it has its own, in
- * `XDG_CACHE_HOME`, or in `~/.cache` when that is unset, empty or relative.
+ * The value given for a setting, and where: its flag's, `fromFlag`, if the
+ * flag was given; or else its variable's, which empty is unset; or else the
+ * file's; or none. Each is checked (`checked`), whether or not one before it
+ * wins, so that a value that cannot be used is refused wherever it is
+ * written.
  */
-export const defaultLocationDatabase = (platform: NodeJS.Platform): Config.Config<string> =>
-  userFolder(platform, { macOS: "Caches", variable: "XDG_CACHE_HOME", fallback: ".cache" }).pipe(
-    Config.map((cache) => join(cache, "xrio", "dbip-city-lite.mmdb"))
+const given = <A>(
+  reading: Reading<A>,
+  fromFlag: Option.Option<Written>
+): Effect.Effect<Option.Option<{ readonly value: A; readonly source: Source }>, SettingProblem, ConfigFile> =>
+  Effect.gen(function*() {
+    const each = (written: Option.Option<Written>) =>
+      Effect.transposeOption(Option.map(written, (found) => checked(reading, found)))
+    const flag = yield* each(fromFlag)
+    const variable = yield* each(yield* fromVariable(reading.names))
+    const file = yield* each(yield* fromFile(reading.names))
+    return Option.orElse(flag, () => Option.orElse(variable, () => file))
+  })
+
+/** How to define a setting with a flag. */
+interface FlaggedDefinition<A> {
+  readonly key: Key
+  readonly flag: string
+  readonly variable: string
+  /** Which of the kinds a file found in the working directory may not set it is of (`Kind`). */
+  readonly kind: Kind
+  /**
+   * What the flag's help calls its value, such as `integer`. The command line
+   * parses every flag as text, which `schema` then reads, as a variable's, so
+   * that a refusal is `xrio`'s own, with `--json` an error body, and never
+   * quotes the value, as a URL with its password.
+   */
+  readonly metavar: "integer" | "number" | "string"
+  /** What the setting's values must be, as the file holds them; text is read as `Schema.toCodecStringTree` reads it. */
+  readonly schema: Schema.Codec<A, unknown>
+  /** What the setting is for, without the variable or the key, which every flag's description adds. */
+  readonly description: string
+  readonly jsonSchema?: JsonSchema.JsonSchema
+}
+
+/**
+ * A setting with a flag, as `definition` says, whose value is `value` of
+ * what its flag, its variable or the file gives, or else `fallback`.
+ */
+const flagged = <A, B>(
+  definition: FlaggedDefinition<A>,
+  value: (found: A) => B,
+  fallback: Effect.Effect<B, SettingProblem>
+): Flagged<B> => {
+  const names: SettingNames = {
+    key: definition.key,
+    flag: definition.flag,
+    variable: definition.variable,
+    secret: false,
+    kind: definition.kind
+  }
+  const reading: Reading<A> = { names, schema: definition.schema }
+  const read = (flag: Option.Option<string>) =>
+    given(reading, Option.map(flag, (text): Written => ({ _tag: "Text", text, source: { _tag: "Flag" } }))).pipe(
+      Effect.flatMap(Option.match({
+        onNone: () => Effect.map(fallback, (found): Read<B> => ({ names, value: found, source: { _tag: "Default" } })),
+        onSome: (found) => Effect.succeed<Read<B>>({ names, value: value(found.value), source: found.source })
+      }))
+    )
+  return {
+    names,
+    schema: definition.schema,
+    description: definition.description,
+    ...(definition.jsonSchema === undefined ? {} : { jsonSchema: definition.jsonSchema }),
+    flag: Flag.String(definition.flag).pipe(
+      Flag.withMetavar(definition.metavar),
+      Flag.optional,
+      Flag.withDescription(
+        `${definition.description} (or ${definition.variable}, or ${keyText(definition.key)} in xrio.yaml)`
+      ),
+      Flag.map(read)
+    )
+  }
+}
+
+/** A setting with a flag that the Engine, or nothing, gives a value to when no flag, variable or file does. */
+const optional = <A>(definition: FlaggedDefinition<A>): Flagged<Option.Option<A>> =>
+  flagged(definition, Option.some, Effect.succeed(Option.none()))
+
+/** A setting with a flag and a default `xrio` gives it. */
+const withDefault = <A>(
+  definition: FlaggedDefinition<A>,
+  fallback: Effect.Effect<A, SettingProblem>
+): Flagged<A> => flagged(definition, (found) => found, fallback)
+
+/** A default of the Engine's, `value`, as `schema` gives it. */
+const engineDefault = <A>(schema: Schema.Codec<A, unknown>, value: unknown, what: string) =>
+  Schema.decodeUnknownEffect(schema)(value).pipe(
+    Effect.mapError((error) =>
+      new SettingProblem({ message: `The Engine's default ${what} cannot be read: ${error.message}` })
+    )
   )
 
 /**
- * Where the Engine keeps its state by default, in the system's folder for an
- * application's data: `xrio` in `~/Library/Application Support` on macOS; on
- * Linux, and on any other system until it has its own, such as Windows, in
- * `XDG_DATA_HOME`, or in `~/.local/share` when that is unset, empty or
- * relative.
+ * The defaults the Engine's schema of a group of settings gives each of
+ * them, as it decodes the group with none given. Every field of the groups
+ * read here has a default, so the group decodes from nothing.
  */
-export const defaultStateDirectory = (platform: NodeJS.Platform): Config.Config<string> =>
-  userFolder(platform, { macOS: "Application Support", variable: "XDG_DATA_HOME", fallback: join(".local", "share") })
-    .pipe(Config.map((data) => join(data, "xrio")))
+const defaultsOf = <A>(group: Schema.Codec<A, unknown>, what: string) => engineDefault(group, {}, what)
+
+/**
+ * A default that `xrio` reads from the environment with `config`, given the
+ * system and the home folder it runs with (`Place`), such as one of the
+ * system's folders.
+ */
+const fromConfig = (config: (platform: NodeJS.Platform, home: string) => Config.Config<string>, what: string) =>
+  Effect.gen(function*() {
+    const { home, platform } = yield* Place
+    return yield* config(platform, home)
+  }).pipe(
+    Effect.mapError((error) => new SettingProblem({ message: `The default ${what} cannot be found: ${error.message}` }))
+  )
+
+// What a URL setting's JSON Schema checks: its scheme, and no user name or
+// password before its host. The schema checks the rest as the file is read.
+// The slashes are as the URL Standard reads them, which takes `https:host`
+// as `https://host`. A port out of range and the like are left to the read.
+// A control character, with which a URL reads as another than its text, and
+// space at either end, which the read refuses, are refused by both.
+const noControlOrEdgeSpace = "(?![\\s\\S]*[\\u0000-\\u001f\\u007f])(?![\\s\\S]*\\s$)"
+const httpUrlPattern = `^${noControlOrEdgeSpace}[Hh][Tt][Tt][Pp][Ss]?:[/\\\\]*(:?@)?[^/\\\\?#@]+([/\\\\?#]|$)`
+const httpsUrlPattern = `^${noControlOrEdgeSpace}[Hh][Tt][Tt][Pp][Ss]:[/\\\\]*(:?@)?[^/\\\\?#@]+([/\\\\?#]|$)`
+
+/**
+ * A URL with no control character, which the URL Standard would drop, trim
+ * or encode, so that the URL is read as another than its text.
+ */
+const noControlCharacter = Schema.makeFilter((text: string) =>
+  // oxlint-disable-next-line no-control-regex -- the control characters are what it finds.
+  /[\u0000-\u001f\u007f]/u.test(text) ? "Expected a URL without a control character" : undefined
+)
+
+/**
+ * A path to a file or a directory: an empty one names none, and one with a
+ * NUL can name none, since no system takes one in a path. The pattern is the
+ * JSON Schema's too.
+ */
+const Path = Schema.String.check(
+  Schema.isMinLength(1),
+  // oxlint-disable-next-line no-control-regex -- the NUL is what it finds.
+  Schema.isPattern(/^[^\u0000]+$/u, { message: "Expected a path without a NUL character" })
+)
 
 /** A maximum age, in whole seconds, as many as milliseconds can count exactly. */
 const MaxAgeSeconds = Schema.Int.check(
   Schema.isBetween({ minimum: 0, maximum: Math.floor(Number.MAX_SAFE_INTEGER / 1_000) })
 )
 
+const browserLimit = <K extends keyof typeof BrowserHealth.BrowserLimits.fields>(name: K) =>
+  Effect.map(defaultsOf(BrowserHealth.BrowserLimits, "browser limits"), (limits) => limits[name])
+const siteLimit = <K extends keyof typeof Politeness.SiteLimits.fields>(name: K) =>
+  Effect.map(defaultsOf(Politeness.SiteLimits, "Site limits"), (limits) => limits[name])
+const jobSetting = <K extends keyof typeof Engine.JobSettings.fields>(name: K) =>
+  Effect.map(defaultsOf(Engine.JobSettings, "job settings"), (settings) => settings[name])
+const playbookSetting = <K extends keyof typeof Playbook.PlaybookSettings.fields>(name: K) =>
+  Effect.map(defaultsOf(Playbook.PlaybookSettings, "Playbooks' settings"), (settings) => settings[name])
+
 /**
- * The settings of the Engine that `xrio` runs, as flags that fall back to
- * environment variables. The Proxy Source is read from the environment only
- * (see `proxySource`).
+ * The settings of the Engine that `xrio` runs that have a flag, each also
+ * read from its `XRIO_*` variable and from its key in `xrio.yaml`, in that
+ * order. Each one's values are checked by the Engine's own schema of it, for
+ * the flag, the variable and the file alike.
  */
-export const settingsFlags = {
-  browser: Flag.String("browser").pipe(
-    Flag.withFallbackConfig(Config.String("XRIO_BROWSER_PATH")),
-    Flag.withDescription("The browser to run, a build of Xrio Browser (or XRIO_BROWSER_PATH)")
-  ),
-  locationDatabase: Flag.String("location-database").pipe(
-    Flag.withFallbackConfig(
-      Config.String("XRIO_LOCATION_DATABASE").pipe(Config.orElse(() => defaultLocationDatabase(process.platform)))
-    ),
-    Flag.withDescription(
-      "The location database, a MaxMind DB file (or XRIO_LOCATION_DATABASE; by default xrio/dbip-city-lite.mmdb "
-        + "in ~/Library/Caches on macOS and in XDG_CACHE_HOME or ~/.cache on Linux, where "
-        + "packages/engine/tools/fetch-location-database.sh saves it)"
+const flaggedSettings = {
+  browser: optional({
+    key: ["browser"],
+    flag: "browser",
+    kind: "program",
+    variable: "XRIO_BROWSER_PATH",
+    metavar: "string",
+    schema: Path,
+    description: "The browser to run, a build of Xrio Browser; required"
+  }),
+  locationDatabase: withDefault({
+    key: ["locationDatabase"],
+    flag: "location-database",
+    kind: "state",
+    variable: "XRIO_LOCATION_DATABASE",
+    metavar: "string",
+    schema: Path,
+    description: "The location database, a MaxMind DB file: by default xrio/dbip-city-lite.mmdb in ~/Library/Caches "
+      + "on macOS and in XDG_CACHE_HOME or ~/.cache on Linux, where "
+      + "packages/engine/tools/fetch-location-database.sh saves it"
+  }, fromConfig(defaultLocationDatabase, "location database")),
+  stateDirectory: withDefault({
+    key: ["stateDirectory"],
+    flag: "state-directory",
+    kind: "state",
+    variable: "XRIO_STATE_DIRECTORY",
+    metavar: "string",
+    schema: Path,
+    description: "Where the Engine keeps its state, such as Playbooks, cached pages and jobs, private to this user: by "
+      + "default xrio in ~/Library/Application Support on macOS and in XDG_DATA_HOME or ~/.local/share on Linux"
+  }, fromConfig(defaultStateDirectory, "state directory")),
+  maxAge: withDefault({
+    key: ["maxAge"],
+    flag: "max-age",
+    kind: "state",
+    variable: "XRIO_MAX_AGE",
+    metavar: "integer",
+    schema: MaxAgeSeconds,
+    description: "How many seconds old a cached result may be to be returned instead of fetching the page live, and "
+      + "whether results are cached: 0, the default, fetches every page live and caches nothing"
+  }, Effect.succeed(0)),
+  keepCachedForMs: optional({
+    key: ["keepCachedForMs"],
+    flag: "keep-cached-for-ms",
+    kind: "state",
+    variable: "XRIO_KEEP_CACHED_FOR_MS",
+    metavar: "integer",
+    schema: Cache.KeepCachedForMs,
+    description:
+      "How long, in milliseconds, a cached result is kept before it is removed, at most a century: 7 days by "
+      + "default, and never less than the maximum age. Given, it also removes sooner the results already kept with a "
+      + "longer time, by any Engine on the same state directory"
+  }),
+  contentWorkers: optional({
+    key: ["contentWorkers"],
+    flag: "content-workers",
+    kind: "relaxes",
+    variable: "XRIO_CONTENT_WORKERS",
+    metavar: "integer",
+    schema: Engine.ContentWorkers,
+    description:
+      "How many worker processes turn pages into Formats, from 0 to 64, each with a heap of 2 GiB; by default "
+      + "one for each processor but one, at most 4, and no more than fit in half the memory the process may use, its "
+      + "container's limit when it has one, each counted at 4 GiB, one at least. A number given is kept, with a "
+      + "warning when those workers could take more than half that memory. With 0, pages are read on the Engine's "
+      + "own thread, where nothing bounds what reading a page takes but the Engine's own memory, and nothing ends a "
+      + "page's reading once it has started, even past its Fetch's time; a small page is read there too when its "
+      + "worker is busy or starting, but for the render of a page a worker inspected"
+  }),
+  maxBodyMiB: withDefault({
+    key: ["maxBodyMiB"],
+    flag: "max-body-mib",
+    kind: "relaxes",
+    variable: "XRIO_MAX_BODY_MIB",
+    metavar: "integer",
+    schema: Engine.MaxBodyMiB,
+    description: "The longest body, in MiB, a Fetch reads whole of one response, from 1 to 100: 100 by default. A "
+      + "response read whole whose Content-Length is longer, or whose body is once its content encoding is undone, "
+      + "fails as an invalid request, and nothing of it is kept. In http Mode every page's body is read whole; in a "
+      + "browser Mode, only one that may be a PDF: sent without a type, with an unknown one, or as a PDF, or as a "
+      + "file to save that starts as a PDF does. The browser loads any other itself, an HTML page included. One read "
+      + "to be handed to the browser, sent without a type, with an unknown one, or as a PDF the browser shows, of "
+      + "over 72 MiB within the bound may be read as http Mode reads it, without running, its result's mode then "
+      + "saying http. The Fetch request's actions give the cases"
+  }, Effect.succeed(Fetcher.defaultMaxBodyMiB)),
+  echoEndpoint: withDefault({
+    key: ["echoEndpoint"],
+    flag: "echo-endpoint",
+    kind: "destination",
+    variable: "XRIO_ECHO_ENDPOINT",
+    metavar: "string",
+    schema: HttpUrl.check(noControlCharacter),
+    jsonSchema: { pattern: httpUrlPattern },
+    description: `The IP echo endpoint that tells each Session its Exit IP, an http or https URL: `
+      + `${ExitIp.defaultEndpoint} by default`
+  }, engineDefault(HttpUrl, ExitIp.defaultEndpoint, "IP echo endpoint")),
+  nameResolver: optional({
+    key: ["nameResolver"],
+    flag: "name-resolver",
+    kind: "destination",
+    variable: "XRIO_NAME_RESOLVER",
+    metavar: "string",
+    schema: Relay.NameResolverUrl.check(noControlCharacter),
+    jsonSchema: { pattern: httpsUrlPattern },
+    description: "The DNS-over-HTTPS server, an https URL, that the Relay asks through the Proxy Source for the "
+      + "addresses of a name the browser must not look up on the machine, which the browser sends the Relay in a "
+      + "name request; without it, such a request gets no address through a Proxy Source"
+  }),
+  pricePerGigabyte: optional({
+    key: ["pricePerGigabyte"],
+    flag: "price-per-gigabyte",
+    kind: "none",
+    variable: "XRIO_PRICE_PER_GIGABYTE",
+    metavar: "number",
+    schema: Cost.Rate,
+    description: "What a gigabyte (1,000,000,000 bytes) of the Proxy Source's traffic costs, in any currency, to "
+      + "estimate each result's price, meta.cost.price, with --price-per-browser-hour in the same currency; without "
+      + "either, no result has a price, and without a Proxy Source, no traffic is priced"
+  }),
+  pricePerBrowserHour: optional({
+    key: ["pricePerBrowserHour"],
+    flag: "price-per-browser-hour",
+    kind: "none",
+    variable: "XRIO_PRICE_PER_BROWSER_HOUR",
+    metavar: "number",
+    schema: Cost.Rate,
+    description: "What an hour of browser time costs, in any currency, to estimate each result's price, "
+      + "meta.cost.price, with --price-per-gigabyte in the same currency; without either, no result has a price"
+  }),
+  otlpEndpoint: optional({
+    key: ["otlpEndpoint"],
+    flag: "otlp-endpoint",
+    kind: "destination",
+    variable: "XRIO_OTLP_ENDPOINT",
+    metavar: "string",
+    schema: HttpUrl.check(noControlCharacter),
+    jsonSchema: { pattern: httpUrlPattern },
+    description: "The OpenTelemetry collector to send the Engine's traces, metrics and logs to, the http or https URL "
+      + "of its OTLP/HTTP receiver, such as http://127.0.0.1:4318; without it, no traces, metrics or logs are exported"
+  }),
+  minFreeBytes: withDefault({
+    key: ["minFreeBytes"],
+    flag: "min-free-bytes",
+    kind: "relaxes",
+    variable: "XRIO_MIN_FREE_BYTES",
+    metavar: "integer",
+    schema: Engine.MinFreeBytes,
+    description: "How many bytes the Engine keeps free on its state directory's disk for its own writes: 1073741824, "
+      + "1 GiB, by default, and 0 for none. Short of it, the Engine starts no page of a job and caches no result "
+      + "whose file would not fit"
+  }, Effect.succeed(Engine.defaultMinFreeBytes)),
+  browserCheckIntervalMs: withDefault({
+    key: ["browserLimits", "checkIntervalMs"],
+    flag: "browser-check-interval-ms",
+    kind: "relaxes",
+    variable: "XRIO_BROWSER_CHECK_INTERVAL_MS",
+    metavar: "integer",
+    schema: Schema.toType(BrowserHealth.BrowserLimits.fields.checkIntervalMs),
+    description: "How often, in milliseconds, each browser is checked: every 10000 by default, at least 1"
+  }, browserLimit("checkIntervalMs")),
+  browserAnswerTimeoutMs: withDefault({
+    key: ["browserLimits", "answerTimeoutMs"],
+    flag: "browser-answer-timeout-ms",
+    kind: "relaxes",
+    variable: "XRIO_BROWSER_ANSWER_TIMEOUT_MS",
+    metavar: "integer",
+    schema: Schema.toType(BrowserHealth.BrowserLimits.fields.answerTimeoutMs),
+    description: "How long, in milliseconds, a browser has to answer a check before it is taken to hang, and as long "
+      + "again each time it sent a piece of a long message meanwhile: 30000 by default, at least 1. A browser taken "
+      + "to hang is replaced at once, and its open Sessions fail"
+  }, browserLimit("answerTimeoutMs")),
+  sessionsPerBrowser: withDefault({
+    key: ["browserLimits", "sessionsPerBrowser"],
+    flag: "sessions-per-browser",
+    kind: "relaxes",
+    variable: "XRIO_SESSIONS_PER_BROWSER",
+    metavar: "integer",
+    schema: Schema.toType(BrowserHealth.BrowserLimits.fields.sessionsPerBrowser),
+    description: "How many Sessions a browser starts: once it has started that many, new Sessions go to a "
+      + "replacement, and it closes once its open Sessions end; 1000 by default, at least 1"
+  }, browserLimit("sessionsPerBrowser")),
+  browserMaxMemoryMiB: withDefault({
+    key: ["browserLimits", "maxMemoryMiB"],
+    flag: "browser-max-memory-mib",
+    kind: "relaxes",
+    variable: "XRIO_BROWSER_MAX_MEMORY_MIB",
+    metavar: "integer",
+    schema: Schema.toType(BrowserHealth.BrowserLimits.fields.maxMemoryMiB),
+    description: "The memory, in MiB, that a browser's processes but its renderers may take together: past it, new "
+      + "Sessions go to a replacement, and it closes once its open Sessions end; 2048 by default, at least 1, read on "
+      + "Linux only"
+  }, browserLimit("maxMemoryMiB")),
+  siteMaxInFlight: withDefault({
+    key: ["siteLimits", "maxInFlight"],
+    flag: "site-max-in-flight",
+    kind: "relaxes",
+    variable: "XRIO_SITE_MAX_IN_FLIGHT",
+    metavar: "integer",
+    schema: Schema.toType(Politeness.SiteLimits.fields.maxInFlight),
+    description: "How many of a Site's requests may be in flight at once, across all Sessions: 2 by default, at least 1"
+  }, siteLimit("maxInFlight")),
+  siteIntervalMs: withDefault({
+    key: ["siteLimits", "intervalMs"],
+    flag: "site-interval-ms",
+    kind: "relaxes",
+    variable: "XRIO_SITE_INTERVAL_MS",
+    metavar: "integer",
+    schema: Schema.toType(Politeness.SiteLimits.fields.intervalMs),
+    description: "The least time, in milliseconds, between the starts of two of a Site's requests: 1000 by default"
+  }, siteLimit("intervalMs")),
+  siteBackoffMs: withDefault({
+    key: ["siteLimits", "backoffMs"],
+    flag: "site-backoff-ms",
+    kind: "relaxes",
+    variable: "XRIO_SITE_BACKOFF_MS",
+    metavar: "integer",
+    schema: Schema.toType(Politeness.SiteLimits.fields.backoffMs),
+    description: "How long, in milliseconds, a Site's first error in a row, an answer of 429 or 5xx or none, holds its "
+      + "next request, doubled for each further one: 1000 by default"
+  }, siteLimit("backoffMs")),
+  siteMaxBackoffMs: withDefault({
+    key: ["siteLimits", "maxBackoffMs"],
+    flag: "site-max-backoff-ms",
+    kind: "relaxes",
+    variable: "XRIO_SITE_MAX_BACKOFF_MS",
+    metavar: "integer",
+    schema: Schema.toType(Politeness.SiteLimits.fields.maxBackoffMs),
+    description: "The longest hold, in milliseconds, for a Site's errors in a row: 60000 by default"
+  }, siteLimit("maxBackoffMs")),
+  siteMaxRetryAfterMs: optional({
+    key: ["siteLimits", "maxRetryAfterMs"],
+    flag: "site-max-retry-after-ms",
+    kind: "relaxes",
+    variable: "XRIO_SITE_MAX_RETRY_AFTER_MS",
+    metavar: "integer",
+    schema: Politeness.SiteLimits.fields.maxRetryAfterMs.schema,
+    description: "The longest Retry-After of a 429 or 503, in milliseconds, that is honored; a longer one holds the "
+      + "Site this long. By default every one is honored in full"
+  }),
+  playbookForgetAfterMs: withDefault({
+    key: ["playbooks", "forgetAfterMs"],
+    flag: "playbook-forget-after-ms",
+    kind: "state",
+    variable: "XRIO_PLAYBOOK_FORGET_AFTER_MS",
+    metavar: "integer",
+    schema: Schema.toType(Playbook.PlaybookSettings.fields.forgetAfterMs),
+    description: "How long, in milliseconds, a Site's Playbook is kept after its latest attempt before the Site is "
+      + "forgotten and learned again from its next attempts: 30 days by default; with 0, at the first look after its "
+      + "attempt"
+  }, playbookSetting("forgetAfterMs")),
+  playbookProbeShare: withDefault({
+    key: ["playbooks", "probeShare"],
+    flag: "playbook-probe-share",
+    kind: "relaxes",
+    variable: "XRIO_PLAYBOOK_PROBE_SHARE",
+    metavar: "number",
+    schema: Schema.toType(Playbook.PlaybookSettings.fields.probeShare),
+    description: "The share of a Site's requests in auto with --http-in-auto, from 0 to 1, that start in the Mode just "
+      + "cheaper than the one its Playbook expects to succeed, so that it keeps learning how that Mode does there: "
+      + "0.05, 1 in 20, by default"
+  }, playbookSetting("probeShare")),
+  jobLeaseMs: withDefault({
+    key: ["jobs", "leaseMs"],
+    flag: "job-lease-ms",
+    kind: "relaxes",
+    variable: "XRIO_JOB_LEASE_MS",
+    metavar: "integer",
+    schema: Schema.toType(Engine.JobSettings.fields.leaseMs),
+    description: "How soon, in milliseconds, another Engine takes up the pages of jobs this one was fetching if it is "
+      + "killed: 30000 by default, from 1000 to 86400000. xrio fetch fetches no page of a job"
+  }, jobSetting("leaseMs")),
+  jobKeepEndedForMs: withDefault({
+    key: ["jobs", "keepEndedForMs"],
+    flag: "job-keep-ended-for-ms",
+    kind: "state",
+    variable: "XRIO_JOB_KEEP_ENDED_FOR_MS",
+    metavar: "integer",
+    schema: Schema.toType(Engine.JobSettings.fields.keepEndedForMs),
+    description: "How long, in milliseconds, a job this Engine ends is kept, with its results: 7 days by default, at "
+      + "most a century"
+  }, jobSetting("keepEndedForMs")),
+  jobMaxSiteWaitMs: withDefault({
+    key: ["jobs", "maxSiteWaitMs"],
+    flag: "job-max-site-wait-ms",
+    kind: "relaxes",
+    variable: "XRIO_JOB_MAX_SITE_WAIT_MS",
+    metavar: "integer",
+    schema: Schema.toType(Engine.JobSettings.fields.maxSiteWaitMs),
+    description: "How long, in milliseconds, a hold of a Site that outlasts a job's page's own time may last for the "
+      + "page to wait for it in the queue rather than fail: 600000, 10 minutes, by default, at most 86400000"
+  }, jobSetting("maxSiteWaitMs")),
+  jobMaxStoredBytes: withDefault({
+    key: ["jobs", "maxStoredBytes"],
+    flag: "job-max-stored-bytes",
+    kind: "relaxes",
+    variable: "XRIO_JOB_MAX_STORED_BYTES",
+    metavar: "integer",
+    schema: Schema.toType(Engine.JobSettings.fields.maxStoredBytes),
+    description: "How many bytes one job this Engine queues keeps at most, its pages' requests and results: "
+      + "34359738368, 32 GiB, by default, at least 1. A Batch's page whose result would take it past them ends as an "
+      + "invalid request, and so does each of its pages still waiting; those already being fetched end as they "
+      + "would, each kept if it fits"
+  }, jobSetting("maxStoredBytes"))
+}
+
+/** The variable `${NAME}` the file writes a secret as. */
+const Reference = Schema.String.check(
+  Schema.isPattern(/^\$\{[A-Za-z_][A-Za-z0-9_]*\}$/u, {
+    message: "Expected a reference to an environment variable, such as ${XRIO_PROXY}"
+  })
+)
+
+/** The variable `name` as a secret: none when it is unset, empty or blank. */
+const secret = (name: string) =>
+  Config.option(Config.Redacted(name)).pipe(
+    Effect.map(Option.filter((value) => Redacted.value(value).trim() !== "")),
+    Effect.mapError((error) => new SettingProblem({ message: `${name} cannot be read: ${error.message}` }))
+  )
+
+const proxyNames: SettingNames = { key: ["proxy"], variable: "XRIO_PROXY", secret: true, kind: "destination" }
+
+/**
+ * The secret the file's `proxy` names, `written`, as `${NAME}`: the
+ * variable's value, which must be set.
+ */
+const referenced = (written: { readonly value: unknown; readonly source: Extract<Source, { _tag: "File" }> }) =>
+  Effect.gen(function*() {
+    const { path } = written.source
+    // Its own words, not the schema's, which could show what the file holds.
+    const reference = yield* Schema.decodeUnknownEffect(Reference)(written.value).pipe(
+      Effect.mapError(() =>
+        new SettingProblem({
+          message:
+            `proxy in ${
+              printableLine(path)
+            } must name the environment variable that holds the proxy, as \${XRIO_PROXY}: `
+            + "the file holds no secret"
+        })
+      )
     )
-  ),
-  stateDirectory: Flag.String("state-directory").pipe(
-    Flag.withFallbackConfig(
-      Config.String("XRIO_STATE_DIRECTORY").pipe(Config.orElse(() => defaultStateDirectory(process.platform)))
-    ),
-    Flag.withDescription(
-      "Where the Engine keeps its state, such as Playbooks, cached pages and jobs, private to this user "
-        + "(or XRIO_STATE_DIRECTORY; by "
-        + "default xrio in ~/Library/Application Support on macOS and in XDG_DATA_HOME or ~/.local/share on Linux)"
+    const variable = reference.slice(2, -1)
+    if (shownVariables().has(variable)) {
+      return yield* new SettingProblem({
+        message: `proxy in ${printableLine(path)} names ${variable}, a variable xrio reads for another setting `
+          + "or a default it shows: name one of its own"
+      })
+    }
+    const value = yield* secret(variable)
+    if (Option.isNone(value)) {
+      return yield* new SettingProblem({
+        message: `proxy in ${printableLine(path)} names ${variable}, which is unset or empty`
+      })
+    }
+    return { value: value.value, source: written.source }
+  })
+
+/**
+ * Checks a proxy, `found`, as the Session Pool reads one: a URL the Relay can
+ * use, whose user name holds `-session-`; a refusal names where it came from
+ * and never its URL.
+ */
+const checkProxy = (found: { readonly value: Redacted.Redacted; readonly source: Source }) =>
+  SessionPool.routeFor({ url: Redacted.value(found.value) }, "check", undefined).pipe(
+    Effect.as(found),
+    Effect.mapError((error) =>
+      new SettingProblem({ message: proxyProblem({ names: proxyNames, source: found.source }, error.reason) })
     )
-  ),
-  maxAge: Flag.Int("max-age").pipe(
-    Flag.withSchema(MaxAgeSeconds),
-    Flag.withFallbackConfig(Config.schema(MaxAgeSeconds, "XRIO_MAX_AGE").pipe(Config.withDefault(0))),
-    Flag.withDescription(
-      "How many seconds old a cached result may be to be returned instead of fetching the page live, and whether "
-        + "results are cached: 0, the default, fetches every page live and caches nothing (or XRIO_MAX_AGE)"
-    )
-  ),
-  contentWorkers: Flag.Int("content-workers").pipe(
-    Flag.withSchema(Engine.ContentWorkers),
-    Flag.withFallbackConfig(Config.schema(Engine.ContentWorkers, "XRIO_CONTENT_WORKERS")),
-    Flag.optional,
-    Flag.withDescription(
-      "How many worker processes turn pages into Formats, from 0 to 64, each with a heap of 2 GiB; by default one "
-        + "for each processor but one, at most 4, and no more than fit in half the memory the process may use, its "
-        + "container's limit when it has one, each counted at 4 GiB, one at least. A number given is kept, with a "
-        + "warning when those workers could take more than half that memory. With 0, pages are read on the Engine's "
-        + "own thread, where nothing bounds what reading a page takes but the Engine's own memory, and nothing ends a "
-        + "page's reading once it has started, even past its Fetch's time; a small page is read there too when its "
-        + "worker is busy or starting, but for the render of a page a worker inspected "
-        + "(or XRIO_CONTENT_WORKERS)"
-    )
-  ),
-  maxBodyMiB: Flag.Int("max-body-mib").pipe(
-    Flag.withSchema(Engine.MaxBodyMiB),
-    Flag.withFallbackConfig(Config.schema(Engine.MaxBodyMiB, "XRIO_MAX_BODY_MIB")),
-    Flag.optional,
-    Flag.withDescription(
-      "The longest body, in MiB, a Fetch reads whole of one response, from 1 to 100: 100 by default. A response "
-        + "read whole whose Content-Length is longer, or whose body is once its content encoding is undone, fails as "
-        + "an invalid request, and nothing of it is kept. In http Mode every page's body is read whole; in a browser "
-        + "Mode, only one that may be a PDF: sent without a type, with an unknown one, or as a PDF, or as a file to "
-        + "save that starts as a PDF does. The browser loads any other itself, an HTML page included. One read to be "
-        + "handed to the browser, sent without a type, with an unknown one, or as a PDF the browser shows, of over 72 "
-        + "MiB within the bound may be read as http Mode reads it, without running, its result's mode then saying "
-        + "http. The Fetch request's actions give the cases (or XRIO_MAX_BODY_MIB)"
-    )
-  ),
-  echoEndpoint: Flag.String("echo-endpoint").pipe(
-    Flag.withSchema(HttpUrl),
-    Flag.withFallbackConfig(Config.schema(HttpUrl, "XRIO_ECHO_ENDPOINT")),
-    Flag.optional,
-    Flag.withDescription(
-      "The IP echo endpoint that tells each Session its Exit IP, an http or https URL (or XRIO_ECHO_ENDPOINT)"
-    )
-  ),
-  nameResolver: Flag.String("name-resolver").pipe(
-    Flag.withSchema(Relay.NameResolverUrl),
-    Flag.withFallbackConfig(Config.schema(Relay.NameResolverUrl, "XRIO_NAME_RESOLVER")),
-    Flag.optional,
-    Flag.withDescription(
-      "The DNS-over-HTTPS server, an https URL, that the Relay asks through the Proxy Source for the addresses of a "
-        + "name the browser must not look up on the machine, which the browser sends the Relay in a name request; "
-        + "without it, such a request gets no address through a Proxy Source (or XRIO_NAME_RESOLVER)"
-    )
-  ),
-  allow: Flag.String("allow").pipe(
+  )
+
+/**
+ * The Proxy Source, `XRIO_PROXY`: an `http:` or `socks5:` proxy URL whose
+ * user name holds `-session-`, and `-country-` to choose countries. It has
+ * no flag, since a command line, with the password in it, is visible to
+ * every user of the machine, and the file holds no secret: its `proxy` key
+ * names the variable that holds it, as `${MY_PROXY}`, which must then be
+ * set, and be none whose value `xrio config show` shows (`shownVariables`).
+ * Both are checked, the file's reference and the proxy each names, even when
+ * `XRIO_PROXY` wins over the file. Without either, or with it empty or
+ * blank, Sessions go Direct.
+ */
+const readProxy = Effect.gen(function*() {
+  const fromReference = yield* Effect.transposeOption(
+    Option.map(yield* fromFile(proxyNames), (written) => Effect.flatMap(referenced(written), checkProxy))
+  )
+  const inVariable = yield* Effect.transposeOption(
+    Option.map(yield* secret("XRIO_PROXY"), (value) => checkProxy({ value, source: { _tag: "Variable" } }))
+  )
+  const found = Option.orElse(inVariable, () => fromReference)
+  const read: Read<Option.Option<Redacted.Redacted>> = Option.match(found, {
+    onNone: () => ({ names: proxyNames, value: Option.none(), source: { _tag: "Default" } }),
+    onSome: ({ source, value }) => ({ names: proxyNames, value: Option.some(value), source })
+  })
+  return read
+})
+
+const proxy: Unflagged<Option.Option<Redacted.Redacted>> = {
+  names: proxyNames,
+  schema: Reference,
+  description: "The proxy Sessions leave through, written as the environment variable that holds its URL, such as "
+    + "${MY_PROXY}, since the file holds no secret; the variable must be set, and be none xrio reads for another "
+    + "setting or a default path; XRIO_PROXY itself wins over it",
+  read: readProxy
+}
+
+/**
+ * The value given for a setting, or else `fallback`, as a read: for a
+ * setting whose flag, if any, gave `fromFlag`.
+ */
+const orDefault = <A>(reading: Reading<A>, fromFlag: Option.Option<Written>, fallback: A) =>
+  given(reading, fromFlag).pipe(
+    Effect.map(Option.match({
+      onNone: (): Read<A> => ({ names: reading.names, value: fallback, source: { _tag: "Default" } }),
+      onSome: (found): Read<A> => ({ names: reading.names, value: found.value, source: found.source })
+    }))
+  )
+
+// A pin to headed opens windows on macOS and Windows, where a request would not.
+const pinnedModesNames: SettingNames = { key: ["playbooks", "pinnedModes"], secret: false, kind: "relaxes" }
+
+const isMode = Schema.is(ResolvedMode)
+
+/**
+ * Why the pinned Modes, as the file holds them, cannot be used: a key that
+ * is not written as its Site is, as `Site.ofHost` reads a request's host and
+ * the Engine checks each pin as it starts, or a Mode that is none. Each is
+ * told by its place among the pins, counted from 1, and never by its key,
+ * which a mistake can make a URL with a password.
+ */
+const pinnedModesProblem = (value: unknown): string | undefined => {
+  if (!Predicate.isObject(value) || Array.isArray(value)) return "it must be a mapping of Sites to Modes"
+  for (const [index, [key, mode]] of Object.entries(value).entries()) {
+    if (Site.ofHost(key) !== key) {
+      return `its entry ${index + 1} is not written as its Site is: its registrable domain alone, in lowercase `
+        + "and punycode, with no port"
+    }
+    if (!isMode(mode)) return `its entry ${index + 1}'s Mode is not ${ResolvedMode.literals.join(", ")}`
+  }
+  return undefined
+}
+
+/**
+ * The Mode each pinned Site's attempts start in, by Site, such as
+ * `{ example.com: headed }`: read from the file alone, as a map of Sites,
+ * which a flag or a variable would hold badly; none by default.
+ */
+const pinnedModes: Unflagged<Playbook.PinnedModesSettings> = {
+  names: pinnedModesNames,
+  schema: Playbook.PinnedModes,
+  description: "The Mode each pinned Site's attempts start in, by Site, such as example.com: headed; none by default",
+  read: orDefault(
+    { names: pinnedModesNames, schema: Playbook.PinnedModes, precheck: pinnedModesProblem },
+    Option.none(),
+    {}
+  )
+}
+
+const allowNames: SettingNames = {
+  key: ["allow"],
+  flag: "allow",
+  variable: "XRIO_ALLOW",
+  secret: false,
+  kind: "relaxes"
+}
+
+/**
+ * The entries of `XRIO_ALLOW`, separated by commas, which no host name,
+ * address or range holds: each trimmed, and none that is empty.
+ */
+export const allowFromText = (text: string): ReadonlyArray<string> =>
+  text.split(",").map((entry) => entry.trim()).filter((entry) => entry !== "")
+
+/**
+ * Why the Guard refuses `entry` of the private destinations `entries`: by
+ * its place among them, counted from 1, and never its text, since a mistaken
+ * entry, such as a URL, can hold a password.
+ */
+export const allowEntryProblem = (entries: ReadonlyArray<string>, entry: string): string =>
+  `its entry ${entries.indexOf(entry) + 1} is not a host name, an IP address or a CIDR range`
+
+/** Checks each private destination as the Guard reads it. */
+const checkAllow: Check<ReadonlyArray<string>> = (entries) =>
+  Guard.make({ allow: entries }).pipe(
+    Effect.asVoid,
+    Effect.mapError((error) => new CheckFailed({ reason: allowEntryProblem(entries, error.entry) }))
+  )
+const AllowList = Schema.Array(Schema.String)
+
+/**
+ * The private destinations the Guard lets through: `--allow`, repeated; or
+ * else `XRIO_ALLOW`, separated by commas; or else the file's list.
+ */
+const allow: Flagged<ReadonlyArray<string>> = {
+  names: allowNames,
+  schema: AllowList,
+  description: "The private destinations the Guard lets through, each a host name, an IP address or a CIDR range",
+  flag: Flag.String("allow").pipe(
     Flag.atLeast(0),
     Flag.withDescription(
-      "A private destination to let through: a host name, an IP address or a CIDR range; may be repeated"
-    )
-  ),
-  pricePerGigabyte: Flag.Finite("price-per-gigabyte").pipe(
-    Flag.withSchema(Cost.Rate),
-    Flag.withFallbackConfig(Config.schema(Cost.Rate, "XRIO_PRICE_PER_GIGABYTE")),
-    Flag.optional,
-    Flag.withDescription(
-      "What a gigabyte (1,000,000,000 bytes) of the Proxy Source's traffic costs, in any currency, to estimate "
-        + "each result's price, meta.cost.price, with --price-per-browser-hour in the same currency; without "
-        + "either, no result has a price, and without a Proxy Source, no traffic is priced "
-        + "(or XRIO_PRICE_PER_GIGABYTE)"
-    )
-  ),
-  pricePerBrowserHour: Flag.Finite("price-per-browser-hour").pipe(
-    Flag.withSchema(Cost.Rate),
-    Flag.withFallbackConfig(Config.schema(Cost.Rate, "XRIO_PRICE_PER_BROWSER_HOUR")),
-    Flag.optional,
-    Flag.withDescription(
-      "What an hour of browser time costs, in any currency, to estimate each result's price, meta.cost.price, "
-        + "with --price-per-gigabyte in the same currency; without either, no result has a price "
-        + "(or XRIO_PRICE_PER_BROWSER_HOUR)"
-    )
-  ),
-  otlpEndpoint: Flag.String("otlp-endpoint").pipe(
-    Flag.withSchema(HttpUrl),
-    Flag.withFallbackConfig(Config.schema(HttpUrl, "XRIO_OTLP_ENDPOINT")),
-    Flag.optional,
-    Flag.withDescription(
-      "The OpenTelemetry collector to send the Engine's traces, metrics and logs to, the http or https URL of its "
-        + "OTLP/HTTP receiver, such as http://127.0.0.1:4318; without it, no traces, metrics or logs are exported "
-        + "(or XRIO_OTLP_ENDPOINT)"
+      "A private destination to let through: a host name, an IP address or a CIDR range; may be repeated, and "
+        + "replaces the list of XRIO_ALLOW, separated by commas, or of allow in xrio.yaml"
+    ),
+    Flag.map((entries) =>
+      orDefault(
+        { names: allowNames, schema: AllowList, check: checkAllow, fromText: allowFromText },
+        entries.length === 0
+          ? Option.none()
+          : Option.some({ _tag: "Parsed", value: entries, source: { _tag: "Flag" } } satisfies Written),
+        []
+      )
     )
   )
 }
 
-/** The settings read from the flags. */
-export type Settings = Command.Command.Config.Infer<typeof settingsFlags>
+/** Every setting `xrio` reads, as the file holds them, for the file's keys and its JSON Schema. */
+const allSettings: ReadonlyArray<Described> = [
+  ...Object.values(flaggedSettings),
+  allow,
+  proxy,
+  pinnedModes
+]
 
-/** A setting in the environment cannot be used. */
-class SettingProblem extends Schema.TaggedError<SettingProblem>()("SettingProblem", {
-  message: Schema.String
-}) {}
+interface FlagOf extends Struct.Lambda {
+  <A>(self: Flagged<A>): Flagged<A>["flag"]
+  readonly "~lambda.out": this["~lambda.in"] extends Flagged<infer A> ? Flagged<A>["flag"] : never
+}
 
 /**
- * The Proxy Source, `XRIO_PROXY`: an `http:` or `socks5:` proxy URL whose
- * user name holds `-session-`, and `-country-` to choose countries. It is read
- * from the environment only, since a command line, with the password in it,
- * is visible to every user of the machine. Without it, or with it empty,
- * Sessions go Direct.
+ * The flags of the settings, which every command that runs or shows the
+ * Engine takes: each one's value, once parsed, reads its setting, from the
+ * flag or else from elsewhere (`readSettings`).
  */
-export const proxySource = Effect.gen(function*() {
-  const value = yield* Config.option(Config.Redacted("XRIO_PROXY"))
-  return value.pipe(
-    Option.map(Redacted.value),
-    Option.filter((url) => url.trim() !== ""),
-    Option.map((url): SessionPool.ProxySource => ({ url }))
-  )
-}).pipe(Effect.mapError((error) => new SettingProblem({ message: `XRIO_PROXY cannot be read: ${error.message}` })))
+export const settingsFlags = {
+  ...Struct.map(flaggedSettings, Struct.lambda<FlagOf>((setting) => setting.flag)),
+  allow: allow.flag
+}
+
+/** The settings' flags, as a command's handler gets them. */
+export type SettingsFlags = Command.Command.Config.Infer<typeof settingsFlags>
+
+/**
+ * The variables whose values `xrio config show` shows, or builds a value it
+ * shows from: each setting's that is no secret; the config file's; and the
+ * home and XDG folders the default paths are made of. A secret the file's
+ * `proxy` names may be in none of them, or it would be shown there.
+ */
+const shownVariables = () =>
+  new Set([
+    ...allSettings.flatMap(({ names }) => names.secret || names.variable === undefined ? [] : [names.variable]),
+    "XRIO_CONFIG",
+    "HOME",
+    "XDG_CONFIG_HOME",
+    "XDG_CACHE_HOME",
+    "XDG_DATA_HOME"
+  ])
+
+/**
+ * Each setting's key in `xrio.yaml` and its kind (`Kind`): which of them a
+ * file found in the working directory may not set. A test pins the list, so
+ * that a new setting's kind is a choice someone makes.
+ */
+export const settingKinds = (): ReadonlyArray<readonly [string, Kind]> =>
+  allSettings.map(({ names }) => [keyText(names.key), names.kind])
+
+/** The keys `xrio.yaml` may hold. */
+const fileKeys = allSettings.map((setting) => setting.names.key)
+
+/**
+ * Reads every setting: its flag, if given; or else its variable; or else
+ * the config file, found from `--config` and the working directory
+ * (`ConfigFile.load`); or else its default.
+ */
+export const readSettings = Effect.fn("Settings.read")(
+  function*(config: Option.Option<string>, flags: SettingsFlags) {
+    const file = yield* load(config, fileKeys, yield* Place)
+    const reads = yield* Effect.all({ ...flags, proxy: proxy.read, pinnedModes: pinnedModes.read }).pipe(
+      Effect.provideService(ConfigFile, file)
+    )
+    return {
+      file: Option.map(file, ({ foundInWorkingDirectory, path }) => ({ path, foundInWorkingDirectory })),
+      reads
+    }
+  }
+)
+
+/** Every setting as read: its value and where it came from. */
+export type Reads = Effect.Success<ReturnType<typeof readSettings>>["reads"]
+
+interface ValueOf extends Struct.Lambda {
+  <A>(self: Read<A>): A
+  readonly "~lambda.out": this["~lambda.in"] extends Read<infer A> ? A : never
+}
+
+/** Every setting's value. */
+export type Settings = { readonly [Name in keyof Reads]: Reads[Name] extends Read<infer A> ? A : never }
+
+/** The settings' values, without where each came from. */
+export const valuesOf = (reads: Reads): Settings => Struct.map(reads, Struct.lambda<ValueOf>((read) => read.value))
+
+/** The Proxy Source the settings name, if any. */
+export const proxySourceOf = (settings: Settings): Option.Option<SessionPool.ProxySource> =>
+  Option.map(settings.proxy, (url) => ({ url: Redacted.value(url) }))
+
+/** A JSON Schema of an object with `properties`, and no other. */
+const objectOf = (properties: Record<string, JsonSchema.JsonSchema>) => ({
+  type: "object",
+  properties,
+  additionalProperties: false
+})
+
+/**
+ * The JSON Schema of `xrio.yaml`, from the same schemas the settings are
+ * read with: each key in its group, each with its description, and no key
+ * of any other name. Each value's schema is made on its own, and given its
+ * description there, since a schema's own description is lost on the way to
+ * JSON Schema for some, such as a URL's.
+ */
+export const fileJsonSchema = () => {
+  const definitions: Record<string, JsonSchema.JsonSchema> = {}
+  const top: Record<string, JsonSchema.JsonSchema> = {}
+  const groups: Record<string, Record<string, JsonSchema.JsonSchema>> = {}
+  for (const setting of allSettings) {
+    const document = Schema.toJsonSchemaDocument(setting.schema)
+    Object.assign(definitions, document.definitions)
+    const value = { ...document.schema, ...setting.jsonSchema, description: setting.description }
+    const [name, member] = setting.names.key
+    if (member === undefined) top[name] = value
+    else groups[name] = { ...groups[name], [member]: value }
+  }
+  for (const [name, members] of Object.entries(groups)) top[name] = objectOf(members)
+  return {
+    $schema: "https://json-schema.org/draft/2020-12/schema",
+    title: "xrio.yaml",
+    description: "The settings of the xrio command",
+    ...objectOf(top),
+    // An empty file, or one of comments alone, holds no settings.
+    type: ["object", "null"],
+    ...(Object.keys(definitions).length === 0 ? {} : { $defs: definitions })
+  }
+}
 
 /**
  * Provides the export of traces, metrics and logs to the collector the
  * settings name, and nothing without one (`Telemetry`).
  */
-export const telemetry = (settings: Settings): Layer.Layer<never> =>
+export const telemetry = (settings: Pick<Settings, "otlpEndpoint">): Layer.Layer<never> =>
   Telemetry.layer(Option.getOrUndefined(settings.otlpEndpoint))
 
 /** The rates the settings give, each one left out unset. */
@@ -217,26 +1090,60 @@ const ratesOf = (settings: Settings): Cost.RatesSettings => ({
   })
 })
 
-/** How to run the Engine for one command, from the settings and the Proxy Source. */
-export const engineOptions = (
-  settings: Settings,
-  source: Option.Option<SessionPool.ProxySource>
-): Engine.EngineOptions => ({
+/**
+ * How to run the Engine for one command, from the settings and the browser
+ * to run. A setting the Engine has its own default for, left unset, is left
+ * out, so that the Engine applies it; one that `xrio` gives a default of the
+ * Engine's own, such as a Site limit, is given as that default.
+ */
+export const engineOptions = (settings: Settings, executablePath: string): Engine.EngineOptions => ({
   browser: {
-    executablePath: settings.browser,
+    executablePath,
     screen: { width: 1920, height: 1080 },
     environment: Browser.environmentFrom(process.env)
   },
   locationDatabase: settings.locationDatabase,
   stateDirectory: settings.stateDirectory,
   maxAgeMs: settings.maxAge * 1_000,
+  ...Option.match(settings.keepCachedForMs, {
+    onNone: () => ({}),
+    onSome: (keepCachedForMs) => ({ keepCachedForMs })
+  }),
   ...Option.match(settings.contentWorkers, { onNone: () => ({}), onSome: (contentWorkers) => ({ contentWorkers }) }),
-  ...Option.match(settings.maxBodyMiB, { onNone: () => ({}), onSome: (maxBodyMiB) => ({ maxBodyMiB }) }),
-  // A command that answers one Fetch leaves jobs to an Engine that serves them.
-  jobs: { concurrency: 0 },
-  ...Option.match(source, { onNone: () => ({}), onSome: (found) => ({ proxySource: found }) }),
-  ...Option.match(settings.echoEndpoint, { onNone: () => ({}), onSome: (echoEndpoint) => ({ echoEndpoint }) }),
+  maxBodyMiB: settings.maxBodyMiB,
+  ...Option.match(proxySourceOf(settings), { onNone: () => ({}), onSome: (proxySource) => ({ proxySource }) }),
+  echoEndpoint: settings.echoEndpoint,
   ...Option.match(settings.nameResolver, { onNone: () => ({}), onSome: (nameResolver) => ({ nameResolver }) }),
   allow: settings.allow,
-  rates: ratesOf(settings)
+  rates: ratesOf(settings),
+  minFreeBytes: settings.minFreeBytes,
+  browserLimits: {
+    checkIntervalMs: settings.browserCheckIntervalMs,
+    answerTimeoutMs: settings.browserAnswerTimeoutMs,
+    sessionsPerBrowser: settings.sessionsPerBrowser,
+    maxMemoryMiB: settings.browserMaxMemoryMiB
+  },
+  siteLimits: {
+    maxInFlight: settings.siteMaxInFlight,
+    intervalMs: settings.siteIntervalMs,
+    backoffMs: settings.siteBackoffMs,
+    maxBackoffMs: settings.siteMaxBackoffMs,
+    ...Option.match(settings.siteMaxRetryAfterMs, {
+      onNone: () => ({}),
+      onSome: (maxRetryAfterMs) => ({ maxRetryAfterMs })
+    })
+  },
+  playbooks: {
+    pinnedModes: settings.pinnedModes,
+    forgetAfterMs: settings.playbookForgetAfterMs,
+    probeShare: settings.playbookProbeShare
+  },
+  jobs: {
+    // A command that answers one Fetch leaves jobs to an Engine that serves them.
+    concurrency: 0,
+    leaseMs: settings.jobLeaseMs,
+    keepEndedForMs: settings.jobKeepEndedForMs,
+    maxSiteWaitMs: settings.jobMaxSiteWaitMs,
+    maxStoredBytes: settings.jobMaxStoredBytes
+  }
 })

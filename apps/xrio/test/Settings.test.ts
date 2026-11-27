@@ -1,118 +1,258 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
-import { Relay } from "@xrio/engine"
-import { type Config, ConfigProvider, Effect, Option, Schema } from "effect"
-import { homedir } from "node:os"
-import { join } from "node:path"
-import { defaultLocationDatabase, defaultStateDirectory, engineOptions, type Settings } from "../src/Settings.ts"
+import { HttpUrl } from "@xrio/contract"
+import { Engine, Relay } from "@xrio/engine"
+import { Ajv2020 } from "ajv/dist/2020.js"
+import { Option, Redacted, Schema } from "effect"
+import { readFileSync } from "node:fs"
+import { parse } from "yaml"
+import { allowFromText, engineOptions, fileJsonSchema, settingKinds, type Settings } from "../src/Settings.ts"
 
-const settings = (nameResolver: Option.Option<Relay.NameResolverUrl>): Settings => ({
-  browser: "/opt/xrio/chrome",
+/** Settings as read, each one given or at its default, whichever a test leaves alone. */
+const settings: Settings = {
+  browser: Option.none(),
   locationDatabase: "/var/xrio/location.mmdb",
   stateDirectory: "/var/xrio/state",
   maxAge: 0,
+  keepCachedForMs: Option.none(),
   contentWorkers: Option.none(),
-  maxBodyMiB: Option.none(),
-  echoEndpoint: Option.none(),
-  nameResolver,
-  allow: [],
+  maxBodyMiB: 100,
+  echoEndpoint: Schema.decodeUnknownSync(HttpUrl)("https://echo.test/"),
+  nameResolver: Option.none(),
   pricePerGigabyte: Option.none(),
   pricePerBrowserHour: Option.none(),
-  otlpEndpoint: Option.none()
-})
+  otlpEndpoint: Option.none(),
+  minFreeBytes: Engine.defaultMinFreeBytes,
+  browserCheckIntervalMs: 10_000,
+  browserAnswerTimeoutMs: 30_000,
+  sessionsPerBrowser: 1_000,
+  browserMaxMemoryMiB: 2_048,
+  siteMaxInFlight: 2,
+  siteIntervalMs: 1_000,
+  siteBackoffMs: 1_000,
+  siteMaxBackoffMs: 60_000,
+  siteMaxRetryAfterMs: Option.none(),
+  playbookForgetAfterMs: 1_000,
+  playbookProbeShare: 0.05,
+  jobLeaseMs: 30_000,
+  jobKeepEndedForMs: 1_000,
+  jobMaxSiteWaitMs: 600_000,
+  jobMaxStoredBytes: 1_000,
+  allow: [],
+  proxy: Option.none(),
+  pinnedModes: {}
+}
+
+const browser = "/opt/xrio/chrome"
 
 describe("engineOptions", () => {
   it("gives the Engine the name resolver the settings name, and none when they name none", () => {
     const resolver = Schema.decodeUnknownSync(Relay.NameResolverUrl)("https://resolver.test/dns-query")
-    assert.strictEqual(engineOptions(settings(Option.some(resolver)), Option.none()).nameResolver, resolver)
-    assert.notProperty(engineOptions(settings(Option.none()), Option.none()), "nameResolver")
+    assert.strictEqual(
+      engineOptions({ ...settings, nameResolver: Option.some(resolver) }, browser).nameResolver,
+      resolver
+    )
+    assert.notProperty(engineOptions(settings, browser), "nameResolver")
   })
 
-  it("gives the Engine the state directory and the maximum age in milliseconds, and fetches no page of a job", () => {
-    const options = engineOptions({ ...settings(Option.none()), maxAge: 90 }, Option.none())
+  it("gives the Engine the browser, the state directory and the maximum age in milliseconds", () => {
+    const options = engineOptions({ ...settings, maxAge: 90 }, browser)
+    assert.strictEqual(options.browser.executablePath, browser)
     assert.strictEqual(options.stateDirectory, "/var/xrio/state")
     assert.strictEqual(options.maxAgeMs, 90_000)
-    assert.strictEqual(options.jobs?.concurrency, 0)
   })
 
   it("gives the Engine the number of Content workers the settings name, and leaves it to its default otherwise", () => {
-    assert.strictEqual(
-      engineOptions({ ...settings(Option.none()), contentWorkers: Option.some(0) }, Option.none()).contentWorkers,
-      0
-    )
-    assert.notProperty(engineOptions(settings(Option.none()), Option.none()), "contentWorkers")
+    assert.strictEqual(engineOptions({ ...settings, contentWorkers: Option.some(0) }, browser).contentWorkers, 0)
+    assert.notProperty(engineOptions(settings, browser), "contentWorkers")
   })
 
-  it("gives the Engine the longest body the settings name, and leaves it to its default otherwise", () => {
+  it("leaves out the time to keep cached results unless the settings give it, since giving it lowers older ones", () => {
     assert.strictEqual(
-      engineOptions({ ...settings(Option.none()), maxBodyMiB: Option.some(8) }, Option.none()).maxBodyMiB,
-      8
+      engineOptions({ ...settings, keepCachedForMs: Option.some(60_000) }, browser).keepCachedForMs,
+      60_000
     )
-    assert.notProperty(engineOptions(settings(Option.none()), Option.none()), "maxBodyMiB")
+    assert.notProperty(engineOptions(settings, browser), "keepCachedForMs")
   })
 
   it("gives the Engine each rate the settings set, and none they leave out", () => {
-    const both = {
-      ...settings(Option.none()),
-      pricePerGigabyte: Option.some(4.5),
-      pricePerBrowserHour: Option.some(0.02)
-    }
-    assert.deepStrictEqual(engineOptions(both, Option.none()).rates, { perGigabyte: 4.5, perBrowserHour: 0.02 })
-    const one = { ...settings(Option.none()), pricePerBrowserHour: Option.some(0) }
-    assert.deepStrictEqual(engineOptions(one, Option.none()).rates, { perBrowserHour: 0 })
-    assert.deepStrictEqual(engineOptions(settings(Option.none()), Option.none()).rates, {})
+    const both = { ...settings, pricePerGigabyte: Option.some(4.5), pricePerBrowserHour: Option.some(0.02) }
+    assert.deepStrictEqual(engineOptions(both, browser).rates, { perGigabyte: 4.5, perBrowserHour: 0.02 })
+    const one = { ...settings, pricePerBrowserHour: Option.some(0) }
+    assert.deepStrictEqual(engineOptions(one, browser).rates, { perBrowserHour: 0 })
+    assert.deepStrictEqual(engineOptions(settings, browser).rates, {})
+  })
+
+  it("gives the Engine the browser limits, the Site limits and the free space to keep", () => {
+    const options = engineOptions({
+      ...settings,
+      browserCheckIntervalMs: 5_000,
+      browserAnswerTimeoutMs: 6_000,
+      sessionsPerBrowser: 7,
+      browserMaxMemoryMiB: 8,
+      siteMaxInFlight: 3,
+      siteIntervalMs: 250,
+      siteBackoffMs: 500,
+      siteMaxBackoffMs: 9_000,
+      minFreeBytes: 0
+    }, browser)
+    assert.deepStrictEqual(options.browserLimits, {
+      checkIntervalMs: 5_000,
+      answerTimeoutMs: 6_000,
+      sessionsPerBrowser: 7,
+      maxMemoryMiB: 8
+    })
+    assert.deepStrictEqual(options.siteLimits, { maxInFlight: 3, intervalMs: 250, backoffMs: 500, maxBackoffMs: 9_000 })
+    assert.strictEqual(options.minFreeBytes, 0)
+    const capped = engineOptions({ ...settings, siteMaxRetryAfterMs: Option.some(30_000) }, browser)
+    assert.strictEqual(capped.siteLimits?.maxRetryAfterMs, 30_000)
+  })
+
+  it("gives the Engine the job settings, and fetches no page of a job whatever they say", () => {
+    const options = engineOptions({ ...settings, jobMaxStoredBytes: 4_096, jobLeaseMs: 2_000 }, browser)
+    assert.deepStrictEqual(options.jobs, {
+      concurrency: 0,
+      leaseMs: 2_000,
+      keepEndedForMs: 1_000,
+      maxSiteWaitMs: 600_000,
+      maxStoredBytes: 4_096
+    })
+  })
+
+  it("gives the Engine the Playbooks' settings, the pinned Modes among them", () => {
+    const options = engineOptions(
+      { ...settings, pinnedModes: { "example.com": "headed" }, playbookProbeShare: 0 },
+      browser
+    )
+    assert.deepStrictEqual(options.playbooks, {
+      pinnedModes: { "example.com": "headed" },
+      forgetAfterMs: 1_000,
+      probeShare: 0
+    })
+  })
+
+  it("gives the Engine the Proxy Source the settings name, and none without one", () => {
+    const proxy = "http://user-session-a:secret@proxy.test:8000"
+    assert.deepStrictEqual(
+      engineOptions({ ...settings, proxy: Option.some(Redacted.make(proxy)) }, browser).proxySource,
+      { url: proxy }
+    )
+    assert.notProperty(engineOptions(settings, browser), "proxySource")
   })
 })
 
-/** What `config` reads in an environment of `env` alone. */
-const readWith = <A>(config: Config.Config<A>, env: Record<string, string>) =>
-  Effect.gen(function*() {
-    return yield* config
-  }).pipe(Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromEnv({ env })))
+describe("the JSON Schema of xrio.yaml", () => {
+  const schema = fileJsonSchema()
 
-/** The default state directory on `platform`, in an environment of `env` alone. */
-const stateDirectoryWith = (platform: NodeJS.Platform, env: Record<string, string>) =>
-  readWith(defaultStateDirectory(platform), env)
+  it("is the one the repository publishes, generated/xrio.schema.json, which `xrio config schema` writes", () => {
+    assert.strictEqual(
+      readFileSync(new URL("../generated/xrio.schema.json", import.meta.url), "utf8"),
+      `${JSON.stringify(schema, null, 2)}\n`,
+      "write it again with: node apps/xrio/src/main.ts config schema > apps/xrio/generated/xrio.schema.json"
+    )
+  })
 
-/** The default location database on `platform`, in an environment of `env` alone. */
-const locationDatabaseWith = (platform: NodeJS.Platform, env: Record<string, string>) =>
-  readWith(defaultLocationDatabase(platform), env)
-
-describe("defaultStateDirectory", () => {
-  it.effect("is xrio in XDG_DATA_HOME on Linux, or in ~/.local/share when that is unset, empty or relative", () =>
-    Effect.gen(function*() {
-      assert.strictEqual(yield* stateDirectoryWith("linux", { XDG_DATA_HOME: "/srv/data" }), "/srv/data/xrio")
-      const fallback = join(homedir(), ".local", "share", "xrio")
-      assert.strictEqual(yield* stateDirectoryWith("linux", {}), fallback)
-      assert.strictEqual(yield* stateDirectoryWith("linux", { XDG_DATA_HOME: "" }), fallback)
-      assert.strictEqual(yield* stateDirectoryWith("linux", { XDG_DATA_HOME: "data" }), fallback)
-    }))
-
-  it.effect("is xrio in ~/Library/Application Support on macOS, whatever XDG_DATA_HOME says", () =>
-    Effect.gen(function*() {
-      const expected = join(homedir(), "Library", "Application Support", "xrio")
-      assert.strictEqual(yield* stateDirectoryWith("darwin", {}), expected)
-      assert.strictEqual(yield* stateDirectoryWith("darwin", { XDG_DATA_HOME: "/srv/data" }), expected)
-    }))
+  it("takes the files xrio reads, and refuses an unknown key and a secret written in the file", () => {
+    const validate = new Ajv2020({ strict: true }).compile(schema)
+    const valid = parse(`
+browser: /opt/xrio/chrome
+maxAge: 60
+allow: [10.0.0.0/8]
+proxy: \${MY_PROXY}
+siteLimits:
+  maxInFlight: 4
+browserLimits:
+  maxMemoryMiB: 4096
+playbooks:
+  pinnedModes:
+    example.com: headed
+jobs:
+  maxStoredBytes: 1024
+`)
+    assert.isTrue(validate(valid), JSON.stringify(validate.errors))
+    assert.isFalse(validate({ siteLimits: { maxInflight: 4 } }))
+    assert.isFalse(validate({ unknown: 1 }))
+    assert.isFalse(validate({ proxy: "http://user-session-a:secret@proxy.test:8000" }))
+    assert.isFalse(validate({ siteLimits: { maxInFlight: 0 } }))
+    // As the file is read: a key with no value is refused, and so is a URL of another scheme or with credentials.
+    assert.isFalse(validate({ maxAge: null }))
+    assert.isFalse(validate({ siteLimits: null }))
+    assert.isFalse(validate({ echoEndpoint: "not-a-url" }))
+    assert.isFalse(validate({ otlpEndpoint: "http://user:secret@collector.test:4318" }))
+    assert.isFalse(validate({ nameResolver: "http://resolver.test/dns-query" }))
+    assert.isTrue(validate({ echoEndpoint: "HTTPS://echo.test/", nameResolver: "https://resolver.test/dns-query" }))
+    // An empty file, and a URL as the URL Standard reads it, are taken as the file is read.
+    assert.isTrue(validate(null))
+    assert.isTrue(validate({ echoEndpoint: "https:echo.test", otlpEndpoint: "https://@collector.test/" }))
+    assert.isTrue(validate({ otlpEndpoint: "https://:@collector.test/" }))
+    assert.isFalse(validate({ otlpEndpoint: "https://user:@collector.test/" }))
+    assert.isFalse(validate({ otlpEndpoint: "https://:secret@collector.test/" }))
+    // A tab or a line break, which the URL Standard drops, is refused, as xrio refuses it.
+    assert.isFalse(validate({ otlpEndpoint: "https://:\t@collector.test/" }))
+    assert.isFalse(validate({ otlpEndpoint: "https:/\t/user:secret@collector.test/" }))
+    assert.isFalse(validate({ echoEndpoint: "https://echo.test/\n" }))
+    // A control character and space at either end too, which xrio refuses as it reads the URL.
+    assert.isFalse(validate({ otlpEndpoint: "\u0000https://collector.test/" }))
+    assert.isFalse(validate({ otlpEndpoint: "https://collector.test/ " }))
+    assert.isFalse(validate({ otlpEndpoint: " https://collector.test/" }))
+    // A path with a NUL, or none, as xrio refuses it.
+    assert.isFalse(validate({ browser: "/opt/chrome\u0000" }))
+    assert.isFalse(validate({ stateDirectory: "" }))
+    assert.isTrue(validate({ locationDatabase: "/var/xrio/dbip-city-lite.mmdb" }))
+  })
 })
 
-describe("defaultLocationDatabase", () => {
-  it.effect("is under xrio in XDG_CACHE_HOME on Linux, or in ~/.cache when that is unset, empty or relative", () =>
-    Effect.gen(function*() {
-      assert.strictEqual(
-        yield* locationDatabaseWith("linux", { XDG_CACHE_HOME: "/srv/cache" }),
-        "/srv/cache/xrio/dbip-city-lite.mmdb"
-      )
-      const fallback = join(homedir(), ".cache", "xrio", "dbip-city-lite.mmdb")
-      assert.strictEqual(yield* locationDatabaseWith("linux", {}), fallback)
-      assert.strictEqual(yield* locationDatabaseWith("linux", { XDG_CACHE_HOME: "" }), fallback)
-      assert.strictEqual(yield* locationDatabaseWith("linux", { XDG_CACHE_HOME: "cache" }), fallback)
-    }))
+describe("allowFromText", () => {
+  // An entry as a host name, an address or a range is written: no comma, and no space around it.
+  const Entry = Schema.String.check(Schema.isPattern(/^[a-z0-9.:/-]{1,20}$/u))
+  // What may stand between two entries: a comma, with spaces about it and empty items beside it.
+  const Gap = Schema.String.check(Schema.isPattern(/^ *,[ ,]*$/u))
 
-  it.effect("is under xrio in ~/Library/Caches on macOS, whatever XDG_CACHE_HOME says", () =>
-    Effect.gen(function*() {
-      const expected = join(homedir(), "Library", "Caches", "xrio", "dbip-city-lite.mmdb")
-      assert.strictEqual(yield* locationDatabaseWith("darwin", {}), expected)
-      assert.strictEqual(yield* locationDatabaseWith("darwin", { XDG_CACHE_HOME: "/srv/cache" }), expected)
-    }))
+  it.prop(
+    "reads back the entries, as --allow repeated gives them, whatever spaces and empty items stand between them",
+    [Schema.Array(Entry), Schema.Array(Gap), Schema.String.check(Schema.isPattern(/^[ ,]*$/u))],
+    ([entries, gaps, edge]) => {
+      const text = edge + entries.map((entry, index) => index === 0 ? entry : `${gaps[index] ?? ","}${entry}`).join("")
+        + edge
+      assert.deepStrictEqual(allowFromText(text), entries)
+    }
+  )
+})
+
+describe("settingKinds", () => {
+  it("places every setting under one of the four kinds a working directory's file may not set, or none", () => {
+    assert.deepStrictEqual(Object.fromEntries(settingKinds()), {
+      browser: "program",
+      otlpEndpoint: "destination",
+      echoEndpoint: "destination",
+      nameResolver: "destination",
+      proxy: "destination",
+      stateDirectory: "state",
+      locationDatabase: "state",
+      allow: "relaxes",
+      minFreeBytes: "relaxes",
+      contentWorkers: "relaxes",
+      "jobs.maxStoredBytes": "relaxes",
+      "siteLimits.maxInFlight": "relaxes",
+      "siteLimits.intervalMs": "relaxes",
+      "siteLimits.backoffMs": "relaxes",
+      "siteLimits.maxBackoffMs": "relaxes",
+      "siteLimits.maxRetryAfterMs": "relaxes",
+      "playbooks.pinnedModes": "relaxes",
+      maxAge: "state",
+      keepCachedForMs: "state",
+      maxBodyMiB: "relaxes",
+      pricePerGigabyte: "none",
+      pricePerBrowserHour: "none",
+      "browserLimits.checkIntervalMs": "relaxes",
+      "browserLimits.answerTimeoutMs": "relaxes",
+      "browserLimits.sessionsPerBrowser": "relaxes",
+      "browserLimits.maxMemoryMiB": "relaxes",
+      "playbooks.forgetAfterMs": "state",
+      "playbooks.probeShare": "relaxes",
+      "jobs.leaseMs": "relaxes",
+      "jobs.keepEndedForMs": "state",
+      "jobs.maxSiteWaitMs": "relaxes"
+    })
+  })
 })

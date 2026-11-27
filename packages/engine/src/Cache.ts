@@ -170,7 +170,20 @@ export const cacheFolder = "cache"
 // removed, when it was kept plus this, well inside what a date can hold.
 const maxKeepCachedForMs = 100 * 365 * 24 * 60 * 60 * 1_000
 
-const KeepCachedForMs = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: maxKeepCachedForMs }))
+/**
+ * How long a cached result is kept, for the time to keep results,
+ * `keepCachedForMs`, and the maximum age a request takes by default,
+ * `maxAgeMs`: the longer, so that this Engine never removes a result its own
+ * maximum age allows before it is that old; another with a shorter setting
+ * may. The sum with a time stored stays an integer a number holds exactly.
+ */
+export const retentionOf = (keepCachedForMs: number, maxAgeMs: number): number => Math.max(keepCachedForMs, maxAgeMs)
+
+/**
+ * How long, in milliseconds, a cached result is kept before it is removed
+ * (`CacheSettings.keepCachedForMs`): a whole number from 0 to a century.
+ */
+export const KeepCachedForMs = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: maxKeepCachedForMs }))
 
 /**
  * How often the cache removes the results it no longer keeps, beside once
@@ -228,10 +241,7 @@ export const make = Effect.fn("Cache.make")(function*(directory: string, setting
   ).pipe(
     Effect.mapError((error) => new InvalidCacheSettings({ reason: `keepCachedForMs: ${error.message}` }))
   )
-  // This Engine never removes a result its own maximum age allows before it
-  // is that old; another with a shorter setting may (`keepCachedForMs`). The
-  // sum stays an integer a number holds exactly.
-  const retentionMs = Math.max(keepCachedForMs, defaultMaxAgeMs)
+  const retentionMs = retentionOf(keepCachedForMs, defaultMaxAgeMs)
   // This Engine's time to keep results, when it was given one: then it
   // takes no result older, whoever cached it, and lowers any longer time
   // to it. Left at the default, it does neither.

@@ -1,0 +1,225 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "xrio.yaml",
+  "description": "The settings of the xrio command",
+  "type": [
+    "object",
+    "null"
+  ],
+  "properties": {
+    "browser": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^[^\\u0000]+$",
+      "description": "The browser to run, a build of Xrio Browser; required"
+    },
+    "locationDatabase": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^[^\\u0000]+$",
+      "description": "The location database, a MaxMind DB file: by default xrio/dbip-city-lite.mmdb in ~/Library/Caches on macOS and in XDG_CACHE_HOME or ~/.cache on Linux, where packages/engine/tools/fetch-location-database.sh saves it"
+    },
+    "stateDirectory": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^[^\\u0000]+$",
+      "description": "Where the Engine keeps its state, such as Playbooks, cached pages and jobs, private to this user: by default xrio in ~/Library/Application Support on macOS and in XDG_DATA_HOME or ~/.local/share on Linux"
+    },
+    "maxAge": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740,
+      "description": "How many seconds old a cached result may be to be returned instead of fetching the page live, and whether results are cached: 0, the default, fetches every page live and caches nothing"
+    },
+    "keepCachedForMs": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 3153600000000,
+      "description": "How long, in milliseconds, a cached result is kept before it is removed, at most a century: 7 days by default, and never less than the maximum age. Given, it also removes sooner the results already kept with a longer time, by any Engine on the same state directory"
+    },
+    "contentWorkers": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 64,
+      "description": "How many worker processes turn pages into Formats, from 0 to 64, each with a heap of 2 GiB; by default one for each processor but one, at most 4, and no more than fit in half the memory the process may use, its container's limit when it has one, each counted at 4 GiB, one at least. A number given is kept, with a warning when those workers could take more than half that memory. With 0, pages are read on the Engine's own thread, where nothing bounds what reading a page takes but the Engine's own memory, and nothing ends a page's reading once it has started, even past its Fetch's time; a small page is read there too when its worker is busy or starting, but for the render of a page a worker inspected"
+    },
+    "maxBodyMiB": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 100,
+      "description": "The longest body, in MiB, a Fetch reads whole of one response, from 1 to 100: 100 by default. A response read whole whose Content-Length is longer, or whose body is once its content encoding is undone, fails as an invalid request, and nothing of it is kept. In http Mode every page's body is read whole; in a browser Mode, only one that may be a PDF: sent without a type, with an unknown one, or as a PDF, or as a file to save that starts as a PDF does. The browser loads any other itself, an HTML page included. One read to be handed to the browser, sent without a type, with an unknown one, or as a PDF the browser shows, of over 72 MiB within the bound may be read as http Mode reads it, without running, its result's mode then saying http. The Fetch request's actions give the cases"
+    },
+    "echoEndpoint": {
+      "type": "string",
+      "pattern": "^(?![\\s\\S]*[\\u0000-\\u001f\\u007f])(?![\\s\\S]*\\s$)[Hh][Tt][Tt][Pp][Ss]?:[/\\\\]*(:?@)?[^/\\\\?#@]+([/\\\\?#]|$)",
+      "description": "The IP echo endpoint that tells each Session its Exit IP, an http or https URL: https://cloudflare.com/cdn-cgi/trace by default"
+    },
+    "nameResolver": {
+      "type": "string",
+      "pattern": "^(?![\\s\\S]*[\\u0000-\\u001f\\u007f])(?![\\s\\S]*\\s$)[Hh][Tt][Tt][Pp][Ss]:[/\\\\]*(:?@)?[^/\\\\?#@]+([/\\\\?#]|$)",
+      "description": "The DNS-over-HTTPS server, an https URL, that the Relay asks through the Proxy Source for the addresses of a name the browser must not look up on the machine, which the browser sends the Relay in a name request; without it, such a request gets no address through a Proxy Source"
+    },
+    "pricePerGigabyte": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 9007199254740991,
+      "description": "What a gigabyte (1,000,000,000 bytes) of the Proxy Source's traffic costs, in any currency, to estimate each result's price, meta.cost.price, with --price-per-browser-hour in the same currency; without either, no result has a price, and without a Proxy Source, no traffic is priced"
+    },
+    "pricePerBrowserHour": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 9007199254740991,
+      "description": "What an hour of browser time costs, in any currency, to estimate each result's price, meta.cost.price, with --price-per-gigabyte in the same currency; without either, no result has a price"
+    },
+    "otlpEndpoint": {
+      "type": "string",
+      "pattern": "^(?![\\s\\S]*[\\u0000-\\u001f\\u007f])(?![\\s\\S]*\\s$)[Hh][Tt][Tt][Pp][Ss]?:[/\\\\]*(:?@)?[^/\\\\?#@]+([/\\\\?#]|$)",
+      "description": "The OpenTelemetry collector to send the Engine's traces, metrics and logs to, the http or https URL of its OTLP/HTTP receiver, such as http://127.0.0.1:4318; without it, no traces, metrics or logs are exported"
+    },
+    "minFreeBytes": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991,
+      "description": "How many bytes the Engine keeps free on its state directory's disk for its own writes: 1073741824, 1 GiB, by default, and 0 for none. Short of it, the Engine starts no page of a job and caches no result whose file would not fit"
+    },
+    "allow": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "The private destinations the Guard lets through, each a host name, an IP address or a CIDR range"
+    },
+    "proxy": {
+      "type": "string",
+      "pattern": "^\\$\\{[A-Za-z_][A-Za-z0-9_]*\\}$",
+      "description": "The proxy Sessions leave through, written as the environment variable that holds its URL, such as ${MY_PROXY}, since the file holds no secret; the variable must be set, and be none xrio reads for another setting or a default path; XRIO_PROXY itself wins over it"
+    },
+    "browserLimits": {
+      "type": "object",
+      "properties": {
+        "checkIntervalMs": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991,
+          "description": "How often, in milliseconds, each browser is checked: every 10000 by default, at least 1"
+        },
+        "answerTimeoutMs": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991,
+          "description": "How long, in milliseconds, a browser has to answer a check before it is taken to hang, and as long again each time it sent a piece of a long message meanwhile: 30000 by default, at least 1. A browser taken to hang is replaced at once, and its open Sessions fail"
+        },
+        "sessionsPerBrowser": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991,
+          "description": "How many Sessions a browser starts: once it has started that many, new Sessions go to a replacement, and it closes once its open Sessions end; 1000 by default, at least 1"
+        },
+        "maxMemoryMiB": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991,
+          "description": "The memory, in MiB, that a browser's processes but its renderers may take together: past it, new Sessions go to a replacement, and it closes once its open Sessions end; 2048 by default, at least 1, read on Linux only"
+        }
+      },
+      "additionalProperties": false
+    },
+    "siteLimits": {
+      "type": "object",
+      "properties": {
+        "maxInFlight": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991,
+          "description": "How many of a Site's requests may be in flight at once, across all Sessions: 2 by default, at least 1"
+        },
+        "intervalMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991,
+          "description": "The least time, in milliseconds, between the starts of two of a Site's requests: 1000 by default"
+        },
+        "backoffMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991,
+          "description": "How long, in milliseconds, a Site's first error in a row, an answer of 429 or 5xx or none, holds its next request, doubled for each further one: 1000 by default"
+        },
+        "maxBackoffMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991,
+          "description": "The longest hold, in milliseconds, for a Site's errors in a row: 60000 by default"
+        },
+        "maxRetryAfterMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991,
+          "description": "The longest Retry-After of a 429 or 503, in milliseconds, that is honored; a longer one holds the Site this long. By default every one is honored in full"
+        }
+      },
+      "additionalProperties": false
+    },
+    "playbooks": {
+      "type": "object",
+      "properties": {
+        "forgetAfterMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991,
+          "description": "How long, in milliseconds, a Site's Playbook is kept after its latest attempt before the Site is forgotten and learned again from its next attempts: 30 days by default; with 0, at the first look after its attempt"
+        },
+        "probeShare": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1,
+          "description": "The share of a Site's requests in auto with --http-in-auto, from 0 to 1, that start in the Mode just cheaper than the one its Playbook expects to succeed, so that it keeps learning how that Mode does there: 0.05, 1 in 20, by default"
+        },
+        "pinnedModes": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string",
+            "enum": [
+              "http",
+              "headless",
+              "headed"
+            ]
+          },
+          "description": "The Mode each pinned Site's attempts start in, by Site, such as example.com: headed; none by default"
+        }
+      },
+      "additionalProperties": false
+    },
+    "jobs": {
+      "type": "object",
+      "properties": {
+        "leaseMs": {
+          "type": "integer",
+          "minimum": 1000,
+          "maximum": 86400000,
+          "description": "How soon, in milliseconds, another Engine takes up the pages of jobs this one was fetching if it is killed: 30000 by default, from 1000 to 86400000. xrio fetch fetches no page of a job"
+        },
+        "keepEndedForMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 3153600000000,
+          "description": "How long, in milliseconds, a job this Engine ends is kept, with its results: 7 days by default, at most a century"
+        },
+        "maxSiteWaitMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 86400000,
+          "description": "How long, in milliseconds, a hold of a Site that outlasts a job's page's own time may last for the page to wait for it in the queue rather than fail: 600000, 10 minutes, by default, at most 86400000"
+        },
+        "maxStoredBytes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991,
+          "description": "How many bytes one job this Engine queues keeps at most, its pages' requests and results: 34359738368, 32 GiB, by default, at least 1. A Batch's page whose result would take it past them ends as an invalid request, and so does each of its pages still waiting; those already being fetched end as they would, each kept if it fits"
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "additionalProperties": false
+}
