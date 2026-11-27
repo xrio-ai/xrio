@@ -92,7 +92,7 @@ describe("startProblem", () => {
       "--allow cannot be used: its entry 1 is not a host name, an IP address or a CIDR range"
     )
     assert.strictEqual(startProblem(proxy, input), "XRIO_PROXY cannot be used: its user name has no -session-")
-    const file = { _tag: "File", path: "/etc/xrio/xrio.yaml" } as const
+    const file = { _tag: "File", path: "/etc/xrio/xrio.yaml", role: "named" } as const
     const fromFile = readFrom(file, file)
     assert.include(startProblem(entry, fromFile), "allow in /etc/xrio/xrio.yaml cannot be used: its entry 1 ")
     const workers = new Engine.InvalidContentWorkers({ reason: "Expected a value at most 64" })

@@ -32,7 +32,7 @@ import {
 } from "effect"
 import { type Command, Flag } from "effect/cli"
 import { delimiter, dirname, isAbsolute, sep } from "node:path"
-import { ConfigFile, type Key, keyText, load, Place, SettingProblem } from "./ConfigFile.ts"
+import { ConfigFile, type FileRole, type Key, keyText, load, Place, roleNames, SettingProblem } from "./ConfigFile.ts"
 import {
   defaultLocationDatabase,
   defaultStateDirectory,
@@ -52,7 +52,7 @@ import {
 export type Source =
   | { readonly _tag: "Flag" }
   | { readonly _tag: "Variable" }
-  | { readonly _tag: "File"; readonly path: string }
+  | { readonly _tag: "File"; readonly path: string; readonly role: FileRole }
   | { readonly _tag: "Default" }
 
 /** Where `xrio` looks for one setting. */
@@ -82,7 +82,7 @@ export interface SettingNames {
  * discard what the user's Engine keeps; and one that relaxes a refusal or a
  * bound, a limit loosened included, whatever value it holds, as one that
  * can send a Site more requests than the user chose, or raise a bound the
- * user's own file lowered, since a file found there is read in its place.
+ * user's own file lowered, since a file found there is applied over it.
  * `none` is a setting of none of them: one that changes only a price.
  */
 export type Kind = "program" | "destination" | "state" | "relaxes" | "none"
@@ -123,7 +123,11 @@ export interface Read<A> {
   readonly source: Source
 }
 
-/** Where a setting was read from, in a word: its flag, such as `--max-age`, its variable, `file` or `default`. */
+/**
+ * Where a setting was read from, in a word: its flag, such as `--max-age`,
+ * its variable, the file's name for its role (`roleNames`: `file`,
+ * `user-file` or `folder-file`), or `default`.
+ */
 export const sourceName = (names: SettingNames, source: Source): string => {
   switch (source._tag) {
     case "Flag":
@@ -131,7 +135,7 @@ export const sourceName = (names: SettingNames, source: Source): string => {
     case "Variable":
       return names.variable ?? "its variable"
     case "File":
-      return "file"
+      return roleNames[source.role]
     case "Default":
       return "default"
     default:
@@ -257,31 +261,36 @@ const checked = <A>(
 }
 
 /**
- * The value the config file, if any, holds for a setting, as it is written
- * there; refused when the file was found in the working directory and the
- * setting is of a kind such a file may not set (`Kind`), and when the file
- * gives it no value.
+ * The values the config files hold for a setting, as each is written there,
+ * the one that wins first (`ConfigFile`); refused when a file found in the
+ * working directory sets a setting of a kind such a file may not set
+ * (`Kind`), and when a file gives it no value.
  */
-const fromFile = (names: SettingNames) =>
+const fromFiles = (names: SettingNames) =>
   Effect.gen(function*() {
-    const file = yield* ConfigFile
-    if (Option.isNone(file)) return Option.none()
-    const { foundInWorkingDirectory, lookup, path } = file.value
-    const value = lookup(names.key)
-    if (Option.isNone(value)) return Option.none()
-    const source = { _tag: "File", path } as const
-    if (foundInWorkingDirectory && names.kind !== "none") {
-      return yield* new SettingProblem({
-        message: `${describeSource(names, source)} cannot be set there: a file found in the working directory, `
-          + `which someone else may have written, may not set a key that ${kindWords[names.kind]}. `
-          + `Remove it from this file and set it with ${whereInstead(names)}, or name this file with --config or `
-          + "XRIO_CONFIG"
-      })
+    const found: Array<
+      { readonly _tag: "Parsed"; readonly value: unknown; readonly source: Extract<Source, { readonly _tag: "File" }> }
+    > = []
+    for (const { lookup, path, role } of yield* ConfigFile) {
+      const value = lookup(names.key)
+      if (Option.isNone(value)) continue
+      const source = { _tag: "File", path, role } as const
+      if (role === "folder" && names.kind !== "none") {
+        return yield* new SettingProblem({
+          message: `${describeSource(names, source)} cannot be set there: a file found in the working directory, `
+            + `which someone else may have written, may not set a key that ${kindWords[names.kind]}. `
+            + `Remove it from this file and set it with ${whereInstead(names)}, or name this file with --config or `
+            + "XRIO_CONFIG"
+        })
+      }
+      if (value.value === null) {
+        return yield* new SettingProblem({
+          message: `${describeSource(names, source)} cannot be used: it has no value`
+        })
+      }
+      found.push({ _tag: "Parsed", value: value.value, source })
     }
-    if (value.value === null) {
-      return yield* new SettingProblem({ message: `${describeSource(names, source)} cannot be used: it has no value` })
-    }
-    return Option.some({ _tag: "Parsed", value: value.value, source } as const)
+    return found
   })
 
 /** The text a setting's variable, if it has one, holds; none when it is unset or empty. */
@@ -298,9 +307,9 @@ const fromVariable = (names: SettingNames) =>
 /**
  * The value given for a setting, and where: its flag's, `fromFlag`, if the
  * flag was given; or else its variable's, which empty is unset; or else the
- * file's; or none. Each is checked (`checked`), whether or not one before it
- * wins, so that a value that cannot be used is refused wherever it is
- * written.
+ * folder's file's, and then the user's own file's (`fromFiles`); or none. Each
+ * is checked (`checked`), whether or not one before it wins, so that a value
+ * that cannot be used is refused wherever it is written.
  */
 const given = <A>(
   reading: Reading<A>,
@@ -315,8 +324,8 @@ const given = <A>(
       Effect.transposeOption(Option.map(written, (found) => checked(reading, found)))
     const flag = yield* each(fromFlag)
     const variable = yield* each(yield* fromVariable(reading.names))
-    const file = yield* each(yield* fromFile(reading.names))
-    return Option.orElse(flag, () => Option.orElse(variable, () => file))
+    const files = yield* Effect.forEach(yield* fromFiles(reading.names), (found) => checked(reading, found))
+    return Option.orElse(flag, () => Option.orElse(variable, () => Option.fromNullishOr(files[0])))
   })
 
 /** How to define a setting with a flag. */
@@ -1127,9 +1136,12 @@ const readReferencedSecret = <A>(
   >
 ) =>
   Effect.gen(function*() {
-    const fromReference = yield* Effect.transposeOption(
-      Option.map(yield* fromFile(names), (written) => Effect.flatMap(referenced(names, secretOf, written), check))
+    // Each file's reference is checked, the one that wins first.
+    const references = yield* Effect.forEach(
+      yield* fromFiles(names),
+      (written) => Effect.flatMap(referenced(names, secretOf, written), check)
     )
+    const fromReference = Option.fromNullishOr(references[0])
     const inVariable = yield* Effect.transposeOption(
       Option.map(yield* secret(names.variable), (value) => check({ value, source: { _tag: "Variable" } }))
     )
@@ -1390,19 +1402,20 @@ const fileKeys = allSettings.map((setting) => setting.names.key)
 
 /**
  * Reads every setting: its flag, if given; or else its variable; or else
- * the config file, found from `--config` and the working directory
- * (`ConfigFile.load`); or else its default.
+ * the config files (`ConfigFile.load`): the one `--config` or `XRIO_CONFIG`
+ * names alone, or else the working directory's `xrio.yaml` over the user's
+ * own file; or else its default.
  */
 export const readSettings = Effect.fn("Settings.read")(
   function*(config: Option.Option<string>, flags: SettingsFlags) {
-    const file = yield* load(config, fileKeys, yield* Place)
+    const files = yield* load(config, fileKeys, yield* Place)
     const reads = yield* Effect.all({
       ...flags,
       proxy: proxy.read,
       otlpHeaders: otlpHeaders.read,
       pinnedModes: pinnedModes.read
     }).pipe(
-      Effect.provideService(ConfigFile, file)
+      Effect.provideService(ConfigFile, files)
     )
     const { releaseCheck, releaseList } = reads
     if (releaseCheck.value && Option.isNone(releaseList.value)) {
@@ -1412,7 +1425,7 @@ export const readSettings = Effect.fn("Settings.read")(
       })
     }
     return {
-      file: Option.map(file, ({ foundInWorkingDirectory, path }) => ({ path, foundInWorkingDirectory })),
+      files: files.map(({ path, role }) => ({ path, role })),
       reads
     }
   }

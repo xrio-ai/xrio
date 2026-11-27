@@ -570,7 +570,7 @@ describe("xrio's settings", () => {
       // Named elsewhere, nothing is made from HOME, and it is not refused.
       const named = yield* xrio(["config", "show", "--location-database", "/srv/db.mmdb"], { env: unset, place })
       assert.strictEqual(named.code, 0, named.stderr)
-      // The working directory's file is read before the user's own would be looked for.
+      // The user's own file is always looked for, so a working directory's file does not stand in for it.
       const fileSystem = yield* FileSystem.FileSystem
       const folder = yield* fileSystem.makeTempDirectoryScoped()
       yield* fileSystem.writeFileString(`${folder}/xrio.yaml`, "pricePerGigabyte: 4.5\n")
@@ -578,8 +578,8 @@ describe("xrio's settings", () => {
         env: { ...unset, XRIO_CONFIG: undefined },
         place: { ...place, workingDirectory: folder }
       })
-      assert.strictEqual(local.code, 0, local.stderr)
-      assert.deepStrictEqual(shownRow(local.stdout, "pricePerGigabyte"), { source: "file", value: "4.5" })
+      assert.strictEqual(local.code, usageError)
+      assert.include(local.stderr, "The user's own config file cannot be found: HOME is not an absolute path")
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
   it.effect("refuses a path holding U+FFFD, whose bytes could not be read as UTF-8, naming the setting", () =>
@@ -658,20 +658,18 @@ describe("xrio's settings", () => {
       assert.include(own.stderr, "The user's own config file cannot be found: HOME holds U+FFFD")
     }))
 
-  it.effect("reads the working directory's file, though the user's own file's folder holds U+FFFD", () =>
+  it.effect("refuses a user's own file's folder holding U+FFFD, since that file is always read, a folder's file or none", () =>
     Effect.gen(function*() {
       const fileSystem = yield* FileSystem.FileSystem
       const folder = yield* fileSystem.makeTempDirectoryScoped()
       yield* fileSystem.writeFileString(`${folder}/xrio.yaml`, "pricePerGigabyte: 4.5\n")
       const place = { workingDirectory: folder, platform: "linux", home: "/home/someone" } as const
       const env = { XRIO_CONFIG: undefined, XDG_CONFIG_HOME: `/srv/${replacementCharacter}` }
-      const ran = yield* xrio(["config", "show"], { env, place })
-      assert.strictEqual(ran.code, 0, ran.stderr)
-      assert.deepStrictEqual(shownRow(ran.stdout, "pricePerGigabyte"), { source: "file", value: "4.5" })
-      // Without a file there, the user's own is looked for, and refused, naming the variable.
-      const elsewhere = yield* xrio(["config", "show"], { env, place: { ...place, workingDirectory: "/nonexistent" } })
-      assert.strictEqual(elsewhere.code, usageError)
-      assert.include(elsewhere.stderr, "The user's own config file cannot be found: XDG_CONFIG_HOME holds U+FFFD")
+      for (const workingDirectory of [folder, "/nonexistent"]) {
+        const ran = yield* xrio(["config", "show"], { env, place: { ...place, workingDirectory } })
+        assert.strictEqual(ran.code, usageError, workingDirectory)
+        assert.include(ran.stderr, "The user's own config file cannot be found: XDG_CONFIG_HOME holds U+FFFD")
+      }
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
   it.effect("refuses a working directory holding U+FFFD before its file is compared with the user's own, though they are one", () =>
@@ -1184,13 +1182,12 @@ describe("xrio's settings", () => {
       yield* fileSystem.writeFileString(path, "pricePerGigabyte: 4.5\n")
       const harmless = yield* run(["config", "show"])
       assert.strictEqual(harmless.code, 0, harmless.stderr)
-      assert.deepStrictEqual(shownRow(harmless.stdout, "pricePerGigabyte"), { source: "file", value: "4.5" })
+      assert.deepStrictEqual(shownRow(harmless.stdout, "pricePerGigabyte"), { source: "folder-file", value: "4.5" })
       assert.include(
         harmless.stdout,
-        `Config file: ${
+        `Working directory's file (folder-file): ${
           JSON.stringify(path)
-        }, found in the working directory: it may set no key that names a program to run; or `
-          + "that names a place data is sent"
+        }: it may set no key that names a program to run; or that names a place data is sent`
       )
       // A key with no value, of none of the kinds, is refused as before.
       yield* fileSystem.writeFileString(path, "pricePerGigabyte:\n")
@@ -1208,12 +1205,96 @@ describe("xrio's settings", () => {
       for (const workingDirectory of [directory, own]) {
         const ran = yield* xrio(["config", "show"], { env, place: { ...place, workingDirectory } })
         assert.strictEqual(ran.code, 0, ran.stderr)
-        assert.deepStrictEqual(shownRow(ran.stdout, "allow"), { source: "file", value: "[\"10.0.0.0/8\"]" })
-        assert.notInclude(ran.stdout, "found in the working directory")
+        assert.deepStrictEqual(shownRow(ran.stdout, "allow"), { source: "user-file", value: "[\"10.0.0.0/8\"]" })
+        assert.notInclude(ran.stdout, "Working directory's file")
       }
       // On macOS too, where the user's file is ~/.config/xrio/xrio.yaml itself.
       const macOS = yield* xrio(["config", "show"], { env, place: { ...place, platform: "darwin" } })
-      assert.deepStrictEqual(shownRow(macOS.stdout, "allow"), { source: "file", value: "[\"10.0.0.0/8\"]" })
+      assert.deepStrictEqual(shownRow(macOS.stdout, "allow"), { source: "user-file", value: "[\"10.0.0.0/8\"]" })
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("reads the user's own file, and a working directory's file over it, for the keys it may set", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const home = yield* fileSystem.makeTempDirectoryScoped()
+      const folder = yield* fileSystem.makeTempDirectoryScoped()
+      yield* fileSystem.makeDirectory(`${home}/.config/xrio`, { recursive: true })
+      // The user's stricter limit, and a price the folder's file sets too.
+      yield* fileSystem.writeFileString(
+        `${home}/.config/xrio/xrio.yaml`,
+        "siteLimits:\n  maxInFlight: 1\npricePerGigabyte: 2\n"
+      )
+      const env = { XRIO_CONFIG: undefined, XDG_CONFIG_HOME: undefined }
+      const place = { workingDirectory: folder, platform: "linux", home } as const
+      // A folder's file that sets only a price keeps the user's limit, which no longer falls back to its default.
+      yield* fileSystem.writeFileString(`${folder}/xrio.yaml`, "pricePerGigabyte: 4.5\n")
+      const both = yield* xrio(["config", "show"], { env, place })
+      assert.strictEqual(both.code, 0, both.stderr)
+      assert.deepStrictEqual(shownRow(both.stdout, "siteLimits.maxInFlight"), { source: "user-file", value: "1" })
+      // A key set in both: the folder's file wins, where it may set it.
+      assert.deepStrictEqual(shownRow(both.stdout, "pricePerGigabyte"), { source: "folder-file", value: "4.5" })
+      assert.include(both.stdout, `User's own file (user-file): ${JSON.stringify(`${home}/.config/xrio/xrio.yaml`)}`)
+      // A key the folder's file may not set is still refused, though the user's own file sets it too.
+      yield* fileSystem.writeFileString(`${folder}/xrio.yaml`, "siteLimits:\n  maxInFlight: 8\n")
+      const relaxed = yield* xrio(["config", "show"], { env, place })
+      assert.strictEqual(relaxed.code, usageError)
+      assert.include(relaxed.stderr, `siteLimits.maxInFlight in ${folder}/xrio.yaml cannot be set there`)
+      // A file named with --config or XRIO_CONFIG is the only file read: the user's limit is not.
+      const named = `${folder}/named.yaml`
+      yield* fileSystem.writeFileString(named, "pricePerGigabyte: 9\n")
+      for (const [args, variables] of [[["--config", named], env], [[], { ...env, XRIO_CONFIG: named }]] as const) {
+        const alone = yield* xrio(["config", "show", ...args], { env: variables, place })
+        assert.strictEqual(alone.code, 0, alone.stderr)
+        assert.deepStrictEqual(shownRow(alone.stdout, "pricePerGigabyte"), { source: "file", value: "9" })
+        assert.deepStrictEqual(shownRow(alone.stdout, "siteLimits.maxInFlight"), { source: "default", value: "2" })
+        assert.notInclude(alone.stdout, "User's own file")
+      }
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("checks every file's value, the user's own refused though the folder's file sets the same key", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const home = yield* fileSystem.makeTempDirectoryScoped()
+      const folder = yield* fileSystem.makeTempDirectoryScoped()
+      yield* fileSystem.makeDirectory(`${home}/.config/xrio`, { recursive: true })
+      yield* fileSystem.writeFileString(`${home}/.config/xrio/xrio.yaml`, "pricePerGigabyte: -1\n")
+      yield* fileSystem.writeFileString(`${folder}/xrio.yaml`, "pricePerGigabyte: 4.5\n")
+      const ran = yield* xrio(["config", "show"], {
+        env: { XRIO_CONFIG: undefined, XDG_CONFIG_HOME: undefined },
+        place: { workingDirectory: folder, platform: "linux", home }
+      })
+      assert.strictEqual(ran.code, usageError)
+      assert.include(ran.stderr, `pricePerGigabyte in ${home}/.config/xrio/xrio.yaml cannot be used`)
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("on macOS, reads ~/Library/Preferences's file as the folder's when xrio runs there and ~/.config's is read", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const home = yield* fileSystem.makeTempDirectoryScoped()
+      const preferences = `${home}/Library/Preferences/xrio`
+      yield* fileSystem.makeDirectory(`${home}/.config/xrio`, { recursive: true })
+      yield* fileSystem.makeDirectory(preferences, { recursive: true })
+      yield* fileSystem.writeFileString(`${home}/.config/xrio/xrio.yaml`, "pricePerGigabyte: 2\n")
+      yield* fileSystem.writeFileString(`${preferences}/xrio.yaml`, "pricePerGigabyte: 4.5\n")
+      const env = { XRIO_CONFIG: undefined }
+      const ran = yield* xrio(["config", "show"], {
+        env,
+        place: { workingDirectory: preferences, platform: "darwin", home }
+      })
+      assert.strictEqual(ran.code, 0, ran.stderr)
+      assert.deepStrictEqual(shownRow(ran.stdout, "pricePerGigabyte"), { source: "folder-file", value: "4.5" })
+      // A folder's file with no user's own file read is not said to be applied over one.
+      yield* fileSystem.remove(`${home}/.config`, { recursive: true })
+      yield* fileSystem.remove(`${home}/Library`, { recursive: true })
+      const folder = yield* fileSystem.makeTempDirectoryScoped()
+      yield* fileSystem.writeFileString(`${folder}/xrio.yaml`, "pricePerGigabyte: 4.5\n")
+      const alone = yield* xrio(["config", "show"], {
+        env,
+        place: { workingDirectory: folder, platform: "darwin", home }
+      })
+      assert.strictEqual(alone.code, 0, alone.stderr)
+      assert.include(alone.stdout, "Working directory's file (folder-file): ")
+      assert.notInclude(alone.stdout, "applied over the user's own")
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
   it.effect("asks for the browser when nothing names it", () =>

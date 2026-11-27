@@ -3,7 +3,7 @@ import { defaultCacheRetentionMs } from "@xrio/contract"
 import { Cache, Engine } from "@xrio/engine"
 import { Effect, Option, Redacted, Struct } from "effect"
 import { Command } from "effect/cli"
-import { configFlag, keyText } from "./ConfigFile.ts"
+import { configFlag, type FileRole, keyText, roleNames } from "./ConfigFile.ts"
 import { Exit, usageError } from "./ExitCode.ts"
 import { jsonLine, warn, writeOutput } from "./Output.ts"
 import {
@@ -64,17 +64,38 @@ const shownWith = (read: Read<unknown>, effective: number | undefined): string =
 }
 
 /**
+ * A config file read, on a line of its own, with the name its settings'
+ * source column gives it (`roleNames`): a named file; the user's own; and
+ * the working directory's, applied over the user's own when that is read
+ * too (`withOwn`), with what it may not set.
+ */
+const fileLine = ({ path, role }: { readonly path: string; readonly role: FileRole }, withOwn: boolean): string => {
+  switch (role) {
+    case "named":
+      return `Config file: ${jsonLine(path)}`
+    case "user":
+      return `User's own file (${roleNames.user}): ${jsonLine(path)}`
+    case "folder":
+      return `Working directory's file (${roleNames.folder})${withOwn ? ", applied over the user's own" : ""}: `
+        + `${jsonLine(path)}: ${untrustedFileLimits}`
+    default:
+      return role satisfies never
+  }
+}
+
+/**
  * `xrio config show`: the settings in effect for the flags given, the
  * environment and the config file, each with its key in `xrio.yaml`, where
  * it came from, and its value as JSON (`shown`), which reads back as the
  * value; a secret's only as set or unset. What the Engine makes of a setting
- * is shown in a column beside it where it differs (`inEffect`). The config
- * file's path is JSON too. A setting that cannot be used ends it with code
+ * is shown in a column beside it where it differs (`inEffect`). Each config
+ * file read is named on a line of its own first, its path JSON too
+ * (`fileLine`). A setting that cannot be used ends it with code
  * 2, as for `xrio fetch`.
  */
 const show = Command.make("show", { config: configFlag, settings: settingsFlags }, (input) =>
   Effect.gen(function*() {
-    const { file, reads } = yield* readSettings(input.config, input.settings).pipe(
+    const { files, reads } = yield* readSettings(input.config, input.settings).pipe(
       Effect.catch((problem) => Effect.andThen(warn(problem.message), Effect.fail(new Exit({ code: usageError }))))
     )
     const effective = inEffect(valuesOf(reads))
@@ -91,24 +112,17 @@ const show = Command.make("show", { config: configFlag, settings: settingsFlags 
     const sourceWidth = Math.max(...rows.map(([, source]) => source.length))
     yield* writeOutput(
       [
-        `Config file: ${
-          Option.match(file, {
-            onNone: () => "none",
-            onSome: ({ foundInWorkingDirectory, path }) =>
-              `${jsonLine(path)}${
-                foundInWorkingDirectory
-                  ? `, found in the working directory: ${untrustedFileLimits}`
-                  : ""
-              }`
-          })
-        }`,
+        ...(files.length === 0
+          ? ["Config file: none"]
+          : files.map((file) => fileLine(file, files.some(({ role }) => role === "user")))),
         ...rows.map(([key, source, value]) => `${key.padEnd(keyWidth)}  ${source.padEnd(sourceWidth)}  ${value}`)
       ].join("\n")
     )
   })).pipe(
     Command.withDescription(
       "Show the settings in effect, with the flags given: each one's key in xrio.yaml, where it came from, its flag, "
-        + "its variable, the file or the default, and its value; a secret only as set or not"
+        + "its variable, the named file, the user's own or the working directory's, or the default, and its value; a "
+        + "secret only as set or not"
     )
   )
 

@@ -204,11 +204,14 @@ const loadIn = (
     Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromEnv({ env }))
   )
 
-/** The path of the file `load` found, if any. */
-const found = (file: Option.Option<LoadedFile>) => Option.getOrUndefined(Option.map(file, ({ path }) => path))
+/** The paths of the files `load` read, the one whose value wins first. */
+const found = (files: ReadonlyArray<LoadedFile>) => files.map(({ path }) => path)
+
+/** What the file whose value wins holds for `key`, if any file does. */
+const first = (files: ReadonlyArray<LoadedFile>, key: Key) => Option.firstSomeOf(files.map(({ lookup }) => lookup(key)))
 
 describe("load", () => {
-  it.effect("reads --config, or else XRIO_CONFIG, or else ./xrio.yaml, or else the user's own file, the first found", () =>
+  it.effect("reads --config or else XRIO_CONFIG alone, or else the user's own file, with ./xrio.yaml over it", () =>
     Effect.gen(function*() {
       const fileSystem = yield* FileSystem.FileSystem
       const directory = yield* fileSystem.makeTempDirectoryScoped()
@@ -217,17 +220,21 @@ describe("load", () => {
       const write = (path: string, maxAge: number) => fileSystem.writeFileString(path, `maxAge: ${maxAge}\n`)
       yield* write(join(user, "xrio", "xrio.yaml"), 1)
       const env = { XDG_CONFIG_HOME: user }
-      assert.strictEqual(found(yield* loadIn(directory, Option.none(), env)), join(user, "xrio", "xrio.yaml"))
+      assert.deepStrictEqual(found(yield* loadIn(directory, Option.none(), env)), [join(user, "xrio", "xrio.yaml")])
       yield* write(join(directory, "xrio.yaml"), 2)
-      assert.strictEqual(found(yield* loadIn(directory, Option.none(), env)), join(directory, "xrio.yaml"))
+      const both = yield* loadIn(directory, Option.none(), env)
+      assert.deepStrictEqual(found(both), [join(directory, "xrio.yaml"), join(user, "xrio", "xrio.yaml")])
+      assert.deepStrictEqual(both.map(({ role }) => role), ["folder", "user"])
       yield* write(join(directory, "variable.yaml"), 3)
       const variable = { ...env, XRIO_CONFIG: "variable.yaml" }
-      assert.strictEqual(found(yield* loadIn(directory, Option.none(), variable)), join(directory, "variable.yaml"))
+      assert.deepStrictEqual(found(yield* loadIn(directory, Option.none(), variable)), [
+        join(directory, "variable.yaml")
+      ])
       yield* write(join(directory, "flag.yaml"), 4)
       const flagged = yield* loadIn(directory, Option.some(join(directory, "flag.yaml")), variable)
-      assert.strictEqual(found(flagged), join(directory, "flag.yaml"))
-      assert.deepStrictEqual(Option.flatMap(flagged, ({ lookup }) => lookup(["maxAge"])), Option.some(4))
-      assert.deepStrictEqual(Option.flatMap(flagged, ({ lookup }) => lookup(["proxy"])), Option.none())
+      assert.deepStrictEqual(found(flagged), [join(directory, "flag.yaml")])
+      assert.deepStrictEqual(first(flagged, ["maxAge"]), Option.some(4))
+      assert.deepStrictEqual(first(flagged, ["proxy"]), Option.none())
     }).pipe(Effect.provide(NodeServices.layer)))
 
   it.effect("reads the user's file on macOS from ~/.config, or else from ~/Library/Preferences", () =>
@@ -239,33 +246,31 @@ describe("load", () => {
       const preferences = join(home, "Library", "Preferences", "xrio")
       yield* fileSystem.makeDirectory(preferences, { recursive: true })
       yield* fileSystem.writeFileString(join(preferences, "xrio.yaml"), "maxAge: 1\n")
-      assert.strictEqual(found(yield* loadIn(directory, Option.none(), {}, macOS)), join(preferences, "xrio.yaml"))
+      assert.deepStrictEqual(found(yield* loadIn(directory, Option.none(), {}, macOS)), [
+        join(preferences, "xrio.yaml")
+      ])
       yield* fileSystem.makeDirectory(join(home, ".config", "xrio"), { recursive: true })
       yield* fileSystem.writeFileString(join(home, ".config", "xrio", "xrio.yaml"), "maxAge: 2\n")
-      assert.strictEqual(
-        found(yield* loadIn(directory, Option.none(), {}, macOS)),
+      assert.deepStrictEqual(found(yield* loadIn(directory, Option.none(), {}, macOS)), [
         join(home, ".config", "xrio", "xrio.yaml")
-      )
+      ])
       // On Linux, as on macOS, ~/.config is read; ~/Library/Preferences on macOS alone.
       const linux = { platform: "linux", home } as const
-      assert.strictEqual(
-        found(yield* loadIn(directory, Option.none(), {}, linux)),
+      assert.deepStrictEqual(found(yield* loadIn(directory, Option.none(), {}, linux)), [
         join(home, ".config", "xrio", "xrio.yaml")
-      )
+      ])
       // macOS has no XDG variables of its own: one that names a folder holding a file of its own moves nothing.
       const elsewhere = yield* fileSystem.makeTempDirectoryScoped()
       yield* fileSystem.makeDirectory(join(elsewhere, "xrio"), { recursive: true })
       yield* fileSystem.writeFileString(join(elsewhere, "xrio", "xrio.yaml"), "maxAge: 3\n")
-      assert.strictEqual(
-        found(yield* loadIn(directory, Option.none(), { XDG_CONFIG_HOME: elsewhere }, macOS)),
+      assert.deepStrictEqual(found(yield* loadIn(directory, Option.none(), { XDG_CONFIG_HOME: elsewhere }, macOS)), [
         join(home, ".config", "xrio", "xrio.yaml")
-      )
-      assert.strictEqual(
-        found(yield* loadIn(directory, Option.none(), { XDG_CONFIG_HOME: elsewhere }, linux)),
+      ])
+      assert.deepStrictEqual(found(yield* loadIn(directory, Option.none(), { XDG_CONFIG_HOME: elsewhere }, linux)), [
         join(elsewhere, "xrio", "xrio.yaml")
-      )
+      ])
       yield* fileSystem.remove(join(home, ".config"), { recursive: true })
-      assert.isTrue(Option.isNone(yield* loadIn(directory, Option.none(), {}, linux)))
+      assert.deepStrictEqual(yield* loadIn(directory, Option.none(), {}, linux), [])
     }).pipe(Effect.provide(NodeServices.layer)))
 
   it.effect("trusts the user's own file in its own folder, reached by any path, as when a link leads to it", () =>
@@ -279,16 +284,20 @@ describe("load", () => {
       yield* fileSystem.symlink(join(home, "dotfiles", "xrio"), join(home, ".config", "xrio"))
       const place = { platform: "linux", home } as const
       for (const directory of [join(home, ".config", "xrio"), join(home, "dotfiles", "xrio"), home]) {
-        const file = yield* loadIn(directory, Option.none(), {}, place)
-        assert.isTrue(Option.isSome(file), directory)
-        assert.isFalse(Option.getOrThrow(file).foundInWorkingDirectory, directory)
-        // Read by the user's own path, which only the user can change, not by the working directory's entry.
-        assert.strictEqual(Option.getOrThrow(file).path, join(home, ".config", "xrio", "xrio.yaml"), directory)
+        const files = yield* loadIn(directory, Option.none(), {}, place)
+        // Read once, as the user's own, by the user's own path, which only the user can change, not by the working
+        // directory's entry.
+        assert.deepStrictEqual(files.map(({ path, role }) => ({ path, role })), [
+          { path: join(home, ".config", "xrio", "xrio.yaml"), role: "user" }
+        ], directory)
       }
       // Another file in the working directory is no one's but the folder's.
       const elsewhere = yield* fileSystem.makeTempDirectoryScoped()
       yield* fileSystem.writeFileString(join(elsewhere, "xrio.yaml"), "maxAge: 2\n")
-      assert.isTrue(Option.getOrThrow(yield* loadIn(elsewhere, Option.none(), {}, place)).foundInWorkingDirectory)
+      assert.deepStrictEqual((yield* loadIn(elsewhere, Option.none(), {}, place)).map(({ role }) => role), [
+        "folder",
+        "user"
+      ])
     }).pipe(Effect.provide(NodeServices.layer)))
 
   it.effect("reads the file --config, XRIO_CONFIG or XDG_CONFIG_HOME names as the system reads it, .. after a link included", () =>
@@ -309,27 +318,28 @@ describe("load", () => {
           [Option.some(`${root}/work/${relative}`), {}]
         ] as const
       ) {
-        const file = yield* loadIn(join(root, "work"), flagged, env)
-        assert.deepStrictEqual(Option.flatMap(file, ({ lookup }) => lookup(["maxAge"])), Option.some(7))
+        const files = yield* loadIn(join(root, "work"), flagged, env)
+        assert.deepStrictEqual(first(files, ["maxAge"]), Option.some(7))
       }
       // The user's own file, from an XDG_CONFIG_HOME with .. after a link: settings/xrio/xrio.yaml.
       yield* fileSystem.makeDirectory(join(root, "settings", "xrio"))
       yield* fileSystem.writeFileString(join(root, "settings", "xrio", "xrio.yaml"), "maxAge: 8\n")
       const user = yield* loadIn(join(root, "work"), Option.none(), { XDG_CONFIG_HOME: `${root}/work/link/..` })
-      assert.deepStrictEqual(Option.flatMap(user, ({ lookup }) => lookup(["maxAge"])), Option.some(8))
+      assert.deepStrictEqual(first(user, ["maxAge"]), Option.some(8))
       // And still the user's own, trusted, when xrio runs in its folder, as the system finds that folder.
       const inItsFolder = yield* loadIn(join(root, "settings", "xrio"), Option.none(), {
         XDG_CONFIG_HOME: `${root}/work/link/..`
       })
-      assert.isFalse(Option.getOrThrow(inItsFolder).foundInWorkingDirectory)
-      assert.strictEqual(Option.getOrThrow(inItsFolder).path, `${root}/work/link/../xrio/xrio.yaml`)
+      assert.deepStrictEqual(inItsFolder.map(({ path, role }) => ({ path, role })), [
+        { path: `${root}/work/link/../xrio/xrio.yaml`, role: "user" }
+      ])
     }).pipe(Effect.provide(NodeServices.layer)))
 
   it.effect("reads no file when none is found, and refuses a file --config or XRIO_CONFIG names that is not there", () =>
     Effect.gen(function*() {
       const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
       const env = { XDG_CONFIG_HOME: directory }
-      assert.isTrue(Option.isNone(yield* loadIn(directory, Option.none(), env)))
+      assert.deepStrictEqual(yield* loadIn(directory, Option.none(), env), [])
       const flagged = yield* Effect.flip(loadIn(directory, Option.some("missing.yaml"), env))
       assert.strictEqual(flagged.message, `No config file at missing.yaml, which --config names`)
       const variable = yield* Effect.flip(loadIn(directory, Option.none(), { ...env, XRIO_CONFIG: "missing.yaml" }))

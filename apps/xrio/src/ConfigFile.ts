@@ -33,13 +33,25 @@ export interface LoadedFile {
   readonly path: string
   readonly lookup: (key: Key) => Option.Option<unknown>
   /**
-   * Whether the file was found by itself in the working directory, not named
-   * by `--config` or `XRIO_CONFIG` nor the user's own: such a file, which
-   * someone else may have written, as in a cloned repository, may set no key
-   * of the kinds the settings name (`Kind` in `Settings.ts`).
+   * Which file it is: one `--config` or `XRIO_CONFIG` names, the only file
+   * read then; the user's own; or one found by itself in the working
+   * directory, not the user's own, which is applied over the user's own
+   * file and, since someone else may have written it, as in a cloned
+   * repository, may set no key of the kinds the settings name (`Kind` in
+   * `Settings.ts`).
    */
-  readonly foundInWorkingDirectory: boolean
+  readonly role: FileRole
 }
+
+/** Which config file a loaded one is (`LoadedFile.role`). */
+export type FileRole = "named" | "user" | "folder"
+
+/**
+ * How `xrio config show` names a file of each role, in its first lines and
+ * in each setting's source column: a named file, `file`; the user's own,
+ * `user-file`; and the working directory's, `folder-file`.
+ */
+export const roleNames: Record<FileRole, string> = { named: "file", user: "user-file", folder: "folder-file" }
 
 /**
  * Where `xrio` runs: its folder, the system and the user's home folder, from
@@ -61,8 +73,11 @@ export const Place = Context.Reference<Whereabouts>("xrio/xrio/Place", {
   defaultValue: () => ({ workingDirectory: process.cwd(), platform: process.platform, home: homedir() })
 })
 
-/** The config file `xrio` reads its settings from, if it found one. */
-export class ConfigFile extends Context.Service<ConfigFile, Option.Option<LoadedFile>>()("xrio/xrio/ConfigFile") {}
+/**
+ * The config files read, the one whose value wins first: the folder's over
+ * the user's own, or a named file alone (`load`).
+ */
+export class ConfigFile extends Context.Service<ConfigFile, ReadonlyArray<LoadedFile>>()("xrio/xrio/ConfigFile") {}
 
 /** The variable that names the config file, as `--config` does. */
 const configVariable = "XRIO_CONFIG"
@@ -71,9 +86,10 @@ const configVariable = "XRIO_CONFIG"
 export const configFlag = Flag.String("config").pipe(
   Flag.optional,
   Flag.withDescription(
-    "The config file to read settings from, which must exist (or XRIO_CONFIG); by default ./xrio.yaml, or else "
-      + "xrio/xrio.yaml in XDG_CONFIG_HOME or ~/.config, and on macOS in ~/.config and then ~/Library/Preferences, "
-      + "when there is one. A flag wins over its variable, and a variable over the file"
+    "The config file to read settings from, which must exist, and is then the only file read (or XRIO_CONFIG); by "
+      + "default the user's own, xrio/xrio.yaml in XDG_CONFIG_HOME or ~/.config, and on macOS in ~/.config and then "
+      + "~/Library/Preferences, with ./xrio.yaml over it for the keys such a file may set, when there is one. A flag "
+      + "wins over its variable, and a variable over the files"
   )
 )
 
@@ -128,23 +144,18 @@ const identityOf = Effect.fn("ConfigFile.identityOf")(function*(path: string) {
 })
 
 /**
- * The one of `paths` that `path` is, compared as written and then as the
- * same file on the disk, or none. The caller reads the file by the path this
- * returns, which only the user can change, rather than by `path`, which
- * whoever can write the working directory can replace after the check.
+ * Whether `path` is the user's own file `own`, compared as written and then
+ * as the same file on the disk. The user's own file is read by its own path,
+ * which only the user can change, and a working directory's entry that is
+ * that file is then not read at all, so that no one who can write the
+ * working directory can swap in another file between the check and a read.
  */
-const matchingUserFile = Effect.fn("ConfigFile.matchingUserFile")(
-  function*(path: string, paths: ReadonlyArray<string>) {
-    if (paths.includes(path)) return Option.some(path)
-    const identity = yield* identityOf(path)
-    if (Option.isNone(identity)) return Option.none()
-    for (const other of paths) {
-      const otherIdentity = yield* identityOf(other)
-      if (Option.isSome(otherIdentity) && otherIdentity.value === identity.value) return Option.some(other)
-    }
-    return Option.none()
-  }
-)
+const isUserFile = Effect.fn("ConfigFile.isUserFile")(function*(path: string, own: string) {
+  if (path === own) return true
+  const identity = yield* identityOf(path)
+  const ownIdentity = yield* identityOf(own)
+  return Option.isSome(identity) && Option.isSome(ownIdentity) && identity.value === ownIdentity.value
+})
 
 /** The file at `path` cannot be used, and `why`. */
 const unusable = (path: string, why: string) =>
@@ -245,23 +256,31 @@ export const parse = Effect.fn("ConfigFile.parse")(
   }
 )
 
-/** No user's own file to look for, since the folder it would be in, `error` says, cannot be used. */
-const withoutOwnFiles = (error: UnusableFolder) =>
-  Effect.succeed({ ownFiles: [] as ReadonlyArray<string>, refused: Option.some(error) })
+/** Why the user's own file cannot be looked for: the folder it is in, `error` says, cannot be used. */
+const ownFileUnfound = (error: UnusableFolder) =>
+  Effect.fail(
+    new SettingProblem({
+      message: `The user's own config file cannot be found: ${
+        error.advice("name a config file with --config or XRIO_CONFIG")
+      }`
+    })
+  )
 
 /**
- * Finds and reads the config file: the one `--config` names, `flagged`, or
- * else `XRIO_CONFIG`, either of which must exist; or else `xrio.yaml` in
- * `place.workingDirectory`; or else the user's own, in the order
- * `userConfigFiles` gives for `place`'s system and home folder. The first
- * found is the only one read. Without any, settings are read from
- * elsewhere. Every key in it must be one of `keys`. A file named, or the
- * working directory's, whose path holds U+FFFD, which stands for bytes that
- * could not be read as UTF-8, is refused before it is read or compared with
- * the user's own. A `HOME` that is not an absolute path or holds U+FFFD, or
- * an `XDG_CONFIG_HOME` that holds it, from which the user's own file would be
- * made, is refused only when that file would be looked for: when neither
- * `--config` nor `XRIO_CONFIG` names one and the working directory holds none.
+ * Finds and reads the config files, as the project's owner decided: the one
+ * `--config` names, `flagged`, or else `XRIO_CONFIG`, either of which must
+ * exist, and is then the only file read. Otherwise the user's own, the first
+ * in the order `userConfigFiles` gives for `place`'s system and home folder,
+ * and over it `xrio.yaml` in `place.workingDirectory`, if there is one and it
+ * is not the user's own, for the keys such a file may set (`Kind` in
+ * `Settings.ts`). They are given the one whose value wins first. Without
+ * either, settings are read from elsewhere. Every key in each must be one of
+ * `keys`. A file named, or the working directory's, whose path holds U+FFFD,
+ * which stands for bytes that could not be read as UTF-8, is refused before
+ * it is read or compared with the user's own. A `HOME` that is not an
+ * absolute path or holds U+FFFD, or an `XDG_CONFIG_HOME` that holds it, from
+ * which the user's own file would be made, is refused when no file is named,
+ * since the user's own file is then always looked for.
  */
 export const load = Effect.fn("ConfigFile.load")(
   function*(
@@ -273,14 +292,6 @@ export const load = Effect.fn("ConfigFile.load")(
     const given = Option.isSome(flagged)
       ? Option.some({ path: flagged.value, by: "--config" })
       : Option.map(yield* Config.option(Config.String(configVariable)), (path) => ({ path, by: configVariable }))
-    // A HOME that is relative or holds U+FFFD, or an XDG_CONFIG_HOME that holds it, is refused only where the user's
-    // own file would be looked for: after the working directory's, and with no user file to compare that one with.
-    const { ownFiles, refused } = Option.isSome(given)
-      ? { ownFiles: [], refused: Option.none<UnusableFolder>() }
-      : yield* userConfigFiles(place.platform, place.home).pipe(
-        Effect.map((files) => ({ ownFiles: files, refused: Option.none<UnusableFolder>() })),
-        Effect.catchTags({ RelativeHome: withoutOwnFiles, UnreadableFolder: withoutOwnFiles })
-      )
     const inWorkingDirectory = joinedAsWritten(workingDirectory, fileName)
     const named = Option.map(
       given,
@@ -304,39 +315,41 @@ export const load = Effect.fn("ConfigFile.load")(
       )
       : Option.none()
     if (Option.isSome(unreadable)) return yield* new SettingProblem({ message: unreadable.value })
-    const candidates = Option.isSome(named)
-      ? [{ path: named.value.read, foundInWorkingDirectory: false }]
-      : [
-        // The user's own file is still theirs when xrio runs in its folder, through a link too, and read by its own path.
-        Option.match(yield* matchingUserFile(inWorkingDirectory, ownFiles), {
-          onNone: () => ({ path: inWorkingDirectory, foundInWorkingDirectory: true }),
-          onSome: (path) => ({ path, foundInWorkingDirectory: false })
-        }),
-        ...ownFiles.map((path) => ({ path, foundInWorkingDirectory: false }))
-      ]
-    for (const { foundInWorkingDirectory, path } of candidates) {
-      const text = yield* readIfThere(path)
-      if (Option.isNone(text)) continue
-      const values = yield* parse(path, text.value, keys)
-      return ConfigFile.of(Option.some({
-        path,
-        foundInWorkingDirectory,
-        lookup: (key) => values.has(keyText(key)) ? Option.some(values.get(keyText(key))) : Option.none()
-      }))
-    }
-    if (Option.isSome(given)) {
-      return yield* new SettingProblem({
-        message: `No config file at ${given.value.path}, which ${given.value.by} names`
+    const read = (path: string, role: FileRole) =>
+      Effect.gen(function*() {
+        const text = yield* readIfThere(path)
+        if (Option.isNone(text)) return Option.none<LoadedFile>()
+        const values = yield* parse(path, text.value, keys)
+        return Option.some<LoadedFile>({
+          path,
+          role,
+          lookup: (key) => values.has(keyText(key)) ? Option.some(values.get(keyText(key))) : Option.none()
+        })
       })
+    // A named file is the only one read, since the user chose it.
+    if (Option.isSome(named)) {
+      const file = yield* read(named.value.read, "named")
+      if (Option.isNone(file)) {
+        return yield* new SettingProblem({
+          message: `No config file at ${named.value.path}, which ${named.value.by} names`
+        })
+      }
+      return ConfigFile.of([file.value])
     }
-    if (Option.isSome(refused)) {
-      return yield* new SettingProblem({
-        message: `The user's own config file cannot be found: ${
-          refused.value.advice("name a config file with --config or XRIO_CONFIG")
-        }`
-      })
+    // Otherwise the user's own file is always read, so a HOME or XDG_CONFIG_HOME it cannot be found from is refused.
+    const ownFiles = yield* userConfigFiles(place.platform, place.home).pipe(
+      Effect.catchTags({ RelativeHome: ownFileUnfound, UnreadableFolder: ownFileUnfound })
+    )
+    let own = Option.none<LoadedFile>()
+    for (const path of ownFiles) {
+      own = yield* read(path, "user")
+      if (Option.isSome(own)) break
     }
-    return ConfigFile.of(Option.none())
+    // The working directory's file is applied over it, unless it is the user's own file read, through a link too.
+    const folder = Option.isSome(own) && (yield* isUserFile(inWorkingDirectory, own.value.path))
+      ? Option.none<LoadedFile>()
+      : yield* read(inWorkingDirectory, "folder")
+    return ConfigFile.of([...Option.toArray(folder), ...Option.toArray(own)])
   },
   Effect.catchTag(
     "ConfigError",
