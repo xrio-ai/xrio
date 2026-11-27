@@ -199,6 +199,28 @@ describe("The SDK's clients", () => {
         )
       }))
 
+    it.effect("fail with the id the Engine gave each request, in both clients, one of its own for each", () =>
+      Effect.gen(function*() {
+        const url = yield* listenerUrl
+        const client = yield* effectClient({ url, key })
+        const promised = yield* Effect.promise(() => createClient({ url, key }))
+        const first = yield* Effect.flip(client.batch.get("none"))
+        const second = yield* Effect.flip(client.batch.get("none"))
+        const rejected = yield* rejection(() => promised.batch.get("none"))
+        assert.deepStrictEqual([first._tag, second._tag], ["NotFound", "NotFound"])
+        assert.instanceOf(rejected, XrioApiError)
+        const ids = [
+          first._tag === "NotFound" ? first.requestId : undefined,
+          second._tag === "NotFound" ? second.requestId : undefined,
+          rejected instanceof XrioApiError ? rejected.requestId : undefined
+        ]
+        for (const id of ids) {
+          assert.isString(id)
+          assert.isNotEmpty(id)
+        }
+        assert.strictEqual(new Set(ids).size, 3, JSON.stringify(ids))
+      }))
+
     it.effect("submit a Batch, read it, follow its events and cancel it, and find none that is not there", () =>
       Effect.gen(function*() {
         const url = yield* listenerUrl

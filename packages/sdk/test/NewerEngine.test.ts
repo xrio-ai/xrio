@@ -321,6 +321,8 @@ describe("A client of a newer Engine", () => {
       const [client, promised] = yield* clients(yield* newerEngine)
       const known = yield* Effect.flip(Stream.runCollect(client.batch.events("failing")))
       assert.strictEqual(known._tag, "Internal")
+      // With the id the Engine gave the request, as the failed event's error gave it.
+      assert.strictEqual(known._tag === "Internal" ? known.requestId : "", "r9")
       const unknown = yield* Effect.flip(Stream.runCollect(client.batch.events("failing-unknown")))
       assert.instanceOf(unknown, UnknownError)
       if (unknown instanceof UnknownError) {

@@ -69,11 +69,30 @@ export class Refused extends Schema.TaggedError<Refused>()("Refused", {
   status: Schema.Int
 }) {}
 
+/**
+ * A contract error `E` with the id the Engine gave the request, when its
+ * answer gave one. The contract's errors do not hold that id; with it, a
+ * caller can find the request in the Engine's log. A request this client
+ * refused before sending it has none.
+ */
+export type Answered<E extends XrioError> = E & {
+  /** The request's id, as the Engine's logs name it, when it answered with one. */
+  readonly requestId?: string
+}
+
+/**
+ * `error`, made for one answer alone, given the request's id that answer
+ * gave, as a field of its own: each refusal is made from its answer's body
+ * (`errorOf`), so that no request's id reaches another's error.
+ */
+const answered = (error: XrioError, requestId: string | undefined): Answered<XrioError> =>
+  requestId === undefined ? error : Object.assign(error, { requestId })
+
 /** A refusal with one of the errors `E`. */
-export type RefusedWith<E extends XrioError> = Refused & { readonly error: E }
+export type RefusedWith<E extends XrioError> = Refused & { readonly error: Answered<E> }
 
 /** A refusal with `error`, typed by it. */
-const refusal = <E extends XrioError>(error: E, body: ErrorBody, status: number): RefusedWith<E> =>
+const refusal = <E extends XrioError>(error: Answered<E>, body: ErrorBody, status: number): RefusedWith<E> =>
   Object.assign(new Refused({ error, body, status }), { error })
 
 /** The contract's error of the tag `Tag`. */
@@ -142,8 +161,10 @@ export const declaredErrors = {
 } as const satisfies { readonly [Operation: string]: ReadonlyArray<XrioError["_tag"]> }
 
 /** Whether `error` is one of the errors `tags` names. */
-const isOneOf = <Tag extends XrioError["_tag"]>(tags: ReadonlyArray<Tag>, error: XrioError): error is ErrorOf<Tag> =>
-  tags.some((tag) => tag === error._tag)
+const isOneOf = <Tag extends XrioError["_tag"], Found extends XrioError>(
+  tags: ReadonlyArray<Tag>,
+  error: Found
+): error is Found & ErrorOf<Tag> => tags.some((tag) => tag === error._tag)
 
 const isErrorBody = Schema.is(ErrorBody)
 const isKnownErrorType = Schema.is(ErrorType)
@@ -198,7 +219,7 @@ const errorOf = <Tag extends XrioError["_tag"]>(
     )
     const unknown = new UnknownError(reportOf(body, status))
     if (!isKnownErrorType(body.error.type) || !isErrorBody(json)) return yield* unknown
-    const error = yield* fromErrorBody(json).pipe(
+    const decoded = yield* fromErrorBody(json).pipe(
       Effect.mapError((invalid) =>
         // A Block whose details a client reads openly holds a value it does not know, as a Screenshot's media type.
         json.error.type === "blocked" && readsAsBlocked(json.error.details)
@@ -206,6 +227,7 @@ const errorOf = <Tag extends XrioError["_tag"]>(
           : unexpected(`its ${json.error.type} error does not decode: ${invalid.message}`)
       )
     )
+    const error = answered(decoded, json.error.requestId)
     if (!isOneOf(tags, error)) return yield* unknown
     return yield* Effect.fail(refusal(error, json, status))
   })
@@ -452,8 +474,8 @@ export const make = Effect.fn("Calls.make")(function*(httpClient: HttpClient.Htt
       return { value, status }
     }).pipe(
       Effect.tapError((failure) =>
-        failure._tag === "Refused" && failure.body.error.requestId !== undefined
-          ? Effect.annotateCurrentSpan("xrio.request_id", failure.body.error.requestId)
+        failure._tag === "Refused" && failure.error.requestId !== undefined
+          ? Effect.annotateCurrentSpan("xrio.request_id", failure.error.requestId)
           : Effect.void
       )
     )

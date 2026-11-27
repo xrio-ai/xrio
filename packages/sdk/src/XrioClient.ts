@@ -23,15 +23,15 @@ import type {
 } from "./Reading.ts"
 import type { BatchRequest, FetchRequest, FetchUrlsRequest } from "./Requests.ts"
 
-export type { BatchError, EveryRequestError, FetchError } from "./Calls.ts"
+export type { Answered, BatchError, EveryRequestError, FetchError } from "./Calls.ts"
 export type { Options } from "./Options.ts"
 
 /**
  * How a request fails: with one of the errors `E` the Engine answered with,
- * or one this client does not know, from a newer Engine; or with no answer
- * the contract describes.
+ * with its request's id (`Answered`), or one this client does not know, from
+ * a newer Engine; or with no answer the contract describes.
  */
-export type Failure<E extends XrioError> = E | UnknownError | EngineUnreachable | UnexpectedResponse
+export type Failure<E extends XrioError> = Calls.Answered<E> | UnknownError | EngineUnreachable | UnexpectedResponse
 
 /**
  * A client of one Engine. Each request carries the client's key, is
@@ -83,7 +83,10 @@ export class XrioClient extends Context.Service<XrioClient, {
   }
 }>()("xrio/sdk/XrioClient") {}
 
-/** A call's failure as the Effect client fails: the Engine's error for its refusal. */
+/**
+ * A call's failure as the Effect client fails: the Engine's error for its
+ * refusal, with the request's id when the Engine gave one (`Answered`).
+ */
 const engineError = <E extends XrioError>(failure: Calls.CallFailure<E>): Failure<E> =>
   failure._tag === "Refused" ? failure.error : failure
 

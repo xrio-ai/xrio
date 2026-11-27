@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 import { assert, describe, it } from "@effect/vitest"
-import { RestApi } from "@xrio/contract"
+import { NotFound, RestApi } from "@xrio/contract"
 import { Effect } from "effect"
 import { FetchHttpClient } from "effect/http"
 import { OpenApi } from "effect/http-api"
@@ -61,4 +61,57 @@ describe("A call's answer", () => {
       const notJson = yield* Effect.flip(client.health.pipe(Effect.provideService(FetchHttpClient.Fetch, whole)))
       assert.instanceOf(notJson, UnexpectedResponse)
     }))
+})
+
+/** A runtime's `fetch` that refuses every request with `unauthorized`, its body's `requestId` the one given. */
+const refusing = (requestId?: string): typeof globalThis.fetch => async () =>
+  new Response(
+    JSON.stringify({
+      error: {
+        type: "unauthorized",
+        message: "No key",
+        retryable: false,
+        ...(requestId === undefined ? {} : { requestId })
+      }
+    }),
+    { status: 401, headers: { "content-type": "application/json" } }
+  )
+
+describe("The Effect client's failure", () => {
+  it.effect("carries the id the Engine gave the request, as its answer gave it, beside the contract's error", () =>
+    Effect.gen(function*() {
+      const client = yield* XrioClient.make({ url: "http://127.0.0.1:1", key: "k" }).pipe(
+        Effect.provide(FetchHttpClient.layer)
+      )
+      const identified = yield* Effect.flip(
+        client.health.pipe(Effect.provideService(FetchHttpClient.Fetch, refusing("r7")))
+      )
+      assert.strictEqual(identified._tag, "Unauthorized")
+      assert.strictEqual(identified._tag === "Unauthorized" ? identified.requestId : "", "r7")
+      // The contract's own fields are as they were.
+      assert.strictEqual(identified.message, "No key")
+      const unidentified = yield* Effect.flip(
+        client.health.pipe(Effect.provideService(FetchHttpClient.Fetch, refusing()))
+      )
+      assert.strictEqual(unidentified._tag, "Unauthorized")
+      assert.isUndefined(unidentified._tag === "Unauthorized" ? unidentified.requestId : "")
+      assert.notProperty(unidentified, "requestId")
+    }))
+
+  it.effect("holds no id for a request refused before it was sent, which had no answer", () =>
+    Effect.gen(function*() {
+      const client = yield* XrioClient.make({ url: "http://127.0.0.1:1", key: "k" }).pipe(
+        Effect.provide(FetchHttpClient.layer)
+      )
+      const unsent = yield* Effect.flip(client.batch.get("."))
+      assert.strictEqual(unsent._tag, "InvalidRequest")
+      assert.notProperty(unsent, "requestId")
+    }))
+
+  it("takes a contract error a program makes as its failure, as the id is an optional field", () => {
+    // Checked by the compiler, as `pnpm typecheck` builds the tests: a stand-in service's error is a failure of the
+    // client's type.
+    const made: XrioClient.Failure<NotFound> = new NotFound({ message: "made" })
+    assert.notProperty(made, "requestId")
+  })
 })
