@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import {
   type Batch,
+  type BatchCursor,
+  batchCursor,
   type BatchEvent,
   type BatchPage,
+  type BatchPart,
   type BatchRequest,
   type EndedPage,
   errorInfo,
@@ -16,13 +19,15 @@ import {
   type JobId,
   maxBatchPageRequestBytes,
   maxBatchPageResultBytes,
+  maxBatchPartBytes,
   maxFetchUrls,
   NotFound,
+  readBatchCursor,
   toErrorBody,
   toErrorReport,
   XrioError
 } from "@xrio/contract"
-import { Context, Effect, Layer, Schema, Stream } from "effect"
+import { Array as Arr, Context, Effect, Layer, Schema, Stream } from "effect"
 import { randomUUID } from "node:crypto"
 import { checkPageOptions, Fetcher } from "./Fetcher.ts"
 import * as JobQueue from "./JobQueue.ts"
@@ -71,9 +76,6 @@ const noRoomMessage = (error: JobQueue.JobNoRoom) => {
 const batchBoundPhrase = (maxStoredBytes: number) =>
   `the ${byteCount(maxStoredBytes)} a Batch keeps at most of its pages' requests and results, as the Engine's job ` +
   "setting maxStoredBytes sets"
-
-/** The most bytes one page's outcome, its result or its error, takes as a Batch keeps it (`maxBatchPageResultBytes`). */
-export const maxPageOutcomeBytes = maxBatchPageResultBytes
 
 /**
  * How a page ran, from the outcome that was not kept, for its error: its
@@ -145,6 +147,25 @@ const overBoundError = (detail: JobQueue.OverBound<FetchResponse, typeof PageFai
 }
 
 /**
+ * The most bytes a part's answer writes for one of its pages beyond what
+ * the page keeps, its request and its outcome, as JSON: the keys of its
+ * URL and status; an error's type, `retryable` and request id beside the
+ * error kept; or the opening of an error's message for a page Xrio gave up
+ * on. Each is less than 200 bytes; a test measures them.
+ */
+export const pageFramingBytes = 1_024
+
+/** The most bytes a part's answer writes beside its pages: its envelope, its `next` cursor and its `meta`. */
+export const partFramingBytes = 1_024
+
+/**
+ * The most bytes one part's pages keep, their requests and outcomes
+ * together, as the job queue counts them: what keeps the part's answer
+ * within `maxBatchPartBytes`, beside what the answer writes around them.
+ */
+export const maxPartKeptBytes = maxBatchPartBytes - maxFetchUrls * pageFramingBytes - partFramingBytes
+
+/**
  * Batch as a kind of job: each item is one page's Fetch, of its URL's Site,
  * and a page whose result is not kept for its size ends with `InvalidRequest`.
  */
@@ -153,7 +174,7 @@ export const kind = JobQueue.makeKind(
   { item: FetchRequest, result: FetchResponse, error: PageFailure },
   {
     siteOf: (request) => Site.of(request.url),
-    maxOutcomeBytes: maxPageOutcomeBytes,
+    maxOutcomeBytes: maxBatchPageResultBytes,
     maxInputBytes: maxBatchPageRequestBytes,
     overBoundError
   }
@@ -187,17 +208,19 @@ export class Batcher extends Context.Service<Batcher, {
   readonly get: (batch: JobId) => Effect.Effect<Batch, NotFound | Internal>
   /**
    * A part of a Batch's pages, in the order of its URLs, with the result or
-   * error of each that ended: at most `maxFetchUrls`, after the position
-   * `after`, from the first without it, so that one read holds at most as
-   * many pages' results as one Fetch gives. `next` is the position of the
-   * last page given, to read the part after it, while more remain. This is
-   * the Engine's own interface: how an interface over HTTP pages a Batch's
-   * results is for the contract to settle when that interface is built.
+   * error of each that ended: from the first, or after the page the `cursor`
+   * of the part before names, at most `maxFetchUrls`, and only as many as
+   * keep the part's answer within `maxBatchPartBytes`, but always one, so
+   * that one read holds no more of the Batch's results than that. Its
+   * `next` cursor reads the part after it, while more remain. A cursor that
+   * is not in the Engine's form for this Batch, or that names its last page
+   * or a later one, after which no part follows, fails with
+   * `InvalidRequest`.
    */
   readonly pages: (
     batch: JobId,
-    options?: { readonly after?: number }
-  ) => Effect.Effect<BatchPages, NotFound | Internal>
+    options?: { readonly cursor?: BatchCursor }
+  ) => Effect.Effect<BatchPart, NotFound | InvalidRequest | Internal>
   /**
    * A Batch's progress events after the one numbered `after` (from the
    * first without it): those already recorded, then each as it happens,
@@ -228,12 +251,6 @@ export interface HandlerOptions {
    * out, in its place, a hold that ends within its own time, as a Fetch does.
    */
   readonly maxSiteWaitMs: number
-}
-
-/** A part of a Batch's pages, and the position to read the next part after, while more remain. */
-export interface BatchPages {
-  readonly pages: ReadonlyArray<BatchPage>
-  readonly next?: number
 }
 
 /**
@@ -339,10 +356,10 @@ export const make = Effect.fn("Batcher.make")(function*() {
     return yield* batchOf(batch, yield* queue.get(batch).pipe(Effect.mapError(asContractError(batch))))
   })
 
-  const pages = Effect.fn("Batcher.pages")(function*(batch: JobId, options: { readonly after?: number } = {}) {
-    const { items, next } = yield* queue.items(kind, batch, { after: options.after, limit: maxFetchUrls }).pipe(
-      Effect.mapError(asContractError(batch))
-    )
+  const pages = Effect.fn("Batcher.pages")(function*(batch: JobId, options: { readonly cursor?: BatchCursor } = {}) {
+    const after = options.cursor === undefined ? undefined : yield* readBatchCursor(options.cursor, batch)
+    const { items, next } = yield* queue.items(kind, batch, { after, limit: maxFetchUrls, maxBytes: maxPartKeptBytes })
+      .pipe(Effect.mapError(asContractError(batch)))
     const part = items.map(({ input, status, outcome }): BatchPage => {
       if (outcome !== undefined) return endedPage(input.url, outcome)
       // An item ends with an outcome unless a cancel stopped it.
@@ -351,7 +368,14 @@ export const make = Effect.fn("Batcher.make")(function*() {
         status: status === "cancelled" ? "cancelled" : status === "queued" ? "queued" : "running"
       }
     })
-    return next === undefined ? { pages: part } : { pages: part, next }
+    if (!Arr.isReadonlyArrayNonEmpty(part)) {
+      // A Batch's pages are its URLs, at least one, and stay at their
+      // positions, so only a cursor past its last page reads none.
+      return yield* new InvalidRequest({
+        message: "The cursor names this Batch's last page or a later one, after which no part follows"
+      })
+    }
+    return next === undefined ? { pages: part } : { pages: part, next: batchCursor(batch, next) }
   })
 
   const events = (

@@ -3,7 +3,7 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it, layer } from "@effect/vitest"
-import { maxBatchPageRequestBytes } from "@xrio/contract"
+import { maxBatchPageRequestBytes, maxBatchPageResultBytes } from "@xrio/contract"
 import {
   Cause,
   Clock,
@@ -33,7 +33,6 @@ import { TestClock } from "effect/testing"
 import { statSync } from "node:fs"
 import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
-import { maxPageOutcomeBytes } from "../src/Batcher.ts"
 import * as JobQueue from "../src/JobQueue.ts"
 import * as Monotonic from "../src/Monotonic.ts"
 import * as Politeness from "../src/Politeness.ts"
@@ -398,7 +397,7 @@ const removalOf = (input: string, result: string) =>
 // A floor of `floorBytes` for a Batch's bounds, as the Engine makes it: the
 // most a page's outcome and its request may take.
 const batchFloor = (floorBytes: number, room: Storage.Floor["room"]) =>
-  floorFor(floorBytes, room, maxPageOutcomeBytes, maxBatchPageRequestBytes)
+  floorFor(floorBytes, room, maxBatchPageResultBytes, maxBatchPageRequestBytes)
 
 // What a removal leaves of a floor of `floorBytes` on the file system, for a
 // queue of `Echo` items, whose outcomes and inputs have no bound.
@@ -517,6 +516,95 @@ describe("JobQueue", () => {
       yield* storage.sql`UPDATE job_items SET outcome = 'not JSON' WHERE job_id = ${job} AND position = ${eleventh}`
       assert.strictEqual((yield* Stream.runCollect(Stream.take(queue.events(Echo, job), 10))).length, 10)
       assert.strictEqual((yield* Effect.flip(Stream.runCollect(queue.events(Echo, job))))._tag, "JobQueueFailed")
+    }))
+
+  it.live("reads only as many items as their inputs and outcomes keep within a range's bytes, and the first however large", () =>
+    Effect.gen(function*() {
+      const storage = yield* memoryStorage
+      const queue = yield* openQueue(storage, { handlers: [JobQueue.handle(Echo, echo)], concurrency: 4 })
+      // Words of lengths that make the parts' sizes differ, two longer than the bound below.
+      const words = [5, 40, 3, 300, 7, 7, 7, 900, 2, 60, 60, 60].map((length, index) => `${index}`.padEnd(length, "w"))
+      const job = yield* queue.submit(Echo, words)
+      yield* eventsOf(queue, job)
+      // What each item keeps, as SQLite counts it.
+      const kept = yield* storage.sql<{ readonly position: number; readonly bytes: number }>`SELECT i.position,
+          octet_length(q.input) + octet_length(i.outcome) AS bytes
+        FROM job_items i JOIN job_item_inputs q ON q.job_id = i.job_id AND q.position = i.position
+        WHERE i.job_id = ${job} ORDER BY i.position`
+      const sizes = kept.map(({ bytes }) => bytes)
+      for (const maxBytes of [0, 50, 200, 700, 10_000]) {
+        for (const limit of [1, 4, 25]) {
+          const parts: Array<ReadonlyArray<number>> = []
+          let after: number | undefined
+          while (true) {
+            const { items, next } = yield* queue.items(Echo, job, { after, limit, maxBytes })
+            parts.push(items.map(({ position }) => position))
+            if (next === undefined) break
+            after = next
+          }
+          // Every item once, in order, each part the longest run from its first that fits, or its first alone.
+          assert.deepStrictEqual(parts.flat(), positionsFrom(0, words.length), `${maxBytes}, ${limit}`)
+          for (const part of parts) {
+            const [first = 0] = part
+            const took = part.reduce((total, position) => total + (sizes[position] ?? 0), 0)
+            assert.isTrue(part.length === 1 || took <= maxBytes, `${maxBytes}, ${limit}: ${part.join(",")}`)
+            const following = first + part.length
+            const fitsOneMore = following < words.length && part.length < limit
+              && took + (sizes[following] ?? 0) <= maxBytes
+            assert.isFalse(fitsOneMore, `${maxBytes}, ${limit}: ${part.join(",")} could hold ${following}`)
+          }
+        }
+      }
+      // Items not yet ended count their inputs alone: "aa" and "bb" keep 4 bytes each as JSON.
+      const idle = yield* echoQueue(0)
+      const waiting = yield* idle.submit(Echo, ["aa", "bb", "cc"])
+      const waitingPart = yield* idle.items(Echo, waiting, { limit: 10, maxBytes: 8 })
+      assert.deepStrictEqual([waitingPart.items.map(({ position }) => position), waitingPart.next], [[0, 1], 1])
+      for (const maxBytes of [-1, 1.5, Number.NaN]) {
+        assert.deepStrictEqual(
+          yield* Effect.flip(queue.items(Echo, job, { limit: 10, maxBytes })),
+          new JobQueue.JobQueueFailed({
+            reason: `a range's bound on its bytes must be a whole number, not ${maxBytes}`
+          })
+        )
+      }
+    }))
+
+  it.live("reads a part bounded in bytes in the order of the items' key, so that SQLite sorts none of their content", () =>
+    Effect.gen(function*() {
+      const storage = yield* memoryStorage
+      // The queue's own statement for a part bounded in bytes, asked again of SQLite for its plan.
+      const plans: Array<ReadonlyArray<unknown>> = []
+      const sql = new Proxy(storage.sql, {
+        apply: (target, self, args: Parameters<typeof storage.sql>) => {
+          const [strings, ...values] = args
+          if (Array.isArray(strings) && strings[0]?.trimStart().startsWith("WITH sized AS")) {
+            const asked: Array<string> = Array.from(strings)
+            asked[0] = `EXPLAIN QUERY PLAN ${asked[0] ?? ""}`
+            const explained = Object.assign(asked, { raw: [...asked] })
+            const plan: unknown = Reflect.apply(target, self, [explained, ...values])
+            const statement: unknown = Reflect.apply(target, self, args)
+            if (Effect.isEffect(plan) && Effect.isEffect(statement)) {
+              return Effect.tap(
+                plan,
+                (rows) => Effect.sync(() => plans.push(Array.isArray(rows) ? rows : []))
+              ).pipe(Effect.andThen(statement))
+            }
+          }
+          return Reflect.apply(target, self, args)
+        }
+      })
+      const queue = yield* openQueue({ ...storage, sql }, { handlers: [JobQueue.handle(Echo, echo)], concurrency: 1 })
+      const job = yield* queue.submit(Echo, ["one", "two", "three"])
+      yield* eventsOf(queue, job)
+      // The first part, and one after a position, as a cursor reads it.
+      assert.strictEqual((yield* queue.items(Echo, job, { limit: 10, maxBytes: 1_000_000 })).items.length, 3)
+      assert.strictEqual((yield* queue.items(Echo, job, { after: 0, limit: 10, maxBytes: 1_000_000 })).items.length, 2)
+      assert.strictEqual(plans.length, 2)
+      for (const plan of plans) {
+        const details = plan.map((row) => JSON.stringify(row))
+        assert.isFalse(details.some((detail) => detail.includes("TEMP B-TREE")), details.join("\n"))
+      }
     }))
 
   it.live("reads a range of a job's items, and decodes no outcome outside it", () =>
@@ -4356,12 +4444,16 @@ describe("JobQueue", () => {
       // own statement under the job's check, the position to read the next
       // part after. Each case checks the statement it removed before, so that
       // one of the queue's own, as its removal loop's, cannot take its place.
+      // A part bounded in bytes too, whose second statement reads the items' sizes beside their content.
+      const cases = [
+        { before: 1, statement: "FROM jobs j WHERE id" },
+        { before: 2, statement: "FROM job_items i" },
+        { before: 3, statement: undefined }
+      ]
       for (
-        const { before, statement } of [
-          { before: 1, statement: "FROM jobs j WHERE id" },
-          { before: 2, statement: "FROM job_items i" },
-          { before: 3, statement: undefined }
-        ]
+        const { before, statement, range } of [{ limit: 10 }, { limit: 10, maxBytes: 1_000_000 }].flatMap((read) =>
+          cases.map((removal) => ({ ...removal, range: read }))
+        )
       ) {
         const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
         const storage = yield* diskStorage(directory)
@@ -4385,7 +4477,9 @@ describe("JobQueue", () => {
               if (Effect.isEffect(look)) return Effect.tap(look, () => Deferred.succeed(removalLooked, undefined))
             }
             // A statement, not a fragment built for one, such as a column list.
-            if (job !== undefined && Array.isArray(strings) && strings[0]?.trimStart().startsWith("SELECT")) {
+            if (
+              job !== undefined && Array.isArray(strings) && /^(SELECT|WITH)\b/u.test(strings[0]?.trimStart() ?? "")
+            ) {
               statements++
               if (statements === before) {
                 removedBefore = strings.join("?")
@@ -4403,20 +4497,21 @@ describe("JobQueue", () => {
         const submitted = yield* reading.submit(Echo, Array.from({ length: 15 }, (_, index) => `word ${index}`))
         yield* reading.cancel(submitted)
         job = submitted
-        const read = yield* Effect.exit(reading.items(Echo, submitted, { limit: 10 }))
-        if (statement === undefined) assert.isUndefined(removedBefore, `removed before statement ${before}`)
-        else assert.include(removedBefore ?? "", statement, `removed before statement ${before}`)
+        const read = yield* Effect.exit(reading.items(Echo, submitted, range))
+        const removal = `removed before statement ${before} of ${JSON.stringify(range)}`
+        if (statement === undefined) assert.isUndefined(removedBefore, removal)
+        else assert.include(removedBefore ?? "", statement, removal)
         if (Exit.isSuccess(read)) {
           assert.deepStrictEqual(
             { positions: read.value.items.map(({ position }) => position), next: read.value.next },
             { positions: positionsFrom(0, 10), next: 9 },
-            `removed before statement ${before}`
+            removal
           )
         } else {
           assert.deepStrictEqual(
             Exit.findErrorOption(read).pipe(Option.map((error) => error._tag)),
             Option.some("JobNotFound"),
-            `removed before statement ${before}`
+            removal
           )
         }
       }

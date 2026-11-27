@@ -3,9 +3,9 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
+import { maxBatchPageResultBytes } from "@xrio/contract"
 import { Browser } from "@xrio/driver"
 import { Effect, FileSystem, Option, Schema } from "effect"
-import * as Batcher from "../src/Batcher.ts"
 import * as Engine from "../src/Engine.ts"
 import * as Fetcher from "../src/Fetcher.ts"
 import type * as Playbook from "../src/Playbook.ts"
@@ -158,7 +158,7 @@ describe("Engine.layer's floor of free space", () => {
     Effect.gen(function*() {
       const room = Effect.succeed({ fileSystem: 0, database: 0, running: 0 })
       const floor = yield* Engine.floorOf(undefined, room)
-      assert.deepStrictEqual([floor?.bytes, floor?.itemBytes], [2 ** 30, Batcher.maxPageOutcomeBytes])
+      assert.deepStrictEqual([floor?.bytes, floor?.itemBytes], [2 ** 30, maxBatchPageResultBytes])
       assert.strictEqual((yield* Engine.floorOf(4_096, room))?.bytes, 4_096)
       assert.isUndefined(yield* Engine.floorOf(0, room))
     }))

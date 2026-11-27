@@ -3,13 +3,13 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
-import { ErrorBody, maxRequestBodyBytes } from "@xrio/contract"
+import { BatchResponse, ErrorBody, maxFetchUrls, maxRequestBodyBytes } from "@xrio/contract"
 import { Effect, Layer, Redacted, Schema } from "effect"
 import { HttpServer } from "effect/http"
 import * as Server from "../src/Server.ts"
 import { idleEngine } from "./IdleEngine.ts"
 import { answerTo, connection, connectRequest, exchange, firstAnswer } from "./RawHttp.ts"
-import { key } from "./RestClient.ts"
+import { jsonOf, key, partsOf, sendOver } from "./RestClient.ts"
 
 const loopback = "127.0.0.1"
 
@@ -128,5 +128,16 @@ layer(
         (yield* answerTo(loopback, port, `GET /v1/health HTTP/1.1\r\n${host}${withKey}\r\n`)).statusLine,
         "HTTP/1.1 200 OK"
       )
+    }).pipe(Effect.scoped))
+
+  it.effect("reads a Batch's pages through the listener from the first part to the last, each page once, in order", () =>
+    Effect.gen(function*() {
+      const urls = Array.from({ length: 2 * maxFetchUrls + 3 }, (_, index) => `https://site${index}.example/`)
+      const submitted = yield* sendOver({ path: "/v1/batch", body: { urls } })
+      assert.strictEqual(submitted.status, 202)
+      const batch = Schema.decodeUnknownSync(BatchResponse)(jsonOf(submitted)).data.id
+      const parts = yield* partsOf(sendOver, batch)
+      assert.deepStrictEqual(parts.map(({ data }) => data.pages.length), [maxFetchUrls, maxFetchUrls, 3])
+      assert.deepStrictEqual(parts.flatMap(({ data }) => data.pages.map((page) => page.url)), urls)
     }).pipe(Effect.scoped))
 })

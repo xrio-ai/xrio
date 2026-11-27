@@ -1,25 +1,33 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, layer } from "@effect/vitest"
 import {
+  batchCursor,
   BatchEventResponse,
+  BatchPartResponse,
+  BatchRequest,
   BatchResponse,
   ErrorBody,
+  type FetchResponse,
   FetchUrlsResponse,
   HealthResponse,
+  JobId,
+  maxBatchPartBytes,
   maxBatchUrls,
+  maxFetchUrls,
   maxQuotedKeyLength,
   maxRequestBodyBytes,
   openApiPath,
   RestApi
 } from "@xrio/contract"
-import { type Batcher, type Fetcher, Telemetry } from "@xrio/engine"
+import { Batcher, type Fetcher, JobQueue, Storage, Telemetry } from "@xrio/engine"
 import { isolated, makeCollector } from "@xrio/engine/test/Collector"
-import { Effect, Layer, Redacted, Schema } from "effect"
+import { Context, Effect, Layer, Redacted, Schema, Stream } from "effect"
+import { Base64Url } from "effect/encoding"
 import { HttpRouter } from "effect/http"
 import { OpenApi } from "effect/http-api"
 import * as Server from "../src/Server.ts"
 import { idleEngine, idleEngineWith } from "./IdleEngine.ts"
-import { decoder, jsonOf, key, requestOf, send, serverEvents, withHandler } from "./RestClient.ts"
+import { decoder, jsonOf, key, partsOf, requestOf, send, serverEvents, withHandler } from "./RestClient.ts"
 
 const decodeError = decoder(ErrorBody)
 const decodeBatch = decoder(BatchResponse)
@@ -30,6 +38,38 @@ const refusalOf = (path: string, body: unknown, headers?: Readonly<Record<string
     status: answered.status,
     error: decodeError(jsonOf(answered)).error
   }))
+
+const decodePages = decoder(BatchPartResponse)
+
+/** The id of a Batch of `count` URLs, submitted through the REST API. */
+const submitOf = (count: number) =>
+  Effect.map(
+    send({
+      path: "/v1/batch",
+      body: { urls: Array.from({ length: count }, (_, index) => `https://site${index}.example/`) }
+    }),
+    (answered) => decodeBatch(jsonOf(answered)).data.id
+  )
+
+/** The error a read of `batch`'s part after `cursor` gives, with its status. */
+const refusalOfPart = (batch: string, cursor: string) =>
+  refusalOf(`/v1/jobs/${batch}/pages?cursor=${encodeURIComponent(cursor)}`, undefined)
+
+/** A page's result of `markdown`, as a Fetch that loaded it returns it. */
+const loadedAs = (url: string, markdown: string): FetchResponse => ({
+  data: { url, markdown },
+  meta: {
+    requestId: `request of ${url}`,
+    status: 200,
+    verdict: "ok",
+    mode: "http",
+    session: { id: "session-1", os: "windows" },
+    cached: false,
+    attempts: 1,
+    timingsMs: { total: 100 },
+    cost: { bytes: markdown.length, browserMs: 0, llmTokens: 0 }
+  }
+})
 
 /** The spans a collector received, as OTLP/HTTP's JSON writes them: each with its name, attributes and status. */
 const exportedSpans = (received: ReadonlyArray<{ readonly path: string; readonly body: string }>) =>
@@ -319,13 +359,119 @@ layer(idleEngine)("The REST API", (it) => {
       assert.deepStrictEqual(serverEvents(resumed.text), [])
     }))
 
+  it.effect("reads a Batch of more pages than one part holds to its end, each page once, in order", () =>
+    Effect.gen(function*() {
+      const urls = Array.from({ length: 2 * maxFetchUrls + 3 }, (_, index) => `https://site${index}.example/`)
+      const batch = decodeBatch(jsonOf(yield* send({ path: "/v1/batch", body: { urls } })))
+      const parts = yield* partsOf(send, batch.data.id)
+      assert.deepStrictEqual(parts.map(({ data }) => data.pages.length), [maxFetchUrls, maxFetchUrls, 3])
+      assert.deepStrictEqual(
+        parts.flatMap(({ data }) => data.pages.map((page) => [page.url, page.status])),
+        urls.map((url) => [url, "queued"])
+      )
+      // Each part is a result of its own request.
+      assert.strictEqual(new Set(parts.map(({ meta }) => meta.requestId)).size, parts.length)
+      // A cancelled Batch's pages read as cancelled, in the same parts.
+      yield* send({ path: `/v1/jobs/${batch.data.id}`, method: "DELETE" })
+      const cancelled = yield* partsOf(send, batch.data.id)
+      assert.deepStrictEqual(cancelled.map(({ data }) => data.pages.length), [maxFetchUrls, maxFetchUrls, 3])
+      assert.deepStrictEqual(
+        cancelled.flatMap(({ data }) => data.pages.map((page) => page.status)),
+        urls.map(() => "cancelled")
+      )
+    }))
+
+  it.effect("refuses with invalid_request a cursor that is malformed, past the last page or another Batch's", () =>
+    Effect.gen(function*() {
+      // More pages than one part holds, so that another Batch's first next, at position 9, is a position this one
+      // has a page after, and only the cursor's Batch can refuse it.
+      const batch = yield* submitOf(maxFetchUrls + 3)
+      const other = yield* submitOf(2 * maxFetchUrls)
+      const otherNext = decodePages(jsonOf(yield* send({ path: `/v1/jobs/${other}/pages` }))).data.next
+      assert.deepStrictEqual(otherNext, batchCursor(JobId.make(other), maxFetchUrls - 1))
+      const notACursor = "The cursor is not one a part of a Batch's pages gives"
+      const pastTheLast = "The cursor names this Batch's last page or a later one, after which no part follows"
+      const cases = [
+        ["not base64url", "not a cursor!", undefined],
+        ["empty", "", undefined],
+        ["padded", `${batchCursor(JobId.make(batch), 0)}=`, undefined],
+        ["changed by a client", Base64Url.encode(`00.${batch}`), notACursor],
+        ["at the last page", batchCursor(JobId.make(batch), maxFetchUrls + 2), pastTheLast],
+        ["far past it", batchCursor(JobId.make(batch), maxBatchUrls - 2), pastTheLast],
+        [
+          "of another Batch, at a position this one has",
+          otherNext ?? "",
+          "The cursor is one of another Batch's, so it names no part of this one"
+        ]
+      ] as const
+      for (const [name, cursor, message] of cases) {
+        const { error, status } = yield* refusalOfPart(batch, cursor)
+        assert.deepStrictEqual([status, error.type], [400, "invalid_request"], name)
+        if (message !== undefined) assert.strictEqual(error.message, message, name)
+        assert.notInclude(error.message, batch, name)
+      }
+      // Its own cursor at that position reads the part after it.
+      const own = yield* send({
+        path: `/v1/jobs/${batch}/pages?cursor=${batchCursor(JobId.make(batch), maxFetchUrls - 1)}`
+      })
+      assert.strictEqual(own.status, 200)
+      assert.deepStrictEqual(decodePages(jsonOf(own)).data.pages.map((page) => page.url), [
+        `https://site${maxFetchUrls}.example/`,
+        `https://site${maxFetchUrls + 1}.example/`,
+        `https://site${maxFetchUrls + 2}.example/`
+      ])
+    }))
+
+  it.effect("refuses with invalid_request a query parameter other than cursor, so that a misspelled one is no loop", () =>
+    Effect.gen(function*() {
+      const batch = yield* submitOf(maxFetchUrls + 3)
+      const next = decodePages(jsonOf(yield* send({ path: `/v1/jobs/${batch}/pages` }))).data.next ?? ""
+      for (const query of [`curser=${next}`, `cursor=${next}&after=3`, "limit=5"]) {
+        const { error, status } = yield* refusalOf(`/v1/jobs/${batch}/pages?${query}`, undefined)
+        assert.deepStrictEqual([status, error.type], [400, "invalid_request"], query)
+      }
+    }))
+
+  it.effect("reads one part at a time, so that reads side by side do not each hold a part's pages at once", () =>
+    Effect.gen(function*() {
+      const real = yield* Batcher.Batcher
+      const batch = yield* submitOf(3)
+      // The Engine's own Batcher, but that its first read of a part waits for `release`, and reads in flight are
+      // counted.
+      let inFlight = 0
+      let most = 0
+      let reads = 0
+      const { promise: released, resolve: release } = Promise.withResolvers<void>()
+      const counting = Batcher.Batcher.of({
+        ...real,
+        pages: (id, options) =>
+          Effect.gen(function*() {
+            inFlight++
+            most = Math.max(most, inFlight)
+            if (reads++ === 0) yield* Effect.promise(() => released)
+            return yield* real.pages(id, options)
+          }).pipe(Effect.ensuring(Effect.sync(() => inFlight--)))
+      })
+      const statuses = yield* withHandler(async (handler) => {
+        const answers = [1, 2, 3].map(() => handler(requestOf({ path: `/v1/jobs/${batch}/pages` })))
+        // Long enough for the other two to begin, were nothing to hold them.
+        await new Promise((resolve) => setTimeout(resolve, 200))
+        release()
+        return (await Promise.all(answers)).map((answered) => answered.status)
+      }).pipe(Effect.provideService(Batcher.Batcher, counting))
+      assert.deepStrictEqual([statuses, reads, most], [[200, 200, 200], 3, 1])
+    }))
+
   it.effect("answers not_found for a job there is not, on each of its routes", () =>
     Effect.gen(function*() {
       for (
-        const [path, method] of [["/v1/jobs/none", "GET"], ["/v1/jobs/none/events", "GET"], [
-          "/v1/jobs/none",
-          "DELETE"
-        ]] as const
+        const [path, method] of [
+          ["/v1/jobs/none", "GET"],
+          ["/v1/jobs/none/events", "GET"],
+          ["/v1/jobs/none/pages", "GET"],
+          [`/v1/jobs/none/pages?cursor=${batchCursor(JobId.make("none"), 0)}`, "GET"],
+          ["/v1/jobs/none", "DELETE"]
+        ] as const
       ) {
         const answered = yield* send({ path, method })
         assert.strictEqual(answered.status, 404, `${method} ${path}`)
@@ -398,4 +544,82 @@ layer(idleEngineWith({ keepEndedForMs: 0 }))("The REST API keeping no ended job"
       )
       assert.strictEqual((yield* send({ path: `/v1/jobs/${submitted.data.id}` })).status, 404)
     }))
+})
+
+/**
+ * A Batch of `urls` with every page ended, on a Batcher of its own over
+ * `storage`, whose pages each load the Markdown `markdownOf` gives for their
+ * URL. The Batcher is built fresh: without that, building `Batcher.layer`
+ * would give back the Engine's own, whose queue runs no page.
+ */
+const endedBatchOf = (
+  storage: Storage.Storage["Service"],
+  urls: ReadonlyArray<string>,
+  markdownOf: (url: string) => string
+) =>
+  Effect.gen(function*() {
+    const batcher = yield* Batcher.layer.pipe(
+      Layer.provide(JobQueue.layer({
+        handlers: [
+          JobQueue.handle(Batcher.kind, (request) => Effect.sync(() => loadedAs(request.url, markdownOf(request.url))))
+        ],
+        concurrency: 1
+      })),
+      Layer.provide(Layer.succeed(Storage.Storage, storage)),
+      Layer.fresh,
+      Layer.build,
+      Effect.map(Context.get(Batcher.Batcher))
+    )
+    const batch = yield* batcher.submit(Schema.decodeUnknownSync(BatchRequest)({ urls, mode: "http" }))
+    yield* Stream.runDrain(batcher.events(batch)).pipe(Effect.timeout("60 seconds"))
+    return { batcher, batch }
+  })
+
+// On the live clock, on which a job queue runs its pages as an Engine's does: the test services' clock never moves.
+layer(idleEngine, { excludeTestServices: true })("The REST API reading a Batch of large pages", (it) => {
+  it.effect(
+    "gives alone, in a part of its own, a page kept before Batches bounded a page's result, and goes on after it",
+    () =>
+      Effect.gen(function*() {
+        const storage = yield* Storage.layerMemory.pipe(Layer.build, Effect.map(Context.get(Storage.Storage)))
+        const urls = ["https://site0.example/", "https://site1.example/"]
+        const { batcher, batch } = yield* endedBatchOf(storage, urls, () => "x")
+        // The first page's result as one kept before the bound would be: 135,000,000 characters of Markdown, past
+        // what any part may take, written by SQLite so that the test holds no copy of it.
+        yield* storage.sql`UPDATE job_items
+        SET outcome = json_set(outcome, '$.result.data.markdown', printf('%.*c', 135000000, 'x'))
+        WHERE job_id = ${batch} AND position = 0`
+        const parts = yield* partsOf(send, batch).pipe(Effect.provideService(Batcher.Batcher, batcher))
+        assert.deepStrictEqual(parts.map(({ data }) => data.pages.map((page) => page.url)), [[urls[0]], [urls[1]]])
+        assert.isAbove(parts[0]?.bytes ?? 0, maxBatchPartBytes)
+      }).pipe(Effect.scoped),
+    { timeout: 180_000 }
+  )
+  it.effect(
+    "answers with fewer pages to a part when they are large, each answer within its bound, measured",
+    () =>
+      Effect.gen(function*() {
+        // The first page about as large as one may be kept, about 100.7 MB of Markdown three bytes a character; two of
+        // about 60 MB, two bytes a character; and two small ones.
+        const urls = Array.from({ length: 5 }, (_, index) => `https://site${index}.example/`)
+        const markdownOf = (url: string) =>
+          url === urls[0] ? "€".repeat(33_554_432) : url === urls[1] || url === urls[2] ? "é".repeat(30_000_000) : "x"
+        const storage = yield* Storage.layerMemory.pipe(Layer.build, Effect.map(Context.get(Storage.Storage)))
+        const { batcher, batch } = yield* endedBatchOf(storage, urls, markdownOf)
+        const parts = yield* partsOf(send, batch).pipe(Effect.provideService(Batcher.Batcher, batcher))
+        for (const part of parts) {
+          assert.deepStrictEqual(
+            part.data.pages.map((page) => page.status),
+            part.data.pages.map(() => "succeeded")
+          )
+        }
+        const sizes = parts.map((part) => ({ pages: part.data.pages.length, bytes: part.bytes }))
+        // The largest page alone, since the next would take the answer past its bound; the rest together.
+        assert.deepStrictEqual(sizes.map(({ pages }) => pages), [1, 4])
+        for (const { bytes } of sizes) assert.isAtMost(bytes, maxBatchPartBytes)
+        assert.isAbove(sizes[0]?.bytes ?? 0, 100_000_000)
+        assert.isAbove(sizes[1]?.bytes ?? 0, 120_000_000)
+      }).pipe(Effect.scoped),
+    { timeout: 180_000 }
+  )
 })

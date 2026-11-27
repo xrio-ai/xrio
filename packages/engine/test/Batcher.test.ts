@@ -2,7 +2,23 @@
 // Imported by path: the package index also loads its Redis module, which needs
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import { assert, describe, it } from "@effect/vitest"
-import { BatchRequest, type FetchResponse, maxBatchPageRequestBytes, maxFetchUrls, Timeout } from "@xrio/contract"
+import {
+  BatchCursor,
+  batchCursor,
+  BatchPage,
+  type BatchPart,
+  BatchRequest,
+  Blocked,
+  type FetchResponse,
+  JobId,
+  maxBatchPageRequestBytes,
+  maxBatchPageResultBytes,
+  maxBatchPartBytes,
+  maxBatchUrls,
+  maxFetchUrls,
+  Timeout,
+  type XrioError
+} from "@xrio/contract"
 import { Context, Deferred, Effect, Fiber, Layer, Ref, Schema, Stream } from "effect"
 import * as Batcher from "../src/Batcher.ts"
 import * as JobQueue from "../src/JobQueue.ts"
@@ -138,6 +154,23 @@ describe("Batcher.events", () => {
     }).pipe(Effect.scoped))
 })
 
+/** Every part of `batch`'s pages, read from the first by each part's cursor to the next, until none follows. */
+const everyPart = (batcher: Batcher.Batcher["Service"], batch: JobId) =>
+  Effect.gen(function*() {
+    const parts: Array<BatchPart> = []
+    let cursor: BatchCursor | undefined
+    while (true) {
+      const part: BatchPart = yield* batcher.pages(batch, cursor === undefined ? {} : { cursor })
+      parts.push(part)
+      if (part.next === undefined) return parts
+      cursor = part.next
+    }
+  })
+
+/** The bytes a page takes as a part's answer writes it, as JSON in UTF-8. */
+const answerBytesOf = (page: BatchPage) =>
+  Buffer.byteLength(JSON.stringify(Schema.encodeSync(Schema.toCodecJson(BatchPage))(page)))
+
 describe("Batcher.pages", () => {
   it.live("reads a Batch's pages a part at a time, each of at most the pages one Fetch takes, in URL order", () =>
     Effect.gen(function*() {
@@ -145,30 +178,163 @@ describe("Batcher.pages", () => {
       const batch = yield* batcher.submit(
         Schema.decodeUnknownSync(BatchRequest)({ urls: urls(2 * maxFetchUrls + 5) })
       )
-      const parts = []
-      const nexts = []
-      let after: number | undefined
-      while (true) {
-        const part = yield* batcher.pages(batch, after === undefined ? {} : { after })
-        parts.push(part.pages.map((page) => page.url))
-        nexts.push(part.next)
-        if (part.next === undefined) break
-        after = part.next
-      }
-      assert.deepStrictEqual(parts.map((part) => part.length), [maxFetchUrls, maxFetchUrls, 5])
-      assert.deepStrictEqual(nexts, [maxFetchUrls - 1, 2 * maxFetchUrls - 1, undefined])
-      assert.deepStrictEqual(parts.flat(), urls(2 * maxFetchUrls + 5))
+      const parts = yield* everyPart(batcher, batch)
+      assert.deepStrictEqual(parts.map((part) => part.pages.length), [maxFetchUrls, maxFetchUrls, 5])
+      assert.deepStrictEqual(parts.map((part) => part.next), [
+        batchCursor(batch, maxFetchUrls - 1),
+        batchCursor(batch, 2 * maxFetchUrls - 1),
+        undefined
+      ])
+      assert.deepStrictEqual(parts.flatMap((part) => part.pages.map((page) => page.url)), urls(2 * maxFetchUrls + 5))
     }))
 
-  it.live("gives no next part after a Batch's last page, and an empty part past it", () =>
+  it.live("refuses a cursor past the Batch's last page, of another Batch, or not one a part gives", () =>
     Effect.gen(function*() {
       const batcher = yield* idleBatcher
       const batch = yield* batcher.submit(Schema.decodeUnknownSync(BatchRequest)({ urls: urls(maxFetchUrls) }))
+      const other = yield* batcher.submit(Schema.decodeUnknownSync(BatchRequest)({ urls: urls(3 * maxFetchUrls) }))
       const whole = yield* batcher.pages(batch)
       assert.strictEqual(whole.pages.length, maxFetchUrls)
       assert.isUndefined(whole.next)
-      assert.deepStrictEqual(yield* batcher.pages(batch, { after: maxFetchUrls - 1 }), { pages: [] })
+      const refusal = (cursor: BatchCursor) =>
+        Effect.map(Effect.flip(batcher.pages(batch, { cursor })), (error) => [error._tag, error.message])
+      const pastTheLast = "The cursor names this Batch's last page or a later one, after which no part follows"
+      // Its last page, and a position past it that a longer Batch could have a page after.
+      for (const position of [maxFetchUrls - 1, maxFetchUrls, maxBatchUrls - 2]) {
+        assert.deepStrictEqual(yield* refusal(batchCursor(batch, position)), ["InvalidRequest", pastTheLast])
+      }
+      // The other Batch's cursor to its second part, a position this one has, is not read as one of this one's.
+      const second = (yield* batcher.pages(other)).next
+      assert.deepStrictEqual(second, batchCursor(other, maxFetchUrls - 1))
+      if (second !== undefined) {
+        assert.deepStrictEqual(yield* refusal(second), [
+          "InvalidRequest",
+          "The cursor is one of another Batch's, so it names no part of this one"
+        ])
+      }
+      assert.deepStrictEqual(yield* refusal(BatchCursor.make("bm90LWEtY3Vyc29y")), [
+        "InvalidRequest",
+        "The cursor is not one a part of a Batch's pages gives"
+      ])
+      // A Batch that is not there is not found, with a cursor written for it.
+      const missing = JobId.make("no-such-batch")
+      assert.strictEqual(
+        (yield* Effect.flip(batcher.pages(missing, { cursor: batchCursor(missing, 0) })))._tag,
+        "NotFound"
+      )
     }))
+
+  it.live(
+    "holds fewer pages to a part when their results are large, so that its answer stays within its bound",
+    () =>
+      Effect.gen(function*() {
+        const storage = yield* Storage.layerMemory.pipe(Layer.build, Effect.map(Context.get(Storage.Storage)))
+        // Pages of about 30 MB each keep four to a part; the small ones fill the rest.
+        const large = new Set(urls(6).slice(0, 5))
+        const batcher = yield* Batcher.layer.pipe(
+          Layer.provide(JobQueue.layer({
+            handlers: [
+              JobQueue.handle(
+                Batcher.kind,
+                (request) => Effect.succeed(loaded(request.url, large.has(request.url) ? 30_000_000 : undefined))
+              )
+            ],
+            concurrency: 1
+          })),
+          Layer.provide(Layer.succeed(Storage.Storage, storage)),
+          Layer.build,
+          Effect.map(Context.get(Batcher.Batcher))
+        )
+        const batch = yield* batcher.submit(Schema.decodeUnknownSync(BatchRequest)({ urls: urls(12), mode: "http" }))
+        yield* Stream.runDrain(batcher.events(batch)).pipe(Effect.timeout("60 seconds"))
+        const parts = yield* everyPart(batcher, batch)
+        assert.deepStrictEqual(parts.map((part) => part.pages.length), [4, 8])
+        assert.deepStrictEqual(parts.flatMap((part) => part.pages.map((page) => page.url)), urls(12))
+        for (const part of parts) {
+          const pages = part.pages.reduce((total, page) => total + answerBytesOf(page), 0)
+          assert.isAtMost(pages + part.pages.length + Batcher.partFramingBytes, maxBatchPartBytes)
+        }
+      }),
+    { timeout: 120_000 }
+  )
+
+  it.live("writes each page within what it keeps and its framing, whatever its outcome", () =>
+    Effect.gen(function*() {
+      const storage = yield* Storage.layerMemory.pipe(Layer.build, Effect.map(Context.get(Storage.Storage)))
+      const [, cached = "", blocked = "", broken = "", tooLarge = ""] = urls(5)
+      // A page of each outcome a Batch keeps: one running and then cancelled, a result, a failure with its meta and
+      // an error's details, one Xrio gave up on, and one whose result would pass the Batch's bound.
+      const outcomes: Record<
+        string,
+        Effect.Effect<FetchResponse, { readonly requestId: string; readonly error: XrioError }>
+      > = {
+        [cached]: Effect.succeed(cachedResult(cached)),
+        [blocked]: Effect.fail({
+          requestId: "request of the blocked page",
+          error: new Blocked({
+            message: "The site refused the page",
+            verdict: "blocked",
+            status: 403,
+            attempts: 2,
+            page: { url: blocked, markdown: "Access denied" },
+            meta: {
+              mode: "http",
+              session: { id: "session-1", os: "windows" },
+              attempts: 2,
+              timingsMs: { total: 100 },
+              cost: { bytes: 1_000, browserMs: 0, llmTokens: 0 }
+            }
+          })
+        }),
+        [broken]: Effect.die(new Error("the handler broke")),
+        [tooLarge]: Effect.succeed(loaded(tooLarge, 200_000))
+      }
+      const batcher = yield* Batcher.layer.pipe(
+        Layer.provide(JobQueue.layer({
+          handlers: [JobQueue.handle(Batcher.kind, (request) => outcomes[request.url] ?? Effect.never)],
+          concurrency: 2,
+          maxAttempts: 1,
+          maxStoredBytes: 150_000
+        })),
+        Layer.provide(Layer.succeed(Storage.Storage, storage)),
+        Layer.build,
+        Effect.map(Context.get(Batcher.Batcher))
+      )
+      const batch = yield* batcher.submit(Schema.decodeUnknownSync(BatchRequest)({ urls: urls(5), mode: "http" }))
+      yield* Stream.runDrain(Stream.take(batcher.events(batch), 4)).pipe(Effect.timeout("10 seconds"))
+      const kept = storage.sql<{ readonly bytes: number }>`SELECT
+          octet_length(q.input) + COALESCE(octet_length(i.outcome), 0) AS bytes
+        FROM job_items i JOIN job_item_inputs q ON q.job_id = i.job_id AND q.position = i.position
+        WHERE i.job_id = ${batch} ORDER BY i.position`
+      const framings = Effect.gen(function*() {
+        const { pages } = yield* batcher.pages(batch)
+        const bytes = yield* kept
+        return pages.map((page, position) => ({
+          outcome: page.status === "failed" ? page.error.type : page.status,
+          framing: answerBytesOf(page) - (bytes[position]?.bytes ?? 0)
+        }))
+      })
+      const before = yield* framings
+      yield* batcher.cancel(batch)
+      const after = yield* framings
+      const written = [before[0], ...after]
+      assert.deepStrictEqual(written.map((page) => page?.outcome), [
+        "running",
+        "cancelled",
+        "succeeded",
+        "blocked",
+        "internal",
+        "invalid_request"
+      ])
+      for (const page of written) {
+        assert.isAtMost(page?.framing ?? Infinity, 200, page?.outcome)
+        assert.isAtMost(page?.framing ?? Infinity, Batcher.pageFramingBytes)
+      }
+    }).pipe(Effect.scoped))
+
+  it("leaves room in a part for the largest page a Batch keeps, its request and result, with their framing", () => {
+    assert.isAtMost(maxBatchPageResultBytes + maxBatchPageRequestBytes, Batcher.maxPartKeptBytes)
+  })
 })
 
 describe("A Batch's bound on what it keeps", () => {
@@ -356,7 +522,7 @@ describe("A Batch's bound on what it keeps", () => {
 
   it.live("ends a page whose result takes more than one page's may with InvalidRequest, and goes on", () =>
     Effect.gen(function*() {
-      const batcher = yield* loadingBatcher(Number.MAX_SAFE_INTEGER, Batcher.maxPageOutcomeBytes)
+      const batcher = yield* loadingBatcher(Number.MAX_SAFE_INTEGER, maxBatchPageResultBytes)
       const batch = yield* batcher.submit(Schema.decodeUnknownSync(BatchRequest)({ urls: urls(2), mode: "http" }))
       yield* Stream.runDrain(batcher.events(batch)).pipe(Effect.timeout("20 seconds"))
       const { pages } = yield* batcher.pages(batch)
@@ -383,7 +549,7 @@ describe("A Batch's bound on what it keeps", () => {
     const outcome = { _tag: "Succeeded" as const, result: loaded(urls(1)[0] ?? "", 10) }
     const error = Batcher.kind.overBoundError?.({
       bound: "item",
-      maxOutcomeBytes: Batcher.maxPageOutcomeBytes,
+      maxOutcomeBytes: maxBatchPageResultBytes,
       bytes: undefined,
       outcome
     })
@@ -402,7 +568,7 @@ describe("A Batch's bound on what it keeps", () => {
  * the room `room` reads, and whose pages each load `loaded`.
  */
 const flooredBatcher = (storage: Storage.Storage["Service"], floorBytes: number, room: Storage.Floor["room"]) =>
-  Effect.flatMap(floorFor(floorBytes, room, Batcher.maxPageOutcomeBytes), (floor) =>
+  Effect.flatMap(floorFor(floorBytes, room, maxBatchPageResultBytes), (floor) =>
     Batcher.layer.pipe(
       Layer.provide(JobQueue.layer({
         handlers: [JobQueue.handle(Batcher.kind, (request) => Effect.succeed(loaded(request.url)))],
@@ -433,7 +599,7 @@ describe("A Batch under the Engine's floor of free space", () => {
       assert.deepStrictEqual(waited, [{ type: "batchWaiting", sequence: 1, reason: "storage" }])
       // Room for the most a page's result may write, twice, and the margin.
       yield* Ref.set(set, {
-        fileSystem: floorBytes * 1.25 + 2 * Storage.writtenBytesOfValue(Batcher.maxPageOutcomeBytes),
+        fileSystem: floorBytes * 1.25 + 2 * Storage.writtenBytesOfValue(maxBatchPageResultBytes),
         database: 0
       })
       const events = yield* Stream.runCollect(batcher.events(batch)).pipe(Effect.timeout("4 seconds"))

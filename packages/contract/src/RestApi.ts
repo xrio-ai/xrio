@@ -1,7 +1,16 @@
 // SPDX-License-Identifier: MIT
 import { Record, Schema, SchemaTransformation } from "effect"
 import { HttpApi, HttpApiEndpoint, HttpApiGroup, HttpApiSchema, OpenApi } from "effect/http-api"
-import { BatchEvent, BatchRequest, BatchResponse, maxBatchPageRequestBytes, maxBatchUrls } from "./Batch.ts"
+import {
+  BatchEvent,
+  BatchPartRequest,
+  BatchPartResponse,
+  BatchRequest,
+  BatchResponse,
+  maxBatchPageRequestBytes,
+  maxBatchPartBytes,
+  maxBatchUrls
+} from "./Batch.ts"
 import { RequestMeta } from "./Common.ts"
 import { carriesMeta, ErrorBody, errorInfo, ErrorReport, type XrioError } from "./Errors.ts"
 import { FetchRequest, FetchResponse, FetchUrlsRequest, FetchUrlsResponse, maxFetchUrls } from "./Fetch.ts"
@@ -175,7 +184,17 @@ export class FetchGroup extends HttpApiGroup.make("fetch").add(
   ).annotate(OpenApi.Description, bodyBound)
 ) {}
 
-/** Batch, a job: submitted, then followed, read and cancelled by its id. */
+/** What the document says of a read of a part of a Batch's pages. */
+const partReadDescription =
+  `The Batch's pages in the order of its URLs, each with its result or error once it ended: up to ${maxFetchUrls}, ` +
+  "from the first, or after the page the cursor names, and the cursor to the next part while more remain. " +
+  `A part holds only as many pages as keep its body within ${maxBatchPartBytes.toLocaleString("en-US")} bytes ` +
+  "of JSON, and always one, so a part of large pages holds fewer; a page kept before Batches bounded one page's " +
+  "request or result may pass the bound alone, in a part of its own. A cursor is one a part of this Batch gave as " +
+  "its next, sent back unchanged; one not in the form the Engine writes, one of another Batch, one that names the " +
+  "Batch's last page or a later one, and a query parameter other than cursor, are refused with invalid_request."
+
+/** Batch, a job: submitted, then followed, read, its pages read a part at a time, and cancelled, by its id. */
 export class BatchGroup extends HttpApiGroup.make("batch").add(
   HttpApiEndpoint.post("submit", "/v1/batch", {
     payload: BatchRequest,
@@ -190,6 +209,16 @@ export class BatchGroup extends HttpApiGroup.make("batch").add(
     success: BatchResponse,
     error: aboutAJob
   }).annotate(OpenApi.Summary, "A Batch, and how many of its pages are where"),
+  HttpApiEndpoint.get("pages", "/v1/jobs/:id/pages", {
+    params: jobParams,
+    query: { cursor: BatchPartRequest.fields.cursor },
+    success: BatchPartResponse,
+    error: aboutAJob
+  }).annotate(OpenApi.Summary, "A part of a Batch's pages, and the cursor to the part after it")
+    .annotate(OpenApi.Description, partReadDescription)
+    // The route's form of what `decodeBatchPartRequest` does for an interface that decodes a request whole: a
+    // misspelled cursor would otherwise read the first part again and again.
+    .annotate(HttpApi.QueryParseOptions, { onExcessProperty: "error" }),
   HttpApiEndpoint.get("events", "/v1/jobs/:id/events", {
     params: jobParams,
     headers: { "last-event-id": Schema.optionalKey(LastEventId) },
@@ -229,7 +258,9 @@ const askingForTheKey = (item: OpenApi.OpenAPISpecPathItem): OpenApi.OpenAPISpec
  * request needs the Engine's key, as `Authorization: Bearer <key>`. A body is
  * decoded by the contract's own decoders (`decodeFetchBody`,
  * `decodeBatchRequest`), which refuse a field the operation does not take,
- * at any depth, while a header it does not name is left as it is.
+ * at any depth. The query of a read of a Batch's pages refuses a parameter
+ * the operation does not take. A header the operation does not name is left
+ * as it is.
  */
 export class RestApi extends HttpApi.make("xrio")
   .add(EngineGroup)

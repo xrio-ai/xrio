@@ -300,10 +300,16 @@ export interface ItemState<Item, Result, Failure> {
   readonly outcome: ItemOutcome<Result, Failure> | undefined
 }
 
-/** Which of a job's items to read: at most `limit` of them, after the position `after`, from the first without it. */
+/**
+ * Which of a job's items to read: at most `limit` of them, after the
+ * position `after`, from the first without it, and with `maxBytes`, only as
+ * many as their inputs and outcomes, as kept, take at most together, in
+ * UTF-8, but always the first, however large, so that a reader goes on.
+ */
 export interface ItemRange {
   readonly after?: number | undefined
   readonly limit: number
+  readonly maxBytes?: number | undefined
 }
 
 /** A part of a job's items, and while more follow, the position to read the next part after. */
@@ -379,8 +385,11 @@ export class JobQueue extends Context.Service<JobQueue, {
    * at most `range.limit` of them after the position `range.after`, from the
    * first without it, and while more follow, the position to read the next
    * part after. Only the items given are read and decoded, so that a reader
-   * of a job of many large outcomes holds no more of them than it asks for.
-   * A limit that is not a whole number above 0 fails with `JobQueueFailed`.
+   * of a job of many large outcomes holds no more of them than it asks for:
+   * which fit `range.maxBytes` is told from the sizes SQLite keeps beside
+   * each value, in the same statement, so that the part agrees with them. A
+   * limit that is not a whole number above 0, or a `maxBytes` that is not a
+   * whole number, fails with `JobQueueFailed`.
    */
   readonly items: <Item, Result, Failure>(
     kind: JobKind<Item, Result, Failure>,
@@ -1334,12 +1343,36 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
           const after = range?.after === undefined ? sql.literal("") : sql`AND i.position > ${range.after}`
           const limit = range === undefined ? sql.literal("") : sql`LIMIT ${range.limit}`
           const there = pastItsTime ? removalNotBegun : jobStillKept(now)
+          const jobKept = sql`EXISTS (SELECT 1 FROM jobs j WHERE j.id = ${job} AND ${there})`
           // An item's input, `q.input`, is kept in a table of its own.
-          const found = yield* sql`SELECT ${columns}
-            FROM job_items i JOIN job_item_inputs q ON q.job_id = i.job_id AND q.position = i.position
-            WHERE i.job_id = ${job} ${after}
-              AND EXISTS (SELECT 1 FROM jobs j WHERE j.id = ${job} AND ${there})
-            ORDER BY i.position ${limit}`.pipe(Effect.mapError(storageFailed), Effect.flatMap(decode(rows)))
+          const found = yield* (range?.maxBytes === undefined
+            ? sql`SELECT ${columns}
+              FROM job_items i JOIN job_item_inputs q ON q.job_id = i.job_id AND q.position = i.position
+              WHERE i.job_id = ${job} ${after} AND ${jobKept}
+              ORDER BY i.position ${limit}`
+            // The items in range with the bytes they and those before them
+            // take, which SQLite reads from beside each value, none of its
+            // content: then the content of those within the bound, and of
+            // the first, however large, all in one statement, so that no
+            // item's ending between two reads makes the part pass it. They
+            // are a run from the first, read as a range of the items' key,
+            // in its order, so that SQLite sorts none of their content. The
+            // job's check is `sized`'s alone: with none of its rows, the
+            // range's bound is NULL, and the read finds nothing.
+            : sql`WITH sized AS (
+                SELECT i.position, SUM(octet_length(q.input) + COALESCE(octet_length(i.outcome), 0))
+                  OVER (ORDER BY i.position ROWS UNBOUNDED PRECEDING) AS took
+                FROM job_items i JOIN job_item_inputs q ON q.job_id = i.job_id AND q.position = i.position
+                WHERE i.job_id = ${job} ${after} AND ${jobKept}
+                ORDER BY i.position ${limit}
+              )
+              SELECT ${columns}
+              FROM job_items i JOIN job_item_inputs q ON q.job_id = i.job_id AND q.position = i.position
+              WHERE i.job_id = ${job} ${after} AND i.position <= (
+                SELECT MAX(position) FROM sized
+                WHERE took <= ${range.maxBytes} OR position = (SELECT MIN(position) FROM sized)
+              )
+              ORDER BY i.position`).pipe(Effect.mapError(storageFailed), Effect.flatMap(decode(rows)))
           if (found.length === 0) yield* findJob(job, { kind, pastItsTime })
           return found
         })
@@ -1551,6 +1584,11 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
         if (!Number.isSafeInteger(range.limit) || range.limit < 1) {
           return yield* new JobQueueFailed({
             reason: `a range's limit must be a whole number above 0, not ${range.limit}`
+          })
+        }
+        if (range.maxBytes !== undefined && (!Number.isSafeInteger(range.maxBytes) || range.maxBytes < 0)) {
+          return yield* new JobQueueFailed({
+            reason: `a range's bound on its bytes must be a whole number, not ${range.maxBytes}`
           })
         }
         const rows = yield* itemsOfJob(

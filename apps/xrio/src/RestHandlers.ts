@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import {
   type BatchEvent,
+  BatchPartResponse,
   type BatchResponse,
   BatchServerEvent,
   decodeBatchRequest,
@@ -18,8 +19,8 @@ import {
   type XrioError
 } from "@xrio/contract"
 import { Batcher, Fetcher } from "@xrio/engine"
-import { ByteSize, Cause, Effect, Layer, Option, Schema, Stream } from "effect"
-import { HttpIncomingMessage, type HttpServerRequest } from "effect/http"
+import { ByteSize, Cause, Effect, Layer, Option, Schema, Semaphore, Stream } from "effect"
+import { HttpIncomingMessage, type HttpServerRequest, HttpServerResponse } from "effect/http"
 import { HttpApiBuilder, OpenApi } from "effect/http-api"
 import { randomUUID } from "node:crypto"
 
@@ -148,6 +149,9 @@ const fetchGroup = HttpApiBuilder.group(RestApi, "fetch", (handlers) =>
       ))
   }))
 
+/** A part of a Batch's pages as the JSON of its answer. */
+const encodePart = Schema.encodeEffect(Schema.fromJsonString(Schema.toCodecJson(BatchPartResponse)))
+
 /** A Batch as the answer to a request about it, under the request's id. */
 const batchResponse = (requestId: string) => (data: BatchResponse["data"]): BatchResponse => ({
   data,
@@ -156,15 +160,22 @@ const batchResponse = (requestId: string) => (data: BatchResponse["data"]): Batc
 
 /**
  * Batch: a submission, a read and a cancel each answer with the Batch as it
- * then stands, and its events follow it as server-sent events, each under
- * the following request's id. A Batch the Engine does not have is
- * `not_found` before its stream starts; a failure once it has begun ends
- * the stream with a `failed` event in the contract's shape, which a defect
- * does as `internal` (`serverEventsOf`).
+ * then stands, a read of its pages with a part of them, and its events
+ * follow it as server-sent events, each under the following request's id.
+ * A Batch the Engine does not have is `not_found` before its stream starts;
+ * a failure once it has begun ends the stream with a `failed` event in the
+ * contract's shape, which a defect does as `internal` (`serverEventsOf`).
+ *
+ * Parts are read, decoded and encoded as JSON one at a time: one read of a
+ * part of large pages holds four to six times its answer's bytes while it
+ * does, measured, so that reads side by side would hold as many times that.
+ * A read waits for the one before it to have encoded its answer, which
+ * then goes out to its client after its turn has ended.
  */
 const batchGroup = HttpApiBuilder.group(RestApi, "batch", (handlers) =>
   Effect.gen(function*() {
     const batcher = yield* Batcher.Batcher
+    const reading = yield* Semaphore.make(1)
     return handlers
       .handleRaw("submit", ({ request }) =>
         withRequestId("RestApi.submit", (requestId) =>
@@ -179,6 +190,13 @@ const batchGroup = HttpApiBuilder.group(RestApi, "batch", (handlers) =>
       .handle("cancel", ({ params }) =>
         withRequestId("RestApi.cancel", (requestId) =>
           Effect.map(batcher.cancel(params.id), batchResponse(requestId))))
+      .handle("pages", ({ params, query }) =>
+        withRequestId("RestApi.pages", (requestId) =>
+          reading.withPermit(Effect.gen(function*() {
+            const data = yield* batcher.pages(params.id, query.cursor === undefined ? {} : { cursor: query.cursor })
+            const body = yield* encodePart({ data, meta: { requestId } }).pipe(Effect.orDie)
+            return HttpServerResponse.text(body, { contentType: "application/json" })
+          }))))
       .handle("events", ({ headers, params }) =>
         withRequestId("RestApi.events", (requestId) => {
           const lastSeen = headers["last-event-id"]

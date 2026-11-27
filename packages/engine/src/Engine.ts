@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Content } from "@xrio/content"
-import { defaultJobMaxStoredBytes, defaultJobRetentionMs, maxBatchPageRequestBytes } from "@xrio/contract"
+import {
+  defaultJobMaxStoredBytes,
+  defaultJobRetentionMs,
+  maxBatchPageRequestBytes,
+  maxBatchPageResultBytes
+} from "@xrio/contract"
 import type { Browser } from "@xrio/driver"
 import { Duration, Effect, type FileSystem, Layer, type Path, Schema } from "effect"
 import type { ChildProcessSpawner } from "effect/process"
@@ -242,7 +247,7 @@ export const MinFreeBytes = Schema.Int.check(Schema.isBetween({ minimum: 0, maxi
 /**
  * The floor of free space an Engine keeps for `minFreeBytes`, its default if
  * not given, read with `room`, for a Batch's pages, each of which may still
- * write `Batcher.maxPageOutcomeBytes` (`Storage.makeFloor`); none for 0.
+ * write `maxBatchPageResultBytes` (`Storage.makeFloor`); none for 0.
  */
 export const floorOf = (
   minFreeBytes: number | undefined,
@@ -251,7 +256,7 @@ export const floorOf = (
   const bytes = minFreeBytes ?? defaultMinFreeBytes
   return bytes === 0
     ? Effect.succeed(undefined)
-    : Storage.makeFloor(bytes, room, Batcher.maxPageOutcomeBytes, maxBatchPageRequestBytes)
+    : Storage.makeFloor(bytes, room, maxBatchPageResultBytes, maxBatchPageRequestBytes)
 }
 
 /** The job settings cannot be used. */

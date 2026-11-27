@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { BatchPartResponse } from "@xrio/contract"
 import type { Batcher, Fetcher } from "@xrio/engine"
 import { Effect, Layer, Redacted, Schema } from "effect"
 import { HttpRouter, HttpServer } from "effect/http"
@@ -160,4 +161,27 @@ export const openEvents = (path: string) =>
         return serverEvents(read)
       })
     return { status: response.status, until }
+  })
+
+/**
+ * Every part of `batch`'s pages, read through the REST API with `sender`, as
+ * `send` or `sendOver`, from the first by each part's cursor to the next,
+ * each with the bytes its answer's body took.
+ */
+export const partsOf = <E, R>(sender: (sent: Sent) => Effect.Effect<Answered, E, R>, batch: string) =>
+  Effect.gen(function*() {
+    const parts: Array<BatchPartResponse & { readonly bytes: number }> = []
+    let cursor: string | undefined
+    while (true) {
+      const answered = yield* sender({
+        path: `/v1/jobs/${batch}/pages${cursor === undefined ? "" : `?cursor=${cursor}`}`
+      })
+      if (answered.status !== 200) {
+        return yield* Effect.die(new Error(`a part answered ${answered.status}: ${answered.text.slice(0, 500)}`))
+      }
+      const part = decoder(BatchPartResponse)(jsonOf(answered))
+      parts.push({ ...part, bytes: Buffer.byteLength(answered.text) })
+      if (part.data.next === undefined) return parts
+      cursor = part.data.next
+    }
   })

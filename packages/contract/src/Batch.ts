@@ -218,9 +218,10 @@ export const readBatchCursor = Effect.fn("BatchCursor.read")(function*(cursor: B
  * `InvalidRequest`.
  *
  * Decoding this schema leaves out any other field a request names, so an
- * interface decodes a request with `decodeBatchPartRequest`, which refuses
- * it: a client that misspelled `cursor` would otherwise read the first
- * part again each time.
+ * interface that decodes a request whole does so with
+ * `decodeBatchPartRequest`, which refuses it, and the REST API's query
+ * refuses a parameter it does not take: a client that misspelled `cursor`
+ * would otherwise read the first part again each time.
  */
 export const BatchPartRequest = Schema.Struct({ id: JobId, cursor: Schema.optionalKey(BatchCursor) })
 export type BatchPartRequest = typeof BatchPartRequest.Type
@@ -243,7 +244,9 @@ export const decodeBatchPartRequest = Effect.fn("BatchPartRequest.decode")(reque
  * together, which leaves 6,711,680 for what the answer writes around them.
  * So a part of small pages holds ten, and one of large pages fewer, and
  * neither the Engine nor its client holds more than one part's pages for a
- * read.
+ * read. The one exception is a page kept before Batches bounded one page's
+ * request or result, whose request or result may be longer: its part holds
+ * it alone, and its answer takes what the page does.
  */
 export const maxBatchPartBytes = 128 * 2 ** 20
 

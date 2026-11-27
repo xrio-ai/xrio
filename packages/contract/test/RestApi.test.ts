@@ -85,6 +85,7 @@ describe("RestApi", () => {
         "get /v1/health",
         "get /v1/jobs/{id}",
         "get /v1/jobs/{id}/events",
+        "get /v1/jobs/{id}/pages",
         "post /v1/batch",
         "post /v1/fetch"
       ]
@@ -110,13 +111,17 @@ describe("RestApi", () => {
     // No error is a success: a blocked page is never a 2xx result.
     assert.deepStrictEqual(typesAt("post", "/v1/fetch", 200), [])
     for (
-      const [method, path] of [["get", "/v1/jobs/{id}"], ["get", "/v1/jobs/{id}/events"], [
-        "delete",
-        "/v1/jobs/{id}"
-      ]] as const
+      const [method, path] of [
+        ["get", "/v1/jobs/{id}"],
+        ["get", "/v1/jobs/{id}/events"],
+        ["get", "/v1/jobs/{id}/pages"],
+        ["delete", "/v1/jobs/{id}"]
+      ] as const
     ) {
       assert.include(typesAt(method, path, 404), "not_found", `${method} ${path}`)
     }
+    // A cursor that is not in the Engine's form for the Batch, or names its last page, is the request's own problem.
+    assert.include(typesAt("get", "/v1/jobs/{id}/pages", 400), "invalid_request")
   })
 
   it("asks every operation for the Engine's key as a bearer token", () => {
