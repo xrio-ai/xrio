@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 import { Effect, Schema } from "effect"
-import { CountryCode, Format, HttpUrl, Mode, PersonaOs } from "./Common.ts"
+import { CountryCode, Format, HttpUrl, Mode, PersonaOs, RequestMeta } from "./Common.ts"
+import { requestDecoder } from "./Decoding.ts"
 import { ErrorBody, metaOnlyAfterAttempts } from "./Errors.ts"
 import { FetchData } from "./FetchData.ts"
 import { Meta } from "./FetchMeta.ts"
@@ -316,6 +317,9 @@ export const maxActions = 50
  * so that nothing the page asks is agreed to, and the page reads `false` and
  * `null`. No request answers them otherwise. Each is answered after a pause
  * with `humanize`, and at once without it (see `humanize`).
+ *
+ * Decoding this schema leaves out any other field a request names, so an
+ * interface decodes a request with `decodeFetchRequest`, which refuses it.
  */
 export class FetchRequest extends Schema.Class<FetchRequest>("FetchRequest")({
   url: HttpUrl,
@@ -796,6 +800,16 @@ export const maxPageElements = (characters: number): number => Math.floor(charac
 export const FetchResponse = Schema.Struct({ data: FetchData, meta: Meta })
 export type FetchResponse = typeof FetchResponse.Type
 
+/**
+ * Decodes a Fetch of one URL as an interface receives it. A request that
+ * names a field a Fetch does not take, at its top or within one of its
+ * fields, as a misspelled option or `visibel` in a wait condition, fails with
+ * `InvalidRequest` rather than running without it, which would give a
+ * result that looks right and is not what was asked for. The message names
+ * the first such field, or the first other problem the request has.
+ */
+export const decodeFetchRequest = Effect.fn("FetchRequest.decode")(requestDecoder(FetchRequest))
+
 // Destructured here, since destructuring straight into an export would export `_url` too.
 const { url: _url, ...pageFields } = FetchRequest.fields
 
@@ -826,6 +840,9 @@ export const maxFetchUrls = 10
  * `maxScreenshotsLength`, within a response of one JavaScript string: a page
  * past either, or whose Screenshot would take the response past one string,
  * loses it, as they say.
+ *
+ * Decoding this schema leaves out any other field a request names, so an
+ * interface decodes a request with `decodeFetchUrlsRequest`, which refuses it.
  */
 export class FetchUrlsRequest extends Schema.Class<FetchUrlsRequest>("FetchUrlsRequest")({
   /** The URLs, each a page of its own, in the order the response gives them; up to 10. */
@@ -834,6 +851,13 @@ export class FetchUrlsRequest extends Schema.Class<FetchUrlsRequest>("FetchUrlsR
   ),
   ...fetchOptionFields
 }) {}
+
+/**
+ * Decodes a Fetch of several URLs as an interface receives it, refusing a
+ * field it does not take, as `decodeFetchRequest` does; `url` beside `urls`
+ * is one, since a request names its pages one way.
+ */
+export const decodeFetchUrlsRequest = Effect.fn("FetchUrlsRequest.decode")(requestDecoder(FetchUrlsRequest))
 
 /** The URL of a page, as its request gave it. */
 const pageUrl = { url: HttpUrl }
@@ -872,8 +896,17 @@ export type FailedPage = typeof FailedPage.Type
 export const EndedPage = Schema.Union([SucceededPage, FailedPage])
 export type EndedPage = typeof EndedPage.Type
 
-/** The response to a `FetchUrlsRequest`: one page for each of its URLs, in their order. */
-export const FetchUrlsResponse = Schema.Struct({
+/** What a `FetchUrlsRequest` obtained: one page for each of its URLs, in their order. */
+export const FetchUrlsData = Schema.Struct({
   pages: Schema.NonEmptyArray(EndedPage).check(Schema.isMaxLength(maxFetchUrls))
 })
+export type FetchUrlsData = typeof FetchUrlsData.Type
+
+/**
+ * The response to a `FetchUrlsRequest`: its pages in `data`, each with its
+ * own `meta` or error, and in `meta` the request's id alone, since the
+ * request as a whole obtained nothing of its own. One page's failure leaves
+ * the response a result.
+ */
+export const FetchUrlsResponse = Schema.Struct({ data: FetchUrlsData, meta: RequestMeta })
 export type FetchUrlsResponse = typeof FetchUrlsResponse.Type

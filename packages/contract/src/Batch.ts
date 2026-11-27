@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 import { Effect, Schema } from "effect"
-import { HttpUrl } from "./Common.ts"
-import { InvalidRequest } from "./Errors.ts"
+import { HttpUrl, RequestMeta } from "./Common.ts"
+import { requestDecoder } from "./Decoding.ts"
 import { EndedPage, fetchOptionFields } from "./Fetch.ts"
 import { JobId, JobStatus } from "./Job.ts"
 
@@ -73,8 +73,6 @@ export class BatchRequest extends Schema.Class<BatchRequest>("BatchRequest")({
   screenshot: Schema.optionalKey(Schema.Never.annotate({ message: "A Batch takes no Screenshot" }))
 }) {}
 
-const decodeStrictly = Schema.decodeUnknownEffect(BatchRequest, { onExcessProperty: "error" })
-
 /**
  * Decodes a Batch request as an interface receives it. A request that names
  * a field a Batch does not take, at its top or within one of its fields, as
@@ -83,9 +81,7 @@ const decodeStrictly = Schema.decodeUnknownEffect(BatchRequest, { onExcessProper
  * without would show only in its results. The message names the first such
  * field, or the first other problem the request has.
  */
-export const decodeBatchRequest = Effect.fn("BatchRequest.decode")((input: unknown) =>
-  decodeStrictly(input).pipe(Effect.mapError((error) => new InvalidRequest({ message: error.message })))
-)
+export const decodeBatchRequest = Effect.fn("BatchRequest.decode")(requestDecoder(BatchRequest))
 
 /** The URL of a Batch's page, as its request gave it. */
 const pageUrl = { url: HttpUrl }
@@ -126,6 +122,15 @@ export const Batch = Schema.Struct({
   })
 })
 export type Batch = typeof Batch.Type
+
+/**
+ * The answer to a request about a Batch, its submission, a read of where it
+ * is, or its cancel: the Batch as it then stands in `data`, and in `meta`
+ * the request's id alone, since a request that only reports on a job
+ * obtained nothing of its own. Its pages' results are read apart from it.
+ */
+export const BatchResponse = Schema.Struct({ data: Batch, meta: RequestMeta })
+export type BatchResponse = typeof BatchResponse.Type
 
 /**
  * A step in a Batch's progress, numbered from 1 within the Batch, so that a

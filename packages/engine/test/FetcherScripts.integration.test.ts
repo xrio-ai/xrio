@@ -353,7 +353,7 @@ return { title: document.title, heading: document.querySelector("h1").textConten
           const fetcher = yield* Fetcher.Fetcher
           const { origin } = yield* makeActingSite
           const urls = [`${origin}/acting?page=1`, `${origin}/acting?page=2`]
-          const { pages } = yield* fetcher.fetchUrls(
+          const { data: { pages } } = yield* fetcher.fetchUrls(
             Schema.decodeUnknownSync(FetchUrlsRequest)({
               urls,
               formats: ["rawHtml"],

@@ -232,6 +232,17 @@ describe("xrio fetch, refusing what it can before the browser starts", () => {
       assert.include(ran.stderr, "--state-directory names where to keep it")
     }).pipe(Effect.provide(NodeServices.layer)))
 
+  it.effect("refuses an action with a field it does not take, naming it, as every interface decodes a request", () =>
+    Effect.gen(function*() {
+      const visibel = "{\"type\":\"wait\",\"for\":{\"type\":\"selector\",\"selector\":\"main\",\"visibel\":true}}"
+      for (const pages of [["https://example.com/"], ["https://example.com/", "https://example.org/"]]) {
+        const ran = yield* xrio(["fetch", ...pages, "--action", visibel, "--json", ...noBrowser])
+        assert.strictEqual(ran.code, exitCodes.invalid_request, ran.stderr)
+        const body = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(ErrorBody))(ran.stdout.trim())
+        assert.include(body.error.message, `["actions"][0]["for"]["visibel"]`)
+      }
+    }))
+
   it.effect("says with --json, as an error body, why the Engine could not start", () =>
     Effect.gen(function*() {
       const ran = yield* xrio(["fetch", "https://example.com/", "--json", ...noBrowser])

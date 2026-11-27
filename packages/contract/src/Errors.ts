@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 import { Schema } from "effect"
 import { BlockVerdict } from "./Common.ts"
+import { cutAt, leftOut } from "./Cut.ts"
 import { FetchData } from "./FetchData.ts"
 import { FailureMeta } from "./FetchMeta.ts"
 
@@ -14,22 +15,14 @@ import { FailureMeta } from "./FetchMeta.ts"
 export const maxScriptErrorLength = 16_384
 
 /**
- * `text` as a `scriptError` holds it: whole within `maxScriptErrorLength`,
- * otherwise its first characters up to that length, one fewer where the cut
- * would split a character in two, and then a line that says how many more
- * were left out.
+ * `text` as a `scriptError` holds it: whole within `maxScriptErrorLength`
+ * characters, otherwise cut to its first characters up to that length, one
+ * fewer where the cut would split a character in two, and then a line that
+ * says how many more were left out.
  */
 export const cutScriptError = (text: string): string => {
-  if (text.length <= maxScriptErrorLength) return text
-  const last = text.charCodeAt(maxScriptErrorLength - 1)
-  const next = text.charCodeAt(maxScriptErrorLength)
-  // A high surrogate followed by a low one is a character the cut would split; an unpaired one is kept.
-  const splits = last >= 0xd800 && last <= 0xdbff && next >= 0xdc00 && next <= 0xdfff
-  const end = splits ? maxScriptErrorLength - 1 : maxScriptErrorLength
-  const left = text.length - end
-  return `${text.slice(0, end)}\n[cut: ${left.toLocaleString("en-US")} more ${
-    left === 1 ? "character" : "characters"
-  } left out]`
+  const { kept, left } = cutAt(text, maxScriptErrorLength)
+  return left === 0 ? text : `${kept}\n${leftOut(left)}`
 }
 
 /**

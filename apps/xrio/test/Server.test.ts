@@ -11,11 +11,11 @@ import * as Server from "../src/Server.ts"
 const key = "q7Vh0cX2mB9sLr4tYw1nE8aKp5zJ3uGdF6iOxCeT0Hb"
 
 /**
- * Sends `path` to what the Engine serves with the key `key`, through a handler
- * of the Web's requests and responses, so that nothing listens, with
- * `authorization` as its header when given.
+ * Runs `use` with a handler of what the Engine serves with the key `key`, a
+ * handler of the Web's requests and responses, so that nothing listens; the
+ * handler is disposed of once `use` has ended.
  */
-const send = (path: string, authorization?: string, method = "GET") =>
+const withRoutes = <A>(use: (handler: (request: Request) => Promise<Response>) => Promise<A>) =>
   Effect.acquireUseRelease(
     Effect.sync(() =>
       HttpRouter.toWebHandler(Server.routes(Redacted.make(key)), {
@@ -23,27 +23,42 @@ const send = (path: string, authorization?: string, method = "GET") =>
         routerConfig: Server.routerConfig
       })
     ),
-    ({ handler }) =>
-      Effect.promise(async () => {
-        const response = await handler(
-          new Request(`http://127.0.0.1${path}`, {
-            method,
-            headers: authorization === undefined ? {} : { authorization }
-          })
-        )
-        return { status: response.status, headers: response.headers, body: await response.json() }
-      }),
+    ({ handler }) => Effect.promise(() => use(handler)),
     ({ dispose }) => Effect.promise(dispose)
   )
 
+/** `path` as a request, with `authorization` as its header when given. */
+const requestOf = (path: string, authorization?: string, method = "GET") =>
+  new Request(`http://127.0.0.1${path}`, { method, headers: authorization === undefined ? {} : { authorization } })
+
+/** Sends `path` to what the Engine serves, with `authorization` as its header when given, and reads its JSON. */
+const send = (path: string, authorization?: string, method = "GET") =>
+  withRoutes(async (handler) => {
+    const response = await handler(requestOf(path, authorization, method))
+    return { status: response.status, headers: response.headers, body: await response.json() }
+  })
+
 const decodeError = Schema.decodeUnknownSync(ErrorBody)
+
+/** Decodes a health answer refusing any field `HealthResponse` does not declare, so that a test reads what was written. */
+const decodeHealth = Schema.decodeUnknownSync(HealthResponse, { onExcessProperty: "error" })
 
 describe("Server.routes", () => {
   it.effect("answers its health to a request with the key", () =>
     Effect.gen(function*() {
       const answer = yield* send("/v1/health", `Bearer ${key}`)
       assert.strictEqual(answer.status, 200)
-      assert.deepStrictEqual(Schema.decodeUnknownSync(HealthResponse)(answer.body), { data: { status: "ok" } })
+      assert.deepStrictEqual(decodeHealth(answer.body).data, { status: "ok" })
+      // A request that obtained nothing has a meta of its id alone, as written, and each request, through one
+      // handler, an id of its own.
+      const ids = yield* withRoutes((handler) =>
+        Promise.all(Array.from({ length: 2 }, async () => {
+          const response = await handler(requestOf("/v1/health", `Bearer ${key}`))
+          return decodeHealth(await response.json()).meta.requestId
+        }))
+      )
+      assert.notStrictEqual(ids[0], ids[1])
+      assert.isNotEmpty(ids[0])
       // The scheme's name in any case, as HTTP allows.
       assert.strictEqual((yield* send("/v1/health", `bearer ${key}`)).status, 200)
       // A path percent-encoded is the path it encodes, as URLs define it.
@@ -70,6 +85,8 @@ describe("Server.routes", () => {
         const body = decodeError(answer.body)
         assert.strictEqual(body.error.type, "unauthorized")
         assert.isFalse(body.error.retryable)
+        // An error carries its request's id, as every answer does.
+        assert.isNotEmpty(body.error.requestId ?? "")
         assert.notInclude(JSON.stringify(answer.body), key)
       }
     }))
@@ -189,6 +206,12 @@ const connect = (authorization?: string) =>
         logged.push(String(message))
       })]))
     )
+    return { ...yield* connectThrough(onConnect, authorization), logged }
+  })
+
+/** What `onConnect`, the listener `answerConnect` gives, answers a `CONNECT` with `authorization` as its header. */
+const connectThrough = (onConnect: (request: IncomingMessage, socket: Duplex) => void, authorization?: string) =>
+  Effect.gen(function*() {
     const request = new IncomingMessage(new Socket())
     request.headers = authorization === undefined ? {} : { authorization }
     // As the socket of a client that keeps its own side open: what the Engine writes is kept, and nothing is
@@ -214,8 +237,7 @@ const connect = (authorization?: string) =>
       statusLine,
       headers: headers.map((line) => line.toLowerCase()),
       body: JSON.parse(body),
-      destroyed: socket.destroyed,
-      logged
+      destroyed: socket.destroyed
     }
   })
 
@@ -227,6 +249,8 @@ describe("Server.answerConnect", () => {
       assert.include(refused.headers, "www-authenticate: bearer")
       assert.include(refused.headers, "connection: close")
       assert.strictEqual(decodeError(refused.body).error.type, "unauthorized")
+      // Each answer under a request id of its own, as every answer of the routes.
+      assert.isNotEmpty(decodeError(refused.body).error.requestId ?? "")
       // Closed by the Engine once it has answered, whatever the client does with its own side.
       assert.isTrue(refused.destroyed)
       assert.include(refused.logged, "Sent HTTP response")
@@ -235,6 +259,15 @@ describe("Server.answerConnect", () => {
       const served = yield* connect(`Bearer ${key}`)
       assert.strictEqual(served.statusLine, "HTTP/1.1 404 Not Found")
       assert.strictEqual(decodeError(served.body).error.type, "not_found")
+      assert.isNotEmpty(decodeError(served.body).error.requestId ?? "")
+      // Through one listener, each answer has an id of its own.
+      const onConnect = yield* Server.answerConnect(Redacted.make(key))
+      const ids = yield* Effect.forEach(
+        [undefined, `Bearer ${key}`],
+        (authorization) =>
+          Effect.map(connectThrough(onConnect, authorization), ({ body }) => decodeError(body).error.requestId)
+      )
+      assert.notStrictEqual(ids[0], ids[1])
       assert.isTrue(served.destroyed)
       assert.notInclude(JSON.stringify([refused, wrong, served]), key)
     }))

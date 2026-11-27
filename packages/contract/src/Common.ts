@@ -69,3 +69,12 @@ export type BlockVerdict = typeof BlockVerdict.Type
 /** The operating system a Persona presents. */
 export const PersonaOs = Schema.Literals(["windows", "macos", "linux"])
 export type PersonaOs = typeof PersonaOs.Type
+
+/**
+ * How a result that obtained nothing of its own was answered, as the health
+ * request's, a job's, or a Fetch of several URLs', whose pages each carry
+ * their own `Meta` or error: its request's id alone. Every result carries a
+ * `meta`, so that a client decodes one envelope, `{ data, meta }`, for each.
+ */
+export const RequestMeta = Schema.Struct({ requestId: Schema.String })
+export type RequestMeta = typeof RequestMeta.Type

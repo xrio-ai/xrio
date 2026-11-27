@@ -28,7 +28,7 @@ const fetchTenLongPages = Effect.gen(function*() {
   // as one.
   const origin = new URL(site.url("127.0.0.1", "/")).origin
   const results: Array<FetchData | string> = JSON.parse(
-    JSON.stringify(value.pages.map((page) => page.status === "succeeded" ? page.data : page.error.type))
+    JSON.stringify(value.data.pages.map((page) => page.status === "succeeded" ? page.data : page.error.type))
       .replaceAll(origin, "http://site.test")
   )
   return { longest, results, parsedAgain }

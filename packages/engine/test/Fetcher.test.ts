@@ -679,6 +679,9 @@ describe("awaitOwnNavigation", () => {
     }))
 })
 
+/** The request id of every Fetch of several URLs below. */
+const meta = { requestId: "request" }
+
 describe("withinScreenshotsLength", () => {
   it("counts every page's Screenshot in order, a refused page's included, and takes it from each that would pass", () => {
     const late: PageOutcome = {
@@ -695,7 +698,7 @@ describe("withinScreenshotsLength", () => {
       succeededWith("c"),
       succeededWith("d", 4)
     ] as const
-    const ended = withinScreenshotsLength(pages, 100)
+    const ended = withinScreenshotsLength(pages, 100, meta).data.pages
     assert.deepStrictEqual(ended.map((page) => page.status), [
       "succeeded",
       "failed",
@@ -733,7 +736,7 @@ describe("withinScreenshotsLength", () => {
         meta: { ...result.meta, cached: true, ageMs: 1_000, cost: { bytes: 0, browserMs: 0, llmTokens: 0 } }
       }))
     }
-    const [, refused] = withinScreenshotsLength([fresh, fromCache], 100)
+    const [, refused] = withinScreenshotsLength([fresh, fromCache], 100, meta).data.pages
     assert.deepStrictEqual(refused?.status === "failed" ? [refused.error.requestId, refused.meta] : [], [
       "request of b",
       undefined
@@ -745,8 +748,9 @@ describe("withinScreenshotsLength", () => {
     const pages = [succeededWith("a", 4_000), succeededWith("b", 4_000)] as const
     // Each response's pages' statuses and errors' messages, and its length as JSON, which is within the limit.
     const ended = (limit?: number) => {
-      const kept = withinScreenshotsLength(pages, 9_000, limit)
-      const length = JSON.stringify({ pages: kept }).length
+      const response = withinScreenshotsLength(pages, 9_000, meta, limit)
+      const kept = response.data.pages
+      const length = JSON.stringify(response).length
       if (limit !== undefined) assert.isAtMost(length, limit)
       return {
         statuses: kept.map((page) => page.status === "failed" ? page.error.message : page.status),
@@ -774,18 +778,19 @@ describe("withinScreenshotsLength", () => {
     ])
     // Every limit from 200 past the response with both Screenshots lost, room for the refusals' own numbers, to the
     // response with both kept: never passed.
-    const lost = JSON.stringify({ pages: withinScreenshotsLength(pages, 0) }).length
+    const lost = JSON.stringify(withinScreenshotsLength(pages, 0, meta)).length
     for (let limit = lost + 200; limit <= both.length; limit++) ended(limit)
   })
 
   it("keeps a Screenshot shorter than its refusal when keeping it gives the shorter response", () => {
     const pages = [succeededWith("a", 4_000), succeededWith("b", 4)] as const
     const statuses = (limit?: number) => {
-      const kept = withinScreenshotsLength(pages, 9_000, limit)
-      if (limit !== undefined) assert.isAtMost(JSON.stringify({ pages: kept }).length, limit)
+      const response = withinScreenshotsLength(pages, 9_000, meta, limit)
+      const kept = response.data.pages
+      if (limit !== undefined) assert.isAtMost(JSON.stringify(response).length, limit)
       return kept.map((page) => page.status === "failed" ? page.error.message : page.status)
     }
-    const both = JSON.stringify({ pages: withinScreenshotsLength(pages, 9_000) }).length
+    const both = JSON.stringify(withinScreenshotsLength(pages, 9_000, meta)).length
     assert.deepStrictEqual(statuses(both), ["succeeded", "succeeded"])
     // One short, the second's refusal is longer than its Screenshot, so the first loses its own.
     assert.deepStrictEqual(statuses(both - 1), [
@@ -803,16 +808,17 @@ describe("withinScreenshotsLength", () => {
       succeededWith("c", 4_004),
       succeededWith("d", 400)
     ] as const
-    const ended = withinScreenshotsLength(pages, 8_500, 9_683)
-    // The first and the third fit at 9,683 characters exactly, the second and the fourth refused for the response.
-    assert.strictEqual(JSON.stringify({ pages: ended }).length, 9_683)
+    const response = withinScreenshotsLength(pages, 8_500, meta, 9_723)
+    const ended = response.data.pages
+    // The first and the third fit at 9,723 characters exactly, the second and the fourth refused for the response.
+    assert.strictEqual(JSON.stringify(response).length, 9_723)
     assert.deepStrictEqual(
       ended.map((page) => page.status === "failed" ? page.error.message.split(" would ")[1] : page.status),
       [
         "succeeded",
-        "take this request's response past 9,683 characters of JSON, the most one string holds",
+        "take this request's response past 9,723 characters of JSON, the most one string holds",
         "succeeded",
-        "take this request's response past 9,683 characters of JSON, the most one string holds"
+        "take this request's response past 9,723 characters of JSON, the most one string holds"
       ]
     )
   })
@@ -820,19 +826,21 @@ describe("withinScreenshotsLength", () => {
   it("keeps the response within its limit when a Screenshot shorter than its refusal would pass the Screenshots' bound", () => {
     const pages = [succeededWith("a", 4_000), succeededWith("b", 4)] as const
     // Kept, the first would leave the second past the bound of 4,000 and lost to it, its refusal longer than its
-    // Screenshot: 4,865 characters, as the count before took it. So the first is lost to the response's limit and
+    // Screenshot: 4,905 characters, as the count before took it. So the first is lost to the response's limit and
     // the second kept.
-    const limit = 4_807
-    const kept = withinScreenshotsLength(pages, 4_000, limit)
-    assert.isAtMost(JSON.stringify({ pages: kept }).length, limit)
+    const limit = 4_847
+    const response = withinScreenshotsLength(pages, 4_000, meta, limit)
+    const kept = response.data.pages
+    assert.isAtMost(JSON.stringify(response).length, limit)
     assert.deepStrictEqual(kept.map((page) => page.status === "failed" ? page.error.message : page.status), [
-      "The Screenshot of https://a.test/a would take this request's response past 4,807 characters of JSON, the most one string holds",
+      "The Screenshot of https://a.test/a would take this request's response past 4,847 characters of JSON, the most one string holds",
       "succeeded"
     ])
   })
 
   it("fails a result whose Screenshot would pass, with its request's id and how it ran, naming it without its query", () => {
-    const [kept, refused] = withinScreenshotsLength([succeededWith("a", 60), succeededWith("b", 60)], 100)
+    const [kept, refused] =
+      withinScreenshotsLength([succeededWith("a", 60), succeededWith("b", 60)], 100, meta).data.pages
     assert.strictEqual(kept.status, "succeeded")
     assert.deepStrictEqual(refused?.status === "failed" ? { error: refused.error, meta: refused.meta } : undefined, {
       error: {

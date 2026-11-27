@@ -320,6 +320,9 @@ describe("FetchUrlsRequest", () => {
     }))
 })
 
+/** A Fetch of several URLs' response with `pages`: since it obtained nothing of its own, its meta is its id alone. */
+const responseOf = (pages: ReadonlyArray<unknown>) => ({ data: { pages }, meta: { requestId: "r0" } })
+
 describe("FetchUrlsResponse", () => {
   it.effect("gives each page its result or its error, as a Batch's ended page does", () =>
     Effect.gen(function*() {
@@ -334,48 +337,53 @@ describe("FetchUrlsResponse", () => {
         timingsMs: { total: 1_200 },
         cost: { bytes: 2_048, browserMs: 1_150, llmTokens: 0, price: 0.000336 }
       }
-      const wire = {
-        pages: [
-          { url: "https://example.com/", status: "succeeded", data: { url: "https://example.com/" }, meta },
-          {
-            url: "https://example.org/",
-            status: "failed",
-            error: { type: "timeout", message: "It took too long", retryable: true, requestId: "r2" }
+      const pages = [
+        { url: "https://example.com/", status: "succeeded", data: { url: "https://example.com/" }, meta },
+        {
+          url: "https://example.org/",
+          status: "failed",
+          error: { type: "timeout", message: "It took too long", retryable: true, requestId: "r2" }
+        },
+        {
+          url: "https://example.net/",
+          status: "failed",
+          error: {
+            type: "blocked",
+            message: "The site refused https://example.net/ (HTTP 403)",
+            retryable: true,
+            requestId: "r3",
+            details: { verdict: "challenge", status: 403, attempts: 4 }
           },
-          {
-            url: "https://example.net/",
-            status: "failed",
-            error: {
-              type: "blocked",
-              message: "The site refused https://example.net/ (HTTP 403)",
-              retryable: true,
-              requestId: "r3",
-              details: { verdict: "challenge", status: 403, attempts: 4 }
-            },
-            meta: {
-              mode: "headless",
-              session: { id: "s4", os: "macos", exitCountry: "DE" },
-              attempts: 4,
-              timingsMs: { total: 9_800 },
-              cost: { bytes: 310_000, browserMs: 9_400, llmTokens: 0 }
-            }
+          meta: {
+            mode: "headless",
+            session: { id: "s4", os: "macos", exitCountry: "DE" },
+            attempts: 4,
+            timingsMs: { total: 9_800 },
+            cost: { bytes: 310_000, browserMs: 9_400, llmTokens: 0 }
           }
-        ]
-      }
+        }
+      ]
+      const wire = responseOf(pages)
       const response = yield* Schema.decodeUnknownEffect(FetchUrlsResponse)(wire)
-      assert.deepStrictEqual(response.pages.map((page) => page.status), ["succeeded", "failed", "failed"])
+      assert.deepStrictEqual(response.data.pages.map((page) => page.status), ["succeeded", "failed", "failed"])
       assert.deepStrictEqual<unknown>(yield* Schema.encodeEffect(FetchUrlsResponse)(response), wire)
+      // A response without its request's id, or with the pages outside data, is not one.
+      for (const malformed of [{ data: { pages } }, { pages, meta: { requestId: "r0" } }]) {
+        assert.isTrue(Exit.isFailure(yield* Effect.exit(Schema.decodeUnknownEffect(FetchUrlsResponse)(malformed))))
+      }
       // A refusal before any attempt began has no meta to give.
       const refused = {
-        ...wire.pages[2],
+        ...pages[2],
         error: { type: "forbidden_target", message: "The Guard refuses it", retryable: false }
       }
       assert.isTrue(
-        Exit.isFailure(yield* Effect.exit(Schema.decodeUnknownEffect(FetchUrlsResponse)({ pages: [refused] })))
+        Exit.isFailure(yield* Effect.exit(Schema.decodeUnknownEffect(FetchUrlsResponse)(responseOf([refused]))))
       )
       // One page for each URL of a request, which has 1 to 10.
-      for (const pages of [[], Array.from({ length: maxFetchUrls + 1 }, () => wire.pages[1])]) {
-        assert.isTrue(Exit.isFailure(yield* Effect.exit(Schema.decodeUnknownEffect(FetchUrlsResponse)({ pages }))))
+      for (const some of [[], Array.from({ length: maxFetchUrls + 1 }, () => pages[1])]) {
+        assert.isTrue(
+          Exit.isFailure(yield* Effect.exit(Schema.decodeUnknownEffect(FetchUrlsResponse)(responseOf(some))))
+        )
       }
     }))
 })

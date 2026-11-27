@@ -536,7 +536,7 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           const fetcher = yield* Fetcher.Fetcher
           const { origin } = yield* makeWaitingSite
           const urls = [`${origin}/late?page=1`, `${origin}/late?page=2`]
-          const { pages } = yield* fetcher.fetchUrls(
+          const { data: { pages } } = yield* fetcher.fetchUrls(
             Schema.decodeUnknownSync(FetchUrlsRequest)({
               urls,
               formats: ["rawHtml"],

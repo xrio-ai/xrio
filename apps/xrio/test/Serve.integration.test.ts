@@ -153,7 +153,10 @@ describe.skipIf(executablePath === undefined)("xrio serve", () => {
       const key = (yield* fileSystem.readFileString(join(where.stateDirectory, KeyFile.fileName))).trim()
       const health = yield* get(url, "/v1/health", `Bearer ${key}`)
       assert.strictEqual(health.status, 200)
-      assert.deepStrictEqual(Schema.decodeUnknownSync(HealthResponse)(health.body), { data: { status: "ok" } })
+      // A request that obtained nothing has a meta of its id alone, as written: decoded refusing any other field.
+      const healthy = Schema.decodeUnknownSync(HealthResponse, { onExcessProperty: "error" })(health.body)
+      assert.deepStrictEqual(healthy.data, { status: "ok" })
+      assert.isNotEmpty(healthy.meta.requestId)
       for (const authorization of [undefined, `Bearer ${otherKey(key)}`]) {
         const refused = yield* get(url, "/v1/health", authorization)
         assert.strictEqual(refused.status, 401)

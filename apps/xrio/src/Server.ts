@@ -14,7 +14,7 @@ import {
 } from "@xrio/contract"
 import { Effect, Layer, Redacted, Schema } from "effect"
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http"
-import { createHash, timingSafeEqual } from "node:crypto"
+import { createHash, randomUUID, timingSafeEqual } from "node:crypto"
 import { createServer, IncomingMessage, STATUS_CODES } from "node:http"
 import { BlockList, isIP } from "node:net"
 import type { Duplex } from "node:stream"
@@ -48,11 +48,14 @@ const errorResponse = HttpServerResponse.schemaJson(ErrorBody)
 
 /**
  * An error as the response to a request: its wire form, encoded by the
- * contract's schema, with the HTTP status of its type. An error the contract
- * builds always encodes, so a failure to is a defect.
+ * contract's schema, under a request id of its own, as every answer the
+ * routes and `answerConnect` write is, with the HTTP status of its type. An
+ * error the contract builds always encodes, so a failure to is a defect.
  */
 const answerWith = (error: XrioError, headers: Readonly<Record<string, string>> = {}) =>
-  errorResponse(toErrorBody(error), { status: errorInfo[error._tag].status, headers }).pipe(Effect.orDie)
+  Effect.suspend(() =>
+    errorResponse(toErrorBody(error, randomUUID()), { status: errorInfo[error._tag].status, headers })
+  ).pipe(Effect.orDie)
 
 /** A key, hashed, so that comparing two takes the same time whatever their lengths. */
 const digest = (key: string) => createHash("sha256").update(key).digest()
@@ -135,7 +138,10 @@ const authenticate = (key: Redacted.Redacted) => {
   )
 }
 
-const health = HttpServerResponse.schemaJson(HealthResponse)({ data: { status: "ok" } })
+/** The health request's answer, under a request id of its own, as every answer the routes write is. */
+const health = Effect.suspend(() =>
+  HttpServerResponse.schemaJson(HealthResponse)({ data: { status: "ok" }, meta: { requestId: randomUUID() } })
+)
 
 /** A request with the key for anything the Engine does not serve: `not_found`, in the contract's shape. */
 const notServed = Effect.flatMap(
@@ -155,11 +161,12 @@ const notServed = Effect.flatMap(
 export const routerConfig = { caseSensitive: true, ignoreDuplicateSlashes: false, ignoreTrailingSlash: false }
 
 /**
- * What the Engine serves, every request needing its key: for now, its health,
- * `GET /v1/health`, which answers `{ "data": { "status": "ok" } }` once the Engine has
- * started, `not_found` for any other path, read as `routerConfig` says, one
- * holding a `;` included, and `invalid_request` for a path that does not
- * decode. Served with `routerConfig`.
+ * What the Engine serves, every request needing its key: for now, its
+ * health, `GET /v1/health`, which answers
+ * `{ "data": { "status": "ok" }, "meta": { "requestId": ... } }` once the
+ * Engine has started, `not_found` for any other path, read as
+ * `routerConfig` says, one holding a `;` included, and `invalid_request` for
+ * a path that does not decode. Served with `routerConfig`.
  */
 export const routes = (key: Redacted.Redacted) =>
   Layer.mergeAll(
@@ -204,7 +211,7 @@ export const answerConnect = (key: Redacted.Redacted) =>
       const error = authorized
         ? new NotFound({ message: "The Engine serves no CONNECT: it is no proxy" })
         : new Unauthorized({ message: unauthorizedMessage(bearerKey(request.headers["authorization"])) })
-      const body = JSON.stringify(encodeErrorBody(toErrorBody(error)))
+      const body = JSON.stringify(encodeErrorBody(toErrorBody(error, randomUUID())))
       const status = errorInfo[error._tag].status
       yield* Effect.sync(() =>
         socket.end(

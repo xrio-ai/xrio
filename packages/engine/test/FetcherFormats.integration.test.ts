@@ -269,7 +269,7 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           // Two of about 58 million characters each, past 100,663,296 with the second: the same page twice, each
           // its own Fetch.
           const urls = [1, 2].map(() => `${origin}/screenshot-noise`)
-          const { pages } = yield* fetcher.fetchUrls(
+          const { data: { pages } } = yield* fetcher.fetchUrls(
             Schema.decodeUnknownSync(FetchUrlsRequest)({
               urls,
               screenshot: { area: "page" },
@@ -565,7 +565,7 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
               timeoutMs: 10_000 * timeScale,
               ...fields
             })
-          const [shown, refused] = (yield* fetcher.fetchUrls(yield* asked({}))).pages
+          const [shown, refused] = (yield* fetcher.fetchUrls(yield* asked({}))).data.pages
           assert.strictEqual(shown?.status === "succeeded" ? shown.data.screenshot?.mediaType : undefined, "image/png")
           const details = refused?.status === "failed" ? refused.error.details : undefined
           assert.strictEqual(refused?.status === "failed" ? refused.error.type : undefined, "blocked")
@@ -576,7 +576,7 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           // How the refused page's Fetch ran, beside its error.
           assert.strictEqual(refused?.status === "failed" ? refused.meta?.attempts : undefined, 1)
           // In http Mode each page fails as the request does, before anything is requested, so with no meta.
-          const held = (yield* fetcher.fetchUrls(yield* asked({ mode: "http" }))).pages
+          const held = (yield* fetcher.fetchUrls(yield* asked({ mode: "http" }))).data.pages
           assert.deepStrictEqual(
             held.map((each) => each.status === "failed" ? [each.error.type, each.meta] : [each.status]),
             [["invalid_request", undefined], ["invalid_request", undefined]]

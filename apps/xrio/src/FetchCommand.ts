@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import {
-  FetchRequest,
+  decodeFetchRequest,
+  decodeFetchUrlsRequest,
+  type FetchRequest,
   FetchUrlsRequest,
   Format,
   Internal,
@@ -298,15 +300,11 @@ const run = Effect.fn("xrio.fetch")(function*(input: FetchInput, reads: Reads, r
       : { screenshot: Option.match(input.screenshotArea, { onNone: () => ({}), onSome: (area) => ({ area }) }) })
   }
   // One URL is a Fetch of one page, written as it is; several are the pages
-  // of a `FetchUrlsRequest`, written as JSON.
-  const invalid = (error: Schema.SchemaError) => refuse(new InvalidRequest({ message: error.message }))
+  // of a `FetchUrlsRequest`, written as JSON. Decoded as every interface
+  // decodes a request, so that a field an action does not take is refused.
   const request: FetchRequest | FetchUrlsRequest = input.urls.length === 1
-    ? yield* Schema.decodeUnknownEffect(FetchRequest)({ url: input.urls[0], ...pageOptions }).pipe(
-      Effect.catch(invalid)
-    )
-    : yield* Schema.decodeUnknownEffect(FetchUrlsRequest)({ urls: input.urls, ...pageOptions }).pipe(
-      Effect.catch(invalid)
-    )
+    ? yield* decodeFetchRequest({ url: input.urls[0], ...pageOptions }).pipe(Effect.catch(refuse))
+    : yield* decodeFetchUrlsRequest({ urls: input.urls, ...pageOptions }).pipe(Effect.catch(refuse))
   const [format, ...moreFormats] = request.formats
   if (request instanceof FetchUrlsRequest && !input.json) {
     return yield* refuse(new InvalidRequest({ message: "Several URLs are written only as JSON: add --json" }))
@@ -344,7 +342,7 @@ const run = Effect.fn("xrio.fetch")(function*(input: FetchInput, reads: Reads, r
   // Written while the Engine still runs: stopping the browser takes a moment.
   return yield* Effect.gen(function*() {
     const fetcher = yield* Fetcher.Fetcher
-    if (request instanceof FetchUrlsRequest) return yield* writePages(yield* fetcher.fetchUrls(request))
+    if (request instanceof FetchUrlsRequest) return yield* writePages(yield* fetcher.fetchUrls(request, { requestId }))
     const response = yield* fetcher.fetch(request, { requestId })
     // The page was fetched, but not all of what was asked for is written: an internal failure.
     if (screenshotFile !== undefined) {

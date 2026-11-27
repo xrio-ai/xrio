@@ -21,6 +21,7 @@ import {
   maxScreenshotsLength,
   type Meta,
   NavigationFailed,
+  type RequestMeta,
   type ResolvedMode,
   type RetryAction,
   type Screenshot as ScreenshotData,
@@ -100,8 +101,10 @@ export type FetchError = ErrorAfterAttempts | ForbiddenTarget
 /** How to run a Fetch. */
 export interface FetchOptions {
   /**
-   * The request's id, in `meta`, on every log line and span of the Fetch, so
-   * that an interface can also report it with an error. A new one if not given.
+   * The request's id, a new one if not given. For a Fetch of one URL, in
+   * `meta`, on every log line and span of the Fetch, so that an interface can
+   * also report it with an error; for one of several, in the response's
+   * `meta` alone, since each page has an id of its own.
    */
   readonly requestId?: string
 }
@@ -367,9 +370,10 @@ export class Fetcher extends Context.Service<Fetcher, {
    * in that order (`withinScreenshotsLength`): a page whose Screenshot would
    * pass the bounds `maxScreenshotsLength` names, theirs together or the
    * response's length, loses it, a result then failing with
-   * `InvalidRequest`.
+   * `InvalidRequest`. The response's `meta` is the request's own id, which
+   * no page's is: the one `options` gives, or a new one.
    */
-  readonly fetchUrls: (request: FetchUrlsRequest) => Effect.Effect<FetchUrlsResponse>
+  readonly fetchUrls: (request: FetchUrlsRequest, options?: FetchOptions) => Effect.Effect<FetchUrlsResponse>
   /**
    * Runs diagnostic attempts through the same Session Pool, Verdict inspection
    * and Retry Rules as Fetch, and returns the last one. Retains refused and
@@ -714,9 +718,10 @@ const screenshotOf = ({ outcome }: PageOutcome) =>
 type Passed = "screenshots" | "response"
 
 /**
- * The pages of a request of several URLs, their Screenshots counted in the
- * order of `urls` once all have ended, a refused page's (`Blocked.page`)
- * among them (`maxScreenshotsLength`). A page whose Screenshot would take
+ * The response to a request of several URLs, its pages in `data` and
+ * `requestMeta` as its `meta`, their Screenshots counted in the order of `urls` once all
+ * have ended, a refused page's (`Blocked.page`) among them
+ * (`maxScreenshotsLength`). A page whose Screenshot would take
  * the total past `bound` characters, or the response, written as JSON, past
  * `maxResponseLength`, the most one string holds, loses it: a result fails
  * with `InvalidRequest` naming the bound it would pass, with its request's
@@ -734,15 +739,16 @@ type Passed = "screenshots" | "response"
 export const withinScreenshotsLength = (
   pages: Arr.NonEmptyReadonlyArray<PageOutcome>,
   bound: number,
+  requestMeta: RequestMeta,
   maxResponseLength: number = constants.MAX_STRING_LENGTH
-): Arr.NonEmptyReadonlyArray<EndedPage> => {
+): FetchUrlsResponse => {
   // Each page as it ends.
   const ended = Arr.map(pages, ({ outcome, requestId, url }): EndedPage =>
     Result.isSuccess(outcome)
       ? { url, status: "succeeded", ...outcome.success }
       : { url, status: "failed", ...toErrorBody(outcome.failure, requestId) })
   // Without a Screenshot, nothing is lost, and nothing need be written out to count.
-  if (!pages.some((page) => screenshotOf(page) !== undefined)) return ended
+  if (!pages.some((page) => screenshotOf(page) !== undefined)) return { data: { pages: ended }, meta: requestMeta }
   const refusal = (url: string, passed: Passed) =>
     passed === "screenshots"
       ? `The Screenshot of ${withoutQuery(url)} would take this request's Screenshots past ${
@@ -818,12 +824,13 @@ export const withinScreenshotsLength = (
     const rest = decide(index + 1, screenshots, response + lost[passed])
     return { ends: [passed, ...rest.ends], response: rest.response }
   }
-  // The response, `{"pages":[...]}` with its pages apart by commas.
-  const { ends } = decide(0, 0, "{\"pages\":[]}".length + pages.length - 1)
-  return Arr.map(counting, ({ lost, whole }, index) => {
+  // The response with no page, and then its pages apart by commas.
+  const { ends } = decide(0, 0, JSON.stringify({ data: { pages: [] }, meta: requestMeta }).length + pages.length - 1)
+  const kept = Arr.map(counting, ({ lost, whole }, index) => {
     const end = ends[index]
     return lost === undefined || end === undefined || end === "kept" ? whole : lostAs(lost.page, end)
   })
+  return { data: { pages: kept }, meta: requestMeta }
 }
 
 /**
@@ -4377,20 +4384,22 @@ export const make = Effect.fn("Fetcher.make")(function*(
   const fetchUnlessHeld = (request: FetchRequest, options: FetchOptions & { readonly maxSiteWaitMs: number }) =>
     runWithId(request, options, heldOrNoTurn(request, options.maxSiteWaitMs))
 
-  const fetchUrls = Effect.fn("Fetcher.fetchUrls")(function*(request: FetchUrlsRequest) {
-    const { urls, ...options } = request
-    yield* Effect.annotateCurrentSpan({ "fetch.pages": urls.length })
-    // At most 10 pages, each of which its Site's limits pace, so all start at once.
-    const pages = yield* Effect.forEach(urls, (url) => {
-      const requestId = randomUUID()
-      return fetch(new FetchRequest({ ...options, url }), { requestId }).pipe(
-        Effect.result,
-        Effect.map((outcome): PageOutcome => ({ url, requestId, outcome }))
-      )
-    }, { concurrency: "unbounded" })
-    const response: FetchUrlsResponse = { pages: withinScreenshotsLength(pages, maxScreenshotsLength) }
-    return response
-  })
+  const fetchUrls = Effect.fn("Fetcher.fetchUrls")(
+    function*(request: FetchUrlsRequest, fetchOptions: FetchOptions = {}) {
+      const { urls, ...options } = request
+      const meta = { requestId: fetchOptions.requestId ?? randomUUID() }
+      yield* Effect.annotateCurrentSpan({ "fetch.pages": urls.length })
+      // At most 10 pages, each of which its Site's limits pace, so all start at once.
+      const pages = yield* Effect.forEach(urls, (url) => {
+        const pageRequestId = randomUUID()
+        return fetch(new FetchRequest({ ...options, url }), { requestId: pageRequestId }).pipe(
+          Effect.result,
+          Effect.map((outcome): PageOutcome => ({ url, requestId: pageRequestId, outcome }))
+        )
+      }, { concurrency: "unbounded" })
+      return withinScreenshotsLength(pages, maxScreenshotsLength, meta)
+    }
+  )
 
   const diagnose = Effect.fn("Fetcher.diagnose")(function*(request: FetchRequest, options: DiagnosticOptions) {
     // The monotonic clock's time for the deadlines, so that a step of the

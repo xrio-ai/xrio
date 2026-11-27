@@ -1,12 +1,9 @@
 // SPDX-License-Identifier: MIT
 import { assert, describe, it } from "@effect/vitest"
-import { Effect, Schema } from "effect"
-import { BatchRequest, decodeBatchRequest, FetchRequest, HttpUrl, toErrorReport } from "../src/index.ts"
+import { Effect, Exit, Schema } from "effect"
+import { BatchRequest, BatchResponse, decodeBatchRequest, FetchRequest, HttpUrl, toErrorReport } from "../src/index.ts"
 
 const url = "https://example.com/"
-
-/** A Batch request of one URL with `fields`. */
-const batchOf = (fields: object) => ({ urls: [url], ...fields })
 
 /** The error report a request that `decodeBatchRequest` refuses ends with. */
 const refusal = (input: unknown) => Effect.flip(decodeBatchRequest(input)).pipe(Effect.map(toErrorReport))
@@ -84,76 +81,28 @@ describe("decodeBatchRequest", () => {
       assert.include(error.message, `["screenshot"]`)
     }))
 
-  it.effect.each<{ readonly what: string; readonly input: unknown; readonly field: string }>([
-    { what: "a field no Fetch takes", input: { urls: [url], timeout: 30_000 }, field: `["timeout"]` },
-    {
-      what: "a field within a wait condition",
-      input: { urls: [url], waitFor: { type: "selector", selector: "main", visibel: true } },
-      field: `["waitFor"]["visibel"]`
-    },
-    {
-      what: "a field within an action",
-      input: { urls: [url], actions: [{ type: "click", selector: "#more", button: "right" }] },
-      field: `["actions"][0]["button"]`
-    },
-    {
-      what: "a field within the Retry Rules",
-      input: { urls: [url], retryRules: { tries: 2 } },
-      field: `["retryRules"]["tries"]`
-    },
-    { what: "a single URL beside the list", input: { urls: [url], url }, field: `["url"]` }
-  ])("refuses $what, naming it", ({ input, field }) =>
+  it.effect("refuses a single URL beside the list, naming it", () =>
     Effect.gen(function*() {
-      const report = yield* refusal(input)
+      const report = yield* refusal({ urls: [url], url })
       assert.strictEqual(report.type, "invalid_request")
-      assert.include(report.message, field)
+      assert.include(report.message, `["url"]`)
     }))
+})
 
-  it.effect.prop(
-    "refuses a field it does not know within every object of the request",
-    [Schema.String],
-    ([key]) =>
-      Effect.gen(function*() {
-        const field = `unknown-${key}`
-        const unknown = { [field]: true }
-        const variants = [
-          { input: batchOf(unknown), path: [field] },
-          { input: batchOf({ persona: { os: "windows", ...unknown } }), path: ["persona", field] },
-          { input: batchOf({ retryRules: unknown }), path: ["retryRules", field] },
-          ...[
-            { type: "selector", selector: "main" },
-            { type: "text", text: "Results" },
-            { type: "networkQuiet" },
-            { type: "time", ms: 100 }
-          ].flatMap((condition) => [
-            { input: batchOf({ waitFor: { ...condition, ...unknown } }), path: ["waitFor", field] },
-            {
-              input: batchOf({ actions: [{ type: "wait", for: { ...condition, ...unknown } }] }),
-              path: ["actions", 0, "for", field]
-            }
-          ]),
-          ...[
-            { type: "click", selector: "#more" },
-            { type: "type", selector: "#q", text: "xrio" },
-            { type: "scroll", y: 400 },
-            { type: "wait", for: { type: "networkQuiet" } }
-          ].map((action) => ({
-            input: batchOf({ actions: [{ type: "click", selector: "#first" }, { ...action, ...unknown }] }),
-            path: ["actions", 1, field]
-          }))
-        ]
-        for (const { input, path } of variants) {
-          const report = yield* refusal(input)
-          assert.strictEqual(report.type, "invalid_request")
-          assert.include(report.message, path.map((step) => `[${JSON.stringify(step)}]`).join(""))
-        }
-      })
-  )
-
-  it.effect("refuses what a Batch's own schema refuses, as decoding it does", () =>
+describe("BatchResponse", () => {
+  it.effect("gives the Batch in data and, since a report on a job obtained nothing, its request's id alone in meta", () =>
     Effect.gen(function*() {
-      const report = yield* refusal({ urls: [url], timeoutMs: 10 })
-      assert.strictEqual(report.type, "invalid_request")
-      assert.include(report.message, `["timeoutMs"]`)
+      const wire = {
+        data: {
+          id: "job-1",
+          status: "running",
+          submittedAt: "2026-11-27T00:00:00.000Z",
+          pages: { total: 2, queued: 1, running: 1, succeeded: 0, failed: 0, cancelled: 0 }
+        },
+        meta: { requestId: "r1" }
+      }
+      const decode = Schema.decodeUnknownEffect(BatchResponse)
+      assert.deepStrictEqual<unknown>(yield* Schema.encodeEffect(BatchResponse)(yield* decode(wire)), wire)
+      assert.isTrue(Exit.isFailure(yield* Effect.exit(decode({ data: wire.data }))))
     }))
 })

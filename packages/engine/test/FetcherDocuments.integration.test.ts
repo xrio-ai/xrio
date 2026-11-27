@@ -613,7 +613,7 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           const fetcher = yield* Fetcher.Fetcher
           const { origin } = yield* LocalSite
           const urls = ["/report.pdf", "/locked.pdf", "/article"].map((path) => `${origin}${path}`)
-          const { pages } = yield* fetcher.fetchUrls(
+          const { data: { pages } } = yield* fetcher.fetchUrls(
             yield* Schema.decodeUnknownEffect(FetchUrlsRequest)({ urls, formats: ["markdown"] })
           )
           assert.deepStrictEqual(pages.map((one) => one.status), ["succeeded", "failed", "succeeded"])
@@ -634,7 +634,7 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
             const { origin } = yield* LocalSite
             for (const mode of ["http", "headless"] as const) {
               const urls = ["/inflating.pdf", "/report.pdf", "/article"].map((path) => `${origin}${path}`)
-              const { pages } = yield* fetcher.fetchUrls(
+              const { data: { pages } } = yield* fetcher.fetchUrls(
                 yield* Schema.decodeUnknownEffect(FetchUrlsRequest)({ urls, mode, formats: ["markdown"] })
               )
               assert.deepStrictEqual(pages.map((one) => one.status), ["failed", "succeeded", "succeeded"], mode)

@@ -32,7 +32,9 @@ describe.skipIf(executablePath === undefined)("Fetcher.fetchUrls with a browser"
             Schema.decodeSync(HttpUrl)("http://10.0.0.1/"),
             site.url("localhost", "/article/seas")
           ]
-          const { pages } = yield* fetcher.fetchUrls(requestOf(urls))
+          const { data: { pages }, meta } = yield* fetcher.fetchUrls(requestOf(urls), { requestId: "request of all" })
+          // The request's own id, which no page's is: each page's Fetch has its own.
+          assert.deepStrictEqual(meta, { requestId: "request of all" })
           assert.deepStrictEqual(pages.map((page) => page.url), urls)
           assert.deepStrictEqual(pages.map((page) => page.status), [
             "succeeded",
@@ -71,7 +73,7 @@ describe.skipIf(executablePath === undefined)("Fetcher.fetchUrls with a browser"
           const site = yield* ArticleSite
           const timeoutMs = 10_000 * timeScale
           const startedAt = yield* Clock.currentTimeMillis
-          const { pages } = yield* fetcher.fetchUrls(requestOf([
+          const { data: { pages } } = yield* fetcher.fetchUrls(requestOf([
             site.url("127.0.0.1", "/stalled"),
             site.url("127.0.0.1", "/article/slow-near?ms=2000"),
             site.url("localhost", "/article/slow-far?ms=2000")
@@ -109,7 +111,7 @@ describe.skipIf(executablePath === undefined)("Fetcher.fetchUrls with a browser"
           const urls = ["near-0", "near-1", "near-2", "near-3", "far-0", "far-1"].map((name) =>
             site.url(name.startsWith("near") ? "127.0.0.1" : "localhost", `/article/${name}?ms=300`)
           )
-          const { pages } = yield* fetcher.fetchUrls(requestOf(urls))
+          const { data: { pages } } = yield* fetcher.fetchUrls(requestOf(urls))
           assert.deepStrictEqual(pages.map((page) => page.status), Array(6).fill("succeeded"))
 
           for (const host of ["127.0.0.1", "localhost"]) {

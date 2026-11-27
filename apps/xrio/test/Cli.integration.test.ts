@@ -486,7 +486,7 @@ describe.skipIf(executablePath === undefined || locationDatabase === undefined)(
         ...settings(origin)
       ])
       assert.strictEqual(ran.code, exitCodes.navigation_failed, ran.stderr)
-      const { pages: fetched } = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(FetchUrlsResponse))(
+      const { data: { pages: fetched } } = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(FetchUrlsResponse))(
         ran.stdout.trim()
       )
       assert.deepStrictEqual(fetched.map((page) => page.url), [`${origin}/article`, nowhere, `${origin}/never`])
@@ -505,10 +505,12 @@ describe.skipIf(executablePath === undefined || locationDatabase === undefined)(
       const { origin } = yield* site
       const ran = yield* xrio(["fetch", `${origin}/article`, `${origin}/arrival`, "--json", ...settings(origin)])
       assert.strictEqual(ran.code, 0, ran.stderr)
-      const { pages: fetched } = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(FetchUrlsResponse))(
-        ran.stdout.trim()
-      )
+      const { data: { pages: fetched }, meta } = yield* Schema.decodeUnknownEffect(
+        Schema.fromJsonString(FetchUrlsResponse)
+      )(ran.stdout.trim())
       assert.deepStrictEqual(fetched.map((page) => page.status), ["succeeded", "succeeded"])
+      // The request's own id, apart from each page's.
+      assert.notInclude(fetched.map((page) => page.status === "succeeded" ? page.meta.requestId : ""), meta.requestId)
       assert.notStrictEqual(
         fetched[0]?.status === "succeeded" ? fetched[0].meta.session.id : "",
         fetched[1]?.status === "succeeded" ? fetched[1].meta.session.id : ""
