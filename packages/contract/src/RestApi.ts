@@ -101,11 +101,17 @@ export type BatchEventResponse = typeof BatchEventResponse.Type
  * named by its `type`, its `sequence` as the event's id, and its
  * `BatchEventResponse`, as JSON, as its data. A follower that sends its last
  * event's id back in `Last-Event-ID`, as a browser's `EventSource` does when
- * it reconnects, gets the events after it. A stream that fails once it has
- * begun, as when the Batch cannot be read, ends with one event named
- * `failed`, whose data is the error's `ErrorBody`, and no id: a name apart
- * from the `error` a browser's `EventSource` gives its own connection's
- * failures.
+ * it reconnects, gets the events after it. The stream of a Batch that has
+ * ended ends with its `batchEnded`, sent again under its own id to a
+ * follower whose `Last-Event-ID` is at it or past it, unless it fails, so
+ * that a stream that closes with neither `batchEnded` nor `failed` was cut,
+ * and is followed again. A follower stops on either, as an `EventSource`
+ * page does by calling `close()`, which would otherwise reconnect and get
+ * the end again; and it takes `batchEnded` as the end before it drops an
+ * event whose id it has seen. A stream that fails once it has begun, as
+ * when the Batch cannot be read, ends with one event named `failed`, whose
+ * data is the error's `ErrorBody`, and no id: a name apart from the `error`
+ * a browser's `EventSource` gives its own connection's failures.
  */
 export const BatchServerEvent = Schema.Union([
   Schema.Struct({
@@ -133,6 +139,10 @@ export const toServerErrorEvent = (error: ErrorBody): BatchServerEvent => ({ eve
  * closes a quiet connection keeps it while a Batch waits.
  */
 export const serverEventsKeepAliveMs = 15_000
+
+/** How a stream of a Batch's events ends, as the document says it. */
+const eventsEnd =
+  "A stream of a Batch that has ended ends with its batchEnded, sent again under its own id to a follower whose Last-Event-ID is at it or past it, or with failed when the Batch cannot be read. A stream that closes with neither was cut, and is followed again with Last-Event-ID. A follower stops on batchEnded or failed, as a browser's EventSource page does by calling close(), and takes batchEnded as the end before it drops an event whose id it has seen."
 
 /**
  * The most bytes the body of one request to the REST API takes: 64 MiB, four
@@ -227,7 +237,7 @@ export class BatchGroup extends HttpApiGroup.make("batch").add(
   }).annotate(
     OpenApi.Summary,
     "A Batch's progress as server-sent events, those recorded first and then each as it happens, until it ends"
-  ),
+  ).annotate(OpenApi.Description, eventsEnd),
   HttpApiEndpoint.delete("cancel", "/v1/jobs/:id", {
     params: jobParams,
     success: BatchResponse,

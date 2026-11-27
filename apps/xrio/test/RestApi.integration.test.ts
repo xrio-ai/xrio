@@ -175,6 +175,13 @@ describe.skipIf(executablePath === undefined)("The REST API with a browser", () 
           // The first page's event arrives while the second, which never answers, still runs: sent as it happens.
           const first = yield* events.until("pageEnded")
           assert.deepStrictEqual(first.map(({ event }) => event), ["pageEnded"])
+          // A second follower whose connection is cut while the Batch runs has neither batchEnded nor failed.
+          const dropped = yield* openEvents(`/v1/jobs/${batch.id}/events`)
+          const beforeTheCut = yield* dropped.until("pageEnded")
+          // Cut while the stream was open, everything it read through the cut holds the pageEnded alone.
+          const cut = yield* dropped.cut(500)
+          assert.isTrue(cut.open)
+          assert.deepStrictEqual(cut.events.map(({ event }) => event), ["pageEnded"])
           const running = decoder(BatchResponse)(jsonOf(yield* sendOver({ path: `/v1/jobs/${batch.id}` })))
           assert.deepStrictEqual([running.data.status, running.data.pages.succeeded, running.data.pages.running], [
             "running",
@@ -194,6 +201,10 @@ describe.skipIf(executablePath === undefined)("The REST API with a browser", () 
             sequence: 2,
             status: "cancelled"
           })
+          // The dropped follower, following again from the last event it saw, gets the end.
+          const again = yield* openEvents(`/v1/jobs/${batch.id}/events`, { "last-event-id": beforeTheCut[0]?.id ?? "" })
+          const after = yield* again.until("batchEnded")
+          assert.deepStrictEqual(after.map(({ event, id }) => [id, event]), [["2", "batchEnded"]])
         }).pipe(Effect.scoped))
 
       it.effect("serves its OpenAPI document", () =>

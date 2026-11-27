@@ -78,6 +78,44 @@ export const send = (sent: Sent) =>
     return { status: response.status, headers: response.headers, text: await response.text() }
   })
 
+/**
+ * Reads `reader` until `forMs` after it is called, unless the body ends
+ * first: what it read, as `text` decodes it, and whether the body was still
+ * open then. The caller cuts the connection itself.
+ */
+const readFor = async (
+  reader: ReadableStreamDefaultReader<Uint8Array>,
+  text: InstanceType<typeof TextDecoder>,
+  forMs: number
+) => {
+  const deadline = new Promise<"cut">((resolve) => setTimeout(() => resolve("cut"), forMs))
+  let read = ""
+  while (true) {
+    const next = await Promise.race([reader.read(), deadline])
+    if (next === "cut") return { read, open: true }
+    if (next.done) return { read, open: false }
+    read += text.decode(next.value, { stream: true })
+  }
+}
+
+/**
+ * Sends `sent` as `send` does, reads the answer's body until `forMs` after
+ * the answer arrives, unless it ends first, and then cuts the connection, as a
+ * client whose connection dropped: what arrived before the cut, and whether
+ * the cut came while the stream was still open, rather than after it ended.
+ */
+export const sendAndCut = (sent: Sent, forMs: number) =>
+  withHandler(async (handler): Promise<Answered & { readonly cutWhileOpen: boolean }> => {
+    const response = await handler(requestOf(sent))
+    const reader = response.body?.getReader()
+    if (reader === undefined) {
+      return { status: response.status, headers: response.headers, text: "", cutWhileOpen: false }
+    }
+    const { open, read } = await readFor(reader, new TextDecoder(), forMs)
+    await reader.cancel()
+    return { status: response.status, headers: response.headers, text: read, cutWhileOpen: open }
+  })
+
 /** An answer's body read as JSON. */
 export const jsonOf = (answered: Answered): unknown => JSON.parse(answered.text)
 
@@ -132,18 +170,21 @@ export const sendOver = (sent: Sent) =>
 
 /**
  * Opens `path`'s stream of events on the listener this test runs, with the
- * key, and gives a reader of it: `until` reads until a whole event named
- * `name` has arrived, and gives every whole event read so far; the
- * connection closes with the scope.
+ * key and `headers`, and gives a reader of it: `until` reads until a whole
+ * event named `name` has arrived, and gives every whole event read so far;
+ * `cut(forMs)` reads on until `forMs` after it is called, unless the stream
+ * ends first, then cuts the connection, as one that dropped, and gives every
+ * whole event read through the cut and whether the stream was still open.
+ * Otherwise the connection closes with the scope.
  */
-export const openEvents = (path: string) =>
+export const openEvents = (path: string, headers: Readonly<Record<string, string>> = {}) =>
   Effect.gen(function*() {
     const port = yield* listenerPort
     const controller = new AbortController()
     yield* Effect.addFinalizer(() => Effect.sync(() => controller.abort()))
     const response = yield* Effect.promise(() =>
       fetch(`http://127.0.0.1:${port}${path}`, {
-        headers: { authorization: `Bearer ${key}` },
+        headers: { authorization: `Bearer ${key}`, ...headers },
         signal: controller.signal
       })
     )
@@ -160,7 +201,15 @@ export const openEvents = (path: string) =>
         }
         return serverEvents(read)
       })
-    return { status: response.status, until }
+    const cut = (forMs: number) =>
+      Effect.promise(async () => {
+        if (reader === undefined) return { events: serverEvents(read), open: false }
+        const { open, read: more } = await readFor(reader, text, forMs)
+        read += more
+        controller.abort()
+        return { events: serverEvents(read), open }
+      })
+    return { status: response.status, until, cut }
   })
 
 /**

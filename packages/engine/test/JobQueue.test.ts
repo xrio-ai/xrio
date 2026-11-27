@@ -177,6 +177,69 @@ const echoQueue = (concurrency = 1) =>
 const eventsOf = (queue: JobQueue.JobQueue["Service"], job: JobQueue.JobId, after?: number) =>
   Stream.runCollect(queue.events(Echo, job, after === undefined ? undefined : { after }))
 
+/**
+ * Opens a queue on a database of its own, submits a job with `submit` and
+ * cancels it, and runs `read` on it while another Engine's connection
+ * commits a removal of it, `remove`, before the reader's statement numbered
+ * `before`: what `read` gave, and the statement the removal came before,
+ * none when the reader made fewer. Only the reader's statements are
+ * counted, once the job is there, and only statements, not a fragment built
+ * for one, such as a column list. The queue's own removal looks for jobs
+ * past their time as it opens, and not again on the test's clock: the read
+ * starts once that look has run, so that none of its statements are counted
+ * as the reader's.
+ */
+const removalAsItReads = <A, E>(
+  before: number,
+  submit: (queue: JobQueue.JobQueue["Service"]) => Effect.Effect<JobQueue.JobId, unknown>,
+  remove: (other: DatabaseSync, job: JobQueue.JobId) => void,
+  read: (queue: JobQueue.JobQueue["Service"], job: JobQueue.JobId) => Effect.Effect<A, E>
+) =>
+  Effect.gen(function*() {
+    const path = yield* Path.Path
+    const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+    const storage = yield* diskStorage(directory)
+    const other = new DatabaseSync(path.join(directory, Storage.databaseFile))
+    yield* Effect.addFinalizer(() => Effect.sync(() => other.close()))
+    let job: JobQueue.JobId | undefined
+    let statements = 0
+    let removedBefore: string | undefined
+    const removalLooked = yield* Deferred.make<void>()
+    const sql = new Proxy(storage.sql, {
+      apply: (target, self, args: Parameters<typeof storage.sql>) => {
+        const [strings] = args
+        if (job === undefined && Array.isArray(strings) && strings[0]?.includes("FROM jobs WHERE expires_at <=")) {
+          const look: unknown = Reflect.apply(target, self, args)
+          if (Effect.isEffect(look)) return Effect.tap(look, () => Deferred.succeed(removalLooked, undefined))
+        }
+        // A statement, not a fragment built for one, such as a column list.
+        if (job !== undefined && Array.isArray(strings) && /^(SELECT|WITH)\b/u.test(strings[0]?.trimStart() ?? "")) {
+          statements++
+          if (statements === before) {
+            removedBefore = strings.join("?")
+            remove(other, job)
+          }
+        }
+        return Reflect.apply(target, self, args)
+      }
+    })
+    const reading = yield* openQueue<never>({ ...storage, sql }, { handlers: [], concurrency: 0 })
+    yield* Deferred.await(removalLooked)
+    const submitted = yield* Effect.orDie(submit(reading))
+    yield* reading.cancel(submitted)
+    job = submitted
+    const exit = yield* Effect.exit(read(reading, submitted))
+    return { exit, removedBefore }
+  })
+
+/** That `exit` failed with `JobNotFound`, for the case `label`. */
+const assertJobNotFound = <A, E extends { readonly _tag: string }>(exit: Exit.Exit<A, E>, label: string) =>
+  assert.deepStrictEqual(
+    Exit.findErrorOption(exit).pipe(Option.map((error) => error._tag)),
+    Option.some("JobNotFound"),
+    label
+  )
+
 /** The items of a job of echo items, each as its status and outcome. */
 const outcomesOf = (queue: JobQueue.JobQueue["Service"], job: JobQueue.JobId) =>
   Effect.map(everyItem(queue, Echo, job), (items) => items.map(({ status, outcome }) => ({ status, outcome })))
@@ -721,7 +784,7 @@ describe("JobQueue", () => {
       assert.isTrue(ended.submittedAt.epochMilliseconds <= (ended.endedAt?.epochMilliseconds ?? 0))
     }).pipe(Effect.scoped))
 
-  it.live("gives a job's events as they happen, and only those after the one a follower saw last", () =>
+  it.live("gives a job's events as they happen, those after the one a follower saw last, and the end again at or past it", () =>
     Effect.gen(function*() {
       const storage = yield* memoryStorage
       const held = yield* heldHandler
@@ -742,8 +805,15 @@ describe("JobQueue", () => {
       assert.deepStrictEqual(yield* Ref.get(seen), [1, 2, 3])
 
       assert.deepStrictEqual((yield* eventsOf(queue, job, 1)).map((event) => event.sequence), [2, 3])
-      // After the last, a job that ended has nothing more.
-      assert.deepStrictEqual(yield* eventsOf(queue, job, 3), [])
+      // A follower at or past the end of a job that ended gets its end again, under its own number, and nothing
+      // more, so that a stream of an ended job ends with it unless it fails.
+      for (const after of [3, 4, Number.MAX_SAFE_INTEGER]) {
+        assert.deepStrictEqual(
+          (yield* eventsOf(queue, job, after)).map((event) => [event._tag, event.sequence]),
+          [["JobEnded", 3]],
+          String(after)
+        )
+      }
     }).pipe(Effect.scoped))
 
   it.live("cancelling a job stops its running items, never starts the rest, and keeps what ended", () =>
@@ -4437,7 +4507,6 @@ describe("JobQueue", () => {
 
   it.effect("gives a reader a part of a job, with where it goes on, or nothing, when a removal commits as it reads", () =>
     Effect.gen(function*() {
-      const path = yield* Path.Path
       // The removal commits before the reader's first statement, which finds
       // the job; before its second, which reads the part; or before any
       // statement after that, of which there is none: the part gives, in its
@@ -4455,64 +4524,69 @@ describe("JobQueue", () => {
           cases.map((removal) => ({ ...removal, range: read }))
         )
       ) {
-        const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
-        const storage = yield* diskStorage(directory)
+        const label = `removed before statement ${before} of ${JSON.stringify(range)}`
         // Another Engine's connection, which starts removing the job: its time
         // set to where a removal sets it, and the items after the part, so that a read
         // without the job's check would find the part and no item after it.
-        const other = new DatabaseSync(path.join(directory, Storage.databaseFile))
-        yield* Effect.addFinalizer(() => Effect.sync(() => other.close()))
-        let job: JobQueue.JobId | undefined
-        let statements = 0
-        let removedBefore: string | undefined
-        // The queue's own removal looks for jobs past their time as it opens,
-        // and not again on the test's clock: it has looked once that look has
-        // run, so that none of its statements are counted as the reader's.
-        const removalLooked = yield* Deferred.make<void>()
-        const sql = new Proxy(storage.sql, {
-          apply: (target, self, args: Parameters<typeof storage.sql>) => {
-            const [strings] = args
-            if (job === undefined && Array.isArray(strings) && strings[0]?.includes("FROM jobs WHERE expires_at <=")) {
-              const look: unknown = Reflect.apply(target, self, args)
-              if (Effect.isEffect(look)) return Effect.tap(look, () => Deferred.succeed(removalLooked, undefined))
-            }
-            // A statement, not a fragment built for one, such as a column list.
-            if (
-              job !== undefined && Array.isArray(strings) && /^(SELECT|WITH)\b/u.test(strings[0]?.trimStart() ?? "")
-            ) {
-              statements++
-              if (statements === before) {
-                removedBefore = strings.join("?")
-                other.exec("BEGIN IMMEDIATE")
-                other.prepare("UPDATE jobs SET expires_at = ? WHERE id = ?").run(JobQueue.removalBegun, job)
-                other.prepare("DELETE FROM job_items WHERE job_id = ? AND position >= 10").run(job)
-                other.exec("COMMIT")
-              }
-            }
-            return Reflect.apply(target, self, args)
-          }
-        })
-        const reading = yield* openQueue<never>({ ...storage, sql }, { handlers: [], concurrency: 0 })
-        yield* Deferred.await(removalLooked)
-        const submitted = yield* reading.submit(Echo, Array.from({ length: 15 }, (_, index) => `word ${index}`))
-        yield* reading.cancel(submitted)
-        job = submitted
-        const read = yield* Effect.exit(reading.items(Echo, submitted, range))
-        const removal = `removed before statement ${before} of ${JSON.stringify(range)}`
-        if (statement === undefined) assert.isUndefined(removedBefore, removal)
-        else assert.include(removedBefore ?? "", statement, removal)
-        if (Exit.isSuccess(read)) {
+        const { exit, removedBefore } = yield* removalAsItReads(
+          before,
+          (queue) => queue.submit(Echo, Array.from({ length: 15 }, (_, index) => `word ${index}`)),
+          (other, job) => {
+            other.exec("BEGIN IMMEDIATE")
+            other.prepare("UPDATE jobs SET expires_at = ? WHERE id = ?").run(JobQueue.removalBegun, job)
+            other.prepare("DELETE FROM job_items WHERE job_id = ? AND position >= 10").run(job)
+            other.exec("COMMIT")
+          },
+          (queue, job) => queue.items(Echo, job, range)
+        )
+        if (statement === undefined) assert.isUndefined(removedBefore, label)
+        else assert.include(removedBefore ?? "", statement, label)
+        if (Exit.isSuccess(exit)) {
           assert.deepStrictEqual(
-            { positions: read.value.items.map(({ position }) => position), next: read.value.next },
+            { positions: exit.value.items.map(({ position }) => position), next: exit.value.next },
             { positions: positionsFrom(0, 10), next: 9 },
-            removal
+            label
           )
         } else {
-          assert.deepStrictEqual(
-            Exit.findErrorOption(read).pipe(Option.map((error) => error._tag)),
-            Option.some("JobNotFound"),
-            removal
-          )
+          assertJobNotFound(exit, label)
+        }
+      }
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("fails a follower at or past a job's end with JobNotFound once a removal has begun, and never ends it empty", () =>
+    Effect.gen(function*() {
+      // The follower's statements: the job found as the stream starts, the
+      // job read again, its events after the follower's, none, and then its
+      // end. Each checks that the job's removal has not begun, so a removal
+      // committed before any of them fails the stream; and with no removal, as
+      // in the last case, whose fifth statement the follow never makes, the
+      // follower gets the end.
+      for (
+        const { before, ends, statement } of [
+          { before: 1, statement: "FROM jobs j WHERE id", ends: "JobNotFound" },
+          { before: 2, statement: "FROM jobs j WHERE id", ends: "JobNotFound" },
+          { before: 3, statement: "e.sequence >", ends: "JobNotFound" },
+          { before: 4, statement: "ORDER BY e.sequence DESC LIMIT 1", ends: "JobNotFound" },
+          { before: 5, statement: undefined, ends: "the end" }
+        ] as const
+      ) {
+        const label = `removed before statement ${before}`
+        const { exit, removedBefore } = yield* removalAsItReads(
+          before,
+          (queue) => queue.submit(Echo, ["a word"]),
+          (other, job) =>
+            void other.prepare("UPDATE jobs SET expires_at = ? WHERE id = ?").run(JobQueue.removalBegun, job),
+          (queue, job) => eventsOf(queue, job, 1)
+        )
+        if (statement === undefined) assert.isUndefined(removedBefore, label)
+        else assert.include(removedBefore ?? "", statement, label)
+        if (ends === "the end") {
+          assert.isTrue(Exit.isSuccess(exit), label)
+          if (Exit.isSuccess(exit)) {
+            assert.deepStrictEqual(exit.value.map((event) => [event._tag, event.sequence]), [["JobEnded", 1]], label)
+          }
+        } else {
+          assertJobNotFound(exit, label)
         }
       }
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))

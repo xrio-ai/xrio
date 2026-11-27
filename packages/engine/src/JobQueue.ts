@@ -427,6 +427,10 @@ export class JobQueue extends Context.Service<JobQueue, {
    * reads at that pace gets every event, and one that stops reading keeps
    * the job until this Engine's first look a minute after its last take,
    * two minutes at most, or later as the room on its disk allows.
+   * The stream of an ended job ends with its `JobEnded`, given again under
+   * its own number to a follower whose `after` is at it or past it, unless
+   * the stream fails, as once the job's removal has begun: so a stream that
+   * ends with neither was cut.
    */
   readonly events: <Item, Result, Failure>(
     kind: JobKind<Item, Result, Failure>,
@@ -1692,6 +1696,21 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
               Effect.flatMap(decode(EventRows)),
               Effect.flatMap(Effect.forEach(toEvent))
             )
+          // The end of a job that has ended, for a follower at or past it:
+          // its last event, as it is written in the transaction that ends the
+          // job, read through the events' key as one row, past the job's time
+          // too, as `read` reads, in the statement that checks its removal
+          // has not begun.
+          const readEnd = Effect.suspend(() =>
+            sql`SELECT e.sequence, e.type, e.position, NULL AS outcome, j.status AS job_status
+              FROM job_events e JOIN jobs j ON j.id = e.job_id
+              WHERE e.job_id = ${job} AND ${removalNotBegun}
+              ORDER BY e.sequence DESC LIMIT 1`
+          ).pipe(
+            Effect.mapError(storageFailed),
+            Effect.flatMap(decode(EventRows)),
+            Effect.flatMap(Effect.forEach(toEvent))
+          )
           return Stream.paginate(from?.after ?? 0, (after) =>
             Effect.gen(function*() {
               while (true) {
@@ -1705,10 +1724,17 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
                   return [page, last._tag === "JobEnded" ? Option.none() : Option.some(last.sequence)] as const
                 }
                 if (status !== "running") {
-                  // Its events read as none once its removal has begun, so
-                  // it is read again, which fails once that has begun.
-                  yield* findJob(job, { pastItsTime: true })
-                  return [page, Option.none<number>()] as const
+                  // Nothing is after `after`, so the follower is at or past
+                  // the job's end: it is given the end again, under its own
+                  // number, so that a stream of an ended job ends with it
+                  // unless it fails, and one that ends with neither was cut.
+                  // The end is read in one statement with the check that the
+                  // job's removal has not begun, so it reads as none once
+                  // that has begun: the stream then fails, rather than
+                  // closing empty.
+                  const end = yield* readEnd
+                  if (end.length === 0) return yield* new JobNotFound({ job })
+                  return [end, Option.none<number>()] as const
                 }
                 yield* PubSub.takeAll(changed)
               }

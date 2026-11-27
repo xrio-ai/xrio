@@ -220,6 +220,15 @@ describe("RestApi", () => {
       assert.include(operation("post", path).description ?? "", maxRequestBodyBytes.toLocaleString("en-US"), path)
     }
   })
+
+  it("says in the document how a stream of a Batch's events ends, and how a client tells a cut", () => {
+    const description = operation("get", "/v1/jobs/{id}/events").description ?? ""
+    for (
+      const words of ["ends with its batchEnded", "at it or past it", "with failed", "closes with neither was cut"]
+    ) {
+      assert.include(description, words)
+    }
+  })
 })
 
 describe("BatchServerEvent", () => {

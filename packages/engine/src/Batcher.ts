@@ -224,7 +224,10 @@ export class Batcher extends Context.Service<Batcher, {
   /**
    * A Batch's progress events after the one numbered `after` (from the
    * first without it): those already recorded, then each as it happens,
-   * until the Batch ends.
+   * until the Batch ends. The stream of an ended Batch ends with its
+   * `batchEnded`, given again under its own number to a follower whose
+   * `after` is at it or past it, unless the stream fails: so a stream that
+   * ends with neither was cut.
    */
   readonly events: (
     batch: JobId,

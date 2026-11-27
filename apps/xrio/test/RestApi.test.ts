@@ -27,7 +27,7 @@ import { HttpRouter } from "effect/http"
 import { OpenApi } from "effect/http-api"
 import * as Server from "../src/Server.ts"
 import { idleEngine, idleEngineWith } from "./IdleEngine.ts"
-import { decoder, jsonOf, key, partsOf, requestOf, send, serverEvents, withHandler } from "./RestClient.ts"
+import { decoder, jsonOf, key, partsOf, requestOf, send, sendAndCut, serverEvents, withHandler } from "./RestClient.ts"
 
 const decodeError = decoder(ErrorBody)
 const decodeBatch = decoder(BatchResponse)
@@ -352,11 +352,43 @@ layer(idleEngine)("The REST API", (it) => {
       const { data, meta } = decoder(BatchEventResponse)(ended?.data)
       assert.deepStrictEqual(data, { type: "batchEnded", sequence: 1, status: "cancelled" })
       assert.notInclude([batch.meta.requestId, readBatch.meta.requestId], meta.requestId)
-      // A follower that saw it gets nothing after it.
-      const resumed = yield* send({ path: `/v1/jobs/${batch.data.id}/events`, headers: { "last-event-id": "1" } })
-      assert.strictEqual(resumed.status, 200)
-      assert.include(resumed.headers.get("content-type") ?? "", "text/event-stream")
-      assert.deepStrictEqual(serverEvents(resumed.text), [])
+      // A follower that saw it, or names an event past it, gets the end again under its own id, and nothing else: a
+      // stream of an ended Batch ends with it unless it fails, so a client tells it from a connection that was cut.
+      for (const lastSeen of ["1", "2", String(Number.MAX_SAFE_INTEGER)]) {
+        const resumed = yield* send({
+          path: `/v1/jobs/${batch.data.id}/events`,
+          headers: { "last-event-id": lastSeen }
+        })
+        assert.strictEqual(resumed.status, 200)
+        assert.include(resumed.headers.get("content-type") ?? "", "text/event-stream")
+        const again = serverEvents(resumed.text)
+        assert.deepStrictEqual(again.map(({ event, id }) => [id, event]), [["1", "batchEnded"]], lastSeen)
+        assert.deepStrictEqual(
+          decoder(BatchEventResponse)(again[0]?.data).data,
+          { type: "batchEnded", sequence: 1, status: "cancelled" },
+          lastSeen
+        )
+      }
+    }))
+
+  it.effect("cuts a stream of a Batch that has not ended with no batchEnded, and gives the end to a follow after it", () =>
+    Effect.gen(function*() {
+      // The stand-in Engine runs no page, so the Batch stays queued until it is cancelled.
+      const batch = decodeBatch(jsonOf(yield* send({ path: "/v1/batch", body: { urls: ["https://example.com/"] } })))
+      const path = `/v1/jobs/${batch.data.id}/events`
+      // A connection cut while the Batch runs has neither batchEnded nor failed: that is how a client tells a cut.
+      const cut = yield* sendAndCut({ path }, 300)
+      assert.strictEqual(cut.status, 200)
+      // The client cut it while a read still waited: the stream was open, not ended.
+      assert.isTrue(cut.cutWhileOpen)
+      assert.deepStrictEqual(
+        serverEvents(cut.text).filter(({ event }) => event === "batchEnded" || event === "failed"),
+        []
+      )
+      yield* send({ path: `/v1/jobs/${batch.data.id}`, method: "DELETE" })
+      // Followed again once it has ended, the stream ends with its end.
+      const followed = serverEvents((yield* send({ path })).text)
+      assert.deepStrictEqual(followed.map(({ event, id }) => [id, event]).at(-1), ["1", "batchEnded"])
     }))
 
   it.effect("reads a Batch of more pages than one part holds to its end, each page once, in order", () =>
