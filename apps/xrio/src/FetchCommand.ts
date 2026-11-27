@@ -2,6 +2,7 @@
 import {
   decodeFetchRequest,
   decodeFetchUrlsRequest,
+  failureMetaOf,
   type FetchRequest,
   FetchUrlsRequest,
   Format,
@@ -362,13 +363,21 @@ const run = Effect.fn("xrio.fetch")(function*(input: FetchInput, reads: Reads, r
     const fetcher = yield* Fetcher.Fetcher
     if (request instanceof FetchUrlsRequest) return yield* writePages(yield* fetcher.fetchUrls(request, { requestId }))
     const response = yield* fetcher.fetch(request, { requestId })
-    // The page was fetched, but not all of what was asked for is written: an internal failure.
+    // The page was fetched, but not all of what was asked for is written, or told: an internal failure, which
+    // reports how the Fetch ran and what it cost, as an error the Fetch itself ended with does, unless the result
+    // came from the cache, whose Fetch began no attempt. That covers a Screenshot that cannot be written to its
+    // file, and a line saying none was written that standard error cannot take, after which `--json` still writes
+    // the error body, with that `meta`, to standard output.
     if (screenshotFile !== undefined) {
+      const failed = (message: string) => {
+        const meta = failureMetaOf(response.meta)
+        return refuse(new Internal({ message, ...(meta === undefined ? {} : { meta }) }))
+      }
       yield* writeScreenshotOf(screenshotFile, response.data, "the response showed no page").pipe(
-        Effect.catchTag(
-          "PlatformError",
-          (error) => refuse(new Internal({ message: screenshotNotWritten(screenshotFile, error) }))
-        )
+        Effect.catchTags({
+          PlatformError: (error) => failed(screenshotNotWritten(screenshotFile, error)),
+          Exit: () => failed(`Cannot say on standard error that no Screenshot was written to ${screenshotFile}`)
+        })
       )
     }
     return yield* writeFetched(response, format, input.json)

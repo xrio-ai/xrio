@@ -363,6 +363,25 @@ describe.skipIf(executablePath === undefined || locationDatabase === undefined)(
       assert.strictEqual(ran.code, exitCodes.internal)
       assert.strictEqual(ran.stdout, "")
       assert.include(ran.stderr, `xrio: internal: Cannot write the Screenshot to ${file}`)
+      // The Fetch ran, so its error reports how it ran and what it cost, as one the Fetch ended with does.
+      const json = yield* xrio(["fetch", `${origin}/article`, "--screenshot", file, "--json", ...settings(origin)])
+      assert.strictEqual(json.code, exitCodes.internal)
+      const body = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(ErrorBody))(json.stdout.trim())
+      assert.strictEqual(body.error.type, "internal")
+      assert.include(body.error.message, `Cannot write the Screenshot to ${file}`)
+      assert.strictEqual(body.meta?.mode, "headless")
+      assert.isAtLeast(body.meta?.attempts ?? 0, 1)
+      assert.isAbove(body.meta?.cost.browserMs ?? 0, 0)
+      // A response that shows no page writes no Screenshot and says so on standard error; when standard error
+      // cannot take that, the error body, with the Fetch's meta, still goes to standard output.
+      const untold = yield* xrio(
+        ["fetch", `${origin}/saved.pdf`, "--screenshot", file, "--json", ...settings(origin)],
+        { failingStderr: true }
+      )
+      assert.strictEqual(untold.code, exitCodes.internal)
+      const untoldBody = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(ErrorBody))(untold.stdout.trim())
+      assert.include(untoldBody.error.message, `no Screenshot was written to ${file}`)
+      assert.isAtLeast(untoldBody.meta?.attempts ?? 0, 1)
     }).pipe(Effect.provide(NodeServices.layer)))
 
   it.effect("arrives from no page with --no-referer, in any browser", () =>
