@@ -82,6 +82,15 @@
       "maximum": 10000,
       "description": "How many Sites the metrics name, each with series of its own, from 0 to 10,000: the first ones fetched, 100 by default; every Site past them is counted as one, \"(other Sites)\", so that the metrics held and sent stay bounded however many Sites are fetched"
     },
+    "releaseCheck": {
+      "type": "boolean",
+      "description": "Whether the Engine reads the release list once a day, over this machine's own connection, and warns while it names a security build of Xrio Browser newer than the one it runs: true or false, false by default until the first release"
+    },
+    "releaseList": {
+      "type": "string",
+      "pattern": "^(?![\\s\\S]*[\\u0000-\\u001f\\u007f])(?![\\s\\S]*\\s$)[Hh][Tt][Tt][Pp][Ss]?:[/\\\\]*(:?@)?[^/\\\\?#@]+([/\\\\?#]|$)",
+      "description": "The release list, the public list of Xrio Browser builds the release check reads: an https URL, or an http one to this machine's loopback address, without a user name or password; none by default"
+    },
     "minFreeBytes": {
       "type": "integer",
       "minimum": 0,

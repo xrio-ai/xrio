@@ -299,6 +299,24 @@ export const migrations: ReadonlyArray<Migration> = [
       SELECT job_id, sequence, type, position FROM job_events`
     yield* sql`DROP TABLE job_events`
     yield* sql`ALTER TABLE job_events_next RENAME TO job_events`
+  }),
+  // 12. The release check (`ReleaseCheck`): for each release list, by the
+  // target its request asks for, when an Engine last claimed its read, which
+  // the claim's one statement sets, so that the Engines on one state
+  // directory send it one request a day at most between them, as their
+  // clocks read, whatever those read within a day of each other; the claim
+  // whose read's result was last kept, so that an Engine that finds a read
+  // under way waits for it; and the versions of the security builds it
+  // named for this machine's platform, as JSON, so that each Engine compares
+  // them with the browser it runs.
+  Effect.gen(function*() {
+    const sql = yield* SqlClient.SqlClient
+    yield* sql`CREATE TABLE release_checks (
+      list TEXT PRIMARY KEY,
+      checked_at INTEGER NOT NULL,
+      read_claim INTEGER,
+      security_versions TEXT
+    ) STRICT`
   })
 ]
 
@@ -436,7 +454,8 @@ const sqliteBusy = 5
  */
 export const isLocked = (error: SqlError) => ((sqliteCodeOf(error) ?? 0) & 0xff) === sqliteBusy
 
-const failedLocked = <A, E>(exit: Exit.Exit<A, E>) =>
+/** Whether `exit` failed because another connection held the lock, as `isLocked` reads its error. */
+export const failedLocked = <A, E>(exit: Exit.Exit<A, E>) =>
   Exit.isFailure(exit) &&
   Option.exists(Cause.findErrorOption(exit.cause), (error) => error instanceof SqlError && isLocked(error))
 
@@ -451,11 +470,14 @@ const failedLocked = <A, E>(exit: Exit.Exit<A, E>) =>
  * behind the Engine's own statements, counts against it; the first try's
  * does not, as no statement's did when SQLite waited.
  */
-type Try<A, E, R> = (inTime: Effect.Effect<void, E>) => Effect.Effect<A, E, R>
+export type Try<A, E, R> = (inTime: Effect.Effect<void, E>) => Effect.Effect<A, E, R>
 
-// What lets a sleep between tries be interrupted where the tries run under
-// a mask, as a transaction's start does: its `restore`.
-type Interruptible = <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>
+/**
+ * What lets a sleep between tries be interrupted where the tries run under
+ * a mask, as a transaction's start and the release check's claim do: the
+ * mask's `restore`.
+ */
+export type Interruptible = <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>
 
 const asItIs: Interruptible = (effect) => effect
 
@@ -496,9 +518,11 @@ const waitForUnlock = Effect.fn("Storage.waitForUnlock")(function*<A, E, R>(
  * `beforeCutoff`, which reads the clock only under a `CurrentLockCutoff`.
  * Only the sleeps are made `interruptible`. Otherwise an attempt that meets
  * no lock, as most do, runs as it would without this: the clock is read
- * only once one has.
+ * only once one has. Exported for a write that holds a connection of its own
+ * reserving, as the release check's claim does, so that it waits for a lock
+ * as Storage's statements do.
  */
-const retryingOnLock = <A, E, R>(
+export const retryingOnLock = <A, E, R>(
   attempt: Try<A, E, R>,
   locked: (exit: Exit.Exit<A, E>) => boolean,
   interruptible: Interruptible = asItIs,

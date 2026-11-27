@@ -19,6 +19,7 @@ import type * as PersonaLibrary from "./PersonaLibrary.ts"
 import * as Playbook from "./Playbook.ts"
 import * as Politeness from "./Politeness.ts"
 import * as Relay from "./Relay.ts"
+import * as ReleaseCheck from "./ReleaseCheck.ts"
 import * as SessionPool from "./SessionPool.ts"
 import * as Storage from "./Storage.ts"
 
@@ -465,6 +466,13 @@ export interface EngineOptions {
    * and a cache's files only within the Engine that writes them.
    */
   readonly minFreeBytes?: number
+  /**
+   * The release check, which reads the release list it names at most once a
+   * day, over this machine's own connection, and warns while the list has a
+   * security build newer than the browser the Engine runs. None unless
+   * given: the Engine then asks nothing of any list.
+   */
+  readonly releaseCheck?: ReleaseCheck.ReleaseCheckOptions
 }
 
 /**
@@ -606,7 +614,9 @@ const jobQueue = (settings: typeof JobSettings.Type, floor: Storage.Floor | unde
  * (`CoreSizeLimit`). Storage opens the state directory once, after the
  * settings are read and before anything else, and every part of the Engine
  * takes the path it resolved to, which the Layer also gives as
- * `Storage.StateDirectory`.
+ * `Storage.StateDirectory`. With `releaseCheck`, the release check runs
+ * beside it, from once the browser has started, and stops before the
+ * browser does.
  */
 export const layer = (
   options: EngineOptions
@@ -674,11 +684,19 @@ export const layer = (
           const room = yield* Storage.StorageRoom
           const stateDirectory = yield* Storage.StateDirectory
           const floor = yield* floorOf(minFreeBytes, room.read)
-          return Batcher.layer.pipe(
+          const engine = Batcher.layer.pipe(
             Layer.provide(jobQueue(settings, floor)),
             Layer.provideMerge(fetcher(stateDirectory.path, rates, maxBodyMiB, floor)),
             Layer.provideMerge(Layer.succeed(Storage.StateDirectory, stateDirectory))
           )
+          // On the Fetcher's own pool, which the build shares, so that it
+          // reads the browser that pool started, and closes before it. The
+          // core size limit comes first, whichever builds the pool.
+          return options.releaseCheck === undefined
+            ? engine
+            : Layer.merge(engine, ReleaseCheck.layer(options.releaseCheck).pipe(Layer.provide(pool))).pipe(
+              Layer.provide(CoreSizeLimit.layer)
+            )
         })).pipe(Layer.provide(storage))
       )
     )

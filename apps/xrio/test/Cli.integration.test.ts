@@ -5,8 +5,9 @@ import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
 import { layOut, pdfOf } from "@xrio/content/test/Pdfs"
 import { ErrorBody, FetchData, FetchResponse, FetchUrlsResponse } from "@xrio/contract"
-import { Browser } from "@xrio/driver"
+import { Browser, BrowserContext } from "@xrio/driver"
 import { Cost, Playbook, Site, Storage } from "@xrio/engine"
+import { listOf, serveReleases } from "@xrio/engine/test/ReleaseServer"
 import { Context, Effect, FileSystem, Layer, Schema } from "effect"
 import { createServer } from "node:http"
 import { exitCodes } from "../src/ExitCode.ts"
@@ -113,6 +114,35 @@ const settings = (origin: string, mode = "headless") => [
   "--echo-endpoint",
   `${origin}/trace`
 ]
+
+/**
+ * Whether the browser at `path` is Xrio Browser, asked in a launch of its own
+ * rather than by the code under test, as the driver's tests ask it, whose
+ * helper this cannot import across packages: a new BrowserContext acts on
+ * Early Hints, so telling it to go on doing so changes nothing in Xrio
+ * Browser, and any other Chrome answers that it does not know the command,
+ * JSON-RPC's -32601. Any other refusal fails the test rather than skip its
+ * Xrio Browser half. Should the command be renamed, Xrio Browser would read
+ * as another Chrome, and this probe changes with the driver's.
+ */
+const isXrioBrowserAt = (path: string) =>
+  Effect.scoped(Effect.gen(function*() {
+    const { connection } = yield* Browser.launch({
+      executablePath: path,
+      headless: true,
+      screen: { width: 1920, height: 1080 },
+      webRtcPolicy: "default",
+      environment: Browser.environmentFrom(process.env)
+    })
+    const context = yield* BrowserContext.make(connection)
+    return yield* BrowserContext.setEarlyHintsIgnored(context, false).pipe(
+      Effect.as(true),
+      Effect.catchIf(
+        (error) => error._tag === "CdpProtocolError" && error.code === -32601,
+        () => Effect.succeed(false)
+      )
+    )
+  }))
 
 describe.skipIf(executablePath === undefined || locationDatabase === undefined)("xrio fetch with a browser", () => {
   it.effect("writes a page's Markdown to standard output, and exits 0", () =>
@@ -516,4 +546,40 @@ describe.skipIf(executablePath === undefined || locationDatabase === undefined)(
         fetched[1]?.status === "succeeded" ? fetched[1].meta.session.id : ""
       )
     }))
+
+  it.effect("reads the release list only with the release check on, and in Xrio Browser warns of a newer build", () =>
+    Effect.gen(function*() {
+      const { origin } = yield* site
+      // A newer security build of every major version for this platform, whatever the browser's version.
+      const versions = Array.from({ length: 1_000 }, (_, major) => `${major}.999.999.999`)
+      const releases = yield* serveReleases(() => [200, {}, listOf(versions, `${process.platform}-${process.arch}`)])
+      const xrioBrowser = yield* isXrioBrowserAt(executablePath ?? "").pipe(Effect.provide(NodeServices.layer))
+      // A page that takes over a second and a half, so that the check, which starts with the Engine, ends before it.
+      const fetch = (extra: ReadonlyArray<string>, env: Record<string, string> = {}) =>
+        xrio([
+          "fetch",
+          `${origin}/late`,
+          "--wait-for-text",
+          "Late paragraph",
+          ...settings(origin),
+          "--release-list",
+          `${releases.origin}/releases.json`,
+          ...extra
+        ], { env })
+      // Off by default, and off with --release-check false, whatever the variable says.
+      for (
+        const ran of [yield* fetch([]), yield* fetch(["--release-check", "false"], { XRIO_RELEASE_CHECK: "true" })]
+      ) {
+        assert.strictEqual(ran.code, 0, ran.stderr)
+      }
+      assert.deepStrictEqual(releases.received, [])
+      const on = yield* fetch(["--release-check", "true"])
+      assert.strictEqual(on.code, 0, on.stderr)
+      if (xrioBrowser) {
+        assert.deepStrictEqual(releases.received.map(({ line }) => line), ["GET /releases.json HTTP/1.1"])
+        assert.match(on.stderr, /A newer security build of Xrio Browser, \d+\.999\.999\.999, is available/)
+      } else {
+        assert.deepStrictEqual(releases.received, [])
+      }
+    }).pipe(Effect.scoped))
 })

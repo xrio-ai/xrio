@@ -12,6 +12,7 @@ import {
   Playbook,
   Politeness,
   Relay,
+  ReleaseList,
   SessionPool,
   Site,
   Telemetry
@@ -73,7 +74,8 @@ export interface SettingNames {
  * The kinds of setting that a file found by itself in the working directory
  * may not set, since someone else may have written it, as in a cloned
  * repository: one that names a program to run; one that names a place data
- * is sent; one that names where state lives or how long it is kept, or a
+ * is sent, or whether it is, such as whether the release check asks its
+ * list; one that names where state lives or how long it is kept, or a
  * file the Engine reads as its own, so that such a file can neither move nor
  * discard what the user's Engine keeps; and one that relaxes a refusal or a
  * bound, a limit loosened included, whatever value it holds, as one that
@@ -86,7 +88,7 @@ export type Kind = "program" | "destination" | "state" | "relaxes" | "none"
 /** A kind of setting in words, for the refusal of one set where it may not be. */
 const kindWords: { readonly [K in Exclude<Kind, "none">]: string } = {
   program: "names a program to run",
-  destination: "names a place data is sent",
+  destination: "names a place data is sent, or whether it is sent",
   state: "names where state lives or how long it is kept, or a file the Engine reads as its own",
   relaxes: "relaxes a refusal or a bound"
 }
@@ -328,7 +330,7 @@ interface FlaggedDefinition<A> {
    * that a refusal is `xrio`'s own, with `--json` an error body, and never
    * quotes the value, as a URL with its password.
    */
-  readonly metavar: "integer" | "number" | "string"
+  readonly metavar: "boolean" | "integer" | "number" | "string"
   /** What the setting's values must be, as the file holds them; text is read as `Schema.toCodecStringTree` reads it. */
   readonly schema: Schema.Codec<A, unknown>
   /** What the setting is for, without the variable or the key, which every flag's description adds. */
@@ -754,6 +756,28 @@ const flaggedSettings = {
       + `fetched, ${Telemetry.defaultMetricSites} by default; every Site past them is counted as one, `
       + `"${Telemetry.otherSites}", so that the metrics held and sent stay bounded however many Sites are fetched`
   }, Effect.succeed(Telemetry.defaultMetricSites)),
+  releaseCheck: withDefault({
+    key: ["releaseCheck"],
+    flag: "release-check",
+    kind: "destination",
+    variable: "XRIO_RELEASE_CHECK",
+    metavar: "boolean",
+    schema: Schema.Boolean,
+    description: "Whether the Engine reads the release list once a day, over this machine's own "
+      + "connection, and warns while it names a security build of Xrio Browser newer than the one it runs: true or "
+      + "false, false by default until the first release"
+  }, Effect.succeed(false)),
+  releaseList: optional({
+    key: ["releaseList"],
+    flag: "release-list",
+    kind: "destination",
+    variable: "XRIO_RELEASE_LIST",
+    metavar: "string",
+    schema: ReleaseList.ReleaseListUrl.check(noControlCharacter),
+    jsonSchema: { pattern: httpUrlPattern },
+    description: "The release list, the public list of Xrio Browser builds the release check reads: an https URL, or "
+      + "an http one to this machine's loopback address, without a user name or password; none by default"
+  }),
   minFreeBytes: withDefault({
     key: ["minFreeBytes"],
     flag: "min-free-bytes",
@@ -1348,6 +1372,13 @@ export const readSettings = Effect.fn("Settings.read")(
     }).pipe(
       Effect.provideService(ConfigFile, file)
     )
+    const { releaseCheck, releaseList } = reads
+    if (releaseCheck.value && Option.isNone(releaseList.value)) {
+      return yield* new SettingProblem({
+        message: `${describeSource(releaseCheck.names, releaseCheck.source)} turns the release check on, and no `
+          + "release list is named for it to read: --release-list, XRIO_RELEASE_LIST or releaseList in xrio.yaml"
+      })
+    }
     return {
       file: Option.map(file, ({ foundInWorkingDirectory, path }) => ({ path, foundInWorkingDirectory })),
       reads
@@ -1457,6 +1488,10 @@ export const engineOptions = (settings: Settings, executablePath: string): Engin
   },
   locationDatabase: settings.locationDatabase,
   stateDirectory: settings.stateDirectory,
+  // Only when the check is on: a list named alone asks nothing.
+  ...(settings.releaseCheck && Option.isSome(settings.releaseList)
+    ? { releaseCheck: { list: settings.releaseList.value } }
+    : {}),
   maxAgeMs: settings.maxAge * 1_000,
   ...Option.match(settings.keepCachedForMs, {
     onNone: () => ({}),

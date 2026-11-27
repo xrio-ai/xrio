@@ -1,0 +1,1094 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Imported by path: the package index also loads its Redis module, which needs
+// the `redis` client we leave out (see pnpm-workspace.yaml).
+import * as NodeServices from "@effect/platform-node/NodeServices"
+import { assert, describe, it } from "@effect/vitest"
+import { Clock, Context, Deferred, Duration, Effect, Fiber, FileSystem, Layer, Logger, Scheduler, Schema } from "effect"
+import { TestClock } from "effect/testing"
+import * as ReleaseCheck from "../src/ReleaseCheck.ts"
+import * as ReleaseList from "../src/ReleaseList.ts"
+import * as Storage from "../src/Storage.ts"
+import { type Answer, serveReleases } from "./ReleaseServer.ts"
+
+const json = { "content-type": "application/json" }
+
+/**
+ * A list with a newer security build of 156 for `linux-x64`, 156.0.8078.95,
+ * beside builds the check must pass over for it: a newer one that fixes no
+ * security issue, and one for another platform alone; and a security build
+ * of 157, which needs another release of xrio.
+ */
+const list = JSON.stringify({
+  builds: [
+    { version: "156.0.8078.80", security: true, downloads: { "linux-x64": {} } },
+    { version: "156.0.8078.95", security: true, downloads: { "linux-x64": {} } },
+    { version: "156.0.8078.99", security: false, downloads: { "linux-x64": {} } },
+    { version: "156.0.8078.120", security: true, downloads: { "darwin-arm64": {} } },
+    { version: "157.0.8100.10", security: true, downloads: { "linux-x64": {} } }
+  ]
+})
+
+const running: ReleaseCheck.RunningBrowser = { xrioBrowser: true, version: "156.0.8078.80", runsOneVersion: false }
+
+/** A browser like `running` of `version`. */
+const runningAt = (version: string): ReleaseCheck.RunningBrowser => ({ ...running, version })
+
+/** The warnings logged while a test runs, by their messages. */
+const warnings = () => {
+  const logged: Array<string> = []
+  const logger = Logger.make((options) => {
+    if (options.logLevel === "Warn") logged.push(String(options.message))
+  })
+  return { logged, layer: Logger.layer([logger]) }
+}
+
+/** A pause on the live clock, which a test clock does not hold, as while the server answers. */
+const pause = (ms: number) => Effect.promise(() => new Promise((resolve) => setTimeout(resolve, ms)))
+
+/** Waits, on the live clock, until `holds` does, for 5 seconds at most. */
+const eventually = (holds: () => boolean, tries = 1_000): Effect.Effect<void> =>
+  Effect.suspend(() => holds() || tries === 0 ? Effect.void : Effect.andThen(pause(5), eventually(holds, tries - 1)))
+
+/** A moment on the live clock, for whatever the server or the check would still do, were it to do anything. */
+const settle = pause(100)
+
+const urlOf = (url: string) => Schema.decodeUnknownSync(ReleaseList.ReleaseListUrl)(url)
+
+/** One opening of `storage`, for the test's scope, which every check given it shares. */
+const opened = <E, R>(storage: Layer.Layer<Storage.Storage, E, R>) =>
+  Effect.map(Layer.build(storage), (context) => Layer.succeed(Storage.Storage, Context.get(context, Storage.Storage)))
+
+/** One database in memory, which every check of a test shares, as the Engines on one state directory do. */
+const sharedStorage = opened(Storage.layerMemory)
+
+/**
+ * The check of the list at `url`, run in the background on `storage` until
+ * the test ends: in the test's scope, so that it stops before its database
+ * and its list do, as the Engine's does.
+ */
+const checking = (storage: Layer.Layer<Storage.Storage>, url: string, browser = running) =>
+  Effect.gen(function*() {
+    const fiber = yield* Effect.forkScoped(
+      ReleaseCheck.run({ list: urlOf(url) }, browser, "linux-x64").pipe(Effect.provide(storage))
+    )
+    // Stopped first as the test ends, the test clock moved through the closing grace, as a closing Engine's time passes.
+    yield* Effect.addFinalizer(() => stop(fiber))
+    return fiber
+  })
+
+/** Runs `use` with the SQL client of `storage`'s database. */
+const withStorage = <A, E>(
+  storage: Layer.Layer<Storage.Storage>,
+  use: (sql: Storage.Storage["Service"]["sql"]) => Effect.Effect<A, E>
+) => Effect.flatMap(Storage.Storage, ({ sql }) => use(sql)).pipe(Effect.provide(storage))
+
+/**
+ * Holds this Engine's one connection to `storage`'s database, as a statement
+ * or a transaction of its own does, until the returned effect releases it.
+ * It reserves the connection, as the claim does, and so takes no lock of the
+ * database's.
+ */
+const holdConnection = (storage: Layer.Layer<Storage.Storage>) =>
+  Effect.gen(function*() {
+    const release = yield* Deferred.make<void>()
+    const taken = yield* Deferred.make<void>()
+    yield* Effect.forkChild(
+      withStorage(storage, (sql) =>
+        Effect.scoped(
+          Effect.andThen(sql.reserve, Effect.andThen(Deferred.succeed(taken, undefined), Deferred.await(release)))
+        ))
+    )
+    yield* Deferred.await(taken)
+    return Deferred.succeed(release, undefined)
+  })
+
+/**
+ * The live clock, but for `onRead`, called each time the monotonic clock is
+ * read, as Storage reads it only once a try has met a lock.
+ */
+const readingClock = (onRead: () => void) =>
+  Effect.map(Clock.clockWith(Effect.succeed), (live): Clock.Clock => {
+    const monotonicTimeNanosUnsafe = () => {
+      onRead()
+      return live.monotonicTimeNanosUnsafe()
+    }
+    return {
+      currentTimeMillisUnsafe: () => live.currentTimeMillisUnsafe(),
+      currentTimeMillis: live.currentTimeMillis,
+      currentTimeNanosUnsafe: () => live.currentTimeNanosUnsafe(),
+      currentTimeNanos: live.currentTimeNanos,
+      monotonicTimeNanosUnsafe,
+      monotonicTimeNanos: Effect.sync(monotonicTimeNanosUnsafe),
+      sleep: (duration) => live.sleep(duration)
+    }
+  })
+
+/**
+ * `ours`, one Engine's connection to a database file, and `release`, which
+ * lets go of the write lock another Engine's connection to that file holds,
+ * in a transaction of its own, from before this returns, and returns once
+ * that transaction has ended.
+ */
+const lockedByAnother = Effect.gen(function*() {
+  const fileSystem = yield* FileSystem.FileSystem
+  const directory = yield* fileSystem.makeTempDirectoryScoped()
+  const [ours, theirs] = [yield* opened(Storage.layer(directory)), yield* opened(Storage.layer(directory))]
+  const release = yield* Deferred.make<void>()
+  const held = yield* Deferred.make<void>()
+  const holder = yield* Effect.forkChild(
+    withStorage(theirs, (sql) =>
+      sql.withTransaction(
+        Effect.andThen(
+          sql`INSERT INTO release_checks (list, checked_at) VALUES ('another list', 0)`,
+          Effect.andThen(Deferred.succeed(held, undefined), Deferred.await(release))
+        )
+      ))
+  )
+  yield* Deferred.await(held)
+  return { ours, release: Effect.andThen(Deferred.succeed(release, undefined), Fiber.join(holder)) }
+})
+
+/**
+ * The check of the list `server` serves, on `ours`, in the test's scope,
+ * with `reads`, how often it has read the monotonic clock, and `onRead`,
+ * which a test may set to act as it reads it.
+ */
+const checkingOn = (ours: Layer.Layer<Storage.Storage>, server: { readonly origin: string }) =>
+  Effect.gen(function*() {
+    const clock = { reads: 0, onRead: () => {} }
+    const reading = yield* readingClock(() => {
+      clock.reads += 1
+      clock.onRead()
+    })
+    const fiber = yield* Effect.forkScoped(
+      ReleaseCheck.run({ list: urlOf(`${server.origin}/releases.json`) }, running, "linux-x64").pipe(
+        Effect.provide(ours),
+        Effect.provideService(Clock.Clock, reading)
+      )
+    )
+    return { fiber, clock }
+  })
+
+/** The claims on `ours`, but for the other Engine's row. */
+const claimsOn = (ours: Layer.Layer<Storage.Storage>) =>
+  withStorage(ours, (sql) => sql`SELECT list FROM release_checks WHERE list <> 'another list'`)
+
+/**
+ * Stops a check, as its Engine closes, moving the test clock through the
+ * closing grace meanwhile; `asItCloses` runs as the close begins, as when
+ * another Engine keeps its result then.
+ */
+const stop = <A, E, E2 = never, R = never>(
+  fiber: Fiber.Fiber<A, E>,
+  asItCloses: Effect.Effect<unknown, E2, R> = Effect.void
+) =>
+  Effect.gen(function*() {
+    const stopping = yield* Effect.forkChild(Fiber.interrupt(fiber))
+    yield* asItCloses
+    for (let step = 0; step < 10 && stopping.pollUnsafe() === undefined; step++) {
+      yield* TestClock.adjust("250 millis")
+      yield* settle
+    }
+    yield* Fiber.join(stopping)
+  })
+
+/** A server that answers each path as `answer` says, the list by default, and a database for its checks. */
+const setUp = (answer: (path: string) => Answer = () => [200, json, list]) =>
+  Effect.all({ server: serveReleases(answer), storage: sharedStorage })
+
+/** A day and the database's longest wait for its lock: the least time between two claims, as `ReleaseCheck` counts it. */
+const claimApart = Duration.sum(ReleaseCheck.interval, Storage.lockWait)
+
+/** As another Engine keeps today's result, .95, for the claim under way. */
+const keepTodays = (storage: Layer.Layer<Storage.Storage>) =>
+  withStorage(
+    storage,
+    (sql) => sql`UPDATE release_checks SET read_claim = checked_at, security_versions = '["156.0.8078.95"]'`
+  )
+
+/** The warning of yesterday's build, .90, to an Engine running .80. */
+const yesterdays = "A newer security build of Xrio Browser, 156.0.8078.90, is available: this Engine runs 156.0.8078.80"
+
+const newer = "A newer security build of Xrio Browser, 156.0.8078.95, is available: this Engine runs 156.0.8078.80"
+
+describe("ReleaseCheck", () => {
+  it.effect("reads the list once a day, and warns of a newer security build of its version on its platform", () => {
+    const { layer, logged } = warnings()
+    return Effect.gen(function*() {
+      const { server, storage } = yield* setUp()
+      yield* checking(storage, `${server.origin}/releases.json`)
+      yield* eventually(() => logged.length === 1)
+      assert.deepStrictEqual(logged, [newer])
+      assert.lengthOf(server.received, 1)
+      yield* TestClock.adjust("23 hours")
+      yield* settle
+      assert.lengthOf(server.received, 1)
+      // Not at a day, which a claim's wait for the lock could have cut short, but the lock's wait after.
+      yield* TestClock.adjust("1 hour")
+      yield* settle
+      assert.lengthOf(server.received, 1)
+      yield* TestClock.adjust(Storage.lockWait)
+      yield* eventually(() => logged.length === 2)
+      assert.lengthOf(server.received, 2)
+      assert.deepStrictEqual(logged, [newer, newer])
+    }).pipe(Effect.scoped, Effect.provide(layer))
+  })
+
+  it.effect("sends the list's host and that the connection closes, and nothing else", () =>
+    Effect.gen(function*() {
+      const { server, storage } = yield* setUp()
+      yield* checking(storage, `${server.origin}/releases.json?channel=stable`)
+      yield* eventually(() => server.received.length === 1)
+      assert.deepStrictEqual(server.received, [{
+        line: "GET /releases.json?channel=stable HTTP/1.1",
+        headers: [`Host: ${server.origin.slice("http://".length)}`, "Connection: close"]
+      }])
+      assert.deepStrictEqual(
+        server.received[0]?.headers.map((header) => header.slice(0, header.indexOf(":"))),
+        [...ReleaseList.sentHeaders]
+      )
+    }).pipe(Effect.scoped))
+
+  it.effect("tells of a later major version's security build as needing a newer release of xrio", () => {
+    const { layer, logged } = warnings()
+    return Effect.gen(function*() {
+      const { server, storage } = yield* setUp()
+      const url = `${server.origin}/releases.json`
+      yield* checking(storage, url, runningAt("156.0.8078.95"))
+      yield* eventually(() => logged.length === 1)
+      assert.deepStrictEqual(logged, [
+        "A newer security build of Xrio Browser, 157.0.8100.10, is available for a newer release of xrio: this "
+        + "Engine runs 156.0.8078.95"
+      ])
+      // Nothing newer than the newest build of all.
+      yield* checking(storage, url, runningAt("157.0.8100.10"))
+      yield* settle
+      assert.lengthOf(logged, 1)
+    }).pipe(Effect.scoped, Effect.provide(layer))
+  })
+
+  it.effect("sends one request a day between the Engines on a state directory, however many start at once", () => {
+    const { layer, logged } = warnings()
+    return Effect.gen(function*() {
+      const { server, storage } = yield* setUp()
+      for (let engine = 0; engine < 5; engine++) yield* checking(storage, `${server.origin}/releases.json`)
+      yield* eventually(() => server.received.length === 1 && logged.length >= 1)
+      yield* settle
+      assert.lengthOf(server.received, 1)
+    }).pipe(Effect.scoped, Effect.provide(layer))
+  })
+
+  it.effect("reads nothing within a day of another Engine's read, and warns of it against its own browser", () => {
+    const { layer, logged } = warnings()
+    return Effect.gen(function*() {
+      const { server, storage } = yield* setUp()
+      const url = `${server.origin}/releases.json`
+      // An Engine already running the newest build of 156 reads the list first, and has nothing to say of 156.
+      const first = yield* checking(storage, url, runningAt("156.0.8078.95"))
+      yield* eventually(() => logged.length === 1)
+      yield* Fiber.interrupt(first)
+      yield* TestClock.adjust("12 hours")
+      yield* checking(storage, url)
+      yield* eventually(() => logged.length === 2)
+      assert.strictEqual(logged[1], newer)
+      assert.lengthOf(server.received, 1)
+      // Due a day after the first Engine's claim, and the lock's wait, not after the second's start.
+      yield* TestClock.adjust(Duration.sum(Duration.hours(12), Storage.lockWait))
+      yield* eventually(() => server.received.length === 2)
+      assert.lengthOf(server.received, 2)
+    }).pipe(Effect.scoped, Effect.provide(layer))
+  })
+
+  it.effect("keeps each list's day apart, so that going back and forth between two sends one request a day each", () =>
+    Effect.gen(function*() {
+      const { server, storage } = yield* setUp()
+      for (const [index, path] of ["/a.json", "/b.json", "/a.json", "/b.json"].entries()) {
+        const fiber = yield* checking(storage, `${server.origin}${path}`)
+        // Its own request for the first two; for the last two, a moment in which it would send one.
+        yield* index < 2 ? eventually(() => server.received.length === index + 1) : settle
+        yield* Fiber.interrupt(fiber)
+      }
+      assert.deepStrictEqual(server.received.map(({ line }) => line), [
+        "GET /a.json HTTP/1.1",
+        "GET /b.json HTTP/1.1"
+      ])
+    }).pipe(Effect.scoped))
+
+  it.effect("counts a read stopped in the middle, whose request may have reached the list, and stops once its grace runs out", () =>
+    Effect.gen(function*() {
+      const { server, storage } = yield* setUp(() => "stall")
+      const url = `${server.origin}/releases.json`
+      const first = yield* checking(storage, url)
+      yield* eventually(() => server.received.length === 1)
+      // Interrupting it returns once the read's grace has run out, though the list never answers.
+      const stopping = yield* Effect.forkChild(Fiber.interrupt(first))
+      yield* TestClock.adjust(ReleaseCheck.closingGrace)
+      yield* Fiber.join(stopping)
+      yield* checking(storage, url)
+      yield* settle
+      assert.lengthOf(server.received, 1)
+    }).pipe(Effect.scoped))
+
+  it.effect("waits a day from the claim, however long the read took", () =>
+    Effect.gen(function*() {
+      const answers: Array<Answer> = ["stall"]
+      const { server, storage } = yield* setUp(() => answers.shift() ?? [200, json, list])
+      yield* checking(storage, `${server.origin}/releases.json`)
+      yield* eventually(() => server.received.length === 1)
+      // The first read gives up after its 30 seconds; the next is due a day and the lock's wait after the first claim.
+      yield* TestClock.adjust("30 seconds")
+      yield* settle
+      yield* TestClock.adjust("86369 seconds")
+      yield* settle
+      assert.lengthOf(server.received, 1)
+      yield* TestClock.adjust("1 second")
+      yield* settle
+      assert.lengthOf(server.received, 1)
+      yield* TestClock.adjust(Storage.lockWait)
+      yield* eventually(() => server.received.length === 2)
+      assert.lengthOf(server.received, 2)
+    }).pipe(Effect.scoped))
+
+  it.effect("reads at once when the last claim is a day or more ahead of now, as after a clock moved back that far", () =>
+    Effect.gen(function*() {
+      const { server, storage } = yield* setUp()
+      const url = `${server.origin}/releases.json`
+      yield* withStorage(
+        storage,
+        (sql) => sql`INSERT INTO release_checks (list, checked_at) VALUES (${url}, ${10 * 86_400_000})`
+      )
+      yield* checking(storage, url)
+      yield* eventually(() => server.received.length === 1)
+      assert.lengthOf(server.received, 1)
+    }).pipe(Effect.scoped))
+
+  it.effect("warns once a day of a list it cannot read, keeping the builds it read before", () => {
+    const { layer, logged } = warnings()
+    return Effect.gen(function*() {
+      const answers: Array<Answer> = [[200, json, list], [503, {}, "down"]]
+      const { server, storage } = yield* setUp(() => answers.shift() ?? [200, json, list])
+      yield* checking(storage, `${server.origin}/releases.json`)
+      yield* eventually(() => logged.length === 1)
+      yield* TestClock.adjust(claimApart)
+      yield* eventually(() => logged.length === 3)
+      assert.deepStrictEqual(logged, [newer, "The release check could not read the release list", newer])
+      assert.lengthOf(server.received, 2)
+    }).pipe(Effect.scoped, Effect.provide(layer))
+  })
+
+  it.effect("tries its database again a minute after it fails, and goes on once it works", () => {
+    const { layer, logged } = warnings()
+    return Effect.gen(function*() {
+      const { server, storage } = yield* setUp()
+      // As a table that cannot be written for now, as while another Engine holds its lock.
+      yield* withStorage(storage, (sql) => sql`ALTER TABLE release_checks RENAME TO release_checks_held`)
+      yield* checking(storage, `${server.origin}/releases.json`)
+      yield* eventually(() => logged.length === 1)
+      assert.deepStrictEqual(logged, ["The release check could not use its database, and tries again later"])
+      yield* withStorage(storage, (sql) => sql`ALTER TABLE release_checks_held RENAME TO release_checks`)
+      yield* TestClock.adjust("1 minute")
+      yield* eventually(() => logged.length === 2)
+      assert.deepStrictEqual(logged[1], newer)
+      assert.lengthOf(server.received, 1)
+    }).pipe(Effect.scoped, Effect.provide(layer))
+  })
+
+  it.effect("claims nothing when another Engine's claim is ahead of its clock by less than a day", () =>
+    Effect.gen(function*() {
+      const { server, storage } = yield* setUp()
+      const url = `${server.origin}/releases.json`
+      // Another Engine's claim, read from its clock a millisecond later than this one's, written first.
+      yield* withStorage(
+        storage,
+        (sql) =>
+          sql`INSERT INTO release_checks (list, checked_at, read_claim, security_versions)
+          VALUES (${url}, 1, 1, '[]')`
+      )
+      yield* checking(storage, url)
+      yield* settle
+      assert.lengthOf(server.received, 0)
+    }).pipe(Effect.scoped))
+
+  it.effect("shares one day between ways of writing one request, which differ by a fragment or a lone question mark", () =>
+    Effect.gen(function*() {
+      const { server, storage } = yield* setUp()
+      const first = yield* checking(storage, `${server.origin}/releases.json#first`)
+      yield* eventually(() => server.received.length === 1)
+      yield* Fiber.interrupt(first)
+      for (const written of ["/releases.json#second", "/releases.json?"]) {
+        const fiber = yield* checking(storage, `${server.origin}${written}`)
+        yield* settle
+        yield* Fiber.interrupt(fiber)
+      }
+      assert.deepStrictEqual(server.received.map(({ line }) => line), ["GET /releases.json HTTP/1.1"])
+    }).pipe(Effect.scoped))
+
+  it.effect("warns, with no request of its own, of a read another Engine had under way as it started", () => {
+    const { layer, logged } = warnings()
+    return Effect.gen(function*() {
+      // The list answers half a second of the live clock after it is asked.
+      const { server, storage } = yield* setUp(() => [200, json, list, 500])
+      const url = `${server.origin}/releases.json`
+      yield* checking(storage, url, runningAt("156.0.8078.95"))
+      yield* eventually(() => server.received.length === 1)
+      yield* checking(storage, url)
+      // It looks again a few seconds later, once the other's read has ended.
+      yield* eventually(() => logged.length === 1)
+      yield* TestClock.adjust("5 seconds")
+      yield* eventually(() => logged.length === 2)
+      assert.includeMembers(logged, [newer])
+      assert.lengthOf(server.received, 1)
+    }).pipe(Effect.scoped, Effect.provide(layer))
+  })
+
+  it.effect("warns at once of what was read before while another's read is under way, and not again for the same", () => {
+    const { layer, logged } = warnings()
+    return Effect.gen(function*() {
+      const { server, storage } = yield* setUp(() => [200, json, list, 500])
+      const url = `${server.origin}/releases.json`
+      // Yesterday's read, which named 156.0.8078.95.
+      yield* withStorage(
+        storage,
+        (sql) =>
+          sql`INSERT INTO release_checks (list, checked_at, read_claim, security_versions)
+          VALUES (${url}, ${-Duration.toMillis(claimApart)}, ${-Duration.toMillis(claimApart)}, '["156.0.8078.95"]')`
+      )
+      yield* checking(storage, url, runningAt("157.0.8100.10"))
+      yield* eventually(() => server.received.length === 1)
+      yield* checking(storage, url)
+      yield* eventually(() => logged.length === 1)
+      assert.deepStrictEqual(logged, [newer])
+      // Once the read has ended, it names the same build: no second warning.
+      yield* pause(600)
+      yield* TestClock.adjust("5 seconds")
+      yield* settle
+      assert.deepStrictEqual(logged, [newer])
+    }).pipe(Effect.scoped, Effect.provide(layer))
+  })
+
+  it.effect("keeps and tells what the list answers when the Engine closes while its read is under way", () => {
+    const { layer, logged } = warnings()
+    return Effect.gen(function*() {
+      const { server, storage } = yield* setUp(() => [200, json, list, 300])
+      const url = `${server.origin}/releases.json`
+      const first = yield* checking(storage, url)
+      yield* eventually(() => server.received.length === 1)
+      // As `xrio fetch` ends before the list has answered: its close waits for the answer, within its grace, and tells it.
+      yield* Fiber.interrupt(first)
+      assert.deepStrictEqual(logged, [newer])
+      // An Engine started later tells it too, from what the first kept, with no request of its own.
+      yield* checking(storage, url)
+      yield* eventually(() => logged.length === 2)
+      assert.deepStrictEqual(logged, [newer, newer])
+      assert.lengthOf(server.received, 1)
+    }).pipe(Effect.scoped, Effect.provide(layer))
+  })
+
+  it.effect("warns of what it read, and only of it, while the database refuses its write, then keeps it", () => {
+    const { layer, logged } = warnings()
+    return Effect.gen(function*() {
+      const { server, storage } = yield* setUp(() => [200, json, list, 300])
+      const url = `${server.origin}/releases.json`
+      // Yesterday's read named 156.0.8078.90; today's list names .95.
+      yield* withStorage(
+        storage,
+        (sql) =>
+          sql`INSERT INTO release_checks (list, checked_at, read_claim, security_versions)
+          VALUES (${url}, ${-Duration.toMillis(claimApart)}, ${-Duration.toMillis(claimApart)}, '["156.0.8078.90"]')`
+      )
+      yield* checking(storage, url)
+      yield* eventually(() => server.received.length === 1)
+      // As while another Engine holds the lock: writes fail, and reads, under the database's log, still work.
+      yield* withStorage(
+        storage,
+        (sql) => sql`CREATE TRIGGER held BEFORE UPDATE ON release_checks BEGIN SELECT RAISE(ABORT, 'held'); END`
+      )
+      yield* eventually(() => logged.length === 2)
+      assert.deepStrictEqual(logged, [
+        newer,
+        "The release check could not keep what it read yet, and keeps it at its next turn"
+      ])
+      // Still refused at its next turn, which fails, as any failure of the database does, and waits a minute:
+      // it tells nothing of yesterday's .90.
+      yield* TestClock.adjust("5 seconds")
+      yield* eventually(() => logged.length === 3)
+      assert.strictEqual(logged[2], "The release check could not use its database, and tries again later")
+      yield* withStorage(storage, (sql) => sql`DROP TRIGGER held`)
+      yield* TestClock.adjust("1 minute")
+      yield* settle
+      assert.lengthOf(logged, 3)
+      // Kept: an Engine running an older build warns from it, with no request of its own.
+      yield* checking(storage, url, runningAt("156.0.8078.70"))
+      yield* eventually(() => logged.length === 4)
+      assert.strictEqual(
+        logged[3],
+        "A newer security build of Xrio Browser, 156.0.8078.95, is available: this Engine runs 156.0.8078.70"
+      )
+      assert.lengthOf(server.received, 1)
+    }).pipe(Effect.scoped, Effect.provide(layer))
+  })
+
+  it.effect("tells, as it closes, the result of another Engine's read that it was waiting for, kept within its grace", () => {
+    const { layer, logged } = warnings()
+    return Effect.gen(function*() {
+      const { server, storage } = yield* setUp(() => [200, json, list, 500])
+      const url = `${server.origin}/releases.json`
+      yield* checking(storage, url, runningAt("157.0.8100.10"))
+      yield* eventually(() => server.received.length === 1)
+      const waiting = yield* checking(storage, url)
+      yield* settle
+      assert.deepStrictEqual(logged, [])
+      // It closes before the other's read has its answer, which comes within the grace.
+      yield* stop(waiting)
+      assert.deepStrictEqual(logged, [newer])
+      assert.lengthOf(server.received, 1)
+    }).pipe(Effect.scoped, Effect.provide(layer))
+  })
+
+  it.effect("spends the day's request on a list that answers after a closing Engine's grace", () => {
+    const { layer, logged } = warnings()
+    return Effect.gen(function*() {
+      // It answers three seconds of the live clock after it is asked, after the grace.
+      const { server, storage } = yield* setUp(() => [200, json, list, 3_000])
+      const url = `${server.origin}/releases.json`
+      const first = yield* checking(storage, url)
+      yield* eventually(() => server.received.length === 1)
+      yield* stop(first)
+      assert.deepStrictEqual(logged, [])
+      // Another Engine that day sends no request of its own: the day's was spent. The late answer, once it
+      // has come, is neither told nor kept.
+      yield* checking(storage, url)
+      yield* pause(3_500)
+      assert.lengthOf(server.received, 1)
+      assert.deepStrictEqual(logged, [])
+      const kept = yield* withStorage(storage, (sql) => sql`SELECT read_claim FROM release_checks`)
+      assert.deepStrictEqual(kept, [{ read_claim: null }])
+    }).pipe(Effect.scoped, Effect.provide(layer))
+  }, { timeout: 15_000 })
+
+  it.effect("warns from what was read today while the database refuses writes, with no write and no request", () => {
+    const { layer, logged } = warnings()
+    return Effect.gen(function*() {
+      const { server, storage } = yield* setUp()
+      const url = `${server.origin}/releases.json`
+      yield* withStorage(storage, (sql) =>
+        Effect.gen(function*() {
+          // Today's claim, whose read named .95, by another Engine; and a lock that refuses every write.
+          yield* sql`INSERT INTO release_checks (list, checked_at, read_claim, security_versions)
+          VALUES (${url}, 0, 0, '["156.0.8078.95"]')`
+          yield* sql`CREATE TRIGGER held BEFORE UPDATE ON release_checks BEGIN SELECT RAISE(ABORT, 'held'); END`
+          yield* sql`CREATE TRIGGER held_insert BEFORE INSERT ON release_checks BEGIN SELECT RAISE(ABORT, 'held'); END`
+        }))
+      yield* checking(storage, url)
+      yield* eventually(() => logged.length === 1)
+      // And nothing after it.
+      yield* settle
+      assert.deepStrictEqual(logged, [newer])
+      assert.lengthOf(server.received, 0)
+    }).pipe(Effect.scoped, Effect.provide(layer))
+  })
+
+  it.effect("keeps what it read when the Engine closes while its write waits for the database", () => {
+    const { layer, logged } = warnings()
+    return Effect.gen(function*() {
+      const { server, storage } = yield* setUp(() => [200, json, list, 300])
+      const url = `${server.origin}/releases.json`
+      const first = yield* checking(storage, url)
+      yield* eventually(() => server.received.length === 1)
+      // This Engine's connection held, as by a transaction of its own, past the answer.
+      const release = yield* holdConnection(storage)
+      yield* eventually(() => logged.length === 1)
+      assert.deepStrictEqual(logged, [newer])
+      // It closes while its write waits: the stop waits for the write, which lands once the connection is free.
+      const stopping = yield* Effect.forkChild(Fiber.interrupt(first))
+      yield* settle
+      assert.isUndefined(stopping.pollUnsafe())
+      yield* release
+      yield* Fiber.join(stopping)
+      yield* checking(storage, url, runningAt("156.0.8078.70"))
+      yield* eventually(() => logged.length === 2)
+      assert.strictEqual(
+        logged[1],
+        "A newer security build of Xrio Browser, 156.0.8078.95, is available: this Engine runs 156.0.8078.70"
+      )
+      assert.lengthOf(server.received, 1)
+    }).pipe(Effect.scoped, Effect.provide(layer))
+  })
+
+  it.effect("keeps a held result when the Engine closes while that write waits for the database", () => {
+    const { layer, logged } = warnings()
+    return Effect.gen(function*() {
+      const { server, storage } = yield* setUp(() => [200, json, list, 300])
+      const url = `${server.origin}/releases.json`
+      yield* withStorage(
+        storage,
+        (sql) =>
+          sql`INSERT INTO release_checks (list, checked_at, read_claim, security_versions)
+          VALUES (${url}, ${-Duration.toMillis(claimApart)}, ${-Duration.toMillis(claimApart)}, '["156.0.8078.90"]')`
+      )
+      const first = yield* checking(storage, url)
+      yield* eventually(() => server.received.length === 1)
+      yield* withStorage(
+        storage,
+        (sql) => sql`CREATE TRIGGER held BEFORE UPDATE ON release_checks BEGIN SELECT RAISE(ABORT, 'held'); END`
+      )
+      yield* eventually(() => logged.length === 2)
+      // Writable again, but this Engine's connection held, so that the next turn's write of the held result waits.
+      yield* withStorage(storage, (sql) => sql`DROP TRIGGER held`)
+      const release = yield* holdConnection(storage)
+      yield* TestClock.adjust("5 seconds")
+      yield* settle
+      const stopping = yield* Effect.forkChild(Fiber.interrupt(first))
+      yield* settle
+      assert.isUndefined(stopping.pollUnsafe())
+      yield* release
+      yield* Fiber.join(stopping)
+      // Kept: an Engine running an older build warns from today's .95, not yesterday's .90.
+      yield* checking(storage, url, runningAt("156.0.8078.70"))
+      yield* eventually(() => logged.length === 3)
+      assert.strictEqual(
+        logged[2],
+        "A newer security build of Xrio Browser, 156.0.8078.95, is available: this Engine runs 156.0.8078.70"
+      )
+      assert.lengthOf(server.received, 1)
+    }).pipe(Effect.scoped, Effect.provide(layer))
+  })
+
+  it.effect("tells, as it closes during a look at the database, the result of the read it was waiting for", () => {
+    const { layer, logged } = warnings()
+    return Effect.gen(function*() {
+      const { server, storage } = yield* setUp(() => [200, json, list, 300])
+      const url = `${server.origin}/releases.json`
+      yield* checking(storage, url, runningAt("157.0.8100.10"))
+      yield* eventually(() => server.received.length === 1)
+      const waiting = yield* checking(storage, url)
+      yield* settle
+      // The connection held, so that the waiter's next look, and the other's write, wait for it.
+      const release = yield* holdConnection(storage)
+      yield* pause(400)
+      yield* TestClock.adjust("5 seconds")
+      yield* settle
+      yield* stop(waiting, Effect.andThen(settle, release))
+      assert.deepStrictEqual(logged, [newer])
+      assert.lengthOf(server.received, 1)
+    }).pipe(Effect.scoped, Effect.provide(layer))
+  })
+
+  it.effect("warns from what was read before when the database refuses a claim that is due", () => {
+    const { layer, logged } = warnings()
+    return Effect.gen(function*() {
+      const { server, storage } = yield* setUp()
+      const url = `${server.origin}/releases.json`
+      yield* withStorage(storage, (sql) =>
+        Effect.gen(function*() {
+          // Yesterday's claim, whose read named .95, and a lock that refuses every write.
+          yield* sql`INSERT INTO release_checks (list, checked_at, read_claim, security_versions)
+          VALUES (${url}, ${-Duration.toMillis(claimApart)}, ${-Duration.toMillis(claimApart)}, '["156.0.8078.95"]')`
+          yield* sql`CREATE TRIGGER held BEFORE UPDATE ON release_checks BEGIN SELECT RAISE(ABORT, 'held'); END`
+        }))
+      yield* checking(storage, url)
+      yield* eventually(() => logged.length === 2)
+      assert.deepStrictEqual(logged, [newer, "The release check could not use its database, and tries again later"])
+      assert.lengthOf(server.received, 0)
+    }).pipe(Effect.scoped, Effect.provide(layer))
+  })
+
+  it.effect("spends nothing on a close that comes before the claim's statement, and does not wait for it", () =>
+    Effect.gen(function*() {
+      const { server, storage } = yield* setUp()
+      // The connection held, so that the check's first look at the row waits for it, before any claim.
+      const release = yield* holdConnection(storage)
+      const fiber = yield* Effect.forkChild(
+        ReleaseCheck.run({ list: urlOf(`${server.origin}/releases.json`) }, running, "linux-x64").pipe(
+          Effect.provide(storage)
+        )
+      )
+      yield* settle
+      // It closes while it waits: the stop returns with the connection still held.
+      const stopping = yield* Effect.forkChild(Fiber.interrupt(fiber))
+      yield* settle
+      assert.isDefined(stopping.pollUnsafe(), "the stop waited for the connection")
+      yield* release
+      const claims = yield* withStorage(storage, (sql) => sql`SELECT list FROM release_checks`)
+      assert.deepStrictEqual(claims, [])
+      assert.lengthOf(server.received, 0)
+    }).pipe(Effect.scoped))
+
+  it.effect(
+    "returns at once from a close while its claim waits for the connection, wherever the claim is, and spends nothing",
+    () =>
+      Effect.gen(function*() {
+        // At each step, the connection is held, as by a transaction of the Engine's own, and the Engine closes.
+        // The stop returns while it is held, unless the claim had been written by then, with its request sent.
+        let firstWritten: number | undefined
+        for (let steps = 0; steps < 300 && (firstWritten === undefined || steps < firstWritten + 10); steps++) {
+          const written = yield* Effect.gen(function*() {
+            const { server, storage } = yield* setUp(() => "stall")
+            const fiber = yield* Effect.forkChild(
+              ReleaseCheck.run({ list: urlOf(`${server.origin}/releases.json`) }, running, "linux-x64").pipe(
+                Effect.provide(storage),
+                Effect.provideService(Scheduler.MaxOpsBeforeYield, 1)
+              )
+            )
+            for (let step = 0; step < steps; step++) yield* Effect.yieldNow
+            const release = yield* holdConnection(storage)
+            const stopping = yield* Effect.forkChild(Fiber.interrupt(fiber))
+            // The stop returns, or the claim had been written and its request reaches the list.
+            yield* eventually(() => stopping.pollUnsafe() !== undefined || server.received.length === 1)
+            const returned = stopping.pollUnsafe() !== undefined
+            assert.isTrue(
+              returned || server.received.length === 1,
+              `the stop waited for the connection at step ${steps}`
+            )
+            yield* release
+            yield* stop(fiber)
+            const claims = yield* withStorage(storage, (sql) => sql`SELECT list FROM release_checks`)
+            assert.isTrue(
+              claims.length === 0 || server.received.length === 1,
+              `a claim with no request after a close at step ${steps}`
+            )
+            return claims.length > 0 && server.received.length === 1
+          }).pipe(Effect.scoped)
+          if (written && firstWritten === undefined) firstWritten = steps
+        }
+        assert.isDefined(firstWritten, "no close came after the claim had been written")
+      }),
+    { timeout: 120_000 }
+  )
+
+  it.effect(
+    "leaves no read running, and no claim without its request, wherever between its steps a close comes",
+    () =>
+      Effect.gen(function*() {
+        // The scheduler yields before every step, so that a close can land between any two; the list never
+        // answers. Swept until well past the first step whose close found a request sent.
+        let firstSent: number | undefined
+        for (let steps = 0; steps < 300 && (firstSent === undefined || steps < firstSent + 10); steps++) {
+          const sent = yield* Effect.gen(function*() {
+            const { server, storage } = yield* setUp(() => "stall")
+            const fiber = yield* Effect.forkChild(
+              ReleaseCheck.run({ list: urlOf(`${server.origin}/releases.json`) }, running, "linux-x64").pipe(
+                Effect.provide(storage),
+                Effect.provideService(Scheduler.MaxOpsBeforeYield, 1)
+              )
+            )
+            for (let step = 0; step < steps; step++) yield* Effect.yieldNow
+            yield* stop(fiber)
+            yield* settle
+            assert.strictEqual(server.open(), 0, `a read left running after a close at step ${steps}`)
+            const claims = yield* withStorage(storage, (sql) => sql`SELECT list FROM release_checks`)
+            assert.isTrue(
+              claims.length === 0 || server.received.length === 1,
+              `a claim with no request after a close at step ${steps}`
+            )
+            return server.received.length > 0
+          }).pipe(Effect.scoped)
+          if (sent && firstSent === undefined) firstSent = steps
+        }
+        assert.isDefined(firstSent, "no close came after the claim had begun")
+      }),
+    { timeout: 120_000 }
+  )
+
+  it.effect(
+    "tells, wherever between its steps a waiter closes, the result kept as it closes, once it told an earlier one",
+    () =>
+      Effect.gen(function*() {
+        let firstTold: number | undefined
+        for (let steps = 0; steps < 300 && (firstTold === undefined || steps < firstTold + 10); steps++) {
+          const { layer, logged } = warnings()
+          const told = yield* Effect.gen(function*() {
+            const { server, storage } = yield* setUp()
+            const url = `${server.origin}/releases.json`
+            // Another Engine's claim, now on the test clock, which the sweep's steps move on, under way;
+            // yesterday's result named .90.
+            const now = yield* Clock.currentTimeMillis
+            yield* withStorage(storage, (sql) =>
+              sql`INSERT INTO release_checks (list, checked_at, read_claim, security_versions)
+                VALUES (${url}, ${now}, ${now - Duration.toMillis(claimApart)}, '["156.0.8078.90"]')`)
+            const fiber = yield* Effect.forkChild(
+              ReleaseCheck.run({ list: urlOf(url) }, running, "linux-x64").pipe(
+                Effect.provide(storage),
+                Effect.provideService(Scheduler.MaxOpsBeforeYield, 1)
+              )
+            )
+            for (let step = 0; step < steps; step++) {
+              yield* Effect.yieldNow
+            }
+            // As the close begins, the other Engine keeps today's result, .95.
+            yield* stop(fiber, keepTodays(storage))
+            assert.isTrue(
+              !logged.includes(yesterdays) || logged.includes(newer),
+              `a close at step ${steps} told .90 and not .95: ${JSON.stringify(logged)}`
+            )
+            assert.lengthOf(server.received, 0)
+            return logged.includes(yesterdays)
+          }).pipe(Effect.scoped, Effect.provide(layer))
+          if (told && firstTold === undefined) {
+            firstTold = steps
+          }
+        }
+        assert.isDefined(firstTold, "no close came after the waiter had told .90")
+      }),
+    { timeout: 120_000 }
+  )
+
+  it.effect(
+    "tells, wherever a waiter closes as it goes from one turn to the next, the result kept as it closes",
+    () =>
+      Effect.gen(function*() {
+        for (let steps = 0; steps < 60; steps++) {
+          const { layer, logged } = warnings()
+          yield* Effect.gen(function*() {
+            const { server, storage } = yield* setUp()
+            const url = `${server.origin}/releases.json`
+            // Another Engine's claim, now on the test clock, which the sweep's steps move on, under way;
+            // yesterday's result named .90.
+            const now = yield* Clock.currentTimeMillis
+            yield* withStorage(storage, (sql) =>
+              sql`INSERT INTO release_checks (list, checked_at, read_claim, security_versions)
+                VALUES (${url}, ${now}, ${now - Duration.toMillis(claimApart)}, '["156.0.8078.90"]')`)
+            const fiber = yield* Effect.forkChild(
+              ReleaseCheck.run({ list: urlOf(url) }, running, "linux-x64").pipe(
+                Effect.provide(storage),
+                Effect.provideService(Scheduler.MaxOpsBeforeYield, 1)
+              )
+            )
+            // Its first turn, which finds the read under way and tells .90, then the end of its wait for the next.
+            yield* eventually(() =>
+              logged.length === 1
+            )
+            yield* settle
+            // The clock moved from a fiber of its own, so that a close can come in the waiter's first steps after
+            // its wait ends, as it goes into its next turn.
+            yield* Effect.forkChild(TestClock.adjust("5 seconds"))
+            for (let step = 0; step < steps; step++) {
+              yield* Effect.yieldNow
+            }
+            yield* stop(fiber, keepTodays(storage))
+            assert.include(
+              logged,
+              newer,
+              `a close at step ${steps} of the next turn told no .95: ${JSON.stringify(logged)}`
+            )
+          }).pipe(Effect.scoped, Effect.provide(layer))
+        }
+      }),
+    { timeout: 120_000 }
+  )
+
+  it.effect(
+    "tells, wherever an Engine closes that lost the day's claim to another's, the other's result kept as it closes",
+    () =>
+      Effect.gen(function*() {
+        let firstTold: number | undefined
+        for (let steps = 0; steps < 300 && (firstTold === undefined || steps < firstTold + 10); steps++) {
+          const { layer, logged } = warnings()
+          const told = yield* Effect.gen(function*() {
+            const { server, storage } = yield* setUp()
+            const url = `${server.origin}/releases.json`
+            const yesterday = (yield* Clock.currentTimeMillis) - Duration.toMillis(claimApart)
+            // Yesterday's read named .90, so the day's claim is due. As this Engine claims it, another's claim
+            // is written first, and this one's is skipped, as when two Engines claim at once; a write of a
+            // read's result, which moves the claim the read came of, is let through.
+            yield* withStorage(storage, (sql) =>
+              Effect.andThen(
+                sql`INSERT INTO release_checks (list, checked_at, read_claim, security_versions)
+                  VALUES (${url}, ${yesterday}, ${yesterday}, '["156.0.8078.90"]')`,
+                sql`CREATE TRIGGER lost BEFORE UPDATE ON release_checks
+                WHEN NEW.checked_at <> OLD.checked_at AND NEW.read_claim IS OLD.read_claim BEGIN
+                  UPDATE release_checks SET checked_at = NEW.checked_at WHERE list = OLD.list;
+                  SELECT RAISE(IGNORE);
+                END`
+              ))
+            const fiber = yield* Effect.forkChild(
+              ReleaseCheck.run({ list: urlOf(url) }, running, "linux-x64").pipe(
+                Effect.provide(storage),
+                Effect.provideService(Scheduler.MaxOpsBeforeYield, 1)
+              )
+            )
+            for (let step = 0; step < steps; step++) yield* Effect.yieldNow
+            // As the close begins, the other Engine keeps today's result, .95.
+            yield* stop(fiber, keepTodays(storage))
+            assert.isTrue(
+              !logged.includes(yesterdays) || logged.includes(newer),
+              `a close at step ${steps} told .90 and not .95: ${JSON.stringify(logged)}`
+            )
+            assert.lengthOf(server.received, 0)
+            return logged.includes(yesterdays)
+          }).pipe(Effect.scoped, Effect.provide(layer))
+          if (told && firstTold === undefined) {
+            firstTold = steps
+          }
+        }
+        assert.isDefined(firstTold, "no close came after the Engine had told .90")
+      }),
+    { timeout: 120_000 }
+  )
+
+  // On the live clock, while another Engine holds the write lock on a database file both open.
+  it.live("claims the day once another Engine's lock is let go, trying again meanwhile as the Engine's writes do", () => {
+    const { layer, logged } = warnings()
+    return Effect.gen(function*() {
+      const { ours, release } = yield* lockedByAnother
+      const server = yield* serveReleases(() => [200, json, list])
+      const { clock } = yield* checkingOn(ours, server)
+      // Storage reads the monotonic clock only once a try has met the lock.
+      yield* eventually(() => clock.reads > 0)
+      yield* pause(300)
+      assert.lengthOf(server.received, 0)
+      yield* release
+      yield* eventually(() => logged.length === 1)
+      assert.deepStrictEqual(logged, [newer])
+      assert.lengthOf(server.received, 1)
+    }).pipe(Effect.scoped, Effect.provide(Layer.merge(layer, NodeServices.layer)))
+  })
+
+  // On the live clock, while another Engine holds the write lock on a database file both open.
+  it.live("gives up the day's claim once another Engine's lock has been held for the wait, sending nothing", () => {
+    const { layer, logged } = warnings()
+    return Effect.gen(function*() {
+      const { ours, release } = yield* lockedByAnother
+      const server = yield* serveReleases(() => [200, json, list])
+      const { clock } = yield* checkingOn(ours, server)
+      yield* eventually(() => clock.reads > 0)
+      // The lock is held a second past the claim's wait for it.
+      yield* pause(Duration.toMillis(Storage.lockWait) + 1_000)
+      assert.deepStrictEqual(logged, ["The release check could not use its database, and tries again later"])
+      assert.lengthOf(server.received, 0)
+      // Let go, it is claimed only once the check tries again, a minute later.
+      yield* release
+      yield* settle
+      assert.lengthOf(logged, 1)
+      assert.lengthOf(yield* claimsOn(ours), 0)
+      assert.lengthOf(server.received, 0)
+    }).pipe(Effect.scoped, Effect.provide(Layer.merge(layer, NodeServices.layer)))
+  }, { timeout: 20_000 })
+
+  // On the live clock, while another Engine holds the write lock on a database file both open.
+  it.live("stops at once when it closes among the claim's tries, spending nothing", () => {
+    const { layer, logged } = warnings()
+    return Effect.gen(function*() {
+      const { ours, release } = yield* lockedByAnother
+      const server = yield* serveReleases(() => [200, json, list])
+      const { clock, fiber } = yield* checkingOn(ours, server)
+      yield* eventually(() => clock.reads > 0)
+      const started = Date.now()
+      yield* Fiber.interrupt(fiber)
+      assert.isBelow(Date.now() - started, 1_000, "the close waited for the lock")
+      yield* release
+      yield* settle
+      assert.lengthOf(yield* claimsOn(ours), 0)
+      assert.lengthOf(server.received, 0)
+      assert.deepStrictEqual(logged, [])
+    }).pipe(Effect.scoped, Effect.provide(Layer.merge(layer, NodeServices.layer)))
+  })
+
+  // On the live clock, while another Engine holds the write lock on a database file both open.
+  it.live("tries no claim that gets this Engine's connection only once the wait for the lock is over", () => {
+    const { layer, logged } = warnings()
+    return Effect.gen(function*() {
+      const { ours, release } = yield* lockedByAnother
+      const server = yield* serveReleases(() => [200, json, list])
+      const { clock } = yield* checkingOn(ours, server)
+      // Once the claim has met the lock, this Engine's connection is held, as by a statement of its own,
+      // until after the other Engine has let go of the lock, which it does only once the wait is over.
+      yield* eventually(() => clock.reads > 0)
+      const letGo = yield* holdConnection(ours)
+      // A fifth of a second past the wait, so that the try asks well after its end.
+      yield* pause(Duration.toMillis(Storage.lockWait) + 200)
+      yield* release
+      yield* letGo
+      yield* eventually(() => logged.length === 1)
+      yield* settle
+      assert.deepStrictEqual(logged, ["The release check could not use its database, and tries again later"])
+      assert.lengthOf(yield* claimsOn(ours), 0)
+      assert.lengthOf(server.received, 0)
+    }).pipe(Effect.scoped, Effect.provide(Layer.merge(layer, NodeServices.layer)))
+  }, { timeout: 20_000 })
+
+  // On the live clock, while another Engine holds the write lock on a database file both open.
+  it.live("cancels a close that comes as a try asks whether the wait for the lock is over, spending nothing", () => {
+    const { layer, logged } = warnings()
+    return Effect.gen(function*() {
+      const { ours, release } = yield* lockedByAnother
+      const server = yield* serveReleases(() => [200, json, list])
+      const { clock, fiber } = yield* checkingOn(ours, server)
+      yield* eventually(() => clock.reads > 0)
+      // The next try waits for this Engine's connection, which is held while the other Engine lets go of the
+      // lock. The Engine closes as that try, holding the connection at last, reads the clock to ask whether
+      // the wait is over: with the lock gone, its statement would claim the day.
+      const letGo = yield* holdConnection(ours)
+      yield* pause(2 * Duration.toMillis(Storage.longestLockRetrySleep))
+      yield* release
+      clock.onRead = () => fiber.interruptUnsafe()
+      yield* letGo
+      yield* eventually(() => fiber.pollUnsafe() !== undefined)
+      assert.isDefined(fiber.pollUnsafe(), "the close never came")
+      yield* settle
+      assert.lengthOf(yield* claimsOn(ours), 0)
+      assert.lengthOf(server.received, 0)
+      assert.deepStrictEqual(logged, [])
+    }).pipe(Effect.scoped, Effect.provide(Layer.merge(layer, NodeServices.layer)))
+  }, { timeout: 20_000 })
+
+  it.effect("tells, as it closes with nothing read in its grace, what was read before", () => {
+    const { layer, logged } = warnings()
+    return Effect.gen(function*() {
+      const { server, storage } = yield* setUp(() => "stall")
+      const url = `${server.origin}/releases.json`
+      yield* withStorage(
+        storage,
+        (sql) =>
+          sql`INSERT INTO release_checks (list, checked_at, read_claim, security_versions)
+          VALUES (${url}, ${-Duration.toMillis(claimApart)}, ${-Duration.toMillis(claimApart)}, '["156.0.8078.95"]')`
+      )
+      const first = yield* checking(storage, url)
+      yield* eventually(() => server.received.length === 1)
+      const stopping = yield* Effect.forkChild(Fiber.interrupt(first))
+      yield* TestClock.adjust(ReleaseCheck.closingGrace)
+      yield* Fiber.join(stopping)
+      assert.deepStrictEqual(logged, [newer])
+    }).pipe(Effect.scoped, Effect.provide(layer))
+  })
+
+  it.effect("tells of a build of its own major version as needing a newer release where it runs one version alone", () => {
+    const { layer, logged } = warnings()
+    return Effect.gen(function*() {
+      const only = JSON.stringify({
+        builds: [{ version: "156.0.8078.95", security: true, downloads: { "linux-x64": {} } }]
+      })
+      const { server, storage } = yield* setUp(() => [200, json, only])
+      yield* checking(storage, `${server.origin}/releases.json`, { ...running, runsOneVersion: true })
+      yield* eventually(() => logged.length === 1)
+      assert.deepStrictEqual(logged, [
+        "A newer security build of Xrio Browser, 156.0.8078.95, is available for a newer release of xrio: this "
+        + "Engine runs 156.0.8078.80"
+      ])
+    }).pipe(Effect.scoped, Effect.provide(layer))
+  })
+
+  it.effect("tells of the newest build as needing a newer release where it runs one version alone", () => {
+    const { layer, logged } = warnings()
+    return Effect.gen(function*() {
+      const { server, storage } = yield* setUp()
+      yield* checking(storage, `${server.origin}/releases.json`, { ...running, runsOneVersion: true })
+      yield* eventually(() => logged.length === 1)
+      assert.deepStrictEqual(logged, [
+        "A newer security build of Xrio Browser, 157.0.8100.10, is available for a newer release of xrio: this "
+        + "Engine runs 156.0.8078.80"
+      ])
+    }).pipe(Effect.scoped, Effect.provide(layer))
+  })
+
+  it.effect("reads nothing for a browser other than Xrio Browser", () =>
+    Effect.gen(function*() {
+      const { server, storage } = yield* setUp()
+      yield* Fiber.join(
+        yield* checking(storage, `${server.origin}/releases.json`, { ...running, xrioBrowser: false })
+      )
+      yield* TestClock.adjust("2 days")
+      yield* settle
+      assert.lengthOf(server.received, 0)
+    }).pipe(Effect.scoped))
+})

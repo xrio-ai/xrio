@@ -2,7 +2,7 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
 import { HttpUrl } from "@xrio/contract"
-import { Engine, Relay, Site, Telemetry } from "@xrio/engine"
+import { Engine, Relay, ReleaseList, Site, Telemetry } from "@xrio/engine"
 import { Ajv2020 } from "ajv/dist/2020.js"
 import { ConfigProvider, Effect, FileSystem, Metric, Option, Redacted, Result, Schema } from "effect"
 import { Command } from "effect/cli"
@@ -41,6 +41,8 @@ const settings: Settings = {
   otlpEndpoint: Option.none(),
   otlpHeaders: Option.none(),
   metricSites: Telemetry.defaultMetricSites,
+  releaseCheck: false,
+  releaseList: Option.none(),
   minFreeBytes: Engine.defaultMinFreeBytes,
   browserCheckIntervalMs: 10_000,
   browserAnswerTimeoutMs: 30_000,
@@ -268,6 +270,17 @@ describe("engineOptions", () => {
     })
   })
 
+  it("gives the Engine the release check only when it is on, with the list it reads", () => {
+    const list = Schema.decodeUnknownSync(ReleaseList.ReleaseListUrl)("https://releases.test/browsers.json")
+    assert.deepStrictEqual(
+      engineOptions({ ...settings, releaseCheck: true, releaseList: Option.some(list) }, browser).releaseCheck,
+      { list }
+    )
+    // Off, as by default until the first release, a list named alone asks nothing.
+    assert.notProperty(engineOptions({ ...settings, releaseList: Option.some(list) }, browser), "releaseCheck")
+    assert.notProperty(engineOptions(settings, browser), "releaseCheck")
+  })
+
   it("gives the Engine the Proxy Source the settings name, and none without one", () => {
     const proxy = "http://user-session-a:secret@proxy.test:8000"
     assert.deepStrictEqual(
@@ -345,6 +358,10 @@ jobs:
     assert.isFalse(validate({ browser: "/opt/chrome\u0000" }))
     assert.isFalse(validate({ stateDirectory: "" }))
     assert.isTrue(validate({ locationDatabase: "/var/xrio/dbip-city-lite.mmdb" }))
+    // The release check is on or off, and its list a URL, whose scheme and host the read checks further.
+    assert.isTrue(validate({ releaseCheck: true, releaseList: "https://releases.test/browsers.json" }))
+    assert.isFalse(validate({ releaseCheck: "yes" }))
+    assert.isFalse(validate({ releaseList: "https://user:secret@releases.test/browsers.json" }))
   })
 })
 
@@ -375,6 +392,8 @@ describe("settingKinds", () => {
       echoEndpoint: "destination",
       nameResolver: "destination",
       proxy: "destination",
+      releaseCheck: "destination",
+      releaseList: "destination",
       stateDirectory: "state",
       locationDatabase: "state",
       allow: "relaxes",

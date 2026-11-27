@@ -12,6 +12,7 @@
     "./test/MaxMindDb": "./test/MaxMindDb.ts",
     "./test/Paths": "./test/Paths.ts",
     "./test/Servers": "./test/Servers.ts",
+    "./test/ReleaseServer": "./test/ReleaseServer.ts",
     "./test/StandInBrowser": "./test/StandInBrowser.ts"
   },
   "scripts": {

@@ -779,6 +779,54 @@ describe("xrio's settings", () => {
       }
     }))
 
+  it.effect("reads the release check as true or false, off by default, and refuses it on with no list to read", () =>
+    Effect.gen(function*() {
+      const list = ["--release-list", "https://releases.test/browsers.json"]
+      const shown = yield* xrio(["config", "show", ...list])
+      assert.strictEqual(shown.code, 0, shown.stderr)
+      assert.deepStrictEqual(shownRow(shown.stdout, "releaseCheck"), { source: "default", value: "false" })
+      assert.deepStrictEqual(shownRow(shown.stdout, "releaseList"), {
+        source: "--release-list",
+        value: "\"https://releases.test/browsers.json\""
+      })
+      const on = yield* xrio(["config", "show", ...list], { env: { XRIO_RELEASE_CHECK: "true" } })
+      assert.deepStrictEqual(shownRow(on.stdout, "releaseCheck"), { source: "XRIO_RELEASE_CHECK", value: "true" })
+      for (const value of ["yes", "1", "TRUE"]) {
+        const ran = yield* xrio(["config", "show", "--release-check", value])
+        assert.strictEqual(ran.code, usageError, value)
+        assert.include(ran.stderr, "--release-check cannot be used: Expected \"true\" | \"false\"")
+      }
+      for (const args of [["config", "show"], ["fetch", "https://example.com/", ...noBrowser]]) {
+        const ran = yield* xrio([...args, "--release-check", "true"])
+        assert.strictEqual(ran.code, usageError)
+        assert.include(
+          ran.stderr,
+          "--release-check turns the release check on, and no release list is named for it to read: --release-list, "
+            + "XRIO_RELEASE_LIST or releaseList in xrio.yaml"
+        )
+      }
+    }))
+
+  it.effect("refuses a release list in plain http but on this machine's loopback address, or with credentials", () =>
+    Effect.gen(function*() {
+      for (
+        const [list, why] of [
+          [
+            "http://releases.test/browsers.json",
+            "Expected an https URL, or an http one to this machine's loopback address"
+          ],
+          ["https://user:secret-password@releases.test/b.json", "Expected a URL without a user name or password"]
+        ] as const
+      ) {
+        const ran = yield* xrio(["config", "show", "--release-list", list])
+        assert.strictEqual(ran.code, usageError, list)
+        assert.include(ran.stderr, `--release-list cannot be used: ${why}`)
+        assert.notInclude(ran.stderr, "secret-password")
+      }
+      const loopback = yield* xrio(["config", "show", "--release-list", "http://127.0.0.1:8080/browsers.json"])
+      assert.strictEqual(loopback.code, 0, loopback.stderr)
+    }))
+
   it.effect("refuses a config file with an unknown key, or one --config names that is not there, as JSON with --json", () =>
     Effect.gen(function*() {
       const file = yield* configFile("siteLimits:\n  maxInflight: 3\n")
@@ -917,10 +965,23 @@ describe("xrio's settings", () => {
           [
             "otlpEndpoint: http://127.0.0.1:4318\n",
             "otlpEndpoint",
-            "names a place data is sent",
+            "names a place data is sent, or whether it is sent",
             "--otlp-endpoint, XRIO_OTLP_ENDPOINT"
           ],
-          ["proxy: ${TEST_PROXY}\n", "proxy", "names a place data is sent", "XRIO_PROXY"],
+          ["proxy: ${TEST_PROXY}\n", "proxy", "names a place data is sent, or whether it is sent", "XRIO_PROXY"],
+          // Neither turned on nor off there, nor pointed at another list: whether and where Xrio asks is the user's.
+          [
+            "releaseCheck: false\n",
+            "releaseCheck",
+            "names a place data is sent, or whether it is sent",
+            "--release-check, XRIO_RELEASE_CHECK"
+          ],
+          [
+            "releaseList: https://releases.test/browsers.json\n",
+            "releaseList",
+            "names a place data is sent, or whether it is sent",
+            "--release-list, XRIO_RELEASE_LIST"
+          ],
           [
             "stateDirectory: /tmp/elsewhere\n",
             "stateDirectory",
