@@ -78,7 +78,16 @@ export const PageSignals = Schema.Struct({
   links: Schema.Int,
   /**
    * Whether the page's title or text says it is checking its visitor: that
-   * it verifies the visitor is a person, or checks the browser.
+   * it verifies the visitor is a person, or checks the browser. A check that
+   * asks its visitor to hold a button down says "press", "and" or "&", and
+   * "hold", with a space or an ASCII hyphen between each and the next, as
+   * "press and hold", "press & hold" and "press-and-hold". Those words count
+   * too, but only when the page's title or text also, anywhere, says "a
+   * human", or denies a robot or a bot: "not", then "a" or "an" or neither,
+   * then "robot", "robots", "bot" or "bots"; or "no robots" or "no bots".
+   * Each is read as words of their own as a regular expression's `\b` reads
+   * them: with no ASCII letter, digit or "_" on either side, so a word that
+   * runs on in a letter outside ASCII, as "a humanó", still holds one.
    */
   namesACheck: Schema.Boolean,
   /**
@@ -238,6 +247,22 @@ const checkPhrases = new RegExp(
     "enable javascript and cookies"
   ].join("|") + ")\\b"
 )
+// A check that asks a person to hold a button down, as a program clicking it
+// would not, often in the site's own words: "press and hold the button
+// below". The words alone say only what to do, as a device's help page says
+// them of its power button, so they name a check only on a page that also
+// says, anywhere, "a human", or denies a robot or a bot, as such a check says
+// of its visitor ("show a human is here", "we serve people, not robots", "no
+// bots allowed"). Not the bare word "human", which a keyboard's pairing
+// help says of "Human Interface Devices"; nor the bare word "robot", nor "no
+// robot", which a robot vacuum's help page says of the device ("no robot
+// found"); and so not "no bot" either, which `\b` would find in "no botão",
+// "on the button" in Portuguese. `\b` reads a word's edge against ASCII
+// letters, digits and "_" alone, and is kept: a language written without
+// spaces, as Japanese, sets an English word right against its own letters,
+// where an edge against every script's letters would find none.
+const holdPhrase = /\bpress[- ](?:and|&)[- ]hold\b/
+const humanOrNoBot = /\b(?:a human|not (?:an? )?(?:ro)?bots?|no (?:ro)?bots)\b/
 const protectionPhrase = /\bpowered and protected by\b/
 // The site saying it took its visitor for a bot, in its own voice: "made us
 // think", "we think", "our system thinks". A page served in place of the
@@ -422,7 +447,7 @@ export const signalsOf = (document: Document): PageSignals => {
       elements.filter((element) =>
         (element.localName === "a" || element.localName === "area") && element.hasAttribute("href")
       ).length,
-    namesACheck: checkPhrases.test(text),
+    namesACheck: checkPhrases.test(text) || (holdPhrase.test(text) && humanOrNoBot.test(text)),
     namesAProtection: protectionPhrase.test(text),
     // The page's text holds every node's, joined with spaces, so a page
     // whose text holds no phrase has no node that does, and its nodes need

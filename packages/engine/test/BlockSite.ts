@@ -78,6 +78,54 @@ export const protectedCheckPage = page(
     "<p>Powered and protected by <a href=\"/privacy\">Example Shield</a></p>"
 )
 
+/**
+ * A check served with 200 in place of a site's page, in the site's own words,
+ * that asks its visitor to press and hold a button: thin, with no link, and
+ * an element named for a CAPTCHA where the button goes, which its script
+ * would fill and which nothing fills here. Written for these tests, in words
+ * of their own.
+ */
+export const pressAndHoldPage = page(
+  "<h1>Shoppers only, please</h1><p>We serve people, not robots. Please press and hold " +
+    "the button below so we know you are here, and the shop will open.</p><div id=\"hold-captcha\"></div>",
+  "<title>One moment</title>"
+)
+
+/**
+ * A site's own help page, as thin as such a check and leading almost nowhere,
+ * served with 200, that asks its reader to press and hold a device's button,
+ * and names no human, robot or bot. Written for these tests.
+ */
+export const deviceHelpPage = page(
+  "<h1>The speaker does not answer</h1><p>Press and hold the power button for ten seconds to restart it. " +
+    "If the light stays off, charge it for an hour and try again.</p><p><a href=\"/help\">More help</a></p>",
+  "<title>Restart your speaker</title>"
+)
+
+/**
+ * The same for a robot: a site's own thin help page, served with 200, that
+ * asks its reader to press and hold a robot vacuum's button, and so names a
+ * robot, without denying one. Written for these tests.
+ */
+export const robotHelpPage = page(
+  "<h1>The robot vacuum does not start</h1><p>Press and hold the power button on top of the robot for three " +
+    "seconds, until its light turns blue. If it stays off, put it back on its dock for an hour.</p>" +
+    "<p><a href=\"/help\">More help</a></p>",
+  "<title>Restart your robot vacuum</title>"
+)
+
+/**
+ * The same for a keyboard: a site's own thin help page, served with 200, that
+ * asks its reader to press and hold a key and names "Human Interface Devices",
+ * the bare word, not "a human". Written for these tests.
+ */
+export const keyboardHelpPage = page(
+  "<h1>Pair your keyboard</h1><p>Press and hold the Connect key for three seconds, until its light blinks. " +
+    "If the computer does not list it, look under Human Interface Devices.</p>" +
+    "<p><a href=\"/help\">More help</a></p>",
+  "<title>Pair your keyboard</title>"
+)
+
 // A site's own page: an article, and a menu that leads on into the site.
 const sitesOwnPage = (more: string) => page(`${siteMenu}${rivers}${more}`, "<title>Rivers</title>")
 
@@ -241,6 +289,32 @@ export const blockPages: ReadonlyArray<BlockPage> = [
     about: "a check served with 200 that never passes, which says only that it is powered and protected by a service",
     expected: { _tag: "Blocked", verdict: "challenge" },
     answer: (response) => send(response, 200, protectedCheckPage)
+  },
+  {
+    path: "/served-press-and-hold",
+    about:
+      "a check served with 200, in the site's own words, that asks its visitor to press and hold a button, with an element named for a CAPTCHA",
+    expected: { _tag: "Blocked", verdict: "captcha" },
+    answer: (response) => send(response, 200, pressAndHoldPage)
+  },
+  {
+    path: "/device-help",
+    about: "a site's own thin help page served with 200 that asks its reader to press and hold a device's button",
+    expected: { _tag: "Result", status: 200, verdict: "ok" },
+    answer: (response) => send(response, 200, deviceHelpPage)
+  },
+  {
+    path: "/robot-help",
+    about: "a site's own thin help page served with 200 that asks its reader to press and hold a robot vacuum's button",
+    expected: { _tag: "Result", status: 200, verdict: "ok" },
+    answer: (response) => send(response, 200, robotHelpPage)
+  },
+  {
+    path: "/keyboard-help",
+    about:
+      "a site's own thin help page served with 200 that asks its reader to press and hold a keyboard's key and names Human Interface Devices",
+    expected: { _tag: "Result", status: 200, verdict: "ok" },
+    answer: (response) => send(response, 200, keyboardHelpPage)
   },
   {
     path: "/served-check-passed",

@@ -4,7 +4,14 @@ import { Content } from "@xrio/content"
 import type { Page } from "@xrio/driver"
 import { Effect } from "effect"
 import { judge } from "../src/Verdict.ts"
-import { botSuspicionPage, protectedCheckPage } from "./BlockSite.ts"
+import {
+  botSuspicionPage,
+  deviceHelpPage,
+  keyboardHelpPage,
+  pressAndHoldPage,
+  protectedCheckPage,
+  robotHelpPage
+} from "./BlockSite.ts"
 
 const thin = 30
 const full = 800
@@ -38,6 +45,14 @@ const loaded = (
     refreshHeaderAfter,
     asksForAuthentication,
     ...(captchasDrawn === undefined ? {} : { captchasDrawn })
+  })
+
+// A page's signals as Content reads the HTML a server sends, in `http` Mode.
+const signalsOf = (html: string) =>
+  Effect.gen(function*() {
+    const content = yield* Content.Content
+    const { signals } = yield* Effect.scoped(content.inspect({ html, url: "https://shop.example/" }, { mode: "http" }))
+    return signals
   })
 
 describe("judge", () => {
@@ -214,16 +229,30 @@ describe("judge", () => {
 
   it.effect("reads a refusal that says it took its visitor for a bot, and a check powered and protected by a service, from the HTML a server sends", () =>
     Effect.gen(function*() {
-      const content = yield* Content.Content
-      const signalsOf = (html: string) =>
-        Effect.scoped(content.inspect({ html, url: "https://shop.example/" }, { mode: "http" })).pipe(
-          Effect.map(({ signals }) => signals)
-        )
       // Past thin, with no link: a page served with 200 at this length was the site's own before.
       const suspicion = yield* signalsOf(botSuspicionPage)
       assert.isAtLeast(suspicion.words, 100)
       assert.strictEqual(suspicion.links, 0)
       assert.strictEqual(loaded(200, suspicion), "blocked")
       assert.strictEqual(loaded(200, yield* signalsOf(protectedCheckPage)), "challenge")
+    }).pipe(Effect.provide(Content.layer)))
+
+  it.effect("reads a check in the site's own words that asks its visitor to press and hold a button, and not a device's, a robot's or a keyboard's help, from the HTML a server sends", () =>
+    Effect.gen(function*() {
+      const check = yield* signalsOf(pressAndHoldPage)
+      // Served with 200, as the measured page was: only what it says makes it a block.
+      assert.strictEqual(loaded(200, check), "captcha")
+      // The same signals with as many links as a site's own page shows are the site's.
+      assert.strictEqual(loaded(200, { ...check, links: many }), "ok")
+      // A site's own help pages, each as thin and leading almost nowhere, with no password field, that ask the same:
+      // a device's, which says no "a human" and denies no robot or bot; a robot vacuum's, which names a robot and
+      // denies none; and a keyboard's, which says the bare word "human". Only what each says keeps it the site's own.
+      for (const page of [deviceHelpPage, robotHelpPage, keyboardHelpPage]) {
+        const help = yield* signalsOf(page)
+        assert.isBelow(help.words, 100, page)
+        assert.isBelow(help.links, 10, page)
+        assert.isFalse(help.passwordField, page)
+        assert.strictEqual(loaded(200, help), "ok", page)
+      }
     }).pipe(Effect.provide(Content.layer)))
 })

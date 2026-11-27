@@ -372,7 +372,14 @@ describe("Content.inspect", () => {
           `<body><h1>Human verification required</h1></body>`,
           `<body><p>Please complete a security check to continue.</p></body>`,
           `<body><p>Checking the browser.</p></body>`,
-          `<body><p>Enable JavaScript and cookies to continue.</p></body>`
+          `<body><p>Enable JavaScript and cookies to continue.</p></body>`,
+          `<body><h1>Shoppers, not robots</h1><p>Please press and hold the button below so we know it is you.</p></body>`,
+          `<head><title>No bots past this point</title></head><body><button>Press &amp; Hold</button></body>`,
+          `<body><p>Complete the press-and-hold step to show a human is here.</p></body>`,
+          `<body><p>«No robots?» Press and hold the button below.</p></body>`,
+          `<body><p>Press and hold. No bots allowed.</p></body>`,
+          // A language written without spaces sets the word right against its own letters.
+          `<body><p>ロボットではありません。a humanであることを確認するため、press and holdしてください。</p></body>`
         ]
       ) {
         const signals = yield* inspect(page)
@@ -409,6 +416,36 @@ describe("Content.inspect", () => {
         const signals = yield* inspect(page)
         assert.isTrue(signals.namesARefusal, page)
         assert.isFalse(signals.namesACheck, page)
+      }
+    }))
+
+  it.effect("reads holding a button as a check only in the words that ask for it, on a page that says 'a human' or denies a robot or a bot", () =>
+    Effect.gen(function*() {
+      for (
+        const page of [
+          // A device's help, which asks the same of its reader, says no "a human" and denies no robot or bot.
+          `<body><p>Press and hold the power button for ten seconds to restart.</p></body>`,
+          // The bare word "human", which a keyboard's pairing help and an office's say.
+          `<body><p>Press and hold the Connect key. If it is not listed, look under Human Interface Devices.</p></body>`,
+          `<body><p>Press and hold the badge reader's button, then call human resources.</p></body>`,
+          // A robot's own help, which names a robot, or says "no robot" of the device, and denies none.
+          `<body><p>Press and hold the power button on your robot vacuum for three seconds to restart it.</p></body>`,
+          `<body><p>Press and hold the toy robot's head to switch it off. The bots in the set do not talk.</p></body>`,
+          `<body><p>No robot found? Press and hold the Wi-Fi button for three seconds.</p></body>`,
+          // Near misses of the phrase itself.
+          `<body><p>Press the button and hold it for three seconds, as a robot vacuum asks.</p></body>`,
+          `<body><p>Our press and holding company sold the robot plant.</p></body>`,
+          `<body><p>Hold the door and press on, human.</p></body>`,
+          // The words beside a denial of robots that only holds "robots": "notrobots", "no robotsmith".
+          `<body><p>Press and hold. Visit notrobots.example; no robotsmith works here.</p></body>`,
+          // The words, beside words that only hold "a human": after a letter, "ultra human", and before one, "a humanoid".
+          `<body><p>Press and hold the power button. The Ultra human-size speaker fills a room.</p></body>`,
+          `<body><p>Press and hold the button on a humanoid robot's back.</p></body>`,
+          // A device's help page in English and Portuguese: "no botão" is "on the button", no denial of bots.
+          `<body><p>Press and hold the power button.</p><p>Mantenha o dedo no botão por dez segundos.</p></body>`
+        ]
+      ) {
+        assert.isFalse((yield* inspect(page)).namesACheck, page)
       }
     }))
 
