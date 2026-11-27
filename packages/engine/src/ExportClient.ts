@@ -60,7 +60,15 @@ import { Headers, HttpClient, type HttpClientRequest, HttpClientResponse } from 
 // warning on the first drop a minute after the last warning, or a line on the
 // first export taken a minute after the last line that exports are sent
 // again, whichever comes first. What is still counted when the client closes,
-// as the Engine stops, is told by a last line then.
+// as the Engine stops, is told by a last line then. An export the collector
+// refuses with a status it will not change, such as 401 for credentials it
+// does not take, is told too: once when that begins, or when the status it
+// refuses with changes, naming the status and the signal and no collector or
+// header, and once when the collector takes one of the signal again, since
+// the exporter's own pause after it is logged only at `Debug`. Each is told
+// as the answer's head comes, so that an earlier answer whose body ends late
+// cannot read as the collector taking exports again, and a refusal at the
+// stop, whose body the stop does not wait for, is still told.
 
 /** How many exports of one signal, such as traces, the client sends at once. */
 export const exportsAtOnce = 2
@@ -96,6 +104,12 @@ interface Signal {
   warnedAt: number | undefined
   /** When the last line that exports are sent again was given, or none. */
   reportedAt: number | undefined
+  /**
+   * The status the collector last refused an export of the signal with, one
+   * it will not change, such as 401, which was told, when no answer since
+   * took an export of it; or none.
+   */
+  refusedWith: number | undefined
 }
 
 /** Whether {@link warningInterval} has passed since `at`, or there was no `at`. */
@@ -113,20 +127,34 @@ const waitAfter = (response: HttpClientResponse.HttpClientResponse | undefined) 
   })
 
 /**
+ * What the head of an answer says, read the same way everywhere: taken, for
+ * a 2xx; to be sent again, for a status the collector may take later
+ * (`HttpClient.isTransientResponse`); refused, for any other status, a
+ * redirect, which is not followed, among them; or no answer, for a status
+ * no `Response` can be built with, below 200 or past 599.
+ */
+const heard = (response: HttpClientResponse.HttpClientResponse): "taken" | "retried" | "refused" | "unanswered" => {
+  const { status } = response
+  if (status < 200 || status > 599) return "unanswered"
+  if (HttpClient.isTransientResponse(response)) return "retried"
+  return status < 300 ? "taken" : "refused"
+}
+
+/**
  * `response` with its body read, within {@link attemptTimeout}; or, when
  * the body does not end in time, the same answer as its head gives it, with
  * no body, so that its status and `Retry-After` still count and the
  * exporter's own read of it ends. The response keeps what it read, for the
- * exporter's read.
+ * exporter's read. One {@link heard} as no answer fails as an answer that
+ * did not come in time, whether or not its body ends.
  */
 const withBodyRead = (request: HttpClientRequest.HttpClientRequest, response: HttpClientResponse.HttpClientResponse) =>
   Effect.timeoutOption(Effect.ignore(response.arrayBuffer), attemptTimeout).pipe(
     Effect.flatMap((read) => {
-      if (Option.isSome(read)) return Effect.succeed(response)
-      // A status `Response` cannot be built with counts as an answer that did not come in time.
-      if (response.status < 200 || response.status > 599) {
-        return Effect.fail(new Cause.TimeoutError("The collector's answer did not end in time"))
+      if (heard(response) === "unanswered") {
+        return Effect.fail(new Cause.TimeoutError("The collector's answer has a status no answer can have"))
       }
+      if (Option.isSome(read)) return Effect.succeed(response)
       return Effect.succeed(
         HttpClientResponse.fromWeb(request, new Response(null, { status: response.status, headers: response.headers }))
       )
@@ -134,24 +162,30 @@ const withBodyRead = (request: HttpClientRequest.HttpClientRequest, response: Ht
   )
 
 /**
- * Sends `attempt`, an export's `request`, at most {@link attemptsPerExport}
- * times, each waiting at most {@link attemptTimeout} for the answer's head
- * and as long again for its body: the collector's answer, unless it may take
- * the export later; or none, for an export the collector did not take. A
+ * Sends `attempt`, an export's `request` of `signal`, at most
+ * {@link attemptsPerExport} times, telling, as each head comes, a refusal or
+ * the collector taking exports again ({@link tellHead}), each waiting at
+ * most {@link attemptTimeout} for the answer's head and as long again for
+ * its body: the collector's answer, unless it may take the export later; or
+ * none, for an export the collector did not take. A
  * failure the collector cannot answer later, such as a URL that does not
  * parse, is passed on. The body is read here, since the exporter reads it
  * only once this client has answered, and a body that never ends would hold
  * the export past every bound.
  */
 const sendWithRetries = <E, R>(
+  signal: Signal,
   request: HttpClientRequest.HttpClientRequest,
   attempt: Effect.Effect<HttpClientResponse.HttpClientResponse, E, R>
 ) =>
   Effect.gen(function*() {
-    const read = Effect.flatMap(Effect.timeout(attempt, attemptTimeout), (response) => withBodyRead(request, response))
+    const read = Effect.timeout(attempt, attemptTimeout).pipe(
+      Effect.tap((response) => tellHead(signal, response)),
+      Effect.flatMap((response) => withBodyRead(request, response))
+    )
     for (let sent = 1;; sent++) {
       const outcome = yield* Effect.result(read)
-      if (Result.isSuccess(outcome) && !HttpClient.isTransientResponse(outcome.success)) {
+      if (Result.isSuccess(outcome) && heard(outcome.success) !== "retried") {
         return Option.some(outcome.success)
       }
       if (Result.isFailure(outcome) && !Cause.isTimeoutError(outcome.failure)) {
@@ -210,6 +244,52 @@ const countTaken = (signal: Signal) =>
     )
   })
 
+/**
+ * Tells that the collector refuses the exports of `signal` with `status`,
+ * one it will not change, such as 401 when it takes no credentials the
+ * Engine sends: once, and again only when the status changes, as when a
+ * token renewed for the wrong tenant meets a 403. The exporter then sends
+ * nothing for a minute, and Effect logs that only at `Debug`. It names the
+ * status and the signal, and no collector or header. The state changes
+ * before the warning, with no yield between, so that two refusals cannot
+ * both tell it.
+ */
+const tellRefused = (signal: Signal, status: number) =>
+  Effect.suspend(() => {
+    if (signal.refusedWith === status) return Effect.void
+    signal.refusedWith = status
+    return Effect.logWarning(
+      `The collector refuses exports of ${signal.name} with ${status}, which sending again does not change: `
+        + `exports of ${signal.name} then stop for a minute, and what is recorded meanwhile is dropped`
+    )
+  })
+
+/** Tells, once after a refusal was told, that the collector takes the exports of `signal` again. */
+const tellTakenAgain = (signal: Signal) =>
+  Effect.suspend(() => {
+    const status = signal.refusedWith
+    if (status === undefined) return Effect.void
+    signal.refusedWith = undefined
+    return Effect.logWarning(`The collector takes exports of ${signal.name} again, after refusing them with ${status}`)
+  })
+
+/**
+ * Tells what the head of an answer to an export of `signal` says, as
+ * {@link heard} reads it: that the collector takes exports of it again, or
+ * that it refuses them. An answer to be sent again, or no answer, tells
+ * neither.
+ */
+const tellHead = (signal: Signal, response: HttpClientResponse.HttpClientResponse) => {
+  switch (heard(response)) {
+    case "taken":
+      return tellTakenAgain(signal)
+    case "refused":
+      return tellRefused(signal, response.status)
+    default:
+      return Effect.void
+  }
+}
+
 /** Tells, as the client closes, the drops of `signal` counted since the last line that exports are sent again. */
 const reportLeft = (signal: Signal) =>
   signal.dropped === 0
@@ -248,7 +328,8 @@ const boundedWith = <E, R>(
       dropped: 0,
       told: false,
       warnedAt: undefined,
-      reportedAt: undefined
+      reportedAt: undefined,
+      refusedWith: undefined
     }
     signals.set(key, made)
     return made
@@ -257,7 +338,7 @@ const boundedWith = <E, R>(
     Effect.gen(function*() {
       const signal = signalOf(request)
       // An export cut off while it is sent, as the exporters stop, is dropped: counted here, once.
-      const sending = sendWithRetries(request, attempt).pipe(
+      const sending = sendWithRetries(signal, request, attempt).pipe(
         Effect.onInterrupt(() =>
           Effect.sync(() => {
             signal.dropped += 1
@@ -267,7 +348,7 @@ const boundedWith = <E, R>(
       const sent = yield* Semaphore.withPermitsIfAvailable(signal.sending, 1)(sending)
       const answer = Option.flatten(sent)
       if (Option.isSome(answer)) {
-        if (answer.value.status >= 200 && answer.value.status < 300) yield* countTaken(signal)
+        if (heard(answer.value) === "taken") yield* countTaken(signal)
         return answer.value
       }
       yield* countDrop(signal, Option.isNone(sent) ? "busy" : "not taken")

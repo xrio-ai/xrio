@@ -441,8 +441,10 @@ export interface TelemetryOptions {
 /**
  * The HTTP client the exporters of one Layer send with: the platform's
  * `fetch`, set to follow no redirect, so that what is sent, and the headers
- * sent with it, reach only the collector the user named; and bounded
- * (`ExportClient`), so that a collector that does not take the exports, or
+ * sent with it, reach only the collector the user named, and to give a
+ * redirect back as the answer it is, which the client tells as a refusal
+ * (`redirect: "manual"`, not `"error"`, which would hide its status); and
+ * bounded (`ExportClient`), so that a collector that does not take the exports, or
  * does not answer, holds at most a few batches of each signal, for a
  * bounded time. Made for each Layer, since one Layer is built once for a
  * memo map, and every build that shares the map shares it, so that two
@@ -451,7 +453,7 @@ export interface TelemetryOptions {
 const exportClient = () =>
   Layer.effect(HttpClient.HttpClient, Effect.flatMap(HttpClient.HttpClient, ExportClient.bounded)).pipe(
     Layer.provide(FetchHttpClient.layer),
-    Layer.provide(Layer.succeed(FetchHttpClient.RequestInit, { redirect: "error" }))
+    Layer.provide(Layer.succeed(FetchHttpClient.RequestInit, { redirect: "manual" }))
   )
 
 /**
@@ -462,8 +464,8 @@ const exportClient = () =>
  * `/v1/logs`, each request with `headers`. The logs are those that pass the
  * minimum log level. Closing the Layer sends what is left, the metrics' last
  * values included, for at most a few seconds for each. No redirect is
- * followed, so the host a collector's redirect names gets nothing; the
- * export is sent four times, as after any failure to connect, then dropped.
+ * followed, so the host a collector's redirect names gets nothing; a
+ * redirect is an answer the collector will not change, as below.
  * While a collector does not take the exports, or takes them slowly, the
  * Engine holds at most two of each signal at once, each for a bounded time,
  * and what it records past that is dropped, the last export at the close
@@ -472,10 +474,13 @@ const exportClient = () =>
  * began, each followed by one line when its exports are sent again; for
  * drops no warning told, a line when its exports are sent again, at most one
  * a minute; and a last line at the stop (`ExportClient`). An answer the
- * collector will not change, such as a 401 or a 501, is passed on, and the
- * exporter then starts no new export for a minute, dropping what it holds
+ * collector will not change, such as a 401, a 501 or a redirect, is passed
+ * on, and the exporter then starts no new export for a minute, dropping what it holds
  * then and what is recorded meanwhile; those drops are the exporter's:
- * Effect logs the pause, once, at `Debug`, and none of the drops.
+ * Effect logs the pause, once, at `Debug`, and none of the drops, so the
+ * client tells the refusal as a warning, naming the status and the signal
+ * and no collector or header: once when it begins or its status changes,
+ * and once when the collector takes an export of the signal again.
  *
  * Every text it sends, whatever made it, a browser's error or a defect
  * included, names each URL it finds in it without its user name and

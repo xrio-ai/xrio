@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
-import { Duration, Effect, Exit, Fiber, Layer, Logger, Schema, Scope } from "effect"
+import { Duration, Effect, Exit, Fiber, Layer, Logger, Redacted, Schema, Scope } from "effect"
 import { TestClock } from "effect/testing"
 import { createServer, type ServerResponse } from "node:http"
 import type { Socket } from "node:net"
@@ -8,10 +8,14 @@ import * as ExportClient from "../src/ExportClient.ts"
 import * as Telemetry from "../src/Telemetry.ts"
 import { listen } from "./Servers.ts"
 
-/** One request a stand-in collector received: its path, its body, and the status it answered, if any. */
+/**
+ * One request a stand-in collector received: its path, its body, its
+ * `Authorization` header, if any, and the status it answered, if any.
+ */
 interface Received {
   readonly path: string
   readonly body: string
+  readonly authorization: string | undefined
   status: number | undefined
 }
 
@@ -48,7 +52,12 @@ const standIn = (answer: () => Answer) =>
       })
       req.on("end", () => {
         const given = answer()
-        const request: Received = { path: req.url ?? "", body, status: undefined }
+        const request: Received = {
+          path: req.url ?? "",
+          body,
+          authorization: req.headers.authorization,
+          status: undefined
+        }
         received.push(request)
         if (given === "none") {
           unanswered.push(res)
@@ -121,15 +130,22 @@ const clockMovingForClose = () => {
   }
 }
 
-/** A logger that keeps the message of each warning or worse it is given. */
+/**
+ * A logger that keeps the message of each warning or worse it is given, and
+ * as `lines` each such line whole, as a logger writes it, its annotations
+ * and spans included.
+ */
 const warningsKept = () => {
   const warnings: Array<string> = []
-  const logger = Logger.make<unknown, void>(({ logLevel, message }) => {
+  const lines: Array<string> = []
+  const logger = Logger.make<unknown, void>((options) => {
+    const { logLevel, message } = options
     if (logLevel === "Warn" || logLevel === "Error" || logLevel === "Fatal") {
       warnings.push((Array.isArray(message) ? message : [message]).map(String).join(" "))
+      lines.push(Logger.formatLogFmt.log(options))
     }
   })
-  return { warnings, layer: Logger.layer([logger]) }
+  return { warnings, lines, layer: Logger.layer([logger]) }
 }
 
 /** The `warnings` about exports of traces. */
@@ -145,29 +161,38 @@ const notTaken = "The collector did not take an export of traces, which is dropp
 const stopsWith = (dropped: number) =>
   `Exports of traces dropped since the last report, as the telemetry stops: ${dropped}`
 
+const refused = (status: number) =>
+  `The collector refuses exports of traces with ${status}, which sending again does not change: exports of traces `
+  + "then stop for a minute, and what is recorded meanwhile is dropped"
+
+const takenAgainAfter = (status: number) =>
+  `The collector takes exports of traces again, after refusing them with ${status}`
+
 const sentAgain = (dropped: number) =>
   `Exports of traces are sent again: exports of it dropped since the last report: ${dropped}`
 
 /**
  * Runs `body`, given a view of the warnings about exports of traces kept so
- * far, inside the telemetry's Layer for `collector`, and moves the test's
- * clock as the Layer closes, however `body` ends. Gives those warnings,
- * and as `all` every warning kept.
+ * far, inside the telemetry's Layer for `collector`, with `options` beside
+ * it, and moves the test's clock as the Layer closes, however `body` ends.
+ * Gives those warnings, as `all` every warning kept, and as `lines` each
+ * warning's line whole.
  */
 const withTelemetry = (
   collector: { readonly endpoint: Telemetry.CollectorUrl },
-  body: (told: () => ReadonlyArray<string>) => Effect.Effect<void>
+  body: (told: () => ReadonlyArray<string>) => Effect.Effect<void>,
+  options: Omit<Telemetry.TelemetryOptions, "collector"> = {}
 ) =>
   Effect.gen(function*() {
     const kept = warningsKept()
     const clock = clockMovingForClose()
     yield* body(() => aboutTraces(kept.warnings)).pipe(
       Effect.ensuring(clock.start),
-      Effect.provide(Telemetry.layer({ collector: collector.endpoint })),
+      Effect.provide(Telemetry.layer({ ...options, collector: collector.endpoint })),
       Effect.ensuring(clock.stop),
       Effect.provide(kept.layer)
     )
-    return { warnings: aboutTraces(kept.warnings), all: kept.warnings }
+    return { warnings: aboutTraces(kept.warnings), all: kept.warnings, lines: kept.lines }
   })
 
 /**
@@ -361,8 +386,136 @@ describe("ExportClient", () => {
                 yield* realWait(300)
               })
           )
-          assert.deepStrictEqual(warnings, [], `stall: ${stall}`)
+          // The refusal is told once, though two exports met it.
+          assert.deepStrictEqual(warnings, [refused(401)], `stall: ${stall}`)
         }
+      }).pipe(Effect.scoped),
+    30_000
+  )
+
+  it.effect(
+    "tells, once, that the collector refuses the credentials it is sent, again when the status changes, and once that it takes exports again",
+    () =>
+      Effect.gen(function*() {
+        let status = 401
+        const collector = yield* standIn(() => ({ status }))
+        const headers = Redacted.make(Telemetry.CollectorHeaders.make({ Authorization: "Bearer TOKENSECRET5521" }))
+        const { lines, warnings } = yield* withTelemetry(
+          collector,
+          (told) =>
+            Effect.gen(function*() {
+              // Two batches meet the 401 a minute apart, as the exporter's pause after the first lets the second
+              // through: one warning.
+              yield* spanBatches(1)
+              yield* until(() => tracesSent(collector.received) >= 1)
+              yield* realWait(300)
+              yield* TestClock.adjust("61 seconds")
+              yield* spanBatches(1)
+              yield* until(() => tracesSent(collector.received) >= 2, 3_000)
+              yield* realWait(300)
+              assert.deepStrictEqual(told(), [refused(401)])
+              // A token renewed for the wrong tenant meets a 403: told, since the status changed.
+              status = 403
+              yield* TestClock.adjust("61 seconds")
+              yield* spanBatches(1)
+              yield* until(() => tracesSent(collector.received) >= 3, 3_000)
+              yield* realWait(300)
+              assert.deepStrictEqual(told(), [refused(401), refused(403)])
+              // The credentials renewed, the next export is taken, and that is told once.
+              status = 200
+              yield* TestClock.adjust("61 seconds")
+              yield* spanBatches(2)
+              yield* until(() => spansTaken(collector.received) >= 2_000, 3_000)
+              yield* realWait(300)
+            }),
+          { headers }
+        )
+        assert.deepStrictEqual(warnings, [refused(401), refused(403), takenAgainAfter(403)])
+        // The collector got the credentials, and no warning's line, its annotations included, names them or it.
+        assert.strictEqual(collector.received[0]?.authorization, "Bearer TOKENSECRET5521")
+        assert.isNotEmpty(lines)
+        for (const line of lines) {
+          for (const named of ["Authorization", "authorization", "TOKENSECRET5521", "127.0.0.1"]) {
+            assert.notInclude(line, named)
+          }
+        }
+      }).pipe(Effect.scoped),
+    30_000
+  )
+
+  it.effect(
+    "tells a redirect as a refusal, with its status, and sends nothing to where it points",
+    () =>
+      Effect.gen(function*() {
+        const elsewhere = yield* standIn(() => ({ status: 200 }))
+        const collector = yield* standIn(() => ({
+          status: 307,
+          headers: { location: `${elsewhere.endpoint}/v1/traces` }
+        }))
+        const { warnings } = yield* withTelemetry(collector, () =>
+          Effect.gen(function*() {
+            yield* spanBatches(1)
+            yield* until(() => tracesSent(collector.received) >= 1, 3_000)
+            yield* realWait(300)
+          }))
+        assert.strictEqual(tracesSent(collector.received), 1)
+        assert.deepStrictEqual(warnings, [refused(307)])
+        assert.deepStrictEqual(elsewhere.received, [])
+      }).pipe(Effect.scoped),
+    30_000
+  )
+
+  it.effect("counts a status past 599 as no answer, though its body ends", () =>
+    Effect.gen(function*() {
+      const collector = yield* standIn(() => ({ status: 600 }))
+      const { warnings } = yield* withTelemetry(
+        collector,
+        () => throughRefusals(collector.received, ExportClient.attemptsPerExport)
+      )
+      // Sent as often as an answer that did not come, then dropped, which is told.
+      assert.strictEqual(tracesSent(collector.received), ExportClient.attemptsPerExport)
+      assert.strictEqual(warnings[0], notTaken)
+      assert.notInclude(warnings.join("\n"), "600")
+    }).pipe(Effect.scoped), 30_000)
+
+  it.effect(
+    "tells no recovery when an answer taken before a refusal ends its body after it",
+    () =>
+      Effect.gen(function*() {
+        let answers = 0
+        // The first export is taken, its body never ending; the second is refused.
+        const collector = yield* standIn(() => answers++ === 0 ? { status: 200, stall: true } : { status: 401 })
+        const { warnings } = yield* withTelemetry(
+          collector,
+          (told) =>
+            Effect.gen(function*() {
+              yield* spanBatches(1)
+              yield* until(() => tracesSent(collector.received) >= 1, 3_000)
+              yield* realWait(300)
+              yield* spanBatches(1)
+              yield* until(() => tracesSent(collector.received) >= 2, 3_000)
+              yield* realWait(300)
+              assert.deepStrictEqual(told(), [refused(401)])
+              // The first answer's body has its 10 s and is taken as its head said: no export was taken since the 401.
+              yield* TestClock.adjust(ExportClient.attemptTimeout)
+              yield* realWait(300)
+            })
+        )
+        assert.deepStrictEqual(warnings, [refused(401)])
+      }).pipe(Effect.scoped),
+    30_000
+  )
+
+  it.effect(
+    "tells a refusal the last export meets at the stop, whose body the stop does not wait for",
+    () =>
+      Effect.gen(function*() {
+        const collector = yield* standIn(() => ({ status: 401, stall: true }))
+        // Fewer spans than a batch, so the exporter sends them only as the telemetry stops.
+        const { warnings } = yield* withTelemetry(collector, () => Effect.void.pipe(Effect.withSpan("last")))
+        assert.strictEqual(tracesSent(collector.received), 1)
+        // The stop cut off the export while its body was read: the refusal, and then that drop.
+        assert.deepStrictEqual(warnings, [refused(401), stopsWith(1)])
       }).pipe(Effect.scoped),
     30_000
   )
