@@ -530,6 +530,11 @@ layer(NodeServices.layer, { excludeTestServices: true })("Input", (it) => {
             "ElementUnavailable: No element matches #absent in the frame #frame"
           ],
           [{ selector: "#inner", frame: "#absent" }, "ElementUnavailable: No frame matches #absent"],
+          // A caller's frame selector that names a URL, which the message holds without its secrets.
+          [
+            { selector: "#inner", frame: "iframe[src='https://reader:pw@x.test/p?token=QUERY8812']" },
+            "ElementUnavailable: No frame matches iframe[src='https://x.test/p [cut: what may hold a URL's secrets left out]"
+          ],
           [{ selector: "#inner", frame: "#button" }, "ElementUnavailable: The element #button is no frame"],
           [
             { selector: "#inner", frame: "#other" },

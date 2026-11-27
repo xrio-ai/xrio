@@ -15,6 +15,13 @@ export const cutAt = (text: string, maxLength: number): { readonly kept: string;
   return { kept: text.slice(0, end), left: text.length - end }
 }
 
+/**
+ * What a text ends with, or is sent as, where what may hold a URL's secrets,
+ * its query, fragment or user info, was left out of it, so that a reader
+ * knows it is not whole.
+ */
+export const urlSecretsLeftOut = "[cut: what may hold a URL's secrets left out]"
+
 /** What a cut text's reader is told of the `left` characters left out of it. */
 export const leftOut = (left: number): string =>
   `[cut: ${left.toLocaleString("en-US")} more ${left === 1 ? "character" : "characters"} left out]`

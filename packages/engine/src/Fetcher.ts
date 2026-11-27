@@ -33,6 +33,7 @@ import {
 } from "@xrio/contract"
 import {
   BrowserContext,
+  CallerText,
   CdpConnectionClosed,
   type CdpError,
   CdpTargetGone,
@@ -2365,8 +2366,13 @@ const actionsUnreached = (url: string, actions: Action.Prepared, index: number, 
     })
   )
 
-/** The message of a request whose selector the browser cannot read: the caller's mistake, `InvalidRequest`. */
-const selectorRefused = (error: Page.InvalidSelector) => `The browser cannot read the selector ${error.selector}`
+/**
+ * The message of a request whose selector the browser cannot read: the
+ * caller's mistake, `InvalidRequest`. The selector, as given, can name a URL,
+ * which a message must not hold with its query or user info.
+ */
+const selectorRefused = (error: Page.InvalidSelector) =>
+  `The browser cannot read the selector ${CallerText.withoutSecrets(error.selector)}`
 
 /**
  * The message of the `InvalidRequest` for a page that nests deeper, or makes

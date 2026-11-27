@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 export * from "./Batch.ts"
 export * from "./Common.ts"
+export { urlSecretsLeftOut } from "./Cut.ts"
 export * from "./Errors.ts"
 export * from "./Fetch.ts"
 export * from "./FetchData.ts"

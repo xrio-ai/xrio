@@ -549,6 +549,24 @@ describe("Connection", () => {
       ])
     }))
 
+  it.effect("tells of a malformed message by its length, quoting none of it", () => {
+    const logged: Array<string> = []
+    return Effect.gen(function*() {
+      const browser = yield* makeFakeBrowser()
+      const connection = yield* Connection.make(browser.transport)
+      // The connection reads messages one at a time, so once the answer after it is read, the warning is logged.
+      const fiber = yield* Effect.forkChild(connection.send("Browser.getVersion"))
+      const sent = yield* browser.nextSent
+      yield* browser.replyRaw("not json, https://reader:PASSWORDSECRET6161@shop.example/p")
+      yield* browser.reply({ id: sent.id, result: { product: "Chrome" } })
+      yield* Fiber.join(fiber)
+      const warning = logged.find((line) => line.includes("Ignored a malformed message")) ?? ""
+      assert.include(warning, "\"length\":58")
+      assert.notInclude(warning, "PASSWORDSECRET6161")
+      assert.notInclude(warning, "reader")
+    }).pipe(Effect.provide(Logger.layer([Logger.map(Logger.formatJson, (line) => void logged.push(line))])))
+  })
+
   it.effect("ignores malformed messages and keeps working", () =>
     Effect.gen(function*() {
       const browser = yield* makeFakeBrowser()

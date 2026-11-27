@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Duration, Effect, Exit, Fiber, Option, Predicate, Random, Ref, Schema, Scope } from "effect"
 import { randomBytes } from "node:crypto"
+import { withoutSecrets as callerText } from "./CallerText.ts"
 import type { SendOptions } from "./Connection.ts"
 import type { CdpError } from "./Errors.ts"
 import type { DOM, Input, Page as PageDomain } from "./generated/protocol.ts"
@@ -55,11 +56,14 @@ export class InputStuck extends Schema.TaggedError<InputStuck>()("InputStuck", {
 
 /**
  * The element as a message names it, such as `#buy` or `#buy in the frame
- * #shop, then #cart` for a frame within a frame.
+ * #shop, then #cart` for a frame within a frame, each selector as
+ * `CallerText.withoutSecrets` gives it, as a caller's text a message holds
+ * always is, since it can name a URL.
  */
 export const describe = (element: ElementSelector): string => {
-  const frames = framesOf(element)
-  return frames.length === 0 ? element.selector : `${element.selector} in the frame ${frames.join(", then ")}`
+  const frames = framesOf(element).map(callerText)
+  const selector = callerText(element.selector)
+  return frames.length === 0 ? selector : `${selector} in the frame ${frames.join(", then ")}`
 }
 
 /**
@@ -85,16 +89,17 @@ export const checkSelectors = Effect.fn("Input.checkSelectors")(
  */
 const frameDocument = Effect.fn("Input.frameDocument")(function*(page: Page.Page, root: DOM.NodeId, frame: string) {
   const owner = yield* Page.querySelector(page, root, frame, untilHandled)
-  if (owner === 0) return yield* new ElementUnavailable({ message: `No frame matches ${frame}` })
+  if (owner === 0) return yield* new ElementUnavailable({ message: `No frame matches ${callerText(frame)}` })
   const { node } = yield* page.send("DOM.describeNode", { nodeId: owner }, untilHandled)
   // The local name, lowercase in an HTML document and an XHTML one alike, where the node's name is uppercase in HTML alone.
   if (node.localName !== "iframe" && node.localName !== "frame") {
-    return yield* new ElementUnavailable({ message: `The element ${frame} is no frame` })
+    return yield* new ElementUnavailable({ message: `The element ${callerText(frame)} is no frame` })
   }
   if (node.contentDocument === undefined) {
     return yield* new ElementUnavailable({
-      message:
-        `The frame ${frame} runs in a process of its own, as a frame of another site or a sandboxed one does, which input does not reach`
+      message: `The frame ${
+        callerText(frame)
+      } runs in a process of its own, as a frame of another site or a sandboxed one does, which input does not reach`
     })
   }
   const { nodeIds: [nodeId] } = yield* page.send("DOM.pushNodesByBackendIdsToFrontend", {
@@ -102,7 +107,7 @@ const frameDocument = Effect.fn("Input.frameDocument")(function*(page: Page.Page
   }, untilHandled)
   // The browser names a node it cannot reach with 0.
   if (nodeId === undefined || nodeId === 0) {
-    return yield* new ElementUnavailable({ message: `The frame ${frame} holds no document` })
+    return yield* new ElementUnavailable({ message: `The frame ${callerText(frame)} holds no document` })
   }
   return { owner, document: nodeId }
 })

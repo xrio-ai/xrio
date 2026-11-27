@@ -741,3 +741,42 @@ describe("Telemetry's credentials for a collector", () => {
       for (const sent of collector.received) assert.notProperty(sent.headers, "x-foreign")
     }).pipe(Effect.scoped, isolated))
 })
+
+/** An error whose message names what it was given, as one from the browser's protocol can. */
+class StandInError extends Schema.TaggedError<StandInError>()("StandInError", { message: Schema.String }) {}
+
+describe("Telemetry's export of URLs", () => {
+  it.live("sends no URL's query, fragment, user name or password, whatever error, defect or log names it", () =>
+    Effect.gen(function*() {
+      const collector = yield* makeCollector()
+      const endpoint = Schema.decodeUnknownSync(Telemetry.CollectorUrl)(collector.endpoint)
+      const named = "https://reader:PASSWORDSECRET2207@shop.example.com/rivers?token=QUERYSECRET4821#FRAGMENTSECRET6630"
+      yield* inside(
+        Telemetry.layer({ collector: endpoint }),
+        Effect.gen(function*() {
+          yield* Effect.logWarning(`The page at ${named} went away`).pipe(Effect.annotateLogs({ page: named }))
+          yield* Effect.exit(
+            Effect.fail(new StandInError({ message: `Cannot navigate to ${named}.` })).pipe(
+              Effect.withSpan("Telemetry.failed")
+            )
+          )
+          yield* Effect.exit(Effect.die(new Error(`Lost ${named}`)).pipe(Effect.withSpan("Telemetry.died")))
+        })
+      )
+      const traces = exportedAt(collector.received, "/v1/traces")
+      const logs = exportedAt(collector.received, "/v1/logs")
+      // Each field that held the URL was sent, and cleaned: the failed spans' statuses, their
+      // exceptions' messages and stacks, and the log's body and annotation.
+      const navigating = "Cannot navigate to https://shop.example.com/rivers"
+      assert.include(traces, `"status":{"code":2,"message":"${navigating}"}`)
+      assert.include(traces, `"status":{"code":2,"message":"Lost https://shop.example.com/rivers"}`)
+      assert.include(traces, `{"key":"exception.message","value":{"stringValue":"${navigating}"}}`)
+      assert.include(traces, `{"key":"exception.stacktrace","value":{"stringValue":"StandInError: ${navigating}`)
+      assert.include(logs, `"body":{"stringValue":"The page at https://shop.example.com/rivers"}`)
+      assert.include(logs, `{"key":"page","value":{"stringValue":"https://shop.example.com/rivers"}}`)
+      const everything = collector.received.map((sent) => sent.body).join("\n")
+      for (const secret of ["QUERYSECRET4821", "FRAGMENTSECRET6630", "PASSWORDSECRET2207", "reader:", "?token"]) {
+        assert.notInclude(everything, secret)
+      }
+    }).pipe(Effect.scoped, isolated))
+})

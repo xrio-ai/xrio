@@ -9,6 +9,7 @@ import {
   toErrorBody,
   type XrioError
 } from "@xrio/contract"
+import { CallerText } from "@xrio/driver"
 import { Effect, FileSystem, Schema, Stdio, Stream } from "effect"
 import { Exit, exitCodes } from "./ExitCode.ts"
 
@@ -203,6 +204,9 @@ export const writeScreenshotOf = Effect.fn("Output.writeScreenshotOf")(
   function*(path: string, data: FetchData, whyNone: string) {
     if (data.screenshot === undefined) return yield* sayNoScreenshot(path, whyNone)
     const fileSystem = yield* FileSystem.FileSystem
-    return yield* fileSystem.writeFile(path, Buffer.from(data.screenshot.data, "base64"))
+    return yield* fileSystem.writeFile(path, Buffer.from(data.screenshot.data, "base64")).pipe(
+      // The path can name a URL, and the file system's error repeats it; this function's span records it.
+      Effect.mapError((error) => CallerText.withoutPathSecrets(error, path))
+    )
   }
 )

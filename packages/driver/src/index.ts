@@ -2,6 +2,7 @@
 export * as Browser from "./Browser.ts"
 export * as BrowserContext from "./BrowserContext.ts"
 export * as BrowserMemory from "./BrowserMemory.ts"
+export * as CallerText from "./CallerText.ts"
 export * as Connection from "./Connection.ts"
 export * from "./Errors.ts"
 export * as Framing from "./Framing.ts"

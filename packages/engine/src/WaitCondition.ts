@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import type { Content } from "@xrio/content"
 import type { WaitCondition } from "@xrio/contract"
-import { type CdpError, Page } from "@xrio/driver"
+import { CallerText, type CdpError, Page } from "@xrio/driver"
 import { Duration, Effect, Option } from "effect"
 import * as HeldRead from "./HeldRead.ts"
 import * as Monotonic from "./Monotonic.ts"
@@ -35,10 +35,13 @@ export interface Watched {
 
 const describe = (condition: WaitCondition): string => {
   switch (condition.type) {
+    // A selector or a text, as the request gives it, can name a URL, which a message must not hold with its
+    // query, fragment or user info, so it is cut as a caller's text is, before it is written; a text, which is
+    // no selector, from any `#`.
     case "selector":
-      return `the element ${condition.selector}${condition.visible ? " to be visible" : ""}`
+      return `the element ${CallerText.withoutSecrets(condition.selector)}${condition.visible ? " to be visible" : ""}`
     case "text":
-      return `the text ${JSON.stringify(condition.text)}`
+      return `the text ${JSON.stringify(CallerText.withoutPlainTextSecrets(condition.text))}`
     case "networkQuiet":
       return "the network to go quiet"
     case "time":

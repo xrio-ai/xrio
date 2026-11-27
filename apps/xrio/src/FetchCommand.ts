@@ -14,6 +14,7 @@ import {
   type WaitCondition,
   XrioError
 } from "@xrio/contract"
+import { CallerText } from "@xrio/driver"
 import { Engine, Fetcher, Guard, SessionPool } from "@xrio/engine"
 import { Effect, Option, Schema } from "effect"
 import { Argument, Command, Flag } from "effect/cli"
@@ -277,7 +278,10 @@ const run = Effect.fn("xrio.fetch")(function*(input: FetchInput, reads: Reads, r
   }
   const actions = yield* Effect.forEach(input.action, (action) =>
     Schema.decodeUnknownEffect(ActionJson)(action).pipe(
-      Effect.catch(() => refuse(new InvalidRequest({ message: `--action ${action} is not JSON` })))
+      // The text, as given, can name a URL, which a message must not hold with its query or user info.
+      Effect.catch(() =>
+        refuse(new InvalidRequest({ message: `--action ${CallerText.withoutPlainTextSecrets(action)} is not JSON` }))
+      )
     ))
   // What every page takes, whether one URL is given or several.
   const pageOptions = {

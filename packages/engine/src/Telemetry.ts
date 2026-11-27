@@ -6,6 +6,7 @@ import { Otlp } from "effect/observability"
 import { randomUUID } from "node:crypto"
 import * as Site from "./Site.ts"
 import * as Stopwatch from "./Stopwatch.ts"
+import * as TelemetryExport from "./TelemetryExport.ts"
 
 // The Engine's metrics. Recording or reading one is a step too small for a
 // span of its own, so the functions here that do are not traced. None is
@@ -457,6 +458,13 @@ const exportClient = FetchHttpClient.layer.pipe(
  * exporter retries it, as it does any failure to connect, then, as after a
  * refusal, sends nothing for a minute.
  *
+ * Every text it sends, whatever made it, a browser's error or a defect
+ * included, names each URL it finds in it without its user name and
+ * password, its query and its fragment; and an attribute whose key names a
+ * URL's query or fragment alone is sent as a mark, and one that names a URL,
+ * a target or a path cut as a request's target is (`TelemetryExport` says
+ * which URLs it finds, and which it cannot).
+ *
  * Each Layer built names itself to the collector as service `xrio` with an
  * instance id of its own, a random UUID, since the metrics count from 0 in
  * each process, and without it one `xrio` command's counts would replace
@@ -585,13 +593,16 @@ const built = ({ collector, headers, metricSites }: CheckedOptions): Layer.Layer
   const metrics = Layer.sync(Metric.MetricRegistry, () => boundedRegistry(metricSites))
   if (collector === undefined) return metrics
   const exporters = Layer.unwrap(Effect.sync(() =>
-    Otlp.layerJson({
+    Otlp.layer({
       // The exporters join each signal's path to this text, and `fetch` parses only the result, so it is
       // given as the URL parser writes it: `https://x.test/otlp\` as given would send to `/otlp//v1/traces`.
       baseUrl: new URL(collector).href,
       resource: { serviceName: "xrio", attributes: { "service.instance.id": randomUUID() } },
       ...(headers === undefined ? {} : { headers })
     })
-  )).pipe(Layer.provide([exportClient, ConfigProvider.layer(ConfigProvider.fromUnknown({}))]))
+  )).pipe(
+    // Every string it sends is cleaned of a URL's secrets as it leaves (`TelemetryExport`).
+    Layer.provide([TelemetryExport.serialization, exportClient, ConfigProvider.layer(ConfigProvider.fromUnknown({}))])
+  )
   return Layer.provideMerge(exporters, metrics)
 }

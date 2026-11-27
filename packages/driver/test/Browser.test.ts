@@ -338,6 +338,22 @@ layer(NodeServices.layer, { excludeTestServices: true })("launch", (it) => {
       assert.include(error.message, options.executablePath)
     }))
 
+  it.effect("names an executable that names a URL without the URL's secrets, in its message and its cause", () =>
+    Effect.gen(function*() {
+      const executablePath = "/nonexistent/https://reader:PASSWORD7740@x.test/chrome?token=QUERY8812"
+      const error = yield* Effect.flip(Browser.launch({ ...options, executablePath }))
+      assert.strictEqual(error._tag, "BrowserLaunchError")
+      for (const text of [error.message, String(error.cause)]) {
+        assert.notInclude(text, "QUERY8812")
+        assert.notInclude(text, "PASSWORD7740")
+      }
+      // A path is no selector, so a fragment goes from any `#`, with no `:` or `/` before it.
+      const bare = yield* Effect.flip(
+        Browser.launch({ ...options, executablePath: "chrome#access_token=FRAGMENT5521" })
+      )
+      for (const text of [bare.message, String(bare.cause)]) assert.notInclude(text, "FRAGMENT5521")
+    }))
+
   it.effect("reports what a browser that exits at startup printed", () =>
     Effect.gen(function*() {
       const executablePath = yield* browserScript("echo 'No usable sandbox!' >&2\nexit 1")

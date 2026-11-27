@@ -209,11 +209,19 @@ const connect = (authorization?: string) =>
     return { ...yield* connectThrough(onConnect, authorization), logged }
   })
 
-/** What `onConnect`, the listener `answerConnect` gives, answers a `CONNECT` with `authorization` as its header. */
-const connectThrough = (onConnect: (request: IncomingMessage, socket: Duplex) => void, authorization?: string) =>
+/**
+ * What `onConnect`, the listener `answerConnect` gives, answers a `CONNECT`
+ * with `authorization` as its header, to `target` when one is given.
+ */
+const connectThrough = (
+  onConnect: (request: IncomingMessage, socket: Duplex) => void,
+  authorization?: string,
+  target?: string
+) =>
   Effect.gen(function*() {
     const request = new IncomingMessage(new Socket())
     request.headers = authorization === undefined ? {} : { authorization }
+    if (target !== undefined) request.url = target
     // As the socket of a client that keeps its own side open: what the Engine writes is kept, and nothing is
     // read from it, so it ends only if the Engine destroys it.
     const chunks: Array<Buffer> = []
@@ -270,6 +278,37 @@ describe("Server.answerConnect", () => {
       assert.notStrictEqual(ids[0], ids[1])
       assert.isTrue(served.destroyed)
       assert.notInclude(JSON.stringify([refused, wrong, served]), key)
+    }))
+
+  it.effect("logs a CONNECT's target without its query, fragment, user name or password", () =>
+    Effect.gen(function*() {
+      const logged: Array<string> = []
+      const onConnect = yield* Server.answerConnect(Redacted.make(key)).pipe(
+        Effect.provide(Logger.layer([Logger.map(Logger.formatJson, (line) => void logged.push(line))]))
+      )
+      const targets = [
+        ["/page?token=TARGETSECRET2290#part", "/page"],
+        // An `@` in a query or a fragment, which ends no user info.
+        ["/page?email=alice@example.com&token=TARGETSECRET2290", "/page"],
+        ["/page#to=alice@example.com&token=TARGETSECRET2290", "/page"],
+        ["/page#FRAGMENTSECRET4418", "/page"],
+        // A scheme-relative target, and one Node takes with a single slash, each holding user info: all up to
+        // the last `@` goes.
+        ["//reader:PASSWORDSECRET6161@shop.example/p?token=TARGETSECRET2290", "shop.example/p"],
+        ["https:/reader:PASSWORDSECRET6161@shop.example/p", "shop.example/p"],
+        // A CONNECT's own form, an authority, with a user name and password, or a user name alone.
+        ["reader:PASSWORDSECRET6161@shop.example:443", "shop.example:443"],
+        ["reader@shop.example:443", "shop.example:443"]
+      ] as const
+      for (const [target, kept] of targets) {
+        logged.length = 0
+        yield* connectThrough(onConnect, undefined, target)
+        const line = logged.find((entry) => entry.includes("Sent HTTP response")) ?? ""
+        assert.include(line, `"http.url":"${kept} [cut: what may hold a URL's secrets left out]"`, target)
+        for (const secret of ["TARGETSECRET2290", "FRAGMENTSECRET4418", "PASSWORDSECRET6161", "reader"]) {
+          assert.notInclude(line, secret)
+        }
+      }
     }))
 
   it.effect("lets a socket that fails, as when its client resets the connection, go without an error thrown", () =>

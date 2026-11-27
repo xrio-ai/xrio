@@ -398,6 +398,23 @@ describe("Action", () => {
       }
     }).pipe(Effect.scoped, Effect.provide(Content.layer)))
 
+  it.live("describes an action by its selector without a URL's query or user info, which a message must not hold", () =>
+    Effect.gen(function*() {
+      const page = yield* clickedPage("commits")
+      const selector = "a[href='https://reader:PASSWORD7740@shop.example/p?token=QUERY8812']"
+      const actions = yield* prepared(page, [{ type: "click", selector }])
+      const [description] = actions.descriptions
+      assert.include(description, "a click on a[href='https://shop.example/p")
+      assert.notInclude(description, "QUERY8812")
+      assert.notInclude(description, "PASSWORD7740")
+      // An unquoted value, whose `#` is escaped, as a relative URL's fragment may be.
+      const unquoted = yield* prepared(page, [{ type: "click", selector: "a[href=orders\\#FRAGMENT5521]" }])
+      assert.notInclude(unquoted.descriptions[0], "FRAGMENT5521")
+      // A CSS escape in hexadecimal of a `#`, which matches the same link.
+      const escaped = yield* prepared(page, [{ type: "click", selector: "a[href=orders\\000023FRAGMENT5521]" }])
+      assert.notInclude(escaped.descriptions[0], "FRAGMENT5521")
+    }).pipe(Effect.scoped, Effect.provide(Content.layer)))
+
   it.live("ends a click that took the page to a loaded document by the deadline, however late the browser answers for it", () =>
     Effect.gen(function*() {
       const page = yield* clickedPage("commits")

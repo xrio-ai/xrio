@@ -12,6 +12,7 @@ import {
   Unauthorized,
   type XrioError
 } from "@xrio/contract"
+import { CallerText } from "@xrio/driver"
 import { Effect, Layer, Redacted, Schema } from "effect"
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http"
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto"
@@ -224,9 +225,15 @@ export const answerConnect = (key: Redacted.Redacted) =>
           () => socket.destroy()
         )
       )
-      // As Effect's own logger writes each answer it sends.
+      // As Effect's own logger writes each answer it sends, with the target cut as a request's target is
+      // (`CallerText.withoutTargetSecrets`), without its query and fragment, then its user info, in its
+      // authority form too: a caller's target can hold a secret, and the log can reach a collector.
       yield* Effect.log("Sent HTTP response").pipe(
-        Effect.annotateLogs({ "http.method": "CONNECT", "http.url": request.url ?? "", "http.status": status })
+        Effect.annotateLogs({
+          "http.method": "CONNECT",
+          "http.url": CallerText.withoutTargetSecrets(request.url ?? ""),
+          "http.status": status
+        })
       )
     })
     return (request: IncomingMessage, socket: Duplex) => {

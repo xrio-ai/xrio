@@ -564,7 +564,10 @@ export const make = Effect.fn("Connection.make")(function*(
     const message = incoming
     const frame = Frames.readFrame(message)
     if (frame === undefined) {
-      return Effect.logWarning("Ignored a malformed message from the browser", message.slice(0, 200))
+      // Its length alone: any part of it could cut a URL where its secrets no longer read as a URL's.
+      return Effect.logWarning("Ignored a malformed message from the browser").pipe(
+        Effect.annotateLogs({ length: message.length })
+      )
     }
     return Effect.sync(() => {
       if ("response" in frame) {

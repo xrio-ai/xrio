@@ -1344,6 +1344,15 @@ const diagnosisFailures: { readonly [Tag in DiagnosisFailure["_tag"]]: Extract<D
 }
 
 describe("diagnosticError", () => {
+  it("names a selector the browser cannot read without a URL's query or user info", () => {
+    const error = diagnosticError(
+      new Page.InvalidSelector({ selector: "a[href='https://reader:PASSWORD7740@shop.example/p?token=QUERY8812'][[" })
+    )
+    assert.include(error.message, "a[href='https://shop.example/p")
+    assert.notInclude(error.message, "QUERY8812")
+    assert.notInclude(error.message, "PASSWORD7740")
+  })
+
   it("gives every error a diagnosis can carry a message", () => {
     for (const [tag, error] of Object.entries(diagnosisFailures)) {
       assert.notStrictEqual(diagnosticError(error).message.trim(), "", tag)

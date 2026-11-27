@@ -126,6 +126,25 @@ describe.each(decoders)("$name", ({ decode, requestOf, screenshot }) => {
       }
     }))
 
+  it.effect("quotes an unknown key without a URL's query, fragment or user info, in any form", () =>
+    Effect.gen(function*() {
+      const cut = " [cut: what may hold a URL's secrets left out]"
+      const cases = [
+        ["page.html?session=QUERYSECRET1#part", `["page.html"${cut}]`],
+        ["orders#FRAGMENTSECRET2", `["orders"${cut}]`],
+        ["https://reader:PASSWORDSECRET3@shop.example/p", `["https"${cut}]`],
+        ["//reader@shop.example", `[""${cut}]`],
+        ["\\\\reader@shop.example", `[""${cut}]`]
+      ] as const
+      for (const [key, quoted] of cases) {
+        const report = yield* refusal(requestOf({ actions: [{ type: "click", selector: "a", [key]: true }] }))
+        assert.isTrue(report.message.endsWith(`at ["actions"][0]${quoted}`), report.message)
+        for (const secret of ["QUERYSECRET1", "FRAGMENTSECRET2", "PASSWORDSECRET3", "reader"]) {
+          assert.notInclude(report.message, secret)
+        }
+      }
+    }))
+
   it.effect.prop(
     "quotes an unknown key whole within its bound, and cut past it",
     [Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 2 * maxQuotedKeyLength }))],
@@ -144,7 +163,8 @@ describe.each(decoders)("$name", ({ decode, requestOf, screenshot }) => {
 
   it.effect.prop(
     "refuses a field it does not know within every object of the request",
-    [Schema.String],
+    // A key that holds none of the characters a refusal cuts a key at, which it quotes whole.
+    [Schema.String.check(Schema.isPattern(/^[^?#@:/\\]*$/u))],
     ([key]) =>
       Effect.gen(function*() {
         const field = `unknown-${key}`

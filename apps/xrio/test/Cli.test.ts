@@ -1105,6 +1105,55 @@ const makeCollector = (requires?: { readonly name: string; readonly value: strin
       })
   )
 
+describe("xrio fetch's messages of what it was given", () => {
+  it.effect("names an action it cannot read without a URL's query or user info", () =>
+    Effect.gen(function*() {
+      const ran = yield* xrio([
+        "fetch",
+        "https://example.com/",
+        ...noBrowser,
+        "--action",
+        "{bad https://reader:PASSWORD7740@shop.example/p?token=QUERY8812"
+      ])
+      assert.strictEqual(ran.code, exitCodes.invalid_request)
+      assert.include(ran.stderr, "--action {bad https://shop.example/p")
+      assert.notInclude(ran.stderr, "QUERY8812")
+      assert.notInclude(ran.stderr, "PASSWORD7740")
+      // In a raw form a URL parser takes and never writes, with a tab after its colon.
+      const raw = yield* xrio([
+        "fetch",
+        "https://example.com/",
+        ...noBrowser,
+        "--action",
+        "{bad https:\t//reader:PASSWORD7740@shop.example/p?token=QUERY8812"
+      ])
+      assert.notInclude(raw.stderr, "QUERY8812")
+      assert.notInclude(raw.stderr, "PASSWORD7740")
+      // An action is no selector, so a relative URL's fragment goes from any `#`.
+      const relative = yield* xrio([
+        "fetch",
+        "https://example.com/",
+        ...noBrowser,
+        "--action",
+        "page.html#FRAGMENT5521"
+      ])
+      assert.include(relative.stderr, "--action page.html")
+      assert.notInclude(relative.stderr, "FRAGMENT5521")
+    }))
+
+  it.effect("names an --allow entry it cannot read by its place, without any of its text", () =>
+    Effect.gen(function*() {
+      for (const entry of ["https://reader:PASSWORD7740@shop.example/p?token=QUERY8812", "page.html#FRAGMENT5521"]) {
+        const ran = yield* xrio(["fetch", "https://example.com/", ...noBrowser, "--allow", entry])
+        assert.strictEqual(ran.code, exitCodes.invalid_request)
+        assert.include(ran.stderr, "--allow cannot be used: its entry 1 is not a host name")
+        for (const secret of ["QUERY8812", "PASSWORD7740", "reader", "FRAGMENT5521"]) {
+          assert.notInclude(ran.stderr, secret)
+        }
+      }
+    }))
+})
+
 describe("xrio fetch's telemetry", () => {
   it.effect("sends its traces to the collector --otlp-endpoint or XRIO_OTLP_ENDPOINT names", () =>
     Effect.gen(function*() {

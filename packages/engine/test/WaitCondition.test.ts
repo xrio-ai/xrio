@@ -98,6 +98,46 @@ describe("WaitCondition", () => {
       assert.deepStrictEqual(began.slice(0, 3), [0, 1_100, 3_100])
     }))
 
+  it.effect("describes a wait by its selector or text without a URL's query, fragment or user info", () =>
+    Effect.gen(function*() {
+      const content = yield* Content.Content
+      const page = yield* pageServing("<!DOCTYPE html><html><body></body></html>")
+      const watched = yield* WaitCondition.watch(
+        page,
+        { type: "text", text: "Open https://reader:PASSWORD7740@shop.example/p?token=QUERY8812 now" },
+        "https://a.test/",
+        content,
+        Page.BodyBytes.make(100 * 1024 * 1024)
+      )
+      assert.include(watched.description, "https://shop.example/p")
+      assert.notInclude(watched.description, "QUERY8812")
+      assert.notInclude(watched.description, "PASSWORD7740")
+      // A text is no selector, so a relative URL's fragment in it goes too, with no `/` or `:` before it.
+      const relative = yield* WaitCondition.watch(
+        page,
+        { type: "text", text: "page.html#FRAGMENT5521" },
+        "https://a.test/",
+        content,
+        Page.BodyBytes.make(100 * 1024 * 1024)
+      )
+      assert.include(relative.description, "page.html")
+      assert.notInclude(relative.description, "FRAGMENT5521")
+      const selected = yield* WaitCondition.watch(
+        page,
+        {
+          type: "selector",
+          selector: "a[href='https://reader:PASSWORD7740@shop.example/p?token=QUERY8812']",
+          visible: false
+        },
+        "https://a.test/",
+        content,
+        Page.BodyBytes.make(100 * 1024 * 1024)
+      )
+      assert.include(selected.description, "a[href='https://shop.example/p")
+      assert.notInclude(selected.description, "QUERY8812")
+      assert.notInclude(selected.description, "PASSWORD7740")
+    }).pipe(Effect.provide(Content.layer)))
+
   it.live("does not count text found by a check that ended after the deadline", () =>
     Effect.gen(function*() {
       const content = yield* Content.Content

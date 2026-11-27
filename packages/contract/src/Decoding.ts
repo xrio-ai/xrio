@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 import { Effect, Schema, SchemaIssue } from "effect"
-import { cutAt, leftOut } from "./Cut.ts"
+import { cutAt, leftOut, urlSecretsLeftOut } from "./Cut.ts"
 import { InvalidRequest } from "./Errors.ts"
 
 /**
@@ -13,15 +13,30 @@ import { InvalidRequest } from "./Errors.ts"
 export const maxQuotedKeyLength = 256
 
 /**
+ * Where a key a refusal quotes is cut so that it holds no URL's secrets: at
+ * its first `?`, `#`, `@`, `:`, `/` or `\`. A key the request does not take
+ * can name a URL, in any form a parser takes, and the refusal can reach a
+ * collector, so everything from where a query, a fragment or user info could
+ * start goes, a scheme-relative URL's `//` among them. No key a request takes
+ * holds one of them.
+ */
+const urlSecretStart = /[?#@:/\\]/
+
+/**
  * A step of a path as a refusal names it, as Effect's own message does: a
  * place in an array as its number, any other key as JSON, cut, as
- * `["kkk…" [cut: 9,744 more characters left out]]`.
+ * `["kkk…" [cut: 9,744 more characters left out]]`, and from where a URL's
+ * secrets could start (`urlSecretStart`), as
+ * `["page.html" [cut: what may hold a URL's secrets left out]]`.
  */
 const keyText = (step: PropertyKey | { readonly key: PropertyKey }) => {
   const key = typeof step === "object" ? step.key : step
   if (typeof key === "number") return `[${key}]`
-  const { kept, left } = cutAt(String(key), maxQuotedKeyLength)
-  return `[${JSON.stringify(kept)}${left === 0 ? "" : ` ${leftOut(left)}`}]`
+  const text = String(key)
+  const secretsAt = text.search(urlSecretStart)
+  const { kept, left } = cutAt(secretsAt === -1 ? text : text.slice(0, secretsAt), maxQuotedKeyLength)
+  const cutMark = secretsAt === -1 ? "" : ` ${urlSecretsLeftOut}`
+  return `[${JSON.stringify(kept)}${left === 0 ? "" : ` ${leftOut(left)}`}${cutMark}]`
 }
 
 const standardIssues = SchemaIssue.makeFormatterStandardSchemaV1()

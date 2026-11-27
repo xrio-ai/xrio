@@ -5,6 +5,7 @@ import { randomBytes } from "node:crypto"
 import { access, constants } from "node:fs/promises"
 import { connect as connectSocket, type Socket } from "node:net"
 import { tmpdir } from "node:os"
+import * as CallerText from "./CallerText.ts"
 import * as Connection from "./Connection.ts"
 import type { Browser as BrowserDomain } from "./generated/protocol.ts"
 import * as PipeTransport from "./PipeTransport.ts"
@@ -932,8 +933,14 @@ const start = Effect.fnUntraced(function*(options: LaunchOptions) {
       }
     )
   ).pipe(
+    // The path, as a caller gave it, can name a URL, and the cause's message repeats it, so both are cut
+    // as a caller's text is.
     Effect.mapError((cause) =>
-      new BrowserLaunchError({ message: `Could not start the browser at ${options.executablePath}`, stderr: "", cause })
+      new BrowserLaunchError({
+        message: `Could not start the browser at ${CallerText.withoutPlainTextSecrets(options.executablePath)}`,
+        stderr: "",
+        cause: CallerText.withoutPathSecrets(cause, options.executablePath)
+      })
     )
   )
 
