@@ -18,6 +18,7 @@ import {
   Scope,
   Tracer
 } from "effect"
+import { TestClock } from "effect/testing"
 import { execFileSync, spawnSync } from "node:child_process"
 import { fileURLToPath } from "node:url"
 import * as Content from "../src/Content.ts"
@@ -88,23 +89,30 @@ class SignalFailed extends Schema.TaggedError<SignalFailed>()("SignalFailed", {
 }) {}
 
 /**
- * Waits, within 30 seconds, until the process `processId`, which this one
- * started, has ended and been reaped: until signaling it finds no such
- * process. Any other failure to signal it is passed on.
+ * Sends `signal` to `processId`: whether the process was there to take it.
+ * A process already gone (`ESRCH`) answers false; any other failure, such as
+ * no permission to signal the process, is passed on as `SignalFailed`.
  */
-const reaped = (processId: number) =>
+const signaled = (processId: number, signal: NodeJS.Signals | 0) =>
   Effect.try({
-    try: () => process.kill(processId, 0),
+    try: () => process.kill(processId, signal),
     catch: (cause) => new SignalFailed({ processId, cause })
   }).pipe(
-    Effect.as(false),
     Effect.catchIf(
       (failed) => Predicate.hasProperty(failed.cause, "code") && failed.cause.code === "ESRCH",
-      () => Effect.succeed(true)
-    ),
-    Effect.repeat({ until: (gone) => gone, schedule: Schedule.spaced("1 millis") }),
+      () => Effect.succeed(false)
+    )
+  )
+
+/** Waits, within 30 seconds, until `processId` is gone, as the system has reaped it. */
+const reaped = (processId: number) =>
+  signaled(processId, 0).pipe(
+    Effect.repeat({ until: (there) => !there, schedule: Schedule.spaced("1 millis") }),
     Effect.timeout("30 seconds")
   )
+
+/** `SIGCONT` sent to `processId`, a stopped process, which may have ended already. */
+const goingOn = (processId: number) => Effect.asVoid(signaled(processId, "SIGCONT"))
 
 /** `live`, with `replaced` in place of what it names. */
 const replacing = (live: Clock.Clock, replaced: Partial<Clock.Clock>): Clock.Clock => ({
@@ -118,6 +126,23 @@ const replacing = (live: Clock.Clock, replaced: Partial<Clock.Clock>): Clock.Clo
   ...replaced
 })
 
+/** `live`, but for its sleeps for which `noted` is true, each of which first adds `name` to `asleep`. */
+const sleepsNoted = (
+  live: Clock.Clock,
+  asleep: Set<string>,
+  name: string,
+  noted: (duration: Duration.Duration) => boolean
+): Clock.Clock =>
+  replacing(live, {
+    sleep: (duration) =>
+      Effect.andThen(
+        Effect.sync(() => {
+          if (noted(duration)) asleep.add(name)
+        }),
+        live.sleep(duration)
+      )
+  })
+
 /**
  * `live`, but for its sleeps, each shorter than a second of which first
  * adds `name` to `asleep`: the pool's pause while a read has no reader to
@@ -127,22 +152,59 @@ const replacing = (live: Clock.Clock, replaced: Partial<Clock.Clock>): Clock.Clo
  * waiting.
  */
 const sleepsTold = (live: Clock.Clock, asleep: Set<string>, name: string): Clock.Clock =>
-  replacing(live, {
-    sleep: (duration) =>
-      Effect.andThen(
-        Effect.sync(() => {
-          if (Duration.isLessThan(duration, Duration.seconds(1))) asleep.add(name)
-        }),
-        live.sleep(duration)
-      )
-  })
+  sleepsNoted(live, asleep, name, (duration) => Duration.isLessThan(duration, Duration.seconds(1)))
+
+/**
+ * `live`, but for its sleeps of 30 seconds or more, each of which first adds
+ * `name` to `timed`: a read's wait for its reader to answer, which it times
+ * only once that reader is built, and the pool's cleanup of it registered.
+ */
+const startsTimed = (live: Clock.Clock, timed: Set<string>, name: string): Clock.Clock =>
+  sleepsNoted(live, timed, name, (duration) => !Duration.isLessThan(duration, Duration.seconds(30)))
+
+/** Waits, within 30 seconds, until `check` is true, looking every millisecond. */
+const until = (check: () => boolean) =>
+  Effect.sync(check).pipe(
+    Effect.repeat({ until: (met) => met, schedule: Schedule.spaced("1 millis") }),
+    Effect.timeout("30 seconds")
+  )
 
 /** Waits, within 30 seconds, until every one of `names` is in `asleep`. */
 const allAsleep = (asleep: ReadonlySet<string>, names: ReadonlyArray<string>) =>
-  Effect.sync(() => names.every((name) => asleep.has(name))).pipe(
-    Effect.repeat({ until: (all) => all, schedule: Schedule.spaced("1 millis") }),
-    Effect.timeout("30 seconds")
-  )
+  until(() => names.every((name) => asleep.has(name)))
+
+/**
+ * Waits, within 30 seconds, until the pool would make a read wait: its
+ * least busy reader has a read in hand, or does not answer.
+ */
+const untilBusy = (readers: { readonly wouldWait: () => boolean }) => until(readers.wouldWait)
+
+/** A pool of `size` PDF readers with a heap of `heapMb`, whose readers' starts the test can hold (`answersHeld`). */
+const heldPool = (heapMb: number, size = 2) =>
+  Effect.gen(function*() {
+    const holds = yield* answersHeld()
+    const readers = yield* Workers.make({ size, heapMb, startFirst: false, beforeAnswering: holds.beforeAnswering })
+    return { holds, readers }
+  })
+
+/**
+ * `read`, in a fiber of its own, once it is seen waiting for a reader
+ * (`sleepsTold`), on `clock`, the live one unless given.
+ */
+const seenWaiting = <A, E, R>(read: Effect.Effect<A, E, R>, clock?: Clock.Clock) =>
+  Effect.gen(function*() {
+    const asleep = new Set<string>()
+    const on = clock ?? (yield* Clock.Clock)
+    const fiber = yield* Effect.forkChild(read.pipe(Effect.provideService(Clock.Clock, sleepsTold(on, asleep, "read"))))
+    yield* allAsleep(asleep, ["read"])
+    return fiber
+  })
+
+/** The order in which reads ended, as `ended(name)` notes each. */
+const endings = () => {
+  const order: Array<string> = []
+  return { order, ended: (name: string) => Effect.tap(() => Effect.sync(() => void order.push(name))) }
+}
 
 /**
  * A scheduler whose dispatch the test can hold: while held, what it is
@@ -171,28 +233,36 @@ const heldScheduler = () => {
 /** How a read fails once the pool has closed before a reader read its page. */
 const closedReading = new UnreadableContent({ reason: "the workers closed before the page could be read" })
 
-/** When `read` finished, in a fiber of its own. */
-const finished = (read: Effect.Effect<string, unknown>) =>
-  read.pipe(Effect.andThen(Clock.currentTimeMillis), Effect.forkChild)
-
 /** `read`, yielding to other fibers before each step it takes. */
 const yielding = (read: Effect.Effect<string, unknown>) => Effect.provideService(read, Scheduler.MaxOpsBeforeYield, 1)
 
 /**
- * `live`, but for its wall time, which steps a minute forward 100 ms after it
- * is made, as a time sync can; its monotonic time and its sleeps are `live`'s.
+ * `test`, a test clock, but for its wall time, set ahead by the
+ * milliseconds `ahead` gives, as a time sync can step it; its monotonic
+ * time and its sleeps are `test`'s, which move only as the test adjusts it.
  */
-const steppingForward = (live: Clock.Clock): Clock.Clock => {
-  const madeAt = live.monotonicTimeNanosUnsafe()
-  const wall = () =>
-    live.currentTimeMillisUnsafe() + (live.monotonicTimeNanosUnsafe() - madeAt > 100_000_000n ? 60_000 : 0)
-  return replacing(live, {
+const aheadOf = (test: Clock.Clock, ahead: () => number): Clock.Clock => {
+  const wall = () => test.currentTimeMillisUnsafe() + ahead()
+  return replacing(test, {
     currentTimeMillisUnsafe: wall,
     currentTimeMillis: Effect.sync(wall),
     currentTimeNanosUnsafe: () => BigInt(wall()) * 1_000_000n,
     currentTimeNanos: Effect.sync(() => BigInt(wall()) * 1_000_000n)
   })
 }
+
+/**
+ * Moves `test` on 10 ms at a time, `steps` times at most, until `done`, with
+ * a live millisecond between steps, so that a worker's answers, which come
+ * in live time, are read between them.
+ */
+const stepping = (test: TestClock.TestClock, steps: number, done: () => boolean = () => false) =>
+  Effect.gen(function*() {
+    for (let step = 0; step < steps && !done(); step++) {
+      yield* test.adjust("10 millis")
+      yield* Effect.sleep("1 millis")
+    }
+  })
 
 /** The limit on writable memory a PDF reader runs under, in a process set up by the shell commands `setUp`. */
 const limitOf = (setUp: string) =>
@@ -779,22 +849,31 @@ layer(Content.layer, { excludeTestServices: true })("Content.readPdf", (it) => {
     "reads a PDF on the first reader free, rather than behind a slow one",
     () =>
       Effect.gen(function*() {
-        const readers = yield* Workers.make({ size: 2, heapMb: 1024, startFirst: false })
+        const { holds, readers } = yield* heldPool(2016)
         const quick = pdfOf({ pages: layOut(rivers) })
-        // Both readers started, so that only their reading is timed.
+        const html = yield* readers.readPdf(quick)
+        const first = startedSince(2016, [])
         yield* Effect.all([readers.readPdf(quick), readers.readPdf(quick)], { concurrency: 2 })
-        // An array of 17 million numbers, a second or so to read.
-        const slow = yield* finished(readers.readPdf(inflatingPdfOf(32, numbers)))
-        yield* Effect.sleep("100 millis")
-        const first = yield* finished(readers.readPdf(quick))
-        const second = yield* finished(readers.readPdf(quick))
-        const [slowAt, firstAt, secondAt] = [
-          yield* Fiber.join(slow),
-          yield* Fiber.join(first),
-          yield* Fiber.join(second)
-        ]
-        assert.isBelow(firstAt, slowAt)
-        assert.isBelow(secondAt, slowAt)
+        const second = startedSince(2016, [first])
+        // The second ended, and the process that takes its place held, so that the slow PDF can only go to the
+        // first, which is stopped while it holds it: it is not read until the case lets the first go on.
+        yield* holds.arm
+        process.kill(second, "SIGKILL")
+        const secondAgain = yield* holds.next
+        // Held by the stop, not by its size.
+        const slow = yield* Effect.forkChild(readers.readPdf(quick))
+        process.kill(first, "SIGSTOP")
+        yield* untilBusy(readers)
+        // The second let answer: two quick PDFs are read on it, the first reader free, rather than behind the
+        // slow one, which is still in the first's hands after both.
+        yield* holds.release(secondAgain)
+        assert.deepStrictEqual(
+          yield* Effect.all([readers.readPdf(quick), readers.readPdf(quick)], { concurrency: 2 }),
+          [html, html]
+        )
+        assert.isUndefined(slow.pollUnsafe())
+        process.kill(first, "SIGCONT")
+        yield* Fiber.join(slow)
       }).pipe(Effect.scoped),
     { timeout: 60_000 }
   )
@@ -806,12 +885,21 @@ layer(Content.layer, { excludeTestServices: true })("Content.readPdf", (it) => {
         const readers = yield* Workers.make({ size: 1, heapMb: 2001, memoryMiB: 2048, startFirst: false })
         // As something outside ends it, or a crash: neither says anything of the PDF.
         for (const signal of ["SIGKILL", "SIGABRT"] as const) {
-          const before = readerPids(2001)
+          // The one reader running after the warm-up: the process before it was reaped before its end was
+          // reported, so it is the only one.
           yield* readers.readPdf(pdfOf({ pages: layOut(rivers) }))
-          const reader = startedSince(2001, before)
-          const reading = yield* Effect.forkChild(Effect.flip(readers.readPdf(inflatingPdfOf(64, numbers))))
-          yield* Effect.sleep("300 millis")
+          const running = readerPids(2001)
+          assert.lengthOf(running, 1)
+          const reader = running[0] ?? 0
+          // The reader stopped before it is given the PDF, so that it holds it until the signal, which a stopped
+          // process takes once it goes on; SIGKILL ends it stopped or not.
+          process.kill(reader, "SIGSTOP")
+          const reading = yield* Effect.forkChild(Effect.flip(readers.readPdf(pdfOf({ pages: layOut(rivers) }))))
+          // Once the PDF is in the reader's hands: counted on it, with only the pool's own steps, and no wait,
+          // between that and its call's sending.
+          yield* untilBusy(readers)
           process.kill(reader, signal)
+          yield* goingOn(reader)
           const error = yield* Fiber.join(reading)
           assert.deepInclude(error, {
             _tag: "UnreadableContent",
@@ -828,35 +916,42 @@ layer(Content.layer, { excludeTestServices: true })("Content.readPdf", (it) => {
     "reads a PDF on a reader that answers while another starts again, or as soon as one is free",
     () =>
       Effect.gen(function*() {
-        const readers = yield* Workers.make({ size: 2, heapMb: 2002, startFirst: false })
+        const { holds, readers } = yield* heldPool(2002)
         const quick = pdfOf({ pages: layOut(rivers) })
         // The first reader alone, then both.
-        yield* readers.readPdf(quick)
+        const html = yield* readers.readPdf(quick)
         const first = startedSince(2002, [])
         yield* Effect.all([readers.readPdf(quick), readers.readPdf(quick)], { concurrency: 2 })
         const second = startedSince(2002, [first])
-        // The first ended from outside, starting again about a second later: the next PDF reads on the second.
+        // The first ended from outside, and the process that takes its place held before the pool takes it for
+        // one that answers. That process starts only once the pool has seen the last one end, so by then it
+        // takes the first for one that does not answer: the next PDF is read on the second, rather than wait
+        // for the first to start.
+        yield* holds.arm
         process.kill(first, "SIGKILL")
-        yield* Effect.sleep("100 millis")
-        const started = yield* Clock.currentTimeMillis
-        yield* readers.readPdf(quick)
-        assert.isBelow((yield* Clock.currentTimeMillis) - started, 700)
-        // Now the second ended while the first, started again, reads a PDF that ends well before the second can
-        // start again: the next waits for the first, rather than go to the second and wait for its start.
-        // The first started again, and answering, so that the slow PDF goes to it, the first free in order: with
-        // both idle, the pool waits only if the first, which it would pick on a tie, does not answer.
+        const firstAgain = yield* holds.next
+        assert.strictEqual(yield* readers.readPdf(quick), html)
+        // The first is let answer, so that the slow PDF goes to it, the first free in order: with both idle,
+        // the pool waits only if the first, which it would pick on a tie, does not answer.
+        yield* holds.release(firstAgain)
         yield* Effect.sync(readers.wouldWait).pipe(
           Effect.repeat({ until: (waits) => !waits, schedule: Schedule.spaced("50 millis") })
         )
-        // An array of 8 million numbers, under half a second to read.
-        const slow = yield* finished(readers.readPdf(inflatingPdfOf(16, numbers)))
-        yield* Effect.sleep("100 millis")
+        // The first, given the slow PDF, stopped while it holds it; the second ended, and the process that takes
+        // its place held. The next PDF, seen waiting before the first goes on, is read only if it waits for the
+        // first, rather than go to the second and wait for its start; and it is read as soon as the first is
+        // free, after the slow one.
+        const { order, ended } = endings()
+        // Held by the stop, not by its size.
+        const slow = yield* Effect.forkChild(readers.readPdf(quick).pipe(ended("slow")))
+        process.kill(firstAgain, "SIGSTOP")
         process.kill(second, "SIGKILL")
-        yield* Effect.sleep("100 millis")
-        const next = yield* finished(readers.readPdf(quick))
-        const [slowAt, nextAt] = [yield* Fiber.join(slow), yield* Fiber.join(next)]
-        assert.isAtLeast(nextAt, slowAt)
-        assert.isBelow(nextAt - slowAt, 300)
+        yield* holds.next
+        const next = yield* seenWaiting(readers.readPdf(quick).pipe(ended("next")))
+        process.kill(firstAgain, "SIGCONT")
+        yield* Fiber.join(slow)
+        assert.strictEqual(yield* Fiber.join(next), html)
+        assert.deepStrictEqual(order, ["slow", "next"])
       }).pipe(Effect.scoped),
     { timeout: 60_000 }
   )
@@ -865,13 +960,7 @@ layer(Content.layer, { excludeTestServices: true })("Content.readPdf", (it) => {
     "reads two PDFs that wait together on the reader that answers first, one after the other",
     () =>
       Effect.gen(function*() {
-        const holds = yield* answersHeld()
-        const readers = yield* Workers.make({
-          size: 2,
-          heapMb: 2004,
-          startFirst: false,
-          beforeAnswering: holds.beforeAnswering
-        })
+        const { holds, readers } = yield* heldPool(2004)
         const quick = pdfOf({ pages: layOut(rivers) })
         const html = yield* readers.readPdf(quick)
         const first = startedSince(2004, [])
@@ -911,13 +1000,7 @@ layer(Content.layer, { excludeTestServices: true })("Content.readPdf", (it) => {
     "takes no reader whose process ended while its start was held for one that answers, and holds the next in turn",
     () =>
       Effect.gen(function*() {
-        const holds = yield* answersHeld()
-        const readers = yield* Workers.make({
-          size: 1,
-          heapMb: 2017,
-          startFirst: false,
-          beforeAnswering: holds.beforeAnswering
-        })
+        const { holds, readers } = yield* heldPool(2017, 1)
         const quick = pdfOf({ pages: layOut(rivers) })
         const html = yield* readers.readPdf(quick)
         // The reader ended from outside, its next process held, and that one ended too while it is held, and
@@ -943,25 +1026,37 @@ layer(Content.layer, { excludeTestServices: true })("Content.readPdf", (it) => {
     "waits for a reader by the monotonic clock, whatever the system's time does meanwhile",
     () =>
       Effect.gen(function*() {
-        const readers = yield* Workers.make({ size: 2, heapMb: 2006, startFirst: false })
+        const { holds, readers } = yield* heldPool(2006)
         const quick = pdfOf({ pages: layOut(rivers) })
-        yield* readers.readPdf(quick)
+        const html = yield* readers.readPdf(quick)
         const first = startedSince(2006, [])
         yield* Effect.all([readers.readPdf(quick), readers.readPdf(quick)], { concurrency: 2 })
         const second = startedSince(2006, [first])
-        // The second ended from outside, starting again about a second later, and the first reads a PDF of under
-        // half a second. The next PDF waits for the first, though the system's time steps a minute forward while
-        // it waits, past the time a reader is given to start.
+        // The second ended from outside, and the process that takes its place held before the pool takes it
+        // for one that answers; the first, given a PDF, stopped while it holds it. The next PDF can be read only
+        // on the first, once it goes on.
+        yield* holds.arm
         process.kill(second, "SIGKILL")
-        yield* Effect.sleep("10 millis")
-        const slow = yield* finished(readers.readPdf(inflatingPdfOf(16, numbers)))
-        yield* Effect.sleep("50 millis")
-        const live = yield* Clock.Clock
-        const next = yield* finished(
-          readers.readPdf(quick).pipe(Effect.provideService(Clock.Clock, steppingForward(live)))
-        )
-        const [slowAt, nextAt] = [yield* Fiber.join(slow), yield* Fiber.join(next)]
-        assert.isBelow(nextAt - slowAt, 300)
+        yield* holds.next
+        // Held by the stop, not by its size.
+        const slow = yield* Effect.forkChild(readers.readPdf(quick))
+        process.kill(first, "SIGSTOP")
+        // The next PDF waits on a test clock, which moves a second meanwhile, and whose wall time steps a minute
+        // ahead once it is seen waiting, past the 30 s a reader is given to start. A wait timed by the wall would
+        // give up on the first then and take the second, which never answers; timed by the monotonic clock, it
+        // waits on.
+        const test = yield* TestClock.make()
+        let ahead = 0
+        const next = yield* seenWaiting(readers.readPdf(quick), aheadOf(test, () => ahead))
+        ahead = 60_000
+        yield* stepping(test, 100)
+        assert.isUndefined(next.pollUnsafe())
+        // The first goes on, reads the slow PDF, and is free: the next PDF goes to it as the pool next looks, a
+        // step of the test clock on.
+        process.kill(first, "SIGCONT")
+        yield* Fiber.join(slow)
+        yield* stepping(test, 1_000, () => next.pollUnsafe() !== undefined)
+        assert.strictEqual(yield* Fiber.join(next), html)
       }).pipe(Effect.scoped),
     { timeout: 60_000 }
   )
@@ -978,9 +1073,11 @@ layer(Content.layer, { excludeTestServices: true })("Content.readPdf", (it) => {
         for (let cut = 0; cut < 2; cut++) {
           const before = readerPids(2005)
           const reading = yield* Effect.forkChild(yielding(readers.readPdf(quick)))
+          // The first process is waited for as long as it takes to appear; that the second read starts none is
+          // seen over 3 seconds, a window load can only make it pass in, not fail.
           const found = yield* Effect.sync(() => readerPids(2005).filter((pid) => !before.includes(pid)).length).pipe(
             Effect.repeat({ until: (count) => count > 0, schedule: Schedule.spaced("1 millis") }),
-            Effect.timeoutOption("3 seconds")
+            cut === 0 ? Effect.asSome : Effect.timeoutOption("3 seconds")
           )
           appeared.push(Option.isSome(found))
           yield* Fiber.interrupt(reading)
@@ -1017,25 +1114,29 @@ layer(Content.layer, { excludeTestServices: true })("Content.readPdf", (it) => {
     "reads on the reader that answers rather than on one whose start a read cut short left going",
     () =>
       Effect.gen(function*() {
-        const readers = yield* Workers.make({ size: 2, heapMb: 2010, startFirst: false })
+        const { holds, readers } = yield* heldPool(2010)
         const quick = pdfOf({ pages: layOut(rivers) })
-        yield* readers.readPdf(quick)
+        const html = yield* readers.readPdf(quick)
         const first = startedSince(2010, [])
-        // The first reads a PDF of a second or so; meanwhile a read starts the second, and is cut short once its
-        // process is up, which is held stopped, so that its start does not end.
-        const slow = yield* finished(readers.readPdf(inflatingPdfOf(32, numbers)))
-        yield* Effect.sleep("100 millis")
+        // The first takes a slow PDF, and is stopped while it holds it; meanwhile a read starts the second, and
+        // is cut short once its process answers, which is held before the pool takes it for one that answers,
+        // so that its start does not end.
+        const { order, ended } = endings()
+        // Held by the stop, not by its size.
+        const slow = yield* Effect.forkChild(readers.readPdf(quick).pipe(ended("slow")))
+        process.kill(first, "SIGSTOP")
+        yield* untilBusy(readers)
+        yield* holds.arm
         const cut = yield* Effect.forkChild(yielding(readers.readPdf(quick)))
-        const second = yield* Effect.sync(() => readerPids(2010).filter((pid) => pid !== first)).pipe(
-          Effect.repeat({ until: (pids) => pids.length > 0, schedule: Schedule.spaced("1 millis") }),
-          Effect.map((pids) => pids[0] ?? 0)
-        )
-        process.kill(second, "SIGSTOP")
+        yield* holds.next
         yield* Fiber.interrupt(cut)
-        const next = yield* finished(readers.readPdf(quick))
-        const [slowAt, nextAt] = [yield* Fiber.join(slow), yield* Fiber.join(next)]
-        process.kill(second, "SIGCONT")
-        assert.isBelow(nextAt - slowAt, 500)
+        // The next PDF, seen waiting before the first goes on, is read only if it waits for the first, rather
+        // than for the start left going, and so after the slow one.
+        const next = yield* seenWaiting(readers.readPdf(quick).pipe(ended("next")))
+        process.kill(first, "SIGCONT")
+        yield* Fiber.join(slow)
+        assert.strictEqual(yield* Fiber.join(next), html)
+        assert.deepStrictEqual(order, ["slow", "next"])
       }).pipe(Effect.scoped),
     { timeout: 60_000 }
   )
@@ -1049,8 +1150,9 @@ layer(Content.layer, { excludeTestServices: true })("Content.readPdf", (it) => {
         const reading = yield* Effect.forkChild(readers.readPdf(pdfOf({ pages: layOut(rivers) })))
         yield* Effect.yieldNow
         yield* Scope.close(pool, Exit.void)
-        // Settled, however, rather than waiting on a start the pool's closing ended.
-        assert.isTrue(Option.isSome(yield* Fiber.await(reading).pipe(Effect.timeoutOption("3 seconds"))))
+        // Ended by the close, rather than left waiting for good on a start the close ended: the case's own time out
+        // is what a read left waiting meets.
+        assert.deepStrictEqual(yield* Effect.flip(Fiber.join(reading)), closedReading)
       }),
     { timeout: 60_000 }
   )
@@ -1061,17 +1163,24 @@ layer(Content.layer, { excludeTestServices: true })("Content.readPdf", (it) => {
       Effect.gen(function*() {
         const pool = yield* Scope.make()
         const readers = yield* Workers.make({ size: 1, heapMb: 2011, startFirst: false }).pipe(Scope.provide(pool))
+        // Closed however the case ends, which ends the stopped reader too.
+        yield* Effect.addFinalizer(() => Scope.close(pool, Exit.void))
         const quick = pdfOf({ pages: layOut(rivers) })
         yield* readers.readPdf(quick)
-        // The one reader reads a PDF of a second or so, another waits for it, and the pool closes meanwhile.
-        const slow = yield* Effect.forkChild(readers.readPdf(inflatingPdfOf(32, numbers)))
-        yield* Effect.sleep("100 millis")
+        // The one reader, given a PDF, stopped while it holds it, so that it reads it only once the pool has
+        // closed, which ends it; another read waits for it meanwhile.
+        const slow = yield* Effect.forkChild(readers.readPdf(quick))
+        process.kill(startedSince(2011, []), "SIGSTOP")
+        yield* untilBusy(readers)
+        // The waiting read waits for its turn behind the held one, which no clock shows: given a moment to take
+        // its place, though a close that comes before it does fails it the same way. Nothing else can end it.
         const waiting = yield* Effect.forkChild(readers.readPdf(quick))
         yield* Effect.sleep("100 millis")
         yield* Scope.close(pool, Exit.void)
-        assert.isTrue(Option.isSome(yield* Fiber.await(waiting).pipe(Effect.timeoutOption("3 seconds"))))
+        // Ended, rather than left waiting for good: the case's own time out is what a read left waiting meets.
+        assert.deepStrictEqual(yield* Effect.flip(Fiber.join(waiting)), closedReading)
         yield* Fiber.await(slow)
-      }),
+      }).pipe(Effect.scoped),
     { timeout: 120_000 }
   )
 
@@ -1087,12 +1196,16 @@ layer(Content.layer, { excludeTestServices: true })("Content.readPdf", (it) => {
         const quick = pdfOf({ pages: layOut(rivers) })
         const first = yield* Effect.forkChild(readers.readPdf(quick))
         const queued = yield* Effect.forkChild(readers.readPdf(quick))
+        // Given a moment to take their places, though a close that comes before they do fails them the same way.
         yield* Effect.sleep("200 millis")
         yield* Scope.close(pool, Exit.void)
-        const settled = yield* Effect.all([Fiber.await(first), Fiber.await(queued)]).pipe(
-          Effect.timeoutOption("3 seconds")
+        // Both ended by the close, rather than left waiting for good, which would meet the case's own time out,
+        // or ended when the reader's 30 seconds to start ran out.
+        const settled = yield* Effect.all([Fiber.await(first), Fiber.await(queued)])
+        assert.deepStrictEqual(
+          settled.map((exit) => Exit.isFailure(exit) ? Cause.squash(exit.cause) : exit),
+          [closedReading, closedReading]
         )
-        assert.isTrue(Option.isSome(settled))
       }),
     { timeout: 60_000 }
   )
@@ -1129,28 +1242,47 @@ layer(Content.layer, { excludeTestServices: true })("Content.readPdf", (it) => {
             Effect.provideService(Scheduler.Scheduler, held.scheduler),
             Effect.provideService(Scheduler.MaxOpsBeforeYield, 1)
           )
-          const first = yield* Effect.forkChild(readers.readPdf(quick))
-          const queued = yield* Effect.forkChild(readers.readPdf(quick))
-          yield* Effect.sleep("200 millis")
+          // Closed however the case ends, the scheduler and the cleanup let go on first, which ends a reader
+          // still starting.
+          yield* Effect.addFinalizer(() =>
+            Effect.sync(held.release).pipe(
+              Effect.andThen(Deferred.succeed(cleanupHeld, undefined)),
+              Effect.andThen(Scope.close(pool, Exit.void))
+            )
+          )
+          // One of the reads, whichever took the reader, seen timing its start, which it does only once the
+          // reader is built and its cleanup registered; the other given a moment to take its place, though a
+          // close that comes before it does fails it the same way.
+          const timed = new Set<string>()
+          const live = yield* Clock.Clock
+          const reading = (name: string) =>
+            Effect.forkChild(
+              readers.readPdf(quick).pipe(Effect.provideService(Clock.Clock, startsTimed(live, timed, name)))
+            )
+          const first = yield* reading("first")
+          const queued = yield* reading("queued")
+          yield* until(() => timed.size > 0)
+          yield* Effect.sleep("100 millis")
           held.hold()
           const closing = yield* Effect.forkChild(Scope.close(pool, Exit.void), { startImmediately: true })
           held.release()
           yield* Deferred.await(cleanupReached)
-          // Both ended while the readers' cleanup is held.
-          const ended = yield* Effect.all([Fiber.await(first), Fiber.await(queued)]).pipe(
-            Effect.timeoutOption("3 seconds")
-          )
+          // Both ended while the readers' cleanup is held. A read the close's notice missed would be left for
+          // the cleanup to end, or for its reader's 30 seconds to start to run out, which fails the assertion
+          // below; a read left waiting meets the case's own time out, and the finalizer then lets the cleanup
+          // go on, so that the close ends.
+          const exits = yield* Effect.all([Fiber.await(first), Fiber.await(queued)])
           const closedMeanwhile = closing.pollUnsafe() !== undefined
           yield* Deferred.succeed(cleanupHeld, undefined)
           yield* Fiber.join(closing)
           assert.isFalse(closedMeanwhile, strategy)
           assert.deepStrictEqual(atCleanup, [true], `${strategy}: closing said before cleanup began`)
           assert.deepStrictEqual(
-            Option.map(ended, (exits) => exits.map((exit) => Exit.isFailure(exit) ? Cause.squash(exit.cause) : exit)),
-            Option.some([closedReading, closedReading]),
+            exits.map((exit) => Exit.isFailure(exit) ? Cause.squash(exit.cause) : exit),
+            [closedReading, closedReading],
             strategy
           )
-        }), { discard: true }),
+        }).pipe(Effect.scoped), { discard: true }),
     { timeout: 60_000 }
   )
 
@@ -1167,6 +1299,10 @@ layer(Content.layer, { excludeTestServices: true })("Content.readPdf", (it) => {
           startFirst: false,
           beforeCleanup: () => Effect.andThen(Deferred.succeed(cleanupReached, undefined), Deferred.await(cleanupHeld))
         }).pipe(Scope.provide(pool))
+        // Closed however the case ends, its cleanup let go on first, which ends the stopped reader too.
+        yield* Effect.addFinalizer(() =>
+          Effect.andThen(Deferred.succeed(cleanupHeld, undefined), Scope.close(pool, Exit.void))
+        )
         const quick = pdfOf({ pages: layOut(rivers) })
         yield* readers.readPdf(quick)
         // The warmed reader held stopped first, and then given a PDF, which it takes and cannot end, so that the
@@ -1175,27 +1311,28 @@ layer(Content.layer, { excludeTestServices: true })("Content.readPdf", (it) => {
         assert.isDefined(reader)
         process.kill(reader ?? 0, "SIGSTOP")
         const slow = yield* Effect.forkChild(readers.readPdf(inflatingPdfOf(32, numbers)))
-        yield* Effect.sync(() => readers.wouldWait()).pipe(
-          Effect.repeat({ until: (busy) => busy, schedule: Schedule.spaced("1 millis") })
-        )
-        const queued = yield* Effect.forkChild(readers.readPdf(quick))
-        yield* Effect.sleep("100 millis")
+        yield* untilBusy(readers)
+        // Started at once, so that it runs, before the case goes on, to its wait for the pool's one PDF turn,
+        // which the first holds: what ends it then is the close's notice to that wait, and nothing else.
+        const queued = yield* Effect.forkChild(readers.readPdf(quick), { startImmediately: true })
         const closing = yield* Effect.forkChild(Scope.close(pool, Exit.void))
-        yield* Deferred.await(cleanupReached)
-        // At once, while the reader still reads the first, which keeps its turn until it ends.
-        const ended = yield* Fiber.await(queued).pipe(Effect.timeoutOption("300 millis"))
-        // The first still read a while after, its turn kept while the cleanup is held.
-        yield* Effect.sleep("50 millis")
-        const slowStill = slow.pollUnsafe() === undefined
-        yield* Deferred.succeed(cleanupHeld, undefined)
+        // From the close on, the cleanup is let go on however the case ends, even cut short by its time out, so
+        // that the close ends.
+        const { queuedExit, slowStill } = yield* Effect.gen(function*() {
+          yield* Deferred.await(cleanupReached)
+          // While the reader still reads the first, which keeps its turn until it ends, and the cleanup is held:
+          // nothing else could end it, so a PDF left for the cleanup to end would wait to the case's own time
+          // out.
+          const exit = yield* Fiber.await(queued)
+          // The first still read a while after, its turn kept while the cleanup is held.
+          yield* Effect.sleep("50 millis")
+          return { queuedExit: exit, slowStill: slow.pollUnsafe() === undefined }
+        }).pipe(Effect.ensuring(Deferred.succeed(cleanupHeld, undefined)))
         yield* Fiber.join(closing)
         yield* Fiber.await(slow)
         assert.isTrue(slowStill, "the first PDF had ended, which tells nothing")
-        assert.deepStrictEqual(
-          Option.map(ended, (exit) => Exit.isFailure(exit) ? Cause.squash(exit.cause) : exit),
-          Option.some(closedReading)
-        )
-      }),
+        assert.deepStrictEqual(Exit.isFailure(queuedExit) ? Cause.squash(queuedExit.cause) : queuedExit, closedReading)
+      }).pipe(Effect.scoped),
     { timeout: 120_000 }
   )
 
@@ -1220,16 +1357,23 @@ layer(Content.layer, { excludeTestServices: true })("Content.readPdf", (it) => {
     "stops waiting for a reader as soon as the read is cut short",
     () =>
       Effect.gen(function*() {
-        const readers = yield* Workers.make({ size: 1, heapMb: 2003, startFirst: false })
+        const { holds, readers } = yield* heldPool(2003, 1)
         yield* readers.readPdf(pdfOf({ pages: layOut(rivers) }))
-        // The one reader ended from outside, starting again about a second later.
+        // The one reader ended from outside, and the process that takes its place held for good: a read waits
+        // for it, on a test clock the case never moves, is seen waiting, and is cut short. Its wait ends at once,
+        // or never: the clock it would wait out does not move, so a wait that did not end with the read would
+        // last to the case's own time out.
+        yield* holds.arm
         process.kill(startedSince(2003, []), "SIGKILL")
-        yield* Effect.sleep("50 millis")
-        const waiting = yield* Effect.forkChild(readers.readPdf(pdfOf({ pages: layOut(rivers) })))
-        yield* Effect.sleep("50 millis")
-        const started = yield* Clock.currentTimeMillis
-        yield* Fiber.interrupt(waiting)
-        assert.isBelow((yield* Clock.currentTimeMillis) - started, 300)
+        yield* holds.next
+        const test = yield* TestClock.make()
+        // The clock moved past every wait as the case ends, however it ends, from before the read starts, so that
+        // a wait that was not cut short ends then, rather than hold the case's teardown.
+        yield* Effect.gen(function*() {
+          const waiting = yield* seenWaiting(readers.readPdf(pdfOf({ pages: layOut(rivers) })), test)
+          yield* Fiber.interrupt(waiting)
+          assert.isTrue(Exit.hasInterrupts(yield* Fiber.await(waiting)))
+        }).pipe(Effect.ensuring(test.adjust("1 minute")))
       }).pipe(Effect.scoped),
     { timeout: 60_000 }
   )
