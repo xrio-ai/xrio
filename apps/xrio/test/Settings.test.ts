@@ -1,12 +1,24 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
 import { HttpUrl } from "@xrio/contract"
 import { Engine, Relay } from "@xrio/engine"
 import { Ajv2020 } from "ajv/dist/2020.js"
-import { Option, Redacted, Schema } from "effect"
+import { ConfigProvider, Effect, Option, Redacted, Schema } from "effect"
+import { Command } from "effect/cli"
 import { readFileSync } from "node:fs"
 import { parse } from "yaml"
-import { allowFromText, engineOptions, fileJsonSchema, settingKinds, type Settings } from "../src/Settings.ts"
+import { Place } from "../src/ConfigFile.ts"
+import {
+  allowFromText,
+  engineOptions,
+  fileJsonSchema,
+  readSettings,
+  settingKinds,
+  type Settings,
+  settingsFlags,
+  valuesOf
+} from "../src/Settings.ts"
 
 /** Settings as read, each one given or at its default, whichever a test leaves alone. */
 const settings: Settings = {
@@ -44,6 +56,48 @@ const settings: Settings = {
 }
 
 const browser = "/opt/xrio/chrome"
+
+/**
+ * The cache's partition for the Engine `xrio` would run with the command
+ * line `args`, in `workingDirectory`, with no variable and no config file.
+ */
+const partitionFor = (args: ReadonlyArray<string>, workingDirectory: string) =>
+  Effect.gen(function*() {
+    const partitions: Array<string> = []
+    const probe = Command.make("probe", { settings: settingsFlags }, ({ settings: flags }) =>
+      Effect.map(readSettings(Option.none(), flags), ({ reads }) => {
+        const read = valuesOf(reads)
+        partitions.push(Engine.cachePartition(engineOptions(
+          read,
+          Option.getOrElse(read.browser, () =>
+            "unnamed")
+        )))
+      }))
+    yield* Command.runWith(probe, { version: "test" })(args)
+    return partitions[0]
+  }).pipe(
+    Effect.provideService(Place, { workingDirectory, platform: "linux", home: "/nonexistent-home" }),
+    Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromEnv({ env: {} })),
+    Effect.provide(NodeServices.layer)
+  )
+
+describe("the cache's partition", () => {
+  it.effect("tells apart the files a relative path names from two working directories", () =>
+    Effect.gen(function*() {
+      for (const args of [["--browser", "out/chrome"], ["--location-database", "db.mmdb"]]) {
+        const fromA = yield* partitionFor(args, "/checkout-a")
+        const fromB = yield* partitionFor(args, "/checkout-b")
+        assert.isString(fromA, args.join(" "))
+        assert.notStrictEqual(fromA, fromB, args.join(" "))
+      }
+      // A name looked up in PATH, and an absolute path, are the same wherever xrio runs.
+      for (const args of [["--browser", "chrome"], ["--location-database", "/srv/db.mmdb"]]) {
+        const fromA = yield* partitionFor(args, "/checkout-a")
+        assert.isString(fromA, args.join(" "))
+        assert.strictEqual(fromA, yield* partitionFor(args, "/checkout-b"), args.join(" "))
+      }
+    }))
+})
 
 describe("engineOptions", () => {
   it("gives the Engine the name resolver the settings name, and none when they name none", () => {

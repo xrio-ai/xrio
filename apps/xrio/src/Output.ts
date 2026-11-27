@@ -97,6 +97,18 @@ const escaped = (text: string, characters: RegExp) =>
   text.replaceAll(characters, (character) => `\\u${(character.codePointAt(0) ?? 0).toString(16).padStart(4, "0")}`)
 
 /**
+ * `value` as JSON on one line, which reads back as `value`. JSON escapes a
+ * quote, a backslash and the control characters below U+0020; this also
+ * escapes those JSON leaves raw, DEL, the C1 controls and Unicode's line and
+ * paragraph separators, as `printableLine` does, so that none acts on the
+ * terminal or starts a line. Negative zero is `-0`, which `JSON.stringify`
+ * writes as `0` though `JSON.parse` reads `-0` back; `undefined`, which JSON
+ * has no text for, is `(unset)`.
+ */
+export const jsonLine = (value: unknown): string =>
+  Object.is(value, -0) ? "-0" : escaped(JSON.stringify(value) ?? "(unset)", /[\u007f-\u009f\u2028\u2029]/gu)
+
+/**
  * `text` with each control character but the line break and the tab written
  * as its JavaScript escape, such as `\u001b`, so that the terminal shows it
  * rather than acts on it.

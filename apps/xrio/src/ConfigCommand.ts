@@ -5,7 +5,7 @@ import { Effect, Option, Redacted, Struct } from "effect"
 import { Command } from "effect/cli"
 import { configFlag, keyText } from "./ConfigFile.ts"
 import { Exit, usageError } from "./ExitCode.ts"
-import { printableLine, warn, writeOutput } from "./Output.ts"
+import { jsonLine, warn, writeOutput } from "./Output.ts"
 import {
   fileJsonSchema,
   type Read,
@@ -18,17 +18,16 @@ import {
 } from "./Settings.ts"
 
 /**
- * A setting's value in words: as it is for text, a list's entries joined,
- * and anything else as JSON. A secret, and anything redacted, is never
- * shown: only whether it is set.
+ * A setting's value as `xrio` read it, as JSON on one line (`jsonLine`),
+ * which a program reads back as that value: text in quotes, a list or a map
+ * as JSON, an empty one `[]` or `{}`. A secret, anything redacted, and a
+ * setting with no value are words in brackets, which no JSON value is:
+ * `(set, not shown)` and `(unset)`.
  */
 const shown = (value: unknown): string => {
   if (Redacted.isRedacted(value)) return "(set, not shown)"
   if (Option.isOption(value)) return Option.match(value, { onNone: () => "(unset)", onSome: shown })
-  if (typeof value === "string") return value
-  if (Array.isArray(value)) return value.length === 0 ? "(none)" : value.map(shown).join(", ")
-  if (typeof value === "object" && value !== null && Object.keys(value).length === 0) return "(none)"
-  return JSON.stringify(value)
+  return jsonLine(value)
 }
 
 /** A read setting's value in words, a secret's never shown whatever its type. */
@@ -43,29 +42,35 @@ const valueOf = (read: Read<unknown>): string =>
  * maximum age, 7 days unless given; and how many Content workers run, the
  * Engine's own number for this machine unless given.
  */
-const inEffect = (settings: Settings): Partial<Record<keyof Settings, string>> => {
+const inEffect = (settings: Settings): Partial<Record<keyof Settings, number>> => {
   const keptForMs = Cache.retentionOf(
     Option.getOrElse(settings.keepCachedForMs, () => defaultCacheRetentionMs),
     settings.maxAge * 1_000
   )
   const workers = Engine.contentWorkersFor(Option.getOrUndefined(settings.contentWorkers), Engine.thisMachine()).size
-  return { keepCachedForMs: `${keptForMs}`, contentWorkers: `${workers}` }
+  return { keepCachedForMs: keptForMs, contentWorkers: workers }
 }
 
-/** A read setting's value in words, and what is in effect beside it when that is another (`inEffect`). */
-const shownWith = (read: Read<unknown>, effective: string | undefined): string => {
+/**
+ * A read setting's value in words, and, as a column of its own after it,
+ * what is in effect when that is another number (`inEffect`), so that the
+ * value reads as JSON alone. The numbers are compared, not their text, so
+ * that `-0` and `0`, one number to the Engine, are not told apart.
+ */
+const shownWith = (read: Read<unknown>, effective: number | undefined): string => {
   const value = valueOf(read)
-  return effective === undefined || effective === value ? value : `${value} (in effect: ${effective})`
+  const given = Option.isOption(read.value) ? Option.getOrUndefined(read.value) : read.value
+  return effective === undefined || given === effective ? value : `${value}  (in effect: ${jsonLine(effective)})`
 }
 
 /**
  * `xrio config show`: the settings in effect for the flags given, the
  * environment and the config file, each with its key in `xrio.yaml`, where
- * it came from, and its value; a secret's only as set or unset. Values come
- * from the command line, the environment and the file, so each one's control
- * characters are escaped, as `xrio` writes any such text. What the Engine
- * makes of a setting is shown beside it where it differs (`inEffect`). A
- * setting that cannot be used ends it with code 2, as for `xrio fetch`.
+ * it came from, and its value as JSON (`shown`), which reads back as the
+ * value; a secret's only as set or unset. What the Engine makes of a setting
+ * is shown in a column beside it where it differs (`inEffect`). The config
+ * file's path is JSON too. A setting that cannot be used ends it with code
+ * 2, as for `xrio fetch`.
  */
 const show = Command.make("show", { config: configFlag, settings: settingsFlags }, (input) =>
   Effect.gen(function*() {
@@ -78,8 +83,8 @@ const show = Command.make("show", { config: configFlag, settings: settingsFlags 
       return [
         keyText(read.names.key),
         sourceName(read.names, read.source),
-        // On one line: a line break or a tab in a value would make a row of its own, or move the columns.
-        printableLine(shownWith(read, effective[name]))
+        // JSON, on one line: a line break or a tab in a value would make a row of its own, or move the columns.
+        shownWith(read, effective[name])
       ]
     })
     const keyWidth = Math.max(...rows.map(([key]) => key.length))
@@ -90,7 +95,7 @@ const show = Command.make("show", { config: configFlag, settings: settingsFlags 
           Option.match(file, {
             onNone: () => "none",
             onSome: ({ foundInWorkingDirectory, path }) =>
-              `${printableLine(path)}${
+              `${jsonLine(path)}${
                 foundInWorkingDirectory
                   ? `, found in the working directory: ${untrustedFileLimits}`
                   : ""

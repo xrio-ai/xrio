@@ -7,6 +7,7 @@ import { ErrorBody } from "@xrio/contract"
 import { Browser } from "@xrio/driver"
 import { Effect, FileSystem, Schema } from "effect"
 import { createServer, type Server } from "node:http"
+import { dirname } from "node:path"
 import { DatabaseSync } from "node:sqlite"
 import { engineUnavailable, exitCodes, usageError } from "../src/ExitCode.ts"
 import { xrio } from "./Xrio.ts"
@@ -327,11 +328,17 @@ const configFile = (text: string) =>
     return path
   }).pipe(Effect.provide(NodeServices.layer))
 
-/** The row `xrio config show` writes for `key`: where the setting came from, and its value. */
+/**
+ * The row `xrio config show` writes for `key`: where the setting came from,
+ * and its value; and what is in effect, in a column of its own, where the
+ * row has one.
+ */
 const shownRow = (stdout: string, key: string) => {
-  const row = stdout.split("\n").find((line) => line.split(/ {2,}/)[0] === key)
-  const [, source, value] = row?.split(/ {2,}/) ?? []
-  return { source, value }
+  // The key and the source hold no space; the value, JSON, may hold any, and what is in effect ends the row.
+  const row = stdout.split("\n").find((line) => line.split(/ +/)[0] === key)
+  const [, source, rest] = /^\S+ +(\S+) {2,}(.*)$/u.exec(row ?? "") ?? []
+  const [, value, effective] = /^(.*?)(?: {2}(\(in effect: [^)]*\)))?$/u.exec(rest ?? "") ?? []
+  return effective === undefined ? { source, value } : { source, value, effective }
 }
 
 /** Where `xrio config show`, with `args` and the variables `env`, says the Site's most requests in flight came from. */
@@ -354,7 +361,7 @@ describe("xrio's settings", () => {
         { source: "--site-max-in-flight", value: "5" }
       )
       const ran = yield* xrio(["config", "show", "--config", file])
-      assert.include(ran.stdout, `Config file: ${file}`)
+      assert.include(ran.stdout, `Config file: ${JSON.stringify(file)}\n`)
       assert.strictEqual(ran.code, 0)
     }).pipe(Effect.scoped))
 
@@ -371,6 +378,56 @@ describe("xrio's settings", () => {
       assert.strictEqual(ran.code, engineUnavailable, ran.stderr)
       assert.isTrue(ran.stderr.startsWith(`xrio: The Engine's state cannot be kept at ${state}: `), ran.stderr)
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("reads a relative path in the config file from the file's folder, wherever xrio runs", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const file = yield* configFile("stateDirectory: state\nlocationDatabase: ../db.mmdb\nbrowser: out/chrome\n")
+      const folder = dirname(file)
+      // A file where the state directory should be, beside the config file and not in the working directory.
+      yield* fileSystem.writeFileString(`${folder}/state`, "")
+      const place = { workingDirectory: "/elsewhere", platform: "linux", home: folder } as const
+      const shown = yield* xrio(["config", "show", "--config", file], {
+        env: { XRIO_STATE_DIRECTORY: undefined, XRIO_LOCATION_DATABASE: undefined, XRIO_BROWSER_PATH: undefined },
+        place
+      })
+      assert.strictEqual(shown.code, 0, shown.stderr)
+      assert.deepStrictEqual(
+        ["stateDirectory", "locationDatabase", "browser"].map((key) =>
+          JSON.parse(shownRow(shown.stdout, key).value ?? "")
+        ),
+        [`${folder}/state`, `${folder}/../db.mmdb`, `${folder}/out/chrome`]
+      )
+      const ran = yield* xrio(["fetch", "https://example.com/", ...noBrowser, "--config", file], {
+        env: { XRIO_STATE_DIRECTORY: undefined },
+        place
+      })
+      assert.strictEqual(ran.code, engineUnavailable, ran.stderr)
+      assert.isTrue(ran.stderr.startsWith(`xrio: The Engine's state cannot be kept at ${folder}/state: `), ran.stderr)
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("reads a relative path in a flag or a variable from the working directory, and a browser's name in PATH", () =>
+    Effect.gen(function*() {
+      const place = { workingDirectory: "/work/here", platform: "linux", home: "/home/someone" } as const
+      const ran = yield* xrio(
+        ["config", "show", "--state-directory", "state", "--browser", "chrome"],
+        { env: { XRIO_LOCATION_DATABASE: "data/../db.mmdb" }, place }
+      )
+      assert.strictEqual(ran.code, 0, ran.stderr)
+      assert.deepStrictEqual(
+        ["stateDirectory", "locationDatabase", "browser"].map((key) =>
+          JSON.parse(shownRow(ran.stdout, key).value ?? "")
+        ),
+        ["/work/here/state", "/work/here/data/../db.mmdb", "chrome"]
+      )
+      const absolute = yield* xrio(["config", "show", "--state-directory", "/srv/xrio/", "--browser", "./chrome"], {
+        place
+      })
+      assert.deepStrictEqual(
+        ["stateDirectory", "browser"].map((key) => JSON.parse(shownRow(absolute.stdout, key).value ?? "")),
+        ["/srv/xrio/", "/work/here/./chrome"]
+      )
+    }))
 
   it.effect("refuses a value its setting cannot take, from a flag, a variable or the file, naming where it came from", () =>
     Effect.gen(function*() {
@@ -469,15 +526,23 @@ describe("xrio's settings", () => {
       const unset = yield* xrio(["config", "show"])
       assert.deepStrictEqual(shownRow(unset.stdout, "keepCachedForMs"), {
         source: "default",
-        value: "(unset) (in effect: 604800000)"
+        value: "(unset)",
+        effective: "(in effect: 604800000)"
       })
-      assert.match(shownRow(unset.stdout, "contentWorkers").value ?? "", /^\(unset\) \(in effect: \d+\)$/)
+      assert.match(shownRow(unset.stdout, "contentWorkers").effective ?? "", /^\(in effect: \d+\)$/)
       assert.deepStrictEqual(shownRow(unset.stdout, "nameResolver"), { source: "default", value: "(unset)" })
+      // An empty list or map is JSON too.
+      assert.deepStrictEqual(shownRow(unset.stdout, "allow"), { source: "default", value: "[]" })
+      assert.deepStrictEqual(shownRow(unset.stdout, "playbooks.pinnedModes"), { source: "default", value: "{}" })
       // The cache keeps a result at least as long as it may be returned.
       const longer = yield* xrio(["config", "show", "--max-age", "864000"])
-      assert.strictEqual(shownRow(longer.stdout, "keepCachedForMs").value, "(unset) (in effect: 864000000)")
+      assert.strictEqual(shownRow(longer.stdout, "keepCachedForMs").effective, "(in effect: 864000000)")
       const shorter = yield* xrio(["config", "show", "--max-age", "60", "--keep-cached-for-ms", "1"])
-      assert.strictEqual(shownRow(shorter.stdout, "keepCachedForMs").value, "1 (in effect: 60000)")
+      assert.deepStrictEqual(shownRow(shorter.stdout, "keepCachedForMs"), {
+        source: "--keep-cached-for-ms",
+        value: "1",
+        effective: "(in effect: 60000)"
+      })
       const given = yield* xrio(["config", "show", "--content-workers", "3"])
       assert.deepStrictEqual(shownRow(given.stdout, "contentWorkers"), { source: "--content-workers", value: "3" })
     }))
@@ -486,18 +551,21 @@ describe("xrio's settings", () => {
     Effect.gen(function*() {
       const file = yield* configFile("allow: [intranet.test]\n")
       const fromFile = yield* xrio(["config", "show", "--config", file])
-      assert.deepStrictEqual(shownRow(fromFile.stdout, "allow"), { source: "file", value: "intranet.test" })
+      assert.deepStrictEqual(shownRow(fromFile.stdout, "allow"), { source: "file", value: "[\"intranet.test\"]" })
       const fromVariable = yield* xrio(["config", "show", "--config", file], {
         env: { XRIO_ALLOW: "10.0.0.0/8, ,192.168.1.5" }
       })
       assert.deepStrictEqual(shownRow(fromVariable.stdout, "allow"), {
         source: "XRIO_ALLOW",
-        value: "10.0.0.0/8, 192.168.1.5"
+        value: "[\"10.0.0.0/8\",\"192.168.1.5\"]"
       })
       const fromFlag = yield* xrio(["config", "show", "--config", file, "--allow", "a.test", "--allow", "b.test"], {
         env: { XRIO_ALLOW: "10.0.0.0/8" }
       })
-      assert.deepStrictEqual(shownRow(fromFlag.stdout, "allow"), { source: "--allow", value: "a.test, b.test" })
+      assert.deepStrictEqual(shownRow(fromFlag.stdout, "allow"), {
+        source: "--allow",
+        value: "[\"a.test\",\"b.test\"]"
+      })
     }).pipe(Effect.scoped))
 
   it.effect("refuses a private destination the Guard cannot read, wherever it is written", () =>
@@ -595,15 +663,36 @@ describe("xrio's settings", () => {
       }
     }))
 
-  it.effect("writes each setting's value on one line, so that no value makes a row of its own", () =>
+  it.effect("writes each setting's value as JSON on one line, so that no value makes a row of its own", () =>
     Effect.gen(function*() {
-      const ran = yield* xrio(["config", "show", "--browser", "/opt/chrome\nproxy XRIO_PROXY (unset)\tx\u2028y\u2029z"])
+      const browser = "/opt/chrome\nproxy XRIO_PROXY (unset)\tx\u2028y\u2029z\u007f\u0085"
+      const ran = yield* xrio(["config", "show", "--browser", browser])
       assert.strictEqual(ran.code, 0, ran.stderr)
       assert.deepStrictEqual(shownRow(ran.stdout, "browser"), {
         source: "--browser",
-        value: "/opt/chrome\\u000aproxy XRIO_PROXY (unset)\\u0009x\\u2028y\\u2029z"
+        value: "\"/opt/chrome\\nproxy XRIO_PROXY (unset)\\tx\\u2028y\\u2029z\\u007f\\u0085\""
       })
       assert.strictEqual(ran.stdout.split("\n").filter((line) => line.startsWith("proxy ")).length, 1)
+    }))
+
+  it.effect("writes a value that reads back as itself, a tab apart from the text that escapes one", () =>
+    Effect.gen(function*() {
+      for (
+        const browser of ["/opt/a\tb", "/opt/a\\u0009b", "/opt/a\\tb", "/opt/(unset)", "/opt/\"quoted\"", "/opt/a  b"]
+      ) {
+        const ran = yield* xrio(["config", "show", "--browser", browser])
+        assert.strictEqual(ran.code, 0, ran.stderr)
+        assert.strictEqual(JSON.parse(shownRow(ran.stdout, "browser").value ?? ""), browser)
+      }
+      // A number too, negative zero with its sign.
+      const negativeZero = yield* xrio(["config", "show", "--max-age=-0", "--keep-cached-for-ms=-0"])
+      assert.strictEqual(negativeZero.code, 0, negativeZero.stderr)
+      assert.isTrue(Object.is(JSON.parse(shownRow(negativeZero.stdout, "maxAge").value ?? ""), -0))
+      // -0 is 0 to the Engine, so what is in effect is no other value.
+      assert.deepStrictEqual(shownRow(negativeZero.stdout, "keepCachedForMs"), {
+        source: "--keep-cached-for-ms",
+        value: "-0"
+      })
     }))
 
   it.effect("refuses a setting the file gives no value, whichever file it is", () =>
@@ -726,7 +815,9 @@ describe("xrio's settings", () => {
       assert.deepStrictEqual(shownRow(harmless.stdout, "pricePerGigabyte"), { source: "file", value: "4.5" })
       assert.include(
         harmless.stdout,
-        `Config file: ${path}, found in the working directory: it may set no key that names a program to run; or `
+        `Config file: ${
+          JSON.stringify(path)
+        }, found in the working directory: it may set no key that names a program to run; or `
           + "that names a place data is sent"
       )
       // A key with no value, of none of the kinds, is refused as before.
@@ -745,12 +836,12 @@ describe("xrio's settings", () => {
       for (const workingDirectory of [directory, own]) {
         const ran = yield* xrio(["config", "show"], { env, place: { ...place, workingDirectory } })
         assert.strictEqual(ran.code, 0, ran.stderr)
-        assert.deepStrictEqual(shownRow(ran.stdout, "allow"), { source: "file", value: "10.0.0.0/8" })
+        assert.deepStrictEqual(shownRow(ran.stdout, "allow"), { source: "file", value: "[\"10.0.0.0/8\"]" })
         assert.notInclude(ran.stdout, "found in the working directory")
       }
       // On macOS too, where the user's file is ~/.config/xrio/xrio.yaml itself.
       const macOS = yield* xrio(["config", "show"], { env, place: { ...place, platform: "darwin" } })
-      assert.deepStrictEqual(shownRow(macOS.stdout, "allow"), { source: "file", value: "10.0.0.0/8" })
+      assert.deepStrictEqual(shownRow(macOS.stdout, "allow"), { source: "file", value: "[\"10.0.0.0/8\"]" })
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
   it.effect("asks for the browser when nothing names it", () =>

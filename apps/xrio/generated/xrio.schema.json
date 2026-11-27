@@ -11,19 +11,19 @@
       "type": "string",
       "minLength": 1,
       "pattern": "^[^\\u0000]+$",
-      "description": "The browser to run, a build of Xrio Browser; required"
+      "description": "The browser to run, a build of Xrio Browser; required. A name without a /, such as chrome, is looked up in PATH; a relative path is read from the config file's folder, or for a flag or a variable from the working directory"
     },
     "locationDatabase": {
       "type": "string",
       "minLength": 1,
       "pattern": "^[^\\u0000]+$",
-      "description": "The location database, a MaxMind DB file: by default xrio/dbip-city-lite.mmdb in ~/Library/Caches on macOS and in XDG_CACHE_HOME or ~/.cache on Linux, where packages/engine/tools/fetch-location-database.sh saves it"
+      "description": "The location database, a MaxMind DB file: by default xrio/dbip-city-lite.mmdb in ~/Library/Caches on macOS and in XDG_CACHE_HOME or ~/.cache on Linux, where packages/engine/tools/fetch-location-database.sh saves it; a relative path is read from the config file's folder, or for a flag or a variable from the working directory"
     },
     "stateDirectory": {
       "type": "string",
       "minLength": 1,
       "pattern": "^[^\\u0000]+$",
-      "description": "Where the Engine keeps its state, such as Playbooks, cached pages and jobs, private to this user: by default xrio in ~/Library/Application Support on macOS and in XDG_DATA_HOME or ~/.local/share on Linux"
+      "description": "Where the Engine keeps its state, such as Playbooks, cached pages and jobs, private to this user: by default xrio in ~/Library/Application Support on macOS and in XDG_DATA_HOME or ~/.local/share on Linux; a relative path is read from the config file's folder, or for a flag or a variable from the working directory"
     },
     "maxAge": {
       "type": "integer",

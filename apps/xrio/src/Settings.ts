@@ -18,8 +18,9 @@ import {
 } from "@xrio/engine"
 import { Config, Effect, type JsonSchema, type Layer, Option, Predicate, Redacted, Schema, Struct } from "effect"
 import { type Command, Flag } from "effect/cli"
+import { dirname, isAbsolute, sep } from "node:path"
 import { ConfigFile, type Key, keyText, load, Place, SettingProblem } from "./ConfigFile.ts"
-import { defaultLocationDatabase, defaultStateDirectory } from "./Folders.ts"
+import { defaultLocationDatabase, defaultStateDirectory, joinedAsWritten } from "./Folders.ts"
 import { printableLine } from "./Output.ts"
 
 /**
@@ -304,6 +305,14 @@ interface FlaggedDefinition<A> {
   /** What the setting is for, without the variable or the key, which every flag's description adds. */
   readonly description: string
   readonly jsonSchema?: JsonSchema.JsonSchema
+  /**
+   * The value made absolute against `base`, the folder its source is read
+   * from: the config file's own folder for the file, the working directory
+   * for a flag or a variable. A path setting's (`anchoredPath`, or for a
+   * program `anchoredCommand`), so that the Engine is given an absolute
+   * path, the one meant wherever `xrio` runs.
+   */
+  readonly anchor?: (value: A, base: string) => A
 }
 
 /**
@@ -327,7 +336,15 @@ const flagged = <A, B>(
     given(reading, Option.map(flag, (text): Written => ({ _tag: "Text", text, source: { _tag: "Flag" } }))).pipe(
       Effect.flatMap(Option.match({
         onNone: () => Effect.map(fallback, (found): Read<B> => ({ names, value: found, source: { _tag: "Default" } })),
-        onSome: (found) => Effect.succeed<Read<B>>({ names, value: value(found.value), source: found.source })
+        onSome: (found) =>
+          Effect.map(
+            baseOf(found.source),
+            (base): Read<B> => ({
+              names,
+              value: value(definition.anchor === undefined ? found.value : definition.anchor(found.value, base)),
+              source: found.source
+            })
+          )
       }))
     )
   return {
@@ -345,6 +362,41 @@ const flagged = <A, B>(
     )
   }
 }
+
+/**
+ * The folder a value from `source` is read from: the config file's own, for
+ * a path written in it, so that the file means the same wherever `xrio`
+ * runs; and the working directory for a flag or a variable, as a shell reads
+ * a path it is given.
+ */
+const baseOf = (source: Source) =>
+  source._tag === "File"
+    ? Effect.succeed(dirname(source.path))
+    : Effect.gen(function*() {
+      return (yield* Place).workingDirectory
+    })
+
+/**
+ * `path` made absolute against `base`: an absolute one as it is, and a
+ * relative one joined to `base` as written, not normalized
+ * (`joinedAsWritten`), as the system would read it from there.
+ */
+const anchoredPath = (path: string, base: string): string => isAbsolute(path) ? path : joinedAsWritten(base, path)
+
+/**
+ * A program to run, `command`, made absolute against `base` as a path is
+ * (`anchoredPath`) when it names a file, with a `/` or the system's own
+ * separator; a name alone, such as `chrome`, is left as it is, to be looked
+ * up in `PATH`, as a shell does.
+ */
+const anchoredCommand = (command: string, base: string): string =>
+  // `sep` is `/` except on Windows, where `xrio` does not run yet, so no test reaches `includes(sep)` where it differs.
+  command.includes("/") || command.includes(sep) ? anchoredPath(command, base) : command
+
+/** The clause of each path setting's description that says how a relative path is read (`anchoredPath`). */
+const relativePathClause =
+  "; a relative path is read from the config file's folder, or for a flag or a variable from the "
+  + "working directory"
 
 /** A setting with a flag that the Engine, or nothing, gives a value to when no flag, variable or file does. */
 const optional = <A>(definition: FlaggedDefinition<A>): Flagged<Option.Option<A>> =>
@@ -442,7 +494,10 @@ const flaggedSettings = {
     variable: "XRIO_BROWSER_PATH",
     metavar: "string",
     schema: Path,
-    description: "The browser to run, a build of Xrio Browser; required"
+    anchor: anchoredCommand,
+    description: "The browser to run, a build of Xrio Browser; required. A name without a /, such as chrome, is "
+      + "looked up in PATH"
+      + relativePathClause
   }),
   locationDatabase: withDefault({
     key: ["locationDatabase"],
@@ -451,9 +506,11 @@ const flaggedSettings = {
     variable: "XRIO_LOCATION_DATABASE",
     metavar: "string",
     schema: Path,
+    anchor: anchoredPath,
     description: "The location database, a MaxMind DB file: by default xrio/dbip-city-lite.mmdb in ~/Library/Caches "
       + "on macOS and in XDG_CACHE_HOME or ~/.cache on Linux, where "
       + "packages/engine/tools/fetch-location-database.sh saves it"
+      + relativePathClause
   }, fromConfig(defaultLocationDatabase, "location database")),
   stateDirectory: withDefault({
     key: ["stateDirectory"],
@@ -462,8 +519,10 @@ const flaggedSettings = {
     variable: "XRIO_STATE_DIRECTORY",
     metavar: "string",
     schema: Path,
+    anchor: anchoredPath,
     description: "Where the Engine keeps its state, such as Playbooks, cached pages and jobs, private to this user: by "
       + "default xrio in ~/Library/Application Support on macOS and in XDG_DATA_HOME or ~/.local/share on Linux"
+      + relativePathClause
   }, fromConfig(defaultStateDirectory, "state directory")),
   maxAge: withDefault({
     key: ["maxAge"],
