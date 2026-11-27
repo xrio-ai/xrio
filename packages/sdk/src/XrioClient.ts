@@ -1,0 +1,116 @@
+// SPDX-License-Identifier: MIT
+/**
+ * The Effect client of an Engine: each operation of its REST API as an
+ * Effect, whose result is the contract's answer as a client reads it, open
+ * to a newer Engine (`Reading`), and whose failure is the contract's error
+ * the Engine answered with, an error this client does not know, or one of
+ * the client's own.
+ *
+ * @module
+ */
+import type { XrioError } from "@xrio/contract"
+import { Context, Effect, Layer, Stream } from "effect"
+import { HttpClient } from "effect/http"
+import * as Calls from "./Calls.ts"
+import type { EngineUnreachable, UnexpectedResponse, UnknownError } from "./ClientError.ts"
+import type { Options } from "./Options.ts"
+import type {
+  ReadBatchEventResponse,
+  ReadBatchResponse,
+  ReadFetchResponse,
+  ReadFetchUrlsResponse,
+  ReadHealthResponse
+} from "./Reading.ts"
+import type { BatchRequest, FetchRequest, FetchUrlsRequest } from "./Requests.ts"
+
+export type { BatchError, EveryRequestError, FetchError } from "./Calls.ts"
+export type { Options } from "./Options.ts"
+
+/**
+ * How a request fails: with one of the errors `E` the Engine answered with,
+ * or one this client does not know, from a newer Engine; or with no answer
+ * the contract describes.
+ */
+export type Failure<E extends XrioError> = E | UnknownError | EngineUnreachable | UnexpectedResponse
+
+/**
+ * A client of one Engine. Each request carries the client's key, is
+ * checked first as the Engine checks it, so that one with a field its
+ * operation does not take fails with `InvalidRequest` before anything is
+ * sent, is sent as the caller wrote it, with no default filled in, which
+ * the Engine applies, and fails with the Engine's error: one of the contract's error
+ * classes, or an `UnknownError` for one this client does not know, from a
+ * newer Engine.
+ */
+export class XrioClient extends Context.Service<XrioClient, {
+  /** The Engine's health: it is running and takes requests. */
+  readonly health: Effect.Effect<ReadHealthResponse, Failure<Calls.EveryRequestError>>
+  /** Fetches one URL, and answers with its content, or fails with the error its Fetch ended with. */
+  readonly fetch: (request: FetchRequest) => Effect.Effect<ReadFetchResponse, Failure<Calls.FetchError>>
+  /**
+   * Fetches several URLs, up to `maxFetchUrls`, and answers with each one's
+   * content or error: one page's failure leaves the others' results.
+   */
+  readonly fetchUrls: (
+    request: FetchUrlsRequest
+  ) => Effect.Effect<ReadFetchUrlsResponse, Failure<Calls.FetchError>>
+  /** Batch, a job of many URLs, which the Engine runs apart from the request that submits it. */
+  readonly batch: {
+    /** Submits a Batch, and answers with it as it was queued, at once. */
+    readonly submit: (
+      request: BatchRequest
+    ) => Effect.Effect<ReadBatchResponse, Failure<Calls.EveryRequestError>>
+    /** A Batch, and how many of its pages are where. */
+    readonly get: (id: string) => Effect.Effect<ReadBatchResponse, Failure<Calls.BatchError>>
+    /**
+     * A Batch's progress, the events recorded first and then each as it
+     * happens, until the Batch ends: those after the event numbered `after`,
+     * or from the first without it. It ends with the Batch's `batchEnded`; an
+     * Engine that ends it sooner, as by stopping, fails it with
+     * `EngineUnreachable`, after which it can be followed again after the
+     * last event it gave. Until the Engine ends a follow of an ended Batch
+     * explicitly, one after that Batch's last event, its `batchEnded`, fails
+     * so too, and again each time it is followed: `get` tells whether the
+     * Batch has ended. An error the Engine reports on the stream carries the
+     * stream's own status, 200.
+     */
+    readonly events: (
+      id: string,
+      options?: { readonly after?: number }
+    ) => Stream.Stream<ReadBatchEventResponse, Failure<Calls.BatchError>>
+    /** Cancels a Batch, and answers with it as it then stands. */
+    readonly cancel: (id: string) => Effect.Effect<ReadBatchResponse, Failure<Calls.BatchError>>
+  }
+}>()("xrio/sdk/XrioClient") {}
+
+/** A call's failure as the Effect client fails: the Engine's error for its refusal. */
+const engineError = <E extends XrioError>(failure: Calls.CallFailure<E>): Failure<E> =>
+  failure._tag === "Refused" ? failure.error : failure
+
+/**
+ * A client of the Engine at `options.url`, sending its requests through the
+ * `HttpClient` the program provides, such as `FetchHttpClient.layer`'s. Its
+ * options are checked and its key read once, as it is made, from the key
+ * file when none is given and the URL is on this machine's loopback: it
+ * fails with `InvalidOptions` for a URL, a key or a state directory that
+ * cannot be used, or a state directory that cannot be found, and
+ * with `KeyUnavailable` when the key file cannot be read, holds no key, or
+ * would be sent off the machine.
+ */
+export const make = Effect.fn("XrioClient.make")(function*(options: Options) {
+  const calls = yield* Calls.make(yield* HttpClient.HttpClient, options)
+  return XrioClient.of({
+    health: Effect.mapError(calls.health, engineError),
+    fetch: (request) => Effect.mapError(calls.fetch(request), engineError),
+    fetchUrls: (request) => Effect.mapError(calls.fetchUrls(request), engineError),
+    batch: {
+      submit: (request) => Effect.mapError(calls.submitBatch(request), engineError),
+      get: (id) => Effect.mapError(calls.getBatch(id), engineError),
+      events: (id, following) => Stream.mapError(calls.batchEvents(id, following), engineError),
+      cancel: (id) => Effect.mapError(calls.cancelBatch(id), engineError)
+    }
+  })
+})
+
+/** The client `make` makes, as a layer. */
+export const layer = (options: Options) => Layer.effect(XrioClient, make(options))

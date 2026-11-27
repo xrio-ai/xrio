@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 import { assert, describe, it } from "@effect/vitest"
-import { Exit, Schema } from "effect"
+import { Effect, Exit, Schema } from "effect"
 import {
   ActionFailed,
   Blocked,
@@ -10,12 +10,23 @@ import {
   ErrorType,
   FailureMeta,
   ForbiddenTarget,
+  fromErrorBody,
   Internal,
   maxScriptErrorLength,
   Timeout,
   toErrorBody,
-  toErrorReport
+  toErrorReport,
+  XrioError
 } from "../src/index.ts"
+
+/** How a Fetch that ended with an error ran, as an error's meta holds it. */
+const meta = Schema.decodeUnknownSync(FailureMeta)({
+  mode: "headed",
+  session: { id: "s4", os: "windows", exitCountry: "US" },
+  attempts: 4,
+  timingsMs: { total: 21_000 },
+  cost: { bytes: 1_200_000, browserMs: 19_500, llmTokens: 0, price: 0.0084 }
+})
 
 describe("toErrorBody", () => {
   it("moves extra fields into details", () => {
@@ -66,14 +77,6 @@ describe("toErrorBody", () => {
       })
     )
     assert.deepStrictEqual(body.error.details, { index: 0, scriptError: "RangeError: later\n    at <anonymous>:1:7" })
-  })
-
-  const meta = Schema.decodeUnknownSync(FailureMeta)({
-    mode: "headed",
-    session: { id: "s4", os: "windows", exitCountry: "US" },
-    attempts: 4,
-    timingsMs: { total: 21_000 },
-    cost: { bytes: 1_200_000, browserMs: 19_500, llmTokens: 0, price: 0.0084 }
   })
 
   it("puts how the Fetch ran beside the error, never in its details", () => {
@@ -154,6 +157,51 @@ describe("toErrorBody", () => {
     const types = Object.values(errorInfo).map((info) => info.type)
     assert.strictEqual(new Set(types).size, types.length)
     assert.sameMembers(types, [...ErrorType.literals])
+  })
+})
+
+describe("fromErrorBody", () => {
+  it.prop(
+    "gives back every error as it was before toErrorBody made a response of it",
+    [XrioError],
+    ([error]) => {
+      const body = toErrorBody(error, "r1")
+      assert.deepStrictEqual(Effect.runSync(fromErrorBody(body)), error)
+      // As a client reads it, the response as JSON decoded by the contract's own schema: the error it gives back
+      // reports what the Engine's did, as JSON carries it, which writes -0 as 0.
+      const json = JSON.stringify(Schema.encodeSync(ErrorBody)(body))
+      const read = Effect.runSync(fromErrorBody(Schema.decodeUnknownSync(ErrorBody)(JSON.parse(json))))
+      assert.strictEqual(JSON.stringify(Schema.encodeSync(ErrorBody)(toErrorBody(read, "r1"))), json)
+    }
+  )
+
+  it("gives back a refused page and the meta beside the error", () => {
+    const page = { url: "https://example.com/", markdown: "# Listings" }
+    const blocked = new Blocked({ message: "m", verdict: "captcha", status: 200, attempts: 2, page, meta })
+    assert.deepStrictEqual(Effect.runSync(fromErrorBody(toErrorBody(blocked))), blocked)
+  })
+
+  it("leaves out a detail the error does not declare, and fails for one that lacks a field it needs", () => {
+    const report = { message: "Too slow", retryable: true, requestId: "r1" }
+    const extra = fromErrorBody({ error: { ...report, type: "timeout", details: { timeoutMs: 5_000, vendor: "v" } } })
+    assert.deepStrictEqual(Effect.runSync(extra), new Timeout({ message: "Too slow", timeoutMs: 5_000 }))
+    const lacking = Effect.runSyncExit(fromErrorBody({ error: { ...report, type: "timeout" } }))
+    assert.isTrue(Exit.isFailure(lacking))
+  })
+
+  it("takes a Fetch's meta from beside the error alone, never from its details", () => {
+    const encoded = Schema.encodeSync(FailureMeta)(meta)
+    const report = {
+      type: "timeout",
+      message: "Too slow",
+      retryable: true,
+      details: { timeoutMs: 5_000, meta: encoded }
+    } as const
+    assert.notProperty(Effect.runSync(fromErrorBody({ error: report })), "meta")
+    assert.deepStrictEqual(
+      Effect.runSync(fromErrorBody({ error: report, meta })),
+      new Timeout({ message: "Too slow", timeoutMs: 5_000, meta })
+    )
   })
 })
 

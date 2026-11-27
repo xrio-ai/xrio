@@ -7,6 +7,7 @@
     { "path": "packages/contract" },
     { "path": "packages/driver" },
     { "path": "packages/engine" },
+    { "path": "packages/sdk" },
     { "path": "tests" }
   ]
 }

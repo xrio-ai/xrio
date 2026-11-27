@@ -105,7 +105,7 @@ export const serverEvents = (text: string) =>
 export const listening = Server.layer({ host: "127.0.0.1", port: 0, key: Redacted.make(key) })
 
 /** The port the listener this test runs (`listening`) listens on. */
-const listenerPort = Effect.map(
+export const listenerPort = Effect.map(
   HttpServer.HttpServer,
   ({ address }) => address._tag === "UnixPathAddress" ? 0 : address.port
 )

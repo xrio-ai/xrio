@@ -11,6 +11,7 @@
     { "path": "tsconfig.src.json" },
     { "path": "../../packages/content/tsconfig.test.json" },
     { "path": "../../packages/contract/tsconfig.src.json" },
-    { "path": "../../packages/engine/tsconfig.test.json" }
+    { "path": "../../packages/engine/tsconfig.test.json" },
+    { "path": "../../packages/sdk/tsconfig.src.json" }
   ]
 }

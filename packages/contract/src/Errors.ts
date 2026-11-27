@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-import { Schema } from "effect"
+import { type Effect, Schema } from "effect"
 import { BlockVerdict } from "./Common.ts"
 import { cutAt, leftOut } from "./Cut.ts"
 import { FetchData } from "./FetchData.ts"
@@ -330,6 +330,8 @@ export type ErrorBody = typeof ErrorBody.Type
 
 const encodeError = Schema.encodeSync(XrioError)
 const decodeFailureMeta = Schema.decodeSync(FailureMeta)
+const encodeFailureMeta = Schema.encodeSync(FailureMeta)
+const decodeError = Schema.decodeUnknownEffect(XrioError)
 
 /** An error's fields as its schema encodes them, with the `meta` that only some errors have. */
 type EncodedError = typeof XrioError.Encoded & { readonly meta?: typeof FailureMeta.Encoded }
@@ -362,3 +364,30 @@ export const toErrorBody = (error: XrioError, requestId?: string): ErrorBody => 
     ...(meta === undefined ? {} : { meta })
   }
 }
+
+/** Each error's tag, by the wire type `errorInfo` gives it. */
+const tagOfType: ReadonlyMap<ErrorType, XrioError["_tag"]> = new Map(
+  XrioError.members.map((
+    member
+  ) => [errorInfo[member.fields._tag.schema.literal].type, member.fields._tag.schema.literal])
+)
+
+/**
+ * The error a response to a request reports, as it was before `toErrorBody`
+ * made the response of it: the error of the report's wire type, with its
+ * message, its `details` as its other fields, and the `meta` beside it, so
+ * that a client of an interface fails with the error the Engine failed with.
+ * The report's `retryable` and `requestId` are the response's, not the
+ * error's, and are left out, as is a `meta` among the details, since a
+ * Fetch's `meta` is the one beside the error. A report whose `details` its
+ * type's error does not take, as one that lacks a field the error needs,
+ * fails with the schema's error; a field it does not declare is left out.
+ */
+export const fromErrorBody = (body: ErrorBody): Effect.Effect<XrioError, Schema.SchemaError> =>
+  decodeError({
+    // A Fetch's meta is beside the error, never among its details, where `toErrorBody` never puts it.
+    ...Object.fromEntries(Object.entries(body.error.details ?? {}).filter(([field]) => field !== "meta")),
+    _tag: tagOfType.get(body.error.type),
+    message: body.error.message,
+    ...(body.meta === undefined ? {} : { meta: encodeFailureMeta(body.meta) })
+  })

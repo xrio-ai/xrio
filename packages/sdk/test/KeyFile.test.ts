@@ -1,0 +1,292 @@
+// SPDX-License-Identifier: MIT
+import { assert, describe, it } from "@effect/vitest"
+import { ConfigProvider, Effect, Redacted, Result } from "effect"
+import { execFileSync } from "node:child_process"
+import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { inspect } from "node:util"
+import { InvalidOptions, KeyUnavailable } from "../src/ClientError.ts"
+import * as KeyFile from "../src/KeyFile.ts"
+import { key } from "./StandIn.ts"
+
+/** A new directory of the test's own, removed when the test's scope closes. */
+const directory = Effect.acquireRelease(
+  Effect.promise(() => mkdtemp(join(tmpdir(), "xrio-sdk-key-"))),
+  (made) => Effect.promise(() => rm(made, { recursive: true, force: true }))
+)
+
+/** What reading the key file of `stateDirectory` gives: the key, or why there is none. */
+const readIn = (stateDirectory: string) =>
+  KeyFile.read(stateDirectory).pipe(
+    Effect.map(Redacted.value),
+    Effect.catchTag("KeyUnavailable", (refused) => Effect.succeed(refused))
+  )
+
+/** The reason `KeyFile` gives for a state directory it cannot find, as xrio serve could not find its own. */
+const notFound = (reason: string) =>
+  `the state directory cannot be found, as xrio serve could not find its own: ${reason}. Give the client its key or another state directory`
+
+/** The reason given for a state directory that `variable` names and the Engine would not take as a path. */
+const unusable = (variable: string) =>
+  notFound(
+    `${variable} holds a NUL character, U+FFFD or an unpaired surrogate, which would name another folder than the one meant`
+  )
+
+/** The default state directory found in `place`, or why there is none. */
+const found = (place: KeyFile.Place) =>
+  Result.match(KeyFile.defaultStateDirectory(place), {
+    onSuccess: (path) => path,
+    onFailure: (refused) => ({ refused: refused.reason })
+  })
+
+describe("KeyFile.defaultStateDirectory", () => {
+  const home = "/home/user"
+
+  it("is the one XRIO_STATE_DIRECTORY names, when it is set and not empty", () => {
+    for (const platform of ["linux", "darwin"]) {
+      assert.strictEqual(found({ platform, home, env: { XRIO_STATE_DIRECTORY: "/srv/xrio" } }), "/srv/xrio")
+    }
+    assert.strictEqual(
+      found({ platform: "linux", home, env: { XRIO_STATE_DIRECTORY: "" } }),
+      "/home/user/.local/share/xrio"
+    )
+  })
+
+  it("is xrio in Application Support on macOS, and in XDG_DATA_HOME or ~/.local/share elsewhere", () => {
+    assert.strictEqual(
+      found({ platform: "darwin", home, env: { XDG_DATA_HOME: "/data" } }),
+      "/home/user/Library/Application Support/xrio"
+    )
+    assert.strictEqual(found({ platform: "linux", home, env: { XDG_DATA_HOME: "/data" } }), "/data/xrio")
+    // A relative XDG_DATA_HOME, which the XDG Base Directory Specification says to ignore.
+    for (const data of [undefined, "", "data"]) {
+      assert.strictEqual(
+        found({ platform: "linux", home, env: { XDG_DATA_HOME: data } }),
+        "/home/user/.local/share/xrio",
+        String(data)
+      )
+    }
+  })
+
+  it("is joined as written, as the Engine joins it, so that a .. goes up from where a link leads", () => {
+    assert.strictEqual(
+      found({ platform: "linux", home, env: { XDG_DATA_HOME: "/work/link/.." } }),
+      "/work/link/../xrio"
+    )
+    assert.strictEqual(found({ platform: "linux", home: "/", env: {} }), "/.local/share/xrio")
+    assert.strictEqual(found({ platform: "linux", home, env: { XDG_DATA_HOME: "/data/" } }), "/data/xrio")
+  })
+
+  it("cannot be found from a relative home folder, or from a folder whose name holds U+FFFD, as the Engine's", () => {
+    assert.deepStrictEqual(found({ platform: "linux", home: "user", env: {} }), {
+      refused: notFound("HOME is not an absolute path, and XDG_DATA_HOME is unset, empty or relative")
+    })
+    assert.deepStrictEqual(found({ platform: "darwin", home: "", env: {} }), {
+      refused: notFound("HOME is not an absolute path")
+    })
+    // A relative home is not used when XDG_DATA_HOME names a folder.
+    assert.strictEqual(found({ platform: "linux", home: "user", env: { XDG_DATA_HOME: "/data" } }), "/data/xrio")
+    assert.deepStrictEqual(found({ platform: "linux", home, env: { XDG_DATA_HOME: "/d\uFFFDta" } }), {
+      refused: notFound("XDG_DATA_HOME holds U+FFFD, which stands for bytes that could not be read as UTF-8")
+    })
+    assert.deepStrictEqual(found({ platform: "linux", home: "/home/\uFFFD", env: {} }), {
+      refused: notFound("HOME holds U+FFFD, which stands for bytes that could not be read as UTF-8")
+    })
+  })
+})
+
+describe("KeyFile.defaultStateDirectory's named directory", () => {
+  it("is refused where it holds what the Engine refuses in a path, and a character past U+FFFF is taken", () => {
+    const home = "/home/user"
+
+    for (const named of ["/srv/x\u0000y", "/srv/x\uFFFD", "/srv/x\uD800", "/srv/x\uDC00y"]) {
+      assert.deepStrictEqual(
+        found({ platform: "linux", home, env: { XRIO_STATE_DIRECTORY: named } }),
+        { refused: unusable("XRIO_STATE_DIRECTORY") },
+        JSON.stringify(named)
+      )
+    }
+    assert.strictEqual(
+      found({ platform: "linux", home, env: { XRIO_STATE_DIRECTORY: "/srv/\u{1F600}" } }),
+      "/srv/\u{1F600}"
+    )
+    assert.deepStrictEqual(found({ platform: "linux", home: "/home/\u0000", env: {} }), { refused: unusable("HOME") })
+  })
+})
+
+describe("KeyFile.read", () => {
+  it.effect("takes the key the file holds, with space around it, and keeps it redacted", () =>
+    Effect.gen(function*() {
+      const stateDirectory = yield* directory
+      yield* Effect.promise(() => writeFile(join(stateDirectory, "engine.key"), ` ${key}\n\n`, { mode: 0o600 }))
+      const read = yield* KeyFile.read(stateDirectory)
+      assert.strictEqual(Redacted.value(read), key)
+      assert.notInclude(inspect(read), key)
+    }).pipe(Effect.scoped))
+
+  it.effect("reads the key file of the state directory XRIO_STATE_DIRECTORY names when given none", () =>
+    Effect.gen(function*() {
+      const stateDirectory = yield* directory
+      yield* Effect.promise(() => writeFile(join(stateDirectory, "engine.key"), key, { mode: 0o600 }))
+      const read = yield* KeyFile.read(undefined).pipe(
+        Effect.provideService(
+          ConfigProvider.ConfigProvider,
+          ConfigProvider.fromEnv({ env: { XRIO_STATE_DIRECTORY: stateDirectory } })
+        )
+      )
+      assert.strictEqual(Redacted.value(read), key)
+    }).pipe(Effect.scoped))
+
+  /**
+   * A folder of the test's own, `link` leading to `real/sub` in it, so that
+   * `link/..` is `real`, where the key is written in `xrio`, and not the
+   * folder `link` is in, as reading the `..` by the path's text would have it.
+   */
+  const throughLink = Effect.gen(function*() {
+    const root = yield* directory
+    yield* Effect.promise(() => mkdir(join(root, "real", "sub"), { recursive: true }))
+    yield* Effect.promise(() => mkdir(join(root, "real", "xrio")))
+    yield* Effect.promise(() => symlink(join(root, "real", "sub"), join(root, "link")))
+    yield* Effect.promise(() => writeFile(join(root, "real", "xrio", "engine.key"), key, { mode: 0o600 }))
+    return root
+  })
+
+  it.effect("reads the key file through a state directory whose .. follows a link, as the Engine opens it", () =>
+    Effect.gen(function*() {
+      const root = yield* throughLink
+      const given = yield* KeyFile.read(`${root}/link/../xrio`)
+      assert.strictEqual(Redacted.value(given), key)
+      const named = yield* KeyFile.read(undefined).pipe(
+        Effect.provideService(
+          ConfigProvider.ConfigProvider,
+          ConfigProvider.fromEnv({ env: { XRIO_STATE_DIRECTORY: `${root}/link/../xrio` } })
+        )
+      )
+      assert.strictEqual(Redacted.value(named), key)
+    }).pipe(Effect.scoped))
+
+  // XDG_DATA_HOME is read where the default state directory is in it, which is not macOS's.
+  it.effect.skipIf(process.platform !== "linux")(
+    "reads the key file through an XDG_DATA_HOME whose .. follows a link, on Linux",
+    () =>
+      Effect.gen(function*() {
+        const root = yield* throughLink
+        const read = yield* KeyFile.read(undefined).pipe(
+          Effect.provideService(
+            ConfigProvider.ConfigProvider,
+            ConfigProvider.fromEnv({ env: { XDG_DATA_HOME: `${root}/link/..` } })
+          )
+        )
+        assert.strictEqual(Redacted.value(read), key)
+      }).pipe(Effect.scoped)
+  )
+
+  it.effect("fails with InvalidOptions naming why, for a state directory the Engine would not take", () =>
+    Effect.gen(function*() {
+      for (
+        const [given, reason] of [
+          ["", "it is empty"],
+          ["/srv/\uFFFD", "it holds a NUL character, U+FFFD or an unpaired surrogate"]
+        ] as const
+      ) {
+        const refused = yield* Effect.flip(KeyFile.read(given))
+        assert.instanceOf(refused, InvalidOptions, JSON.stringify(given))
+        assert.include(
+          refused instanceof InvalidOptions ? refused.reason : "",
+          `the state directory given cannot be used: ${reason}`,
+          JSON.stringify(given)
+        )
+      }
+      const named = yield* Effect.flip(
+        KeyFile.read(undefined).pipe(
+          Effect.provideService(
+            ConfigProvider.ConfigProvider,
+            ConfigProvider.fromEnv({ env: { XRIO_STATE_DIRECTORY: "/srv/\uFFFD" } })
+          )
+        )
+      )
+      assert.instanceOf(named, InvalidOptions)
+      assert.strictEqual(named instanceof InvalidOptions ? named.reason : "", unusable("XRIO_STATE_DIRECTORY"))
+    }))
+
+  it.effect.skipIf(process.platform !== "linux")(
+    "fails with InvalidOptions naming why, when the default state directory cannot be found, on Linux",
+    () =>
+      Effect.gen(function*() {
+        const unreadable = yield* Effect.flip(
+          KeyFile.read(undefined).pipe(
+            Effect.provideService(
+              ConfigProvider.ConfigProvider,
+              ConfigProvider.fromEnv({ env: { XDG_DATA_HOME: "/srv/\uFFFD" } })
+            )
+          )
+        )
+        assert.instanceOf(unreadable, InvalidOptions)
+        assert.strictEqual(
+          unreadable instanceof InvalidOptions ? unreadable.reason : "",
+          notFound("XDG_DATA_HOME holds U+FFFD, which stands for bytes that could not be read as UTF-8")
+        )
+      })
+  )
+
+  it.effect("fails with InvalidOptions, not a defect, when the program's configuration cannot give the variables", () =>
+    Effect.gen(function*() {
+      const failing = ConfigProvider.make(() =>
+        Effect.fail(new ConfigProvider.SourceError({ message: "the configuration's source is down" }))
+      )
+      const read = yield* Effect.flip(
+        KeyFile.read(undefined).pipe(Effect.provideService(ConfigProvider.ConfigProvider, failing))
+      )
+      assert.instanceOf(read, InvalidOptions)
+      assert.include(read.message, "XRIO_STATE_DIRECTORY and XDG_DATA_HOME cannot be read")
+    }))
+
+  it.effect("refuses a file that holds no key, or more than a key file holds, without saying what it holds", () =>
+    Effect.gen(function*() {
+      for (const text of ["", "not a key", `${key}x`, `${key}\n${key}`, `${key}${" ".repeat(1_024)}`]) {
+        const stateDirectory = yield* directory
+        yield* Effect.promise(() => writeFile(join(stateDirectory, "engine.key"), text, { mode: 0o600 }))
+        const read = yield* readIn(stateDirectory)
+        assert.instanceOf(read, KeyUnavailable, JSON.stringify(text.slice(0, 50)))
+        if (!(read instanceof KeyUnavailable)) continue
+        assert.strictEqual(read.reason, "it holds no key")
+        assert.strictEqual(read.path, join(stateDirectory, "engine.key"))
+        if (text !== "") assert.notInclude(read.message, text.trim())
+      }
+    }).pipe(Effect.scoped))
+
+  it.effect("refuses what is not a file, without following a link or waiting on a pipe", () =>
+    Effect.gen(function*() {
+      const missing = yield* directory
+      const holdsDirectory = yield* directory
+      yield* Effect.promise(() => mkdir(join(holdsDirectory, "engine.key")))
+      const linked = yield* directory
+      const elsewhere = join(yield* directory, "key")
+      yield* Effect.promise(() => writeFile(elsewhere, key, { mode: 0o600 }))
+      yield* Effect.promise(() => symlink(elsewhere, join(linked, "engine.key")))
+      // A pipe no process writes to: a read that waited on it would never end.
+      const piped = yield* directory
+      execFileSync("mkfifo", [join(piped, "engine.key")])
+      const underFile = yield* directory
+      yield* Effect.promise(() => writeFile(join(underFile, "state"), "not a directory"))
+      for (
+        const [stateDirectory, reason] of [
+          [missing, "there is no such file; xrio serve writes it as it starts"],
+          [holdsDirectory, "it is not a file"],
+          [linked, "it is a symbolic link, which is not followed"],
+          [piped, "it is not a file"],
+          // A state directory that is a file, whose key file the system cannot open: its code, not its message.
+          [join(underFile, "state"), "it cannot be read (ENOTDIR)"]
+        ] as const
+      ) {
+        const read = yield* readIn(stateDirectory)
+        assert.instanceOf(read, KeyUnavailable, reason)
+        assert.strictEqual(read instanceof KeyUnavailable ? read.reason : "", reason)
+        assert.strictEqual(
+          read instanceof KeyUnavailable ? read.message : "",
+          `The Engine's key file ${join(stateDirectory, "engine.key")} cannot be used: ${reason}`
+        )
+      }
+    }).pipe(Effect.scoped))
+})

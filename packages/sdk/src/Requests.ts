@@ -1,0 +1,16 @@
+// SPDX-License-Identifier: MIT
+/**
+ * The requests both clients take, as JSON, as their callers write them: the
+ * contract's requests in their encoded form, which a client checks with the
+ * contract's decoder and sends as written.
+ *
+ * @module
+ */
+import type * as Contract from "@xrio/contract"
+
+/** A Fetch of one URL's request, as JSON. */
+export type FetchRequest = typeof Contract.FetchRequest.Encoded
+/** A Fetch of several URLs' request, as JSON. */
+export type FetchUrlsRequest = typeof Contract.FetchUrlsRequest.Encoded
+/** A Batch's request, as JSON. */
+export type BatchRequest = typeof Contract.BatchRequest.Encoded

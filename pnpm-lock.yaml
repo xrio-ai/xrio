@@ -167,6 +167,9 @@ importers:
       '@xrio/content':
         specifier: workspace:*
         version: link:../../packages/content
+      '@xrio/sdk':
+        specifier: workspace:*
+        version: link:../../packages/sdk
       ajv:
         specifier: 'catalog:'
         version: 8.20.0
@@ -300,6 +303,25 @@ importers:
       '@effect/platform-node':
         specifier: 'catalog:'
         version: 4.1.4(effect@4.1.4)
+      '@effect/vitest':
+        specifier: 'catalog:'
+        version: 4.1.4(effect@4.1.4)(vitest@5.0.3(@types/node@24.19.1)(vite@8.3.2(@types/node@24.19.1)(jiti@2.7.0)(yaml@2.9.1)))
+      '@types/node':
+        specifier: 'catalog:'
+        version: 24.19.1
+      vitest:
+        specifier: 'catalog:'
+        version: 5.0.3(@types/node@24.19.1)(vite@8.3.2(@types/node@24.19.1)(jiti@2.7.0)(yaml@2.9.1))
+
+  packages/sdk:
+    dependencies:
+      '@xrio/contract':
+        specifier: workspace:*
+        version: link:../contract
+      effect:
+        specifier: 'catalog:'
+        version: 4.1.4
+    devDependencies:
       '@effect/vitest':
         specifier: 'catalog:'
         version: 4.1.4(effect@4.1.4)(vitest@5.0.3(@types/node@24.19.1)(vite@8.3.2(@types/node@24.19.1)(jiti@2.7.0)(yaml@2.9.1)))

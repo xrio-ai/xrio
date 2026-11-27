@@ -17,5 +17,36 @@
     "import/no-cycle": "error",
     "xrio/effect-fn-default-parameter-type": "error"
   },
+  "overrides": [
+    {
+      "files": ["packages/contract/**", "packages/sdk/**"],
+      "rules": {
+        "import/no-commonjs": ["error", { "allowConditionalRequire": false }],
+        "no-restricted-properties": [
+          "error",
+          {
+            "object": "process",
+            "property": "getBuiltinModule",
+            "message": "An MIT package loads modules by import alone, which the compiler resolves against what it declares."
+          }
+        ],
+        "no-restricted-imports": [
+          "error",
+          {
+            "paths": [
+              {
+                "name": "node:module",
+                "message": "An MIT package loads modules by import alone, which the compiler resolves against what it declares: createRequire would load any."
+              },
+              {
+                "name": "module",
+                "message": "An MIT package loads modules by import alone, which the compiler resolves against what it declares: createRequire would load any."
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ],
   "ignorePatterns": ["**/dist/**", "**/.tsbuild/**", "**/generated/**", "tests/reference/detectors/**"]
 }
