@@ -154,6 +154,121 @@ describe("Batcher.events", () => {
     }).pipe(Effect.scoped))
 })
 
+describe("Batcher.events, what it reads", () => {
+  it.live("reads each page's request alone for its URL, and returns nothing else of the requests, however large", () =>
+    Effect.gen(function*() {
+      const storage = yield* Storage.layerMemory.pipe(Layer.build, Effect.map(Context.get(Storage.Storage)))
+      // While the follower reads: the bytes of every value its statements return, and how many rows each statement
+      // that reads the pages' requests returns, which is how many requests SQLite parses for it at once.
+      let following = false
+      let bytes = 0
+      const requestsPerRead: Array<number> = []
+      // The plan SQLite makes for each statement that reads a page's URL, asked of it again.
+      const plans: Array<ReadonlyArray<string>> = []
+      // Counts what a statement returns: the bytes of its values, and its rows when it reads requests and finds any;
+      // the queue's own look for an item to start reads requests too, and finds none once every page has ended.
+      const countRows = (readsRequests: boolean) => (rows: unknown) =>
+        Effect.sync(() => {
+          const read: ReadonlyArray<unknown> = Array.isArray(rows) ? rows : []
+          if (readsRequests && read.length > 0) requestsPerRead.push(read.length)
+          for (const row of read) {
+            for (const value of typeof row === "object" && row !== null ? Object.values(row) : []) {
+              if (typeof value === "string") bytes += Buffer.byteLength(value)
+            }
+          }
+        })
+      const counting = new Proxy(storage.sql, {
+        apply: (target, self, args: Parameters<typeof storage.sql>) => {
+          const [strings, ...values] = args
+          const statement: unknown = Reflect.apply(target, self, args)
+          // A statement, not a fragment built into one.
+          const isStatement = Array.isArray(strings) && /^(SELECT|WITH)\b/u.test(strings[0]?.trimStart() ?? "")
+          if (!following || !isStatement || !Effect.isEffect(statement)) return statement
+          const readsRequests = strings.join(" ").includes("job_item_inputs")
+          if (strings.join(" ").includes("q.input ->")) {
+            const asked: Array<string> = Array.from(strings)
+            asked[0] = `EXPLAIN QUERY PLAN ${asked[0] ?? ""}`
+            const plan: unknown = Reflect.apply(target, self, [Object.assign(asked, { raw: [...asked] }), ...values])
+            if (Effect.isEffect(plan)) {
+              return Effect.tap(plan, (rows) =>
+                Effect.sync(() => {
+                  plans.push(
+                    (Array.isArray(rows) ? rows : []).map((row: unknown) =>
+                      typeof row === "object" && row !== null && "detail" in row ? String(row.detail) : ""
+                    )
+                  )
+                })).pipe(Effect.andThen(Effect.tap(statement, countRows(true))))
+            }
+          }
+          return Effect.tap(statement, countRows(readsRequests))
+        }
+      })
+      const batcher = yield* Batcher.layer.pipe(
+        Layer.provide(JobQueue.layer({
+          handlers: [JobQueue.handle(Batcher.kind, (request) => Effect.succeed(loaded(request.url, 10)))],
+          concurrency: 1
+        })),
+        Layer.provide(Layer.succeed(Storage.Storage, { ...storage, sql: counting })),
+        Layer.build,
+        Effect.map(Context.get(Batcher.Batcher))
+      )
+      // Twenty pages whose requests each carry a script of 200,000 characters: 4 MB of requests.
+      const batch = yield* batcher.submit(
+        Schema.decodeUnknownSync(BatchRequest)({
+          urls: urls(20),
+          actions: [{ type: "script", code: "x".repeat(200_000) }]
+        })
+      )
+      // Once every page has ended, a follower from the first event.
+      yield* Stream.runDrain(batcher.events(batch))
+      following = true
+      const events = yield* Stream.runCollect(batcher.events(batch))
+      following = false
+      // Each page's URL, its own, in order.
+      assert.deepStrictEqual(
+        events.flatMap((event) => event.type === "pageEnded" ? [[event.position, event.page.url]] : []),
+        urls(20).map((url, position) => [position, url])
+      )
+      // One request at a time, each read for its URL alone: a statement whose whole plan is to find its one row by the
+      // inputs' whole key, the unique index SQLite makes for it, and its job by the jobs' key, and nothing else, so
+      // that SQLite parses no other request, whatever it returns. The rows are the wording of the SQLite Node bundles,
+      // which SQLite may change between releases: after an update of Node, check the wording first when this fails.
+      assert.deepStrictEqual(requestsPerRead, Array.from({ length: 20 }, () => 1))
+      assert.deepStrictEqual(
+        plans,
+        Array.from({ length: 20 }, () => [
+          "SEARCH q USING INDEX sqlite_autoindex_job_item_inputs_1 (job_id=? AND position=?)",
+          "SEARCH j USING INDEX sqlite_autoindex_jobs_1 (id=?)"
+        ])
+      )
+      // The pages' outcomes and their URLs, read: more than the twenty outcomes' Markdown, far less than one
+      // page's request.
+      assert.isAbove(bytes, 20 * 10)
+      assert.isBelow(bytes, 200_000)
+    }).pipe(Effect.scoped))
+
+  it.live("gives each page's URL as it was submitted, a lone surrogate in it too", () =>
+    Effect.gen(function*() {
+      const batcher = yield* Batcher.layer.pipe(
+        Layer.provide(JobQueue.layer({
+          handlers: [JobQueue.handle(Batcher.kind, (request) => Effect.succeed(loaded(request.url, 10)))],
+          concurrency: 1
+        })),
+        Layer.provide(Storage.layerMemory),
+        Layer.build,
+        Effect.map(Context.get(Batcher.Batcher))
+      )
+      // A URL whose path holds a lone surrogate, which UTF-8 cannot hold, and a character beyond ASCII.
+      const url = "https://example.com/a\uD800b\u00e9"
+      const batch = yield* batcher.submit(Schema.decodeUnknownSync(BatchRequest)({ urls: [url], mode: "http" }))
+      const events = yield* Stream.runCollect(batcher.events(batch))
+      assert.deepStrictEqual(
+        events.flatMap((event) => event.type === "pageEnded" ? [event.page.url] : []),
+        [url]
+      )
+    }).pipe(Effect.scoped))
+})
+
 /** Every part of `batch`'s pages, read from the first by each part's cursor to the next, until none follows. */
 const everyPart = (batcher: Batcher.Batcher["Service"], batch: JobId) =>
   Effect.gen(function*() {

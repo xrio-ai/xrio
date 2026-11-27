@@ -331,6 +331,12 @@ export type JobEvent<Result, Failure> =
     readonly sequence: number
     readonly position: number
     readonly outcome: ItemOutcome<Result, Failure>
+    /**
+     * The value at `inputPath` of the item's input, when the stream was
+     * asked for one and the path finds one, `null` for a JSON null: the one
+     * part of the item a follower needs, given without the rest.
+     */
+    readonly inputValue?: unknown
   }
   | { readonly _tag: "JobEnded"; readonly sequence: number; readonly status: Exclude<JobStatus, "running"> }
   | { readonly _tag: "JobWaiting"; readonly sequence: number; readonly reason: WaitReason }
@@ -397,18 +403,6 @@ export class JobQueue extends Context.Service<JobQueue, {
     range: ItemRange
   ) => Effect.Effect<ItemsPart<Item, Result, Failure>, JobNotFound | JobQueueFailed>
   /**
-   * A job's items' inputs, in order, without their outcomes: for a reader
-   * that needs only what each item was, such as a follower of its events.
-   * With `pastItsTime`, the job's inputs past its time too, until its
-   * removal begins, as `events` reads them: for such a follower, which may
-   * have found the job before its time passed.
-   */
-  readonly inputs: <Item, Result, Failure>(
-    kind: JobKind<Item, Result, Failure>,
-    job: JobId,
-    options?: { readonly pastItsTime?: boolean }
-  ) => Effect.Effect<ReadonlyArray<Item>, JobNotFound | JobQueueFailed>
-  /**
    * A job's progress events after the one numbered `after` (from the first
    * without it): those already recorded, then each as it happens, until the
    * job ends. A job that is gone, or past its time, as the stream starts
@@ -431,11 +425,21 @@ export class JobQueue extends Context.Service<JobQueue, {
    * its own number to a follower whose `after` is at it or past it, unless
    * the stream fails, as once the job's removal has begun: so a stream that
    * ends with neither was cut.
+   *
+   * With `inputPath`, a path in SQLite's JSON syntax such as `$.url`, each
+   * `ItemEnded` gives the value at that path of its item's input as
+   * `inputValue`, `null` for a JSON null there, or none when the path finds
+   * nothing, and no other part of the input reaches JavaScript. SQLite
+   * parses the whole input to find it, so each item's is read in a statement
+   * of its own, one at a time: a stream holds one item's input in SQLite at
+   * once, about twice its size, and the value it gives once more, not the
+   * ten of a read of events. A path SQLite cannot read fails the stream with
+   * `JobQueueFailed`.
    */
   readonly events: <Item, Result, Failure>(
     kind: JobKind<Item, Result, Failure>,
     job: JobId,
-    options?: { readonly after?: number }
+    options?: { readonly after?: number; readonly inputPath?: string }
   ) => Stream.Stream<JobEvent<Result, Failure>, JobNotFound | JobQueueFailed>
   /**
    * Cancels a job, of any kind: its items that have not started never will,
@@ -903,8 +907,6 @@ const ItemRows = Schema.Array(Schema.Struct({
   outcome: Schema.NullOr(Schema.String)
 }))
 
-const InputRows = Schema.Array(Schema.Struct({ input: Schema.String }))
-
 const EventRows = Schema.Array(Schema.Struct({
   sequence: Count,
   type: Schema.Literals(["ItemEnded", "JobEnded", "JobWaiting", "JobResumed"]),
@@ -912,6 +914,12 @@ const EventRows = Schema.Array(Schema.Struct({
   outcome: Schema.NullOr(Schema.String),
   job_status: JobStatus
 }))
+
+// The JSON at a path of an item's input, as `->` gives it, NULL when the path
+// finds nothing and the text `null` for a JSON null: JSON text, which keeps
+// the value as it was written, where a string SQLite gives in UTF-8 could not
+// hold a lone surrogate a URL may have.
+const InputValueRows = Schema.Array(Schema.Struct({ value: Schema.NullOr(Schema.String) }))
 
 const ClaimRows = Schema.Array(Schema.Struct({
   job_id: JobId,
@@ -1075,10 +1083,10 @@ const followedFor = Duration.toMillis(removeEvery)
 
 /**
  * @internal The time a removal sets its job's to in its first transaction,
- * before it deletes anything: the epoch, as earlier versions of the Engine
- * also wrote. No job's own time is the epoch or before, but under a test's clock,
- * so a time at or before it tells a job whose removal has begun from one
- * whose time passed.
+ * before it deletes anything: the epoch, as earlier versions of the
+ * Engine also wrote. No job's own time is the epoch or before, but under a
+ * test's clock, so a time at or before it tells a job whose removal has
+ * begun from one whose time passed.
  */
 export const removalBegun = 0
 
@@ -1328,28 +1336,25 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
       // transaction, before it deletes anything.
       const removalNotBegun = sql`(j.expires_at IS NULL OR j.expires_at > ${removalBegun})`
 
-      // The `columns` of a job's items, in order, of the job still kept, or
-      // with `pastItsTime`, past its time too, read in one statement with the
-      // check, `jobStillKept` or `removalNotBegun`, so that they are all its
-      // items, or all of those in `range`, or none once its removal has
-      // begun. Reads the job again when there are none, which fails if it is
-      // gone.
+      // The `columns` of a job's items in `range`, in order, read in one
+      // statement with `jobStillKept`, so that they are all of those in
+      // `range`, or none once the job's time has passed. Reads the job again
+      // when there are none, which fails if it is gone.
       const itemsOfJob = <Row, Encoded>(
         job: JobId,
         kind: string,
         columns: Statement.Fragment,
         rows: Schema.Codec<ReadonlyArray<Row>, Encoded>,
-        { pastItsTime = false, range }: { readonly range?: ItemRange; readonly pastItsTime?: boolean } = {}
+        range: ItemRange
       ) =>
         Effect.gen(function*() {
-          yield* findJob(job, { kind, pastItsTime })
+          yield* findJob(job, { kind })
           const now = yield* Clock.currentTimeMillis
-          const after = range?.after === undefined ? sql.literal("") : sql`AND i.position > ${range.after}`
-          const limit = range === undefined ? sql.literal("") : sql`LIMIT ${range.limit}`
-          const there = pastItsTime ? removalNotBegun : jobStillKept(now)
-          const jobKept = sql`EXISTS (SELECT 1 FROM jobs j WHERE j.id = ${job} AND ${there})`
+          const after = range.after === undefined ? sql.literal("") : sql`AND i.position > ${range.after}`
+          const limit = sql`LIMIT ${range.limit}`
+          const jobKept = sql`EXISTS (SELECT 1 FROM jobs j WHERE j.id = ${job} AND ${jobStillKept(now)})`
           // An item's input, `q.input`, is kept in a table of its own.
-          const found = yield* (range?.maxBytes === undefined
+          const found = yield* (range.maxBytes === undefined
             ? sql`SELECT ${columns}
               FROM job_items i JOIN job_item_inputs q ON q.job_id = i.job_id AND q.position = i.position
               WHERE i.job_id = ${job} ${after} AND ${jobKept}
@@ -1377,7 +1382,7 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
                 WHERE took <= ${range.maxBytes} OR position = (SELECT MIN(position) FROM sized)
               )
               ORDER BY i.position`).pipe(Effect.mapError(storageFailed), Effect.flatMap(decode(rows)))
-          if (found.length === 0) yield* findJob(job, { kind, pastItsTime })
+          if (found.length === 0) yield* findJob(job, { kind })
           return found
         })
 
@@ -1603,7 +1608,7 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
           sql`i.position, q.input, i.status, i.attempts, i.outcome,
             EXISTS (SELECT 1 FROM job_items n WHERE n.job_id = i.job_id AND n.position > i.position) AS more`,
           ItemRows,
-          { range }
+          range
         )
         const last = rows.at(-1)
         const decodeInput = decode(kind.itemJson)
@@ -1622,19 +1627,10 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
         return last !== undefined && last.more === 1 ? { items: decoded, next: last.position } : { items: decoded }
       })
 
-      const inputs = Effect.fn("JobQueue.inputs")(function*<Item, Result, Failure>(
-        kind: JobKind<Item, Result, Failure>,
-        job: JobId,
-        which: { readonly pastItsTime?: boolean } = {}
-      ) {
-        const rows = yield* itemsOfJob(job, kind.name, sql`q.input`, InputRows, which)
-        return yield* Effect.forEach(rows, (row) => decode(kind.itemJson)(row.input))
-      })
-
       const events = <Item, Result, Failure>(
         kind: JobKind<Item, Result, Failure>,
         job: JobId,
-        from?: { readonly after?: number }
+        from?: { readonly after?: number; readonly inputPath?: string }
       ): Stream.Stream<JobEvent<Result, Failure>, JobNotFound | JobQueueFailed> =>
         Stream.unwrap(Effect.gen(function*() {
           // Subscribed before the first read, so no change after it is missed.
@@ -1643,7 +1639,7 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
           // begin between the look and the stream's first read.
           // A stream refused as it starts takes nothing, so it leaves the time
           // of the last take as it was, or 0 for none: the removal counts from
-          // the later of that and the job's time, which is always past it.
+          // the later of that and the job's time, which is never before it.
           yield* Effect.acquireRelease(
             Effect.sync(() => {
               const followed = followers.get(job)
@@ -1665,9 +1661,31 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
             }))
           yield* findJob(job, { kind: kind.name })
           const decodeOutcome = decode(kind.outcomeJson)
+          const decodeInputValue = decode(Schema.fromJsonString(Schema.Unknown))
+          // The value at `path` of the item at `position`'s input, read alone,
+          // under the check that the job's removal has not begun: once it has,
+          // the job is read again, which then fails as not found.
+          const inputValueAt = (position: number, path: string) =>
+            sql`SELECT q.input -> ${path} AS value
+              FROM job_item_inputs q JOIN jobs j ON j.id = q.job_id
+              WHERE q.job_id = ${job} AND q.position = ${position} AND ${removalNotBegun}`.pipe(
+              Effect.mapError(storageFailed),
+              Effect.flatMap(decode(InputValueRows)),
+              Effect.flatMap(([row]) =>
+                row === undefined
+                  ? findJob(job, { pastItsTime: true }).pipe(
+                    Effect.andThen(Effect.fail(
+                      new JobQueueFailed({ reason: `item ${position} of job ${job} has no input` })
+                    ))
+                  )
+                  : row.value === null
+                  ? Effect.succeed(Option.none())
+                  : Effect.map(decodeInputValue(row.value), Option.some)
+              )
+            )
           const toEvent = (
             row: typeof EventRows.Type[number]
-          ): Effect.Effect<JobEvent<Result, Failure>, JobQueueFailed> => {
+          ): Effect.Effect<JobEvent<Result, Failure>, JobNotFound | JobQueueFailed> => {
             const { sequence, position, outcome, job_status: status } = row
             if (row.type === "JobEnded" && status !== "running") {
               return Effect.succeed({ _tag: "JobEnded", sequence, status })
@@ -1676,8 +1694,18 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
             if (row.type === "JobWaiting") return Effect.succeed({ _tag: "JobWaiting", sequence, reason: "storage" })
             if (row.type === "JobResumed") return Effect.succeed({ _tag: "JobResumed", sequence })
             if (row.type === "ItemEnded" && position !== null && outcome !== null) {
-              return decodeOutcome(outcome).pipe(
-                Effect.map((decoded) => ({ _tag: "ItemEnded", sequence, position, outcome: decoded }))
+              const path = from?.inputPath
+              return Effect.all([
+                decodeOutcome(outcome),
+                path === undefined ? Effect.succeed(Option.none()) : inputValueAt(position, path)
+              ]).pipe(
+                Effect.map(([decoded, inputValue]) => ({
+                  _tag: "ItemEnded",
+                  sequence,
+                  position,
+                  outcome: decoded,
+                  ...(Option.isSome(inputValue) ? { inputValue: inputValue.value } : {})
+                }))
               )
             }
             return Effect.fail(new JobQueueFailed({ reason: `event ${sequence} of job ${job} does not match its job` }))
@@ -1685,7 +1713,8 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
           // Its events, past its time too, in the statement that checks its
           // removal has not begun: so that a removal, which marks the job
           // before it deletes anything, leaves the read all of the events
-          // after `after` or none of them.
+          // after `after` or none of them. Each item's value at `inputPath`
+          // is read after, one item at a time.
           const read = (after: number) =>
             sql`SELECT e.sequence, e.type, e.position, i.outcome, j.status AS job_status
               FROM job_events e JOIN jobs j ON j.id = e.job_id
@@ -2676,6 +2705,6 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
         ))
       }
 
-      return JobQueue.of({ submit, submitAndRead, get, list, items, inputs, events, cancel })
+      return JobQueue.of({ submit, submitAndRead, get, list, items, events, cancel })
     })
   )

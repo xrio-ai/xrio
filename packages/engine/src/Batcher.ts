@@ -13,7 +13,7 @@ import {
   failureMetaOf,
   FetchRequest,
   FetchResponse,
-  type HttpUrl,
+  HttpUrl,
   Internal,
   InvalidRequest,
   type JobId,
@@ -288,6 +288,8 @@ const endedPage = (url: HttpUrl, outcome: PageOutcome): EndedPage => {
   }
 }
 
+const decodeUrl = Schema.decodeUnknownEffect(HttpUrl)
+
 const notFound = (batch: JobId) => new NotFound({ message: `No Batch has the id ${batch}` })
 
 /** The contract's errors for the queue's. */
@@ -313,6 +315,30 @@ const batchFrom = (summary: JobQueue.JobSummary): Batch => {
 /** A job's summary as a Batch: another kind's job is no Batch. */
 const batchOf = (batch: JobId, summary: JobQueue.JobSummary) =>
   summary.kind === kind.name ? Effect.succeed(batchFrom(summary)) : Effect.fail(notFound(batch))
+
+/** Each event of a Batch's job as the Batch's: a page's with the URL its event read. */
+const toEvent = (
+  event: JobQueue.JobEvent<FetchResponse, typeof PageFailure.Type>
+): Effect.Effect<BatchEvent, JobQueue.JobQueueFailed> => {
+  if (event._tag === "JobEnded") {
+    return Effect.succeed({ type: "batchEnded", sequence: event.sequence, status: event.status })
+  }
+  if (event._tag === "JobWaiting") {
+    return Effect.succeed({ type: "batchWaiting", sequence: event.sequence, reason: event.reason })
+  }
+  if (event._tag === "JobResumed") return Effect.succeed({ type: "batchResumed", sequence: event.sequence })
+  return decodeUrl(event.inputValue).pipe(
+    Effect.mapError(() =>
+      new JobQueue.JobQueueFailed({ reason: `event ${event.sequence} names a page whose URL does not read as one` })
+    ),
+    Effect.map((url): BatchEvent => ({
+      type: "pageEnded",
+      sequence: event.sequence,
+      position: event.position,
+      page: endedPage(url, event.outcome)
+    }))
+  )
+}
 
 /** Builds the Batcher on the job queue. */
 export const make = Effect.fn("Batcher.make")(function*() {
@@ -385,40 +411,18 @@ export const make = Effect.fn("Batcher.make")(function*() {
     batch: JobId,
     options?: { readonly after?: number }
   ): Stream.Stream<BatchEvent, NotFound | Internal> =>
-    Stream.unwrap(Effect.gen(function*() {
-      // A page's event gives its position, and its URL is its request's:
-      // read once, at the first page's event, when the stream already counts
-      // as a follower of the queue, and so past the Batch's time too, as its
-      // events are.
-      const urls = yield* Effect.cached(
-        Effect.map(queue.inputs(kind, batch, { pastItsTime: true }), (requests) => requests.map((page) => page.url))
-      )
-      const toEvent = (
-        event: JobQueue.JobEvent<FetchResponse, typeof PageFailure.Type>
-      ): Effect.Effect<BatchEvent, JobQueue.JobNotFound | JobQueue.JobQueueFailed> => {
-        if (event._tag === "JobEnded") {
-          return Effect.succeed({ type: "batchEnded", sequence: event.sequence, status: event.status })
-        }
-        if (event._tag === "JobWaiting") {
-          return Effect.succeed({ type: "batchWaiting", sequence: event.sequence, reason: event.reason })
-        }
-        if (event._tag === "JobResumed") return Effect.succeed({ type: "batchResumed", sequence: event.sequence })
-        return Effect.flatMap(urls, (read) => {
-          const url = read[event.position]
-          return url === undefined
-            ? Effect.fail(
-              new JobQueue.JobQueueFailed({ reason: `event ${event.sequence} names a page it does not have` })
-            )
-            : Effect.succeed<BatchEvent>({
-              type: "pageEnded",
-              sequence: event.sequence,
-              position: event.position,
-              page: endedPage(url, event.outcome)
-            })
-        })
-      }
-      return Stream.mapEffect(queue.events(kind, batch, options), toEvent)
-    })).pipe(Stream.mapError(asContractError(batch)), Stream.withSpan("Batcher.events"))
+    // A page's event gives its position, and its URL, the one part of its
+    // request a follower needs: no other part of the request, however long
+    // its options, reaches JavaScript. SQLite parses each page's request to
+    // find its URL, one page at a time, holding about twice that request
+    // while it does, and the URL it gives once more: at most about 48 MiB
+    // for a request at `maxBatchPageRequestBytes` whose URL is nearly all of
+    // it, and about 32 MiB for one whose URL is short.
+    queue.events(kind, batch, { ...options, inputPath: "$.url" }).pipe(
+      Stream.mapEffect(toEvent),
+      Stream.mapError(asContractError(batch)),
+      Stream.withSpan("Batcher.events")
+    )
 
   const cancel = Effect.fn("Batcher.cancel")(function*(batch: JobId) {
     yield* get(batch)

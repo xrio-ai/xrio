@@ -60,6 +60,13 @@ const Echo = JobQueue.makeKind("echo", {
   error: Schema.Struct({ word: Schema.String })
 })
 
+// Items of an object whose field may be null, each ending at once: for a path into an item that is not a string.
+const Nullable = JobQueue.makeKind("nullable", {
+  item: Schema.Struct({ field: Schema.NullOr(Schema.String) }),
+  result: Schema.String,
+  error: Schema.String
+})
+
 const echo = (word: string) =>
   word === "die"
     ? Effect.die(new Error("the handler broke"))
@@ -238,6 +245,13 @@ const assertJobNotFound = <A, E extends { readonly _tag: string }>(exit: Exit.Ex
     Exit.findErrorOption(exit).pipe(Option.map((error) => error._tag)),
     Option.some("JobNotFound"),
     label
+  )
+
+/** Whether each event a stream of a job's events gives has a value at its input's path, and which. */
+const valuesOf = <Result, Failure>(events: Stream.Stream<JobQueue.JobEvent<Result, Failure>, unknown>) =>
+  Effect.map(
+    Stream.runCollect(events),
+    (given) => given.map((event) => event._tag === "ItemEnded" ? ["inputValue" in event, event.inputValue] : [])
   )
 
 /** The items of a job of echo items, each as its status and outcome. */
@@ -670,6 +684,35 @@ describe("JobQueue", () => {
       }
     }))
 
+  it.live("gives each item's value at a path of its input when asked, none where the path finds nothing", () =>
+    Effect.gen(function*() {
+      const storage = yield* memoryStorage
+      const queue = yield* openQueue(storage, {
+        handlers: [JobQueue.handle(Echo, echo), JobQueue.handle(Nullable, () => Effect.succeed("ended"))],
+        concurrency: 1
+      })
+      const job = yield* queue.submit(Echo, ["one", "fail two"])
+      yield* eventsOf(queue, job)
+      const valuesAt = (inputPath?: string) =>
+        valuesOf(queue.events(Echo, job, inputPath === undefined ? undefined : { inputPath }))
+      // An echo item is a string, which is its input's whole JSON, `$`: given for each item, failed or not.
+      assert.deepStrictEqual(yield* valuesAt("$"), [[true, "one"], [true, "fail two"], []])
+      // A path that finds nothing gives no value, and no path none either.
+      assert.deepStrictEqual(yield* valuesAt("$.word"), [[false, undefined], [false, undefined], []])
+      assert.deepStrictEqual(yield* valuesAt(), [[false, undefined], [false, undefined], []])
+      // A JSON null there is given as one: an item whose input holds a null at the path.
+      const nulls = yield* queue.submit(Nullable, [{ field: null }, { field: "set" }])
+      yield* Stream.runDrain(queue.events(Nullable, nulls))
+      assert.deepStrictEqual(yield* valuesOf(queue.events(Nullable, nulls, { inputPath: "$.field" })), [
+        [true, null],
+        [true, "set"],
+        []
+      ])
+      // A path SQLite cannot read fails the stream.
+      const failed = yield* Effect.flip(Stream.runCollect(queue.events(Echo, job, { inputPath: "$..word" })))
+      assert.strictEqual(failed._tag, "JobQueueFailed")
+    }))
+
   it.live("reads a range of a job's items, and decodes no outcome outside it", () =>
     Effect.gen(function*() {
       const storage = yield* memoryStorage
@@ -734,7 +777,6 @@ describe("JobQueue", () => {
           outcome: { _tag: "Succeeded", result: "THREE" }
         }
       ])
-      assert.deepStrictEqual(yield* queue.inputs(Echo, job), ["one", "fail two", "three"])
     }).pipe(Effect.scoped))
 
   it.live("lists its jobs, oldest first, with where their items are", () =>
@@ -1026,7 +1068,8 @@ describe("JobQueue", () => {
       const storage = yield* memoryStorage
       const followed = yield* followedJob(storage)
       // That Engine's removal's first transaction, as it writes it: the job's time set to the epoch, written as
-      // the literal it is, and the job's first 20 events gone, of the 25 the follower has not read.
+      // the literal it is, and the job's first 20 events gone: the one the follower has taken, and all of those it has
+      // not but the last six.
       yield* storage.sql.withTransaction(Effect.gen(function*() {
         yield* storage.sql`UPDATE jobs SET expires_at = 0 WHERE id = ${followed.job}`
         yield* storage.sql`DELETE FROM job_events WHERE rowid IN
@@ -4589,6 +4632,60 @@ describe("JobQueue", () => {
           assertJobNotFound(exit, label)
         }
       }
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("fails a follower as not found, with no event of its read, when a removal commits before an item's value is read", () =>
+    Effect.gen(function*() {
+      const path = yield* Path.Path
+      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const storage = yield* diskStorage(directory)
+      // Another Engine's connection, which begins removing the job between the reads of two items' values at the
+      // path, of one read of events: its time set to where a removal sets it, and its inputs deleted.
+      const other = new DatabaseSync(path.join(directory, Storage.databaseFile))
+      yield* Effect.addFinalizer(() => Effect.sync(() => other.close()))
+      let job: JobQueue.JobId | undefined
+      let removedBefore: string | undefined
+      let valueReads = 0
+      const sql = new Proxy(storage.sql, {
+        apply: (target, self, args: Parameters<typeof storage.sql>) => {
+          const [strings] = args
+          // Before the second item's value, so that the first item's value is read and its event still not given.
+          if (
+            job !== undefined && removedBefore === undefined && Array.isArray(strings) &&
+            strings.join("?").includes("q.input ->") && ++valueReads === 2
+          ) {
+            removedBefore = strings.join("?")
+            other.exec("BEGIN IMMEDIATE")
+            other.prepare("UPDATE jobs SET expires_at = ? WHERE id = ?").run(JobQueue.removalBegun, job)
+            other.prepare("DELETE FROM job_item_inputs WHERE job_id = ?").run(job)
+            other.exec("COMMIT")
+          }
+          return Reflect.apply(target, self, args)
+        }
+      })
+      const queue = yield* openQueue<never>({ ...storage, sql }, {
+        handlers: [JobQueue.handle(Echo, echo)],
+        concurrency: 1
+      })
+      const submitted = yield* queue.submit(Echo, ["one", "two", "three"])
+      yield* eventsOf(queue, submitted)
+      job = submitted
+      const given: Array<number> = []
+      const followed = yield* Effect.exit(
+        Stream.runForEach(queue.events(Echo, submitted, { inputPath: "$" }), (event) =>
+          Effect.sync(() => {
+            given.push(event.sequence)
+          }))
+      )
+      assert.include(removedBefore ?? "", "q.input ->")
+      assert.deepStrictEqual(
+        Exit.findErrorOption(followed).pipe(Option.map((error) => error._tag)),
+        Option.some("JobNotFound")
+      )
+      // Every event of the read is given or none: the first item's value was read, and its event held back with the
+      // rest of its read, whose second item's value was not there.
+      assert.strictEqual(valueReads, 2)
+      assert.deepStrictEqual(given, [])
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
   it.effect("removes a large job a few rows at a time, each in a transaction of its own", () =>
