@@ -359,29 +359,36 @@ export const make = Effect.fn("Batcher.make")(function*() {
     options?: { readonly after?: number }
   ): Stream.Stream<BatchEvent, NotFound | Internal> =>
     Stream.unwrap(Effect.gen(function*() {
-      // An event gives its page's position; its URL is the request's.
-      const urls = (yield* queue.inputs(kind, batch)).map((page) => page.url)
-      const toEvent = (event: JobQueue.JobEvent<FetchResponse, typeof PageFailure.Type>) => {
+      // A page's event gives its position, and its URL is its request's:
+      // read once, at the first page's event, when the stream already counts
+      // as a follower of the queue, and so past the Batch's time too, as its
+      // events are.
+      const urls = yield* Effect.cached(
+        Effect.map(queue.inputs(kind, batch, { pastItsTime: true }), (requests) => requests.map((page) => page.url))
+      )
+      const toEvent = (
+        event: JobQueue.JobEvent<FetchResponse, typeof PageFailure.Type>
+      ): Effect.Effect<BatchEvent, JobQueue.JobNotFound | JobQueue.JobQueueFailed> => {
         if (event._tag === "JobEnded") {
-          return Effect.succeed<BatchEvent>({ type: "batchEnded", sequence: event.sequence, status: event.status })
+          return Effect.succeed({ type: "batchEnded", sequence: event.sequence, status: event.status })
         }
         if (event._tag === "JobWaiting") {
-          return Effect.succeed<BatchEvent>({ type: "batchWaiting", sequence: event.sequence, reason: event.reason })
+          return Effect.succeed({ type: "batchWaiting", sequence: event.sequence, reason: event.reason })
         }
-        if (event._tag === "JobResumed") {
-          return Effect.succeed<BatchEvent>({ type: "batchResumed", sequence: event.sequence })
-        }
-        const url = urls[event.position]
-        return url === undefined
-          ? Effect.fail(
-            new JobQueue.JobQueueFailed({ reason: `event ${event.sequence} names a page it does not have` })
-          )
-          : Effect.succeed<BatchEvent>({
-            type: "pageEnded",
-            sequence: event.sequence,
-            position: event.position,
-            page: endedPage(url, event.outcome)
-          })
+        if (event._tag === "JobResumed") return Effect.succeed({ type: "batchResumed", sequence: event.sequence })
+        return Effect.flatMap(urls, (read) => {
+          const url = read[event.position]
+          return url === undefined
+            ? Effect.fail(
+              new JobQueue.JobQueueFailed({ reason: `event ${event.sequence} names a page it does not have` })
+            )
+            : Effect.succeed<BatchEvent>({
+              type: "pageEnded",
+              sequence: event.sequence,
+              position: event.position,
+              page: endedPage(url, event.outcome)
+            })
+        })
       }
       return Stream.mapEffect(queue.events(kind, batch, options), toEvent)
     })).pipe(Stream.mapError(asContractError(batch)), Stream.withSpan("Batcher.events"))

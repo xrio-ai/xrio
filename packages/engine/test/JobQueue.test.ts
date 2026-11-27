@@ -28,7 +28,7 @@ import {
 } from "effect"
 import { MaxOpsBeforeYield } from "effect/Scheduler"
 import * as SqlClient from "effect/sql/SqlClient"
-import { SqlError } from "effect/sql/SqlError"
+import { SqlError, UnknownError } from "effect/sql/SqlError"
 import { TestClock } from "effect/testing"
 import { statSync } from "node:fs"
 import { join } from "node:path"
@@ -118,6 +118,46 @@ const failingLogs = Logger.layer([Logger.make(() => {
 
 /** Storage in memory, open until the scope closes. */
 const memoryStorage = Storage.layerMemory.pipe(Layer.build, Effect.map(Context.get(Storage.Storage)))
+
+/**
+ * A job of 25 echo items, more than one read of events takes, on a queue on
+ * `storage` that keeps an ended job for no time, ended a second in, while a
+ * follower holds at its first event until `gate`, and then runs `eachEvent`
+ * as it takes each; so that the follower reads the job's events again past
+ * its time.
+ */
+const followedJob = (storage: Storage.Storage["Service"], eachEvent: Effect.Effect<void> = Effect.void) =>
+  Effect.gen(function*() {
+    const words = Array.from({ length: 25 }, (_, index) => `word${index}`)
+    const start = yield* Deferred.make<void>()
+    const queue = yield* openQueue(storage, {
+      handlers: [
+        JobQueue.handle(
+          Echo,
+          (word) => word === "word0" ? echo(word) : Effect.andThen(Deferred.await(start), echo(word))
+        )
+      ],
+      concurrency: 1,
+      keepEndedFor: 0
+    })
+    const job = yield* queue.submit(Echo, words)
+    const reached = yield* Deferred.make<void>()
+    const gate = yield* Deferred.make<void>()
+    const following = yield* Stream.runCollect(
+      Stream.tap(queue.events(Echo, job), (event) =>
+        event.sequence === 1
+          ? Deferred.succeed(reached, undefined).pipe(Effect.andThen(Deferred.await(gate)), Effect.andThen(eachEvent))
+          : eachEvent)
+    ).pipe(Effect.forkScoped)
+    yield* Deferred.await(reached)
+    yield* later("1 second")
+    yield* Deferred.succeed(start, undefined)
+    for (let wait = 0; (yield* rowsLeft(storage, job)).events < words.length + 1 && wait < 1_000; wait++) {
+      yield* Effect.yieldNow
+    }
+    assert.deepStrictEqual(yield* rowsLeft(storage, job), { items: 25, inputs: 25, events: 26, jobs: 1 })
+    return { queue, job, gate, following }
+  })
 
 /** A job queue on `storage`, open until the scope closes. */
 const openQueue = <R>(storage: Storage.Storage["Service"], options: JobQueue.JobQueueOptions<R>) =>
@@ -434,15 +474,33 @@ describe("JobQueue", () => {
   it.live("reads a job's events at most ten at a time, each with its item's outcome", () =>
     Effect.gen(function*() {
       const storage = yield* memoryStorage
-      const queue = yield* openQueue(storage, { handlers: [JobQueue.handle(Echo, echo)], concurrency: 4 })
+      // The rows each read of a job's events gives, by its statement.
+      const reads: Array<number> = []
+      const sql = new Proxy(storage.sql, {
+        apply: (target, self, args: Parameters<typeof storage.sql>) => {
+          const [strings] = args
+          const statement: unknown = Reflect.apply(target, self, args)
+          if (
+            Array.isArray(strings) && strings.join("").includes("FROM job_events e JOIN jobs j") &&
+            Effect.isEffect(statement)
+          ) {
+            return Effect.tap(
+              statement,
+              (rows) => Effect.sync(() => reads.push(Array.isArray(rows) ? rows.length : -1))
+            )
+          }
+          return statement
+        }
+      })
+      const queue = yield* openQueue({ ...storage, sql }, { handlers: [JobQueue.handle(Echo, echo)], concurrency: 4 })
       const words = Array.from({ length: 25 }, (_, index) => `word${index}`)
       const job = yield* queue.submit(Echo, words)
-      // A follower that starts once the job has ended reads its stored
-      // events, each read of them one chunk of the stream.
+      // A follower that starts once the job has ended reads its 26 stored
+      // events in three reads, of ten, ten and six.
       yield* eventsOf(queue, job)
-      const reads = yield* Stream.runCollect(Stream.chunks(queue.events(Echo, job)))
-      assert.deepStrictEqual(reads.map((read) => read.length), [10, 10, 6])
-      const events = reads.flat()
+      reads.length = 0
+      const events = yield* Stream.runCollect(queue.events(Echo, job))
+      assert.deepStrictEqual([reads, events.length], [[10, 10, 6], 26])
       // Each item's event carries that item's own outcome.
       const ended = events.flatMap((event) => event._tag === "ItemEnded" ? [event] : [])
       assert.deepStrictEqual(
@@ -655,6 +713,203 @@ describe("JobQueue", () => {
         cancelled.endedAt
       ])
       assert.deepStrictEqual(yield* Effect.flip(queue.get(job)), new JobQueue.JobNotFound({ job }))
+    }).pipe(Effect.scoped))
+
+  it.effect("gives a follower that was following as its job ended every event to its end, though the job is kept for no time", () =>
+    Effect.gen(function*() {
+      const storage = yield* memoryStorage
+      // The last item ends once the follower has seen the first: so the job ends while it follows.
+      const release = yield* Deferred.make<void>()
+      const queue = yield* openQueue(storage, {
+        handlers: [
+          JobQueue.handle(Echo, (word) => word === "last" ? Effect.as(Deferred.await(release), "LAST") : echo(word))
+        ],
+        concurrency: 1,
+        keepEndedFor: 0
+      })
+      // Past the epoch, as any job's time is but under a test's clock, where the epoch is a removal's mark.
+      yield* later("1 second")
+      const job = yield* queue.submit(Echo, ["one", "two", "last"])
+      const seen = yield* Deferred.make<void>()
+      const following = yield* Stream.runCollect(
+        Stream.tap(queue.events(Echo, job), () => Deferred.succeed(seen, undefined))
+      ).pipe(Effect.forkScoped)
+      yield* Deferred.await(seen)
+      yield* Deferred.succeed(release, undefined)
+      const events = yield* Fiber.join(following)
+      assert.deepStrictEqual(
+        events.map((event) => event._tag === "ItemEnded" ? [event.position, event.outcome] : [event._tag]),
+        [
+          [0, { _tag: "Succeeded", result: "ONE" }],
+          [1, { _tag: "Succeeded", result: "TWO" }],
+          [2, { _tag: "Succeeded", result: "LAST" }],
+          ["JobEnded"]
+        ]
+      )
+      // A follower that comes once the job is gone finds nothing.
+      assert.deepStrictEqual(
+        yield* Effect.flip(Stream.runCollect(queue.events(Echo, job))),
+        new JobQueue.JobNotFound({ job })
+      )
+    }).pipe(Effect.scoped))
+
+  it.effect("leaves a job kept for no time to a follower here for a minute past its time, then removes it", () =>
+    Effect.gen(function*() {
+      const storage = yield* memoryStorage
+      const followed = yield* followedJob(storage)
+      // The pass a minute in, 59 seconds past the job's time, leaves it to the follower.
+      yield* later("1 minute")
+      assert.deepStrictEqual(yield* rowsLeft(storage, followed.job), { items: 25, inputs: 25, events: 26, jobs: 1 })
+      yield* Deferred.succeed(followed.gate, undefined)
+      const events = yield* Fiber.join(followed.following)
+      assert.deepStrictEqual(events.map((event) => event._tag === "ItemEnded" ? event.position : event._tag), [
+        ...positionsFrom(0, 25),
+        "JobEnded"
+      ])
+      // Once it stops following, the next pass removes the job.
+      yield* later("1 minute")
+      assert.deepStrictEqual(yield* rowsLeft(storage, followed.job), { items: 0, inputs: 0, events: 0, jobs: 0 })
+    }).pipe(Effect.scoped))
+
+  it.effect("removes a job a follower here stopped reading a pass after, and the follower then fails, given no part", () =>
+    Effect.gen(function*() {
+      const storage = yield* memoryStorage
+      const followed = yield* followedJob(storage)
+      // The pass two minutes in, a minute and 59 seconds past the job's time, removes it though it is followed.
+      yield* later("1 minute")
+      yield* later("1 minute")
+      assert.deepStrictEqual(yield* rowsLeft(storage, followed.job), { items: 0, inputs: 0, events: 0, jobs: 0 })
+      yield* Deferred.succeed(followed.gate, undefined)
+      assert.deepStrictEqual(
+        yield* Effect.flip(Fiber.join(followed.following)),
+        new JobQueue.JobNotFound({ job: followed.job })
+      )
+    }).pipe(Effect.scoped))
+
+  it.effect("leaves a job to a follower here that takes an event a minute at least, however long it reads", () =>
+    Effect.gen(function*() {
+      const storage = yield* memoryStorage
+      // An event every 15 seconds: 26 of them take six and a half minutes, and six passes of the removal.
+      const followed = yield* followedJob(storage, later("15 seconds"))
+      yield* Deferred.succeed(followed.gate, undefined)
+      const events = yield* Fiber.join(followed.following)
+      assert.deepStrictEqual(events.map((event) => event._tag === "ItemEnded" ? event.position : event._tag), [
+        ...positionsFrom(0, 25),
+        "JobEnded"
+      ])
+      yield* later("1 minute")
+      assert.deepStrictEqual(yield* rowsLeft(storage, followed.job), { items: 0, inputs: 0, events: 0, jobs: 0 })
+    }).pipe(Effect.scoped))
+
+  it.effect("leaves a job to a follower here that takes an event once a minute, to the minute", () =>
+    Effect.gen(function*() {
+      const storage = yield* memoryStorage
+      // 59 seconds after its first take, then a minute after each: its second take comes at 60 seconds, a minute
+      // before the pass at 120, which finds it exactly a minute back.
+      let takes = 0
+      const followed = yield* followedJob(
+        storage,
+        Effect.suspend(() => later(takes++ === 0 ? "59 seconds" : "1 minute"))
+      )
+      yield* Deferred.succeed(followed.gate, undefined)
+      const events = yield* Fiber.join(followed.following)
+      assert.strictEqual(events.length, 26)
+      assert.strictEqual(events.at(-1)?._tag, "JobEnded")
+    }).pipe(Effect.scoped))
+
+  it.effect("keeps no job for a follower here that is refused as it starts, past the job's time", () =>
+    Effect.gen(function*() {
+      const storage = yield* memoryStorage
+      const followed = yield* followedJob(storage)
+      // Followers that come every minute, half a minute before each pass, each refused: the stalled follower's
+      // hold still ends at the pass two minutes in.
+      for (const _ of [1, 2, 3]) {
+        yield* later("30 seconds")
+        assert.deepStrictEqual(
+          yield* Effect.flip(Stream.runCollect(followed.queue.events(Echo, followed.job))),
+          new JobQueue.JobNotFound({ job: followed.job })
+        )
+        yield* later("30 seconds")
+      }
+      assert.deepStrictEqual(yield* rowsLeft(storage, followed.job), { items: 0, inputs: 0, events: 0, jobs: 0 })
+    }).pipe(Effect.scoped))
+
+  it.effect("fails a follower whose job another Engine is removing, rather than give it a part of the job's events", () =>
+    Effect.gen(function*() {
+      const storage = yield* memoryStorage
+      const followed = yield* followedJob(storage)
+      // Another Engine on the same database, which knows of no follower here, removes the job as it opens, past
+      // its time: its removal stops after its first transaction, whose next fails, as one that loses its disk
+      // would, which leaves the job as that transaction left it.
+      let eventReads = 0
+      const failing = new Proxy(storage.sql, {
+        apply: (target, self, args: Parameters<typeof storage.sql>) => {
+          const [strings] = args
+          if (
+            Array.isArray(strings) && strings[0]?.startsWith("SELECT rowid AS id FROM job_events") && ++eventReads > 1
+          ) {
+            return Effect.fail(new SqlError({ reason: new UnknownError({ cause: new Error("the disk is gone") }) }))
+          }
+          return Reflect.apply(target, self, args)
+        }
+      })
+      yield* openQueue<never>({ ...storage, sql: failing }, { handlers: [], concurrency: 0 })
+      yield* Effect.repeat(Effect.yieldNow, { until: () => eventReads > 1, times: 1_000 })
+      assert.deepStrictEqual(yield* rowsLeft(storage, followed.job), { items: 25, inputs: 25, events: 6, jobs: 1 })
+      yield* Deferred.succeed(followed.gate, undefined)
+      assert.deepStrictEqual(
+        yield* Effect.flip(Fiber.join(followed.following)),
+        new JobQueue.JobNotFound({ job: followed.job })
+      )
+    }).pipe(Effect.scoped))
+
+  it.effect("fails a follower whose job an Engine of an earlier version is removing, which marks it with the epoch", () =>
+    Effect.gen(function*() {
+      const storage = yield* memoryStorage
+      const followed = yield* followedJob(storage)
+      // That Engine's removal's first transaction, as it writes it: the job's time set to the epoch, written as
+      // the literal it is, and the job's first 20 events gone, of the 25 the follower has not read.
+      yield* storage.sql.withTransaction(Effect.gen(function*() {
+        yield* storage.sql`UPDATE jobs SET expires_at = 0 WHERE id = ${followed.job}`
+        yield* storage.sql`DELETE FROM job_events WHERE rowid IN
+          (SELECT rowid FROM job_events WHERE job_id = ${followed.job} LIMIT 20)`
+      }))
+      yield* Deferred.succeed(followed.gate, undefined)
+      assert.deepStrictEqual(
+        yield* Effect.flip(Fiber.join(followed.following)),
+        new JobQueue.JobNotFound({ job: followed.job })
+      )
+    }).pipe(Effect.scoped))
+
+  it.effect("follows a job before it looks for it, so that no removal here begins between the look and the read", () =>
+    Effect.gen(function*() {
+      const storage = yield* memoryStorage
+      // The follower's look for the job is the statement after `armed` is set: as it returns, the job is
+      // cancelled, past its time at once, and the removal's pass a minute in runs.
+      let armed = false
+      let cancelling: Effect.Effect<void> = Effect.void
+      const sql = new Proxy(storage.sql, {
+        apply: (target, self, args: Parameters<typeof storage.sql>) => {
+          const [strings] = args
+          const statement: unknown = Reflect.apply(target, self, args)
+          if (armed && Array.isArray(strings) && strings[0]?.includes("SELECT kind, status FROM jobs j")) {
+            armed = false
+            if (Effect.isEffect(statement)) return Effect.tap(statement, () => cancelling)
+          }
+          return statement
+        }
+      })
+      const queue = yield* openQueue<never>({ ...storage, sql }, { handlers: [], concurrency: 0, keepEndedFor: 0 })
+      const job = yield* queue.submit(Echo, ["one", "two"])
+      yield* later("1 second")
+      cancelling = queue.cancel(job).pipe(
+        Effect.andThen(later("1 minute")),
+        Effect.andThen(Effect.repeat(Effect.yieldNow, { times: 100 })),
+        Effect.orDie
+      )
+      armed = true
+      const events = yield* Stream.runCollect(queue.events(Echo, job))
+      assert.deepStrictEqual(events.map((event) => event._tag), ["JobEnded"])
     }).pipe(Effect.scoped))
 
   it.live("gives a job as it was queued, even one that ends and is past its time as it is queued", () =>
@@ -2981,9 +3236,20 @@ describe("JobQueue", () => {
       const short = warningsOf(
         "The job queue starts no item: its disk's file system has too little free space for an item's log copy and the part of the floor it keeps alone"
       )
-      // The room under the database's own cap, its reads counted.
-      let reads = 0
-      const counted = roomUnderCap(storage).pipe(Effect.tap(() => Effect.sync(() => reads++)))
+      // The room under the database's own cap, its reads counted once the
+      // job "spent" has ended: a claim reads the room in its transaction,
+      // before it writes, so the claim that ends that job's items is not one.
+      let readsAfterSpent = 0
+      const counted = roomUnderCap(storage).pipe(
+        Effect.tap(() =>
+          storage.sql<{ readonly status: string }>`SELECT status FROM jobs WHERE id = 'spent'`.pipe(
+            Effect.map(([job]) => {
+              if (job !== undefined && job.status !== "running") readsAfterSpent++
+            }),
+            Effect.orDie
+          )
+        )
+      )
       // A job held for room.
       const job = yield* (yield* openQueue(storage, { handlers: [JobQueue.handle(Bounded, echo)], concurrency: 0 }))
         .submit(Bounded, ["a"])
@@ -3010,9 +3276,9 @@ describe("JobQueue", () => {
       yield* Stream.runDrain(queue.events(Bounded, JobQueue.JobId.make("spent"))).pipe(Effect.timeout("10 seconds"))
       // The claim that ended them read room for an item before it wrote;
       // the next, which one item loop makes once that one has ended, reads
-      // none.
-      const after = reads
-      yield* waitUntil(Effect.sync(() => reads), (count) => count > after)
+      // none, whether it comes before the follower above has read every
+      // event or after.
+      yield* waitUntil(Effect.sync(() => readsAfterSpent), (count) => count > 0)
       assert.strictEqual(yield* returned.count, 0)
     }).pipe(Effect.scoped))
 
@@ -4036,7 +4302,8 @@ describe("JobQueue", () => {
       const storage = yield* diskStorage(directory)
       // Another Engine's connection, which starts removing the job as the
       // reader reads, as another Engine whose clock is ahead would: in one
-      // transaction, the job's time set to the epoch and 20 of its items.
+      // transaction, the job's time set to where a removal sets it and 20 of
+      // its items.
       const other = new DatabaseSync(path.join(directory, Storage.databaseFile))
       yield* Effect.addFinalizer(() => Effect.sync(() => other.close()))
       let job: JobQueue.JobId | undefined
@@ -4045,7 +4312,7 @@ describe("JobQueue", () => {
         if (removing || job === undefined) return
         removing = true
         other.exec("BEGIN IMMEDIATE")
-        other.prepare("UPDATE jobs SET expires_at = 0 WHERE id = ?").run(job)
+        other.prepare("UPDATE jobs SET expires_at = ? WHERE id = ?").run(JobQueue.removalBegun, job)
         other.prepare("DELETE FROM job_items WHERE rowid IN (SELECT rowid FROM job_items WHERE job_id = ? LIMIT 20)")
           .run(job)
         other.exec("COMMIT")
@@ -4099,7 +4366,7 @@ describe("JobQueue", () => {
         const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
         const storage = yield* diskStorage(directory)
         // Another Engine's connection, which starts removing the job: its time
-        // set to the epoch, and the items after the part, so that a read
+        // set to where a removal sets it, and the items after the part, so that a read
         // without the job's check would find the part and no item after it.
         const other = new DatabaseSync(path.join(directory, Storage.databaseFile))
         yield* Effect.addFinalizer(() => Effect.sync(() => other.close()))
@@ -4123,7 +4390,7 @@ describe("JobQueue", () => {
               if (statements === before) {
                 removedBefore = strings.join("?")
                 other.exec("BEGIN IMMEDIATE")
-                other.prepare("UPDATE jobs SET expires_at = 0 WHERE id = ?").run(job)
+                other.prepare("UPDATE jobs SET expires_at = ? WHERE id = ?").run(JobQueue.removalBegun, job)
                 other.prepare("DELETE FROM job_items WHERE job_id = ? AND position >= 10").run(job)
                 other.exec("COMMIT")
               }

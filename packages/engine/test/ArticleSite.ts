@@ -137,14 +137,16 @@ export const unlimited: SiteLimitsSettings = {
  * The Engine on the browser `XRIO_BROWSER_PATH` names, on `stateDirectory`,
  * or else a new state directory, the article site beside it (`ArticleSite`) and its echo
  * endpoint, `siteLimits`, or else none, `concurrency` pages of jobs at
- * once, or else the default, and `contentWorkers` workers reading pages, or
- * else the default. Its Guard opens loopback, where the local site
+ * once, or else the default, an ended job kept `keepEndedForMs`, or else the
+ * default, and `contentWorkers` workers reading pages, or else the default.
+ * Its Guard opens loopback, where the local site
  * stands in for the web, and nothing else.
  */
 export const engineLayer = (
   options: {
     readonly siteLimits?: SiteLimitsSettings
     readonly concurrency?: number
+    readonly keepEndedForMs?: number
     readonly contentWorkers?: number
     readonly stateDirectory?: string
   } = {}
@@ -165,7 +167,10 @@ export const engineLayer = (
         siteLimits: options.siteLimits ?? unlimited,
         // No request in auto probes http, so that each loads in headless, as these tests read it.
         playbooks: { probeShare: 0 },
-        ...(options.concurrency === undefined ? {} : { jobs: { concurrency: options.concurrency } }),
+        jobs: {
+          ...(options.concurrency === undefined ? {} : { concurrency: options.concurrency }),
+          ...(options.keepEndedForMs === undefined ? {} : { keepEndedForMs: options.keepEndedForMs })
+        },
         ...(options.contentWorkers === undefined ? {} : { contentWorkers: options.contentWorkers })
       }),
       Layer.succeed(ArticleSite, site)

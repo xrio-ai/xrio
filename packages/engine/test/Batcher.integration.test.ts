@@ -43,6 +43,36 @@ const endedPositions = (events: ReadonlyArray<BatchEvent>) =>
   events.flatMap((event) => event.type === "pageEnded" ? [event.position] : [])
 
 describe.skipIf(executablePath === undefined)("Batcher with a browser", () => {
+  layer(engineLayer({ concurrency: 1, keepEndedForMs: 0 }), { excludeTestServices: true, timeout: 120_000 })(
+    "on an Engine that keeps no ended job",
+    (it) => {
+      it.effect("gives a follower that was following as the Batch ended every event to its end", () =>
+        Effect.gen(function*() {
+          const batcher = yield* Batcher
+          const site = yield* ArticleSite
+          const urls = ["/article/rivers", "/article/lakes", "/article/seas"].map((path) => site.url("127.0.0.1", path))
+          const batch = yield* batcher.submit(batchOf(urls))
+          // Following before it ends: one page at a time, the Batch still runs as the first page's event comes.
+          const statusAtFirst: Array<string> = []
+          const events = yield* Stream.runCollect(
+            Stream.tap(batcher.events(batch), (event) =>
+              event.sequence === 1
+                ? Effect.map(batcher.get(batch), (read) => statusAtFirst.push(read.status))
+                : Effect.void)
+          )
+          assert.deepStrictEqual(statusAtFirst, ["running"])
+          assert.deepStrictEqual(
+            events.map((event) => event.type === "pageEnded" ? [event.position, event.page.status] : [event.type]),
+            [[0, "succeeded"], [1, "succeeded"], [2, "succeeded"], ["batchEnded"]]
+          )
+          // Ended, it is gone at once: a read of it or of its pages finds nothing, as does a follower that comes after.
+          assert.strictEqual((yield* Effect.flip(batcher.get(batch)))._tag, "NotFound")
+          assert.strictEqual((yield* Effect.flip(batcher.pages(batch)))._tag, "NotFound")
+          assert.strictEqual((yield* Effect.flip(eventsOf(batch)))._tag, "NotFound")
+        }))
+    }
+  )
+
   layer(engineLayer({ concurrency: 4 }), { excludeTestServices: true, timeout: 120_000 })(
     "and four pages at once",
     (it) => {

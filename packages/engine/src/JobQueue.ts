@@ -277,8 +277,10 @@ export interface JobSummary {
    * When the queue stops finding it, once it has ended: `keepEndedFor`
    * after it ended, as the Engine that ended it was set, or sooner by as
    * much as the clock of another Engine on the same database is ahead,
-   * since that Engine then removes it sooner. It is removed within a minute
-   * after.
+   * since that Engine then removes it sooner. An Engine removes it at its
+   * first look after that, once a minute, as the room on its disk allows,
+   * but for one that a stream of its own follows, which it leaves to the
+   * stream while the stream reads it (`events`).
    */
   readonly expiresAt: DateTime.Utc | undefined
   readonly items: { readonly total: number } & { readonly [Status in ItemStatus]: number }
@@ -388,15 +390,34 @@ export class JobQueue extends Context.Service<JobQueue, {
   /**
    * A job's items' inputs, in order, without their outcomes: for a reader
    * that needs only what each item was, such as a follower of its events.
+   * With `pastItsTime`, the job's inputs past its time too, until its
+   * removal begins, as `events` reads them: for such a follower, which may
+   * have found the job before its time passed.
    */
   readonly inputs: <Item, Result, Failure>(
     kind: JobKind<Item, Result, Failure>,
-    job: JobId
+    job: JobId,
+    options?: { readonly pastItsTime?: boolean }
   ) => Effect.Effect<ReadonlyArray<Item>, JobNotFound | JobQueueFailed>
   /**
    * A job's progress events after the one numbered `after` (from the first
    * without it): those already recorded, then each as it happens, until the
-   * job ends.
+   * job ends. A job that is gone, or past its time, as the stream starts
+   * fails it with `JobNotFound`. Once found, the job's events are given to
+   * its end, however soon after it the job's time passes, until its removal
+   * begins, which any Engine marks before it deletes anything: then the
+   * stream fails with `JobNotFound`, so that it never ends with some of the
+   * events left out. Another Engine on the same database knows nothing of
+   * this one's streams and removes the job once its time has passed on that
+   * Engine's clock: a follower that meets that removal has been given every
+   * event up to then, in order, and fails with `JobNotFound`; a client that
+   * then asks for the job and finds it gone knows it ended and was kept no
+   * longer. This Engine leaves a job that one of its own streams follows to
+   * the stream for a minute past the job's time, and after that for as long
+   * as the stream takes an event at least once a minute: so a stream that
+   * reads at that pace gets every event, and one that stops reading keeps
+   * the job until this Engine's first look a minute after its last take,
+   * two minutes at most, or later as the room on its disk allows.
    */
   readonly events: <Item, Result, Failure>(
     kind: JobKind<Item, Result, Failure>,
@@ -774,9 +795,11 @@ export interface JobQueueOptions<R> {
   /**
    * How long a job that this Engine ends is kept, with its items' outcomes
    * and its events: 7 days by default. Then it is no longer found, and any
-   * Engine's queue removes it within a minute. A job keeps the time it was
-   * given as it ended, which its summary told its client, whatever the
-   * setting of another Engine, or of this one later.
+   * Engine's queue removes it at a look, once a minute, as the room on its
+   * disk allows, but for one a stream of that Engine's follows while it
+   * reads (`events`). A job keeps the time it was given as it ended, which
+   * its summary told its client, whatever the setting of another Engine, or
+   * of this one later.
    */
   readonly keepEndedFor?: Duration.Input
   /**
@@ -1031,6 +1054,21 @@ const itemRowsPerStatement = 1_000
 // How often an Engine removes the jobs it no longer keeps.
 const removeEvery = Duration.minutes(1)
 
+// How long an Engine leaves a job that a stream of its own follows to that
+// stream, past the job's time and past the last event the stream took: a
+// pass of its removal, so that a stream that reads on keeps it, and one
+// that stops reading keeps it no longer than two passes.
+const followedFor = Duration.toMillis(removeEvery)
+
+/**
+ * @internal The time a removal sets its job's to in its first transaction,
+ * before it deletes anything: the epoch, as earlier versions of the Engine
+ * also wrote. No job's own time is the epoch or before, but under a test's clock,
+ * so a time at or before it tells a job whose removal has begun from one
+ * whose time passed.
+ */
+export const removalBegun = 0
+
 // How many rows, of a job's events, items and its own, one transaction
 // removes, and how many bytes of items' inputs and outcomes, but for one
 // item, however large, when the rows leave room for one. SQLite runs a
@@ -1117,6 +1155,12 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
       // claimed one, counted as they are claimed, one claim at a time, so
       // that two item loops never both take a Site's last place or start.
       const runningOfSite = new Map<Site, number>()
+      // The streams of this Engine that follow each job's events, how many,
+      // and when one last took an event: this Engine leaves a job they follow
+      // to them for `followedFor` past the later of that and the job's time,
+      // so that they are given every event to its end, even of one kept for
+      // no time once it ends.
+      const followers = new Map<JobId, { readonly streams: number; readonly tookAt: number }>()
       const { floor } = options
       // The most bytes one item running may still write in the database: for
       // the floor's own figure, or the most one item's outcome of the kinds
@@ -1260,46 +1304,60 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
       // Whether the job a query names `j` is still kept at `now`: a job past
       // its time is no longer found, though its removal, which takes several
       // transactions for a large job, may not have ended. A removal sets its
-      // job's time to the epoch in the transaction that removes its first
-      // rows, so a statement that reads a job and its rows together, with
-      // this, finds either all of it or nothing, whatever time it read.
+      // job's time to `removalBegun`, the epoch, in the transaction
+      // that removes its first rows, so a statement that reads a job and its
+      // rows together, with this, finds either all of it or nothing, whatever
+      // time it read.
       const jobStillKept = (now: number) => sql`(j.expires_at IS NULL OR j.expires_at > ${now})`
 
-      // The `columns` of a job's items, in order, read in one statement with
-      // `jobStillKept`, so that they are all its items, or all of those in
-      // `range`, or none once its removal has begun. Reads the job again when
-      // there are none, which fails if it is gone.
-      const itemsOfKeptJob = <Row, Encoded>(
+      // Whether a job's removal has not begun, though its time may have
+      // passed: a removal sets its time to `removalBegun` in its first
+      // transaction, before it deletes anything.
+      const removalNotBegun = sql`(j.expires_at IS NULL OR j.expires_at > ${removalBegun})`
+
+      // The `columns` of a job's items, in order, of the job still kept, or
+      // with `pastItsTime`, past its time too, read in one statement with the
+      // check, `jobStillKept` or `removalNotBegun`, so that they are all its
+      // items, or all of those in `range`, or none once its removal has
+      // begun. Reads the job again when there are none, which fails if it is
+      // gone.
+      const itemsOfJob = <Row, Encoded>(
         job: JobId,
         kind: string,
         columns: Statement.Fragment,
         rows: Schema.Codec<ReadonlyArray<Row>, Encoded>,
-        range?: ItemRange
+        { pastItsTime = false, range }: { readonly range?: ItemRange; readonly pastItsTime?: boolean } = {}
       ) =>
         Effect.gen(function*() {
-          yield* findJob(job, kind)
+          yield* findJob(job, { kind, pastItsTime })
           const now = yield* Clock.currentTimeMillis
           const after = range?.after === undefined ? sql.literal("") : sql`AND i.position > ${range.after}`
           const limit = range === undefined ? sql.literal("") : sql`LIMIT ${range.limit}`
+          const there = pastItsTime ? removalNotBegun : jobStillKept(now)
           // An item's input, `q.input`, is kept in a table of its own.
           const found = yield* sql`SELECT ${columns}
             FROM job_items i JOIN job_item_inputs q ON q.job_id = i.job_id AND q.position = i.position
             WHERE i.job_id = ${job} ${after}
-              AND EXISTS (SELECT 1 FROM jobs j WHERE j.id = ${job} AND ${jobStillKept(now)})
+              AND EXISTS (SELECT 1 FROM jobs j WHERE j.id = ${job} AND ${there})
             ORDER BY i.position ${limit}`.pipe(Effect.mapError(storageFailed), Effect.flatMap(decode(rows)))
-          if (found.length === 0) yield* findJob(job, kind)
+          if (found.length === 0) yield* findJob(job, { kind, pastItsTime })
           return found
         })
 
-      const findJob = (job: JobId, kind?: string) =>
+      // The job, of `kind` when given: still kept, or with `pastItsTime`, so
+      // long as its removal has not begun.
+      const findJob = (job: JobId, which: { readonly kind?: string; readonly pastItsTime?: boolean } = {}) =>
         Effect.flatMap(
           Clock.currentTimeMillis,
-          (now) => sql`SELECT kind, status FROM jobs j WHERE id = ${job} AND ${jobStillKept(now)}`
+          (now) =>
+            sql`SELECT kind, status FROM jobs j WHERE id = ${job} AND ${
+              which.pastItsTime === true ? removalNotBegun : jobStillKept(now)
+            }`
         ).pipe(
           Effect.mapError(storageFailed),
           Effect.flatMap(decode(JobRows)),
           Effect.flatMap(([row]) =>
-            row === undefined || (kind !== undefined && row.kind !== kind)
+            row === undefined || (which.kind !== undefined && row.kind !== which.kind)
               ? Effect.fail(new JobNotFound({ job }))
               : Effect.succeed(row)
           )
@@ -1495,7 +1553,7 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
             reason: `a range's limit must be a whole number above 0, not ${range.limit}`
           })
         }
-        const rows = yield* itemsOfKeptJob(
+        const rows = yield* itemsOfJob(
           job,
           kind.name,
           // Whether an item follows each, by the job's key, without reading it,
@@ -1503,7 +1561,7 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
           sql`i.position, q.input, i.status, i.attempts, i.outcome,
             EXISTS (SELECT 1 FROM job_items n WHERE n.job_id = i.job_id AND n.position > i.position) AS more`,
           ItemRows,
-          range
+          { range }
         )
         const last = rows.at(-1)
         const decodeInput = decode(kind.itemJson)
@@ -1524,9 +1582,10 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
 
       const inputs = Effect.fn("JobQueue.inputs")(function*<Item, Result, Failure>(
         kind: JobKind<Item, Result, Failure>,
-        job: JobId
+        job: JobId,
+        which: { readonly pastItsTime?: boolean } = {}
       ) {
-        const rows = yield* itemsOfKeptJob(job, kind.name, sql`q.input`, InputRows)
+        const rows = yield* itemsOfJob(job, kind.name, sql`q.input`, InputRows, which)
         return yield* Effect.forEach(rows, (row) => decode(kind.itemJson)(row.input))
       })
 
@@ -1538,7 +1597,31 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
         Stream.unwrap(Effect.gen(function*() {
           // Subscribed before the first read, so no change after it is missed.
           const changed = yield* PubSub.subscribe(changes)
-          yield* findJob(job, kind.name)
+          // Followed before it is looked for, so that no removal here can
+          // begin between the look and the stream's first read.
+          // A stream refused as it starts takes nothing, so it leaves the time
+          // of the last take as it was, or 0 for none: the removal counts from
+          // the later of that and the job's time, which is always past it.
+          yield* Effect.acquireRelease(
+            Effect.sync(() => {
+              const followed = followers.get(job)
+              followers.set(job, { streams: (followed?.streams ?? 0) + 1, tookAt: followed?.tookAt ?? 0 })
+            }),
+            () =>
+              Effect.sync(() => {
+                const followed = followers.get(job)
+                if (followed === undefined || followed.streams === 1) followers.delete(job)
+                else followers.set(job, { ...followed, streams: followed.streams - 1 })
+              })
+          )
+          // Each event the stream gives as it is taken, one at a time, so that
+          // a stream that takes them slowly is seen to read.
+          const recordTake = Effect.flatMap(Clock.currentTimeMillis, (now) =>
+            Effect.sync(() => {
+              const followed = followers.get(job)
+              if (followed !== undefined) followers.set(job, { ...followed, tookAt: now })
+            }))
+          yield* findJob(job, { kind: kind.name })
           const decodeOutcome = decode(kind.outcomeJson)
           const toEvent = (
             row: typeof EventRows.Type[number]
@@ -1557,16 +1640,16 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
             }
             return Effect.fail(new JobQueueFailed({ reason: `event ${sequence} of job ${job} does not match its job` }))
           }
+          // Its events, past its time too, in the statement that checks its
+          // removal has not begun: so that a removal, which marks the job
+          // before it deletes anything, leaves the read all of the events
+          // after `after` or none of them.
           const read = (after: number) =>
-            Effect.flatMap(
-              Clock.currentTimeMillis,
-              (now) =>
-                sql`SELECT e.sequence, e.type, e.position, i.outcome, j.status AS job_status
+            sql`SELECT e.sequence, e.type, e.position, i.outcome, j.status AS job_status
               FROM job_events e JOIN jobs j ON j.id = e.job_id
               LEFT JOIN job_items i ON i.job_id = e.job_id AND i.position = e.position
-              WHERE e.job_id = ${job} AND e.sequence > ${after} AND ${jobStillKept(now)}
-              ORDER BY e.sequence LIMIT ${eventPage}`
-            ).pipe(
+              WHERE e.job_id = ${job} AND e.sequence > ${after} AND ${removalNotBegun}
+              ORDER BY e.sequence LIMIT ${eventPage}`.pipe(
               Effect.mapError(storageFailed),
               Effect.flatMap(decode(EventRows)),
               Effect.flatMap(Effect.forEach(toEvent))
@@ -1577,7 +1660,7 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
                 // Read before the events: a job ends in the same transaction
                 // as its last event, so once it reads as ended, the events
                 // read next include every one it has.
-                const { status } = yield* findJob(job)
+                const { status } = yield* findJob(job, { pastItsTime: true })
                 const page = yield* read(after)
                 const last = page.at(-1)
                 if (last !== undefined) {
@@ -1585,13 +1668,13 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
                 }
                 if (status !== "running") {
                   // Its events read as none once its removal has begun, so
-                  // it is read again, which fails if it is gone.
-                  yield* findJob(job)
+                  // it is read again, which fails once that has begun.
+                  yield* findJob(job, { pastItsTime: true })
                   return [page, Option.none<number>()] as const
                 }
                 yield* PubSub.takeAll(changed)
               }
-            }))
+            })).pipe(Stream.rechunk(1), Stream.tap(() => recordTake))
         })).pipe(Stream.withSpan("JobQueue.events"))
 
       const cancel = Effect.fn("JobQueue.cancel")(function*(job: JobId) {
@@ -2453,8 +2536,10 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
               return "held" as const
             }
           }
-          // So that no reader finds the job once any of it is gone ({@link jobStillKept}).
-          yield* sql`UPDATE jobs SET expires_at = 0 WHERE id = ${job}`
+          // So that no reader finds the job once any of it is gone
+          // ({@link jobStillKept}), nor a stream that follows it past its
+          // time ({@link removalNotBegun}).
+          yield* sql`UPDATE jobs SET expires_at = ${removalBegun} WHERE id = ${job}`
           if (eventIds.length > 0) {
             yield* sql`DELETE FROM job_events WHERE ${sql.in("rowid", eventIds.map(({ id }) => id))}`
           }
@@ -2487,6 +2572,10 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
           const [due] = yield* nextDue(now, after)
           if (due === undefined) break
           after = { expiresAt: due.expires_at, id: due.id }
+          // Left to the streams of this Engine that follow it, while one took
+          // an event, or its time passed, `followedFor` ago at most.
+          const followed = followers.get(due.id)
+          if (followed !== undefined && now - Math.max(followed.tookAt, due.expires_at) <= followedFor) continue
           while (true) {
             const some = yield* removeSome(due.id)
             yield* Effect.yieldNow

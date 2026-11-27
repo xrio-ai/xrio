@@ -3,7 +3,7 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import { assert, describe, it } from "@effect/vitest"
 import { BatchRequest, type FetchResponse, maxBatchPageRequestBytes, maxFetchUrls, Timeout } from "@xrio/contract"
-import { Context, Effect, Layer, Ref, Schema, Stream } from "effect"
+import { Context, Deferred, Effect, Fiber, Layer, Ref, Schema, Stream } from "effect"
 import * as Batcher from "../src/Batcher.ts"
 import * as JobQueue from "../src/JobQueue.ts"
 import * as Storage from "../src/Storage.ts"
@@ -87,6 +87,54 @@ describe("Batcher.submit", () => {
       // The same options in auto are queued, and counted so.
       yield* batcher.submit(Schema.decodeUnknownSync(BatchRequest)({ urls: urls(2), httpInAuto: true }))
       assert.strictEqual(yield* jobs, 1)
+    }).pipe(Effect.scoped))
+})
+
+describe("Batcher.events", () => {
+  it.live("gives a follower that was following as its Batch ended every event to its end, though it is kept for no time", () =>
+    Effect.gen(function*() {
+      // The last page ends once the follower has seen the first: so the Batch ends while it follows.
+      const release = yield* Deferred.make<void>()
+      const [, , last = ""] = urls(3)
+      const batcher = yield* Batcher.layer.pipe(
+        Layer.provide(JobQueue.layer({
+          handlers: [
+            JobQueue.handle(Batcher.kind, (request) =>
+              request.url === last
+                ? Effect.as(Deferred.await(release), loaded(request.url, 10))
+                : Effect.succeed(loaded(request.url, 10)))
+          ],
+          concurrency: 1,
+          keepEndedFor: 0
+        })),
+        Layer.provide(Storage.layerMemory),
+        Layer.build,
+        Effect.map(Context.get(Batcher.Batcher))
+      )
+      const batch = yield* batcher.submit(Schema.decodeUnknownSync(BatchRequest)({ urls: urls(3), mode: "http" }))
+      const seen = yield* Deferred.make<void>()
+      const following = yield* Stream.runCollect(
+        Stream.tap(batcher.events(batch), () => Deferred.succeed(seen, undefined))
+      ).pipe(Effect.forkScoped)
+      yield* Deferred.await(seen)
+      yield* Deferred.succeed(release, undefined)
+      const events = yield* Fiber.join(following).pipe(Effect.timeout("10 seconds"))
+      assert.deepStrictEqual(
+        events.map((event) =>
+          event.type === "pageEnded" ? [event.type, event.position, event.page.status] : [event.type]
+        ),
+        [
+          ["pageEnded", 0, "succeeded"],
+          ["pageEnded", 1, "succeeded"],
+          ["pageEnded", 2, "succeeded"],
+          ["batchEnded"]
+        ]
+      )
+      // Ended, the Batch is gone at once: a read of it or of its pages finds nothing, as does a follower that comes
+      // after it.
+      assert.strictEqual((yield* Effect.flip(batcher.get(batch)))._tag, "NotFound")
+      assert.strictEqual((yield* Effect.flip(batcher.pages(batch)))._tag, "NotFound")
+      assert.strictEqual((yield* Effect.flip(Stream.runCollect(batcher.events(batch))))._tag, "NotFound")
     }).pipe(Effect.scoped))
 })
 
