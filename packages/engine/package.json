@@ -6,7 +6,10 @@
   "license": "AGPL-3.0-only",
   "type": "module",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./test/ArticleSite": "./test/ArticleSite.ts",
+    "./test/MaxMindDb": "./test/MaxMindDb.ts",
+    "./test/Servers": "./test/Servers.ts"
   },
   "scripts": {
     "generate:chrome-locales": "node scripts/generate-chrome-locales.ts",

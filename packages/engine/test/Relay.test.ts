@@ -15,7 +15,7 @@ import {
   Scope
 } from "effect"
 import { TestClock } from "effect/testing"
-import { connect, createServer } from "node:net"
+import { connect } from "node:net"
 import { endianness } from "node:os"
 import * as ConnectUdp from "../src/ConnectUdp.ts"
 import * as Guard from "../src/Guard.ts"
@@ -26,6 +26,7 @@ import {
   askForTunnel,
   bodyTimesThrough,
   eventually,
+  freePort,
   getHeadThrough,
   getThrough,
   isListening,
@@ -1332,19 +1333,6 @@ const refusedRequest = (port: number) =>
   })
 
 /**
- * A loopback port free at the moment, for a client to bind. Any listener that
- * asks for a free port may take it before the client binds it.
- */
-const freePort = Effect.callback<number>((resume) => {
-  const server = createServer()
-  server.listen(0, "127.0.0.1", () => {
-    const address = server.address()
-    const port = address === null || typeof address === "string" ? 0 : address.port
-    server.close(() => resume(Effect.succeed(port)))
-  })
-})
-
-/**
  * Connects to `port` from `localPort`, sends a plain-HTTP request, which a
  * Relay that admitted the connection would forward, and waits until the
  * Relay closes the connection. Whether `localPort` was free to connect
@@ -1431,7 +1419,7 @@ describe.runIf(process.platform === "linux")("Relay users", () => {
           // before the client binds it is never connected from: try another.
           let free = false
           while (!free) {
-            const localPort = yield* freePort
+            const localPort = yield* freePort("127.0.0.1")
             const address = [127, 0, 0, 1]
             yield* writeTables(
               directory,

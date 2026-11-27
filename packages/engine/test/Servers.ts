@@ -21,6 +21,21 @@ import { createServer as createTlsServer, TLSSocket } from "node:tls"
 import * as ConnectUdp from "../src/ConnectUdp.ts"
 import { addressBytes, answer as dnsAnswer, questionOf } from "./DnsAnswers.ts"
 
+/**
+ * A TCP port on `host` free at the moment, found by listening on port 0 and
+ * closing, for a client or a server to bind. Any listener that asks for a free
+ * port may take it before it is bound.
+ */
+export const freePort = (host: string) =>
+  Effect.callback<number>((resume) => {
+    const server = createServer()
+    server.listen(0, host, () => {
+      const address = server.address()
+      const port = address === null || typeof address === "string" ? 0 : address.port
+      server.close(() => resume(Effect.succeed(port)))
+    })
+  })
+
 /** Listens on a free port of `host`, a loopback address, until the scope closes. */
 export const listen = (server: Server, connections: Set<Socket>, host = "127.0.0.1") =>
   Effect.acquireRelease(

@@ -48,6 +48,9 @@
     },
     "ignore": [
       "tests/reference/detectors/**"
+    ],
+    "ignoreBinaries": [
+      "mkfifo"
     ]
   }
 }

@@ -37,6 +37,11 @@ const writeLine = Effect.fn("Output.writeLine")(function*(to: "stdout" | "stderr
   )
 })
 
+/** Writes the URL the Engine listens on to standard output, as a line of its own, once it listens. */
+export const writeListening = Effect.fn("Output.writeListening")(function*(url: string) {
+  yield* writeLine("stdout", url)
+})
+
 /** A page's content in one Format, as text for a terminal or a pipe. */
 const plain = (data: FetchData, format: Format): string => {
   switch (format) {

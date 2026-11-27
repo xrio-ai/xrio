@@ -5,6 +5,7 @@ import { createRequire } from "node:module"
 import { configCommand } from "./ConfigCommand.ts"
 import { Exit, usageError } from "./ExitCode.ts"
 import { fetchCommand } from "./FetchCommand.ts"
+import { serveCommand } from "./ServeCommand.ts"
 
 // The package's own version, which releases set.
 const packageJson: unknown = createRequire(import.meta.url)("../package.json")
@@ -15,7 +16,7 @@ const version = Schema.decodeUnknownOption(Schema.Struct({ version: Schema.Strin
 /** The `xrio` command and its subcommands. */
 const xrio = Command.make("xrio").pipe(
   Command.withDescription("Xrio: fetch pages through a coherent, current browser"),
-  Command.withSubcommands([fetchCommand, configCommand])
+  Command.withSubcommands([fetchCommand, serveCommand, configCommand])
 )
 
 // Flags whose answer is the output asked for, which goes to standard output.

@@ -2,7 +2,7 @@
   "name": "@xrio/xrio",
   "version": "0.0.0",
   "private": true,
-  "description": "The xrio command; for now `xrio fetch`, with the Engine running inside it",
+  "description": "The xrio command: `xrio serve`, the Engine with its listener; `xrio fetch`, with the Engine running inside it; and `xrio config`",
   "license": "AGPL-3.0-only",
   "type": "module",
   "bin": {

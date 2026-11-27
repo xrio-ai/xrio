@@ -134,8 +134,8 @@ export const unlimited: SiteLimitsSettings = {
 }
 
 /**
- * The Engine on the browser `XRIO_BROWSER_PATH` names, with a new state
- * directory, the article site beside it (`ArticleSite`) and its echo
+ * The Engine on the browser `XRIO_BROWSER_PATH` names, on `stateDirectory`,
+ * or else a new state directory, the article site beside it (`ArticleSite`) and its echo
  * endpoint, `siteLimits`, or else none, `concurrency` pages of jobs at
  * once, or else the default, and `contentWorkers` workers reading pages, or
  * else the default. Its Guard opens loopback, where the local site
@@ -146,6 +146,7 @@ export const engineLayer = (
     readonly siteLimits?: SiteLimitsSettings
     readonly concurrency?: number
     readonly contentWorkers?: number
+    readonly stateDirectory?: string
   } = {}
 ) =>
   Layer.unwrap(Effect.gen(function*() {
@@ -158,7 +159,7 @@ export const engineLayer = (
           environment: Browser.environmentFrom(process.env)
         },
         locationDatabase: yield* temporaryFile(maxMindDb([])),
-        stateDirectory: yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped(),
+        stateDirectory: options.stateDirectory ?? (yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()),
         echoEndpoint: site.url("127.0.0.1", "/trace"),
         allow: ["127.0.0.1", "localhost"],
         siteLimits: options.siteLimits ?? unlimited,
