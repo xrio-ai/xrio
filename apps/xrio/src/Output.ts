@@ -14,19 +14,18 @@ import { Effect, FileSystem, Logger, Schema, Stdio, Stream } from "effect"
 import { Exit, exitCodes } from "./ExitCode.ts"
 
 /**
- * Writes `text` as a line to standard output or standard error; nothing at
- * all for empty text, so that a page without links prints no line. When the
- * line cannot be written, a full disk say, or a reader that went away, `xrio`
- * says so on standard error if it can, and exits as for an internal failure:
- * whoever reads its output must not take it for complete. The line break is
- * written after the text, not joined to it, so that text as long as one
- * string holds, as a Fetch of several URLs may write, is written too.
+ * Writes `parts`, one after another, to standard output or standard error:
+ * each part is taken from `parts` only when the sink pulls the next, which it
+ * does once the one before is handed to the stream and the stream has room,
+ * so that no more than one part is made at a time. When they cannot be
+ * written, a full disk say, or a reader that went away, `xrio` says so on
+ * standard error if it can, and exits as for an internal failure: whoever
+ * reads its output must not take it for complete.
  */
-const writeLine = Effect.fn("Output.writeLine")(function*(to: "stdout" | "stderr", text: string) {
-  if (text === "") return
+const writeParts = Effect.fn("Output.writeParts")(function*(to: "stdout" | "stderr", parts: Iterable<string>) {
   const stdio = yield* Stdio.Stdio
   const sink = to === "stdout" ? stdio.stdout({ endOnDone: false }) : stdio.stderr({ endOnDone: false })
-  yield* Stream.run(text.endsWith("\n") ? Stream.make(text) : Stream.make(text, "\n"), sink).pipe(
+  yield* Stream.run(Stream.fromIterable(parts, { chunkSize: 1 }), sink).pipe(
     Effect.catch((error) =>
       Effect.andThen(
         Effect.ignore(
@@ -36,6 +35,17 @@ const writeLine = Effect.fn("Output.writeLine")(function*(to: "stdout" | "stderr
       )
     )
   )
+})
+
+/**
+ * Writes `text` as a line to standard output or standard error, as
+ * `writeParts` writes; nothing at all for empty text, so that a page without
+ * links prints no line. The line break is written after the text, not joined
+ * to it, so that text as long as one string holds is written too.
+ */
+const writeLine = Effect.fn("Output.writeLine")(function*(to: "stdout" | "stderr", text: string) {
+  if (text === "") return
+  yield* writeParts(to, text.endsWith("\n") ? [text] : [text, "\n"])
 })
 
 /** Writes the URL the Engine listens on to standard output, as a line of its own, once it listens. */
@@ -77,16 +87,44 @@ export const writeFetched = Effect.fn("Output.writeFetched")(
   }
 )
 
+/** Where the pages go in the JSON of a Fetch of several URLs, written with none. */
+const noPages = `"pages":[]`
+
+/**
+ * The JSON of a Fetch of several URLs, `encoded`, as `jsonText` writes it,
+ * in parts, each made only as it is taken: the envelope up to its pages,
+ * each page, the rest of the envelope, and a line break. Joined, they are
+ * the text `jsonText` gives of the whole. The envelope is written with no
+ * pages and cut where they go, so that every field the contract gives it is
+ * written as the encoder writes it; a string in it cannot hold `"pages":[]`,
+ * whose quotes JSON escapes there.
+ *
+ * No part is longer than one page's JSON. A page's Formats are held to
+ * `maxFormatsLength` and its Screenshot to `maxScreenshotLength`, so one
+ * page fits in a string even with every character escaped; ten pages
+ * together may not.
+ */
+function* pagesJsonParts(encoded: typeof FetchUrlsResponse.Encoded): Iterable<string> {
+  const envelope = jsonText(JSON.stringify({ ...encoded, data: { ...encoded.data, pages: [] } }))
+  const cut = envelope.indexOf(noPages) + noPages.length - 1
+  yield envelope.slice(0, cut)
+  for (const [index, page] of encoded.data.pages.entries()) {
+    yield `${index === 0 ? "" : ","}${jsonText(JSON.stringify(page))}`
+  }
+  yield envelope.slice(cut)
+  yield "\n"
+}
+
 /**
  * Writes the pages of a Fetch of several URLs to standard output as JSON,
  * `{ "data": { "pages": [...] }, "meta": { "requestId": ... } }`, each page
- * with its result or its error. When a page failed, it then ends with the
- * code of the first page that failed, in the order of the URLs, so that a
- * script can tell that not every page came.
+ * with its result or its error, a page at a time (`pagesJsonParts`). When a page
+ * failed, it then ends with the code of the first page that failed, in the
+ * order of the URLs, so that a script can tell that not every page came.
  */
 export const writePages = Effect.fn("Output.writePages")(function*(response: FetchUrlsResponse) {
   const encoded = yield* Schema.encodeEffect(FetchUrlsResponse)(response).pipe(Effect.orDie)
-  yield* writeLine("stdout", jsonText(JSON.stringify(encoded)))
+  yield* writeParts("stdout", pagesJsonParts(encoded))
   const failed = response.data.pages.find((page) => page.status === "failed")
   return failed === undefined ? undefined : yield* new Exit({ code: exitCodes[failed.error.type] })
 })

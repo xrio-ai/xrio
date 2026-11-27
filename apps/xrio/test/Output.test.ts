@@ -1,8 +1,18 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
-import { ActionFailed, FetchData, FetchResponse, HttpUrl, InvalidRequest, Timeout, toErrorBody } from "@xrio/contract"
-import { Effect, Exit, Logger, Schema, Sink, Stdio } from "effect"
+import {
+  ActionFailed,
+  FetchData,
+  FetchResponse,
+  FetchUrlsResponse,
+  HttpUrl,
+  InvalidRequest,
+  SucceededPage,
+  Timeout,
+  toErrorBody
+} from "@xrio/contract"
+import { Array as Arr, Effect, Exit, Logger, PlatformError, Schema, Sink, Stdio } from "effect"
 import {
   failToStart,
   failWith,
@@ -16,8 +26,30 @@ import {
   writeScreenshotOf
 } from "../src/Output.ts"
 
+/** How a Fetch of one page ran, as its result's `meta` says, under the request `requestId`. */
+const metaOf = (requestId: string) => ({
+  requestId,
+  status: 200,
+  verdict: "ok",
+  mode: "http",
+  session: { id: "s1", os: "linux", exitCountry: "US" },
+  cached: false,
+  attempts: 1,
+  timingsMs: { total: 10 },
+  cost: { bytes: 100, browserMs: 0, llmTokens: 0, price: 0 }
+})
+
+/** A page that succeeded, whose rawHtml holds `characters` of U+0081, which `jsonText` writes as six each. */
+const succeeded = (index: number, characters: number) =>
+  Schema.decodeUnknownSync(SucceededPage)({
+    url: `https://a.test/${index}`,
+    status: "succeeded",
+    data: { url: `https://a.test/${index}`, rawHtml: "\u0081".repeat(characters) },
+    meta: metaOf(`request of ${index}`)
+  })
+
 describe("writePages", () => {
-  it.effect("writes the pages' JSON as it is, and its line break after it, not joined to it", () =>
+  it.effect("writes the pages' JSON a page at a time, the same text as the whole escaped at once, and a line break", () =>
     Effect.gen(function*() {
       const chunks: Array<string> = []
       const collect = () =>
@@ -25,20 +57,49 @@ describe("writePages", () => {
           Effect.sync(() => chunks.push(typeof chunk === "string" ? chunk : new TextDecoder().decode(chunk)))
         )
       const failed = toErrorBody(new Timeout({ message: "late", timeoutMs: 1_000 }), "request of a")
+      const response: FetchUrlsResponse = {
+        data: {
+          pages: [
+            succeeded(0, 3),
+            { url: Schema.decodeSync(HttpUrl)("https://a.test/failed"), status: "failed", ...failed },
+            succeeded(2, 5)
+          ]
+        },
+        meta: { requestId: "request of all" }
+      }
       const written = yield* Effect.exit(
-        writePages({
-          data: { pages: [{ url: Schema.decodeSync(HttpUrl)("https://a.test/"), status: "failed", ...failed }] },
-          meta: { requestId: "request of all" }
-        }).pipe(Effect.provide(Stdio.layerTest({ stdout: collect, stderr: collect })))
+        writePages(response).pipe(Effect.provide(Stdio.layerTest({ stdout: collect, stderr: collect })))
       )
       // It ends with the failed page's code, once the JSON is written.
       assert.isTrue(Exit.isFailure(written))
-      // Joined, a JSON as long as one string holds would pass it by the line break.
-      assert.deepStrictEqual(chunks.slice(1), ["\n"])
-      assert.deepStrictEqual(JSON.parse(chunks[0] ?? ""), {
-        data: { pages: [{ url: "https://a.test/", status: "failed", ...failed }] },
-        meta: { requestId: "request of all" }
-      })
+      // Its start, each page, its end and the line break: no part holds more than one page.
+      assert.strictEqual(chunks.length, 6)
+      assert.strictEqual(chunks.at(-1), "\n")
+      const whole = jsonText(JSON.stringify(Schema.encodeSync(FetchUrlsResponse)(response)))
+      assert.strictEqual(chunks.join(""), `${whole}\n`)
+    }))
+
+  it.effect("writes pages whose JSON together is longer than a writer takes in one part, each part within it", () =>
+    Effect.gen(function*() {
+      // A writer that refuses a part longer than a bound, as a string past the longest one can hold would fail.
+      const bound = 70_000
+      let parts = 0
+      const bounded = () =>
+        Sink.forEach((chunk: string | Uint8Array) => {
+          parts += 1
+          return chunk.length > bound
+            ? Effect.fail(PlatformError.systemError({ _tag: "WriteZero", module: "Stdio", method: "stdout" }))
+            : Effect.void
+        })
+      // Ten pages, each about 60,000 characters as written, 600,000 together: past the bound, but no page is.
+      const pages = Arr.makeBy(10, (index) => succeeded(index, 10_000))
+      const written = yield* Effect.exit(
+        writePages({ data: { pages }, meta: { requestId: "request of all" } }).pipe(
+          Effect.provide(Stdio.layerTest({ stdout: bounded, stderr: bounded }))
+        )
+      )
+      assert.isTrue(Exit.isSuccess(written))
+      assert.strictEqual(parts, 13)
     }))
 
   it.effect("writes a page's error with its format characters escaped, as JSON that reads back the same", () =>
@@ -192,17 +253,7 @@ describe("writeFetched", () => {
       const title = "a title \u202E reversed"
       const response = Schema.decodeUnknownSync(FetchResponse)({
         data: { url: "https://a.test/", metadata: { title } },
-        meta: {
-          requestId: "request of one",
-          status: 200,
-          verdict: "ok",
-          mode: "http",
-          session: { id: "s1", os: "linux", exitCountry: "US" },
-          cached: false,
-          attempts: 1,
-          timingsMs: { total: 10 },
-          cost: { bytes: 100, browserMs: 0, llmTokens: 0, price: 0 }
-        }
+        meta: metaOf("request of one")
       })
       for (const [format, json] of [["markdown", true], ["metadata", false]] as const) {
         const out = yield* written(writeFetched(response, format, json))
