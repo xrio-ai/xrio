@@ -681,8 +681,12 @@ describe("Content.layerWorkers", () => {
     () =>
       Effect.gen(function*() {
         const warnings: Array<string> = []
+        // Each warning's line as a logger writes it, its annotations included.
+        const lines: Array<string> = []
         const collected = Logger.make((entry) => {
-          if (entry.logLevel === "Warn") warnings.push(String(entry.message))
+          if (entry.logLevel !== "Warn") return
+          warnings.push(String(entry.message))
+          lines.push(Logger.formatLogFmt.log(entry))
         })
         yield* Effect.gen(function*() {
           const content = yield* Content.Content
@@ -705,6 +709,8 @@ describe("Content.layerWorkers", () => {
           "A worker reading pages ended, and starts again",
           "A worker reading pages ended, and starts again"
         ])
+        // Each names the process that ended, so that a failure's output says which got a signal.
+        for (const line of lines) assert.match(line, /processId=\d+/u)
       }),
     60_000
   )

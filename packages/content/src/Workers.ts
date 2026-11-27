@@ -52,6 +52,14 @@ export interface WorkersOptions {
    * do meanwhile.
    */
   readonly beforeCleanup?: ((closing: boolean) => Effect.Effect<void>) | undefined
+  /**
+   * Runs as each worker's process first answers, given its process ID,
+   * before the pool takes it for one that answers, and holds that until it
+   * ends: for a test that holds a reader's start, to see where the pool's
+   * calls go meanwhile. A process that ended while it was held is not taken
+   * for one that answers; the one that takes its place runs this in turn.
+   */
+  readonly beforeAnswering?: ((processId: number | undefined) => Effect.Effect<void>) | undefined
 }
 
 /** A page a worker inspected, which renders from the parse that worker holds. */
@@ -235,10 +243,13 @@ const startProcess = (options: WorkersOptions): ChildProcess => {
   })
 }
 
+/** Whether `child` has ended, as Node knows. */
+const hasEnded = (child: ChildProcess) => child.exitCode !== null || child.signalCode !== null
+
 /** Ends `child` at once, and waits until it has exited. */
 const kill = (child: ChildProcess): Promise<void> =>
   new Promise((resolve) => {
-    if (child.exitCode !== null || child.signalCode !== null) return resolve()
+    if (hasEnded(child)) return resolve()
     child.once("exit", () => resolve())
     child.kill("SIGKILL")
   })
@@ -281,9 +292,9 @@ const startWorker = Effect.fnUntraced(function*(
   // An exit the pool did not cause is logged, since a worker writes nothing
   // of its own anywhere: the system ending it, a page that ran it out of
   // memory, or a worker that cannot start and is started again each second.
-  const exitedOnItsOwn = (exit: Ended) =>
+  const exitedOnItsOwn = (exit: Ended, processId: number | undefined) =>
     Effect.logWarning("A worker reading pages ended, and starts again").pipe(
-      Effect.annotateLogs({ ended: endedWith(exit) }),
+      Effect.annotateLogs({ ended: endedWith(exit), processId }),
       Effect.andThen(stop),
       Effect.andThen(Effect.suspend(() => answered)),
       Effect.runForkWith(services)
@@ -305,7 +316,7 @@ const startWorker = Effect.fnUntraced(function*(
     started.once("exit", (code, signal) => {
       ended = { code, signal, outOfMemory }
       holding.clear()
-      if (!endedByThePool.has(started)) exitedOnItsOwn(ended)
+      if (!endedByThePool.has(started)) exitedOnItsOwn(ended, started.pid)
     })
     started.once("close", (code, signal) => {
       ended = { code, signal, outOfMemory }
@@ -316,7 +327,7 @@ const startWorker = Effect.fnUntraced(function*(
   /** Ends the process now running, if one is: true when it did. */
   const endRunning = Effect.suspend(() => {
     const current = child
-    if (current === undefined || current.exitCode !== null || current.signalCode !== null) {
+    if (current === undefined || hasEnded(current)) {
       return Effect.succeed(false)
     }
     endedByThePool.add(current)
@@ -339,16 +350,50 @@ const startWorker = Effect.fnUntraced(function*(
   if (beforeCleanup !== undefined) yield* Effect.addFinalizer(() => Effect.suspend(() => beforeCleanup(closing())))
   // Letting go of a page never held: a call every running worker answers,
   // asked until one does, by one fiber at a time, so that a worker that
-  // cannot start, and ends each second, gathers no more of them.
+  // cannot start, and ends each second, gathers no more of them. The process
+  // that answered is taken for one that answers only if it still runs once
+  // `beforeAnswering` has let it on. If it ended meanwhile, its end started no
+  // ask of its own, since this one was still waiting, so this one asks again,
+  // and the process that takes its place answers and runs `beforeAnswering`
+  // in turn. The process a reply is taken as is the one that was running as
+  // the ask was sent (`askOnce`). The check, taking the process for one that
+  // answers, and the end of the ask are one step, with no yield between, so
+  // that an end cannot come between them and find the ask still going.
   let waiting = false
+  // Whether `process`, the one that was running when an ask was sent, is
+  // still the one running, and has not ended: a reply is taken as its only
+  // then, since a process that ended and the one that took its place could
+  // otherwise be taken one for the other.
+  const stillRunning = (process: ChildProcess | undefined): process is ChildProcess =>
+    process !== undefined && process === child && !hasEnded(process)
+  // One ask, giving the process that was running as it was sent.
+  const askOnce = Effect.suspend(() => {
+    const asked = child
+    return Effect.as(client.Release({ page: -1 }), asked)
+  })
+  const askedUntilAnswered: Effect.Effect<void, RpcClientError.RpcClientError> = askOnce.pipe(
+    Effect.retry(Schedule.spaced(Duration.millis(100))),
+    Effect.andThen((asked) => {
+      if (!stillRunning(asked)) return askedUntilAnswered
+      return (options.beforeAnswering?.(asked.pid) ?? Effect.void).pipe(
+        Effect.andThen(Effect.suspend(() => {
+          if (!stillRunning(asked)) return askedUntilAnswered
+          // The ask ended, and the process taken for one that answers, before the reads waiting for it run.
+          answering = true
+          waiting = false
+          running.openUnsafe()
+          return Effect.void
+        }))
+      )
+    })
+  )
   answered = Effect.suspend(() => {
     if (waiting) return Effect.void
     waiting = true
-    return client.Release({ page: -1 }).pipe(
-      Effect.retry(Schedule.spaced(Duration.millis(100))),
-      Effect.andThen(running.open),
-      Effect.andThen(Effect.sync(() => void (answering = true))),
-      Effect.ensuring(Effect.sync(() => void (waiting = false))),
+    return askedUntilAnswered.pipe(
+      // A successful ask ends itself, above; only a failed or cut-short one is ended here, so that an ask
+      // that ended cannot end the one an end started after it.
+      Effect.onError(() => Effect.sync(() => void (waiting = false))),
       Effect.forkIn(scope),
       Effect.asVoid
     )

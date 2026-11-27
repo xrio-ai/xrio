@@ -1,7 +1,23 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, layer } from "@effect/vitest"
 import type { Format } from "@xrio/contract"
-import { Cause, Clock, Deferred, Effect, Exit, Fiber, Option, Schedule, Scheduler, Schema, Scope, Tracer } from "effect"
+import {
+  Cause,
+  Clock,
+  Deferred,
+  Duration,
+  Effect,
+  Exit,
+  Fiber,
+  Option,
+  Predicate,
+  Queue,
+  Schedule,
+  Scheduler,
+  Schema,
+  Scope,
+  Tracer
+} from "effect"
 import { execFileSync, spawnSync } from "node:child_process"
 import { fileURLToPath } from "node:url"
 import * as Content from "../src/Content.ts"
@@ -33,6 +49,100 @@ const startedSince = (heapMb: number, before: ReadonlyArray<number>) => {
   assert.isDefined(started)
   return started ?? 0
 }
+
+/**
+ * A hold on readers' starts, for `Workers.make`'s `beforeAnswering`: once
+ * `arm` runs, each reader's process that answers is held before the pool
+ * takes it for one that answers, until `release` names it, and `next` gives
+ * the next one held, once it is, within 30 seconds. A reader is held only
+ * once the pool has seen its last process end, since its next process starts
+ * only then.
+ */
+const answersHeld = () =>
+  Effect.gen(function*() {
+    let armed = false
+    const held = yield* Queue.unbounded<number>()
+    const gates = new Map<number, Deferred.Deferred<void>>()
+    const gateOf = (processId: number) => {
+      const gate = gates.get(processId) ?? Deferred.makeUnsafe<void>()
+      gates.set(processId, gate)
+      return gate
+    }
+    return {
+      beforeAnswering: (processId: number | undefined) =>
+        Effect.suspend(() =>
+          !armed || processId === undefined
+            ? Effect.void
+            : Effect.andThen(Queue.offer(held, processId), Deferred.await(gateOf(processId)))
+        ),
+      arm: Effect.sync(() => void (armed = true)),
+      next: Queue.take(held).pipe(Effect.timeout("30 seconds")),
+      release: (processId: number) => Deferred.succeed(gateOf(processId), undefined)
+    }
+  })
+
+/** A failure to signal a process the test started. */
+class SignalFailed extends Schema.TaggedError<SignalFailed>()("SignalFailed", {
+  processId: Schema.Number,
+  cause: Schema.Defect()
+}) {}
+
+/**
+ * Waits, within 30 seconds, until the process `processId`, which this one
+ * started, has ended and been reaped: until signaling it finds no such
+ * process. Any other failure to signal it is passed on.
+ */
+const reaped = (processId: number) =>
+  Effect.try({
+    try: () => process.kill(processId, 0),
+    catch: (cause) => new SignalFailed({ processId, cause })
+  }).pipe(
+    Effect.as(false),
+    Effect.catchIf(
+      (failed) => Predicate.hasProperty(failed.cause, "code") && failed.cause.code === "ESRCH",
+      () => Effect.succeed(true)
+    ),
+    Effect.repeat({ until: (gone) => gone, schedule: Schedule.spaced("1 millis") }),
+    Effect.timeout("30 seconds")
+  )
+
+/** `live`, with `replaced` in place of what it names. */
+const replacing = (live: Clock.Clock, replaced: Partial<Clock.Clock>): Clock.Clock => ({
+  currentTimeMillisUnsafe: () => live.currentTimeMillisUnsafe(),
+  currentTimeMillis: live.currentTimeMillis,
+  currentTimeNanosUnsafe: () => live.currentTimeNanosUnsafe(),
+  currentTimeNanos: live.currentTimeNanos,
+  monotonicTimeNanosUnsafe: () => live.monotonicTimeNanosUnsafe(),
+  monotonicTimeNanos: live.monotonicTimeNanos,
+  sleep: (duration) => live.sleep(duration),
+  ...replaced
+})
+
+/**
+ * `live`, but for its sleeps, each shorter than a second of which first
+ * adds `name` to `asleep`: the pool's pause while a read has no reader to
+ * take, which says it waits. A read that took a reader, even one that does
+ * not answer, times that reader's start in 30 seconds instead, which is not
+ * counted, so that a read that took a reader too early is never seen
+ * waiting.
+ */
+const sleepsTold = (live: Clock.Clock, asleep: Set<string>, name: string): Clock.Clock =>
+  replacing(live, {
+    sleep: (duration) =>
+      Effect.andThen(
+        Effect.sync(() => {
+          if (Duration.isLessThan(duration, Duration.seconds(1))) asleep.add(name)
+        }),
+        live.sleep(duration)
+      )
+  })
+
+/** Waits, within 30 seconds, until every one of `names` is in `asleep`. */
+const allAsleep = (asleep: ReadonlySet<string>, names: ReadonlyArray<string>) =>
+  Effect.sync(() => names.every((name) => asleep.has(name))).pipe(
+    Effect.repeat({ until: (all) => all, schedule: Schedule.spaced("1 millis") }),
+    Effect.timeout("30 seconds")
+  )
 
 /**
  * A scheduler whose dispatch the test can hold: while held, what it is
@@ -76,15 +186,12 @@ const steppingForward = (live: Clock.Clock): Clock.Clock => {
   const madeAt = live.monotonicTimeNanosUnsafe()
   const wall = () =>
     live.currentTimeMillisUnsafe() + (live.monotonicTimeNanosUnsafe() - madeAt > 100_000_000n ? 60_000 : 0)
-  return {
+  return replacing(live, {
     currentTimeMillisUnsafe: wall,
     currentTimeMillis: Effect.sync(wall),
     currentTimeNanosUnsafe: () => BigInt(wall()) * 1_000_000n,
-    currentTimeNanos: Effect.sync(() => BigInt(wall()) * 1_000_000n),
-    monotonicTimeNanosUnsafe: () => live.monotonicTimeNanosUnsafe(),
-    monotonicTimeNanos: live.monotonicTimeNanos,
-    sleep: (duration) => live.sleep(duration)
-  }
+    currentTimeNanos: Effect.sync(() => BigInt(wall()) * 1_000_000n)
+  })
 }
 
 /** The limit on writable memory a PDF reader runs under, in a process set up by the shell commands `setUp`. */
@@ -758,24 +865,76 @@ layer(Content.layer, { excludeTestServices: true })("Content.readPdf", (it) => {
     "reads two PDFs that wait together on the reader that answers first, one after the other",
     () =>
       Effect.gen(function*() {
-        const readers = yield* Workers.make({ size: 2, heapMb: 2004, startFirst: false })
+        const holds = yield* answersHeld()
+        const readers = yield* Workers.make({
+          size: 2,
+          heapMb: 2004,
+          startFirst: false,
+          beforeAnswering: holds.beforeAnswering
+        })
         const quick = pdfOf({ pages: layOut(rivers) })
-        yield* readers.readPdf(quick)
+        const html = yield* readers.readPdf(quick)
         const first = startedSince(2004, [])
         yield* Effect.all([readers.readPdf(quick), readers.readPdf(quick)], { concurrency: 2 })
         const second = startedSince(2004, [first])
-        // Both ended from outside, each starting again about a second later, the second 0.9 s after the first.
-        // Two PDFs wait together, each yielding before every step it takes, so that both look while the other
-        // is between its steps: the one that does not get the first reader, answering again, waits for it,
-        // rather than for the second to start.
+        // Each reader ended from outside, and the process that takes its place held before the pool takes it for
+        // one that answers. That process starts only once the pool has seen the last one end, so once both are
+        // held, it takes neither reader for one that answers, however late the system told it of the ends.
+        yield* holds.arm
         process.kill(first, "SIGKILL")
-        yield* Effect.sleep("900 millis")
+        yield* holds.next
         process.kill(second, "SIGKILL")
-        yield* Effect.sleep("50 millis")
-        const one = yield* finished(yielding(readers.readPdf(quick)))
-        const other = yield* finished(yielding(readers.readPdf(quick)))
-        const [oneAt, otherAt] = [yield* Fiber.join(one), yield* Fiber.join(other)]
-        assert.isBelow(Math.abs(otherAt - oneAt), 300)
+        const secondAgain = yield* holds.next
+        // Two PDFs wait together, each yielding before every step it takes, so that both look while the other
+        // is between its steps; both are seen waiting before the second reader, not the first the pool would
+        // pick on a tie, is let answer, and the first never is. Both are read only if neither read took a
+        // reader before it answered, and the one that does not get the second waits for it, rather than for
+        // the first to start: so both are read on the second, one after the other.
+        const asleep = new Set<string>()
+        const live = yield* Clock.Clock
+        const reading = (name: string) =>
+          Effect.forkChild(
+            yielding(readers.readPdf(quick)).pipe(
+              Effect.provideService(Clock.Clock, sleepsTold(live, asleep, name))
+            )
+          )
+        const one = yield* reading("one")
+        const other = yield* reading("other")
+        yield* allAsleep(asleep, ["one", "other"])
+        yield* holds.release(secondAgain)
+        assert.deepStrictEqual(yield* Effect.all([Fiber.join(one), Fiber.join(other)]), [html, html])
+      }).pipe(Effect.scoped),
+    { timeout: 60_000 }
+  )
+
+  it.effect(
+    "takes no reader whose process ended while its start was held for one that answers, and holds the next in turn",
+    () =>
+      Effect.gen(function*() {
+        const holds = yield* answersHeld()
+        const readers = yield* Workers.make({
+          size: 1,
+          heapMb: 2017,
+          startFirst: false,
+          beforeAnswering: holds.beforeAnswering
+        })
+        const quick = pdfOf({ pages: layOut(rivers) })
+        const html = yield* readers.readPdf(quick)
+        // The reader ended from outside, its next process held, and that one ended too while it is held, and
+        // the end seen, before the hold is let go.
+        yield* holds.arm
+        process.kill(startedSince(2017, []), "SIGKILL")
+        const ended = yield* holds.next
+        process.kill(ended, "SIGKILL")
+        yield* reaped(ended)
+        yield* holds.release(ended)
+        // The pool does not take the ended process for one that answers, and the process that takes its place is
+        // held in turn; once it is let go, it reads.
+        const after = yield* holds.next
+        assert.notStrictEqual(after, ended)
+        assert.isTrue(readers.wouldWait())
+        yield* holds.release(after)
+        assert.strictEqual(yield* readers.readPdf(quick), html)
       }).pipe(Effect.scoped),
     { timeout: 60_000 }
   )
