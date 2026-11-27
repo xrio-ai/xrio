@@ -10,6 +10,7 @@ import { createServer, type Server } from "node:http"
 import { dirname } from "node:path"
 import { DatabaseSync } from "node:sqlite"
 import { engineUnavailable, exitCodes, usageError } from "../src/ExitCode.ts"
+import { nameRefused } from "./HeaderReasons.ts"
 import { xrio } from "./Xrio.ts"
 
 // A browser that does not exist: nothing in these tests gets as far as starting one.
@@ -749,7 +750,7 @@ describe("xrio's settings", () => {
       const place = { workingDirectory: directory, platform: "linux", home } as const
       const proxy = "http://user-session-a:secret@127.0.0.1:8000"
       const run = (args: ReadonlyArray<string>, extra: Record<string, string | undefined> = {}) =>
-        xrio(args, { env: { ...env, XRIO_TEST_PROXY: proxy, ...extra }, place })
+        xrio(args, { env: { ...env, TEST_PROXY: proxy, ...extra }, place })
       for (
         const [text, key, words, instead] of [
           ["browser: /tmp/not-a-browser\n", "browser", "names a program to run", "--browser, XRIO_BROWSER_PATH"],
@@ -759,7 +760,7 @@ describe("xrio's settings", () => {
             "names a place data is sent",
             "--otlp-endpoint, XRIO_OTLP_ENDPOINT"
           ],
-          ["proxy: ${XRIO_TEST_PROXY}\n", "proxy", "names a place data is sent", "XRIO_PROXY"],
+          ["proxy: ${TEST_PROXY}\n", "proxy", "names a place data is sent", "XRIO_PROXY"],
           [
             "stateDirectory: /tmp/elsewhere\n",
             "stateDirectory",
@@ -870,8 +871,8 @@ describe("xrio's settings", () => {
         source: "XRIO_PROXY",
         value: "(set, not shown)"
       })
-      const file = yield* configFile("proxy: ${XRIO_TEST_PROXY}\n")
-      const fromFile = yield* xrio(["config", "show", "--config", file], { env: { XRIO_TEST_PROXY: proxy } })
+      const file = yield* configFile("proxy: ${TEST_PROXY}\n")
+      const fromFile = yield* xrio(["config", "show", "--config", file], { env: { TEST_PROXY: proxy } })
       assert.deepStrictEqual(shownRow(fromFile.stdout, "proxy"), { source: "file", value: "(set, not shown)" })
       assert.deepStrictEqual(shownRow((yield* xrio(["config", "show"])).stdout, "proxy"), {
         source: "default",
@@ -879,12 +880,12 @@ describe("xrio's settings", () => {
       })
       // XRIO_PROXY wins over the file.
       const both = yield* xrio(["config", "show", "--config", file], {
-        env: { XRIO_PROXY: proxy, XRIO_TEST_PROXY: proxy }
+        env: { XRIO_PROXY: proxy, TEST_PROXY: proxy }
       })
       assert.strictEqual(shownRow(both.stdout, "proxy").source, "XRIO_PROXY")
       // Taken from the file's variable: one without -session- cannot be used, said without the URL.
       const noSession = yield* xrio(["fetch", "https://example.com/", "--config", file, ...noBrowser], {
-        env: { XRIO_TEST_PROXY: "http://user-country-us:secret-password@127.0.0.1:8000" }
+        env: { TEST_PROXY: "http://user-country-us:secret-password@127.0.0.1:8000" }
       })
       assert.strictEqual(noSession.code, usageError)
       assert.include(noSession.stderr, `proxy in ${file} cannot be used: its user name has no -session-`)
@@ -895,13 +896,13 @@ describe("xrio's settings", () => {
       assert.strictEqual(shownNoSession.code, usageError)
       assert.include(shownNoSession.stderr, "XRIO_PROXY cannot be used: its user name has no -session-")
       const overridden = yield* xrio(["config", "show", "--config", file], {
-        env: { XRIO_PROXY: proxy, XRIO_TEST_PROXY: "http://user-country-us:secret-password@127.0.0.1:8000" }
+        env: { XRIO_PROXY: proxy, TEST_PROXY: "http://user-country-us:secret-password@127.0.0.1:8000" }
       })
       assert.strictEqual(overridden.code, usageError)
       assert.include(overridden.stderr, `proxy in ${file} cannot be used: its user name has no -session-`)
       // Written without its scheme, its user name reads as one, which the refusal does not name.
       const schemeless = yield* xrio(["config", "show", "--config", file], {
-        env: { XRIO_TEST_PROXY: "user-session-abc:secret-password@127.0.0.1:8000" }
+        env: { TEST_PROXY: "user-session-abc:secret-password@127.0.0.1:8000" }
       })
       assert.strictEqual(schemeless.code, usageError)
       assert.include(schemeless.stderr, `proxy in ${file} cannot be used: it does not start with http: or socks5:`)
@@ -911,6 +912,96 @@ describe("xrio's settings", () => {
       }
     }).pipe(Effect.scoped))
 
+  it.effect("reads the collector's headers from XRIO_OTLP_HEADERS, or from the variable the file names, and never shows them", () =>
+    Effect.gen(function*() {
+      const headers = "Authorization=Bearer%20COLLECTORSECRET7319"
+      const fromVariable = yield* xrio(["config", "show"], { env: { XRIO_OTLP_HEADERS: headers } })
+      assert.deepStrictEqual(shownRow(fromVariable.stdout, "otlpHeaders"), {
+        source: "XRIO_OTLP_HEADERS",
+        value: "(set, not shown)"
+      })
+      const file = yield* configFile("otlpHeaders: ${TEST_HEADERS}\n")
+      const fromFile = yield* xrio(["config", "show", "--config", file], { env: { TEST_HEADERS: headers } })
+      assert.deepStrictEqual(shownRow(fromFile.stdout, "otlpHeaders"), { source: "file", value: "(set, not shown)" })
+      assert.deepStrictEqual(shownRow((yield* xrio(["config", "show"])).stdout, "otlpHeaders"), {
+        source: "default",
+        value: "(unset)"
+      })
+      // XRIO_OTLP_HEADERS wins over the file, which is checked all the same.
+      const both = yield* xrio(["config", "show", "--config", file], {
+        env: { XRIO_OTLP_HEADERS: headers, TEST_HEADERS: headers }
+      })
+      assert.strictEqual(shownRow(both.stdout, "otlpHeaders").source, "XRIO_OTLP_HEADERS")
+      const overridden = yield* xrio(["fetch", "https://example.com/", "--config", file, ...noBrowser], {
+        env: { XRIO_OTLP_HEADERS: headers, TEST_HEADERS: "Authorization COLLECTORSECRET7319" }
+      })
+      assert.strictEqual(overridden.code, usageError)
+      assert.include(overridden.stderr, `otlpHeaders in ${file} cannot be used: header 1 has no "="`)
+      // The file holds no secret: headers written in it are refused, and so is a variable it names that is unset.
+      const written = yield* configFile(`otlpHeaders: ${headers}\n`)
+      const literal = yield* xrio(["config", "show", "--config", written])
+      assert.strictEqual(literal.code, usageError)
+      assert.include(
+        literal.stderr,
+        `otlpHeaders in ${written} must name the environment variable that holds the collector's headers, `
+          + "as ${MY_HEADERS}"
+      )
+      // Left out explicitly, so that a variable of the same name where the tests run does not count.
+      const unset = yield* xrio(["config", "show", "--config", file], { env: { TEST_HEADERS: undefined } })
+      assert.strictEqual(unset.code, usageError)
+      assert.include(unset.stderr, `otlpHeaders in ${file} names TEST_HEADERS, which is unset or empty`)
+      for (const ran of [fromVariable, fromFile, both, overridden, literal, unset]) {
+        assert.notInclude(ran.stdout + ran.stderr, "COLLECTORSECRET7319")
+      }
+    }).pipe(Effect.scoped))
+
+  it.effect("refuses a secret the file names by a variable the browser is given, OpenTelemetry's or xrio's own", () =>
+    Effect.gen(function*() {
+      const secrets = {
+        otlpHeaders: "Authorization=Bearer%20COLLECTORSECRET7319",
+        proxy: "http://user-session-abc:COLLECTORSECRET7319@127.0.0.1:8000"
+      }
+      for (const [key, value] of Object.entries(secrets)) {
+        for (
+          const variable of [
+            "LC_COLLECTOR_SECRET",
+            "lc_collector_secret",
+            "OTEL_EXPORTER_OTLP_HEADERS",
+            // xrio's own, such as xrio serve's XRIO_HOST, which it prints when it refuses a host off
+            // loopback, and one no command reads.
+            "XRIO_HOST",
+            "XRIO_COLLECTOR_SECRET"
+          ]
+        ) {
+          const file = yield* configFile(`${key}: \${${variable}}\n`)
+          for (
+            const args of [
+              ["config", "show", "--config", file],
+              ["fetch", "https://example.com/", "--config", file, ...noBrowser]
+            ]
+          ) {
+            const ran = yield* xrio(args, { env: { [variable]: value } })
+            assert.strictEqual(ran.code, usageError, `${key}, ${variable}: ${args.join(" ")}`)
+            const why = variable.startsWith("OTEL_")
+              ? "one of OpenTelemetry's own, which xrio leaves unread"
+              : variable.startsWith("XRIO_")
+              ? "one of xrio's own variables"
+              : "a variable the browser is given"
+            assert.include(ran.stderr, `${key} in ${file} names ${variable}, ${why}`)
+            assert.notInclude(ran.stdout + ran.stderr, "COLLECTORSECRET7319")
+          }
+        }
+      }
+      // xrio serve refuses the reference before it reads its host, so it never prints it.
+      const file = yield* configFile("otlpHeaders: ${XRIO_HOST}\n")
+      const served = yield* xrio(["serve", "--config", file], {
+        env: { XRIO_HOST: "Authorization=Bearer%20COLLECTORSECRET7319" }
+      })
+      assert.strictEqual(served.code, usageError)
+      assert.include(served.stderr, `otlpHeaders in ${file} names XRIO_HOST, one of xrio's own variables`)
+      assert.notInclude(served.stdout + served.stderr, "COLLECTORSECRET7319")
+    }).pipe(Effect.scoped))
+
   it.effect("refuses a proxy the file names by another setting's variable, which xrio config show would show", () =>
     Effect.gen(function*() {
       const proxy = "http://user-session-abc:secret-password@127.0.0.1:8000"
@@ -918,7 +1009,10 @@ describe("xrio's settings", () => {
       for (const variable of ["XRIO_BROWSER_PATH", "HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XRIO_CONFIG"]) {
         const file = yield* configFile(`proxy: \${${variable}}\n`)
         for (
-          const args of [["config", "show", "--config", file], ["fetch", "https://example.com/", "--config", file]]
+          const args of [
+            ["config", "show", "--config", file],
+            ["fetch", "https://example.com/", "--config", file, ...noBrowser]
+          ]
         ) {
           const ran = yield* xrio(args, { env: { [variable]: proxy } })
           assert.strictEqual(ran.code, usageError, `${variable}: ${args.join(" ")}`)
@@ -936,15 +1030,18 @@ describe("xrio's settings", () => {
         for (const args of [["fetch", "https://example.com/", ...noBrowser], ["config", "show"]]) {
           const literal = yield* xrio([...args, "--config", written], { env })
           assert.strictEqual(literal.code, usageError)
-          assert.include(literal.stderr, `proxy in ${written} must name the environment variable that holds the proxy`)
+          assert.include(
+            literal.stderr,
+            `proxy in ${written} must name the environment variable that holds the proxy, as \${MY_PROXY}`
+          )
           assert.notInclude(literal.stdout + literal.stderr, "secret-password")
         }
       }
-      const unset = yield* configFile("proxy: ${XRIO_TEST_UNSET_PROXY}\n")
-      for (const env of [{}, { XRIO_TEST_UNSET_PROXY: "" }]) {
+      const unset = yield* configFile("proxy: ${TEST_UNSET_PROXY}\n")
+      for (const env of [{ TEST_UNSET_PROXY: undefined }, { TEST_UNSET_PROXY: "" }]) {
         const ran = yield* xrio(["fetch", "https://example.com/", "--config", unset, ...noBrowser], { env })
         assert.strictEqual(ran.code, usageError)
-        assert.include(ran.stderr, `proxy in ${unset} names XRIO_TEST_UNSET_PROXY, which is unset or empty`)
+        assert.include(ran.stderr, `proxy in ${unset} names TEST_UNSET_PROXY, which is unset or empty`)
       }
     }).pipe(Effect.scoped))
 
@@ -962,56 +1059,66 @@ describe("xrio's settings", () => {
 /**
  * A stand-in OpenTelemetry collector at 127.0.0.1, at `endpoint`, which
  * keeps the path and body of each request it receives in `received` and
- * answers it with success, until the scope closes. The Engine's tests have
- * one too, which these tests cannot import: each package's tests compile
- * on their own.
+ * answers it with success, until the scope closes. With `requires`, a header
+ * by its name in lowercase and its value, it refuses a request without them
+ * with 401, as a hosted collector refuses one without its credentials, and
+ * keeps it in `refused` instead. The Engine's tests have one too, which
+ * these tests cannot import: each package's tests compile on their own.
  */
-const makeCollector = Effect.acquireRelease(
-  Effect.callback<{ readonly endpoint: string; readonly received: Array<string>; readonly server: Server }>(
-    (resume) => {
-      const received: Array<string> = []
-      const server = createServer((req, res) => {
-        let body = ""
-        req.setEncoding("utf8")
-        req.on("data", (chunk: string) => {
-          body += chunk
+const makeCollector = (requires?: { readonly name: string; readonly value: string }) =>
+  Effect.acquireRelease(
+    Effect.callback<{
+      readonly endpoint: string
+      readonly received: Array<string>
+      readonly refused: Array<string>
+      readonly server: Server
+    }>(
+      (resume) => {
+        const received: Array<string> = []
+        const refused: Array<string> = []
+        const server = createServer((req, res) => {
+          let body = ""
+          req.setEncoding("utf8")
+          req.on("data", (chunk: string) => {
+            body += chunk
+          })
+          req.on("end", () => {
+            const accepted = requires === undefined || req.headers[requires.name] === requires.value
+            ;(accepted ? received : refused).push(`${req.url} ${body}`)
+            res.writeHead(accepted ? 200 : 401, { "content-type": "application/json" })
+            res.end("{}")
+          })
         })
-        req.on("end", () => {
-          received.push(`${req.url} ${body}`)
-          res.writeHead(200, { "content-type": "application/json" })
-          res.end("{}")
+        server.listen(0, "127.0.0.1", () => {
+          const address = server.address()
+          resume(
+            address === null || typeof address === "string"
+              ? Effect.die("no port")
+              : Effect.succeed({ endpoint: `http://127.0.0.1:${address.port}`, received, refused, server })
+          )
         })
+      }
+    ),
+    ({ server }) =>
+      Effect.callback<void>((resume) => {
+        server.close(() => resume(Effect.void))
       })
-      server.listen(0, "127.0.0.1", () => {
-        const address = server.address()
-        resume(
-          address === null || typeof address === "string"
-            ? Effect.die("no port")
-            : Effect.succeed({ endpoint: `http://127.0.0.1:${address.port}`, received, server })
-        )
-      })
-    }
-  ),
-  ({ server }) =>
-    Effect.callback<void>((resume) => {
-      server.close(() => resume(Effect.void))
-    })
-)
+  )
 
 describe("xrio fetch's telemetry", () => {
   it.effect("sends its traces to the collector --otlp-endpoint or XRIO_OTLP_ENDPOINT names", () =>
     Effect.gen(function*() {
-      const flagged = yield* makeCollector
+      const flagged = yield* makeCollector()
       yield* xrio(["fetch", "not-a-url", ...noBrowser, "--otlp-endpoint", flagged.endpoint])
       assert.isTrue(flagged.received.some((sent) => sent.startsWith("/v1/traces ") && sent.includes("xrio.fetch")))
-      const variable = yield* makeCollector
+      const variable = yield* makeCollector()
       yield* xrio(["fetch", "not-a-url", ...noBrowser], { env: { XRIO_OTLP_ENDPOINT: variable.endpoint } })
       assert.isTrue(variable.received.some((sent) => sent.startsWith("/v1/traces ") && sent.includes("xrio.fetch")))
     }).pipe(Effect.scoped))
 
   it.effect("sends nothing to a collector that only OpenTelemetry's own variables name", () =>
     Effect.gen(function*() {
-      const collector = yield* makeCollector
+      const collector = yield* makeCollector()
       yield* xrio(["fetch", "not-a-url", ...noBrowser], {
         env: {
           OTEL_EXPORTER_OTLP_ENDPOINT: collector.endpoint,
@@ -1023,11 +1130,116 @@ describe("xrio fetch's telemetry", () => {
       assert.deepStrictEqual(collector.received, [])
     }).pipe(Effect.scoped))
 
-  it.effect("refuses a collector that is not an http or https URL without credentials", () =>
+  it.effect("sends the headers XRIO_OTLP_HEADERS gives to a collector that refuses a request without them", () =>
     Effect.gen(function*() {
-      for (const endpoint of ["grpc://127.0.0.1:4317", "http://user:secret@127.0.0.1:4318"]) {
+      const collector = yield* makeCollector({ name: "authorization", value: "Bearer COLLECTORSECRET7319" })
+      const fetch = ["fetch", "not-a-url", ...noBrowser, "--otlp-endpoint", collector.endpoint]
+      yield* xrio(fetch)
+      assert.deepStrictEqual(collector.received, [])
+      assert.isNotEmpty(collector.refused)
+      const ran = yield* xrio(fetch, {
+        env: { XRIO_OTLP_HEADERS: "Authorization=Bearer%20COLLECTORSECRET7319, X-Scope-OrgID = team-1" }
+      })
+      assert.isTrue(collector.received.some((sent) => sent.startsWith("/v1/traces ") && sent.includes("xrio.fetch")))
+      assert.notInclude(ran.stdout + ran.stderr, "COLLECTORSECRET7319")
+    }).pipe(Effect.scoped))
+
+  it.effect("takes the collector's headers from the environment only, never from the command line", () =>
+    Effect.gen(function*() {
+      const ran = yield* xrio([
+        "fetch",
+        "https://example.com/",
+        ...noBrowser,
+        "--otlp-headers",
+        "Authorization=Bearer%20COLLECTORSECRET7319"
+      ])
+      assert.strictEqual(ran.code, usageError)
+    }))
+
+  it.effect("refuses headers it cannot read before starting, without showing them", () =>
+    Effect.gen(function*() {
+      const collector = yield* makeCollector()
+      for (
+        const [headers, reason] of [
+          ["Authorization Bearer COLLECTORSECRET7319", "header 1 has no \"=\""],
+          [
+            "X-Team=1,Bad Name=COLLECTORSECRET7319",
+            nameRefused(2)
+          ],
+          [
+            "Authorization=COLLECTORSECRET7319,Upgrade=websocket",
+            nameRefused(2)
+          ],
+          ["Authorization=COLLECTORSECRET7319%0A", "header 1's value has a character no header may hold"],
+          ["Authorization=COLLECTORSECRET7319%ZZ", "header 1's value is not percent-encoded as it must be"]
+        ] as const
+      ) {
+        const ran = yield* xrio(
+          ["fetch", "https://example.com/", "--otlp-endpoint", collector.endpoint, ...noBrowser],
+          {
+            env: { XRIO_OTLP_HEADERS: headers }
+          }
+        )
+        assert.strictEqual(ran.code, usageError, headers)
+        assert.include(ran.stderr, `XRIO_OTLP_HEADERS cannot be used: ${reason}`)
+        assert.notInclude(ran.stdout + ran.stderr, "COLLECTORSECRET7319")
+      }
+      assert.deepStrictEqual(collector.received, [])
+      // Without a collector too, as every setting is checked, and by xrio config show.
+      for (const args of [["fetch", "https://example.com/", ...noBrowser], ["config", "show"]]) {
+        const unsent = yield* xrio(args, { env: { XRIO_OTLP_HEADERS: "COLLECTORSECRET7319" } })
+        assert.strictEqual(unsent.code, usageError)
+        assert.include(unsent.stderr, "XRIO_OTLP_HEADERS cannot be used: header 1 has no \"=\"")
+        assert.notInclude(unsent.stdout + unsent.stderr, "COLLECTORSECRET7319")
+      }
+    }).pipe(Effect.scoped))
+
+  it.effect("takes a number of Sites for the metrics from 0 to 10,000, and refuses any other", () =>
+    Effect.gen(function*() {
+      for (const sites of ["-1", "10001", "2.5"]) {
+        const ran = yield* xrio(["fetch", "https://example.com/", "--metric-sites", sites, ...noBrowser])
+        assert.strictEqual(ran.code, usageError, sites)
+      }
+      const variable = yield* xrio(["fetch", "https://example.com/", ...noBrowser], {
+        env: { XRIO_METRIC_SITES: "-1" }
+      })
+      assert.strictEqual(variable.code, usageError)
+      // A number it takes lets the command go on to the request, which it refuses, since
+      // `not-a-url` is not a URL; a usage error has the same exit code, so the message tells them apart.
+      const refusedAsNoUrl = /^xrio: invalid_request: Expected an absolute URL/
+      for (const sites of ["0", "10000"]) {
+        const flagged = yield* xrio(["fetch", "not-a-url", "--metric-sites", sites, ...noBrowser])
+        assert.match(flagged.stderr, refusedAsNoUrl, `--metric-sites ${sites}`)
+        const fromVariable = yield* xrio(["fetch", "not-a-url", ...noBrowser], { env: { XRIO_METRIC_SITES: sites } })
+        assert.match(fromVariable.stderr, refusedAsNoUrl, `XRIO_METRIC_SITES=${sites}`)
+      }
+    }))
+
+  it.effect("refuses a collector that is not an http or https URL without credentials, a query or a fragment", () =>
+    Effect.gen(function*() {
+      for (
+        const endpoint of [
+          "grpc://127.0.0.1:4317",
+          "http://user:secret@127.0.0.1:4318",
+          "https://collector.example.test/otlp?tenant=blue",
+          "https://collector.example.test/otlp#blue"
+        ]
+      ) {
         const ran = yield* xrio(["fetch", "https://example.com/", "--otlp-endpoint", endpoint, ...noBrowser])
         assert.strictEqual(ran.code, usageError, endpoint)
+      }
+      // From the variable too, and with a message that says why, before anything is fetched.
+      for (
+        const endpoint of [
+          "https://collector.example.test/otlp?tenant=blue",
+          "https://collector.example.test/otlp#blue"
+        ]
+      ) {
+        const ran = yield* xrio(["fetch", "https://example.com/", ...noBrowser], {
+          env: { XRIO_OTLP_ENDPOINT: endpoint }
+        })
+        assert.strictEqual(ran.code, usageError, endpoint)
+        assert.include(ran.stderr, "Expected a URL without a query or fragment", endpoint)
       }
     }))
 })

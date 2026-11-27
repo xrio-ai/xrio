@@ -3,18 +3,26 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
-import { FetchRequest, HttpUrl } from "@xrio/contract"
+import { FetchRequest, HttpUrl, type ResolvedMode, type Verdict } from "@xrio/contract"
 import { Browser } from "@xrio/driver"
-import { Context, Duration, Effect, Fiber, FileSystem, Layer, Metric, Schedule, Schema } from "effect"
+import { Context, Duration, Effect, Fiber, FileSystem, Layer, Schedule, Schema } from "effect"
 import * as Engine from "../src/Engine.ts"
 import * as Fetcher from "../src/Fetcher.ts"
 import type { ProxySource } from "../src/SessionPool.ts"
+import * as Site from "../src/Site.ts"
 import * as Telemetry from "../src/Telemetry.ts"
 import { page } from "./BlockSite.ts"
 import { browserWith } from "./Browsers.ts"
-import { exportedAt, isolated, makeCollector } from "./Collector.ts"
+import { exportedAt, exportedBySite, isolated, makeCollector, oneEach, seriesBySite } from "./Collector.ts"
 import { maxMindDb, temporaryFile } from "./MaxMindDb.ts"
-import { makeFakeProxy, makeStalledSite, makeTextSite, makeTlsTextSite, unusedPort } from "./Servers.ts"
+import {
+  makeFakeProxy,
+  makeFakeSocks5Proxy,
+  makeStalledSite,
+  makeTextSite,
+  makeTlsTextSite,
+  unusedPort
+} from "./Servers.ts"
 
 // The browser to test, usually a build of Xrio Browser.
 const executablePath = process.env["XRIO_BROWSER_PATH"]
@@ -68,10 +76,10 @@ const fetcherOf = (options: {
 const request = (url: string, fields: Readonly<Record<string, unknown>> = {}) =>
   Schema.decodeUnknownEffect(FetchRequest)({ url, formats: ["markdown"], timeoutMs: 30_000, ...fields })
 
-/** Waits, for up to ten seconds, until the gauge `metric` reads `value`. */
-const reads = (metric: Metric.Gauge<number>, value: number) =>
-  Metric.value(metric).pipe(
-    Effect.repeat({ until: (state) => state.value === value, schedule: Schedule.spaced("20 millis") }),
+/** Waits, for up to ten seconds, until `reader`, of a gauge of the pool's, reads `value`. */
+const reads = (reader: Effect.Effect<number>, value: number) =>
+  reader.pipe(
+    Effect.repeat({ until: (read) => read === value, schedule: Schedule.spaced("20 millis") }),
     Effect.timeout(Duration.seconds(10)),
     Effect.orDie
   )
@@ -80,16 +88,11 @@ const reads = (metric: Metric.Gauge<number>, value: number) =>
 const localSite = "127.0.0.1"
 
 /** The attempts at the local site in `mode` that ended with `verdict`. */
-const attempts = (mode: string, verdict: string) =>
-  Metric.value(Metric.withAttributes(Telemetry.attempts, { site: localSite, mode, verdict })).pipe(
-    Effect.map((state) => state.count)
-  )
+const attempts = (mode: ResolvedMode, verdict: Verdict) => Telemetry.attemptsCounted({ site: localSite, mode, verdict })
 
 /** The Fetches of the local site timed with `outcome`. */
 const timed = (outcome: string) =>
-  Metric.value(Metric.withAttributes(Telemetry.fetchDuration, { site: localSite, outcome })).pipe(
-    Effect.map((state) => state.count)
-  )
+  Telemetry.fetchesTimed({ site: localSite, outcome }).pipe(Effect.map((fetches) => fetches.count))
 
 describe.skipIf(executablePath === undefined)("Telemetry of the Engine", () => {
   it.live("records each attempt by Site, Mode and Verdict, each Fetch's time, and the pool's browsers and Sessions", () =>
@@ -112,22 +115,22 @@ describe.skipIf(executablePath === undefined)("Telemetry of the Engine", () => {
         [1, 1, 4]
       )
       assert.deepStrictEqual([yield* timed("fetched"), yield* timed("Blocked")], [2, 1])
-      assert.strictEqual((yield* Metric.value(Telemetry.browsers)).value, 1)
-      yield* reads(Telemetry.sessions, 0)
+      assert.strictEqual(yield* Telemetry.browsersRunning, 1)
+      yield* reads(Telemetry.sessionsOpen, 0)
 
       // A Session is open while its page loads, and no longer once its Fetch ends.
       const stalled = yield* makeStalledSite("Loading")
       const loading = yield* fetcher.fetch(yield* request(stalled.origin)).pipe(Effect.forkChild)
-      yield* reads(Telemetry.sessions, 1)
+      yield* reads(Telemetry.sessionsOpen, 1)
       yield* Fiber.interrupt(loading)
-      yield* reads(Telemetry.sessions, 0)
+      yield* reads(Telemetry.sessionsOpen, 0)
     }).pipe(Effect.scoped, isolated, Effect.provide(NodeServices.layer)))
 
   it.live(
     "sends a Fetch's spans, metrics and logs to the collector, without its page, cookies, query or proxy credentials",
     () =>
       Effect.gen(function*() {
-        const collector = yield* makeCollector
+        const collector = yield* makeCollector()
         const echoSite = yield* makeTlsTextSite({ "/trace": echo })
         const secretPath = "/article?token=QUERYSECRET4821"
         // Its image is at a host the proxy refuses on its own, which the Relay counts as the proxy's error.
@@ -163,7 +166,9 @@ describe.skipIf(executablePath === undefined)("Telemetry of the Engine", () => {
           assert.include(fetched.data.markdown, "PAGECONTENT7713")
         }).pipe(
           Effect.scoped,
-          Effect.provide(Telemetry.layer(Schema.decodeUnknownSync(HttpUrl)(collector.endpoint)))
+          Effect.provide(
+            Telemetry.layer({ collector: Schema.decodeUnknownSync(Telemetry.CollectorUrl)(collector.endpoint) })
+          )
         )
 
         const exported = (path: string) => exportedAt(collector.received, path)
@@ -205,9 +210,54 @@ describe.skipIf(executablePath === undefined)("Telemetry of the Engine", () => {
       }).pipe(Effect.scoped, isolated, Effect.provide(NodeServices.layer))
   )
 
+  it.live("names the first Sites up to the bound in what it holds and sends, and every Site past them as one", () =>
+    Effect.gen(function*() {
+      const collector = yield* makeCollector()
+      const site = yield* makeTextSite({ "/trace": echo, "/article": html(200, article) })
+      const port = Number(new URL(site.origin).port)
+      // Five Sites, each a name the proxy resolves to the one local site.
+      const urls = Array.from({ length: 5 }, (_, n) => `http://site${n}.test:${port}/article`)
+      const proxy = yield* makeFakeSocks5Proxy({
+        tunnels: Object.fromEntries([
+          [`127.0.0.1:${port}`, port],
+          ...urls.map((url) => [new URL(url).host, port] as const)
+        ])
+      })
+      yield* Effect.gen(function*() {
+        const fetcher = yield* fetcherOf({
+          echoEndpoint: `${site.origin}/trace`,
+          proxySource: { url: `socks5://user-session-abc123:secret@127.0.0.1:${proxy.port}` }
+        })
+        for (const url of urls) yield* fetcher.fetch(yield* request(url))
+        // One series each: each Fetch made one attempt, in headless, which was ok.
+        const named = oneEach([
+          ...urls.slice(0, 2).map((url) => Site.of(Schema.decodeUnknownSync(HttpUrl)(url))),
+          Telemetry.otherSites
+        ])
+        assert.deepStrictEqual(yield* seriesBySite("xrio.attempts"), named)
+        assert.deepStrictEqual(yield* seriesBySite("xrio.fetch.duration"), named)
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Telemetry.layer({
+            collector: Schema.decodeUnknownSync(Telemetry.CollectorUrl)(collector.endpoint),
+            metricSites: Telemetry.MetricSites.make(2)
+          })
+        )
+      )
+      // One series for each of the two Sites within the bound, with its Fetch, and one for the three past it.
+      const sent = {
+        "site0.test": { series: 1, total: 1 },
+        "site1.test": { series: 1, total: 1 },
+        [Telemetry.otherSites]: { series: 1, total: 3 }
+      }
+      assert.deepStrictEqual(exportedBySite(collector.received, "xrio.attempts"), sent)
+      assert.deepStrictEqual(exportedBySite(collector.received, "xrio.fetch.duration"), sent)
+    }).pipe(Effect.scoped, isolated, Effect.provide(NodeServices.layer)))
+
   it.live("sends nothing of a refused page or its Screenshot to the collector, which its Blocked error alone carries", () =>
     Effect.gen(function*() {
-      const collector = yield* makeCollector
+      const collector = yield* makeCollector()
       const site = yield* makeTextSite({
         "/trace": echo,
         "/refused": html(403, page("<h1>Access denied</h1><p>You may not see this page.</p>"))
@@ -217,7 +267,12 @@ describe.skipIf(executablePath === undefined)("Telemetry of the Engine", () => {
         // One attempt, which the Retry Rules do not act on.
         const asked = { screenshot: {}, blockedPage: true, retryRules: { blocked: [] } }
         return yield* Effect.flip(fetcher.fetch(yield* request(`${site.origin}/refused`, asked)))
-      }).pipe(Effect.scoped, Effect.provide(Telemetry.layer(Schema.decodeUnknownSync(HttpUrl)(collector.endpoint))))
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Telemetry.layer({ collector: Schema.decodeUnknownSync(Telemetry.CollectorUrl)(collector.endpoint) })
+        )
+      )
       const refusedPage = refused._tag === "Blocked" ? refused.page : undefined
       assert.include(refusedPage?.markdown ?? "", "You may not see this page")
       const data = refusedPage?.screenshot?.data ?? ""

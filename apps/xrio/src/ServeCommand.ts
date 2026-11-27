@@ -11,7 +11,15 @@ import { startProblem } from "./FetchCommand.ts"
 import * as KeyFile from "./KeyFile.ts"
 import { failToStart, writeListening } from "./Output.ts"
 import * as Server from "./Server.ts"
-import { engineOptions, type Reads, readSettings, settingsFlags, telemetry, valuesOf } from "./Settings.ts"
+import {
+  engineOptions,
+  type Reads,
+  readSettings,
+  settingsFlags,
+  telemetry,
+  telemetryProblem,
+  valuesOf
+} from "./Settings.ts"
 
 /** A TCP port, or 0 for one the system picks. */
 const Port = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 65_535 }))
@@ -115,7 +123,10 @@ export const serveCommand = Command.make("serve", serveFlags, (input) =>
     const { reads } = yield* readSettings(input.config, input.settings).pipe(
       Effect.catch((problem) => refuseSetting(problem.message))
     )
-    return yield* run(input, reads).pipe(Effect.provide(telemetry(valuesOf(reads))))
+    return yield* run(input, reads).pipe(
+      Effect.provide(telemetry(valuesOf(reads))),
+      Effect.catchTag("InvalidTelemetryOptions", (error) => refuse(telemetryProblem(error)))
+    )
   })).pipe(
     Command.withDescription(
       "Run the Engine until it is stopped, listening on this machine for requests that carry the key in its key file"

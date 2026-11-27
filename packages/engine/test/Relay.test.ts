@@ -1,19 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
-import {
-  Deferred,
-  Effect,
-  Exit,
-  FileSystem,
-  Logger,
-  type LogLevel,
-  Metric,
-  References,
-  Schedule,
-  Schema,
-  Scope
-} from "effect"
+import { Deferred, Effect, Exit, FileSystem, Logger, type LogLevel, References, Schedule, Schema, Scope } from "effect"
 import { TestClock } from "effect/testing"
 import { connect } from "node:net"
 import { endianness } from "node:os"
@@ -424,7 +412,7 @@ describe("Relay through a SOCKS5 Proxy Source", () => {
 const proxyErrors = Effect.gen(function*() {
   const counted: Partial<Record<Telemetry.ProxyErrorReason, number>> = {}
   for (const reason of Telemetry.ProxyErrorReason.literals) {
-    const { count } = yield* Metric.value(Metric.withAttributes(Telemetry.proxyErrors, { reason }))
+    const count = yield* Telemetry.proxyErrorsCounted(reason)
     if (count !== 0) counted[reason] = count
   }
   return counted

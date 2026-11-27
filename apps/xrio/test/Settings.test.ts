@@ -2,23 +2,26 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
 import { HttpUrl } from "@xrio/contract"
-import { Engine, Relay } from "@xrio/engine"
+import { Engine, Relay, Site, Telemetry } from "@xrio/engine"
 import { Ajv2020 } from "ajv/dist/2020.js"
-import { ConfigProvider, Effect, Option, Redacted, Schema } from "effect"
+import { ConfigProvider, Effect, Metric, Option, Redacted, Result, Schema } from "effect"
 import { Command } from "effect/cli"
 import { readFileSync } from "node:fs"
 import { parse } from "yaml"
 import { Place } from "../src/ConfigFile.ts"
 import {
   allowFromText,
+  collectorHeadersOf,
   engineOptions,
   fileJsonSchema,
   readSettings,
   settingKinds,
   type Settings,
   settingsFlags,
+  telemetry,
   valuesOf
 } from "../src/Settings.ts"
+import { nameRefused, unreadable } from "./HeaderReasons.ts"
 
 /** Settings as read, each one given or at its default, whichever a test leaves alone. */
 const settings: Settings = {
@@ -34,6 +37,8 @@ const settings: Settings = {
   pricePerGigabyte: Option.none(),
   pricePerBrowserHour: Option.none(),
   otlpEndpoint: Option.none(),
+  otlpHeaders: Option.none(),
+  metricSites: Telemetry.defaultMetricSites,
   minFreeBytes: Engine.defaultMinFreeBytes,
   browserCheckIntervalMs: 10_000,
   browserAnswerTimeoutMs: 30_000,
@@ -213,6 +218,8 @@ browser: /opt/xrio/chrome
 maxAge: 60
 allow: [10.0.0.0/8]
 proxy: \${MY_PROXY}
+otlpHeaders: \${MY_HEADERS}
+metricSites: 0
 siteLimits:
   maxInFlight: 4
 browserLimits:
@@ -227,12 +234,19 @@ jobs:
     assert.isFalse(validate({ siteLimits: { maxInflight: 4 } }))
     assert.isFalse(validate({ unknown: 1 }))
     assert.isFalse(validate({ proxy: "http://user-session-a:secret@proxy.test:8000" }))
+    assert.isFalse(validate({ otlpHeaders: "Authorization=Bearer%20secret" }))
+    assert.isFalse(validate({ metricSites: 10_001 }))
+    assert.isFalse(validate({ metricSites: 1.5 }))
     assert.isFalse(validate({ siteLimits: { maxInFlight: 0 } }))
     // As the file is read: a key with no value is refused, and so is a URL of another scheme or with credentials.
     assert.isFalse(validate({ maxAge: null }))
     assert.isFalse(validate({ siteLimits: null }))
     assert.isFalse(validate({ echoEndpoint: "not-a-url" }))
     assert.isFalse(validate({ otlpEndpoint: "http://user:secret@collector.test:4318" }))
+    // A query or fragment, after which the exporters would put each signal's path.
+    assert.isFalse(validate({ otlpEndpoint: "https://collector.test/otlp?tenant=blue" }))
+    assert.isFalse(validate({ otlpEndpoint: "https://collector.test/otlp#blue" }))
+    assert.isTrue(validate({ otlpEndpoint: "https://collector.test/otlp" }))
     assert.isFalse(validate({ nameResolver: "http://resolver.test/dns-query" }))
     assert.isTrue(validate({ echoEndpoint: "HTTPS://echo.test/", nameResolver: "https://resolver.test/dns-query" }))
     // An empty file, and a URL as the URL Standard reads it, are taken as the file is read.
@@ -278,6 +292,8 @@ describe("settingKinds", () => {
     assert.deepStrictEqual(Object.fromEntries(settingKinds()), {
       browser: "program",
       otlpEndpoint: "destination",
+      otlpHeaders: "destination",
+      metricSites: "relaxes",
       echoEndpoint: "destination",
       nameResolver: "destination",
       proxy: "destination",
@@ -309,4 +325,76 @@ describe("settingKinds", () => {
       "jobs.maxSiteWaitMs": "relaxes"
     })
   })
+})
+
+/** Headers of names that differ in more than case, as a collector's would. */
+const DistinctHeaders = Schema.Array(Schema.Struct({ name: Telemetry.HeaderName, value: Telemetry.HeaderValue })).pipe(
+  Schema.check(
+    Schema.makeFilter((headers) => new Set(headers.map((header) => header.name.toLowerCase())).size === headers.length)
+  )
+)
+
+describe("collectorHeadersOf", () => {
+  it.prop("reads back every list of headers written as OpenTelemetry writes them", [DistinctHeaders], ([headers]) => {
+    const text = headers.map((header) => ` ${header.name} = ${encodeURIComponent(header.value)} `).join(",")
+    assert.deepStrictEqual(
+      collectorHeadersOf(`${text},`),
+      Result.succeed(
+        Telemetry.CollectorHeaders.make(Object.fromEntries(headers.map((header) => [header.name, header.value])))
+      )
+    )
+  })
+
+  it.prop("reads any text, or tells why not without repeating any of it", [Schema.String], ([text]) => {
+    const read = collectorHeadersOf(text)
+    if (Result.isFailure(read)) assert.match(read.failure, unreadable)
+  })
+
+  it("refuses a name the export sets itself or could not send, in any case, without repeating it", () => {
+    for (
+      const name of [
+        "__proto__",
+        "Upgrade",
+        "content-type",
+        "Content-Encoding",
+        "Host",
+        "Transfer-Encoding",
+        "User-Agent",
+        "Sec-Fetch-Mode",
+        "Proxy-Authorization",
+        "TE",
+        "Proxy-Connection",
+        "HTTP2-Settings"
+      ]
+    ) {
+      assert.deepStrictEqual(
+        collectorHeadersOf(`Authorization=a,${name}=b`),
+        Result.fail(
+          nameRefused(2)
+        ),
+        name
+      )
+    }
+  })
+
+  it("refuses a name given twice, in any case", () => {
+    assert.deepStrictEqual(
+      collectorHeadersOf("Authorization=a,authorization=b"),
+      Result.fail("header 2 has the name of an earlier one")
+    )
+  })
+})
+
+describe("telemetry", () => {
+  it.effect("bounds the Sites the metrics name to --metric-sites", () =>
+    Effect.gen(function*() {
+      const layer = telemetry({ ...settings, metricSites: Telemetry.MetricSites.make(1) })
+      const sites = yield* Effect.gen(function*() {
+        for (const site of ["one.example", "two.example"]) {
+          yield* Telemetry.recordAttempt({ site: Site.Site.make(site), mode: "http", verdict: "ok" })
+        }
+        return (yield* Metric.snapshot).map((metric) => metric.attributes?.["site"])
+      }).pipe(Effect.provide(layer))
+      assert.sameMembers(sites, ["one.example", Telemetry.otherSites])
+    }))
 })

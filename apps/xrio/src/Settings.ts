@@ -16,7 +16,18 @@ import {
   Site,
   Telemetry
 } from "@xrio/engine"
-import { Config, Effect, type JsonSchema, type Layer, Option, Predicate, Redacted, Schema, Struct } from "effect"
+import {
+  Config,
+  Effect,
+  type JsonSchema,
+  type Layer,
+  Option,
+  Predicate,
+  Redacted,
+  Result,
+  Schema,
+  Struct
+} from "effect"
 import { type Command, Flag } from "effect/cli"
 import { dirname, isAbsolute, sep } from "node:path"
 import { ConfigFile, type Key, keyText, load, Place, SettingProblem } from "./ConfigFile.ts"
@@ -444,6 +455,8 @@ const fromConfig = (config: (platform: NodeJS.Platform, home: string) => Config.
 // space at either end, which the read refuses, are refused by both.
 const noControlOrEdgeSpace = "(?![\\s\\S]*[\\u0000-\\u001f\\u007f])(?![\\s\\S]*\\s$)"
 const httpUrlPattern = `^${noControlOrEdgeSpace}[Hh][Tt][Tt][Pp][Ss]?:[/\\\\]*(:?@)?[^/\\\\?#@]+([/\\\\?#]|$)`
+// An http or https URL with no `?` or `#` anywhere, as a collector's must be (`Telemetry.CollectorUrl`).
+const collectorUrlPattern = `^(?![\\s\\S]*[?#])${httpUrlPattern.slice(1)}`
 const httpsUrlPattern = `^${noControlOrEdgeSpace}[Hh][Tt][Tt][Pp][Ss]:[/\\\\]*(:?@)?[^/\\\\?#@]+([/\\\\?#]|$)`
 
 /**
@@ -628,11 +641,24 @@ const flaggedSettings = {
     kind: "destination",
     variable: "XRIO_OTLP_ENDPOINT",
     metavar: "string",
-    schema: HttpUrl.check(noControlCharacter),
-    jsonSchema: { pattern: httpUrlPattern },
+    schema: Telemetry.CollectorUrl.check(noControlCharacter),
+    jsonSchema: { pattern: collectorUrlPattern },
     description: "The OpenTelemetry collector to send the Engine's traces, metrics and logs to, the http or https URL "
-      + "of its OTLP/HTTP receiver, such as http://127.0.0.1:4318; without it, no traces, metrics or logs are exported"
+      + "of its OTLP/HTTP receiver, with no query or fragment, such as http://127.0.0.1:4318, with the headers it "
+      + "needs, such as its credentials, from XRIO_OTLP_HEADERS or the variable otlpHeaders in xrio.yaml names, "
+      + "never from a flag; without a collector, no traces, metrics or logs are exported"
   }),
+  metricSites: withDefault({
+    key: ["metricSites"],
+    flag: "metric-sites",
+    kind: "relaxes",
+    variable: "XRIO_METRIC_SITES",
+    metavar: "integer",
+    schema: Telemetry.MetricSites,
+    description: `How many Sites the metrics name, each with series of its own, from 0 to 10,000: the first ones `
+      + `fetched, ${Telemetry.defaultMetricSites} by default; every Site past them is counted as one, `
+      + `"${Telemetry.otherSites}", so that the metrics held and sent stay bounded however many Sites are fetched`
+  }, Effect.succeed(Telemetry.defaultMetricSites)),
   minFreeBytes: withDefault({
     key: ["minFreeBytes"],
     flag: "min-free-bytes",
@@ -798,10 +824,54 @@ const flaggedSettings = {
   }, jobSetting("maxStoredBytes"))
 }
 
+/**
+ * Reads `text`, the headers a collector needs, as OpenTelemetry's own
+ * `OTEL_EXPORTER_OTLP_HEADERS` writes them, so that a value written for it
+ * works here too: `name=value` pairs separated by commas, each name and
+ * value with the spaces around it left out, and each value percent-decoded,
+ * as a comma in one must be written `%2C`. An empty pair, as after a last
+ * comma, is none. What cannot be read is told by its place in the list, and
+ * never by its text, which may be a secret: that is why it reads the list
+ * itself rather than with `Config.Record`, whose failures quote the value.
+ */
+export const collectorHeadersOf = (text: string): Result.Result<Telemetry.CollectorHeaders, string> => {
+  const headers = new Map<string, string>()
+  const pairs = text.split(",")
+  for (const [index, pair] of pairs.entries()) {
+    if (pair.trim() === "") continue
+    const header = `header ${index + 1}`
+    const equals = pair.indexOf("=")
+    if (equals === -1) return Result.fail(`${header} has no "="`)
+    const name = pair.slice(0, equals).trim()
+    let value: string
+    try {
+      value = decodeURIComponent(pair.slice(equals + 1).trim())
+    } catch {
+      return Result.fail(`${header}'s value is not percent-encoded as it must be`)
+    }
+    if (!Schema.is(Telemetry.HeaderName)(name)) {
+      return Result.fail(
+        `${header}'s name cannot be sent: it holds a character no header name may, or it is one the export cannot send as given: ${
+          Telemetry.unsendableHeaderNames.join(", ")
+        }`
+      )
+    }
+    if (!Schema.is(Telemetry.HeaderValue)(value)) {
+      return Result.fail(`${header}'s value has a character no header may hold`)
+    }
+    // HTTP's header names are the same in any case, and one given twice would replace the other.
+    if ([...headers.keys()].some((earlier) => earlier.toLowerCase() === name.toLowerCase())) {
+      return Result.fail(`${header} has the name of an earlier one`)
+    }
+    headers.set(name, value)
+  }
+  return Result.succeed(Telemetry.CollectorHeaders.make(Object.fromEntries(headers)))
+}
+
 /** The variable `${NAME}` the file writes a secret as. */
 const Reference = Schema.String.check(
   Schema.isPattern(/^\$\{[A-Za-z_][A-Za-z0-9_]*\}$/u, {
-    message: "Expected a reference to an environment variable, such as ${XRIO_PROXY}"
+    message: "Expected a reference to an environment variable, such as ${MY_PROXY}"
   })
 )
 
@@ -812,41 +882,112 @@ const secret = (name: string) =>
     Effect.mapError((error) => new SettingProblem({ message: `${name} cannot be read: ${error.message}` }))
   )
 
-const proxyNames: SettingNames = { key: ["proxy"], variable: "XRIO_PROXY", secret: true, kind: "destination" }
+const proxyNames = {
+  key: ["proxy"],
+  variable: "XRIO_PROXY",
+  secret: true,
+  kind: "destination"
+} as const satisfies SettingNames
+
+/** How the refusals speak of a secret the file names. */
+interface SecretOf {
+  /** What the secret is, such as "the proxy". */
+  readonly what: string
+  /** A variable of the user's own, as the help gives it, such as `MY_PROXY`. */
+  readonly example: string
+}
 
 /**
- * The secret the file's `proxy` names, `written`, as `${NAME}`: the
- * variable's value, which must be set.
+ * The secret that `written`, the file's value for the key of `names`, names
+ * as `${NAME}`: the variable's value, which must be set. `what` and
+ * `example` say what the secret is, and a variable of the user's own to give
+ * as an example, for the refusals.
  */
-const referenced = (written: { readonly value: unknown; readonly source: Extract<Source, { _tag: "File" }> }) =>
+const referenced = (
+  names: SettingNames,
+  { example, what }: SecretOf,
+  written: { readonly value: unknown; readonly source: Extract<Source, { _tag: "File" }> }
+) =>
   Effect.gen(function*() {
     const { path } = written.source
+    const key = keyText(names.key)
     // Its own words, not the schema's, which could show what the file holds.
     const reference = yield* Schema.decodeUnknownEffect(Reference)(written.value).pipe(
       Effect.mapError(() =>
         new SettingProblem({
-          message:
-            `proxy in ${
-              printableLine(path)
-            } must name the environment variable that holds the proxy, as \${XRIO_PROXY}: `
-            + "the file holds no secret"
+          message: `${key} in ${printableLine(path)} must name the environment variable that holds ${what}, `
+            + `as \${${example}}: the file holds no secret`
         })
       )
     )
     const variable = reference.slice(2, -1)
     if (shownVariables().has(variable)) {
       return yield* new SettingProblem({
-        message: `proxy in ${printableLine(path)} names ${variable}, a variable xrio reads for another setting `
+        message: `${key} in ${printableLine(path)} names ${variable}, a variable xrio reads for another setting `
           + "or a default it shows: name one of its own"
+      })
+    }
+    // Every XRIO_ variable is xrio's own, read for a setting or a command's own flag, such as xrio serve's
+    // XRIO_HOST, whose value xrio may print.
+    if (/^XRIO_/i.test(variable)) {
+      return yield* new SettingProblem({
+        message: `${key} in ${printableLine(path)} names ${variable}, one of xrio's own variables: name one that `
+          + "is not xrio's"
+      })
+    }
+    // The browser is given a few of the Engine's variables, which a page that took a renderer could read.
+    if (Object.keys(Browser.environmentFrom({ [variable]: "" })).length > 0) {
+      return yield* new SettingProblem({
+        message: `${key} in ${printableLine(path)} names ${variable}, a variable the browser is given: `
+          + "name one of its own"
+      })
+    }
+    // OpenTelemetry's own variables are left unread.
+    if (/^OTEL_/i.test(variable)) {
+      return yield* new SettingProblem({
+        message: `${key} in ${printableLine(path)} names ${variable}, one of OpenTelemetry's own, which xrio `
+          + "leaves unread: name one of its own"
       })
     }
     const value = yield* secret(variable)
     if (Option.isNone(value)) {
       return yield* new SettingProblem({
-        message: `proxy in ${printableLine(path)} names ${variable}, which is unset or empty`
+        message: `${key} in ${printableLine(path)} names ${variable}, which is unset or empty`
       })
     }
     return { value: value.value, source: written.source }
+  })
+
+/**
+ * Reads a secret setting of `names`, which has a variable and no flag: its
+ * variable, or else the variable the file's key names, as `${NAME}`, with
+ * {@link referenced}; `secretOf` says what it is, and a variable of the
+ * user's own to give as an example, for the refusals. Both are checked with
+ * `check`, which gives the value as the setting holds it, even when the
+ * variable wins over the file. An empty or blank variable counts as
+ * none, and without either, none.
+ */
+const readReferencedSecret = <A>(
+  names: SettingNames & { readonly variable: string },
+  secretOf: SecretOf,
+  check: (found: { readonly value: Redacted.Redacted; readonly source: Source }) => Effect.Effect<
+    { readonly value: A; readonly source: Source },
+    SettingProblem
+  >
+) =>
+  Effect.gen(function*() {
+    const fromReference = yield* Effect.transposeOption(
+      Option.map(yield* fromFile(names), (written) => Effect.flatMap(referenced(names, secretOf, written), check))
+    )
+    const inVariable = yield* Effect.transposeOption(
+      Option.map(yield* secret(names.variable), (value) => check({ value, source: { _tag: "Variable" } }))
+    )
+    const found = Option.orElse(inVariable, () => fromReference)
+    const read: Read<Option.Option<A>> = Option.match(found, {
+      onNone: () => ({ names, value: Option.none(), source: { _tag: "Default" } }),
+      onSome: ({ source, value }) => ({ names, value: Option.some(value), source })
+    })
+    return read
   })
 
 /**
@@ -868,33 +1009,68 @@ const checkProxy = (found: { readonly value: Redacted.Redacted; readonly source:
  * no flag, since a command line, with the password in it, is visible to
  * every user of the machine, and the file holds no secret: its `proxy` key
  * names the variable that holds it, as `${MY_PROXY}`, which must then be
- * set, and be none whose value `xrio config show` shows (`shownVariables`).
- * Both are checked, the file's reference and the proxy each names, even when
- * `XRIO_PROXY` wins over the file. Without either, or with it empty or
+ * set, and be none whose value `xrio config show` shows (`shownVariables`),
+ * none the browser is given and no `XRIO_*` or `OTEL_*` one (`referenced`).
+ * Both are checked, the file's reference and the proxy each names, even
+ * when `XRIO_PROXY` wins over the file. Without either, or with it empty or
  * blank, Sessions go Direct.
  */
-const readProxy = Effect.gen(function*() {
-  const fromReference = yield* Effect.transposeOption(
-    Option.map(yield* fromFile(proxyNames), (written) => Effect.flatMap(referenced(written), checkProxy))
-  )
-  const inVariable = yield* Effect.transposeOption(
-    Option.map(yield* secret("XRIO_PROXY"), (value) => checkProxy({ value, source: { _tag: "Variable" } }))
-  )
-  const found = Option.orElse(inVariable, () => fromReference)
-  const read: Read<Option.Option<Redacted.Redacted>> = Option.match(found, {
-    onNone: () => ({ names: proxyNames, value: Option.none(), source: { _tag: "Default" } }),
-    onSome: ({ source, value }) => ({ names: proxyNames, value: Option.some(value), source })
-  })
-  return read
-})
+const readProxy = readReferencedSecret(proxyNames, { what: "the proxy", example: "MY_PROXY" }, checkProxy)
 
 const proxy: Unflagged<Option.Option<Redacted.Redacted>> = {
   names: proxyNames,
   schema: Reference,
   description: "The proxy Sessions leave through, written as the environment variable that holds its URL, such as "
     + "${MY_PROXY}, since the file holds no secret; the variable must be set, and be none xrio reads for another "
-    + "setting or a default path; XRIO_PROXY itself wins over it",
+    + "setting or a default path, none the browser is given, such as an LC_* or XDG_* one, and no XRIO_* or OTEL_* "
+    + "one; XRIO_PROXY itself wins over it",
   read: readProxy
+}
+
+const otlpHeadersNames = {
+  key: ["otlpHeaders"],
+  variable: "XRIO_OTLP_HEADERS",
+  secret: true,
+  kind: "destination"
+} as const satisfies SettingNames
+
+/**
+ * The collector's headers, `found`, as {@link collectorHeadersOf} reads them,
+ * kept redacted; a refusal names where they came from and the header by its
+ * place in the list, never its text.
+ */
+const checkOtlpHeaders = (found: { readonly value: Redacted.Redacted; readonly source: Source }) =>
+  Result.match(collectorHeadersOf(Redacted.value(found.value)), {
+    onFailure: (reason) =>
+      Effect.fail(
+        new SettingProblem({ message: `${describeSource(otlpHeadersNames, found.source)} cannot be used: ${reason}` })
+      ),
+    onSuccess: (headers) => Effect.succeed({ value: Redacted.make(headers), source: found.source })
+  })
+
+/**
+ * The headers to send the collector with, such as its credentials:
+ * `XRIO_OTLP_HEADERS`, or the variable the file's `otlpHeaders` names, as
+ * `${MY_HEADERS}`, as for the proxy, since a command line is visible to
+ * every user of the machine and the file holds no secret. Both are checked,
+ * and `XRIO_OTLP_HEADERS` wins. Without either, or with it empty or blank,
+ * none. Each request to the collector carries them, and no other request.
+ */
+const readOtlpHeaders = readReferencedSecret(
+  otlpHeadersNames,
+  { what: "the collector's headers", example: "MY_HEADERS" },
+  checkOtlpHeaders
+)
+
+const otlpHeaders: Unflagged<Option.Option<Redacted.Redacted<Telemetry.CollectorHeaders>>> = {
+  names: otlpHeadersNames,
+  schema: Reference,
+  description: "The headers to send the collector with, such as its credentials, written as the environment "
+    + "variable that holds them, such as ${MY_HEADERS}, since the file holds no secret: name=value pairs separated "
+    + "by commas, each value percent-encoded, as OTEL_EXPORTER_OTLP_HEADERS writes them; the variable must be set, "
+    + "and be none xrio reads for another setting or a default path, none the browser is given, such as an LC_* or "
+    + "XDG_* one, and no XRIO_* or OTEL_* one; XRIO_OTLP_HEADERS itself wins over it",
+  read: readOtlpHeaders
 }
 
 /**
@@ -1011,6 +1187,7 @@ const allSettings: ReadonlyArray<Described> = [
   ...Object.values(flaggedSettings),
   allow,
   proxy,
+  otlpHeaders,
   pinnedModes
 ]
 
@@ -1035,8 +1212,9 @@ export type SettingsFlags = Command.Command.Config.Infer<typeof settingsFlags>
 /**
  * The variables whose values `xrio config show` shows, or builds a value it
  * shows from: each setting's that is no secret; the config file's; and the
- * home and XDG folders the default paths are made of. A secret the file's
- * `proxy` names may be in none of them, or it would be shown there.
+ * home and XDG folders the default paths are made of. A secret the file
+ * names, as `proxy` or `otlpHeaders` does, may be in none of them, or it
+ * would be shown there.
  */
 const shownVariables = () =>
   new Set([
@@ -1067,7 +1245,12 @@ const fileKeys = allSettings.map((setting) => setting.names.key)
 export const readSettings = Effect.fn("Settings.read")(
   function*(config: Option.Option<string>, flags: SettingsFlags) {
     const file = yield* load(config, fileKeys, yield* Place)
-    const reads = yield* Effect.all({ ...flags, proxy: proxy.read, pinnedModes: pinnedModes.read }).pipe(
+    const reads = yield* Effect.all({
+      ...flags,
+      proxy: proxy.read,
+      otlpHeaders: otlpHeaders.read,
+      pinnedModes: pinnedModes.read
+    }).pipe(
       Effect.provideService(ConfigFile, file)
     )
     return {
@@ -1134,11 +1317,27 @@ export const fileJsonSchema = () => {
 }
 
 /**
- * Provides the export of traces, metrics and logs to the collector the
- * settings name, and nothing without one (`Telemetry`).
+ * Why `telemetry`'s Layer refused the settings it was given, for a command
+ * to end with as an Engine that cannot start. The settings were decoded with
+ * the schemas the Layer checks them with, so only a bug can bring it here.
  */
-export const telemetry = (settings: Pick<Settings, "otlpEndpoint">): Layer.Layer<never> =>
-  Telemetry.layer(Option.getOrUndefined(settings.otlpEndpoint))
+export const telemetryProblem = (error: Telemetry.InvalidTelemetryOptions): string =>
+  `The telemetry settings cannot be used: ${error.reason}`
+
+/**
+ * The Layer that exports traces, metrics and logs to the collector the
+ * settings name, with the headers they give, and exports nothing without a
+ * collector; with one or without, it bounds the Sites the metrics name to
+ * the settings' number (`Telemetry`).
+ */
+export const telemetry = (
+  settings: Pick<Settings, "otlpEndpoint" | "otlpHeaders" | "metricSites">
+): Layer.Layer<never, Telemetry.InvalidTelemetryOptions> =>
+  Telemetry.layer({
+    collector: Option.getOrUndefined(settings.otlpEndpoint),
+    headers: Option.getOrUndefined(settings.otlpHeaders),
+    metricSites: settings.metricSites
+  })
 
 /** The rates the settings give, each one left out unset. */
 const ratesOf = (settings: Settings): Cost.RatesSettings => ({

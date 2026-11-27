@@ -41,6 +41,7 @@ import {
   readSettings,
   settingsFlags,
   telemetry,
+  telemetryProblem,
   valuesOf
 } from "./Settings.ts"
 
@@ -407,7 +408,13 @@ export const fetchCommand = Command.make("fetch", fetchFlags, (input) =>
     const { reads } = yield* readSettings(input.config, input.settings).pipe(
       Effect.catch((problem) => failWith(new InvalidRequest({ message: problem.message }), requestId, input.json))
     )
-    return yield* run(input, reads, requestId).pipe(Effect.provide(telemetry(valuesOf(reads))))
+    return yield* run(input, reads, requestId).pipe(
+      Effect.provide(telemetry(valuesOf(reads))),
+      Effect.catchTag(
+        "InvalidTelemetryOptions",
+        (error) => failToStart(telemetryProblem(error), requestId, input.json, engineUnavailable)
+      )
+    )
   })).pipe(
     Command.withDescription("Fetch one page, or up to 10, and write their content to standard output")
   )
