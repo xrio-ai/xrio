@@ -1,0 +1,301 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import { assert, describe, it } from "@effect/vitest"
+import { BatchResponse, RestApi } from "@xrio/contract"
+import { Telemetry } from "@xrio/engine"
+import { isolated, makeCollector } from "@xrio/engine/test/Collector"
+import { Effect, Layer, Logger, Schema } from "effect"
+import { OpenApi } from "effect/http-api"
+import { request } from "node:http"
+import { idleEngine } from "./IdleEngine.ts"
+import { answerTo } from "./RawHttp.ts"
+import { key, listenerPort, listening, requestOf, withHandler } from "./RestClient.ts"
+
+/** A path parameter's value as a caller might paste a URL into it, a password and a token in it, percent-encoded. */
+const secretValue = "https%3A%2F%2Freader%3APASSWORDSECRET5521%40shop.example%2Fp%3Ftoken%3DQUERYSECRET7310"
+
+/** What the secret value holds that nothing exported may. */
+const secrets = ["PASSWORDSECRET5521", "QUERYSECRET7310"]
+
+/**
+ * Each operation of the REST API that takes a path parameter, as its OpenAPI
+ * document gives it: its method, its route as the router names it and as
+ * the document writes it, and a path with each parameter given
+ * `secretValue`. Read from the contract, so that an operation added later is
+ * held to the same test.
+ */
+const withParameters = Object.entries(OpenApi.fromApi(RestApi).paths).flatMap(([path, item]) =>
+  path.includes("{")
+    ? Object.keys(item).map((method) => ({
+      method: method.toUpperCase(),
+      template: path,
+      route: path.replaceAll(/\{(\w+)\}/g, ":$1"),
+      sent: path.replaceAll(/\{\w+\}/g, secretValue)
+    }))
+    : []
+)
+
+const decodeBatch = Schema.decodeUnknownSync(BatchResponse)
+
+/** An attribute as OTLP/HTTP's JSON writes one: its key, and its value as text, a whole number or a boolean. */
+const Attribute = Schema.Struct({
+  key: Schema.String,
+  value: Schema.Struct({
+    stringValue: Schema.optional(Schema.String),
+    intValue: Schema.optional(Schema.Union([Schema.String, Schema.Number])),
+    boolValue: Schema.optional(Schema.Boolean)
+  })
+})
+
+const decodeTraces = Schema.decodeUnknownSync(Schema.Struct({
+  resourceSpans: Schema.Array(Schema.Struct({
+    scopeSpans: Schema.Array(Schema.Struct({
+      spans: Schema.Array(Schema.Struct({
+        name: Schema.String,
+        kind: Schema.Number,
+        traceId: Schema.String,
+        spanId: Schema.String,
+        parentSpanId: Schema.optional(Schema.String),
+        endTimeUnixNano: Schema.String,
+        attributes: Schema.Array(Attribute),
+        status: Schema.Struct({ code: Schema.Number, message: Schema.optional(Schema.String) })
+      }))
+    }))
+  }))
+}))
+
+const decodeLogs = Schema.decodeUnknownSync(Schema.Struct({
+  resourceLogs: Schema.Array(Schema.Struct({
+    scopeLogs: Schema.Array(Schema.Struct({
+      logRecords: Schema.Array(Schema.Struct({
+        body: Schema.Struct({ stringValue: Schema.optional(Schema.String) }),
+        spanId: Schema.optional(Schema.String),
+        attributes: Schema.Array(Attribute)
+      }))
+    }))
+  }))
+}))
+
+/** The value of the attribute `name` among `attributes`, as text. */
+const valueOf = (attributes: ReadonlyArray<typeof Attribute.Type>, name: string) => {
+  const value = attributes.find((attribute) => attribute.key === name)?.value
+  return value === undefined ? undefined : value.stringValue ?? String(value.intValue ?? value.boolValue)
+}
+
+/** The server spans and log lines a collector received. */
+const exported = (received: ReadonlyArray<{ readonly path: string; readonly body: string }>) => ({
+  spans: received.filter((sent) => sent.path === "/v1/traces").flatMap((sent) =>
+    decodeTraces(JSON.parse(sent.body)).resourceSpans.flatMap((resource) =>
+      resource.scopeSpans.flatMap((scope) => scope.spans)
+    )
+  ).filter((span) => span.kind === 2),
+  logs: received.filter((sent) => sent.path === "/v1/logs").flatMap((sent) =>
+    decodeLogs(JSON.parse(sent.body)).resourceLogs.flatMap((resource) =>
+      resource.scopeLogs.flatMap((scope) => scope.logRecords)
+    )
+  ),
+  text: received.map((sent) => sent.body).join("\n")
+})
+
+/** A collector of the test's own, and the Engine's telemetry that sends to it. */
+const collected = Effect.gen(function*() {
+  const collector = yield* makeCollector()
+  const telemetry = Telemetry.layer({
+    collector: Schema.decodeUnknownSync(Telemetry.CollectorUrl)(collector.endpoint)
+  }).pipe(Layer.orDie)
+  return { collector, telemetry }
+})
+
+/**
+ * Asserts that what was exported holds, for each request of
+ * `withParameters`, answered with the status in `answered`, a server span
+ * of its method and route, its template as `url.path`, `origin` and its
+ * template as `url.full`, and that status; and a log line under that span with its
+ * method, route and status. Nothing exported holds either secret.
+ */
+const assertEachRequest = (
+  received: ReadonlyArray<{ readonly path: string; readonly body: string }>,
+  answered: ReadonlyArray<number>,
+  origin: string
+) => {
+  const { logs, spans, text } = exported(received)
+  withParameters.forEach(({ method, route, template }, index) => {
+    const where = `${method} ${route}`
+    const span = spans.find((found) =>
+      valueOf(found.attributes, "http.route") === route && valueOf(found.attributes, "http.request.method") === method
+    )
+    assert.isDefined(span, where)
+    if (span === undefined) return
+    assert.strictEqual(valueOf(span.attributes, "http.response.status_code"), String(answered[index]), where)
+    assert.strictEqual(valueOf(span.attributes, "url.path"), template, where)
+    assert.strictEqual(valueOf(span.attributes, "url.full"), `${origin}${template}`, where)
+    const line = logs.find((log) => log.spanId === span.spanId)
+    assert.strictEqual(line?.body.stringValue, "Sent HTTP response", where)
+    assert.deepStrictEqual(
+      ["http.method", "http.route", "http.status"].map((name) => valueOf(line?.attributes ?? [], name)),
+      [method, route, String(answered[index])],
+      where
+    )
+  })
+  assert.notInclude(text, "\"http.url\"")
+  for (const secret of secrets) assert.notInclude(text, secret)
+}
+
+describe("The Engine's server span", () => {
+  it("is held to every operation with a path parameter, read from the contract", () => {
+    assert.includeDeepMembers(withParameters.map(({ method, route }) => `${method} ${route}`), [
+      "GET /v1/jobs/:id",
+      "DELETE /v1/jobs/:id",
+      "GET /v1/jobs/:id/pages",
+      "GET /v1/jobs/:id/events"
+    ])
+  })
+
+  it.effect("records each request's route and status, and no path parameter's value, through the handler", () =>
+    Effect.gen(function*() {
+      const { collector, telemetry } = yield* collected
+      // Disposing of the handler closes the telemetry it ran with, which sends what it holds.
+      const answered = yield* withHandler(async (handler) => {
+        const statuses: Array<number> = []
+        for (const { method, sent } of withParameters) {
+          const response = await handler(requestOf({ path: sent, method }))
+          await response.text()
+          statuses.push(response.status)
+        }
+        return statuses
+      }, telemetry)
+      // `requestOf` sends to http://127.0.0.1, which the handler takes whole.
+      assertEachRequest(collector.received, answered, "http://127.0.0.1")
+    }).pipe(Effect.provide(idleEngine), Effect.scoped, isolated))
+
+  it.effect("records each request's route and status, and no path parameter's value, through the listener", () =>
+    Effect.gen(function*() {
+      const { collector, telemetry } = yield* collected
+      const { answered, listenedOn } = yield* Effect.gen(function*() {
+        const port = yield* listenerPort
+        const statuses: Array<number> = []
+        for (const { method, sent } of withParameters) {
+          yield* Effect.promise(async () => {
+            const response = await fetch(`http://127.0.0.1:${port}${sent}`, {
+              method,
+              headers: { authorization: `Bearer ${key}` }
+            })
+            await response.text()
+            statuses.push(response.status)
+          })
+        }
+        return { answered: statuses, listenedOn: port }
+      }).pipe(Effect.provide(Layer.provideMerge(listening, Layer.merge(idleEngine, telemetry))), Effect.scoped)
+      assertEachRequest(collector.received, answered, `http://127.0.0.1:${listenedOn}`)
+    }).pipe(Effect.scoped, isolated))
+
+  it.live("joins the caller's trace, ends once a stream ends, and gives 499 to a request its client left", () =>
+    Effect.gen(function*() {
+      const { collector, telemetry } = yield* collected
+      const traceId = "4bf92f3577b34da6a3ce929d0e0e4736"
+      const callerSpan = "00f067aa0ba902b7"
+      const left = yield* Effect.gen(function*() {
+        const port = yield* listenerPort
+        const headers = { authorization: `Bearer ${key}`, traceparent: `00-${traceId}-${callerSpan}-01` }
+        return yield* Effect.promise(async () => {
+          /**
+           * Sends a `GET` of `path`, leaves it once 300 ms have passed, whether
+           * or not its answer had begun, and gives the time it left, in
+           * nanoseconds since the epoch.
+           */
+          const leave = async (path: string) => {
+            const controller = new AbortController()
+            const sent = fetch(`http://127.0.0.1:${port}${path}`, { headers, signal: controller.signal })
+              .then((response) => response.body?.cancel(), () => undefined)
+            await new Promise((resolve) => setTimeout(resolve, 300))
+            controller.abort()
+            await sent
+            return BigInt(Date.now()) * 1_000_000n
+          }
+          // A Batch whose pages this Engine never runs, so that its events stream until it is cancelled.
+          const submitted = await fetch(`http://127.0.0.1:${port}/v1/batch`, {
+            method: "POST",
+            headers: { ...headers, "content-type": "application/json" },
+            body: JSON.stringify({ urls: ["https://example.com/"] })
+          })
+          const { data } = decodeBatch(await submitted.json())
+          const streamLeftAt = await leave(`/v1/jobs/${data.id}/events`)
+          // A Fetch whose body comes only in part before its client goes, so that it is left before any answer.
+          await new Promise<void>((resolve) => {
+            const sent = request(`http://127.0.0.1:${port}/v1/fetch`, {
+              method: "POST",
+              headers: { ...headers, "content-type": "application/json", "content-length": "1000" }
+            })
+            sent.on("error", () => resolve())
+            sent.on("close", () => resolve())
+            sent.write("{")
+            setTimeout(() => sent.destroy(), 300)
+          })
+          await new Promise((resolve) => setTimeout(resolve, 300))
+          return streamLeftAt
+        })
+      }).pipe(Effect.provide(Layer.provideMerge(listening, Layer.merge(idleEngine, telemetry))), Effect.scoped)
+      const { logs, spans } = exported(collector.received)
+      const route = (name: string) => spans.find((span) => valueOf(span.attributes, "http.route") === name)
+
+      const submit = route("/v1/batch")
+      assert.strictEqual(submit?.traceId, traceId)
+      assert.strictEqual(submit?.parentSpanId, callerSpan)
+
+      // A stream's span ends with the stream, once its client left, not as its answer began, and is no failure.
+      const follow = route("/v1/jobs/:id/events")
+      assert.isTrue(BigInt(follow?.endTimeUnixNano ?? "0") >= left - 50_000_000n)
+      assert.strictEqual(follow?.status.code, 0)
+      assert.strictEqual(valueOf(follow?.attributes ?? [], "effect.fiber.interrupted"), "true")
+
+      // A Fetch its client left before it answered gets the status a client that left gets, as Effect gives it.
+      const fetched = route("/v1/fetch")
+      assert.strictEqual(valueOf(fetched?.attributes ?? [], "http.response.status_code"), "499")
+      // An interrupted span, as Effect's own was: no failure, and no answer in an exception.
+      assert.strictEqual(fetched?.status.code, 0)
+      assert.strictEqual(valueOf(fetched?.attributes ?? [], "effect.fiber.interrupted"), "true")
+      const line = logs.find((log) => log.spanId === fetched?.spanId)
+      assert.strictEqual(valueOf(line?.attributes ?? [], "http.status"), "499")
+    }).pipe(Effect.scoped, isolated))
+
+  it.effect("writes each answer's log line with its route and no URL, with no collector", () =>
+    Effect.gen(function*() {
+      const lines: Array<string> = []
+      const logged = Logger.layer([Logger.map(Logger.formatJson, (line) => void lines.push(line))])
+      const answered = yield* withHandler(async (handler) => {
+        const statuses: Array<number> = []
+        for (const { method, sent } of withParameters) {
+          const response = await handler(requestOf({ path: sent, method }))
+          await response.text()
+          statuses.push(response.status)
+        }
+        return statuses
+      }, logged)
+      withParameters.forEach(({ method, route }, index) => {
+        const line = lines.find((entry) =>
+          entry.includes("Sent HTTP response") && entry.includes(`"http.route":"${route}"`)
+          && entry.includes(`"http.method":"${method}"`)
+        )
+        assert.isDefined(line, `${method} ${route}`)
+        assert.include(line ?? "", `"http.status":${answered[index]}`, `${method} ${route}`)
+      })
+      const everything = lines.join("\n")
+      assert.notInclude(everything, "http.url")
+      for (const secret of secrets) assert.notInclude(everything, secret)
+    }).pipe(Effect.provide(idleEngine)))
+
+  it.effect("records no origin for a request that names none, as an HTTP/1.0 one may, rather than make one up", () =>
+    Effect.gen(function*() {
+      const { collector, telemetry } = yield* collected
+      const answer = yield* Effect.gen(function*() {
+        const port = yield* listenerPort
+        return yield* answerTo("127.0.0.1", port, `GET /v1/health HTTP/1.0\r\nAuthorization: Bearer ${key}\r\n\r\n`)
+      }).pipe(Effect.provide(Layer.provideMerge(listening, Layer.merge(idleEngine, telemetry))), Effect.scoped)
+      assert.match(answer.statusLine, /^HTTP\/1\.[01] 200 /)
+      const span = exported(collector.received).spans.find((found) =>
+        valueOf(found.attributes, "http.route") === "/v1/health"
+      )
+      assert.isDefined(span, "the request's server span")
+      assert.strictEqual(valueOf(span?.attributes ?? [], "url.path"), "/v1/health")
+      assert.isUndefined(valueOf(span?.attributes ?? [], "url.full"))
+    }).pipe(Effect.scoped, isolated))
+})

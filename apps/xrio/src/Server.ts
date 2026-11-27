@@ -13,10 +13,17 @@ import {
   Unauthorized,
   type XrioError
 } from "@xrio/contract"
-import { CallerText } from "@xrio/driver"
 import type { Batcher, Fetcher } from "@xrio/engine"
-import { Cause, Effect, Layer, Redacted, Schema, type Types } from "effect"
-import { HttpRouter, type HttpServer, type HttpServerError, HttpServerRequest, HttpServerResponse } from "effect/http"
+import { Cause, Clock, Context, Effect, Exit, Layer, Option, Redacted, Schema, type Types } from "effect"
+import {
+  HttpMiddleware,
+  HttpRouter,
+  type HttpServer,
+  HttpServerError,
+  HttpServerRequest,
+  HttpServerResponse,
+  HttpTraceContext
+} from "effect/http"
 import { HttpApiBuilder, HttpApiError } from "effect/http-api"
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto"
 import { createServer, IncomingMessage, STATUS_CODES } from "node:http"
@@ -127,12 +134,137 @@ export const answerDefects = (app: Effect.Effect<HttpServerResponse.HttpServerRe
     )
   })
 
+/** An answer with a status of 500 or above, which fails the server's span, as OpenTelemetry asks of one. */
+class ServerFailed extends Schema.TaggedError<ServerFailed>()("ServerFailed", { status: Schema.Int }) {
+  override get message() {
+    return `The Engine answered with ${this.status}`
+  }
+}
+
+/**
+ * The origin a request was sent to: the one a Web `Request`'s own URL, which
+ * a test's handler is given, holds whole; or else the one its `Host` header
+ * names, as Node's server reads one; and nothing for a request with neither,
+ * as an HTTP/1.0 one may be, for which Effect would make up `localhost`.
+ */
+const originOf = (request: HttpServerRequest.HttpServerRequest): string | undefined => {
+  if (request.source instanceof Request) return URL.parse(request.source.url)?.origin
+  if (request.headers["host"] === undefined) return undefined
+  return Option.getOrUndefined(Option.map(HttpServerRequest.toURL(request), (url) => url.origin))
+}
+
+/** A route as the router names it, `/v1/jobs/:id`, written as the contract's document does, `/v1/jobs/{id}`. */
+const routeTemplate = (route: string) => route.replaceAll(/:(\w+)/g, "{$1}")
+
+/**
+ * Where the router's route for the request being served goes once it is
+ * found (`recordRoute`), for the request's span and log line to name it:
+ * the router itself names it only on a span a collector samples, and the log
+ * line on standard error, with no collector, would name none.
+ */
+class ServedRoute extends Context.Service<ServedRoute, {
+  readonly found: (route: string) => void
+}>()("xrio/xrio/Server/ServedRoute") {}
+
+/** Tells the request's `ServedRoute` the route the router found for it, as the route's own middleware. */
+const recordRoute = HttpRouter.middleware((app) =>
+  Effect.gen(function*() {
+    const { route } = yield* HttpRouter.RouteContext
+    const served = yield* Effect.serviceOption(ServedRoute)
+    if (Option.isSome(served)) served.value.found(route.path)
+    return yield* app
+  })
+).layer
+
+/**
+ * Serves a request, `httpApp`, the sending of its answer included, in the
+ * Engine's own server span, in place of Effect's, which records the
+ * request's whole URL: a path parameter's value in it, percent-encoded,
+ * past what the export cuts of a URL's secrets, as a job's id that holds a
+ * URL with a password. The span records the request's method; the route the
+ * router found, `http.route`, such as `/v1/jobs/:id` (`recordRoute`), and
+ * `url.path` and `url.full` as the route's template, `/v1/jobs/{id}`; the
+ * answer's status; and the caller's trace, which it joins when the request's
+ * headers carry one, as Effect's does. It records no parameter's value,
+ * query, header or address: a handler that has decoded and accepted a
+ * parameter may record it in a span of its own.
+ *
+ * Through the listener it ends once the answer is sent, a stream's included;
+ * through a handler of the Web's requests, once the answer is handed back. It
+ * ends as Effect's does: an answer that was not sent takes the status
+ * Effect gives it, 499 for a client that left first and 503 for an Engine
+ * that stopped; a cause with an interrupt, or one of 500 or above, ends it
+ * with that cause, the answer taken out of it, so that a client that left is
+ * an interrupted span and no failure, a 503 for an Engine that stopped
+ * among them; and an answer the Engine sent with a status of 500 or above
+ * fails it. Another failure, as a stream that ends with an error after its
+ * 200, does not. The log line of each answer, in place of Effect's, which
+ * records the URL too, holds the method, the route once the router has
+ * found one, the status and how long the request took, under the span, with
+ * a collector or without one: an answer `authenticate` gives first, as a
+ * request without the key, has no route.
+ */
+export const inServerSpan = <E, R>(
+  httpApp: Effect.Effect<HttpServerResponse.HttpServerResponse, E, HttpServerRequest.HttpServerRequest | R>
+) =>
+  Effect.gen(function*() {
+    const request = yield* HttpServerRequest.HttpServerRequest
+    const parent = HttpTraceContext.fromHeaders(request.headers)
+    const span = yield* Effect.makeSpan(request.method, {
+      kind: "server",
+      attributes: { "http.request.method": request.method },
+      ...(Option.isSome(parent) ? { parent: parent.value } : {})
+    })
+    let route: string | undefined
+    const exit = yield* httpApp.pipe(
+      Effect.withParentSpan(span),
+      Effect.provideService(ServedRoute, ServedRoute.of({ found: (found) => void (route = found) })),
+      Effect.exit
+    )
+    const [response, cause] = Exit.isSuccess(exit)
+      ? [exit.value, Option.none()]
+      : HttpServerError.causeResponseStripped(exit.cause)
+    const { status } = response
+    span.attribute("http.response.status_code", status)
+    if (route !== undefined) {
+      const template = routeTemplate(route)
+      span.attribute("http.route", route)
+      span.attribute("url.path", template)
+      const origin = originOf(request)
+      if (origin !== undefined) span.attribute("url.full", `${origin}${template}`)
+    }
+    // A client that left first is no failure of the Engine's, as Effect's logger reads it.
+    const failure = Option.filter(
+      cause,
+      (found) =>
+        !found.reasons.every((reason) =>
+          reason._tag === "Interrupt" && reason.annotations.has(HttpServerError.ClientAbort.key)
+        )
+    )
+    yield* Effect.log(Option.isSome(failure) ? failure.value : "Sent HTTP response").pipe(
+      Effect.annotateLogs({
+        "http.method": request.method,
+        ...(route === undefined ? {} : { "http.route": route }),
+        "http.status": status
+      }),
+      Effect.withParentSpan(span)
+    )
+    span.end(
+      yield* Clock.currentTimeNanos,
+      Option.isSome(cause) && (status >= 500 || Cause.hasInterrupts(cause.value))
+        ? Exit.failCause(cause.value)
+        : status >= 500
+        ? Exit.fail(new ServerFailed({ status }))
+        : Exit.void
+    )
+    return yield* exit
+  }).pipe(Effect.withLogSpan("http.span"))
+
 /**
  * Refuses every request without the Engine's key, before its route is looked
  * up, so that a client without it learns nothing, not even which paths exist.
  * The key is compared in constant time, and never written anywhere: not in a
- * response, a log line or a span, whose `Authorization` header Effect's
- * tracing records as redacted.
+ * response, a log line or a span.
  */
 const authenticate = (key: Redacted.Redacted) => {
   const expected = digest(Redacted.value(key))
@@ -170,6 +302,13 @@ const authenticate = (key: Redacted.Redacted) => {
   )
 }
 
+/**
+ * Effect's own server span turned off for every request the Engine serves,
+ * since it records the request's whole URL: each is served in the Engine's
+ * own (`inServerSpan`) instead.
+ */
+const effectsServerSpanOff = Layer.succeed(HttpMiddleware.TracerDisabledWhen)(() => true)
+
 /** A request with the key for anything the Engine does not serve: `not_found`, in the contract's shape. */
 const notServed = Effect.flatMap(
   HttpServerRequest.HttpServerRequest,
@@ -185,7 +324,17 @@ const notServed = Effect.flatMap(
  * absolute form, which would be read as a URL with its `.` and `..` segments
  * taken out, is refused before it does (`authenticate`).
  */
-export const routerConfig = { caseSensitive: true, ignoreDuplicateSlashes: false, ignoreTrailingSlash: false }
+const routerConfig = { caseSensitive: true, ignoreDuplicateSlashes: false, ignoreTrailingSlash: false }
+
+/**
+ * How the Engine's server serves its routes, the listener and a handler of
+ * the Web's requests alike, so that the tests' handler runs the chain
+ * `xrio serve` runs: paths read as `routerConfig` says, and Effect's log
+ * line turned off, which records the URL. Each also takes `inServerSpan` as
+ * its middleware, given beside these, since a generic middleware held in an
+ * object loses the types each server infers for it.
+ */
+export const serveOptions = { disableLogger: true, routerConfig } as const
 
 /**
  * What the Engine serves, every request needing its key: the REST API
@@ -200,11 +349,13 @@ export const routes = (
   key: Redacted.Redacted
 ): Layer.Layer<never, never, HttpRouter.HttpRouter | Fetcher.Fetcher | Batcher.Batcher> =>
   Layer.mergeAll(
-    HttpApiBuilder.layer(RestApi).pipe(
-      Layer.provide([RestHandlers.layer, NodeHttpServer.layerHttpServices])
-    ),
-    HttpRouter.add("*", "/*", notServed),
-    authenticate(key)
+    // Every route records itself for its span and log line (`recordRoute`), a route added here among them.
+    Layer.mergeAll(
+      HttpApiBuilder.layer(RestApi).pipe(Layer.provide([RestHandlers.layer, NodeHttpServer.layerHttpServices])),
+      HttpRouter.add("*", "/*", notServed)
+    ).pipe(Layer.provide(recordRoute)),
+    authenticate(key),
+    effectsServerSpanOff
   )
 
 /** Whether `header`, a request's `Authorization`, gives the key whose digest is `expected`. */
@@ -221,10 +372,10 @@ const encodeErrorBody = Schema.encodeSync(ErrorBody)
  * without a word: `unauthorized` without the key, as every request, and
  * `not_found` with it, since the Engine is no proxy. It gives the Node
  * listener, which runs each answer as an Effect with the services it was made
- * with, so that each answer is logged as every other answer is, and traced as
- * a span of its own, `Server.connect`, under the span the listener was made
- * in, as Effect's own answers are, though theirs are server spans with the
- * request's HTTP attributes. The socket gets an `error` listener of its own
+ * with, so that each answer is logged with its method and status, as every
+ * other answer is (`inServerSpan`), and traced as a span of its own,
+ * `Server.connect`, under the span the listener was made in, though every
+ * other answer's is a server span. The socket gets an `error` listener of its own
  * before anything is written, since Node has taken its own off it, and a
  * failing client would otherwise end the process; and it is destroyed once the
  * answer is written, so that a client that keeps its side open holds nothing,
@@ -256,15 +407,10 @@ export const answerConnect = (key: Redacted.Redacted) =>
           () => socket.destroy()
         )
       )
-      // As Effect's own logger writes each answer it sends, with the target cut as a request's target is
-      // (`CallerText.withoutTargetSecrets`), without its query and fragment, then its user info, in its
-      // authority form too: a caller's target can hold a secret, and the log can reach a collector.
+      // As the Engine's server span writes each answer it sends (`inServerSpan`): with its method and its
+      // status, and nothing of its target, which a caller can write a secret into, encoded or not.
       yield* Effect.log("Sent HTTP response").pipe(
-        Effect.annotateLogs({
-          "http.method": "CONNECT",
-          "http.url": CallerText.withoutTargetSecrets(request.url ?? ""),
-          "http.status": status
-        })
+        Effect.annotateLogs({ "http.method": "CONNECT", "http.status": status })
       )
     })
     return (request: IncomingMessage, socket: Duplex) => {
@@ -307,7 +453,13 @@ export const layer = (
       // one without the key is refused with `unauthorized` rather than given Node's bare 417.
       return node.on("checkExpectation", (request, response) => node.emit("request", request, response))
     }
-    return HttpRouter.serve(routes(options.key), { disableListenLog: true, routerConfig }).pipe(
+    return HttpRouter.serve(routes(options.key), {
+      ...serveOptions,
+      middleware: inServerSpan,
+      disableListenLog: true
+    }).pipe(
+      // The server's requests run in the context it is served in, apart from the routes' own.
+      Layer.provide(effectsServerSpanOff),
       Layer.provideMerge(NodeHttpServer.layerServer(server, { host: options.host, port: options.port }))
     )
   }))

@@ -261,33 +261,31 @@ describe("Server.answerConnect", () => {
       assert.notInclude(JSON.stringify([refused, wrong, served]), key)
     }))
 
-  it.effect("logs a CONNECT's target without its query, fragment, user name or password", () =>
+  it.effect("logs a CONNECT with its method and status and nothing of its target, encoded or not", () =>
     Effect.gen(function*() {
       const lines: Array<string> = []
       const onConnect = yield* Server.answerConnect(Redacted.make(key)).pipe(
         Effect.provide(Logger.layer([Logger.map(Logger.formatJson, (line) => void lines.push(line))]))
       )
       const targets = [
-        ["/page?token=TARGETSECRET2290#part", "/page"],
-        // An `@` in a query or a fragment, which ends no user info.
-        ["/page?email=alice@example.com&token=TARGETSECRET2290", "/page"],
-        ["/page#to=alice@example.com&token=TARGETSECRET2290", "/page"],
-        ["/page#FRAGMENTSECRET4418", "/page"],
-        // A scheme-relative target, and one Node takes with a single slash, each holding user info: all up to
-        // the last `@` goes.
-        ["//reader:PASSWORDSECRET6161@shop.example/p?token=TARGETSECRET2290", "shop.example/p"],
-        ["https:/reader:PASSWORDSECRET6161@shop.example/p", "shop.example/p"],
-        // A CONNECT's own form, an authority, with a user name and password, or a user name alone.
-        ["reader:PASSWORDSECRET6161@shop.example:443", "shop.example:443"],
-        ["reader@shop.example:443", "shop.example:443"]
-      ] as const
-      for (const [target, kept] of targets) {
+        "/page?token=TARGETSECRET2290#FRAGMENTSECRET4418",
+        "//reader:PASSWORDSECRET6161@shop.example/p?token=TARGETSECRET2290",
+        "reader:PASSWORDSECRET6161@shop.example:443",
+        // Percent-encoded, which no cut of a credential by its delimiters reads.
+        "reader%3APASSWORDSECRET6161%40shop.example:443",
+        "shop.example:443%3Ftoken%3DTARGETSECRET2290"
+      ]
+      for (const target of targets) {
         lines.length = 0
         yield* connectThrough(onConnect, undefined, target)
         const line = lines.find((entry) => entry.includes("Sent HTTP response")) ?? ""
-        assert.include(line, `"http.url":"${kept} [cut: what may hold a URL's secrets left out]"`, target)
-        for (const secret of ["TARGETSECRET2290", "FRAGMENTSECRET4418", "PASSWORDSECRET6161", "reader"]) {
-          assert.notInclude(line, secret)
+        assert.include(line, `"http.method":"CONNECT"`, target)
+        assert.include(line, `"http.status":401`, target)
+        assert.notInclude(line, "http.url", target)
+        for (
+          const secret of ["TARGETSECRET2290", "FRAGMENTSECRET4418", "PASSWORDSECRET6161", "reader", "shop.example"]
+        ) {
+          assert.notInclude(line, secret, target)
         }
       }
     }))
