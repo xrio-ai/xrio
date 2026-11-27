@@ -4,7 +4,7 @@ import { Flag } from "effect/cli"
 import { homedir } from "node:os"
 import { isAbsolute } from "node:path"
 import { isNode, isScalar, parseDocument, Parser, visit } from "yaml"
-import { joinedAsWritten, type RelativeHome, userConfigFiles } from "./Folders.ts"
+import { joinedAsWritten, notUtf8, replacementCharacter, type UnusableFolder, userConfigFiles } from "./Folders.ts"
 
 /**
  * A setting's key in `xrio.yaml`: a key of the file's own, such as
@@ -245,16 +245,23 @@ export const parse = Effect.fn("ConfigFile.parse")(
   }
 )
 
+/** No user's own file to look for, since the folder it would be in, `error` says, cannot be used. */
+const withoutOwnFiles = (error: UnusableFolder) =>
+  Effect.succeed({ ownFiles: [] as ReadonlyArray<string>, refused: Option.some(error) })
+
 /**
  * Finds and reads the config file: the one `--config` names, `flagged`, or
  * else `XRIO_CONFIG`, either of which must exist; or else `xrio.yaml` in
  * `place.workingDirectory`; or else the user's own, in the order
  * `userConfigFiles` gives for `place`'s system and home folder. The first
  * found is the only one read. Without any, settings are read from
- * elsewhere. Every key in it must be one of `keys`. A `HOME` that is not an
- * absolute path, from which the user's own file would be made, is refused
- * only when that file would be looked for: when neither `--config` nor
- * `XRIO_CONFIG` names one and the working directory holds none.
+ * elsewhere. Every key in it must be one of `keys`. A file named, or the
+ * working directory's, whose path holds U+FFFD, which stands for bytes that
+ * could not be read as UTF-8, is refused before it is read or compared with
+ * the user's own. A `HOME` that is not an absolute path or holds U+FFFD, or
+ * an `XDG_CONFIG_HOME` that holds it, from which the user's own file would be
+ * made, is refused only when that file would be looked for: when neither
+ * `--config` nor `XRIO_CONFIG` names one and the working directory holds none.
  */
 export const load = Effect.fn("ConfigFile.load")(
   function*(
@@ -266,16 +273,39 @@ export const load = Effect.fn("ConfigFile.load")(
     const given = Option.isSome(flagged)
       ? Option.some({ path: flagged.value, by: "--config" })
       : Option.map(yield* Config.option(Config.String(configVariable)), (path) => ({ path, by: configVariable }))
-    // A relative HOME is refused only where the user's own file would be looked for: after the working directory's.
+    // A HOME that is relative or holds U+FFFD, or an XDG_CONFIG_HOME that holds it, is refused only where the user's
+    // own file would be looked for: after the working directory's, and with no user file to compare that one with.
     const { ownFiles, refused } = Option.isSome(given)
-      ? { ownFiles: [], refused: Option.none<RelativeHome>() }
+      ? { ownFiles: [], refused: Option.none<UnusableFolder>() }
       : yield* userConfigFiles(place.platform, place.home).pipe(
-        Effect.map((files) => ({ ownFiles: files, refused: Option.none<RelativeHome>() })),
-        Effect.catchTag("RelativeHome", (error) => Effect.succeed({ ownFiles: [], refused: Option.some(error) }))
+        Effect.map((files) => ({ ownFiles: files, refused: Option.none<UnusableFolder>() })),
+        Effect.catchTags({ RelativeHome: withoutOwnFiles, UnreadableFolder: withoutOwnFiles })
       )
     const inWorkingDirectory = joinedAsWritten(workingDirectory, fileName)
-    const candidates = Option.isSome(given)
-      ? [{ path: fromWorkingDirectory(workingDirectory, given.value.path), foundInWorkingDirectory: false }]
+    const named = Option.map(
+      given,
+      ({ by, path }) => ({ by, path, read: fromWorkingDirectory(workingDirectory, path) })
+    )
+    // Bytes Node could not read as UTF-8 are gone from a path, so it would read another file than the one meant:
+    // checked before the file is looked at or compared with another.
+    const unreadable = Option.isSome(named)
+      ? named.value.path.includes(replacementCharacter)
+        ? Option.some(`${named.value.by} cannot be used: it holds U+FFFD, ${notUtf8}. Name it without U+FFFD`)
+        : named.value.read.includes(replacementCharacter)
+        ? Option.some(
+          `${named.value.by} cannot be used: it is read from the working directory, whose name holds U+FFFD, `
+            + `${notUtf8}. Give it as an absolute path`
+        )
+        : Option.none()
+      : inWorkingDirectory.includes(replacementCharacter)
+      ? Option.some(
+        `The config file in the working directory cannot be looked for: the working directory's name holds U+FFFD, `
+          + `${notUtf8}. Name a config file by its absolute path with --config or XRIO_CONFIG`
+      )
+      : Option.none()
+    if (Option.isSome(unreadable)) return yield* new SettingProblem({ message: unreadable.value })
+    const candidates = Option.isSome(named)
+      ? [{ path: named.value.read, foundInWorkingDirectory: false }]
       : [
         // The user's own file is still theirs when xrio runs in its folder, through a link too, and read by its own path.
         Option.match(yield* matchingUserFile(inWorkingDirectory, ownFiles), {

@@ -5,7 +5,7 @@ import {
   defaultLocationDatabase,
   defaultStateDirectory,
   joinedAsWritten,
-  type RelativeHome,
+  type UnusableFolder,
   userConfigFiles
 } from "../src/Folders.ts"
 
@@ -13,11 +13,14 @@ import {
 const readWith = <A, E>(folder: Effect.Effect<A, E>, env: Record<string, string>) =>
   folder.pipe(Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromEnv({ env })))
 
-/** Why `folder` is refused for a relative home folder, in an environment of `env` alone. */
-const reasonOf = <A, E>(folder: Effect.Effect<A, E | RelativeHome>, env: Record<string, string>) =>
+/** Why `folder` is refused, for a relative home folder or one that holds U+FFFD, in an environment of `env` alone. */
+const reasonOf = <A, E>(folder: Effect.Effect<A, E | UnusableFolder>, env: Record<string, string>) =>
   Effect.map(
     Effect.flip(readWith(folder, env)),
-    (error) => Predicate.isTagged(error, "RelativeHome") ? error.reason : "refused, but not for HOME"
+    (error) =>
+      Predicate.isTagged(error, "RelativeHome") || Predicate.isTagged(error, "UnreadableFolder")
+        ? error.reason
+        : "refused, but not for the folder it is made from"
   )
 
 /** A home folder of the tests' own, on Linux and on macOS. */
@@ -76,6 +79,32 @@ describe("the defaults made from a relative home folder", () => {
           "/srv/xrio"
         )
       }
+    }))
+})
+
+describe("the defaults and the user's own file made from a folder that holds U+FFFD", () => {
+  const replacement = "\uFFFD"
+  const meaning =
+    "U+FFFD stands for bytes that could not be read as UTF-8, so it would name another file or folder than the one meant"
+
+  it.effect("are refused, naming the variable, and the XDG variable that would be used instead on Linux", () =>
+    Effect.gen(function*() {
+      const home = `/home/${replacement}`
+      assert.strictEqual(
+        yield* reasonOf(defaultStateDirectory("linux", home), {}),
+        `HOME holds U+FFFD, and XDG_DATA_HOME is unset, empty or relative: ${meaning}`
+      )
+      assert.strictEqual(
+        yield* reasonOf(defaultLocationDatabase("linux", "/home/u"), { XDG_CACHE_HOME: `/srv/${replacement}` }),
+        `XDG_CACHE_HOME holds U+FFFD: ${meaning}`
+      )
+      assert.strictEqual(yield* reasonOf(defaultStateDirectory("darwin", home), {}), `HOME holds U+FFFD: ${meaning}`)
+      assert.strictEqual(
+        yield* reasonOf(userConfigFiles("linux", "/home/u"), { XDG_CONFIG_HOME: `/srv/${replacement}/../c` }),
+        `XDG_CONFIG_HOME holds U+FFFD: ${meaning}`
+      )
+      // An absolute XDG folder that holds none is used, whatever HOME holds.
+      assert.strictEqual(yield* readWith(defaultStateDirectory("linux", home), { XDG_DATA_HOME: "/srv" }), "/srv/xrio")
     }))
 })
 

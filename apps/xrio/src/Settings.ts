@@ -38,7 +38,9 @@ import {
   defaultStateDirectory,
   inHome,
   joinedAsWritten,
-  type RelativeHome
+  notUtf8,
+  replacementCharacter,
+  type UnusableFolder
 } from "./Folders.ts"
 
 /**
@@ -412,6 +414,23 @@ const readFromOf = (source: Source) =>
 type Anchor<A> = (value: A, from: ReadFrom) => Effect.Effect<A, CheckFailed, FileSystem.FileSystem>
 
 /**
+ * `path` made absolute where it is read from (`madeAbsolute`), refused when
+ * what it is made from, the working directory, holds U+FFFD, which stands
+ * for bytes that could not be read as UTF-8, so that it would name another
+ * file. A config file's folder holds none, since `ConfigFile.load` refuses
+ * such a file before it is read, and a `~/` made from such a `HOME` is
+ * refused as it is made.
+ */
+const anchoredPath = Effect.fn("Settings.anchoredPath")(function*(path: string, from: ReadFrom) {
+  const absolute = yield* madeAbsolute(path, from)
+  return absolute.includes(replacementCharacter)
+    ? yield* new CheckFailed({
+      reason: `it is read from the working directory, whose name holds U+FFFD, ${notUtf8}. Give it as an absolute path`
+    })
+    : absolute
+})
+
+/**
  * `path` made absolute where it is read from (`ReadFrom`): an absolute one
  * as it is, and a relative one joined to `base` as written, not normalized
  * (`joinedAsWritten`), as the system would read it from there. In the file,
@@ -420,9 +439,9 @@ type Anchor<A> = (value: A, from: ReadFrom) => Effect.Effect<A, CheckFailed, Fil
  * flag or a variable it is left as it is, as a shell has read it already
  * where it would. `~` before a user's name is refused, rather than looked up
  * among the system's users, and so is `~` when `HOME` is not an absolute
- * path (`inHome`).
+ * path or holds U+FFFD (`inHome`).
  */
-const anchoredPath = Effect.fn("Settings.anchoredPath")(function*(path: string, from: ReadFrom) {
+const madeAbsolute = Effect.fn("Settings.madeAbsolute")(function*(path: string, from: ReadFrom) {
   if (from.inFile && path.startsWith("~")) {
     if (path !== "~" && !path.startsWith("~/")) {
       return yield* new CheckFailed({
@@ -507,12 +526,16 @@ const defaultsOf = <A>(group: Schema.Codec<A, unknown>, what: string) => engineD
 /**
  * A default that `xrio` makes from the environment with `folder`, given the
  * system and the home folder it runs with (`Place`), such as one of the
- * system's folders. One that would be made from a relative `HOME` is
+ * system's folders. One that would be made from a relative `HOME`, or from
+ * a `HOME` or an XDG variable that holds U+FFFD (`UnusableFolder`), is
  * refused, naming the variable and where else the setting is given,
- * `instead`, rather than read from the working directory.
+ * `instead`, rather than read from the working directory or another folder.
  */
 const fromFolders = (
-  folder: (platform: NodeJS.Platform, home: string) => Effect.Effect<string, RelativeHome | Config.ConfigError>,
+  folder: (
+    platform: NodeJS.Platform,
+    home: string
+  ) => Effect.Effect<string, UnusableFolder | Config.ConfigError>,
   what: string,
   instead: string
 ) =>
@@ -522,9 +545,9 @@ const fromFolders = (
   }).pipe(
     Effect.mapError((error) =>
       new SettingProblem({
-        message: error._tag === "RelativeHome"
-          ? `The default ${what} cannot be made: ${error.advice(`name the ${what} with ${instead}`)}`
-          : `The default ${what} cannot be found: ${error.message}`
+        message: error._tag === "ConfigError"
+          ? `The default ${what} cannot be found: ${error.message}`
+          : `The default ${what} cannot be made: ${error.advice(`name the ${what} with ${instead}`)}`
       })
     )
   )
@@ -552,13 +575,22 @@ const noControlCharacter = Schema.makeFilter((text: string) =>
 
 /**
  * A path to a file or a directory: an empty one names none, and one with a
- * NUL can name none, since no system takes one in a path. The pattern is the
- * JSON Schema's too.
+ * NUL can name none, since no system takes one in a path. One with U+FFFD,
+ * which Node puts in place of bytes it could not read as UTF-8, or an
+ * unpaired surrogate, which UTF-8 cannot hold and Node writes as U+FFFD's
+ * bytes, would name another file than the one meant, so it is refused too.
+ * A surrogate pair, a character past U+FFFF, is taken. The pattern is the
+ * JSON Schema's too, and reads the same with or without a validator's
+ * Unicode mode, a pair matched as one character or as its two halves.
  */
 const Path = Schema.String.check(
   Schema.isMinLength(1),
   // oxlint-disable-next-line no-control-regex -- the NUL is what it finds.
-  Schema.isPattern(/^[^\u0000]+$/u, { message: "Expected a path without a NUL character" })
+  Schema.isPattern(/^(?:[^\u0000\uFFFD\uD800-\uDFFF]|[\uD800-\uDBFF][\uDC00-\uDFFF])+$/u, {
+    message: "Expected a path without a NUL character, U+FFFD or an unpaired surrogate: U+FFFD stands for bytes "
+      + "that could not be read as UTF-8, and an unpaired surrogate is written as U+FFFD's bytes, so either would "
+      + "name another file"
+  })
 )
 
 /** A maximum age, in whole seconds, as many as milliseconds can count exactly. */

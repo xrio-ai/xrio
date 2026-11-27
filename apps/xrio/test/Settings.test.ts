@@ -363,6 +363,15 @@ jobs:
     assert.isFalse(validate({ releaseCheck: "yes" }))
     assert.isFalse(validate({ releaseList: "https://user:secret@releases.test/browsers.json" }))
   })
+
+  it("refuses a path holding U+FFFD or an unpaired surrogate, and takes a character past U+FFFF, with or without Unicode mode", () => {
+    for (const unicodeRegExp of [true, false]) {
+      const validate = new Ajv2020({ strict: true, unicodeRegExp }).compile(fileJsonSchema())
+      assert.isFalse(validate({ stateDirectory: `/srv/a\uFFFD` }), String(unicodeRegExp))
+      assert.isFalse(validate({ stateDirectory: "/srv/a\uD800" }), String(unicodeRegExp))
+      assert.isTrue(validate({ stateDirectory: "/srv/\u{1D4B3}" }), String(unicodeRegExp))
+    }
+  })
 })
 
 describe("allowFromText", () => {
