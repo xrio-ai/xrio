@@ -72,9 +72,12 @@ export const Attempt = Schema.Struct({
    * JSON read as `http` reads a body; for an attempt that ended in a failure
    * rather than with a page, recorded `error` or `timeout`, whatever it
    * inspected before, since the count is taken only from an attempt's page;
-   * and for an attempt kept before Playbooks kept the count. A refusal served as something that
-   * is no page, as an image, is inspected as a page that shows nothing, and
-   * counts 0, as a block it is no success either way.
+   * and for an attempt kept before Playbooks kept the count. An attempt
+   * whose page loaded and says only that it failed, also recorded `error`,
+   * keeps its page's count, which decides nothing: its Verdict is no success
+   * whatever the page shows. A refusal served as something that is no page,
+   * as an image, is inspected as a page that shows nothing, and counts 0, as
+   * a block it is no success either way.
    */
   shownCharacters: Schema.optionalKey(Characters),
   /**

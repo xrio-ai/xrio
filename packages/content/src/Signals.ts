@@ -70,6 +70,8 @@ export const PageSignals = Schema.Struct({
   refreshAfter: Schema.UndefinedOr(Schema.Number),
   /** Whether the page has a password field, as a sign-in form has. */
   passwordField: Schema.Boolean,
+  /** Whether the page has a form: a `<form>` element, which asks its visitor for something. */
+  form: Schema.Boolean,
   /**
    * How many links the page shows: `<a>` and `<area>` elements with an
    * `href`. A site's own page leads on to the rest of the site; a page served
@@ -120,7 +122,24 @@ export const PageSignals = Schema.Struct({
    * denied, blocked, restricted or forbidden, or held back for unusual or
    * automated traffic.
    */
-  namesARefusal: Schema.Boolean
+  namesARefusal: Schema.Boolean,
+  /**
+   * Whether the page's title, or text it does not hide with the `hidden`
+   * attribute, says an error happened: "something went wrong", or "a
+   * client-side exception has occurred". A page that says only that an error
+   * happened claims no more than that: neither that it refuses its visitor
+   * nor that it checks one. A message a page keeps hidden until it is needed,
+   * as a check does for when its script cannot load, is not shown. The
+   * limits:
+   * - The text is read joined, so a phrase may run from one text node into
+   *   the next, the title's included.
+   * - A page that quotes a phrase, or mentions it, is read as saying it.
+   * - Text a browser does not draw but that no `hidden` attribute hides, as a
+   *   frame's fallback or a drawing's description, is read as shown.
+   * - English only: a page that says it failed in other words, or in another
+   *   language, names none.
+   */
+  namesAnError: Schema.Boolean
 })
 export type PageSignals = typeof PageSignals.Type
 
@@ -361,6 +380,15 @@ const refusalPhrases = new RegExp(
   ].join("|") + ")\\b"
 )
 
+// What a page says when it failed, in the words such pages use. Each names an
+// error, and none a site or a vendor; a page that only could not load a part
+// of itself, as a check's hidden fallback says, names none. English only, for
+// now.
+const errorPhraseList = ["something went wrong", "a client-side exception has occurred"]
+const errorPhrases = new RegExp("\\b(?:" + errorPhraseList.join("|") + ")\\b")
+// The last word of each phrase, which `namesAnError` looks for first.
+const errorPhraseEnds = new RegExp(errorPhraseList.map((phrase) => phrase.slice(phrase.lastIndexOf(" ") + 1)).join("|"))
+
 /**
  * The text nodes under `root` that a page shows and does not hide with the
  * `hidden` attribute, in one walk as `shownUnder` makes, skipping a hidden
@@ -443,6 +471,7 @@ export const signalsOf = (document: Document): PageSignals => {
     passwordField: elements.some((element) =>
       element.localName === "input" && element.getAttribute("type")?.toLowerCase() === "password"
     ),
+    form: elements.some((element) => element.localName === "form"),
     links:
       elements.filter((element) =>
         (element.localName === "a" || element.localName === "area") && element.hasAttribute("href")
@@ -453,6 +482,10 @@ export const signalsOf = (document: Document): PageSignals => {
     // whose text holds no phrase has no node that does, and its nodes need
     // not be read.
     suspectsABot: botSuspicionAnywhere.test(text) && suspectsABotIn(unhiddenTextsUnder(document)),
-    namesARefusal: refusalPhrases.test(text)
+    namesARefusal: refusalPhrases.test(text),
+    // Text nodes are read with a space between them, so a word in the
+    // unhidden text is in one node, which the page's text also holds: a page
+    // whose text has no word a phrase ends in names no error.
+    namesAnError: errorPhraseEnds.test(text) && errorPhrases.test(statedTextOf(unhiddenTextsUnder(document)))
   }
 }

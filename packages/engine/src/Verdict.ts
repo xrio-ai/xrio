@@ -112,6 +112,13 @@ const standsInForTheSite = (attempt: Loaded): boolean => {
 const readsAsACheck = ({ signals }: Loaded): boolean =>
   signals.namesACheck || (signals.namesAProtection && isThin(signals) && leadsNowhereIn(signals))
 
+/**
+ * Whether the page, served as a success, says only that it failed: thin,
+ * with no link and no `<form>`, and saying an error happened.
+ */
+const saysOnlyThatItFailed = ({ signals, status }: Loaded): boolean =>
+  status >= 200 && status < 300 && isThin(signals) && signals.links === 0 && !signals.form && signals.namesAnError
+
 /** Which block a page served in place of the site's is, by the signs on it. */
 const blockOf = (attempt: Loaded): Verdict => {
   const { refreshHeaderAfter, signals } = attempt
@@ -160,9 +167,11 @@ const blockOf = (attempt: Loaded): Verdict => {
  * password field a block: that is a sign-in page, which may say access is
  * restricted.
  *
- * In every case, a 401 that asks for HTTP authentication, or whose page has a
- * password field, as a sign-in page has, only asks for credentials, and is no
- * block, whatever it says.
+ * In each of these ways, a 401 that asks for HTTP authentication, or whose
+ * page has a password field, as a sign-in page has, only asks for
+ * credentials, and is no block, whatever it says. A CAPTCHA drawn over a
+ * large part of the viewport is still `captcha` on such a page, as on any
+ * other, since that rule comes first.
  *
  * Signs on the page then tell which kind: a CAPTCHA, a check that says so or
  * sends itself elsewhere soon, or a plain refusal. Saying only that a service
@@ -170,14 +179,29 @@ const blockOf = (attempt: Loaded): Verdict => {
  * nowhere, since a site's own page may say so in its footer. The signs alone
  * decide nothing, since ordinary pages have them too: a sign-in page with an
  * invisible CAPTCHA, a "redirecting" notice, a site's own short 503, an
- * article about blocked traffic. Every other page with content is `ok`, its
- * status returned with it.
+ * article about blocked traffic.
+ *
+ * A page that is no block but says only that it failed is `error`, as a page
+ * that could not load is: served with a 2xx, it is thin, has no link and no
+ * `<form>`, and says an error happened, in its title or text no element with
+ * the `hidden` attribute holds. It claims no more than the page says, neither
+ * a refusal nor a check, and it is no result to keep. A page whose body is
+ * empty but whose title says it failed is `error`, not `empty`, since it
+ * says why it is empty. A site's own page that names an error in other
+ * words, as a status page that says none occurred, names none. One that
+ * quotes or mentions a phrase, and is thin with no link and no `<form>`, is
+ * read as `error`: such as a page in `http` Mode whose links a script builds
+ * that tells its reader what to do if something went wrong. Its other limits
+ * are `PageSignals.namesAnError`'s.
+ *
+ * Every other page with content is `ok`, its status returned with it.
  */
 export const judge = (attempt: Attempt): Verdict => {
   if (attempt._tag === "Failed") return "error"
   if (attempt._tag === "TimedOut") return "timeout"
   if (drawsACaptcha(attempt.captchasDrawn ?? [])) return "captcha"
   if (standsInForTheSite(attempt)) return blockOf(attempt)
+  if (saysOnlyThatItFailed(attempt)) return "error"
   if (attempt.signals.words === 0) return "empty"
   return "ok"
 }

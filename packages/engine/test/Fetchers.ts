@@ -16,7 +16,7 @@ import * as Fetcher from "../src/Fetcher.ts"
 import { type PlaybookSettingsInput } from "../src/Playbook.ts"
 import type { SiteLimitsSettings } from "../src/Politeness.ts"
 import type { ProxySource } from "../src/SessionPool.ts"
-import { checkInAFrame, page, passingCheckPage } from "./BlockSite.ts"
+import { checkInAFrame, failedPage, page, passingCheckPage } from "./BlockSite.ts"
 import { maxMindDb, temporaryFile } from "./MaxMindDb.ts"
 import { listen, makeTextSite, type Received } from "./Servers.ts"
 import { timeScale } from "./TimeScale.ts"
@@ -491,6 +491,8 @@ export const site = makeTextSite({
       "<h1>Initial article</h1><script>setTimeout(() => location.replace('http://127.0.0.1:1/unreachable'), 1200)</script>"
     )
   ),
+  // A page served with 200 that says only that it failed, with nothing to follow or fill in.
+  "/diagnostic-failed-page": html(200, failedPage),
   "/data.csv": {
     status: 200,
     type: "text/csv",

@@ -126,6 +126,25 @@ export const keyboardHelpPage = page(
   "<title>Pair your keyboard</title>"
 )
 
+/**
+ * A page served with 200 that says only that it failed, with a code to give
+ * whoever runs the site, and nothing to follow or fill in. Written for these
+ * tests.
+ */
+export const failedPage = page(
+  "<h1>Oops! Something went wrong</h1><p>Please contact your administrator with the code: 0.4f2a9c1e.1795.7b3d</p>",
+  "<title>Account</title>"
+)
+
+/**
+ * A site's own thin page with no link that mentions errors without being
+ * one, as a service's status page does. Written for these tests.
+ */
+export const noErrorsPage = page(
+  "<h1>All systems working</h1><p>No errors occurred in the last 24 hours.</p>",
+  "<title>Status</title>"
+)
+
 // A site's own page: an article, and a menu that leads on into the site.
 const sitesOwnPage = (more: string) => page(`${siteMenu}${rivers}${more}`, "<title>Rivers</title>")
 
@@ -466,6 +485,18 @@ export const blockPages: ReadonlyArray<BlockPage> = [
           }</article>`
         )
       )
+  },
+  {
+    path: "/served-error",
+    about: "a page served with 200 that says only that something went wrong, with nothing to follow or fill in",
+    expected: { _tag: "Result", status: 200, verdict: "error" },
+    answer: (response) => send(response, 200, failedPage)
+  },
+  {
+    path: "/no-errors",
+    about: "the site's own thin status page with no link, which says no errors occurred",
+    expected: { _tag: "Result", status: 200, verdict: "ok" },
+    answer: (response) => send(response, 200, noErrorsPage)
   },
   {
     path: "/members-sign-in",

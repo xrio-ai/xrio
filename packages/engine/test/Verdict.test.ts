@@ -7,7 +7,9 @@ import { judge } from "../src/Verdict.ts"
 import {
   botSuspicionPage,
   deviceHelpPage,
+  failedPage,
   keyboardHelpPage,
+  noErrorsPage,
   pressAndHoldPage,
   protectedCheckPage,
   robotHelpPage
@@ -35,11 +37,13 @@ const loaded = (
       captcha: false,
       refreshAfter: undefined,
       passwordField: false,
+      form: false,
       links: many,
       namesACheck: false,
       namesAProtection: false,
       suspectsABot: false,
       namesARefusal: false,
+      namesAnError: false,
       ...signals
     },
     refreshHeaderAfter,
@@ -221,6 +225,25 @@ describe("judge", () => {
     assert.strictEqual(loaded(401, { words: thin, links: 0, suspectsABot: true }, undefined, true), "ok")
   })
 
+  it("calls a thin page served as a success, with no link and no form, that says an error happened an error", () => {
+    for (const status of [200, 203]) {
+      assert.strictEqual(loaded(status, { words: 12, links: 0, namesAnError: true }), "error", String(status))
+    }
+    // Something to follow or fill in, more to read, or a status that is no success: the site's own page, as before.
+    assert.strictEqual(loaded(200, { words: 12, links: 1, namesAnError: true }), "ok")
+    assert.strictEqual(loaded(200, { words: 12, links: 0, form: true, namesAnError: true }), "ok")
+    assert.strictEqual(loaded(200, { words: 120, links: 0, namesAnError: true }), "ok")
+    for (const status of [404, 500, 503]) {
+      assert.strictEqual(loaded(status, { words: 12, links: 0, namesAnError: true }), "ok", String(status))
+    }
+    // A page whose body is empty but whose title says it failed says why it is empty.
+    assert.strictEqual(loaded(200, { words: 0, links: 0, namesAnError: true }), "error")
+    assert.strictEqual(loaded(200, { words: 0, links: 0 }), "empty")
+    // A block is read first, as a refusal that also says something went wrong.
+    assert.strictEqual(loaded(403, { words: 12, links: 0, namesAnError: true }), "blocked")
+    assert.strictEqual(loaded(200, { words: 12, links: 0, namesAnError: true, namesARefusal: true }), "blocked")
+  })
+
   it("calls a page that shows no words empty, unless the site refused it", () => {
     assert.strictEqual(loaded(200, { words: 0 }), "empty")
     assert.strictEqual(loaded(404, { words: 0 }), "empty")
@@ -254,5 +277,11 @@ describe("judge", () => {
         assert.isFalse(help.passwordField, page)
         assert.strictEqual(loaded(200, help), "ok", page)
       }
+    }).pipe(Effect.provide(Content.layer)))
+
+  it.effect("reads a page that says only that it failed as an error, and a status page that says no errors occurred as the site's own, from the HTML a server sends", () =>
+    Effect.gen(function*() {
+      assert.strictEqual(loaded(200, yield* signalsOf(failedPage)), "error")
+      assert.strictEqual(loaded(200, yield* signalsOf(noErrorsPage)), "ok")
     }).pipe(Effect.provide(Content.layer)))
 })

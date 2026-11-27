@@ -4857,6 +4857,11 @@ export const make = Effect.fn("Fetcher.make")(function*(
           operationError = recordFailure(error)
           return Effect.succeed("error" as const)
         }))
+      // An `error` with no failure beside it is a page that loaded and says it failed, which a reader of the
+      // result would otherwise take for a navigation that failed.
+      if (verdict === "error" && operationError === undefined) {
+        notes.push("the page loaded and says only that it failed, so its Verdict is error")
+      }
       // None of a page the browser failed, as one whose renderer crashed,
       // which can leave the capture unanswered for its whole limit, taking
       // the time another Session has to try the page again.

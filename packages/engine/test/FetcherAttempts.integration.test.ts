@@ -227,6 +227,17 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           assert.isAbove(result.timingsMs.page, 0)
         }))
 
+      it.effect("notes a page that loaded and says only that it failed, whose error has no failure beside it", () =>
+        Effect.gen(function*() {
+          // Sessions go Direct here, so the `error` rule's new exit cannot run, and the page is the result.
+          const result = yield* diagnostic("/diagnostic-failed-page")
+          assert.strictEqual(result.status, 200)
+          assert.strictEqual(result.verdict, "error")
+          assert.isUndefined(result.error)
+          assert.include(result.html, "Something went wrong")
+          assert.include(result.notes, "the page loaded and says only that it failed, so its Verdict is error")
+        }))
+
       it.effect("retains observed HTML when its own browser process exits during an assertion wait", () =>
         Effect.scoped(Effect.gen(function*() {
           // One attempt: a browser that exits is the browser's own failure,

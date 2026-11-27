@@ -28,11 +28,13 @@ describe("Content.inspect", () => {
         captcha: false,
         refreshAfter: undefined,
         passwordField: false,
+        form: false,
         links: 0,
         namesACheck: false,
         namesAProtection: false,
         suspectsABot: false,
-        namesARefusal: false
+        namesARefusal: false,
+        namesAnError: false
       })
     }))
 
@@ -495,6 +497,43 @@ describe("Content.inspect", () => {
       ) {
         assert.isFalse((yield* inspect(page)).suspectsABot, page)
       }
+    }))
+
+  it.effect("notices a page that says an error happened, in its title or text it does not hide", () =>
+    Effect.gen(function*() {
+      for (
+        const page of [
+          `<body><h1>Oops! Something went wrong</h1><p>Please contact your administrator with the code: 0.4f2a</p></body>`,
+          `<body><p>Application error: a client-side exception has occurred.</p></body>`,
+          // Hidden text that splits a phrase is not read, as the page does not show it.
+          `<body><p>Something <span hidden>new</span> went wrong.</p></body>`,
+          `<head><title>Something went wrong</title></head><body><p>Try again later.</p></body>`
+        ]
+      ) {
+        const signals = yield* inspect(page)
+        assert.isTrue(signals.namesAnError, page)
+        assert.isFalse(signals.namesARefusal, page)
+        assert.isFalse(signals.namesACheck, page)
+      }
+      // Errors mentioned that did not happen, a part that could not load, a message the page hides, or what it does not show.
+      for (
+        const page of [
+          `<body><p>No errors occurred in the last 24 hours.</p></body>`,
+          `<body><p>No application error occurred in the last 24 hours.</p></body>`,
+          `<body><p>A required part of this site couldn't load.</p></body>`,
+          `<body><p>Checking.</p><p hidden>Something went wrong. Reload the page.</p></body>`,
+          `<body><p>Nothing is wrong.</p><script>var text = "Something went wrong"</script></body>`
+        ]
+      ) {
+        assert.isFalse((yield* inspect(page)).namesAnError, page)
+      }
+    }))
+
+  it.effect("notices a page that has a form, but not one in a template it does not show", () =>
+    Effect.gen(function*() {
+      assert.isTrue((yield* inspect(`<body><form><input name="q"></form></body>`)).form)
+      assert.isFalse((yield* inspect(`<body><p>Hello.</p><template><form></form></template></body>`)).form)
+      assert.isFalse((yield* inspect(`<body><p>Hello.</p><input name="q"></body>`)).form)
     }))
 
   it.effect("reads neither in what the page does not show, nor in words that only contain the phrases", () =>

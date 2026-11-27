@@ -80,8 +80,10 @@ const defaultWaitMs = Effect.succeed(15_000)
  * within four. Where `escalate` cannot run, as in `headed`, each new
  * attempt starts each rule from its beginning. When nothing is left to
  * take, the Fetch ends with the last attempt's outcome: a block is the
- * error `Blocked`, which counts the attempts made, and an `empty` page is a
- * result.
+ * error `Blocked`, which counts the attempts made; an `empty` page, and a
+ * page that loaded and says only that it failed, are a result, whose Verdict
+ * is `empty` or `error`; and a page that could not be loaded is the error
+ * `NavigationFailed`.
  *
  * A new attempt starts only within `maxAttempts`, while the request has
  * time left for its page and a turn among its Site's requests, and once its
@@ -155,11 +157,12 @@ export class RetryRules extends Schema.Class<RetryRules>("RetryRules")({
    */
   empty: rule(ActionWithoutWait, ["escalate"]),
   /**
-   * A page that could not be loaded: by default `new-exit`. A page the
-   * browser failed, as when its renderer crashed, is no `error` of the
-   * page's: it is loaded again in a new Session whatever the rules say, but
-   * for a refused page asked for whose drawing it failed, which stays
-   * refused (see `RetryRules`).
+   * A page that could not be loaded, or one served as a success that says
+   * only that it failed: by default `new-exit`, since another exit may reach
+   * a site that failed for this one. A page the browser failed, as when its
+   * renderer crashed, is no `error` of the page's: it is loaded again in a
+   * new Session whatever the rules say, but for a refused page asked for
+   * whose drawing it failed, which stays refused (see `RetryRules`).
    */
   error: rule(ActionWithoutWait, ["new-exit"]),
   /** A page that did not answer in time: by default `new-exit`. */

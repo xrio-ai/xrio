@@ -58,7 +58,12 @@ export type Mode = typeof Mode.Type
 export const ResolvedMode = Mode.pick(["http", "headless", "headed"])
 export type ResolvedMode = typeof ResolvedMode.Type
 
-/** Xrio's judgement of a loaded page. */
+/**
+ * Xrio's judgement of a page: `ok`, the page itself; `blocked`, `challenge`
+ * and `captcha`, the site refusing it; `empty`, a page with nothing to read;
+ * `error`, a page that could not be loaded, or one that loaded and says only
+ * that it failed; `timeout`, a page that did not answer in time.
+ */
 export const Verdict = Schema.Literals(["ok", "blocked", "challenge", "captcha", "empty", "error", "timeout"])
 export type Verdict = typeof Verdict.Type
 
