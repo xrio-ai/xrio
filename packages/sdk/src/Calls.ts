@@ -137,6 +137,7 @@ export const declaredErrors = {
   "batch.submit": everyRequest,
   "batch.get": batchErrors,
   "batch.events": batchErrors,
+  "batch.pages": batchErrors,
   "batch.cancel": batchErrors
 } as const satisfies { readonly [Operation: string]: ReadonlyArray<XrioError["_tag"]> }
 
