@@ -1170,6 +1170,23 @@ request.send()
       return
     case "/scopes":
       return send(response, 200, `<script>${scopes}</script>`)
+    case "/small.pdf": {
+      // A PDF of one blank page, which a browser shows in its own viewer.
+      const pdf = [
+        "%PDF-1.4",
+        "1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj",
+        "2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj",
+        "3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]>>endobj",
+        "trailer<</Root 1 0 R>>",
+        "%%EOF",
+        ""
+      ].join("\n")
+      response.writeHead(200, { "content-type": "application/pdf", "content-length": Buffer.byteLength(pdf) })
+      return response.end(pdf)
+    }
+    case "/first-script":
+      // Keeps the timezone its first script saw, which a set-up made before it ran shows.
+      return send(response, 200, `<script>${readTimezone}window.firstSeen = readTimezone()</script>`)
     case "/scopes-frame":
       // Answers its timezone when it loads, and again when asked.
       return send(

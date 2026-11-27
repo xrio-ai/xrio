@@ -40,6 +40,45 @@ export type ChannelEventMessage<E extends EventName> = EventMessage<E> & {
  */
 export type CdpSessionId = string
 
+/**
+ * A command that a DevTools client outside the driver wrote, which the
+ * connection passes on to the browser as it is but for its `id`, which is the
+ * connection's own (`Connection.forward`).
+ */
+export interface ForwardedCommand {
+  readonly method: string
+  readonly params?: Readonly<Record<string, unknown>> | undefined
+  /** The channel it goes on: a target's, or absent for the browser's own. */
+  readonly cdpSessionId?: CdpSessionId | undefined
+}
+
+/** How the browser refuses a command, as it writes the refusal. */
+export interface ForwardedRefusal {
+  readonly code: number
+  readonly message: string
+  readonly data?: string
+}
+
+/** The browser's answer to a forwarded command, as it wrote it: its result, or its refusal. */
+export type ForwardedAnswer = { readonly result: unknown } | { readonly error: ForwardedRefusal }
+
+/** An event too long to read, which the connection let go, as `Connection.observeEvery` tells of one. */
+export interface LostEvent {
+  /** Its method, as its start names it, if it does. */
+  readonly method: string | undefined
+  readonly cdpSessionId: CdpSessionId
+  /** Its length, in bytes, and the most the connection reads of one. */
+  readonly bytes: number
+  readonly maxBytes: number
+}
+
+/** An event as the browser sent it, of any method, with the channel it came on: absent for the browser's own. */
+export interface ForwardedEvent {
+  readonly method: string
+  readonly params: unknown
+  readonly cdpSessionId: CdpSessionId | undefined
+}
+
 /** Options for sending one command. */
 export interface SendOptions {
   /** How long to wait for the answer. Defaults to 30 seconds. */
@@ -234,6 +273,46 @@ export interface Connection extends Channel<CdpBrowserError> {
   readonly listenEverywhere: <const E extends EventName>(
     events: ReadonlyArray<E>
   ) => Effect.Effect<Stream.Stream<ChannelEventMessage<E>>, never, Scope.Scope>
+  /**
+   * Passes on a command of a DevTools client outside the driver, whose method
+   * and parameters it takes as they are, on the channel the command names,
+   * and calls `answered` with the browser's answer in the step the
+   * connection reads it, before it reads the next message: so that a client
+   * given both its answers and its events as they are read (`observeEvery`)
+   * gets them in the order the browser sent them. It waits only for the
+   * transport to take the command, and the answer is waited for as long as
+   * the connection lasts. An answer longer than the connection reads of one
+   * is given as the browser's own refusal of a command it cannot answer,
+   * `-32000`, with a message that says so; a command on a target's channel
+   * whose target the browser has said is gone, or the target it was
+   * attached below, as the browser refuses one on a channel it no longer
+   * has, `-32001`. Once the connection has closed, it fails with
+   * `CdpConnectionClosed`, and a command still waiting is given no answer.
+   * `answered` must neither throw nor take long, as `observe`'s `handle`.
+   */
+  readonly forward: (
+    command: ForwardedCommand,
+    answered: (answer: ForwardedAnswer) => void
+  ) => Effect.Effect<void, CdpConnectionClosed>
+  /**
+   * Calls `handle` with every event, of any method, that comes on a channel
+   * `accepts` takes, the browser's own being `undefined`, as the connection
+   * reads it, from when this effect runs until the calling scope closes.
+   * `accepts` is asked in that same step, after `handle` has had the events
+   * before, so that a channel `handle` learns of from one event, as from
+   * `Target.attachedToTarget`, can be taken for the next. Neither may throw
+   * nor take long, as `observe`'s `handle`. An event of an accepted target's
+   * channel too long to read is let go, and the `lost` of the first observer
+   * that accepts that channel is called in its place, while the connection
+   * goes on for every other channel, as `make` says; one on the browser's own
+   * channel ends the connection, as any other does. `lost` must neither throw
+   * nor take long either.
+   */
+  readonly observeEvery: (
+    accepts: (cdpSessionId: CdpSessionId | undefined) => boolean,
+    handle: (event: ForwardedEvent) => void,
+    lost: (event: LostEvent) => void
+  ) => Effect.Effect<void, never, Scope.Scope>
   /** Completes when the connection has ended. */
   readonly closed: Effect.Effect<void>
   /**
@@ -316,6 +395,8 @@ const answerId = (head: string): number | undefined => {
 }
 // The start of an event, which Chrome writes with its `method` first.
 const eventStart = /^\s*\{\s*"method"\s*:\s*"([^"]+)"/
+// The end of a target's event, which Chrome writes with the channel's `sessionId` last.
+const eventChannel = /"sessionId"\s*:\s*"([^"\\]+)"\s*\}\s*$/
 
 /** A command waiting for its answer. */
 interface Pending {
@@ -333,15 +414,39 @@ interface Pending {
 // target that has gone.
 const sessionNotFound = -32001
 
+/** How the browser refuses a command on a channel it no longer has, as Chromium's dispatcher words it. */
+export const channelGone: ForwardedRefusal = { code: sessionNotFound, message: "Session with given id not found." }
+
+/** Chromium's code for a command it could not carry out (`kServerError`), as it refuses a command it may not run. */
+export const serverError = -32000
+
+/**
+ * A forwarded command's answer, from how its wait ended: none once the
+ * connection has closed, as no answer can come then.
+ */
+const forwardedAnswer = (exit: Exit.Exit<unknown, CdpBrowserError>): ForwardedAnswer | undefined => {
+  if (Exit.isSuccess(exit)) return { result: exit.value }
+  const error = Option.getOrUndefined(Exit.findErrorOption(exit))
+  switch (error?._tag) {
+    case "CdpProtocolError":
+      return {
+        error: { code: error.code, message: error.message, ...(error.data === undefined ? {} : { data: error.data }) }
+      }
+    case "CdpMessageTooLarge":
+      return {
+        error: {
+          code: serverError,
+          message: `The answer is ${error.bytes} bytes long, past the ${error.maxBytes} the connection reads of one`
+        }
+      }
+    default:
+      return undefined
+  }
+}
+
 // The one field the connection reads of the events that open and end a
 // target's channel; the rest of their payload is the listeners'.
 const decodeChannelEvent = Schema.decodeUnknownOption(Schema.Struct({ sessionId: Schema.String }))
-
-interface ReceivedEvent {
-  readonly method: string
-  readonly params: unknown
-  readonly cdpSessionId: CdpSessionId | undefined
-}
 
 // The channel of a listener that receives every channel's events.
 const everyChannel = Symbol("everyChannel")
@@ -350,7 +455,7 @@ interface Listener {
   /** The channel whose events it receives: a target's, the browser's (none), or every channel. */
   readonly channel: CdpSessionId | undefined | typeof everyChannel
   /** Takes an event, as the connection reads it. */
-  readonly deliver: (event: ReceivedEvent) => void
+  readonly deliver: (event: ForwardedEvent) => void
   /** Ends what it delivers to, once no event will follow. */
   readonly end: () => void
 }
@@ -374,6 +479,13 @@ interface Listener {
  * ends, `closed` completes, and nothing more is read, rather than the
  * browser going on as if it had been read. The event is then logged as an
  * error, after the close, so that no failure of the log changes the close.
+ * While an observer of a client's channels is registered (`observeEvery`),
+ * an event too long is read to its end instead, all but its start and end
+ * let go as it comes, so that its channel, which the browser names last,
+ * can be read: one of a channel such an observer takes is that observer's
+ * loss alone, told to the first that takes it (`lost`) and logged as a warning, and the
+ * connection goes on; any other ends the connection, as above, once its end
+ * has come.
  */
 export const make = Effect.fn("Connection.make")(function*(
   transport: Transport,
@@ -388,6 +500,12 @@ export const make = Effect.fn("Connection.make")(function*(
   // Listeners by event name, so that each event is queued only for listeners
   // that asked for it.
   const listeners = new Map<string, Set<Listener>>()
+  // The observers of every event on the channels each takes (`observeEvery`).
+  const everyEvent = new Set<{
+    readonly accepts: (cdpSessionId: CdpSessionId | undefined) => boolean
+    readonly handle: (event: ForwardedEvent) => void
+    readonly lost: (event: LostEvent) => void
+  }>()
   const closed = yield* Deferred.make<void>()
   // Each target's channel the browser has reported attached and not yet
   // detached, with the channel it was attached below, the browser's (none)
@@ -499,6 +617,11 @@ export const make = Effect.fn("Connection.make")(function*(
         listener.deliver({ method: frame.method, params: frame.params ?? {}, cdpSessionId: frame.sessionId })
       }
     }
+    for (const observer of everyEvent) {
+      if (observer.accepts(frame.sessionId)) {
+        observer.handle({ method: frame.method, params: frame.params ?? {}, cdpSessionId: frame.sessionId })
+      }
+    }
   }
 
   // An event past the connection's limit, once one is: what the log says of it, after the close, its bytes those
@@ -509,10 +632,12 @@ export const make = Effect.fn("Connection.make")(function*(
   // least for an answer nothing waits for any more, as one whose command
   // timed out, which is let go however it ends. Anything else is an event,
   // the last read once it passes the limit: the framing gives it at once,
-  // after the messages before it, and `tooLong` ends the connection.
+  // after the messages before it, and `tooLong` ends the connection. While a
+  // client's channels are observed, an event is read to its end instead, so
+  // that `tooLong` finds its channel in its end.
   const limitOf: LimitOf = (head) => {
     const id = answerId(head)
-    if (id === undefined) return last(maxMessageBytes)
+    if (id === undefined) return everyEvent.size === 0 ? last(maxMessageBytes) : maxMessageBytes
     const request = pending.get(id)
     if (request === undefined) return checkedFrom
     const asked = request.maxBytes
@@ -520,29 +645,45 @@ export const make = Effect.fn("Connection.make")(function*(
   }
 
   // An answer too long fails its command. An event too long, given as soon
-  // as it passed the limit, before its end, ends the connection.
+  // as it passed the limit, before its end, ends the connection; one read to
+  // its end, of a channel a client's observer takes, is that observer's loss.
   const tooLong = (message: TooLong) =>
-    Effect.sync(() => {
+    Effect.suspend((): Effect.Effect<void> => {
       const id = answerId(message.head)
       if (id === undefined) {
-        if (closedBy !== undefined) return
+        if (closedBy !== undefined) return Effect.void
         const method = eventStart.exec(message.head)?.[1]
+        const channel = eventChannel.exec(message.tail)?.[1]
+        const observer = channel === undefined
+          ? undefined
+          : [...everyEvent].find((candidate) => candidate.accepts(channel))
+        if (channel !== undefined && observer !== undefined) {
+          observer.lost({ method, cdpSessionId: channel, bytes: message.bytes, maxBytes: maxMessageBytes })
+          return Effect.logWarning("Let go of an event from the browser too long to read, on a client's channel").pipe(
+            Effect.annotateLogs({
+              bytes: message.bytes,
+              maxBytes: maxMessageBytes,
+              ...(method === undefined ? {} : { method })
+            })
+          )
+        }
         overflowed = { method, bytesRead: message.bytes }
         shutDownNow(
           `The browser sent an event${method === undefined ? "" : ` (${method})`} longer than the ${maxMessageBytes} `
             + "bytes the connection reads of one, so the connection closed"
         )
-        return
+        return Effect.void
       }
       const request = pending.get(id)
       // Absent when the command has already timed out.
-      if (request === undefined) return
+      if (request === undefined) return Effect.void
       pending.delete(id)
       answeredAt.set(request, clock.currentTimeMillisUnsafe())
       tooLongHeads.set(request, message.head)
       request.settle(
         Exit.fail(new CdpMessageTooLarge({ method: request.method, bytes: message.bytes, maxBytes: message.limit }))
       )
+      return Effect.void
     }).pipe(Effect.withSpan("Connection.tooLong"))
 
   // The event that ended the connection, logged once the connection has closed, a failure of the log ignored.
@@ -591,6 +732,7 @@ export const make = Effect.fn("Connection.make")(function*(
     channels.clear()
     const stopping = [...listeners.values()].flatMap((group) => [...group])
     listeners.clear()
+    everyEvent.clear()
     for (const request of requests) request.settle(Exit.fail(closing))
     // Before the streams end, as on a target's detach; each then finds the connection's reason.
     for (const end of ends) Deferred.doneUnsafe(end, Exit.fail(closing))
@@ -739,7 +881,7 @@ export const make = Effect.fn("Connection.make")(function*(
 
   const subscribe = (events: ReadonlyArray<string>, channel: Listener["channel"]) =>
     Effect.gen(function*() {
-      const queue = yield* Queue.unbounded<ReceivedEvent, Cause.Done>()
+      const queue = yield* Queue.unbounded<ForwardedEvent, Cause.Done>()
       yield* register(events, {
         channel,
         deliver: (event) => Queue.offerUnsafe(queue, event),
@@ -848,6 +990,53 @@ export const make = Effect.fn("Connection.make")(function*(
     )
   })
 
+  // A command a client outside the driver wrote, waiting in `pending` as any other, but answered through
+  // `answered` in the step its answer is read, and with no time of its own. The close is checked and the command
+  // registered in one step, as `request` does, so that a connection closing later always finds it.
+  const forward = Effect.fn("Connection.forward")(function*(
+    command: ForwardedCommand,
+    answered: (answer: ForwardedAnswer) => void
+  ) {
+    const { cdpSessionId, method, params } = command
+    yield* Effect.annotateCurrentSpan({ method })
+    if (closedBy !== undefined) return yield* closedBy
+    const id = nextId++
+    pending.set(id, {
+      method,
+      maxBytes: undefined,
+      settle: (exit) => {
+        const reply = forwardedAnswer(exit)
+        if (reply !== undefined) answered(reply)
+      },
+      target: cdpSessionId === undefined
+        ? undefined
+        : { cdpSessionId, gone: () => answered({ error: channelGone }) }
+    })
+    const message = JSON.stringify({
+      id,
+      method,
+      params: params ?? {},
+      ...(cdpSessionId === undefined ? {} : { sessionId: cdpSessionId })
+    })
+    // Not waited for, should the transport not take it, or the caller stop before it does.
+    return yield* transport.send(message).pipe(Effect.onError(() => Effect.sync(() => pending.delete(id))))
+  })
+
+  const observeEvery = Effect.fn("Connection.observeEvery")(function*(
+    accepts: (cdpSessionId: CdpSessionId | undefined) => boolean,
+    handle: (event: ForwardedEvent) => void,
+    lost: (event: LostEvent) => void
+  ) {
+    // An observer of its own each time, so that one scope's close removes none of another's.
+    const observer = { accepts, handle, lost }
+    yield* Effect.acquireRelease(
+      Effect.sync(() => {
+        if (closedBy === undefined) everyEvent.add(observer)
+      }),
+      () => Effect.sync(() => everyEvent.delete(observer))
+    )
+  })
+
   const browserEnded = () => Effect.andThen(Deferred.await(closed), connectionClosed)
   const connection: Connection = {
     ...channel(undefined, browserRequest, browserEnded, () => closedBy !== undefined),
@@ -862,6 +1051,8 @@ export const make = Effect.fn("Connection.make")(function*(
         // oxlint-disable-next-line typescript/no-unsafe-type-assertion
         Effect.map(Stream.map((received) => received as ChannelEventMessage<E>))
       ),
+    forward,
+    observeEvery,
     closed: Deferred.await(closed),
     abandon: shutDown,
     longBytesReceived: () => longBytes

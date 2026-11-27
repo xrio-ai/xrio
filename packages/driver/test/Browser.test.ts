@@ -77,7 +77,7 @@ describe("switches", () => {
     assert.include(Browser.switches(options, "/tmp/p"), "--breakpad-dump-location=/tmp/p/Crash Reports")
   })
 
-  it("never weakens the sandbox or announces automation", () => {
+  it("never weakens the sandbox, announces automation or opens a debugging port", () => {
     const all = [...Browser.switches(options, "/tmp/p"), ...Browser.switches({ ...options, headless: false }, "/tmp/p")]
     for (
       const forbidden of [
@@ -85,6 +85,7 @@ describe("switches", () => {
         "--disable-gpu-sandbox",
         "--enable-automation",
         "--remote-debugging-port",
+        "--remote-debugging-address",
         "--disable-blink-features"
       ]
     ) {

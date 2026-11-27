@@ -1255,3 +1255,169 @@ describe("Connection", () => {
       assert.strictEqual((yield* Fiber.join(commands[0]!))._tag, "CdpTimeout")
     }))
 })
+
+// A browser that answers `SystemInfo.getInfo` alone, which a test sends once it has sent its messages: its answer
+// comes once the connection has read every message before it.
+const browserAnswering = () =>
+  makeFakeBrowser((command) => command.method === "SystemInfo.getInfo" ? { result: {} } : undefined)
+const settled = (connection: Connection.Connection) => connection.send("SystemInfo.getInfo")
+
+/** A forwarded command's answers, and the events observed on every channel, in the order they reached the client. */
+const recorded = () => {
+  const seen: Array<string> = []
+  return {
+    seen,
+    answered: (label: string) => (answer: Connection.ForwardedAnswer) =>
+      seen.push(`${label} ${JSON.stringify(answer)}`),
+    handle: (event: Connection.ForwardedEvent) => seen.push(`${event.cdpSessionId ?? "browser"} ${event.method}`),
+    lost: (event: Connection.LostEvent) => seen.push(`lost ${event.cdpSessionId} ${event.method ?? "unknown"}`)
+  }
+}
+
+describe("Connection.forward", () => {
+  it.effect("passes a command on as the client wrote it but for its id, and gives the browser's answer as it wrote it", () =>
+    Effect.gen(function*() {
+      const browser = yield* browserAnswering()
+      const connection = yield* Connection.make(browser.transport)
+      const client = recorded()
+      yield* connection.forward(
+        { method: "Page.navigate", params: { url: "https://a.test/", unknownField: [1] }, cdpSessionId: "s1" },
+        client.answered("navigate")
+      )
+      const sent = yield* browser.nextSent
+      assert.deepStrictEqual(
+        { method: sent.method, params: sent.params, sessionId: sent.sessionId },
+        { method: "Page.navigate", params: { url: "https://a.test/", unknownField: [1] }, sessionId: "s1" }
+      )
+      yield* connection.forward({ method: "Browser.getVersion" }, client.answered("version"))
+      const unnamed = yield* browser.nextSent
+      assert.deepStrictEqual(unnamed.params, {})
+      assert.isUndefined(unnamed.sessionId)
+      yield* browser.reply({ id: unnamed.id, error: { code: -32602, message: "Invalid", data: "url" } })
+      yield* browser.reply({ id: sent.id, result: { frameId: "F" }, sessionId: "s1" })
+      yield* settled(connection)
+      assert.deepStrictEqual(client.seen, [
+        `version {"error":{"code":-32602,"message":"Invalid","data":"url"}}`,
+        `navigate {"result":{"frameId":"F"}}`
+      ])
+    }))
+
+  it.effect("gives its answers and the events observed in the order the browser sent them", () =>
+    Effect.gen(function*() {
+      const browser = yield* browserAnswering()
+      const connection = yield* Connection.make(browser.transport)
+      const client = recorded()
+      yield* connection.observeEvery((channel) => channel === "s1", client.handle, client.lost)
+      yield* connection.forward({ method: "Runtime.evaluate", cdpSessionId: "s1" }, client.answered("evaluate"))
+      const sent = yield* browser.nextSent
+      yield* browser.emit("Runtime.executionContextCreated", {}, "s1")
+      // Another channel's, which this observer does not take.
+      yield* browser.emit("Runtime.executionContextCreated", {}, "s2")
+      yield* browser.reply({ id: sent.id, result: {}, sessionId: "s1" })
+      yield* browser.emit("Runtime.consoleAPICalled", {}, "s1")
+      yield* settled(connection)
+      assert.deepStrictEqual(client.seen, [
+        "s1 Runtime.executionContextCreated",
+        `evaluate {"result":{}}`,
+        "s1 Runtime.consoleAPICalled"
+      ])
+    }))
+
+  it.effect("takes for the next event a channel its observer learned of from the one before", () =>
+    Effect.gen(function*() {
+      const browser = yield* browserAnswering()
+      const connection = yield* Connection.make(browser.transport)
+      const client = recorded()
+      const channels = new Set(["s1"])
+      yield* connection.observeEvery((channel) => channel !== undefined && channels.has(channel), (event) => {
+        client.handle(event)
+        if (event.method === "Target.attachedToTarget") channels.add("s2")
+      }, client.lost)
+      yield* attach(browser, "s1", "s2", targetInfo("F", "iframe"))
+      yield* browser.emit("Page.frameNavigated", {}, "s2")
+      yield* settled(connection)
+      assert.deepStrictEqual(client.seen, ["s1 Target.attachedToTarget", "s2 Page.frameNavigated"])
+    }))
+
+  it.effect("answers a command on a channel that has gone as the browser refuses one it no longer has", () =>
+    Effect.gen(function*() {
+      const browser = yield* browserAnswering()
+      const connection = yield* Connection.make(browser.transport)
+      const client = recorded()
+      yield* attach(browser, undefined, "s1", targetInfo("P", "page"))
+      yield* attach(browser, "s1", "s2", targetInfo("F", "iframe"))
+      yield* settled(connection)
+      yield* connection.forward({ method: "DOM.getDocument", cdpSessionId: "s2" }, client.answered("below"))
+      yield* browser.waitFor("DOM.getDocument")
+      // Its page detaches, and the frame's channel below it with it.
+      yield* browser.emit("Target.detachedFromTarget", { sessionId: "s1" })
+      yield* connection.forward({ method: "DOM.getDocument", cdpSessionId: "s3" }, client.answered("refused"))
+      const refused = yield* browser.waitFor("DOM.getDocument")
+      yield* browser.reply({
+        id: refused.id,
+        error: { code: -32001, message: "Session with given id not found." },
+        sessionId: "s3"
+      })
+      yield* settled(connection)
+      const gone = `{"error":{"code":-32001,"message":"Session with given id not found."}}`
+      assert.deepStrictEqual(client.seen, [`below ${gone}`, `refused ${gone}`])
+    }))
+
+  it.effect("refuses an answer too long to read as the browser refuses a command it cannot carry out", () =>
+    Effect.gen(function*() {
+      const browser = yield* browserAnswering()
+      const connection = yield* Connection.make(browser.transport, {
+        maxMessageBytes: Connection.MessageBytes.make(checkedFrom)
+      })
+      const client = recorded()
+      yield* connection.forward({ method: "DOM.getOuterHTML" }, client.answered("long"))
+      const sent = yield* browser.nextSent
+      yield* browser.reply({ id: sent.id, result: outerHTML(2 * checkedFrom) })
+      yield* settled(connection)
+      assert.lengthOf(client.seen, 1)
+      assert.match(client.seen[0] ?? "", /^long \{"error":\{"code":-32000,"message":"The answer is \d+ bytes long/)
+    }))
+
+  it.effect("fails once the connection has closed, and gives a command still waiting no answer", () =>
+    Effect.gen(function*() {
+      const browser = yield* browserAnswering()
+      const connection = yield* Connection.make(browser.transport)
+      const client = recorded()
+      yield* connection.observeEvery(() => true, client.handle, client.lost)
+      yield* connection.forward({ method: "Runtime.evaluate" }, client.answered("waiting"))
+      yield* browser.nextSent
+      yield* browser.close
+      yield* connection.closed
+      const refused = yield* Effect.flip(connection.forward({ method: "Runtime.evaluate" }, client.answered("late")))
+      assert.strictEqual(refused._tag, "CdpConnectionClosed")
+      assert.deepStrictEqual(client.seen, [])
+    }))
+
+  it.effect("lets go of an event too long to read on a channel a client observes, tells it, and goes on", () =>
+    Effect.gen(function*() {
+      const browser = yield* browserAnswering()
+      const connection = yield* Connection.make(browser.transport, {
+        maxMessageBytes: Connection.MessageBytes.make(checkedFrom)
+      })
+      const client = recorded()
+      yield* connection.observeEvery((channel) => channel === "s1", client.handle, client.lost)
+      yield* browser.emit("Runtime.consoleAPICalled", { text: "a".repeat(2 * checkedFrom) }, "s1")
+      yield* browser.emit("Runtime.executionContextCreated", {}, "s1")
+      yield* settled(connection)
+      assert.deepStrictEqual(client.seen, ["lost s1 Runtime.consoleAPICalled", "s1 Runtime.executionContextCreated"])
+    }))
+
+  it.effect("closes once an event too long to read comes on a channel no client observes, as it reads to its end", () =>
+    Effect.gen(function*() {
+      const browser = yield* browserAnswering()
+      const connection = yield* Connection.make(browser.transport, {
+        maxMessageBytes: Connection.MessageBytes.make(checkedFrom)
+      })
+      const client = recorded()
+      yield* connection.observeEvery((channel) => channel === "s1", client.handle, client.lost)
+      yield* browser.emit("Runtime.consoleAPICalled", { text: "a".repeat(2 * checkedFrom) }, "s2")
+      const closed = yield* Effect.flip(connection.ended())
+      assert.include(closed.reason, "Runtime.consoleAPICalled")
+      assert.deepStrictEqual(client.seen, [])
+    }))
+})

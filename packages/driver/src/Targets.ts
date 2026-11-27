@@ -23,7 +23,7 @@ import {
   defaultTimeout
 } from "./Connection.ts"
 import { CdpConnectionClosed, type CdpError } from "./Errors.ts"
-import type { Browser, Target as TargetDomain } from "./generated/protocol.ts"
+import type { Browser, Page as PageDomain, Target as TargetDomain } from "./generated/protocol.ts"
 
 /**
  * What the driver follows of a BrowserContext: its pages, pop-ups included,
@@ -47,14 +47,21 @@ export interface Target extends Channel {
   readonly targetId: TargetDomain.TargetID
   readonly cdpSessionId: CdpSessionId
   readonly type: TargetType
+  /** Its URL as the browser described it when it was attached, which its navigations may since have changed. */
+  readonly urlWhenAttached: string
   /**
    * The page, frame or worker that started it, absent for a page. A frame's
    * id is its target's, so a frame target's id names it in its parent's frame
    * tree.
    */
   readonly parentId?: TargetDomain.TargetID
-  /** The page that opened it, for a pop-up that can reach its opener. */
+  /**
+   * The page that opened it, for a pop-up, which the browser names whether
+   * or not the pop-up can reach it, `noopener` or not.
+   */
   readonly openerId?: TargetDomain.TargetID
+  /** The frame of that page that opened it, the page's own or one of its frames, which may be no target. */
+  readonly openerFrameId?: PageDomain.FrameId
 }
 
 /**
@@ -551,8 +558,10 @@ export const make = Effect.fn("Targets.make")(function*(connection: Connection) 
       targetId: targetInfo.targetId,
       cdpSessionId,
       type,
+      urlWhenAttached: targetInfo.url,
       ...(parent === undefined ? {} : { parentId: parent.target.targetId }),
       ...(targetInfo.openerId === undefined ? {} : { openerId: targetInfo.openerId }),
+      ...(targetInfo.openerFrameId === undefined ? {} : { openerFrameId: targetInfo.openerFrameId }),
       ...connection.attached(cdpSessionId)
     }
     const ready = Deferred.makeUnsafe<void>()

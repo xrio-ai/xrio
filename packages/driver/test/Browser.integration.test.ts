@@ -121,7 +121,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Browser", (it) => {
   )
 
   it.effect.skipIf(executablePath === undefined)(
-    "receives the request settings in its command line",
+    "receives the request settings in its command line, and is controlled through its pipe alone, with no port",
     () =>
       Effect.gen(function*() {
         const { connection } = yield* Browser.launch(options(executablePath ?? ""))
@@ -141,6 +141,10 @@ layer(NodeServices.layer, { excludeTestServices: true })("Browser", (it) => {
         const commandLine = (yield* readCommandLine).split(" ")
         for (const expected of Browser.requestSwitches(Browser.requestSettings)) {
           assert.strictEqual(commandLine.filter((value) => value === expected).length, 1, expected)
+        }
+        assert.strictEqual(commandLine.filter((value) => value === "--remote-debugging-pipe").length, 1)
+        for (const forbidden of ["--remote-debugging-port", "--remote-debugging-address"]) {
+          assert.isFalse(commandLine.some((value) => value.startsWith(forbidden)), forbidden)
         }
       })
   )
