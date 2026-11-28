@@ -8,6 +8,12 @@ import * as Server from "../src/Server.ts"
 /** The Engine's key in these tests. */
 export const key = "q7Vh0cX2mB9sLr4tYw1nE8aKp5zJ3uGdF6iOxCeT0HA"
 
+/**
+ * `of` with its last character changed to another of the 16 an Engine's key
+ * may end in, so that it is another key in the same form (`EngineKey`).
+ */
+export const otherKey = (of: string): string => `${of.slice(0, -1)}${of.endsWith("A") ? "E" : "A"}`
+
 /** A request to what the Engine serves. */
 export interface Sent {
   readonly path: string

@@ -12,6 +12,7 @@ import { Duration, Effect, FileSystem, Schedule, Schema } from "effect"
 import { dirname, join, sep } from "node:path"
 import * as KeyFile from "../src/KeyFile.ts"
 import { answerTo, connection, connectRequest, exchange } from "./RawHttp.ts"
+import { otherKey } from "./RestClient.ts"
 import { places, serve } from "./ServeProcess.ts"
 
 // The browser to test, usually a build of Xrio Browser: the Engine starts it as it starts.
@@ -86,9 +87,6 @@ const exportedSpans = (received: ReadonlyArray<Export>): ReadonlyArray<typeof Ex
 
 // OTLP's number for a span a server made for a request it took.
 const serverKind = 2
-
-/** `key` with its last character changed, so that it is another key of the same form. */
-const otherKey = (key: string) => `${key.slice(0, -1)}${key.endsWith("A") ? "B" : "A"}`
 
 describe.skipIf(executablePath === undefined)("xrio serve", () => {
   it.live("listens on 127.0.0.1, answers its health with the key alone, keeps the key out of its logs, and stops on SIGTERM", () =>

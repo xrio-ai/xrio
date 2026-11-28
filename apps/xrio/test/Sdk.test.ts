@@ -40,7 +40,7 @@ import * as EngineServer from "../src/Server.ts"
 import * as Settings from "../src/Settings.ts"
 import { idleEngine } from "./IdleEngine.ts"
 import { withoutShellProxies, withProxyEnv } from "./Proxies.ts"
-import { key, listenerPort, listening } from "./RestClient.ts"
+import { key, listenerPort, listening, otherKey } from "./RestClient.ts"
 
 /** The URL of the listener this test runs (`listening`). */
 const listenerUrl = Effect.map(listenerPort, (port) => `http://127.0.0.1:${port}`)
@@ -77,7 +77,7 @@ const stateDirectoryWith = (text: string) =>
   })
 
 /** A key of the Engine's form that the Engine this test runs does not take. */
-const otherKey = `${key.slice(0, -1)}${key.endsWith("A") ? "E" : "A"}`
+const wrongKey = otherKey(key)
 
 /** A Batch's page that failed, as a stand-in of an Engine's events gives it. */
 const failedPage = {
@@ -221,9 +221,9 @@ describe("The SDK's clients", () => {
         assert.isNotEmpty(rejected.requestId)
 
         // Without the Engine's key, every request is refused for that first.
-        const unauthorized = yield* Effect.flip((yield* effectClient({ url, key: otherKey })).health)
+        const unauthorized = yield* Effect.flip((yield* effectClient({ url, key: wrongKey })).health)
         assert.strictEqual(unauthorized._tag, "Unauthorized")
-        const rejectedKey = yield* rejection(async () => (await createClient({ url, key: otherKey })).fetch(forbidden))
+        const rejectedKey = yield* rejection(async () => (await createClient({ url, key: wrongKey })).fetch(forbidden))
         assert.deepStrictEqual(
           rejectedKey instanceof XrioApiError ? [rejectedKey.type, rejectedKey.status] : [],
           ["unauthorized", 401]
@@ -370,10 +370,11 @@ describe("The SDK's clients", () => {
       }))
   })
 
-  it.effect("refuse options they cannot use: a URL that is not an Engine's, and a key no header carries", () =>
+  it.effect("refuse options they cannot use: a URL that is not an Engine's, and a key not in the form of an Engine's key", () =>
     Effect.gen(function*() {
       const url = `http://127.0.0.1:${unusedPort}`
       const secret = "a-key-that-the-test-gave"
+      const outsideTheForm = "the key is not in the form of an Engine's key, which is"
       for (
         const [options, reason] of [
           [{ url: "not a URL", key }, "the URL is not one"],
@@ -382,9 +383,11 @@ describe("The SDK's clients", () => {
           [{ url: `${url}/?token=1`, key }, "a query"],
           [{ url: `${url}/?`, key }, "a query"],
           [{ url: `${url}/#`, key }, "a fragment"],
-          [{ url, key: `${secret}\nX-Injected: 1` }, "the key is not a bearer token"],
-          [{ url, key: `${secret} other` }, "the key is not a bearer token"],
-          [{ url, key: "" }, "the key is not a bearer token"]
+          [{ url, key: `${secret}\nX-Injected: 1` }, outsideTheForm],
+          [{ url, key: `${secret} other` }, outsideTheForm],
+          [{ url, key: "" }, outsideTheForm],
+          // 43 characters, whose last no 32 bytes' encoding ends in, which a header carries and the Engine refuses.
+          [{ url, key: "a".repeat(43) }, outsideTheForm]
         ] as const
       ) {
         const refused = yield* Effect.flip(effectClient(options))
@@ -811,17 +814,11 @@ describe("The SDK's clients", () => {
       }
     }))
 
-  it.prop("take every key the Engine's form takes", [KeyFile.Key], ([text]) => {
-    assert.isTrue(Schema.is(SdkKeyFile.Key)(text), text)
-  })
-
-  it("read a key file within the Engine's bound, and take one key the Engine refuses, until they take its form", () => {
+  it("bound a key file and hold its key to the contract's one form, as the Engine does", () => {
     // The SDK keeps its own copy of the key file's bound, which is the Engine's and copyleft, held to the Engine's;
-    // and its own form of a key, wider than the Engine's until it takes the contract's (the property above): it
-    // also takes 43 characters whose last one no 32 bytes' encoding ends in, which the Engine refuses.
+    // its form of a key is the contract's, as the Engine's is, so a key one refuses the other refuses.
     assert.strictEqual(SdkKeyFile.maxKeyFileBytes, KeyFile.maxKeyFileBytes)
-    // The known difference, which the SDK's own change to the form changes this case for.
-    assert.isTrue(Schema.is(SdkKeyFile.Key)("a".repeat(43)))
-    assert.isFalse(Schema.is(KeyFile.Key)("a".repeat(43)))
+    assert.strictEqual(SdkKeyFile.Key, KeyFile.Key)
+    assert.isFalse(Schema.is(SdkKeyFile.Key)("a".repeat(43)))
   })
 })

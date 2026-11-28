@@ -98,8 +98,9 @@ export class UnknownError extends Schema.TaggedError<UnknownError>()("UnknownErr
 
 /**
  * The options a client was made with cannot be used: a URL that is not an
- * Engine's, a key no HTTP header can carry, or a state directory the Engine
- * would not take or that cannot be found. Its message never holds the key.
+ * Engine's, a key not in the form of an Engine's key (`EngineKey`), or a
+ * state directory the Engine would not take or that cannot be found. Its
+ * message never holds the key.
  */
 export class InvalidOptions extends Schema.TaggedError<InvalidOptions>()("InvalidOptions", {
   /** What in the options cannot be used, and why. */

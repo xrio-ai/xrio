@@ -9,6 +9,7 @@
  *
  * @module
  */
+import { EngineKey, engineKeyForm } from "@xrio/contract"
 import { Config, Effect, Option, Redacted, Result, Schema } from "effect"
 import { constants } from "node:fs"
 import { open } from "node:fs/promises"
@@ -19,8 +20,8 @@ import { InvalidOptions, KeyUnavailable } from "./ClientError.ts"
 /** The key file's name in the state directory, as the Engine writes it. */
 export const fileName = "engine.key"
 
-/** A key as the Engine writes one: 32 random bytes, in base64url without padding. */
-export const Key = Schema.String.check(Schema.isPattern(/^[A-Za-z0-9_-]{43}$/))
+/** A key as the key file holds it: an Engine's key, in the contract's one form (`EngineKey`). */
+export const Key = EngineKey
 
 const isKey = Schema.is(Key)
 
@@ -215,7 +216,9 @@ export const read = Effect.fn("KeyFile.read")(function*(stateDirectory: string |
       }),
     (handle) => Effect.promise(() => handle.close())
   )
-  if (!isKey(text)) return yield* unavailable("it holds no key")
+  if (!isKey(text)) {
+    return yield* unavailable(`it holds no key in the form of an Engine's key, which is ${engineKeyForm}`)
+  }
   return Redacted.make(text)
 })
 

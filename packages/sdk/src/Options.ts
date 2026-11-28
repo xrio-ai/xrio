@@ -5,6 +5,7 @@
  *
  * @module
  */
+import { EngineKey, engineKeyForm } from "@xrio/contract"
 import { Effect, Redacted, Schema } from "effect"
 import { InvalidOptions, KeyUnavailable } from "./ClientError.ts"
 
@@ -14,14 +15,15 @@ export interface Options {
   readonly url: string | URL
   /**
    * The key sent with every request, as `Authorization: Bearer <key>`, such
-   * as a server's API key: a bearer token, as RFC 6750 writes one. When it
-   * is not given, the client reads the key in the key file of
-   * `stateDirectory`, which a local Engine writes as it starts, for a URL on
-   * this machine's loopback alone, and only when no proxy variable that the
-   * runtime's `fetch` may use, `HTTP_PROXY`, `HTTPS_PROXY` or `ALL_PROXY` in
-   * either case, could carry the request: every `NO_PROXY` and `no_proxy`
-   * that is set must name the host or `*`. So a local Engine's key is never
-   * sent off the machine.
+   * as a server's API key: an Engine's key, in the contract's one form for
+   * every key an Engine takes (`EngineKey`). A key outside it fails with
+   * `InvalidOptions` before anything is sent. When it is not given, the
+   * client reads the key in the key file of `stateDirectory`, which a local
+   * Engine writes as it starts, for a URL on this machine's loopback alone,
+   * and only when no proxy variable that the runtime's `fetch` may use,
+   * `HTTP_PROXY`, `HTTPS_PROXY` or `ALL_PROXY` in either case, could carry
+   * the request: every `NO_PROXY` and `no_proxy` that is set must name the
+   * host or `*`. So a local Engine's key is never sent off the machine.
    */
   readonly key?: string | Redacted.Redacted
   /**
@@ -37,10 +39,7 @@ export interface Options {
   readonly stateDirectory?: string
 }
 
-/** A bearer token as RFC 6750 writes one: what an `Authorization` header can carry as a key. */
-const BearerToken = Schema.String.check(Schema.isPattern(/^[A-Za-z0-9._~+/-]+=*$/))
-
-const isBearerToken = Schema.is(BearerToken)
+const isEngineKey = Schema.is(EngineKey)
 
 /** Whether `host`, as a URL's `hostname` gives it, is this machine's loopback: `localhost`, 127.0.0.0/8 or `::1`. */
 const isLoopback = (host: string): boolean =>
@@ -71,20 +70,20 @@ const engineUrl = (url: string | URL) => {
 }
 
 /**
- * The key a client sends: the one given, which must be a bearer token, or
- * else the one in the key file, which is a local Engine's, and so is sent
- * only to a URL on this machine's loopback, and only when no proxy may carry
- * requests there (`proxyFor`): a key file's key never leaves the machine
- * unless a program gives it as `key`. The key file's module, and
+ * The key a client sends: the one given, which must be in the form of an
+ * Engine's key, or else the one in the key file, which is a local Engine's,
+ * and so is sent only to a URL on this machine's loopback, and only when no
+ * proxy may carry requests there (`proxyFor`): a key file's key never leaves
+ * the machine unless a program gives it as `key`. The key file's module, and
  * the Node modules it reads with, are loaded only then, so that a client
  * given its key loads nothing of Node's.
  */
 const keyOf = Effect.fn("Options.keyOf")(function*(options: Options, host: string) {
   if (options.key !== undefined) {
     const key = Redacted.isRedacted(options.key) ? options.key : Redacted.make(options.key)
-    if (!isBearerToken(Redacted.value(key))) {
+    if (!isEngineKey(Redacted.value(key))) {
       return yield* new InvalidOptions({
-        reason: "the key is not a bearer token: it is empty, or holds a character such as a space or a line break"
+        reason: `the key is not in the form of an Engine's key, which is ${engineKeyForm}`
       })
     }
     return key

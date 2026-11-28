@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 import { assert, describe, it } from "@effect/vitest"
+import { engineKeyForm } from "@xrio/contract"
 import { ConfigProvider, Effect, Redacted, Result } from "effect"
 import { execFileSync } from "node:child_process"
 import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises"
@@ -244,13 +245,14 @@ describe("KeyFile.read", () => {
 
   it.effect("refuses a file that holds no key, or more than a key file holds, without saying what it holds", () =>
     Effect.gen(function*() {
-      for (const text of ["", "not a key", `${key}x`, `${key}\n${key}`, `${key}${" ".repeat(1_024)}`]) {
+      // 43 characters whose last no 32 bytes' encoding ends in, outside the contract's form, among them.
+      for (const text of ["", "not a key", "a".repeat(43), `${key}x`, `${key}\n${key}`, `${key}${" ".repeat(1_024)}`]) {
         const stateDirectory = yield* directory
         yield* Effect.promise(() => writeFile(join(stateDirectory, "engine.key"), text, { mode: 0o600 }))
         const read = yield* readIn(stateDirectory)
         assert.instanceOf(read, KeyUnavailable, JSON.stringify(text.slice(0, 50)))
         if (!(read instanceof KeyUnavailable)) continue
-        assert.strictEqual(read.reason, "it holds no key")
+        assert.strictEqual(read.reason, `it holds no key in the form of an Engine's key, which is ${engineKeyForm}`)
         assert.strictEqual(read.path, join(stateDirectory, "engine.key"))
         if (text !== "") assert.notInclude(read.message, text.trim())
       }

@@ -7,6 +7,7 @@ import { OpenApi } from "effect/http-api"
 import { declaredErrors } from "../src/Calls.ts"
 import { EngineUnreachable, UnexpectedResponse } from "../src/ClientError.ts"
 import * as XrioClient from "../src/XrioClient.ts"
+import { key } from "./StandIn.ts"
 
 const spec = OpenApi.fromApi(RestApi)
 
@@ -48,7 +49,7 @@ const answering = (body: () => ReadableStream<Uint8Array>): typeof globalThis.fe
 describe("A call's answer", () => {
   it.effect("is EngineUnreachable when its body's read fails without a system error code, and not for a whole body", () =>
     Effect.gen(function*() {
-      const client = yield* XrioClient.make({ url: "http://127.0.0.1:1", key: "k" }).pipe(
+      const client = yield* XrioClient.make({ url: "http://127.0.0.1:1", key }).pipe(
         Effect.provide(FetchHttpClient.layer)
       )
       const failing = answering(() =>
@@ -80,7 +81,7 @@ const refusing = (requestId?: string): typeof globalThis.fetch => async () =>
 describe("The Effect client's failure", () => {
   it.effect("carries the id the Engine gave the request, as its answer gave it, beside the contract's error", () =>
     Effect.gen(function*() {
-      const client = yield* XrioClient.make({ url: "http://127.0.0.1:1", key: "k" }).pipe(
+      const client = yield* XrioClient.make({ url: "http://127.0.0.1:1", key }).pipe(
         Effect.provide(FetchHttpClient.layer)
       )
       const identified = yield* Effect.flip(
@@ -100,7 +101,7 @@ describe("The Effect client's failure", () => {
 
   it.effect("holds no id for a request refused before it was sent, which had no answer", () =>
     Effect.gen(function*() {
-      const client = yield* XrioClient.make({ url: "http://127.0.0.1:1", key: "k" }).pipe(
+      const client = yield* XrioClient.make({ url: "http://127.0.0.1:1", key }).pipe(
         Effect.provide(FetchHttpClient.layer)
       )
       const unsent = yield* Effect.flip(client.batch.get("."))

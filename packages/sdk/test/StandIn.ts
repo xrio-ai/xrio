@@ -12,8 +12,8 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { createClient } from "../src/index.ts"
 import * as XrioClient from "../src/XrioClient.ts"
 
-/** A key of the form the Engine writes. */
-export const key = "q7Vh0cX2mB9sLr4tYw1nE8aKp5zJ3uGdF6iOxCeT0Hb"
+/** A key in the contract's one form of an Engine's key (`EngineKey`). */
+export const key = "q7Vh0cX2mB9sLr4tYw1nE8aKp5zJ3uGdF6iOxCeT0Hc"
 
 /**
  * A stand-in of an Engine on 127.0.0.1, closed with the scope, that answers
