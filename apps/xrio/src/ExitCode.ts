@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import type { ErrorType } from "@xrio/contract"
+import { ErrorType } from "@xrio/contract"
 import { Runtime, Schema } from "effect"
 
 /**
@@ -20,6 +20,15 @@ export const exitCodes: { readonly [Type in ErrorType]: number } = {
   action_failed: 12
 }
 
+const isErrorType = Schema.is(ErrorType)
+
+/**
+ * The code for an error of the wire type `type`, as a client reads one: its
+ * own code, or an internal failure's for a type this `xrio` does not know,
+ * from a newer Engine.
+ */
+export const exitCodeOf = (type: string): number => isErrorType(type) ? exitCodes[type] : exitCodes.internal
+
 /** The command line could not be read: the same code as an invalid request. */
 export const usageError = 2
 
@@ -35,7 +44,12 @@ export const usageError = 2
  */
 export const notUpdated = 1
 
-/** The Engine could not start: its settings, its state directory, the browser, the location database or the Proxy Source. */
+/**
+ * The Engine could not be had: in `xrio`'s own process, it could not start,
+ * for its settings, its state directory, the browser, the location database
+ * or the Proxy Source; a running Engine could not be reached, or did not
+ * answer.
+ */
 export const engineUnavailable = 3
 
 /**

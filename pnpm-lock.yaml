@@ -163,6 +163,9 @@ importers:
       '@xrio/engine':
         specifier: workspace:*
         version: link:../../packages/engine
+      '@xrio/sdk':
+        specifier: workspace:*
+        version: link:../../packages/sdk
       effect:
         specifier: 'catalog:'
         version: 4.1.4
@@ -179,9 +182,6 @@ importers:
       '@xrio/content':
         specifier: workspace:*
         version: link:../../packages/content
-      '@xrio/sdk':
-        specifier: workspace:*
-        version: link:../../packages/sdk
       ajv:
         specifier: 'catalog:'
         version: 8.20.0

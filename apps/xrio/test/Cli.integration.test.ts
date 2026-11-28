@@ -354,7 +354,7 @@ describe.skipIf(executablePath === undefined || locationDatabase === undefined)(
       assert.strictEqual(yield* fileSystem.readFileString(file), "earlier")
     }).pipe(Effect.provide(NodeServices.layer)))
 
-  it.effect("exits as for an internal failure when it cannot write the Screenshot, and says where", () =>
+  it.effect("exits as for an internal failure, with the Fetch's meta, when it cannot write the Screenshot or say none was", () =>
     Effect.gen(function*() {
       const { origin } = yield* site
       const fileSystem = yield* FileSystem.FileSystem

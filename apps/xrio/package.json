@@ -13,6 +13,7 @@
     "@xrio/contract": "workspace:*",
     "@xrio/driver": "workspace:*",
     "@xrio/engine": "workspace:*",
+    "@xrio/sdk": "workspace:*",
     "effect": "catalog:",
     "yaml": "catalog:"
   },
@@ -20,7 +21,6 @@
     "@effect/vitest": "catalog:",
     "@types/node": "catalog:",
     "@xrio/content": "workspace:*",
-    "@xrio/sdk": "workspace:*",
     "ajv": "catalog:",
     "vitest": "catalog:"
   }

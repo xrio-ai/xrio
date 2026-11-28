@@ -2,6 +2,7 @@
 // Imported by path: the package index also loads its Redis module, which needs
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
+import { XrioClient } from "@xrio/sdk/effect"
 import {
   type Cause,
   Clock,
@@ -17,9 +18,11 @@ import {
   Stdio,
   Terminal
 } from "effect"
+import { FetchHttpClient } from "effect/http"
 import { format } from "node:util"
 import { runWith, StdoutIsTerminal } from "../src/Cli.ts"
 import { Place, type Whereabouts } from "../src/ConfigFile.ts"
+import { EngineConnection, EngineNotReached } from "../src/EngineConnection.ts"
 
 /** What `xrio` wrote, and the code it would have exited with. */
 interface Ran {
@@ -57,6 +60,12 @@ interface XrioOptions {
   readonly failingStdout?: boolean
   /** Whether writing to standard error fails, as when it is closed. */
   readonly failingStderr?: boolean
+  /**
+   * The Engine `xrio fetch` sends its requests to, by its URL and the key
+   * the client sends; without it, `xrio fetch` runs the Engine in its own
+   * process.
+   */
+  readonly engine?: { readonly url: string; readonly key: string }
 }
 
 /** A terminal no one types at: its input ends at once, so the wizard stops at its first prompt. */
@@ -68,6 +77,16 @@ export const quietTerminal = Terminal.make({
   readLine: Effect.die("no line is read"),
   display: () => Effect.void
 })
+
+/** A connection to the Engine at `url`, whose client sends `key`, as a test gives `xrio` one. */
+const connectionTo = ({ key, url }: { readonly url: string; readonly key: string }) =>
+  EngineConnection.of({
+    connect: () =>
+      XrioClient.make({ url, key }).pipe(
+        Effect.provide(FetchHttpClient.layer),
+        Effect.mapError((error) => new EngineNotReached({ reason: error.message }))
+      )
+  })
 
 /** A standard stream that cannot be written to, as on a full disk. */
 const failing = (method: "stdout" | "stderr") => () =>
@@ -141,6 +160,9 @@ export const xrio = (args: ReadonlyArray<string>, options: XrioOptions = {}) =>
         Effect.provideService(Console.Console, console),
         Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromEnv({ env })),
         options.place === undefined ? (effect) => effect : Effect.provideService(Place, options.place),
+        options.engine === undefined
+          ? (effect) => effect
+          : Effect.provideService(EngineConnection, connectionTo(options.engine)),
         Effect.provideService(Clock.Clock, Clock.Clock.defaultValue())
       )
     )

@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import {
-  type ErrorBody,
   errorInfo,
   type FetchData,
-  FetchResponse,
-  FetchUrlsResponse,
   type Format,
   Internal,
   toErrorBody,
@@ -13,8 +10,9 @@ import {
 } from "@xrio/contract"
 import { CallerText } from "@xrio/driver"
 import { TelemetryExport } from "@xrio/engine"
+import { ReadFetchResponse, ReadFetchUrlsResponse } from "@xrio/sdk/effect"
 import { Context, Effect, FileSystem, Logger, Schema, Stdio, Stream } from "effect"
-import { Exit, exitCodes } from "./ExitCode.ts"
+import { Exit, exitCodeOf, exitCodes } from "./ExitCode.ts"
 
 /** The schemes a URL parser reads with an authority whatever slashes follow their colon, even none. */
 const specialSchemes = new Set(["ftp", "http", "https", "ws", "wss"])
@@ -314,7 +312,7 @@ const cleanedOwnText = Effect.fnUntraced(
  * Fetch of several URLs, which is the result the caller asked for, not
  * `xrio`'s message of its own.
  */
-const cleanedBody = Effect.fnUntraced(function*(body: ErrorBody) {
+const cleanedBody = Effect.fnUntraced(function*(body: WrittenErrorBody) {
   const { details } = body.error
   const scriptError = details?.["scriptError"]
   const message = yield* cleanedOwnText(body.error.message)
@@ -374,8 +372,15 @@ export const writeListening = Effect.fn("Output.writeListening")(function*(url: 
   yield* writeLine("stdout", url)
 })
 
+/**
+ * What `xrio` writes of a page's content: each Format's field, as a page's
+ * content holds it, whether the Engine ran in `xrio`'s own process or
+ * answered through its REST API.
+ */
+export type Content = Pick<FetchData, "markdown" | "text" | "html" | "rawHtml" | "links" | "metadata">
+
 /** A page's content in one Format, as text for a terminal or a pipe. */
-const plain = (data: FetchData, format: Format): string => {
+const plain = (data: Content, format: Format): string => {
   switch (format) {
     case "links":
       return (data.links ?? []).join("\n")
@@ -390,18 +395,21 @@ const plain = (data: FetchData, format: Format): string => {
  * Writes a page's content in its one Format to standard output, as it is
  * (links one per line): a fetched page's, or a refused one's.
  */
-export const writeContent = Effect.fn("Output.writeContent")(function*(data: FetchData, format: Format) {
+export const writeContent = Effect.fn("Output.writeContent")(function*(data: Content, format: Format) {
   yield* writeLine("stdout", plain(data, format))
 })
 
 /**
  * Writes a fetched page to standard output: the envelope as JSON, or the
- * content of its one Format as it is (`writeContent`).
+ * content of its one Format as it is (`writeContent`). The envelope is read
+ * as a client reads the Engine's answer (`ReadFetchResponse`), which every
+ * result of the contract is, so that a value a newer Engine gives, such as a
+ * Verdict this `xrio` does not know, is written as the Engine gave it.
  */
 export const writeFetched = Effect.fn("Output.writeFetched")(
-  function*(response: FetchResponse, format: Format, json: boolean) {
+  function*(response: ReadFetchResponse, format: Format, json: boolean) {
     if (json) {
-      const encoded = yield* Schema.encodeEffect(FetchResponse)(response).pipe(Effect.orDie)
+      const encoded = yield* Schema.encodeEffect(ReadFetchResponse)(response).pipe(Effect.orDie)
       return yield* writeLine("stdout", jsonText(JSON.stringify(encoded)))
     }
     return yield* writeContent(response.data, format)
@@ -417,15 +425,15 @@ const noPages = `"pages":[]`
  * each page, the rest of the envelope, and a line break. Joined, they are
  * the text `jsonText` gives of the whole. The envelope is written with no
  * pages and cut where they go, so that every field the contract gives it is
- * written as the encoder writes it; a string in it cannot hold `"pages":[]`,
- * whose quotes JSON escapes there.
+ * written as the encoder writes it. The first `"pages":[]` in it is
+ * `data`'s, since `data` is the envelope's first field and `pages` its first.
  *
  * No part is longer than one page's JSON. A page's Formats are held to
- * `maxFormatsLength` and its Screenshot to `maxScreenshotLength`, so one
- * page fits in a string even with every character escaped; ten pages
- * together may not.
+ * `maxFormatsLength`, its Screenshot to `maxScreenshotLength` and its
+ * scripts' values to `maxScriptBytes`, so one page fits in a string even
+ * with every character escaped; ten pages together may not.
  */
-function* pagesJsonParts(encoded: typeof FetchUrlsResponse.Encoded): Iterable<string> {
+function* pagesJsonParts(encoded: typeof ReadFetchUrlsResponse.Encoded): Iterable<string> {
   const envelope = jsonText(JSON.stringify({ ...encoded, data: { ...encoded.data, pages: [] } }))
   const cut = envelope.indexOf(noPages) + noPages.length - 1
   yield envelope.slice(0, cut)
@@ -439,15 +447,20 @@ function* pagesJsonParts(encoded: typeof FetchUrlsResponse.Encoded): Iterable<st
 /**
  * Writes the pages of a Fetch of several URLs to standard output as JSON,
  * `{ "data": { "pages": [...] }, "meta": { "requestId": ... } }`, each page
- * with its result or its error, a page at a time (`pagesJsonParts`). When a page
- * failed, it then ends with the code of the first page that failed, in the
- * order of the URLs, so that a script can tell that not every page came.
+ * with its result or its error, read as `writeFetched` reads a result, a
+ * page at a time (`pagesJsonParts`). When a page did not succeed, it then
+ * ends with the code of the first such page, in the order of the URLs, so
+ * that a script can tell that not every page came: its error's
+ * (`exitCodeOf`), or an internal failure's for a page of a status this
+ * `xrio` does not know, from a newer Engine.
  */
-export const writePages = Effect.fn("Output.writePages")(function*(response: FetchUrlsResponse) {
-  const encoded = yield* Schema.encodeEffect(FetchUrlsResponse)(response).pipe(Effect.orDie)
+export const writePages = Effect.fn("Output.writePages")(function*(response: ReadFetchUrlsResponse) {
+  const encoded = yield* Schema.encodeEffect(ReadFetchUrlsResponse)(response).pipe(Effect.orDie)
   yield* writeParts("stdout", pagesJsonParts(encoded))
-  const failed = response.data.pages.find((page) => page.status === "failed")
-  return failed === undefined ? undefined : yield* new Exit({ code: exitCodes[failed.error.type] })
+  const missed = response.data.pages.find((page) => page.status !== "succeeded")
+  return missed === undefined
+    ? undefined
+    : yield* new Exit({ code: "error" in missed ? exitCodeOf(missed.error.type) : exitCodes.internal })
 })
 
 /** Writes `text` as a line to standard output, as `writeLine` does. */
@@ -587,27 +600,53 @@ const printableMessage = (message: string, keepLines: boolean) =>
 export const failWith = Effect.fn("Output.failWith")(
   function*(
     error: XrioError,
-    requestId: string,
+    requestId: string | undefined,
     json: boolean,
     code: number = exitCodes[errorInfo[error._tag].type],
     keepLines: boolean = false
   ) {
+    // What a script threw, or why its code cannot be read, on the lines after, as `--json` gives it in `details`.
+    const scriptError = error._tag === "ActionFailed" || error._tag === "InvalidRequest"
+      ? error.scriptError
+      : undefined
+    return yield* failWithBody(toErrorBody(error, requestId), json, code, keepLines, scriptError)
+  }
+)
+
+/**
+ * An error's body as `xrio` writes it: the contract's, or one a client
+ * read from a newer Engine, whose type this `xrio` may not know.
+ */
+export interface WrittenErrorBody {
+  readonly error: {
+    readonly type: string
+    readonly message: string
+    readonly retryable: boolean
+    readonly requestId?: string
+    readonly details?: Readonly<Record<string, unknown>>
+  }
+  readonly meta?: unknown
+}
+
+/**
+ * Writes an error's `body` and ends with `code`, as `failWith` does, with a
+ * script's error, when there is one, on the lines after the error's line on
+ * standard error. A page can write what a script throws, so its control
+ * characters are shown rather than sent to the terminal, where they could
+ * move the cursor over the line above, or hide it.
+ */
+export const failWithBody = Effect.fn("Output.failWithBody")(
+  function*(body: WrittenErrorBody, json: boolean, code: number, keepLines: boolean = false, scriptError?: string) {
     if (json) {
-      yield* writeLine("stdout", jsonText(JSON.stringify(yield* cleanedBody(toErrorBody(error, requestId)))))
+      yield* writeLine("stdout", jsonText(JSON.stringify(yield* cleanedBody(body))))
     } else {
-      const { retryable, type } = errorInfo[error._tag]
+      const { message, retryable, type } = body.error
       yield* writeLine(
         "stderr",
-        `xrio: ${type}: ${yield* cleanedOwnText(error.message, (text) => printableMessage(text, keepLines))}${
+        `xrio: ${printableLine(type)}: ${yield* cleanedOwnText(message, (text) => printableMessage(text, keepLines))}${
           retryable ? " (trying again may work)" : ""
         }`
       )
-      // What a script threw, or why its code cannot be read, on the lines after, as `--json` gives it in
-      // `details`. A page can write what a script throws, so its control characters are shown rather than sent
-      // to the terminal, where they could move the cursor over the line above, or hide it.
-      const scriptError = error._tag === "ActionFailed" || error._tag === "InvalidRequest"
-        ? error.scriptError
-        : undefined
       if (scriptError !== undefined) yield* writeLine("stderr", yield* cleanedOwnText(scriptError, printable))
     }
     return yield* new Exit({ code })
@@ -615,7 +654,8 @@ export const failWith = Effect.fn("Output.failWith")(
 )
 
 /**
- * Writes why the Engine could not start, and ends with `code`: with `--json`
+ * Writes why the Engine could not be had, as it could not start, or a running
+ * one could not be reached or did not answer, and ends with `code`: with `--json`
  * as an internal error's body, whose message has `output` after it;
  * otherwise as `xrio`'s on standard error, on one line
  * (`printableMessage`), and then `output`, what another program wrote, such
@@ -626,7 +666,13 @@ export const failWith = Effect.fn("Output.failWith")(
  * line it cut.
  */
 export const failToStart = Effect.fn("Output.failToStart")(
-  function*(message: string, requestId: string, json: boolean, code: number, output: ReadonlyArray<string> = []) {
+  function*(
+    message: string,
+    requestId: string | undefined,
+    json: boolean,
+    code: number,
+    output: ReadonlyArray<string> = []
+  ) {
     if (json) {
       return yield* failWith(new Internal({ message: [message, ...output].join("\n") }), requestId, true, code)
     }
@@ -671,7 +717,7 @@ export const screenshotNotWritten = (path: string, error: { readonly message: st
  * `writeLine` says.
  */
 export const writeScreenshotOf = Effect.fn("Output.writeScreenshotOf")(
-  function*(path: string, data: FetchData, whyNone: string) {
+  function*(path: string, data: { readonly screenshot?: { readonly data: string } }, whyNone: string) {
     if (data.screenshot === undefined) return yield* sayNoScreenshot(path, whyNone)
     const fileSystem = yield* FileSystem.FileSystem
     return yield* fileSystem.writeFile(path, Buffer.from(data.screenshot.data, "base64")).pipe(

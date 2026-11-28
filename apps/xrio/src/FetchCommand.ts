@@ -2,37 +2,39 @@
 import {
   decodeFetchRequest,
   decodeFetchUrlsRequest,
-  failureMetaOf,
-  type FetchRequest,
+  FetchRequest,
   FetchUrlsRequest,
   Format,
   Internal,
   InvalidRequest,
   maxScreenshotSize,
-  Mode,
-  PersonaOs,
   ScreenshotArea,
-  type WaitCondition,
+  toErrorBody,
   XrioError
 } from "@xrio/contract"
-import { CallerText } from "@xrio/driver"
 import { Engine, Fetcher, Guard, SessionPool } from "@xrio/engine"
+import { type ReadErrorBody, ReadFetchResponse, type UnknownError, type XrioClient } from "@xrio/sdk/effect"
 import { Effect, Option, Schema } from "effect"
 import { Argument, Command, Flag } from "effect/cli"
 import { randomUUID } from "node:crypto"
 import { configFlag } from "./ConfigFile.ts"
-import { engineUnavailable } from "./ExitCode.ts"
+import { EngineConnection } from "./EngineConnection.ts"
+import { engineUnavailable, exitCodeOf, exitCodes } from "./ExitCode.ts"
 import {
+  type Content,
   failToStart,
   failWith,
+  failWithBody,
   sayNoScreenshot,
   screenshotNotWritten,
   warn,
   writeContent,
   writeFetched,
   writePages,
-  writeScreenshotOf
+  writeScreenshotOf,
+  type WrittenErrorBody
 } from "./Output.ts"
+import { pageFlags, pageOptionsOf } from "./PageOptions.ts"
 import {
   allowEntryProblem,
   describeSource,
@@ -53,55 +55,7 @@ const fetchFlags = {
     Argument.atLeast(1),
     Argument.withDescription("The pages to fetch, http or https URLs, up to 10; several are written only as JSON")
   ),
-  format: Flag.Literals("format", Format.literals).pipe(
-    Flag.withAlias("f"),
-    Flag.atLeast(0),
-    Flag.withDescription("What to write: markdown by default; with --json, may be repeated")
-  ),
-  fullPage: Flag.Boolean("full-page").pipe(
-    Flag.withDefault(false),
-    Flag.withDescription("Markdown and text of the whole page, not only its main content")
-  ),
-  country: Flag.String("country").pipe(
-    Flag.map((country) => country.toUpperCase()),
-    Flag.optional,
-    Flag.withDescription("Where the Exit IP should be, such as US; needs a Proxy Source that can choose")
-  ),
-  os: Flag.Literals("os", PersonaOs.literals).pipe(
-    Flag.optional,
-    Flag.withDescription(
-      "The operating system the Session presents: by default Windows on Linux in Xrio Browser, and otherwise this machine's own"
-    )
-  ),
-  referer: Flag.String("referer").pipe(
-    Flag.optional,
-    Flag.withDescription(
-      "The page the fetch arrives from, such as a search's results, as a link on it opened in a new tab; needs Xrio Browser. By default, in Xrio Browser, Google's results"
-    )
-  ),
-  noReferer: Flag.Boolean("no-referer").pipe(
-    Flag.withDefault(false),
-    Flag.withDescription("Arrive from no page, with no referer, in any browser")
-  ),
-  timeout: Flag.Int("timeout").pipe(
-    Flag.withSchema(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 300 }))),
-    Flag.withDefault(60),
-    Flag.withDescription(
-      "How many seconds the fetch may take once the browser runs, from 1 to 300; 60 by default"
-    )
-  ),
-  mode: Flag.Literals("mode", Mode.literals).pipe(
-    Flag.withDefault("auto"),
-    Flag.withDescription(
-      "How to fetch: http for the page as the server sent it, without running it; headless to load it; headed to load it in a browser with windows, which on Linux open out of sight on Xvfb; auto, the default, to load it in headless and move on to headed, on Linux with Xvfb, when headless falls short"
-    )
-  ),
-  httpInAuto: Flag.Boolean("http-in-auto").pipe(
-    Flag.withDefault(false),
-    Flag.withDescription(
-      "With auto, also read the page in http where the Site's Playbook expects it to succeed, and probe http on a share of the Site's requests: faster and lighter where it works, but an http page can be judged ok and not be the page a browser shows, so auto leaves it out by default"
-    )
-  ),
+  ...pageFlags,
   screenshot: Flag.String("screenshot").pipe(
     Flag.optional,
     Flag.withDescription(
@@ -116,45 +70,6 @@ const fetchFlags = {
       } by ${maxScreenshotSize.height.toLocaleString("en-US")} of the image's pixels`
     )
   ),
-  blockedPage: Flag.Boolean("blocked-page").pipe(
-    Flag.withDefault(false),
-    Flag.withDescription(
-      "Also write a page the site refused, as a fetched page's content is written, and its Screenshot with --screenshot, before saying it was blocked; with --json, the error carries the page"
-    )
-  ),
-  waitForSelector: Flag.String("wait-for-selector").pipe(
-    Flag.optional,
-    Flag.withDescription("Read the page once an element this CSS selector matches is in it")
-  ),
-  waitForVisible: Flag.String("wait-for-visible").pipe(
-    Flag.optional,
-    Flag.withDescription("Read the page once the first element this CSS selector matches is visible")
-  ),
-  waitForText: Flag.String("wait-for-text").pipe(
-    Flag.optional,
-    Flag.withDescription("Read the page once its text holds this, as written")
-  ),
-  waitForNetworkQuiet: Flag.Boolean("wait-for-network-quiet").pipe(
-    Flag.withDefault(false),
-    Flag.withDescription("Read the page once none of its own requests has been in flight for half a second")
-  ),
-  waitMs: Flag.Int("wait-ms").pipe(
-    Flag.withSchema(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 300_000 }))),
-    Flag.optional,
-    Flag.withDescription("Read the page this many milliseconds after its default wait, from 1 to 300000")
-  ),
-  action: Flag.String("action").pipe(
-    Flag.atLeast(0),
-    Flag.withDescription(
-      "An action to run on the page before it is read, as JSON, such as {\"type\":\"click\",\"selector\":\"#more\"}: click, type, scroll, wait, or script, whose code runs in the page apart from the page's own scripts, as in {\"type\":\"script\",\"code\":\"return document.title\"}, and whose value --json writes in data.scripts, or, for a refused page asked for with --blocked-page, in the error's details.page.scripts, which is absent when that page could not be read, or not in its time; may be repeated, and the actions run in order"
-    )
-  ),
-  noHumanize: Flag.Boolean("no-humanize").pipe(
-    Flag.withDefault(false),
-    Flag.withDescription(
-      "Send the actions' input, and answer the page's dialogs, at once rather than at a person's pace, which takes about 1.7 s a click and 0.2 s a character typed"
-    )
-  ),
   json: Flag.Boolean("json").pipe(
     Flag.withDefault(false),
     Flag.withDescription("Write the response as JSON, with how it was obtained, or the error as JSON")
@@ -164,28 +79,6 @@ const fetchFlags = {
 }
 
 type FetchInput = Command.Command.Config.Infer<typeof fetchFlags>
-
-/**
- * The wait conditions the command line names, as the request takes them,
- * each flag at most one; the request takes one at most.
- */
-const waitConditions = (
-  input: Pick<
-    FetchInput,
-    "waitForSelector" | "waitForVisible" | "waitForText" | "waitForNetworkQuiet" | "waitMs"
-  >
-): ReadonlyArray<typeof WaitCondition.Encoded> => [
-  ...Option.toArray(Option.map(input.waitForSelector, (selector) => ({ type: "selector" as const, selector }))),
-  ...Option.toArray(
-    Option.map(input.waitForVisible, (selector) => ({ type: "selector" as const, selector, visible: true }))
-  ),
-  ...Option.toArray(Option.map(input.waitForText, (text) => ({ type: "text" as const, text }))),
-  ...(input.waitForNetworkQuiet ? [{ type: "networkQuiet" as const }] : []),
-  ...Option.toArray(Option.map(input.waitMs, (ms) => ({ type: "time" as const, ms })))
-]
-
-/** An action as the command line gives it: JSON, which the request then decodes. */
-const ActionJson = Schema.fromJsonString(Schema.Unknown)
 
 const isXrioError = Schema.is(XrioError)
 
@@ -267,20 +160,28 @@ export const startProblem = (
   }
 }
 
-const run = Effect.fn("xrio.fetch")(function*(input: FetchInput, reads: Reads, requestId: string) {
-  const settings = valuesOf(reads)
+/** What a command line asks `xrio fetch` for: its request, as the Engine reads it, and how the answer is written. */
+interface Asked {
+  readonly request: FetchRequest | FetchUrlsRequest
+  /** The one Format written without `--json`, the request's first. */
+  readonly format: Format
+  /** The file the Screenshot is written to, when the command line asks for one. */
+  readonly screenshotFile: string | undefined
+}
+
+/**
+ * The request the command line asks for, refused, with the code of an
+ * invalid request, where the command line alone shows it cannot be sent:
+ * flags that contradict each other, an action that is no JSON, a request
+ * every interface would refuse, or an answer that is written only as JSON
+ * without `--json`, or what every page shares and no page could be fetched
+ * with (`Fetcher.checkPageOptions`), whichever Engine would run it. A
+ * refusal names `requestId`.
+ */
+const ask = Effect.fn("xrio.fetch.ask")(function*(input: FetchInput, requestId: string) {
   const refuse = (error: XrioError) => failWith(error, requestId, input.json)
   // The request's own refusal, whose lines name its fields and quote none of its values, keeps them.
   const refuseRequest = (error: XrioError) => failWith(error, requestId, input.json, undefined, true)
-  if (Option.isNone(settings.browser)) {
-    return yield* refuse(
-      new InvalidRequest({ message: nameTheBrowser })
-    )
-  }
-  const browser = settings.browser.value
-  if (input.noReferer && Option.isSome(input.referer)) {
-    return yield* refuse(new InvalidRequest({ message: "Give --referer or --no-referer, not both" }))
-  }
   if (Option.isSome(input.screenshotArea) && Option.isNone(input.screenshot)) {
     return yield* refuse(new InvalidRequest({ message: "--screenshot-area needs --screenshot <file>" }))
   }
@@ -289,36 +190,9 @@ const run = Effect.fn("xrio.fetch")(function*(input: FetchInput, reads: Reads, r
     return yield* refuse(new InvalidRequest({ message: "--screenshot writes one page's Screenshot: give one URL" }))
   }
   const screenshotFile = Option.getOrUndefined(input.screenshot)
-  const [waitFor, ...moreWaits] = waitConditions(input)
-  if (moreWaits.length > 0) {
-    return yield* refuse(
-      new InvalidRequest({ message: "Give one wait condition at most: one --wait-for-* or --wait-ms" })
-    )
-  }
-  const actions = yield* Effect.forEach(input.action, (action) =>
-    Schema.decodeUnknownEffect(ActionJson)(action).pipe(
-      // The text, as given, can name a URL, which a message must not hold with its query or user info.
-      Effect.catch(() =>
-        refuse(new InvalidRequest({ message: `--action ${CallerText.withoutPlainTextSecrets(action)} is not JSON` }))
-      )
-    ))
   // What every page takes, whether one URL is given or several.
   const pageOptions = {
-    ...(input.format.length === 0 ? {} : { formats: input.format }),
-    mode: input.mode,
-    httpInAuto: input.httpInAuto,
-    fullPage: input.fullPage,
-    timeoutMs: input.timeout * 1000,
-    blockedPage: input.blockedPage,
-    ...(waitFor === undefined ? {} : { waitFor }),
-    ...(actions.length === 0 ? {} : { actions }),
-    humanize: !input.noHumanize,
-    ...Option.match(input.country, { onNone: () => ({}), onSome: (country) => ({ country }) }),
-    ...Option.match(input.os, { onNone: () => ({}), onSome: (os) => ({ persona: { os } }) }),
-    ...Option.match(input.referer, {
-      onNone: () => input.noReferer ? { referer: null } : {},
-      onSome: (referer) => ({ referer })
-    }),
+    ...yield* pageOptionsOf(input, refuse),
     ...(screenshotFile === undefined
       ? {}
       : { screenshot: Option.match(input.screenshotArea, { onNone: () => ({}), onSome: (area) => ({ area }) }) })
@@ -329,60 +203,63 @@ const run = Effect.fn("xrio.fetch")(function*(input: FetchInput, reads: Reads, r
   const request: FetchRequest | FetchUrlsRequest = input.urls.length === 1
     ? yield* decodeFetchRequest({ url: input.urls[0], ...pageOptions }).pipe(Effect.catch(refuseRequest))
     : yield* decodeFetchUrlsRequest({ urls: input.urls, ...pageOptions }).pipe(Effect.catch(refuseRequest))
-  const [format, ...moreFormats] = request.formats
-  if (request instanceof FetchUrlsRequest && !input.json) {
+  const asked: Asked = { request, format: request.formats[0], screenshotFile }
+  if (asked.request instanceof FetchUrlsRequest && !input.json) {
     return yield* refuse(new InvalidRequest({ message: "Several URLs are written only as JSON: add --json" }))
   }
-  if (moreFormats.length > 0 && !input.json) {
+  if (asked.request.formats.length > 1 && !input.json) {
     return yield* refuse(new InvalidRequest({ message: "Several Formats are written only as JSON: add --json" }))
   }
-  const source = proxySourceOf(settings)
+  // After the refusals of an answer written only as JSON, which came first on `main` too.
+  yield* Fetcher.checkPageOptions(request).pipe(Effect.catch(refuse))
+  return asked
+})
 
-  // What can be refused without the browser is refused before it starts:
-  // for several URLs, what their pages share, since a URL the Guard refuses
-  // fails its own page alone.
-  const guard = yield* Guard.make({ allow: settings.allow }).pipe(
-    Effect.catch((error) => refuse(new InvalidRequest({ message: allowProblem(error.entry, reads) })))
-  )
-  yield* (request instanceof FetchUrlsRequest
-    ? Fetcher.checkPageOptions(request)
-    : Fetcher.checkRequest(request, guard))
-    .pipe(Effect.catch(refuse))
-  yield* SessionPool.routeFor(Option.getOrUndefined(source), "check", request.country).pipe(
-    Effect.catchTags({
-      CountryUnavailable: (error) => refuse(Fetcher.countryRefused(error)),
-      InvalidProxySource: (error) =>
-        failToStart(startProblem(error, reads), requestId, input.json, engineUnavailable, startOutput(error))
-    })
-  )
-  yield* SessionPool.checkOs(request.persona?.os).pipe(
-    Effect.catchTag("OsUnavailable", (error) => refuse(Fetcher.osRefused(error)))
-  )
-  // Built once, so that the check reads the environment the browser starts with.
-  const options = yield* engineOptionsFor(settings, browser)
-  yield* SessionPool.checkHeaded(request.mode === "headed", options.browser.environment).pipe(
-    Effect.catchTag("HeadedUnavailable", (error) => refuse(Fetcher.headedRefused(error)))
-  )
+const encodeFetchRequest = (request: FetchRequest) => Effect.orDie(Schema.encodeEffect(FetchRequest)(request))
+const encodeFetchUrlsRequest = (request: FetchUrlsRequest) =>
+  Effect.orDie(Schema.encodeEffect(FetchUrlsRequest)(request))
 
-  // Written while the Engine still runs: stopping the browser takes a moment.
-  return yield* Effect.gen(function*() {
-    const fetcher = yield* Fetcher.Fetcher
-    if (request instanceof FetchUrlsRequest) {
-      // What every page shares, refused once more as the Engine's REST API refuses it, now that the Engine knows
-      // what its browser can do: the checks above ran before it started.
-      yield* fetcher.refuseShared(request)
-      return yield* writePages(yield* fetcher.fetchUrls(request, { requestId }))
-    }
-    const response = yield* fetcher.fetch(request, { requestId })
-    // The page was fetched, but not all of what was asked for is written, or told: an internal failure, which
-    // reports how the Fetch ran and what it cost, as an error the Fetch itself ended with does, unless the result
-    // came from the cache, whose Fetch began no attempt. That covers a Screenshot that cannot be written to its
-    // file, and a line saying none was written that standard error cannot take, after which `--json` still writes
-    // the error body, with that `meta`, to standard output.
+const encodeReadMeta = Schema.encodeSync(ReadFetchResponse.fields.meta)
+
+/**
+ * How the Fetch that gave `response` ran and what it cost, as an error
+ * `xrio` gives after it reports it, with the fields the contract's
+ * `FailureMeta` names, as JSON gives them: the Mode and Session of its last
+ * attempt, the attempts, the whole Fetch's time and its cost. None for a
+ * result from the cache, whose Fetch began no attempt, since the attempts
+ * and the cost in its `meta` are those of the load it came from. Taken as
+ * the client read them, so that a value this `xrio` does not know, as a
+ * newer Engine's Mode, loses none of the cost: the error is written as a
+ * body (`failWithBody`), which holds the `meta` as given. Its type is the
+ * open one a client reads an error's `meta` with (`ReadErrorBody`), so that
+ * a field `FailureMeta` gains is one this must give too.
+ */
+const failureMetaFor = (
+  response: ReadFetchResponse
+): NonNullable<(typeof ReadErrorBody.Encoded)["meta"]> | undefined => {
+  const meta = encodeReadMeta(response.meta)
+  if (meta.cached) return undefined
+  const { attempts, cost, mode, session, timingsMs } = meta
+  return { mode, session, attempts, timingsMs: { total: timingsMs.total }, cost }
+}
+
+/**
+ * Writes the answer to a Fetch of one URL: its Screenshot to its file, when
+ * one is asked for, and then the result (`writeFetched`). A Screenshot that
+ * cannot be written, or a line saying none was written that standard error
+ * cannot take, ends `xrio` as an internal failure: the page was fetched, but
+ * not all of what was asked for is written, or told. That error reports how
+ * the Fetch ran and what it cost, as an error the Fetch itself ended with
+ * does (`failureMetaFor`), and `--json` writes it to standard output.
+ */
+const writeAnswer = Effect.fn("xrio.fetch.writeAnswer")(
+  function*(response: ReadFetchResponse, asked: Asked, json: boolean, requestId: string | undefined) {
+    const { screenshotFile } = asked
     if (screenshotFile !== undefined) {
       const failed = (message: string) => {
-        const meta = failureMetaOf(response.meta)
-        return refuse(new Internal({ message, ...(meta === undefined ? {} : { meta }) }))
+        const meta = failureMetaFor(response)
+        const { error } = toErrorBody(new Internal({ message }), requestId)
+        return failWithBody({ error, ...(meta === undefined ? {} : { meta }) }, json, exitCodes.internal)
       }
       yield* writeScreenshotOf(screenshotFile, response.data, "the response showed no page").pipe(
         Effect.catchTags({
@@ -391,45 +268,214 @@ const run = Effect.fn("xrio.fetch")(function*(input: FetchInput, reads: Reads, r
         })
       )
     }
-    return yield* writeFetched(response, format, input.json)
-  }).pipe(
-    Effect.provide(Engine.layer(options)),
-    Effect.catch((error) => {
-      if (error._tag === "Exit") return Effect.fail(error)
-      // A refused page, asked for, is written before the error is told: its
-      // Screenshot to its file, and its content as a fetched page's, unless
-      // the error, written as JSON, carries it. What is told of the Screenshot
-      // is beside the block, which says what the site did: a Screenshot that
-      // cannot be written is told, and a line of it that cannot be written to
-      // standard error is let go, so that the block is still written. With
-      // `--json` that is the error body on standard output; without it, the
-      // block is a line on standard error too, and `xrio` exits as an internal
-      // failure when it cannot write that one either.
-      if (error._tag === "Blocked" && input.blockedPage) {
-        const { page } = error
-        return Effect.gen(function*() {
-          if (screenshotFile !== undefined) {
-            yield* (page === undefined
-              ? sayNoScreenshot(
-                screenshotFile,
-                "the refused page could not be read into its Formats, in time or at all"
-              )
-              : writeScreenshotOf(
-                screenshotFile,
-                page,
-                "none was drawn of the refused page: its response showed no page, or the browser did not draw it in time"
-              ).pipe(
-                Effect.catchTag("PlatformError", (unwritten) => warn(screenshotNotWritten(screenshotFile, unwritten)))
-              )).pipe(Effect.catchTag("Exit", () => Effect.void))
-          }
-          if (page !== undefined && !input.json) yield* writeContent(page, format)
-          return yield* refuse(error)
-        })
+    return yield* writeFetched(response, asked.format, json)
+  }
+)
+
+/**
+ * Writes a page the site refused, `page`, asked for with `--blocked-page`,
+ * before the block is told: its Screenshot to its file, and its content as
+ * a fetched page's, unless the error, written as JSON, carries it. What is
+ * told of the Screenshot is beside the block, which says what the site did:
+ * a Screenshot that cannot be written is told, and a line of it that cannot
+ * be written to standard error is let go, so that the block is still
+ * written.
+ */
+const writeRefusedPage = Effect.fn("xrio.fetch.writeRefusedPage")(
+  function*(
+    page: (Content & { readonly screenshot?: { readonly data: string } }) | undefined,
+    asked: Asked,
+    json: boolean
+  ) {
+    const { screenshotFile } = asked
+    if (screenshotFile !== undefined) {
+      yield* (page === undefined
+        ? sayNoScreenshot(screenshotFile, "the refused page could not be read into its Formats, in time or at all")
+        : writeScreenshotOf(
+          screenshotFile,
+          page,
+          "none was drawn of the refused page: its response showed no page, or the browser did not draw it in time"
+        ).pipe(
+          Effect.catchTag("PlatformError", (unwritten) => warn(screenshotNotWritten(screenshotFile, unwritten)))
+        )).pipe(Effect.catchTag("Exit", () => Effect.void))
+    }
+    if (page !== undefined && !json) yield* writeContent(page, asked.format)
+  }
+)
+
+/**
+ * Writes `error`, an error the Fetch ended with, as either path does: a
+ * Block asked for with `--blocked-page` after its page (`writeRefusedPage`),
+ * and every error as its error body with `--json`, or a line on standard
+ * error, under `requestId`; without `--json`, `xrio` exits as an internal
+ * failure when it cannot write that line either.
+ */
+const writeFailed = Effect.fn("xrio.fetch.writeFailed")(
+  function*(error: XrioError, asked: Asked, input: FetchInput, requestId: string | undefined) {
+    if (error._tag === "Blocked" && input.blockedPage) yield* writeRefusedPage(error.page, asked, input.json)
+    return yield* failWith(error, requestId, input.json)
+  }
+)
+
+const decodeReadPage = Schema.decodeUnknownOption(ReadFetchResponse.fields.data)
+
+/**
+ * Writes `error`, an error of a newer Engine's that this `xrio` does not
+ * know, as the Engine gave it, and ends with its type's code or an internal
+ * failure's (`exitCodeOf`), with a script's error, when its details hold
+ * one, on the lines after its line, as for an error it knows. A Block among
+ * them, as one holding a Verdict this `xrio` does not know, asked for with
+ * `--blocked-page`, is written after its page as its details give it, which
+ * the client reads openly.
+ */
+const writeUnknown = Effect.fn("xrio.fetch.writeUnknown")(
+  function*(error: UnknownError, asked: Asked, input: FetchInput) {
+    if (error.type === "blocked" && input.blockedPage) {
+      const page = Option.getOrUndefined(decodeReadPage(error.details?.["page"]))
+      yield* writeRefusedPage(page, asked, input.json)
+    }
+    // What a script threw, or why its code cannot be read, on the lines after, as for an error this `xrio` knows.
+    const scriptError = error.details?.["scriptError"]
+    return yield* failWithBody(
+      unknownErrorBody(error),
+      input.json,
+      exitCodeOf(error.type),
+      false,
+      typeof scriptError === "string" ? scriptError : undefined
+    )
+  }
+)
+
+/**
+ * Runs the Engine in `xrio`'s own process, with the settings `reads`, for
+ * the one request `asked`, and writes its answer, as `xrio fetch` does.
+ * What can be refused without the browser is refused before it starts.
+ */
+const inProcess = Effect.fn("xrio.fetch.inProcess")(
+  function*(input: FetchInput, reads: Reads, requestId: string, asked: Asked) {
+    const settings = valuesOf(reads)
+    const refuse = (error: XrioError) => failWith(error, requestId, input.json)
+    if (Option.isNone(settings.browser)) {
+      return yield* refuse(new InvalidRequest({ message: nameTheBrowser }))
+    }
+    const browser = settings.browser.value
+    const { request } = asked
+    const source = proxySourceOf(settings)
+
+    // What can be refused without the browser is refused before it starts:
+    // for one URL, the request, the Guard's refusal of its URL among it; for
+    // several, what their pages share, which `ask` and the checks below
+    // refuse, since a URL the Guard refuses fails its own page alone.
+    const guard = yield* Guard.make({ allow: settings.allow }).pipe(
+      Effect.catch((error) => refuse(new InvalidRequest({ message: allowProblem(error.entry, reads) })))
+    )
+    if (!(request instanceof FetchUrlsRequest)) yield* Fetcher.checkRequest(request, guard).pipe(Effect.catch(refuse))
+    yield* SessionPool.routeFor(Option.getOrUndefined(source), "check", request.country).pipe(
+      Effect.catchTags({
+        CountryUnavailable: (error) => refuse(Fetcher.countryRefused(error)),
+        InvalidProxySource: (error) =>
+          failToStart(startProblem(error, reads), requestId, input.json, engineUnavailable, startOutput(error))
+      })
+    )
+    yield* SessionPool.checkOs(request.persona?.os).pipe(
+      Effect.catchTag("OsUnavailable", (error) => refuse(Fetcher.osRefused(error)))
+    )
+    // Built once, so that the check reads the environment the browser starts with.
+    const options = yield* engineOptionsFor(settings, browser)
+    yield* SessionPool.checkHeaded(request.mode === "headed", options.browser.environment).pipe(
+      Effect.catchTag("HeadedUnavailable", (error) => refuse(Fetcher.headedRefused(error)))
+    )
+
+    // Written while the Engine still runs: stopping the browser takes a moment.
+    return yield* Effect.gen(function*() {
+      const fetcher = yield* Fetcher.Fetcher
+      if (request instanceof FetchUrlsRequest) {
+        // What every page shares, refused once more as the Engine's REST API refuses it, now that the Engine knows
+        // what its browser can do: the checks above ran before it started.
+        yield* fetcher.refuseShared(request)
+        return yield* writePages(yield* fetcher.fetchUrls(request, { requestId }))
       }
-      if (isXrioError(error)) return refuse(error)
-      return failToStart(startProblem(error, reads), requestId, input.json, engineUnavailable, startOutput(error))
-    })
+      return yield* writeAnswer(yield* fetcher.fetch(request, { requestId }), asked, input.json, requestId)
+    }).pipe(
+      Effect.provide(Engine.layer(options)),
+      Effect.catch((error) => {
+        if (error._tag === "Exit") return Effect.fail(error)
+        if (isXrioError(error)) return writeFailed(error, asked, input, requestId)
+        return failToStart(startProblem(error, reads), requestId, input.json, engineUnavailable, startOutput(error))
+      })
+    )
+  }
+)
+
+/** The body of an error a client read from a newer Engine, which this `xrio` does not know, as the Engine gave it. */
+const unknownErrorBody = (error: UnknownError): WrittenErrorBody => ({
+  error: {
+    type: error.type,
+    message: error.message,
+    retryable: error.retryable,
+    ...(error.requestId === undefined ? {} : { requestId: error.requestId }),
+    ...(error.details === undefined ? {} : { details: error.details })
+  },
+  ...(error.meta === undefined ? {} : { meta: error.meta })
+})
+
+/**
+ * Sends the request `asked` to a running Engine through its REST API, with
+ * `client`, and writes the answer as `inProcess` writes its own Engine's
+ * (`writeFailed`). The Engine's error ends `xrio` with its code, written
+ * under the id the Engine gave the request, as its own log lines name it;
+ * one this `xrio` does not know, from a newer Engine, is written as the
+ * Engine gave it (`writeUnknown`). An Engine that does not answer ends
+ * `xrio` with `engineUnavailable`, and an answer the contract does not
+ * describe as an internal failure, each under `requestId`, the id of what
+ * `xrio` gives itself; one it gives after a result came, under the result's.
+ */
+const throughEngine = Effect.fn("xrio.fetch.throughEngine")(
+  function*(client: XrioClient.XrioClient["Service"], asked: Asked, input: FetchInput, requestId: string) {
+    return yield* Effect.gen(function*() {
+      // Sent as JSON, its defaults filled in: the contract's own, which the Engine would apply.
+      const { request } = asked
+      if (request instanceof FetchUrlsRequest) {
+        return yield* writePages(yield* client.fetchUrls(yield* encodeFetchUrlsRequest(request)))
+      }
+      const response = yield* client.fetch(yield* encodeFetchRequest(request))
+      return yield* writeAnswer(response, asked, input.json, response.meta.requestId)
+    }).pipe(
+      Effect.catch((error) => {
+        switch (error._tag) {
+          case "Exit":
+            return Effect.fail(error)
+          case "UnknownError":
+            return writeUnknown(error, asked, input)
+          case "EngineUnreachable":
+            return failToStart(error.message, requestId, input.json, engineUnavailable)
+          case "UnexpectedResponse":
+            return failWith(new Internal({ message: error.message }), requestId, input.json)
+          default:
+            return writeFailed(error, asked, input, error.requestId)
+        }
+      })
+    )
+  }
+)
+
+/**
+ * Asks for the request the command line gives, refusing it under
+ * `requestId`, the id of what `xrio` itself refuses, and runs it in `xrio`'s
+ * own process (`inProcess`), as `xrio fetch` does; or, where the caller
+ * provides an `EngineConnection`, as tests do and the command will once it
+ * finds the running Engine itself, sends it to that Engine through its REST
+ * API (`throughEngine`), ending with `engineUnavailable` when it cannot be
+ * reached.
+ */
+const run = Effect.fn("xrio.fetch")(function*(input: FetchInput, reads: Reads, requestId: string) {
+  const asked = yield* ask(input, requestId)
+  const connection = yield* Effect.serviceOption(EngineConnection)
+  if (Option.isNone(connection)) return yield* inProcess(input, reads, requestId, asked)
+  const client = yield* connection.value.connect(reads).pipe(
+    Effect.catchTag("EngineNotReached", (error) => failToStart(error.reason, requestId, input.json, engineUnavailable))
   )
+  return yield* throughEngine(client, asked, input, requestId)
 })
 
 /**

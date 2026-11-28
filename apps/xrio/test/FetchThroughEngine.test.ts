@@ -1,0 +1,429 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Imported by path: the package index also loads its Redis module, which needs
+// the `redis` client we leave out (see pnpm-workspace.yaml).
+import * as NodeServices from "@effect/platform-node/NodeServices"
+import { assert, describe, it, layer } from "@effect/vitest"
+import {
+  ActionFailed,
+  Blocked,
+  ErrorBody,
+  errorInfo,
+  ExtractionFailed,
+  FetchResponse,
+  ForbiddenTarget,
+  Internal,
+  InvalidRequest,
+  makeEngineKey,
+  NavigationFailed,
+  NotFound,
+  RateLimited,
+  Timeout,
+  toErrorBody,
+  Unauthorized,
+  type XrioError
+} from "@xrio/contract"
+import { exportedAt, isolated, makeCollector } from "@xrio/engine/test/Collector"
+import { listen, unusedPort } from "@xrio/engine/test/Servers"
+import { ReadErrorBody } from "@xrio/sdk/effect"
+import { Effect, FileSystem, Layer, Redacted, Schema } from "effect"
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http"
+import { engineUnavailable, exitCodes } from "../src/ExitCode.ts"
+import { idleEngine } from "./IdleEngine.ts"
+import { withoutShellProxies } from "./Proxies.ts"
+import { key, listenerPort, listening } from "./RestClient.ts"
+import { xrio } from "./Xrio.ts"
+
+// The client is given its key, but a proxy of the shell's could still carry its requests elsewhere.
+withoutShellProxies()
+
+/**
+ * A stand-in of an Engine on 127.0.0.1, closed with the scope, that answers
+ * every request with `answer`, given the request and its body: for answers
+ * an Engine without a browser cannot give, such as a fetched page, or that
+ * no Engine of this version gives, such as an error of a newer one. Gives
+ * its URL and the requests it took, each its method, path and body as JSON.
+ */
+const standIn = (answer: (request: IncomingMessage, response: ServerResponse) => void) =>
+  Effect.gen(function*() {
+    const taken: Array<{ readonly method: string; readonly path: string; readonly body: unknown }> = []
+    const server = createServer((request, response) => {
+      let body = ""
+      request.on("data", (chunk: Buffer) => {
+        body += chunk.toString("utf8")
+      })
+      request.on("end", () => {
+        taken.push({
+          method: request.method ?? "",
+          path: request.url ?? "",
+          body: body === "" ? null : JSON.parse(body)
+        })
+        answer(request, response)
+      })
+    })
+    const port = yield* listen(server, new Set())
+    return { url: `http://127.0.0.1:${port}`, taken }
+  })
+
+/** Answers with `status` and `body` as JSON. */
+const answering = (status: number, body: unknown) => (_request: IncomingMessage, response: ServerResponse) => {
+  response.writeHead(status, { "content-type": "application/json" })
+  response.end(JSON.stringify(body))
+}
+
+/** A page an Engine fetched, as its REST API answers it. */
+const fetched = Schema.encodeSync(FetchResponse)(
+  Schema.decodeUnknownSync(FetchResponse)({
+    data: { url: "https://a.test/", markdown: "# Rivers\n\nThe river runs to the sea.", text: "Rivers" },
+    meta: {
+      requestId: "the Engine's request",
+      status: 200,
+      verdict: "ok",
+      mode: "headless",
+      session: { id: "s1", os: "linux", exitCountry: "US" },
+      cached: false,
+      attempts: 1,
+      timingsMs: { total: 10 },
+      cost: { bytes: 100, browserMs: 40, llmTokens: 0, price: 0 }
+    }
+  })
+)
+
+describe("xrio fetch through an Engine's REST API", () => {
+  layer(listening.pipe(Layer.provideMerge(idleEngine)), { excludeTestServices: true })("of an Engine", (it) => {
+    it.effect("exits with the code of the Engine's refusal, and writes it as the Engine gave it with --json", () =>
+      Effect.gen(function*() {
+        const engine = { url: `http://127.0.0.1:${yield* listenerPort}`, key }
+        // A private address, which the Engine's Guard refuses before any attempt.
+        const refused = yield* xrio(["fetch", "http://10.0.0.1/"], { engine })
+        assert.strictEqual(refused.code, exitCodes.forbidden_target, refused.stderr)
+        assert.strictEqual(refused.stdout, "")
+        assert.match(refused.stderr, /^xrio: forbidden_target: /)
+        const json = yield* xrio(["fetch", "http://10.0.0.1/", "--json"], { engine })
+        assert.strictEqual(json.code, exitCodes.forbidden_target)
+        const body = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(ErrorBody))(json.stdout.trim())
+        assert.strictEqual(body.error.type, "forbidden_target")
+        // Refused before any attempt began: nothing ran, so nothing is reported of it. Its id is the Engine's.
+        assert.notProperty(body, "meta")
+        assert.isString(body.error.requestId)
+        // A country with no proxy to choose it is the Engine's to refuse, as an invalid request.
+        const country = yield* xrio(["fetch", "https://a.test/", "--country", "US"], { engine })
+        assert.strictEqual(country.code, exitCodes.invalid_request, country.stderr)
+        assert.match(country.stderr, /^xrio: invalid_request: /)
+      }))
+
+    it.effect("writes the pages of several URLs as the Engine gave them, and exits with the first failed page's code", () =>
+      Effect.gen(function*() {
+        const engine = { url: `http://127.0.0.1:${yield* listenerPort}`, key }
+        const ran = yield* xrio(["fetch", "http://10.0.0.1/", "http://10.0.0.2/", "--json"], { engine })
+        assert.strictEqual(ran.code, exitCodes.forbidden_target, ran.stderr)
+        const { data, meta } = JSON.parse(ran.stdout)
+        assert.deepStrictEqual(
+          data.pages.map((page: { url: string; status: string }) => [page.url, page.status]),
+          [["http://10.0.0.1/", "failed"], ["http://10.0.0.2/", "failed"]]
+        )
+        assert.isString(meta.requestId)
+      }))
+
+    it.effect("exits as unauthorized with a key the Engine does not take", () =>
+      Effect.gen(function*() {
+        // Another key in the Engine's form, which the client sends, and the Engine refuses as not its own.
+        const otherKey = Redacted.value(makeEngineKey())
+        const ran = yield* xrio(["fetch", "https://a.test/"], {
+          engine: { url: `http://127.0.0.1:${yield* listenerPort}`, key: otherKey }
+        })
+        assert.strictEqual(ran.code, exitCodes.unauthorized, ran.stderr)
+        assert.match(ran.stderr, /^xrio: unauthorized: /)
+        assert.notInclude(ran.stderr, otherKey)
+      }))
+
+    it.effect("refuses what the command line alone shows is wrong before sending anything", () =>
+      Effect.gen(function*() {
+        const engine = { url: `http://127.0.0.1:${yield* listenerPort}`, key }
+        const ran = yield* xrio(["fetch", "https://a.test/", "-f", "text", "-f", "html"], { engine })
+        assert.strictEqual(ran.code, exitCodes.invalid_request)
+        assert.include(ran.stderr, "Several Formats are written only as JSON")
+      }))
+  })
+
+  it.effect("exits with engineUnavailable when nothing answers at the Engine's URL", () =>
+    Effect.gen(function*() {
+      const url = `http://127.0.0.1:${unusedPort}`
+      const ran = yield* xrio(["fetch", "https://a.test/"], { engine: { url, key } })
+      assert.strictEqual(ran.code, engineUnavailable, ran.stderr)
+      assert.match(ran.stderr, /^xrio: The Engine at http:\/\/127\.0\.0\.1:\d+\/v1\/fetch did not answer: /)
+      const json = yield* xrio(["fetch", "https://a.test/", "--json"], { engine: { url, key } })
+      assert.strictEqual(json.code, engineUnavailable)
+      const body = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(ErrorBody))(json.stdout.trim())
+      assert.strictEqual(body.error.type, "internal")
+      // Under the id `xrio` gives what it reports itself, as for every error of its own.
+      assert.isString(body.error.requestId)
+    }))
+
+  it.effect("refuses what every page shares and no page could be fetched with before the Engine is asked", () =>
+    Effect.gen(function*() {
+      // Nothing answers at the URL, so a refusal with code 2 came before any request.
+      const url = `http://127.0.0.1:${unusedPort}`
+      const http = yield* xrio(["fetch", "https://a.test/", "--mode", "http", "--wait-ms", "1"], {
+        engine: { url, key }
+      })
+      assert.strictEqual(http.code, exitCodes.invalid_request, http.stderr)
+      assert.include(http.stderr, "A wait condition needs a Mode that renders the page")
+    }))
+
+  it.effect("exits with engineUnavailable when the Engine cannot be reached with the key it is given", () =>
+    Effect.gen(function*() {
+      const engine = yield* standIn(answering(200, fetched))
+      // A key outside the Engine key's form, which the client refuses before it sends anything.
+      const ran = yield* xrio(["fetch", "https://a.test/"], { engine: { url: engine.url, key: "not a key" } })
+      assert.strictEqual(ran.code, engineUnavailable, ran.stderr)
+      assert.match(ran.stderr, /^xrio: The client's options cannot be used: the key is not in the form/)
+      const json = yield* xrio(["fetch", "https://a.test/", "--json"], {
+        engine: { url: engine.url, key: "not a key" }
+      })
+      assert.strictEqual(json.code, engineUnavailable)
+      const body = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(ErrorBody))(json.stdout.trim())
+      assert.deepStrictEqual([body.error.type, typeof body.error.requestId], ["internal", "string"])
+      assert.deepStrictEqual(engine.taken, [])
+    }))
+
+  it.effect("writes the pages of a newer Engine, and exits as an internal failure for one of a status or an error it does not know", () =>
+    Effect.gen(function*() {
+      const succeeded = { url: "https://a.test/", status: "succeeded", data: fetched.data, meta: fetched.meta }
+      for (
+        const [page, name] of [
+          [{ url: "https://b.test/", status: "deferred", meta: { requestId: "page b" } }, "a status"],
+          [
+            {
+              url: "https://b.test/",
+              status: "failed",
+              error: { type: "quota_exceeded", message: "No quota left", retryable: true, requestId: "page b" }
+            },
+            "an error"
+          ]
+        ] as const
+      ) {
+        const engine = yield* standIn(answering(200, { data: { pages: [succeeded, page] }, meta: { requestId: "r" } }))
+        const ran = yield* xrio(["fetch", "https://a.test/", "https://b.test/", "--json"], {
+          engine: { url: engine.url, key }
+        })
+        assert.strictEqual(ran.code, exitCodes.internal, `${name}: ${ran.stderr}`)
+        assert.deepStrictEqual(JSON.parse(ran.stdout).data.pages[1], page, name)
+      }
+    }))
+
+  it.effect("writes a fetched page's content, or the envelope the Engine gave with --json", () =>
+    Effect.gen(function*() {
+      const engine = yield* standIn(answering(200, fetched))
+      const ran = yield* xrio(["fetch", "https://a.test/", "--mode", "headless"], {
+        engine: { url: engine.url, key }
+      })
+      assert.strictEqual(ran.code, 0, ran.stderr)
+      assert.strictEqual(ran.stdout, `${fetched.data.markdown}\n`)
+      // Sent as the contract's JSON, with what the command line asked for.
+      const [sent] = engine.taken
+      assert.strictEqual(sent?.method, "POST")
+      assert.strictEqual(sent?.path, "/v1/fetch")
+      assert.deepInclude(sent?.body, { url: "https://a.test/", mode: "headless" })
+      const json = yield* xrio(["fetch", "https://a.test/", "--json"], { engine: { url: engine.url, key } })
+      assert.strictEqual(json.code, 0, json.stderr)
+      assert.deepStrictEqual(JSON.parse(json.stdout), fetched)
+    }))
+
+  it.effect("exports its client span of the request with the route alone, and none of the page's URL", () =>
+    Effect.gen(function*() {
+      const collector = yield* makeCollector()
+      const engine = yield* standIn(answering(200, fetched))
+      const page = "https://a.test/rivers?token=QUERYSECRET7310#FRAGMENTSECRET9046"
+      const ran = yield* xrio(["fetch", page], {
+        engine: { url: engine.url, key },
+        env: { XRIO_OTLP_ENDPOINT: collector.endpoint }
+      })
+      assert.strictEqual(ran.code, 0, ran.stderr)
+      // The page's URL went to the Engine in the request's body, and the span names the route the body went to.
+      assert.deepInclude(engine.taken[0]?.body, { url: page })
+      const traces = exportedAt(collector.received, "/v1/traces")
+      assert.include(traces, `{"key":"url.path","value":{"stringValue":"/v1/fetch"}}`)
+      assert.include(traces, `{"key":"http.request.method","value":{"stringValue":"POST"}}`)
+      const everything = collector.received.map((sent) => sent.body).join("\n")
+      for (const secret of ["QUERYSECRET7310", "FRAGMENTSECRET9046", "/rivers", key]) {
+        assert.notInclude(everything, secret)
+      }
+    }).pipe(isolated))
+
+  it.effect("ends as an internal failure, with the Fetch's meta, when it cannot write the Screenshot", () =>
+    Effect.gen(function*() {
+      const engine = yield* standIn(answering(200, {
+        ...fetched,
+        data: {
+          ...fetched.data,
+          screenshot: { data: Buffer.from("png").toString("base64"), mediaType: "image/png", width: 1, height: 1 }
+        }
+      }))
+      const fileSystem = yield* FileSystem.FileSystem
+      const file = `${yield* fileSystem.makeTempDirectoryScoped()}/missing/page.png`
+      const ran = yield* xrio(["fetch", "https://a.test/", "--screenshot", file, "--json"], {
+        engine: { url: engine.url, key }
+      })
+      assert.strictEqual(ran.code, exitCodes.internal, ran.stderr)
+      const body = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(ErrorBody))(ran.stdout.trim())
+      assert.include(body.error.message, `Cannot write the Screenshot to ${file}`)
+      // Under the id the Engine gave the request whose result could not be written whole.
+      assert.strictEqual(body.error.requestId, "the Engine's request")
+      assert.deepStrictEqual(body.meta?.cost, { bytes: 100, browserMs: 40, llmTokens: 0, price: 0 })
+    }).pipe(Effect.provide(NodeServices.layer)))
+
+  it.effect("keeps the Fetch's meta when a newer Engine's result holds a Verdict or a Mode this xrio does not know, and none for a cached result", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const file = `${yield* fileSystem.makeTempDirectoryScoped()}/missing/page.png`
+      const withScreenshot = {
+        ...fetched.data,
+        screenshot: { data: Buffer.from("png").toString("base64"), mediaType: "image/png", width: 1, height: 1 }
+      }
+      const failedFor = (meta: Record<string, unknown>) =>
+        Effect.gen(function*() {
+          const engine = yield* standIn(answering(200, { ...fetched, data: withScreenshot, meta }))
+          const ran = yield* xrio(["fetch", "https://a.test/", "--screenshot", file, "--json"], {
+            engine: { url: engine.url, key }
+          })
+          assert.strictEqual(ran.code, exitCodes.internal, ran.stderr)
+          // As a client of this version reads it, a Mode it does not know among it.
+          const body = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(ReadErrorBody))(ran.stdout.trim())
+          assert.strictEqual(body.error.type, "internal")
+          return body
+        })
+      // The meta of an error holds no Verdict; one holding a Mode this xrio does not know is written as given.
+      for (const meta of [{ ...fetched.meta, verdict: "ok_with_notes" }, { ...fetched.meta, mode: "turbo" }]) {
+        const body = yield* failedFor(meta)
+        assert.deepStrictEqual<unknown>(body.meta, {
+          mode: meta.mode,
+          session: fetched.meta.session,
+          attempts: 1,
+          timingsMs: { total: 10 },
+          cost: { bytes: 100, browserMs: 40, llmTokens: 0, price: 0 }
+        })
+      }
+      // A result from the cache began no attempt: its attempts and cost are the load's it came from.
+      const cached = yield* failedFor({ ...fetched.meta, cached: true, ageMs: 1_000 })
+      assert.notProperty(cached, "meta")
+    }).pipe(Effect.provide(NodeServices.layer)))
+
+  it.effect("writes a newer Engine's script error on the lines after its error, as for one this xrio knows", () =>
+    Effect.gen(function*() {
+      const newer = {
+        error: {
+          type: "action_failed",
+          message: "Action 0 failed",
+          retryable: false,
+          requestId: "the Engine's request",
+          details: { index: 0, scriptError: "TypeError: boom" }
+        },
+        // A Mode this xrio does not know, so that the client reads the whole error as unknown.
+        meta: {
+          mode: "turbo",
+          attempts: 1,
+          timingsMs: { total: 5 },
+          cost: { bytes: 0, browserMs: 0, llmTokens: 0, price: 0 }
+        }
+      }
+      const engine = yield* standIn(answering(422, newer))
+      const ran = yield* xrio(["fetch", "https://a.test/"], { engine: { url: engine.url, key } })
+      assert.strictEqual(ran.code, exitCodes.action_failed, ran.stderr)
+      assert.strictEqual(ran.stderr, "xrio: action_failed: Action 0 failed\nTypeError: boom\n")
+    }))
+
+  it.effect("writes a newer Engine's refused page asked for with --blocked-page, and exits as blocked", () =>
+    Effect.gen(function*() {
+      const newer = {
+        error: {
+          type: "blocked",
+          message: "The site refused the page",
+          retryable: true,
+          requestId: "the Engine's request",
+          // A Verdict this xrio does not know, which the client reads openly.
+          details: { verdict: "paywall", status: 402, attempts: 1, page: { url: "https://a.test/", markdown: "# Pay" } }
+        }
+      }
+      const engine = yield* standIn(answering(502, newer))
+      const ran = yield* xrio(["fetch", "https://a.test/", "--blocked-page"], { engine: { url: engine.url, key } })
+      assert.strictEqual(ran.code, exitCodes.blocked, ran.stderr)
+      assert.strictEqual(ran.stdout, "# Pay\n")
+      assert.match(ran.stderr, /^xrio: blocked: The site refused the page/)
+      // Without --blocked-page, the error alone.
+      const plain = yield* xrio(["fetch", "https://a.test/"], { engine: { url: engine.url, key } })
+      assert.deepStrictEqual([plain.code, plain.stdout], [exitCodes.blocked, ""])
+    }))
+
+  it.effect("writes a refused page asked for with --blocked-page, and exits as blocked", () =>
+    Effect.gen(function*() {
+      const blocked = toErrorBody(
+        new Blocked({
+          message: "The site refused the page",
+          verdict: "challenge",
+          status: 403,
+          attempts: 1,
+          page: { url: "https://a.test/", markdown: "# Access denied" }
+        })
+      )
+      const engine = yield* standIn(answering(502, blocked))
+      const ran = yield* xrio(["fetch", "https://a.test/", "--blocked-page"], { engine: { url: engine.url, key } })
+      assert.strictEqual(ran.code, exitCodes.blocked, ran.stderr)
+      assert.strictEqual(ran.stdout, "# Access denied\n")
+      assert.match(ran.stderr, /^xrio: blocked: The site refused the page \(trying again may work\)/)
+    }))
+
+  it.effect("writes an error of a newer Engine as it was given, and exits as an internal failure", () =>
+    Effect.gen(function*() {
+      const newer = {
+        error: { type: "quota_exceeded", message: "No quota \u202E left", retryable: true, requestId: "r1" }
+      }
+      const engine = yield* standIn(answering(429, newer))
+      const ran = yield* xrio(["fetch", "https://a.test/"], { engine: { url: engine.url, key } })
+      assert.strictEqual(ran.code, exitCodes.internal)
+      assert.strictEqual(ran.stderr, "xrio: quota_exceeded: No quota \\u202e left (trying again may work)\n")
+      const json = yield* xrio(["fetch", "https://a.test/", "--json"], { engine: { url: engine.url, key } })
+      assert.strictEqual(json.code, exitCodes.internal)
+      assert.deepStrictEqual(JSON.parse(json.stdout), newer)
+    }))
+
+  it.effect("ends as an internal failure when the answer is not one an Engine gives", () =>
+    Effect.gen(function*() {
+      const engine = yield* standIn((_request, response) => {
+        response.writeHead(200, { "content-type": "text/html" })
+        response.end("<!DOCTYPE html><title>Not an Engine</title>")
+      })
+      const ran = yield* xrio(["fetch", "https://a.test/"], { engine: { url: engine.url, key } })
+      assert.strictEqual(ran.code, exitCodes.internal)
+      assert.match(ran.stderr, /^xrio: internal: The answer from .*, with status 200, is not one the Engine gives/)
+      const json = yield* xrio(["fetch", "https://a.test/", "--json"], { engine: { url: engine.url, key } })
+      assert.isString(JSON.parse(json.stdout).error.requestId)
+    }))
+
+  it.effect("exits with each error type's own code, whichever the Engine answers with", () =>
+    Effect.gen(function*() {
+      const errors: ReadonlyArray<XrioError> = [
+        new InvalidRequest({ message: "invalid" }),
+        new Unauthorized({ message: "no key" }),
+        new ForbiddenTarget({ message: "private", url: "http://10.0.0.1/" }),
+        new NotFound({ message: "not there" }),
+        new RateLimited({ message: "too many" }),
+        new Blocked({ message: "refused", verdict: "blocked", status: 403, attempts: 1 }),
+        new NavigationFailed({ message: "no page", reason: "ERR_CONNECTION_REFUSED" }),
+        new Timeout({ message: "late", timeoutMs: 1_000 }),
+        new ActionFailed({ message: "no element", index: 0 }),
+        new ExtractionFailed({ message: "no match" }),
+        new Internal({ message: "inside" })
+      ]
+      // Every type the contract has, so that a type it gains is given a case here.
+      assert.sameMembers(errors.map((error) => error._tag), Object.keys(errorInfo))
+      for (const error of errors) {
+        const { status, type } = errorInfo[error._tag]
+        const engine = yield* standIn(answering(status, toErrorBody(error, "the Engine's request")))
+        const ran = yield* xrio(["fetch", "https://a.test/"], { engine: { url: engine.url, key } })
+        assert.strictEqual(ran.code, exitCodes[type], `${type}: ${ran.stderr}`)
+        assert.match(ran.stderr, new RegExp(`^xrio: ${type}: `), type)
+        const json = yield* xrio(["fetch", "https://a.test/", "--json"], { engine: { url: engine.url, key } })
+        assert.strictEqual(JSON.parse(json.stdout).error.requestId, "the Engine's request", type)
+      }
+    }))
+})
