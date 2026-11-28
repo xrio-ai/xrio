@@ -451,7 +451,9 @@ describe("The SDK's clients", () => {
         const [options, reason] of [
           [{ url: "not a URL", key }, "the URL is not one"],
           [{ url: `ftp://127.0.0.1:${unusedPort}`, key }, "scheme is ftp:"],
-          [{ url: `http://user:pw-of-the-test@127.0.0.1:${unusedPort}`, key }, "a user name, a password"],
+          [{ url: `http://user-of-the-test:pw-of-the-test@127.0.0.1:${unusedPort}`, key }, "a user name, a password"],
+          [{ url: `http://user-of-the-test@127.0.0.1:${unusedPort}`, key }, "a user name, a password"],
+          [{ url: `http://:pw-of-the-test@127.0.0.1:${unusedPort}`, key }, "a user name, a password"],
           [{ url: `${url}/?token=1`, key }, "a query"],
           [{ url: `${url}/?`, key }, "a query"],
           [{ url: `${url}/#`, key }, "a fragment"],
@@ -467,8 +469,18 @@ describe("The SDK's clients", () => {
         assert.include(refused.message, reason)
         const rejected = yield* rejection(() => createClient(options))
         assert.instanceOf(rejected, InvalidOptions, reason)
-        for (const shown of [refused.message, inspect(refused), String(rejected)]) {
+        for (
+          const shown of [
+            refused.message,
+            inspect(refused),
+            String(refused),
+            rejected.message,
+            inspect(rejected),
+            String(rejected)
+          ]
+        ) {
           assert.notInclude(shown, secret)
+          assert.notInclude(shown, "user-of-the-test")
           assert.notInclude(shown, "pw-of-the-test")
         }
       }
@@ -808,7 +820,13 @@ describe("The SDK's clients", () => {
 
   it.effect("show no key in a client, a failure or a log line of it", () => {
     const logged: Array<string> = []
-    const capture = Logger.layer([Logger.make(({ message }) => logged.push(inspect(message, { depth: 10 })))])
+    // Each line as Effect formats it, with its annotations, and its message and cause, which Effect passes apart
+    // from the message when a cause is logged.
+    const capture = Logger.layer([
+      Logger.make((options) =>
+        logged.push(Logger.formatSimple.log(options), inspect([options.message, options.cause], { depth: 10 }))
+      )
+    ])
     return Effect.gen(function*() {
       const url = `http://127.0.0.1:${unusedPort}`
       const stateDirectory = yield* stateDirectoryWith(key)

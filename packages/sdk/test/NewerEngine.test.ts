@@ -1098,6 +1098,53 @@ describe("A client of a newer Engine", () => {
       }
     }).pipe(Effect.scoped))
 
+  it.effect("keeps a follow's failed event's error, though its body's cancel then fails, through both clients", () =>
+    Effect.gen(function*() {
+      const [client, promised] = yield* clients(yield* newerEngine)
+      const unhandled: Array<unknown> = []
+      const onUnhandled = (reason: unknown) => unhandled.push(reason)
+      process.on("unhandledRejection", onUnhandled)
+      // A follow whose Engine reports an error on the stream, with the follow's own request id, and whose body then
+      // stays open with a cancel that rejects: the error the event reported is what the caller is told. That a follow
+      // that ends on its `batchEnded` keeps it is shown by "releases a follow's body as it ends, fails or is closed".
+      const failed = `event: failed\ndata: ${JSON.stringify(onFollow(error("internal")))}\n\n`
+      const outcomes = yield* Effect.gen(function*() {
+        const promiseFailed = heldFollow([failed], failingCancel)
+        const promiseFailure = yield* answeredBy(
+          promiseFailed,
+          Effect.promise(async () => {
+            const iterator = promised.batch.events("paused")[Symbol.asyncIterator]()
+            const first = await iterator.next().then(() => "given", (reason: unknown) => reason)
+            return [first, await iterator.next()] as const
+          })
+        )
+        const effectFailed = heldFollow([failed], failingCancel)
+        const effectFailure = yield* answeredBy(
+          effectFailed,
+          Effect.flip(Stream.runCollect(client.batch.events("paused")))
+        )
+        // Time enough for an unhandled rejection to be reported.
+        yield* Effect.promise(() => new Promise((resolve) => setTimeout(resolve, 50)))
+        return {
+          promiseFailure,
+          effectFailure,
+          cancelled: [promiseFailed, effectFailed].map((follow) => follow.body.cancelled)
+        }
+      }).pipe(Effect.ensuring(Effect.sync(() => {
+        process.off("unhandledRejection", onUnhandled)
+      })))
+      const [promiseRejection, promiseAfter] = outcomes.promiseFailure
+      assert.instanceOf(promiseRejection, XrioApiError)
+      const rejected = promiseRejection instanceof XrioApiError ? promiseRejection : undefined
+      assert.deepStrictEqual([rejected?.type, rejected?.requestId], ["internal", followId])
+      assert.deepStrictEqual(promiseAfter, { done: true, value: undefined })
+      const { effectFailure } = outcomes
+      assert.strictEqual(effectFailure._tag, "Internal")
+      assert.strictEqual(effectFailure._tag === "Internal" ? effectFailure.requestId : undefined, followId)
+      assert.deepStrictEqual(outcomes.cancelled, [true, true])
+      assert.deepStrictEqual(unhandled, [])
+    }).pipe(Effect.scoped))
+
   it.effect("releases a follow's body as it ends, fails or is closed, through both clients, whatever its cancel does", () =>
     Effect.gen(function*() {
       const [client, promised] = yield* clients(yield* newerEngine)
