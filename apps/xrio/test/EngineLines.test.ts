@@ -1,0 +1,199 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import { assert, describe, it } from "@effect/vitest"
+import { Storage } from "@xrio/engine"
+import { Duration, Effect, Option, Sink, Stdio } from "effect"
+import { parse } from "../src/ConfigFile.ts"
+import * as Lines from "../src/EngineLines.ts"
+import { startProblem } from "../src/FetchCommand.ts"
+import { failToStart, writeOwnOutput } from "../src/Output.ts"
+
+/**
+ * Every line `xrio status`, `xrio stop` and a refused `xrio serve` add or
+ * change that writes a path, a reason the system or Storage gives, a
+ * configuration key or another caller's value, at least one row each, the table the
+ * project asked for: made by a search of this change's diff for every line
+ * that puts a value into text and goes to one of the writers, `failToStart`
+ * (through the commands' `end`, `refuse` and `refused`), `writeOwnOutput` and
+ * a config file's `SettingProblem`. Each row's line is built from values that
+ * hold a `#`, a `?` and a URL with a user name and a password, and written by
+ * the writer it goes out by: it must keep what the row names, the line's last
+ * part among its rows, and hold neither the query nor the password.
+ */
+
+/** A state directory whose path holds a URL with a user name and password, a query and a fragment. */
+const path = "/srv/https:/reader:sample-password@example.test/state?token=sample-token#2/xrio"
+
+/** A reason the system gives that quotes that path again, as a failed `lstat`'s message does. */
+const reason = `ENOENT: no such file or directory, lstat '${path}/engine.lock'`
+
+/** A configuration key written as such a URL. */
+const key = "https://reader:sample-password@example.test/?token=sample-token#key"
+
+/** The settings `startProblem` may name, as read from flags, which its state directory's line does not. */
+const reads = {
+  allow: {
+    names: { key: ["allow"], flag: "allow", secret: false, kind: "relaxes" },
+    value: [],
+    source: { _tag: "Flag" }
+  },
+  proxy: {
+    names: { key: ["proxy"], variable: "XRIO_PROXY", secret: true, kind: "destination" },
+    value: Option.none(),
+    source: { _tag: "Flag" }
+  },
+  contentWorkers: {
+    names: { key: ["contentWorkers"], flag: "content-workers", secret: false, kind: "relaxes" },
+    value: Option.none(),
+    source: { _tag: "Flag" }
+  },
+  maxBodyMiB: {
+    names: { key: ["maxBodyMiB"], flag: "max-body-mib", secret: false, kind: "none" },
+    value: 100,
+    source: { _tag: "Flag" }
+  }
+} as const
+
+const wait = Duration.seconds(10)
+const url = "http://127.0.0.1:43517"
+
+/** What a writer writes to standard output and standard error, which may end it. */
+const written = <A, E>(effect: Effect.Effect<A, E, Stdio.Stdio>) =>
+  Effect.gen(function*() {
+    const out = { stdout: "", stderr: "" }
+    const collect = (to: "stdout" | "stderr") => () =>
+      Sink.forEach((chunk: string | Uint8Array) =>
+        Effect.sync(() => {
+          out[to] += typeof chunk === "string" ? chunk : new TextDecoder().decode(chunk)
+        })
+      )
+    yield* Effect.exit(
+      effect.pipe(Effect.provide(Stdio.layerTest({ stdout: collect("stdout"), stderr: collect("stderr") })))
+    )
+    return out
+  })
+
+/** A line that goes to standard error through `failToStart`, as the commands end. */
+const onStderr = (line: string) => written(failToStart(line, "r", false, 3)).pipe(Effect.map((out) => out.stderr))
+
+/** A line that goes to standard output through `writeOwnOutput`. */
+const onStdout = (line: string) => written(writeOwnOutput(line)).pipe(Effect.map((out) => out.stdout))
+
+/** A config file's refusal of `text`, as `xrio` writes it, through `failToStart`. */
+const configRefusal = (text: string) =>
+  Effect.flatMap(
+    Effect.flip(parse(`${path}/xrio.yaml`, text, [["maxAge"], ["siteLimits", "maxInFlight"]])),
+    (problem) => onStderr(problem.message)
+  )
+
+const keyFileProblem = { _tag: "KeyFileUnavailable", path: `${path}/engine.key`, reason } as const
+const recordProblem = { _tag: "EngineRecordUnavailable", path: `${path}/engine.json`, reason } as const
+
+/** Each row: the line's name, the line as it is written, and what it must keep, its last part among a line's rows. */
+const rows: ReadonlyArray<readonly [name: string, written: Effect.Effect<string, unknown>, keeps: string]> = [
+  // xrio status and xrio stop
+  ["the state directory cannot be used", onStderr(Lines.unusableFolder(path, reason)), "cannot be used:"],
+  ["the state directory does not exist", onStderr(Lines.missingFolder(path)), ", which does not exist"],
+  ["no Engine holds it", onStderr(Lines.noEngine(path)), "No Engine runs on"],
+  ["whether one holds it could not be told", onStderr(Lines.notTold(path, wait)), "could not be told within 10s"],
+  ["…, so none was asked to stop", onStderr(Lines.notTold(path, wait, { stop: true })), ", so none was asked to stop"],
+  [
+    "an Engine at no loopback URL",
+    onStderr(Lines.atNoLoopbackUrl(path, 4242)),
+    "process 4242, at no loopback URL, so it was not asked for its health, and the key file's key was sent nowhere: "
+    + "SIGTERM to its process stops it"
+  ],
+  [
+    "…, for xrio stop",
+    onStderr(Lines.atNoLoopbackUrl(path, 4242, { stop: true })),
+    "or to stop, and the key file's key was sent nowhere: SIGTERM to its process stops it"
+  ],
+  ["not found running within the wait", onStderr(Lines.notFoundWithin(path, wait)), "not found running within 10s"],
+  [
+    "…, so not asked to stop",
+    onStderr(Lines.notFoundWithin(path, wait, { stop: true })),
+    "10s, so it was not asked to stop"
+  ],
+  [
+    "the running Engine, on standard output",
+    onStdout(Lines.runningLine(path, { pid: 4242, url })),
+    `: process 4242, at ${url}`
+  ],
+  ["the Engine has stopped, on standard output", onStdout(Lines.stoppedLine(path, 4242)), ": process 4242"],
+  ["the signal is refused", onStderr(Lines.signalRefused(4242, reason)), "process 4242 cannot be asked to stop:"],
+  [
+    "the process is gone at the signal",
+    onStderr(Lines.goneAtSignal(path, 4242)),
+    "process 4242 ended before it was asked to stop"
+  ],
+  ["found ended after the wait", onStderr(Lines.endedLate(path, 4242, wait)), "found ended only after the 10s wait"],
+  [
+    "still runs after the wait",
+    onStderr(Lines.stillRuns(path, 4242, wait)),
+    "was asked to stop and still runs after 10s"
+  ],
+  ["the key file cannot be used", onStderr(Lines.fileLine(keyFileProblem)), "cannot be used:"],
+  ["the record cannot be used", onStderr(Lines.fileLine(recordProblem)), "cannot be used:"],
+  // A refused xrio serve
+  [
+    "…, and a file of the Engine's",
+    onStderr(Lines.alreadyRuns(path, { _tag: "File", error: recordProblem })),
+    "cannot be used:"
+  ],
+  ["…, and is still starting", onStderr(Lines.alreadyRuns(path, { _tag: "Starting" })), ", and is still starting"],
+  [
+    "…, and was not asked in time",
+    onStderr(Lines.alreadyRuns(path, { _tag: "NotAsked" })),
+    "not asked for its health in time"
+  ],
+  [
+    "…: the running Engine",
+    onStderr(Lines.alreadyRuns(path, { _tag: "Running", pid: 4242, url })),
+    `: process 4242, at ${url}; xrio status names it, and xrio stop stops it`
+  ],
+  [
+    "…, at no loopback URL",
+    onStderr(Lines.alreadyRuns(path, { _tag: "NoLoopbackUrl", pid: 4242 })),
+    "SIGTERM to its process stops it"
+  ],
+  ["…, not at its record's URL", onStderr(Lines.alreadyRuns(path, { _tag: "NotAtUrl" })), "at its record's URL yet"],
+  ["the other has stopped since", onStderr(Lines.stoppedSince(path)), ", and has stopped since: start again"],
+  ["became another folder", onStderr(Lines.becameAnother(path, `${path}-other`)), " as the Engine opened it"],
+  [
+    "replaced as it was opened",
+    onStderr(Lines.replacedAsOpened(path)),
+    "was replaced as the Engine opened it: start again"
+  ],
+  ["the record cannot be written", onStderr(Lines.recordNotWritten(reason)), "cannot be written:"],
+  [
+    "Storage cannot keep the state there",
+    onStderr(startProblem(new Storage.StorageUnavailable({ path, reason }), reads)),
+    "; --state-directory names where to keep it"
+  ],
+  // A config file's refusals, which every command that reads one gives
+  ["a config file's unknown key", configRefusal(`"${key}": 0\n`), "is no setting of xrio's"],
+  ["a config file's unknown key in a group", configRefusal(`siteLimits:\n  "${key}": 0\n`), "siteLimits."],
+  ["…, after the group's name", configRefusal(`siteLimits:\n  "${key}": 0\n`), "is no setting of xrio's"],
+  [
+    "…, written as a URL with no slashes",
+    configRefusal(`siteLimits:\n  "https:reader:sample-password@example.test/state?token=sample-token": 0\n`),
+    "is no setting of xrio's"
+  ],
+  [
+    "a config file's cdpPort",
+    configRefusal("cdpPort: 0\n"),
+    "comes from xrio serve's --cdp-port or XRIO_CDP_PORT alone, never from a file"
+  ],
+  ["a config file that is no mapping", configRefusal("- 1\n"), "it must be a mapping of settings to their values"]
+]
+
+describe("the lines of xrio status, xrio stop and a refused xrio serve", () => {
+  for (const [name, line, keeps] of rows) {
+    it.effect(`keep what they give and leave out a URL's secrets: ${name}`, () =>
+      Effect.gen(function*() {
+        const text = yield* line
+        assert.include(text, keeps, text)
+        assert.notInclude(text, "sample-password", text)
+        assert.notInclude(text, "sample-token", text)
+      }))
+  }
+})

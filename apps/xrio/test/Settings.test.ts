@@ -60,7 +60,6 @@ const settings: Settings = {
   jobKeepEndedForMs: 1_000,
   jobMaxSiteWaitMs: 600_000,
   jobMaxStoredBytes: 1_000,
-  cdpPort: Option.none(),
   allow: [],
   proxy: Option.none(),
   pinnedModes: {}
@@ -429,7 +428,6 @@ describe("settingKinds", () => {
       allow: "relaxes",
       minFreeBytes: "relaxes",
       contentWorkers: "relaxes",
-      cdpPort: "relaxes",
       "jobs.maxStoredBytes": "relaxes",
       "siteLimits.maxInFlight": "relaxes",
       "siteLimits.intervalMs": "relaxes",

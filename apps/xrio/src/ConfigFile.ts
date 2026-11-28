@@ -5,6 +5,7 @@ import { homedir } from "node:os"
 import { isAbsolute } from "node:path"
 import { isNode, isScalar, parseDocument, Parser, visit } from "yaml"
 import { joinedAsWritten, notUtf8, replacementCharacter, type UnusableFolder, userConfigFiles } from "./Folders.ts"
+import { valueCut } from "./Output.ts"
 
 /**
  * A setting's key in `xrio.yaml`: a key of the file's own, such as
@@ -159,10 +160,24 @@ const isUserFile = Effect.fn("ConfigFile.isUserFile")(function*(path: string, ow
 
 /** The file at `path` cannot be used, and `why`. */
 const unusable = (path: string, why: string) =>
-  new SettingProblem({ message: `The config file ${path} cannot be used: ${why}` })
+  // The path cut by itself (`valueCut`), so that a URL in it does not take the reason after it; a name with a `#` or a
+  // `?` and no scheme before it may still lose the reason to the line's cleaning, a limit of `valueCut` and of the
+  // writers' cleaning (`failToStart`).
+  new SettingProblem({ message: `The config file ${valueCut(path)} cannot be used: ${why}` })
 
 /** The line of `text` that holds its character at `offset`, counted from 1. */
 const lineAt = (text: string, offset: number) => text.slice(0, offset).split("\n").length
+
+/**
+ * What the refusal of a key adds for a key a file may not hold whose value is
+ * read elsewhere: where it is read from.
+ */
+const movedFromFiles: ReadonlyMap<string, string> = new Map([
+  [
+    "cdpPort",
+    ": the raw CDP endpoint's port comes from xrio serve's --cdp-port or XRIO_CDP_PORT alone, never from a file"
+  ]
+])
 
 /**
  * The values of the file at `path`, written as `text`, by their keys: a YAML
@@ -238,7 +253,9 @@ export const parse = Effect.fn("ConfigFile.parse")(
     }
     const values = new Map<string, unknown>()
     for (const [name, value] of Object.entries(contents)) {
-      if (!known.has(name)) return yield* unusable(path, `${name} is no setting of xrio's`)
+      if (!known.has(name)) {
+        return yield* unusable(path, `${valueCut(name)} is no setting of xrio's${movedFromFiles.get(name) ?? ""}`)
+      }
       // A group with no value is refused here; a setting with none, by the setting that reads it.
       if (value === null && known.get(name) !== undefined) return yield* unusable(path, `${name} has no value`)
       const group = known.get(name)
@@ -248,7 +265,9 @@ export const parse = Effect.fn("ConfigFile.parse")(
       }
       if (!isMapping(value)) return yield* unusable(path, `${name} must be a mapping of its settings to their values`)
       for (const [member, memberValue] of Object.entries(value)) {
-        if (!group.has(member)) return yield* unusable(path, `${name}.${member} is no setting of xrio's`)
+        // The caller's key cut by itself (`valueCut`), as the top-level key's is, after the group's name, which is
+        // xrio's own, so that the group's name does not change how the key is read.
+        if (!group.has(member)) return yield* unusable(path, `${name}.${valueCut(member)} is no setting of xrio's`)
         values.set(keyText([name, member]), memberValue)
       }
     }

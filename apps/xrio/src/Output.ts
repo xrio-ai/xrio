@@ -479,6 +479,27 @@ export const writeOwnOutput = Effect.fn("Output.writeOwnOutput")(function*(text:
 })
 
 /**
+ * Why a file of the Engine's own, its key file, its lock or its record,
+ * cannot be used, naming it, as every command words it: "the key file …" or
+ * "the Engine's file …", for a sentence to go on with (`sentence`). The path,
+ * and the reason, which may quote the system's error with a path, are each
+ * cut by itself ({@link valueCut}), as `xrio config show` writes a path, so
+ * that a URL in either does not take what follows it; a name with a `#` or a
+ * `?` and no scheme before it may still lose it to the line's cleaning.
+ */
+export const fileProblem = (error: {
+  readonly _tag: "EngineRecordUnavailable" | "KeyFileUnavailable"
+  readonly path: string
+  readonly reason: string
+}) =>
+  `the ${error._tag === "KeyFileUnavailable" ? "key file" : "Engine's file"} ${valueCut(error.path)} cannot be used: ${
+    valueCut(error.reason)
+  }`
+
+/** `text` with its first letter capitalized, to begin a sentence. */
+export const sentence = (text: string) => text.charAt(0).toUpperCase() + text.slice(1)
+
+/**
  * `text` with each character `characters` finds written as its JavaScript
  * escape, such as `\u001b`: one past U+FFFF, such as a language tag, as its
  * two UTF-16 code units, `\udb40\udc01`, which JSON reads back as it.

@@ -6,10 +6,11 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 
-const main = fileURLToPath(new URL("../src/main.ts", import.meta.url))
+/** The script `xrio` runs from, which a test runs as a process of its own. */
+export const main = fileURLToPath(new URL("../src/main.ts", import.meta.url))
 
-// The browser to test, usually a build of Xrio Browser: the Engine starts it as it starts.
-const executablePath = process.env["XRIO_BROWSER_PATH"]
+/** The browser to test, usually a build of Xrio Browser: the Engine starts it as it starts. */
+export const executablePath = process.env["XRIO_BROWSER_PATH"]
 
 /**
  * A new state directory, in a temporary directory of the test's own, a cache
@@ -31,7 +32,33 @@ export const places = Effect.gen(function*() {
 })
 
 /** Where a test's `xrio serve` keeps its state, its cache and its config file, as `places` gives them. */
-type Where = { readonly stateDirectory: string | undefined; readonly cacheFolder: string; readonly configFile: string }
+export type Where = {
+  readonly stateDirectory: string | undefined
+  readonly cacheFolder: string
+  readonly configFile: string
+}
+
+/**
+ * The environment a test's `xrio` runs with: this process's, without its
+ * `XRIO_` and `OTEL_` variables, with `where`'s folders, the browser
+ * `XRIO_BROWSER_PATH` names and no Content workers.
+ */
+export const environmentFor = (where: Where): Record<string, string> => ({
+  ...Object.fromEntries(
+    Object.entries(process.env).filter((entry): entry is [string, string] =>
+      entry[1] !== undefined && !entry[0].startsWith("XRIO_") && !entry[0].startsWith("OTEL_")
+    )
+  ),
+  ...(where.stateDirectory === undefined ? {} : { XRIO_STATE_DIRECTORY: where.stateDirectory }),
+  HOME: join(dirname(where.cacheFolder), "home"),
+  XDG_DATA_HOME: join(dirname(where.cacheFolder), "data"),
+  // Its location database comes from its own config file alone: the default place, in a cache folder of
+  // the test's own, holds none.
+  XRIO_CONFIG: where.configFile,
+  XDG_CACHE_HOME: where.cacheFolder,
+  XRIO_BROWSER_PATH: executablePath ?? "",
+  XRIO_CONTENT_WORKERS: "0"
+})
 
 /** How a test starts `xrio serve`: how many lines it waits for, and the variables it sets beside its own. */
 export interface ServeOptions {
@@ -40,26 +67,10 @@ export interface ServeOptions {
 }
 
 /** `xrio serve` with `args`, as `serve` and `serveEnds` start it, and the `variables` `serve` is given beside its own. */
-const command = (where: Where, args: ReadonlyArray<string>, variables: Readonly<Record<string, string>> = {}) => {
-  const environment = Object.fromEntries(
-    Object.entries(process.env).filter(([name]) => !name.startsWith("XRIO_") && !name.startsWith("OTEL_"))
-  )
-  return ChildProcess.make(process.execPath, [main, "serve", "--log-level", "all", ...args], {
-    env: {
-      ...environment,
-      ...(where.stateDirectory === undefined ? {} : { XRIO_STATE_DIRECTORY: where.stateDirectory }),
-      HOME: join(dirname(where.cacheFolder), "home"),
-      XDG_DATA_HOME: join(dirname(where.cacheFolder), "data"),
-      // Its location database comes from its own config file alone: the default place, in a cache folder of
-      // the test's own, holds none.
-      XRIO_CONFIG: where.configFile,
-      XDG_CACHE_HOME: where.cacheFolder,
-      XRIO_BROWSER_PATH: executablePath ?? "",
-      XRIO_CONTENT_WORKERS: "0",
-      ...variables
-    }
+const command = (where: Where, args: ReadonlyArray<string>, variables: Readonly<Record<string, string>> = {}) =>
+  ChildProcess.make(process.execPath, [main, "serve", "--log-level", "all", ...args], {
+    env: { ...environmentFor(where), ...variables }
   })
-}
 
 /**
  * Starts `xrio serve` with `args` as a process of its own on `stateDirectory`,

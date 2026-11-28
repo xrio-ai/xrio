@@ -12,7 +12,7 @@ import { spawnSync } from "node:child_process"
 import { dirname } from "node:path"
 import { DatabaseSync } from "node:sqlite"
 import { fileURLToPath } from "node:url"
-import { engineUnavailable, exitCodes, usageError } from "../src/ExitCode.ts"
+import { engineNotRunning, engineRunning, engineUnavailable, exitCodes, usageError } from "../src/ExitCode.ts"
 import { valueCut } from "../src/Output.ts"
 import { nameRefused } from "./HeaderReasons.ts"
 import { quietTerminal, xrio } from "./Xrio.ts"
@@ -2179,7 +2179,10 @@ describe("xrio fetch's telemetry", () => {
 describe("exit codes", () => {
   it("tells every type of error apart, from success and from an Engine that cannot start", () => {
     const codes = Object.values(exitCodes)
-    assert.strictEqual(new Set([...codes, engineUnavailable, 0]).size, codes.length + 2)
+    assert.strictEqual(
+      new Set([...codes, engineUnavailable, engineRunning, engineNotRunning, 0]).size,
+      codes.length + 4
+    )
     assert.strictEqual(usageError, exitCodes.invalid_request)
   })
 })

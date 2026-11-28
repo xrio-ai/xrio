@@ -23,6 +23,7 @@ import { format } from "node:util"
 import { runWith, StdoutIsTerminal } from "../src/Cli.ts"
 import { Place, type Whereabouts } from "../src/ConfigFile.ts"
 import { EngineConnection, EngineNotReached } from "../src/EngineConnection.ts"
+import { onFileSystem } from "./FileSystemChange.ts"
 
 /** What `xrio` wrote, and the code it would have exited with. */
 interface Ran {
@@ -66,6 +67,11 @@ interface XrioOptions {
    * process.
    */
   readonly engine?: { readonly url: string; readonly key: string }
+  /**
+   * Calls of Effect's file system to make otherwise, over Node's, as a test
+   * makes a file system that is slow to answer: `xrio` runs on the result.
+   */
+  readonly fileSystem?: (live: FileSystem.FileSystem) => Partial<FileSystem.FileSystem>
 }
 
 /** A terminal no one types at: its input ends at once, so the wizard stops at its first prompt. */
@@ -152,6 +158,8 @@ export const xrio = (args: ReadonlyArray<string>, options: XrioOptions = {}) =>
     )
     const exit = yield* Effect.exit(
       runWith(args).pipe(
+        // The file system's change applies within the layer that gives Node's, which it is made from.
+        (effect) => (options.fileSystem === undefined ? effect : onFileSystem(options.fileSystem, effect)),
         options.terminal === undefined
           ? (effect) => effect
           : Effect.provideService(Terminal.Terminal, options.terminal),

@@ -16,6 +16,7 @@ import {
   Logger,
   Option,
   Path,
+  PlatformError,
   Schema,
   Scope
 } from "effect"
@@ -265,6 +266,59 @@ layer(NodeServices.layer, { excludeTestServices: true })("Storage, on disk", (it
       assert.includeMembers(yield* fileSystem.readDirectory(resolved), [Storage.databaseFile])
       assert.strictEqual(yield* modeOf(resolved), 0o700)
       assert.isFalse(yield* fileSystem.exists(path.join(folder, "state")))
+    }).pipe(Effect.scoped))
+
+  it.effect("finds a state directory where the system reads it without creating it or changing its mode", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const path = yield* Path.Path
+      const folder = yield* systemPath(yield* fileSystem.makeTempDirectoryScoped())
+      yield* fileSystem.makeDirectory(path.join(folder, "outer", "inner"), { recursive: true })
+      yield* fileSystem.symlink(path.join(folder, "outer", "inner"), path.join(folder, "link"))
+      const given = path.join(folder, "link") + path.sep + ".." + path.sep + "state"
+      assert.isUndefined(yield* Storage.findStateDirectory(given))
+      assert.isFalse(yield* fileSystem.exists(path.join(folder, "outer", "state")))
+      const resolved = path.join(folder, "outer", "state")
+      yield* fileSystem.makeDirectory(resolved)
+      yield* fileSystem.chmod(resolved, 0o755)
+      assert.strictEqual(yield* Storage.findStateDirectory(given), resolved)
+      assert.strictEqual(yield* modeOf(resolved), 0o755)
+      assert.deepStrictEqual(yield* fileSystem.readDirectory(resolved), [])
+      const owner = process.geteuid?.() ?? 0
+      const another = yield* Effect.flip(Storage.findStateDirectory(given, { owner: owner + 1 }))
+      assert.include(another.reason, "it belongs to another user")
+      const file = path.join(folder, "file")
+      yield* fileSystem.writeFileString(file, "")
+      assert.strictEqual((yield* Effect.flip(Storage.findStateDirectory(file))).reason, "it is not a folder")
+    }).pipe(Effect.scoped))
+
+  it.effect("takes a state directory gone between its resolving and its check for none, and refuses to open it", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const folder = yield* systemPath(yield* fileSystem.makeTempDirectoryScoped())
+      // The folder's `stat` finds nothing, as after a removal once `realpath` resolved it.
+      const gone: FileSystem.FileSystem = {
+        ...fileSystem,
+        stat: (path) =>
+          path === folder
+            ? Effect.fail(
+              PlatformError.systemError({
+                _tag: "NotFound",
+                module: "FileSystem",
+                method: "stat",
+                pathOrDescriptor: path
+              })
+            )
+            : fileSystem.stat(path)
+      }
+      const found = yield* Storage.findStateDirectory(folder).pipe(Effect.provideService(FileSystem.FileSystem, gone))
+      assert.isUndefined(found)
+      const refused = yield* Effect.flip(
+        Storage.openStateDirectory(folder).pipe(Effect.provideService(FileSystem.FileSystem, gone))
+      )
+      assert.strictEqual(refused.reason, "it was gone once resolved")
+      const own = yield* Storage.findOwnFolder(folder).pipe(Effect.provideService(FileSystem.FileSystem, gone))
+      assert.isTrue(Option.isNone(own))
     }).pipe(Effect.scoped))
 
   it.effect("reads a .. in a link's own target where the system reads it", () =>

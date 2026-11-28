@@ -1,17 +1,21 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { engineKeyForm } from "@xrio/contract"
 import { Engine, Storage } from "@xrio/engine"
-import { Config, Effect, Layer, Option } from "effect"
+import { Config, Duration, Effect, Layer, Option } from "effect"
 import { Command, Flag } from "effect/cli"
 import { HttpServer } from "effect/http"
 import { NetAddress } from "effect/net"
 import { randomUUID } from "node:crypto"
 import * as CdpEndpoint from "./CdpEndpoint.ts"
 import { configFlag } from "./ConfigFile.ts"
-import { engineUnavailable, usageError } from "./ExitCode.ts"
+import * as Lines from "./EngineLines.ts"
+import * as EngineRecord from "./EngineRecord.ts"
+import { engineRunning, engineUnavailable, usageError } from "./ExitCode.ts"
 import { startOutput, startProblem } from "./FetchCommand.ts"
+import * as Finder from "./Finder.ts"
 import * as KeyFile from "./KeyFile.ts"
 import { failToStart, valueCut, writeListening } from "./Output.ts"
+import * as ProcessState from "./ProcessState.ts"
 import { sendingRange } from "./RestHandlers.ts"
 import * as Server from "./Server.ts"
 import {
@@ -26,6 +30,7 @@ import {
   telemetryProblem,
   valuesOf
 } from "./Settings.ts"
+import * as SteadyClock from "./SteadyClock.ts"
 
 const serveFlags = {
   host: Flag.String("host").pipe(
@@ -42,6 +47,21 @@ const serveFlags = {
     Flag.withDescription(
       "The TCP port to listen on: 0, the default, for a free one the system picks, which xrio serve writes to "
         + "standard output in the URL it listens on (or XRIO_PORT)"
+    )
+  ),
+  cdpPort: Flag.Int("cdp-port").pipe(
+    Flag.withSchema(Port),
+    Flag.map(Option.some),
+    Flag.withFallbackConfig(Config.option(Config.schema(Port, "XRIO_CDP_PORT"))),
+    Flag.withDescription(
+      "Turns on the raw CDP endpoint, which xrio serve alone serves, on this port of 127.0.0.1, whatever --host is, "
+        + "or on a free one the system picks with 0: a DevTools client such as Playwright, given the key in the key "
+        + "file, then drives a Client Session of its own there, which pages can tell apart from Chrome more easily "
+        + "than the Engine's own interfaces, since such a client does in its pages what the Engine's driver never "
+        + "does, such as enabling the Runtime domain. It takes the key file's key and its own checks whatever "
+        + "--no-authentication says. As --host, --port and --no-authentication are, it is read from its flag or "
+        + "variable alone, never from xrio.yaml, so that no file opens a listener. Without it, there is no endpoint "
+        + "(or XRIO_CDP_PORT)"
     )
   ),
   noAuthentication: Flag.Boolean("no-authentication").pipe(
@@ -69,10 +89,6 @@ type ServeInput = Command.Command.Config.Infer<typeof serveFlags>
 /** Ends `xrio serve` with `message`, as the Engine not starting. */
 const refuse = (message: string, output: ReadonlyArray<string> = []) =>
   failToStart(message, randomUUID(), false, engineUnavailable, output)
-
-/** Why the key file cannot be used, naming it; `failToStart` escapes it as it writes it. */
-export const keyFileProblem = (error: { readonly path: string; readonly reason: string }) =>
-  `The key file ${error.path} cannot be used: ${error.reason}`
 
 /**
  * Ends `xrio serve` with `message`, as a setting that cannot be used, with
@@ -122,6 +138,69 @@ const authenticationOffLoopback = (host: string) =>
   `--no-authentication cannot be used with --host ${valueCut(host)}: the Engine serves requests without its key on a `
   + "loopback address alone, in 127.0.0.0/8 or on ::1, where only processes of this machine reach it"
 
+/**
+ * Ends `xrio serve` because another Engine holds the state directory, with
+ * `engineRunning`. The Engine is named by its record's process and URL,
+ * with the commands that name and stop it, only once what listens at that
+ * URL has answered its health request, as `xrio status` checks it
+ * (`Finder.look`), by `EngineRunning.nameBy`, 3 s from finding the lock
+ * held, its record's read included, since for a moment after a crash the
+ * record there may be the killed Engine's. Otherwise the line names neither
+ * command, and says the Engine is still starting, or was not found running
+ * yet, or was not asked for its health in time, when reading its record
+ * left no time for the look or the look's check of the lock did not end in
+ * time, or that its record could not be read within the 3 s, in which cases
+ * both commands, which wait up to 10 s for it, may still reach it; or which
+ * other file cannot be used and why; or, when the look finds the state
+ * directory free, that the other Engine has stopped since. An Engine in
+ * server mode at no loopback URL is named by its process, as not asked for
+ * its health, with the signal that stops it (`Finder.noLoopbackUrl`).
+ */
+const refuseRunning = (running: EngineRecord.EngineRunning) =>
+  Effect.gen(function*() {
+    // Each line cuts what it names by itself (`EngineLines`).
+    const refused = (holder: Lines.Holder) =>
+      failToStart(Lines.alreadyRuns(running.stateDirectory, holder), randomUUID(), false, engineRunning)
+    if (running.unreadable !== undefined) {
+      return yield* refused({ _tag: "File", error: { _tag: "EngineRecordUnavailable", ...running.unreadable } })
+    }
+    if (running.record === undefined) return yield* refused({ _tag: "Starting" })
+    // The record's read came out of the same window, from the moment the lock was found held.
+    const left = running.nameBy - (yield* SteadyClock.now)
+    if (left <= 0) return yield* refused({ _tag: "NotAsked" })
+    const looked = yield* Finder.look(running.stateDirectory, Duration.millis(left)).pipe(Effect.result)
+    if (looked._tag === "Failure") return yield* refused({ _tag: "File", error: looked.failure })
+    const found = looked.success
+    if (found._tag === "Running") {
+      return yield* refused({ _tag: "Running", pid: found.engine.pid, url: found.engine.url })
+    }
+    if (found._tag === "None") {
+      return yield* failToStart(Lines.stoppedSince(running.stateDirectory), randomUUID(), false, engineRunning)
+    }
+    if (found._tag === "Unknown") return yield* refused({ _tag: "NotAsked" })
+    if (found._tag === "NoLoopbackUrl") return yield* refused({ _tag: "NoLoopbackUrl", pid: found.pid })
+    if (found._tag === "Starting" && found.keyFile !== undefined) {
+      return yield* refused({ _tag: "File", error: found.keyFile })
+    }
+    // A record with no URL whose process is not the one that wrote it is a killed Engine's, as the one now holding
+    // the lock takes over.
+    if (running.record.url === undefined) return yield* refused({ _tag: "Starting" })
+    return yield* refused({ _tag: "NotAtUrl" })
+  })
+
+/**
+ * The Engine that holds the state directory `given` names, as `EngineRunning`,
+ * if one does, its record or why that cannot be read included: looked for as
+ * `xrio status` looks, writing nothing there (`EngineRecord.holder`). A state
+ * directory or a lock file that cannot be looked at is taken for no Engine,
+ * so that the start goes on to the refusal it would give anyway.
+ */
+const engineOn = (given: string) =>
+  Effect.gen(function*() {
+    const directory = yield* Storage.findStateDirectory(given)
+    return directory === undefined ? undefined : yield* EngineRecord.holder(directory)
+  }).pipe(Effect.orElseSucceed(() => undefined))
+
 // No span lasts the Engine's life: under one, every request that carried no
 // trace context of its own, and every job, would be a span of a single trace,
 // whose root no collector receives while the Engine runs.
@@ -137,18 +216,40 @@ const run = Effect.fnUntraced(function*(input: ServeInput, reads: Reads) {
   if (problem !== undefined) return yield* refuseSetting(listenRefusal(problem))
   const settings = valuesOf(reads)
   if (Option.isNone(settings.browser)) {
+    // An Engine already on the state directory is named first, as it would be with a browser named: looked for
+    // without writing anything, so that a refused start leaves no state behind.
+    const running = yield* engineOn(settings.stateDirectory)
+    if (running !== undefined) return yield* refuseRunning(running)
     return yield* refuseSetting(nameTheBrowser)
   }
   const base = yield* engineOptionsFor(settings, settings.browser.value)
   // The command's Engine runs jobs, at the Engine's default concurrency: `xrio fetch` leaves them to it.
   const { concurrency: _leftToJobs, ...jobs } = base.jobs ?? {}
-  const options: Engine.EngineOptions = { ...base, jobs }
-  // The key file is in the state directory as the Engine's Storage opened it, which it does not open again. The raw
-  // CDP endpoint only when its port is given, on a listener of its own, with the same key.
+  // The state directory is held for this Engine before the Engine starts, so that a second one starts nothing:
+  // opened as Storage opens it, and given to the Engine as it resolved, which Storage's opening gives back.
+  const stateDirectory = yield* Storage.openStateDirectory(base.stateDirectory).pipe(
+    Effect.catch((error) => refuse(startProblem(error, reads), startOutput(error)))
+  )
+  const lock = yield* EngineRecord.hold(stateDirectory).pipe(
+    Effect.catch((error) =>
+      error._tag === "EngineRunning"
+        ? refuseRunning(error)
+        : refuse(Lines.fileLine(error))
+    )
+  )
+  const options: Engine.EngineOptions = { ...base, jobs, stateDirectory }
+  // The key file is in the state directory as the Engine's Storage opened it, which it does not open again: the
+  // folder held above, which a folder moved into its place meanwhile would not be. The raw CDP endpoint only when
+  // its port is given, on a listener of its own, with the same key.
   const listeners = Layer.unwrap(
     Effect.gen(function*() {
-      const stateDirectory = yield* Storage.StateDirectory
-      const key = yield* KeyFile.ensure(stateDirectory.path)
+      const opened = yield* Storage.StateDirectory
+      if (opened.path !== stateDirectory) {
+        return yield* refuse(
+          Lines.becameAnother(stateDirectory, opened.path)
+        )
+      }
+      const key = yield* KeyFile.ensure(opened.path)
       const listener = Server.layer({
         host: input.host,
         port: input.port,
@@ -158,7 +259,7 @@ const run = Effect.fnUntraced(function*(input: ServeInput, reads: Reads) {
           : { serverKey: Option.getOrUndefined(given), authentication: "required" as const })
       })
       // The endpoint takes the key file's key alone, whatever `--no-authentication` says.
-      return Option.match(settings.cdpPort, {
+      return Option.match(input.cdpPort, {
         onNone: () => listener,
         onSome: (port) => Layer.merge(listener, CdpEndpoint.layer({ port, key }))
       })
@@ -166,7 +267,29 @@ const run = Effect.fnUntraced(function*(input: ServeInput, reads: Reads) {
   )
   return yield* Effect.gen(function*() {
     const server = yield* HttpServer.HttpServer
-    yield* writeListening(yield* Effect.fromResult(NetAddress.formatUrl(server.address)))
+    const url = yield* Effect.fromResult(NetAddress.formatUrl(server.address))
+    // The folder the Engine opened, its database and its key file in it, is the one whose lock it holds, and not
+    // one moved to the same path since: only then is the record clients find the Engine by written, once it listens.
+    // A folder moved and replaced between the hold and Storage's open is caught here only after Storage has opened
+    // it, which a parent folder another user can write allows: a stated limit, which keeping the state directory in a
+    // folder only its user can change rules out.
+    if (!(yield* EngineRecord.holdsLockIn(stateDirectory, lock))) {
+      return yield* refuse(
+        Lines.replacedAsOpened(stateDirectory)
+      )
+    }
+    // The record gives the loopback URL clients on this machine reach the Engine at, and none for one address off
+    // loopback, so that the key file's key is never sent off loopback.
+    const recorded = EngineRecord.recordUrl(url)
+    const started = yield* ProcessState.startOf(process.pid)
+    const boot = yield* ProcessState.currentBoot()
+    yield* EngineRecord.publish(stateDirectory, {
+      pid: process.pid,
+      ...(recorded === undefined ? {} : { url: recorded }),
+      ...(started === undefined ? {} : { started }),
+      ...(boot === undefined ? {} : { boot })
+    })
+    yield* writeListening(url)
     const endpoint = yield* Effect.serviceOption(CdpEndpoint.CdpEndpoint)
     if (Option.isSome(endpoint)) yield* writeListening(endpoint.value.url)
     return yield* Effect.never
@@ -178,7 +301,7 @@ const run = Effect.fnUntraced(function*(input: ServeInput, reads: Reads) {
         case "Exit":
           return Effect.fail(error)
         case "KeyFileUnavailable":
-          return refuse(keyFileProblem(error))
+          return refuse(Lines.fileLine(error))
         case "OffLoopback":
         case "AuthenticationOffLoopback":
         case "AuthenticationOffWithServerKey":
@@ -201,6 +324,8 @@ const run = Effect.fnUntraced(function*(input: ServeInput, reads: Reads) {
           )
         case "NetAddressError":
           return refuse(`The Engine's address cannot be written as a URL: ${error.message}`)
+        case "EngineRecordUnavailable":
+          return refuse(Lines.recordNotWritten(error.reason))
         default:
           return refuse(startProblem(error, reads), startOutput(error))
       }
@@ -221,8 +346,9 @@ const run = Effect.fnUntraced(function*(input: ServeInput, reads: Reads) {
  * endpoint takes the key file's key alone, whatever that says. It runs jobs,
  * and its browsers stay up from one request to the next. It reads the Engine's
  * settings as `xrio fetch` does, from a flag, a variable, the config file or a
- * default; its own, `--host`, `--port` and `--no-authentication`, from their
- * flag or variable alone; and `XRIO_API_KEY` from its variable alone. A setting
+ * default; its own, `--host`, `--port`, `--no-authentication` and
+ * `--cdp-port`, from their flag or variable alone, so that no file moves or
+ * opens a listener; and `XRIO_API_KEY` from its variable alone. A setting
  * that cannot be used, a host off loopback with no key included, ends it with
  * the code of an invalid request, as for `xrio fetch`; an Engine that cannot
  * start, with `engineUnavailable`.
@@ -233,6 +359,8 @@ export const serveCommand = Command.make("serve", serveFlags, (input) =>
       Effect.catch((problem) => refuseSetting(problem.message))
     )
     return yield* run(input, reads).pipe(
+      // The state directory's hold lasts the Engine's life, and is let go as the command ends.
+      Effect.scoped,
       Effect.provide(telemetry(valuesOf(reads))),
       Effect.catchTag("InvalidTelemetryOptions", (error) => refuse(telemetryProblem(error)))
     )

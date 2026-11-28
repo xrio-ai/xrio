@@ -1,0 +1,482 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import * as NodeServices from "@effect/platform-node/NodeServices"
+import { assert, describe, it } from "@effect/vitest"
+import { makeEngineKey } from "@xrio/contract"
+import { systemPath } from "@xrio/engine/test/Paths"
+import { listen } from "@xrio/engine/test/Servers"
+import { Duration, Effect, Exit, FileSystem, type Path, Redacted, Scope } from "effect"
+import { rmSync, writeFileSync } from "node:fs"
+import { createServer } from "node:http"
+import type { Socket } from "node:net"
+import { join } from "node:path"
+import * as EngineCommands from "../src/EngineCommands.ts"
+import * as EngineRecord from "../src/EngineRecord.ts"
+import { engineRunning, engineUnavailable } from "../src/ExitCode.ts"
+import * as Finder from "../src/Finder.ts"
+import * as KeyFile from "../src/KeyFile.ts"
+import * as EngineRecordProcess from "./EngineRecordProcess.ts"
+import { onFileSystem } from "./FileSystemChange.ts"
+import { xrio } from "./Xrio.ts"
+
+/** A state directory of the test's own, resolved as Storage resolves one. */
+const stateDirectory = Effect.flatMap(
+  Effect.flatMap(FileSystem.FileSystem, (fileSystem) => fileSystem.makeTempDirectoryScoped()),
+  systemPath
+)
+
+/**
+ * A listener on 127.0.0.1 that takes each request and never answers, with the
+ * request lines it received, so that a look that reads the key file waits for
+ * its health answer until something ends the look.
+ */
+const silentListener = Effect.gen(function*() {
+  const requests: Array<string> = []
+  const server = createServer((request) => {
+    requests.push(`${request.method} ${request.url}`)
+  })
+  const port = yield* listen(server, new Set<Socket>())
+  return { port, requests }
+})
+
+/**
+ * `findOrStart`'s reason on `directory`, held in this process with a record
+ * naming `url`, when its first look finds the key file missing and every look
+ * after it finds the key file there, with `wait` in all.
+ */
+const keyBackThenNoAnswer = (directory: string, url: string, wait: Duration.Duration) =>
+  Effect.gen(function*() {
+    yield* EngineRecord.hold(directory)
+    yield* EngineRecord.publish(directory, { pid: process.pid, url })
+    const keyFile = join(directory, KeyFile.fileName)
+    let reads = 0
+    const refused = yield* Effect.flip(
+      onFileSystem(
+        (fs) => ({
+          lstat: (path) =>
+            path === keyFile && reads++ === 0
+              ? Effect.tapError(
+                fs.lstat(path),
+                () => Effect.sync(() => writeFileSync(keyFile, `${Redacted.value(makeEngineKey())}\n`, { mode: 0o600 }))
+              )
+              : fs.lstat(path)
+        }),
+        Finder.findOrStart(directory, { xrio: ["/nonexistent/xrio"], wait })
+      )
+    )
+    assert.strictEqual(refused._tag, "EngineNotFound")
+    return refused._tag === "EngineNotFound" ? refused.reason : ""
+  })
+
+describe("the finder, on a file system whose entries change or answer slowly", () => {
+  it.effect("takes a lock file removed between its check and SQLite's open for one no Engine holds", () =>
+    Effect.gen(function*() {
+      const directory = yield* stateDirectory
+      const lock = join(directory, EngineRecord.lockFileName)
+      // The check reads the lock file as it was, a regular file of this user's, which is then gone.
+      writeFileSync(lock, "", { mode: 0o600 })
+      const live = yield* FileSystem.FileSystem
+      const before = yield* live.lstat(lock)
+      rmSync(lock)
+      let checks = 0
+      const found = yield* onFileSystem(
+        (fs) => ({
+          lstat: (path) => path === lock && checks++ === 0 ? Effect.succeed(before) : fs.lstat(path)
+        }),
+        EngineRecord.look(directory)
+      )
+      assert.deepStrictEqual(found, { _tag: "None" })
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.live(
+    "says it could not tell, not that an Engine is starting, when its look ends before the lock's check",
+    () =>
+      Effect.gen(function*() {
+        const directory = yield* stateDirectory
+        const lock = join(directory, EngineRecord.lockFileName)
+        const slowLock = (fs: FileSystem.FileSystem) => ({
+          lstat: (path: string) => path === lock ? Effect.delay(fs.lstat(path), Duration.millis(500)) : fs.lstat(path)
+        })
+        const found = yield* onFileSystem(slowLock, Finder.look(directory, Duration.millis(50)))
+        assert.deepStrictEqual(found, { _tag: "Unknown" })
+        // No Engine holds the state directory, and no look found whether one did before the wait ended.
+        const refused = yield* Effect.flip(
+          onFileSystem(
+            slowLock,
+            Finder.findOrStart(directory, { xrio: ["/nonexistent/xrio"], wait: Duration.millis(50) })
+          )
+        )
+        assert.strictEqual(refused._tag, "EngineNotFound")
+        assert.include(
+          refused._tag === "EngineNotFound" ? refused.reason : "",
+          "the wait ended before it could tell whether an Engine holds it"
+        )
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    10_000
+  )
+
+  it.live("counts the state directory's open within its wait", () =>
+    Effect.gen(function*() {
+      const directory = yield* stateDirectory
+      const begun = Date.now()
+      const refused = yield* Effect.flip(
+        onFileSystem(
+          (fs) => ({
+            stat: (path) => path === directory ? Effect.delay(fs.stat(path), Duration.millis(500)) : fs.stat(path)
+          }),
+          Finder.findOrStart(directory, { xrio: ["/nonexistent/xrio"], wait: Duration.millis(50) })
+        )
+      )
+      const took = Date.now() - begun
+      assert.strictEqual(refused._tag, "EngineNotFound")
+      assert.include(
+        refused._tag === "EngineNotFound" ? refused.reason : "",
+        "could not be opened before the wait ended"
+      )
+      // With the open left out of the wait, it would have ended after the open's 500 ms.
+      assert.isBelow(took, 250)
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)), 10_000)
+
+  it.live(
+    "bounds xrio status's resolving of the state directory by the same wait as its looks",
+    () =>
+      Effect.gen(function*() {
+        const directory = yield* stateDirectory
+        const begun = Date.now()
+        const looked = yield* onFileSystem(
+          (fs) => ({
+            stat: (path) => path === directory ? Effect.delay(fs.stat(path), Duration.millis(500)) : fs.stat(path)
+          }),
+          EngineCommands.lookWithin(directory, Duration.millis(50))
+        )
+        const took = Date.now() - begun
+        assert.deepStrictEqual(looked, { opened: directory, found: { _tag: "Unknown" } })
+        // Resolved outside the wait, it would have ended after the 500 ms of the folder's `stat`.
+        assert.isBelow(took, 250)
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    10_000
+  )
+
+  it.live(
+    "has xrio status say it could not tell whether an Engine holds the state directory, with 3",
+    () =>
+      Effect.gen(function*() {
+        const directory = yield* stateDirectory
+        const lock = join(directory, EngineRecord.lockFileName)
+        writeFileSync(lock, "", { mode: 0o600 })
+        // Every check of the lock file takes longer than the command's 10 s.
+        const ran = yield* xrio(["status"], {
+          env: { XRIO_STATE_DIRECTORY: directory },
+          fileSystem: (fs) => ({
+            lstat: (path) => path === lock ? Effect.delay(fs.lstat(path), Duration.seconds(12)) : fs.lstat(path)
+          })
+        })
+        assert.strictEqual(ran.code, engineUnavailable, ran.stderr)
+        assert.include(ran.stderr, `Whether an Engine holds ${directory} could not be told within 10s`)
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    30_000
+  )
+
+  it.live(
+    "has a refused xrio serve say it did not ask the first Engine for its health when its look cannot tell",
+    () =>
+      Effect.gen(function*() {
+        const directory = yield* stateDirectory
+        const lock = join(directory, EngineRecord.lockFileName)
+        yield* EngineRecord.hold(directory)
+        yield* EngineRecord.publish(directory, { pid: process.pid, url: "http://127.0.0.1:2" })
+        // The start's own check of the lock answers; each one after it, the look's, takes longer than its 3 s.
+        let checks = 0
+        const ran = yield* xrio(["serve"], {
+          env: { XRIO_BROWSER_PATH: undefined, XRIO_STATE_DIRECTORY: directory },
+          fileSystem: (fs) => ({
+            lstat: (path) =>
+              path === lock && checks++ > 0 ? Effect.delay(fs.lstat(path), Duration.seconds(5)) : fs.lstat(path)
+          })
+        })
+        assert.strictEqual(ran.code, engineRunning, ran.stderr)
+        assert.include(ran.stderr, ", and was not asked for its health in time")
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    30_000
+  )
+
+  it.effect("takes a key file gone with its Engine, after the record was read, for no Engine", () =>
+    Effect.gen(function*() {
+      const directory = yield* stateDirectory
+      const scope = yield* Scope.make()
+      yield* EngineRecord.hold(directory).pipe(Scope.provide(scope))
+      yield* EngineRecord.publish(directory, { pid: process.pid, url: "http://127.0.0.1:2" })
+      // When the look comes to the key file, which is not there, the Engine has just stopped: its lock is free.
+      const keyFile = join(directory, KeyFile.fileName)
+      const found = yield* onFileSystem(
+        (fs) => ({
+          lstat: (path) =>
+            path === keyFile ? Effect.andThen(Scope.close(scope, Exit.void), fs.lstat(path)) : fs.lstat(path)
+        }),
+        Finder.look(directory)
+      )
+      assert.deepStrictEqual(found, { _tag: "None" })
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("takes a record replaced as it was read for none, so that a look finds an Engine still starting", () =>
+    Effect.gen(function*() {
+      const directory = yield* stateDirectory
+      yield* EngineRecord.hold(directory)
+      yield* EngineRecord.publish(directory, { pid: process.pid, url: "http://127.0.0.1:2" })
+      // The record's first `lstat` gives another file's entry, as when a new Engine renamed its own record into
+      // place between that `lstat` and the open: the open's file is not the entry first read.
+      const record = join(directory, EngineRecord.recordFileName)
+      const other = join(directory, "other")
+      writeFileSync(other, "", { mode: 0o600 })
+      const live = yield* FileSystem.FileSystem
+      const otherEntry = yield* live.lstat(other)
+      let reads = 0
+      const found = yield* onFileSystem(
+        (fs) => ({ lstat: (path) => path === record && reads++ === 0 ? Effect.succeed(otherEntry) : fs.lstat(path) }),
+        Finder.look(directory)
+      )
+      assert.deepStrictEqual(found, { _tag: "Starting" })
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("takes a key file gone while a new Engine takes over, with no record yet, for an Engine still starting", () =>
+    Effect.gen(function*() {
+      const directory = yield* stateDirectory
+      const services = yield* Effect.context<FileSystem.FileSystem | Path.Path>()
+      const first = yield* Scope.make()
+      yield* Effect.addFinalizer(() => Scope.close(first, Exit.void))
+      yield* EngineRecord.hold(directory).pipe(Scope.provide(first))
+      yield* EngineRecord.publish(directory, { pid: process.pid, url: "http://127.0.0.1:2" })
+      // When the look comes to the key file, which is not there, the first Engine stops and a second takes the
+      // state directory, with no record and no key yet: as in a restart whose key was removed in between.
+      const second = yield* Scope.make()
+      yield* Effect.addFinalizer(() => Scope.close(second, Exit.void))
+      const takeOver = Effect.andThen(
+        Scope.close(first, Exit.void),
+        EngineRecord.hold(directory).pipe(Scope.provide(second))
+      ).pipe(Effect.provide(services), Effect.orDie)
+      const keyFile = join(directory, KeyFile.fileName)
+      const found = yield* onFileSystem(
+        (fs) => ({ lstat: (path) => (path === keyFile ? Effect.andThen(takeOver, fs.lstat(path)) : fs.lstat(path)) }),
+        Finder.look(directory)
+      )
+      assert.strictEqual(found._tag, "Starting")
+      assert.isTrue(found._tag === "Starting" && found.keyFile?.missing === true)
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("takes a key file replaced as it is read while the lock is held for an Engine still starting, with its problem", () =>
+    Effect.gen(function*() {
+      const directory = yield* stateDirectory
+      yield* EngineRecord.hold(directory)
+      yield* EngineRecord.publish(directory, { pid: process.pid, url: "http://127.0.0.1:2" })
+      const keyFile = join(directory, KeyFile.fileName)
+      writeFileSync(keyFile, "x\n", { mode: 0o600 })
+      const other = join(directory, "other")
+      writeFileSync(other, "", { mode: 0o600 })
+      const live = yield* FileSystem.FileSystem
+      const otherEntry = yield* live.lstat(other)
+      // The key file's `lstat` gives another file's entry, as when a new Engine made its own key in that moment.
+      const found = yield* onFileSystem(
+        (fs) => ({ lstat: (path) => (path === keyFile ? Effect.succeed(otherEntry) : fs.lstat(path)) }),
+        Finder.look(directory)
+      )
+      assert.strictEqual(found._tag, "Starting")
+      assert.isTrue(found._tag === "Starting" && found.keyFile?.replaced === true)
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("takes a key file missing under a stale record, as a new Engine holds the lock, for one starting", () =>
+    Effect.gen(function*() {
+      const directory = yield* stateDirectory
+      // A new Engine has taken the lock and not yet removed the killed one's record, and the key was removed in
+      // between: the record is the killed one's, and the key file is not there.
+      yield* EngineRecord.hold(directory)
+      yield* EngineRecord.publish(directory, { pid: process.pid, url: "http://127.0.0.1:2" })
+      const found = yield* Finder.look(directory)
+      assert.strictEqual(found._tag, "Starting")
+      assert.isTrue(found._tag === "Starting" && found.keyFile?.missing === true)
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.live(
+    "has xrio status and xrio stop look again through a key file missing under a held lock, then name it, with 3",
+    () =>
+      Effect.gen(function*() {
+        const directory = yield* stateDirectory
+        // Held in this process with a record and no key file, which stays missing.
+        yield* EngineRecord.hold(directory)
+        yield* EngineRecord.publish(directory, { pid: process.pid, url: "http://127.0.0.1:2" })
+        const keyFile = join(directory, KeyFile.fileName)
+        for (const command of ["status", "stop"]) {
+          const begun = Date.now()
+          const ran = yield* xrio([command], { env: { XRIO_STATE_DIRECTORY: directory } })
+          assert.strictEqual(ran.code, engineUnavailable, ran.stderr)
+          assert.include(ran.stderr, `The key file ${keyFile} cannot be used: there is none`)
+          // It looked again through the wait before it named the key file.
+          assert.isAtLeast(Date.now() - begun, 9_000)
+        }
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    60_000
+  )
+
+  it.live(
+    "has findOrStart name a key file missing under a held lock once its wait ends, starting nothing",
+    () =>
+      Effect.gen(function*() {
+        const directory = yield* stateDirectory
+        yield* EngineRecord.hold(directory)
+        yield* EngineRecord.publish(directory, { pid: process.pid, url: "http://127.0.0.1:2" })
+        const started: Array<number> = []
+        const refused = yield* Effect.flip(
+          Finder.findOrStart(directory, {
+            xrio: ["/nonexistent/xrio"],
+            wait: Duration.millis(300),
+            onStart: (pid) => started.push(pid)
+          })
+        )
+        assert.strictEqual(refused._tag, "EngineNotFound")
+        assert.include(
+          refused._tag === "EngineNotFound" ? refused.reason : "",
+          `the Engine that holds it was not found running in time, and the key file ${
+            join(directory, KeyFile.fileName)
+          } cannot be used: there is none`
+        )
+        assert.lengthOf(started, 0)
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    30_000
+  )
+
+  it.live(
+    "has findOrStart name the key file of an Engine it started that holds the state directory with none",
+    () =>
+      Effect.gen(function*() {
+        const directory = yield* stateDirectory
+        const started: Array<number> = []
+        yield* Effect.addFinalizer(() =>
+          Effect.sync(() => {
+            for (const pid of started) {
+              try {
+                process.kill(pid, "SIGKILL")
+              } catch {
+                // Ended already.
+              }
+            }
+          })
+        )
+        // The Engine it starts is a holder that takes the lock and writes its record, and makes no key file.
+        const refused = yield* Effect.flip(
+          Finder.findOrStart(directory, {
+            xrio: [process.execPath, EngineRecordProcess.path, directory, "http://127.0.0.1:2"],
+            wait: Duration.seconds(5),
+            onStart: (pid) => started.push(pid)
+          })
+        )
+        assert.lengthOf(started, 1)
+        assert.strictEqual(refused._tag, "EngineNotFound")
+        assert.include(
+          refused._tag === "EngineNotFound" ? refused.reason : "",
+          `the Engine that holds it was not found running in time, and the key file ${
+            join(directory, KeyFile.fileName)
+          } cannot be used: there is none`
+        )
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    30_000
+  )
+
+  it.live(
+    "has xrio status and xrio stop name a key file an earlier look found missing when their last look is cut short",
+    () =>
+      Effect.gen(function*() {
+        const directory = yield* stateDirectory
+        yield* EngineRecord.hold(directory)
+        yield* EngineRecord.publish(directory, { pid: process.pid, url: "http://127.0.0.1:2" })
+        const record = join(directory, EngineRecord.recordFileName)
+        const keyFile = join(directory, KeyFile.fileName)
+        for (const command of ["status", "stop"]) {
+          // The first look reads the record and finds the key file missing; every look after it is cut short by its
+          // bound while it reads the record, which takes longer than the whole wait.
+          let reads = 0
+          const ran = yield* xrio([command], {
+            env: { XRIO_STATE_DIRECTORY: directory },
+            fileSystem: (fs) => ({
+              lstat: (path) =>
+                path === record && reads++ > 0 ? Effect.delay(fs.lstat(path), Duration.seconds(20)) : fs.lstat(path)
+            })
+          })
+          assert.strictEqual(ran.code, engineUnavailable, ran.stderr)
+          assert.include(ran.stderr, `The key file ${keyFile} cannot be used: there is none`)
+        }
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    60_000
+  )
+
+  it.live(
+    "has findOrStart name a key file an earlier look found missing when its last look cannot tell",
+    () =>
+      Effect.gen(function*() {
+        const directory = yield* stateDirectory
+        yield* EngineRecord.hold(directory)
+        yield* EngineRecord.publish(directory, { pid: process.pid, url: "http://127.0.0.1:2" })
+        const lock = join(directory, EngineRecord.lockFileName)
+        // The first look checks the lock twice, the second time once it found the key file missing; every check of
+        // the lock after those is slower than the whole wait, so the looks after the first end before it. The wait
+        // leaves the first look time to end by itself under load.
+        let checks = 0
+        const refused = yield* Effect.flip(
+          onFileSystem(
+            (fs) => ({
+              lstat: (path) =>
+                path === lock && checks++ >= 2 ? Effect.delay(fs.lstat(path), Duration.seconds(5)) : fs.lstat(path)
+            }),
+            Finder.findOrStart(directory, { xrio: ["/nonexistent/xrio"], wait: Duration.seconds(2) })
+          )
+        )
+        assert.strictEqual(refused._tag, "EngineNotFound")
+        assert.include(
+          refused._tag === "EngineNotFound" ? refused.reason : "",
+          `the key file ${join(directory, KeyFile.fileName)} cannot be used: there is none`
+        )
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    30_000
+  )
+
+  it.live("has findOrStart drop a key file problem once a later look reads the key file", () =>
+    Effect.gen(function*() {
+      const directory = yield* stateDirectory
+      // Nothing listens at the record's URL, so every look that reads the key file is refused at once.
+      const reason = yield* keyBackThenNoAnswer(directory, "http://127.0.0.1:2", Duration.millis(600))
+      assert.include(reason, "was not found running in time")
+      assert.notInclude(reason, "key file")
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)), 30_000)
+
+  it.live(
+    "has findOrStart drop a key file problem once a later look reads the key file, though its bound ends it after",
+    () =>
+      Effect.gen(function*() {
+        const directory = yield* stateDirectory
+        const { port, requests } = yield* silentListener
+        // The wait is under the health request's own 2 s, so that the look's bound, not that request's timeout,
+        // ends each look after the first once it has read the key file; and long enough that the first look ends
+        // by itself under load and the next reaches the key file's read.
+        const reason = yield* keyBackThenNoAnswer(directory, `http://127.0.0.1:${port}`, Duration.millis(1500))
+        assert.include(reason, "was not found running in time")
+        assert.notInclude(reason, "key file")
+        assert.include(requests, "GET /v1/health")
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    30_000
+  )
+
+  it.live(
+    "takes a look that the end it is given cuts short after it read the key file for one that read it",
+    () =>
+      Effect.gen(function*() {
+        const directory = yield* stateDirectory
+        const { port, requests } = yield* silentListener
+        yield* EngineRecord.hold(directory)
+        yield* EngineRecord.publish(directory, { pid: process.pid, url: `http://127.0.0.1:${port}` })
+        writeFileSync(join(directory, KeyFile.fileName), `${Redacted.value(makeEngineKey())}\n`, { mode: 0o600 })
+        // The end comes while the look waits for its health answer, well within its bound and the request's 2 s,
+        // as the exit of an Engine `findOrStart` started ends a look.
+        const found = yield* Finder.look(directory, Duration.seconds(5), Effect.sleep(Duration.millis(500)))
+        assert.deepStrictEqual(found, { _tag: "Starting", keyRead: true })
+        assert.include(requests, "GET /v1/health")
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    30_000
+  )
+})

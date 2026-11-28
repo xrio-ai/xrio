@@ -1,0 +1,93 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Imported by path: the package index also loads its Redis module, which needs
+// the `redis` client we leave out (see pnpm-workspace.yaml).
+import * as NodeRuntime from "@effect/platform-node/NodeRuntime"
+import * as NodeServices from "@effect/platform-node/NodeServices"
+import { Console, Duration, Effect } from "effect"
+import { type ChildProcess, spawn } from "node:child_process"
+import { createInterface } from "node:readline"
+import { fileURLToPath } from "node:url"
+import * as EngineRecord from "../src/EngineRecord.ts"
+import * as ProcessState from "../src/ProcessState.ts"
+
+/**
+ * A process that holds the state directory its first argument names, as an
+ * Engine does, writes the record `{ pid, url }` with the URL its second
+ * argument gives, or with no URL when that argument is `none`, as an Engine
+ * in server mode on one address off loopback writes it, and when it started,
+ * as an Engine writes it (`ProcessState.startOf`), prints `held`, and then
+ * waits until it is ended: a stand-in for an Engine that a test can stop by
+ * SIGKILL, as the system stops one. Given a number of milliseconds as its
+ * third argument, it exits with 2 that long after it has written its record,
+ * as an Engine that fails once it holds the state directory; a third argument
+ * that is not a number, as the `serve` the finder adds to its command, is
+ * ignored. Refused, it prints why.
+ */
+const main = Effect.gen(function*() {
+  const stateDirectory = process.argv[2] ?? ""
+  yield* EngineRecord.hold(stateDirectory)
+  const url = process.argv[3] ?? "http://127.0.0.1:1"
+  const started = yield* ProcessState.startOf(process.pid)
+  const boot = yield* ProcessState.currentBoot()
+  yield* EngineRecord.publish(stateDirectory, {
+    pid: process.pid,
+    ...(url === "none" ? {} : { url }),
+    ...(started === undefined ? {} : { started }),
+    ...(boot === undefined ? {} : { boot })
+  })
+  yield* Console.log("held")
+  const exitsAfter = Number(process.argv[4] ?? "")
+  if (exitsAfter > 0) {
+    yield* Effect.sleep(Duration.millis(exitsAfter))
+    return yield* Effect.sync(() => process.exit(2))
+  }
+  return yield* Effect.never
+}).pipe(
+  Effect.scoped,
+  Effect.catch((error) => Console.log(`refused: ${error._tag}`))
+)
+
+/** This file, which a test runs as a process of its own. */
+export const path = fileURLToPath(import.meta.url)
+
+/**
+ * Starts this process on `stateDirectory`, and gives it once it has printed
+ * its first line, with that line. It is killed by SIGKILL when the scope
+ * closes, if it still runs.
+ */
+export const start = (stateDirectory: string, url?: string) =>
+  Effect.acquireRelease(
+    Effect.callback<{ readonly child: ChildProcess; readonly line: string }>((resume) => {
+      const child = spawn(
+        process.execPath,
+        [path, stateDirectory, ...(url === undefined ? [] : [url])],
+        { stdio: ["ignore", "pipe", "inherit"] }
+      )
+      const lines = createInterface({ input: child.stdout })
+      lines.once("line", (line) => resume(Effect.succeed({ child, line })))
+      child.once("exit", (code) => resume(Effect.die(`the holder exited with ${code} before it printed a line`)))
+    }),
+    ({ child }) =>
+      Effect.sync(() => {
+        if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL")
+      })
+  )
+
+/** Waits until `child` has ended, however it ended. */
+export const exited = (child: ChildProcess) =>
+  Effect.callback<void>((resume) => {
+    if (child.exitCode !== null || child.signalCode !== null) return resume(Effect.void)
+    child.once("exit", () => resume(Effect.void))
+  })
+
+/** Ends `child` by SIGKILL, as the system ends a process, and waits until it has ended. */
+export const kill = (child: ChildProcess) =>
+  Effect.callback<void>((resume) => {
+    if (child.exitCode !== null || child.signalCode !== null) return resume(Effect.void)
+    child.once("exit", () => resume(Effect.void))
+    child.kill("SIGKILL")
+  })
+
+if (import.meta.main) {
+  NodeRuntime.runMain(main.pipe(Effect.provide(NodeServices.layer)))
+}

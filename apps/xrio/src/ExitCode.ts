@@ -48,9 +48,24 @@ export const notUpdated = 1
  * The Engine could not be had: in `xrio`'s own process, it could not start,
  * for its settings, its state directory, the browser, the location database
  * or the Proxy Source; a running Engine could not be reached, or did not
- * answer.
+ * answer. For `xrio status` and `xrio stop`, the Engine that holds the state
+ * directory was not found running, or whether one holds it could not be told,
+ * within the wait; or the signal that asks the Engine to stop cannot reach
+ * its process; or the Engine was not found ended within the wait; or its
+ * files cannot be read; or it is in server mode on one address off loopback,
+ * at no loopback URL, which neither command asks for its health nor to stop.
  */
 export const engineUnavailable = 3
+
+/** `xrio serve` found another Engine holding its state directory, and started none. */
+export const engineRunning = 13
+
+/**
+ * `xrio status` or `xrio stop` found no `xrio serve` holding the state
+ * directory's lock, or `xrio stop` found the Engine's process gone at its
+ * signal; an `xrio fetch` may still run an Engine of its own there.
+ */
+export const engineNotRunning = 14
 
 /**
  * Ends `xrio` with a code, once what it had to say is written. The runtime

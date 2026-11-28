@@ -1244,7 +1244,7 @@ export const makePrivateDirectory = Effect.fn("Storage.makePrivateDirectory")(fu
   yield* fileSystem.chmod(directory, privateDirectory)
 })
 
-/** How `openStateDirectory` checks the state directory. */
+/** How `openStateDirectory` and `findStateDirectory` check the state directory. */
 export interface StateDirectoryOptions {
   /** The user who must own the state directory: this process's effective user by default. */
   readonly owner?: number | undefined
@@ -1344,6 +1344,7 @@ export const openStateDirectory = Effect.fn("Storage.openStateDirectory")(functi
     }
   }
   const info = yield* checkOwnFolder(resolved, options)
+  if (info === undefined) return yield* new StorageUnavailable({ path: resolved, reason: "it was gone once resolved" })
   if (options.refuseShared === true) yield* refuseShared(resolved, info.mode)
   yield* fileSystem.chmod(resolved, privateDirectory).pipe(Effect.mapError(unavailable(resolved)))
   return resolved
@@ -1362,15 +1363,22 @@ const refuseShared = (resolved: string, mode: number) =>
 /**
  * Refuses `resolved`, a path as the system resolves it, unless it is a
  * folder this user owns (`StateDirectoryOptions.owner`), as
- * `openStateDirectory` and `findOwnFolder` check it; where the system gives
- * no user id, as on Windows, the owner is not checked.
+ * `openStateDirectory`, `findOwnFolder` and `findStateDirectory` check it;
+ * where the system gives no user id, as on Windows, the owner is not
+ * checked. Gives `undefined` for a folder gone since it was resolved.
  */
 const checkOwnFolder = Effect.fn("Storage.checkOwnFolder")(function*(
   resolved: string,
   options: StateDirectoryOptions
 ) {
   const fileSystem = yield* FileSystem.FileSystem
-  const info = yield* fileSystem.stat(resolved).pipe(Effect.mapError(unavailable(resolved)))
+  const found = yield* fileSystem.stat(resolved).pipe(
+    Effect.map(Option.some),
+    Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(Option.none<FileSystem.File.Info>())),
+    Effect.mapError(unavailable(resolved))
+  )
+  if (Option.isNone(found)) return undefined
+  const info = found.value
   if (info.type !== "Directory") return yield* new StorageUnavailable({ path: resolved, reason: "it is not a folder" })
   const owner = options.owner ?? process.geteuid?.()
   if (owner !== undefined && Option.isSome(info.uid) && info.uid.value !== owner) {
@@ -1398,8 +1406,30 @@ export const findOwnFolder = Effect.fn("Storage.findOwnFolder")(function*(
   const resolved = yield* realPathOf(directory)
   if (resolved === undefined) return Option.none<string>()
   const info = yield* checkOwnFolder(resolved, options)
+  if (info === undefined) return Option.none<string>()
   yield* refuseShared(resolved, info.mode)
   return Option.some(resolved)
+})
+
+/**
+ * `directory` as `openStateDirectory` resolves it, if it is there, for what
+ * only looks in a state directory, such as `xrio status`: read as the system
+ * reads it and checked as `openStateDirectory` checks it, an entry that is
+ * not a folder and a folder another user owns refused, but neither created
+ * nor its permissions changed. Gives `undefined` when there is no folder
+ * there, which no Engine can hold, one gone between its resolving and its
+ * check among them.
+ */
+export const findStateDirectory = Effect.fn("Storage.findStateDirectory")(function*(
+  directory: string,
+  options: StateDirectoryOptions = {}
+) {
+  const resolved = yield* realPathOf(directory)
+  if (resolved === undefined) return undefined
+  const info = yield* checkOwnFolder(resolved, options)
+  if (info === undefined) return undefined
+  if (options.refuseShared === true) yield* refuseShared(resolved, info.mode)
+  return resolved
 })
 
 /**

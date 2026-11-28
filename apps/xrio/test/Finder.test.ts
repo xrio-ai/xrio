@@ -1,0 +1,311 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Imported by path: the package index also loads its Redis module, which needs
+// the `redis` client we leave out (see pnpm-workspace.yaml).
+import * as NodeServices from "@effect/platform-node/NodeServices"
+import { assert, describe, it } from "@effect/vitest"
+import { makeEngineKey } from "@xrio/contract"
+import { systemPath } from "@xrio/engine/test/Paths"
+import { Clock, Duration, Effect, FileSystem, type Path, Redacted, Scope } from "effect"
+import { execFile } from "node:child_process"
+import { writeFileSync } from "node:fs"
+import { join } from "node:path"
+import { promisify } from "node:util"
+import { vi } from "vitest"
+import * as EngineRecord from "../src/EngineRecord.ts"
+import * as Finder from "../src/Finder.ts"
+import * as SteadyClock from "../src/SteadyClock.ts"
+import * as FinderOptionsProcess from "./FinderOptionsProcess.ts"
+import { lateClock } from "./LateClock.ts"
+
+/** A state directory of the test's own, resolved as Storage resolves one. */
+const stateDirectory = Effect.flatMap(
+  Effect.flatMap(FileSystem.FileSystem, (fileSystem) => fileSystem.makeTempDirectoryScoped()),
+  systemPath
+)
+
+/** Runs a process to its end, giving its output. */
+const run = promisify(execFile)
+
+/** Whether a process with the id `pid` runs: one of this process's children ended is reaped by Node. */
+const isRunning = (pid: number) => {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch {
+    return false
+  }
+}
+
+/** Waits, in real time, until the process `child` names has been started and has ended. */
+const gone = (child: { readonly pid: number }) =>
+  Effect.gen(function*() {
+    while (child.pid === 0 || isRunning(child.pid)) {
+      yield* Effect.promise(() => new Promise((resolve) => setTimeout(resolve, 10)))
+    }
+  })
+
+/**
+ * An effect that takes `directory` for this process, as an Engine holds it,
+ * until the test's scope closes, and puts a record that does not decode in
+ * the record's place: a look after it refuses that record with its error.
+ */
+const takingOver = (directory: string) =>
+  Effect.gen(function*() {
+    const scope = yield* Effect.scope
+    const services = yield* Effect.context<FileSystem.FileSystem | Path.Path>()
+    return Effect.andThen(
+      EngineRecord.hold(directory).pipe(Scope.provide(scope), Effect.provide(services), Effect.orDie),
+      Effect.sync(() => writeFileSync(join(directory, EngineRecord.recordFileName), "{}", { mode: 0o600 }))
+    )
+  })
+
+/** A stand-in for `xrio`, to which `serve` is added: Node running `program`, which takes no Engine's part. */
+const standIn = (program: string) => [process.execPath, "-e", program]
+
+describe("Finder.findOrStart", () => {
+  it.live(
+    "ends the wait at once when the Engine it started exits for another reason than one running",
+    () =>
+      Effect.gen(function*() {
+        const directory = yield* stateDirectory
+        const started: Array<number> = []
+        const begun = Date.now()
+        const refused = yield* Effect.flip(
+          Finder.findOrStart(directory, {
+            xrio: standIn("process.exit(2)"),
+            onStart: (pid) => started.push(pid)
+          })
+        )
+        assert.strictEqual(refused._tag, "EngineNotFound")
+        assert.include(
+          refused._tag === "EngineNotFound" ? refused.reason : "",
+          "exited with 2 before it was found running"
+        )
+        assert.lengthOf(started, 1)
+        assert.isBelow(Date.now() - begun, 10_000)
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    30_000
+  )
+
+  it.live(
+    "starts another, up to three in all, when each it started exits for finding one running",
+    () =>
+      Effect.gen(function*() {
+        const directory = yield* stateDirectory
+        const started: Array<number> = []
+        const refused = yield* Effect.flip(
+          Finder.findOrStart(directory, {
+            // As an Engine that found another holding the state directory exits.
+            xrio: standIn("process.exit(13)"),
+            wait: Duration.seconds(5),
+            onStart: (pid) => started.push(pid)
+          })
+        )
+        assert.strictEqual(refused._tag, "EngineNotFound")
+        assert.include(
+          refused._tag === "EngineNotFound" ? refused.reason : "",
+          "no Engine was found running in time after one was started"
+        )
+        assert.lengthOf(started, 3)
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    30_000
+  )
+
+  it.live.skipIf(process.getuid?.() === 0)(
+    "starts an Engine beside a lock file it cannot read, as a start killed before it set the file's mode leaves",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const directory = yield* stateDirectory
+        const lockFile = join(directory, EngineRecord.lockFileName)
+        yield* fileSystem.writeFileString(lockFile, "", { mode: 0o600 })
+        yield* fileSystem.chmod(lockFile, 0o000)
+        const started: Array<number> = []
+        // The stand-in exits 2, so the wait ends at once: what shows is that it was started, not refused at the look.
+        const refused = yield* Effect.flip(
+          Finder.findOrStart(directory, { xrio: standIn("process.exit(2)"), onStart: (pid) => started.push(pid) })
+        )
+        assert.include(refused._tag === "EngineNotFound" ? refused.reason : "", "exited with 2")
+        assert.lengthOf(started, 1)
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    30_000
+  )
+
+  it.live(
+    "says why the Engine it started exited when that comes during its last pause, not that the wait ran out",
+    () =>
+      Effect.gen(function*() {
+        const directory = yield* stateDirectory
+        const child = { pid: 0 }
+        // The pause after the start waits, in real time, for the stand-in to exit with 2, and then ends past the
+        // wait's deadline, as a pause on a busy event loop may: the exit came within the last pause.
+        const refused = yield* Effect.flip(
+          Finder.findOrStart(directory, {
+            xrio: standIn("setTimeout(() => process.exit(2), 50)"),
+            wait: Duration.seconds(1),
+            onStart: (started) => (child.pid = started)
+          }).pipe(Effect.provideService(Clock.Clock, lateClock(1_000, gone(child))))
+        )
+        assert.strictEqual(refused._tag, "EngineNotFound")
+        assert.include(
+          refused._tag === "EngineNotFound" ? refused.reason : "",
+          "exited with 2 before it was found running"
+        )
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    30_000
+  )
+
+  it.live(
+    "says why the Engine it started exited when that comes during a pause with time left, looking no more",
+    () =>
+      Effect.gen(function*() {
+        const directory = yield* stateDirectory
+        const child = { pid: 0 }
+        // Within the pause after the start, this process takes the state directory, which the stand-in does not
+        // hold, and puts a record that does not decode in it, and then waits for the stand-in to exit with 2: a
+        // look after the pause would refuse that record and end the wait with its error rather than with the exit.
+        const takeOver = yield* takingOver(directory)
+        const refused = yield* Effect.flip(
+          Finder.findOrStart(directory, {
+            xrio: standIn("setTimeout(() => process.exit(2), 50)"),
+            wait: Duration.seconds(10),
+            onStart: (started) => (child.pid = started)
+          }).pipe(Effect.provideService(Clock.Clock, lateClock(0, Effect.andThen(takeOver, gone(child)))))
+        )
+        assert.strictEqual(refused._tag, "EngineNotFound")
+        assert.include(
+          refused._tag === "EngineNotFound" ? refused.reason : "",
+          "exited with 2 before it was found running"
+        )
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    30_000
+  )
+
+  it.live(
+    "says why the Engine it started exited when that comes after a pass has read how it stands, before its look",
+    () =>
+      Effect.gen(function*() {
+        const directory = yield* stateDirectory
+        const child = { pid: 0 }
+        const takeOver = yield* takingOver(directory)
+        // Within the pause after the start, this process takes the state directory with a record that does not
+        // decode. The next pass reads the stand-in as running, and its next reading of the time, before its look,
+        // waits until the stand-in has exited with 2: an exit between the two steps. A look that did not race that
+        // exit would refuse the record and end the wait with its error.
+        const refused = yield* Effect.flip(
+          Finder.findOrStart(directory, {
+            xrio: standIn("setTimeout(() => process.exit(2), 500)"),
+            wait: Duration.seconds(10),
+            onStart: (started) => (child.pid = started)
+          }).pipe(Effect.provideService(Clock.Clock, lateClock(0, takeOver, gone(child))))
+        )
+        assert.strictEqual(refused._tag, "EngineNotFound")
+        assert.include(
+          refused._tag === "EngineNotFound" ? refused.reason : "",
+          "exited with 2 before it was found running"
+        )
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    30_000
+  )
+
+  it.live("says when no Engine can be started at all", () =>
+    Effect.gen(function*() {
+      const directory = yield* stateDirectory
+      const refused = yield* Effect.flip(Finder.findOrStart(directory, { xrio: ["/nonexistent/xrio"] }))
+      assert.strictEqual(refused._tag, "EngineNotFound")
+      assert.include(refused._tag === "EngineNotFound" ? refused.reason : "", "no Engine could be started")
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)), 30_000)
+
+  it.live("keeps to its wait when the system's clock is set back while it waits", () =>
+    Effect.gen(function*() {
+      const directory = yield* stateDirectory
+      // Held, with no record yet, so that each look finds an Engine still starting and the finder waits it out.
+      yield* EngineRecord.hold(directory)
+      const wall = Date.now.bind(Date)
+      let back = 0
+      const setBack = vi.spyOn(Date, "now").mockImplementation(() => wall() - back)
+      yield* Effect.addFinalizer(() => Effect.sync(() => setBack.mockRestore()))
+      // 50 ms into the wait, once its deadline is set, the system's clock goes back 5 s.
+      yield* Effect.forkScoped(Effect.delay(Effect.sync(() => (back = 5_000)), Duration.millis(50)))
+      const begun = performance.now()
+      const started: Array<number> = []
+      const refused = yield* Effect.flip(
+        Finder.findOrStart(directory, {
+          wait: Duration.millis(200),
+          xrio: standIn("process.exit(2)"),
+          onStart: (pid) => started.push(pid)
+        })
+      )
+      const took = performance.now() - begun
+      assert.strictEqual(refused._tag, "EngineNotFound")
+      // Each look found this process's hold, so nothing was started and the wait ran out on a held folder.
+      assert.include(
+        refused._tag === "EngineNotFound" ? refused.reason : "",
+        "the Engine that holds it was not found running in time"
+      )
+      assert.lengthOf(started, 0)
+      // On the system's clock, the wait would have lasted 5 s more.
+      assert.isBelow(took, 1_000)
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)), 30_000)
+})
+
+/** How long, in milliseconds, `Finder.pauseBefore` pauses before `deadline`. */
+const pauseTaken = (deadline: number) =>
+  Effect.map(Effect.timed(Finder.pauseBefore(deadline)), ([took]) => Duration.toMillis(took))
+
+describe("Finder.pauseBefore", () => {
+  it.live("pauses a look's interval, or only the time left before the deadline, and not at all once it has passed", () =>
+    Effect.gen(function*() {
+      const every = Duration.toMillis(Finder.lookEvery)
+      assert.isAtLeast(yield* pauseTaken((yield* SteadyClock.now) + 10 * every), every - 5)
+      assert.isBelow(yield* pauseTaken((yield* SteadyClock.now) + 20), every / 2)
+      assert.isBelow(yield* pauseTaken((yield* SteadyClock.now) - 1_000), every / 4)
+    }))
+})
+
+describe("the Engine a client starts", () => {
+  it.live(
+    "gets none of the client's Node options and no NODE_OPTIONS, an inspector's, a config file's and one the finder does not name, nor XRIO_HOST, XRIO_API_KEY, XRIO_NO_AUTHENTICATION or XRIO_CDP_PORT",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const folder = yield* fileSystem.makeTempDirectoryScoped()
+        const directory = yield* stateDirectory
+        const config = join(folder, "node.config.json")
+        const written = join(folder, "engine-options.json")
+        yield* fileSystem.writeFileString(config, "{}")
+        // `--inspect-port` sets an inspector's port and opens none; `--experimental-config-file=` is the form
+        // CI's Node takes. Each would reach the Engine's command if the finder passed the client's options.
+        const execArgv = ["--inspect-port=0", `--experimental-config-file=${config}`, "--max-old-space-size=200"]
+        const { stdout } = yield* Effect.promise(() =>
+          run(process.execPath, [...execArgv, FinderOptionsProcess.path, directory], {
+            env: {
+              ...process.env,
+              NODE_OPTIONS: "--max-old-space-size=210",
+              XRIO_TEST_ENGINE_OPTIONS: written,
+              // Server mode's variables, which would start the Engine off loopback with a server's key, or with its
+              // key off, were they passed: the finder leaves them out, and the port in.
+              XRIO_HOST: "0.0.0.0",
+              XRIO_API_KEY: Redacted.value(makeEngineKey()),
+              XRIO_NO_AUTHENTICATION: "true",
+              // The raw CDP endpoint, off by default, which nobody asked the Engine for.
+              XRIO_CDP_PORT: "9222",
+              XRIO_PORT: "0"
+            },
+            timeout: 60_000
+          })
+        )
+        const found: unknown = JSON.parse(stdout)
+        assert.deepInclude(found, { refused: "EngineNotFound" })
+        assert.include(stdout, "exited with 0 before it was found running")
+        const engine: unknown = JSON.parse(yield* fileSystem.readFileString(written))
+        assert.deepStrictEqual(engine, {
+          execArgv: [],
+          args: ["serve"],
+          nodeOptions: null,
+          serverVariables: ["XRIO_PORT"]
+        })
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    90_000
+  )
+})

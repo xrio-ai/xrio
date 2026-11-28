@@ -1025,21 +1025,7 @@ const flaggedSettings = {
       + "34359738368, 32 GiB, by default, at least 1. A Batch's page whose result would take it past them ends as an "
       + "invalid request, and so does each of its pages still waiting; those already being fetched end as they "
       + "would, each kept if it fits"
-  }, jobSetting("maxStoredBytes")),
-  cdpPort: optional({
-    key: ["cdpPort"],
-    flag: "cdp-port",
-    kind: "relaxes",
-    variable: "XRIO_CDP_PORT",
-    metavar: "integer",
-    schema: Port,
-    description: "Turns on the raw CDP endpoint, which xrio serve alone serves, on this port of 127.0.0.1, whatever "
-      + "--host is, or on a free one the system picks with 0: a DevTools client such as Playwright, given the key in "
-      + "the key file, then drives a Client Session of its own there, which pages can tell apart from Chrome more "
-      + "easily than the Engine's own interfaces, since such a client does in its pages what the Engine's driver never "
-      + "does, such as enabling the Runtime domain. It takes the key file's key and its own checks whatever "
-      + "--no-authentication says. Without it, there is no endpoint"
-  })
+  }, jobSetting("maxStoredBytes"))
 }
 
 /**

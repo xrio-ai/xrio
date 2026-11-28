@@ -7,17 +7,117 @@ import { BatchRequest, ErrorBody, HealthResponse, HttpUrl, makeEngineKey, maxReq
 import { Batcher } from "@xrio/engine"
 import { ArticleSite, engineLayer } from "@xrio/engine/test/ArticleSite"
 import { type Export, makeCollector } from "@xrio/engine/test/Collector"
-import { freePort } from "@xrio/engine/test/Servers"
-import { Duration, Effect, FileSystem, Redacted, Schedule, Schema } from "effect"
+import { freePort, listen } from "@xrio/engine/test/Servers"
+import { Duration, Effect, Fiber, FileSystem, Redacted, Schedule, Schema, Stream } from "effect"
+import { ChildProcess, ChildProcessSpawner } from "effect/process"
+import { execFileSync, spawnSync } from "node:child_process"
+import { readFileSync } from "node:fs"
+import { createServer } from "node:http"
+import type { Socket } from "node:net"
 import { dirname, join, sep } from "node:path"
+import { DatabaseSync } from "node:sqlite"
+import * as EngineRecord from "../src/EngineRecord.ts"
+import { engineNotRunning, engineRunning, engineUnavailable } from "../src/ExitCode.ts"
 import * as KeyFile from "../src/KeyFile.ts"
+import * as FinderProcess from "./FinderProcess.ts"
 import { inContainer, ownAddress } from "./Isolation.ts"
 import { answerTo, connection, connectRequest, exchange } from "./RawHttp.ts"
 import { otherKey } from "./RestClient.ts"
-import { places, serve } from "./ServeProcess.ts"
+import { environmentFor, executablePath, main, places, serve, type Where } from "./ServeProcess.ts"
 
-// The browser to test, usually a build of Xrio Browser: the Engine starts it as it starts.
-const executablePath = process.env["XRIO_BROWSER_PATH"]
+/**
+ * Runs `node <script> <args>` with `where`'s environment, and `env` over it,
+ * `undefined` leaving a variable out, to its end, and gives its code and what
+ * it wrote.
+ */
+const runToEnd = (
+  where: Where,
+  script: string,
+  args: ReadonlyArray<string>,
+  env: Readonly<Record<string, string | undefined>> = {}
+) =>
+  Effect.gen(function*() {
+    const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
+    const environment = Object.fromEntries(
+      Object.entries({ ...environmentFor(where), ...env }).filter((entry): entry is [string, string] =>
+        entry[1] !== undefined
+      )
+    )
+    const handle = yield* spawner.spawn(ChildProcess.make(process.execPath, [script, ...args], { env: environment }))
+    const [stdout, stderr, code] = yield* Effect.all([
+      Stream.mkString(Stream.decodeText(handle.stdout)),
+      Stream.mkString(Stream.decodeText(handle.stderr)),
+      handle.exitCode
+    ], { concurrency: "unbounded" })
+    return { code, stdout, stderr }
+  }).pipe(Effect.scoped)
+
+/** Each process `ps` lists, by its id, its parent's and its process group's. */
+const processes = () =>
+  execFileSync("ps", ["-A", "-o", "pid=,ppid=,pgid="], { encoding: "utf8" }).trim().split("\n").map((line) => {
+    const [pid = 0, ppid = 0, pgid = 0] = line.trim().split(/\s+/).map(Number)
+    return { pid, ppid, pgid }
+  })
+
+/** Whether `pid` has ended: `ps` lists none with that id, or lists it as one that has exited, `Z`, unread by any parent. */
+const hasEnded = (pid: number) => {
+  const stat = spawnSync("ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8" }).stdout.trim()
+  return stat === "" || stat.startsWith("Z")
+}
+
+/** Waits until `holds` holds, looking every 100 ms, and fails with `what` if it does not within `within`. */
+const until = (holds: () => boolean, what: string, within: Duration.Input = "30 seconds") =>
+  Effect.sync(holds).pipe(
+    Effect.repeat({ until: (held) => held, schedule: Schedule.spaced("100 millis") }),
+    Effect.timeoutOrElse({ duration: within, orElse: () => Effect.fail(`${what} did not happen in time`) }),
+    Effect.asVoid
+  )
+
+/** Sends `signal` to `pid`, if it still runs: one that ended meanwhile is no failure of the test's cleanup. */
+const signal = (pid: number, name: NodeJS.Signals) => Effect.try(() => process.kill(pid, name)).pipe(Effect.ignore)
+
+/** The process of the Engine whose record is in `stateDirectory`, if one can be read. */
+const recordedPid = (stateDirectory: string) => {
+  try {
+    const record: unknown = JSON.parse(readFileSync(join(stateDirectory, EngineRecord.recordFileName), "utf8"))
+    return Schema.is(EngineRecord.EngineRecord)(record) ? record.pid : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * Ends each of `pids` that still runs, as a test's cleanup: SIGTERM, so that
+ * an Engine closes its browsers, then SIGKILL to each still running after
+ * 30 s.
+ */
+const endAll = (pids: ReadonlyArray<number>) =>
+  Effect.gen(function*() {
+    const running = pids.filter((pid) => !hasEnded(pid))
+    for (const pid of running) yield* signal(pid, "SIGTERM")
+    yield* until(() => running.every(hasEnded), "the end of the test's Engines").pipe(Effect.ignore)
+    for (const pid of running.filter((one) => !hasEnded(one))) yield* signal(pid, "SIGKILL")
+  })
+
+/**
+ * The processes of the Engines a test's clients started on `stateDirectory`:
+ * those the clients wrote to `startedFile` as they started them, and the one
+ * the Engine record names, waited for up to 30 s while an Engine holds the
+ * state directory without a record yet, as one still starting does.
+ */
+const startedEngines = (stateDirectory: string, startedFile: string) =>
+  Effect.gen(function*() {
+    const fileSystem = yield* FileSystem.FileSystem
+    yield* EngineRecord.look(stateDirectory).pipe(
+      Effect.repeat({ until: (found) => found._tag !== "Starting", schedule: Schedule.spaced("100 millis") }),
+      Effect.timeoutOrElse({ duration: "30 seconds", orElse: () => Effect.void }),
+      Effect.ignore
+    )
+    const written = yield* fileSystem.readFileString(startedFile).pipe(Effect.orElseSucceed(() => ""))
+    const pids = written.split("\n").filter((line) => line !== "").map(Number)
+    const recorded = recordedPid(stateDirectory)
+    return recorded === undefined ? pids : [...pids, recorded]
+  })
 
 /** Sends `GET path` to `url` with `authorization` when given, and gives the status and the JSON body. */
 const get = (url: string, path: string, authorization?: string) =>
@@ -314,10 +414,70 @@ describe.skipIf(executablePath === undefined)("xrio serve", () => {
         assert.isDefined(own, "the container's own address")
         assert.strictEqual((yield* get(`http://${own}:${port}`, "/v1/health", `Bearer ${serverKey}`)).status, 200)
         assert.strictEqual((yield* get(`http://${own}:${port}`, "/v1/health")).status, 401)
+        // Its record gives the loopback URL that reaches it, where a client of this machine sends the key file's key,
+        // which the Engine takes beside the server's: xrio status names it there.
+        const record: unknown = JSON.parse(
+          readFileSync(join(where.stateDirectory, EngineRecord.recordFileName), "utf8")
+        )
+        assert.deepInclude(record, { url: `http://127.0.0.1:${port}` })
+        const status = yield* runToEnd(where, main, ["status"])
+        assert.strictEqual(status.code, 0, status.stderr)
+        assert.include(status.stdout, `at http://127.0.0.1:${port}`)
         yield* handle.kill({ killSignal: "SIGTERM" })
         const written = yield* drained
         assert.include(written.stderr, "over plain HTTP")
         assert.notInclude(`${written.stdout}${written.stderr}`, serverKey)
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
+  )
+
+  // Off loopback only inside a container, as the case above.
+  it.live.skipIf(!inContainer)(
+    "gives its family's loopback address in its record on every address of IPv6, or of IPv4 as IPv6 maps it, where xrio status reaches it with the key file's key",
+    () =>
+      Effect.gen(function*() {
+        for (const [host, loopback] of [["::", "[::1]"], ["::ffff:0.0.0.0", "127.0.0.1"]] as const) {
+          yield* Effect.gen(function*() {
+            const where = yield* places
+            const { handle, url } = yield* serve(where, ["--host", host], {
+              variables: { XRIO_API_KEY: Redacted.value(makeEngineKey()) }
+            })
+            const port = new URL(url).port
+            const record: unknown = JSON.parse(
+              readFileSync(join(where.stateDirectory, EngineRecord.recordFileName), "utf8")
+            )
+            assert.deepInclude(record, { url: `http://${loopback}:${port}` }, host)
+            const status = yield* runToEnd(where, main, ["status"])
+            assert.strictEqual(status.code, 0, status.stderr)
+            assert.include(status.stdout, `at http://${loopback}:${port}`)
+            yield* handle.kill({ killSignal: "SIGTERM" })
+          }).pipe(Effect.scoped)
+        }
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
+  )
+
+  // Off loopback only inside a container, as the cases above.
+  it.live.skipIf(!inContainer)(
+    "writes no URL in its record on one address off loopback, which xrio status and xrio stop name and ask nothing",
+    () =>
+      Effect.gen(function*() {
+        const where = yield* places
+        const own = ownAddress()
+        assert.isDefined(own, "the container's own address")
+        const { handle } = yield* serve(where, ["--host", own ?? ""], {
+          variables: { XRIO_API_KEY: Redacted.value(makeEngineKey()) }
+        })
+        const record = Schema.decodeUnknownSync(Schema.fromJsonString(EngineRecord.EngineRecord))(
+          readFileSync(join(where.stateDirectory, EngineRecord.recordFileName), "utf8")
+        )
+        assert.isUndefined(record.url)
+        for (const command of ["status", "stop"]) {
+          const ran = yield* runToEnd(where, main, [command])
+          assert.strictEqual(ran.code, engineUnavailable, ran.stderr)
+          assert.include(ran.stderr, "at no loopback URL, so it was not asked for its health")
+        }
+        // Not asked to stop: SIGTERM, as the line says, stops it.
+        yield* handle.kill({ killSignal: "SIGTERM" })
+        assert.strictEqual(yield* handle.exitCode, 130)
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
   )
 
@@ -355,4 +515,194 @@ describe.skipIf(executablePath === undefined)("xrio serve", () => {
       assert.deepStrictEqual(pages, ["succeeded", "succeeded"])
       assert.sameMembers(visits, ["/article/first", "/article/last"])
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.live("refuses a second xrio serve on the state directory, naming the first, and starts once the first is killed by SIGKILL", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const where = yield* places
+      const first = yield* serve(where)
+      const record = Schema.decodeUnknownSync(Schema.fromJsonString(EngineRecord.EngineRecord))(
+        yield* fileSystem.readFileString(join(where.stateDirectory, EngineRecord.recordFileName))
+      )
+      assert.strictEqual(record.url, first.url)
+      const second = yield* runToEnd(where, main, ["serve"])
+      assert.strictEqual(second.code, engineRunning, second.stderr)
+      assert.include(second.stderr, `process ${record.pid}, at ${first.url}`)
+      assert.strictEqual(second.stdout, "")
+      // Named first even when this one names no browser, which it would otherwise be refused for.
+      const unnamed = yield* runToEnd(where, main, ["serve"], { XRIO_BROWSER_PATH: undefined })
+      assert.strictEqual(unnamed.code, engineRunning, unnamed.stderr)
+      assert.include(unnamed.stderr, `process ${record.pid}, at ${first.url}`)
+      // Killed as the system kills a process, with no chance to let the state directory go.
+      yield* first.handle.kill({ killSignal: "SIGKILL" })
+      yield* first.handle.exitCode.pipe(Effect.ignore)
+      const third = yield* serve(where)
+      // The killed Engine's record is replaced by the new one's: another process, at the URL it wrote.
+      const after = Schema.decodeUnknownSync(Schema.fromJsonString(EngineRecord.EngineRecord))(
+        yield* fileSystem.readFileString(join(where.stateDirectory, EngineRecord.recordFileName))
+      )
+      assert.notStrictEqual(after.pid, record.pid)
+      assert.strictEqual(after.url, third.url)
+      const key = (yield* fileSystem.readFileString(join(where.stateDirectory, KeyFile.fileName))).trim()
+      assert.strictEqual((yield* get(third.url, "/v1/health", `Bearer ${key}`)).status, 200)
+      yield* third.handle.kill({ killSignal: "SIGTERM" })
+      assert.strictEqual(yield* third.handle.exitCode, 130)
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  // Only inside a container, as the cases above, so that a change that passed some of the four, as `XRIO_HOST` and a
+  // server's key, could make the Engine listen off loopback there alone; and on Linux, whose `/proc` it reads.
+  it.live.skipIf(!inContainer || process.platform !== "linux")(
+    "starts an Engine for a client whose environment holds server mode's variables and XRIO_CDP_PORT on loopback alone, asking for the key, with none of them and no raw CDP endpoint",
+    () =>
+      Effect.gen(function*() {
+        const where = yield* places
+        const { stateDirectory } = where
+        const startedFile = join(dirname(where.cacheFolder), "started")
+        yield* Effect.addFinalizer(() =>
+          startedEngines(stateDirectory, startedFile).pipe(Effect.flatMap(endAll), Effect.ignore)
+        )
+        const cdpPort = yield* freePort("127.0.0.1")
+        // Were all of them passed, the Engine would refuse to start, since the key off and a server's key cannot both
+        // be given, so nothing listens off loopback even then.
+        const ran = yield* runToEnd(where, FinderProcess.path, [stateDirectory, startedFile], {
+          XRIO_HOST: "0.0.0.0",
+          XRIO_API_KEY: Redacted.value(makeEngineKey()),
+          XRIO_NO_AUTHENTICATION: "true",
+          XRIO_CDP_PORT: String(cdpPort)
+        })
+        const engine = Schema.decodeUnknownSync(
+          Schema.fromJsonString(Schema.Struct({ url: Schema.String, pid: Schema.Int }))
+        )(ran.stdout.trim())
+        assert.match(engine.url, /^http:\/\/127\.0\.0\.1:\d+$/)
+        assert.strictEqual((yield* get(engine.url, "/v1/health")).status, 401)
+        // Bound on loopback alone, not on every address, which its loopback URL would reach as well: the container's
+        // own address refuses the connection.
+        const own = ownAddress()
+        assert.isDefined(own, "the container's own address")
+        const offLoopback = yield* Effect.promise(() =>
+          fetch(`http://${own}:${new URL(engine.url).port}/v1/health`).then(() => true, () => false)
+        )
+        assert.isFalse(offLoopback, "the Engine answered at the container's own address")
+        const environment = readFileSync(`/proc/${engine.pid}/environ`, "utf8").split("\0")
+        for (const name of ["XRIO_HOST", "XRIO_API_KEY", "XRIO_NO_AUTHENTICATION", "XRIO_CDP_PORT"]) {
+          assert.isUndefined(environment.find((entry) => entry.startsWith(`${name}=`)), name)
+        }
+        // No raw CDP endpoint, which nobody asked it for: nothing listens on the port the client's environment named.
+        const reached = yield* Effect.promise(() =>
+          fetch(`http://127.0.0.1:${cdpPort}/json/version`).then(() => true, () => false)
+        )
+        assert.isFalse(reached, "a raw CDP endpoint on the port XRIO_CDP_PORT named")
+        const stopped = yield* runToEnd(where, main, ["stop"])
+        assert.strictEqual(stopped.code, 0, stopped.stderr)
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
+  )
+
+  it.live("starts one Engine for two clients that ask at once, which xrio status names and xrio stop stops", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const where = yield* places
+      const { stateDirectory } = where
+      // The Engines the clients start are no processes of the test's: each client writes the process of each it
+      // starts to this file as it starts it, and each is ended here whatever the test finds.
+      const startedFile = join(dirname(where.cacheFolder), "started")
+      yield* Effect.addFinalizer(() =>
+        startedEngines(stateDirectory, startedFile).pipe(Effect.flatMap(endAll), Effect.ignore)
+      )
+      const FoundLine = Schema.fromJsonString(Schema.Struct({ url: Schema.String, pid: Schema.Int }))
+      const [one, two] = yield* Effect.all(
+        [
+          runToEnd(where, FinderProcess.path, [where.stateDirectory, startedFile]),
+          runToEnd(where, FinderProcess.path, [where.stateDirectory, startedFile])
+        ],
+        { concurrency: "unbounded" }
+      )
+      const found = [one, two].map((ran) => Schema.decodeUnknownSync(FoundLine)(ran.stdout.trim()))
+      assert.deepStrictEqual(found[0], found[1])
+      const engine = found[0]
+      assert.isDefined(engine)
+      if (engine === undefined) return
+      // The Engine they started is detached: the leader of a process group of its own, which neither the test's
+      // group nor a client's is.
+      const listed = processes().find((each) => each.pid === engine.pid)
+      assert.strictEqual(listed?.pgid, engine.pid)
+      assert.notStrictEqual(listed?.pgid, processes().find((each) => each.pid === process.pid)?.pgid)
+      const status = yield* runToEnd(where, main, ["status"])
+      assert.strictEqual(status.code, 0, status.stderr)
+      assert.include(status.stdout, `process ${engine.pid}, at ${engine.url}`)
+      const stopped = yield* runToEnd(where, main, ["stop"])
+      assert.strictEqual(stopped.code, 0, stopped.stderr)
+      assert.include(stopped.stdout, `process ${engine.pid}`)
+      const after = yield* runToEnd(where, main, ["status"])
+      assert.strictEqual(after.code, engineNotRunning, after.stderr)
+      assert.isFalse(yield* fileSystem.exists(join(where.stateDirectory, EngineRecord.recordFileName)))
+      const stopAgain = yield* runToEnd(where, main, ["stop"])
+      assert.strictEqual(stopAgain.code, engineNotRunning, stopAgain.stderr)
+      assert.isTrue(hasEnded(engine.pid), "the Engine's process has ended")
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.live(
+    "answers a Fetch still loading when xrio stop arrives with 503 and no body, closes its browsers, and leaves a Batch's page in progress to the next Engine",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const where = yield* places
+        // Pages that never answer, so that the Fetch and the Batch's page are still loading when the stop comes.
+        const visits: Array<string> = []
+        const stalled = createServer((request) => {
+          visits.push(request.url ?? "")
+        })
+        const port = yield* listen(stalled, new Set<Socket>())
+        // Room for both pages of the one site at once.
+        const args = ["--allow", "127.0.0.1", "--site-max-in-flight", "4"]
+        const engine = yield* serve(where, args)
+        const key = (yield* fileSystem.readFileString(join(where.stateDirectory, KeyFile.fileName))).trim()
+        const send = (path: string, body: unknown) =>
+          Effect.promise(async () => {
+            try {
+              const response = await fetch(`${engine.url}${path}`, {
+                method: "POST",
+                headers: { authorization: `Bearer ${key}`, "content-type": "application/json" },
+                body: JSON.stringify(body),
+                signal: AbortSignal.timeout(90_000)
+              })
+              return { status: response.status, body: await response.text() }
+            } catch (cause) {
+              return { failed: cause instanceof Error ? `${cause.name}: ${cause.message}` : String(cause) }
+            }
+          })
+        const fetching = yield* send("/v1/fetch", { url: `http://127.0.0.1:${port}/stalled` }).pipe(Effect.forkScoped)
+        const submitted = yield* send("/v1/batch", { urls: [`http://127.0.0.1:${port}/batched`], timeoutMs: 120_000 })
+        assert.strictEqual("status" in submitted ? submitted.status : submitted.failed, 202)
+        yield* until(() => visits.includes("/stalled") && visits.includes("/batched"), "the two pages' requests")
+        const pid = recordedPid(where.stateDirectory)
+        assert.isDefined(pid)
+        // Its browsers, among the processes it started.
+        const children = processes().filter((each) => each.ppid === pid).map((each) => each.pid)
+        assert.isNotEmpty(children)
+        const stopped = yield* runToEnd(where, main, ["stop"])
+        assert.strictEqual(stopped.code, 0, stopped.stderr)
+        // Its server, interrupted as the Engine stops, answers the request it was serving 503, with no body: what a
+        // Fetch still loading gets, as against the error shape an Engine that runs on gives.
+        assert.deepStrictEqual(yield* Fiber.join(fetching), { status: 503, body: "" })
+        assert.deepStrictEqual(children.filter((child) => !hasEnded(child)), [], "every process it started has ended")
+        // The stop handed the Batch's page back to the queue, its lease cleared, rather than leaving it to its
+        // lease's end, 30 s on, as a crash would.
+        const items = yield* Effect.sync(() => {
+          const database = new DatabaseSync(join(where.stateDirectory, "engine.db"), { readOnly: true })
+          try {
+            return database.prepare("SELECT status, lease FROM job_items").all()
+          } finally {
+            database.close()
+          }
+        })
+        assert.deepStrictEqual(items.map((item) => ({ ...item })), [{ status: "queued", lease: null }])
+        // And the next Engine fetches it again.
+        yield* serve(where, args)
+        yield* until(
+          () => visits.filter((visit) => visit === "/batched").length >= 2,
+          "the Batch's page fetched again",
+          "20 seconds"
+        )
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
+  )
 })

@@ -1,0 +1,526 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import { HealthResponse } from "@xrio/contract"
+import { Storage } from "@xrio/engine"
+import { Duration, Effect, type FileSystem, Option, type Path, Redacted, Schema } from "effect"
+import { spawn } from "node:child_process"
+import { request } from "node:http"
+import * as EngineRecord from "./EngineRecord.ts"
+import { engineRunning } from "./ExitCode.ts"
+import * as KeyFile from "./KeyFile.ts"
+import { fileProblem } from "./Output.ts"
+import * as ProcessState from "./ProcessState.ts"
+import * as SteadyClock from "./SteadyClock.ts"
+
+/**
+ * An Engine found running on a state directory: what listens at its record's
+ * URL answered a health request sent with the key.
+ */
+export interface FoundEngine {
+  /** The URL it listens on. */
+  readonly url: string
+  /** Its process. */
+  readonly pid: number
+  /** The key of its key file, which every request to it needs. */
+  readonly key: Redacted.Redacted
+}
+
+/** No Engine answers on the state directory, or none started there in time. */
+export class EngineNotFound extends Schema.TaggedError<EngineNotFound>()("EngineNotFound", {
+  stateDirectory: Schema.String,
+  reason: Schema.String
+}) {}
+
+/** How long a client waits by default for an Engine to answer: one that starts launches its browser first. */
+const defaultWait = Duration.seconds(60)
+
+/** How long one health request may take before the Engine is taken not to answer it. */
+const healthTimeout = Duration.seconds(2)
+
+/** How long one look may take in all, its health request included, unless it is given less. */
+const lookTimeout = Duration.seconds(5)
+
+/** How often a client looks again while it waits. */
+export const lookEvery = Duration.millis(100)
+
+/**
+ * Waits `lookEvery` between two tries, or only the time left before
+ * `deadline`, on `SteadyClock`'s clock, when that is less: so that a wait
+ * never passes its deadline by a pause of its own.
+ */
+export const pauseBefore = (deadline: number) =>
+  Effect.flatMap(
+    SteadyClock.now,
+    (now) => Effect.sleep(Duration.millis(Math.max(0, Math.min(Duration.toMillis(lookEvery), deadline - now))))
+  )
+
+/** How many Engines a client starts at most, each after the one before exited for finding another starting. */
+const maxStarts = 3
+
+/** The most bytes of a health answer read: far more than one holds, so that another server's page is not read whole. */
+const maxHealthBytes = 4_096
+
+const isHealthAnswer = (text: string) =>
+  Option.isSome(Schema.decodeUnknownOption(Schema.fromJsonString(HealthResponse))(text))
+
+/**
+ * Whether the Engine at `url` answers its health request with `key` within
+ * `healthTimeout`: `200` with a body the contract's `HealthResponse`
+ * decodes. Sent only to a URL an Engine listens at (`isEngineUrl`), by
+ * `node:http` with an agent of its own, so that no proxy the environment
+ * names carries it, and with no redirect followed, so that the key goes to
+ * a loopback address alone.
+ *
+ * Not yet closed: the key is sent to whatever listens at that address, as
+ * another user's process could after an Engine is killed and its port is
+ * taken. The next change closes it: a client proves the Engine holds the key
+ * by a challenge and a keyed digest before it sends the key, and `xrio stop`
+ * asks the proven Engine to stop rather than signaling a process id.
+ */
+const answers = Effect.fn("Finder.answers")(function*(url: string, key: Redacted.Redacted) {
+  if (!EngineRecord.isEngineUrl(url)) return false
+  return yield* Effect.callback<boolean>((resume) => {
+    const sent = request(
+      new URL("/v1/health", url),
+      { agent: false },
+      (response) => {
+        const chunks: Array<Buffer> = []
+        let size = 0
+        response.on("data", (chunk: Buffer) => {
+          size += chunk.length
+          if (size > maxHealthBytes) {
+            sent.destroy()
+            resume(Effect.succeed(false))
+          } else {
+            chunks.push(chunk)
+          }
+        })
+        response.on(
+          "end",
+          () =>
+            resume(
+              Effect.succeed(response.statusCode === 200 && isHealthAnswer(Buffer.concat(chunks).toString("utf8")))
+            )
+        )
+        response.on("error", () => resume(Effect.succeed(false)))
+      }
+    )
+    sent.on("error", () => resume(Effect.succeed(false)))
+    // Set on the request, not among the options `request` is given, which `NODE_DEBUG=net` writes to standard error.
+    sent.setHeader("authorization", `Bearer ${Redacted.value(key)}`)
+    sent.end()
+    return Effect.sync(() => sent.destroy())
+  }).pipe(Effect.timeoutOrElse({ duration: healthTimeout, orElse: () => Effect.succeed(false) }))
+})
+
+/** What `look` finds of the Engine on a state directory. */
+export type Look =
+  | { readonly _tag: "None" }
+  | { readonly _tag: "Unknown" }
+  | {
+    readonly _tag: "Starting"
+    /**
+     * Why the key file could not be read, when it was gone or replaced as it
+     * was read while an Engine held the state directory: of no weight while
+     * the wait goes on, since a new Engine may be making its own, and what a
+     * wait names when it ends on this look, or on a later one before a look
+     * reads the key file or finds no Engine or one running
+     * (`keyProblemAfter`).
+     */
+    readonly keyFile?: KeyFile.KeyFileUnavailable
+    /**
+     * Set when this look read the key file whole, whether or not its bound
+     * or the end it is given ended it after, so that a problem an earlier
+     * look found is gone.
+     */
+    readonly keyRead?: true
+  }
+  | { readonly _tag: "Running"; readonly engine: FoundEngine }
+  /**
+   * An Engine in server mode on one address off loopback, whose record names
+   * no URL, since no loopback address reaches it: it is not asked for its
+   * health, and the key file's key is sent nowhere.
+   */
+  | { readonly _tag: "NoLoopbackUrl"; readonly pid: number }
+
+const starting: Look = { _tag: "Starting" }
+
+const unknown: Look = { _tag: "Unknown" }
+
+const startingKeyRead: Look = { _tag: "Starting", keyRead: true }
+
+/** Whether a line is `xrio stop`'s, which also says the Engine was not asked to stop. */
+export interface StopOption {
+  readonly stop?: boolean
+}
+
+/**
+ * What every line says of an Engine in server mode on one address off
+ * loopback, `pid`, whose record names no loopback URL: that it was not asked
+ * for its health, and with `stop`, not to stop either; that the key file's
+ * key was sent nowhere; and that SIGTERM to its process stops it.
+ */
+export const noLoopbackUrl = (pid: number, options: StopOption = {}) =>
+  `in server mode, process ${pid}, at no loopback URL, so it was not asked for its health${
+    options.stop === true ? " or to stop" : ""
+  }, and the key file's key was sent nowhere: SIGTERM to its process stops it`
+
+/**
+ * Whether the process a record with no URL names is the Engine that wrote
+ * it: its process has not ended (`ProcessState.hasEnded`), and, on Linux,
+ * the record gives when it started and in which boot of the system, and it
+ * started then, in this boot (`ProcessState.startOf`, `currentBoot`), so that a
+ * process given the id of a killed Engine, in this boot or after a restart,
+ * is not taken for it; a record with no start or no boot is not taken there.
+ * Elsewhere, where no start is read, the first alone decides, a stated
+ * limit.
+ */
+const holderRuns = Effect.fn("Finder.holderRuns")(function*(record: EngineRecord.EngineRecord) {
+  if (yield* ProcessState.hasEnded(record.pid)) return false
+  // On Linux, which gives a process's start, a record must give one that holds: one with none, as `xrio serve` writes
+  // when it cannot read its own, names no process that can be told from another given its id.
+  if (process.platform !== "linux") return true
+  return record.started !== undefined && record.boot !== undefined
+    && (yield* ProcessState.currentBoot()) === record.boot
+    && (yield* ProcessState.startOf(record.pid)) === record.started
+})
+
+/**
+ * The Engine on `stateDirectory`, a state directory as Storage resolves it,
+ * within `timeout` in all: none, when no Engine holds it; unknown, when the
+ * look ends before it has found whether one holds it; one starting, when one
+ * holds it but is not found running: it has written no record yet, nothing
+ * answers at the record's URL, the record is not found the same after an
+ * answer, its record or its key file was replaced as it was read, or its key
+ * file is not there, as when a new Engine takes over, or the look does not
+ * end in time once it has found the lock held, or `endsWith` ends it then;
+ * one at no loopback URL, when its record names none, as an Engine in server
+ * mode on one address off loopback writes it, and its process is the one that
+ * wrote it (`holderRuns`); or one running. A look that `timeout` or
+ * `endsWith` ends gives what it found so far: unknown before the lock's
+ * check, and one starting after it, whose key file was read whole once that
+ * read is done. A record is taken only once what listens at its URL has
+ * answered a health request sent with the key file's key, and the record is
+ * then read again and found the same: an Engine that holds the lock removes
+ * any record before it listens, so a record still there then is taken for the
+ * running Engine's own, and so is its process. That what answered holds the
+ * key is not proven: it is sent the key, and not asked to show it has it.
+ * Nothing is written in the state directory: the lock is looked at read-only,
+ * and the key read (`KeyFile.read`). Each part of a look is bounded by
+ * `timeout` but the lock file's open and read, which SQLite makes
+ * synchronously, so no timer fires until they return: on a file system that
+ * stalls on them, a look waits for them. The state directory is a local
+ * folder of the user's own, where Storage makes the same calls for every read
+ * and write the Engine does.
+ */
+export const look = Effect.fn("Finder.look")(function*(
+  stateDirectory: string,
+  timeout: Duration.Duration = lookTimeout,
+  endsWith?: Effect.Effect<void>
+) {
+  let lockFound = false
+  let keyFound = false
+  const once = Effect.gen(function*() {
+    const held = yield* EngineRecord.isHeld(stateDirectory)
+    lockFound = true
+    if (!held) return { _tag: "None" } satisfies Look
+    const record = yield* EngineRecord.readRecord(stateDirectory)
+    if (Option.isNone(record)) return starting
+    const url = record.value.url
+    if (url === undefined) {
+      // A record with no URL, of an Engine in server mode off loopback, while its process is there; once it is gone,
+      // the record is a killed Engine's, which the Engine now taking over removes, as of one still starting.
+      return (yield* holderRuns(record.value))
+        ? { _tag: "NoLoopbackUrl", pid: record.value.pid } satisfies Look
+        : starting
+    }
+    const read = yield* KeyFile.read(stateDirectory).pipe(Effect.result)
+    if (read._tag === "Failure") return yield* afterKeyFile(stateDirectory, read.failure)
+    const key = read.success
+    keyFound = true
+    if (!(yield* answers(url, key))) return startingKeyRead
+    const again = yield* EngineRecord.look(stateDirectory)
+    const same = again._tag === "Running" && again.record.pid === record.value.pid
+      && again.record.url === url
+    const running: Look = { _tag: "Running", engine: { url, pid: record.value.pid, key } }
+    return same ? running : startingKeyRead
+  })
+  // What a look cut short found so far, by its bound or by `endsWith`: one that read the key file whole has read
+  // it, as one that ends by itself.
+  const cut = Effect.sync((): Look => keyFound ? startingKeyRead : lockFound ? starting : unknown)
+  const raced = endsWith === undefined ? once : Effect.raceFirst(once, Effect.andThen(endsWith, cut))
+  return yield* raced.pipe(Effect.timeoutOrElse({ duration: timeout, orElse: () => cut }))
+})
+
+/**
+ * What a look finds once the key file could not be read, `error` saying
+ * why. A key file gone or replaced as it was read, as when an Engine
+ * stopped, its key was removed and a new Engine is making its own, is no
+ * error of its own: the look reads the lock again, and finds no Engine when
+ * none holds it now, and otherwise one still starting, with the key file's
+ * problem for a wait that ends on this look to name. Any other problem of
+ * the key file's, as one others may read, is the look's error.
+ */
+const afterKeyFile = Effect.fn("Finder.afterKeyFile")(
+  function*(stateDirectory: string, error: KeyFile.KeyFileUnavailable) {
+    if (error.missing !== true && error.replaced !== true) return yield* error
+    if (!(yield* EngineRecord.isHeld(stateDirectory))) return { _tag: "None" } satisfies Look
+    return { _tag: "Starting", keyFile: error } satisfies Look
+  }
+)
+
+/**
+ * The key file's problem a wait keeps once a look has given `found`, `kept`
+ * being the one it kept before: the problem a look under a held lock found,
+ * kept through looks that end before they read the key file, as one cut
+ * short by its bound before that read, and dropped once a look reads the key
+ * file, whether its bound ends it after that or not, or finds no Engine or
+ * one running. What `findOrStart` and `xrio status` and `xrio stop` name
+ * when their wait ends with a problem kept.
+ */
+export const keyProblemAfter = (
+  kept: KeyFile.KeyFileUnavailable | undefined,
+  found: Look
+): KeyFile.KeyFileUnavailable | undefined => {
+  if (found._tag === "None" || found._tag === "Running" || found._tag === "NoLoopbackUrl") return undefined
+  if (found._tag === "Starting" && found.keyFile !== undefined) return found.keyFile
+  if (found._tag === "Starting" && found.keyRead === true) return undefined
+  return kept
+}
+
+/** How to start an Engine, and how long to wait for one. */
+export interface FindOptions {
+  /** The command that runs `xrio`, to which `serve` is added: this process's own by default. */
+  readonly xrio?: ReadonlyArray<string>
+  /** How long to wait for an Engine to answer: 60 s by default. */
+  readonly wait?: Duration.Duration
+  /** Told the process of each Engine started, as it starts, for a caller that must end each Engine it started. */
+  readonly onStart?: (pid: number) => void
+}
+
+/**
+ * The Node options of this process that an Engine a client starts keeps,
+ * each with its reason: none. `xrio`'s code is TypeScript, which Node runs as
+ * it is from 24.15 on, the oldest Node the package takes, so nothing more is
+ * needed to load it; `pnpm xrio`'s `--env-file-if-exists` gives variables,
+ * which the Engine already has from this process's environment. Any other
+ * option is left out, among them an inspector's, which would make an Engine
+ * that outlives this process wait for a debugger, or leave an inspector on
+ * loopback that any local process can attach to without the key, and a
+ * config file's, whose `nodeOptions` can give an inspector's option. A user
+ * who needs Node options or a debugger in the Engine starts `xrio serve`
+ * themselves. Each entry is kept as the one word it is in `execArgv`: an
+ * option added here whose value may come as the next word needs that word
+ * kept with it, or the Engine's script is taken for it.
+ */
+const engineNodeOptions: ReadonlySet<string> = new Set()
+
+/** The name of one of Node's options: up to any `=`, with each `_` read as `-`, as Node reads it. */
+const optionName = (option: string) => (option.split("=", 1)[0] ?? option).replaceAll("_", "-")
+
+/**
+ * The command for an Engine a client starts, made from this process's Node
+ * (`execPath`), its options (`execArgv`) and its script: Node, the options
+ * `engineNodeOptions` names, and the script.
+ */
+const engineCommand = (
+  execPath: string,
+  execArgv: ReadonlyArray<string>,
+  script: string
+): ReadonlyArray<string> => [
+  execPath,
+  ...execArgv.filter((option) => engineNodeOptions.has(optionName(option))),
+  script
+]
+
+/** This process's own `xrio`, for an Engine it starts (`engineCommand`). */
+const thisXrio = (): ReadonlyArray<string> => engineCommand(process.execPath, process.execArgv, process.argv[1] ?? "")
+
+/**
+ * The environment an Engine a client starts gets: this process's, its state
+ * directory set, and `NODE_OPTIONS` left out, for the reason
+ * `engineNodeOptions` gives; Node reads no `--env-file` the Engine is not
+ * given, so none gives it back. `XRIO_HOST`, `XRIO_API_KEY`,
+ * `XRIO_NO_AUTHENTICATION` and `XRIO_CDP_PORT` are left out too, so that an
+ * Engine a client starts listens on loopback, asks for a key and takes the
+ * key file's alone, and opens no raw CDP endpoint nobody asked it for,
+ * whatever its caller's environment holds; `XRIO_PORT` stays.
+ */
+const engineEnvironment = (stateDirectory: string) => {
+  const {
+    NODE_OPTIONS: _left,
+    XRIO_HOST: _host,
+    XRIO_API_KEY: _serverKey,
+    XRIO_NO_AUTHENTICATION: _keyOff,
+    XRIO_CDP_PORT: _cdpPort,
+    ...rest
+  } = process.env
+  return { ...rest, XRIO_STATE_DIRECTORY: stateDirectory }
+}
+
+/** How an Engine a client started stands. */
+type Started =
+  | { readonly _tag: "Running" }
+  | { readonly _tag: "Exited"; readonly code: number | null }
+  | { readonly _tag: "NotStarted"; readonly reason: string }
+
+/** An Engine a client started: how it stands, and an effect that ends once it has exited or failed to start. */
+interface StartedEngine {
+  readonly state: () => Started
+  readonly ended: Effect.Effect<void>
+}
+
+/**
+ * Starts `xrio serve` on `stateDirectory` in the background: detached, in a
+ * process group and a session of its own, so that neither the caller's
+ * terminal nor the end of the caller's process group reaches it, with no
+ * standard input, output or error, and not waited for. Gives how it stands,
+ * read as the client waits, and when it ends, so that a look the client is
+ * in ends with it.
+ */
+const startEngine = Effect.fn("Finder.startEngine")(function*(stateDirectory: string, options: FindOptions) {
+  const xrio = options.xrio ?? thisXrio()
+  return yield* Effect.sync(() => {
+    const [command = process.execPath, ...args] = xrio
+    let state: Started = { _tag: "Running" }
+    const { promise: ended, resolve: end } = Promise.withResolvers<void>()
+    const child = spawn(command, [...args, "serve"], {
+      detached: true,
+      stdio: "ignore",
+      env: engineEnvironment(stateDirectory)
+    })
+    child.once("exit", (code) => {
+      state = { _tag: "Exited", code }
+      end()
+    })
+    child.once("error", (error) => {
+      state = { _tag: "NotStarted", reason: error.message }
+      end()
+    })
+    child.unref()
+    if (child.pid !== undefined) options.onStart?.(child.pid)
+    return { state: (): Started => state, ended: Effect.promise(() => ended) } satisfies StartedEngine
+  })
+})
+
+/**
+ * Why the wait ends at once for the Engine a client started, if it does: one
+ * that could not start, or exited for another reason than finding one
+ * running.
+ */
+const failure = (state: Started | undefined) =>
+  state?._tag === "NotStarted"
+    ? `no Engine could be started: ${state.reason}`
+    : state?._tag === "Exited" && state.code !== engineRunning
+    ? `the Engine started there exited with ${state.code ?? "a signal"} before it was found running`
+    : undefined
+
+/**
+ * The Engine running on `stateDirectory`, started in the background when
+ * none is: the function the CLI and the MCP server call to reach an Engine.
+ * The state directory is opened as the Engine's Storage opens it, so that
+ * every spelling of one folder finds one Engine. When no Engine holds it,
+ * one is started (`startEngine`); then the caller looks every 100 ms, each
+ * look bounded by the time left but for the lock's check (`look`), and each
+ * pause too (`pauseBefore`), until an Engine answers its health request,
+ * for at most `wait`. An Engine it started that exits for finding another
+ * holding the state directory, as when two callers start one at once, is
+ * not waited for: if the state directory is then free, it starts another,
+ * up to `maxStarts` in all. One that exits for any other reason, or cannot
+ * be started, ends the wait, saying so: at once during a look, which its
+ * exit ends, and once the pause ends during a pause, at most `lookEvery`
+ * later; no look follows it, and a wait that ends at its deadline says why.
+ * An Engine in server mode at no loopback URL ends the wait at once, named
+ * as such, with nothing sent to it (`noLoopbackUrl`).
+ *
+ * A stated limit: an Engine's state can change during a look, so the
+ * finder's answer is of an instant within the call, and its deadline is kept
+ * to within one pause, `lookEvery`, and what the system's scheduler adds.
+ */
+export const findOrStart = Effect.fn("Finder.findOrStart")(function*(
+  stateDirectory: string,
+  options: FindOptions = {}
+) {
+  const wait = options.wait ?? defaultWait
+  const deadline = (yield* SteadyClock.now) + Duration.toMillis(wait)
+  // The wait covers the state directory's open too: one that has not been opened when it ends is told so.
+  const opened = yield* Storage.openStateDirectory(stateDirectory).pipe(
+    Effect.timeoutOrElse({
+      duration: wait,
+      orElse: () =>
+        Effect.fail(
+          new EngineNotFound({ stateDirectory, reason: "it could not be opened before the wait ended" })
+        )
+    })
+  )
+  const notFound = (reason: string) => new EngineNotFound({ stateDirectory: opened, reason })
+  let started: StartedEngine | undefined
+  let starts = 0
+  let last: Look | undefined
+  // The key file's problem, as `keyProblemAfter` keeps it.
+  let keyProblem: KeyFile.KeyFileUnavailable | undefined = undefined
+  while (true) {
+    // How the Engine this client started stands, read once for this pass. One that has failed ends the wait
+    // before another look, whether time is left or not: one that ended during a pause is told now, not after
+    // a look that cannot change it. One that still ran when read has its end race the look, so that an end
+    // that comes after this read, however soon, ends the look and is told at once.
+    const before = started?.state()
+    const failed = failure(before)
+    if (failed !== undefined) return yield* notFound(failed)
+    const left = deadline - (yield* SteadyClock.now)
+    if (left <= 0) {
+      return yield* notFound(
+        keyProblem !== undefined
+          ? `the Engine that holds it was not found running in time, and ${fileProblem(keyProblem)}`
+          : started !== undefined
+          ? "no Engine was found running in time after one was started"
+          : last?._tag === "None"
+          ? "no Engine held it at the last look, and the wait ended before one could be started"
+          : last === undefined || last._tag === "Unknown"
+          ? "the wait ended before it could tell whether an Engine holds it"
+          : "the Engine that holds it was not found running in time"
+      )
+    }
+    // A lock file this user cannot read, as a start killed before it set the file's mode leaves one, is no
+    // reason not to start an Engine: its start makes the file's mode right, or exits 13 if one holds it. Taken
+    // for no Engine, it is waited out with the rest of the time, as one still starting is.
+    const looked = look(
+      opened,
+      Duration.millis(left),
+      started !== undefined && before?._tag === "Running" ? started.ended : undefined
+    ).pipe(
+      Effect.catchTag(
+        "EngineRecordUnavailable",
+        (error) =>
+          error.unreadableLock === true
+            ? Effect.succeed({ _tag: "None" } satisfies Look)
+            : Effect.fail(error)
+      )
+    )
+    const found = yield* looked
+    if (found._tag === "Running") return found.engine
+    if (found._tag === "NoLoopbackUrl") return yield* notFound(`an Engine holds it ${noLoopbackUrl(found.pid)}`)
+    last = found
+    keyProblem = keyProblemAfter(keyProblem, found)
+    // Read again: an Engine that failed during the look is told now, so that its exit is not taken for a free
+    // folder, as `free` would take it, and another Engine started after it.
+    const state = started?.state()
+    const failedNow = failure(state)
+    if (failedNow !== undefined) return yield* notFound(failedNow)
+    // The look may have taken all the time left: then no Engine is started, and the wait ends now, not a
+    // pause later.
+    if ((yield* SteadyClock.now) >= deadline) continue
+    const free = found._tag === "None" && (state === undefined || state._tag === "Exited")
+    if (free && starts < maxStarts) {
+      started = yield* startEngine(opened, options)
+      starts++
+    }
+    yield* pauseBefore(deadline)
+  }
+}) satisfies (
+  stateDirectory: string,
+  options?: FindOptions
+) => Effect.Effect<
+  FoundEngine,
+  EngineNotFound | EngineRecord.EngineRecordUnavailable | KeyFile.KeyFileUnavailable | Storage.StorageUnavailable,
+  FileSystem.FileSystem | Path.Path
+>

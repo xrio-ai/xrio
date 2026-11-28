@@ -1,0 +1,183 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import { Effect, FileSystem, Option, PlatformError } from "effect"
+import { constants } from "node:fs"
+import { type FileHandle, open } from "node:fs/promises"
+
+/**
+ * Reads a file through `readAt`, from its start, until its end or one byte past
+ * `max`, whichever comes first, however few bytes each call gives: its bytes,
+ * or nothing for a file longer than `max`. `readAt` reads into `buffer` at
+ * `offset`, at most `length` bytes from `position` in the file, and gives how
+ * many it read, as a file handle's `read` does.
+ */
+export const readBounded = Effect.fn("PrivateFile.readBounded")(function*<E>(
+  readAt: (buffer: Buffer, offset: number, length: number, position: number) => Effect.Effect<number, E>,
+  max: number
+) {
+  const bytes = Buffer.alloc(max + 1)
+  let length = 0
+  while (length < bytes.length) {
+    const bytesRead = yield* readAt(bytes, length, bytes.length - length, length)
+    if (bytesRead === 0) break
+    length += bytesRead
+  }
+  return length > max ? undefined : bytes.subarray(0, length)
+})
+
+/** A file system entry's device and inode numbers, as two ways of reading them give them. */
+export interface EntryNumbers {
+  readonly dev: bigint
+  readonly ino: bigint | undefined
+}
+
+/**
+ * Whether two readings of device and inode numbers name one entry. Each is
+ * compared as the unsigned 64-bit number it is, since Node gives one at or
+ * above 2^63 as negative, from a signed array, and Effect gives it as it is.
+ */
+export const sameEntry = (a: EntryNumbers, b: EntryNumbers): boolean =>
+  unsigned(a.dev) === unsigned(b.dev) && a.ino !== undefined && unsigned(a.ino) === unsigned(b.ino)
+
+/** A device or inode number as the unsigned 64-bit number it is. */
+const unsigned = (number: bigint | undefined) => number === undefined ? undefined : BigInt.asUintN(64, number)
+
+/** Each kind of entry that is not a file, in words for its refusal. */
+export const kindWords: { readonly [Kind in Exclude<FileSystem.File.Type, "File">]: string } = {
+  Directory: "a directory",
+  SymbolicLink: "a symbolic link",
+  BlockDevice: "a device",
+  CharacterDevice: "a device",
+  FIFO: "a named pipe",
+  Socket: "a socket",
+  Unknown: "something else"
+}
+
+/**
+ * Why a file of the Engine's own, owned by `uid` with `mode`, may not be
+ * trusted, or `undefined` when it may: another user's, or one that others may
+ * change, or, unless `othersMayRead`, read. `owner` is the user it must
+ * belong to: this process's effective user unless given, as a test gives
+ * another to see a file taken for another user's; on a system with no uids,
+ * none is checked.
+ */
+export const ownershipProblem = (
+  uid: number | undefined,
+  mode: number,
+  options: { readonly owner?: number | undefined; readonly othersMayRead?: boolean } = {}
+): string | undefined => {
+  const owner = options.owner ?? process.geteuid?.()
+  const modeText = (mode & 0o777).toString(8).padStart(4, "0")
+  if (owner !== undefined && uid !== undefined && uid !== owner) return `it belongs to another user (uid ${uid})`
+  if (options.othersMayRead !== true && (mode & 0o077) !== 0) {
+    return `other users may read or change it (mode ${modeText})`
+  }
+  if ((mode & 0o022) !== 0) return `others may change it (mode ${modeText})`
+  return undefined
+}
+
+/** Whether `cause` is Node's error with the system's error `code`, as `ENOENT`. */
+export const hasCode = (cause: unknown, code: string): boolean =>
+  cause instanceof Error && "code" in cause && cause.code === code
+
+/** What `read` finds at a file's place. */
+export type Found =
+  | { readonly kind: Exclude<FileSystem.File.Type, "File"> }
+  | { readonly kind: "Replaced" }
+  | {
+    readonly kind: "File"
+    /** Its bytes, or `undefined` when it holds more than the most asked for. */
+    readonly bytes: Buffer | undefined
+    readonly mode: number
+    readonly uid: number
+  }
+
+/**
+ * What is at `file`, read as a private file of the Engine's is read: nothing,
+ * when there is no entry; the kind of an entry that is not a regular file,
+ * which is neither followed nor read; or the file's bytes, up to one past
+ * `max`, with its permissions and owner. The entry's own kind is read first,
+ * not that of what a link there names; then the file is opened with no link
+ * followed and without waiting, so that a pipe or a device put in its place
+ * meanwhile neither holds the open nor is read, and its kind, its
+ * permissions and its bytes are read through that one handle. One that is
+ * not the entry first read was replaced as it was read. Node's own `open`,
+ * since Effect's has no flag for not waiting. A read that is interrupted, as
+ * by a caller's timeout, ends at once: it waits neither for an open still
+ * under way, whose handle is closed when it comes, nor for the handle's
+ * close (`openFile`).
+ */
+export const read = Effect.fn("PrivateFile.read")(function*(file: string, max: number) {
+  const fileSystem = yield* FileSystem.FileSystem
+  return yield* Effect.gen(function*() {
+    const entry = yield* fileSystem.lstat(file)
+    if (entry.type !== "File") return { kind: entry.type } satisfies Found
+    return yield* Effect.acquireUseRelease(
+      Effect.interruptible(openFile(file)),
+      (handle) =>
+        Effect.gen(function*() {
+          const info = yield* Effect.tryPromise({
+            try: () => handle.stat({ bigint: true }),
+            catch: (cause) => systemReason(cause)
+          })
+          const same = sameEntry(info, { dev: entry.dev, ino: Option.getOrUndefined(entry.ino) })
+          if (!info.isFile() || !same) return { kind: "Replaced" } satisfies Found
+          const bytes = yield* readBounded(
+            (buffer, offset, length, position) =>
+              Effect.tryPromise({
+                try: async () => (await handle.read(buffer, offset, length, position)).bytesRead,
+                catch: (cause) => systemReason(cause)
+              }),
+            max
+          )
+          return { kind: "File", bytes, mode: Number(info.mode) & 0o777, uid: Number(info.uid) } satisfies Found
+        }),
+      (handle) => Effect.sync(() => closeLater(handle))
+    )
+  }).pipe(Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(undefined)))
+})
+
+/** Closes `handle` without waiting for it: a handle only read from has nothing to write back. */
+const closeLater = (handle: FileHandle) => {
+  handle.close().catch(() => undefined)
+}
+
+/**
+ * Opens `file` to read it, with no link followed and without waiting for a
+ * pipe or a device. Interrupted before the open ends, it gives up at once,
+ * and the handle the open gives later is closed, so that no wait on the
+ * file system holds the caller and no handle is left open.
+ */
+const openFile = (file: string) =>
+  Effect.callback<FileHandle, PlatformError.PlatformError>((resume) => {
+    let abandoned = false
+    open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK).then(
+      (handle) => {
+        if (abandoned) closeLater(handle)
+        else resume(Effect.succeed(handle))
+      },
+      (cause: unknown) => {
+        if (!abandoned) resume(Effect.fail(systemReason(cause)))
+      }
+    )
+    return Effect.sync(() => {
+      abandoned = true
+    })
+  })
+
+/**
+ * A failure of Node's own file system as a `PlatformError`, with Node's error
+ * as its cause and its system call: `NotFound` for a file that is gone, which
+ * `read` takes for no file, and `Unknown`, with Node's message, for every
+ * other.
+ */
+const systemReason = (cause: unknown) =>
+  PlatformError.systemError({
+    _tag: hasCode(cause, "ENOENT") ? "NotFound" : "Unknown",
+    module: "PrivateFile",
+    method: "read",
+    ...(cause instanceof Error && "syscall" in cause && typeof cause.syscall === "string"
+      ? { syscall: cause.syscall }
+      : {}),
+    description: cause instanceof Error ? cause.message : String(cause),
+    cause
+  })

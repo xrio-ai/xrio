@@ -58,6 +58,25 @@ describe("KeyFile.ensure", () => {
       assert.notInclude(`${format("%s %o", key, key)} ${JSON.stringify({ key })}`, Redacted.value(key))
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
+  it.effect("gives a client the key the Engine made, and makes none nor removes anything for one", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const stateDirectory = yield* missingStateDirectory
+      const key = yield* KeyFileProcess.ensureOpened(stateDirectory)
+      assert.strictEqual(Redacted.value(yield* KeyFile.read(stateDirectory)), Redacted.value(key))
+      // A key a stopped Engine left half written, which an Engine's start would remove, and no key file.
+      const stray = join(stateDirectory, besideKey("0d9c5a3e-8f6b-4e21-9a7d-3c4b5e6f7a81"))
+      yield* fileSystem.writeFileString(stray, "q7Vh0cX2mB9sL", { mode: 0o600 })
+      yield* fileSystem.utimes(stray, new Date(0), new Date(0))
+      yield* fileSystem.remove(join(stateDirectory, KeyFile.fileName))
+      const refused = yield* Effect.flip(KeyFile.read(stateDirectory))
+      assert.strictEqual(refused.path, join(stateDirectory, KeyFile.fileName))
+      assert.strictEqual(refused.reason, "there is none: the Engine makes it as it starts")
+      assert.deepStrictEqual(yield* fileSystem.readDirectory(stateDirectory), [
+        besideKey("0d9c5a3e-8f6b-4e21-9a7d-3c4b5e6f7a81")
+      ])
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
   it.effect("keeps the key from one start to the next, tightening a looser state directory", () =>
     Effect.gen(function*() {
       const fileSystem = yield* FileSystem.FileSystem
@@ -323,41 +342,4 @@ describe("KeyFile.ensure", () => {
       assert.strictEqual(yield* fileSystem.readFileString(file), `${Redacted.value(key)}\n`)
       assert.strictEqual(yield* modeOf(file), 0o600)
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
-})
-
-/** Gives `content` to each call in pieces of at most `piece` bytes, as a read may come back short. */
-const pieces =
-  (content: Uint8Array, piece: number) => (buffer: Buffer, offset: number, length: number, position: number) =>
-    Effect.sync(() => {
-      const bytesRead = Math.max(0, Math.min(piece, length, content.length - position))
-      buffer.set(content.subarray(position, position + bytesRead), offset)
-      return bytesRead
-    })
-
-describe("KeyFile.readBounded", () => {
-  it.effect.prop(
-    "reads a file whole up to the bound, however short each read comes back, and nothing of one longer",
-    [
-      Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 2_100 })),
-      Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 1_100 }))
-    ],
-    ([size, piece]) =>
-      Effect.gen(function*() {
-        const content = Uint8Array.from({ length: size }, (_, index) => index % 251)
-        const read = yield* KeyFile.readBounded(pieces(content, piece), KeyFile.maxKeyFileBytes)
-        if (size > KeyFile.maxKeyFileBytes) assert.isUndefined(read)
-        else assert.deepStrictEqual(read === undefined ? undefined : Uint8Array.from(read), content)
-      })
-  )
-})
-
-describe("KeyFile.sameEntry", () => {
-  it("takes one entry's numbers as one, whether they are given signed or unsigned", () => {
-    const top = 2n ** 64n - 1n
-    assert.isTrue(KeyFile.sameEntry({ dev: -1n, ino: -5n }, { dev: top, ino: top - 4n }))
-    assert.isTrue(KeyFile.sameEntry({ dev: 66_311n, ino: 2n ** 63n + 5n }, { dev: 66_311n, ino: -(2n ** 63n) + 5n }))
-    assert.isFalse(KeyFile.sameEntry({ dev: 66_311n, ino: 12n }, { dev: 66_311n, ino: 13n }))
-    assert.isFalse(KeyFile.sameEntry({ dev: 1n, ino: 12n }, { dev: 2n, ino: 12n }))
-    assert.isFalse(KeyFile.sameEntry({ dev: 1n, ino: undefined }, { dev: 1n, ino: undefined }))
-  })
 })

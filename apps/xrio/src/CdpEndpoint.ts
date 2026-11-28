@@ -565,22 +565,22 @@ const devtools = (pool: SessionPool.SessionPool["Service"]) =>
   })
 
 /**
- * The raw CDP endpoint, off unless the Engine's settings turn it on: a
- * listener of its own, on `host` alone at `options.port`, where each
- * WebSocket a DevTools client opens at `path`, such as Playwright's
- * `connectOverCDP`, drives a Client Session of its own, confined to it
- * (`ConfinedClient.serve`), and discarded once the client disconnects. Every
- * request must carry no `Origin`, name the endpoint, and give the key in the
- * key file, so that no web page is served (`checked`); a `CONNECT` is
- * refused for its `Origin` or `Host` the same way, before its key is read,
- * and is otherwise answered as the other listener answers one
+ * The raw CDP endpoint, off unless `xrio serve`'s `--cdp-port` or
+ * `XRIO_CDP_PORT` turns it on: a listener of its own, on `host` alone at
+ * `options.port`, where each WebSocket a DevTools client opens at `path`,
+ * such as Playwright's `connectOverCDP`, drives a Client Session of its own,
+ * confined to it (`ConfinedClient.serve`), and discarded once the client
+ * disconnects. Every request must carry no `Origin`, name the endpoint, and
+ * give the key in the key file, so that no web page is served (`checked`); a
+ * `CONNECT` is refused for its `Origin` or `Host` the same way, before its
+ * key is read, and is otherwise answered as the other listener answers one
  * (`Server.answerConnect`). Each answer is logged and traced in the Engine's
  * own server span, which names its route and never its URL
  * (`Server.inServerSpan`), and reads a request's key, for the trace it may
  * join, only once its `Origin` and `Host` are taken. It serves no discovery,
  * no `/json/version`: a client is given the WebSocket's URL, which
- * `CdpEndpoint` holds, built from the address the listener holds. Closing
- * the Layer closes every client's WebSocket, with code 1001, and so their
+ * `CdpEndpoint` holds, built from the address the listener holds. Closing the
+ * Layer closes every client's WebSocket, with code 1001, and so their
  * Sessions.
  */
 export const layer = (options: CdpEndpointOptions) =>

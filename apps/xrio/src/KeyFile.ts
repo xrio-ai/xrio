@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { EngineKey, makeEngineKey } from "@xrio/contract"
 import { Storage } from "@xrio/engine"
-import { Clock, Duration, Effect, FileSystem, Option, Path, PlatformError, Redacted, Schema } from "effect"
+import { Clock, Duration, Effect, FileSystem, Option, Path, Redacted, Schema } from "effect"
 import { randomUUID } from "node:crypto"
-import { constants } from "node:fs"
-import { open } from "node:fs/promises"
+import * as PrivateFile from "./PrivateFile.ts"
 
 /**
  * The key file's name in the state directory. It holds the key every client
@@ -28,55 +27,6 @@ const isKey = Schema.is(Key)
 export const maxKeyFileBytes = 1_024
 
 /**
- * Reads a file through `read`, from its start, until its end or one byte past
- * `max`, whichever comes first, however few bytes each call gives: its bytes,
- * or nothing for a file longer than `max`. `read` reads into `buffer` at
- * `offset`, at most `length` bytes from `position` in the file, and gives how
- * many it read, as a file handle's `read` does.
- */
-export const readBounded = Effect.fn("KeyFile.readBounded")(function*<E>(
-  read: (buffer: Buffer, offset: number, length: number, position: number) => Effect.Effect<number, E>,
-  max: number
-) {
-  const bytes = Buffer.alloc(max + 1)
-  let length = 0
-  while (length < bytes.length) {
-    const bytesRead = yield* read(bytes, length, bytes.length - length, length)
-    if (bytesRead === 0) break
-    length += bytesRead
-  }
-  return length > max ? undefined : bytes.subarray(0, length)
-})
-
-/** A file system entry's device and inode numbers, as two ways of reading them give them. */
-export interface EntryNumbers {
-  readonly dev: bigint
-  readonly ino: bigint | undefined
-}
-
-/**
- * Whether two readings of device and inode numbers name one entry. Each is
- * compared as the unsigned 64-bit number it is, since Node gives one at or
- * above 2^63 as negative, from a signed array, and Effect gives it as it is.
- */
-export const sameEntry = (a: EntryNumbers, b: EntryNumbers): boolean =>
-  unsigned(a.dev) === unsigned(b.dev) && a.ino !== undefined && unsigned(a.ino) === unsigned(b.ino)
-
-/** A device or inode number as the unsigned 64-bit number it is. */
-const unsigned = (number: bigint | undefined) => number === undefined ? undefined : BigInt.asUintN(64, number)
-
-/** Each kind of entry that is not a file, in words for its refusal. */
-const kindWords: { readonly [Kind in Exclude<FileSystem.File.Type, "File">]: string } = {
-  Directory: "a directory",
-  SymbolicLink: "a symbolic link",
-  BlockDevice: "a device",
-  CharacterDevice: "a device",
-  FIFO: "a named pipe",
-  Socket: "a socket",
-  Unknown: "something else"
-}
-
-/**
  * How old a key being written, `engine.key.<id>`, must be to be taken for one
  * a stopped Engine left behind and removed: far longer than writing 44 bytes
  * takes, so that an Engine starting beside another is unlikely to remove the
@@ -92,8 +42,8 @@ const strayAfter = Duration.minutes(1)
  */
 const placeAttempts = 3
 
-/** How `ensure` checks a key file. */
-export interface EnsureOptions {
+/** How `read` and `ensure` check a key file. */
+export interface KeyFileOptions {
   /**
    * The user, by uid, the key file must belong to: this process's effective
    * user unless given, as a test gives another to see a file taken for
@@ -105,21 +55,20 @@ export interface EnsureOptions {
 /** The key file cannot be read or written, or holds what no Engine should take. */
 export class KeyFileUnavailable extends Schema.TaggedError<KeyFileUnavailable>()("KeyFileUnavailable", {
   path: Schema.String,
-  reason: Schema.String
+  reason: Schema.String,
+  /** Set when there is no key file at all, rather than one that cannot be used. */
+  missing: Schema.optional(Schema.Boolean),
+  /** Set when the key file was replaced as it was read, as when a new Engine made its own in that moment. */
+  replaced: Schema.optional(Schema.Boolean)
 }) {}
 
 /**
- * The key in the key file of `stateDirectory`, made when the file is
- * missing, and kept from one start of the Engine to the next, so that a
- * client that read it keeps working across a restart. `stateDirectory` is a
- * state directory already opened, as the Engine's Storage opens it
- * (`Storage.openStateDirectory`, `Storage.StateDirectory`), and so private
- * to this user, which this neither creates nor changes, so that the key file
- * is in the one folder the database is. A new key is written whole to a file
- * of its own, created `0600`, and then linked into place, which fails if a
- * key is there already, so that a client never reads half of one and Engines
- * starting at once on one state directory end with the key of the first to
- * link it.
+ * The key in the key file of `stateDirectory`, a state directory as Storage
+ * resolves it (`Storage.findStateDirectory`, `Storage.openStateDirectory`),
+ * as it is: read and checked, and neither made when it is missing nor
+ * anything removed, so that a client of the Engine writes nothing in the
+ * Engine's state directory. `ensure`, for the Engine's start, checks the key
+ * file it placed the same way.
  *
  * A key file that other users may read or change, that belongs to another
  * user, or that holds no key, is refused rather than replaced: its key may
@@ -128,62 +77,78 @@ export class KeyFileUnavailable extends Schema.TaggedError<KeyFileUnavailable>()
  * place that is not a regular file, such as a directory, a named pipe, a
  * device or a symbolic link, which is neither read nor followed: a pipe or a
  * device would hold a read until another process wrote to it, and a link
- * could name a file outside the private state directory. The file is opened
- * without following a link and without waiting on a pipe, and its kind, its
- * permissions and its key are read through the one handle, so that what is
- * checked is what is read: a pipe or a device put in its place between the
- * check and the open is refused unread, and a file longer than
- * `maxKeyFileBytes` is refused without being read whole. Removing the file
- * with every Engine stopped makes a new key at the next start. Keys a
- * stopped Engine left half written are removed.
+ * could name a file outside the private state directory. The file is read
+ * as `PrivateFile.read` reads one, so that what is checked is what is read,
+ * and a file longer than `maxKeyFileBytes` is refused without being read
+ * whole. With no key file, it says the Engine makes one as it starts.
+ */
+export const read = Effect.fn("KeyFile.read")(function*(stateDirectory: string, options: KeyFileOptions = {}) {
+  const path = yield* Path.Path
+  const file = path.join(stateDirectory, fileName)
+  const found = yield* PrivateFile.read(file, maxKeyFileBytes).pipe(
+    Effect.mapError((error) => new KeyFileUnavailable({ path: file, reason: error.message }))
+  )
+  return yield* checked(file, found, options)
+})
+
+/** The key `found` at `file` holds, once checked as `read` says, or why it is refused. */
+const checked = (file: string, found: PrivateFile.Found | undefined, options: KeyFileOptions) => {
+  const refuse = (reason: string) => new KeyFileUnavailable({ path: file, reason })
+  return Effect.gen(function*() {
+    const remedy = "remove it with every Engine on the state directory stopped, and the next start makes a new key"
+    if (found === undefined) {
+      return yield* new KeyFileUnavailable({
+        path: file,
+        reason: "there is none: the Engine makes it as it starts",
+        missing: true
+      })
+    }
+    if (found.kind === "Replaced") {
+      return yield* new KeyFileUnavailable({
+        path: file,
+        reason: "it was replaced as it was read: start again, and what is there then is read",
+        replaced: true
+      })
+    }
+    if (found.kind !== "File") {
+      return yield* refuse(
+        `it is ${PrivateFile.kindWords[found.kind]}, not a file: remove it, and the next start makes a key file there`
+      )
+    }
+    const problem = PrivateFile.ownershipProblem(found.uid, found.mode, { owner: options.owner })
+    if (problem !== undefined) return yield* refuse(`${problem}, so its key may be known: ${remedy}`)
+    const text = found.bytes === undefined ? "" : found.bytes.toString("utf8").trim()
+    if (!isKey(text)) return yield* refuse(`it holds no key: ${remedy}`)
+    return Redacted.make(text)
+  })
+}
+
+/**
+ * The key in the key file of `stateDirectory`, made when the file is
+ * missing, and kept from one start of the Engine to the next, so that a
+ * client that read it keeps working across a restart: for the Engine's
+ * start. `stateDirectory` is a state directory already opened, as the
+ * Engine's Storage opens it (`Storage.openStateDirectory`,
+ * `Storage.StateDirectory`), and so private to this user, which this neither
+ * creates nor changes, so that the key file is in the one folder the
+ * database is. Keys a stopped Engine left half written are removed first. A
+ * new key is written whole to a file of its own, created `0600`, and then
+ * linked into place, which fails if a key is there already, so that a client
+ * never reads half of one and Engines starting at once on one state
+ * directory end with the key of the first to link it. The key file is then
+ * read and checked as `read` does; removing it with every Engine stopped
+ * makes a new key at the next start.
  */
 export const ensure = Effect.fn("KeyFile.ensure")(function*(
   stateDirectory: string,
-  options: EnsureOptions = {}
+  options: KeyFileOptions = {}
 ) {
   const fileSystem = yield* FileSystem.FileSystem
   const path = yield* Path.Path
   const file = path.join(stateDirectory, fileName)
-  const owner = options.owner ?? process.geteuid?.()
-  const refuse = (reason: string) => new KeyFileUnavailable({ path: file, reason })
-  const unavailable = (error: { readonly message: string }) => refuse(error.message)
+  const unavailable = (error: { readonly message: string }) =>
+    new KeyFileUnavailable({ path: file, reason: error.message })
   yield* removeStrays(stateDirectory)
-
-  // The entry's own kind first, not that of what a link there names; then the
-  // file, opened with no link followed and without waiting, so that a pipe or
-  // a device put in its place meanwhile neither holds the open nor is read,
-  // and its kind, its permissions and its key read through that one handle.
-  // Node's own `open`, since Effect's has no flag for not waiting.
-  const read = Effect.gen(function*() {
-    const entry = yield* fileSystem.lstat(file)
-    if (entry.type !== "File") return { kind: entry.type }
-    return yield* Effect.acquireUseRelease(
-      Effect.tryPromise({
-        try: () => open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK),
-        catch: (cause) => systemReason(cause)
-      }),
-      (handle) =>
-        Effect.gen(function*() {
-          const info = yield* Effect.tryPromise({
-            try: () => handle.stat({ bigint: true }),
-            catch: (cause) => systemReason(cause)
-          })
-          const same = sameEntry(info, { dev: entry.dev, ino: Option.getOrUndefined(entry.ino) })
-          if (!info.isFile() || !same) return { kind: "Replaced" as const }
-          const bytes = yield* readBounded(
-            (buffer, offset, length, position) =>
-              Effect.tryPromise({
-                try: async () => (await handle.read(buffer, offset, length, position)).bytesRead,
-                catch: (cause) => systemReason(cause)
-              }),
-            maxKeyFileBytes
-          )
-          const text = bytes === undefined ? "" : bytes.toString("utf8").trim()
-          return { kind: "File" as const, text, mode: Number(info.mode) & 0o777, uid: Number(info.uid) }
-        }),
-      (handle) => Effect.promise(() => handle.close())
-    )
-  }).pipe(Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(undefined)))
 
   // A key written whole beside the key file, then linked into its place,
   // which fails if a key is there already: that one is the key. One removed
@@ -207,51 +172,17 @@ export const ensure = Effect.fn("KeyFile.ensure")(function*(
     )
   })
 
-  let found = yield* read.pipe(Effect.mapError(unavailable))
+  const readFile = PrivateFile.read(file, maxKeyFileBytes).pipe(Effect.mapError(unavailable))
+  let found = yield* readFile
   for (let attempt = 0; found === undefined && attempt < placeAttempts; attempt++) {
     yield* place.pipe(Effect.mapError(unavailable))
-    found = yield* read.pipe(Effect.mapError(unavailable))
+    found = yield* readFile
   }
-  const remedy = "remove it with every Engine on the state directory stopped, and the next start makes a new key"
-  if (found === undefined) return yield* refuse("it was removed each time it was made")
-  if (found.kind === "Replaced") {
-    return yield* refuse("it was replaced as it was read: start again, and what is there then is read")
+  if (found === undefined) {
+    return yield* new KeyFileUnavailable({ path: file, reason: "it was removed each time it was made" })
   }
-  if (found.kind !== "File") {
-    return yield* refuse(
-      `it is ${kindWords[found.kind]}, not a file: remove it, and the next start makes a key file there`
-    )
-  }
-  if (owner !== undefined && found.uid !== owner) {
-    return yield* refuse(`it belongs to another user (uid ${found.uid}), so its key may be known: ${remedy}`)
-  }
-  if ((found.mode & 0o077) !== 0) {
-    return yield* refuse(
-      `other users may read or change it (mode ${found.mode.toString(8).padStart(4, "0")}), so its key may be `
-        + `known: ${remedy}`
-    )
-  }
-  if (!isKey(found.text)) return yield* refuse(`it holds no key: ${remedy}`)
-  return Redacted.make(found.text)
+  return yield* checked(file, found, options)
 })
-
-/**
- * A failure of Node's own file system as a `PlatformError`, with Node's error
- * as its cause and its system call: `NotFound` for a file that is gone, which
- * `ensure` takes for no key file, and `Unknown`, with Node's message, for
- * every other.
- */
-const systemReason = (cause: unknown) =>
-  PlatformError.systemError({
-    _tag: cause instanceof Error && "code" in cause && cause.code === "ENOENT" ? "NotFound" : "Unknown",
-    module: "KeyFile",
-    method: "read",
-    ...(cause instanceof Error && "syscall" in cause && typeof cause.syscall === "string"
-      ? { syscall: cause.syscall }
-      : {}),
-    description: cause instanceof Error ? cause.message : String(cause),
-    cause
-  })
 
 /** The name of a key being written: the key file's, a dot and a UUID, as `ensure` names it, and no other. */
 const isPartial = (name: string) =>

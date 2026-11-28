@@ -1,0 +1,134 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+/**
+ * The lines `xrio status`, `xrio stop` and a refused `xrio serve` write about
+ * an Engine and its state directory, each given what it names as it came:
+ * every path and value in them, a state directory, a reason the system or
+ * Storage gives, which may quote a path again, is cut by itself through
+ * `valueCut`, as `xrio config show` writes a path, so that a URL's secrets
+ * it may hold are left out, and a URL in a value does not take what the
+ * line gives after it, the process, the URL, the reason or the hint. The
+ * writers then clean each line as a whole (`failToStart`,
+ * `writeOwnOutput`). `EngineLines.test.ts` holds every line here to that,
+ * at least one row each. Stated limits, of `valueCut` and of the writers' cleaning
+ * (`failToStart`, `writeOwnOutput`), and not of these lines, each cutting
+ * more than it needs and never less: `valueCut` cuts a reason from a quoted
+ * path's URL to the reason's end, so a reason's own words after such a path,
+ * as "which does not exist", may go; and where a value holds a `#` or a `?`
+ * with no scheme before it, as a folder `C#` or a key `a#b` does, `valueCut`
+ * leaves it whole and the line's cleaning then reads the line's own `word:`
+ * as a scheme, so a hint or a reason after it may be lost. Neither keeps a
+ * secret; what `valueCut` itself reads of a URL, and does not, its own comment
+ * says.
+ *
+ * @module
+ */
+import { Duration } from "effect"
+import { noLoopbackUrl, type StopOption } from "./Finder.ts"
+import { fileProblem, printableLine, sentence, valueCut } from "./Output.ts"
+
+/** A file of the Engine's, its key file, its lock or its record, that cannot be used, as a sentence. */
+export const fileLine = (error: Parameters<typeof fileProblem>[0]) => sentence(fileProblem(error))
+
+/** The state directory the settings name cannot be looked at. */
+export const unusableFolder = (path: string, reason: string) =>
+  `The state directory ${valueCut(path)} cannot be used: ${valueCut(reason)}`
+
+/** The state directory the settings name does not exist, so no Engine can hold it. */
+export const missingFolder = (path: string) => `No Engine runs on ${valueCut(path)}, which does not exist`
+
+/** No Engine holds the state directory. */
+export const noEngine = (path: string) => `No Engine runs on ${valueCut(path)}`
+
+/** A wait that ended before its look could tell whether an Engine holds the state directory. */
+export const notTold = (path: string, wait: Duration.Duration, { stop = false }: StopOption = {}) =>
+  `Whether an Engine holds ${valueCut(path)} could not be told within ${Duration.format(wait)}${
+    stop ? ", so none was asked to stop" : ""
+  }`
+
+/** An Engine holds the state directory in server mode at no loopback URL (`Finder.noLoopbackUrl`). */
+export const atNoLoopbackUrl = (path: string, pid: number, { stop = false }: StopOption = {}) =>
+  `An Engine holds ${valueCut(path)} ${noLoopbackUrl(pid, { stop })}`
+
+/** An Engine holds the state directory but was not found running within the wait. */
+export const notFoundWithin = (
+  path: string,
+  wait: Duration.Duration,
+  { stop = false }: StopOption = {}
+) =>
+  `An Engine holds ${valueCut(path)} but was not found running within ${Duration.format(wait)}${
+    stop ? ", so it was not asked to stop" : ""
+  }`
+
+/** The running Engine on the state directory, on standard output, as the terminal shows it. */
+export const runningLine = (path: string, engine: { readonly pid: number; readonly url: string }) =>
+  printableLine(`An Engine runs on ${valueCut(path)}: process ${engine.pid}, at ${valueCut(engine.url)}`)
+
+/** The Engine on the state directory has stopped, on standard output, as the terminal shows it. */
+export const stoppedLine = (path: string, pid: number) =>
+  printableLine(`Stopped the Engine on ${valueCut(path)}: process ${pid}`)
+
+/** The signal that asks the Engine's process to stop could not be sent, and why. */
+export const signalRefused = (pid: number, reason: string) =>
+  `The Engine's process ${pid} cannot be asked to stop: ${valueCut(reason)}`
+
+/** The Engine's process ended between the look that found it and the signal. */
+export const goneAtSignal = (path: string, pid: number) =>
+  `No Engine runs on ${valueCut(path)}: its process ${pid} ended before it was asked to stop`
+
+/** The Engine was asked to stop and was found ended only after the wait. */
+export const endedLate = (path: string, pid: number, wait: Duration.Duration) =>
+  `The Engine on ${valueCut(path)}, process ${pid}, was asked to stop and was found ended only after the ${
+    Duration.format(wait)
+  } wait`
+
+/** The Engine was asked to stop and still runs after the wait. */
+export const stillRuns = (path: string, pid: number, wait: Duration.Duration) =>
+  `The Engine on ${valueCut(path)}, process ${pid}, was asked to stop and still runs after ${Duration.format(wait)}`
+
+/** What a refused `xrio serve` found of the Engine that holds the state directory (`alreadyRuns`). */
+export type Holder =
+  | { readonly _tag: "File"; readonly error: Parameters<typeof fileProblem>[0] }
+  | { readonly _tag: "Starting" }
+  | { readonly _tag: "NotAsked" }
+  | { readonly _tag: "Running"; readonly pid: number; readonly url: string }
+  | { readonly _tag: "NoLoopbackUrl"; readonly pid: number }
+  | { readonly _tag: "NotAtUrl" }
+
+/** A second `xrio serve` refused, as another Engine holds the state directory, with what it found of that one. */
+export const alreadyRuns = (path: string, holder: Holder) => {
+  const prefix = `An Engine already runs on the state directory ${valueCut(path)}`
+  switch (holder._tag) {
+    case "File":
+      return `${prefix}, and ${fileProblem(holder.error)}`
+    case "Starting":
+      return `${prefix}, and is still starting`
+    case "NotAsked":
+      return `${prefix}, and was not asked for its health in time`
+    case "Running":
+      return `${prefix}: process ${holder.pid}, at ${
+        valueCut(holder.url)
+      }; xrio status names it, and xrio stop stops it`
+    case "NoLoopbackUrl":
+      return `${prefix}, ${noLoopbackUrl(holder.pid)}`
+    case "NotAtUrl":
+      return `${prefix}, and was not found running at its record's URL yet`
+    default:
+      return holder satisfies never
+  }
+}
+
+/** The Engine that held the state directory when a second `xrio serve` found it held has stopped since. */
+export const stoppedSince = (path: string) =>
+  `Another Engine held the state directory ${valueCut(path)}, and has stopped since: start again`
+
+/** The state directory resolved to another folder as the Engine's Storage opened it. */
+export const becameAnother = (path: string, opened: string) =>
+  `The state directory ${valueCut(path)} became ${valueCut(opened)} as the Engine opened it`
+
+/** The state directory was moved and replaced between `xrio serve`'s hold on it and its Storage's open. */
+export const replacedAsOpened = (path: string) =>
+  `The state directory ${valueCut(path)} was replaced as the Engine opened it: start again`
+
+/** The record of the running Engine could not be written, and why. */
+export const recordNotWritten = (reason: string) =>
+  `The record of the running Engine cannot be written: ${valueCut(reason)}`

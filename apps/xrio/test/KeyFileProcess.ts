@@ -14,7 +14,7 @@ import * as KeyFile from "../src/KeyFile.ts"
  * The key `KeyFile.ensure` gives in `stateDirectory` once it is opened as the
  * Engine's Storage opens it, as for an Engine.
  */
-export const ensureOpened = (stateDirectory: string, options?: KeyFile.EnsureOptions) =>
+export const ensureOpened = (stateDirectory: string, options?: KeyFile.KeyFileOptions) =>
   Effect.flatMap(Storage.openStateDirectory(stateDirectory), (opened) => KeyFile.ensure(opened, options))
 
 /**
