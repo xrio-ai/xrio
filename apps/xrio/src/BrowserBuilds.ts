@@ -396,22 +396,27 @@ const made = Effect.fn("BrowserBuilds.made")(function*(file: string, text: strin
  * its own, so that two installs in one process never take each other's lock
  * for theirs. Another install's lock is waited for, for `wait` at most, on
  * Effect's `Clock`. One written where this install's process ids are looked
- * for, whose process has ended, is taken over; never one of another machine
- * or container sharing the browser directory, nor any where that cannot be
- * told; and only while this install holds `.lock.takeover`, made
- * the same way, and only if `.lock` still holds what it held: so two installs
- * that find one ended lock cannot both take it over, as one could otherwise
+ * for, whose process id names no process, is taken over; never one written
+ * under another boot or PID namespace, as by another machine or in a
+ * container with a PID namespace of its own, nor any where that cannot be
+ * told; and only while this install holds `.lock.takeover`, made the same
+ * way, and only if `.lock` still holds what it held: so two installs that
+ * find one ended lock cannot both take it over, as one could otherwise
  * remove the lock the other had just taken. A takeover file left by an
  * install that was killed is waited out like a lock, with the advice to
  * remove it.
  *
  * Each lock file's making, and the whole of a takeover, are steps a stop
  * does not cut in two, so that what a stop leaves is a file this install
- * holds or none. Whatever ends it, a stop among them, each of the two files
- * that holds this install's marker is then removed, so that an install
- * stopped while it waits, takes a lock over, or publishes leaves no file of
- * its own to block the next; anything `publish` must undo, it undoes before
- * then.
+ * holds or none. Whatever ends it, a stop among them, this install then
+ * tries to remove each of the two files that holds its marker, so that an
+ * install stopped while it waits, takes a lock over, or publishes leaves no
+ * file of its own to block the next, as far as the system lets it: a removal
+ * the system refuses leaves the file. A `.lock` left so blocks the next
+ * install until it is taken over or the user removes it, and a
+ * `.lock.takeover` blocks a takeover until the user removes it. Anything
+ * `publish` must undo, it tries to undo before then, as far as the system
+ * lets it.
  */
 const whileLocked = <A, E, R>(directory: string, wait: Duration.Duration, publish: Effect.Effect<A, E, R>) =>
   Effect.gen(function*() {
@@ -419,7 +424,8 @@ const whileLocked = <A, E, R>(directory: string, wait: Duration.Duration, publis
     const lock = joinedAsWritten(directory, ".lock")
     const takeover = joinedAsWritten(directory, ".lock.takeover")
     // The process's id first, which tells whether its holder still runs, and where it can be looked for, since
-    // only there can that be told: a browser directory may be shared with another machine or container.
+    // only there can that be told: a browser directory may be shared with another machine, or with a container
+    // of a PID namespace of its own.
     const place = yield* lockPlace
     const mine = `${process.pid}\n${Option.getOrElse(place, () => "")}\n${randomBytes(8).toString("hex")}\n`
     const holderOf = (file: string) =>

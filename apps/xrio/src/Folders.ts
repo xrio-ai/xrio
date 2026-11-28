@@ -164,10 +164,13 @@ export const defaultLocationDatabase = (
  * caches, as a download that can be made again is: `xrio/browsers` in
  * `~/Library/Caches` on macOS; on Linux, and on any other system until it
  * has its own, in `XDG_CACHE_HOME`, or in `~/.cache` when that is unset,
- * empty or relative. Never in the state directory, so that removing the
- * Engine's state to start over keeps the browser it runs. Joined as written,
- * as the location database is. Refused as the location database's default
- * is (`UnusableFolder`).
+ * empty or relative. Nothing keeps a state directory from holding it, as
+ * where `XDG_CACHE_HOME` and `XDG_DATA_HOME` are one folder, or where a
+ * state directory is named in the folder for caches. Removing the Engine's
+ * state deletes `engine.db`, its `-wal` and `-shm` files and `cache`, and
+ * nothing else, so it keeps a browser directory unless that is `cache` or
+ * inside it. Joined as written, as the location database is. Refused as the
+ * location database's default is (`UnusableFolder`).
  */
 export const defaultBrowserDirectory = (
   platform: NodeJS.Platform,

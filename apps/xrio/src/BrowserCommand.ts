@@ -23,23 +23,29 @@ const failed = (error: { readonly message: string }) => stop(error.message, notU
  * `xrio` runs: the one a setting names, if any, which wins over the build
  * installed, or else the build this release runs by default
  * (`BrowserBuilds.current`). A named browser also stands in for an installed
- * build that cannot be read, which the update then replaces. With neither,
- * it installs the newest build this release runs, as it does in place of a
+ * build that cannot be used, which the update then tries to replace where
+ * the list gives a build to install for the named browser, and for a browser
+ * directory that cannot be used, which `BrowserBuilds.install`, where the
+ * update reaches it, refuses before anything is downloaded. With neither, it
+ * installs the newest build this release runs, as it does in place of a
  * browser this release is not made for, of any version, since an Engine of
  * this release refuses such a browser where Sessions present Personas, and
  * elsewhere its patches are made for another major version; with none on the
  * list, it says so, and fails. Where the build installed already stands for
  * the one chosen, as new and one this release runs
  * (`ReleaseList.standsFor`), it downloads nothing, and says that a setting
- * naming another browser wins over it. A newer build this release is not
- * made for, as one of a later major version, is refused before anything is
- * downloaded, naming the release of `xrio` it needs. A setting that cannot
- * be used, a named browser that does not say its version among them, or no
- * list to go by, ends it with code 2 (`usageError`). It ends with
- * `notUpdated`, the build `xrio` ran kept, where the Persona library cannot
- * be read, the list cannot be read, the list names no build this release
- * runs where it needs one, a newer build is one this release is not made
- * for, or a build cannot be downloaded, verified or installed.
+ * naming another browser wins over it. Where the list names a newer security
+ * build, or, with no browser to compare with, any, but no build this release
+ * runs qualifies by its version, the newest of them is refused before
+ * anything is downloaded, naming the release of `xrio` it needs; a build
+ * that qualifies is chosen whatever its download, which may then fail its
+ * check. A setting that cannot be used, a named browser that does not say
+ * its version among them, or no list to go by, ends it with code 2
+ * (`usageError`). It ends with `notUpdated`, the build `xrio` ran kept,
+ * where the Persona library cannot be read, the list cannot be read, the
+ * list names no build this release runs where it needs one, the build the
+ * list gives in its place is one this release is not made for, or a build
+ * cannot be downloaded, verified or installed.
  */
 const runUpdate = Effect.fn("xrio.browser.update")(function*(input: {
   readonly config: Option.Option<string>
@@ -63,7 +69,9 @@ const runUpdate = Effect.fn("xrio.browser.update")(function*(input: {
   // The browser a setting names, which wins over the build installed; the default is the build installed itself.
   const named = source._tag === "Default" ? Option.none<string>() : reads.browser.value
   const installed = yield* BrowserBuilds.current(directory, runnable).pipe(
-    // A named browser stands in for a build that cannot be read, which this update then replaces.
+    // A named browser stands in for an installed build that cannot be used, which this update then tries to
+    // replace where the list gives a build to install for it, and for a browser directory that cannot be used,
+    // which `BrowserBuilds.install`, where the update reaches it, refuses before anything is downloaded.
     Effect.catch((error) => Option.isSome(named) ? Effect.succeedNone : failed(error))
   )
   // None where no browser is named and none installed for this release: the update then installs its first.

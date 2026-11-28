@@ -352,18 +352,21 @@ export const newestNewer = (found: Found, running: string): string | undefined =
   newestOf(found.versions, (version) => isNewer(version, running))
 
 /**
- * What a browser of `running` is to be told of `found`, its security
- * builds, where this release runs the builds `runnable` says (`runs`): the
- * newest newer build it runs, which replaces it, and whether the update can
- * install it. A browser this release does not run is replaced by the newest
- * build it runs of any version, an earlier one among them, since an Engine
- * of this release refuses it where Sessions present Personas, and its
- * patches are made for another major version elsewhere; so is none, where
- * no build is installed for this release. Otherwise the newest newer build
- * of all, which needs the release of `xrio` made for it, with why, measured
- * against what this release is made for (`needsRelease`); or none. The
- * release check's warning and `xrio browser update` both go by it, so that
- * the warning names the build the update installs.
+ * What a browser of `running` is to be told of `found`, its security builds,
+ * where this release runs the builds `runnable` says (`runs`): the newest
+ * newer build it runs, which replaces it, and whether the update can install
+ * it. A browser this release does not run is replaced by the newest build it
+ * runs of any version, an earlier one among them, since an Engine of this
+ * release refuses it where Sessions present Personas, and its patches are
+ * made for another major version elsewhere; so is none, where no build is
+ * installed for this release. Otherwise the newest newer build of all, or,
+ * with no browser to compare with, the newest of all, which needs the
+ * release of `xrio` made for it, with why and, where what this release is
+ * made for can be told, whether that release is newer or earlier
+ * (`needsRelease`); or none. The release check's warning and `xrio browser
+ * update` both go by it, each with its own inputs: its browser, its read of
+ * the list and the builds its release runs. So the two apply one rule, and
+ * may choose differently where those inputs differ.
  */
 export const nextBuild = (found: Found, running: string | undefined, runnable: Runnable): Next | undefined => {
   // Any build it runs replaces none, or a browser it does not run; otherwise a newer one alone.
@@ -428,9 +431,13 @@ const get = (url: URL): Effect.Effect<IncomingMessage, ReleaseUnavailable, Scope
 
 /**
  * Why a download may not go to `next` from `previous`, the URL that named
- * it, or none: `next` is held to `releaseUrlProblem`, and a URL of another
- * host may not lead to plain http on this machine, which only a URL the user
- * named may reach.
+ * it, or none: `next` is held to `releaseUrlProblem`, which lets plain http
+ * reach this machine alone, and where `next` is plain http, it must have
+ * `previous`'s host as the URL Standard writes it, which shows the port only
+ * where that is not its scheme's default, so `https://127.0.0.1/` may still
+ * lead to `http://127.0.0.1/`. So no URL of another host leads straight to
+ * plain http here, though an https URL on this machine, which any URL may
+ * lead to, may lead on to plain http at its own host.
  */
 const hopProblem = (next: URL, previous: URL): string | undefined =>
   releaseUrlProblem(next) ??

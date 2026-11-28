@@ -136,18 +136,22 @@ const releaseWords = (next: Extract<ReleaseList.Next, { readonly _tag: "NeedsRel
     : "a newer release of xrio"
 
 /**
- * The warning of what `found`, the list's security builds for this
- * platform, name for `browser`, as `ReleaseList.nextBuild` chooses: the
- * newest newer build this release runs, which replaces it, naming `xrio
- * browser update` only when the update can install its download. For a
- * browser this release is not made for, the newest build it is made for, of
- * any version, and, where the list names a newer security build than the
- * browser that is not that one, that one too, with the release it needs,
- * so that the build this release is made for hides no newer fix, whether
- * it is earlier or newer than the browser. Otherwise the newest newer build
- * of all, as needing the release of `xrio` made for it, a newer one or, for
- * a build of an earlier major version than this release is made for, an
- * earlier one.
+ * The warning of what `found`, the list's security builds for this platform,
+ * name for `browser`, as `ReleaseList.nextBuild` chooses: the newest newer
+ * build this release runs, which replaces it, naming `xrio browser update`
+ * only when the update can install its download. For a browser this release
+ * is not made for, the newest build it is made for, of any version, and,
+ * where the newest security build on the list newer than the browser is not
+ * that one, that newest one too, with the release it needs, so that the
+ * build this release is made for hides no newer fix, whether it is earlier
+ * or newer than the browser. Otherwise the newest newer build of all, as
+ * needing the release of `xrio` made for it, by `ReleaseList.needsRelease`:
+ * a newer one where the build is newer than the version this release is made
+ * for, and an earlier one where it is older, as one of an earlier major
+ * version or, where this release runs one version alone
+ * (`ReleaseList.Runnable.alone`), an older version of its own major; or,
+ * where that version cannot be told, the release made for it, with no
+ * direction.
  */
 const warningOf = (found: ReleaseList.Found, browser: RunningBrowser) => {
   const next = ReleaseList.nextBuild(found, browser.version, browser.runnable)
@@ -160,7 +164,8 @@ const warningOf = (found: ReleaseList.Found, browser: RunningBrowser) => {
   }
   const installs = next.installable ? ", and xrio browser update installs it" : ""
   // For a browser this release is not made for, the newest fix on the list, where it is not the build that
-  // replaces the browser, whether that build is earlier or newer: one the browser's own release would take.
+  // replaces the browser, whether that build is earlier or newer: so that the build this release is made for
+  // hides no newer fix.
   const newer = ReleaseList.runs(browser.runnable, browser.version)
     ? undefined
     : ReleaseList.newestNewer(found, browser.version)
