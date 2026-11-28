@@ -6,8 +6,8 @@ import { assert, describe, it } from "@effect/vitest"
 import { makeArticleSite } from "@xrio/engine/test/ArticleSite"
 import { maxMindDb, temporaryFile } from "@xrio/engine/test/MaxMindDb"
 import { unusedPort } from "@xrio/engine/test/Servers"
-import { createClient, XrioApiError } from "@xrio/sdk"
-import { XrioClient } from "@xrio/sdk/effect"
+import { createClient, isSucceededPage as isSucceededPageResult, XrioApiError } from "@xrio/sdk"
+import { isSucceededPage, XrioClient } from "@xrio/sdk/effect"
 import { Deferred, Duration, Effect, FileSystem, Stream } from "effect"
 import { FetchHttpClient } from "effect/http"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
@@ -152,6 +152,19 @@ describe.skipIf(executablePath === undefined)("The SDK's clients, through xrio s
         assert.deepStrictEqual(events.map((event) => event.data.type), ["pageEnded", "pageEnded", "batchEnded"])
         const ended = yield* client.batch.get(batch.data.id)
         assert.deepStrictEqual([ended.data.status, ended.data.pages.succeeded], ["completed", 2])
+        // The Batch's pages, each with its content, in the order of its URLs, through both clients.
+        const pages = yield* Stream.runCollect(client.batch.everyPage(batch.data.id))
+        assert.deepStrictEqual(pages.map((page) => [page.url, page.status]), urls.map((sent) => [sent, "succeeded"]))
+        for (const page of pages) assert.include(isSucceededPage(page) ? page.data.markdown : "", "About")
+        const promisedPages = yield* Effect.promise(() => promised.batch.pages(batch.data.id))
+        assert.deepStrictEqual(
+          promisedPages.data.pages.map((page) => [page.url, page.status]),
+          urls.map((sent) => [sent, "succeeded"])
+        )
+        for (const page of promisedPages.data.pages) {
+          assert.include(isSucceededPageResult(page) ? page.data.markdown : "", "About")
+        }
+        assert.isUndefined(promisedPages.data.next)
 
         const other = yield* Effect.promise(() => promised.batch.submit({ urls }))
         const followed: Array<string> = []

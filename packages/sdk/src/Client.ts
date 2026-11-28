@@ -7,8 +7,8 @@
  *
  * @module
  */
-import type { XrioError } from "@xrio/contract"
-import { Cause, Context, Effect, Exit, Schema, Stream } from "effect"
+import type { InvalidRequest, XrioError } from "@xrio/contract"
+import { Cause, Context, Effect, Exit, Result, Schema, Stream } from "effect"
 import { FetchHttpClient, HttpClient } from "effect/http"
 import * as Calls from "./Calls.ts"
 import {
@@ -23,13 +23,17 @@ import {
 } from "./ClientError.ts"
 import type { Options } from "./Options.ts"
 import {
+  type FailedPageResult,
   ReadBatchEventResponse,
+  ReadBatchPage,
+  ReadBatchPartResponse,
   ReadBatchResponse,
   ReadFetchResponse,
   ReadFetchUrlsResponse,
   ReadHealthResponse,
   ReadPlaybookResetResponse,
-  ReadPlaybookResponse
+  ReadPlaybookResponse,
+  type SucceededPageResult
 } from "./Reading.ts"
 import type { BatchRequest, FetchRequest, FetchUrlsRequest } from "./Requests.ts"
 
@@ -48,11 +52,32 @@ export type BatchEvent = typeof ReadBatchEventResponse.Encoded
 export type PlaybookResult = typeof ReadPlaybookResponse.Encoded
 /** The answer to a reset of a Site's Playbook, as JSON. */
 export type PlaybookResetResult = typeof ReadPlaybookResetResponse.Encoded
+/** A part of a Batch's pages, and the cursor to the next, as JSON. */
+export type BatchPartResult = typeof ReadBatchPartResponse.Encoded
+/** A page of a Batch, as JSON. */
+export type BatchPageResult = typeof ReadBatchPage.Encoded
+export type { FailedPageResult, SucceededPageResult } from "./Reading.ts"
 
 /** What a Promise of the client rejects with. */
 export type Rejection = XrioApiError | EngineUnreachable | UnexpectedResponse
 
-/** What each call takes beside its request. */
+/** Whether `page`, a page of a Batch as the Promise client gives it, succeeded: with its content, typed. */
+export const isSucceededPage = (page: BatchPageResult): page is SucceededPageResult =>
+  page.status === "succeeded" && "data" in page
+
+/** Whether `page`, a page of a Batch as the Promise client gives it, failed: with its error, typed. */
+export const isFailedPage = (page: BatchPageResult): page is FailedPageResult =>
+  page.status === "failed" && "error" in page
+
+/**
+ * What each call takes beside its request: an object of these, or nothing,
+ * with a call's own beside them, as `pages`' `cursor`. Options that are not
+ * an object, that hold one the call does not take, or whose signal is not
+ * an `AbortSignal` the runtime made, reject with an `XrioApiError` of type
+ * `invalid_request` before anything is sent. An option's name is looked for
+ * among the options' own properties and their prototypes' but methods, as a
+ * class's getter gives one; its value is read once.
+ */
 export interface CallOptions {
   /** Stops waiting for the answer: the call rejects with the signal's reason, and the request's connection closes. */
   readonly signal?: AbortSignal
@@ -68,6 +93,10 @@ export interface CallOptions {
  * is sent, is sent as the caller wrote it, with no default filled in, which
  * the Engine applies, and rejects with an `XrioApiError` for the Engine's error, or with
  * `EngineUnreachable` or `UnexpectedResponse`.
+ * What a call is given beside its request is checked before anything is
+ * sent, so that one a program without types gives that its types do not take
+ * rejects so too: a Batch's id, which is text a path can name, a Site, a
+ * host name a path can name, and a call's options, as `CallOptions` says.
  */
 export interface Client {
   /** The Engine's health: it is running and takes requests. */
@@ -91,16 +120,45 @@ export interface Client {
     /**
      * A Batch's progress, the events recorded first and then each as it
      * happens, until the Batch ends: those after the event numbered `after`,
-     * or from the first without it. It ends with the Batch's `batchEnded`; an
-     * Engine that ends it sooner, as by stopping, makes it throw
+     * or from the first without it. It ends with the Batch's `batchEnded`,
+     * and as it gives that event it begins to close the request's connection,
+     * which then closes with no further read, and an abort after it changes
+     * nothing. An Engine that ends it sooner, as by stopping, makes it throw
      * `EngineUnreachable`, after which it can be followed again after the
-     * last event it gave. A follow at or past an ended Batch's last event, its
-     * `batchEnded`, is given that `batchEnded` again, and ends there. An
+     * last event it gave. A follow at or past an ended Batch's last event,
+     * its `batchEnded`, is given that `batchEnded` again, and ends there. An
      * error the Engine reports on the stream carries the stream's own status,
      * 200. Leaving the loop that reads them closes the request's connection,
-     * as the signal does.
+     * as the signal does. An option this call does not take, beside the
+     * signal, makes it throw an `XrioApiError` of type `invalid_request`
+     * before anything is sent.
      */
     events(id: string, options?: CallOptions & { readonly after?: number }): AsyncIterable<BatchEvent>
+    /**
+     * A part of a Batch's pages, in the order of its URLs: those after the
+     * page `cursor` names, or from the first without it, as many as the
+     * Engine bounds a part to, and the cursor to the next part while more
+     * remain. A page that has not ended is read as it then stands; one that
+     * failed carries its error (`isSucceededPage` and `isFailedPage` type
+     * either). A cursor is the Engine's opaque text: `next` is handed back
+     * as it came, and a `cursor` is sent as given, for the Engine to judge,
+     * one it does not take, as another Batch's, rejecting with its own
+     * `XrioApiError` of type `invalid_request`. A cursor that is empty or is
+     * not well-formed text, which no URL can carry, and an option this call
+     * does not take, reject so too, before anything is sent.
+     */
+    pages(id: string, options?: CallOptions & { readonly cursor?: string }): Promise<BatchPartResult>
+    /**
+     * Every page of a Batch, in the order of its URLs, read a part at a time
+     * (`pages`), each part after the one before it, so that no more than one
+     * part is held at once. A page is read as it stands when its part is
+     * read. Leaving the loop that reads them stops the reading, as the
+     * signal does; once the signal has aborted, no page is given and no
+     * request started. Calls of `next` that overlap take the pages in
+     * order, each its own. It takes no option beside the signal: another is
+     * refused before anything is read.
+     */
+    everyPage(id: string, options?: CallOptions): AsyncIterable<BatchPageResult>
     /** Cancels a Batch, and answers with it as it then stands. */
     cancel(id: string, options?: CallOptions): Promise<BatchResult>
   }
@@ -143,32 +201,291 @@ const rejectionOf = <E extends XrioError>(failure: Calls.CallFailure<E>): Reject
 const unknownApiError = (error: UnknownError): XrioApiError => new XrioApiError(report(error))
 
 /**
- * Runs `effect` for a call, with `options.signal` able to stop it: its
- * result, or a rejection with its failure (`rejectionOf`), the signal's
- * reason when the signal stopped it, or the defect that ended it.
+ * The stream `make` makes for a call, made only once the options are
+ * checked and the signal taken, as the Promise client gives it: each value
+ * written by `encode`, its failure as `rejectionOf` gives it, and stopped by
+ * the signal of `given`, the call's options, whose keys must be among
+ * `known` (`Calls.checkedSignal`), which, when they are not ones the call
+ * takes, make it fail before anything is read. Each call of `next` waits
+ * for the one before it, so that calls that overlap take values in order,
+ * none skipped, and the stream is read only as `next` needs it; once the
+ * signal has aborted, `next` rejects with its reason and reads nothing more,
+ * so that no value is given, one read while it aborted among them, and no
+ * request started after it; and `return`, as the loop leaves, closes the
+ * stream without waiting for a read, a read that waits and its request with
+ * it, which then gives nothing it read. `throw`, as a generator that
+ * delegates to it is thrown into, closes it so too, and rejects with what
+ * was thrown. A read that waits gives what came first of the signal's
+ * abort, the close, and its own failure. Once it has ended, by any of these,
+ * by giving its last value or by failing, every read asked for before it
+ * ended is told how it ended, the end or one reason, and a read asked for
+ * after gives the end. A value that `last` says is the last ends it as it is
+ * given, and begins to close the stream and its request, which then close
+ * with no further read, and no abort after it reaches a read.
  */
-const run = async <A, E extends XrioError>(
-  effect: Effect.Effect<A, Calls.CallFailure<E>>,
-  options: CallOptions = {}
-): Promise<A> => {
-  const exit = await Effect.runPromiseExit(effect, options.signal === undefined ? {} : { signal: options.signal })
-  if (Exit.isSuccess(exit)) return exit.value
-  const failure = Cause.findErrorOption(exit.cause)
-  if (failure._tag === "Some") throw rejectionOf(failure.value)
-  if (options.signal?.aborted === true && Cause.hasInterruptsOnly(exit.cause)) throw options.signal.reason
-  throw Cause.squash(exit.cause)
+const iterate = <A, I, E extends XrioError>(
+  make: () => Stream.Stream<A, Calls.CallFailure<E>>,
+  encode: (value: A) => I,
+  given: unknown,
+  known: ReadonlyArray<string>,
+  last: (value: A) => boolean = () => false
+): AsyncIterable<I> => {
+  const checked = Calls.checkedSignal(given, known)
+  const signal = Result.isSuccess(checked) ? ownSignal(checked.success) : undefined
+  // Made, and its own options read, only once the options are checked and the signal is taken.
+  const read: Stream.Stream<A, Calls.CallFailure<E | InvalidRequest>> = Result.isFailure(checked)
+    ? Stream.fail(checked.failure)
+    : make()
+  return {
+    [Symbol.asyncIterator]: () => iterator(read, encode, signal, last)
+  }
 }
 
-/** An effect that fails with the signal's reason once `signal` aborts, or never ends without one. */
-const abortedBy = (signal: AbortSignal | undefined) =>
-  signal === undefined
-    ? Effect.never
-    : Effect.callback<never, unknown>((resume) => {
-      const abort = () => resume(Effect.fail(signal.reason))
-      if (signal.aborted) return abort()
-      signal.addEventListener("abort", abort, { once: true })
-      return Effect.sync(() => signal.removeEventListener("abort", abort))
+/** An iterator's end. */
+const theEnd = (): IteratorReturnResult<undefined> => ({ done: true, value: undefined })
+
+/** How a Promise iterable ended: the end, or a rejection with one reason. */
+type Ending = { readonly rejected: false } | { readonly rejected: true; readonly reason: unknown }
+
+/** The iterator of `iterate`'s iterable, as `iterate` says. */
+const iterator = <A, I, E extends XrioError>(
+  stream: Stream.Stream<A, Calls.CallFailure<E>>,
+  encode: (value: A) => I,
+  signal: AbortSignal | undefined,
+  last: (value: A) => boolean
+): AsyncIterator<I> => {
+  // Once ended, as `iterate` says, by the loop leaving, a throw, the signal aborting, the last value or a failure, it
+  // gives nothing more. How it ended is told to every read asked for before it did, so that all of them are told the
+  // same: the end, or a rejection with one reason. A read asked for after gives the end, as an ended iterator does.
+  let ended = false
+  let ending: Ending = { rejected: false }
+  let asked = 0
+  let askedBeforeTheEnd = 0
+  // Which came first of the signal's abort, the iterable's close by `return` or `throw`, and a read's failure, typed
+  // or not: a read that waits gives what came first, the signal's reason, the end, or its own failure. So a `fetch`
+  // that aborts the signal, then leaves the loop, then throws gives the reason; one that fails before the abort or
+  // the close keeps its failure.
+  // - A follow's failure as its body is read, its connection failing or what arrived on it not read, is noted where
+  //   it happens, before the failed read's cleanup (`Calls.OnReadFailure`). So a close or an abort made while that
+  //   cleanup runs, from within it or in a turn of the caller's own, comes after it.
+  // - Any other failure, `everyPage`'s among them, a follow the Engine ends before the Batch's end, and a defect, is
+  //   noted in the stream's fiber once the failed read's cleanup has run, as `tapCause` sees it. A part's body is read
+  //   whole, and a follow that ended early has closed, so for a part's failure and that end the cleanup waits on
+  //   nothing, and no turn of the caller's comes between. A close or an abort made from within it, as from the
+  //   transport's own, is noted first, and either is a true cause. Only a bug of the client's can make a defect, so no
+  //   test makes one come first.
+  let first: "abort" | "close" | "failure" | undefined
+  // A follow's failure, when it was told and came first, as the Promise client rejects with it: a read that a close
+  // or an abort then interrupts, while the failed read's cleanup runs, is given the end by Effect's iterator, and is
+  // told this instead.
+  let failedWith: Rejection | undefined
+  const source = stream.pipe(
+    Stream.provideService(Calls.OnReadFailure, (failure) => {
+      if (first !== undefined) return
+      first = "failure"
+      failedWith = rejectionOf(failure)
+    }),
+    // Each value with whether it is the last, as `last` says: told with the value, so that it holds however the
+    // stream is chunked, as a chunk's values are mapped before the first of them is given, though a follow's chunks
+    // hold one event each today.
+    Stream.map((value) => ({ value: encode(value), last: last(value) })),
+    Stream.tapCause((cause) =>
+      Effect.sync(() => {
+        // An interruption is the close's or the abort's own, already noted.
+        if (!Cause.hasInterruptsOnly(cause)) first ??= "failure"
+      })
+    ),
+    Stream.mapError(rejectionOf),
+    Stream.toAsyncIterableWith(Context.empty())
+  )[Symbol.asyncIterator]()
+  let previous: Promise<unknown> = Promise.resolve()
+  const inTurn = <R>(step: () => Promise<R>): Promise<R> => {
+    const next = previous.then(step, step)
+    previous = next.then(() => undefined, () => undefined)
+    return next
+  }
+  // Closes the stream a microtask later. Effect's iterator notes a read, the one its `return` interrupts, only once
+  // the read's first synchronous run returns, so a `return` from within that run, as from the request's own
+  // `fetch`, would close the stream and leave the read waiting; a microtask later, it finds the read and ends it.
+  // A failure of the stream's own cleanup is no read's and no caller's: the close gives the end, as it would have. A
+  // follow's body, whose cancel may reject, is cancelled without waiting on it (`Calls`' `unheld`), so no cleanup of
+  // the client's own is known to fail; the rejection's handler is kept as a guard.
+  const closeSource = (): Promise<IteratorResult<I>> =>
+    new Promise((resolve) => {
+      queueMicrotask(() => {
+        const closing = source.return?.() ?? Promise.resolve()
+        resolve(closing.then(theEnd, theEnd))
+      })
     })
+  // The signal's abort closes the stream, ending a read that waits and its request, and the read then rejects with
+  // its reason. It is heard here, beside the stream, rather than by a stream that races the signal, which would read
+  // ahead of the pulls, a part before the loop needs it.
+  const interrupt = () => {
+    first ??= "abort"
+    void closeSource()
+  }
+  // Heard from the first read on, and no longer once the iterable has ended, by any of its ways.
+  let listening = false
+  const listen = () => {
+    if (listening) return
+    listening = true
+    signal?.addEventListener("abort", interrupt, { once: true })
+  }
+  const end = (how: Ending) => {
+    if (ended) return
+    ended = true
+    ending = how
+    askedBeforeTheEnd = asked
+    signal?.removeEventListener("abort", interrupt)
+  }
+  const abortEnding = (): Ending => ({ rejected: true, reason: signal?.reason })
+  /**
+   * Ends the iterable with a read's failure, which came first: over a close made since, which could not know of it,
+   * as the close was made before the read settled.
+   */
+  const endWithFailure = (failure: unknown) => {
+    const how: Ending = { rejected: true, reason: failure }
+    if (ended) ending = how
+    else end(how)
+  }
+  /** What a read asked for as the `ticket`th gives once the iterable has ended: how it ended, or, asked after, the end. */
+  const afterTheEnd = (ticket: number): IteratorReturnResult<undefined> => {
+    if (ticket < askedBeforeTheEnd && ending.rejected) throw ending.reason
+    return theEnd()
+  }
+  const closed = (): Promise<IteratorResult<I>> => {
+    // A close made once the signal has aborted, as by a listener of the caller's that runs before the iterable's own,
+    // comes after that abort.
+    first ??= aborted(signal) ? "abort" : "close"
+    end(first === "abort" ? abortEnding() : { rejected: false })
+    return closeSource()
+  }
+  /** The signal's reason, once the iterable has ended, when the signal has aborted. */
+  const stopped = async () => {
+    end(abortEnding())
+    await closeSource()
+    throw signal?.reason
+  }
+  return {
+    next: () => {
+      const ticket = asked++
+      return inTurn(async (): Promise<IteratorResult<I>> => {
+        if (ended) return afterTheEnd(ticket)
+        if (aborted(signal)) return stopped()
+        listen()
+        const result = await source.next().catch((failure: unknown): IteratorReturnResult<undefined> => {
+          if (first === "close") return afterTheEnd(ticket)
+          if (first === "abort") end(abortEnding())
+          else endWithFailure(failedWith ?? failure)
+          return afterTheEnd(ticket)
+        })
+        // A read that waited while the signal aborted, or while the loop left, gives nothing it read, but what came
+        // first of the three.
+        if (first === "failure" && failedWith !== undefined) {
+          endWithFailure(failedWith)
+          return afterTheEnd(ticket)
+        }
+        if (first === "abort") return stopped()
+        if (ended) return afterTheEnd(ticket)
+        if (result.done === true) {
+          end({ rejected: false })
+          return theEnd()
+        }
+        if (result.value.last) {
+          // The last value: the iterable ends as it is given, and its stream and request begin to close now.
+          end({ rejected: false })
+          void closeSource()
+        }
+        return { done: false, value: result.value.value }
+      })
+    },
+    // Not in turn: closing ends a read that waits, and its request with it, rather than waiting for it.
+    return: closed,
+    throw: async (reason: unknown) => {
+      await closed()
+      throw reason
+    }
+  }
+}
+
+/**
+ * The client's own signal of the caller's `signal`, which aborts with it, as
+ * the runtime makes it abort, not through the caller's signal's listeners: a
+ * listener of the caller's that stops the abort event from reaching others
+ * does not keep a call waiting.
+ */
+const ownSignal = (signal: AbortSignal | undefined): AbortSignal | undefined =>
+  signal === undefined ? undefined : AbortSignal.any([signal])
+
+/**
+ * The options a call takes of its own, `names`, read once from `given` as it
+ * is called, as a getter gives each, so that what is sent is what was given
+ * then; options not given are left so, since the options were checked
+ * before (`Calls.checkedSignal`).
+ */
+const readNow = <T extends object>(
+  given: T | undefined,
+  names: ReadonlyArray<keyof T & string>
+): Partial<T> | undefined => {
+  if (given === undefined) return undefined
+  const read: Partial<T> = {}
+  for (const name of names) {
+    const value = given[name]
+    if (value !== undefined) read[name] = value
+  }
+  return read
+}
+
+/** Whether `signal` has aborted, read when it is asked, as it may abort while a call waits. */
+const aborted = (signal: AbortSignal | undefined): boolean => signal?.aborted === true
+
+/**
+ * Runs the effect `make` makes for a call, with the signal of `given`, the
+ * call's options, able to stop it: its result, or a rejection with its
+ * failure (`rejectionOf`), the signal's reason when the signal aborted
+ * before it ended, or the defect that ended it. Options that are not an
+ * object, that hold one not in `known`, the options the call takes, or whose
+ * signal is not an `AbortSignal` the runtime made (`Calls.checkedSignal`),
+ * reject before it starts.
+ */
+const run = async <A, E extends XrioError>(
+  make: () => Effect.Effect<A, Calls.CallFailure<E>>,
+  given: unknown,
+  known: ReadonlyArray<string> = ["signal"]
+): Promise<A> => {
+  const checked = Calls.checkedSignal(given, known)
+  if (Result.isFailure(checked)) throw rejectionOf(checked.failure)
+  const signal = ownSignal(checked.success)
+  // Made, and its own options read, only once the options are checked and the signal is taken.
+  const effect = make()
+  // A signal that has aborted starts nothing, one an option's getter aborted as the call read it among them.
+  if (aborted(signal)) throw signal?.reason
+  // Whether the signal aborted before the call ended: then a failure is the abort's, as of a `toJSON` that aborted it
+  // and threw, or the interruption it made; an abort that came after leaves the call's own failure as it was.
+  let ended = false
+  let abortedFirst = false
+  const abort = () => {
+    abortedFirst = !ended
+  }
+  signal?.addEventListener("abort", abort, { once: true })
+  // The fiber's first run, which reads and writes the request, runs here, as the call is made, so that what is sent
+  // is what was given then, whatever the caller changes after.
+  const exit = await Effect.runPromiseExit(
+    Effect.ensuring(
+      effect,
+      Effect.sync(() => {
+        ended = true
+      })
+    ),
+    signal === undefined ? {} : { signal }
+  )
+  signal?.removeEventListener("abort", abort)
+  if (Exit.isSuccess(exit)) return exit.value
+  if (abortedFirst) throw signal?.reason
+  const failure = Cause.findErrorOption(exit.cause)
+  if (failure._tag === "Some") throw rejectionOf(failure.value)
+  throw Cause.squash(exit.cause)
+}
 
 /**
  * A client of the Engine at `options.url`, through the runtime's own
@@ -197,25 +514,37 @@ export const createClient = async (options: Options): Promise<Client> => {
   const event = Schema.encodeSync(ReadBatchEventResponse)
   const playbook = encoded(ReadPlaybookResponse)
   const playbookReset = encoded(ReadPlaybookResetResponse)
+  const part = encoded(ReadBatchPartResponse)
+  const page = Schema.encodeSync(ReadBatchPage)
   return {
-    health: (call) => run(health(calls.health), call),
-    fetch: (request, call) => run(fetchResult(calls.fetch(request)), call),
-    fetchUrls: (request, call) => run(fetchUrlsResult(calls.fetchUrls(request)), call),
+    health: (call) => run(() => health(calls.health), call),
+    fetch: (request, call) => run(() => fetchResult(calls.fetch(request)), call),
+    fetchUrls: (request, call) => run(() => fetchUrlsResult(calls.fetchUrls(request)), call),
     batch: {
-      submit: (request, call) => run(batch(calls.submitBatch(request)), call),
-      get: (id, call) => run(batch(calls.getBatch(id)), call),
-      events: (id, { after, signal } = {}) =>
-        calls.batchEvents(id, after === undefined ? {} : { after }).pipe(
-          Stream.map((value) => event(value)),
-          Stream.mapError(rejectionOf),
-          Stream.interruptWhen(abortedBy(signal)),
-          Stream.toAsyncIterableWith(Context.empty())
+      submit: (request, call) => run(() => batch(calls.submitBatch(request)), call),
+      get: (id, call) => run(() => batch(calls.getBatch(id)), call),
+      // Each checks its options and takes its signal in `run` or `iterate`, then reads its own options once, at the
+      // call (`readNow`).
+      events: (id, given) =>
+        iterate(
+          () => calls.batchEvents(id, readNow(given, Calls.batchEventsOptions)),
+          event,
+          given,
+          ["signal", ...Calls.batchEventsOptions],
+          Calls.isBatchEnd
         ),
-      cancel: (id, call) => run(batch(calls.cancelBatch(id)), call)
+      pages: (id, given) =>
+        run(
+          () => part(calls.batchPart(id, readNow(given, Calls.batchPartOptions))),
+          given,
+          ["signal", ...Calls.batchPartOptions]
+        ),
+      everyPage: (id, given) => iterate(() => calls.everyBatchPage(id), page, given, ["signal"]),
+      cancel: (id, call) => run(() => batch(calls.cancelBatch(id)), call)
     },
     playbooks: {
-      show: (site, call) => run(playbook(calls.showPlaybook(site)), call),
-      reset: (site, call) => run(playbookReset(calls.resetPlaybook(site)), call)
+      show: (site, call) => run(() => playbook(calls.showPlaybook(site)), call),
+      reset: (site, call) => run(() => playbookReset(calls.resetPlaybook(site)), call)
     }
   }
 }

@@ -16,6 +16,8 @@ import type { EngineUnreachable, UnexpectedResponse, UnknownError } from "./Clie
 import type { Options } from "./Options.ts"
 import type {
   ReadBatchEventResponse,
+  ReadBatchPage,
+  ReadBatchPartResponse,
   ReadBatchResponse,
   ReadFetchResponse,
   ReadFetchUrlsResponse,
@@ -42,7 +44,12 @@ export type Failure<E extends XrioError> = Calls.Answered<E> | UnknownError | En
  * sent, is sent as the caller wrote it, with no default filled in, which
  * the Engine applies, and fails with the Engine's error: one of the contract's error
  * classes, or an `UnknownError` for one this client does not know, from a
- * newer Engine.
+ * newer Engine. What a call is given beside its request is checked so too,
+ * as a program without types may give it: a Batch's id is text a path can
+ * name, a Site is a host name a path can name, and a call's options are an
+ * object of the options it takes, an option's name looked for among the
+ * options' own properties and their prototypes' but methods, as a class's
+ * getter gives one, its value read once.
  */
 export class XrioClient extends Context.Service<XrioClient, {
   /** The Engine's health: it is running and takes requests. */
@@ -76,12 +83,37 @@ export class XrioClient extends Context.Service<XrioClient, {
      * last event it gave. A follow at or past an ended Batch's last event, its
      * `batchEnded`, is given that `batchEnded` again, and ends there. An
      * error the Engine reports on the stream carries the stream's own status,
-     * 200.
+     * 200. An option this call does not take fails it with `InvalidRequest`
+     * before anything is sent.
      */
     readonly events: (
       id: string,
       options?: { readonly after?: number }
     ) => Stream.Stream<ReadBatchEventResponse, Failure<Calls.BatchError>>
+    /**
+     * A part of a Batch's pages, in the order of its URLs: those after the
+     * page `cursor` names, or from the first without it, as many as the
+     * Engine bounds a part to, and the cursor to the next part while more
+     * remain. A page that has not ended is read as it then stands; one that
+     * failed carries its error (`isSucceededPage` and `isFailedPage` type
+     * either). A cursor is the Engine's opaque text: `next` is handed back
+     * as it came, and a `cursor` is sent as given, for the Engine to judge,
+     * one it does not take, as another Batch's, failing with its own
+     * `InvalidRequest`. A cursor that is empty or is not well-formed text,
+     * which no URL can carry, and an option this call does not take, fail
+     * with `InvalidRequest` before anything is sent.
+     */
+    readonly pages: (
+      id: string,
+      options?: { readonly cursor?: string }
+    ) => Effect.Effect<ReadBatchPartResponse, Failure<Calls.BatchError>>
+    /**
+     * Every page of a Batch, in the order of its URLs, read a part at a time
+     * (`pages`), each part after the one before it, so that no more than one
+     * part is held at once. A page is read as it stands when its part is
+     * read, so a Batch that has not ended may give pages that have not ended.
+     */
+    readonly everyPage: (id: string) => Stream.Stream<ReadBatchPage, Failure<Calls.BatchError>>
     /** Cancels a Batch, and answers with it as it then stands. */
     readonly cancel: (id: string) => Effect.Effect<ReadBatchResponse, Failure<Calls.BatchError>>
   }
@@ -132,6 +164,8 @@ export const make = Effect.fn("XrioClient.make")(function*(options: Options) {
       submit: (request) => Effect.mapError(calls.submitBatch(request), engineError),
       get: (id) => Effect.mapError(calls.getBatch(id), engineError),
       events: (id, following) => Stream.mapError(calls.batchEvents(id, following), engineError),
+      pages: (id, reading) => Effect.mapError(calls.batchPart(id, reading), engineError),
+      everyPage: (id) => Stream.mapError(calls.everyBatchPage(id), engineError),
       cancel: (id) => Effect.mapError(calls.cancelBatch(id), engineError)
     },
     playbooks: {

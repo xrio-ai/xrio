@@ -31,17 +31,19 @@ import {
   type Unauthorized,
   XrioError
 } from "@xrio/contract"
-import { Effect, Option, Schema, Stream } from "effect"
+import { Context, Effect, Option, Result, Schema, Stream } from "effect"
 import { Sse } from "effect/encoding"
-import { HttpClient, HttpClientError, HttpClientRequest, type HttpClientResponse } from "effect/http"
+import { HttpClient, HttpClientError, HttpClientRequest, HttpClientResponse } from "effect/http"
 import { HttpApiClient } from "effect/http-api"
 import { EngineUnreachable, reportOf, UnexpectedResponse, UnknownError } from "./ClientError.ts"
 import { checked, type Options } from "./Options.ts"
 import {
+  ReadBatchCursor,
   ReadBatchEventResponse,
+  type ReadBatchPage,
+  ReadBatchPartResponse,
   ReadBatchResponse,
   ReadBlockedDetails,
-  type ReadEndedPage,
   ReadErrorBody,
   ReadFetchResponse,
   ReadFetchUrlsResponse,
@@ -132,6 +134,11 @@ interface Calls {
   readonly resetPlaybook: (
     site: string
   ) => Effect.Effect<typeof ReadPlaybookResetResponse.Type, CallFailure<EveryRequestError>>
+  readonly batchPart: (
+    id: string,
+    options?: { readonly cursor?: string }
+  ) => Effect.Effect<ReadBatchPartResponse, CallFailure<BatchError>>
+  readonly everyBatchPage: (id: string) => Stream.Stream<ReadBatchPage, CallFailure<BatchError>>
 }
 
 /** The errors of every request, by tag, as the contract's `RestApi` declares them. */
@@ -229,14 +236,23 @@ const errorOf = <Tag extends XrioError["_tag"]>(
       Effect.mapError((invalid) => unexpected(`its body is not an error the contract describes: ${invalid.message}`))
     )
     const unknown = new UnknownError(reportOf(body, status))
-    if (!isKnownErrorType(body.error.type) || !isErrorBody(json)) return yield* unknown
-    const decoded = yield* fromErrorBody(json).pipe(
+    if (!isKnownErrorType(body.error.type)) return yield* unknown
+    // The error itself, apart from its `meta`, as the contract reads it: one of a known type that lacks what its kind
+    // holds is malformed, whatever its `meta` holds, so a value this client does not know there hides nothing.
+    const report = { error: body.error }
+    if (!isErrorBody(report)) return yield* unknown
+    yield* fromErrorBody(report).pipe(
       Effect.mapError((invalid) =>
         // A Block whose details a client reads openly holds a value it does not know, as a Screenshot's media type.
-        json.error.type === "blocked" && readsAsBlocked(json.error.details)
+        report.error.type === "blocked" && readsAsBlocked(report.error.details)
           ? unknown
-          : unexpected(`its ${json.error.type} error does not decode: ${invalid.message}`)
+          : unexpected(`its ${report.error.type} error does not decode: ${invalid.message}`)
       )
+    )
+    // Its `meta`, which a newer Engine's values make one this client does not know, as a Mode.
+    if (!isErrorBody(json)) return yield* unknown
+    const decoded = yield* fromErrorBody(json).pipe(
+      Effect.mapError((invalid) => unexpected(`its ${json.error.type} error does not decode: ${invalid.message}`))
     )
     const error = answered(decoded, json.error.requestId)
     if (!isOneOf(tags, error)) return yield* unknown
@@ -250,7 +266,7 @@ const errorOf = <Tag extends XrioError["_tag"]>(
  * naming the page, as the whole answer's would; one this client does not
  * know is the page's, as the wire has it.
  */
-const checkedPage = (url: string, status: number, where: string, page: ReadEndedPage) =>
+const checkedPage = (url: string, status: number, where: string, page: ReadBatchPage) =>
   !("error" in page)
     ? Effect.void
     : errorOf(everyErrorTag, url, status, {
@@ -264,6 +280,13 @@ const checkedPage = (url: string, status: number, where: string, page: ReadEnded
         ),
         Effect.catchTags({ Refused: () => Effect.void, UnknownError: () => Effect.void })
       )
+
+/**
+ * Each page of an answer of `status` from `url`, a Fetch of several URLs' or
+ * a part of a Batch's, checked by its place (`checkedPage`).
+ */
+const checkedPages = (url: string, status: number, pages: ReadonlyArray<ReadBatchPage>) =>
+  Effect.forEach(pages, (page, position) => checkedPage(url, status, `pages[${position}]`, page), { discard: true })
 
 /** Every error's tag, as a page's error may be any. */
 const everyErrorTag = XrioError.members.map((member) => member.fields._tag.schema.literal)
@@ -391,10 +414,19 @@ interface Job {
 
 /**
  * A Batch's id as a request's path takes it, or a refusal of one no path can
- * name (`segment`). The Engine gives no Batch such an id.
+ * name: an id that is not text, as a program without types may give one,
+ * an empty one, which leaves the path no segment for it, and one `segment`
+ * refuses. The Engine gives no Batch such an id.
  */
 const job = (id: string): Effect.Effect<Job, RefusedWith<InvalidRequest>> =>
-  Effect.map(segment(id, "Batch's id"), (written) => ({ params: { id: JobId.make(id) }, path: `/v1/jobs/${written}` }))
+  typeof (id as unknown) !== "string"
+    ? Effect.fail(invalid("A Batch's id is text"))
+    : id === ""
+    ? Effect.fail(invalid("A Batch's id is text that is not empty"))
+    : Effect.map(
+      segment(id, "Batch's id"),
+      (written) => ({ params: { id: JobId.make(id) }, path: `/v1/jobs/${written}` })
+    )
 
 /** A Site, as a route about its Playbook names it: its path parameter, and the path the request goes to. */
 interface NamedSite {
@@ -417,7 +449,184 @@ const namedSite = (site: string): Effect.Effect<NamedSite, RefusedWith<InvalidRe
     ? Effect.fail(invalid("A Site is a host name, such as example.com, of at most 253 bytes"))
     : Effect.map(segment(site, "Site"), (written) => ({ params: { site }, path: `/v1/playbooks/${written}` }))
 
+/**
+ * A refusal, before anything is sent, of a call's options, as a program
+ * without types may give them (`refusalOf`). So that a misspelled `cursor`
+ * fails in the caller's program, rather than read the first part again and
+ * again, as the REST API refuses a query parameter it does not take.
+ */
+const optionsOf = (
+  options: unknown,
+  known: ReadonlyArray<string>
+): Effect.Effect<void, RefusedWith<InvalidRequest>> => {
+  const refused = refusalOf(options, known)
+  return refused === undefined ? Effect.void : Effect.fail(refused)
+}
+
+/**
+ * The refusal of a call's options, as a program without types may give
+ * them, or none: when they are given and are not an object, or hold an
+ * option the call does not take, one of `keysOf` that is not in `known`.
+ */
+const refusalOf = (options: unknown, known: ReadonlyArray<string>): RefusedWith<InvalidRequest> | undefined => {
+  if (options === undefined) return undefined
+  if (typeof options !== "object" || options === null) return invalid("a call's options are an object")
+  const unknownKeys = keysOf(options).filter((key) => !known.includes(key))
+  return unknownKeys.length === 0
+    ? undefined
+    : invalid(
+      unknownKeys.length === 1
+        ? `the option ${unknownKeys.join(", ")} is not one this call takes`
+        : `the options ${unknownKeys.join(", ")} are not ones this call takes`
+    )
+}
+
+/**
+ * The names an option may have in `options`: each of its own properties'
+ * names, and those of each of its prototypes, as a class's getter or field
+ * gives an option, but a prototype's `constructor` and its methods, which no
+ * option is. The prototypes end before one that has no prototype of its own,
+ * as `Object`'s, in this realm or another's.
+ */
+const keysOf = (options: object): ReadonlyArray<string> => {
+  const keys = Object.getOwnPropertyNames(options)
+  for (
+    let at: unknown = Object.getPrototypeOf(options);
+    typeof at === "object" && at !== null && Object.getPrototypeOf(at) !== null;
+    at = Object.getPrototypeOf(at)
+  ) {
+    const prototype = at
+    keys.push(
+      ...Object.getOwnPropertyNames(prototype).filter((key) =>
+        key !== "constructor" && typeof Object.getOwnPropertyDescriptor(prototype, key)?.value !== "function"
+      )
+    )
+  }
+  return keys
+}
+
+/**
+ * `AbortSignal`'s own read of `aborted`, which only a signal it made can
+ * answer; a runtime that gives it none is left to `instanceof` alone, as no
+ * other check is then to be had.
+ */
+// Taken from its prototype to be called with another `this`, which is the check.
+// oxlint-disable-next-line typescript/unbound-method
+const abortedOfSignal = Object.getOwnPropertyDescriptor(AbortSignal.prototype, "aborted")?.get
+
+/** Whether `value` is an `AbortSignal` the runtime made, not one that only has its prototype. */
+const isSignal = (value: unknown): value is AbortSignal => {
+  if (!(value instanceof AbortSignal)) return false
+  if (abortedOfSignal === undefined) return true
+  try {
+    abortedOfSignal.call(value)
+    return true
+  } catch {
+    return false
+  }
+}
+
+/**
+ * The signal of a call of the Promise client, from its options as a program
+ * without types may give them, read once, as by a getter: none, or an
+ * `AbortSignal` the runtime made. Options that are given and are not an
+ * object, that hold an option the call does not take, one not in `known`
+ * (`refusalOf`), or whose signal is not such an `AbortSignal`, are refused
+ * before anything is sent.
+ */
+export const checkedSignal = (
+  options: unknown,
+  known: ReadonlyArray<string>
+): Result.Result<AbortSignal | undefined, RefusedWith<InvalidRequest>> => {
+  const refused = refusalOf(options, known)
+  if (refused !== undefined) return Result.fail(refused)
+  const signal = typeof options === "object" && options !== null && "signal" in options ? options.signal : undefined
+  return signal === undefined || isSignal(signal)
+    ? Result.succeed(signal)
+    : Result.fail(invalid("signal is an AbortSignal"))
+}
+
+/**
+ * `body`, read through a stream whose cancel begins `body`'s and does not
+ * wait on it: a cancel that fails is no read's and no caller's, and one that
+ * waits, as on the request's own signal, which aborts only once the read's
+ * cleanup has run, would hold that cleanup, and its caller, open. `body` is
+ * released as it ends, fails or is cancelled.
+ */
+const unheld = (body: ReadableStream<Uint8Array>): ReadableStream<Uint8Array> => {
+  const reader = body.getReader()
+  return new ReadableStream<Uint8Array>({
+    pull: async (controller) => {
+      const read = await reader.read().catch((failure: unknown) => {
+        reader.releaseLock()
+        throw failure
+      })
+      if (read.done) {
+        reader.releaseLock()
+        controller.close()
+      } else controller.enqueue(read.value)
+    },
+    cancel: (reason) => {
+      reader.cancel(reason).catch(() => undefined)
+      reader.releaseLock()
+    }
+  }, { highWaterMark: 0 })
+}
+
+/**
+ * The body of `response` as a stream, read from the runtime's own response
+ * when it has one, `unheld`: so its cleanup waits on no cancel of the body's
+ * and cannot fail, and the request's signal aborts as the stream ends. That
+ * cleanup still takes a few microtasks, which a caller's own can come
+ * between, so a follow tells its failure before it (`OnReadFailure`).
+ */
+const bodyOf = (
+  response: HttpClientResponse.HttpClientResponse
+): Stream.Stream<Uint8Array, HttpClientError.HttpClientError> =>
+  Option.match(HttpClientResponse.toWeb(response), {
+    onNone: () => response.stream,
+    onSome: ({ body }) =>
+      body === null
+        ? response.stream
+        : Stream.fromReadableStream({
+          evaluate: () => unheld(body),
+          onError: (cause) =>
+            new HttpClientError.HttpClientError({
+              reason: new HttpClientError.DecodeError({ request: response.request, response, cause })
+            })
+        })
+  })
+
+/**
+ * What a follow of a Batch's events tells as one of its reads fails, where
+ * the failure happens, before the failed read's cleanup runs: nothing, unless
+ * a caller provides it. The Promise client notes by it which came first of a
+ * follow's failure and its caller's abort or close, so that a caller's action
+ * made while that cleanup runs, in microtasks, comes after the failure.
+ */
+export const OnReadFailure = Context.Reference<(failure: CallFailure<XrioError>) => void>(
+  "xrio/sdk/Calls/OnReadFailure",
+  { defaultValue: () => () => undefined }
+)
+
+/** Tells `OnReadFailure` of a failure of `stream`'s, where it happens. */
+const toldOnFailure = <A, E extends CallFailure<XrioError>, R>(
+  stream: Stream.Stream<A, E, R>
+): Stream.Stream<A, E, R> =>
+  stream.pipe(Stream.tapError((failure) => Effect.map(OnReadFailure, (told) => told(failure))))
+
+/** Whether `event` is its Batch's end, the last event a follow of it gives. */
+export const isBatchEnd = (event: ReadBatchEventResponse): boolean => event.data.type === "batchEnded"
+
+/** The options of a read of a part of a Batch's pages, its own, beside any its caller's client takes. */
+export const batchPartOptions = ["cursor"] as const
+
+/** The options of a follow of a Batch's events, its own, beside any its caller's client takes. */
+export const batchEventsOptions = ["after"] as const
+
 const encodeLastEventId = Schema.encodeUnknownEffect(LastEventId)
+
+const isCursor = Schema.is(ReadBatchCursor)
 
 /**
  * The event a follower saw last, as `Last-Event-ID` gives it, checked by the
@@ -479,6 +688,10 @@ export const make = Effect.fn("Calls.make")(function*(httpClient: HttpClient.Htt
       // `JSON.stringify` gives no text for what JSON has no form of, as `undefined` or a function.
       if (text === undefined) return yield* invalid("the request cannot be written as JSON")
       yield* decode(JSON.parse(text)).pipe(Effect.mapError(refusedHere))
+      // The request is written, as the call reads it, before this pause, and sent after it. A `toJSON` or getter of
+      // it may have aborted the caller's signal as it was written, and the Promise client's `runPromiseExit` hears
+      // that signal only once the fiber first pauses: this pause lets it stop the call before the request begins.
+      yield* Effect.yieldNow
       return keyed.execute(HttpClientRequest.post(url).pipe(HttpClientRequest.bodyText(text, "application/json")))
     })
 
@@ -535,15 +748,41 @@ export const make = Effect.fn("Calls.make")(function*(httpClient: HttpClient.Htt
     Effect.gen(function*() {
       const send = yield* checkedAndSent(request, decode, urls.fetch.fetch())
       const { status, value } = yield* call("/v1/fetch", declaredErrors["fetch.fetch"], send, schema)
-      if ("pages" in value.data) {
-        yield* Effect.forEach(
-          value.data.pages,
-          (page, position) => checkedPage(`${base}/v1/fetch`, status, `pages[${position}]`, page),
-          { discard: true }
-        )
-      }
+      if ("pages" in value.data) yield* checkedPages(`${base}/v1/fetch`, status, value.data.pages)
       return value
     })
+
+  /**
+   * The part of a Batch's pages after the one `cursor` names, or the first
+   * without it, as the Engine bounds a part: each failed page's error is
+   * checked as a Fetch of several URLs' is (`checkedPage`).
+   */
+  const batchPart = Effect.fn("Calls.batchPart")(function*(
+    id: string,
+    reading: { readonly cursor?: string } = {}
+  ) {
+    yield* optionsOf(reading, batchPartOptions)
+    const { params, path } = yield* job(id)
+    // Read as a program without types may give it, and read as it is got, as by a getter: a cursor as a part's
+    // `next` is read (`ReadBatchCursor`), which a URL can carry; its form and meaning are the Engine's to judge.
+    const cursor: unknown = reading.cursor
+    if (cursor !== undefined && !isCursor(cursor)) {
+      return yield* invalid("cursor is text that is not empty and is well formed, as a part's next is")
+    }
+    const pagesPath = `${path}/pages`
+    // A cursor is the Engine's opaque text: sent as the caller gave it, a part's `next` among them, for the Engine
+    // to judge, its `invalid_request` passing through, and so written into the query here, not by the contract's
+    // schema of today's form of one.
+    const query = cursor === undefined ? "" : `?cursor=${encodeURIComponent(cursor)}`
+    const { status, value } = yield* call(
+      pagesPath,
+      declaredErrors["batch.pages"],
+      keyed.execute(HttpClientRequest.get(`${urls.batch.pages({ params, query: {} })}${query}`)),
+      ReadBatchPartResponse
+    )
+    yield* checkedPages(`${base}${pagesPath}`, status, value.data.pages)
+    return value
+  })
 
   const getBatch = Effect.fn("Calls.getBatch")(function*(id: string) {
     const { params, path } = yield* job(id)
@@ -583,13 +822,14 @@ export const make = Effect.fn("Calls.make")(function*(httpClient: HttpClient.Htt
           reason: `it is ${contentType || "untyped"}, not server-sent events`
         })
       }
-      return response.stream.pipe(
+      return bodyOf(response).pipe(
         Stream.decodeText(),
         Stream.pipeThroughChannel(Sse.decode()),
-        Stream.catch((cause): Stream.Stream<never, CallFailure<BatchError>> =>
+        // Mapped where it fails, as `Stream.catch` would close the failed stream first, before `toldOnFailure`.
+        Stream.mapError((cause): CallFailure<BatchError> =>
           HttpClientError.isHttpClientError(cause)
-            ? Stream.fail(unreachable(url, cause))
-            : Stream.fail(new UnexpectedResponse({ url, status, reason: "its events are not server-sent events" }))
+            ? unreachable(url, cause)
+            : new UnexpectedResponse({ url, status, reason: "its events are not server-sent events" })
         ),
         Stream.mapEffect((event): Effect.Effect<ReadBatchEventResponse, CallFailure<BatchError>> => {
           if (event.event !== "failed") return eventOf(url, status, event)
@@ -598,7 +838,8 @@ export const make = Effect.fn("Calls.make")(function*(httpClient: HttpClient.Htt
             ? Effect.fail(new UnexpectedResponse({ url, status, reason: "its failed event is not JSON" }))
             : errorOf(declaredErrors["batch.events"], url, status, read.json)
         }),
-        Stream.takeUntil((event) => event.data.type === "batchEnded")
+        toldOnFailure,
+        Stream.takeUntil(isBatchEnd)
       )
     }).pipe(Stream.unwrap)
 
@@ -642,24 +883,38 @@ export const make = Effect.fn("Calls.make")(function*(httpClient: HttpClient.Htt
     }),
     getBatch,
     batchEvents: (id, following = {}) =>
-      Stream.unwrap(Effect.map(job(id), (batch) => {
+      Stream.unwrap(Effect.gen(function*() {
+        yield* optionsOf(following, batchEventsOptions)
+        const batch = yield* job(id)
+        // Read once, for the request and a failure's point to follow again from, as a getter may give another each time.
+        const after = following.after
         // Whether this follow gave the Batch's end, and the sequence of the last event it gave.
         let last: number | undefined
         let ended = false
-        return follow(batch, following.after).pipe(
+        return follow(batch, after).pipe(
           Stream.tap((event) =>
             Effect.sync(() => {
               last = event.data.sequence
-              ended = event.data.type === "batchEnded"
+              ended = isBatchEnd(event)
             })
           ),
           Stream.concat(
             Stream.fromEffectDrain(
-              Effect.suspend(() => ended ? Effect.void : Effect.fail(endedEarly(batch, following.after, last)))
+              Effect.suspend(() => ended ? Effect.void : Effect.fail(endedEarly(batch, after, last)))
             )
           )
         )
       })).pipe(Stream.withSpan("Calls.batchEvents")),
+    batchPart,
+    everyBatchPage: (id) =>
+      Stream.paginate(
+        undefined as string | undefined,
+        (cursor) =>
+          Effect.map(
+            batchPart(id, cursor === undefined ? {} : { cursor }),
+            ({ data }) => [data.pages, Option.fromUndefinedOr(data.next)] as const
+          )
+      ).pipe(Stream.withSpan("Calls.everyBatchPage")),
     cancelBatch: Effect.fn("Calls.cancelBatch")(function*(id) {
       const { params, path } = yield* job(id)
       const { value } = yield* call(

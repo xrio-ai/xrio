@@ -9,19 +9,25 @@
  */
 export {
   type BatchEvent,
+  type BatchPageResult,
+  type BatchPartResult,
   type BatchRequest,
   type BatchResult,
   type CallOptions,
   type Client,
   createClient,
+  type FailedPageResult,
   type FetchRequest,
   type FetchResult,
   type FetchUrlsRequest,
   type FetchUrlsResult,
   type HealthResult,
+  isFailedPage,
+  isSucceededPage,
   type PlaybookResetResult,
   type PlaybookResult,
-  type Rejection
+  type Rejection,
+  type SucceededPageResult
 } from "./Client.ts"
 export { EngineUnreachable, InvalidOptions, KeyUnavailable, UnexpectedResponse, XrioApiError } from "./ClientError.ts"
 export type { Options } from "./Options.ts"

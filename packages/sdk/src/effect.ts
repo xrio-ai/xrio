@@ -33,14 +33,20 @@ export {
   UnknownError
 } from "./ClientError.ts"
 export {
+  isFailedPage,
+  isSucceededPage,
   ReadBatchEventResponse,
+  ReadBatchPage,
+  ReadBatchPartResponse,
   ReadBatchResponse,
   ReadErrorBody,
+  type ReadFailedPage,
   ReadFetchResponse,
   ReadFetchUrlsResponse,
   ReadHealthResponse,
   ReadPlaybookResetResponse,
   ReadPlaybookResponse,
+  type ReadSucceededPage,
   type UnknownValue
 } from "./Reading.ts"
 export type { BatchRequest, FetchRequest, FetchUrlsRequest } from "./Requests.ts"

@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: MIT
 import { assert, describe, it } from "@effect/vitest"
 import { Effect, Schema, Stream } from "effect"
+import { getEventListeners } from "node:events"
 import type { IncomingMessage, ServerResponse } from "node:http"
-import { UnexpectedResponse, UnknownError, XrioApiError } from "../src/ClientError.ts"
+import { runInNewContext } from "node:vm"
+import { EngineUnreachable, UnexpectedResponse, UnknownError, XrioApiError } from "../src/ClientError.ts"
 import { ReadBatchEventResponse } from "../src/Reading.ts"
 import { clients, rejection, standIn } from "./StandIn.ts"
 
@@ -40,6 +42,16 @@ const failureMeta = (mode: string) => ({
   timingsMs: { total: 5_000 },
   cost: { bytes: 0, browserMs: 0, llmTokens: 0, price: 0 }
 })
+
+/**
+ * The id the stand-in gives a follow of a Batch's events, on each event and
+ * on the error its `failed` event reports, as the Engine gives one follow
+ * one request id.
+ */
+const followId = "r2"
+
+/** `body`, an error's, as a follow's `failed` event reports it: with the follow's id. */
+const onFollow = (body: ReturnType<typeof error>) => ({ error: { ...body.error, requestId: followId } })
 
 /**
  * What the stand-in answers each request with, by method and path: a
@@ -81,6 +93,9 @@ const unknownErrors = {
 
 /** A page of a Fetch of several URLs, as an Engine gives one, with `changes`. */
 const page = (changes: Record<string, unknown>) => ({ url: "https://example.com/", ...changes })
+
+/** A cursor outside the contract's form of one today, as a newer Engine may write one. */
+const opaqueCursor = "c:2/é~"
 
 const answers: Readonly<Record<string, Answer>> = {
   // A newer Engine's values of each set the contract can grow, and a field this client does not know.
@@ -146,6 +161,43 @@ const answers: Readonly<Record<string, Answer>> = {
     }
   },
   "GET /v1/jobs/paused": { status: 200, body: { data: batch("paused"), meta: { requestId: "r1" } } },
+  // A Batch's pages in two parts, the second after the first's cursor, with a page of a status this client does not
+  // know beside one that has not ended.
+  "GET /v1/jobs/paused/pages": {
+    status: 200,
+    body: {
+      data: { pages: [page({ status: "queued" }), page({ status: "failed", ...error("quota_exceeded") })], next: "c2" },
+      meta: { requestId: "r1" }
+    }
+  },
+  // A failed page of a known error type that lacks what its kind holds, a `navigation_failed` without its `reason`,
+  // beside a `meta` of a Mode this client does not know.
+  "GET /v1/jobs/malformed/pages": {
+    status: 200,
+    body: {
+      data: { pages: [page({ status: "failed", ...error("navigation_failed"), meta: failureMeta("future_mode") })] },
+      meta: { requestId: "r1" }
+    }
+  },
+  // A part whose cursor to the next is outside today's form of one, as a newer Engine may write it: the Engine's
+  // opaque text, handed back as it came.
+  "GET /v1/jobs/opaque/pages": {
+    status: 200,
+    body: { data: { pages: [page({ status: "queued" })], next: opaqueCursor }, meta: { requestId: "r1" } }
+  },
+  [`GET /v1/jobs/opaque/pages?cursor=${encodeURIComponent(opaqueCursor)}`]: {
+    status: 200,
+    body: { data: { pages: [page({ status: "cancelled" })] }, meta: { requestId: "r1" } }
+  },
+  // A part whose cursor to the next holds half of a character, which no URL can carry.
+  "GET /v1/jobs/surrogate/pages": {
+    status: 200,
+    body: { data: { pages: [page({ status: "queued" })], next: "c\uD800" }, meta: { requestId: "r1" } }
+  },
+  "GET /v1/jobs/paused/pages?cursor=c2": {
+    status: 200,
+    body: { data: { pages: [page({ status: "skipped", reason: "duplicate" })] }, meta: { requestId: "r1" } }
+  },
   "GET /v1/jobs/paused/events": {
     events: [
       { data: { type: "pageEnded", sequence: 1, position: 0, page: page({ status: "skipped", reason: "duplicate" }) } },
@@ -154,6 +206,8 @@ const answers: Readonly<Record<string, Answer>> = {
       { data: { type: "batchEnded", sequence: 4, status: "superseded" } }
     ]
   },
+  // A follow that ends before it gives an event, and before the Batch's end.
+  "GET /v1/jobs/cut/events": { events: [] },
   "GET /v1/jobs/running/events": { events: [{ data: { type: "batchEnded", sequence: 1, status: "running" } }] },
   "GET /v1/jobs/queued/events": {
     events: [{ data: { type: "pageEnded", sequence: 1, position: 0, page: page({ status: "queued" }) } }]
@@ -168,13 +222,124 @@ const answers: Readonly<Record<string, Answer>> = {
   // not.
   "GET /v1/jobs/failing/events": {
     events: [{ data: { type: "batchWaiting", sequence: 1, reason: "storage" } }],
-    failed: error("internal")
+    failed: onFollow(error("internal"))
   },
   "GET /v1/jobs/failing-unknown/events": {
     events: [{ data: { type: "batchWaiting", sequence: 1, reason: "storage" } }],
-    failed: error("quota_exceeded", { quota: 10 })
+    failed: onFollow(error("quota_exceeded", { quota: 10 }))
   }
 }
+
+/** Waits until `holds` does, checking every 10 ms, for at most 5 s. */
+const eventually = async (holds: () => boolean) => {
+  for (let tries = 0; tries < 500 && !holds(); tries++) await new Promise((resolve) => setTimeout(resolve, 10))
+  assert.isTrue(holds())
+}
+
+/** `value` where a parameter takes a `T`, as a program without types can pass it. */
+// `T` is the type the value is passed as, which only the caller names.
+// oxlint-disable-next-line typescript/no-unnecessary-type-parameters
+const asIf = <T>(value: unknown): T =>
+  // What the test passes is what the types forbid.
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+  value as T
+
+/** Delegates to `iterable`, as a generator of the caller's may. */
+const delegating = async function*<T>(iterable: AsyncIterable<T>) {
+  yield* iterable
+}
+
+/** `options` with `key` set to `value` too, a key its type has not, as a program without types can pass it. */
+const withKey = <T extends object>(options: T, key: string, value: unknown): T =>
+  Object.defineProperty({ ...options }, key, { value, enumerable: true })
+
+/** Each request the stand-in left waiting whose connection then closed, by its method and path. */
+const hungClosed: Array<string> = []
+
+/** Each request the stand-in answered, by its method and path, as `answer` names it, in order. */
+const requested: Array<string> = []
+
+/** The `Last-Event-ID` each follow of a Batch's events sent, in order, none for one that sent none. */
+const followedAfter: Array<string | undefined> = []
+
+/**
+ * Each request a client began, by its URL, counted where it calls the
+ * runtime's `fetch`, since a request aborted before it reached the stand-in
+ * is not in `requested`. Set before any request, as a client reads `fetch`
+ * once.
+ */
+const begun: Array<string> = []
+const runtimeFetch = globalThis.fetch
+/**
+ * A follow's event, as server-sent events write it: its id and name are its
+ * sequence and type, unless `written` gives others, as some of the stand-in's
+ * events do.
+ */
+const sseEvent = (
+  data: { readonly type: string; readonly sequence: number; readonly [field: string]: unknown },
+  written: { readonly id?: string | number | undefined; readonly name?: string | undefined } = {}
+) =>
+  `id: ${written.id ?? data.sequence}\nevent: ${written.name ?? data.type}\ndata: ${
+    JSON.stringify({ data, meta: { requestId: followId } })
+  }\n\n`
+
+/**
+ * A follow's answer, in place of the stand-in's, whose body gives `events`
+ * and then never ends, and whose cancel is `cancel`, given the signal of the
+ * request's `fetch`. `body` notes when the body is first read past them,
+ * which a body of no high water mark is only once a reader waits on it, and
+ * when it is cancelled; and `locked` says whether a reader still holds it.
+ */
+const heldFollow = (events: ReadonlyArray<string>, cancel: (signal: AbortSignal | undefined) => Promise<void>) => {
+  let stream: ReadableStream<Uint8Array> | undefined
+  const body = { read: false, cancelled: false, locked: () => stream?.locked === true }
+  const encoder = new TextEncoder()
+  const answer = (init?: RequestInit) =>
+    Promise.resolve(
+      new Response(
+        stream = new ReadableStream<Uint8Array>(
+          {
+            start: (controller) => {
+              for (const event of events) controller.enqueue(encoder.encode(event))
+            },
+            pull: () => {
+              body.read = true
+            },
+            cancel: () => {
+              body.cancelled = true
+              return cancel(init?.signal ?? undefined)
+            }
+          },
+          { highWaterMark: 0 }
+        ),
+        { status: 200, headers: { "content-type": "text/event-stream" } }
+      )
+    )
+  return { body, answer }
+}
+
+/** A body's cancel that fails. */
+const failingCancel = () => Promise.reject(new Error("the body could not be cancelled"))
+
+/** `effect`, with each request's `fetch` answered by `follow` while it runs. */
+const answeredBy = <A, E, R>(follow: Pick<ReturnType<typeof heldFollow>, "answer">, effect: Effect.Effect<A, E, R>) =>
+  Effect.suspend(() => {
+    inFetch = follow.answer
+    return effect
+  }).pipe(Effect.ensuring(Effect.sync(() => {
+    inFetch = undefined
+  })))
+
+/** A body's cancel that ends only once the request's own signal aborts. */
+const waitsForTheRequest = (signal: AbortSignal | undefined) =>
+  new Promise<void>((resolve) => signal?.addEventListener("abort", () => resolve(), { once: true }))
+
+/** What a test has the runtime's `fetch` do in its place while it is set: none but the runtime's own when it is not. */
+let inFetch: ((init?: RequestInit) => Promise<Response>) | undefined
+globalThis.fetch = Object.assign((input: string | URL | Request, init?: RequestInit) => {
+  begun.push(input instanceof Request ? input.url : String(input))
+  return inFetch === undefined ? runtimeFetch(input, init) : inFetch(init)
+}, runtimeFetch)
 
 /** The stand-in's answer to `request`, by its method and path, with the request's Fetch's `url` for a Fetch. */
 const answer = (request: IncomingMessage, body: string, response: ServerResponse) => {
@@ -188,6 +353,14 @@ const answer = (request: IncomingMessage, body: string, response: ServerResponse
     ? sent.urls[0]
     : ""
   const name = `${request.method} ${request.url}${fetched === "" ? "" : ` ${new URL(fetched).pathname.slice(1)}`}`
+  requested.push(name)
+  const after = request.headers["last-event-id"]
+  if (request.url?.endsWith("/events") === true) followedAfter.push(typeof after === "string" ? after : undefined)
+  // A request the stand-in never answers, so that a read of it waits: it records when its connection closes.
+  if (name === "GET /v1/jobs/hanging/pages" || name === "GET /v1/jobs/hanging/events") {
+    request.socket.once("close", () => hungClosed.push(name))
+    return
+  }
   const found = answers[name]
   if (found === undefined) {
     response.writeHead(500, { "content-type": "application/json" }).end(JSON.stringify(error("internal")))
@@ -195,14 +368,7 @@ const answer = (request: IncomingMessage, body: string, response: ServerResponse
   }
   if ("events" in found) {
     response.writeHead(200, { "content-type": "text/event-stream" })
-    for (const event of found.events) {
-      const { data } = event
-      response.write(
-        `id: ${event.id ?? data.sequence}\nevent: ${event.name ?? data.type}\ndata: ${
-          JSON.stringify({ data, meta: { requestId: "r2" } })
-        }\n\n`
-      )
-    }
+    for (const event of found.events) response.write(sseEvent(event.data, event))
     if (found.failed !== undefined) response.write(`event: failed\ndata: ${JSON.stringify(found.failed)}\n\n`)
     response.end()
     return
@@ -259,6 +425,1133 @@ describe("A client of a newer Engine", () => {
       assert.strictEqual(paused.data.status, "paused")
       const promisedPaused = yield* Effect.promise(() => promised.batch.get("paused"))
       assert.strictEqual(promisedPaused.data.status, "paused")
+    }).pipe(Effect.scoped))
+
+  it.effect("reads a Batch's pages through every part, a page of a status it does not know among them", () =>
+    Effect.gen(function*() {
+      const [client, promised] = yield* clients(yield* newerEngine)
+      const every = yield* Stream.runCollect(client.batch.everyPage("paused"))
+      assert.deepStrictEqual(every.map((each) => each.status), ["queued", "failed", "skipped"])
+      const skipped = every[2]
+      assert.deepStrictEqual(skipped !== undefined && "payload" in skipped ? skipped.payload : {}, {
+        url: "https://example.com/",
+        status: "skipped",
+        reason: "duplicate"
+      })
+      const first = yield* client.batch.pages("paused")
+      assert.strictEqual(first.data.next, "c2")
+      const promisedEvery: Array<unknown> = []
+      yield* Effect.promise(async () => {
+        for await (const each of promised.batch.everyPage("paused")) {
+          promisedEvery.push(each)
+        }
+      })
+      // The Promise client hands on each page as the REST API carried it, the unknown status's among them.
+      assert.deepStrictEqual(promisedEvery, [
+        page({ status: "queued" }),
+        page({ status: "failed", ...error("quota_exceeded") }),
+        page({ status: "skipped", reason: "duplicate" })
+      ])
+    }).pipe(Effect.scoped))
+
+  it.effect("hands a part's cursor back as it came, one outside today's form among them, through both clients", () =>
+    Effect.gen(function*() {
+      const [client, promised] = yield* clients(yield* newerEngine)
+      const first = yield* client.batch.pages("opaque")
+      assert.strictEqual(first.data.next, opaqueCursor)
+      const every = yield* Stream.runCollect(client.batch.everyPage("opaque"))
+      assert.deepStrictEqual(every.map((each) => each.status), ["queued", "cancelled"])
+      const promisedFirst = yield* Effect.promise(() => promised.batch.pages("opaque"))
+      assert.strictEqual(promisedFirst.data.next, opaqueCursor)
+      const promisedEvery = yield* Effect.promise(async () => {
+        const statuses: Array<string> = []
+        for await (const each of promised.batch.everyPage("opaque")) statuses.push(each.status)
+        return statuses
+      })
+      assert.deepStrictEqual(promisedEvery, ["queued", "cancelled"])
+    }).pipe(Effect.scoped))
+
+  it.effect("refuses a cursor no URL can carry, or none at all, before sending, and a next no URL can carry back", () =>
+    Effect.gen(function*() {
+      const [client, promised] = yield* clients(yield* newerEngine)
+      requested.length = 0
+      // Empty, holding half of a character, or not text, as a program without types can give one.
+      for (const reading of [{ cursor: "" }, { cursor: "c\uD800" }, withKey({}, "cursor", 123)]) {
+        const refused = yield* Effect.flip(client.batch.pages("paused", reading))
+        assert.strictEqual(refused._tag, "InvalidRequest", JSON.stringify(reading))
+        const rejected = yield* rejection(() => promised.batch.pages("paused", reading))
+        assert.strictEqual(rejected instanceof XrioApiError ? rejected.type : "", "invalid_request")
+      }
+      assert.deepStrictEqual(requested, [])
+      const part = yield* Effect.flip(client.batch.pages("surrogate"))
+      assert.instanceOf(part, UnexpectedResponse)
+      const every = yield* Effect.flip(Stream.runCollect(client.batch.everyPage("surrogate")))
+      assert.instanceOf(every, UnexpectedResponse)
+      assert.instanceOf(yield* rejection(() => promised.batch.pages("surrogate")), UnexpectedResponse)
+    }).pipe(Effect.scoped))
+
+  it.effect("gives no page a read that waited when the signal aborted, or when the loop was left, and gives the end once it has ended", () =>
+    Effect.gen(function*() {
+      const [, promised] = yield* clients(yield* newerEngine)
+      // The signal aborts while the second call of `next` is pending.
+      const stopping = new AbortController()
+      const pending = yield* Effect.promise(async () => {
+        const iterator = promised.batch.everyPage("paused", { signal: stopping.signal })[Symbol.asyncIterator]()
+        await iterator.next()
+        const second = iterator.next()
+        queueMicrotask(() => stopping.abort(new Error("stopping")))
+        return second.then(() => "given", (reason: unknown) => reason)
+      })
+      assert.strictEqual(pending, stopping.signal.reason)
+      // The loop leaves while the second call of `next` is pending, its page already read with the first.
+      const left = yield* Effect.promise(async () => {
+        const iterator = promised.batch.everyPage("paused")[Symbol.asyncIterator]()
+        await iterator.next()
+        const second = iterator.next()
+        queueMicrotask(() => void iterator.return?.())
+        return second
+      })
+      assert.deepStrictEqual(left, { done: true, value: undefined })
+      // Every page read, to the end, and then the signal aborted: the end stays the end.
+      const drained = new AbortController()
+      const ends = yield* Effect.promise(async () => {
+        const iterator = promised.batch.everyPage("paused", { signal: drained.signal })[Symbol.asyncIterator]()
+        for (let read = await iterator.next(); read.done !== true; read = await iterator.next()) void read
+        drained.abort(new Error("after the end"))
+        return iterator.next()
+      })
+      assert.deepStrictEqual(ends, { done: true, value: undefined })
+      // A follow that failed, the Engine ending it before the Batch, and then the signal aborted: it has ended.
+      const failed = new AbortController()
+      const afterFailing = yield* Effect.promise(async () => {
+        const iterator = promised.batch.events("cut", { signal: failed.signal })[Symbol.asyncIterator]()
+        const failure = await iterator.next().then(() => undefined, (reason: unknown) => reason)
+        failed.abort(new Error("after the failure"))
+        return [failure instanceof EngineUnreachable, await iterator.next()]
+      })
+      assert.deepStrictEqual(afterFailing, [true, { done: true, value: undefined }])
+    }).pipe(Effect.scoped))
+
+  it.effect("sends what a Promise call was given as it was called, whatever the caller changes after", () =>
+    Effect.gen(function*() {
+      const [, promised] = yield* clients(yield* newerEngine)
+      requested.length = 0
+      followedAfter.length = 0
+      const request = { url: "https://example.com/first" }
+      const reading = { cursor: "c2" }
+      const following = { after: 1 }
+      yield* Effect.promise(async () => {
+        // The stand-in has no answer for this URL, so it answers with an internal error, which is not what is checked.
+        const fetched = promised.fetch(request).catch(() => undefined)
+        request.url = "https://example.com/second"
+        const part = promised.batch.pages("paused", reading)
+        reading.cursor = "c3"
+        const events = promised.batch.events("paused", following)[Symbol.asyncIterator]()
+        following.after = 3
+        await Promise.all([fetched, part])
+        for (let read = await events.next(); read.done !== true; read = await events.next()) void read
+      })
+      // The Fetch and the part are asked for at once, so in either order.
+      assert.sameMembers(requested, [
+        "POST /v1/fetch first",
+        "GET /v1/jobs/paused/pages?cursor=c2",
+        "GET /v1/jobs/paused/events"
+      ])
+      assert.deepStrictEqual(followedAfter, ["1"])
+      // A getter that keeps what it gave in a field of its own: the options are checked before it runs, so the field
+      // it adds is no option the call refuses.
+      class Caching {
+        get cursor() {
+          Object.defineProperty(this, "kept", { value: "c2", enumerable: true })
+          return "c2"
+        }
+      }
+      class CachingFollowing {
+        get after() {
+          Object.defineProperty(this, "kept", { value: 1, enumerable: true })
+          return 1
+        }
+      }
+      requested.length = 0
+      yield* Effect.promise(async () => {
+        await promised.batch.pages("paused", new Caching())
+        for await (const each of promised.batch.events("paused", new CachingFollowing())) void each
+      })
+      assert.deepStrictEqual(requested, ["GET /v1/jobs/paused/pages?cursor=c2", "GET /v1/jobs/paused/events"])
+    }).pipe(Effect.scoped))
+
+  it.effect("stops a read that waits when the signal aborts, though a listener of the caller's stops the abort event", () =>
+    Effect.gen(function*() {
+      const [, promised] = yield* clients(yield* newerEngine)
+      hungClosed.length = 0
+      requested.length = 0
+      const reads = [
+        ["GET /v1/jobs/hanging/pages", (signal: AbortSignal) => promised.batch.pages("hanging", { signal })],
+        ["GET /v1/jobs/hanging/pages", async (signal: AbortSignal) => {
+          for await (const each of promised.batch.everyPage("hanging", { signal })) void each
+        }],
+        ["GET /v1/jobs/hanging/events", async (signal: AbortSignal) => {
+          for await (const each of promised.batch.events("hanging", { signal })) void each
+        }]
+      ] as const
+      for (const [name, read] of reads) {
+        const controller = new AbortController()
+        // Registered first, so that it runs first, and stops the event from reaching any listener after it.
+        controller.signal.addEventListener("abort", (event) => event.stopImmediatePropagation())
+        const settled = yield* Effect.promise(async () => {
+          requested.length = 0
+          const reading = read(controller.signal).then(() => "given", (reason: unknown) => reason)
+          await eventually(() => requested.includes(name))
+          controller.abort(new Error("stopped"))
+          return reading
+        })
+        assert.strictEqual(settled, controller.signal.reason, name)
+      }
+      yield* Effect.promise(() => eventually(() => hungClosed.length === 3))
+    }).pipe(Effect.scoped))
+
+  it.effect("reads the next part only once a pull needs it, a part at a time", () =>
+    Effect.gen(function*() {
+      const [, promised] = yield* clients(yield* newerEngine)
+      // The first part holds two pages and names a second: after the first page, its second page is already held.
+      const counts = yield* Effect.promise(async () => {
+        begun.length = 0
+        const iterator = promised.batch.everyPage("paused")[Symbol.asyncIterator]()
+        await iterator.next()
+        // Time enough for a read ahead to begin, had it.
+        await new Promise((resolve) => setTimeout(resolve, 100))
+        const afterFirst = begun.length
+        await iterator.next()
+        await new Promise((resolve) => setTimeout(resolve, 100))
+        const afterSecond = begun.length
+        await iterator.next()
+        await iterator.return?.()
+        return [afterFirst, afterSecond, begun.length]
+      })
+      // The second part is begun only by the third pull, which needs it.
+      assert.deepStrictEqual(counts, [1, 1, 2])
+    }).pipe(Effect.scoped))
+
+  it.effect("stops a read whose own request aborts the signal, leaves the loop or is thrown into as it begins, gives what came first of an abort, a close and a failure, and leaves no listener once a read fails", () =>
+    Effect.gen(function*() {
+      const [, promised] = yield* clients(yield* newerEngine)
+      // A `fetch` that aborts the call's signal as it begins, and then waits for its own signal to abort.
+      const reads = [
+        (signal: AbortSignal) => promised.batch.everyPage("paused", { signal }),
+        (signal: AbortSignal) => promised.batch.events("paused", { signal })
+      ]
+      for (const read of reads) {
+        const controller = new AbortController()
+        const transport: Array<AbortSignal | undefined> = []
+        inFetch = (init) => {
+          transport.push(init?.signal ?? undefined)
+          controller.abort(new Error("as the request began"))
+          return new Promise((_, reject) => init?.signal?.addEventListener("abort", () => reject(init.signal?.reason)))
+        }
+        const settled = yield* Effect.promise(() =>
+          read(controller.signal)[Symbol.asyncIterator]().next().then(() => "given", (reason: unknown) => reason)
+        ).pipe(Effect.ensuring(Effect.sync(() => {
+          inFetch = undefined
+        })))
+        assert.strictEqual(settled, controller.signal.reason)
+        assert.deepStrictEqual(transport.map((signal) => signal?.aborted), [true])
+      }
+      // A `fetch` that aborts the call's signal and throws for it at once: the read gives the signal's reason.
+      for (const read of reads) {
+        const controller = new AbortController()
+        inFetch = () => {
+          controller.abort(new Error("then thrown"))
+          controller.signal.throwIfAborted()
+          return Promise.reject(new Error("unreached"))
+        }
+        const settled = yield* Effect.promise(() =>
+          read(controller.signal)[Symbol.asyncIterator]().next().then(() => "given", (reason: unknown) => reason)
+        ).pipe(Effect.ensuring(Effect.sync(() => {
+          inFetch = undefined
+        })))
+        assert.strictEqual(settled, controller.signal.reason)
+      }
+      // The loop left, or thrown into, from within the request's own `fetch`, which then waits for its own signal to
+      // abort, or throws: the read gives the end, `return` gives the end and `throw` rejects with what was thrown, and
+      // a `fetch` that waits has its signal aborted.
+      for (const read of reads) {
+        for (const leave of ["return", "throw"] as const) {
+          for (const then of ["waits", "throws"] as const) {
+            const transport: Array<AbortSignal | undefined> = []
+            const thrown = new Error("thrown into")
+            let iterator: AsyncIterator<unknown> | undefined
+            let left: Promise<unknown> = Promise.resolve()
+            inFetch = (init) => {
+              transport.push(init?.signal ?? undefined)
+              left = (leave === "return" ? iterator?.return?.() : iterator?.throw?.(thrown)) ?? Promise.resolve()
+              if (then === "throws") throw new Error("the request failed")
+              return new Promise((_, reject) =>
+                init?.signal?.addEventListener("abort", () => reject(init.signal?.reason))
+              )
+            }
+            const [settled, leaving] = yield* Effect.promise(async () => {
+              iterator = read(new AbortController().signal)[Symbol.asyncIterator]()
+              const reading = await iterator.next().then((result) => result, (reason: unknown) => reason)
+              return [reading, await left.then((result) => result, (reason: unknown) => reason)]
+            }).pipe(Effect.ensuring(Effect.sync(() => {
+              inFetch = undefined
+            })))
+            const label = `${leave}, then ${then}`
+            assert.deepStrictEqual(settled, { done: true, value: undefined }, label)
+            assert.deepStrictEqual(leaving, leave === "return" ? { done: true, value: undefined } : thrown, label)
+            if (then === "waits") assert.deepStrictEqual(transport.map((signal) => signal?.aborted), [true], label)
+          }
+        }
+      }
+      // A read that fails first, its `fetch` throwing at once, and then, a microtask later, before the read settles,
+      // the signal aborts or the loop leaves: the read keeps its own failure.
+      for (const read of reads) {
+        for (const after of ["abort", "return"] as const) {
+          const controller = new AbortController()
+          let iterator: AsyncIterator<unknown> | undefined
+          inFetch = () => {
+            queueMicrotask(() => {
+              if (after === "abort") controller.abort(new Error("after the failure"))
+              else void iterator?.return?.()
+            })
+            throw new Error("the request failed")
+          }
+          const settled = yield* Effect.promise(() => {
+            iterator = read(controller.signal)[Symbol.asyncIterator]()
+            return iterator.next().then(() => "given", (reason: unknown) => reason)
+          }).pipe(Effect.ensuring(Effect.sync(() => {
+            inFetch = undefined
+          })))
+          assert.instanceOf(settled, EngineUnreachable, after)
+        }
+      }
+      // Within the request's own `fetch`, the signal aborts and the loop leaves, in either order, and then the `fetch`
+      // throws or waits for its own signal: the read gives what came first, the signal's reason or the end.
+      for (const read of reads) {
+        for (const order of ["abort, then return", "return, then abort"] as const) {
+          for (const then of ["throws", "waits"] as const) {
+            const controller = new AbortController()
+            let iterator: AsyncIterator<unknown> | undefined
+            inFetch = (init) => {
+              const steps = order === "abort, then return" ? ["abort", "return"] : ["return", "abort"]
+              for (const step of steps) {
+                if (step === "abort") controller.abort(new Error("first or second"))
+                else void iterator?.return?.()
+              }
+              if (then === "throws") throw new Error("the request failed")
+              return new Promise((_, reject) =>
+                init?.signal?.addEventListener("abort", () => reject(init.signal?.reason))
+              )
+            }
+            const settled = yield* Effect.promise(() => {
+              iterator = read(controller.signal)[Symbol.asyncIterator]()
+              return iterator.next().then((result) => result, (reason: unknown) => reason)
+            }).pipe(Effect.ensuring(Effect.sync(() => {
+              inFetch = undefined
+            })))
+            // The caller's own reason, by identity, or the end.
+            if (order === "abort, then return") {
+              assert.strictEqual(settled, controller.signal.reason, `${order}, then ${then}`)
+            } else assert.deepStrictEqual(settled, { done: true, value: undefined }, `${order}, then ${then}`)
+          }
+        }
+      }
+      // A listener of the caller's on its own signal, which runs before the iterable's, leaves the loop or throws into
+      // it as the signal aborts, while a read waits on an answer that never comes: the read gives the signal's reason.
+      const hanging = [
+        ["GET /v1/jobs/hanging/pages", (signal: AbortSignal) => promised.batch.everyPage("hanging", { signal })],
+        ["GET /v1/jobs/hanging/events", (signal: AbortSignal) => promised.batch.events("hanging", { signal })]
+      ] as const
+      hungClosed.length = 0
+      for (const [name, read] of hanging) {
+        for (const leave of ["return", "throw"] as const) {
+          const controller = new AbortController()
+          const iterator = read(controller.signal)[Symbol.asyncIterator]()
+          controller.signal.addEventListener("abort", () => {
+            const left = leave === "return" ? iterator.return?.() : iterator.throw?.(new Error("thrown into"))
+            void left?.catch(() => undefined)
+          })
+          const settled = yield* Effect.promise(async () => {
+            requested.length = 0
+            const reading = iterator.next().then((result) => result, (reason: unknown) => reason)
+            await eventually(() => requested.includes(name))
+            controller.abort(new Error("first"))
+            return reading
+          })
+          assert.strictEqual(settled, controller.signal.reason, `${name}, ${leave}`)
+        }
+      }
+      // And the four reads' connections close.
+      yield* Effect.promise(() => eventually(() => hungClosed.length === 4))
+      // A read that fails, the Engine ending a follow before the Batch, with a signal that lives on: the client's own
+      // signal holds no listener of the iterable's after it.
+      const made: Array<AbortSignal> = []
+      // Kept to be put back as it was, and called with `AbortSignal` as its `this`.
+      // oxlint-disable-next-line typescript/unbound-method
+      const runtimeAny = AbortSignal.any
+      AbortSignal.any = (signals) => {
+        const own = runtimeAny.call(AbortSignal, signals)
+        made.push(own)
+        return own
+      }
+      const lives = new AbortController()
+      const failed = yield* Effect.promise(() =>
+        promised.batch.events("cut", { signal: lives.signal })[Symbol.asyncIterator]().next().then(
+          () => "given",
+          (reason: unknown) => reason
+        )
+      ).pipe(Effect.ensuring(Effect.sync(() => {
+        AbortSignal.any = runtimeAny
+      })))
+      assert.instanceOf(failed, EngineUnreachable)
+      assert.deepStrictEqual(made.map((own) => getEventListeners(own, "abort").length), [0])
+    }).pipe(Effect.scoped))
+
+  it.effect("tells every read asked for before an iterable ended the same cause, and one asked for after the end", () =>
+    Effect.gen(function*() {
+      const [, promised] = yield* clients(yield* newerEngine)
+      const hanging = [
+        ["GET /v1/jobs/hanging/pages", (signal: AbortSignal) => promised.batch.everyPage("hanging", { signal })],
+        ["GET /v1/jobs/hanging/events", (signal: AbortSignal) => promised.batch.events("hanging", { signal })]
+      ] as const
+      // Three reads asked for, and the signal aborts while the first waits on an answer that never comes.
+      hungClosed.length = 0
+      for (const [name, read] of hanging) {
+        const controller = new AbortController()
+        const iterator = read(controller.signal)[Symbol.asyncIterator]()
+        const [outcomes, after] = yield* Effect.promise(async () => {
+          requested.length = 0
+          const reads = [iterator.next(), iterator.next(), iterator.next()].map((reading) =>
+            reading.then((result) => result, (reason: unknown) => reason)
+          )
+          await eventually(() => requested.includes(name))
+          controller.abort(new Error("while the first waits"))
+          return [await Promise.all(reads), await iterator.next()] as const
+        })
+        for (const outcome of outcomes) assert.strictEqual(outcome, controller.signal.reason, name)
+        assert.deepStrictEqual(after, { done: true, value: undefined }, name)
+      }
+      // And the two reads' connections close.
+      yield* Effect.promise(() => eventually(() => hungClosed.length === 2))
+      // Three reads asked for of a Batch the stand-in has no answer for, whose first read fails.
+      for (const read of [() => promised.batch.everyPage("none"), () => promised.batch.events("none")]) {
+        const iterator = read()[Symbol.asyncIterator]()
+        const outcomes = yield* Effect.promise(() =>
+          Promise.all(
+            [iterator.next(), iterator.next(), iterator.next()].map((reading) =>
+              reading.then((result) => result, (reason: unknown) => reason)
+            )
+          )
+        )
+        assert.instanceOf(outcomes[0], XrioApiError)
+        for (const outcome of outcomes) assert.strictEqual(outcome, outcomes[0])
+      }
+      // A read asked for, and then, before it starts, the signal aborts and the loop leaves: it gives the reason.
+      const controller = new AbortController()
+      const queued = yield* Effect.promise(() => {
+        const iterator = promised.batch.everyPage("paused", { signal: controller.signal })[Symbol.asyncIterator]()
+        const reading = iterator.next().then((result) => result, (reason: unknown) => reason)
+        controller.abort(new Error("before the read began"))
+        void iterator.return?.()
+        return reading
+      })
+      assert.strictEqual(queued, controller.signal.reason)
+    }).pipe(Effect.scoped))
+
+  it.effect("leaves no rejection unhandled, and tells each caller its own cause, when the response's own cleanup fails", () =>
+    Effect.gen(function*() {
+      const [, promised] = yield* clients(yield* newerEngine)
+      const unhandled: Array<unknown> = []
+      const onUnhandled = (reason: unknown) => unhandled.push(reason)
+      process.on("unhandledRejection", onUnhandled)
+      const waiting = sseEvent({ type: "batchWaiting", sequence: 1, reason: "quota" })
+      const thrown = new Error("the caller's own")
+      const outcomes = yield* Effect.promise(async () => {
+        const results: Array<readonly [string, unknown]> = []
+        // A read waits on the body as the signal aborts, as the loop leaves, or as it is thrown into.
+        for (const close of ["abort", "return", "throw"] as const) {
+          const follow = heldFollow([], failingCancel)
+          inFetch = follow.answer
+          const controller = new AbortController()
+          const iterator = promised.batch.events("paused", { signal: controller.signal })[Symbol.asyncIterator]()
+          const reading = iterator.next().then((result) => result, (reason: unknown) => reason)
+          await eventually(() => follow.body.read)
+          const closing = close === "abort"
+            ? Promise.resolve(controller.abort(new Error("while the body is read")))
+            : close === "return"
+            ? iterator.return?.()
+            : iterator.throw?.(thrown)
+          const closed = await Promise.resolve(closing).then((result) => result, (reason: unknown) => reason)
+          results.push([`${close}: the read`, await reading], [`${close}: the close`, closed], [
+            `${close}: cancelled`,
+            follow.body.cancelled
+          ])
+          if (close === "abort") results.push(["abort: the reason", controller.signal.reason])
+        }
+        // A generator that delegates to a follow that gave one event, thrown into.
+        const delegated = heldFollow([waiting], failingCancel)
+        inFetch = delegated.answer
+        const generator = delegating<unknown>(promised.batch.events("paused"))
+        await generator.next()
+        results.push([
+          "delegated: thrown",
+          await generator.throw(thrown).then(() => "given", (reason: unknown) => reason)
+        ], ["delegated: cancelled", delegated.body.cancelled])
+        // The signal aborts between two reads, the first having given an event.
+        const between = heldFollow([waiting], failingCancel)
+        inFetch = between.answer
+        const controller = new AbortController()
+        const iterator = promised.batch.events("paused", { signal: controller.signal })[Symbol.asyncIterator]()
+        await iterator.next()
+        controller.abort(new Error("between two reads"))
+        results.push([
+          "between: the second read",
+          await iterator.next().then(() => "given", (reason: unknown) => reason)
+        ])
+        results.push(["between: the reason", controller.signal.reason], ["between: cancelled", between.body.cancelled])
+        // A follow that gives the Batch's end, and so ends, with its body still open.
+        const ended = heldFollow([sseEvent({ type: "batchEnded", sequence: 1, status: "superseded" })], failingCancel)
+        inFetch = ended.answer
+        const reads = promised.batch.events("paused")[Symbol.asyncIterator]()
+        const last = await reads.next()
+        results.push(["ended: the last event", last.done === true ? "the end" : last.value.data.type], [
+          "ended: the next read",
+          await reads.next().then((result) => result, (reason: unknown) => reason)
+        ], ["ended: cancelled", ended.body.cancelled])
+        // Time enough for an unhandled rejection to be reported.
+        await new Promise((resolve) => setTimeout(resolve, 50))
+        return Object.fromEntries(results)
+      }).pipe(Effect.ensuring(Effect.sync(() => {
+        inFetch = undefined
+        process.off("unhandledRejection", onUnhandled)
+      })))
+      const end = { done: true, value: undefined }
+      assert.strictEqual(outcomes["abort: the read"], outcomes["abort: the reason"])
+      assert.deepStrictEqual(outcomes["return: the read"], end)
+      assert.deepStrictEqual(outcomes["return: the close"], end)
+      assert.deepStrictEqual(outcomes["throw: the read"], end)
+      assert.strictEqual(outcomes["throw: the close"], thrown)
+      for (const close of ["abort", "return", "throw"]) assert.isTrue(outcomes[`${close}: cancelled`], close)
+      assert.strictEqual(outcomes["delegated: thrown"], thrown)
+      assert.strictEqual(outcomes["between: the second read"], outcomes["between: the reason"])
+      assert.strictEqual(outcomes["ended: the last event"], "batchEnded")
+      assert.deepStrictEqual(outcomes["ended: the next read"], end)
+      for (const kind of ["delegated", "between", "ended"]) assert.isTrue(outcomes[`${kind}: cancelled`], kind)
+      assert.deepStrictEqual(unhandled, [])
+    }).pipe(Effect.scoped))
+
+  it.effect("keeps a read's own failure when the caller aborts or leaves once it has failed, while the body's cancel is held open", () =>
+    Effect.gen(function*() {
+      const [, promised] = yield* clients(yield* newerEngine)
+      // An event the client cannot read, and a body's cancel held open until it is released, which a cleanup that
+      // waited on it would wait on too.
+      const malformed = sseEvent({ type: "pageEnded", sequence: 1, position: 0, page: page({ status: 5 }) })
+      // And an event larger than the reader takes, which never ends.
+      const tooLarge = `data: ${"x".repeat(10 * 1024 * 1024)}`
+      const cases = [["abort", malformed], ["return", malformed], ["abort", tooLarge], ["return", tooLarge]] as const
+      for (const [later, unread] of cases) {
+        const held: { release?: () => void } = {}
+        const follow = heldFollow(
+          [unread],
+          () =>
+            new Promise<void>((resolve) => {
+              held.release = resolve
+            })
+        )
+        inFetch = follow.answer
+        const controller = new AbortController()
+        const settled = yield* Effect.promise(async () => {
+          const iterator = promised.batch.events("paused", { signal: controller.signal })[Symbol.asyncIterator]()
+          const reading = iterator.next().then(() => "given", (reason: unknown) => reason)
+          // The read has failed, and the body's cancel is still held open; the caller acts in a turn of its own.
+          await eventually(() => follow.body.cancelled)
+          if (later === "abort") controller.abort(new Error("after the failure"))
+          else void iterator.return?.()
+          held.release?.()
+          return reading
+        }).pipe(Effect.ensuring(Effect.sync(() => {
+          inFetch = undefined
+        })))
+        assert.instanceOf(settled, UnexpectedResponse, later)
+      }
+    }).pipe(Effect.scoped))
+
+  it.effect("aborts a follow's request as it closes, though its body's cancel waits for that abort", () =>
+    Effect.gen(function*() {
+      const [, promised] = yield* clients(yield* newerEngine)
+      for (const close of ["abort", "return"] as const) {
+        const request: { signal?: AbortSignal | undefined } = {}
+        // A cancel that ends only once the request's own signal aborts.
+        const follow = heldFollow([], (signal) =>
+          new Promise<void>((resolve) => {
+            request.signal = signal
+            signal?.addEventListener("abort", () => resolve(), { once: true })
+          }))
+        inFetch = follow.answer
+        const controller = new AbortController()
+        const outcome = yield* Effect.promise(async () => {
+          const iterator = promised.batch.events("paused", { signal: controller.signal })[Symbol.asyncIterator]()
+          const reading = iterator.next().then((result) => result, (reason: unknown) => reason)
+          await eventually(() => follow.body.read)
+          if (close === "abort") controller.abort(new Error("while the body is read"))
+          else void iterator.return?.()
+          return reading
+        }).pipe(Effect.ensuring(Effect.sync(() => {
+          inFetch = undefined
+        })))
+        if (close === "abort") assert.strictEqual(outcome, controller.signal.reason)
+        else assert.deepStrictEqual(outcome, { done: true, value: undefined })
+        yield* Effect.promise(() => eventually(() => request.signal?.aborted === true))
+        assert.isTrue(follow.body.cancelled, close)
+      }
+    }).pipe(Effect.scoped))
+
+  it.effect("tells every waiting read a follow's own failure when the caller aborts or leaves in a microtask of its own as the body's cancel begins", () =>
+    Effect.gen(function*() {
+      const [, promised] = yield* clients(yield* newerEngine)
+      const malformed = sseEvent({ type: "pageEnded", sequence: 1, position: 0, page: page({ status: 5 }) })
+      const tooLarge = `data: ${"x".repeat(10 * 1024 * 1024)}`
+      const cases = [["abort", malformed], ["return", malformed], ["abort", tooLarge], ["return", tooLarge]] as const
+      for (const [later, unread] of cases) {
+        // A cancel that only notes it began, and never ends.
+        const follow = heldFollow([unread], () => new Promise<void>(() => undefined))
+        inFetch = follow.answer
+        const controller = new AbortController()
+        const settled = yield* Effect.promise(async () => {
+          const iterator = promised.batch.events("paused", { signal: controller.signal })[Symbol.asyncIterator]()
+          const act = () => {
+            if (later === "abort") controller.abort(new Error("as the cancel began"))
+            else void iterator.return?.()
+          }
+          // The caller's own microtasks, looking for the cancel, act in the first one after it begins; past a
+          // bound, its own timer turns.
+          // Whether it acted in a microtask, as the case asks, and not past the bound.
+          const acting = new Promise<boolean>((resolve) => {
+            let left = 100_000
+            const look = () => {
+              if (follow.body.cancelled) {
+                act()
+                resolve(left >= 0)
+              } else if (left-- > 0) queueMicrotask(look)
+              else setTimeout(look, 1)
+            }
+            queueMicrotask(look)
+          })
+          const reads = [iterator.next(), iterator.next(), iterator.next()].map((reading) =>
+            reading.then(() => "given", (reason: unknown) => reason)
+          )
+          return [await acting, await Promise.all(reads)] as const
+        }).pipe(Effect.ensuring(Effect.sync(() => {
+          inFetch = undefined
+        })))
+        const [inAMicrotask, outcomes] = settled
+        assert.isTrue(inAMicrotask, later)
+        assert.instanceOf(outcomes[0], UnexpectedResponse, later)
+        for (const outcome of outcomes) assert.strictEqual(outcome, outcomes[0], later)
+      }
+    }).pipe(Effect.scoped))
+
+  it.effect("ends a follow of the Promise client as it gives the Batch's end, its request then closing with no further read, so an abort after reaches no read", () =>
+    Effect.gen(function*() {
+      const [, promised] = yield* clients(yield* newerEngine)
+      const waiting = sseEvent({ type: "batchWaiting", sequence: 1, reason: "quota" })
+      const ended = sseEvent({ type: "batchEnded", sequence: 2, status: "superseded" })
+      for (const then of ["held", "aborted"] as const) {
+        // Both events in one part of the body, which the reader reads at once, and the body then held open.
+        const follow = heldFollow([waiting + ended], waitsForTheRequest)
+        const request: { signal?: AbortSignal | undefined } = {}
+        const noted = {
+          answer: (init?: RequestInit) => {
+            request.signal = init?.signal ?? undefined
+            return follow.answer(init)
+          }
+        }
+        const controller = new AbortController()
+        const outcomes = yield* answeredBy(
+          noted,
+          Effect.promise(async () => {
+            const iterator = promised.batch.events("paused", { signal: controller.signal })[Symbol.asyncIterator]()
+            const first = await iterator.next()
+            const last = await iterator.next()
+            if (then === "held") {
+              // No read after the end, and no abort: the follow's request ends all the same, and its body is
+              // released.
+              await eventually(() => request.signal?.aborted === true && !follow.body.locked())
+              return { given: [first, last], openAsAborted: undefined, after: undefined }
+            }
+            // The caller aborts as soon as it has the Batch's end. The cleanup begun as that end was given has not yet
+            // closed the follow's request, which `openAsAborted` checks.
+            const openAsAborted = request.signal?.aborted === false
+            controller.abort(new Error("after the Batch's end"))
+            const after = await iterator.next().then((result) => result, (reason: unknown) => reason)
+            await eventually(() => request.signal?.aborted === true && !follow.body.locked())
+            return { given: [first, last], openAsAborted, after }
+          })
+        )
+        const types = outcomes.given.map((result) => result.done === true ? "the end" : result.value.data.type)
+        assert.deepStrictEqual(types, ["batchWaiting", "batchEnded"], then)
+        assert.isTrue(follow.body.cancelled, then)
+        if (then === "aborted") {
+          assert.isTrue(outcomes.openAsAborted, "the request was still open as the caller aborted")
+          assert.deepStrictEqual(outcomes.after, { done: true, value: undefined })
+        }
+      }
+    }).pipe(Effect.scoped))
+
+  it.effect("releases a follow's body as it ends, fails or is closed, through both clients, whatever its cancel does", () =>
+    Effect.gen(function*() {
+      const [client, promised] = yield* clients(yield* newerEngine)
+      const ended = sseEvent({ type: "batchEnded", sequence: 1, status: "superseded" })
+      const malformed = sseEvent({ type: "pageEnded", sequence: 1, position: 0, page: page({ status: 5 }) })
+      const run = <A>(follow: ReturnType<typeof heldFollow>, use: () => Promise<A>) =>
+        answeredBy(follow, Effect.promise(use))
+      // Through the Promise client: read to its end, failed, aborted and left.
+      const read = heldFollow([ended], failingCancel)
+      const last = yield* run(read, async () => {
+        const events = []
+        for await (const event of promised.batch.events("paused")) events.push(event.data.type)
+        return events
+      })
+      assert.deepStrictEqual(last, ["batchEnded"])
+      const failed = heldFollow([malformed], failingCancel)
+      const failure = yield* run(
+        failed,
+        () =>
+          promised.batch.events("paused")[Symbol.asyncIterator]().next().then(
+            () => "given",
+            (reason: unknown) => reason
+          )
+      )
+      assert.instanceOf(failure, UnexpectedResponse)
+      for (const close of ["abort", "return"] as const) {
+        const closed = heldFollow([], waitsForTheRequest)
+        const controller = new AbortController()
+        yield* run(closed, async () => {
+          const iterator = promised.batch.events("paused", { signal: controller.signal })[Symbol.asyncIterator]()
+          const reading = iterator.next().catch(() => undefined)
+          await eventually(() => closed.body.read)
+          if (close === "abort") controller.abort(new Error("while the body is read"))
+          else void iterator.return?.()
+          await reading
+          await eventually(() => !closed.body.locked())
+        })
+      }
+      // Through the Effect client: a follow that ends, whose body's cancel rejects, or waits for the request's signal.
+      const effectEnded = heldFollow([ended], failingCancel)
+      const effectEvents = yield* answeredBy(effectEnded, Stream.runCollect(client.batch.events("paused")))
+      const effectWaited = heldFollow([ended], waitsForTheRequest)
+      const waitedEvents = yield* answeredBy(effectWaited, Stream.runCollect(client.batch.events("paused")))
+      assert.deepStrictEqual([...effectEvents, ...waitedEvents].map((event) => event.data.type), [
+        "batchEnded",
+        "batchEnded"
+      ])
+      yield* Effect.promise(() =>
+        eventually(() => [read, failed, effectEnded, effectWaited].every((follow) => !follow.body.locked()))
+      )
+      assert.isTrue(effectEnded.body.cancelled)
+      assert.isTrue(effectWaited.body.cancelled)
+    }).pipe(Effect.scoped))
+
+  it.effect("closes a read that waits at once when the loop is left, and its connection with it", () =>
+    Effect.gen(function*() {
+      const [, promised] = yield* clients(yield* newerEngine)
+      // A read the stand-in never answers: leaving the loop closes it, and its connection, without waiting for it.
+      hungClosed.length = 0
+      requested.length = 0
+      const reads = [
+        ["GET /v1/jobs/hanging/pages", () => promised.batch.everyPage("hanging")],
+        ["GET /v1/jobs/hanging/events", () => promised.batch.events("hanging")]
+      ] as const
+      for (const [name, read] of reads) {
+        yield* Effect.promise(async () => {
+          const iterator = read()[Symbol.asyncIterator]()
+          const waiting = iterator.next()
+          waiting.catch(() => undefined)
+          // Once the stand-in holds the read, which it then leaves unanswered.
+          await eventually(() => requested.includes(name))
+          await iterator.return?.()
+        })
+      }
+      yield* Effect.promise(() => eventually(() => hungClosed.length === 2))
+      assert.sameMembers(hungClosed, ["GET /v1/jobs/hanging/pages", "GET /v1/jobs/hanging/events"])
+    }).pipe(Effect.scoped))
+
+  it.effect("refuses an option a call does not take, before anything is sent, through both clients", () =>
+    Effect.gen(function*() {
+      const [client, promised] = yield* clients(yield* newerEngine)
+      requested.length = 0
+      // A misspelled `cursor`, which would read the first part again and again, and a misspelled `after`, as a
+      // program without types can pass them.
+      const misspelled = withKey({}, "cursr", "c2")
+      const refused = yield* Effect.flip(client.batch.pages("paused", misspelled))
+      assert.strictEqual(refused._tag, "InvalidRequest")
+      assert.include(refused.message, "cursr")
+      const aftr = withKey({}, "aftr", 1)
+      const events = yield* Effect.flip(Stream.runCollect(client.batch.events("paused", aftr)))
+      assert.strictEqual(events._tag, "InvalidRequest")
+      const extra = withKey({}, "cursor", "c2")
+      for (
+        const call of [
+          () => promised.batch.pages("paused", misspelled),
+          async () => {
+            for await (const each of promised.batch.everyPage("paused", extra)) assert.fail(each.status)
+          },
+          async () => {
+            for await (const each of promised.batch.events("paused", aftr)) assert.fail(each.data.type)
+          }
+        ]
+      ) {
+        const rejected = yield* rejection(call)
+        assert.instanceOf(rejected, XrioApiError)
+        assert.strictEqual(rejected instanceof XrioApiError ? rejected.type : "", "invalid_request")
+      }
+      assert.deepStrictEqual(requested, [])
+    }).pipe(Effect.scoped))
+
+  it.effect("reads an option as it is got, as from a getter, once, and refuses one misspelled so, through both clients", () =>
+    Effect.gen(function*() {
+      const [client, promised] = yield* clients(yield* newerEngine)
+      // Options of a class, whose values its getters give, as the options' types allow.
+      class Reading {
+        get cursor() {
+          return "c2"
+        }
+      }
+      class Following {
+        get after() {
+          return 2
+        }
+      }
+      requested.length = 0
+      followedAfter.length = 0
+      const parts = [
+        yield* client.batch.pages("paused", new Reading()),
+        yield* Effect.promise(() => promised.batch.pages("paused", new Reading()))
+      ]
+      assert.deepStrictEqual(parts.map((part) => part.data.pages.length), [1, 1])
+      yield* Stream.runDrain(client.batch.events("paused", new Following()))
+      yield* Effect.promise(async () => {
+        for await (const each of promised.batch.events("paused", new Following())) void each
+      })
+      assert.deepStrictEqual(requested, [
+        "GET /v1/jobs/paused/pages?cursor=c2",
+        "GET /v1/jobs/paused/pages?cursor=c2",
+        "GET /v1/jobs/paused/events",
+        "GET /v1/jobs/paused/events"
+      ])
+      assert.deepStrictEqual(followedAfter, ["2", "2"])
+      // A getter that gives another value each time it is read: the follow sends one, and its failure names that one.
+      let position = 1
+      class Moving {
+        get after() {
+          position += 1
+          return position
+        }
+      }
+      followedAfter.length = 0
+      const effectCut = yield* Effect.flip(Stream.runCollect(client.batch.events("cut", new Moving())))
+      position = 1
+      const promisedCut = yield* rejection(async () => {
+        for await (const each of promised.batch.events("cut", new Moving())) void each
+      })
+      const cut = [effectCut, promisedCut]
+      assert.deepStrictEqual(followedAfter, ["2", "2"])
+      for (const failure of cut) {
+        assert.instanceOf(failure, EngineUnreachable)
+        assert.include(failure instanceof EngineUnreachable ? failure.reason : "", "after the event numbered 2:")
+      }
+      // A misspelled option a getter gives, beside a signal, which TypeScript takes for the Promise client's options.
+      class Misspelled {
+        signal = new AbortController().signal
+        get cursr() {
+          return "c2"
+        }
+      }
+      requested.length = 0
+      const refused = yield* Effect.flip(
+        client.batch.pages("paused", asIf<{ readonly cursor?: string }>(new Misspelled()))
+      )
+      assert.strictEqual(refused._tag, "InvalidRequest")
+      assert.include(refused.message, "cursr")
+      const rejected = yield* rejection(() => promised.batch.pages("paused", new Misspelled()))
+      assert.strictEqual(rejected instanceof XrioApiError ? rejected.type : "", "invalid_request")
+      // A misspelled getter of the options' own that is not enumerable.
+      const hidden = Object.defineProperty({}, "cursr", { get: () => "c2" })
+      const refusedHidden = yield* Effect.flip(client.batch.pages("paused", hidden))
+      assert.include(refusedHidden.message, "cursr")
+      const rejectedHidden = yield* rejection(() => promised.batch.pages("paused", hidden))
+      assert.strictEqual(rejectedHidden instanceof XrioApiError ? rejectedHidden.type : "", "invalid_request")
+      assert.deepStrictEqual(requested, [])
+      // Options made in another realm, whose prototype is that realm's own `Object`'s, and a class that keeps its
+      // cursor and moves it on with a method: each is the cursor alone, and is sent.
+      class Resume {
+        #next = "c2"
+        get cursor() {
+          return this.#next
+        }
+        advance(next: string) {
+          this.#next = next
+        }
+      }
+      const elsewhere = asIf<{ readonly cursor?: string }>(runInNewContext(`({ cursor: "c2" })`))
+      yield* client.batch.pages("paused", elsewhere)
+      yield* Effect.promise(() => promised.batch.pages("paused", elsewhere))
+      yield* client.batch.pages("paused", new Resume())
+      yield* Effect.promise(() => promised.batch.pages("paused", new Resume()))
+      assert.deepStrictEqual(requested, Array.from({ length: 4 }, () => "GET /v1/jobs/paused/pages?cursor=c2"))
+    }).pipe(Effect.scoped))
+
+  it.effect("refuses options that are not an object, and an id that is not text, before sending, through both clients", () =>
+    Effect.gen(function*() {
+      const [client, promised] = yield* clients(yield* newerEngine)
+      requested.length = 0
+      begun.length = 0
+      // As a program without types can pass them.
+      for (const options of [asIf<undefined>(null), asIf<undefined>(false)]) {
+        const refused = [
+          yield* Effect.flip(client.batch.pages("paused", options)),
+          yield* Effect.flip(Stream.runCollect(client.batch.events("paused", options)))
+        ]
+        assert.deepStrictEqual(refused.map((each) => each._tag), ["InvalidRequest", "InvalidRequest"])
+        for (
+          const call of [
+            () => promised.batch.pages("paused", options),
+            async () => {
+              for await (const each of promised.batch.events("paused", options)) void each
+            },
+            async () => {
+              for await (const each of promised.batch.everyPage("paused", options)) void each
+            }
+          ]
+        ) {
+          const rejected = yield* rejection(call)
+          assert.strictEqual(rejected instanceof XrioApiError ? rejected.type : "", "invalid_request", String(options))
+        }
+      }
+      const notText = asIf<string>(123)
+      const refusedIds = [
+        yield* Effect.flip(client.batch.get(notText)),
+        yield* Effect.flip(client.batch.pages(notText)),
+        yield* Effect.flip(Stream.runCollect(client.batch.events(notText))),
+        // An empty id, which leaves its path no segment for it.
+        yield* Effect.flip(client.batch.pages(""))
+      ]
+      assert.deepStrictEqual(refusedIds.map((each) => each._tag), [
+        "InvalidRequest",
+        "InvalidRequest",
+        "InvalidRequest",
+        "InvalidRequest"
+      ])
+      // Every call of the Promise client, given options that are not an object, a signal that is not an `AbortSignal`,
+      // or an option it does not take.
+      for (
+        const options of [
+          asIf<undefined>(null),
+          { signal: asIf<AbortSignal>(true) },
+          { signal: asIf<AbortSignal>("x") },
+          // Of `AbortSignal`'s prototype, but not one the runtime made.
+          { signal: asIf<AbortSignal>(Object.create(AbortSignal.prototype)) },
+          // A misspelled signal, which would leave the call unstoppable.
+          withKey({}, "signl", new AbortController().signal)
+        ]
+      ) {
+        for (
+          const call of [
+            () => promised.health(options),
+            () => promised.fetch({ url: "https://example.com/" }, options),
+            () => promised.batch.get("paused", options),
+            () => promised.batch.cancel("paused", options),
+            () => promised.playbooks.show("example.com", options),
+            () => promised.playbooks.reset("example.com", options),
+            () => promised.batch.pages("paused", options),
+            async () => {
+              for await (const each of promised.batch.everyPage("paused", options)) void each
+            },
+            async () => {
+              for await (const each of promised.batch.events("paused", options)) void each
+            }
+          ]
+        ) {
+          const rejected = yield* rejection(call)
+          assert.strictEqual(rejected instanceof XrioApiError ? rejected.type : "", "invalid_request", String(call))
+        }
+      }
+      for (
+        const call of [
+          () => promised.batch.get(notText),
+          () => promised.batch.pages(notText),
+          () => promised.batch.pages(""),
+          async () => {
+            for await (const each of promised.batch.events(notText)) void each
+          }
+        ]
+      ) {
+        const rejected = yield* rejection(call)
+        assert.strictEqual(rejected instanceof XrioApiError ? rejected.type : "", "invalid_request")
+      }
+      assert.deepStrictEqual([requested, begun], [[], []])
+    }).pipe(Effect.scoped))
+
+  it.effect("rejects with what a generator that delegates to an iterable is thrown, and closes it", () =>
+    Effect.gen(function*() {
+      const [, promised] = yield* clients(yield* newerEngine)
+      const reads = [() => promised.batch.events("paused"), () => promised.batch.everyPage("paused")]
+      for (const read of reads) {
+        const thrown = yield* Effect.promise(async () => {
+          // The iterator delegated to, kept, to read once the generator is thrown into: only a closed one ends.
+          const inner = read()[Symbol.asyncIterator]()
+          const generator = delegating<unknown>({ [Symbol.asyncIterator]: () => inner })
+          await generator.next()
+          const reason = new Error("the caller's own")
+          const settled = await generator.throw(reason).then(() => "given", (failure: unknown) => failure)
+          return [settled === reason, await inner.next()]
+        })
+        assert.deepStrictEqual(thrown, [true, { done: true, value: undefined }])
+      }
+    }).pipe(Effect.scoped))
+
+  it.effect("fails a part whose page holds a known error that lacks what its kind holds, beside an unknown Mode", () =>
+    Effect.gen(function*() {
+      const [client, promised] = yield* clients(yield* newerEngine)
+      const failed = yield* Effect.flip(client.batch.pages("malformed"))
+      assert.instanceOf(failed, UnexpectedResponse)
+      assert.include(failed.message, "pages[0]: its navigation_failed error does not decode")
+      const rejected = yield* rejection(() => promised.batch.pages("malformed"))
+      assert.instanceOf(rejected, UnexpectedResponse)
+    }).pipe(Effect.scoped))
+
+  it.effect("gives every page in order to calls of next that overlap, and stops when the loop is left", () =>
+    Effect.gen(function*() {
+      const [, promised] = yield* clients(yield* newerEngine)
+      const overlapping = yield* Effect.promise(async () => {
+        const iterator = promised.batch.everyPage("paused")[Symbol.asyncIterator]()
+        const [first, second] = await Promise.all([iterator.next(), iterator.next()])
+        const third = await iterator.next()
+        const end = await iterator.next()
+        return [first, second, third, end].map((step) => step.done === true ? "done" : step.value.status)
+      })
+      assert.deepStrictEqual(overlapping, ["queued", "failed", "skipped", "done"])
+      // A loop left after the first page reads no part after the first.
+      requested.length = 0
+      yield* Effect.promise(async () => {
+        for await (const each of promised.batch.everyPage("paused")) {
+          assert.strictEqual(each.status, "queued")
+          break
+        }
+      })
+      assert.deepStrictEqual(requested, ["GET /v1/jobs/paused/pages"])
+    }).pipe(Effect.scoped))
+
+  it.effect("starts nothing for a signal that has aborted, or that a request's toJSON or an option's getter aborts, gives no page after it aborts, and keeps a call's own failure when its signal aborts after the call ended", () =>
+    Effect.gen(function*() {
+      const [, promised] = yield* clients(yield* newerEngine)
+      requested.length = 0
+      begun.length = 0
+      const stopped = new AbortController()
+      stopped.abort(new Error("stopped"))
+      const part = yield* rejection(() => promised.batch.pages("paused", { signal: stopped.signal }))
+      assert.strictEqual(part, stopped.signal.reason)
+      const every = yield* rejection(async () => {
+        for await (const each of promised.batch.everyPage("paused", { signal: stopped.signal })) {
+          assert.fail(each.status)
+        }
+      })
+      assert.strictEqual(every, stopped.signal.reason)
+      // Aborted by the getter that gives an option, as the call reads it, before anything starts: nothing begins.
+      const reading = new AbortController()
+      class AbortingReading {
+        signal = reading.signal
+        get cursor() {
+          reading.abort(new Error("while reading"))
+          return "c2"
+        }
+      }
+      const following = new AbortController()
+      class AbortingFollowing {
+        signal = following.signal
+        get after() {
+          following.abort(new Error("while following"))
+          return 2
+        }
+      }
+      assert.strictEqual(
+        yield* rejection(() => promised.batch.pages("paused", new AbortingReading())),
+        reading.signal.reason
+      )
+      const followed = yield* rejection(async () => {
+        for await (const each of promised.batch.events("paused", new AbortingFollowing())) void each
+      })
+      assert.strictEqual(followed, following.signal.reason)
+      // Aborted by the request's own `toJSON`, as the call writes it: nothing begins.
+      const writing = new AbortController()
+      class AbortingRequest {
+        toJSON() {
+          writing.abort(new Error("while writing"))
+          return { url: "https://example.com/" }
+        }
+      }
+      const written = yield* rejection(() =>
+        promised.fetch(asIf<{ readonly url: string }>(new AbortingRequest()), { signal: writing.signal })
+      )
+      assert.strictEqual(written, writing.signal.reason)
+      // A `toJSON` that aborts the signal and then throws for it: the call rejects with the signal's reason, not as a
+      // request that cannot be written.
+      const throwing = new AbortController()
+      class ThrowingRequest {
+        toJSON() {
+          throwing.abort(new Error("while writing, then thrown"))
+          throwing.signal.throwIfAborted()
+          return { url: "https://example.com/" }
+        }
+      }
+      const thrown = yield* rejection(() =>
+        promised.fetch(asIf<{ readonly url: string }>(new ThrowingRequest()), { signal: throwing.signal })
+      )
+      assert.strictEqual(thrown, throwing.signal.reason)
+      // A call that failed as it was made, its options or request refused, and whose signal aborted only after: the
+      // call's own failure stands.
+      for (
+        const call of [
+          (signal: AbortSignal) => promised.batch.pages("paused", { cursor: "", signal }),
+          (signal: AbortSignal) => promised.fetch(asIf<{ readonly url: string }>({ url: 123 }), { signal })
+        ]
+      ) {
+        const later = new AbortController()
+        const settled = yield* Effect.promise(() => {
+          const made = call(later.signal).then(() => undefined, (reason: unknown) => reason)
+          later.abort(new Error("after the call failed"))
+          return made
+        })
+        assert.strictEqual(settled instanceof XrioApiError ? settled.type : "", "invalid_request", String(call))
+      }
+      // A getter that aborts the signal and puts another in its place, as the call reads the option: the signal was
+      // taken before the option was read, so the one it aborted stops the call.
+      let replaced = new AbortController()
+      const replacedFirst = replaced.signal
+      class Replacing {
+        get signal() {
+          return replaced.signal
+        }
+        get cursor() {
+          replaced.abort(new Error("then replaced"))
+          replaced = new AbortController()
+          return "c2"
+        }
+      }
+      assert.strictEqual(yield* rejection(() => promised.batch.pages("paused", new Replacing())), replacedFirst.reason)
+      assert.deepStrictEqual([requested, begun], [[], []])
+      // Aborted between two pages of one part: the second, already read, is not given.
+      const between = new AbortController()
+      const steps = yield* Effect.promise(async () => {
+        const iterator = promised.batch.everyPage("paused", { signal: between.signal })[Symbol.asyncIterator]()
+        const first = await iterator.next()
+        between.abort(new Error("between"))
+        const second = await iterator.next().then(() => "given", (reason: unknown) => reason)
+        return [first.done === true ? "done" : first.value.status, second]
+      })
+      assert.deepStrictEqual(steps, ["queued", between.signal.reason])
+      // The counter is in the client's way: the second half's first read began its request.
+      assert.isNotEmpty(begun)
     }).pipe(Effect.scoped))
 
   it.effect("hands on an event of a kind it does not know with its payload, and goes on to the Batch's end", () =>
@@ -319,20 +1612,31 @@ describe("A client of a newer Engine", () => {
   it.effect("fails a stream with the error its failed event reports, at the stream's own status", () =>
     Effect.gen(function*() {
       const [client, promised] = yield* clients(yield* newerEngine)
-      const known = yield* Effect.flip(Stream.runCollect(client.batch.events("failing")))
+      const seen: Array<string> = []
+      const known = yield* Effect.flip(
+        Stream.runForEach(client.batch.events("failing"), (event) => Effect.sync(() => seen.push(event.meta.requestId)))
+      )
       assert.strictEqual(known._tag, "Internal")
-      // With the id the Engine gave the request, as the failed event's error gave it.
-      assert.strictEqual(known._tag === "Internal" ? known.requestId : "", "r9")
+      // With the id the Engine gave the follow, the one its events carried.
+      assert.deepStrictEqual(seen, [followId])
+      assert.strictEqual(known._tag === "Internal" ? known.requestId : "", seen[0])
       const unknown = yield* Effect.flip(Stream.runCollect(client.batch.events("failing-unknown")))
       assert.instanceOf(unknown, UnknownError)
       if (unknown instanceof UnknownError) {
-        assert.deepStrictEqual(reportIn(unknown), { ...error("quota_exceeded", { quota: 10 }).error, status: 200 })
+        assert.deepStrictEqual(reportIn(unknown), {
+          ...onFollow(error("quota_exceeded", { quota: 10 })).error,
+          status: 200
+        })
       }
       for (const [id, type] of [["failing", "internal"], ["failing-unknown", "quota_exceeded"]] as const) {
         const followed: Array<string> = []
+        const ids: Array<string> = []
         const rejected = yield* Effect.promise(async () => {
           try {
-            for await (const event of promised.batch.events(id)) followed.push(event.data.type)
+            for await (const event of promised.batch.events(id)) {
+              followed.push(event.data.type)
+              ids.push(event.meta.requestId)
+            }
           } catch (failure) {
             return failure
           }
@@ -342,9 +1646,10 @@ describe("A client of a newer Engine", () => {
         assert.instanceOf(rejected, XrioApiError, id)
         assert.deepStrictEqual(
           rejected instanceof XrioApiError ? [rejected.type, rejected.status, rejected.requestId] : [],
-          [type, 200, "r9"],
+          [type, 200, ids[0]],
           id
         )
+        assert.deepStrictEqual(ids, [followId], id)
       }
     }).pipe(Effect.scoped))
 

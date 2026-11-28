@@ -4,6 +4,8 @@ import {
   BatchEvent,
   BatchEventResponse,
   BatchPage,
+  BatchPart,
+  BatchPartResponse,
   BatchResponse,
   Blocked,
   BlockVerdict,
@@ -29,6 +31,7 @@ import {
 import { Exit, Schema } from "effect"
 import {
   ReadBatchEventResponse,
+  ReadBatchPartResponse,
   ReadBatchResponse,
   ReadBlockedDetails,
   ReadErrorBody,
@@ -128,6 +131,21 @@ const FewPagesResponse = Schema.Struct({
         Schema.Struct({ ...FailedPage.fields, url: PageUrl }).check(metaOnlyAfterAttempts())
       ])
     ).check(Schema.isMaxLength(3))
+  }),
+  meta: RequestMeta
+})
+
+/** A part of a Batch's pages, of up to three of the contract's pages of every kind, each of a URL `PageUrl` gives. */
+const FewPagesPart = Schema.Struct({
+  data: Schema.Struct({
+    pages: Schema.NonEmptyArray(
+      Schema.Union([
+        Schema.Struct({ ...BatchPage.members[0].fields, url: PageUrl }),
+        Schema.Struct({ ...SucceededPage.fields, url: PageUrl }),
+        Schema.Struct({ ...FailedPage.fields, url: PageUrl }).check(metaOnlyAfterAttempts())
+      ])
+    ).check(Schema.isMaxLength(3)),
+    next: BatchPart.fields.next
   }),
   meta: RequestMeta
 })
@@ -288,6 +306,15 @@ describe("A client's reading of a set the contract can grow", () => {
     eventKinds,
     100
   )
+  itOpens(
+    "takes a Batch's page's status outside the contract's, in a part of its pages",
+    FewPagesPart,
+    ReadBatchPartResponse,
+    ["data", "pages", 0, "status"],
+    pageStatuses,
+    pageStatuses,
+    20
+  )
 })
 
 describe("A client's reading of the contract's answers", () => {
@@ -329,6 +356,12 @@ describe("A client's reading of the contract's answers", () => {
       Exit.isSuccess(Schema.decodeUnknownExit(ReadErrorBody)({ error: { ...error, type: "quota_exceeded" }, meta }))
     )
   })
+  it.prop(
+    "reads every part of a Batch's pages",
+    [FewPagesPart],
+    ([value]) => readsAll(BatchPartResponse, ReadBatchPartResponse)(value),
+    { arbitrary: { runs: 30 } }
+  )
   it.prop("reads every error's body", [ErrorBody], ([value]) => readsAll(ErrorBody, ReadErrorBody)(value), {
     arbitrary: { runs: 100 }
   })

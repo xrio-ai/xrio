@@ -12,6 +12,9 @@
  * a Fetch's pages, is malformed, as is a value of a known kind of the wrong
  * form, and fails as the contract's schema fails it. A field this client
  * does not know is left out, as every schema of the contract leaves one out.
+ * A part's cursor to the next, `next`, is read as the Engine's opaque text,
+ * any that is not empty and is well formed, not by the contract's form of
+ * today's cursors, which the contract says may change.
  *
  * @module
  */
@@ -199,7 +202,64 @@ const ReadOtherPage = Schema.StructWithRest(Schema.Struct({ url: Schema.String, 
  * a `queued` one, is malformed there.
  */
 const ReadEndedPage = Schema.Union([ReadSucceededPage, ReadFailedPage, ReadOtherPage])
-export type ReadEndedPage = typeof ReadEndedPage.Type
+
+/** Refuses text that holds half of a character, which no URL can carry. */
+const wellFormed = () =>
+  Schema.makeFilter((text: string) => text.isWellFormed() ? undefined : "Expected text that is well formed")
+
+/**
+ * A cursor to a part of a Batch's pages, as a client reads one and sends
+ * one: the Engine's opaque text, any that is not empty and is well formed,
+ * which a URL can carry, not by the contract's form of today's cursors.
+ */
+export const ReadBatchCursor = Schema.NonEmptyString.check(wellFormed())
+
+/** A page of a Batch that has not ended, as the contract has it: queued, running, or cancelled before it ended. */
+const [NotEndedPage] = BatchPage.members
+
+/**
+ * A page of a Batch, as a read of its pages gives one (`BatchPage`), as a
+ * client reads it: one that has not ended, one that succeeded or failed, or
+ * one of a status this client does not know, handed on with all it carried.
+ */
+export const ReadBatchPage = Schema.Union([NotEndedPage, ...ReadEndedPage.members])
+export type ReadBatchPage = typeof ReadBatchPage.Type
+
+/** A page that succeeded, as the Effect client reads it, with its content. */
+export type ReadSucceededPage = typeof ReadSucceededPage.Type
+
+/** A page that failed, as the Effect client reads it, with its error. */
+export type ReadFailedPage = typeof ReadFailedPage.Type
+
+/** A page that succeeded, as JSON carries it, as the Promise client gives it. */
+export type SucceededPageResult = typeof ReadSucceededPage.Encoded
+
+/** A page that failed, as JSON carries it, as the Promise client gives it. */
+export type FailedPageResult = typeof ReadFailedPage.Encoded
+
+/** Whether `page`, a page of a Batch as the Effect client reads it, succeeded: with its content, typed. */
+export const isSucceededPage = (page: ReadBatchPage): page is ReadSucceededPage =>
+  page.status === "succeeded" && "data" in page
+
+/** Whether `page`, a page of a Batch as the Effect client reads it, failed: with its error, typed. */
+export const isFailedPage = (page: ReadBatchPage): page is ReadFailedPage => page.status === "failed" && "error" in page
+
+/**
+ * The answer to a read of a part of a Batch's pages (`BatchPartResponse`),
+ * as a client reads it: its pages, each read openly, and the cursor to the
+ * part after it while more remain. The number of pages a part holds is the
+ * Engine's to bound, and is not checked here, as a newer Engine may hold
+ * more in one.
+ */
+export const ReadBatchPartResponse = Schema.Struct({
+  data: Schema.Struct({
+    pages: Schema.NonEmptyArray(ReadBatchPage),
+    // The cursor to the next part, to be handed back unchanged.
+    next: Schema.optionalKey(ReadBatchCursor)
+  }),
+  meta: RequestMeta
+})
+export type ReadBatchPartResponse = typeof ReadBatchPartResponse.Type
 
 /** A Fetch of several URLs' result (`FetchUrlsResponse`), as a client reads it. */
 export const ReadFetchUrlsResponse = Schema.Struct({

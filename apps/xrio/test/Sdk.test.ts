@@ -17,6 +17,7 @@ import {
 import { XrioClient } from "@xrio/sdk/effect"
 import * as SdkKeyFile from "@xrio/sdk/KeyFile"
 import {
+  Array as Arr,
   Cause,
   ConfigProvider,
   Effect,
@@ -258,7 +259,9 @@ describe("The SDK's clients", () => {
         // What no request can carry: an id a URL reads as a step up its path or that no URL can encode, as one
         // that holds half of a character, or an event no sequence numbers.
         for (const id of [".", "..", "\uD800"]) {
-          for (const refusedId of [client.batch.get(id), client.batch.cancel(id)]) {
+          for (
+            const refusedId of [client.batch.get(id), Effect.asVoid(client.batch.pages(id)), client.batch.cancel(id)]
+          ) {
             assert.strictEqual((yield* Effect.flip(refusedId))._tag, "InvalidRequest", id)
           }
           const events = yield* Effect.flip(Stream.runCollect(client.batch.events(id)))
@@ -270,6 +273,15 @@ describe("The SDK's clients", () => {
           assert.include(events.message, "no event's sequence")
         }
         const promised = yield* Effect.promise(() => createClient({ url, key }))
+        // The same ids through the Promise client's read of a Batch's pages, each refused before sending.
+        for (const id of [".", "..", "\uD800"]) {
+          const rejectedId = yield* rejection(() => promised.batch.pages(id))
+          assert.deepStrictEqual(
+            rejectedId instanceof XrioApiError ? [rejectedId.type, rejectedId.requestId] : [],
+            ["invalid_request", undefined],
+            id
+          )
+        }
         const rejectedAfter = yield* rejection(() => collected(promised.batch.events("j1", { after: -1 })))
         assert.deepStrictEqual(
           rejectedAfter instanceof XrioApiError ? [rejectedAfter.type, rejectedAfter.status] : [],
@@ -297,6 +309,49 @@ describe("The SDK's clients", () => {
           assert.isNotEmpty(id)
         }
         assert.strictEqual(new Set(ids).size, 3, JSON.stringify(ids))
+      }))
+
+    it.effect("read a Batch's pages a part at a time, through its cursors, and every page in order", () =>
+      Effect.gen(function*() {
+        const url = yield* listenerUrl
+        const client = yield* effectClient({ url, key })
+        // Twelve URLs, more than a part holds: the stand-in Engine runs no page, so each stays queued until cancelled.
+        const urls = Arr.makeBy(12, (position) => `https://example.com/${position}`)
+        const submitted = yield* client.batch.submit({ urls })
+        const { id } = submitted.data
+        const part = yield* client.batch.pages(id)
+        assert.deepStrictEqual(
+          part.data.pages.map((page) => [page.url, page.status]),
+          urls.slice(0, 10).map((sent) => [sent, "queued"])
+        )
+        assert.isString(part.data.next)
+        const after = yield* client.batch.pages(id, { cursor: part.data.next ?? "" })
+        assert.deepStrictEqual(after.data.pages.map((page) => page.url), urls.slice(10))
+        assert.isUndefined(after.data.next)
+        yield* client.batch.cancel(id)
+        const every = yield* Stream.runCollect(client.batch.everyPage(id))
+        assert.deepStrictEqual(every.map((page) => [page.url, page.status]), urls.map((sent) => [sent, "cancelled"]))
+
+        const promised = yield* Effect.promise(() => createClient({ url, key }))
+        // A cursor is the Engine's to judge: one that is not one a part gives is sent, and the Engine refuses it,
+        // with the id of the request it refused, through both clients.
+        const cursor = yield* Effect.flip(client.batch.pages(id, { cursor: "not a cursor" }))
+        assert.strictEqual(cursor._tag, "InvalidRequest")
+        assert.isString(cursor._tag === "InvalidRequest" ? cursor.requestId : undefined)
+        const rejectedCursor = yield* rejection(() => promised.batch.pages(id, { cursor: "not a cursor" }))
+        assert.deepStrictEqual(
+          rejectedCursor instanceof XrioApiError ? [rejectedCursor.type, rejectedCursor.status] : [],
+          ["invalid_request", 400]
+        )
+        assert.isString(rejectedCursor instanceof XrioApiError ? rejectedCursor.requestId : undefined)
+        const promisedPart = yield* Effect.promise(() => promised.batch.pages(id))
+        assert.deepStrictEqual(promisedPart.data.pages.map((page) => page.url), urls.slice(0, 10))
+        assert.strictEqual(promisedPart.data.next, part.data.next)
+        const promisedEvery = yield* Effect.promise(() => collected(promised.batch.everyPage(id)))
+        assert.deepStrictEqual(
+          promisedEvery.map((page) => [page.url, page.status]),
+          urls.map((sent) => [sent, "cancelled"])
+        )
       }))
 
     it.effect("submit a Batch, read it, follow its events and cancel it, and find none that is not there", () =>
@@ -340,8 +395,25 @@ describe("The SDK's clients", () => {
           assert.deepStrictEqual(promisedAgain.map((event) => event.data), [end], `Promise, after ${after}`)
         }
 
-        for (const missing of [client.batch.get("none"), client.batch.cancel("none")]) {
+        for (
+          const missing of [
+            Effect.asVoid(client.batch.get("none")),
+            Effect.asVoid(client.batch.pages("none")),
+            Effect.asVoid(client.batch.cancel("none"))
+          ]
+        ) {
           assert.strictEqual((yield* Effect.flip(missing))._tag, "NotFound")
+        }
+        const missingPages = yield* Effect.flip(Stream.runCollect(client.batch.everyPage("none")))
+        assert.strictEqual(missingPages._tag, "NotFound")
+        for (
+          const call of [() => promised.batch.pages("none"), () => collected(promised.batch.everyPage("none"))]
+        ) {
+          const rejectedMissing = yield* rejection(call)
+          assert.deepStrictEqual(
+            rejectedMissing instanceof XrioApiError ? [rejectedMissing.type, rejectedMissing.status] : [],
+            ["not_found", 404]
+          )
         }
         const missingEvents = yield* Effect.flip(Stream.runCollect(client.batch.events("none")))
         assert.strictEqual(missingEvents._tag, "NotFound")
