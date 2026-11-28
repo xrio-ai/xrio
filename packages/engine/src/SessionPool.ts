@@ -23,6 +23,7 @@ import { type Location, LocationDatabase } from "./LocationDatabase.ts"
 import * as PersonaLibrary from "./PersonaLibrary.ts"
 import { choose, type Host, memoryBucket, type PersonaUnavailable } from "./PersonaSelection.ts"
 import { checkRoute, InvalidProxySource, Relay, type RelayPort, type RelayUnavailable, type Route } from "./Relay.ts"
+import type { Runnable } from "./ReleaseList.ts"
 import { sessionLanguages, windowsLocale } from "./SessionLanguages.ts"
 import * as Stopwatch from "./Stopwatch.ts"
 import * as Telemetry from "./Telemetry.ts"
@@ -456,6 +457,42 @@ const nowhere: Location = { country: undefined, city: undefined, timezone: undef
 const personasDirectory = fileURLToPath(new URL("../personas", import.meta.url))
 
 /**
+ * Whether Xrio Browser presents Personas on `platform`, and so runs only the
+ * browser version its Persona library is for: on Linux.
+ */
+export const presentsPersonasOn = (platform: NodeJS.Platform): boolean => platform === "linux"
+
+/**
+ * The one browser version the Persona library that ships with the Engine is
+ * for, if its devices share one: the only version of Xrio Browser the Engine
+ * runs where it presents Personas (`presentsPersonasOn`), since it refuses a
+ * library with any device for another. None when its devices differ, as no
+ * browser could then start.
+ */
+export const personaLibraryVersion = Effect.fn("SessionPool.personaLibraryVersion")(function*() {
+  const versions = new Set(
+    (yield* PersonaLibrary.read(personasDirectory)).map(([, entry]) => entry.device.browserVersion)
+  )
+  const [only] = versions
+  return versions.size === 1 && only !== undefined ? Option.some(only) : Option.none<string>()
+})
+
+/**
+ * Which builds of Xrio Browser this release of `xrio` runs on `platform`
+ * (`ReleaseList.Runnable`): the version its Persona library is for; where it
+ * presents Personas (`presentsPersonasOn`), that version alone; elsewhere,
+ * any of that version's major version, which its patches are made for. When
+ * the library's devices differ, it is made for no version that can be told,
+ * and no build is taken as one it runs. The release check and `xrio browser
+ * update` both ask it, so that they agree on what this release runs.
+ */
+export const runnableBuilds = Effect.fn("SessionPool.runnableBuilds")(function*(platform: NodeJS.Platform) {
+  const library = yield* personaLibraryVersion()
+  const runnable: Runnable = { madeFor: Option.getOrUndefined(library), alone: presentsPersonasOn(platform) }
+  return runnable
+})
+
+/**
  * The machine the browser runs on, which a Session's device never outclasses,
  * as the browser admits it: Node's processor count applies the CPU affinity
  * mask the browser's does, and Node's total memory is the physical memory
@@ -473,10 +510,13 @@ const methodNotFound = -32601
 /**
  * Whether the browser is Xrio Browser. Xrio Browser refuses a Persona for
  * another browser version and creates nothing, where any other Chrome does
- * not know the command, so a probe with such a Persona tells them apart.
+ * not know the command, so a probe with such a Persona tells them apart. The
+ * Engine asks it as its browser starts, and `xrio browser update` of a build
+ * before it becomes the one `xrio` runs; `timeout`, if given, bounds the
+ * probe's answer.
  */
-const isXrioBrowser = Effect.fn("SessionPool.isXrioBrowser")(
-  function*(connection: Connection.Connection) {
+export const isXrioBrowser = Effect.fn("SessionPool.isXrioBrowser")(
+  function*(connection: Connection.Connection, timeout?: Duration.Input) {
     const probe = PersonaLibrary.complete(yield* PersonaLibrary.anyDevice(personasDirectory), "en-US", "light", {
       unloadBucket: 0,
       unloadRolloutPercent: 80
@@ -484,7 +524,7 @@ const isXrioBrowser = Effect.fn("SessionPool.isXrioBrowser")(
     if (probe === undefined) return false
     return yield* connection.send("Xrio.createSessionContext", {
       persona: { ...probe, browserVersion: "1.0.0.0" }
-    }).pipe(
+    }, timeout === undefined ? undefined : { timeout }).pipe(
       Effect.flatMap(({ browserContextId }) =>
         Effect.as(Effect.ignore(connection.send("Target.disposeBrowserContext", { browserContextId })), true)
       ),
@@ -622,10 +662,10 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
     })
     const xrioBrowser = yield* isXrioBrowser(connection)
     // Its product, such as `HeadlessChrome/156.0.8078.80`, without the name before the slash.
-    const browserVersion = version.product.replace(/^[^/]*\//, "")
+    const browserVersion = Browser.versionOfProduct(version.product)
     // Xrio Browser applies Personas on Linux, each of which must then pass
     // the library's checks for the version it runs.
-    const library = xrioBrowser && process.platform === "linux"
+    const library = xrioBrowser && presentsPersonasOn(process.platform)
       ? yield* PersonaLibrary.load(personasDirectory, browserVersion)
       : undefined
     // One per connection, since it owns the browser's auto-attach there.

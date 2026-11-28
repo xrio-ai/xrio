@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 /**
  * The release list: the public list of Xrio Browser builds, which the
- * Engine's daily release check reads, asked for over this machine's own
- * connection with nothing about its user in the request.
+ * Engine's daily release check reads and `xrio browser update` installs
+ * from, each request over this machine's own connection with nothing about
+ * its user in it.
  */
-import { type Duration, Effect, Schema, type Scope } from "effect"
+import { type Duration, Effect, Exit, Result, Schema, Scope } from "effect"
 import { type ClientRequest, type IncomingMessage, request as httpRequest } from "node:http"
 import { request as httpsRequest } from "node:https"
 
@@ -16,14 +17,22 @@ import { request as httpsRequest } from "node:https"
  */
 const isLoopback = (hostname: string) => hostname === "[::1]" || /^127\.\d+\.\d+\.\d+$/u.test(hostname)
 
+/**
+ * Why `url` cannot be where a release list or a build comes from, or none
+ * when it can: an https URL, or an http one to this machine's loopback
+ * address, without a user name or password. Plain http elsewhere would let
+ * whoever is on the way change what comes.
+ */
+export const releaseUrlProblem = (url: URL): string | undefined => {
+  if (url.username !== "" || url.password !== "") return "Expected a URL without a user name or password"
+  if (url.protocol === "https:" || (url.protocol === "http:" && isLoopback(url.hostname))) return undefined
+  return "Expected an https URL, or an http one to this machine's loopback address"
+}
+
 const releaseListUrlFilter = Schema.makeFilter((value: string) => {
   if (value !== value.trim()) return "Expected a URL without surrounding whitespace"
   const url = URL.parse(value)
-  if (url === null) return "Expected an absolute URL"
-  if (url.username !== "" || url.password !== "") return "Expected a URL without a user name or password"
-  // Plain http elsewhere would let whoever is on the way change the list.
-  if (url.protocol === "https:" || (url.protocol === "http:" && isLoopback(url.hostname))) return undefined
-  return "Expected an https URL, or an http one to this machine's loopback address"
+  return url === null ? "Expected an absolute URL" : releaseUrlProblem(url)
 })
 
 /**
@@ -85,9 +94,33 @@ export type ReleaseList = typeof ReleaseList.Type
 /** This machine's platform, as the list names a download's: such as `linux-x64`. */
 export const thisPlatform = (): string => `${process.platform}-${process.arch}`
 
-/** The versions of the security builds of `list` that have a download for `platform`. */
-export const securityVersions = (list: ReleaseList, platform: string): ReadonlyArray<string> =>
-  list.builds.flatMap((build) => build.security && Object.hasOwn(build.downloads, platform) ? [build.version] : [])
+/** What a list's download records give for one platform (`recordsOf`). */
+interface Records {
+  /** The versions of its security builds with a download for the platform, in the list's order. */
+  readonly versions: Array<string>
+  /** Each of those versions' first download record for the platform, as the update takes it. */
+  readonly first: Map<string, unknown>
+}
+
+/**
+ * For each platform any build of `list` has a download for, by Node's
+ * platform name, what its records give (`Records`), in one pass over them:
+ * the one way `downloadOf` and `foundForEach` find a version's download, so
+ * that the warning names the update only for a download the update takes.
+ */
+const recordsOf = (list: ReleaseList): Map<string, Records> => {
+  const all = new Map<string, Records>()
+  for (const build of list.builds) {
+    for (const platform of Object.keys(build.downloads)) {
+      const records: Records = all.get(platform) ?? { versions: [], first: new Map<string, unknown>() }
+      all.set(platform, records)
+      if (!build.security) continue
+      records.versions.push(build.version)
+      if (!records.first.has(build.version)) records.first.set(build.version, build.downloads[platform])
+    }
+  }
+  return all
+}
 
 /** The newest of `versions` that `keep` keeps, if any. */
 const newestOf = (versions: ReadonlyArray<string>, keep: (version: string) => boolean) =>
@@ -97,15 +130,255 @@ const newestOf = (versions: ReadonlyArray<string>, keep: (version: string) => bo
   )
 
 /**
- * Which of `versions`, security builds, are newer than `current`: the newest
- * of its major version, which replaces it, and the newest of a later major
- * version, which needs the `xrio` release made for it, since its Persona
- * library and patches fit that browser.
+ * Why `executable`, a path a download gives inside its archive, cannot be
+ * used, or none: its text must stay inside the archive's folder.
  */
-export const newerThan = (versions: ReadonlyArray<string>, current: string) => ({
-  sameMajor: newestOf(versions, (version) => majorOf(version) === majorOf(current) && isNewer(version, current)),
-  laterMajor: newestOf(versions, (version) => majorOf(version) > majorOf(current))
+export const executableProblem = (executable: string): string | undefined =>
+  // A NUL ends no path the system reads: Node refuses one that holds it. Each of its parts must name a file or a
+  // folder inside the archive: none may be empty, as a leading slash, two slashes or a trailing one make one, nor
+  // `.` or `..`, which name a folder or lead out.
+  executable.includes("\\") || executable.includes("\u0000")
+    || executable.split("/").some((part) => part === "" || part === "." || part === "..")
+    ? "its executable is not a path inside its archive"
+    : undefined
+
+/** A browser's executable inside a build's folder: a path whose text stays inside it (`executableProblem`). */
+export const Executable = Schema.String.check(Schema.makeFilter((executable: string) => executableProblem(executable)))
+
+/**
+ * One build's download for one platform, as this release of `xrio` reads
+ * it to install the build: a build whose download does not read so is still
+ * told of, and not installed.
+ */
+export const Download = Schema.Struct({
+  /** Where the archive is: a URL, read against the list's own when it is relative. */
+  url: Schema.String,
+  /** The archive's SHA-256, which the download must match before anything of it is used. */
+  sha256: Schema.String.check(
+    Schema.isPattern(/^[0-9a-f]{64}$/u, { message: "Expected a SHA-256 of 64 lowercase hexadecimal digits" })
+  ),
+  /** The archive's length in bytes, past which a download is stopped. */
+  size: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER })),
+  /** The browser's executable inside the archive, a path relative to its top. */
+  executable: Executable
 })
+export type Download = typeof Download.Type
+
+/** A build's download as `xrio browser update` can use it: what the list gives, and the URL it is at. */
+export interface Usable {
+  readonly download: Download
+  readonly url: URL
+}
+
+/**
+ * The download for `platform` of the security build `version` of `list`,
+ * the list at `listUrl`, as `xrio browser update` can use it, or why it
+ * cannot: from the first such build that has one, so that a version listed
+ * once for each platform is found for each; read as `Download`; and its URL,
+ * read against the list's, held to the rule for a download's first request
+ * (`hopProblem`), as `openDownload` holds it.
+ */
+export const downloadOf = (
+  list: ReleaseList,
+  listUrl: URL,
+  version: string,
+  platform: string
+): Result.Result<Usable, string> => {
+  const first = recordsOf(list).get(platform)?.first
+  if (first === undefined || !first.has(version)) return Result.fail(`the list gives no download of it for ${platform}`)
+  return usableOf(first.get(version), listUrl, platform)
+}
+
+/**
+ * `record`, a build's download for `platform` in the list at `listUrl`, as
+ * the update can use it, or why not: the one judgement of a download, which
+ * the update and the warning (`foundForEach`) both go by.
+ */
+const usableOf = (record: unknown, listUrl: URL, platform: string): Result.Result<Usable, string> => {
+  const decoded = Schema.decodeUnknownResult(Download)(record)
+  if (Result.isFailure(decoded)) {
+    return Result.fail(`its download for ${platform} cannot be read: ${decoded.failure.message}`)
+  }
+  const url = URL.parse(decoded.success.url, listUrl.href)
+  if (url === null) return Result.fail("its download's URL is no URL")
+  const problem = hopProblem(url, listUrl)
+  return problem === undefined
+    ? Result.succeed({ download: decoded.success, url })
+    : Result.fail(`its download's URL cannot be used: ${problem}`)
+}
+
+/**
+ * The security builds a list names for a platform, as each Engine keeps
+ * them: their versions, and of those the versions whose download `xrio
+ * browser update` can install, as `downloadOf` judges it (`foundForEach`).
+ */
+export const Found = Schema.Struct({
+  versions: Schema.Array(BuildVersion),
+  installable: Schema.Array(BuildVersion)
+})
+export type Found = typeof Found.Type
+
+/** What one read of a list names for each platform it has a download for, by Node's platform name (`foundForEach`). */
+export const FoundByPlatform = Schema.Record(Schema.String, Found)
+export type FoundByPlatform = typeof FoundByPlatform.Type
+
+/** No builds: what a platform the list has no download for is told. */
+export const noBuilds: Found = { versions: [], installable: [] }
+
+/** What `all` names for `platform`: none where the list has no download for it. */
+export const forPlatform = (all: FoundByPlatform, platform: string): Found =>
+  Object.hasOwn(all, platform) ? all[platform] ?? noBuilds : noBuilds
+
+/** What `list`, the list at `listUrl`, names for `platform`, as `Found`: `foundForEach`'s for it, or none. */
+export const foundIn = (list: ReleaseList, listUrl: URL, platform: string): Found =>
+  forPlatform(foundForEach(list, listUrl), platform)
+
+/**
+ * What `list`, the list at `listUrl`, names for each platform it has a
+ * download for (`foundIn`), by Node's platform name, so that one read serves
+ * every Engine on a state directory, whatever platform each runs on. Each
+ * version's download is found as `downloadOf` finds it (`recordsOf`) and
+ * judged once by the same rule (`usableOf`), so that the work is linear in
+ * the list's download records, as a list of many builds and platforms within
+ * its bound needs.
+ */
+export const foundForEach = (list: ReleaseList, listUrl: URL): FoundByPlatform =>
+  Object.fromEntries(
+    [...recordsOf(list)].map(([platform, { first, versions }]) => {
+      const usable = new Set(
+        [...first].flatMap(([version, record]) =>
+          Result.isSuccess(usableOf(record, listUrl, platform)) ? [version] : []
+        )
+      )
+      return [platform, { versions, installable: versions.filter((version) => usable.has(version)) }]
+    })
+  )
+
+/**
+ * Which builds of Xrio Browser this release of `xrio` runs
+ * (`SessionPool.runnableBuilds`): the version it is made for, its Persona
+ * library's, if that can be told; and whether it runs that version alone, as
+ * where Sessions present Personas, or any build of its major version.
+ */
+export interface Runnable {
+  /** The version of Xrio Browser this release is made for, its Persona library's: none when that cannot be told. */
+  readonly madeFor: string | undefined
+  /** Whether it runs that version alone, as where Sessions present Personas, or any build of its major version. */
+  readonly alone: boolean
+}
+
+/** Whether this release, as `runnable` says, runs a build of `version`: none when what it is made for is unknown. */
+export const runs = (runnable: Runnable, version: string): boolean =>
+  runnable.madeFor !== undefined
+  && (runnable.alone ? version === runnable.madeFor : majorOf(version) === majorOf(runnable.madeFor))
+
+/**
+ * Whether a build of `installed`, there already, stands for `version`, the
+ * build chosen: as new, and one this release runs. `xrio browser update`
+ * then downloads nothing, and an install keeps such a build where another
+ * made it current meanwhile; a build this release does not run is installed
+ * over, whatever its version.
+ */
+export const standsFor = (runnable: Runnable, installed: string, version: string): boolean =>
+  !isNewer(version, installed) && runs(runnable, installed)
+
+/**
+ * The builds this release runs, as `runnable` says, as a name: the version
+ * it runs alone, or its major version; none when what it is made for cannot
+ * be told. Releases of one name run the same builds, so that they may share
+ * a default build where releases of other names may not.
+ */
+export const runsName = (runnable: Runnable): string | undefined =>
+  runnable.madeFor === undefined ? undefined : runnable.alone ? runnable.madeFor : String(majorOf(runnable.madeFor))
+
+/**
+ * What a browser is to be told of a list's builds (`nextBuild`): a build
+ * that replaces it, newer or, for a browser this release does not run, of
+ * any version, and whether `xrio browser update` can install it; or one
+ * this release does not run, and why: it is of a later or an earlier major
+ * version than this release is made for, another version of its own major,
+ * where this release runs one version alone, or this release is made for no
+ * version that can be told. `release` says whether the release made for it
+ * is newer or earlier than this one, by its version against what this
+ * release is made for.
+ */
+export type Next =
+  | {
+    readonly _tag: "Replaces"
+    /** The build's version. */
+    readonly version: string
+    /** Whether `xrio browser update` can install its download (`Found.installable`). */
+    readonly installable: boolean
+  }
+  | {
+    readonly _tag: "NeedsRelease"
+    /** The build's version. */
+    readonly version: string
+    /** This release is made for no version that can be told, so it runs no build. */
+    readonly reason: "Unknown"
+  }
+  | {
+    readonly _tag: "NeedsRelease"
+    /** The build's version. */
+    readonly version: string
+    /** Why this release does not run it: of a later or an earlier major version, or another version of its own. */
+    readonly reason: "LaterMajor" | "EarlierMajor" | "OtherVersion"
+    /** Whether the release made for it is newer or earlier than this one. */
+    readonly release: "newer" | "earlier"
+    /** The version this release is made for, which the build is measured against. */
+    readonly madeFor: string
+  }
+
+/**
+ * Why this release does not run a build of `version`, as `runnable` says, as
+ * `nextBuild` tells it: of a later or an earlier major version than this
+ * release is made for, another version of its own major where it runs one
+ * version alone, or made for no version that can be told; and whether the
+ * release made for it is newer or earlier than this one.
+ */
+export const needsRelease = (version: string, runnable: Runnable): Extract<Next, { readonly _tag: "NeedsRelease" }> => {
+  const { madeFor } = runnable
+  if (madeFor === undefined) return { _tag: "NeedsRelease", version, reason: "Unknown" }
+  const reason = majorOf(version) === majorOf(madeFor)
+    ? "OtherVersion"
+    : majorOf(version) > majorOf(madeFor)
+    ? "LaterMajor"
+    : "EarlierMajor"
+  return { _tag: "NeedsRelease", version, reason, release: isNewer(version, madeFor) ? "newer" : "earlier", madeFor }
+}
+
+/** The newest of `found`'s security builds newer than `running`, whether this release runs it or not, or none. */
+export const newestNewer = (found: Found, running: string): string | undefined =>
+  newestOf(found.versions, (version) => isNewer(version, running))
+
+/**
+ * What a browser of `running` is to be told of `found`, its security
+ * builds, where this release runs the builds `runnable` says (`runs`): the
+ * newest newer build it runs, which replaces it, and whether the update can
+ * install it. A browser this release does not run is replaced by the newest
+ * build it runs of any version, an earlier one among them, since an Engine
+ * of this release refuses it where Sessions present Personas, and its
+ * patches are made for another major version elsewhere; so is none, where
+ * no build is installed for this release. Otherwise the newest newer build
+ * of all, which needs the release of `xrio` made for it, with why, measured
+ * against what this release is made for (`needsRelease`); or none. The
+ * release check's warning and `xrio browser update` both go by it, so that
+ * the warning names the build the update installs.
+ */
+export const nextBuild = (found: Found, running: string | undefined, runnable: Runnable): Next | undefined => {
+  // Any build it runs replaces none, or a browser it does not run; otherwise a newer one alone.
+  const replaces = newestOf(
+    found.versions,
+    (version) =>
+      runs(runnable, version)
+      && (running === undefined || !runs(runnable, running) || isNewer(version, running))
+  )
+  if (replaces !== undefined) {
+    return { _tag: "Replaces", version: replaces, installable: found.installable.includes(replaces) }
+  }
+  const needs = running === undefined ? newestOf(found.versions, () => true) : newestNewer(found, running)
+  return needs === undefined ? undefined : needsRelease(needs, runnable)
+}
 
 /**
  * A release list cannot be read: it cannot be reached, answered other than
@@ -152,6 +425,63 @@ const get = (url: URL): Effect.Effect<IncomingMessage, ReleaseUnavailable, Scope
     ({ outbound }) => Effect.sync(() => outbound.destroy()),
     { interruptible: true }
   ).pipe(Effect.map(({ response }) => response))
+
+/**
+ * Why a download may not go to `next` from `previous`, the URL that named
+ * it, or none: `next` is held to `releaseUrlProblem`, and a URL of another
+ * host may not lead to plain http on this machine, which only a URL the user
+ * named may reach.
+ */
+const hopProblem = (next: URL, previous: URL): string | undefined =>
+  releaseUrlProblem(next) ??
+    (next.protocol === "http:" && next.host !== previous.host
+      ? "Expected no URL of another host to lead to plain http on this machine"
+      : undefined)
+
+/** How many redirects a download follows, as a release host's download takes one or two. */
+const maxRedirects = 5
+
+/**
+ * Asks for a build's archive at `url`, which the list at `from` named,
+ * following up to `maxRedirects` redirects: the response of 200 it ends at,
+ * open until the scope closes. Each hop, the first among them, is held to
+ * `hopProblem` against the URL before it. Each redirect's request is closed
+ * before the next is sent. The wait for each answer is bounded by `maxWait`.
+ * What the archive holds is the caller's to verify, against the list's
+ * SHA-256.
+ */
+export const openDownload = Effect.fn("ReleaseList.openDownload")(function*(
+  url: URL,
+  from: URL,
+  maxWait: Duration.Input
+) {
+  const first = hopProblem(url, from)
+  if (first !== undefined) return yield* unavailable(`its URL cannot be used: ${first}`)
+  const outer = yield* Scope.Scope
+  let target = url
+  for (let redirects = 0;; redirects++) {
+    // Within the caller's scope from the start, so that nothing of a hop outlives it.
+    const scope = yield* Scope.fork(outer)
+    const response = yield* get(target).pipe(
+      Effect.timeoutOrElse({ duration: maxWait, orElse: () => Effect.fail(unavailable("it did not answer in time")) }),
+      Scope.provide(scope),
+      Effect.onError(() => Scope.close(scope, Exit.void))
+    )
+    const status = response.statusCode ?? 0
+    if (status === 200) return response
+    yield* Scope.close(scope, Exit.void)
+    const location = response.headers.location
+    if (![301, 302, 303, 307, 308].includes(status) || location === undefined) {
+      return yield* unavailable(`it answered ${status}`)
+    }
+    if (redirects === maxRedirects) return yield* unavailable(`it redirected more than ${maxRedirects} times`)
+    const next = URL.parse(location, target.href)
+    if (next === null) return yield* unavailable("it redirected to no URL")
+    const problem = hopProblem(next, target)
+    if (problem !== undefined) return yield* unavailable(`it redirected to a URL that cannot be used: ${problem}`)
+    target = next
+  }
+})
 
 // A list of every build for years, with its downloads, takes a few hundred
 // kilobytes; a longer answer is not one.

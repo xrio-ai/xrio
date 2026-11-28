@@ -11,7 +11,13 @@
       "type": "string",
       "minLength": 1,
       "pattern": "^(?:[^\\u0000\\uFFFD\\uD800-\\uDFFF]|[\\uD800-\\uDBFF][\\uDC00-\\uDFFF])+$",
-      "description": "The browser to run, a build of Xrio Browser; required. A name without a /, such as chrome, is looked up in PATH; a relative path is read from the config file's folder, or for a flag or a variable from the working directory, and in the file a leading ~/ is the home folder"
+      "description": "The browser to run, a build of Xrio Browser: by default the build xrio browser update installed for this release, in --browser-directory. A name without a /, such as chrome, is looked up in PATH; a relative path is read from the config file's folder, or for a flag or a variable from the working directory, and in the file a leading ~/ is the home folder"
+    },
+    "browserDirectory": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^(?:[^\\u0000\\uFFFD\\uD800-\\uDFFF]|[\\uD800-\\uDBFF][\\uDC00-\\uDFFF])+$",
+      "description": "Where xrio browser update installs builds of Xrio Browser, private to this user; the one it installed for this release runs when no setting names a browser: by default xrio/browsers in ~/Library/Caches on macOS and in XDG_CACHE_HOME or ~/.cache on Linux; a relative path is read from the config file's folder, or for a flag or a variable from the working directory, and in the file a leading ~/ is the home folder"
     },
     "locationDatabase": {
       "type": "string",

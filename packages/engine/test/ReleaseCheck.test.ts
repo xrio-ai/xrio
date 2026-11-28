@@ -3,7 +3,20 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
-import { Clock, Context, Deferred, Duration, Effect, Fiber, FileSystem, Layer, Logger, Scheduler, Schema } from "effect"
+import {
+  Clock,
+  Context,
+  Deferred,
+  Duration,
+  Effect,
+  Fiber,
+  FileSystem,
+  Layer,
+  Logger,
+  References,
+  Scheduler,
+  Schema
+} from "effect"
 import { TestClock } from "effect/testing"
 import { fileURLToPath } from "node:url"
 import * as Engine from "../src/Engine.ts"
@@ -34,18 +47,36 @@ const list = JSON.stringify({
   ]
 })
 
-const running: ReleaseCheck.RunningBrowser = { xrioBrowser: true, version: "156.0.8078.80", runsOneVersion: false }
+/** A browser this release runs any build of its major version of, as where Sessions present no Personas. */
+const running: ReleaseCheck.RunningBrowser = {
+  xrioBrowser: true,
+  version: "156.0.8078.80",
+  runnable: { madeFor: "156.0.8078.80", alone: false }
+}
+
+/** What a read kept names for the tests' platform, `versions` among its security builds, none installable, as JSON. */
+const keptFor = (versions: ReadonlyArray<string>) => JSON.stringify({ "linux-x64": { versions, installable: [] } })
 
 /** A browser like `running` of `version`. */
 const runningAt = (version: string): ReleaseCheck.RunningBrowser => ({ ...running, version })
 
-/** The warnings logged while a test runs, by their messages. */
+/** The newest build on `list`, of a release made for its major version: a browser told of nothing. */
+const newest: ReleaseCheck.RunningBrowser = {
+  ...running,
+  version: "157.0.8100.10",
+  runnable: { madeFor: "157.0.8100.10", alone: false }
+}
+
+/** The warnings logged while a test runs, by their messages, and the build each names in its `version` field. */
 const warnings = () => {
   const logged: Array<string> = []
+  const versions: Array<unknown> = []
   const logger = Logger.make((options) => {
-    if (options.logLevel === "Warn") logged.push(String(options.message))
+    if (options.logLevel !== "Warn") return
+    logged.push(String(options.message))
+    versions.push(options.fiber.getRef(References.CurrentLogAnnotations)["version"])
   })
-  return { logged, layer: Logger.layer([logger]) }
+  return { logged, versions, layer: Logger.layer([logger]) }
 }
 
 /** A pause on the live clock, which a test clock does not hold, as while the server answers. */
@@ -82,10 +113,10 @@ const sharedStorage = opened(Storage.layerMemory)
  * the test ends: in the test's scope, so that it stops before its database
  * and its list do, as the Engine's does.
  */
-const checking = (storage: Layer.Layer<Storage.Storage>, url: string, browser = running) =>
+const checking = (storage: Layer.Layer<Storage.Storage>, url: string, browser = running, platform = "linux-x64") =>
   Effect.gen(function*() {
     const fiber = yield* Effect.forkScoped(
-      ReleaseCheck.run({ list: urlOf(url) }, browser, "linux-x64").pipe(Effect.provide(storage))
+      ReleaseCheck.run({ list: urlOf(url) }, browser, platform).pipe(Effect.provide(storage))
     )
     // Stopped first as the test ends, the test clock moved through the closing grace, as a closing Engine's time passes.
     yield* Effect.addFinalizer(() => stop(fiber))
@@ -219,7 +250,7 @@ const claimApart = Duration.sum(ReleaseCheck.interval, Storage.lockWait)
 const keepTodays = (storage: Layer.Layer<Storage.Storage>) =>
   withStorage(
     storage,
-    (sql) => sql`UPDATE release_checks SET read_claim = checked_at, security_versions = '["156.0.8078.95"]'`
+    (sql) => sql`UPDATE release_checks SET read_claim = checked_at, found_by_platform = ${keptFor(["156.0.8078.95"])}`
   )
 
 /** The warning of yesterday's build, .90, to an Engine running .80. */
@@ -277,7 +308,7 @@ describe("ReleaseCheck", () => {
         + "Engine runs 156.0.8078.95"
       ])
       // Nothing newer than the newest build of all.
-      yield* checking(storage, url, runningAt("157.0.8100.10"))
+      yield* checking(storage, url, newest)
       yield* settle
       assert.lengthOf(logged, 1)
     }).pipe(Effect.scoped, Effect.provide(layer))
@@ -454,8 +485,8 @@ describe("ReleaseCheck", () => {
       yield* withStorage(
         storage,
         (sql) =>
-          sql`INSERT INTO release_checks (list, checked_at, read_claim, security_versions)
-          VALUES (${url}, 1, 1, '[]')`
+          sql`INSERT INTO release_checks (list, checked_at, read_claim, found_by_platform)
+          VALUES (${url}, 1, 1, ${keptFor([])})`
       )
       yield* checking(storage, url)
       yield* settle
@@ -503,10 +534,12 @@ describe("ReleaseCheck", () => {
       yield* withStorage(
         storage,
         (sql) =>
-          sql`INSERT INTO release_checks (list, checked_at, read_claim, security_versions)
-          VALUES (${url}, ${-Duration.toMillis(claimApart)}, ${-Duration.toMillis(claimApart)}, '["156.0.8078.95"]')`
+          sql`INSERT INTO release_checks (list, checked_at, read_claim, found_by_platform)
+          VALUES (${url}, ${-Duration.toMillis(claimApart)}, ${-Duration.toMillis(claimApart)}, ${
+            keptFor(["156.0.8078.95"])
+          })`
       )
-      yield* checking(storage, url, runningAt("157.0.8100.10"))
+      yield* checking(storage, url, newest)
       yield* eventually(() => server.received.length === 1)
       yield* checking(storage, url)
       yield* eventually(() => logged.length === 1)
@@ -546,8 +579,10 @@ describe("ReleaseCheck", () => {
       yield* withStorage(
         storage,
         (sql) =>
-          sql`INSERT INTO release_checks (list, checked_at, read_claim, security_versions)
-          VALUES (${url}, ${-Duration.toMillis(claimApart)}, ${-Duration.toMillis(claimApart)}, '["156.0.8078.90"]')`
+          sql`INSERT INTO release_checks (list, checked_at, read_claim, found_by_platform)
+          VALUES (${url}, ${-Duration.toMillis(claimApart)}, ${-Duration.toMillis(claimApart)}, ${
+            keptFor(["156.0.8078.90"])
+          })`
       )
       yield* checking(storage, url)
       yield* eventually(() => server.received.length === 1)
@@ -586,7 +621,7 @@ describe("ReleaseCheck", () => {
     return Effect.gen(function*() {
       const { server, storage } = yield* setUp(() => [200, json, list, 500])
       const url = `${server.origin}/releases.json`
-      yield* checking(storage, url, runningAt("157.0.8100.10"))
+      yield* checking(storage, url, newest)
       yield* eventually(() => server.received.length === 1)
       const waiting = yield* checking(storage, url)
       yield* settle
@@ -627,8 +662,8 @@ describe("ReleaseCheck", () => {
       yield* withStorage(storage, (sql) =>
         Effect.gen(function*() {
           // Today's claim, whose read named .95, by another Engine; and a lock that refuses every write.
-          yield* sql`INSERT INTO release_checks (list, checked_at, read_claim, security_versions)
-          VALUES (${url}, 0, 0, '["156.0.8078.95"]')`
+          yield* sql`INSERT INTO release_checks (list, checked_at, read_claim, found_by_platform)
+          VALUES (${url}, 0, 0, ${keptFor(["156.0.8078.95"])})`
           yield* sql`CREATE TRIGGER held BEFORE UPDATE ON release_checks BEGIN SELECT RAISE(ABORT, 'held'); END`
           yield* sql`CREATE TRIGGER held_insert BEFORE INSERT ON release_checks BEGIN SELECT RAISE(ABORT, 'held'); END`
         }))
@@ -676,8 +711,10 @@ describe("ReleaseCheck", () => {
       yield* withStorage(
         storage,
         (sql) =>
-          sql`INSERT INTO release_checks (list, checked_at, read_claim, security_versions)
-          VALUES (${url}, ${-Duration.toMillis(claimApart)}, ${-Duration.toMillis(claimApart)}, '["156.0.8078.90"]')`
+          sql`INSERT INTO release_checks (list, checked_at, read_claim, found_by_platform)
+          VALUES (${url}, ${-Duration.toMillis(claimApart)}, ${-Duration.toMillis(claimApart)}, ${
+            keptFor(["156.0.8078.90"])
+          })`
       )
       const first = yield* checking(storage, url)
       yield* eventually(() => server.received.length === 1)
@@ -712,7 +749,7 @@ describe("ReleaseCheck", () => {
     return Effect.gen(function*() {
       const { server, storage } = yield* setUp(() => [200, json, list, 300])
       const url = `${server.origin}/releases.json`
-      yield* checking(storage, url, runningAt("157.0.8100.10"))
+      yield* checking(storage, url, newest)
       yield* eventually(() => server.received.length === 1)
       const waiting = yield* checking(storage, url)
       yield* settle
@@ -735,8 +772,10 @@ describe("ReleaseCheck", () => {
       yield* withStorage(storage, (sql) =>
         Effect.gen(function*() {
           // Yesterday's claim, whose read named .95, and a lock that refuses every write.
-          yield* sql`INSERT INTO release_checks (list, checked_at, read_claim, security_versions)
-          VALUES (${url}, ${-Duration.toMillis(claimApart)}, ${-Duration.toMillis(claimApart)}, '["156.0.8078.95"]')`
+          yield* sql`INSERT INTO release_checks (list, checked_at, read_claim, found_by_platform)
+          VALUES (${url}, ${-Duration.toMillis(claimApart)}, ${-Duration.toMillis(claimApart)}, ${
+            keptFor(["156.0.8078.95"])
+          })`
           yield* sql`CREATE TRIGGER held BEFORE UPDATE ON release_checks BEGIN SELECT RAISE(ABORT, 'held'); END`
         }))
       yield* checking(storage, url)
@@ -857,8 +896,8 @@ describe("ReleaseCheck", () => {
             // yesterday's result named .90.
             const now = yield* Clock.currentTimeMillis
             yield* withStorage(storage, (sql) =>
-              sql`INSERT INTO release_checks (list, checked_at, read_claim, security_versions)
-                VALUES (${url}, ${now}, ${now - Duration.toMillis(claimApart)}, '["156.0.8078.90"]')`)
+              sql`INSERT INTO release_checks (list, checked_at, read_claim, found_by_platform)
+                VALUES (${url}, ${now}, ${now - Duration.toMillis(claimApart)}, ${keptFor(["156.0.8078.90"])})`)
             const fiber = yield* Effect.forkChild(
               ReleaseCheck.run({ list: urlOf(url) }, running, "linux-x64").pipe(
                 Effect.provide(storage),
@@ -899,8 +938,8 @@ describe("ReleaseCheck", () => {
             // yesterday's result named .90.
             const now = yield* Clock.currentTimeMillis
             yield* withStorage(storage, (sql) =>
-              sql`INSERT INTO release_checks (list, checked_at, read_claim, security_versions)
-                VALUES (${url}, ${now}, ${now - Duration.toMillis(claimApart)}, '["156.0.8078.90"]')`)
+              sql`INSERT INTO release_checks (list, checked_at, read_claim, found_by_platform)
+                VALUES (${url}, ${now}, ${now - Duration.toMillis(claimApart)}, ${keptFor(["156.0.8078.90"])})`)
             const fiber = yield* Effect.forkChild(
               ReleaseCheck.run({ list: urlOf(url) }, running, "linux-x64").pipe(
                 Effect.provide(storage),
@@ -946,8 +985,8 @@ describe("ReleaseCheck", () => {
             // read's result, which moves the claim the read came of, is let through.
             yield* withStorage(storage, (sql) =>
               Effect.andThen(
-                sql`INSERT INTO release_checks (list, checked_at, read_claim, security_versions)
-                  VALUES (${url}, ${yesterday}, ${yesterday}, '["156.0.8078.90"]')`,
+                sql`INSERT INTO release_checks (list, checked_at, read_claim, found_by_platform)
+                  VALUES (${url}, ${yesterday}, ${yesterday}, ${keptFor(["156.0.8078.90"])})`,
                 sql`CREATE TRIGGER lost BEFORE UPDATE ON release_checks
                 WHEN NEW.checked_at <> OLD.checked_at AND NEW.read_claim IS OLD.read_claim BEGIN
                   UPDATE release_checks SET checked_at = NEW.checked_at WHERE list = OLD.list;
@@ -1085,6 +1124,43 @@ describe("ReleaseCheck", () => {
     }).pipe(Effect.scoped, Effect.provide(Layer.merge(layer, NodeServices.layer)))
   }, { timeout: 20_000 })
 
+  it.effect("tells each Engine on a state directory of its own platform's builds, from one read of the list", () =>
+    Effect.gen(function*() {
+      const download = { url: "b.tar.gz", sha256: "0".repeat(64), size: 1, executable: "chrome" }
+      // .95 for one processor of a Mac alone, whose download the update can use; .90 for the other, whose it cannot.
+      const byPlatform = JSON.stringify({
+        builds: [
+          { version: "156.0.8078.95", security: true, downloads: { "darwin-arm64": download } },
+          { version: "156.0.8078.90", security: true, downloads: { "darwin-x64": {} } }
+        ]
+      })
+      const { server, storage } = yield* setUp(() => [200, json, byPlatform])
+      const url = `${server.origin}/releases.json`
+      for (
+        const [platform, told] of [
+          [
+            "darwin-arm64",
+            "A newer security build of Xrio Browser, 156.0.8078.95, is available: this Engine runs 156.0.8078.80, and "
+            + "xrio browser update installs it"
+          ],
+          [
+            "darwin-x64",
+            "A newer security build of Xrio Browser, 156.0.8078.90, is available: this Engine runs 156.0.8078.80"
+          ]
+        ] as const
+      ) {
+        const { layer, logged } = warnings()
+        yield* Effect.gen(function*() {
+          yield* checking(storage, url, running, platform)
+          yield* eventually(() => logged.length === 1)
+          yield* settle
+          assert.deepStrictEqual(logged, [told], platform)
+        }).pipe(Effect.scoped, Effect.provide(layer))
+      }
+      // The day's one request, the first Engine's, served both.
+      assert.lengthOf(server.received, 1)
+    }).pipe(Effect.scoped))
+
   it.effect("tells, as it closes with nothing read in its grace, what was read before", () => {
     const { layer, logged } = warnings()
     return Effect.gen(function*() {
@@ -1093,8 +1169,10 @@ describe("ReleaseCheck", () => {
       yield* withStorage(
         storage,
         (sql) =>
-          sql`INSERT INTO release_checks (list, checked_at, read_claim, security_versions)
-          VALUES (${url}, ${-Duration.toMillis(claimApart)}, ${-Duration.toMillis(claimApart)}, '["156.0.8078.95"]')`
+          sql`INSERT INTO release_checks (list, checked_at, read_claim, found_by_platform)
+          VALUES (${url}, ${-Duration.toMillis(claimApart)}, ${-Duration.toMillis(claimApart)}, ${
+            keptFor(["156.0.8078.95"])
+          })`
       )
       const first = yield* checking(storage, url)
       yield* eventually(() => server.received.length === 1)
@@ -1105,14 +1183,17 @@ describe("ReleaseCheck", () => {
     }).pipe(Effect.scoped, Effect.provide(layer))
   })
 
-  it.effect("tells of a build of its own major version as needing a newer release where it runs one version alone", () => {
+  it.effect("tells of a build of its own major version as needing a newer release where this release cannot run it", () => {
     const { layer, logged } = warnings()
     return Effect.gen(function*() {
       const only = JSON.stringify({
         builds: [{ version: "156.0.8078.95", security: true, downloads: { "linux-x64": {} } }]
       })
       const { server, storage } = yield* setUp(() => [200, json, only])
-      yield* checking(storage, `${server.origin}/releases.json`, { ...running, runsOneVersion: true })
+      yield* checking(storage, `${server.origin}/releases.json`, {
+        ...running,
+        runnable: { madeFor: running.version, alone: true }
+      })
       yield* eventually(() => logged.length === 1)
       assert.deepStrictEqual(logged, [
         "A newer security build of Xrio Browser, 156.0.8078.95, is available for a newer release of xrio: this "
@@ -1121,11 +1202,134 @@ describe("ReleaseCheck", () => {
     }).pipe(Effect.scoped, Effect.provide(layer))
   })
 
-  it.effect("tells of the newest build as needing a newer release where it runs one version alone", () => {
+  it.effect("names xrio browser update for a newer build only where this release can install its download", () => {
+    const { layer, logged } = warnings()
+    return Effect.gen(function*() {
+      const download = { url: "b.tar.gz", sha256: "0".repeat(64), size: 1, executable: "chrome" }
+      const installable = JSON.stringify({
+        builds: [{ version: "156.0.8078.95", security: true, downloads: { "linux-x64": download } }]
+      })
+      const { server, storage } = yield* setUp(() => [200, json, installable])
+      yield* checking(storage, `${server.origin}/releases.json`)
+      yield* eventually(() => logged.length === 1)
+      assert.deepStrictEqual(logged, [`${newer}, and xrio browser update installs it`])
+    }).pipe(Effect.scoped, Effect.provide(layer))
+  })
+
+  it.effect("tells a browser this release does not run of the newest build it runs, an older one too", () =>
+    Effect.gen(function*() {
+      const download = { url: "b.tar.gz", sha256: "0".repeat(64), size: 1, executable: "chrome" }
+      for (
+        const [served, installs] of [
+          [list, ""],
+          [
+            JSON.stringify({
+              builds: [{ version: "156.0.8078.95", security: true, downloads: { "linux-x64": download } }]
+            }),
+            ", and xrio browser update installs it"
+          ]
+        ] as const
+      ) {
+        const { layer, logged } = warnings()
+        yield* Effect.gen(function*() {
+          const { server, storage } = yield* setUp(() => [200, json, served])
+          // Of a later major version than this release, made for 156, runs.
+          yield* checking(storage, `${server.origin}/releases.json`, runningAt("157.0.8100.20"))
+          yield* eventually(() => logged.length === 1)
+          assert.deepStrictEqual(logged, [
+            "This Engine runs Xrio Browser 157.0.8100.20, which this release of xrio is not made for: the security "
+            + `build 156.0.8078.95 is one it is made for${installs}`
+          ])
+        }).pipe(Effect.scoped, Effect.provide(layer))
+      }
+    }))
+
+  it.effect("tells a browser this release is not made for of a newer fix beside the build it is made for, earlier or newer", () =>
+    Effect.gen(function*() {
+      const both = JSON.stringify({
+        builds: [
+          { version: "156.0.8078.95", security: true, downloads: { "linux-x64": {} } },
+          { version: "157.0.8100.30", security: true, downloads: { "linux-x64": {} } }
+        ]
+      })
+      // Of a later major version than this release, made for 156, runs, and of an earlier one, whose replacement,
+      // 156.0.8078.95, is newer than it: either way 157.0.8100.30 is the newer fix, for a newer release.
+      for (const browser of ["157.0.8100.20", "155.0.8000.90"]) {
+        const { layer, logged, versions } = warnings()
+        yield* Effect.gen(function*() {
+          const { server, storage } = yield* setUp(() => [200, json, both])
+          yield* checking(storage, `${server.origin}/releases.json`, runningAt(browser))
+          yield* eventually(() => logged.length === 1)
+          assert.deepStrictEqual(logged, [
+            "A newer security build of Xrio Browser, 157.0.8100.30, is available for a newer release of xrio: this "
+            + `Engine runs ${browser}, which this release of xrio is not made for, and the security build `
+            + "156.0.8078.95 is one it is made for"
+          ])
+          // The field gives the build the message leads with.
+          assert.deepStrictEqual(versions, ["157.0.8100.30"])
+        }).pipe(Effect.scoped, Effect.provide(layer))
+      }
+    }))
+
+  it.effect("names xrio browser update for no build whose download the update refuses", () =>
+    Effect.gen(function*() {
+      const usable = { url: "b.tar.gz", sha256: "0".repeat(64), size: 1, executable: "chrome" }
+      for (
+        const download of [
+          // On this machine over plain http, from a list at another host: the update asks nothing of it.
+          { ...usable, url: "http://127.0.0.2:9/b.tar.gz" },
+          // A NUL in its executable's path, which no path the system reads holds.
+          { ...usable, executable: "chrome\u0000" },
+          // A path that names a folder, the archive's own, or ends in one.
+          { ...usable, executable: "./" },
+          { ...usable, executable: "bin/." }
+        ]
+      ) {
+        const { layer, logged } = warnings()
+        yield* Effect.gen(function*() {
+          const refused = JSON.stringify({
+            builds: [{ version: "156.0.8078.95", security: true, downloads: { "linux-x64": download } }]
+          })
+          const { server, storage } = yield* setUp(() => [200, json, refused])
+          yield* checking(storage, `${server.origin}/releases.json`)
+          yield* eventually(() => logged.length === 1)
+          assert.deepStrictEqual(logged, [newer])
+        }).pipe(Effect.scoped, Effect.provide(layer))
+      }
+    }))
+
+  it.effect("tells of a build an earlier release runs, and one no version this release is made for runs, by their releases", () =>
+    Effect.gen(function*() {
+      for (
+        const [runnable, release] of [
+          [{ madeFor: "157.0.8100.9", alone: false }, "an earlier release of xrio"],
+          [{ madeFor: undefined, alone: true }, "the release of xrio made for it"]
+        ] as const
+      ) {
+        const { layer, logged } = warnings()
+        yield* Effect.gen(function*() {
+          const only = JSON.stringify({
+            builds: [{ version: "156.0.8078.95", security: true, downloads: { "linux-x64": {} } }]
+          })
+          const { server, storage } = yield* setUp(() => [200, json, only])
+          yield* checking(storage, `${server.origin}/releases.json`, { ...running, version: "155.0.8000.90", runnable })
+          yield* eventually(() => logged.length === 1)
+          assert.deepStrictEqual(logged, [
+            `A newer security build of Xrio Browser, 156.0.8078.95, is available for ${release}: this Engine runs `
+            + "155.0.8000.90"
+          ])
+        }).pipe(Effect.scoped, Effect.provide(layer))
+      }
+    }))
+
+  it.effect("tells of the newest build as needing a newer release where this release cannot run its own major's", () => {
     const { layer, logged } = warnings()
     return Effect.gen(function*() {
       const { server, storage } = yield* setUp()
-      yield* checking(storage, `${server.origin}/releases.json`, { ...running, runsOneVersion: true })
+      yield* checking(storage, `${server.origin}/releases.json`, {
+        ...running,
+        runnable: { madeFor: running.version, alone: true }
+      })
       yield* eventually(() => logged.length === 1)
       assert.deepStrictEqual(logged, [
         "A newer security build of Xrio Browser, 157.0.8100.10, is available for a newer release of xrio: this "

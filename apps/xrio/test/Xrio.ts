@@ -25,7 +25,9 @@ interface XrioOptions {
    * `XRIO_STATE_DIRECTORY` is a new directory of the run's own, removed after
    * it, so that no test reads or writes a developer's state, such as its
    * Playbooks, cached pages or jobs. `XRIO_CONFIG` names an empty config file
-   * of the run's own, so that no test reads a developer's `xrio.yaml`.
+   * of the run's own, so that no test reads a developer's `xrio.yaml`, and
+   * `XRIO_BROWSER_DIRECTORY` an empty folder of the run's own, so that no
+   * test runs a build a developer installed with `xrio browser update`.
    */
   readonly env?: Readonly<Record<string, string | undefined>>
   /**
@@ -77,11 +79,16 @@ export const xrio = (args: ReadonlyArray<string>, options: XrioOptions = {}) =>
         return Reflect.get(target, key, receiver)
       }
     })
-    const { stateDirectory, configFile } = yield* Effect.gen(function*() {
+    const { stateDirectory, configFile, browserDirectory } = yield* Effect.gen(function*() {
       const fileSystem = yield* FileSystem.FileSystem
       const file = `${yield* fileSystem.makeTempDirectoryScoped()}/xrio.yaml`
       yield* fileSystem.writeFileString(file, "")
-      return { stateDirectory: yield* fileSystem.makeTempDirectoryScoped(), configFile: file }
+      return {
+        stateDirectory: yield* fileSystem.makeTempDirectoryScoped(),
+        configFile: file,
+        // Empty, so that no run starts a build a developer installed.
+        browserDirectory: yield* fileSystem.makeTempDirectoryScoped()
+      }
     }).pipe(Effect.provide(NodeServices.layer))
     const installed = new Set(["XRIO_BROWSER_PATH", "XRIO_LOCATION_DATABASE"])
     const variables: Readonly<Record<string, string | undefined>> = {
@@ -90,6 +97,7 @@ export const xrio = (args: ReadonlyArray<string>, options: XrioOptions = {}) =>
       ),
       XRIO_STATE_DIRECTORY: stateDirectory,
       XRIO_CONFIG: configFile,
+      XRIO_BROWSER_DIRECTORY: browserDirectory,
       ...options.env
     }
     const env = Object.fromEntries(

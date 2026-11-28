@@ -2,6 +2,7 @@
 import { assert, describe, it } from "@effect/vitest"
 import { ConfigProvider, Effect, Predicate } from "effect"
 import {
+  defaultBrowserDirectory,
   defaultLocationDatabase,
   defaultStateDirectory,
   joinedAsWritten,
@@ -33,6 +34,24 @@ const stateDirectoryWith = (platform: keyof typeof homes, env: Record<string, st
 /** The default location database on `platform`, for its home in `homes`, in an environment of `env` alone. */
 const locationDatabaseWith = (platform: keyof typeof homes, env: Record<string, string>) =>
   readWith(defaultLocationDatabase(platform, homes[platform]), env)
+
+describe("defaultBrowserDirectory", () => {
+  it.effect("is xrio/browsers in the folder for caches, beside the location database's default", () =>
+    Effect.gen(function*() {
+      assert.strictEqual(
+        yield* readWith(defaultBrowserDirectory("linux", homes.linux), { XDG_CACHE_HOME: "/srv/cache" }),
+        "/srv/cache/xrio/browsers"
+      )
+      assert.strictEqual(
+        yield* readWith(defaultBrowserDirectory("linux", homes.linux), {}),
+        "/home/u/.cache/xrio/browsers"
+      )
+      assert.strictEqual(
+        yield* readWith(defaultBrowserDirectory("darwin", homes.darwin), { XDG_CACHE_HOME: "/srv/cache" }),
+        "/Users/u/Library/Caches/xrio/browsers"
+      )
+    }))
+})
 
 describe("defaultStateDirectory", () => {
   it.effect("is xrio in XDG_DATA_HOME on Linux, or in ~/.local/share when that is unset, empty or relative", () =>

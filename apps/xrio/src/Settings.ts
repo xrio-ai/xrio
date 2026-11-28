@@ -32,8 +32,10 @@ import {
 } from "effect"
 import { type Command, Flag } from "effect/cli"
 import { delimiter, dirname, isAbsolute, sep } from "node:path"
+import * as BrowserBuilds from "./BrowserBuilds.ts"
 import { ConfigFile, type FileRole, type Key, keyText, load, Place, roleNames, SettingProblem } from "./ConfigFile.ts"
 import {
+  defaultBrowserDirectory,
   defaultLocationDatabase,
   defaultStateDirectory,
   inHome,
@@ -507,6 +509,28 @@ const browserFoundAt = Effect.fn("Settings.browserFoundAt")(function*(command: s
 const relativePathClause = "; a relative path is read from the config file's folder, or for a flag or a variable from "
   + "the working directory, and in the file a leading ~/ is the home folder"
 
+/**
+ * The folder `xrio browser update` installs builds in: `named`, the
+ * `browserDirectory` setting, or its default (`Folders.defaultBrowserDirectory`),
+ * which is refused when it would be made from a relative HOME.
+ */
+export const browserDirectoryOf = Effect.fn("Settings.browserDirectoryOf")(function*(named: Option.Option<string>) {
+  if (Option.isSome(named)) return named.value
+  return yield* fromFolders(
+    defaultBrowserDirectory,
+    "browser directory",
+    "--browser-directory, XRIO_BROWSER_DIRECTORY or browserDirectory in xrio.yaml"
+  )
+})
+
+/**
+ * What `xrio fetch` and `xrio serve` say when no setting names a browser and
+ * none is installed for this release: where to name one, or how to install
+ * one.
+ */
+export const nameTheBrowser = "Name the browser to run: --browser, XRIO_BROWSER_PATH or browser in xrio.yaml; or "
+  + "install one for this release with xrio browser update"
+
 /** A setting with a flag that the Engine, or nothing, gives a value to when no flag, variable or file does. */
 const optional = <A>(definition: FlaggedDefinition<A>): Flagged<Option.Option<A>> =>
   flagged(definition, Option.some, Effect.succeed(Option.none()))
@@ -631,10 +655,27 @@ const flaggedSettings = {
     metavar: "string",
     schema: Path,
     anchor: anchoredCommand,
-    description: "The browser to run, a build of Xrio Browser; required. A name without a /, such as chrome, is "
-      + "looked up in PATH"
+    description: "The browser to run, a build of Xrio Browser: by default the build xrio browser update installed for "
+      + "this release, in --browser-directory. A name without a /, such as chrome, is looked up in PATH"
       + relativePathClause
   }),
+  // Made from its default only where it is needed (`browserDirectoryOf`), so that a default that cannot be made,
+  // as from a relative HOME, refuses only what needs it.
+  browserDirectory: optional(
+    {
+      key: ["browserDirectory"],
+      flag: "browser-directory",
+      kind: "program",
+      variable: "XRIO_BROWSER_DIRECTORY",
+      metavar: "string",
+      schema: Path,
+      anchor: anchoredPath,
+      description: "Where xrio browser update installs builds of Xrio Browser, private to this user; the one it "
+        + "installed for this release runs when no setting names a browser: by default xrio/browsers in "
+        + "~/Library/Caches on macOS and in XDG_CACHE_HOME or ~/.cache on Linux"
+        + relativePathClause
+    }
+  ),
   locationDatabase: withDefault(
     {
       key: ["locationDatabase"],
@@ -1417,6 +1458,26 @@ export const readSettings = Effect.fn("Settings.read")(
     }).pipe(
       Effect.provideService(ConfigFile, files)
     )
+    // A browser no setting names is the build `xrio browser update` installed last for this release, if any;
+    // none where the browser directory's default cannot be made, as from a relative HOME, since nothing can be
+    // installed there, or where the Persona library cannot be read, since no build is then one this release runs.
+    const browser = Option.isSome(reads.browser.value)
+      ? reads.browser
+      : yield* Effect.all([
+        browserDirectoryOf(reads.browserDirectory.value).pipe(Effect.option),
+        SessionPool.runnableBuilds(process.platform).pipe(Effect.option)
+      ]).pipe(
+        Effect.flatMap(([directory, runnable]) =>
+          Option.isSome(directory) && Option.isSome(runnable)
+            ? BrowserBuilds.current(directory.value, runnable.value)
+            : Effect.succeedNone
+        ),
+        Effect.map((installed): Read<Option.Option<string>> => ({
+          ...reads.browser,
+          value: Option.map(installed, ({ executablePath }) => executablePath)
+        })),
+        Effect.mapError((error) => new SettingProblem({ message: error.message }))
+      )
     const { releaseCheck, releaseList } = reads
     if (releaseCheck.value && Option.isNone(releaseList.value)) {
       return yield* new SettingProblem({
@@ -1426,7 +1487,7 @@ export const readSettings = Effect.fn("Settings.read")(
     }
     return {
       files: files.map(({ path, role }) => ({ path, role })),
-      reads
+      reads: { ...reads, browser }
     }
   }
 )

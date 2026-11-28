@@ -23,6 +23,7 @@ import {
 import * as Guard from "../src/Guard.ts"
 import * as LocationDatabase from "../src/LocationDatabase.ts"
 import * as Relay from "../src/Relay.ts"
+import * as ReleaseList from "../src/ReleaseList.ts"
 import * as SessionPool from "../src/SessionPool.ts"
 import { maxMindDb, temporaryFile } from "./MaxMindDb.ts"
 import type { Refusal } from "./StandIn.ts"
@@ -57,6 +58,25 @@ const logged = (machine: PersonaOs, presentsPersonas: boolean) =>
     yield* SessionPool.warnOfGpuSandbox(machine, presentsPersonas).pipe(Effect.provide(Logger.layer([logger])))
     return entries
   })
+
+/** Whether a release that runs as `runnable` says runs a build of each version asked. */
+const runs = (runnable: ReleaseList.Runnable) => (version: string) => ReleaseList.runs(runnable, version)
+
+describe("runnableBuilds", () => {
+  it.effect("runs the Persona library's version alone where Personas are presented, and its major version elsewhere", () =>
+    Effect.gen(function*() {
+      const library = Option.getOrThrow(yield* SessionPool.personaLibraryVersion())
+      const [major = 0, minor = 0, build = 0, patch = 0] = library.split(".").map(Number)
+      const sameMajor = `${major}.${minor}.${build}.${patch + 1}`
+      const laterMajor = `${major + 1}.0.0.0`
+      const onLinux = yield* SessionPool.runnableBuilds("linux")
+      assert.deepStrictEqual(onLinux, { madeFor: library, alone: true })
+      const onMacOS = yield* SessionPool.runnableBuilds("darwin")
+      assert.deepStrictEqual(onMacOS, { madeFor: library, alone: false })
+      assert.deepStrictEqual([library, sameMajor, laterMajor].map(runs(onLinux)), [true, false, false])
+      assert.deepStrictEqual([library, sameMajor, laterMajor].map(runs(onMacOS)), [true, true, false])
+    }).pipe(Effect.provide(NodeServices.layer)))
+})
 
 describe("warnOfGpuSandbox", () => {
   it.effect("warns on Linux when the browser presents no Persona, as any but Xrio Browser", () =>

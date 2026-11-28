@@ -878,6 +878,13 @@ const checkNetworkServiceSandbox = Effect.fn("Browser.checkNetworkServiceSandbox
   Effect.catch((error) => Effect.logDebug("Could not check whether the network service runs in its sandbox", error))
 )
 
+/**
+ * The browser's version from its product, as `Browser.getVersion` gives it,
+ * such as `HeadlessChrome/156.0.8078.80`: the part after the name and its
+ * slash.
+ */
+export const versionOfProduct = (product: string): string => product.replace(/^[^/]*\//u, "")
+
 /** Connects over the browser's pipes and waits for it to answer. */
 const connect = Effect.fn("Browser.connect")(function*(
   handle: ChildProcessSpawner.ChildProcessHandle,

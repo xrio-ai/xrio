@@ -37,6 +37,7 @@ import {
   allowEntryProblem,
   describeSource,
   engineOptionsFor,
+  nameTheBrowser,
   proxyProblem,
   proxySourceOf,
   type Reads,
@@ -268,7 +269,7 @@ const run = Effect.fn("xrio.fetch")(function*(input: FetchInput, reads: Reads, r
   const refuseRequest = (error: XrioError) => failWith(error, requestId, input.json, undefined, true)
   if (Option.isNone(settings.browser)) {
     return yield* refuse(
-      new InvalidRequest({ message: "Name the browser to run: --browser, XRIO_BROWSER_PATH or browser in xrio.yaml" })
+      new InvalidRequest({ message: nameTheBrowser })
     )
   }
   const browser = settings.browser.value

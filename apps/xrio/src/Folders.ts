@@ -133,6 +133,15 @@ const userFolder = (
   platform === "darwin" ? inHome(home, ["Library", where.macOS], Option.none()) : xdgFolder(where, home)
 
 /**
+ * The system's folder for an application's caches: `~/Library/Caches` on
+ * macOS; on Linux, and on any other system until it has its own,
+ * `XDG_CACHE_HOME`, or `~/.cache` when that is unset, empty or relative. The
+ * location database's default and the browser directory's are in it.
+ */
+const cacheFolder = (platform: NodeJS.Platform, home: string) =>
+  userFolder(platform, home, { macOS: "Caches", variable: "XDG_CACHE_HOME", fallback: ".cache" })
+
+/**
  * Where the location database is by default, in the system's folder for an
  * application's caches, where packages/engine/tools/fetch-location-database.sh
  * saves DB-IP Lite City: `xrio/dbip-city-lite.mmdb` in `~/Library/Caches` on
@@ -147,9 +156,24 @@ export const defaultLocationDatabase = (
   platform: NodeJS.Platform,
   home: string
 ): Effect.Effect<string, UnusableFolder | Config.ConfigError> =>
-  userFolder(platform, home, { macOS: "Caches", variable: "XDG_CACHE_HOME", fallback: ".cache" }).pipe(
-    Effect.map((cache) => joinedAsWritten(cache, "xrio", "dbip-city-lite.mmdb"))
-  )
+  cacheFolder(platform, home).pipe(Effect.map((cache) => joinedAsWritten(cache, "xrio", "dbip-city-lite.mmdb")))
+
+/**
+ * Where `xrio browser update` installs builds of Xrio Browser by default,
+ * beside the location database in the system's folder for an application's
+ * caches, as a download that can be made again is: `xrio/browsers` in
+ * `~/Library/Caches` on macOS; on Linux, and on any other system until it
+ * has its own, in `XDG_CACHE_HOME`, or in `~/.cache` when that is unset,
+ * empty or relative. Never in the state directory, so that removing the
+ * Engine's state to start over keeps the browser it runs. Joined as written,
+ * as the location database is. Refused as the location database's default
+ * is (`UnusableFolder`).
+ */
+export const defaultBrowserDirectory = (
+  platform: NodeJS.Platform,
+  home: string
+): Effect.Effect<string, UnusableFolder | Config.ConfigError> =>
+  cacheFolder(platform, home).pipe(Effect.map((cache) => joinedAsWritten(cache, "xrio", "browsers")))
 
 /**
  * Where the Engine keeps its state by default, in the system's folder for an

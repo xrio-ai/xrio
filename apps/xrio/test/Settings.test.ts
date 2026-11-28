@@ -28,6 +28,7 @@ import { nameRefused, unreadable } from "./HeaderReasons.ts"
 /** Settings as read, each one given or at its default, whichever a test leaves alone. */
 const settings: Settings = {
   browser: Option.none(),
+  browserDirectory: Option.some("/var/xrio/browsers"),
   locationDatabase: "/var/xrio/location.mmdb",
   stateDirectory: "/var/xrio/state",
   maxAge: 0,
@@ -395,6 +396,7 @@ describe("settingKinds", () => {
   it("places every setting under one of the four kinds a working directory's file may not set, or none", () => {
     assert.deepStrictEqual(Object.fromEntries(settingKinds()), {
       browser: "program",
+      browserDirectory: "program",
       otlpEndpoint: "destination",
       otlpHeaders: "destination",
       metricSites: "relaxes",

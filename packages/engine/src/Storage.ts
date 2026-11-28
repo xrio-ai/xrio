@@ -317,6 +317,19 @@ export const migrations: ReadonlyArray<Migration> = [
       read_claim INTEGER,
       security_versions TEXT
     ) STRICT`
+  }),
+  // 13. The release check: what a list's read named for each platform it has
+  // a download for, by Node's platform name, as JSON: the versions of its
+  // security builds, and of those whose download this release of `xrio` can
+  // install, so that every Engine on the state directory, whatever platform
+  // it runs on, compares its own platform's with the browser it runs, and
+  // the warning names `xrio browser update` only for a build it can
+  // install. `security_versions`, which held one platform's builds alone, as
+  // the Engine that read the list ran on, is no longer read: a row a read
+  // kept before knows no builds until the next read.
+  Effect.gen(function*() {
+    const sql = yield* SqlClient.SqlClient
+    yield* sql`ALTER TABLE release_checks ADD COLUMN found_by_platform TEXT`
   })
 ]
 
@@ -1235,6 +1248,12 @@ export const makePrivateDirectory = Effect.fn("Storage.makePrivateDirectory")(fu
 export interface StateDirectoryOptions {
   /** The user who must own the state directory: this process's effective user by default. */
   readonly owner?: number | undefined
+  /**
+   * Whether a folder that exists is refused when other users may write in
+   * it, before its permissions are changed, so that what it already holds is
+   * never made private, and so trusted, as the browser directory is.
+   */
+  readonly refuseShared?: boolean | undefined
 }
 
 /**
@@ -1324,6 +1343,33 @@ export const openStateDirectory = Effect.fn("Storage.openStateDirectory")(functi
       return yield* new StorageUnavailable({ path: directory, reason: "it was gone once created" })
     }
   }
+  const info = yield* checkOwnFolder(resolved, options)
+  if (options.refuseShared === true) yield* refuseShared(resolved, info.mode)
+  yield* fileSystem.chmod(resolved, privateDirectory).pipe(Effect.mapError(unavailable(resolved)))
+  return resolved
+})
+
+/** Refuses `resolved`, a folder of mode `mode`, when other users may write in it. */
+const refuseShared = (resolved: string, mode: number) =>
+  (mode & 0o022) === 0 ? Effect.void : Effect.fail(
+    new StorageUnavailable({
+      path: resolved,
+      reason:
+        "other users may write in it, so what it holds may not be this user's: make it writable by this user alone"
+    })
+  )
+
+/**
+ * Refuses `resolved`, a path as the system resolves it, unless it is a
+ * folder this user owns (`StateDirectoryOptions.owner`), as
+ * `openStateDirectory` and `findOwnFolder` check it; where the system gives
+ * no user id, as on Windows, the owner is not checked.
+ */
+const checkOwnFolder = Effect.fn("Storage.checkOwnFolder")(function*(
+  resolved: string,
+  options: StateDirectoryOptions
+) {
+  const fileSystem = yield* FileSystem.FileSystem
   const info = yield* fileSystem.stat(resolved).pipe(Effect.mapError(unavailable(resolved)))
   if (info.type !== "Directory") return yield* new StorageUnavailable({ path: resolved, reason: "it is not a folder" })
   const owner = options.owner ?? process.geteuid?.()
@@ -1335,8 +1381,25 @@ export const openStateDirectory = Effect.fn("Storage.openStateDirectory")(functi
         + "there would not be private: name a folder of this user's own"
     })
   }
-  yield* fileSystem.chmod(resolved, privateDirectory).pipe(Effect.mapError(unavailable(resolved)))
-  return resolved
+  return info
+})
+
+/**
+ * `directory` as the system resolves it, as `openStateDirectory` resolves
+ * it, when it exists, without creating it or changing its permissions:
+ * refused unless it is a folder this user owns that no other user may write
+ * in, so that what it holds was put there by this user. None when it is
+ * missing. For a folder whose files `xrio` runs, as the browser directory's.
+ */
+export const findOwnFolder = Effect.fn("Storage.findOwnFolder")(function*(
+  directory: string,
+  options: StateDirectoryOptions = {}
+) {
+  const resolved = yield* realPathOf(directory)
+  if (resolved === undefined) return Option.none<string>()
+  const info = yield* checkOwnFolder(resolved, options)
+  yield* refuseShared(resolved, info.mode)
+  return Option.some(resolved)
 })
 
 /**

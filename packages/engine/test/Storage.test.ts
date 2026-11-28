@@ -14,6 +14,7 @@ import {
   FileSystem,
   Layer,
   Logger,
+  Option,
   Path,
   Schema,
   Scope
@@ -278,6 +279,31 @@ layer(NodeServices.layer, { excludeTestServices: true })("Storage, on disk", (it
       const outerState = path.join(folder, "outer", "state")
       assert.strictEqual(yield* Storage.openStateDirectory(path.join(folder, "alias", "state")), outerState)
       assert.isFalse(yield* fileSystem.exists(path.join(folder, "state")))
+    }).pipe(Effect.scoped))
+
+  it.effect("finds a folder of this user's own without creating it, refusing one others may write in or another user's", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const path = yield* Path.Path
+      const folder = yield* systemPath(yield* fileSystem.makeTempDirectoryScoped())
+      const missing = path.join(folder, "missing")
+      assert.deepStrictEqual(yield* Storage.findOwnFolder(missing), Option.none())
+      assert.isFalse(yield* fileSystem.exists(missing))
+      const own = path.join(folder, "own")
+      yield* fileSystem.makeDirectory(own)
+      yield* fileSystem.chmod(own, 0o700)
+      assert.deepStrictEqual(yield* Storage.findOwnFolder(own), Option.some(own))
+      const owner = process.geteuid?.() ?? 0
+      assert.include((yield* Effect.flip(Storage.findOwnFolder(own, { owner: owner + 1 }))).reason, "another user")
+      yield* fileSystem.chmod(own, 0o770)
+      assert.include((yield* Effect.flip(Storage.findOwnFolder(own))).reason, "other users may write in it")
+      const file = path.join(folder, "file")
+      yield* fileSystem.writeFileString(file, "")
+      assert.include((yield* Effect.flip(Storage.findOwnFolder(file))).reason, "it is not a folder")
+      // Opened as the state directory, with others refused, it is refused before it is made private.
+      const refused = yield* Effect.flip(Storage.openStateDirectory(own, { refuseShared: true }))
+      assert.include(refused.reason, "other users may write in it")
+      assert.strictEqual((yield* fileSystem.stat(own)).mode & 0o777, 0o770)
     }).pipe(Effect.scoped))
 
   it.effect("refuses a path that goes up from a folder still missing, creating nothing, as one that would lead into another user's folder", () =>

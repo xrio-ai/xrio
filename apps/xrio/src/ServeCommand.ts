@@ -13,6 +13,7 @@ import { failToStart, writeListening } from "./Output.ts"
 import * as Server from "./Server.ts"
 import {
   engineOptionsFor,
+  nameTheBrowser,
   type Reads,
   readSettings,
   settingsFlags,
@@ -76,7 +77,7 @@ const run = Effect.fnUntraced(function*(input: ServeInput, reads: Reads) {
   }
   const settings = valuesOf(reads)
   if (Option.isNone(settings.browser)) {
-    return yield* refuseSetting("Name the browser to run: --browser, XRIO_BROWSER_PATH or browser in xrio.yaml")
+    return yield* refuseSetting(nameTheBrowser)
   }
   const base = yield* engineOptionsFor(settings, settings.browser.value)
   // The command's Engine runs jobs, at the Engine's default concurrency: `xrio fetch` leaves them to it.

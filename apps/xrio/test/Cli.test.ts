@@ -570,6 +570,18 @@ describe("xrio's settings", () => {
       // Named elsewhere, nothing is made from HOME, and it is not refused.
       const named = yield* xrio(["config", "show", "--location-database", "/srv/db.mmdb"], { env: unset, place })
       assert.strictEqual(named.code, 0, named.stderr)
+      // The browser directory's default is made only where it is needed, as to install a build.
+      const update = yield* xrio(["browser", "update", "--location-database", "/srv/db.mmdb"], {
+        env: { ...unset, XRIO_BROWSER_DIRECTORY: undefined },
+        place
+      })
+      assert.strictEqual(update.code, usageError)
+      assert.include(
+        update.stderr,
+        "The default browser directory cannot be made: HOME is not an absolute path, and XDG_CACHE_HOME is unset, "
+          + "empty or relative. Set HOME to an absolute path, or name the browser directory with --browser-directory, "
+          + "XRIO_BROWSER_DIRECTORY or browserDirectory in xrio.yaml"
+      )
       // The user's own file is always looked for, so a working directory's file does not stand in for it.
       const fileSystem = yield* FileSystem.FileSystem
       const folder = yield* fileSystem.makeTempDirectoryScoped()
@@ -1301,7 +1313,11 @@ describe("xrio's settings", () => {
     Effect.gen(function*() {
       const ran = yield* xrio(["fetch", "https://example.com/"], { env: { XRIO_BROWSER_PATH: undefined } })
       assert.strictEqual(ran.code, usageError)
-      assert.include(ran.stderr, "Name the browser to run: --browser, XRIO_BROWSER_PATH or browser in xrio.yaml")
+      assert.include(
+        ran.stderr,
+        "Name the browser to run: --browser, XRIO_BROWSER_PATH or browser in xrio.yaml; or install one for this release "
+          + "with xrio browser update"
+      )
     }))
 
   it.effect("reads the proxy from XRIO_PROXY, or from the variable the file names, and never shows it", () =>

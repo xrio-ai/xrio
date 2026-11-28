@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
-import { Duration, Effect, Result, Schema } from "effect"
+import { Duration, Effect, Option, Result, Schema } from "effect"
 import * as ReleaseList from "../src/ReleaseList.ts"
 import { type Answer, serveReleases } from "./ReleaseServer.ts"
 
@@ -27,6 +27,12 @@ const build = (version: string, security: boolean, platform = "linux-x64") => ({
   security,
   downloads: { [platform]: {} }
 })
+
+/** A release made for `version` that runs it alone, as where Sessions present Personas. */
+const alone = (version: string) => ({ madeFor: version, alone: true })
+
+/** A release made for 156.0.8078.80 that runs any build of its major version, as where Sessions present no Personas. */
+const of156 = { madeFor: "156.0.8078.80", alone: false }
 
 describe("ReleaseList", () => {
   it.each(
@@ -66,18 +72,232 @@ describe("ReleaseList", () => {
     }
   )
 
-  it("finds the security builds for a platform, and the newest of them newer than a build, by major version", () => {
-    const versions = ReleaseList.securityVersions({
+  it("chooses the build that replaces a browser by what this release runs, or else one that needs its release, and why", () => {
+    const found = { versions: ["156.0.8078.95", "156.0.8078.100", "157.0.8100.9"], installable: ["156.0.8078.100"] }
+    assert.deepStrictEqual(ReleaseList.nextBuild(found, "156.0.8078.80", of156), {
+      _tag: "Replaces",
+      version: "156.0.8078.100",
+      installable: true
+    })
+    // Where this release runs .95 alone of them, .95 replaces it, and the update cannot install it.
+    const replaces95: ReleaseList.Next = { _tag: "Replaces", version: "156.0.8078.95", installable: false }
+    assert.deepStrictEqual(ReleaseList.nextBuild(found, "156.0.8078.80", alone("156.0.8078.95")), replaces95)
+    // A browser of an earlier major version than this release runs is replaced by a build this release runs.
+    assert.deepStrictEqual(ReleaseList.nextBuild(found, "155.0.8000.90", alone("156.0.8078.95")), replaces95)
+    // A build this release does not run needs its release, and why is measured against what this release is made for.
+    assert.deepStrictEqual(ReleaseList.nextBuild({ ...found, versions: ["157.0.8100.9"] }, "156.0.8078.80", of156), {
+      _tag: "NeedsRelease",
+      version: "157.0.8100.9",
+      reason: "LaterMajor",
+      release: "newer",
+      madeFor: "156.0.8078.80"
+    })
+    assert.deepStrictEqual(
+      ReleaseList.nextBuild({ versions: ["156.0.8078.100"], installable: [] }, "155.0.8000.90", alone("156.0.8078.95")),
+      {
+        _tag: "NeedsRelease",
+        version: "156.0.8078.100",
+        reason: "OtherVersion",
+        release: "newer",
+        madeFor: "156.0.8078.95"
+      }
+    )
+    assert.deepStrictEqual(
+      ReleaseList.nextBuild({ versions: ["156.0.8078.95"], installable: [] }, "155.0.8000.90", alone("157.0.8100.9")),
+      {
+        _tag: "NeedsRelease",
+        version: "156.0.8078.95",
+        reason: "EarlierMajor",
+        release: "earlier",
+        madeFor: "157.0.8100.9"
+      }
+    )
+    // Of this release's major version, older than the version it runs alone: the release made for it is earlier.
+    assert.deepStrictEqual(
+      ReleaseList.nextBuild({ versions: ["156.0.8078.70"], installable: [] }, "156.0.8078.60", alone("156.0.8078.80")),
+      {
+        _tag: "NeedsRelease",
+        version: "156.0.8078.70",
+        reason: "OtherVersion",
+        release: "earlier",
+        madeFor: "156.0.8078.80"
+      }
+    )
+    // A release made for no version that can be told runs none.
+    assert.deepStrictEqual(ReleaseList.nextBuild(found, "156.0.8078.80", { madeFor: undefined, alone: true }), {
+      _tag: "NeedsRelease",
+      version: "157.0.8100.9",
+      reason: "Unknown"
+    })
+    // A browser this release does not run is replaced by the newest build it runs, of any version, an older one too.
+    assert.deepStrictEqual(ReleaseList.nextBuild(found, "157.0.8100.9", of156), {
+      _tag: "Replaces",
+      version: "156.0.8078.100",
+      installable: true
+    })
+    assert.deepStrictEqual(ReleaseList.nextBuild(found, "156.0.8078.100", alone("156.0.8078.95")), replaces95)
+    // With no build this release runs on the list, such a browser is told of none that replaces it.
+    assert.isUndefined(ReleaseList.nextBuild({ versions: ["157.0.8100.9"], installable: [] }, "157.0.8100.9", of156))
+  })
+
+  it("chooses the newest build this release runs where none is installed, or else the newest that needs its release", () => {
+    const found = { versions: ["156.0.8078.95", "156.0.8078.100", "157.0.8100.9"], installable: ["156.0.8078.100"] }
+    assert.deepStrictEqual(ReleaseList.nextBuild(found, undefined, of156), {
+      _tag: "Replaces",
+      version: "156.0.8078.100",
+      installable: true
+    })
+    assert.deepStrictEqual(ReleaseList.nextBuild(found, undefined, alone("156.0.8078.95")), {
+      _tag: "Replaces",
+      version: "156.0.8078.95",
+      installable: false
+    })
+    assert.deepStrictEqual(ReleaseList.nextBuild({ versions: ["157.0.8100.9"], installable: [] }, undefined, of156), {
+      _tag: "NeedsRelease",
+      version: "157.0.8100.9",
+      reason: "LaterMajor",
+      release: "newer",
+      madeFor: "156.0.8078.80"
+    })
+    assert.isUndefined(ReleaseList.nextBuild({ versions: [], installable: [] }, undefined, of156))
+    assert.strictEqual(ReleaseList.newestNewer(found, "156.0.8078.95"), "157.0.8100.9")
+    assert.isUndefined(ReleaseList.newestNewer(found, "157.0.8100.9"))
+  })
+
+  it("finds what a list of many builds and platforms within its bound names for each, in one pass", () => {
+    // 3,000 security builds, each with a record for ten platforms that no update can use, well within the list's
+    // 1 MiB bound: a scan of every build for each platform's every version read them some millions of times, and
+    // took seconds on the Engine's thread.
+    const platforms = Array.from({ length: 10 }, (_, index) => `platform-${index}`)
+    const builds = Array.from({ length: 3_000 }, (_, index) => ({
+      version: `156.0.${8_000 + Math.floor(index / 100)}.${index % 100}`,
+      security: true,
+      downloads: Object.fromEntries(platforms.map((platform) => [platform, {}]))
+    }))
+    const text = JSON.stringify({ builds })
+    assert.isBelow(text.length, 1024 * 1024)
+    const large = Schema.decodeUnknownSync(Schema.fromJsonString(ReleaseList.ReleaseList))(text)
+    // Counts each read of a build from the list, however the pass goes over it.
+    let reads = 0
+    const counted = new Proxy(large.builds, {
+      get: (target, key, receiver) => {
+        if (typeof key === "string" && /^\d+$/u.test(key)) reads++
+        return Reflect.get(target, key, receiver)
+      }
+    })
+    const all = ReleaseList.foundForEach({ builds: counted }, new URL("https://releases.test/list.json"))
+    assert.deepStrictEqual(Object.keys(all).toSorted(), platforms)
+    assert.lengthOf(all["platform-0"]?.versions ?? [], 3_000)
+    assert.deepStrictEqual(all["platform-9"]?.installable, [])
+    // One pass: each build read once.
+    assert.strictEqual(reads, builds.length)
+  })
+
+  it("names the builds a release runs by the version it runs alone, or by its major version", () => {
+    assert.strictEqual(ReleaseList.runsName(alone("156.0.8078.95")), "156.0.8078.95")
+    assert.strictEqual(ReleaseList.runsName(of156), "156")
+    assert.strictEqual(ReleaseList.runsName({ madeFor: "156.0.8078.95", alone: false }), "156")
+    assert.isUndefined(ReleaseList.runsName({ madeFor: undefined, alone: true }))
+  })
+
+  it("takes a build there already for the one chosen only where it is as new and this release runs it", () => {
+    assert.isTrue(ReleaseList.standsFor(alone("156.0.8078.95"), "156.0.8078.95", "156.0.8078.95"))
+    assert.isTrue(ReleaseList.standsFor(of156, "156.0.8078.100", "156.0.8078.95"))
+    assert.isFalse(ReleaseList.standsFor(of156, "156.0.8078.90", "156.0.8078.95"))
+    // As new, or newer, but one this release does not run: installed over.
+    assert.isFalse(ReleaseList.standsFor(alone("156.0.8078.95"), "156.0.8078.100", "156.0.8078.95"))
+    assert.isFalse(ReleaseList.standsFor(of156, "157.0.8100.9", "156.0.8078.95"))
+  })
+
+  it("finds a version's download for a platform among its records for each, as the update can use it, or why not", () => {
+    const listUrl = new URL("https://releases.test/browsers/list.json")
+    const download = { url: "b.tar.gz", sha256: "0".repeat(64), size: 1, executable: "chrome" }
+    const at = (version: string, url: string) => ({
+      version,
+      security: true,
+      downloads: { "linux-x64": { ...download, url } }
+    })
+    const twice = {
       builds: [
-        build("156.0.8078.95", true),
+        { version: "156.0.8078.95", security: true, downloads: { "darwin-arm64": download } },
+        { version: "156.0.8078.95", security: true, downloads: { "linux-x64": download } },
         build("156.0.8078.100", true),
-        build("156.0.8078.110", false),
-        build("156.0.8078.120", true, "darwin-arm64"),
-        build("157.0.8100.1", true),
-        build("157.0.8100.9", true),
-        build("156.0.8078.70", true)
+        {
+          version: "156.0.8078.110",
+          security: true,
+          downloads: { "linux-x64": { ...download, executable: "../chrome" } }
+        },
+        at("156.0.8078.120", "ftp://releases.test/b.tar.gz"),
+        at("156.0.8078.130", "http://127.0.0.1:8080/b.tar.gz"),
+        // A NUL, which ends no path the system reads.
+        {
+          version: "156.0.8078.140",
+          security: true,
+          downloads: { "linux-x64": { ...download, executable: "chrome\u0000" } }
+        },
+        // A path that names a folder, the archive's own.
+        { version: "156.0.8078.160", security: true, downloads: { "linux-x64": { ...download, executable: "./" } } },
+        { version: "156.0.8078.170", security: true, downloads: { "linux-x64": { ...download, executable: "bin/." } } }
       ]
-    }, "linux-x64")
+    }
+    assert.deepStrictEqual(
+      ReleaseList.downloadOf(twice, listUrl, "156.0.8078.95", "linux-x64"),
+      Result.succeed({ download, url: new URL("https://releases.test/browsers/b.tar.gz") })
+    )
+    const why = (version: string) => Result.getFailure(ReleaseList.downloadOf(twice, listUrl, version, "linux-x64"))
+    assert.deepStrictEqual(why("156.0.8078.150"), Option.some("the list gives no download of it for linux-x64"))
+    assert.include(Option.getOrElse(why("156.0.8078.140"), () => ""), "its executable is not a path inside its archive")
+    assert.include(Option.getOrElse(why("156.0.8078.160"), () => ""), "its executable is not a path inside its archive")
+    assert.include(Option.getOrElse(why("156.0.8078.170"), () => ""), "its executable is not a path inside its archive")
+    assert.include(Option.getOrElse(why("156.0.8078.100"), () => ""), "its download for linux-x64 cannot be read")
+    assert.include(Option.getOrElse(why("156.0.8078.120"), () => ""), "Expected an https URL")
+    // A list elsewhere may not name a download on this machine over plain http.
+    assert.include(
+      Option.getOrElse(why("156.0.8078.130"), () => ""),
+      "Expected no URL of another host to lead to plain http on this machine"
+    )
+    assert.deepStrictEqual(ReleaseList.foundIn(twice, listUrl, "linux-x64").installable, ["156.0.8078.95"])
+  })
+
+  it("judges a version listed twice for a platform by its first record, in the update and the warning alike", () => {
+    const listUrl = new URL("https://releases.test/browsers/list.json")
+    const download = { url: "b.tar.gz", sha256: "0".repeat(64), size: 1, executable: "chrome" }
+    // The first record of .95 for linux-x64 is one the update refuses; the second, one it would take.
+    const listed = {
+      builds: [
+        { version: "156.0.8078.95", security: true, downloads: { "linux-x64": { ...download, url: "ftp://a/b" } } },
+        { version: "156.0.8078.95", security: true, downloads: { "linux-x64": download } }
+      ]
+    }
+    assert.include(
+      Option.getOrElse(
+        Result.getFailure(ReleaseList.downloadOf(listed, listUrl, "156.0.8078.95", "linux-x64")),
+        () => ""
+      ),
+      "Expected an https URL"
+    )
+    assert.deepStrictEqual(ReleaseList.foundIn(listed, listUrl, "linux-x64"), {
+      versions: ["156.0.8078.95", "156.0.8078.95"],
+      installable: []
+    })
+  })
+
+  it("finds the security builds for a platform", () => {
+    const { versions } = ReleaseList.foundIn(
+      {
+        builds: [
+          build("156.0.8078.95", true),
+          build("156.0.8078.100", true),
+          build("156.0.8078.110", false),
+          build("156.0.8078.120", true, "darwin-arm64"),
+          build("157.0.8100.1", true),
+          build("157.0.8100.9", true),
+          build("156.0.8078.70", true)
+        ]
+      },
+      new URL("https://releases.test/list.json"),
+      "linux-x64"
+    )
     assert.deepStrictEqual(versions, [
       "156.0.8078.95",
       "156.0.8078.100",
@@ -85,14 +305,6 @@ describe("ReleaseList", () => {
       "157.0.8100.9",
       "156.0.8078.70"
     ])
-    assert.deepStrictEqual(ReleaseList.newerThan(versions, "156.0.8078.80"), {
-      sameMajor: "156.0.8078.100",
-      laterMajor: "157.0.8100.9"
-    })
-    assert.deepStrictEqual(ReleaseList.newerThan(versions, "157.0.8100.9"), {
-      sameMajor: undefined,
-      laterMajor: undefined
-    })
   })
 
   it.effect("reads a list, ignoring the fields it does not know and what a download holds", () =>
@@ -156,6 +368,49 @@ describe("ReleaseList", () => {
       // Past the wait to begin, when the answer's interval would have started.
       yield* Effect.sleep("700 millis")
       assert.strictEqual(server.timers(), 0)
+    }).pipe(Effect.scoped))
+
+  it.effect("follows a download's redirects, and refuses a URL of another host that leads to plain http here", () =>
+    Effect.gen(function*() {
+      // Another host of this machine, at the server's port, once it listens.
+      let elsewhere = ""
+      const { origin, received } = yield* serveReleases((path): Answer =>
+        path === "/latest"
+          ? [302, { location: "/v2/build.tar.gz" }, ""]
+          : path === "/v2/build.tar.gz"
+          ? [200, {}, "archive"]
+          : path === "/elsewhere"
+          ? [302, { location: `${elsewhere}/build.tar.gz` }, ""]
+          : [404, {}, ""]
+      )
+      elsewhere = origin.replace("127.0.0.1", "127.0.0.2")
+      const from = new URL(`${origin}/releases.json`)
+      const response = yield* ReleaseList.openDownload(new URL(`${origin}/latest`), from, "5 seconds")
+      assert.strictEqual(response.statusCode, 200)
+      assert.deepStrictEqual(received.map(({ line }) => line), [
+        "GET /latest HTTP/1.1",
+        "GET /v2/build.tar.gz HTTP/1.1"
+      ])
+      const error = yield* Effect.flip(ReleaseList.openDownload(new URL(`${origin}/elsewhere`), from, "5 seconds"))
+      assert.strictEqual(
+        error.reason,
+        "it redirected to a URL that cannot be used: Expected no URL of another host to lead to plain http on this "
+          + "machine"
+      )
+      // The list's own URL is held to the same rule: a list elsewhere may not name a download here over plain http.
+      const asked = received.length
+      const named = yield* Effect.flip(
+        ReleaseList.openDownload(
+          new URL(`${origin}/v2/build.tar.gz`),
+          new URL("https://releases.test/list.json"),
+          "5 seconds"
+        )
+      )
+      assert.strictEqual(
+        named.reason,
+        "its URL cannot be used: Expected no URL of another host to lead to plain http on this machine"
+      )
+      assert.lengthOf(received, asked)
     }).pipe(Effect.scoped))
 
   it.effect("refuses an answer other than 200, a long answer and one that is no list", () =>

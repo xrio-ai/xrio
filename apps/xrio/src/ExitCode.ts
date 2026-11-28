@@ -23,6 +23,18 @@ export const exitCodes: { readonly [Type in ErrorType]: number } = {
 /** The command line could not be read: the same code as an invalid request. */
 export const usageError = 2
 
+/**
+ * `xrio browser update` installed nothing, and the build `xrio` ran is kept:
+ * the Persona library could not be read, so what this release runs cannot
+ * be told; the release list could not be read; a newer build is one this
+ * release is not made for; the list names no build this release runs where
+ * it needs one, in place of a browser it is not made for, or where none is
+ * installed for it; or the build could not be downloaded, verified or
+ * installed. It is 1, the code of an internal failure too, as for any
+ * command that fails for a reason of its own rather than the request's.
+ */
+export const notUpdated = 1
+
 /** The Engine could not start: its settings, its state directory, the browser, the location database or the Proxy Source. */
 export const engineUnavailable = 3
 
