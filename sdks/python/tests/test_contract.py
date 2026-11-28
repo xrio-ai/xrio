@@ -41,6 +41,7 @@ from pydantic import TypeAdapter, ValidationError
 
 from xrio import BatchEvent, ErrorReport, ErrorType, error_from
 from xrio._client import _MAX_PAGE_MS, FAILED_EVENT, LAST_EVENT_ID, _fetch, _fetch_urls, _submit_batch
+from xrio._key_file import KEY_FORM
 from xrio._models import (
     BatchEventResponse,
     BatchPartResponse,
@@ -664,6 +665,13 @@ def test_each_error_is_read_as_the_engine_answers_it(document: Schema) -> None:
                         del expected["fields"]["meta"]
                     assert differences(expected, engine_shape(widened, document), sending=False) == [], error_type
     assert answered <= error_types
+
+
+def test_a_key_is_held_to_the_form_the_engine_names(document: Schema) -> None:
+    # The document names the key's form in its bearer scheme, as the contract writes it: the client's copy of the
+    # form, which its refusals name and its pattern holds, is that text.
+    bearer = document["components"]["securitySchemes"]["bearer"]
+    assert bearer["description"].endswith(f", which is {KEY_FORM}")
 
 
 def test_the_client_waits_for_a_fetch_as_long_as_the_engine_may_take(document: Schema) -> None:

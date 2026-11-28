@@ -17,8 +17,16 @@ from xrio import (
     RetryRules,
     SucceededPage,
 )
+from xrio._key_file import FILE_NAME
 
 pytestmark = pytest.mark.anyio
+
+
+async def test_a_key_the_engine_issues_is_one_the_client_sends(engine: Engine) -> None:
+    # As the same case for Xrio: the key file's text, as the Engine wrote it, given to the client, which sends it.
+    issued = (engine.state_directory / FILE_NAME).read_text().strip()
+    async with AsyncXrio(engine.url, api_key=issued) as client:
+        assert (await client.health()).data.status == "ok"
 
 
 async def test_answers_its_health_with_the_key_in_the_key_file(engine: Engine) -> None:

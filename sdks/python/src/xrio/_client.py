@@ -8,7 +8,6 @@ clients cannot differ in what they send or read.
 
 import ipaddress
 import os
-import re
 from collections.abc import AsyncGenerator, Generator, Iterator
 from dataclasses import dataclass
 from importlib.metadata import version
@@ -21,7 +20,7 @@ from pydantic import BaseModel, TypeAdapter, ValidationError
 from typing_extensions import Self, Unpack
 
 from xrio._errors import EngineConnectionError, KeyFileError, UnexpectedResponseError, XrioError, error_from
-from xrio._key_file import default_state_directory, read_key
+from xrio._key_file import KEY_FORM, default_state_directory, is_engine_key, read_key
 from xrio._models import (
     BatchEventResponse,
     BatchPage,
@@ -65,8 +64,6 @@ FAILED_EVENT = "failed"
 
 _USER_AGENT = f"xrio-python/{version('xrio')}"
 
-_HEADER_VALUE = re.compile(r"[\x21-\x7e]+")
-"""What a key may hold: the visible ASCII characters, all an HTTP header carries without changing them."""
 
 _fetch_request = TypeAdapter(FetchRequest)
 _fetch_urls_request = TypeAdapter(FetchUrlsRequest)
@@ -131,7 +128,7 @@ def _text(name: str, value: str) -> str:
 
     The text is the string's own, read by ``str``'s own method, so that a subclass's ``__str__`` or ``encode``, which
     the HTTP client or ``quote`` would call, sends nothing else. It is for the strings the client puts in a request's
-    path and query; what goes in a body is checked by the request's models.
+    path and query, and the key in its header; what goes in a body is checked by the request's models.
     """
     if not isinstance(value, str):
         message = f"{name} takes a string, not {type(value).__name__}"
@@ -225,11 +222,17 @@ class _Engine:
                 "give its api_key. The key file holds the key of this machine's own Engine alone"
             )
             raise KeyFileError(message)
-        key = api_key if api_key is not None else read_key(state_directory or default_state_directory())
-        if _HEADER_VALUE.fullmatch(key) is None:
-            # Refused here, so that the HTTP client never meets it: its refusal of a header would quote the key.
-            message = "The API key is empty, or holds a character an HTTP header cannot carry as it is, such as a space"
-            raise ValueError(message)
+        if api_key is None:
+            # The key file's key, which read_key holds to the one form.
+            key = read_key(state_directory or default_state_directory())
+        else:
+            # The key's own text, read once, is the one checked and the one sent, whatever its class writes.
+            key = _text("api_key", api_key)
+            if not is_engine_key(key):
+                # Refused here, before anything is sent, as the Engine refuses it: every key an Engine takes has the
+                # one form, and the HTTP client, whose refusal of a header would quote the key, never meets another.
+                message = f"The API key is not in the form of an Engine's key, which is {KEY_FORM}"
+                raise ValueError(message)
         # Sent with each request, and kept nowhere else, so that no repr or log of the client shows it.
         self.headers = {"authorization": f"Bearer {key}", "user-agent": _USER_AGENT, "accept": "application/json"}
         self.trusts_environment = not (on_this_machine or _names_localhost(self.base_url))
@@ -450,7 +453,8 @@ class Xrio:
         Raises:
             KeyFileError: No key was given, and the key file could not be read, or
                 the Engine's URL names no loopback address, as the key file holds only this machine's Engine's key.
-            ValueError: The key is empty, or holds a character an HTTP header cannot carry as it is.
+            ValueError: The key is not in the one form of an Engine's key, 32 bytes in base64url without padding.
+            TypeError: ``api_key`` is not a string.
         """
         self._engine = _Engine(base_url, api_key, state_directory)
         self._http = http_client or httpx.Client(timeout=DEFAULT_TIMEOUT, trust_env=self._engine.trusts_environment)
@@ -697,7 +701,8 @@ class AsyncXrio:
         Raises:
             KeyFileError: No key was given, and the key file could not be read, or
                 the Engine's URL names no loopback address, as the key file holds only this machine's Engine's key.
-            ValueError: The key is empty, or holds a character an HTTP header cannot carry as it is.
+            ValueError: The key is not in the one form of an Engine's key, 32 bytes in base64url without padding.
+            TypeError: ``api_key`` is not a string.
         """
         self._engine = _Engine(base_url, api_key, state_directory)
         self._http = http_client or httpx.AsyncClient(

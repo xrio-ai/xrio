@@ -1,5 +1,9 @@
 # SPDX-License-Identifier: MIT
-"""The Engine's key file: where it is, and the key it holds, read as the Engine reads it."""
+"""The Engine's key file: where it is, and the key it holds, read as the Engine reads it.
+
+It also holds the one form of every key a client sends, the key file's and one given alike, as the contract
+defines it, and its words for a refusal of a key outside it.
+"""
 
 import errno
 import os
@@ -13,8 +17,24 @@ from xrio._errors import KeyFileError
 FILE_NAME = "engine.key"
 """The key file's name in the Engine's state directory."""
 
-_KEY = re.compile(r"[A-Za-z0-9_-]{43}")
-"""A key as the key file holds it: 32 random bytes, in base64url without padding."""
+KEY_FORM = (
+    "32 bytes in base64url without padding: 43 characters, each a letter, a digit, - or _, the last one of "
+    "A E I M Q U Y c g k o s w 0 4 8"
+)
+"""The form of an Engine's key in words, as the contract writes it, for a refusal of a key outside it."""
+
+_KEY = re.compile(r"[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]")
+"""The one form of every key an Engine takes, as the contract defines it: 32 bytes in base64url without padding.
+
+43 characters carry 258 bits, so an encoder writes the last character's two low bits as 0: it is one of the 16 this
+takes. The key file's key and a key given alike are held to it.
+"""
+
+
+def is_engine_key(text: str) -> bool:
+    """Whether ``text`` is in the form of an Engine's key, as the Engine takes one."""
+    return _KEY.fullmatch(text) is not None
+
 
 _AROUND = re.compile(
     r"^[\t\n\v\f\r \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]+"
@@ -150,8 +170,8 @@ def read_key(state_directory: str | os.PathLike[str]) -> str:
     with os.fdopen(descriptor, "rb") as file:
         content = file.read(_MAX_BYTES + 1)
     key = _AROUND.sub("", content.decode("utf-8", errors="replace")) if len(content) <= _MAX_BYTES else ""
-    if _KEY.fullmatch(key) is None:
-        message = f"No key was given, and the Engine's key file {path} holds no key"
+    if not is_engine_key(key):
+        message = f"No key was given, and the Engine's key file {path} holds no key, which is {KEY_FORM}"
         raise KeyFileError(message)
     return key
 

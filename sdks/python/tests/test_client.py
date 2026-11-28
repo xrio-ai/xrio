@@ -32,6 +32,7 @@ from xrio import (
     Xrio,
     error_from,
 )
+from xrio._key_file import FILE_NAME
 
 # A port on this machine where nothing listens.
 NOWHERE = "http://127.0.0.1:2/"
@@ -79,6 +80,15 @@ def test_reaches_an_engine_on_this_machine_directly_whatever_proxy_the_environme
 def test_takes_a_key_given_without_reading_a_key_file(engine: Engine, tmp_path: Path) -> None:
     # tmp_path holds no key file: the key given is the one sent.
     with Xrio(engine.url, api_key=engine.key, state_directory=tmp_path) as client:
+        assert client.health().data.status == "ok"
+
+
+def test_a_key_the_engine_issues_is_one_the_client_sends(engine: Engine) -> None:
+    # The Engine made its key file's key itself, with the contract's own maker. The fixture reads it with read_key,
+    # which holds it to the one form, so this reads it as the file holds it and gives it to the client: it sends it,
+    # and the Engine takes it.
+    issued = (engine.state_directory / FILE_NAME).read_text().strip()
+    with Xrio(engine.url, api_key=issued) as client:
         assert client.health().data.status == "ok"
 
 

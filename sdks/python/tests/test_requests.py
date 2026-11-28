@@ -23,11 +23,23 @@ KEY = "A" * 43
 
 
 @pytest.mark.parametrize("client", [Xrio, AsyncXrio])
-@pytest.mark.parametrize("key", [f"{KEY}\n", f" {KEY}", f"{KEY}é"])
-def test_refuses_a_key_no_header_can_carry_without_quoting_it(client: type[Xrio | AsyncXrio], key: str) -> None:
-    with pytest.raises(ValueError, match="cannot carry") as raised:
+def test_refuses_a_key_that_is_not_a_string(client: type[Xrio | AsyncXrio]) -> None:
+    # Bytes or a number would be written as other text: refused before anything is sent.
+    for key in [KEY.encode(), 1]:
+        with pytest.raises(TypeError, match=f"api_key takes a string, not {type(key).__name__}"):
+            client(NOWHERE, api_key=key)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("client", [Xrio, AsyncXrio])
+@pytest.mark.parametrize("key", [f"{KEY}\n", f" {KEY}", f"{KEY}é", "", f"{KEY[:42]}B", KEY[:42], f"{KEY}A"])
+def test_refuses_a_key_not_in_the_one_form_without_quoting_it(client: type[Xrio | AsyncXrio], key: str) -> None:
+    # Every key an Engine takes has the one form: another is refused before anything is sent, naming the form.
+    with pytest.raises(
+        ValueError, match="not in the form of an Engine's key, which is 32 bytes in base64url"
+    ) as raised:
         client(NOWHERE, api_key=key)
     assert KEY not in str(raised.value)
+    assert not key.strip() or key.strip() not in str(raised.value)
     assert raised.value.__cause__ is None
 
 

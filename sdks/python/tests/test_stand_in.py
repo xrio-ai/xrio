@@ -12,7 +12,7 @@ import json
 import weakref
 from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import closing
-from enum import IntEnum
+from enum import Enum, IntEnum
 from typing import Any
 
 import httpx
@@ -575,3 +575,31 @@ async def test_an_error_keeps_the_request_id_its_answer_carried() -> None:
         assert isinstance(ended, InternalError)
         assert ended.request_id == "req-7"
     assert (raised.value.request_id, async_raised.value.request_id) == ("req-7", "req-7")
+
+
+class _Key(str, Enum):
+    """A key as a member of an enum of keys, whose own __str__ writes its name."""
+
+    ENGINE = KEY
+
+
+async def test_a_key_given_as_a_subclass_of_str_is_sent_as_its_own_text() -> None:
+    # The key checked is the key sent: its own text, not what its class's __str__ or __format__ writes, which for an
+    # enum's member is its name from Python 3.12 on.
+    sent: list[str] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        sent.append(request.headers["authorization"])
+        return httpx.Response(200, json={"data": {"status": "ok"}, "meta": {"requestId": "r"}})
+
+    with (
+        httpx.Client(transport=httpx.MockTransport(answer)) as http,
+        Xrio(ENGINE, api_key=_Key.ENGINE, http_client=http) as client,
+    ):
+        client.health()
+    async with (
+        httpx.AsyncClient(transport=httpx.MockTransport(answer)) as async_http,
+        AsyncXrio(ENGINE, api_key=_Key.ENGINE, http_client=async_http) as async_client,
+    ):
+        await async_client.health()
+    assert sent == [f"Bearer {KEY}"] * 2

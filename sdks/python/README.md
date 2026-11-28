@@ -10,6 +10,6 @@ with Xrio("http://127.0.0.1:41231") as xrio:
     print(page.data.markdown)
 ```
 
-`AsyncXrio` has the same methods, awaited, and its `batch_events` and `batch_pages` are read with `async for`. An Engine on another machine needs its `api_key`. Without one, for a `base_url` whose host is a loopback address, such as `127.0.0.1`, not a name, a client reads the key of the Engine on this machine from its key file, `engine.key` in its state directory.
+`AsyncXrio` has the same methods, awaited, and its `batch_events` and `batch_pages` are read with `async for`. An Engine on another machine needs its `api_key`. Without one, for a `base_url` whose host is a loopback address, such as `127.0.0.1`, not a name, a client reads the key of the Engine on this machine from its key file, `engine.key` in its state directory. Either key is held to the one form of an Engine's key, 32 bytes in base64url without padding, before anything is sent.
 
 Licensed under the [MIT License](LICENSE).
