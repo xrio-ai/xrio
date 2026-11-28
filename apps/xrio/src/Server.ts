@@ -296,7 +296,9 @@ const servedInSpan = <E, R>(
  * Refuses every request without the Engine's key, before its route is looked
  * up, so that a client without it learns nothing, not even which paths exist.
  * The key is compared in constant time, and never written anywhere: not in a
- * response, a log line or a span.
+ * response, a log line or a span. A request with the key whose target the
+ * router would misread, or answer with no body, is refused here, and one the
+ * router finds no route for is answered `not_found` (`answerRouteNotFound`).
  */
 const authenticate = (key: Redacted.Redacted) => {
   const givesKey = keyCheck(key)
@@ -323,7 +325,7 @@ const authenticate = (key: Redacted.Redacted) => {
           if (path.includes(";")) {
             return yield* answerWith(new NotFound({ message: `The Engine serves no ${request.method} ${path}` }))
           }
-          return yield* answerDefects(app)
+          return yield* answerDefects(answerRouteNotFound(app, request))
         }
         return yield* answerWith(
           new Unauthorized({ message: unauthorizedMessage(bearerKey(request.headers["authorization"])) }),
@@ -341,11 +343,30 @@ const authenticate = (key: Redacted.Redacted) => {
  */
 const effectsServerSpanOff = Layer.succeed(HttpMiddleware.TracerDisabledWhen)(() => true)
 
-/** A request with the key for anything the Engine does not serve: `not_found`, in the contract's shape. */
-const notServed = Effect.flatMap(
-  HttpServerRequest.HttpServerRequest,
-  (request) => answerWith(new NotFound({ message: `The Engine serves no ${request.method} ${request.url}` }))
-)
+/** The answer to `request`, with the key, for anything the Engine does not serve: `not_found`, in the contract's shape. */
+const notServed = (request: HttpServerRequest.HttpServerRequest) =>
+  answerWith(new NotFound({ message: `The Engine serves no ${request.method} ${request.url}` }))
+
+/**
+ * `app`, the router's, serving `request`, with the router's `RouteNotFound`
+ * answered `notServed`, whatever the request's method, every method Node's
+ * server takes among them. The router looks a `HEAD` up as the `GET` of its
+ * path when no route of its own matches it, so that a `HEAD` of a path the
+ * Engine serves to a `GET` is answered as that `GET` would be, its status,
+ * an error's included, and its headers, with no body, which Effect writes
+ * for no `HEAD`, a stream's left unread; and a `HEAD` of any other path is
+ * `not_found`. A route of every method for every path, in place of this,
+ * would match a `HEAD` first, and so answer every one `not_found`.
+ */
+const answerRouteNotFound = <E, R>(
+  app: Effect.Effect<HttpServerResponse.HttpServerResponse, E, R>,
+  request: HttpServerRequest.HttpServerRequest
+) =>
+  Effect.catchIf(
+    app,
+    (error) => HttpServerError.isHttpServerError(error) && error.reason._tag === "RouteNotFound",
+    () => notServed(request)
+  )
 
 /**
  * How the router reads paths: in their case and with no slash ignored, so
@@ -372,21 +393,22 @@ export const serveOptions = { disableLogger: true, routerConfig } as const
 /**
  * What the Engine serves, every request needing its key: the REST API
  * (`RestApi`), its health and its OpenAPI document among its operations,
- * which answer once the Engine has started; `not_found` for any other path,
- * read as `routerConfig` says, one holding a `;` included; and
- * `invalid_request` for a path that does not decode, or a request the REST
- * API cannot decode. Served with `routerConfig`, and run with the Engine's
- * Fetcher and Batcher.
+ * which answer once the Engine has started, and a `HEAD` of each that takes
+ * a `GET` as that `GET`, with no body (`answerRouteNotFound`); `not_found`
+ * for any other path or method, a path read as `routerConfig` says, one
+ * holding a `;` included (`authenticate`); and `invalid_request` for a path
+ * that does not decode, or a request the REST API cannot decode. Served with
+ * `routerConfig`, and run with the Engine's Fetcher and Batcher.
  */
 export const routes = (
   key: Redacted.Redacted
 ): Layer.Layer<never, never, HttpRouter.HttpRouter | Fetcher.Fetcher | Batcher.Batcher> =>
   Layer.mergeAll(
     // Every route records itself for its span and log line (`recordRoute`), a route added here among them.
-    Layer.mergeAll(
-      HttpApiBuilder.layer(RestApi).pipe(Layer.provide([RestHandlers.layer, NodeHttpServer.layerHttpServices])),
-      HttpRouter.add("*", "/*", notServed)
-    ).pipe(Layer.provide(recordRoute)),
+    HttpApiBuilder.layer(RestApi).pipe(
+      Layer.provide([RestHandlers.layer, NodeHttpServer.layerHttpServices]),
+      Layer.provide(recordRoute)
+    ),
     authenticate(key),
     effectsServerSpanOff
   )

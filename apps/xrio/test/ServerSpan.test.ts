@@ -314,6 +314,39 @@ describe("The Engine's server span", () => {
       assert.strictEqual(joined?.parentSpanId, withKey.span)
     }).pipe(Effect.scoped, isolated))
 
+  it.effect("records a HEAD under its GET's route, and a request no route serves with no route", () =>
+    Effect.gen(function*() {
+      const { collector, telemetry } = yield* collected
+      yield* withHandler(async (handler) => {
+        for (const sent of [{ path: "/v1/health", method: "HEAD" }, { path: "/v1/search", method: "POST" }]) {
+          const response = await handler(requestOf(sent))
+          await response.text()
+        }
+      }, telemetry)
+      const { logs, spans } = exported(collector.received)
+      const byMethod = (method: string) =>
+        spans.find((span) => valueOf(span.attributes, "http.request.method") === method)
+      const head = byMethod("HEAD")
+      const unserved = byMethod("POST")
+      assert.isDefined(head, "the HEAD's span")
+      assert.isDefined(unserved, "the POST's span")
+      assert.strictEqual(valueOf(head?.attributes ?? [], "http.route"), "/v1/health")
+      assert.strictEqual(valueOf(head?.attributes ?? [], "http.response.status_code"), "200")
+      assert.isUndefined(valueOf(unserved?.attributes ?? [], "http.route"))
+      assert.isUndefined(valueOf(unserved?.attributes ?? [], "url.path"))
+      assert.strictEqual(valueOf(unserved?.attributes ?? [], "http.response.status_code"), "404")
+      // Each answer's log line holds its method and status, and the route only where one was found.
+      const lineOf = (span: typeof head) => logs.find((log) => log.spanId === span?.spanId)?.attributes ?? []
+      assert.deepStrictEqual(
+        ["http.method", "http.route", "http.status"].map((name) => valueOf(lineOf(head), name)),
+        ["HEAD", "/v1/health", "200"]
+      )
+      assert.deepStrictEqual(
+        ["http.method", "http.route", "http.status"].map((name) => valueOf(lineOf(unserved), name)),
+        ["POST", undefined, "404"]
+      )
+    }).pipe(Effect.provide(idleEngine), Effect.scoped, isolated))
+
   it.effect("writes each answer's log line with its route and no URL, with no collector", () =>
     Effect.gen(function*() {
       const lines: Array<string> = []

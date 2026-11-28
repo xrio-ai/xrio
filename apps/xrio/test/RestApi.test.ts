@@ -535,8 +535,9 @@ layer(idleEngine)("The REST API", (it) => {
       const documented = Object.entries(OpenApi.fromApi(RestApi).paths).flatMap(([path, item]) =>
         Object.keys(item).map((method) => `${method.toUpperCase()} ${path.replaceAll(/\{(\w+)\}/g, ":$1")}`)
       )
-      // Beside the operations, the document itself among them: the answer for every path the Engine does not serve.
-      assert.sameMembers(added, [...documented, "* /*"])
+      // The operations alone, the document itself among them: a request no route serves is answered `not_found`
+      // by the key's check around the router, so that a HEAD of a GET's path finds that GET (`Server.routes`).
+      assert.sameMembers(added, documented)
       assert.include(documented, `GET ${openApiPath}`)
     }).pipe(Effect.scoped))
 

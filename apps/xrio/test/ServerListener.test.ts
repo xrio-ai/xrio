@@ -130,6 +130,39 @@ layer(
       )
     }).pipe(Effect.scoped))
 
+  it.effect("answers a HEAD of a stream's route as its GET, with no body, and ends its answer without the stream", () =>
+    Effect.gen(function*() {
+      const port = yield* listenerPort
+      // A Batch this Engine never runs, so that its events' GET would stream until it is cancelled.
+      const submitted = yield* sendOver({ path: "/v1/batch", body: { urls: ["https://example.com/"] } })
+      const batch = Schema.decodeUnknownSync(BatchResponse)(jsonOf(submitted)).data.id
+      // With `Connection: close`, the connection ends once the answer has: the HEAD's at once, a GET's never.
+      const read = yield* exchange(
+        yield* connection(loopback, port),
+        `HEAD /v1/jobs/${batch}/events HTTP/1.1\r\n${host}${withKey}Connection: close\r\n\r\n`,
+        (_, ended) => ended
+      ).pipe(Effect.timeout("10 seconds"))
+      const text = read.toString("latin1")
+      const end = text.indexOf("\r\n\r\n")
+      assert.match(text, /^HTTP\/1\.1 200 OK\r\n/)
+      assert.match(text.slice(0, end), /^content-type: text\/event-stream/im)
+      assert.notMatch(text.slice(0, end), /^transfer-encoding:/im)
+      // Nothing after the head: no event of the stream, and no chunk of a body.
+      assert.strictEqual(text.slice(end + 4), "")
+    }).pipe(Effect.scoped))
+
+  it.effect("answers TRACE, PROPFIND and PURGE, which no route names, with not_found with the key, and unauthorized without", () =>
+    Effect.gen(function*() {
+      const port = yield* listenerPort
+      for (const method of ["TRACE", "PROPFIND", "PURGE"]) {
+        const found = yield* answerTo(loopback, port, `${method} /v1/health HTTP/1.1\r\n${host}${withKey}\r\n`)
+        assert.strictEqual(found.statusLine, "HTTP/1.1 404 Not Found", method)
+        assert.strictEqual(errorType(found.body), "not_found", method)
+        const refused = yield* answerTo(loopback, port, `${method} /v1/health HTTP/1.1\r\n${host}\r\n`)
+        assert.strictEqual(refused.statusLine, "HTTP/1.1 401 Unauthorized", method)
+      }
+    }).pipe(Effect.scoped))
+
   it.effect("reads a Batch's pages through the listener from the first part to the last, each page once, in order", () =>
     Effect.gen(function*() {
       const urls = Array.from({ length: 2 * maxFetchUrls + 3 }, (_, index) => `https://site${index}.example/`)

@@ -24,6 +24,15 @@ const decodeError = Schema.decodeUnknownSync(ErrorBody)
 /** Decodes a health answer refusing any field `HealthResponse` does not declare, so that a test reads what was written. */
 const decodeHealth = Schema.decodeUnknownSync(HealthResponse, { onExcessProperty: "error" })
 
+/** Asserts that `head` has no body, and `got`'s `Content-Type` and `Content-Length`, which `got` has. */
+const answeredAsGet = (head: Rest.Answered, got: Rest.Answered, where: string) => {
+  assert.strictEqual(head.text, "", where)
+  for (const name of ["content-type", "content-length"]) {
+    assert.isNotNull(got.headers.get(name), `${where} ${name}`)
+    assert.strictEqual(head.headers.get(name), got.headers.get(name), `${where} ${name}`)
+  }
+}
+
 layer(idleEngine)("Server.routes", (it) => {
   it.effect("answers its health to a request with the key", () =>
     Effect.gen(function*() {
@@ -79,6 +88,10 @@ layer(idleEngine)("Server.routes", (it) => {
           ["/v1/search", "POST"],
           ["/", "GET"],
           ["/v1/health", "POST"],
+          ["/v1/health", "PUT"],
+          ["/v1/health", "PATCH"],
+          ["/v1/health", "DELETE"],
+          ["/v1/health", "OPTIONS"],
           ["/v1//health", "GET"],
           ["/v1/health/", "GET"],
           ["/V1/health", "GET"],
@@ -94,6 +107,37 @@ layer(idleEngine)("Server.routes", (it) => {
         assert.strictEqual(refused.status, 401, `${method} ${path}`)
       }
     }))
+
+  it.effect("answers a HEAD of a path it serves to a GET as that GET, with no body, and of any other with not_found", () =>
+    Effect.gen(function*() {
+      for (const path of ["/v1/health", "/openapi.json"]) {
+        const got = yield* Rest.send({ path })
+        const head = yield* Rest.send({ path, method: "HEAD" })
+        assert.strictEqual(head.status, 200, path)
+        answeredAsGet(head, got, path)
+        // A HEAD needs the key, as its GET does.
+        const refused = yield* Rest.send({ path, method: "HEAD", authorization: null })
+        assert.strictEqual(refused.status, 401, path)
+        assert.strictEqual(refused.headers.get("www-authenticate"), "Bearer", path)
+      }
+      // The contract's not_found, by its Content-Type and Content-Length, which Effect's own bare 404 has not;
+      // its message names the HEAD, so its length is not its GET's.
+      for (const path of ["/v1/search", "/v1/health/", "/"]) {
+        const found = yield* Rest.send({ path, method: "HEAD" })
+        assert.strictEqual(found.status, 404, path)
+        assert.strictEqual(found.text, "", path)
+        assert.strictEqual(found.headers.get("content-type"), "application/json", path)
+        assert.isAbove(Number(found.headers.get("content-length")), 0, path)
+      }
+      // A HEAD gets what its GET gets, an error's status included: a query the job's route does not take.
+      const job = "/v1/jobs/019546f4-1e00-7000-8000-000000000000/pages?typo=1"
+      const gotJob = yield* Rest.send({ path: job })
+      const headJob = yield* Rest.send({ path: job, method: "HEAD" })
+      assert.strictEqual(gotJob.status, 400)
+      assert.strictEqual(headJob.status, 400)
+      answeredAsGet(headJob, gotJob, job)
+    }))
+
   it.effect("answers a request with the key whose path does not decode with invalid_request, and one without it with unauthorized", () =>
     Effect.gen(function*() {
       for (const path of ["/unknown%FF", "/v1/health%", "/%E0%A4%A"]) {
