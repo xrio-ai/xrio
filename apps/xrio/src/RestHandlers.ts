@@ -181,16 +181,19 @@ export interface Sending {
    */
   readonly atOnce: number
   /**
-   * How long a send may make no progress before it is ended and its
-   * connection closed: between this and twice this, as it is looked at once
-   * in each such time (`watchStall`). Progress is a slice of the answer, 64
-   * KiB at most, taken by the system into its socket's buffer, which the
-   * system takes more into only once a third or so of it is free: a client
-   * must take a slice, or that third, whichever is more, within the time to
-   * be seen to read. On loopback the buffer is a few megabytes, so 30 seconds
-   * leaves room for a client of about 100 KB/s; over a network it is smaller,
-   * down to the slice, 64 KiB in 30 seconds, about 2 KB/s. At least a second,
-   * 1,000, and at most 2,147,483,647, the most Node's timers hold.
+   * How long a send may make no progress before it is ended and its connection
+   * closed, as `watchStall` says. The watch looks once in each such time at
+   * the socket's completed writes, the bytes Node has written less those it
+   * still holds, and ends the send when bytes for it were held at both of two
+   * looks and no write of it was completed between: so between this and twice
+   * this after it stops. Those bytes include HTTP's own, a response's head and
+   * a stream's chunk lines. The handlers give Node an answer's or an event's
+   * bytes in slices of at most 64 KiB. Once the socket's buffer is full, Linux
+   * completes a write only when about a third of the buffer is free, or when
+   * the rest of the write fits, whichever needs more, so a send goes on as
+   * long as one of its writes completes between each two looks, however the
+   * client spreads what it frees. At least a second, 1,000, and at most
+   * 2,147,483,647, the most Node's timers hold.
    */
   readonly stallMs: number
 }
@@ -230,8 +233,10 @@ export const sendingRefused = (sending: Sending) =>
   })[0]
 
 /**
- * Four reads sent at once, of up to 128 MiB each, beside the one in
- * progress; and a send ended after 30 to 60 seconds without progress.
+ * At most four reads at once, the read in progress among them, each at most a
+ * part's bound, 128 MiB, but for a read, a part's or a follower's, that holds
+ * alone a page kept before the bounds, which can be larger; and a send ended
+ * after 30 to 60 seconds without progress.
  */
 export const defaultSending: Sending = { atOnce: 4, stallMs: 30_000 }
 
@@ -304,9 +309,14 @@ export const eventChunks = <E, R, R2>(
  * which Node's own timeout counts as activity, so that no byte a client sends
  * keeps a stalled send alive, and it leaves the socket's timeout as Node sets
  * it, whose idle timeout closes a connection a client keeps once its answer
- * is written. A write is taken whole or not at all as Node counts it, so an
- * answer is written in slices (`sliceBytes`), of which a client must take one
- * within the time to be seen to read.
+ * is written. What it counts is the socket's completed writes, each taken
+ * whole or not at all, HTTP's own bytes among them: an answer or an event is
+ * given to Node in slices of `sliceBytes` at most, and any write taken whole
+ * between two looks counts, a keep-alive comment however small among them.
+ * Once the socket's buffer is full, Linux completes a write only when about a
+ * third of the buffer is free (its socket is writable again only then), or
+ * when the rest of the write fits, whichever needs more, so a slow client's
+ * progress shows only once it has freed that much.
  */
 export const watchStall = (
   socket: { readonly bytesWritten: number; readonly writableLength: number; readonly destroy: () => void },
@@ -497,20 +507,23 @@ const batchResponse = (requestId: string) => (data: BatchResponse["data"]): Batc
  * while it waits for the Batch's next event. A place is apart from the turn to
  * read, which a read gives back once read, so that a slow client's send holds a
  * place and never the turn: another client's read waits only while every place
- * is held. A send that makes no progress for `sending.stallMs` is ended and its
- * connection closed, so that a client that stops reading gives its place back;
- * a follower then asks again with its last event's id. A send counts as stalled
- * only while the Engine holds bytes for it, so a follower waiting for a slow
- * page never is (`watchStall`).
+ * is held. A send for which the Engine held bytes at both of two looks
+ * `sending.stallMs` apart, and of which the system took nothing between, is
+ * ended and its connection closed (`watchStall`), so that a client that stops
+ * reading gives its place back; a follower then asks again with its last
+ * event's id. So a follower waiting for a slow page, whose client takes what it
+ * is sent, holds no bytes and is not ended for the wait.
  *
- * So, whatever the number of clients, the Engine holds for Batches' results one
- * read in progress and `sending.atOnce` reads at most on their way. Each is of
- * a part's bound at most in stored requests and results, but for a page kept
- * before the bounds, alone: what it holds is that read decoded, encoded, and on
- * its way to the system, several times its bytes, 2.8 to 5.0 times one read in
- * progress in the cases measured. With sixteen slow clients against four
- * places, its resident memory rose about as much as with eight, where without
- * the bound it rose with each.
+ * So, whatever the number of clients, the Engine holds for Batches' results
+ * `sending.atOnce` reads at most. Each takes its place before its turn to read,
+ * so the places are shared by reads waiting for the turn, the read in progress
+ * if there is one, and reads being sent. Each is of a part's bound at most in
+ * stored requests and results, but for a page kept before the bounds, alone:
+ * what it holds is that read decoded, encoded, and on its way to the system,
+ * several times its bytes. In the cases measured, one read of a part raised the
+ * Engine's resident memory by 2.8 to 5.0 times its answer's bytes. With sixteen
+ * slow clients against four places, its resident memory rose about as much as
+ * with eight, where without the bound it rose with each.
  */
 const batchGroup = (sending: Sending) =>
   HttpApiBuilder.group(RestApi, "batch", (handlers) =>
