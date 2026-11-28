@@ -1,19 +1,22 @@
 # SPDX-License-Identifier: MIT
 """``AsyncXrio``, the client that awaits each answer, against a real Engine."""
 
+import re
 from contextlib import aclosing
 
 import httpx
 import pytest
-from conftest import Engine, Site
+from conftest import PINNED_SITE, Engine, Site
 
 from xrio import (
     AsyncXrio,
     BatchEndedEvent,
     BlockedError,
     EngineConnectionError,
+    InvalidRequestError,
     NotFoundError,
     PageEndedEvent,
+    PlaybookModes,
     RetryRules,
     SucceededPage,
 )
@@ -131,3 +134,13 @@ async def test_a_batchs_events_close_their_connection_before_they_give_its_end(e
             async for _ in early:
                 break
         assert (await client.cancel_batch(slow.data.id)).data.status == "cancelled"
+
+
+async def test_reads_and_resets_a_sites_playbook(engine: Engine) -> None:
+    async with AsyncXrio(engine.url, state_directory=engine.state_directory) as client:
+        reset = await client.reset_playbook(PINNED_SITE)
+        pinned = await client.get_playbook(PINNED_SITE)
+        with pytest.raises(InvalidRequestError, match=f"its Site is {re.escape(PINNED_SITE)}$"):
+            await client.get_playbook(f"shop.{PINNED_SITE}")
+    assert (reset.data.site, reset.data.forgotten) == (PINNED_SITE, 0)
+    assert (pinned.data.pinned_mode, pinned.data.modes) == ("headed", PlaybookModes())

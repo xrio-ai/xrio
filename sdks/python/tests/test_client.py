@@ -3,13 +3,15 @@
 
 import base64
 import logging
+import re
+import time
 from collections.abc import Iterator
 from contextlib import closing
 from pathlib import Path
 
 import httpx
 import pytest
-from conftest import Engine, Site
+from conftest import PINNED_SITE, Engine, Site
 from pydantic import ValidationError
 
 from xrio import (
@@ -23,6 +25,7 @@ from xrio import (
     NotFoundError,
     PageEndedEvent,
     PendingPage,
+    PlaybookModes,
     RetryRules,
     ScreenshotRequest,
     ScriptAction,
@@ -271,6 +274,8 @@ def test_reads_a_batchs_pages_a_part_at_a_time_in_the_order_of_its_urls(client: 
     other = client.submit_batch([site.url("/article/other")], mode="http")
     with pytest.raises(InvalidRequestError):
         client.get_batch_pages(other.data.id, cursor=first.data.next)
+    # Followed to its end, so that no attempt of it is left to teach the Site's Playbook in a later test.
+    assert isinstance(list(client.batch_events(other.data.id))[-1].data, BatchEndedEvent)
     # And one the Engine did not write is sent as given, which it refuses.
     with pytest.raises(InvalidRequestError):
         client.get_batch_pages(submitted.data.id, cursor="not a cursor")
@@ -322,3 +327,44 @@ def test_a_batch_the_engine_does_not_have_is_not_found(client: Xrio) -> None:
 def test_an_engine_that_is_not_there_cannot_be_reached() -> None:
     with Xrio(NOWHERE, api_key="A" * 43) as client, pytest.raises(EngineConnectionError, match="could not be reached"):
         client.health()
+
+
+def test_reads_what_a_site_taught_its_playbook_and_resets_it(client: Xrio, site: Site) -> None:
+    # The session's Engine has fetched this Site before, so its attempts are forgotten first, and the one the Playbook
+    # then holds is this Fetch's.
+    client.reset_playbook("127.0.0.1")
+    client.fetch(site.url("/article/playbooks"), mode="http", retry_rules=ONCE)
+    # The Engine records an attempt as its Fetch answers, without waiting for it, so the read waits for it a while.
+    deadline = time.monotonic() + 10
+    learned = client.get_playbook("127.0.0.1")
+    while learned.data.modes.http is None and time.monotonic() < deadline:
+        time.sleep(0.1)
+        learned = client.get_playbook("127.0.0.1")
+    assert (learned.data.site, learned.data.pinned_mode) == ("127.0.0.1", None)
+    # One attempt, in http alone; whether it counts as a success is the Engine's reading of how much the page shows.
+    http = learned.data.modes.http
+    assert http is not None
+    assert (http.attempts, learned.data.modes.headless, learned.data.modes.headed) == (1, None, None)
+    reset = client.reset_playbook("127.0.0.1")
+    assert (reset.data.site, reset.data.forgotten) == ("127.0.0.1", 1)
+    assert client.get_playbook("127.0.0.1").data.modes == PlaybookModes()
+    assert client.reset_playbook("127.0.0.1").data.forgotten == 0
+
+
+def test_reads_the_mode_a_site_is_pinned_to_and_a_reset_keeps_it(client: Xrio) -> None:
+    assert client.reset_playbook(PINNED_SITE).data.forgotten == 0
+    pinned = client.get_playbook(PINNED_SITE).data
+    assert (pinned.site, pinned.pinned_mode, pinned.modes, pinned.checks) == (
+        PINNED_SITE,
+        "headed",
+        PlaybookModes(),
+        None,
+    )
+
+
+def test_a_host_inside_a_site_is_refused_naming_its_site(client: Xrio) -> None:
+    for call in (client.get_playbook, client.reset_playbook):
+        with pytest.raises(InvalidRequestError, match=f"its Site is {re.escape(PINNED_SITE)}$"):
+            call(f"shop.{PINNED_SITE}")
+        with pytest.raises(InvalidRequestError, match="is no host name"):
+            call("not a host")

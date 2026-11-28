@@ -23,6 +23,7 @@ from datetime import datetime
 from typing import Annotated, Any, Literal, get_args
 
 from pydantic import (
+    AfterValidator,
     BaseModel,
     BeforeValidator,
     ConfigDict,
@@ -122,10 +123,13 @@ def _read_open(refused: Iterable[str] = ()) -> BeforeValidator:
 
 _OPEN = _read_open()
 _ATTEMPT_MODE = _read_open(set(get_args(Mode)) - set(get_args(ResolvedMode)))
-"""A Mode an attempt ran in: never ``auto``, which picks one of the others."""
+"""A Mode an attempt ran or starts in: never ``auto``, which picks one of the others."""
 
 
-_LAST_SEQUENCE = 2**53 - 1
+_LARGEST_WHOLE = 2**53 - 1
+"""The largest integer a JSON reader keeps whole, which bounds the contract's counts and sequences."""
+
+_LAST_SEQUENCE = _LARGEST_WHOLE
 """The largest event sequence a follower can send back, as the contract's ``Last-Event-ID`` takes it."""
 
 
@@ -825,5 +829,128 @@ class HealthResponse(_Result):
 
     data: Health
     """The Engine's health."""
+    meta: RequestMeta
+    """How the request was answered."""
+
+
+SITE_BYTES = 253
+"""The most bytes a Site's name may hold, as a DNS name may, the most any host that can be fetched has."""
+
+
+_SITE_NAME = "site_name"
+"""The kind of a failure to read a Site's name within the contract's bounds."""
+
+
+def is_site_length(name: str) -> bool:
+    """Whether ``name`` is as long as a Site may be: not empty, and at most ``SITE_BYTES`` bytes.
+
+    Its bytes are counted as the contract counts them, in UTF-8, a lone surrogate as the three bytes of the character
+    that stands for it.
+    """
+    return bool(name) and len(name.encode(errors="surrogatepass")) <= SITE_BYTES
+
+
+def _site(name: str) -> str:
+    """A Site's name, held to the contract's bounds (``is_site_length``)."""
+    if not is_site_length(name):
+        message = "Expected a Site of 1 to {most} bytes"
+        raise PydanticCustomError(_SITE_NAME, message, {"most": SITE_BYTES})
+    return name
+
+
+_Site = Annotated[str, AfterValidator(_site)]
+_Count = Annotated[int, Field(ge=0, le=_LARGEST_WHOLE)]
+"""A count, as the contract bounds one: from 0 to the largest integer a JSON reader keeps whole."""
+_Ms = Annotated[float, Field(ge=0, allow_inf_nan=False)]
+"""A time in milliseconds, as the contract bounds one: finite, and from 0."""
+
+
+class PlaybookModeRecord(_Result):
+    """How a Site's latest attempts in one Mode ended, as its Playbook keeps them."""
+
+    attempts: _Count
+    """How many attempts the Playbook keeps in the Mode: its latest, up to as many as the Engine keeps of one Mode."""
+    succeeded: _Count
+    """How many of them succeeded: their Verdict ``ok``, and in ``http``, a page that showed enough of its text.
+
+    An ``http`` attempt of a page the Engine reads without such a count, as a PDF, plain text or JSON, or one kept
+    before the Engine counted, counts by its Verdict alone.
+    """
+    success_rate: Annotated[float, Field(ge=0, le=1, allow_inf_nan=False)]
+    """``succeeded`` as a share of ``attempts``, from 0 to 1."""
+
+
+class PlaybookModes(_Result):
+    """How a Site's attempts in each Mode ended: a Mode it has no attempts in is ``None``.
+
+    A Mode a newer Engine keeps a record of is left out, as every field this package does not know is.
+    """
+
+    http: PlaybookModeRecord | None = None
+    """How its attempts in ``http`` ended."""
+    headless: PlaybookModeRecord | None = None
+    """How its attempts in ``headless`` ended."""
+    headed: PlaybookModeRecord | None = None
+    """How its attempts in ``headed`` ended."""
+
+
+class PlaybookChecks(_Result):
+    """How long a Site's checks took to clear, over the attempts its Playbook keeps that met one."""
+
+    cleared: _Count
+    """How many of the attempts met a check that then cleared, as one in the browser does once it passes."""
+    median_ms: _Ms
+    """The middle of their times, from the check's Verdict to the page that replaced it, or the mean of the two middle
+    ones, in milliseconds."""
+    longest_ms: _Ms
+    """The longest of their times, in milliseconds."""
+
+
+class Playbook(_Result):
+    """What the Engine has learned works for a Site, from its own attempts there, which ``auto`` reads.
+
+    It holds how the Site's attempts in each Mode ended, and how long its checks took to clear. It is kept on the
+    machine that learned it and sent nowhere but to the Engine's own clients, and a Site with no attempt for a while
+    is forgotten. A Site the Engine has no attempts at has a Playbook all the same, with no Modes.
+    """
+
+    site: _Site
+    """The Site, as the Engine writes it."""
+    pinned_mode: Annotated[ResolvedMode | str, _ATTEMPT_MODE] | None = None
+    """The Mode the Engine's settings pin the Site's attempts to start in, if they pin one; a reset keeps it."""
+    modes: PlaybookModes
+    """How its attempts in each Mode ended."""
+    checks: PlaybookChecks | None = None
+    """How long its checks took to clear, when one did."""
+
+
+class PlaybookResponse(_Result):
+    """The answer to a read of a Site's Playbook."""
+
+    data: Playbook
+    """The Site's Playbook."""
+    meta: RequestMeta
+    """How the request was answered."""
+
+
+class PlaybookReset(_Result):
+    """What a reset of a Site's Playbook did: the Site, and how many of its attempts the Engine forgot.
+
+    0 when there was nothing to forget, which is no error: the Site ends with no attempts either way. Beside another
+    Engine that holds the database's write lock at that moment, an attempt recorded just before the reset can land
+    after it, so the Site may then hold that one attempt.
+    """
+
+    site: _Site
+    """The Site, as the Engine writes it."""
+    forgotten: _Count
+    """How many of its attempts the Engine forgot: 0 when there were none."""
+
+
+class PlaybookResetResponse(_Result):
+    """The answer to a reset of a Site's Playbook."""
+
+    data: PlaybookReset
+    """What the reset did."""
     meta: RequestMeta
     """How the request was answered."""

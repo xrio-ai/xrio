@@ -3,7 +3,7 @@
 name = "xrio"
 # Every package of Xrio shares one version, released together.
 version = "0.0.0"
-description = "A client of the Xrio Engine's REST API: Fetch, a Fetch of several URLs, and Batch"
+description = "A client of the Xrio Engine's REST API: Fetch, a Fetch of several URLs, Batch, and a Site's Playbook"
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]

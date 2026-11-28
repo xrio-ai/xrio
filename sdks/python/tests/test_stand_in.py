@@ -29,6 +29,9 @@ from xrio import (
     InternalError,
     PageEndedEvent,
     PersonaRequest,
+    PlaybookChecks,
+    PlaybookModeRecord,
+    PlaybookModes,
     RetryRules,
     ScreenshotRequest,
     ScrollAction,
@@ -603,3 +606,52 @@ async def test_a_key_given_as_a_subclass_of_str_is_sent_as_its_own_text() -> Non
     ):
         await async_client.health()
     assert sent == [f"Bearer {KEY}"] * 2
+
+
+PLAYBOOK = {
+    "site": "example.com",
+    "modes": {"headless": {"attempts": 3, "succeeded": 2, "successRate": 2 / 3}},
+    "checks": {"cleared": 1, "medianMs": 1500, "longestMs": 1500.5},
+}
+"""A Playbook of one Mode and a check that cleared, as the Engine writes one."""
+
+
+@pytest.mark.parametrize(
+    ("site", "path"),
+    [
+        ("example.com", b"/v1/playbooks/example.com"),
+        # One segment of the path whatever it holds, so that no slash, query or fragment in it names another route.
+        ("a/b?c#d", b"/v1/playbooks/a%2Fb%3Fc%23d"),
+        # 253 bytes, the most a Site may hold, is sent.
+        ("\u00e9" * 126 + "a", b"/v1/playbooks/" + b"%C3%A9" * 126 + b"a"),
+    ],
+)
+async def test_a_site_is_sent_as_one_segment_of_its_path_and_its_answer_read(site: str, path: bytes) -> None:
+    sent: list[tuple[str, bytes]] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        sent.append((request.method, request.url.raw_path))
+        data = PLAYBOOK if request.method == "GET" else {"site": "example.com", "forgotten": 3}
+        return httpx.Response(200, json={"data": data, "meta": {"requestId": "r"}})
+
+    with (
+        httpx.Client(transport=httpx.MockTransport(answer)) as http,
+        Xrio(ENGINE, api_key=KEY, http_client=http) as client,
+    ):
+        read = [client.get_playbook(site)]
+        reset = [client.reset_playbook(site)]
+    async with (
+        httpx.AsyncClient(transport=httpx.MockTransport(answer)) as async_http,
+        AsyncXrio(ENGINE, api_key=KEY, http_client=async_http) as async_client,
+    ):
+        read.append(await async_client.get_playbook(site))
+        reset.append(await async_client.reset_playbook(site))
+    assert sent == [("GET", path), ("DELETE", path)] * 2
+    for playbook in read:
+        assert (playbook.data.site, playbook.data.pinned_mode, playbook.meta.request_id) == ("example.com", None, "r")
+        assert playbook.data.modes == PlaybookModes(
+            headless=PlaybookModeRecord(attempts=3, succeeded=2, success_rate=2 / 3)
+        )
+        assert playbook.data.checks == PlaybookChecks(cleared=1, median_ms=1500, longest_ms=1500.5)
+    for forgotten in reset:
+        assert (forgotten.data.site, forgotten.data.forgotten) == ("example.com", 3)

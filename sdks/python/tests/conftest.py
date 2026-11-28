@@ -145,6 +145,10 @@ def _needs(variable: str) -> str:
     return value
 
 
+PINNED_SITE = "pinned.example"
+"""A Site the test Engine's settings pin to ``headed``, which no test fetches."""
+
+
 @pytest.fixture(scope="session")
 def engine(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Engine]:
     """``xrio serve``, on 127.0.0.1 at a port the system picks, with a state directory of its own.
@@ -152,8 +156,9 @@ def engine(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Engine]:
     It stays in the tests' own process group, so that whatever stops the
     tests as a group, as CI's cancellation does, stops it too. It reads none
     of the developer's settings: its config file is the test's
-    own, which names the location database and lifts the politeness limits,
-    since the tests' pages share one Site, and every ``XRIO_`` variable but
+    own, which names the location database, lifts the politeness limits,
+    since the tests' pages share one Site, and pins ``PINNED_SITE`` to
+    ``headed``, so that its Playbook has a pinned Mode, and every ``XRIO_`` variable but
     the browser is left out. It may fetch 127.0.0.1, where the site is.
     """
     browser = _needs("XRIO_BROWSER_PATH")
@@ -166,6 +171,7 @@ def engine(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Engine]:
     config.write_text(
         f"locationDatabase: {json.dumps(location_database)}\n"
         "siteLimits: {maxInFlight: 100, intervalMs: 0, backoffMs: 0, maxBackoffMs: 0}\n"
+        f"playbooks: {{pinnedModes: {{{PINNED_SITE}: headed}}}}\n"
     )
     state_directory = folder / "state"
     environment = {name: value for name, value in os.environ.items() if not name.startswith(("XRIO_", "OTEL_"))}

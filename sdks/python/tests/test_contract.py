@@ -43,6 +43,7 @@ from xrio import BatchEvent, ErrorReport, ErrorType, error_from
 from xrio._client import _MAX_PAGE_MS, FAILED_EVENT, LAST_EVENT_ID, _fetch, _fetch_urls, _submit_batch
 from xrio._key_file import KEY_FORM
 from xrio._models import (
+    SITE_BYTES,
     BatchEventResponse,
     BatchPartResponse,
     BatchRequest,
@@ -57,6 +58,8 @@ from xrio._models import (
     NetworkQuietCondition,
     PageOptions,
     PersonaRequest,
+    PlaybookResetResponse,
+    PlaybookResponse,
     RetryRules,
     ScreenshotRequest,
     SelectorCondition,
@@ -85,10 +88,9 @@ OPERATIONS = {
         {("path", "id"): (True, TEXT), ("header", LAST_EVENT_ID): (False, TEXT)},
         {"200"},
     ),
+    ("get", "/v1/playbooks/{site}"): ({("path", "site"): (True, TEXT)}, {"200"}),
+    ("delete", "/v1/playbooks/{site}"): ({("path", "site"): (True, TEXT)}, {"200"}),
 }
-# What the Engine serves that the client does not send yet: the read and reset of a Site's Playbook, which a later
-# change to the client adds.
-NOT_SENT_YET = {("get", "/v1/playbooks/{site}"), ("delete", "/v1/playbooks/{site}")}
 
 
 @pytest.fixture(scope="module")
@@ -269,7 +271,7 @@ def test_the_client_sends_each_operation_the_engine_serves_and_reads_each_succes
         )
         for path, item in document["paths"].items()
         for method, operation in item.items()
-        if path != "/openapi.json" and (method, path) not in NOT_SENT_YET
+        if path != "/openapi.json"
     }
     assert served == OPERATIONS
 
@@ -600,6 +602,50 @@ def test_a_batch_is_read_as_the_engine_answers_it(document: Schema, method: str,
 def test_a_part_of_a_batchs_pages_is_read_as_the_engine_answers_it(document: Schema) -> None:
     answered = content(document["paths"]["/v1/jobs/{id}/pages"]["get"]["responses"]["200"])
     assert differences(sdk(BatchPartResponse), engine_shape(answered, document), sending=False) == []
+
+
+@pytest.mark.parametrize(
+    ("method", "model"), [("get", PlaybookResponse), ("delete", PlaybookResetResponse)], ids=["read", "reset"]
+)
+def test_a_sites_playbook_is_read_and_reset_as_the_engine_answers_it(
+    document: Schema, method: str, model: type[Any]
+) -> None:
+    answered = content(document["paths"]["/v1/playbooks/{site}"][method]["responses"]["200"])
+    assert differences(sdk(model), engine_shape(answered, document), sending=False) == []
+
+
+def numeric_bounds(schema: Schema, definitions: Schema, at: str = "") -> dict[str, tuple[object, object]]:
+    """Each number's ``minimum`` and ``maximum`` in ``schema``, by its place, through unions and references."""
+    while "$ref" in schema:
+        schema = definitions[schema["$ref"].rsplit("/", 1)[-1]]
+    found = {at: (schema.get("minimum"), schema.get("maximum"))} if schema.get("type") in {"integer", "number"} else {}
+    for name, member in schema.get("properties", {}).items():
+        found |= numeric_bounds(member, definitions, f"{at}.{name}")
+    for member in schema.get("anyOf", []):
+        found |= numeric_bounds(member, definitions, at)
+    return found
+
+
+@pytest.mark.parametrize(
+    ("method", "model"), [("get", PlaybookResponse), ("delete", PlaybookResetResponse)], ids=["read", "reset"]
+)
+def test_a_playbooks_numbers_are_held_to_the_bounds_the_engine_names(
+    document: Schema, method: str, model: type[Any]
+) -> None:
+    # The shapes leave bounds out, so that a count read as an int is a count; the reader also refuses a value outside
+    # the contract's bounds, and these are the bounds it refuses by, each where the document gives one.
+    answered = content(document["paths"]["/v1/playbooks/{site}"][method]["responses"]["200"])
+    ours = model.model_json_schema()
+    theirs = numeric_bounds(answered, document["components"]["schemas"])
+    assert theirs
+    assert numeric_bounds(ours, ours.get("$defs", {})) == theirs
+
+
+@pytest.mark.parametrize("method", ["get", "delete"])
+def test_a_site_is_held_to_the_length_the_engine_names(document: Schema, method: str) -> None:
+    # The client refuses a Site past SITE_BYTES before sending it, and reads one past it as malformed: the bound is
+    # the one each Playbook operation's description gives.
+    assert f"in at most {SITE_BYTES} bytes." in document["paths"]["/v1/playbooks/{site}"][method]["description"]
 
 
 def test_the_health_is_read_as_the_engine_answers_it(document: Schema) -> None:

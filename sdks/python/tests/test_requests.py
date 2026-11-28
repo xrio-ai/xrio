@@ -70,6 +70,13 @@ async def _get_pages_with(cursor: object) -> None:
         await client.get_batch_pages("b", cursor=cursor)  # type: ignore[arg-type]
 
 
+async def _read_and_reset_playbook_of(site: object) -> None:
+    async with AsyncXrio(NOWHERE, api_key=KEY) as client:
+        for call in (client.get_playbook, client.reset_playbook):
+            with pytest.raises(TypeError, match=f"site takes a string, not {type(site).__name__}"):
+                await call(site)  # type: ignore[arg-type]
+
+
 def test_refuses_what_would_be_sent_as_other_than_the_caller_wrote() -> None:
     # Iterated, a mapping gives its keys, and a buffer of bytes or a range numbers or, empty, no URL; bytes or a
     # number would be written as text; and an after of another type would fail at the Engine, naming the header, or
@@ -94,6 +101,9 @@ def test_refuses_what_would_be_sent_as_other_than_the_caller_wrote() -> None:
             client.get_batch(b"b")  # type: ignore[arg-type]
         with pytest.raises(TypeError, match="batch_id takes a string, not bytes"):
             client.get_batch_pages(b"b")  # type: ignore[arg-type]
+        for call in (client.get_playbook, client.reset_playbook):
+            with pytest.raises(TypeError, match="site takes a string, not bytes"):
+                call(b"example.com")  # type: ignore[arg-type]
         with pytest.raises(ValueError, match="cursor is empty"):
             client.get_batch_pages("b", cursor="")
         # Its type is checked first, so that a value that only compares equal to the empty text is no cursor at all.
@@ -107,6 +117,75 @@ def test_refuses_what_would_be_sent_as_other_than_the_caller_wrote() -> None:
     for not_text in [mock.ANY, 1]:
         with pytest.raises(TypeError, match=f"cursor takes a string, not {type(not_text).__name__}"):
             asyncio.run(_get_pages_with(not_text))
+    asyncio.run(_read_and_reset_playbook_of(b"example.com"))
+
+
+NOT_A_SITE_LENGTH = "A Site is a host name, such as example.com, of at most 253 bytes"
+HALF = "is text that is well formed: this one holds half of a character"
+
+
+@pytest.mark.parametrize(
+    ("site", "refusal"),
+    [
+        ("", NOT_A_SITE_LENGTH),
+        # 254 bytes in 127 characters: a Site's length is its bytes'.
+        ("\u00e9" * 127, NOT_A_SITE_LENGTH),
+        # A lone surrogate counts as the three bytes of the character that stands for it, as the contract counts it,
+        # and the length is read first, so that these are refused for it rather than for their halves.
+        ("\ud800" * 85, NOT_A_SITE_LENGTH),
+        (".", r"^\. is no Site: no path can name it$"),
+        ("..", r"^\.\. is no Site: no path can name it$"),
+        ("example\ud800.com", f"^A Site {HALF}$"),
+    ],
+)
+def test_refuses_a_site_no_request_can_name_before_sending_it(site: str, refusal: str) -> None:
+    # As the Engine refuses it, or as no URL can carry it: nothing is sent, so nothing waits on the port nothing
+    # listens on.
+    with Xrio(NOWHERE, api_key=KEY) as client:
+        for call in (client.get_playbook, client.reset_playbook):
+            with pytest.raises(ValueError, match=refusal):
+                call(site)
+
+    async def awaited() -> None:
+        async with AsyncXrio(NOWHERE, api_key=KEY) as client:
+            for call in (client.get_playbook, client.reset_playbook):
+                with pytest.raises(ValueError, match=refusal):
+                    await call(site)
+
+    asyncio.run(awaited())
+
+
+@pytest.mark.parametrize(
+    ("batch_id", "refusal"),
+    [
+        ("", r"^batch_id is empty: no path can name it$"),
+        (".", r"^\. is no Batch's id: no path can name it$"),
+        ("..", r"^\.\. is no Batch's id: no path can name it$"),
+        ("b\udc00", f"^A Batch's id {HALF}$"),
+    ],
+)
+def test_refuses_a_batch_id_no_path_can_name_before_sending_it(batch_id: str, refusal: str) -> None:
+    # A URL reads . and .. as steps through its path, so that a request would go to another route.
+    with Xrio(NOWHERE, api_key=KEY) as client:
+        for call in (client.get_batch, client.cancel_batch, client.get_batch_pages):
+            with pytest.raises(ValueError, match=refusal):
+                call(batch_id)
+        with pytest.raises(ValueError, match=refusal):
+            next(client.batch_pages(batch_id))
+        with pytest.raises(ValueError, match=refusal):
+            next(client.batch_events(batch_id))
+
+    async def awaited() -> None:
+        async with AsyncXrio(NOWHERE, api_key=KEY) as client:
+            for call in (client.get_batch, client.cancel_batch, client.get_batch_pages):
+                with pytest.raises(ValueError, match=refusal):
+                    await call(batch_id)
+            with pytest.raises(ValueError, match=refusal):
+                await anext(client.batch_pages(batch_id))
+            with pytest.raises(ValueError, match=refusal):
+                await anext(client.batch_events(batch_id))
+
+    asyncio.run(awaited())
 
 
 @pytest.mark.parametrize("error_type", get_args(ErrorType))

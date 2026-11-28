@@ -138,6 +138,20 @@ async def followed(answer: Answer) -> list[Any]:
     return await both(answer, lambda client: [step.data for step in client.batch_events("b")], awaited)
 
 
+async def playbook(answer: Answer) -> list[Any]:
+    async def awaited(client: AsyncXrio) -> object:
+        return await client.get_playbook("example.com")
+
+    return await both(answer, lambda client: client.get_playbook("example.com"), awaited)
+
+
+async def playbook_reset(answer: Answer) -> list[Any]:
+    async def awaited(client: AsyncXrio) -> object:
+        return await client.reset_playbook("example.com")
+
+    return await both(answer, lambda client: client.reset_playbook("example.com"), awaited)
+
+
 async def pages_read(answer: Answer) -> list[Any]:
     async def awaited(client: AsyncXrio) -> object:
         return [page async for page in client.batch_pages("b")]
@@ -195,6 +209,20 @@ async def test_reads_a_job_status_and_a_health_it_does_not_know_as_their_text() 
         assert answer.data.status == "paused"
     for answer in await health(json_answer(200, {"data": {"status": "degraded"}, "meta": {"requestId": "r"}})):
         assert answer.data.status == "degraded"
+
+
+async def test_reads_a_pinned_mode_it_does_not_know_as_its_text_and_leaves_out_a_mode_it_does_not_know() -> None:
+    record = {"attempts": 1, "succeeded": 1, "successRate": 1, "shownMs": 5}
+    newer = {"site": "example.com", "pinnedMode": "remote", "modes": {"http": record, "remote": record}, "trust": 1}
+    for answer in await playbook(json_answer(200, {"data": newer, "meta": {"requestId": "r"}})):
+        assert answer.data.pinned_mode == "remote"
+        assert answer.data.modes.http is not None
+        assert answer.data.modes.http.attempts == 1
+        assert answer.data.modes.model_dump() == {
+            "http": answer.data.modes.http.model_dump(),
+            "headless": None,
+            "headed": None,
+        }
 
 
 async def test_hands_on_an_event_of_a_kind_it_does_not_know_and_reads_on_to_the_batchs_end() -> None:
@@ -278,6 +306,75 @@ async def test_a_known_value_that_is_malformed_still_fails_saying_what_it_should
         assert "at meta.verdict: Input should be text, not int" in str(raised)
 
 
+RECORD = {"attempts": 1, "succeeded": 1, "successRate": 1}
+"""How a Site's attempts in one Mode ended, as the contract bounds it."""
+
+CHECKS = {"cleared": 1, "medianMs": 1, "longestMs": 1}
+"""How long a Site's checks took to clear, as the contract bounds it."""
+
+
+@pytest.mark.parametrize(
+    ("data", "where"),
+    [
+        ({"site": "", "modes": {}}, "at data.site: Expected a Site of 1 to 253 bytes"),
+        ({"site": "\u00e9" * 127, "modes": {}}, "at data.site: Expected a Site of 1 to 253 bytes"),
+        ({"site": "example.com", "modes": {"http": {**RECORD, "attempts": -1}}}, "at data.modes.http.attempts"),
+        (
+            {"site": "example.com", "modes": {"headless": {**RECORD, "succeeded": -1}}},
+            "at data.modes.headless.succeeded",
+        ),
+        (
+            {"site": "example.com", "modes": {"headed": {**RECORD, "successRate": 1.5}}},
+            "at data.modes.headed.successRate",
+        ),
+        ({"site": "example.com", "modes": {"http": {**RECORD, "attempts": 2**53}}}, "at data.modes.http.attempts"),
+        ({"site": "example.com", "modes": {}, "checks": {**CHECKS, "cleared": -1}}, "at data.checks.cleared"),
+        ({"site": "example.com", "modes": {}, "checks": {**CHECKS, "medianMs": -1}}, "at data.checks.medianMs"),
+        ({"site": "example.com", "modes": {}, "checks": {**CHECKS, "longestMs": -1}}, "at data.checks.longestMs"),
+    ],
+)
+async def test_a_playbook_outside_the_contracts_bounds_fails_naming_where(data: dict[str, Any], where: str) -> None:
+    # A newer Engine may add to a Playbook, but a count below 0 or past the largest a JSON reader keeps whole, a
+    # share past 1, a time below 0, or a Site of a length no DNS name has is no Playbook the contract gives.
+    for raised in await playbook(json_answer(200, {"data": data, "meta": {"requestId": "r"}})):
+        assert isinstance(raised, UnexpectedResponseError), raised
+        assert where in str(raised)
+
+
+@pytest.mark.parametrize(
+    ("written", "where"),
+    [
+        ('"modes": {"http": {"attempts": 1, "succeeded": 1, "successRate": NaN}}', "at data.modes.http.successRate"),
+        ('"modes": {}, "checks": {"cleared": 1, "medianMs": 1e309, "longestMs": 1}', "at data.checks.medianMs"),
+        ('"modes": {}, "checks": {"cleared": 1, "medianMs": 1, "longestMs": Infinity}', "at data.checks.longestMs"),
+    ],
+)
+async def test_a_playbook_with_a_number_that_is_not_finite_fails_naming_where(written: str, where: str) -> None:
+    # JSON has no such number, but a reader of it may take 1e309 for infinity, and NaN and Infinity as written, where
+    # the contract gives a finite number; httpx writes none of them, so the answer is written out.
+    content = f'{{"data": {{"site": "example.com", {written}}}, "meta": {{"requestId": "r"}}}}'.encode()
+
+    def answer(_: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, headers={"content-type": "application/json"}, content=content)
+
+    for raised in await playbook(answer):
+        assert isinstance(raised, UnexpectedResponseError), raised
+        assert where in str(raised)
+
+
+@pytest.mark.parametrize(
+    ("data", "where"),
+    [
+        ({"site": "example.com", "forgotten": -1}, "at data.forgotten"),
+        ({"site": "", "forgotten": 0}, "at data.site: Expected a Site of 1 to 253 bytes"),
+    ],
+)
+async def test_a_reset_outside_the_contracts_bounds_fails_naming_where(data: dict[str, Any], where: str) -> None:
+    for raised in await playbook_reset(json_answer(200, {"data": data, "meta": {"requestId": "r"}})):
+        assert isinstance(raised, UnexpectedResponseError), raised
+        assert where in str(raised)
+
+
 async def test_an_event_of_a_known_kind_that_is_malformed_still_fails_naming_where() -> None:
     for raised in await followed(events({"type": "pageEnded", "sequence": 1, "position": "first", "page": {}})):
         assert isinstance(raised, UnexpectedResponseError)
@@ -326,6 +423,15 @@ async def test_a_known_value_the_contract_never_gives_there_is_refused() -> None
         (
             await followed(events({"type": "batchEnded", "sequence": 1, "status": "running"})),
             "at data.BatchEndedEvent.status",
+        ),
+        (
+            await playbook(
+                json_answer(
+                    200,
+                    {"data": {"site": "example.com", "pinnedMode": "auto", "modes": {}}, "meta": {"requestId": "r"}},
+                )
+            ),
+            "at data.pinnedMode",
         ),
     ]
     for given_by_both, where in cases:

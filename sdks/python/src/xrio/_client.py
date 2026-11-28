@@ -22,6 +22,7 @@ from typing_extensions import Self, Unpack
 from xrio._errors import EngineConnectionError, KeyFileError, UnexpectedResponseError, XrioError, error_from
 from xrio._key_file import KEY_FORM, default_state_directory, is_engine_key, read_key
 from xrio._models import (
+    SITE_BYTES,
     BatchEventResponse,
     BatchPage,
     BatchPartResponse,
@@ -35,6 +36,9 @@ from xrio._models import (
     FetchUrlsResponse,
     HealthResponse,
     PageOptions,
+    PlaybookResetResponse,
+    PlaybookResponse,
+    is_site_length,
 )
 from xrio._server_events import ServerEventReader
 
@@ -164,8 +168,31 @@ def _submit_batch(urls: _Urls, options: PageOptions) -> _Call[BatchResponse]:
     return _Call("POST", "/v1/batch", BatchResponse, _body(_batch_request, {**options, "urls": _urls(urls)}))
 
 
+def _segment(name: str, value: str, what: str) -> str:
+    """``value``'s own text (``_text``) written as one segment of a request's path, for the route that names it.
+
+    It is refused before anything is sent when it is empty, which names no segment, or ``.`` or ``..``, which a URL
+    reads as a step through its path rather than as a segment, so that the request would go to another route, or
+    when it holds half of a character, a lone surrogate, which no URL can carry. ``what`` names it in the refusal.
+    """
+    text = _text(name, value)
+    if not text:
+        message = f"{name} is empty: no path can name it"
+        raise ValueError(message)
+    if text in {".", ".."}:
+        message = f"{text} is no {what}: no path can name it"
+        raise ValueError(message)
+    try:
+        text.encode()
+    except UnicodeEncodeError:
+        message = f"A {what} is text that is well formed: this one holds half of a character"
+        raise ValueError(message) from None
+    return quote(text, safe="")
+
+
 def _job_path(batch_id: str, rest: str = "") -> str:
-    return f"/v1/jobs/{quote(_text('batch_id', batch_id), safe='')}{rest}"
+    written = _segment("batch_id", batch_id, "Batch's id")
+    return f"/v1/jobs/{written}{rest}"
 
 
 def _get_batch(batch_id: str) -> _Call[BatchResponse]:
@@ -187,6 +214,25 @@ def _get_batch_pages(batch_id: str, cursor: str | None) -> _Call[BatchPartRespon
             raise ValueError(message)
         query = {"cursor": given}
     return _Call("GET", _job_path(batch_id, "/pages"), BatchPartResponse, query=query)
+
+
+def _playbook_path(site: str) -> str:
+    # Refused as the Engine refuses it, before anything is sent: empty text, or text longer than a DNS name
+    # (is_site_length). Its length first, so that text too long for a Site is refused for its length, whatever else
+    # it holds. Which text is a Site, and which a host inside one, is the Engine's to read, by the Public Suffix List.
+    text = _text("site", site)
+    if not is_site_length(text):
+        message = f"A Site is a host name, such as example.com, of at most {SITE_BYTES} bytes"
+        raise ValueError(message)
+    return f"/v1/playbooks/{_segment('site', text, 'Site')}"
+
+
+def _get_playbook(site: str) -> _Call[PlaybookResponse]:
+    return _Call("GET", _playbook_path(site), PlaybookResponse)
+
+
+def _reset_playbook(site: str) -> _Call[PlaybookResetResponse]:
+    return _Call("DELETE", _playbook_path(site), PlaybookResetResponse)
 
 
 def _is_loopback(base_url: str) -> bool:
@@ -552,6 +598,7 @@ class Xrio:
             NotFoundError: The Engine has no Batch of that id.
             EngineConnectionError: The Engine could not be reached.
             TypeError: ``batch_id`` is not a string.
+            ValueError: ``batch_id`` is empty, ``.`` or ``..``, or holds half of a character.
         """
         return self._send(_get_batch(batch_id))
 
@@ -565,6 +612,7 @@ class Xrio:
             NotFoundError: The Engine has no Batch of that id.
             EngineConnectionError: The Engine could not be reached.
             TypeError: ``batch_id`` is not a string.
+            ValueError: ``batch_id`` is empty, ``.`` or ``..``, or holds half of a character.
         """
         return self._send(_cancel_batch(batch_id))
 
@@ -586,7 +634,7 @@ class Xrio:
             InvalidRequestError: The cursor is not one a part of this Batch gave.
             EngineConnectionError: The Engine could not be reached.
             TypeError: ``batch_id`` or ``cursor`` is not a string.
-            ValueError: ``cursor`` is empty.
+            ValueError: ``batch_id`` is empty, ``.`` or ``..``, or holds half of a character, or ``cursor`` is empty.
         """
         return self._send(_get_batch_pages(batch_id, cursor))
 
@@ -608,6 +656,7 @@ class Xrio:
             NotFoundError: The Engine has no Batch of that id.
             EngineConnectionError: The Engine could not be reached.
             TypeError: ``batch_id`` is not a string.
+            ValueError: ``batch_id`` is empty, ``.`` or ``..``, or holds half of a character.
         """
         cursor: str | None = None
         while True:
@@ -645,6 +694,7 @@ class Xrio:
             EngineConnectionError: The Engine could not be reached, or the
                 events ended before the Batch did; its message says where to follow on from.
             TypeError: ``batch_id`` is not a string, or ``after`` not an int.
+            ValueError: ``batch_id`` is empty, ``.`` or ``..``, or holds half of a character.
         """
         events = _Events(after)
         answered = False
@@ -663,6 +713,50 @@ class Xrio:
         except httpx.TransportError as error:
             raise (events.ended_early() if answered else self._engine.unreachable(error)) from error
         yield events.end()
+
+    def get_playbook(self, site: str) -> PlaybookResponse:
+        """What the Engine has learned works for a Site, from its own attempts there.
+
+        It holds how the Site's attempts ended in each Mode, how long its
+        checks took to clear, and the Mode the Engine's settings pin it to. A
+        Site is a registrable domain, such as ``example.com``, or a host with
+        none, such as an IP address or ``localhost``, written as the Engine
+        writes it: in lowercase and punycode, with no port and no trailing
+        dot. A Site the Engine has no attempts at has a Playbook of no Modes.
+
+        Args:
+            site: The Site.
+
+        Raises:
+            InvalidRequestError: ``site`` is a host inside a Site, such as
+                ``shop.example.com``, or a Site written otherwise, as ``Example.com``,
+                which the error names; or it is no host.
+            EngineConnectionError: The Engine could not be reached.
+            TypeError: ``site`` is not a string.
+            ValueError: ``site`` is empty, longer than 253 bytes, ``.`` or ``..``, or holds half of a character.
+        """
+        return self._send(_get_playbook(site))
+
+    def reset_playbook(self, site: str) -> PlaybookResetResponse:
+        """Forgets a Site's attempts, so that its Playbook is learned again from scratch, and gives how many there were.
+
+        A Site with nothing to forget gives 0, and a Mode the Engine's
+        settings pin the Site to stays pinned. Beside another Engine that
+        holds the database's write lock at that moment, an attempt recorded
+        just before the reset can land after it. A Site is named as
+        ``get_playbook`` names one.
+
+        Args:
+            site: The Site.
+
+        Raises:
+            InvalidRequestError: ``site`` is a host inside a Site, or a Site written otherwise, which the error
+                names; or it is no host.
+            EngineConnectionError: The Engine could not be reached.
+            TypeError: ``site`` is not a string.
+            ValueError: ``site`` is empty, longer than 253 bytes, ``.`` or ``..``, or holds half of a character.
+        """
+        return self._send(_reset_playbook(site))
 
 
 class AsyncXrio:
@@ -802,6 +896,7 @@ class AsyncXrio:
             NotFoundError: The Engine has no Batch of that id.
             EngineConnectionError: The Engine could not be reached.
             TypeError: ``batch_id`` is not a string.
+            ValueError: ``batch_id`` is empty, ``.`` or ``..``, or holds half of a character.
         """
         return await self._send(_get_batch(batch_id))
 
@@ -815,6 +910,7 @@ class AsyncXrio:
             NotFoundError: The Engine has no Batch of that id.
             EngineConnectionError: The Engine could not be reached.
             TypeError: ``batch_id`` is not a string.
+            ValueError: ``batch_id`` is empty, ``.`` or ``..``, or holds half of a character.
         """
         return await self._send(_cancel_batch(batch_id))
 
@@ -836,7 +932,7 @@ class AsyncXrio:
             InvalidRequestError: The cursor is not one a part of this Batch gave.
             EngineConnectionError: The Engine could not be reached.
             TypeError: ``batch_id`` or ``cursor`` is not a string.
-            ValueError: ``cursor`` is empty.
+            ValueError: ``batch_id`` is empty, ``.`` or ``..``, or holds half of a character, or ``cursor`` is empty.
         """
         return await self._send(_get_batch_pages(batch_id, cursor))
 
@@ -860,6 +956,7 @@ class AsyncXrio:
             NotFoundError: The Engine has no Batch of that id.
             EngineConnectionError: The Engine could not be reached.
             TypeError: ``batch_id`` is not a string.
+            ValueError: ``batch_id`` is empty, ``.`` or ``..``, or holds half of a character.
         """
         cursor: str | None = None
         while True:
@@ -900,6 +997,7 @@ class AsyncXrio:
             EngineConnectionError: The Engine could not be reached, or the
                 events ended before the Batch did; its message says where to follow on from.
             TypeError: ``batch_id`` is not a string, or ``after`` not an int.
+            ValueError: ``batch_id`` is empty, ``.`` or ``..``, or holds half of a character.
         """
         events = _Events(after)
         answered = False
@@ -920,3 +1018,47 @@ class AsyncXrio:
         except httpx.TransportError as error:
             raise (events.ended_early() if answered else self._engine.unreachable(error)) from error
         yield events.end()
+
+    async def get_playbook(self, site: str) -> PlaybookResponse:
+        """What the Engine has learned works for a Site, from its own attempts there.
+
+        It holds how the Site's attempts ended in each Mode, how long its
+        checks took to clear, and the Mode the Engine's settings pin it to. A
+        Site is a registrable domain, such as ``example.com``, or a host with
+        none, such as an IP address or ``localhost``, written as the Engine
+        writes it: in lowercase and punycode, with no port and no trailing
+        dot. A Site the Engine has no attempts at has a Playbook of no Modes.
+
+        Args:
+            site: The Site.
+
+        Raises:
+            InvalidRequestError: ``site`` is a host inside a Site, such as
+                ``shop.example.com``, or a Site written otherwise, as ``Example.com``,
+                which the error names; or it is no host.
+            EngineConnectionError: The Engine could not be reached.
+            TypeError: ``site`` is not a string.
+            ValueError: ``site`` is empty, longer than 253 bytes, ``.`` or ``..``, or holds half of a character.
+        """
+        return await self._send(_get_playbook(site))
+
+    async def reset_playbook(self, site: str) -> PlaybookResetResponse:
+        """Forgets a Site's attempts, so that its Playbook is learned again from scratch, and gives how many there were.
+
+        A Site with nothing to forget gives 0, and a Mode the Engine's
+        settings pin the Site to stays pinned. Beside another Engine that
+        holds the database's write lock at that moment, an attempt recorded
+        just before the reset can land after it. A Site is named as
+        ``get_playbook`` names one.
+
+        Args:
+            site: The Site.
+
+        Raises:
+            InvalidRequestError: ``site`` is a host inside a Site, or a Site written otherwise, which the error
+                names; or it is no host.
+            EngineConnectionError: The Engine could not be reached.
+            TypeError: ``site`` is not a string.
+            ValueError: ``site`` is empty, longer than 253 bytes, ``.`` or ``..``, or holds half of a character.
+        """
+        return await self._send(_reset_playbook(site))
