@@ -19,7 +19,9 @@ import type {
   ReadBatchResponse,
   ReadFetchResponse,
   ReadFetchUrlsResponse,
-  ReadHealthResponse
+  ReadHealthResponse,
+  ReadPlaybookResetResponse,
+  ReadPlaybookResponse
 } from "./Reading.ts"
 import type { BatchRequest, FetchRequest, FetchUrlsRequest } from "./Requests.ts"
 
@@ -80,6 +82,24 @@ export class XrioClient extends Context.Service<XrioClient, {
     /** Cancels a Batch, and answers with it as it then stands. */
     readonly cancel: (id: string) => Effect.Effect<ReadBatchResponse, Failure<Calls.BatchError>>
   }
+  /**
+   * The Playbooks: what the Engine has learned works for each Site, from its
+   * own attempts there. A Site is a registrable domain, such as
+   * `example.com`, or a host with none, such as an IP address; a host inside
+   * a Site is refused with `InvalidRequest`, which names its Site.
+   */
+  readonly playbooks: {
+    /** A Site's Playbook; one the Engine has no attempts at has no Modes. */
+    readonly show: (site: string) => Effect.Effect<ReadPlaybookResponse, Failure<Calls.EveryRequestError>>
+    /**
+     * Forgets a Site's attempts, so that its Playbook is learned again from
+     * scratch, and answers with how many there were, 0 for none; a Mode the
+     * Engine's settings pin the Site to stays. Beside another Engine that
+     * holds the database's write lock at that moment, an attempt recorded
+     * just before the reset can land after it.
+     */
+    readonly reset: (site: string) => Effect.Effect<ReadPlaybookResetResponse, Failure<Calls.EveryRequestError>>
+  }
 }>()("xrio/sdk/XrioClient") {}
 
 /**
@@ -110,6 +130,10 @@ export const make = Effect.fn("XrioClient.make")(function*(options: Options) {
       get: (id) => Effect.mapError(calls.getBatch(id), engineError),
       events: (id, following) => Stream.mapError(calls.batchEvents(id, following), engineError),
       cancel: (id) => Effect.mapError(calls.cancelBatch(id), engineError)
+    },
+    playbooks: {
+      show: (site) => Effect.mapError(calls.showPlaybook(site), engineError),
+      reset: (site) => Effect.mapError(calls.resetPlaybook(site), engineError)
     }
   })
 })

@@ -27,7 +27,9 @@ import {
   ReadBatchResponse,
   ReadFetchResponse,
   ReadFetchUrlsResponse,
-  ReadHealthResponse
+  ReadHealthResponse,
+  ReadPlaybookResetResponse,
+  ReadPlaybookResponse
 } from "./Reading.ts"
 import type { BatchRequest, FetchRequest, FetchUrlsRequest } from "./Requests.ts"
 
@@ -42,6 +44,10 @@ export type FetchUrlsResult = typeof ReadFetchUrlsResponse.Encoded
 export type BatchResult = typeof ReadBatchResponse.Encoded
 /** A Batch's event, as its stream carries it, as JSON. */
 export type BatchEvent = typeof ReadBatchEventResponse.Encoded
+/** The answer to a read of a Site's Playbook, as JSON. */
+export type PlaybookResult = typeof ReadPlaybookResponse.Encoded
+/** The answer to a reset of a Site's Playbook, as JSON. */
+export type PlaybookResetResult = typeof ReadPlaybookResetResponse.Encoded
 
 /** What a Promise of the client rejects with. */
 export type Rejection = XrioApiError | EngineUnreachable | UnexpectedResponse
@@ -94,6 +100,25 @@ export interface Client {
     events(id: string, options?: CallOptions & { readonly after?: number }): AsyncIterable<BatchEvent>
     /** Cancels a Batch, and answers with it as it then stands. */
     cancel(id: string, options?: CallOptions): Promise<BatchResult>
+  }
+  /**
+   * The Playbooks: what the Engine has learned works for each Site, from its
+   * own attempts there. A Site is a registrable domain, such as
+   * `example.com`, or a host with none, such as an IP address; a host inside
+   * a Site is refused with an `XrioApiError` of type `invalid_request`,
+   * which names its Site.
+   */
+  readonly playbooks: {
+    /** A Site's Playbook; one the Engine has no attempts at has no Modes. */
+    show(site: string, options?: CallOptions): Promise<PlaybookResult>
+    /**
+     * Forgets a Site's attempts, so that its Playbook is learned again from
+     * scratch, and answers with how many there were, 0 for none; a Mode the
+     * Engine's settings pin the Site to stays. Beside another Engine that
+     * holds the database's write lock at that moment, an attempt recorded
+     * just before the reset can land after it.
+     */
+    reset(site: string, options?: CallOptions): Promise<PlaybookResetResult>
   }
 }
 
@@ -167,6 +192,8 @@ export const createClient = async (options: Options): Promise<Client> => {
   const fetchUrlsResult = encoded(ReadFetchUrlsResponse)
   const batch = encoded(ReadBatchResponse)
   const event = Schema.encodeSync(ReadBatchEventResponse)
+  const playbook = encoded(ReadPlaybookResponse)
+  const playbookReset = encoded(ReadPlaybookResetResponse)
   return {
     health: (call) => run(health(calls.health), call),
     fetch: (request, call) => run(fetchResult(calls.fetch(request)), call),
@@ -182,6 +209,10 @@ export const createClient = async (options: Options): Promise<Client> => {
           Stream.toAsyncIterableWith(Context.empty())
         ),
       cancel: (id, call) => run(batch(calls.cancelBatch(id)), call)
+    },
+    playbooks: {
+      show: (site, call) => run(playbook(calls.showPlaybook(site)), call),
+      reset: (site, call) => run(playbookReset(calls.resetPlaybook(site)), call)
     }
   }
 }

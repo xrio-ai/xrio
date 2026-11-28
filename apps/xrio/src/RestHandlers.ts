@@ -12,13 +12,14 @@ import {
   Internal,
   InvalidRequest,
   maxRequestBodyBytes,
+  type Playbook as ContractPlaybook,
   RestApi,
   toErrorBody,
   toServerErrorEvent,
   toServerEvent,
   type XrioError
 } from "@xrio/contract"
-import { Batcher, Fetcher } from "@xrio/engine"
+import { Batcher, Fetcher, Playbook, Site } from "@xrio/engine"
 import { ByteSize, Cause, Effect, Layer, Option, Schema, Semaphore, Stream } from "effect"
 import { HttpIncomingMessage, type HttpServerRequest, HttpServerResponse } from "effect/http"
 import { HttpApiBuilder, OpenApi } from "effect/http-api"
@@ -206,7 +207,70 @@ const batchGroup = HttpApiBuilder.group(RestApi, "batch", (handlers) =>
   }))
 
 /**
- * The handlers of every operation of the REST API, which need the Engine's
- * Fetcher and Batcher.
+ * The Site a route about a Playbook names, as the Engine keeps its
+ * Playbooks (`Site.named`): refused with `invalid_request` when it is no
+ * host, or a host that is not a Site as the Engine writes one, which names
+ * its Site, so that no request covers more than it says, as a pinned Mode's
+ * Site is refused in the settings. Nothing of the text is quoted, since
+ * the message goes to the Engine's traces too, and the text may be a URL
+ * with a password, encoded any number of times, which no cut of a
+ * credential reads: even one read as a host, since reading it as one drops
+ * the `.` and `..` segments of a path it holds. The Site the Engine read is
+ * named, which holds no such thing.
  */
-export const layer = Layer.mergeAll(engineGroup, fetchGroup, batchGroup)
+const siteNamed = (name: string): Effect.Effect<Site.Site, InvalidRequest> => {
+  const read = Site.named(name)
+  if (read._tag === "Site") return Effect.succeed(read.site)
+  return Effect.fail(
+    new InvalidRequest({
+      message: read.site === undefined
+        ? "The Site named is no host name: a Site is written as one, such as example.com"
+        : `The Site named is not a Site as the Engine writes one; its Site is ${read.site}`
+    })
+  )
+}
+
+/** A Playbook that could not be read or changed, as the Engine answers: its own failure, with the reason. */
+const playbookUnavailable = (error: Playbook.PlaybookFailed) =>
+  new Internal({ message: `The Site's Playbook could not be read or changed: ${error.reason}` })
+
+/** A Site's Playbook as the contract writes it, with no field for what it does not have. */
+const playbookOf = ({ checks, modes, pinnedMode, site }: Playbook.Playbook): ContractPlaybook => ({
+  site,
+  ...(pinnedMode === undefined ? {} : { pinnedMode }),
+  modes,
+  ...(checks === undefined ? {} : { checks })
+})
+
+/**
+ * Playbooks: a Site's read, and its reset, which forgets the Site's attempts
+ * and answers with how many there were, 0 for none, each by the Site the
+ * path names (`siteNamed`).
+ */
+const playbookGroup = HttpApiBuilder.group(RestApi, "playbook", (handlers) =>
+  Effect.gen(function*() {
+    const playbooks = yield* Playbook.Playbooks
+    return handlers
+      .handle("show", ({ params }) =>
+        withRequestId("RestApi.playbook.show", (requestId) =>
+          siteNamed(params.site).pipe(
+            Effect.flatMap((site) => Effect.mapError(playbooks.show(site), playbookUnavailable)),
+            Effect.map((playbook) => ({ data: playbookOf(playbook), meta: { requestId } }))
+          )))
+      .handle("reset", ({ params }) =>
+        withRequestId("RestApi.playbook.reset", (requestId) =>
+          siteNamed(params.site).pipe(
+            Effect.flatMap((site) =>
+              Effect.map(Effect.mapError(playbooks.reset(site), playbookUnavailable), (forgotten) => ({
+                data: { site, forgotten },
+                meta: { requestId }
+              }))
+            )
+          )))
+  }))
+
+/**
+ * The handlers of every operation of the REST API, which need the Engine's
+ * Fetcher, Batcher and Playbooks.
+ */
+export const layer = Layer.mergeAll(engineGroup, fetchGroup, batchGroup, playbookGroup)

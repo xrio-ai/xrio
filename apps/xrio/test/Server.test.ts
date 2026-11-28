@@ -137,6 +137,22 @@ layer(idleEngine)("Server.routes", (it) => {
         const refused = yield* send(path, undefined, method)
         assert.strictEqual(refused.status, 401, `${method} ${path}`)
       }
+      // Its answer names the method and nothing of the target, which a client can have written a secret into, a
+      // path holding a `;` included.
+      for (
+        const path of [
+          "/v1/nowhere/reader%3APASSWORDSECRET5521%40example.com",
+          "/v1/playbooks/reader:PASSWORDSECRET5521@example.com;x",
+          "/v1/playbooks/example.com/more?token=QUERYSECRET7310"
+        ]
+      ) {
+        const found = yield* send(path, `Bearer ${key}`)
+        assert.strictEqual(found.status, 404, path)
+        assert.strictEqual(decodeError(found.body).error.message, "The Engine serves nothing at this path for GET")
+        for (const secret of ["PASSWORDSECRET5521", "QUERYSECRET7310"]) {
+          assert.notInclude(JSON.stringify(found.body), secret, path)
+        }
+      }
     }))
 
   it.effect("answers a HEAD of a path it serves to a GET as that GET, with no body, and of any other with not_found", () =>

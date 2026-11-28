@@ -15,7 +15,7 @@ import {
   Unauthorized,
   type XrioError
 } from "@xrio/contract"
-import type { Batcher, Fetcher } from "@xrio/engine"
+import type { Batcher, Fetcher, Playbook } from "@xrio/engine"
 import { Cause, Clock, Context, Effect, Exit, Layer, Option, Redacted, Schema, type Types } from "effect"
 import {
   HttpMiddleware,
@@ -28,7 +28,7 @@ import {
 } from "effect/http"
 import { HttpApiBuilder, HttpApiError } from "effect/http-api"
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto"
-import { createServer, IncomingMessage, STATUS_CODES } from "node:http"
+import { createServer, IncomingMessage, maxHeaderSize, STATUS_CODES } from "node:http"
 import { BlockList, isIP } from "node:net"
 import type { Duplex } from "node:stream"
 import * as RestHandlers from "./RestHandlers.ts"
@@ -376,7 +376,7 @@ const authenticate = (key: Redacted.Redacted) => {
           }
           // The router would read only what comes before the `;`, and the Engine serves no such path.
           if (path.includes(";")) {
-            return yield* answerWith(new NotFound({ message: `The Engine serves no ${request.method} ${path}` }))
+            return yield* answerWith(new NotFound({ message: notServedMessage(request.method) }))
           }
           return yield* answerDefects(answerRouteNotFound(app, request))
         }
@@ -396,9 +396,16 @@ const authenticate = (key: Redacted.Redacted) => {
  */
 const effectsServerSpanOff = Layer.succeed(HttpMiddleware.TracerDisabledWhen)(() => true)
 
+/**
+ * Why a request the Engine does not serve is refused: naming its method, and
+ * nothing of its target, which a client can have written a caller's text
+ * into, as a URL with a password pasted as a parameter.
+ */
+const notServedMessage = (method: string) => `The Engine serves nothing at this path for ${method}`
+
 /** The answer to `request`, with the key, for anything the Engine does not serve: `not_found`, in the contract's shape. */
 const notServed = (request: HttpServerRequest.HttpServerRequest) =>
-  answerWith(new NotFound({ message: `The Engine serves no ${request.method} ${request.url}` }))
+  answerWith(new NotFound({ message: notServedMessage(request.method) }))
 
 /**
  * `app`, the router's, serving `request`, with the router's `RouteNotFound`
@@ -427,9 +434,19 @@ const answerRouteNotFound = <E, R>(
  * paths the Engine does not serve. Percent-encoding is undone first, as URLs
  * define it, so `/v1/%68ealth` is `/v1/health`. The router would end a path
  * at a `;`, so a path that holds one never reaches it, and a target in
- * absolute form is refused before it does (`authenticate`, `inOriginForm`).
+ * absolute form is refused before it does (`authenticate`, `inOriginForm`). A
+ * path parameter may be as long as a request's head may be, as Node bounds it,
+ * so that every one reaches its route: a Site past 253 bytes is refused there,
+ * with `invalid_request` and nothing of it quoted, where the router's own
+ * default, 100 characters, would send a longer one to the answer of a path not
+ * served.
  */
-const routerConfig = { caseSensitive: true, ignoreDuplicateSlashes: false, ignoreTrailingSlash: false }
+const routerConfig = {
+  caseSensitive: true,
+  ignoreDuplicateSlashes: false,
+  ignoreTrailingSlash: false,
+  maxParamLength: maxHeaderSize
+}
 
 /**
  * How the Engine's server serves its routes, the listener and a handler of
@@ -450,11 +467,11 @@ export const serveOptions = { disableLogger: true, routerConfig } as const
  * for any other path or method, a path read as `routerConfig` says, one
  * holding a `;` included (`authenticate`); and `invalid_request` for a path
  * that does not decode, or a request the REST API cannot decode. Served with
- * `routerConfig`, and run with the Engine's Fetcher and Batcher.
+ * `routerConfig`, and run with the Engine's Fetcher, Batcher and Playbooks.
  */
 export const routes = (
   key: Redacted.Redacted
-): Layer.Layer<never, never, HttpRouter.HttpRouter | Fetcher.Fetcher | Batcher.Batcher> =>
+): Layer.Layer<never, never, HttpRouter.HttpRouter | Fetcher.Fetcher | Batcher.Batcher | Playbook.Playbooks> =>
   Layer.mergeAll(
     // Every route records itself for its span and log line (`recordRoute`), a route added here among them.
     HttpApiBuilder.layer(RestApi).pipe(
@@ -541,7 +558,11 @@ export interface ServerOptions {
  */
 export const layer = (
   options: ServerOptions
-): Layer.Layer<HttpServer.HttpServer, OffLoopback | HttpServerError.ServeError, Fetcher.Fetcher | Batcher.Batcher> =>
+): Layer.Layer<
+  HttpServer.HttpServer,
+  OffLoopback | HttpServerError.ServeError,
+  Fetcher.Fetcher | Batcher.Batcher | Playbook.Playbooks
+> =>
   Layer.unwrap(Effect.gen(function*() {
     if (!isLoopback(options.host)) return yield* new OffLoopback({ host: options.host })
     const onConnect = yield* answerConnect(options.key)

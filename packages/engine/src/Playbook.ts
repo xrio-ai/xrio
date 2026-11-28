@@ -314,9 +314,13 @@ const forgetEvery = Duration.minutes(1)
 // the thread for 5.2 to 5.4 ms on average, against 107 ms at 100 Sites, in
 // about the same time in all, and its longest hold was 122 to 132 ms; a hold
 // over 120 ms came at every size in that order, 147 ms at 1 Site and 247 ms
-// at 100, not yet explained. Where the Sites come in the order they were
-// fetched, 5 Sites a transaction took 1.4 to 2.5 times as long in all as 100,
-// for an average hold below a millisecond.
+// at 100. Holds that long were measured later to be waits on the disk: a sync
+// of the log as a transaction commits, or of the database in SQLite's
+// automatic checkpoint, which takes that long while another program writes
+// heavily to the same disk, and which does not depend on the transaction's
+// size. Where the Sites come in the order they were fetched, 5 Sites a
+// transaction took 1.4 to 2.5 times as long in all as 100, for an average
+// hold below a millisecond.
 const forgetPerTransaction = 5
 
 // The bytes of an attempt's row, or a Site's, besides its Site: its Mode,
@@ -364,9 +368,12 @@ const checkSettings = Effect.fn("Playbooks.checkSettings")(function*(input: Play
     Effect.mapError((error) => new InvalidPlaybookSettings({ reason: error.message }))
   )
   for (const key of Object.keys(settings.pinnedModes)) {
-    const site = Site.ofHost(key)
-    if (site === undefined) return yield* new InvalidPlaybookSettings({ reason: `${key} is not a host name` })
-    if (site !== key) return yield* new InvalidPlaybookSettings({ reason: `${key} is not a Site; its Site is ${site}` })
+    const read = Site.named(key)
+    if (read._tag === "NotASite") {
+      return yield* new InvalidPlaybookSettings({
+        reason: read.site === undefined ? `${key} is not a host name` : `${key} is not a Site; its Site is ${read.site}`
+      })
+    }
   }
   return settings
 })

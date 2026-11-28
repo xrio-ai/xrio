@@ -19,6 +19,8 @@ export {
   type FetchUrlsRequest,
   type FetchUrlsResult,
   type HealthResult,
+  type PlaybookResetResult,
+  type PlaybookResult,
   type Rejection
 } from "./Client.ts"
 export { EngineUnreachable, InvalidOptions, KeyUnavailable, UnexpectedResponse, XrioApiError } from "./ClientError.ts"

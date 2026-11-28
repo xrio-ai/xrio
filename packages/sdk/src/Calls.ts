@@ -25,6 +25,7 @@ import {
   type NavigationFailed,
   type NotFound,
   RestApi,
+  SiteName,
   type Timeout,
   toErrorBody,
   type Unauthorized,
@@ -44,7 +45,9 @@ import {
   ReadErrorBody,
   ReadFetchResponse,
   ReadFetchUrlsResponse,
-  ReadHealthResponse
+  ReadHealthResponse,
+  ReadPlaybookResetResponse,
+  ReadPlaybookResponse
 } from "./Reading.ts"
 import type { BatchRequest, FetchRequest, FetchUrlsRequest } from "./Requests.ts"
 
@@ -123,6 +126,12 @@ interface Calls {
     options?: { readonly after?: number }
   ) => Stream.Stream<ReadBatchEventResponse, CallFailure<BatchError>>
   readonly cancelBatch: (id: string) => Effect.Effect<typeof ReadBatchResponse.Type, CallFailure<BatchError>>
+  readonly showPlaybook: (
+    site: string
+  ) => Effect.Effect<typeof ReadPlaybookResponse.Type, CallFailure<EveryRequestError>>
+  readonly resetPlaybook: (
+    site: string
+  ) => Effect.Effect<typeof ReadPlaybookResetResponse.Type, CallFailure<EveryRequestError>>
 }
 
 /** The errors of every request, by tag, as the contract's `RestApi` declares them. */
@@ -157,7 +166,9 @@ export const declaredErrors = {
   "batch.get": batchErrors,
   "batch.events": batchErrors,
   "batch.pages": batchErrors,
-  "batch.cancel": batchErrors
+  "batch.cancel": batchErrors,
+  "playbook.show": everyRequest,
+  "playbook.reset": everyRequest
 } as const satisfies { readonly [Operation: string]: ReadonlyArray<XrioError["_tag"]> }
 
 /** Whether `error` is one of the errors `tags` names. */
@@ -358,6 +369,20 @@ const refusedHere = (error: InvalidRequest): RefusedWith<InvalidRequest> =>
 /** A refusal before sending (`refusedHere`) of an invalid request, for the reason `message`. */
 const invalid = (message: string) => refusedHere(new InvalidRequest({ message }))
 
+/**
+ * `text` written as one segment of a request's path, for a route that names
+ * what it is about by it, `what`, such as a Batch's id: refused, before
+ * anything is sent, when it is `.` or `..`, which a URL reads as a step
+ * through the path rather than as a segment, or when it holds half of a
+ * character, which no URL can carry.
+ */
+const segment = (text: string, what: string): Effect.Effect<string, RefusedWith<InvalidRequest>> =>
+  text === "." || text === ".."
+    ? Effect.fail(invalid(`${text} is no ${what}: no path can name it`))
+    : !text.isWellFormed()
+    ? Effect.fail(invalid(`A ${what} is text that is well formed: this one holds half of a character`))
+    : Effect.succeed(encodeURIComponent(text))
+
 /** A Batch's id, as a request's parameters give it, and its path. */
 interface Job {
   readonly params: { readonly id: JobId }
@@ -366,16 +391,31 @@ interface Job {
 
 /**
  * A Batch's id as a request's path takes it, or a refusal of one no path can
- * name: `.` or `..`, which a URL reads as a step up its path, and text that
- * is not well formed, which no URL can encode. The Engine gives no Batch
- * such an id.
+ * name (`segment`). The Engine gives no Batch such an id.
  */
 const job = (id: string): Effect.Effect<Job, RefusedWith<InvalidRequest>> =>
-  id === "." || id === ".."
-    ? Effect.fail(invalid(`${id} is no Batch's id: no path can name it`))
-    : !id.isWellFormed()
-    ? Effect.fail(invalid("A Batch's id is text that is well formed: this one holds half of a character"))
-    : Effect.succeed({ params: { id: JobId.make(id) }, path: `/v1/jobs/${encodeURIComponent(id)}` })
+  Effect.map(segment(id, "Batch's id"), (written) => ({ params: { id: JobId.make(id) }, path: `/v1/jobs/${written}` }))
+
+/** A Site, as a route about its Playbook names it: its path parameter, and the path the request goes to. */
+interface NamedSite {
+  readonly params: { readonly site: string }
+  readonly path: string
+}
+
+const isSiteName = Schema.is(SiteName)
+
+/**
+ * The Site `site` as a route about its Playbook names it, refused as the
+ * Engine refuses it before anything is sent: empty text, text longer than a
+ * DNS name, and text no path segment can carry (`segment`). Which text is a
+ * Site, and which a host inside one, is the Engine's to read, by the Public
+ * Suffix List.
+ */
+const namedSite = (site: string): Effect.Effect<NamedSite, RefusedWith<InvalidRequest>> =>
+  // Its length first, so that no text longer than a Site may be is encoded.
+  !isSiteName(site)
+    ? Effect.fail(invalid("A Site is a host name, such as example.com, of at most 253 bytes"))
+    : Effect.map(segment(site, "Site"), (written) => ({ params: { site }, path: `/v1/playbooks/${written}` }))
 
 const encodeLastEventId = Schema.encodeUnknownEffect(LastEventId)
 
@@ -627,6 +667,26 @@ export const make = Effect.fn("Calls.make")(function*(httpClient: HttpClient.Htt
         declaredErrors["batch.cancel"],
         api.batch.cancel({ params, responseMode: "response-only" }),
         ReadBatchResponse
+      )
+      return value
+    }),
+    showPlaybook: Effect.fn("Calls.showPlaybook")(function*(site) {
+      const { params, path } = yield* namedSite(site)
+      const { value } = yield* call(
+        path,
+        declaredErrors["playbook.show"],
+        api.playbook.show({ params, responseMode: "response-only" }),
+        ReadPlaybookResponse
+      )
+      return value
+    }),
+    resetPlaybook: Effect.fn("Calls.resetPlaybook")(function*(site) {
+      const { params, path } = yield* namedSite(site)
+      const { value } = yield* call(
+        path,
+        declaredErrors["playbook.reset"],
+        api.playbook.reset({ params, responseMode: "response-only" }),
+        ReadPlaybookResetResponse
       )
       return value
     })

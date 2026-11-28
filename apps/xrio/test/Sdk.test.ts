@@ -4,6 +4,7 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it, layer } from "@effect/vitest"
 import { BatchResponse, Health, makeEngineKey } from "@xrio/contract"
+import { Playbook, Site } from "@xrio/engine"
 import { eventually, listen, unusedPort } from "@xrio/engine/test/Servers"
 import {
   createClient,
@@ -149,6 +150,56 @@ describe("The SDK's clients", () => {
           const promised = yield* Effect.promise(async () => (await createClient(options)).health())
           assert.deepStrictEqual(promised.data, { status: "ok" })
         }
+      }))
+
+    it.effect("read a Site's Playbook and reset it, and fail as the Engine does for a host inside a Site", () =>
+      Effect.gen(function*() {
+        const url = yield* listenerUrl
+        const client = yield* effectClient({ url, key })
+        const promised = yield* Effect.promise(() => createClient({ url, key }))
+        const playbooks = yield* Playbook.Playbooks
+        yield* playbooks.record({ site: Site.Site.make("rivers.example"), mode: "headless", verdict: "ok" })
+
+        const shown = yield* client.playbooks.show("rivers.example")
+        assert.deepStrictEqual(shown.data, {
+          site: "rivers.example",
+          modes: { headless: { attempts: 1, succeeded: 1, successRate: 1 } }
+        })
+        const promisedShown = yield* Effect.promise(() => promised.playbooks.show("rivers.example"))
+        assert.deepStrictEqual(promisedShown.data, shown.data)
+        const reset = yield* client.playbooks.reset("rivers.example")
+        assert.deepStrictEqual(reset.data, { site: "rivers.example", forgotten: 1 })
+        const promisedReset = yield* Effect.promise(() => promised.playbooks.reset("rivers.example"))
+        assert.deepStrictEqual(promisedReset.data, { site: "rivers.example", forgotten: 0 })
+
+        // A Site as long as a host name may be, past the router's own limit on a path's parameter.
+        const long = `${"a".repeat(63)}.s3-website.ap-southeast-2.amazonaws.com`
+        assert.deepStrictEqual((yield* client.playbooks.show(long)).data, { site: long, modes: {} })
+        const promisedLong = yield* Effect.promise(() => promised.playbooks.reset(long))
+        assert.deepStrictEqual(promisedLong.data, { site: long, forgotten: 0 })
+
+        const inside = yield* Effect.flip(client.playbooks.show("shop.rivers.example"))
+        assert.strictEqual(inside._tag, "InvalidRequest")
+        assert.include(inside.message, "its Site is rivers.example")
+        const rejected = yield* rejection(() => promised.playbooks.reset("shop.rivers.example"))
+        assert.deepStrictEqual(
+          rejected instanceof XrioApiError ? [rejected.type, rejected.status] : [],
+          ["invalid_request", 400]
+        )
+      }))
+
+    it.effect("refuse a Site no path can name, or longer than a host name, before sending anything", () =>
+      Effect.gen(function*() {
+        // A client of no Engine at all: the refusal comes before anything is sent.
+        const client = yield* effectClient({ url: `http://127.0.0.1:${unusedPort}`, key })
+        for (const site of ["", ".", "..", "half \uD800", "a".repeat(254)]) {
+          const refused = yield* Effect.flip(client.playbooks.show(site))
+          assert.strictEqual(refused._tag, "InvalidRequest", site)
+        }
+        // Its length is checked before it is encoded, which a long enough text would fail: a text both too long and
+        // holding half of a character is refused for its length.
+        const both = yield* Effect.flip(client.playbooks.show(`\uD800${"a".repeat(253)}`))
+        assert.include(both.message, "of at most 253 bytes")
       }))
 
     it.effect("fail with the contract's error the Engine answered with, and reject with its type, status and details", () =>

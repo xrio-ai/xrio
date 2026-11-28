@@ -33,6 +33,8 @@ import {
   Meta,
   Mode,
   PersonaOs,
+  Playbook,
+  PlaybookResetResponse,
   RequestMeta,
   ResolvedMode,
   Screenshot,
@@ -261,3 +263,19 @@ const ReadBatchEvent = Schema.Union([
 /** A Batch's event as its stream carries it (`BatchEventResponse`), as a client reads it. */
 export const ReadBatchEventResponse = Schema.Struct({ data: ReadBatchEvent, meta: RequestMeta })
 export type ReadBatchEventResponse = typeof ReadBatchEventResponse.Type
+
+/**
+ * The answer to a read of a Site's Playbook (`PlaybookResponse`), as a
+ * client reads it: the Mode its settings pin it to open, and a Mode a newer
+ * Engine keeps a record of left out, as every field this client does not
+ * know is.
+ */
+export const ReadPlaybookResponse = Schema.Struct({
+  data: Schema.Struct({ ...Playbook.fields, pinnedMode: Schema.optionalKey(openWithin(ResolvedMode, Mode.literals)) }),
+  meta: RequestMeta
+})
+export type ReadPlaybookResponse = typeof ReadPlaybookResponse.Type
+
+/** The answer to a reset of a Site's Playbook (`PlaybookResetResponse`), as a client reads it: as the contract has it. */
+export const ReadPlaybookResetResponse = PlaybookResetResponse
+export type ReadPlaybookResetResponse = typeof ReadPlaybookResetResponse.Type

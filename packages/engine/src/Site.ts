@@ -43,6 +43,20 @@ export const ofHost = (host: string): Site | undefined => {
   return onlyHost ? ofHostname(url.hostname) : undefined
 }
 
+/**
+ * What `name` is, read as a Site is written: the Site itself, its
+ * registrable domain alone, in lowercase and punycode, with no port; or, when
+ * it is not, the Site of the host it is (`ofHost`), or nothing when it is no
+ * host. Every place that takes a Site by name, a pinned Mode's and a route's,
+ * refuses any other, so that none covers more than it says.
+ */
+export const named = (
+  name: string
+): { readonly _tag: "Site"; readonly site: Site } | { readonly _tag: "NotASite"; readonly site: Site | undefined } => {
+  const site = ofHost(name)
+  return site !== undefined && site === name ? { _tag: "Site", site } : { _tag: "NotASite", site }
+}
+
 const ofHostname = (hostname: string): Site => {
   const host = hostname.replace(/\.$/, "")
   return Site.make(getDomain(host, { allowPrivateDomains: true, extractHostname: false }) ?? host)

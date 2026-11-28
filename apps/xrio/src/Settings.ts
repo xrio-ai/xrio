@@ -1296,15 +1296,15 @@ const isMode = Schema.is(ResolvedMode)
 
 /**
  * Why the pinned Modes, as the file holds them, cannot be used: a key that
- * is not written as its Site is, as `Site.ofHost` reads a request's host and
- * the Engine checks each pin as it starts, or a Mode that is none. Each is
+ * is not written as its Site is (`Site.named`), as the Engine checks each
+ * pin as it starts and a route names a Site, or a Mode that is none. Each is
  * told by its place among the pins, counted from 1, and never by its key,
  * which a mistake can make a URL with a password.
  */
 const pinnedModesProblem = (value: unknown): string | undefined => {
   if (!Predicate.isObject(value) || Array.isArray(value)) return "it must be a mapping of Sites to Modes"
   for (const [index, [key, mode]] of Object.entries(value).entries()) {
-    if (Site.ofHost(key) !== key) {
+    if (Site.named(key)._tag !== "Site") {
       return `its entry ${index + 1} is not written as its Site is: its registrable domain alone, in lowercase `
         + "and punycode, with no port"
     }

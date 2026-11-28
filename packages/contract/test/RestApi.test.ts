@@ -97,11 +97,13 @@ describe("RestApi", () => {
         .toSorted(),
       [
         "delete /v1/jobs/{id}",
+        "delete /v1/playbooks/{site}",
         "get /openapi.json",
         "get /v1/health",
         "get /v1/jobs/{id}",
         "get /v1/jobs/{id}/events",
         "get /v1/jobs/{id}/pages",
+        "get /v1/playbooks/{site}",
         "post /v1/batch",
         "post /v1/fetch"
       ]

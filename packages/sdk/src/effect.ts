@@ -39,6 +39,8 @@ export {
   ReadFetchResponse,
   ReadFetchUrlsResponse,
   ReadHealthResponse,
+  ReadPlaybookResetResponse,
+  ReadPlaybookResponse,
   type UnknownValue
 } from "./Reading.ts"
 export type { BatchRequest, FetchRequest, FetchUrlsRequest } from "./Requests.ts"

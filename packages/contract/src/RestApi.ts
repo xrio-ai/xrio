@@ -17,6 +17,7 @@ import { carriesMeta, ErrorBody, errorInfo, ErrorReport, errorTypeDescription, t
 import { FetchRequest, FetchResponse, FetchUrlsRequest, FetchUrlsResponse, maxFetchUrls } from "./Fetch.ts"
 import { described } from "./Field.ts"
 import { HealthResponse } from "./Health.ts"
+import { PlaybookResetResponse, PlaybookResponse, SiteName } from "./Playbook.ts"
 
 /**
  * The response for an error of the kind `tag`: `ErrorBody` with that kind's
@@ -262,6 +263,44 @@ export class BatchGroup extends HttpApiGroup.make("batch").add(
   }).annotate(OpenApi.Summary, "Cancel a Batch, and answer with it as it then stands")
 ) {}
 
+/** What the document says of the Site a route about a Playbook names. */
+const siteDescription = "The Site is a registrable domain, such as example.com, or a host that has none, such as an " +
+  "IP address or localhost, which is a Site of its own, as the Public Suffix List reads it, written as the Engine " +
+  "writes it: in lowercase and punycode, with no port and no trailing dot, in at most 253 bytes. A host inside a " +
+  "Site, such as shop.example.com, and a Site written otherwise, as Example.com, are refused with invalid_request, " +
+  "which names the Site, so that no request covers more than it says; so is text that is no host, which it does " +
+  "not quote, or text longer than 253 bytes."
+
+const siteParams = { site: described(SiteName, "The Site, as the Engine writes one, such as example.com") }
+
+/** Playbooks: what the Engine has learned works for each Site, read and forgotten by the Site. */
+export class PlaybookGroup extends HttpApiGroup.make("playbook").add(
+  HttpApiEndpoint.get("show", "/v1/playbooks/:site", {
+    params: siteParams,
+    success: PlaybookResponse,
+    error: everyRequest
+  }).annotate(
+    OpenApi.Summary,
+    "A Site's Playbook: how the Engine's attempts there ended in each Mode, and how long its checks took to clear"
+  ).annotate(
+    OpenApi.Description,
+    `${siteDescription} A Site the Engine has no attempts at answers with a Playbook of no Modes.`
+  ),
+  HttpApiEndpoint.delete("reset", "/v1/playbooks/:site", {
+    params: siteParams,
+    success: PlaybookResetResponse,
+    error: everyRequest
+  }).annotate(
+    OpenApi.Summary,
+    "Forget a Site's attempts, so that its Playbook is learned again from scratch, and answer with how many there were"
+  ).annotate(
+    OpenApi.Description,
+    `${siteDescription} A Mode the Engine's settings pin the Site to stays pinned. A Site with nothing to forget ` +
+      "answers with 0. Beside another Engine that holds the database's write lock at that moment, an attempt " +
+      "recorded just before the reset can land after it."
+  )
+) {}
+
 /** How every request gives the Engine's key, as the OpenAPI document names it. */
 const bearer = {
   bearer: {
@@ -342,6 +381,7 @@ export class RestApi extends HttpApi.make("xrio")
   .add(EngineGroup)
   .add(FetchGroup)
   .add(BatchGroup)
+  .add(PlaybookGroup)
   .annotate(OpenApi.Title, "Xrio Engine")
   .annotate(OpenApi.Version, "1")
   .annotate(OpenApi.Transform, (spec) => ({

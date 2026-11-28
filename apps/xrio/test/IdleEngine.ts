@@ -15,10 +15,11 @@ import { Effect, FileSystem, Layer, type PlatformError } from "effect"
  * until it is cancelled. A Fetch that gets as far as loading its page gets
  * nothing useful from the stand-in: such tests need a browser. A test may
  * give it the floor of free space it keeps, as one too high for its disk to
- * hold, and how long it keeps an ended job.
+ * hold, how long it keeps an ended job, and its Playbooks' settings, as a
+ * pinned Mode.
  */
 export const idleEngineWith = (
-  options: Pick<Engine.EngineOptions, "minFreeBytes"> & { readonly keepEndedForMs?: number } = {}
+  options: Pick<Engine.EngineOptions, "minFreeBytes" | "playbooks"> & { readonly keepEndedForMs?: number } = {}
 ): Layer.Layer<
   Fetcher.Fetcher | Batcher.Batcher | Playbook.Playbooks | NodeServices.NodeServices,
   Engine.EngineUnavailable | PlatformError.PlatformError
@@ -36,7 +37,8 @@ export const idleEngineWith = (
         concurrency: 0,
         ...(options.keepEndedForMs === undefined ? {} : { keepEndedForMs: options.keepEndedForMs })
       },
-      ...(options.minFreeBytes === undefined ? {} : { minFreeBytes: options.minFreeBytes })
+      ...(options.minFreeBytes === undefined ? {} : { minFreeBytes: options.minFreeBytes }),
+      ...(options.playbooks === undefined ? {} : { playbooks: options.playbooks })
     })
   })).pipe(Layer.provideMerge(NodeServices.layer))
 
