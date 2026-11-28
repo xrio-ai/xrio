@@ -463,9 +463,10 @@ const exportClient = () =>
  * traces to its `/v1/traces`, metrics to `/v1/metrics` and logs to
  * `/v1/logs`, each request with `headers`. The logs are those that pass the
  * minimum log level. Closing the Layer sends what is left, the metrics' last
- * values included, for at most a few seconds for each. No redirect is
- * followed, so the host a collector's redirect names gets nothing; a
- * redirect is an answer the collector will not change, as below.
+ * values included, for at most a few seconds for each, and nothing of a
+ * signal paused after a refusal, as below. No redirect is followed, so the
+ * host a collector's redirect names gets nothing; a redirect is an answer the
+ * collector will not change, as below.
  * While a collector does not take the exports, or takes them slowly, the
  * Engine holds at most two of each signal at once, each for a bounded time,
  * and what it records past that is dropped, the last export at the close
@@ -475,12 +476,18 @@ const exportClient = () =>
  * drops no warning told, a line when its exports are sent again, at most one
  * a minute; and a last line at the stop (`ExportClient`). An answer the
  * collector will not change, such as a 401, a 501 or a redirect, is passed
- * on, and the exporter then starts no new export for a minute, dropping what it holds
- * then and what is recorded meanwhile; those drops are the exporter's:
- * Effect logs the pause, once, at `Debug`, and none of the drops, so the
- * client tells the refusal as a warning, naming the status and the signal
- * and no collector or header: once when it begins or its status changes,
- * and once when the collector takes an export of the signal again.
+ * on, and the exporter then starts no new export for a minute. Of the
+ * traces and logs, it drops what it has buffered then and what is recorded
+ * meanwhile. The metrics are read from their registry at each export: their
+ * counters and histograms, which are cumulative, keep their totals for the
+ * first export after that minute, and a stop before then sends none, since
+ * the exporter makes no last export at the close until it has started that
+ * one; of a gauge, only its value at that export is sent. Those drops, and
+ * the metrics' skipped last export, are the exporter's: Effect logs the
+ * pause, once, at `Debug`, and none of the drops, so the client tells the
+ * refusal as a warning, naming the status and the signal and no collector
+ * or header: once when it begins or its status changes, and once when the
+ * collector takes an export of the signal again.
  *
  * Every text it sends, whatever made it, a browser's error or a defect
  * included, names each URL it finds in it without its user name and

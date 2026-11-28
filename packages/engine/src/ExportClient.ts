@@ -265,13 +265,13 @@ const tellRefused = (signal: Signal, status: number) =>
   })
 
 /**
- * What a signal named `name` loses while its exporter pauses after a
- * refusal: a span or log record recorded meanwhile is dropped; the metrics
- * are read from their registry at each export, so their counters and
+ * What a signal named `name` loses while its exporter pauses for a minute
+ * after a refusal: a span or log record recorded meanwhile is dropped; the
+ * metrics are read from their registry at each export, so their counters and
  * histograms, which are cumulative, keep their totals for the first export
- * after the pause, which a stop within it does not make, since the exporter
- * skips its last export while the pause holds; of a gauge, only its value
- * at that export is sent.
+ * after that minute, which a stop before then does not make, since the
+ * exporter makes no last export at the close until it has started that
+ * first one; of a gauge, only its value at that export is sent.
  */
 const lostInPause = (name: string) =>
   name === "metrics"
