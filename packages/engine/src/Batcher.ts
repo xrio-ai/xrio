@@ -228,10 +228,23 @@ export class Batcher extends Context.Service<Batcher, {
    * `batchEnded`, given again under its own number to a follower whose
    * `after` is at it or past it, unless the stream fails: so a stream that
    * ends with neither was cut.
+   * They are read at most ten at a time, and only as many as keep their
+   * pages' requests and results within `maxPartKeptBytes`, as a part's pages
+   * are, but always one, so that one read holds no more of the Batch than a
+   * read of a part does, the URL each event gives within it. With `eachRead`, each read
+   * runs inside it, and a wait for the Batch's next event does not, so that
+   * a caller can take its turn with other large reads for each read alone;
+   * the hook gives with each read `delivered`, which ends once the caller
+   * has delivered it, and the Batch is held against removal until then, so
+   * that a caller who sends a read slowly never loses a Batch kept for no
+   * time.
    */
   readonly events: (
     batch: JobId,
-    options?: { readonly after?: number }
+    options?: {
+      readonly after?: number
+      readonly eachRead?: JobQueue.EachRead
+    }
   ) => Stream.Stream<BatchEvent, NotFound | Internal>
   /**
    * Cancels a Batch: its pages that have not started never will, those
@@ -409,7 +422,10 @@ export const make = Effect.fn("Batcher.make")(function*() {
 
   const events = (
     batch: JobId,
-    options?: { readonly after?: number }
+    options?: {
+      readonly after?: number
+      readonly eachRead?: JobQueue.EachRead
+    }
   ): Stream.Stream<BatchEvent, NotFound | Internal> =>
     // A page's event gives its position, and its URL, the one part of its
     // request a follower needs: no other part of the request, however long
@@ -418,7 +434,7 @@ export const make = Effect.fn("Batcher.make")(function*() {
     // while it does, and the URL it gives once more: at most about 48 MiB
     // for a request at `maxBatchPageRequestBytes` whose URL is nearly all of
     // it, and about 32 MiB for one whose URL is short.
-    queue.events(kind, batch, { ...options, inputPath: "$.url" }).pipe(
+    queue.events(kind, batch, { ...options, inputPath: "$.url", maxBytes: maxPartKeptBytes }).pipe(
       Stream.mapEffect(toEvent),
       Stream.mapError(asContractError(batch)),
       Stream.withSpan("Batcher.events")

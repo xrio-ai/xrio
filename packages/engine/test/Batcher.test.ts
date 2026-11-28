@@ -184,7 +184,11 @@ describe("Batcher.events, what it reads", () => {
           // A statement, not a fragment built into one.
           const isStatement = Array.isArray(strings) && /^(SELECT|WITH)\b/u.test(strings[0]?.trimStart() ?? "")
           if (!following || !isStatement || !Effect.isEffect(statement)) return statement
-          const readsRequests = strings.join(" ").includes("job_item_inputs")
+          // A statement that reads requests' content: one that only sizes them, as a read of events bounded in bytes
+          // does with `octet_length`, which SQLite answers from beside each value, reads none.
+          const text = strings.join(" ")
+          const readsRequests = text.includes("job_item_inputs") &&
+            text.replaceAll("octet_length(q.input)", "").includes("q.input")
           if (strings.join(" ").includes("q.input ->")) {
             const asked: Array<string> = Array.from(strings)
             asked[0] = `EXPLAIN QUERY PLAN ${asked[0] ?? ""}`
@@ -285,6 +289,41 @@ const everyPart = (batcher: Batcher.Batcher["Service"], batch: JobId) =>
 /** The bytes a page takes as a part's answer writes it, as JSON in UTF-8. */
 const answerBytesOf = (page: BatchPage) =>
   Buffer.byteLength(JSON.stringify(Schema.encodeSync(Schema.toCodecJson(BatchPage))(page)))
+
+/** A hook for each read of a job's events that runs it inside `around`, its events delivered once read. */
+const delivering = (around: <A, E>(read: Effect.Effect<A, E>) => Effect.Effect<A, E>): JobQueue.EachRead => (read) =>
+  Effect.map(around(read), (value) => ({ value, delivered: Effect.void }))
+
+describe("Batcher.events, its reads", () => {
+  it.live("reads a follower's events within a part's bound, each read inside the follower's hook", () =>
+    Effect.gen(function*() {
+      // Pages of about 30 MB each: four keep within a part's bound, the fifth is read with the Batch's end.
+      const batcher = yield* Batcher.layer.pipe(
+        Layer.provide(JobQueue.layer({
+          handlers: [JobQueue.handle(Batcher.kind, (request) => Effect.succeed(loaded(request.url, 30_000_000)))],
+          concurrency: 1
+        })),
+        Layer.provide(Storage.layerMemory),
+        Layer.build,
+        Effect.map(Context.get(Batcher.Batcher))
+      )
+      const batch = yield* batcher.submit(Schema.decodeUnknownSync(BatchRequest)({ urls: urls(5), mode: "http" }))
+      yield* Stream.runDrain(batcher.events(batch))
+      // The events each read gives, as the hook sees them.
+      const reads: Array<number> = []
+      const eachRead = <A, E>(read: Effect.Effect<A, E>): Effect.Effect<A, E> =>
+        Effect.tap(read, (events) =>
+          Effect.sync(() => {
+            reads.push(Array.isArray(events) ? events.length : -1)
+          }))
+      const events = yield* Stream.runCollect(batcher.events(batch, { eachRead: delivering(eachRead) }))
+      assert.deepStrictEqual(events.map(({ type }) => type), [
+        ...Array.from({ length: 5 }, () => "pageEnded"),
+        "batchEnded"
+      ])
+      assert.deepStrictEqual(reads, [4, 2])
+    }).pipe(Effect.scoped))
+})
 
 describe("Batcher.pages", () => {
   it.live("reads a Batch's pages a part at a time, each of at most the pages one Fetch takes, in URL order", () =>

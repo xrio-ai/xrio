@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import * as NodeHttpServerRequest from "@effect/platform-node/NodeHttpServerRequest"
 import {
   type BatchEvent,
   BatchPartResponse,
@@ -14,16 +15,18 @@ import {
   maxRequestBodyBytes,
   type Playbook as ContractPlaybook,
   RestApi,
+  serverEventsKeepAliveMs,
   toErrorBody,
   toServerErrorEvent,
   toServerEvent,
   type XrioError
 } from "@xrio/contract"
-import { Batcher, Fetcher, Playbook, Site } from "@xrio/engine"
-import { ByteSize, Cause, Effect, Layer, Option, Schema, Semaphore, Stream } from "effect"
+import { Batcher, Fetcher, JobQueue, Playbook, Site } from "@xrio/engine"
+import { ByteSize, Cause, Deferred, Effect, Layer, Option, Schema, Semaphore, Stream } from "effect"
 import { HttpIncomingMessage, type HttpServerRequest, HttpServerResponse } from "effect/http"
 import { HttpApiBuilder, OpenApi } from "effect/http-api"
 import { randomUUID } from "node:crypto"
+import { IncomingMessage, ServerResponse } from "node:http"
 
 /**
  * Runs the operation `name`'s `answer` under a new request id, in a span of
@@ -47,26 +50,22 @@ export const withRequestId = <A, R>(name: string, answer: (requestId: string) =>
     )
   })
 
-/** Checks that an event can be written, as the stream's encoder writes it. */
+/** An event as its stream writes it: its data as JSON. */
 const encodeServerEvent = Schema.encodeEffect(BatchServerEvent)
 
 /**
  * A Batch's `events` as the server-sent events of the request `requestId`
- * that follows it, in a span of their own that records the id, as their log
- * line does: each event a result under that id, and, should they fail once
- * begun, a last event named `failed` with the error in the contract's
- * shape, its own or `internal` for a defect, its cause logged first. Each
- * event is checked against its schema before it goes, so that one the
- * Engine made that cannot be written, a defect of the Engine's, ends the
- * stream as `internal` too, rather than as Effect's own failure event: at
- * the cost of encoding each event twice.
+ * that follows it, each encoded once, its data as JSON, in a span of their
+ * own that records the id, as their log line does: each event a result
+ * under that id, and, should they fail once begun, a last event named
+ * `failed` with the error in the contract's shape, its own or `internal`
+ * for a defect, its cause logged first. An event the Engine made that its
+ * schema refuses, a defect of the Engine's, ends the stream as `internal`
+ * too.
  */
 export const serverEventsOf = (events: Stream.Stream<BatchEvent, XrioError>, requestId: string) =>
   events.pipe(
-    Stream.mapEffect((event) => {
-      const written = toServerEvent(event, { requestId })
-      return encodeServerEvent(written).pipe(Effect.orDie, Effect.as(written))
-    }),
+    Stream.mapEffect((event) => encodeServerEvent(toServerEvent(event, { requestId })).pipe(Effect.orDie)),
     Stream.catchCause((cause) => {
       const error = Option.getOrElse(
         Cause.findErrorOption(cause),
@@ -75,12 +74,34 @@ export const serverEventsOf = (events: Stream.Stream<BatchEvent, XrioError>, req
       return Stream.fromEffect(
         Effect.logError("A Batch's events ended with a failure", cause).pipe(
           Effect.annotateLogs({ requestId }),
-          Effect.as(toServerErrorEvent(toErrorBody(error, requestId)))
+          Effect.andThen(encodeServerEvent(toServerErrorEvent(toErrorBody(error, requestId)))),
+          Effect.orDie
         )
       )
     }),
     Stream.withSpan("RestApi.events.stream", { attributes: { "request.id": requestId } })
   )
+
+/**
+ * An encoded event's bytes as a server-sent event, as Effect's own stream of
+ * them writes it: its id, when it has one, its name, and its data, JSON, which
+ * holds no line break, on one line. Written into one buffer of their size, so
+ * that the JSON is copied once, from its string; the buffer is then written in
+ * slices of it, views and no copy (`slicesOf`).
+ */
+export const serverEventBytes = (encoded: typeof BatchServerEvent.Encoded): Uint8Array => {
+  const head = `${"id" in encoded ? `id: ${encoded.id}\n` : ""}event: ${encoded.event}\ndata: `
+  const headBytes = Buffer.byteLength(head, "utf8")
+  const dataBytes = Buffer.byteLength(encoded.data, "utf8")
+  const bytes = Buffer.allocUnsafe(headBytes + dataBytes + 2)
+  bytes.write(head, 0, "utf8")
+  bytes.write(encoded.data, headBytes, "utf8")
+  bytes.write("\n\n", headBytes + dataBytes, "utf8")
+  return bytes
+}
+
+/** A comment that keeps a stream of events open, as Effect's own stream of them writes it. */
+const keepAliveComment = Buffer.from(": keepalive\n\n", "utf8")
 
 /** Whether a `Content-Type` names JSON, whatever its parameters. */
 const namesJson = (contentType: string) => /^application\/json\s*(;|$)/i.test(contentType.trim())
@@ -150,6 +171,299 @@ const fetchGroup = HttpApiBuilder.group(RestApi, "fetch", (handlers) =>
       ))
   }))
 
+/** How the REST API sends what it reads of Batches' results: the answers of parts and the events of followers. */
+export interface Sending {
+  /**
+   * How many reads of Batches' results are sent at once at most, each a
+   * read of a part or a follower's read of up to ten events; a read waits
+   * for a place before it reads. At least 1.
+   */
+  readonly atOnce: number
+  /**
+   * How long a send may make no progress before it is ended and its
+   * connection closed: between this and twice this, as it is looked at once
+   * in each such time (`watchStall`). Progress is a slice of the answer, 64
+   * KiB at most, taken by the system into its socket's buffer, which the
+   * system takes more into only once a third or so of it is free: a client
+   * must take a slice, or that third, whichever is more, within the time to
+   * be seen to read. On loopback the buffer is a few megabytes, so 30 seconds
+   * leaves room for a client of about 100 KB/s; over a network it is smaller,
+   * down to the slice, 64 KiB in 30 seconds, about 2 KB/s. At least a second,
+   * 1,000, and at most 2,147,483,647, the most Node's timers hold.
+   */
+  readonly stallMs: number
+}
+
+/**
+ * The least of each of `Sending`'s values: one read at once, and a stall
+ * time of a second, under which a client's pause, or the system's buffer
+ * filling, would read as a stall.
+ */
+const sendingAtLeast = { atOnce: 1, stallMs: 1_000 } as const
+
+/**
+ * The most of each of `Sending`'s values that has one: a stall time of
+ * 2,147,483,647 ms, about 24.8 days, the most Node's timers hold, past which
+ * Node runs a timer after 1 ms. A number of reads at once has no most.
+ */
+const sendingAtMost: { readonly [Setting in keyof Sending]?: number } = { stallMs: 2_147_483_647 }
+
+/** The values a setting of `Sending` takes, as `sendingRefused` gives them, in words. */
+export const sendingRange = (refused: { readonly atLeast: number; readonly atMost?: number | undefined }) =>
+  refused.atMost === undefined
+    ? `a whole number of at least ${refused.atLeast}`
+    : `a whole number from ${refused.atLeast} to ${refused.atMost}`
+
+/**
+ * The first of `sending`'s values that is not a whole number of at least its
+ * `sendingAtLeast`, and of at most its `sendingAtMost` where it has one, none
+ * when all are.
+ */
+export const sendingRefused = (sending: Sending) =>
+  (["atOnce", "stallMs"] as const).flatMap((setting) => {
+    const value = sending[setting]
+    const atMost = sendingAtMost[setting]
+    return Number.isInteger(value) && value >= sendingAtLeast[setting] && (atMost === undefined || value <= atMost)
+      ? []
+      : [{ setting, value, atLeast: sendingAtLeast[setting], ...(atMost === undefined ? {} : { atMost }) }]
+  })[0]
+
+/**
+ * Four reads sent at once, of up to 128 MiB each, beside the one in
+ * progress; and a send ended after 30 to 60 seconds without progress.
+ */
+export const defaultSending: Sending = { atOnce: 4, stallMs: 30_000 }
+
+/** The Node socket that serves `request`, none for a request served otherwise, as in a test's handler. */
+const socketOf = (request: HttpServerRequest.HttpServerRequest) => {
+  const source: unknown = NodeHttpServerRequest.toIncomingMessage(request)
+  return source instanceof IncomingMessage ? source.socket : undefined
+}
+
+/** The Node response that answers `request`, none for a request served otherwise. */
+const responseOf = (request: HttpServerRequest.HttpServerRequest) => {
+  const response: unknown = NodeHttpServerRequest.toServerResponse(request)
+  return response instanceof ServerResponse ? response : undefined
+}
+
+/**
+ * The most bytes of an answer written to its connection at once: Node counts
+ * a write as taken by the system only once all of it is, so an answer is
+ * written in slices of this size at most (`slicesOf`), for `watchStall` to see
+ * a slow client's progress.
+ */
+const sliceBytes = 64 * 1024
+
+/** `bytes` as slices of `sliceBytes` at most, in order, each a view of it and none a copy. */
+const slicesOf = (bytes: Uint8Array): Array<Uint8Array> => {
+  const slices: Array<Uint8Array> = []
+  for (let at = 0; at < bytes.length; at += sliceBytes) slices.push(bytes.subarray(at, at + sliceBytes))
+  return slices
+}
+
+/**
+ * The chunks a part's answer, `bytes`, is written in: its slices (`slicesOf`),
+ * each a chunk of its own, which Effect's Node writer writes as it is, where it
+ * joins the chunks it is given at once into one buffer, a copy.
+ */
+export const answerChunks = (bytes: Uint8Array): Stream.Stream<Uint8Array> =>
+  Stream.fromIterable(slicesOf(bytes)).pipe(Stream.rechunk(1))
+
+/**
+ * The chunks a follower's stream is written in: each event of `events`, its
+ * bytes whole beside the keep-alive comments of `comments`, then in slices,
+ * each a chunk of its own, as `answerChunks` writes a part's. `given` runs
+ * after an event of a read (`ofRead`), once the writer asks for what follows
+ * its last slice, which Effect's Node writer does after handing that slice to
+ * Node: so an event is counted as handed to Node only once it has been.
+ */
+export const eventChunks = <E, R, R2>(
+  events: Stream.Stream<{ readonly ofRead: boolean; readonly bytes: Uint8Array }, E, R>,
+  comments: Stream.Stream<Uint8Array>,
+  given: Effect.Effect<void, never, R2>
+): Stream.Stream<Uint8Array, E, R | R2> =>
+  Stream.merge(events, Stream.map(comments, (bytes) => ({ ofRead: false, bytes })), { haltStrategy: "left" }).pipe(
+    Stream.flatMap(({ bytes, ofRead }) => {
+      const slices = Stream.fromIterable(slicesOf(bytes))
+      return ofRead ? Stream.concat(slices, Stream.drain(Stream.fromEffect(given))) : slices
+    }),
+    Stream.rechunk(1)
+  )
+
+/**
+ * Ends the connection of `socket` once what it was given to send makes no
+ * progress for `stallMs`, and gives the way to stop watching it. Every
+ * `stallMs` it compares the bytes the system has taken of the socket, what
+ * Node counts as written less what it still holds, with the count at the
+ * look before, and destroys the socket when it has not moved while Node held
+ * bytes for it at both looks: so a stalled send is ended between `stallMs`
+ * and twice it, and a socket with nothing to send, as a follower's waiting
+ * for its Batch's next event, or a read's waiting for its turn, is never
+ * stalled. It looks at what is sent alone, not at what the client sends,
+ * which Node's own timeout counts as activity, so that no byte a client sends
+ * keeps a stalled send alive, and it leaves the socket's timeout as Node sets
+ * it, whose idle timeout closes a connection a client keeps once its answer
+ * is written. A write is taken whole or not at all as Node counts it, so an
+ * answer is written in slices (`sliceBytes`), of which a client must take one
+ * within the time to be seen to read.
+ */
+export const watchStall = (
+  socket: { readonly bytesWritten: number; readonly writableLength: number; readonly destroy: () => void },
+  stallMs: number
+) => {
+  let taken = socket.bytesWritten - socket.writableLength
+  let held = socket.writableLength > 0
+  const look = setInterval(() => {
+    const takenNow = socket.bytesWritten - socket.writableLength
+    const heldNow = socket.writableLength > 0
+    if (held && heldNow && takenNow === taken) socket.destroy()
+    taken = takenNow
+    held = heldNow
+  }, stallMs)
+  return () => clearInterval(look)
+}
+
+/** Runs `effect` in the background, out of any request's scope, for a Node listener or once a scope has closed. */
+const runSoon = (effect: Effect.Effect<void>) => {
+  Effect.runFork(effect)
+}
+
+/**
+ * A place for the send of a part's answer, the request `request`, and its stall
+ * watch, from now until the answer has been handed whole to the system, Node's
+ * response says, or the connection has closed: Effect's Node writer ends a
+ * streamed answer without waiting for it to be sent. The wait for the place can
+ * be interrupted, as Effect's Node server does when its client goes, so that a
+ * reader gone while it waits takes no place and reads nothing. A request served
+ * otherwise, as in a test's handler, gives both back as its scope closes.
+ */
+const holdPlaceForSend = Effect.fn("RestApi.holdPlaceForSend")(function*(
+  request: HttpServerRequest.HttpServerRequest,
+  places: Semaphore.Semaphore,
+  stallMs: number
+) {
+  yield* Effect.uninterruptibleMask((restore) =>
+    Effect.gen(function*() {
+      yield* restore(places.take(1))
+      const socket = socketOf(request)
+      const response = responseOf(request)
+      const releaseStall = socket === undefined ? () => {} : watchStall(socket, stallMs)
+      let released = false
+      const release = () => {
+        if (released) return
+        released = true
+        releaseStall()
+        runSoon(places.release(1))
+      }
+      if (response === undefined) {
+        yield* Effect.addFinalizer(() => Effect.sync(release))
+        return
+      }
+      response.once("finish", release)
+      response.once("close", release)
+      if (response.destroyed || response.writableFinished) release()
+    })
+  )
+})
+
+/**
+ * The places a follower of a Batch's events, the request `request`, takes to
+ * read them, as a read of a part does: before each read of its events, ten at
+ * most, it waits until its place for the read before has been given back, then
+ * takes one, then waits for the turn to read, which it gives back once read. It
+ * gives each read's place back once every event of that read has been handed to
+ * the system, as Node's response and socket count it, or the connection has
+ * closed, out of the request's scope, which Node's writer may close first; and
+ * says so to the job queue as the read's `delivered`, so that its Batch is held
+ * until then. So a follower holds one place at most, for one read at a time,
+ * none while it waits for the Batch's next event, and the events it has read
+ * count among the reads being sent. Its stall watch is held from its start
+ * until its response has finished or closed. `given` counts an event of a
+ * read once the stream has handed Node its last slice, and `eachRead` is the
+ * Batcher's hook for each read.
+ */
+const followerPlaces = Effect.fn("RestApi.followerPlaces")(function*(
+  request: HttpServerRequest.HttpServerRequest,
+  places: Semaphore.Semaphore,
+  reading: Semaphore.Semaphore,
+  stallMs: number
+) {
+  const socket = socketOf(request)
+  const response = responseOf(request)
+  if (socket !== undefined) {
+    const releaseStall = watchStall(socket, stallMs)
+    if (response === undefined) yield* Effect.addFinalizer(() => Effect.sync(releaseStall))
+    else {
+      response.once("finish", releaseStall)
+      response.once("close", releaseStall)
+    }
+  }
+  // Done once the follower's connection has closed, or, served otherwise, its request's scope: a read's place is
+  // given back then, whatever of it was written.
+  const closed = yield* Deferred.make<void>()
+  if (response === undefined) yield* Effect.addFinalizer(() => Deferred.succeed(closed, undefined))
+  else response.once("close", () => runSoon(Deferred.succeed(closed, undefined).pipe(Effect.asVoid)))
+  // The events of the read in hand that the stream has not yet handed to Node.
+  let unwritten = 0
+  // Done once the stream has handed Node every event of the read in hand.
+  let allWritten = Deferred.makeUnsafe<void>()
+  // A response's `writableLength` counts what it and its socket still hold until the system has taken it: once
+  // every event of a read has been handed to Node (`given`), the read has been handed to the system when it is 0.
+  const sent = () =>
+    socket === undefined || socket.destroyed || response?.destroyed === true ||
+    (response?.writableLength ?? socket.writableLength) === 0
+  // The read whose place is held, done once its place is given back.
+  let held: Deferred.Deferred<void> | undefined
+  // Once the stream has written the read's events, and, with a socket, once it has sent them, looked at every 20 ms.
+  const giveBack = (done: Deferred.Deferred<void>, readWritten: Deferred.Deferred<void>) =>
+    Deferred.await(readWritten).pipe(
+      Effect.andThen(
+        Effect.sleep("20 millis").pipe(Effect.repeat({ until: sent }), Effect.when(Effect.sync(() => !sent())))
+      ),
+      Effect.raceFirst(Deferred.await(closed)),
+      Effect.ensuring(Effect.andThen(places.release(1), Deferred.succeed(done, undefined)))
+    )
+  const eachRead: JobQueue.EachRead = <A, E>(
+    read: Effect.Effect<A, E>
+  ): Effect.Effect<{ readonly value: A; readonly delivered: Effect.Effect<void> }, E> =>
+    Effect.gen(function*() {
+      if (held !== undefined) yield* Deferred.await(held)
+      const done = yield* Deferred.make<void>()
+      const readWritten = yield* Deferred.make<void>()
+      // Counted before the place, so that the place is not given back before the read's events are written.
+      unwritten = 1
+      allWritten = readWritten
+      yield* Effect.uninterruptibleMask((restore) =>
+        restore(places.take(1)).pipe(
+          // Out of the request's scope, which Node's writer may close before the last event is sent.
+          Effect.andThen(Effect.forkDetach(giveBack(done, readWritten))),
+          Effect.onInterrupt(() =>
+            Effect.sync(() => {
+              unwritten = 0
+            })
+          )
+        )
+      )
+      held = done
+      const events = yield* reading.withPermit(read).pipe(Effect.onError(() =>
+        Effect.andThen(
+          Effect.sync(() => {
+            unwritten = 0
+          }),
+          Deferred.succeed(readWritten, undefined)
+        )
+      ))
+      unwritten += (Array.isArray(events) ? events.length : 0) - 1
+      if (unwritten === 0) yield* Deferred.succeed(readWritten, undefined)
+      return { value: events, delivered: Deferred.await(done) }
+    }).pipe(Effect.withSpan("RestApi.followerRead"))
+  const given = Effect.gen(function*() {
+    unwritten -= 1
+    if (unwritten === 0) yield* Deferred.succeed(allWritten, undefined)
+  })
+  return { eachRead, given }
+})
+
 /** A part of a Batch's pages as the JSON of its answer. */
 const encodePart = Schema.encodeEffect(Schema.fromJsonString(Schema.toCodecJson(BatchPartResponse)))
 
@@ -161,50 +475,118 @@ const batchResponse = (requestId: string) => (data: BatchResponse["data"]): Batc
 
 /**
  * Batch: a submission, a read and a cancel each answer with the Batch as it
- * then stands, a read of its pages with a part of them, and its events
- * follow it as server-sent events, each under the following request's id.
- * A Batch the Engine does not have is `not_found` before its stream starts;
- * a failure once it has begun ends the stream with a `failed` event in the
- * contract's shape, which a defect does as `internal` (`serverEventsOf`).
+ * then stands, a read of its pages with a part of them, and its events follow
+ * it as server-sent events, each under the following request's id. A Batch the
+ * Engine does not have is `not_found` before its stream starts; a failure once
+ * it has begun ends the stream with a `failed` event in the contract's shape,
+ * which a defect does as `internal` (`serverEventsOf`).
  *
- * Parts are read, decoded and encoded as JSON one at a time: one read of a
- * part of large pages holds four to six times its answer's bytes while it
- * does, measured, so that reads side by side would hold as many times that.
- * A read waits for the one before it to have encoded its answer, which
- * then goes out to its client after its turn has ended.
+ * Parts are read, decoded and encoded as JSON one at a time: one read of a part
+ * of large pages held 2.8 to 5.0 times its answer's bytes while it did, in the
+ * cases measured, so that reads side by side would hold as many times that. A
+ * follower's reads of its events, ten at most and their pages' requests and
+ * results within a part's bound, take the same turn, and its events are each
+ * encoded once into one buffer, written in slices of it. Reads are sent
+ * `sending.atOnce` at a time at most, a part's answer or one read of a
+ * follower's events, each holding a place from before its read until it has
+ * been handed whole to the system or its connection has closed, so that the
+ * Engine holds no more of them than that on their way to clients, and a read
+ * waits for a place before it reads anything, so that nothing is read with
+ * nowhere to go. A follower holds a place for one read at a time, and none
+ * while it waits for the Batch's next event. A place is apart from the turn to
+ * read, which a read gives back once read, so that a slow client's send holds a
+ * place and never the turn: another client's read waits only while every place
+ * is held. A send that makes no progress for `sending.stallMs` is ended and its
+ * connection closed, so that a client that stops reading gives its place back;
+ * a follower then asks again with its last event's id. A send counts as stalled
+ * only while the Engine holds bytes for it, so a follower waiting for a slow
+ * page never is (`watchStall`).
+ *
+ * So, whatever the number of clients, the Engine holds for Batches' results one
+ * read in progress and `sending.atOnce` reads at most on their way. Each is of
+ * a part's bound at most in stored requests and results, but for a page kept
+ * before the bounds, alone: what it holds is that read decoded, encoded, and on
+ * its way to the system, several times its bytes, 2.8 to 5.0 times one read in
+ * progress in the cases measured. With sixteen slow clients against four
+ * places, its resident memory rose about as much as with eight, where without
+ * the bound it rose with each.
  */
-const batchGroup = HttpApiBuilder.group(RestApi, "batch", (handlers) =>
-  Effect.gen(function*() {
-    const batcher = yield* Batcher.Batcher
-    const reading = yield* Semaphore.make(1)
-    return handlers
-      .handleRaw("submit", ({ request }) =>
-        withRequestId("RestApi.submit", (requestId) =>
-          jsonBodyOf(request).pipe(
-            Effect.flatMap(decodeBatchRequest),
-            Effect.flatMap(batcher.submitAndRead),
-            Effect.map(batchResponse(requestId))
-          )))
-      .handle("get", ({ params }) =>
-        withRequestId("RestApi.get", (requestId) =>
-          Effect.map(batcher.get(params.id), batchResponse(requestId))))
-      .handle("cancel", ({ params }) =>
-        withRequestId("RestApi.cancel", (requestId) =>
-          Effect.map(batcher.cancel(params.id), batchResponse(requestId))))
-      .handle("pages", ({ params, query }) =>
-        withRequestId("RestApi.pages", (requestId) =>
-          reading.withPermit(Effect.gen(function*() {
-            const data = yield* batcher.pages(params.id, query.cursor === undefined ? {} : { cursor: query.cursor })
-            const body = yield* encodePart({ data, meta: { requestId } }).pipe(Effect.orDie)
-            return HttpServerResponse.text(body, { contentType: "application/json" })
-          }))))
-      .handle("events", ({ headers, params }) =>
-        withRequestId("RestApi.events", (requestId) => {
-          const lastSeen = headers["last-event-id"]
-          const events = batcher.events(params.id, lastSeen === undefined ? {} : { after: lastSeen })
-          return Effect.as(batcher.get(params.id), serverEventsOf(events, requestId))
-        }))
-  }))
+const batchGroup = (sending: Sending) =>
+  HttpApiBuilder.group(RestApi, "batch", (handlers) =>
+    Effect.gen(function*() {
+      // `Server.layer` refuses such a value with `SendingInvalid`; this is for the routes served otherwise.
+      const refused = sendingRefused(sending)
+      if (refused !== undefined) {
+        return yield* Effect.die(
+          new Error(
+            `The REST API's sending.${refused.setting} must be ${sendingRange(refused)}, not ${refused.value}`
+          )
+        )
+      }
+      const batcher = yield* Batcher.Batcher
+      const reading = yield* Semaphore.make(1)
+      const sendingPlaces = yield* Semaphore.make(sending.atOnce)
+      const keepAlive = Stream.tick(serverEventsKeepAliveMs).pipe(
+        Stream.drop(1),
+        Stream.map(() => keepAliveComment)
+      )
+      return handlers
+        .handleRaw("submit", ({ request }) =>
+          withRequestId("RestApi.submit", (requestId) =>
+            jsonBodyOf(request).pipe(
+              Effect.flatMap(decodeBatchRequest),
+              Effect.flatMap(batcher.submitAndRead),
+              Effect.map(batchResponse(requestId))
+            )))
+        .handle("get", ({ params }) =>
+          withRequestId("RestApi.get", (requestId) => Effect.map(batcher.get(params.id), batchResponse(requestId))))
+        .handle("cancel", ({ params }) =>
+          withRequestId("RestApi.cancel", (requestId) =>
+            Effect.map(batcher.cancel(params.id), batchResponse(requestId))))
+        .handle("pages", ({ params, query, request }) =>
+          withRequestId("RestApi.pages", (requestId) =>
+            Effect.gen(function*() {
+              // Held until its answer has been handed whole to the system, or its connection closed.
+              yield* holdPlaceForSend(request, sendingPlaces, sending.stallMs)
+              const body = yield* reading.withPermit(Effect.gen(function*() {
+                const data = yield* batcher.pages(params.id, query.cursor === undefined ? {} : { cursor: query.cursor })
+                // Its bytes, made under the turn, so that the send holds them once: a string body would be held
+                // beside Node's copy of it, made to write it.
+                return Buffer.from(yield* encodePart({ data, meta: { requestId } }).pipe(Effect.orDie), "utf8")
+              }))
+              // In slices, each written alone, so that a slow client's progress shows (`watchStall`).
+              return HttpServerResponse.stream(answerChunks(body), {
+                contentType: "application/json",
+                contentLength: body.length
+              })
+            })))
+        .handle("events", ({ headers, params, request }) =>
+          withRequestId("RestApi.events", (requestId) =>
+            Effect.gen(function*() {
+              yield* batcher.get(params.id)
+              const lastSeen = headers["last-event-id"]
+              const { eachRead, given } = yield* followerPlaces(request, sendingPlaces, reading, sending.stallMs)
+              const events = batcher.events(params.id, {
+                ...(lastSeen === undefined ? {} : { after: lastSeen }),
+                eachRead
+              })
+              const written = serverEventsOf(events, requestId).pipe(
+                // The event's bytes alone, and whether it is a read's, which the failed event that ends a stream is
+                // not: its encoded form, as large as its JSON, is let go once its bytes are made, and not held
+                // while they are sent.
+                Stream.map((encoded) => ({ ofRead: "id" in encoded, bytes: serverEventBytes(encoded) }))
+              )
+              // The stream runs as its answer is written, after this handler: it is given the request's context, as
+              // Effect gives a stream a handler returns, so that it keeps the request's clock, span and log annotations.
+              const context = yield* Effect.context()
+              return HttpServerResponse.stream(
+                // In slices, so that a slow client's progress shows (`watchStall`), each event counted once Node
+                // has its last (`eventChunks`).
+                Stream.provideContext(eventChunks(written, keepAlive, given), context),
+                { contentType: "text/event-stream" }
+              )
+            })))
+    }))
 
 /**
  * The Site a route about a Playbook names, as the Engine keeps its
@@ -271,6 +653,9 @@ const playbookGroup = HttpApiBuilder.group(RestApi, "playbook", (handlers) =>
 
 /**
  * The handlers of every operation of the REST API, which need the Engine's
- * Fetcher, Batcher and Playbooks.
+ * Fetcher, Batcher and Playbooks, sending reads of Batches' results, parts'
+ * answers and followers' events, as `sending` says, `defaultSending` unless
+ * given.
  */
-export const layer = Layer.mergeAll(engineGroup, fetchGroup, batchGroup, playbookGroup)
+export const layer = (sending: Sending = defaultSending) =>
+  Layer.mergeAll(engineGroup, fetchGroup, batchGroup(sending), playbookGroup)

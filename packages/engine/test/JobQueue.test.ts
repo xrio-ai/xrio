@@ -122,6 +122,10 @@ const failingLogs = Logger.layer([Logger.make(() => {
   throw new Error("the logger failed")
 })])
 
+/** A hook for each read of a job's events that runs it inside `around`, its events delivered once read. */
+const delivering = (around: <A, E>(read: Effect.Effect<A, E>) => Effect.Effect<A, E>): JobQueue.EachRead => (read) =>
+  Effect.map(around(read), (value) => ({ value, delivered: Effect.void }))
+
 /** Storage in memory, open until the scope closes. */
 const memoryStorage = Storage.layerMemory.pipe(Layer.build, Effect.map(Context.get(Storage.Storage)))
 
@@ -647,7 +651,7 @@ describe("JobQueue", () => {
       }
     }))
 
-  it.live("reads a part bounded in bytes in the order of the items' key, so that SQLite sorts none of their content", () =>
+  it.live("reads a part, or events, bounded in bytes in the order of their key, so that SQLite sorts none of their content", () =>
     Effect.gen(function*() {
       const storage = yield* memoryStorage
       // The queue's own statement for a part bounded in bytes, asked again of SQLite for its plan.
@@ -677,7 +681,9 @@ describe("JobQueue", () => {
       // The first part, and one after a position, as a cursor reads it.
       assert.strictEqual((yield* queue.items(Echo, job, { limit: 10, maxBytes: 1_000_000 })).items.length, 3)
       assert.strictEqual((yield* queue.items(Echo, job, { after: 0, limit: 10, maxBytes: 1_000_000 })).items.length, 2)
-      assert.strictEqual(plans.length, 2)
+      // And a read of its events bounded in bytes, all four in one read.
+      assert.strictEqual((yield* Stream.runCollect(queue.events(Echo, job, { maxBytes: 1_000_000 }))).length, 4)
+      assert.strictEqual(plans.length, 3)
       for (const plan of plans) {
         const details = plan.map((row) => JSON.stringify(row))
         assert.isFalse(details.some((detail) => detail.includes("TEMP B-TREE")), details.join("\n"))
@@ -712,6 +718,135 @@ describe("JobQueue", () => {
       const failed = yield* Effect.flip(Stream.runCollect(queue.events(Echo, job, { inputPath: "$..word" })))
       assert.strictEqual(failed._tag, "JobQueueFailed")
     }))
+
+  it.live("reads only as many of a job's events as their inputs and outcomes keep within a read's bytes, the first however large", () =>
+    Effect.gen(function*() {
+      const storage = yield* memoryStorage
+      // The events each read gives, by its statement.
+      const reads: Array<ReadonlyArray<number>> = []
+      const sql = new Proxy(storage.sql, {
+        apply: (target, self, args: Parameters<typeof storage.sql>) => {
+          const [strings] = args
+          const statement: unknown = Reflect.apply(target, self, args)
+          if (
+            Array.isArray(strings) && strings.join("").includes("FROM job_events e JOIN jobs j") &&
+            /^(SELECT|WITH)\b/u.test(strings[0]?.trimStart() ?? "") && Effect.isEffect(statement)
+          ) {
+            return Effect.tap(statement, (rows) =>
+              Effect.sync(() =>
+                reads.push(
+                  Array.isArray(rows)
+                    ? rows.map((row: unknown) =>
+                      typeof row === "object" && row !== null && "sequence" in row ? Number(row.sequence) : -1
+                    )
+                    : []
+                )
+              ))
+          }
+          return statement
+        }
+      })
+      const queue = yield* openQueue({ ...storage, sql }, { handlers: [JobQueue.handle(Echo, echo)], concurrency: 1 })
+      // Words of lengths that make the reads' sizes differ, two longer than the bound below.
+      const words = [5, 40, 3, 300, 7, 7, 7, 900, 2, 60, 60, 60].map((length, index) => `${index}`.padEnd(length, "w"))
+      const job = yield* queue.submit(Echo, words)
+      yield* eventsOf(queue, job)
+      // What each event's item keeps as its input and outcome, as SQLite counts them, by the event's number.
+      const kept = yield* storage.sql<{ readonly sequence: number; readonly bytes: number }>`SELECT e.sequence,
+          COALESCE(octet_length(i.outcome), 0) + COALESCE(octet_length(q.input), 0) AS bytes
+        FROM job_events e LEFT JOIN job_items i ON i.job_id = e.job_id AND i.position = e.position
+          LEFT JOIN job_item_inputs q ON q.job_id = e.job_id AND q.position = e.position
+        WHERE e.job_id = ${job} ORDER BY e.sequence`
+      const sizes = new Map(kept.map(({ bytes, sequence }) => [sequence, bytes]))
+      for (const maxBytes of [0, 50, 200, 700, 10_000]) {
+        reads.length = 0
+        const events = yield* Stream.runCollect(queue.events(Echo, job, { maxBytes }))
+        const read = reads.filter((sequences) => sequences.length > 0)
+        // Every event once, in order, each read the longest run from its first that fits, or its first alone.
+        assert.deepStrictEqual(
+          events.map(({ sequence }) => sequence),
+          positionsFrom(1, words.length + 1),
+          `${maxBytes}`
+        )
+        assert.deepStrictEqual(read.flat(), positionsFrom(1, words.length + 1), `${maxBytes}`)
+        for (const sequences of read) {
+          const [first = 0] = sequences
+          const took = sequences.reduce((total, sequence) => total + (sizes.get(sequence) ?? 0), 0)
+          assert.isTrue(sequences.length === 1 || took <= maxBytes, `${maxBytes}: ${sequences.join(",")}`)
+          const following = first + sequences.length
+          const fitsOneMore = following <= words.length + 1 && sequences.length < 10 &&
+            took + (sizes.get(following) ?? 0) <= maxBytes
+          assert.isFalse(fitsOneMore, `${maxBytes}: ${sequences.join(",")} could hold ${following}`)
+        }
+      }
+      for (const maxBytes of [-1, 1.5, Number.NaN]) {
+        assert.deepStrictEqual(
+          yield* Effect.flip(Stream.runCollect(queue.events(Echo, job, { maxBytes }))),
+          new JobQueue.JobQueueFailed({ reason: `a read's bound on its bytes must be a whole number, not ${maxBytes}` })
+        )
+      }
+    }))
+
+  it.live("runs each read of a job's events inside the follower's hook, and its waits for the next event outside it", () =>
+    Effect.gen(function*() {
+      const storage = yield* memoryStorage
+      // Whether a read is inside the hook as each statement of the job's events runs.
+      let inside = false
+      const insideAtEachRead: Array<boolean> = []
+      const sql = new Proxy(storage.sql, {
+        apply: (target, self, args: Parameters<typeof storage.sql>) => {
+          const [strings] = args
+          const statement: unknown = Reflect.apply(target, self, args)
+          // Recorded as it runs, which is after it is built.
+          if (
+            Array.isArray(strings) && strings.join("").includes("FROM job_events e JOIN jobs j") &&
+            /^(SELECT|WITH)\b/u.test(strings[0]?.trimStart() ?? "") && Effect.isEffect(statement)
+          ) {
+            return Effect.andThen(
+              Effect.sync(() => {
+                insideAtEachRead.push(inside)
+              }),
+              statement
+            )
+          }
+          return statement
+        }
+      })
+      const held = yield* heldHandler
+      const queue = yield* openQueue({ ...storage, sql }, { handlers: [held.handler], concurrency: 1 })
+      const job = yield* queue.submit(Echo, ["one", "two"])
+      let reads = 0
+      const eachRead = <A, E>(read: Effect.Effect<A, E>): Effect.Effect<A, E> =>
+        Effect.acquireUseRelease(
+          Effect.sync(() => {
+            inside = true
+            reads++
+          }),
+          () => read,
+          () =>
+            Effect.sync(() => {
+              inside = false
+            })
+        )
+      const seen = yield* Ref.make(0)
+      const follower = yield* queue.events(Echo, job, { eachRead: delivering(eachRead) }).pipe(
+        Stream.runForEach(() => Ref.update(seen, (count) => count + 1)),
+        Effect.forkScoped
+      )
+      yield* held.release("one")
+      yield* Ref.get(seen).pipe(Effect.repeat({ until: (count) => count === 1 }))
+      yield* held.awaitStarted("two")
+      // The follower waits for the next event, outside the hook.
+      yield* Effect.sleep("50 millis")
+      assert.isFalse(inside)
+      yield* held.release("two")
+      yield* Fiber.join(follower)
+      assert.strictEqual(yield* Ref.get(seen), 3)
+      // Every read of the events ran inside the hook, once a read.
+      assert.isTrue(insideAtEachRead.length > 0)
+      assert.deepStrictEqual(insideAtEachRead, insideAtEachRead.map(() => true))
+      assert.strictEqual(reads, insideAtEachRead.length)
+    }).pipe(Effect.scoped))
 
   it.live("reads a range of a job's items, and decodes no outcome outside it", () =>
     Effect.gen(function*() {
@@ -984,6 +1119,129 @@ describe("JobQueue", () => {
         yield* Effect.flip(Fiber.join(followed.following)),
         new JobQueue.JobNotFound({ job: followed.job })
       )
+    }).pipe(Effect.scoped))
+
+  it.effect("leaves a job kept for no time to a follower here while its read waits in its caller's hook, however long", () =>
+    Effect.gen(function*() {
+      const storage = yield* memoryStorage
+      const words = Array.from({ length: 25 }, (_, index) => `word${index}`)
+      const queue = yield* openQueue(storage, {
+        handlers: [JobQueue.handle(Echo, echo)],
+        concurrency: 1,
+        keepEndedFor: 0
+      })
+      const job = yield* queue.submit(Echo, words)
+      // The follower's second read waits in its hook, as for a place to send it, until the gate opens.
+      const waiting = yield* Deferred.make<void>()
+      const gate = yield* Deferred.make<void>()
+      let reads = 0
+      const eachRead = <A, E>(read: Effect.Effect<A, E>): Effect.Effect<A, E> =>
+        Effect.suspend(() => {
+          reads++
+          return reads === 2
+            ? Deferred.succeed(waiting, undefined).pipe(Effect.andThen(Deferred.await(gate)), Effect.andThen(read))
+            : read
+        })
+      // Following from before the job ends, as a follower of a job kept for no time must.
+      const following = yield* Stream.runCollect(queue.events(Echo, job, { eachRead: delivering(eachRead) })).pipe(
+        Effect.forkScoped
+      )
+      for (let wait = 0; (yield* rowsLeft(storage, job)).events < words.length + 1 && wait < 1_000; wait++) {
+        yield* later("10 millis")
+      }
+      assert.deepStrictEqual(yield* rowsLeft(storage, job), { items: 25, inputs: 25, events: 26, jobs: 1 })
+      yield* Deferred.await(waiting)
+      // Two passes of the removal, two minutes past the job's end and its follower's last take: it is left.
+      yield* later("1 minute")
+      yield* later("1 minute")
+      assert.deepStrictEqual(yield* rowsLeft(storage, job), { items: 25, inputs: 25, events: 26, jobs: 1 })
+      yield* Deferred.succeed(gate, undefined)
+      const events = yield* Fiber.join(following)
+      assert.deepStrictEqual(events.map((event) => event._tag === "ItemEnded" ? event.position : event._tag), [
+        ...positionsFrom(0, 25),
+        "JobEnded"
+      ])
+    }).pipe(Effect.scoped))
+
+  it.effect("leaves a job kept for no time to a follower here until its caller has delivered a read, however long", () =>
+    Effect.gen(function*() {
+      const storage = yield* memoryStorage
+      const words = Array.from({ length: 25 }, (_, index) => `word${index}`)
+      const queue = yield* openQueue(storage, {
+        handlers: [JobQueue.handle(Echo, echo)],
+        concurrency: 1,
+        keepEndedFor: 0
+      })
+      const job = yield* queue.submit(Echo, words)
+      // The caller takes the first read's events, then delivers them slowly: until `delivered` opens, as a send of a
+      // large event to a slow client.
+      const delivered = yield* Deferred.make<void>()
+      const taken = yield* Deferred.make<void>()
+      let reads = 0
+      const eachRead: JobQueue.EachRead = (read) =>
+        Effect.map(read, (value) => {
+          reads++
+          return { value, delivered: reads === 1 ? Deferred.await(delivered) : Effect.void }
+        })
+      const following = yield* Stream.runCollect(
+        Stream.tap(
+          queue.events(Echo, job, { eachRead }),
+          (event) =>
+            event.sequence === 1
+              ? Deferred.succeed(taken, undefined).pipe(Effect.andThen(Deferred.await(delivered)))
+              : Effect.void
+        )
+      ).pipe(Effect.forkScoped)
+      for (let wait = 0; (yield* rowsLeft(storage, job)).events < words.length + 1 && wait < 1_000; wait++) {
+        yield* later("10 millis")
+      }
+      yield* Deferred.await(taken)
+      // Two passes of the removal, two minutes past the job's end and the follower's last take: it is left.
+      yield* later("1 minute")
+      yield* later("1 minute")
+      assert.deepStrictEqual(yield* rowsLeft(storage, job), { items: 25, inputs: 25, events: 26, jobs: 1 })
+      yield* Deferred.succeed(delivered, undefined)
+      const events = yield* Fiber.join(following)
+      assert.deepStrictEqual(events.map((event) => event._tag === "ItemEnded" ? event.position : event._tag), [
+        ...positionsFrom(0, 25),
+        "JobEnded"
+      ])
+    }).pipe(Effect.scoped))
+
+  it.effect("ends a read's hold when its stream ends straight after it, so that another follower's stop still loses the job", () =>
+    Effect.gen(function*() {
+      const storage = yield* memoryStorage
+      const words = Array.from({ length: 25 }, (_, index) => `word${index}`)
+      const queue = yield* openQueue(storage, {
+        handlers: [JobQueue.handle(Echo, echo)],
+        concurrency: 1,
+        keepEndedFor: 0
+      })
+      const job = yield* queue.submit(Echo, words)
+      // One follower stops taking events at its first, and so reads no more; another takes one event and ends,
+      // straight after its first read.
+      const stopped = yield* Deferred.make<void>()
+      const gate = yield* Deferred.make<void>()
+      const stopping = yield* Stream.runCollect(
+        Stream.tap(
+          queue.events(Echo, job),
+          (event) =>
+            event.sequence === 1
+              ? Deferred.succeed(stopped, undefined).pipe(Effect.andThen(Deferred.await(gate)))
+              : Effect.void
+        )
+      ).pipe(Effect.forkScoped)
+      yield* Deferred.await(stopped)
+      assert.strictEqual((yield* Stream.runCollect(Stream.take(queue.events(Echo, job), 1))).length, 1)
+      for (let wait = 0; (yield* rowsLeft(storage, job)).events < words.length + 1 && wait < 1_000; wait++) {
+        yield* later("10 millis")
+      }
+      // The pass two minutes in removes the job: no read's hold is left of the follower that ended.
+      yield* later("1 minute")
+      yield* later("1 minute")
+      assert.deepStrictEqual(yield* rowsLeft(storage, job), { items: 0, inputs: 0, events: 0, jobs: 0 })
+      yield* Deferred.succeed(gate, undefined)
+      assert.strictEqual((yield* Effect.flip(Fiber.join(stopping)))._tag, "JobNotFound")
     }).pipe(Effect.scoped))
 
   it.effect("leaves a job to a follower here that takes an event a minute at least, however long it reads", () =>

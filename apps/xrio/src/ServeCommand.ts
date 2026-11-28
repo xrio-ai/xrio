@@ -11,6 +11,7 @@ import { engineUnavailable, usageError } from "./ExitCode.ts"
 import { startOutput, startProblem } from "./FetchCommand.ts"
 import * as KeyFile from "./KeyFile.ts"
 import { failToStart, valueCut, writeListening } from "./Output.ts"
+import { sendingRange } from "./RestHandlers.ts"
 import * as Server from "./Server.ts"
 import {
   engineOptionsFor,
@@ -122,6 +123,12 @@ const run = Effect.fnUntraced(function*(input: ServeInput, reads: Reads) {
         case "CdpEndpointUnavailable":
           return refuse(
             `The raw CDP endpoint cannot listen on ${CdpEndpoint.host} port ${error.port}: ${error.reason}`
+          )
+        case "SendingInvalid":
+          return refuse(
+            `The Engine cannot send Batches' results with ${error.setting} ${error.value}: it takes ${
+              sendingRange(error)
+            }`
           )
         case "ServeError":
           return refuse(`The Engine cannot listen on ${input.host} port ${input.port}: ${String(error.cause)}`)

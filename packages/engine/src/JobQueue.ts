@@ -312,6 +312,38 @@ export interface ItemRange {
   readonly maxBytes?: number | undefined
 }
 
+/**
+ * How a stream of a job's events reads them (`JobQueue.events`): after the
+ * event numbered `after`, from the first without it; with `inputPath`, each
+ * item's value at that path of its input; with `maxBytes`, each read takes
+ * only as many events as their items' inputs and outcomes, as kept, take at
+ * most together, in UTF-8, as a part of the items does, so that what an
+ * event gives of its input is within it too, but always the first, however
+ * large, so that the stream goes on; and with `eachRead`, each read of the events, and of their
+ * items' values at `inputPath`, runs inside it, and nothing else does: the
+ * stream's waits for its job's next event run outside it, so that a caller
+ * can bound how many large reads run at once without holding anything while
+ * a stream waits. The hook gives the read's value and `delivered`, which
+ * ends once the caller has delivered what the read gave: the stream is held
+ * against its job's removal from the read's start until then, as a stream
+ * that takes an event is, so a hook that waits, or a caller that delivers
+ * slowly, keeps the job until it is done, or the stream ends.
+ */
+export interface EventsOptions {
+  readonly after?: number | undefined
+  readonly inputPath?: string | undefined
+  readonly maxBytes?: number | undefined
+  readonly eachRead?: EachRead | undefined
+}
+
+/** A caller's hook for each read of a job's events (`EventsOptions.eachRead`). */
+export type EachRead = <A, E>(
+  read: Effect.Effect<A, E>
+) => Effect.Effect<{ readonly value: A; readonly delivered: Effect.Effect<void> }, E>
+
+/** The hook that runs each read as it is, delivered once read. */
+const readAsItIs: EachRead = (read) => Effect.map(read, (value) => ({ value, delivered: Effect.void }))
+
 /** A part of a job's items, and while more follow, the position to read the next part after. */
 export interface ItemsPart<Item, Result, Failure> {
   readonly items: ReadonlyArray<ItemState<Item, Result, Failure>>
@@ -420,7 +452,11 @@ export class JobQueue extends Context.Service<JobQueue, {
    * as the stream takes an event at least once a minute: so a stream that
    * reads at that pace gets every event, and one that stops reading keeps
    * the job until this Engine's first look a minute after its last take,
-   * two minutes at most, or later as the room on its disk allows.
+   * two minutes at most, or later as the room on its disk allows. A stream
+   * inside a read, its caller's `eachRead` included, and until the caller has
+   * delivered what the read gave, holds the job too, for as long as that
+   * takes: a hook that waits, or a caller that delivers slowly, keeps the job
+   * until it is done or the stream ends.
    * The stream of an ended job ends with its `JobEnded`, given again under
    * its own number to a follower whose `after` is at it or past it, unless
    * the stream fails, as once the job's removal has begun: so a stream that
@@ -439,7 +475,7 @@ export class JobQueue extends Context.Service<JobQueue, {
   readonly events: <Item, Result, Failure>(
     kind: JobKind<Item, Result, Failure>,
     job: JobId,
-    options?: { readonly after?: number; readonly inputPath?: string }
+    options?: EventsOptions
   ) => Stream.Stream<JobEvent<Result, Failure>, JobNotFound | JobQueueFailed>
   /**
    * Cancels a job, of any kind: its items that have not started never will,
@@ -1177,11 +1213,15 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
       // that two item loops never both take a Site's last place or start.
       const runningOfSite = new Map<Site, number>()
       // The streams of this Engine that follow each job's events, how many,
-      // and when one last took an event: this Engine leaves a job they follow
-      // to them for `followedFor` past the later of that and the job's time,
-      // so that they are given every event to its end, even of one kept for
-      // no time once it ends.
-      const followers = new Map<JobId, { readonly streams: number; readonly tookAt: number }>()
+      // when one last took an event, and how many are inside a read, waits
+      // for their caller's turn included: this Engine leaves a job they
+      // follow to them while one is inside a read, and for `followedFor` past
+      // the later of the last take and the job's time, so that they are given
+      // every event to its end, even of one kept for no time once it ends.
+      const followers = new Map<
+        JobId,
+        { readonly streams: number; readonly tookAt: number; readonly reading: number }
+      >()
       const { floor } = options
       // The most bytes one item running may still write in the database: for
       // the floor's own figure, or the most one item's outcome of the kinds
@@ -1630,7 +1670,7 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
       const events = <Item, Result, Failure>(
         kind: JobKind<Item, Result, Failure>,
         job: JobId,
-        from?: { readonly after?: number; readonly inputPath?: string }
+        from?: EventsOptions
       ): Stream.Stream<JobEvent<Result, Failure>, JobNotFound | JobQueueFailed> =>
         Stream.unwrap(Effect.gen(function*() {
           // Subscribed before the first read, so no change after it is missed.
@@ -1643,7 +1683,11 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
           yield* Effect.acquireRelease(
             Effect.sync(() => {
               const followed = followers.get(job)
-              followers.set(job, { streams: (followed?.streams ?? 0) + 1, tookAt: followed?.tookAt ?? 0 })
+              followers.set(job, {
+                streams: (followed?.streams ?? 0) + 1,
+                tookAt: followed?.tookAt ?? 0,
+                reading: followed?.reading ?? 0
+              })
             }),
             () =>
               Effect.sync(() => {
@@ -1659,6 +1703,11 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
               const followed = followers.get(job)
               if (followed !== undefined) followers.set(job, { ...followed, tookAt: now })
             }))
+          if (from?.maxBytes !== undefined && (!Number.isSafeInteger(from.maxBytes) || from.maxBytes < 0)) {
+            return yield* new JobQueueFailed({
+              reason: `a read's bound on its bytes must be a whole number, not ${from.maxBytes}`
+            })
+          }
           yield* findJob(job, { kind: kind.name })
           const decodeOutcome = decode(kind.outcomeJson)
           const decodeInputValue = decode(Schema.fromJsonString(Schema.Unknown))
@@ -1713,32 +1762,98 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
           // Its events, past its time too, in the statement that checks its
           // removal has not begun: so that a removal, which marks the job
           // before it deletes anything, leaves the read all of the events
-          // after `after` or none of them. Each item's value at `inputPath`
-          // is read after, one item at a time.
+          // after `after` or none of them. With `maxBytes`, the events in
+          // range with the bytes their items' inputs and outcomes and those
+          // before them take, an item's input standing for what of it an
+          // event may give,
+          // which SQLite reads from beside each value, none of its content:
+          // then the events within the bound, and the first, however large,
+          // in the same statement, as a range of the events' key, so that
+          // SQLite sorts none of their outcomes. The removal's check is
+          // `sized`'s: with none of its rows, the range's bound is NULL, and
+          // the read finds nothing. Each item's value at `inputPath` is read
+          // after, one item at a time.
+          const maxBytes = from?.maxBytes
+          const statement = (after: number) =>
+            maxBytes === undefined
+              ? sql`SELECT e.sequence, e.type, e.position, i.outcome, j.status AS job_status
+                FROM job_events e JOIN jobs j ON j.id = e.job_id
+                LEFT JOIN job_items i ON i.job_id = e.job_id AND i.position = e.position
+                WHERE e.job_id = ${job} AND e.sequence > ${after} AND ${removalNotBegun}
+                ORDER BY e.sequence LIMIT ${eventPage}`
+              : sql`WITH sized AS (
+                  SELECT e.sequence,
+                    SUM(COALESCE(octet_length(i.outcome), 0) + COALESCE(octet_length(q.input), 0))
+                      OVER (ORDER BY e.sequence ROWS UNBOUNDED PRECEDING) AS took
+                  FROM job_events e JOIN jobs j ON j.id = e.job_id
+                  LEFT JOIN job_items i ON i.job_id = e.job_id AND i.position = e.position
+                  LEFT JOIN job_item_inputs q ON q.job_id = e.job_id AND q.position = e.position
+                  WHERE e.job_id = ${job} AND e.sequence > ${after} AND ${removalNotBegun}
+                  ORDER BY e.sequence LIMIT ${eventPage}
+                )
+                SELECT e.sequence, e.type, e.position, i.outcome, j.status AS job_status
+                FROM job_events e JOIN jobs j ON j.id = e.job_id
+                LEFT JOIN job_items i ON i.job_id = e.job_id AND i.position = e.position
+                WHERE e.job_id = ${job} AND e.sequence > ${after} AND e.sequence <= (
+                  SELECT MAX(sequence) FROM sized
+                  WHERE took <= ${maxBytes} OR sequence = (SELECT MIN(sequence) FROM sized)
+                )
+                ORDER BY e.sequence`
+          // Each read inside the caller's `eachRead`, counted as a stream
+          // inside a read from before it until after it, whatever it waits for
+          // there, and its end as a take: so that a stream that waits for its
+          // caller's turn to read is never taken for one that stopped reading.
+          const hook = from?.eachRead ?? readAsItIs
+          const streamScope = yield* Effect.scope
+          const inRead = (by: number) =>
+            Effect.flatMap(Clock.currentTimeMillis, (now) =>
+              Effect.sync(() => {
+                const followed = followers.get(job)
+                if (followed !== undefined) {
+                  followers.set(job, {
+                    ...followed,
+                    reading: followed.reading + by,
+                    ...(by < 0 ? { tookAt: now } : {})
+                  })
+                }
+              }))
+          // Held from the read's start until the caller has delivered it, or the stream ends.
+          const eachRead = <A, E>(read: Effect.Effect<A, E>): Effect.Effect<A, E> =>
+            Effect.uninterruptibleMask((restore) =>
+              Effect.gen(function*() {
+                yield* inRead(1)
+                const { value, delivered } = yield* restore(hook(read)).pipe(Effect.onError(() => inRead(-1)))
+                // Started at once, so that its `ensuring` is in place before the read's value goes on: a fiber
+                // interrupted before its first step runs none, and the stream may end straight after.
+                yield* Effect.forkIn(Effect.ensuring(delivered, inRead(-1)), streamScope, { startImmediately: true })
+                return value
+              })
+            )
           const read = (after: number) =>
-            sql`SELECT e.sequence, e.type, e.position, i.outcome, j.status AS job_status
-              FROM job_events e JOIN jobs j ON j.id = e.job_id
-              LEFT JOIN job_items i ON i.job_id = e.job_id AND i.position = e.position
-              WHERE e.job_id = ${job} AND e.sequence > ${after} AND ${removalNotBegun}
-              ORDER BY e.sequence LIMIT ${eventPage}`.pipe(
-              Effect.mapError(storageFailed),
-              Effect.flatMap(decode(EventRows)),
-              Effect.flatMap(Effect.forEach(toEvent))
+            eachRead(
+              statement(after).pipe(
+                Effect.mapError(storageFailed),
+                Effect.flatMap(decode(EventRows)),
+                Effect.flatMap(Effect.forEach(toEvent))
+              )
             )
           // The end of a job that has ended, for a follower at or past it:
           // its last event, as it is written in the transaction that ends the
           // job, read through the events' key as one row, past the job's time
           // too, as `read` reads, in the statement that checks its removal
           // has not begun.
-          const readEnd = Effect.suspend(() =>
-            sql`SELECT e.sequence, e.type, e.position, NULL AS outcome, j.status AS job_status
-              FROM job_events e JOIN jobs j ON j.id = e.job_id
-              WHERE e.job_id = ${job} AND ${removalNotBegun}
-              ORDER BY e.sequence DESC LIMIT 1`
-          ).pipe(
-            Effect.mapError(storageFailed),
-            Effect.flatMap(decode(EventRows)),
-            Effect.flatMap(Effect.forEach(toEvent))
+          // A read of events like the others, so it runs inside `eachRead` too.
+          const readEnd = eachRead(
+            Effect.suspend(() =>
+              sql`SELECT e.sequence, e.type, e.position, NULL AS outcome, j.status AS job_status
+                FROM job_events e JOIN jobs j ON j.id = e.job_id
+                WHERE e.job_id = ${job} AND ${removalNotBegun}
+                ORDER BY e.sequence DESC LIMIT 1`
+            ).pipe(
+              Effect.mapError(storageFailed),
+              Effect.flatMap(decode(EventRows)),
+              Effect.flatMap(Effect.forEach(toEvent))
+            )
           )
           return Stream.paginate(from?.after ?? 0, (after) =>
             Effect.gen(function*() {
@@ -2665,10 +2780,14 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
           const [due] = yield* nextDue(now, after)
           if (due === undefined) break
           after = { expiresAt: due.expires_at, id: due.id }
-          // Left to the streams of this Engine that follow it, while one took
-          // an event, or its time passed, `followedFor` ago at most.
+          // Left to the streams of this Engine that follow it, while one is
+          // inside a read or its delivery, or took an event, or its time
+          // passed, `followedFor` ago at most.
           const followed = followers.get(due.id)
-          if (followed !== undefined && now - Math.max(followed.tookAt, due.expires_at) <= followedFor) continue
+          if (
+            followed !== undefined &&
+            (followed.reading > 0 || now - Math.max(followed.tookAt, due.expires_at) <= followedFor)
+          ) continue
           while (true) {
             const some = yield* removeSome(due.id)
             yield* Effect.yieldNow

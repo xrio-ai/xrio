@@ -2,6 +2,7 @@
 // Imported by path: the package index also loads its Redis module, which needs
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer"
+import * as NodeHttpServerRequest from "@effect/platform-node/NodeHttpServerRequest"
 import {
   EngineKey,
   engineKeyForm,
@@ -18,6 +19,7 @@ import {
 import type { Batcher, Fetcher, Playbook } from "@xrio/engine"
 import { Cause, Clock, Context, Effect, Exit, Layer, Option, Redacted, Schema, type Types } from "effect"
 import {
+  HttpEffect,
   HttpMiddleware,
   HttpRouter,
   type HttpServer,
@@ -56,6 +58,20 @@ export const isLoopback = (host: string): boolean => {
  */
 export class OffLoopback extends Schema.TaggedError<OffLoopback>()("OffLoopback", {
   host: Schema.String
+}) {}
+
+/**
+ * The Engine was given a way to send Batches' results it cannot use
+ * (`RestHandlers.Sending`): a number of reads at once, or a stall time, that
+ * is not a whole number of at least `atLeast`, and for a stall time of at
+ * most `atMost`: 1 read or more, or 1,000 to 2,147,483,647 ms, the most
+ * Node's timers hold.
+ */
+export class SendingInvalid extends Schema.TaggedError<SendingInvalid>()("SendingInvalid", {
+  setting: Schema.Literals(["atOnce", "stallMs"]),
+  value: Schema.Number,
+  atLeast: Schema.Number,
+  atMost: Schema.optional(Schema.Number)
 }) {}
 
 const errorResponse = HttpServerResponse.schemaJson(ErrorBody)
@@ -510,20 +526,23 @@ export const serveOptions = { disableLogger: true, routerConfig } as const
 /**
  * What the Engine serves, every request needing its key: the REST API
  * (`RestApi`), its health and its OpenAPI document among its operations,
- * which answer once the Engine has started, and a `HEAD` of each that takes
- * a `GET` as that `GET`, with no body (`answerRouteNotFound`); `not_found`
- * for any other path or method, a path read as `routerConfig` says, one
- * holding a `;` included (`authenticate`); and `invalid_request` for a path
- * that does not decode, or a request the REST API cannot decode. Served with
- * `routerConfig`, and run with the Engine's Fetcher, Batcher and Playbooks.
+ * which answer once the Engine has started, and a `HEAD` of each that takes a
+ * `GET` as that `GET`, with no body (`answerRouteNotFound`); `not_found` for
+ * any other path or method, a path read as `routerConfig` says, one holding a
+ * `;` included (`authenticate`); and `invalid_request` for a path that does not
+ * decode, or a request the REST API cannot decode. Served with `routerConfig`,
+ * and run with the Engine's Fetcher, Batcher and Playbooks, reads of Batches'
+ * results, parts' answers and followers' events, sent as `sending` says
+ * (`RestHandlers.Sending`).
  */
 export const routes = (
-  key: Redacted.Redacted
+  key: Redacted.Redacted,
+  sending: RestHandlers.Sending = RestHandlers.defaultSending
 ): Layer.Layer<never, never, HttpRouter.HttpRouter | Fetcher.Fetcher | Batcher.Batcher | Playbook.Playbooks> =>
   Layer.mergeAll(
     // Every route records itself for its span and log line (`recordRoute`), a route added here among them.
     HttpApiBuilder.layer(RestApi).pipe(
-      Layer.provide([RestHandlers.layer, NodeHttpServer.layerHttpServices]),
+      Layer.provide([RestHandlers.layer(sending), NodeHttpServer.layerHttpServices]),
       Layer.provide(recordRoute)
     ),
     authenticate(key),
@@ -616,33 +635,91 @@ export interface ServerOptions {
   readonly port: number
   /** The key in the key file. */
   readonly key: Redacted.Redacted
+  /** How reads of Batches' results, parts' answers and followers' events, are sent, `RestHandlers.defaultSending` unless given. */
+  readonly sending?: RestHandlers.Sending
 }
+
+/** The connections the listener has taken a request on, each to serve that one alone (`oneRequestAConnection`). */
+const servedOn = new WeakSet<object>()
+
+/**
+ * Serves `httpApp` for the first request on a connection alone, whatever its
+ * HTTP version, and answers any other on it, one pipelined behind it or one
+ * sent on a connection its client kept, as Node answers one past
+ * `maxRequestsPerSocket`: a bare `503` that says `Connection: close`, which no
+ * route serves and which takes no place to send a Batch's results. Node counts
+ * requests of HTTP/1.1 alone, so an HTTP/1.0 request that asks to keep its
+ * connection would reach the routes again: it is answered with
+ * `Connection: close` too, after which Node ends the connection. A request
+ * served otherwise, as by a handler of the Web's requests, is served as it is.
+ * The connection is still read meanwhile: what a client sends while its
+ * answer is sent goes to no route, and keeps no stalled send alive
+ * (`RestHandlers` times a stall by what the system takes of what it sends).
+ * No `Effect.fn`: its span would stand above the Engine's server span, and a
+ * refused request would take one, where Node's own `503` takes none.
+ */
+const oneRequestAConnection = <E, R>(
+  httpApp: Effect.Effect<HttpServerResponse.HttpServerResponse, E, HttpServerRequest.HttpServerRequest | R>
+) =>
+  Effect.gen(function*() {
+    const request = yield* HttpServerRequest.HttpServerRequest
+    const incoming: unknown = NodeHttpServerRequest.toIncomingMessage(request)
+    if (!(incoming instanceof IncomingMessage)) return yield* httpApp
+    if (servedOn.has(incoming.socket)) {
+      return HttpServerResponse.empty({ status: 503, headers: { connection: "close" } })
+    }
+    servedOn.add(incoming.socket)
+    if (incoming.httpVersion === "1.1") return yield* httpApp
+    // Before the answer is written, which happens inside `httpApp`, the router's handlers sending it.
+    return yield* HttpEffect.withPreResponseHandler(
+      httpApp,
+      (_, response) => Effect.succeed(HttpServerResponse.setHeader(response, "connection", "close"))
+    )
+  })
 
 /**
  * The Engine's HTTP listener, serving `routes` on `options.host` and
  * `options.port`, a request whose `Expect` it does not meet and one that asks
  * for an upgrade among them, and answering a `CONNECT` with `answerConnect`,
  * until the Layer closes, which stops taking connections and waits for the
- * requests in flight. It refuses an address off loopback before it listens
- * (`OffLoopback`), so that nothing it starts is reachable from another
- * machine. The address it listens on is the `HttpServer`'s.
+ * requests in flight. It serves one request on a connection, and tells its
+ * client to close it (`oneRequestAConnection`), so that a client opens a
+ * connection for each; one that keeps it is closed after Node's idle time,
+ * about six seconds. It refuses an address off loopback before it listens
+ * (`OffLoopback`), so that nothing it starts is reachable from another machine,
+ * and a way to send Batches' results it cannot use (`SendingInvalid`). The
+ * address it listens on is the `HttpServer`'s.
  */
 export const layer = (
   options: ServerOptions
 ): Layer.Layer<
   HttpServer.HttpServer,
-  OffLoopback | HttpServerError.ServeError,
+  OffLoopback | SendingInvalid | HttpServerError.ServeError,
   Fetcher.Fetcher | Batcher.Batcher | Playbook.Playbooks
 > =>
   Layer.unwrap(Effect.gen(function*() {
     if (!isLoopback(options.host)) return yield* new OffLoopback({ host: options.host })
+    const refused = options.sending === undefined ? undefined : RestHandlers.sendingRefused(options.sending)
+    if (refused !== undefined) return yield* new SendingInvalid(refused)
     // No request is taken for an upgrade: the Engine serves none here, so each, a WebSocket's included, goes to
     // the routes as any other, the key checked first, rather than to an upgrade's handling, which can answer one
     // before the key is read.
-    const server = nodeServer(yield* answerConnect(options.key), () => false)
-    return HttpRouter.serve(routes(options.key), {
+    const restServer = nodeServer(yield* answerConnect(options.key), () => false)
+    // One request a connection: Node answers it with `Connection: close`, and a request pipelined behind it with
+    // its own 503, which never reaches the routes, and `oneRequestAConnection` any Node lets through, as one of
+    // HTTP/1.0. What the REST API sends of a Batch is bounded for a connection's one answer
+    // (`RestHandlers.Sending`), which a second on the same connection would break. The REST listener's alone: the
+    // raw CDP endpoint's server keeps Node's own.
+    const server = () => {
+      const node = restServer()
+      // At its limit Node says `Connection: close` and leaves the closing to the client, or to its idle timeout.
+      node.maxRequestsPerSocket = 1
+      return node
+    }
+    const servedInServerSpan = inServerSpan(options.key)
+    return HttpRouter.serve(routes(options.key, options.sending), {
       ...serveOptions,
-      middleware: inServerSpan(options.key),
+      middleware: (app) => oneRequestAConnection(servedInServerSpan(app)),
       disableListenLog: true
     }).pipe(
       // The server's requests run in the context it is served in, apart from the routes' own.
