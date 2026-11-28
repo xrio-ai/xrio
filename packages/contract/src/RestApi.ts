@@ -12,6 +12,7 @@ import {
   maxBatchUrls
 } from "./Batch.ts"
 import { RequestMeta } from "./Common.ts"
+import { engineKeyForm } from "./EngineKey.ts"
 import { carriesMeta, ErrorBody, errorInfo, ErrorReport, errorTypeDescription, type XrioError } from "./Errors.ts"
 import { FetchRequest, FetchResponse, FetchUrlsRequest, FetchUrlsResponse, maxFetchUrls } from "./Fetch.ts"
 import { described } from "./Field.ts"
@@ -262,7 +263,13 @@ export class BatchGroup extends HttpApiGroup.make("batch").add(
 ) {}
 
 /** How every request gives the Engine's key, as the OpenAPI document names it. */
-const bearer = { bearer: { type: "http", scheme: "bearer" } }
+const bearer = {
+  bearer: {
+    type: "http",
+    scheme: "bearer",
+    description: `An Engine's key, sent as Authorization: Bearer <key>, which is ${engineKeyForm}`
+  }
+}
 
 /** The methods a path item of the document can hold an operation under. */
 const methods = ["get", "put", "post", "delete", "options", "head", "patch", "trace"] as const

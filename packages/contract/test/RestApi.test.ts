@@ -9,6 +9,7 @@ import {
   Action,
   BatchRequest,
   BatchServerEvent,
+  engineKeyForm,
   errorInfo,
   FetchRequest,
   FetchUrlsRequest,
@@ -140,7 +141,13 @@ describe("RestApi", () => {
   })
 
   it("asks every operation for the Engine's key as a bearer token", () => {
-    assert.deepStrictEqual(spec.components.securitySchemes, { bearer: { type: "http", scheme: "bearer" } })
+    assert.deepStrictEqual(spec.components.securitySchemes, {
+      bearer: {
+        type: "http",
+        scheme: "bearer",
+        description: `An Engine's key, sent as Authorization: Bearer <key>, which is ${engineKeyForm}`
+      }
+    })
     assert.deepStrictEqual(spec.security, [{ bearer: [] }])
     // And each operation, whose own requirement would otherwise override the document's.
     for (const [path, item] of Object.entries(spec.paths)) {

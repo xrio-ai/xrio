@@ -215,7 +215,7 @@ describe("KeyFile.ensure", () => {
       yield* fileSystem.remove(file)
       // A link to a key elsewhere, which would be taken from outside the private directory, and one to nothing.
       const elsewhere = join(dirname(stateDirectory), "elsewhere.key")
-      yield* fileSystem.writeFileString(elsewhere, "q7Vh0cX2mB9sLr4tYw1nE8aKp5zJ3uGdF6iOxCeT0Hb\n", { mode: 0o600 })
+      yield* fileSystem.writeFileString(elsewhere, "q7Vh0cX2mB9sLr4tYw1nE8aKp5zJ3uGdF6iOxCeT0HA\n", { mode: 0o600 })
       yield* fileSystem.symlink(elsewhere, file)
       assert.include((yield* refused).reason, "is a symbolic link, not a file")
       yield* fileSystem.remove(elsewhere)
@@ -299,7 +299,7 @@ describe("KeyFile.ensure", () => {
       const stateDirectory = yield* missingStateDirectory
       yield* fileSystem.makeDirectory(stateDirectory, { recursive: true })
       const file = join(stateDirectory, KeyFile.fileName)
-      const key = "q7Vh0cX2mB9sLr4tYw1nE8aKp5zJ3uGdF6iOxCeT0Hb"
+      const key = "q7Vh0cX2mB9sLr4tYw1nE8aKp5zJ3uGdF6iOxCeT0HA"
       // A key, spaces to the most a key file holds, and then more.
       yield* fileSystem.writeFileString(file, `${key}${" ".repeat(1_024 - key.length)}not a key`, { mode: 0o600 })
       assert.include((yield* Effect.flip(KeyFileProcess.ensureOpened(stateDirectory))).reason, "it holds no key")

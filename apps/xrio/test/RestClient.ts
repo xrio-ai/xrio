@@ -6,7 +6,7 @@ import { HttpRouter, HttpServer } from "effect/http"
 import * as Server from "../src/Server.ts"
 
 /** The Engine's key in these tests. */
-export const key = "q7Vh0cX2mB9sLr4tYw1nE8aKp5zJ3uGdF6iOxCeT0Hb"
+export const key = "q7Vh0cX2mB9sLr4tYw1nE8aKp5zJ3uGdF6iOxCeT0HA"
 
 /** A request to what the Engine serves. */
 export interface Sent {

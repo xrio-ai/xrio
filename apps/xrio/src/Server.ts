@@ -3,6 +3,8 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer"
 import {
+  EngineKey,
+  engineKeyForm,
   ErrorBody,
   errorInfo,
   Internal,
@@ -93,12 +95,31 @@ const keyCheck = (key: Redacted.Redacted) => {
 }
 
 /**
- * The key an `Authorization` header gives, as `Bearer <key>`: the scheme's
- * name in any case, one or more spaces after it, the key, which holds no
- * whitespace, and any spaces after that; nothing for any other header.
+ * What an `Authorization` header, `header`, gives after the scheme `Bearer`,
+ * its name in any case, and one or more spaces after it: the credential as
+ * written, any whitespace within it included, without the spaces after it;
+ * nothing for another scheme, for no credential, or for no header. It reads
+ * the header in time that grows with its length alone, however its spaces
+ * run, since it reads what a client without the key sends.
  */
-export const bearerKey = (header: string | undefined): string | undefined =>
-  header === undefined ? undefined : /^Bearer +(\S+) *$/i.exec(header)?.[1]
+export const bearerCredential = (header: string | undefined): string | undefined => {
+  if (header === undefined) return undefined
+  const start = /^Bearer +/i.exec(header)?.[0].length
+  if (start === undefined) return undefined
+  let end = header.length
+  while (end > start && header.charCodeAt(end - 1) === 0x20) end--
+  return end === start ? undefined : header.slice(start, end)
+}
+
+/**
+ * The key an `Authorization` header gives, as `Bearer <key>`: its credential
+ * (`bearerCredential`) when that holds no whitespace; nothing for any other
+ * header.
+ */
+export const bearerKey = (header: string | undefined): string | undefined => {
+  const credential = bearerCredential(header)
+  return credential === undefined || /\s/.test(credential) ? undefined : credential
+}
 
 /** The path of a request's target, `url`: what comes before its query or fragment. */
 const pathOf = (url: string) => url.split(/[?#]/, 1)[0] ?? ""
@@ -142,11 +163,23 @@ const decodes = (path: string) => {
   }
 }
 
-/** Why a request is refused, by whether it gave a key at all. */
-const unauthorizedMessage = (given: string | undefined) =>
-  given === undefined
+const isEngineKey = Schema.is(EngineKey)
+
+/**
+ * Why a request whose `Authorization` header is `header` is refused: by
+ * whether it gave a credential with the scheme `Bearer` at all, and whether
+ * that is in the form every Engine's key has (`EngineKey`), as one holding
+ * whitespace is not. The form is the contract's, and says nothing of this
+ * Engine's own key.
+ */
+const unauthorizedMessage = (header: string | undefined) => {
+  const given = bearerCredential(header)
+  return given === undefined
     ? "The Engine takes requests with its key alone: send the key in its key file as Authorization: Bearer <key>"
-    : "The key is not the key in this Engine's key file"
+    : isEngineKey(given)
+    ? "The key is not the key in this Engine's key file"
+    : `The key is not in the form of an Engine's key, which is ${engineKeyForm}`
+}
 
 /**
  * Answers a request with the key that the REST API failed on with a defect
@@ -348,7 +381,7 @@ const authenticate = (key: Redacted.Redacted) => {
           return yield* answerDefects(answerRouteNotFound(app, request))
         }
         return yield* answerWith(
-          new Unauthorized({ message: unauthorizedMessage(bearerKey(request.headers["authorization"])) }),
+          new Unauthorized({ message: unauthorizedMessage(request.headers["authorization"]) }),
           { headers: { "www-authenticate": "Bearer" } }
         )
       }),
@@ -461,7 +494,7 @@ export const answerConnect = (key: Redacted.Redacted) =>
       const authorized = givesKey(request.headers["authorization"])
       const error = authorized
         ? new NotFound({ message: "The Engine serves no CONNECT: it is no proxy" })
-        : new Unauthorized({ message: unauthorizedMessage(bearerKey(request.headers["authorization"])) })
+        : new Unauthorized({ message: unauthorizedMessage(request.headers["authorization"]) })
       const body = JSON.stringify(encodeErrorBody(toErrorBody(error, randomUUID())))
       const status = errorInfo[error._tag].status
       yield* Effect.sync(() =>

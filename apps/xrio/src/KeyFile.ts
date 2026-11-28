@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { EngineKey, makeEngineKey } from "@xrio/contract"
 import { Storage } from "@xrio/engine"
 import { Clock, Duration, Effect, FileSystem, Option, Path, PlatformError, Redacted, Schema } from "effect"
-import { randomBytes, randomUUID } from "node:crypto"
+import { randomUUID } from "node:crypto"
 import { constants } from "node:fs"
 import { open } from "node:fs/promises"
 
@@ -14,8 +15,8 @@ import { open } from "node:fs/promises"
  */
 export const fileName = "engine.key"
 
-/** A key as the key file holds it: 32 random bytes, in base64url without padding. */
-export const Key = Schema.String.check(Schema.isPattern(/^[A-Za-z0-9_-]{43}$/))
+/** A key as the key file holds it: an Engine's key, in the contract's one form (`EngineKey`). */
+export const Key = EngineKey
 
 const isKey = Schema.is(Key)
 
@@ -192,7 +193,7 @@ export const ensure = Effect.fn("KeyFile.ensure")(function*(
     const partial = path.join(stateDirectory, `${fileName}.${randomUUID()}`)
     yield* Effect.gen(function*() {
       // A new file, so its mode is its permissions, but for what the umask takes away.
-      yield* fileSystem.writeFileString(partial, `${randomBytes(32).toString("base64url")}\n`, {
+      yield* fileSystem.writeFileString(partial, `${Redacted.value(makeEngineKey())}\n`, {
         flag: "wx",
         mode: Storage.privateFile
       })

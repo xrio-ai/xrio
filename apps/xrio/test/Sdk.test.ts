@@ -3,7 +3,7 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it, layer } from "@effect/vitest"
-import { BatchResponse, Health } from "@xrio/contract"
+import { BatchResponse, Health, makeEngineKey } from "@xrio/contract"
 import { eventually, listen, unusedPort } from "@xrio/engine/test/Servers"
 import {
   createClient,
@@ -29,13 +29,13 @@ import {
   Stream
 } from "effect"
 import { FetchHttpClient } from "effect/http"
-import { randomBytes } from "node:crypto"
 import { createServer, type Server } from "node:http"
 import type { Socket } from "node:net"
 import { join } from "node:path"
 import { inspect } from "node:util"
 import * as Folders from "../src/Folders.ts"
 import * as KeyFile from "../src/KeyFile.ts"
+import * as EngineServer from "../src/Server.ts"
 import * as Settings from "../src/Settings.ts"
 import { idleEngine } from "./IdleEngine.ts"
 import { withoutShellProxies, withProxyEnv } from "./Proxies.ts"
@@ -76,7 +76,7 @@ const stateDirectoryWith = (text: string) =>
   })
 
 /** A key of the Engine's form that the Engine this test runs does not take. */
-const otherKey = `${key.slice(0, -1)}${key.endsWith("A") ? "B" : "A"}`
+const otherKey = `${key.slice(0, -1)}${key.endsWith("A") ? "E" : "A"}`
 
 /** A Batch's page that failed, as a stand-in of an Engine's events gives it. */
 const failedPage = {
@@ -106,6 +106,33 @@ const statePathPattern = new RegExp(
 
 /** Whether xrio serve takes `path` as its state directory: one that is not empty and fits its pattern. */
 const takenAsPath = (path: string) => path.length > 0 && statePathPattern.test(path)
+
+describe("A key the Engine makes", () => {
+  // Each key served by an Engine of its own, on loopback, as `xrio serve` serves its key file's.
+  it.effect("is one both of the SDK's clients send, given or read from a key file, and the Engine takes", () =>
+    Effect.gen(function*() {
+      for (const made of Array.from({ length: 8 }, () => Redacted.value(makeEngineKey()))) {
+        yield* Effect.gen(function*() {
+          const url = yield* listenerUrl
+          const stateDirectory = yield* stateDirectoryWith(`${made}\n`)
+          for (const options of [{ url, key: made }, { url, stateDirectory }]) {
+            const health = yield* (yield* effectClient(options)).health
+            assert.strictEqual(health.data.status, "ok", made)
+            const promised = yield* Effect.promise(async () => (await createClient(options)).health())
+            assert.strictEqual(promised.data.status, "ok", made)
+          }
+        }).pipe(
+          Effect.provide(
+            EngineServer.layer({ host: "127.0.0.1", port: 0, key: Redacted.make(made) }).pipe(
+              Layer.provide(idleEngine),
+              Layer.provideMerge(NodeServices.layer)
+            )
+          ),
+          Effect.scoped
+        )
+      }
+    }))
+})
 
 describe("The SDK's clients", () => {
   // Through the Engine's own listener on loopback, as a program reaches it, on an Engine that loads no page.
@@ -733,21 +760,17 @@ describe("The SDK's clients", () => {
       }
     }))
 
-  it("take a key file's key as the Engine writes and reads it, within the bound it reads a key file to", () => {
-    // The SDK cannot import the Engine's definitions, which are copyleft, so it keeps its own: held to the Engine's.
+  it.prop("take every key the Engine's form takes", [KeyFile.Key], ([text]) => {
+    assert.isTrue(Schema.is(SdkKeyFile.Key)(text), text)
+  })
+
+  it("read a key file within the Engine's bound, and take one key the Engine refuses, until they take its form", () => {
+    // The SDK keeps its own copy of the key file's bound, which is the Engine's and copyleft, held to the Engine's;
+    // and its own form of a key, wider than the Engine's until it takes the contract's (the property above): it
+    // also takes 43 characters whose last one no 32 bytes' encoding ends in, which the Engine refuses.
     assert.strictEqual(SdkKeyFile.maxKeyFileBytes, KeyFile.maxKeyFileBytes)
-    const written = Array.from({ length: 50 }, () => randomBytes(32).toString("base64url"))
-    const others = [
-      "",
-      "a".repeat(42),
-      "a".repeat(44),
-      `${"a".repeat(42)}=`,
-      `${"a".repeat(42)}+`,
-      ` ${"a".repeat(43)}`
-    ]
-    for (const text of [...written, ...others]) {
-      assert.strictEqual(Schema.is(SdkKeyFile.Key)(text), Schema.is(KeyFile.Key)(text), JSON.stringify(text))
-    }
-    assert.isTrue(written.every(Schema.is(SdkKeyFile.Key)))
+    // The known difference, which the SDK's own change to the form changes this case for.
+    assert.isTrue(Schema.is(SdkKeyFile.Key)("a".repeat(43)))
+    assert.isFalse(Schema.is(KeyFile.Key)("a".repeat(43)))
   })
 })

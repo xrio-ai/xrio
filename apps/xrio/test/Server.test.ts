@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it, layer } from "@effect/vitest"
-import { ErrorBody, HealthResponse } from "@xrio/contract"
+import { engineKeyForm, ErrorBody, HealthResponse, makeEngineKey } from "@xrio/contract"
 import { Effect, Logger, Redacted, Result, Schema } from "effect"
 import { IncomingMessage } from "node:http"
 import { Socket } from "node:net"
@@ -20,6 +20,9 @@ const send = (path: string, authorization?: string, method = "GET") =>
   )
 
 const decodeError = Schema.decodeUnknownSync(ErrorBody)
+
+/** The message of an answer's error. */
+const messageOf = (answered: { readonly body: unknown }) => decodeError(answered.body).error.message
 
 /** Decodes a health answer refusing any field `HealthResponse` does not declare, so that a test reads what was written. */
 const decodeHealth = Schema.decodeUnknownSync(HealthResponse, { onExcessProperty: "error" })
@@ -79,6 +82,34 @@ layer(idleEngine)("Server.routes", (it) => {
         assert.isNotEmpty(body.error.requestId ?? "")
         assert.notInclude(JSON.stringify(answer.body), key)
       }
+    }))
+
+  it.effect("says why a key is refused: one outside the form of an Engine's key, or one in it that is not this Engine's", () =>
+    Effect.gen(function*() {
+      // Each outside the form, a credential with whitespace within it included, which is no key but is one given.
+      for (
+        const outside of [
+          key.slice(1),
+          `${key}x`,
+          `${key.slice(1)}=`,
+          `${key.slice(1)}.`,
+          `${key.slice(0, -1)}B`,
+          "short",
+          "abc def"
+        ]
+      ) {
+        const answer = yield* send("/v1/health", `Bearer ${outside}`)
+        assert.strictEqual(answer.status, 401, outside)
+        assert.strictEqual(
+          messageOf(answer),
+          `The key is not in the form of an Engine's key, which is ${engineKeyForm}`,
+          outside
+        )
+      }
+      const another = Redacted.value(makeEngineKey())
+      const answer = yield* send("/v1/health", `Bearer ${another}`)
+      assert.strictEqual(answer.status, 401)
+      assert.strictEqual(messageOf(answer), "The key is not the key in this Engine's key file")
     }))
 
   it.effect("answers a request with the key for what it does not serve with not_found, and one without it with unauthorized", () =>
@@ -181,6 +212,46 @@ describe("Server.bearerKey", () => {
       assert.isUndefined(Server.bearerKey(`Bearer\t${first}`))
     }
   )
+})
+
+describe("Server.bearerCredential", () => {
+  it.prop(
+    "reads the credential after the scheme's name and its spaces, whitespace within it kept, the spaces after it not",
+    [
+      KeyText,
+      KeyText,
+      Schema.Literals([" ", "  ", "\t", " \t "]),
+      Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 4 })),
+      Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 3 }))
+    ],
+    ([first, second, within, before, after]) => {
+      const text = `${first}${within}${second}`
+      assert.strictEqual(Server.bearerCredential(`Bearer${" ".repeat(before)}${text}${" ".repeat(after)}`), text)
+      assert.strictEqual(Server.bearerCredential(`bEaReR${" ".repeat(before)}${first}`), first)
+    }
+  )
+
+  it.prop(
+    "reads one exactly when the header starts with the scheme, its spaces and anything but a space",
+    [Schema.String, Schema.Literals(["Bearer", "bearer", "BEARER"]), Schema.Literals(["", " ", "  ", " \t"])],
+    ([anything, scheme, spaces]) => {
+      for (const header of [anything, `${scheme}${spaces}${anything}`]) {
+        assert.strictEqual(Server.bearerCredential(header) !== undefined, /^bearer +[^ ]/i.test(header), header)
+      }
+      assert.isUndefined(Server.bearerCredential("Bearer   "))
+      assert.isUndefined(Server.bearerCredential(undefined))
+      // Whitespace that is not a space, after the scheme's spaces, is the credential's, which the form then refuses.
+      assert.strictEqual(Server.bearerCredential("Bearer \tx"), "\tx")
+    }
+  )
+
+  it("reads a long run of spaces within a credential in time that grows with its length alone", () => {
+    const spaces = " ".repeat(200_000)
+    const started = performance.now()
+    assert.strictEqual(Server.bearerCredential(`Bearer x${spaces}y${spaces}`), `x${spaces}y`)
+    assert.isUndefined(Server.bearerKey(`Bearer x${spaces}y`))
+    assert.isBelow(performance.now() - started, 1_000)
+  })
 })
 
 const Octet = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 255 }))
