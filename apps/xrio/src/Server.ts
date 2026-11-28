@@ -67,14 +67,16 @@ const errorResponse = HttpServerResponse.schemaJson(ErrorBody)
  * of its type. An error the contract builds always encodes, so a failure to
  * is a defect.
  */
-const answerWith = (
+export const answerWith = (
   error: XrioError,
   options: { readonly headers?: Readonly<Record<string, string>>; readonly requestId?: string } = {}
 ) =>
-  errorResponse(toErrorBody(error, options.requestId ?? randomUUID()), {
-    status: errorInfo[error._tag].status,
-    headers: options.headers ?? {}
-  }).pipe(Effect.orDie)
+  Effect.suspend(() =>
+    errorResponse(toErrorBody(error, options.requestId ?? randomUUID()), {
+      status: errorInfo[error._tag].status,
+      headers: options.headers ?? {}
+    })
+  ).pipe(Effect.orDie)
 
 /** A key, hashed, so that comparing two takes the same time whatever their lengths. */
 const digest = (key: string) => createHash("sha256").update(key).digest()
@@ -236,7 +238,7 @@ class ServedRoute extends Context.Service<ServedRoute, {
 }>()("xrio/xrio/Server/ServedRoute") {}
 
 /** Tells the request's `ServedRoute` the route the router found for it, as the route's own middleware. */
-const recordRoute = HttpRouter.middleware((app) =>
+export const recordRoute = HttpRouter.middleware((app) =>
   Effect.gen(function*() {
     const { route } = yield* HttpRouter.RouteContext
     const served = yield* Effect.serviceOption(ServedRoute)
@@ -277,22 +279,35 @@ const recordRoute = HttpRouter.middleware((app) =>
  * found one, the status and how long the request took, under the span, with
  * a collector or without one: an answer `authenticate` gives first, as a
  * request without the key, has no route.
+ *
+ * A listener that refuses some requests before their key is read gives
+ * `refusedFirst`, the refusal it gives a request first, if any, as
+ * `answerConnect` takes one: the span reads no key of a request it refuses,
+ * and starts a trace of its own for it, as for a request without the key.
  */
-export const inServerSpan = (key: Redacted.Redacted) => {
+export const inServerSpan = (
+  key: Redacted.Redacted,
+  refusedFirst: (request: HttpServerRequest.HttpServerRequest) => XrioError | undefined = () => undefined
+) => {
   const givesKey = keyCheck(key)
   return <E, R>(
     httpApp: Effect.Effect<HttpServerResponse.HttpServerResponse, E, HttpServerRequest.HttpServerRequest | R>
-  ) => servedInSpan(httpApp, givesKey)
+  ) =>
+    servedInSpan(
+      httpApp,
+      // The key is read only once `refusedFirst` has given no refusal.
+      (request) => refusedFirst(request) === undefined && givesKey(request.headers["authorization"])
+    )
 }
 
-/** `inServerSpan` for the key `givesKey` checks a request's `Authorization` header for (`keyCheck`). */
+/** `inServerSpan` for a request that `authorizes` says gives the key (`keyCheck`). */
 const servedInSpan = <E, R>(
   httpApp: Effect.Effect<HttpServerResponse.HttpServerResponse, E, HttpServerRequest.HttpServerRequest | R>,
-  givesKey: (header: string | undefined) => boolean
+  authorizes: (request: HttpServerRequest.HttpServerRequest) => boolean
 ) =>
   Effect.gen(function*() {
     const request = yield* HttpServerRequest.HttpServerRequest
-    const authorized = givesKey(request.headers["authorization"])
+    const authorized = authorizes(request)
     const parent = authorized ? HttpTraceContext.fromHeaders(request.headers) : Option.none()
     const span = yield* Effect.makeSpan(request.method, {
       kind: "server",
@@ -347,6 +362,62 @@ const servedInSpan = <E, R>(
   }).pipe(Effect.withLogSpan("http.span"))
 
 /**
+ * How a listener refuses, with the key given, a target `requireKey` does not
+ * route: `example`, a path the listener serves, which the answer to a target
+ * not in origin form names; and `semicolon`, the answer, given the
+ * request's method, to a path that holds a `;`, which the router would read
+ * only up to it.
+ */
+export interface TargetRefusals {
+  readonly example: string
+  readonly semicolon: (method: string) => Effect.Effect<HttpServerResponse.HttpServerResponse>
+}
+
+/** The REST API's refusals: a `;` path is answered `not_found`, naming its method alone (`notServedMessage`). */
+const restRefusals: TargetRefusals = {
+  example: "/v1/health",
+  semicolon: (method) => answerWith(new NotFound({ message: notServedMessage(method) }))
+}
+
+/**
+ * Runs `app`, a listener's routes, only for a request with the Engine's key
+ * (`keyCheck`), whose target is a path that decodes, refused as `refusals`
+ * says: as `authenticate`, for a listener of its own that checks more
+ * first, as the raw CDP endpoint's does.
+ */
+export const requireKey = (key: Redacted.Redacted, refusals: TargetRefusals = restRefusals) => {
+  const givesKey = keyCheck(key)
+  return <E, R>(app: Effect.Effect<HttpServerResponse.HttpServerResponse, E, R>) =>
+    Effect.gen(function*() {
+      const request = yield* HttpServerRequest.HttpServerRequest
+      if (givesKey(request.headers["authorization"])) {
+        // The Engine takes a path alone: `inOriginForm` says why.
+        if (!inOriginForm(request.source)) {
+          return yield* answerWith(
+            new InvalidRequest({
+              message: `The Engine takes a request's target as a path alone, as ${refusals.example}`
+            })
+          )
+        }
+        const path = pathOf(request.url)
+        // Refused here, since the router would answer it with no body at all.
+        if (!decodes(path)) {
+          return yield* answerWith(
+            new InvalidRequest({ message: "The request's path is not percent-encoded as URLs are" })
+          )
+        }
+        // The router would read only what comes before the `;`, and the Engine serves no such path.
+        if (path.includes(";")) return yield* refusals.semicolon(request.method)
+        return yield* app
+      }
+      return yield* answerWith(
+        new Unauthorized({ message: unauthorizedMessage(request.headers["authorization"]) }),
+        { headers: { "www-authenticate": "Bearer" } }
+      )
+    })
+}
+
+/**
  * Refuses every request without the Engine's key, before its route is looked
  * up, so that a client without it learns nothing, not even which paths exist.
  * The key is compared in constant time, and never written anywhere: not in a
@@ -354,47 +425,24 @@ const servedInSpan = <E, R>(
  * router would misread, or answer with no body, is refused here, and one the
  * router finds no route for is answered `not_found` (`answerRouteNotFound`).
  */
-const authenticate = (key: Redacted.Redacted) => {
-  const givesKey = keyCheck(key)
-  return HttpRouter.middleware(
+const authenticate = (key: Redacted.Redacted) =>
+  HttpRouter.middleware(
     (app) =>
-      Effect.gen(function*() {
-        const request = yield* HttpServerRequest.HttpServerRequest
-        if (givesKey(request.headers["authorization"])) {
-          // The Engine takes a path alone: `inOriginForm` says why.
-          if (!inOriginForm(request.source)) {
-            return yield* answerWith(
-              new InvalidRequest({ message: "The Engine takes a request's target as a path alone, as /v1/health" })
-            )
-          }
-          const path = pathOf(request.url)
-          // Refused here, since the router would answer it with no body at all.
-          if (!decodes(path)) {
-            return yield* answerWith(
-              new InvalidRequest({ message: "The request's path is not percent-encoded as URLs are" })
-            )
-          }
-          // The router would read only what comes before the `;`, and the Engine serves no such path.
-          if (path.includes(";")) {
-            return yield* answerWith(new NotFound({ message: notServedMessage(request.method) }))
-          }
-          return yield* answerDefects(answerRouteNotFound(app, request))
-        }
-        return yield* answerWith(
-          new Unauthorized({ message: unauthorizedMessage(request.headers["authorization"]) }),
-          { headers: { "www-authenticate": "Bearer" } }
+      requireKey(key)(
+        Effect.flatMap(
+          HttpServerRequest.HttpServerRequest,
+          (request) => answerDefects(answerRouteNotFound(app, request))
         )
-      }),
+      ),
     { global: true }
   )
-}
 
 /**
  * Effect's own server span turned off for every request the Engine serves,
  * since it records the request's whole URL: each is served in the Engine's
  * own (`inServerSpan`) instead.
  */
-const effectsServerSpanOff = Layer.succeed(HttpMiddleware.TracerDisabledWhen)(() => true)
+export const effectsServerSpanOff = Layer.succeed(HttpMiddleware.TracerDisabledWhen)(() => true)
 
 /**
  * Why a request the Engine does not serve is refused: naming its method, and
@@ -487,7 +535,9 @@ const encodeErrorBody = Schema.encodeSync(ErrorBody)
 /**
  * The answer to a `CONNECT` request, which Node's server hands to its
  * `connect` listener rather than to the routes, and would otherwise close
- * without a word: `unauthorized` without the key, as every request, and
+ * without a word: the refusal `refusedFirst` gives, when it gives one,
+ * before the key is read, as a listener that checks more first does;
+ * otherwise `unauthorized` without the key, as every request, and
  * `not_found` with it, since the Engine is no proxy. It gives the Node
  * listener, which runs each answer as an Effect with the services it was made
  * with, so that each answer is logged with its method and status, as every
@@ -503,22 +553,26 @@ const encodeErrorBody = Schema.encodeSync(ErrorBody)
  * end as soon as the listener is made: it takes the services as they are, so
  * that each answer's span sits where Effect's own answers' spans do.
  */
-export const answerConnect = (key: Redacted.Redacted) =>
+export const answerConnect = (
+  key: Redacted.Redacted,
+  refusedFirst: (request: IncomingMessage) => XrioError | undefined = () => undefined
+) =>
   Effect.map(Effect.context(), (services) => {
     const givesKey = keyCheck(key)
     const run = Effect.runForkWith(services)
     const answer = Effect.fn("Server.connect")(function*(request: IncomingMessage, socket: Duplex) {
-      const authorized = givesKey(request.headers["authorization"])
-      const error = authorized
-        ? new NotFound({ message: "The Engine serves no CONNECT: it is no proxy" })
-        : new Unauthorized({ message: unauthorizedMessage(request.headers["authorization"]) })
+      // The key is read only once `refusedFirst` has given no refusal.
+      const error = refusedFirst(request)
+        ?? (givesKey(request.headers["authorization"])
+          ? new NotFound({ message: "The Engine serves no CONNECT: it is no proxy" })
+          : new Unauthorized({ message: unauthorizedMessage(request.headers["authorization"]) }))
       const body = JSON.stringify(encodeErrorBody(toErrorBody(error, randomUUID())))
       const status = errorInfo[error._tag].status
       yield* Effect.sync(() =>
         socket.end(
           `HTTP/1.1 ${status} ${STATUS_CODES[status] ?? ""}\r\n`
             + "content-type: application/json\r\n"
-            + (authorized ? "" : "www-authenticate: Bearer\r\n")
+            + (error._tag === "Unauthorized" ? "www-authenticate: Bearer\r\n" : "")
             + `content-length: ${Buffer.byteLength(body)}\r\n`
             + "connection: close\r\n\r\n"
             + body,
@@ -536,6 +590,23 @@ export const answerConnect = (key: Redacted.Redacted) =>
       run(answer(request, socket))
     }
   })
+
+/**
+ * Makes the Node server of one of the Engine's listeners: it answers a
+ * `CONNECT` with `onConnect`, as `answerConnect` gives it, takes a request for
+ * an upgrade as one only when `takesUpgrade` says so, and sends one whose
+ * `Expect` it does not meet to the routes, as every other request, so that one
+ * without the key is refused with `unauthorized` rather than given Node's bare
+ * 417.
+ */
+export const nodeServer = (
+  onConnect: (request: IncomingMessage, socket: Duplex) => void,
+  takesUpgrade: (request: IncomingMessage) => boolean
+) =>
+() => {
+  const node = createServer({ shouldUpgradeCallback: takesUpgrade }).on("connect", onConnect)
+  return node.on("checkExpectation", (request, response) => node.emit("request", request, response))
+}
 
 /** Where the Engine listens, and the key it takes. */
 export interface ServerOptions {
@@ -565,16 +636,10 @@ export const layer = (
 > =>
   Layer.unwrap(Effect.gen(function*() {
     if (!isLoopback(options.host)) return yield* new OffLoopback({ host: options.host })
-    const onConnect = yield* answerConnect(options.key)
-    const server = () => {
-      // No request is taken for an upgrade: the Engine serves none, so each, a WebSocket's included, goes to the
-      // routes as any other, the key checked first, rather than to an upgrade's handling, which can answer one
-      // before the key is read.
-      const node = createServer({ shouldUpgradeCallback: () => false }).on("connect", onConnect)
-      // A request with an `Expect` other than `100-continue` goes to the routes, as every other does, so that
-      // one without the key is refused with `unauthorized` rather than given Node's bare 417.
-      return node.on("checkExpectation", (request, response) => node.emit("request", request, response))
-    }
+    // No request is taken for an upgrade: the Engine serves none here, so each, a WebSocket's included, goes to
+    // the routes as any other, the key checked first, rather than to an upgrade's handling, which can answer one
+    // before the key is read.
+    const server = nodeServer(yield* answerConnect(options.key), () => false)
     return HttpRouter.serve(routes(options.key), {
       ...serveOptions,
       middleware: inServerSpan(options.key),

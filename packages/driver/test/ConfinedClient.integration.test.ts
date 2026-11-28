@@ -7,6 +7,7 @@ import { Effect, Fiber, Option, Schedule, Schema, Stream } from "effect"
 import * as Browser from "../src/Browser.ts"
 import * as BrowserContext from "../src/BrowserContext.ts"
 import * as ConfinedClient from "../src/ConfinedClient.ts"
+import type { Connection } from "../src/Connection.ts"
 import * as Targets from "../src/Targets.ts"
 import { attachedOf, decodeTargets, makeDevToolsClient, refusalOf, resultOf } from "./DevToolsClient.ts"
 import { makeTestServer } from "./TestServer.ts"
@@ -40,32 +41,44 @@ const decodeTree = Schema.decodeUnknownSync(Schema.Struct({
 
 /**
  * A browser with two BrowserContexts whose targets the driver follows, as the
- * Engine follows its Sessions', and a client confined to the first.
+ * Engine follows its Sessions', and a client confined to the first, given no
+ * page of it as it starts; `before` runs first, once both are followed, as
+ * to open a page there before the client connects, and what it gives is
+ * given as `opened`.
  */
-const served = Effect.gen(function*() {
-  const { connection } = yield* launch
-  const targets = yield* Targets.make(connection)
-  const own = yield* BrowserContext.make(connection)
-  const other = yield* BrowserContext.make(connection)
-  yield* targets.follow(own)
-  yield* targets.follow(other)
-  const client = yield* makeDevToolsClient
-  const serving = yield* Effect.forkScoped(
-    ConfinedClient.serve(own, (follower) => targets.follow(own, follower), client.client)
-  )
-  return { connection, targets, own, other, client, serving }
-})
+const servedAfter = <A, E>(
+  before: (connection: Connection, own: BrowserContext.BrowserContext) => Effect.Effect<A, E>
+) =>
+  Effect.gen(function*() {
+    const { connection } = yield* launch
+    const targets = yield* Targets.make(connection)
+    const own = yield* BrowserContext.make(connection)
+    const other = yield* BrowserContext.make(connection)
+    yield* targets.follow(own)
+    yield* targets.follow(other)
+    const opened = yield* before(connection, own)
+    const client = yield* makeDevToolsClient
+    const serving = yield* Effect.forkScoped(
+      ConfinedClient.serve(own, (follower) => targets.follow(own, follower), client.client)
+    )
+    return { connection, targets, own, other, client, serving, opened }
+  })
+
+const served = servedAfter(() => Effect.void)
 
 layer(NodeServices.layer, { excludeTestServices: true })("ConfinedClient", (it) => {
   it.effect.skipIf(executablePath === undefined)(
-    "holds a page it opens until the client has set it up, then lets the client drive it",
+    "holds a pop-up of the page it opens until the client has set it up, then lets the client drive both",
     () =>
       Effect.gen(function*() {
         const server = yield* makeTestServer
         const { client } = yield* served
         yield* client.call("Target.setAutoAttach", { autoAttach: true, waitForDebuggerOnStart: true, flatten: true })
-        const made = yield* client.call("Target.createTarget", { url: `${server.origin}/first-script` })
-        const targetId = resultOf(made)["targetId"]
+        // The page the client opens, told it waits, as the browser's own auto-attach tells it. The browser does not
+        // hold a page `Target.createTarget` opens at a URL, which loads meanwhile: what its first script sees is no
+        // part of this.
+        const made = yield* client.call("Target.createTarget", { url: `${server.origin}/` })
+        const targetId = String(resultOf(made)["targetId"])
         const attached = attachedOf(
           yield* client.until((message) =>
             message.method === "Target.attachedToTarget" && attachedOf(message).targetInfo.targetId === targetId
@@ -73,46 +86,100 @@ layer(NodeServices.layer, { excludeTestServices: true })("ConfinedClient", (it) 
         )
         assert.isTrue(attached.waitingForDebugger)
         const page = attached.sessionId
-        // What the client sets up before the page runs, which its first script sees only if it waited.
-        yield* client.call("Emulation.setTimezoneOverride", { timezoneId: timezone }, page)
         yield* client.call("Runtime.runIfWaitingForDebugger", {}, page)
         yield* client.call("Runtime.evaluate", { expression: loaded, awaitPromise: true }, page)
-        const seen = yield* client.call("Runtime.evaluate", { expression: "window.firstSeen" }, page)
-        assert.strictEqual(decodeValue(resultOf(seen)).result.value, shown)
         const title = yield* client.call("Runtime.evaluate", { expression: "document.title" }, page)
         assert.strictEqual(decodeValue(resultOf(title)).result.value, "Test")
+        // A pop-up of the page, which the browser holds before it loads. The opener's answer comes only once the
+        // pop-up, in the same process, runs, so it is not waited for first.
+        const opening = yield* Effect.forkScoped(client.call("Runtime.evaluate", {
+          expression: `window.open("${server.origin}/first-script"); 1`,
+          userGesture: true
+        }, page))
+        const popUp = attachedOf(
+          yield* client.until((message) =>
+            message.method === "Target.attachedToTarget" && attachedOf(message).targetInfo.targetId !== targetId
+          )
+        )
+        assert.isTrue(popUp.waitingForDebugger)
+        // Held however long the client takes, as a pop-up let run would have loaded by now: still at the empty
+        // page, with nothing run.
+        yield* Effect.sleep("1 second")
+        const held = yield* client.call("Runtime.evaluate", {
+          expression: "location.href + ' ' + typeof window.firstSeen"
+        }, popUp.sessionId)
+        assert.strictEqual(decodeValue(resultOf(held)).result.value, "about:blank undefined")
+        // What the client sets up before the pop-up runs, which its first script sees only if it waited.
+        yield* client.call("Emulation.setTimezoneOverride", { timezoneId: timezone }, popUp.sessionId)
+        yield* client.call("Runtime.runIfWaitingForDebugger", {}, popUp.sessionId)
+        yield* client.call("Runtime.evaluate", { expression: loaded, awaitPromise: true }, popUp.sessionId)
+        const seen = yield* client.call("Runtime.evaluate", { expression: "window.firstSeen" }, popUp.sessionId)
+        assert.strictEqual(decodeValue(resultOf(seen)).result.value, shown)
+        assert.strictEqual(decodeValue(resultOf(yield* Fiber.join(opening))).result.value, 1)
       }).pipe(Effect.scoped),
     60_000
   )
 
   it.effect.skipIf(executablePath === undefined)(
-    "reaches neither another browser context's pages nor the browser itself",
+    "reaches neither another browser context's pages, nor one of its own it did not open, open before it connected or after, nor the browser itself",
     () =>
       Effect.gen(function*() {
         const server = yield* makeTestServer
-        const { client, connection, other } = yield* served
+        // A page of its own browser context open before the client connected, which it was not given.
+        const { client, connection, own, other, opened: early } = yield* servedAfter((driver, ownContext) =>
+          Effect.map(
+            driver.send("Target.createTarget", { url: `${server.origin}/?early`, browserContextId: ownContext.id }),
+            ({ targetId }) => targetId
+          )
+        )
         yield* client.call("Target.setAutoAttach", { autoAttach: true, waitForDebuggerOnStart: true, flatten: true })
         // A page of the other browser context, which runs without the client, and which it is never told of.
         const { targetId: foreign } = yield* connection.send("Target.createTarget", {
           url: `${server.origin}/`,
           browserContextId: other.id
         })
+        // A page of its own browser context that the client did not open, opened by no page, at a web page's URL.
+        const { targetId: unopened } = yield* connection.send("Target.createTarget", {
+          url: `${server.origin}/?unopened`,
+          browserContextId: own.id
+        })
         yield* client.call("Target.setDiscoverTargets", { discover: true })
         const listed = decodeTargets(resultOf(yield* client.call("Target.getTargets")))
         assert.notInclude(listed.targetInfos.map((info) => info.targetId), foreign)
+        for (const targetId of [unopened, early]) {
+          assert.notInclude(listed.targetInfos.map((info) => info.targetId), targetId)
+          assert.include(
+            refusalOf(yield* client.call("Target.attachToTarget", { targetId, flatten: true })).message,
+            "a target this connection was not given"
+          )
+        }
         const attaching = yield* client.call("Target.attachToTarget", { targetId: foreign, flatten: true })
         assert.include(refusalOf(attaching).message, "a target this connection was not given")
         const closing = yield* client.call("Browser.close")
         assert.strictEqual(refusalOf(closing).code, -32000)
         const contexts = yield* client.call("Target.getBrowserContexts")
         assert.deepStrictEqual(resultOf(contexts), { browserContextIds: [] })
-        // The other page ran and loaded, and the browser still answers the driver.
+        // The other page's navigation began, and the browser still answers the driver.
         const { targetInfo } = yield* connection.send("Target.getTargetInfo", { targetId: foreign })
         assert.strictEqual(targetInfo.url, `${server.origin}/`)
         assert.isFalse(
           client.seen().some((message) => JSON.stringify(message).includes(foreign)),
           "the client was told nothing of the other browser context's page"
         )
+        // Nor of the pages of its own browser context it did not open, whose navigations began too.
+        for (
+          const [targetId, url] of [[unopened, `${server.origin}/?unopened`], [
+            early,
+            `${server.origin}/?early`
+          ]] as const
+        ) {
+          const { targetInfo: info } = yield* connection.send("Target.getTargetInfo", { targetId })
+          assert.strictEqual(info.url, url)
+          assert.isFalse(
+            client.seen().some((message) => JSON.stringify(message).includes(targetId)),
+            `the client was told nothing of the page ${url} it did not open`
+          )
+        }
       }).pipe(Effect.scoped),
     60_000
   )

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it, layer } from "@effect/vitest"
-import { engineKeyForm, ErrorBody, HealthResponse, makeEngineKey } from "@xrio/contract"
+import { engineKeyForm, ErrorBody, HealthResponse, InvalidRequest, makeEngineKey } from "@xrio/contract"
 import { Effect, Logger, Redacted, Result, Schema } from "effect"
 import { IncomingMessage } from "node:http"
 import { Socket } from "node:net"
@@ -318,22 +318,26 @@ const connect = (authorization?: string) =>
         messages.push(String(message))
       })]))
     )
-    return { ...yield* connectThrough(onConnect, authorization), logged: messages }
+    return { ...yield* connectThrough(onConnect, { authorization }), logged: messages }
   })
 
 /**
  * What `onConnect`, the listener `answerConnect` gives, answers a `CONNECT`
- * with `authorization` as its header, to `target` when one is given.
+ * with `authorization` as its header, to `target` when one is given, or with
+ * `headers` alone when they are given.
  */
 const connectThrough = (
   onConnect: (request: IncomingMessage, socket: Duplex) => void,
-  authorization?: string,
-  target?: string
+  sent: {
+    readonly authorization?: string | undefined
+    readonly target?: string
+    readonly headers?: IncomingMessage["headers"]
+  } = {}
 ) =>
   Effect.gen(function*() {
     const request = new IncomingMessage(new Socket())
-    request.headers = authorization === undefined ? {} : { authorization }
-    if (target !== undefined) request.url = target
+    request.headers = sent.headers ?? (sent.authorization === undefined ? {} : { authorization: sent.authorization })
+    if (sent.target !== undefined) request.url = sent.target
     // As the socket of a client that keeps its own side open: what the Engine writes is kept, and nothing is
     // read from it, so it ends only if the Engine destroys it.
     const chunks: Array<Buffer> = []
@@ -385,7 +389,7 @@ describe("Server.answerConnect", () => {
       const ids = yield* Effect.forEach(
         [undefined, `Bearer ${key}`],
         (authorization) =>
-          Effect.map(connectThrough(onConnect, authorization), ({ body }) => decodeError(body).error.requestId)
+          Effect.map(connectThrough(onConnect, { authorization }), ({ body }) => decodeError(body).error.requestId)
       )
       assert.notStrictEqual(ids[0], ids[1])
       assert.isTrue(served.destroyed)
@@ -408,7 +412,7 @@ describe("Server.answerConnect", () => {
       ]
       for (const target of targets) {
         lines.length = 0
-        yield* connectThrough(onConnect, undefined, target)
+        yield* connectThrough(onConnect, { target })
         const line = lines.find((entry) => entry.includes("Sent HTTP response")) ?? ""
         assert.include(line, `"http.method":"CONNECT"`, target)
         assert.include(line, `"http.status":401`, target)
@@ -419,6 +423,36 @@ describe("Server.answerConnect", () => {
           assert.notInclude(line, secret, target)
         }
       }
+    }))
+
+  it.effect("reads no key of a CONNECT its first check refuses, and reads it of one that check lets by", () =>
+    Effect.gen(function*() {
+      const onConnect = yield* Server.answerConnect(
+        Redacted.make(key),
+        (request) =>
+          request.headers["origin"] === undefined
+            ? undefined
+            : new InvalidRequest({ message: "A request with an Origin is refused" })
+      )
+      // Headers whose key records each time it is read.
+      const reads: Array<string> = []
+      const withKey = (others: Record<string, string>) => {
+        const headers: IncomingMessage["headers"] = { ...others }
+        Object.defineProperty(headers, "authorization", {
+          enumerable: true,
+          get: () => {
+            reads.push("authorization")
+            return `Bearer ${key}`
+          }
+        })
+        return headers
+      }
+      const refused = yield* connectThrough(onConnect, { headers: withKey({ origin: "https://example.com" }) })
+      assert.strictEqual(refused.statusLine, "HTTP/1.1 400 Bad Request")
+      assert.deepStrictEqual(reads, [])
+      const answered = yield* connectThrough(onConnect, { headers: withKey({}) })
+      assert.strictEqual(answered.statusLine, "HTTP/1.1 404 Not Found")
+      assert.isNotEmpty(reads)
     }))
 
   it.effect("lets a socket that fails, as when its client resets the connection, go without an error thrown", () =>

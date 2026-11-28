@@ -37,6 +37,7 @@ describe("xrio serve, refusing what it can before anything starts", () => {
     Effect.gen(function*() {
       for (const port of ["-1", "65536", "1.5"]) {
         assert.strictEqual((yield* xrio(["serve", ...noBrowser, "--port", port])).code, usageError, port)
+        assert.strictEqual((yield* xrio(["serve", ...noBrowser, "--cdp-port", port])).code, usageError, port)
       }
     }))
 

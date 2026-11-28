@@ -103,6 +103,12 @@
       "maximum": 9007199254740991,
       "description": "How many bytes the Engine keeps free on its state directory's disk for its own writes: 1073741824, 1 GiB, by default, and 0 for none. Short of it, the Engine starts no page of a job and caches no result whose file would not fit"
     },
+    "cdpPort": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 65535,
+      "description": "Turns on the raw CDP endpoint, which xrio serve alone serves, on this port of 127.0.0.1, whatever --host is, or on a free one the system picks with 0: a DevTools client such as Playwright, given the key in the key file, then drives a Client Session of its own there, which pages can tell apart from Chrome more easily than the Engine's own interfaces, since such a client does in its pages what the Engine's driver never does, such as enabling the Runtime domain. Without it, there is no endpoint"
+    },
     "allow": {
       "type": "array",
       "items": {

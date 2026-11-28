@@ -1,0 +1,662 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Imported by path: the package index also loads its Redis module, which needs
+// the `redis` client we leave out (see pnpm-workspace.yaml).
+import * as NodeServices from "@effect/platform-node/NodeServices"
+import { assert, layer } from "@effect/vitest"
+import { Content } from "@xrio/content"
+import { ErrorBody } from "@xrio/contract"
+import { Guard, LocationDatabase, Relay, SessionPool, Telemetry } from "@xrio/engine"
+import { exportedAt, makeCollector } from "@xrio/engine/test/Collector"
+import { maxMindDb, temporaryFile } from "@xrio/engine/test/MaxMindDb"
+import {
+  type Answer,
+  echoing,
+  makeStandInBrowser,
+  Refusal,
+  type StandInBrowser
+} from "@xrio/engine/test/StandInBrowser"
+import { Context, Deferred, Effect, Layer, Logger, Redacted, Schedule, Schema } from "effect"
+import * as CdpEndpoint from "../src/CdpEndpoint.ts"
+import { cdpClient } from "./CdpClient.ts"
+import { answerTo, connection, connectRequest, exchange } from "./RawHttp.ts"
+
+const key = "q7Vh0cX2mB9sLr4tYw1nE8aKp5zJ3uGdF6iOxCeT0Hb"
+// Another key of the same form.
+const otherKey = "q7Vh0cX2mB9sLr4tYw1nE8aKp5zJ3uGdF6iOxCeT0Hc"
+
+/** The error type of an answer's body, in the contract's error shape. */
+const errorOf = (body: string) => Schema.decodeUnknownSync(Schema.fromJsonString(ErrorBody))(body).error
+
+/**
+ * Answers `Target.attachToBrowserTarget` as Chrome does, reporting the
+ * browser target's channel attached on the browser's own before it answers
+ * with it, and `Target.getTargets` with the browser's targets, none of the
+ * stand-in's pages; and the IP echo endpoint's page as it reads `ip=1.1.1.1`.
+ */
+const answering: Answer = (command, browser) =>
+  command.method === "Target.attachToBrowserTarget"
+    ? Effect.as(
+      browser.emit(undefined, "Target.attachedToTarget", {
+        sessionId: "B",
+        targetInfo: {
+          targetId: "browser",
+          type: "browser",
+          title: "",
+          url: "",
+          attached: true,
+          canAccessOpener: false
+        },
+        waitingForDebugger: false
+      }),
+      { sessionId: "B" }
+    )
+    : command.method === "Target.getTargets"
+    ? Effect.succeed({ targetInfos: [] })
+    : echoing("ip=1.1.1.1")(command, browser)
+
+/**
+ * The endpoint, on a port the system picks, with the Engine's Session Pool
+ * on a stand-in browser behind it, which makes BrowserContexts and answers
+ * as Chrome does, or as `answer` says, but reaches no network; until the
+ * test's scope closes. Gives the lines it logs, as JSON, in `logged`. Its
+ * spans go to `telemetry`'s collector, when given, as the scope closes.
+ */
+const endpointWith = (answer: Answer, telemetry: Layer.Layer<never> = Layer.empty) =>
+  Effect.gen(function*() {
+    const browser = yield* makeStandInBrowser(answer)
+    const services = yield* Layer.build(
+      Layer.mergeAll(
+        Relay.layer().pipe(Layer.provide(Guard.layer({ allow: [] }))),
+        LocationDatabase.layer(yield* temporaryFile(maxMindDb([]))),
+        Content.layer
+      )
+    )
+    const pool = yield* SessionPool.make({
+      browser: { executablePath: "/nonexistent/stand-in", screen: { width: 1, height: 1 }, environment: {} },
+      launch: browser.launch,
+      echoEndpoint: "https://1.1.1.1/cdn-cgi/trace",
+      // Never checked while a test runs, so that the stand-in's health is no part of it.
+      browserLimits: { checkIntervalMs: 3_600_000 }
+    }).pipe(Effect.provide(services))
+    const logged: Array<string> = []
+    const built = yield* Layer.build(
+      CdpEndpoint.layer({ port: 0, key: Redacted.make(key) }).pipe(
+        Layer.provide(Layer.succeed(SessionPool.SessionPool, pool)),
+        Layer.provide(Logger.layer([Logger.map(Logger.formatJson, (line) => void logged.push(line))])),
+        Layer.provide(telemetry)
+      )
+    )
+    const { url } = Context.get(built, CdpEndpoint.CdpEndpoint)
+    const port = Number(new URL(url).port)
+    return { browser, url, port, logged }
+  })
+
+const endpoint = endpointWith(answering)
+
+/** The first line of `logged` that `matches`, once one does, as the endpoint logs an answer after sending it. */
+const loggedLine = (logged: ReadonlyArray<string>, matches: (line: string) => boolean) =>
+  Effect.suspend(() => {
+    const line = logged.find(matches)
+    return line === undefined ? Effect.fail("not logged yet") : Effect.succeed(line)
+  }).pipe(Effect.retry({ schedule: Schedule.spaced("20 millis"), times: 250 }))
+
+/** The BrowserContexts the stand-in made so far: each Session's, and its exit's check's before it. */
+const browserContextsMade = (browser: StandInBrowser) =>
+  browser.received().filter((command) => command.method === "Target.createBrowserContext").length
+
+/** A request for a WebSocket at `target`, with `headers`, written whole. */
+const upgradeRequest = (
+  target: string,
+  headers: string,
+  handshake = "Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+) => `GET ${target} HTTP/1.1\r\n${headers}Connection: Upgrade\r\nUpgrade: websocket\r\n${handshake}\r\n`
+
+layer(NodeServices.layer, { excludeTestServices: true })("CdpEndpoint.layer", (it) => {
+  it.effect("listens on 127.0.0.1 alone, at the port the system picked, and serves a client with the key", () =>
+    Effect.gen(function*() {
+      const { url } = yield* endpoint
+      assert.match(url, /^ws:\/\/127\.0\.0\.1:\d+\/devtools\/browser$/)
+      const cdp = yield* cdpClient(url, key)
+      const answer = JSON.parse(yield* cdp.call(1, "Browser.getVersion"))
+      assert.strictEqual(answer.id, 1)
+      assert.strictEqual(answer.result.product, "HeadlessChrome/156.0.0.0")
+    }).pipe(Effect.scoped))
+
+  it.effect("refuses a request without the key, or with another, before anything starts", () =>
+    Effect.gen(function*() {
+      const { browser, port, url } = yield* endpoint
+      const before = browserContextsMade(browser)
+      for (const authorization of ["", `Authorization: Bearer ${otherKey}\r\n`, `Authorization: Basic ${key}\r\n`]) {
+        const answer = yield* answerTo(
+          "127.0.0.1",
+          port,
+          upgradeRequest(CdpEndpoint.path, `Host: 127.0.0.1:${port}\r\n${authorization}`)
+        )
+        assert.strictEqual(answer.statusLine, "HTTP/1.1 401 Unauthorized", authorization)
+        assert.strictEqual(errorOf(answer.body).type, "unauthorized")
+      }
+      assert.strictEqual(yield* Effect.flip(cdpClient(url, otherKey)), "The endpoint refused the WebSocket")
+      assert.strictEqual(browserContextsMade(browser), before)
+    }).pipe(Effect.scoped))
+
+  it.effect("refuses a request with an Origin, as a web page's WebSocket carries, before its key is read", () =>
+    Effect.gen(function*() {
+      const { browser, port } = yield* endpoint
+      const before = browserContextsMade(browser)
+      for (
+        const origin of [
+          `http://127.0.0.1:${port}`,
+          `http://localhost:${port}`,
+          "https://example.com",
+          "null",
+          "chrome-extension://abc"
+        ]
+      ) {
+        for (const authorization of ["", `Authorization: Bearer ${key}\r\n`]) {
+          const answer = yield* answerTo(
+            "127.0.0.1",
+            port,
+            upgradeRequest(CdpEndpoint.path, `Host: 127.0.0.1:${port}\r\nOrigin: ${origin}\r\n${authorization}`)
+          )
+          assert.strictEqual(answer.statusLine, "HTTP/1.1 400 Bad Request", origin)
+          assert.include(errorOf(answer.body).message, "Origin", origin)
+        }
+      }
+      assert.strictEqual(browserContextsMade(browser), before)
+    }).pipe(Effect.scoped))
+
+  it.effect("refuses a Host that does not name it, as a page that rebinds its name to this machine sends", () =>
+    Effect.gen(function*() {
+      const { browser, port } = yield* endpoint
+      const before = browserContextsMade(browser)
+      for (
+        const host of [
+          `Host: attacker.example:${port}\r\n`,
+          `Host: 127.0.0.1:${port + 1}\r\n`,
+          `Host: [::1]:${port}\r\n`,
+          `Host: 127.0.0.1\r\n`,
+          "",
+          // Two, of which Node keeps the first alone: another name after its own, or its own twice.
+          `Host: 127.0.0.1:${port}\r\nHost: attacker.example:${port}\r\n`,
+          `Host: 127.0.0.1:${port}\r\nHost: 127.0.0.1:${port}\r\n`
+        ]
+      ) {
+        const answer = yield* answerTo(
+          "127.0.0.1",
+          port,
+          upgradeRequest(CdpEndpoint.path, `${host}Authorization: Bearer ${key}\r\n`)
+        )
+        assert.strictEqual(answer.statusLine, "HTTP/1.1 400 Bad Request", host)
+        assert.include(errorOf(answer.body).message, `127.0.0.1:${port} or localhost:${port}`, host)
+      }
+      assert.strictEqual(browserContextsMade(browser), before)
+      // Its own names, in any case.
+      for (const name of [`localhost:${port}`, `LOCALHOST:${port}`, `127.0.0.1:${port}`]) {
+        const answer = yield* answerTo(
+          "127.0.0.1",
+          port,
+          upgradeRequest(CdpEndpoint.path, `Host: ${name}\r\nAuthorization: Bearer ${key}\r\n`)
+        )
+        assert.strictEqual(answer.statusLine, "HTTP/1.1 101 Switching Protocols", name)
+      }
+    }).pipe(Effect.scoped))
+
+  it.effect("refuses a query, which no browser flag, Persona or Proxy Source is chosen by, and starts no Session", () =>
+    Effect.gen(function*() {
+      const { browser, port } = yield* endpoint
+      const before = browserContextsMade(browser)
+      for (
+        const query of [
+          "?flags=--remote-debugging-port=9222",
+          "?--remote-debugging-address=0.0.0.0",
+          "?persona=windows&os=linux",
+          "?proxy=http://attacker.example:8080",
+          "?seed=../../state",
+          "?"
+        ]
+      ) {
+        const answer = yield* answerTo(
+          "127.0.0.1",
+          port,
+          upgradeRequest(`${CdpEndpoint.path}${query}`, `Host: 127.0.0.1:${port}\r\nAuthorization: Bearer ${key}\r\n`)
+        )
+        assert.strictEqual(answer.statusLine, "HTTP/1.1 400 Bad Request", query)
+        assert.include(errorOf(answer.body).message, "takes no query", query)
+      }
+      assert.strictEqual(browserContextsMade(browser), before)
+    }).pipe(Effect.scoped))
+
+  it.effect("serves no discovery, nothing but its WebSocket at its path, and answers a CONNECT as no proxy", () =>
+    Effect.gen(function*() {
+      const { port } = yield* endpoint
+      const headers = `Host: 127.0.0.1:${port}\r\nAuthorization: Bearer ${key}\r\n`
+      const targets = [
+        "/json/version",
+        "/json/version/",
+        "/json/list",
+        "/json",
+        "/devtools/page/P1",
+        "/",
+        "/json?k=v4lu3",
+        // A path the router would read only up to its `;`, and spellings the router would decode to the endpoint's.
+        "/devtools/browser;token=s3cr3t",
+        "/devtools/%62rowser",
+        "/%64evtools/browser",
+        "/devtools/browser#t0k3n"
+      ]
+      for (const target of targets) {
+        const answer = yield* answerTo("127.0.0.1", port, `GET ${target} HTTP/1.1\r\n${headers}\r\n`)
+        assert.strictEqual(answer.statusLine, "HTTP/1.1 404 Not Found", target)
+        assert.strictEqual(errorOf(answer.body).type, "not_found", target)
+        // The same for every target, so that nothing of one is quoted back.
+        assert.strictEqual(
+          errorOf(answer.body).message,
+          `The raw CDP endpoint serves nothing but ${CdpEndpoint.path}, as a WebSocket`,
+          target
+        )
+      }
+      const plain = yield* answerTo("127.0.0.1", port, `GET ${CdpEndpoint.path} HTTP/1.1\r\n${headers}\r\n`)
+      assert.strictEqual(plain.statusLine, "HTTP/1.1 400 Bad Request")
+      assert.include(errorOf(plain.body).message, "as a WebSocket alone")
+      const socket = yield* connection("127.0.0.1", port, { allowHalfOpen: true })
+      const connect = yield* exchange(
+        socket,
+        connectRequest(`Bearer ${key}`, `Host: 127.0.0.1:${port}\r\n`),
+        (_read, ended) => ended
+      )
+      assert.match(connect.toString("utf8"), /^HTTP\/1\.1 404 Not Found/)
+      // Each answer has a request id of its own.
+      const ids = new Set<string | undefined>()
+      for (let sent = 0; sent < 2; sent++) {
+        const answer = yield* answerTo("127.0.0.1", port, `GET /json/version HTTP/1.1\r\n${headers}\r\n`)
+        ids.add(errorOf(answer.body).requestId)
+      }
+      assert.strictEqual(ids.size, 2)
+      assert.isFalse(ids.has(undefined))
+    }).pipe(Effect.scoped))
+
+  it.effect("starts no Session for a spelling of its path that only decodes to it", () =>
+    Effect.gen(function*() {
+      const { browser, port } = yield* endpoint
+      const before = browserContextsMade(browser)
+      for (const target of ["/devtools/%62rowser", "/%64evtools/%62rowser", "/devtools/browser#t0k3n"]) {
+        const answer = yield* answerTo(
+          "127.0.0.1",
+          port,
+          upgradeRequest(target, `Host: 127.0.0.1:${port}\r\nAuthorization: Bearer ${key}\r\n`)
+        )
+        assert.strictEqual(answer.statusLine, "HTTP/1.1 404 Not Found", target)
+      }
+      assert.strictEqual(browserContextsMade(browser), before)
+    }).pipe(Effect.scoped))
+
+  it.effect("refuses a CONNECT with an Origin, or by a name not its own, before its key is read", () =>
+    Effect.gen(function*() {
+      const { port } = yield* endpoint
+      for (
+        const [headers, refusal] of [
+          [`Host: 127.0.0.1:${port}\r\nOrigin: https://example.com\r\n`, "Origin"],
+          ["Host: example.test:443\r\n", `127.0.0.1:${port} or localhost:${port}`],
+          [`Host: 127.0.0.1:${port + 1}\r\n`, `127.0.0.1:${port} or localhost:${port}`],
+          [`Host: 127.0.0.1:${port}\r\nHost: example.test:443\r\n`, `127.0.0.1:${port} or localhost:${port}`]
+        ] as const
+      ) {
+        for (const authorization of [undefined, `Bearer ${key}`]) {
+          const socket = yield* connection("127.0.0.1", port, { allowHalfOpen: true })
+          const answer = (yield* exchange(socket, connectRequest(authorization, headers), (_read, ended) => ended))
+            .toString("utf8")
+          assert.match(answer, /^HTTP\/1\.1 400 Bad Request/, headers)
+          assert.notInclude(answer.toLowerCase(), "www-authenticate", headers)
+          assert.include(errorOf(answer.slice(answer.indexOf("\r\n\r\n") + 4)).message, refusal, headers)
+        }
+      }
+    }).pipe(Effect.scoped))
+
+  it.effect("starts no Session for a WebSocket's handshake the WebSocket library would refuse, or one offering a subprotocol", () =>
+    Effect.gen(function*() {
+      const { browser, port } = yield* endpoint
+      const before = browserContextsMade(browser)
+      for (
+        const [handshake, lacks] of [
+          ["Sec-WebSocket-Version: 13\r\n", "Sec-WebSocket-Key"],
+          ["Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: short==\r\n", "Sec-WebSocket-Key"],
+          ["Sec-WebSocket-Version: 12\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n", "Sec-WebSocket-Version"],
+          [
+            "Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Protocol: x\r\n",
+            // The endpoint's own rule: the library would answer with the subprotocol offered.
+            "speaks no WebSocket subprotocol"
+          ]
+        ] as const
+      ) {
+        const answer = yield* answerTo(
+          "127.0.0.1",
+          port,
+          upgradeRequest(CdpEndpoint.path, `Host: 127.0.0.1:${port}\r\nAuthorization: Bearer ${key}\r\n`, handshake)
+        )
+        assert.strictEqual(answer.statusLine, "HTTP/1.1 400 Bad Request", lacks)
+        assert.include(errorOf(answer.body).message, lacks)
+      }
+      assert.strictEqual(browserContextsMade(browser), before)
+    }).pipe(Effect.scoped))
+
+  // The fragments paths are made of: those that would reach another folder, or another id, if a path were read as
+  // one, and the endpoint's own path's.
+  const Fragment = Schema.Union([
+    Schema.Literals([
+      "/",
+      "..",
+      "%2e%2e",
+      "%2E%2E",
+      "\\",
+      "%5c",
+      "%00",
+      "%2f",
+      "%62",
+      "%64",
+      ".",
+      "devtools",
+      "browser",
+      "page",
+      "json"
+    ]),
+    Schema.String.check(Schema.isPattern(/^[A-Za-z0-9._~-]*$/))
+  ])
+  const Path = Schema.Array(Fragment).check(Schema.isMinLength(1), Schema.isMaxLength(6))
+
+  it.effect.prop(
+    "takes no path but its own, whatever it holds, and starts no Session for any",
+    [Path],
+    ([fragments]) =>
+      Effect.gen(function*() {
+        const target = `/${fragments.join("")}`
+        if (target === CdpEndpoint.path) return
+        const { browser, port } = yield* endpoint
+        const before = browserContextsMade(browser)
+        const answer = yield* answerTo(
+          "127.0.0.1",
+          port,
+          upgradeRequest(target, `Host: 127.0.0.1:${port}\r\nAuthorization: Bearer ${key}\r\n`)
+        )
+        assert.include(["HTTP/1.1 404 Not Found", "HTTP/1.1 400 Bad Request"], answer.statusLine, target)
+        assert.strictEqual(browserContextsMade(browser), before)
+      }).pipe(Effect.scoped),
+    { timeout: 60_000, arbitrary: { runs: 40 } }
+  )
+
+  it.effect("starts no Session for a request Node does not hand over as an upgrade, as one without Connection: Upgrade", () =>
+    Effect.gen(function*() {
+      const { browser, port } = yield* endpoint
+      const before = browserContextsMade(browser)
+      const handshake =
+        "Upgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+      for (const connectionHeader of ["", "Connection: close\r\n"]) {
+        const answer = yield* answerTo(
+          "127.0.0.1",
+          port,
+          `GET ${CdpEndpoint.path} HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nAuthorization: Bearer ${key}\r\n`
+            + `${connectionHeader}${handshake}\r\n`
+        )
+        assert.strictEqual(answer.statusLine, "HTTP/1.1 400 Bad Request", connectionHeader)
+        assert.include(errorOf(answer.body).message, "as a WebSocket alone", connectionHeader)
+      }
+      assert.strictEqual(browserContextsMade(browser), before)
+    }).pipe(Effect.scoped))
+
+  it.effect("logs each answer by its route, never by its target, and a WebSocket served with its 101", () =>
+    Effect.gen(function*() {
+      const { logged, port, url } = yield* endpoint
+      const withKey = `Host: 127.0.0.1:${port}\r\nAuthorization: Bearer ${key}\r\n`
+      // Targets that hold what their client would not have written anywhere, with the key and without.
+      for (
+        const target of [
+          "/devtools/browser;token=S3CR3T",
+          "/json/version",
+          "/S3CR3T",
+          "//reader:S3CR3T@example.test/devtools/browser"
+        ]
+      ) {
+        for (const headers of [withKey, `Host: 127.0.0.1:${port}\r\n`]) {
+          yield* answerTo("127.0.0.1", port, `GET ${target} HTTP/1.1\r\n${headers}\r\n`)
+        }
+      }
+      const socket = yield* connection("127.0.0.1", port, { allowHalfOpen: true })
+      yield* exchange(
+        socket,
+        `CONNECT reader:S3CR3T@shop.example:443 HTTP/1.1\r\n${withKey}\r\n`,
+        (_read, ended) => ended
+      )
+      // Its own path, with a query, which it refuses: logged by its route, with nothing of the query.
+      yield* answerTo("127.0.0.1", port, upgradeRequest(`${CdpEndpoint.path}?k=S3CR3T`, withKey))
+      // A WebSocket served, until its client closes it.
+      yield* Effect.scoped(Effect.andThen(cdpClient(url, key), (cdp) => cdp.call(1, "Browser.getVersion")))
+      const served = yield* loggedLine(logged, (line) => line.includes(`"http.status":101`))
+      assert.include(served, `"http.route":"${CdpEndpoint.path}"`)
+      assert.include(served, `"http.method":"GET"`)
+      // Each answer has a line, which names its method, its status and the route the router found, if any: a
+      // target refused before routing names none, and none names a target.
+      const answers = logged.filter((line) => line.includes("Sent HTTP response"))
+      assert.strictEqual(answers.length, 11)
+      for (const line of answers) {
+        assert.notInclude(line, "http.url")
+        assert.match(line, /"http\.route":"(\/devtools\/browser|\/\*)"|^(?!.*http\.route)/)
+      }
+      for (const line of logged) assert.notInclude(line, "S3CR3T")
+    }).pipe(Effect.scoped))
+
+  // The browser holds its answers to Target.createBrowserContext until the test lets them go.
+  const holding = Effect.gen(function*() {
+    const release = yield* Deferred.make<void>()
+    const served = yield* endpointWith((command, standIn) =>
+      command.method === "Target.createBrowserContext"
+        ? Effect.as(Deferred.await(release), undefined)
+        : answering(command, standIn)
+    )
+    return { ...served, release: Deferred.succeed(release, undefined) }
+  })
+
+  it.effect("logs a WebSocket whose client resets its connection while its Session starts, and discards that Session", () =>
+    Effect.gen(function*() {
+      const { browser, logged, port, release } = yield* holding
+      const socket = yield* connection("127.0.0.1", port)
+      socket.write(upgradeRequest(CdpEndpoint.path, `Host: 127.0.0.1:${port}\r\nAuthorization: Bearer ${key}\r\n`))
+      yield* browser.waitFor((command) => command.method === "Target.createBrowserContext")
+      // A reset, which the listener sees at once, as a client that is killed sends.
+      socket.resetAndDestroy()
+      yield* Effect.sleep("100 millis")
+      yield* release
+      const line = yield* loggedLine(logged, (entry) => entry.includes(`"http.route":"${CdpEndpoint.path}"`))
+      // Logged as an answer sent, with no cause, as Effect's logger logs a client that went away.
+      assert.include(line, `"http.status":499`)
+      assert.include(line, "Sent HTTP response")
+      assert.notInclude(line, `"cause"`)
+      // The BrowserContext the browser makes after that is disposed of as its answer comes.
+      yield* browser.waitFor((command) => command.method === "Target.disposeBrowserContext")
+    }).pipe(Effect.scoped))
+
+  it.effect("logs a WebSocket whose client ends its side while its Session starts by the handshake's failure", () =>
+    Effect.gen(function*() {
+      const { browser, logged, port, release } = yield* holding
+      const socket = yield* connection("127.0.0.1", port)
+      socket.write(upgradeRequest(CdpEndpoint.path, `Host: 127.0.0.1:${port}\r\nAuthorization: Bearer ${key}\r\n`))
+      yield* browser.waitFor((command) => command.method === "Target.createBrowserContext")
+      // An end of its side alone, which the listener, holding the socket half open, sees only as the handshake
+      // fails, once the Session has started.
+      socket.destroy()
+      yield* release
+      const line = yield* loggedLine(logged, (entry) => entry.includes(`"http.route":"${CdpEndpoint.path}"`))
+      assert.include(line, `"http.status":500`)
+      assert.include(line, `"cause"`)
+      assert.include(line, "SocketError")
+      yield* browser.waitFor((command) => command.method === "Target.disposeBrowserContext")
+    }).pipe(Effect.scoped))
+
+  it.effect("reads the Host a client sent, not the authority of a target in absolute form, before its key", () =>
+    Effect.gen(function*() {
+      const { browser, port } = yield* endpoint
+      const before = browserContextsMade(browser)
+      // The target names the endpoint by its own address; the Host names another, as a page that rebinds its name
+      // sends.
+      for (const authorization of ["", `Authorization: Bearer ${key}\r\n`]) {
+        const answer = yield* answerTo(
+          "127.0.0.1",
+          port,
+          upgradeRequest(`http://127.0.0.1:${port}${CdpEndpoint.path}`, `Host: example.test\r\n${authorization}`)
+        )
+        assert.strictEqual(answer.statusLine, "HTTP/1.1 400 Bad Request", authorization)
+        assert.include(errorOf(answer.body).message, `127.0.0.1:${port} or localhost:${port}`, authorization)
+      }
+      // With its own name as the Host, the same request with the key gets past that check to the key's, and is
+      // refused for its target's form.
+      const named = yield* answerTo(
+        "127.0.0.1",
+        port,
+        upgradeRequest(
+          `http://127.0.0.1:${port}${CdpEndpoint.path}`,
+          `Host: 127.0.0.1:${port}\r\nAuthorization: Bearer ${key}\r\n`
+        )
+      )
+      assert.strictEqual(named.statusLine, "HTTP/1.1 400 Bad Request")
+      assert.include(errorOf(named.body).message, `as a path alone, as ${CdpEndpoint.path}`)
+      assert.strictEqual(browserContextsMade(browser), before)
+    }).pipe(Effect.scoped))
+
+  it.effect("reads no key of a request it refuses first, so that its span joins no trace the request names", () =>
+    Effect.gen(function*() {
+      const collector = yield* makeCollector()
+      const telemetry = Telemetry.layer({
+        collector: Schema.decodeUnknownSync(Telemetry.CollectorUrl)(collector.endpoint)
+      }).pipe(Layer.orDie)
+      const refusedTrace = "4bf92f3577b34da6a3ce929d0e0e4736"
+      const misnamedTrace = "6df92f3577b34da6a3ce929d0e0e4738"
+      const servedTrace = "5cf92f3577b34da6a3ce929d0e0e4737"
+      // The endpoint's scope closes before the collector is read, which sends what its telemetry holds.
+      yield* Effect.scoped(Effect.gen(function*() {
+        const { port } = yield* endpointWith(answering, telemetry)
+        const sent = (headers: string, traceId: string) =>
+          answerTo(
+            "127.0.0.1",
+            port,
+            `GET /json/version HTTP/1.1\r\n${headers}Authorization: Bearer ${key}\r\n`
+              + `traceparent: 00-${traceId}-00f067aa0ba902b7-01\r\n\r\n`
+          )
+        // With the key, but from a web page: refused for its Origin before its key is read.
+        const refused = yield* sent(`Host: 127.0.0.1:${port}\r\nOrigin: https://example.com\r\n`, refusedTrace)
+        assert.strictEqual(refused.statusLine, "HTTP/1.1 400 Bad Request")
+        assert.include(errorOf(refused.body).message, "Origin")
+        // With the key, but by a name not the endpoint's, as a page that rebinds its name sends: refused for its Host.
+        const misnamed = yield* sent(`Host: example.test:${port}\r\n`, misnamedTrace)
+        assert.strictEqual(misnamed.statusLine, "HTTP/1.1 400 Bad Request")
+        assert.include(errorOf(misnamed.body).message, `127.0.0.1:${port} or localhost:${port}`)
+        // With the key, from no page: its span joins the trace it names.
+        const answered = yield* sent(`Host: 127.0.0.1:${port}\r\n`, servedTrace)
+        assert.strictEqual(answered.statusLine, "HTTP/1.1 404 Not Found")
+      }))
+      const traces = exportedAt(collector.received, "/v1/traces")
+      assert.include(traces, servedTrace)
+      assert.notInclude(traces, refusedTrace)
+      assert.notInclude(traces, misnamedTrace)
+    }).pipe(Effect.scoped))
+
+  it.effect("makes a connection's Session with the Engine's options alone, whatever its headers ask", () =>
+    Effect.gen(function*() {
+      const { browser, url } = yield* endpoint
+      // How the browser was asked to make each BrowserContext: by its method, and the names of what it was given.
+      const made = (from: number) =>
+        browser.received().slice(from)
+          .filter((command) => command.method === "Target.createBrowserContext" || command.method.startsWith("Xrio."))
+          .map((command) => `${command.method}(${Object.keys(command.params).toSorted().join(",")})`)
+      yield* Effect.scoped(Effect.andThen(cdpClient(url, key), (cdp) => cdp.call(1, "Browser.getVersion")))
+      const before = browser.received().length
+      // Headers a client might write to choose a Persona, a Proxy Source, a Mode or a browser flag.
+      const asking = {
+        "x-xrio-persona": "persona-h3ad3r",
+        "x-xrio-proxy-source": "http://reader:p4ssh3ad3r@proxy-h3ad3r.test:3128",
+        "x-xrio-mode": "mode-h3ad3r",
+        "x-browser-args": "--remote-debugging-port=9222 --remote-debugging-address=0.0.0.0 --h3ad3r"
+      }
+      yield* Effect.scoped(Effect.andThen(cdpClient(url, key, asking), (cdp) => cdp.call(1, "Browser.getVersion")))
+      const asked = made(before)
+      // Its Session was made as the first connection's was, with what the Engine gives every Session: each step
+      // one the first took, the first's but for its one look at whether the browser is Xrio Browser.
+      assert.isNotEmpty(asked)
+      for (const step of asked) assert.include(made(0).slice(0, made(0).length - asked.length), step)
+      // And nothing of what its headers asked reached the browser.
+      const sent = JSON.stringify(browser.received().slice(before))
+      assert.notInclude(sent, "h3ad3r")
+      assert.notInclude(sent, "9222")
+    }).pipe(Effect.scoped))
+
+  it.effect("traces each request by its route, so that no target it refuses, nor its authority, is exported", () =>
+    Effect.gen(function*() {
+      const collector = yield* makeCollector()
+      const telemetry = Telemetry.layer({
+        collector: Schema.decodeUnknownSync(Telemetry.CollectorUrl)(collector.endpoint)
+      }).pipe(Layer.orDie)
+      // The endpoint's scope closes before the collector is read, which sends what its telemetry holds.
+      yield* Effect.scoped(Effect.gen(function*() {
+        const { port, url } = yield* endpointWith(answering, telemetry)
+        const withKey = `Host: 127.0.0.1:${port}\r\nAuthorization: Bearer ${key}\r\n`
+        for (const target of ["/devtools/browser;token=S3CR3T", "/S3CR3T", "//reader:S3CR3T@example.test/x"]) {
+          for (const headers of [withKey, `Host: 127.0.0.1:${port}\r\n`]) {
+            yield* answerTo("127.0.0.1", port, `GET ${target} HTTP/1.1\r\n${headers}\r\n`)
+          }
+        }
+        yield* answerTo(
+          "127.0.0.1",
+          port,
+          upgradeRequest(`http://127.0.0.1:${port}/devtools/browser;token=S3CR3T`, withKey)
+        )
+        // At the endpoint's own path, in absolute form, by an authority not its own, with the key and without.
+        for (const headers of [withKey, `Host: 127.0.0.1:${port}\r\n`]) {
+          yield* answerTo("127.0.0.1", port, upgradeRequest("http://s3cr3t-h0st.test:8080/devtools/browser", headers))
+        }
+        yield* Effect.scoped(Effect.andThen(cdpClient(url, key), (cdp) => cdp.call(1, "Browser.getVersion")))
+      }))
+      const traces = exportedAt(collector.received, "/v1/traces")
+      assert.notInclude(traces, "S3CR3T")
+      assert.notInclude(traces, "s3cr3t-h0st")
+      // Its own path's requests are traced by their route: the WebSocket served, in a server span at its path.
+      assert.include(traces, "CdpEndpoint.devtools")
+      assert.include(traces, `"stringValue":"${CdpEndpoint.path}"`)
+    }).pipe(Effect.scoped))
+
+  it.effect("closes a client's WebSocket with a reason cut at a character's boundary, never within one", () =>
+    Effect.gen(function*() {
+      const told = "the browser refused Target.attachToBrowserTarget: "
+      // A character of four bytes, two UTF-16 units, just past the 123 bytes a close frame's reason holds.
+      const refused = `${"a".repeat(123 - 3 - told.length)}\u{1F600}`
+      const { url } = yield* endpointWith((command, browser) =>
+        command.method === "Target.attachToBrowserTarget"
+          ? Effect.succeed(new Refusal(refused))
+          : answering(command, browser)
+      )
+      const cdp = yield* cdpClient(url, key)
+      const { code, reason } = yield* cdp.closedWith
+      assert.strictEqual(code, 1011)
+      assert.strictEqual(reason, `${told}${"a".repeat(123 - 3 - told.length)}`)
+    }).pipe(Effect.scoped))
+
+  it.effect("gives each connection a Client Session of its own, discarded once it disconnects", () =>
+    Effect.gen(function*() {
+      const { browser, url } = yield* endpoint
+      const madeBefore = browser.received().filter((command) => command.method === "Target.createBrowserContext")
+      const first = yield* cdpClient(url, key)
+      yield* first.call(1, "Browser.getVersion")
+      const second = yield* cdpClient(url, key)
+      yield* second.call(1, "Browser.getVersion")
+      // Each Session's BrowserContext, after its exit's check's, in the order they connected.
+      const made = browser.received().filter((command) => command.method === "Target.createBrowserContext")
+      assert.strictEqual(made.length - madeBefore.length, 4)
+      const disposed = () =>
+        browser.received().filter((command) => command.method === "Target.disposeBrowserContext").length
+      const disposedBefore = disposed()
+      yield* Effect.sync(() => first.socket.close())
+      yield* first.closed
+      yield* browser.waitFor((command) =>
+        command.method === "Target.disposeBrowserContext" && disposed() > disposedBefore
+      )
+      // The other connection goes on.
+      const answer = JSON.parse(yield* second.call(2, "Browser.getVersion"))
+      assert.strictEqual(answer.id, 2)
+    }).pipe(Effect.scoped))
+})

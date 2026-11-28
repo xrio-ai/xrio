@@ -45,10 +45,27 @@ export class ClientConnectionEnded extends Schema.TaggedError<ClientConnectionEn
 /**
  * Follows the targets of the BrowserContext `serve` confines the client to
  * with `follower` too, until the scope closes, as `Targets.follow` does. A
- * page open before is not set up by `follower`: `serve` attaches the client
- * to one unheld, as the browser attaches pages already running.
+ * page open before, as one given to the client (`ServeOptions.pages`), is
+ * not set up by `follower`: `serve` attaches the client to such a page
+ * unheld, as the browser attaches pages already running.
  */
 export type Follow = (follower: Follower) => Effect.Effect<unknown, CdpError, Scope.Scope>
+
+/** What `serve` gives the client besides what it opens. */
+export interface ServeOptions {
+  /**
+   * The pages of the BrowserContext open as `serve` starts that are the
+   * client's, which whoever gave it the BrowserContext gave it with them,
+   * each by its target id: none by default, as a Client Session holds none.
+   * Each is given only at a URL a client may have, so one at a page of the
+   * browser's own is never given. Any other page open as `serve` starts is
+   * given only once it is shown to be the client's, as any page is, and an
+   * id the browser does not list as a page of this BrowserContext gives
+   * nothing. No caller in the Engine gives any: the driver's model tests do,
+   * whose client has a page open as it connects.
+   */
+  readonly pages?: ReadonlyArray<string>
+}
 
 /** A command as a client writes it (the protocol's own form, `id` first). */
 const ClientCommand = Schema.fromJsonString(Schema.Struct({
@@ -610,26 +627,28 @@ const clientTypes: ReadonlySet<string> = new Set(["page", "iframe", "worker", "s
  * it may open (`opensAllowed`), a `blob:` one by the origin it carries, or
  * at an error page's, which a navigation that failed shows. At the empty
  * page, `about:blank` or no URL yet, a document holds whatever made it,
- * which the browser does not always name, so a target there is given only as
- * it can be shown to be the client's: a page the client opened itself, one
- * it has already, or one the frame that opened it, which the browser names
- * in `openerFrameId`, is a target of the client's, the opener page's own
- * frame or a frame target the client was given, or was shown to be the
- * client's as the pop-up was set up (`Standing.openerShown`). A page the
- * browser names an opener of is judged so at any URL, as well as by its URL,
- * since its opener may send it to the empty page. A pop-up whose opener frame
- * the browser does not name is not given. A frame at the empty page is given
- * only when the client has it already, since another frame may have
- * navigated it there; and a frame at any other URL, `about:srcdoc` among
- * them, only when its parent is a target of the client's, since its parent
- * embeds it and may navigate it: the PDF viewer's frame holds a frame at the
- * PDF's own web URL, which the viewer drives. A frame or worker with no URL
- * yet is not given: the browser attaches each frame in a process of its own
- * before it names the URL it loads, the PDF viewer's as any other. A page or
- * frame of the browser's own is never the client's, though the browser
- * opens it in the client's BrowserContext, as it opens the PDF viewer's
- * frame at a `chrome-extension:` URL and print preview at `chrome://print/`,
- * since it reaches the whole browser or the machine.
+ * which the browser does not always name, and a page's URL shows nothing of
+ * whose page it is, so a page is given only as it can be shown to be the
+ * client's, at any URL, and by its URL as well: one the client opened itself
+ * (`Standing.made`); one it has already, a page given to it as `serve`
+ * started among them (`ServeOptions.pages`); or one the frame that opened
+ * it, which the browser names in `openerFrameId`, is a target of the
+ * client's, the opener page's own frame or a frame target the client was
+ * given, or was shown to be the client's as the pop-up was set up
+ * (`Standing.openerShown`). A page whose opener frame the browser does not
+ * name, and that the client did not open, is not given, at any URL. A frame
+ * at the empty page is given only when the client has it already, since
+ * another frame may have navigated it there; and a frame at any other URL,
+ * `about:srcdoc` among them, only when its parent is a target of the
+ * client's, since its parent embeds it and may navigate it: the PDF viewer's
+ * frame holds a frame at the PDF's own web URL, which the viewer drives. A
+ * frame or worker with no URL yet is not given: the browser attaches each
+ * frame in a process of its own before it names the URL it loads, the PDF
+ * viewer's as any other. A page or frame of the browser's own is never the
+ * client's, though the browser opens it in the client's BrowserContext, as
+ * it opens the PDF viewer's frame at a `chrome-extension:` URL and print
+ * preview at `chrome://print/`, since it reaches the whole browser or the
+ * machine.
  */
 const givable = (
   target: {
@@ -659,12 +678,10 @@ const givable = (
 }
 
 /**
- * Whether `givable` judges a target by who opened it: a page at the empty
- * page, and a page the browser names an opener of, at any URL.
+ * Whether `givable` judges a target by who opened it: every page, at any URL,
+ * since a URL shows nothing of whose page it is.
  */
-const judgedByOpener = (
-  target: { readonly type: string; readonly url: string; readonly openerId?: string | undefined }
-) => target.type === "page" && (isBlank(target.url) || target.openerId !== undefined)
+const judgedByOpener = (target: { readonly type: string }) => target.type === "page"
 
 /**
  * What the client has, which `givable` judges a target by: the targets it
@@ -760,37 +777,37 @@ const reachesPast = (method: string) =>
  *   as the browser describes it (`judge`, by `givable`), so that a target of
  *   the browser's own, such as the PDF viewer's frame or print preview, is
  *   none of the client's, though the browser opens it in the BrowserContext.
- *   A page at the empty page, which holds whatever opened it, and a page
- *   the browser names an opener of, at any URL, are the client's when the
- *   client opened them, has them already, or the frame that opened them is
- *   the client's: the opener page's own frame, a frame target the client was
- *   given, or a frame in the frame tree of an opener page `follow` set up,
- *   as the driver's own channel reads it as the pop-up is set up, whose
- *   document has the storage key the pop-up's own document took from it, a
- *   web page's. A pop-up is judged by who opened it as it opens, and only
- *   then: one whose opener frame is not shown to be the client's is never
- *   given, at any URL, then or later. So are, besides one a page not the
- *   client's opened and one whose opener frame the browser does not name,
- *   one a frame opened that shares the process of a frame target, as a frame
- *   of its own site inside a frame of another site; one a frame of a page
- *   open before `serve` opened; and one a frame of the page's own process
- *   opened without an opener, as a link with `target="_blank"` in a frame of
- *   the page's own site opens one, whose first document has an origin of its
- *   own that no storage key serializes. A page the client has keeps the
- *   empty page. A target the client has is judged again each time the
- *   browser describes it, and once it is somewhere the client may not have
- *   it, as a page a web page or its history took to a page of the browser's
- *   own, it is taken from the client: the client is told each of its
- *   channels to it closed, and its id is refused from then on, as is the id
- *   of one first seen at such a page (`revoke`). What the client set up
- *   there, a script for every new document among it, runs where the target
- *   went before `serve` reads the browser's description of it. A command
- *   that names any other target, by `targetId`, or another BrowserContext,
- *   by `browserContextId`, is refused, whatever the id holds; one of the
- *   commands that act on the BrowserContext the browser takes for its
- *   default one when they name none is given the client's
- *   (`contextCommands`). A channel the client did not open, or that has
- *   ended, is refused as the browser refuses one it no longer has.
+ *   A page is the client's, at any URL, since a URL shows nothing of whose a
+ *   page is, when the client opened it, it was given to the client as
+ *   `serve` started (`ServeOptions.pages`), the client has it already, or the
+ *   frame that opened it is the client's: the opener page's own frame, a frame
+ *   target the client was given, or a frame in the frame tree of an opener
+ *   page `follow` set up, as the driver's own channel reads it as the pop-up
+ *   is set up, whose document has the storage key the pop-up's own document
+ *   took from it, a web page's. A pop-up is judged by who opened it as it
+ *   opens, and only then: one whose opener frame is not shown to be the
+ *   client's is never given, at any URL, then or later. So are, besides one a
+ *   page not the client's opened, one whose opener frame the browser does not
+ *   name and a page no one is shown to have opened, one a frame opened that
+ *   shares the process of a frame target, as a frame of its own site inside a
+ *   frame of another site; one a frame of a page open before `serve` opened;
+ *   and one a frame of the page's own process opened without an opener, as a
+ *   link with `target="_blank"` in a frame of the page's own site opens one,
+ *   whose first document has an origin of its own that no storage key
+ *   serializes. A page the client has keeps the empty page. A target the
+ *   client has is judged again each time the browser describes it, and once
+ *   it is somewhere the client may not have it, as a page a web page or its
+ *   history took to a page of the browser's own, it is taken from the client:
+ *   the client is told each of its channels to it closed, and its id is
+ *   refused from then on, as is the id of one first seen at such a page
+ *   (`revoke`). What the client set up there, a script for every new document
+ *   among it, runs where the target went before `serve` reads the browser's
+ *   description of it. A command that names any other target, by `targetId`,
+ *   or another BrowserContext, by `browserContextId`, is refused, whatever
+ *   the id holds; one of the commands that act on the BrowserContext the
+ *   browser takes for its default one when they name none is given the
+ *   client's (`contextCommands`). A channel the client did not open, or that
+ *   has ended, is refused as the browser refuses one it no longer has.
  * - **What it may send.** On a target's channel, the domains of
  *   `targetDomains`, but `refusedCommands`; on the browser's, the commands of
  *   `browserCommands` alone; and of `Browser`, `IO`, `Storage` and `Target`,
@@ -823,20 +840,24 @@ const reachesPast = (method: string) =>
  *
  * The browser's own following of targets, auto-attach on its channel, is
  * `serve`'s: on the browser's channel it attaches the client to the
- * BrowserContext's pages, each before it runs, as `follow` sets it up, and
- * when `waitForDebuggerOnStart` asks, holds it until the client sends it
- * `Runtime.runIfWaitingForDebugger`, though within `Targets.setUpBound`,
- * past which the page is closed rather than run. The answer to the
- * `Target.createTarget` that opened such a page comes after the client is
- * told of its attachment, as the browser's own auto-attach orders them, and
- * a client such as Playwright counts on. Pages already open are attached
- * unheld; turning auto-attach off, or giving it a filter that takes no page,
- * lets every page it held run, and closes the channels it opened, those
- * still being opened included. One that no longer waits for the debugger
- * lets the pages still being attached run, and tells the client so; a page
- * it was told waits keeps waiting for it. Its filter is read for pages
- * alone, the only targets `serve` attaches there: a client attaches to its
- * pages' frames and workers on their own channels, as a browser's own
+ * BrowserContext's pages, each as `follow` sets it up, before it runs where
+ * the browser holds it, and when `waitForDebuggerOnStart` asks, holds it
+ * until the client sends it `Runtime.runIfWaitingForDebugger`, though within
+ * `Targets.setUpBound`, past which the page is closed rather than run. The
+ * answer to the `Target.createTarget` that opened such a page comes after
+ * the client is told of its attachment, as the browser's own auto-attach
+ * orders them, and a client such as Playwright counts on. The browser holds
+ * a pop-up before it loads, but not a page that `Target.createTarget` opens
+ * at a URL, which loads meanwhile, as with the browser's own auto-attach: a
+ * client that sets such a page up before its first script runs opens it at
+ * the empty page, as Playwright does, and navigates it after. Pages already
+ * open are attached unheld; turning auto-attach off, or giving it a filter
+ * that takes no page, lets every page it held run, and closes the channels
+ * it opened, those still being opened included. One that no longer waits for
+ * the debugger lets the pages still being attached run, and tells the client
+ * so; a page it was told waits keeps waiting for it. Its filter is read for
+ * pages alone, the only targets `serve` attaches there: a client attaches to
+ * its pages' frames and workers on their own channels, as a browser's own
  * auto-attach does, and to none of the BrowserContext's service or shared
  * workers at the browser's level, nor to a tab. A filter that takes tabs and
  * leaves pages out, as Puppeteer's does, is auto-attach off, and
@@ -860,7 +881,8 @@ export const serve = Effect.fn("ConfinedClient.serve")(
   function*(
     browserContext: BrowserContext,
     follow: Follow,
-    client: Client
+    client: Client,
+    serveOptions: ServeOptions = {}
   ) {
     const { connection, id: ownContext } = browserContext
     const run = yield* FiberSet.makeRuntime()
@@ -921,7 +943,7 @@ export const serve = Effect.fn("ConfinedClient.serve")(
     // names, and each taken from it, since their history holds where they were.
     const neverGiven = new Set<string>()
     // The pages refused only as not yet shown to be the client's, at the empty page or at a URL the client may have:
-    // a pop-up whose opener frame is not shown, and a page at the empty page the client may be opening. Never given
+    // a pop-up whose opener frame is not shown, and a page, at any URL, that the client may be opening. Never given
     // after but by `follow`'s set-up, which judges each once more as it opens, or as the client's answer to
     // `Target.createTarget` shows it opened the page.
     const notYetShown = new Set<string>()
@@ -1034,6 +1056,21 @@ export const serve = Effect.fn("ConfinedClient.serve")(
       ({ sessionId }) => Effect.ignore(connection.send("Target.detachFromTarget", { sessionId }))
     )
     const browserChannel = connection.attached(browserChannelId)
+    // The pages it is given as it starts (`ServeOptions.pages`), as the browser lists them in its BrowserContext, each
+    // judged by its URL as a page the client has: one at a page of the browser's own is not given, then or after.
+    const givenPages = new Set(serveOptions.pages ?? [])
+    const asGiven: Standing = {
+      given: (targetId) => givenPages.has(targetId),
+      made: () => false,
+      openerShown: () => false
+    }
+    // The browser's every target is read only for a page given, which none of the Engine's callers gives.
+    const openAtStart = givenPages.size === 0 ? [] : (yield* connection.send("Target.getTargets")).targetInfos
+    for (const info of openAtStart) {
+      if (info.type !== "page" || info.browserContextId !== ownContext || !givenPages.has(info.targetId)) continue
+      if (givable(info, asGiven)) ownTargets.add(info.targetId)
+      else if (!isBlank(info.url)) neverGiven.add(info.targetId)
+    }
     // The client's name for a channel: none for the browser's of its own.
     const forClient = (cdpSessionId: CdpSessionId | undefined) =>
       cdpSessionId === browserChannelId ? undefined : cdpSessionId
@@ -1515,9 +1552,9 @@ export const serve = Effect.fn("ConfinedClient.serve")(
             && webOrigin.test(openerKey.value)
           ) openersShown.add(targetId)
         }
-        // A page at the empty page that no page of the client's opened may be one the client is opening, whose
-        // answer comes after this: decided once the client's openings have been answered.
-        if (type === "page" && isBlank(url)) {
+        // A page, at any URL, that no frame of the client's is shown to have opened may be one the client is opening,
+        // whose answer comes after this: decided once the client's openings have been answered.
+        if (type === "page") {
           while (!ownTargets.has(targetId) && openings.inFlight > 0 && !givable(described, standing)) {
             yield* Deferred.await(openings.next)
           }

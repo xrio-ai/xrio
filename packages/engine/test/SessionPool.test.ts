@@ -589,3 +589,96 @@ layer(NodeServices.layer, { excludeTestServices: true })(
       }).pipe(Effect.scoped))
   }
 )
+
+/**
+ * The browser holding a new page of `browserContextId`, a pop-up of `openerId`
+ * if given, for the browser's own auto-attach, as it does for every new page
+ * once the driver follows targets; its channel is `S-<targetId>`, as the
+ * stand-in names a page's.
+ */
+const pageOpened = (browser: StandInBrowser, browserContextId: string, targetId: string, openerId?: string) =>
+  browser.emit(undefined, "Target.attachedToTarget", {
+    sessionId: `S-${targetId}`,
+    targetInfo: {
+      targetId,
+      type: "page",
+      title: "",
+      url: "",
+      attached: true,
+      canAccessOpener: openerId !== undefined,
+      browserContextId,
+      ...(openerId === undefined ? {} : { openerId })
+    },
+    waitingForDebugger: true
+  })
+
+/**
+ * Answers a page's close as the browser does, reporting its channel detached,
+ * so that a Session's close, which waits for its pages to go, ends at once.
+ */
+const closesPages: Answer = (command, browser) => {
+  const targetId = command.params["targetId"]
+  return command.method === "Target.closeTarget" && typeof targetId === "string"
+    ? Effect.as(browser.emit(undefined, "Target.detachedFromTarget", { sessionId: `S-${targetId}` }), { success: true })
+    : Effect.succeed(undefined)
+}
+
+/** A page's alert, as the browser reports one opening. */
+const dialog = (frameId: string) => ({
+  url: "",
+  frameId,
+  message: "",
+  type: "alert",
+  hasBrowserHandler: false,
+  defaultPrompt: ""
+})
+
+/** Whether `command` answers a dialog of the page of `targetId`. */
+const handled = (targetId: string) => (command: Command) =>
+  command.method === "Page.handleJavaScriptDialog" && command.cdpSessionId === `S-${targetId}`
+
+/** Whether `command` lets the page of `targetId` run. */
+const resumes = (targetId: string) => (command: Command) =>
+  command.method === "Runtime.runIfWaitingForDebugger" && command.cdpSessionId === `S-${targetId}`
+
+layer(NodeServices.layer, { excludeTestServices: true })("SessionPool.fresh, for a client outside the Engine", (it) => {
+  it.effect("follows the Session's targets with another module's follower, which sets each up before it runs", () =>
+    Effect.gen(function*() {
+      const { browser, pool } = yield* poolOn(firstOf(closesPages, echoing("ip=1.1.1.1")))
+      const session = yield* pool.fresh({ checkMaxWait })
+      const setUp = yield* Deferred.make<string>()
+      const release = yield* Deferred.make<void>()
+      yield* session.follow({
+        setUp: (target) => Effect.andThen(Deferred.succeed(setUp, target.targetId), Deferred.await(release))
+      })
+      yield* pageOpened(browser, session.browserContext.id, "P9")
+      assert.strictEqual(yield* Deferred.await(setUp), "P9")
+      // Held until the follower's set-up ends.
+      assert.isFalse(browser.received().some(resumes("P9")))
+      yield* Deferred.succeed(release, undefined)
+      yield* browser.waitFor(resumes("P9"))
+    }).pipe(Effect.scoped))
+
+  it.effect("leaves its pop-ups' dialogs to another client when asked, and answers them otherwise", () =>
+    Effect.gen(function*() {
+      const { browser, pool } = yield* poolOn(firstOf(closesPages, echoing("ip=1.1.1.1")))
+      const answered = yield* pool.fresh({ checkMaxWait })
+      const left = yield* pool.fresh({ checkMaxWait, leavesDialogs: true })
+      yield* pageOpened(browser, answered.browserContext.id, "A2", "A1")
+      yield* pageOpened(browser, left.browserContext.id, "L2", "L1")
+      yield* browser.waitFor(resumes("A2"))
+      yield* browser.waitFor(resumes("L2"))
+      // The Session that answers its pop-ups' dialogs enables the Page domain of each before it runs, to hear them.
+      const pageEnabled = (targetId: string) =>
+        browser.received().some((command) =>
+          command.method === "Page.enable" && command.cdpSessionId === `S-${targetId}`
+        )
+      assert.isTrue(pageEnabled("A2"))
+      assert.isFalse(pageEnabled("L2"))
+      // A dialog of each, the one left to a client first: the Session answers its own in the order they opened.
+      yield* browser.emit("S-L2", "Page.javascriptDialogOpening", dialog("L2"))
+      yield* browser.emit("S-A2", "Page.javascriptDialogOpening", dialog("A2"))
+      yield* browser.waitFor(handled("A2"))
+      assert.isFalse(browser.received().some(handled("L2")))
+    }).pipe(Effect.scoped))
+})

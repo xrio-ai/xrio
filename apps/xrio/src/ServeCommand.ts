@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Engine, Storage } from "@xrio/engine"
-import { Config, Effect, Layer, Option, Schema } from "effect"
+import { Config, Effect, Layer, Option } from "effect"
 import { Command, Flag } from "effect/cli"
 import { HttpServer } from "effect/http"
 import { NetAddress } from "effect/net"
 import { randomUUID } from "node:crypto"
+import * as CdpEndpoint from "./CdpEndpoint.ts"
 import { configFlag } from "./ConfigFile.ts"
 import { engineUnavailable, usageError } from "./ExitCode.ts"
 import { startOutput, startProblem } from "./FetchCommand.ts"
@@ -14,6 +15,7 @@ import * as Server from "./Server.ts"
 import {
   engineOptionsFor,
   nameTheBrowser,
+  Port,
   type Reads,
   readSettings,
   settingsFlags,
@@ -21,9 +23,6 @@ import {
   telemetryProblem,
   valuesOf
 } from "./Settings.ts"
-
-/** A TCP port, or 0 for one the system picks. */
-const Port = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 65_535 }))
 
 const serveFlags = {
   host: Flag.String("host").pipe(
@@ -83,21 +82,28 @@ const run = Effect.fnUntraced(function*(input: ServeInput, reads: Reads) {
   // The command's Engine runs jobs, at the Engine's default concurrency: `xrio fetch` leaves them to it.
   const { concurrency: _leftToJobs, ...jobs } = base.jobs ?? {}
   const options: Engine.EngineOptions = { ...base, jobs }
-  // The key file is in the state directory as the Engine's Storage opened it, which it does not open again.
-  const listener = Layer.unwrap(
+  // The key file is in the state directory as the Engine's Storage opened it, which it does not open again. The raw
+  // CDP endpoint only when its port is given, on a listener of its own, with the same key.
+  const listeners = Layer.unwrap(
     Effect.gen(function*() {
       const stateDirectory = yield* Storage.StateDirectory
       const key = yield* KeyFile.ensure(stateDirectory.path)
-      return Server.layer({ host: input.host, port: input.port, key })
+      const listener = Server.layer({ host: input.host, port: input.port, key })
+      return Option.match(settings.cdpPort, {
+        onNone: () => listener,
+        onSome: (port) => Layer.merge(listener, CdpEndpoint.layer({ port, key }))
+      })
     })
   )
   return yield* Effect.gen(function*() {
     const server = yield* HttpServer.HttpServer
     yield* writeListening(yield* Effect.fromResult(NetAddress.formatUrl(server.address)))
+    const endpoint = yield* Effect.serviceOption(CdpEndpoint.CdpEndpoint)
+    if (Option.isSome(endpoint)) yield* writeListening(endpoint.value.url)
     return yield* Effect.never
   }).pipe(
-    // The Engine starts first, so that the listener takes no request before it can answer, and stops last.
-    Effect.provide(listener.pipe(Layer.provideMerge(Engine.layer(options)))),
+    // The Engine starts first, so that the listeners take no request before it can answer, and stops last.
+    Effect.provide(listeners.pipe(Layer.provideMerge(Engine.layer(options)))),
     Effect.catch((error) => {
       switch (error._tag) {
         case "Exit":
@@ -106,6 +112,10 @@ const run = Effect.fnUntraced(function*(input: ServeInput, reads: Reads) {
           return refuse(keyFileProblem(error))
         case "OffLoopback":
           return refuseSetting(offLoopback(error.host))
+        case "CdpEndpointUnavailable":
+          return refuse(
+            `The raw CDP endpoint cannot listen on ${CdpEndpoint.host} port ${error.port}: ${error.reason}`
+          )
         case "ServeError":
           return refuse(`The Engine cannot listen on ${input.host} port ${input.port}: ${String(error.cause)}`)
         case "NetAddressError":
@@ -120,14 +130,17 @@ const run = Effect.fnUntraced(function*(input: ServeInput, reads: Reads) {
 /**
  * `xrio serve`: runs the Engine on the state directory until it is stopped,
  * by SIGINT or SIGTERM, with its HTTP listener on a loopback address, and
- * writes the URL it listens on to standard output once it does. Every request
- * needs the key in the key file of the state directory (`KeyFile`). It runs
- * jobs, and its browsers stay up from one request to the next. It reads the
- * Engine's settings as `xrio fetch` does, from a flag, a variable, the config
- * file or a default, and its own two, `--host` and `--port`, from their flag or
- * variable alone. A setting that cannot be used, a host off loopback included,
- * ends it with the code of an invalid request, as for `xrio fetch`; an Engine
- * that cannot start, with `engineUnavailable`.
+ * writes the URL it listens on to standard output once it does. With
+ * `--cdp-port`, it also serves the raw CDP endpoint, on a listener of its own
+ * on `127.0.0.1` (`CdpEndpoint`), and writes that endpoint's WebSocket URL on
+ * the next line. Every request needs the key in the key file of the state
+ * directory (`KeyFile`). It runs jobs, and its browsers stay up from one
+ * request to the next. It reads the Engine's settings as `xrio fetch` does,
+ * from a flag, a variable, the config file or a default, and its own two,
+ * `--host` and `--port`, from their flag or variable alone. A setting that
+ * cannot be used, a host off loopback included, ends it with the code of an
+ * invalid request, as for `xrio fetch`; an Engine that cannot start, with
+ * `engineUnavailable`.
  */
 export const serveCommand = Command.make("serve", serveFlags, (input) =>
   Effect.gen(function*() {

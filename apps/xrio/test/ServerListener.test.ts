@@ -173,4 +173,19 @@ layer(
       assert.deepStrictEqual(parts.map(({ data }) => data.pages.length), [maxFetchUrls, maxFetchUrls, 3])
       assert.deepStrictEqual(parts.flatMap(({ data }) => data.pages.map((page) => page.url)), urls)
     }).pipe(Effect.scoped))
+
+  it.effect("serves no DevTools traffic: no WebSocket at Chrome's path, and no discovery, with the key or without", () =>
+    Effect.gen(function*() {
+      const port = yield* listenerPort
+      const webSocket = upgrades[1][1]
+      for (
+        const target of ["/devtools/browser", "/devtools/page/P1", "/json/version", "/json/version/", "/json/list"]
+      ) {
+        const refused = yield* answerTo(loopback, port, `GET ${target} HTTP/1.1\r\n${host}${webSocket}\r\n`)
+        assert.strictEqual(refused.statusLine, "HTTP/1.1 401 Unauthorized", target)
+        const served = yield* answerTo(loopback, port, `GET ${target} HTTP/1.1\r\n${host}${withKey}${webSocket}\r\n`)
+        assert.strictEqual(served.statusLine, "HTTP/1.1 404 Not Found", target)
+        assert.strictEqual(errorType(served.body), "not_found", target)
+      }
+    }).pipe(Effect.scoped))
 })

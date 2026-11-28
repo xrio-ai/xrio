@@ -113,6 +113,14 @@ export interface FreshOptions {
    * them. Without it, each is answered at once.
    */
   readonly humanize?: boolean
+  /**
+   * Whether the dialogs of its pop-ups are left to another DevTools client to
+   * answer, as the raw CDP endpoint's client answers them, rather than
+   * answered as `humanize` says: a dialog answered first by the Session would
+   * leave the client none to answer. A page `Session.openPage` opens still
+   * answers its own.
+   */
+  readonly leavesDialogs?: boolean
 }
 
 /** What a Session has used so far, which a Fetch's cost counts. */
@@ -166,6 +174,15 @@ export interface Session extends SessionUsage {
    * (see `Targets`); it never succeeds.
    */
   readonly failed: Effect.Effect<never, Targets.TargetNotSetUp>
+  /**
+   * Follows the Session's targets with `follower` too, until the scope
+   * closes, as the Session's own following does (`Targets.follow`): for a
+   * module outside the pool that sets each target up before it runs, as the
+   * raw CDP endpoint's confinement of its client does. Its targets are set up
+   * by `follower` from then on, so follow before the Session's first page
+   * opens. Fails as `Targets.follow` does.
+   */
+  readonly follow: (follower: Targets.Follower) => Effect.Effect<Targets.Followed, CdpError, Scope.Scope>
   /**
    * Opens a page in the Session. Closing the scope closes the page, first
    * freezing it in a Session given its timezone through DevTools, which the
@@ -1082,7 +1099,9 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
       // A pop-up a click opens may share its opener's process, which its dialog would hold. Its pages' dialogs
       // are answered by the same answerer, so that they and the pop-ups' take the Session's waits in the order
       // the browser opened them.
-      const dialogs = yield* Page.answerPopUpDialogs(targets, browserContext, dialogWait)
+      const dialogs = freshOptions.leavesDialogs === true
+        ? undefined
+        : yield* Page.answerPopUpDialogs(targets, browserContext, dialogWait)
       const followed = yield* targets.follow(browserContext)
       if (requested !== undefined && exitCountry !== requested) {
         yield* exitCountry === undefined
@@ -1102,7 +1121,8 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
       // so that none of its timers runs once its attachments have ended.
       const openPage = Page.open(browserContext, {
         ...(timezoneGiven === undefined ? {} : { beforeClose: timezoneGiven.beforeClose }),
-        dialogs
+        // Its own dialogs answered after the same wait when the pop-ups' are left to a client.
+        ...(dialogs !== undefined ? { dialogs } : dialogWait === undefined ? {} : { dialogWait })
       }).pipe(
         Effect.withSpan("Session.openPage", { attributes: { "session.id": id } })
       )
@@ -1118,6 +1138,7 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
         ...usage,
         targets: followed.targets,
         failed: followed.failed,
+        follow: (follower) => targets.follow(browserContext, follower),
         openPage
       }
       return session

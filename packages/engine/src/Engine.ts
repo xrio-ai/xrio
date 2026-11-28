@@ -609,24 +609,26 @@ const jobQueue = (settings: typeof JobSettings.Type, floor: Storage.Floor | unde
  * Pool, which starts the browser, the politeness limits, its Storage in the
  * state directory, the Playbooks, the cache, the Fetcher, which teaches the
  * Playbooks, and the job queue in Storage, which runs Batches through the
- * Batcher, wired together as every interface needs them. Closing the Layer
- * first hands the pages of jobs it was fetching back to the queue, then
- * waits for the Fetches and diagnoses whose own time ran out to finish
- * closing their pages and Sessions, which they do after answering, then
- * stops the browser, and then closes the database. Before the browser
- * starts, on Linux, it lowers this process's core size limit to 1 byte, so
- * that the browser and every other process it starts inherit it
- * (`CoreSizeLimit`). Storage opens the state directory once, after the
- * settings are read and before anything else, and every part of the Engine
- * takes the path it resolved to, which the Layer also gives as
+ * Batcher, wired together as every interface needs them. The Session Pool is
+ * given too, for an interface that hands Sessions to clients outside the
+ * Engine, as the raw CDP endpoint hands its Client Sessions, which share the
+ * Fetcher's browsers. Closing the Layer first hands the pages of jobs it was
+ * fetching back to the queue, then waits for the Fetches and diagnoses whose
+ * own time ran out to finish closing their pages and Sessions, which they do
+ * after answering, then stops the browser, and then closes the database.
+ * Before the browser starts, on Linux, it lowers this process's core size
+ * limit to 1 byte, so that the browser and every other process it starts
+ * inherit it (`CoreSizeLimit`). Storage opens the state directory once, after
+ * the settings are read and before anything else, and every part of the
+ * Engine takes the path it resolved to, which the Layer also gives as
  * `Storage.StateDirectory`. With `releaseCheck`, the release check runs
- * beside it, from once the browser has started, and stops before the
- * browser does.
+ * beside it, from once the browser has started, and stops before the browser
+ * does.
  */
 export const layer = (
   options: EngineOptions
 ): Layer.Layer<
-  Fetcher.Fetcher | Playbook.Playbooks | Batcher.Batcher | Storage.StateDirectory,
+  Fetcher.Fetcher | Playbook.Playbooks | Batcher.Batcher | Storage.StateDirectory | SessionPool.SessionPool,
   EngineUnavailable,
   FileSystem.FileSystem | Path.Path | ChildProcessSpawner.ChildProcessSpawner
 > => {
@@ -660,8 +662,9 @@ export const layer = (
   // the Fetcher keeps to.
   const fetcher = (directory: string, rates: Cost.Rates, maxBodyMiB: number, floor: Storage.Floor | undefined) =>
     Fetcher.layer({ rates, maxBodyBytes: maxBodyMiB * Fetcher.mebibyte }).pipe(
-      Layer.provide(Layer.mergeAll(pool, content, guard, cache(directory, floor))),
-      Layer.provideMerge(Layer.merge(playbooks(floor), Politeness.layer(options.siteLimits))),
+      Layer.provide(Layer.mergeAll(content, guard, cache(directory, floor))),
+      // The Session Pool is given beside the Fetcher, so that the raw CDP endpoint's Sessions share its browsers.
+      Layer.provideMerge(Layer.mergeAll(pool, playbooks(floor), Politeness.layer(options.siteLimits))),
       Layer.provide(CoreSizeLimit.layer)
     )
   // The job settings, the rates and the longest body are read before

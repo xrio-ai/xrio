@@ -82,8 +82,11 @@ export const answerTo = (host: string, port: number, request: string) =>
     return firstAnswer(read) ?? { statusLine: "", headers: [], body: "" }
   })
 
-/** A `CONNECT` to `example.test:443`, with `authorization` as its header when given, written whole. */
-export const connectRequest = (authorization?: string) =>
-  "CONNECT example.test:443 HTTP/1.1\r\nHost: example.test:443\r\n"
+/**
+ * A `CONNECT` to `example.test:443`, with `headers`, its `Host` by default,
+ * and `authorization` as its header when given, written whole.
+ */
+export const connectRequest = (authorization?: string, headers = "Host: example.test:443\r\n") =>
+  `CONNECT example.test:443 HTTP/1.1\r\n${headers}`
   + (authorization === undefined ? "" : `Authorization: ${authorization}\r\n`)
   + "\r\n"

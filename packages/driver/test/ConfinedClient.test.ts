@@ -23,6 +23,8 @@ interface Serving {
   readonly connectionOptions?: Connection.ConnectionOptions
   /** The client `serve` is given, made of the test's own. */
   readonly client?: (client: ConfinedClient.Client) => ConfinedClient.Client
+  /** The pages `serve` gives the client as it starts: `P1`, open before it connected, unless the test says. */
+  readonly pages?: ReadonlyArray<string>
 }
 
 /**
@@ -42,7 +44,8 @@ const served = (answer?: Answer, options: Serving = {}) =>
       ConfinedClient.serve(
         browserContext,
         (follower) => targets.follow(browserContext, follower),
-        options.client?.(client.client) ?? client.client
+        options.client?.(client.client) ?? client.client,
+        { pages: options.pages ?? ["P1"] }
       )
     )
     // The browser channel of the client's own, which it never names: the first the browser attached.
@@ -779,6 +782,31 @@ describe("ConfinedClient.serve", () => {
       for (const targetId of ["Q2", "Q3"]) assert.notInclude(listed.map((info) => info.targetId), targetId)
     }))
 
+  it.effect("gives it a page it opens at a web page's URL, which the browser reports attached before it answers", () =>
+    Effect.gen(function*() {
+      const { browser, client } = yield* served()
+      yield* client.call("Target.setAutoAttach", { autoAttach: true, waitForDebuggerOnStart: true, flatten: true })
+      // As for a page at the empty page, the page's set-up waits for the answer to learn who opened it: its URL
+      // shows nothing of whose it is.
+      const releaseAnswer = yield* browser.holdAnswers("Target.createTarget")
+      const opening = yield* Effect.forkChild(client.call("Target.createTarget", { url: "https://opened.test/" }))
+      yield* browser.waitFor((command) =>
+        command.method === "Target.setAutoAttach" && command.sessionId !== undefined
+        && browser.channels().get(command.sessionId)?.parent === undefined
+        && String(browser.channels().get(command.sessionId)?.targetId).startsWith("N")
+      )
+      yield* settled
+      yield* releaseAnswer
+      yield* settled
+      yield* client.call("Browser.getVersion")
+      const attached = client.events("Target.attachedToTarget").map(attachedOf)
+        .find(({ targetInfo }) => targetInfo.targetId.startsWith("N"))
+      assert.isDefined(attached, "the page the client opened is given, attached for it")
+      // Held for the client to set up, as the browser's own auto-attach holds it.
+      assert.isTrue(attached?.waitingForDebugger)
+      assert.strictEqual(resultOf(yield* Fiber.join(opening))["targetId"], attached?.targetInfo.targetId)
+    }))
+
   it.effect("gives a pop-up by the frame that opened it, the opener page's own or a frame target of its own", () =>
     Effect.gen(function*() {
       const { browser, client } = yield* served()
@@ -930,6 +958,100 @@ describe("ConfinedClient.serve", () => {
       const opened = String(resultOf(yield* client.call("Target.createTarget", { url: "about:blank" }))["targetId"])
       // Its own as soon as it has the answer, whatever order the set-up's turn comes in.
       assert.notProperty(yield* client.call("Target.attachToTarget", { targetId: opened, flatten: true }), "error")
+    }))
+
+  it.effect("never gives a page no one is shown to have opened, though at a web page's URL", () =>
+    Effect.gen(function*() {
+      const { browser, client, own } = yield* served()
+      yield* client.call("Target.setDiscoverTargets", { discover: true })
+      yield* client.call("Target.setAutoAttach", { autoAttach: true, waitForDebuggerOnStart: false, flatten: true })
+      // Opened after the client connected, not by it, and with no opener named: described through discovery, then
+      // set up by the driver, at a web page's URL each time.
+      const page = { type: "page", url: "https://later.test/", browserContextId: "C1" }
+      yield* browser.emit("Target.targetCreated", {
+        targetInfo: { ...page, targetId: "Q40", title: "", attached: false, canAccessOpener: false }
+      }, own)
+      const followed = yield* browser.attach("Q40", undefined, true, page)
+      yield* browser.waitFor((command) =>
+        command.method === "Runtime.runIfWaitingForDebugger" && command.sessionId === followed
+      )
+      yield* client.call("Browser.getVersion")
+      assert.notInclude(
+        client.events("Target.targetCreated").map((event) => decodeTargetEvent(event.params).targetInfo.targetId),
+        "Q40"
+      )
+      assert.notInclude(
+        client.events("Target.attachedToTarget").map((event) => attachedOf(event).targetInfo.targetId),
+        "Q40"
+      )
+      const listed = decodeTargets(resultOf(yield* client.call("Target.getTargets"))).targetInfos
+      assert.notInclude(listed.map((info) => info.targetId), "Q40")
+      assert.include(
+        refusalOf(yield* client.call("Target.attachToTarget", { targetId: "Q40", flatten: true })).message,
+        "not given"
+      )
+      // The page it was given as it connected is its own, though a Client Session's BrowserContext holds none.
+      assert.include(listed.map((info) => info.targetId), "P1")
+    }))
+
+  it.effect("gives no page open as it starts but those it is given, and none of another browser context", () =>
+    Effect.gen(function*() {
+      // `P1`, open in the client's BrowserContext at a web page's URL, is not given; `P2`, which is, is another's.
+      const { client } = yield* served(undefined, { pages: ["P2"] })
+      yield* client.call("Target.setDiscoverTargets", { discover: true })
+      yield* client.call("Target.setAutoAttach", { autoAttach: true, waitForDebuggerOnStart: false, flatten: true })
+      yield* client.call("Browser.getVersion")
+      const told = [
+        ...client.events("Target.targetCreated").map((event) => decodeTargetEvent(event.params).targetInfo.targetId),
+        ...client.events("Target.attachedToTarget").map((event) => attachedOf(event).targetInfo.targetId)
+      ]
+      const listed = decodeTargets(resultOf(yield* client.call("Target.getTargets"))).targetInfos
+      for (const targetId of ["P1", "P2"]) {
+        assert.notInclude(told, targetId)
+        assert.notInclude(listed.map((info) => info.targetId), targetId)
+        assert.include(
+          refusalOf(yield* client.call("Target.attachToTarget", { targetId, flatten: true })).message,
+          "not given",
+          targetId
+        )
+      }
+    }))
+
+  it.effect("reads none of the browser's targets as it starts when it is given no page", () =>
+    Effect.gen(function*() {
+      const { browser, client } = yield* served(undefined, { pages: [] })
+      yield* client.call("Browser.getVersion")
+      // Its client's own listing is asked on its browser channel: none is asked on the driver's.
+      assert.isFalse(
+        browser.received().some((command) => command.method === "Target.getTargets" && command.sessionId === undefined)
+      )
+    }))
+
+  it.effect("gives no page it is given as it starts that is at a page of the browser's own", () =>
+    Effect.gen(function*() {
+      // The browser lists `P1`, given to the client, at a page of its own as `serve` starts.
+      let listed = false
+      const { client } = yield* served((command) => {
+        if (command.method !== "Target.getTargets" || listed) return undefined
+        listed = true
+        return {
+          targetInfos: [{
+            targetId: "P1",
+            type: "page",
+            title: "",
+            url: "chrome://settings/",
+            attached: false,
+            canAccessOpener: false,
+            browserContextId: "C1"
+          }]
+        }
+      })
+      assert.include(
+        refusalOf(yield* client.call("Target.attachToTarget", { targetId: "P1", flatten: true })).message,
+        "not given"
+      )
+      const targets = decodeTargets(resultOf(yield* client.call("Target.getTargets"))).targetInfos
+      assert.notInclude(targets.map((info) => info.targetId), "P1")
     }))
 
   it.effect("never gives a page first seen at a page of the browser's own, though its opener is the client's", () =>
@@ -1211,8 +1333,9 @@ describe("ConfinedClient.serve", () => {
       )
       // Not `F1` either, though below the client's page: another frame may have navigated it to the empty page.
       assert.deepStrictEqual(told, ["P1", "W1"])
-      // A frame at `about:srcdoc` below a page not the client's yet, given once that page is.
-      const described = (targetId: string, type: string, url: string, parentId?: string) =>
+      // A frame at `about:srcdoc` below a page not the client's yet, given once that page is: a pop-up of the
+      // client's page, first described before its opener is named.
+      const described = (targetId: string, type: string, url: string, parentId?: string, openerId?: string) =>
         browser.emit("Target.targetInfoChanged", {
           targetInfo: {
             targetId,
@@ -1222,11 +1345,12 @@ describe("ConfinedClient.serve", () => {
             attached: false,
             canAccessOpener: false,
             ...(parentId === undefined ? {} : { parentId }),
+            ...(openerId === undefined ? {} : { openerId, openerFrameId: openerId }),
             browserContextId: "C1"
           }
         }, own)
       yield* described("S3", "iframe", "about:srcdoc", "P9")
-      yield* described("P9", "page", "https://nine.test/")
+      yield* described("P9", "page", "https://nine.test/", undefined, "P1")
       yield* described("S3", "iframe", "about:srcdoc", "P9")
       // A frame the client has already stays its own at the empty page, as one navigating itself there.
       for (const url of ["https://frame.test/", "about:blank"]) {

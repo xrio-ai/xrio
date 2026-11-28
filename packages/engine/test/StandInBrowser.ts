@@ -3,6 +3,9 @@ import { type Browser, type CdpConnectionClosed, Connection } from "@xrio/driver
 import { type Cause, Deferred, Effect, Exit, Queue, Schema, Scope, Stream } from "effect"
 import { pageAttached, Refusal } from "./StandIn.ts"
 
+/** The answer a test gives to refuse a command, as the stand-in refuses one. */
+export { Refusal }
+
 const Message = Schema.fromJsonString(Schema.Struct({
   id: Schema.Int,
   method: Schema.String,
@@ -29,8 +32,8 @@ export type Answer = (command: Command, browser: StandInBrowser) => Effect.Effec
 export interface StandInBrowser {
   /** Launches the stand-in, for `SessionPoolOptions.launch`; every launch is the same browser. */
   readonly launch: (options: Browser.LaunchOptions) => Effect.Effect<Browser.Browser>
-  /** Sends an event as the browser, on a target's channel. */
-  readonly emit: (cdpSessionId: string, method: string, params: object) => Effect.Effect<void>
+  /** Sends an event as the browser, on a target's channel, or on the browser's own without one. */
+  readonly emit: (cdpSessionId: string | undefined, method: string, params: object) => Effect.Effect<void>
   /** Every command received so far, in order. */
   readonly received: () => ReadonlyArray<Command>
   /** The first command received, now or later, that `matches`. */
@@ -102,7 +105,12 @@ export const makeStandInBrowser = (answer: Answer = () => Effect.succeed(undefin
     const browser: StandInBrowser = {
       launch: () => Effect.succeed({ connection, version, userDataDir: "/nonexistent/stand-in" }),
       emit: (cdpSessionId, method, params) =>
-        Effect.asVoid(Queue.offer(incoming, JSON.stringify({ method, params, sessionId: cdpSessionId }))),
+        Effect.asVoid(
+          Queue.offer(
+            incoming,
+            JSON.stringify({ method, params, ...(cdpSessionId === undefined ? {} : { sessionId: cdpSessionId }) })
+          )
+        ),
       received: () => received,
       waitFor: (matches) =>
         Effect.suspend(() => {
