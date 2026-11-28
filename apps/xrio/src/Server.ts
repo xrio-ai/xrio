@@ -133,22 +133,23 @@ export type Access =
 
 /**
  * What the Engine makes of a request before it serves it: refused first, in
- * both modes, for a `Host` HTTP refuses (`oneHost`); then allowed, or refused
- * for want of a key it takes, or, with its key off, refused for an `Origin` or
- * for a `Host` that names no loopback address.
+ * both modes, for a `Host` that fails the Engine's `Host` check (`oneHost`);
+ * then allowed, or refused for want of a key it takes, or, with its key off,
+ * refused for an `Origin` or for a `Host` that names no loopback address.
  */
 type AccessResult = "allowed" | "unauthorized" | "badHost" | "withOrigin" | "foreignHost"
 
 /**
- * Whether `host`, a `Host` field's value, is in the form HTTP gives one (RFC
- * 9110, section 7.2, and RFC 3986, section 3.2.2), read whole: a name or an
- * IPv4 address, of the characters a name may hold, a `%` only before two hex
- * digits, or an IPv6 address in brackets with no zone, such as `%lo`, which
- * Node's parser of addresses takes and a `Host` never holds; then at most a
- * port, of digits. It may be empty, as HTTP lets it be. An address of a
- * future version in brackets, which RFC 3986 lets a `Host` hold, as `[v1.a]`,
- * is refused on purpose: no such version is defined, so no address of one can
- * name this machine or any other, and no client sends one.
+ * Whether `host`, a `Host` field's value, is in a form the Engine takes, which
+ * is the one HTTP gives (RFC 9110, section 7.2, and RFC 3986, section 3.2.2)
+ * but for one case below, read whole: a name or an IPv4 address, of the
+ * characters a name may hold, a `%` only before two hex digits, or an IPv6
+ * address in brackets with no zone, such as `%lo`, which Node's parser of
+ * addresses takes and a `Host` never holds; then at most a port, of digits. It
+ * may be empty, as HTTP lets it be. An address of a future version in brackets,
+ * which RFC 3986 lets a `Host` hold, as `[v1.a]`, is refused on purpose: no
+ * such version is defined, so no address of one can name this machine or any
+ * other, and no client sends one.
  */
 export const isHostForm = (host: string): boolean => {
   const bracketed = /^\[([^\]]*)\](?::\d*)?$/.exec(host)?.[1]
@@ -157,11 +158,11 @@ export const isHostForm = (host: string): boolean => {
 }
 
 /**
- * Whether a request's `Host`, `host`, names this machine's loopback: in the
- * form HTTP gives one (`isHostForm`), an address of it (`isLoopback`), an
- * IPv6 one only in brackets, as URLs write it, or `localhost`, with or
- * without a port, and nothing else; or whether it gives none, as an HTTP/1.0
- * request may and no browser's does.
+ * Whether a request's `Host`, `host`, names this machine's loopback: in a form
+ * `isHostForm` takes, an address of it (`isLoopback`), an IPv6 one only in
+ * brackets, as URLs write it, or `localhost`, with or without a port, and
+ * nothing else; or whether it gives none, as an HTTP/1.0 request may and no
+ * browser's does.
  */
 export const namesLoopback = (host: string | undefined): boolean => {
   if (host === undefined) return true
@@ -173,12 +174,14 @@ export const namesLoopback = (host: string | undefined): boolean => {
 }
 
 /**
- * Whether a request gives its `Host` as HTTP asks (RFC 9112, section 3.2):
- * once at most, in the form HTTP gives one (`isHostForm`), and, in a request
- * of HTTP/1.1 (`hostRequired`), once at least. Node's own refusal of a request
- * of HTTP/1.1 with none is turned off (`nodeServer`), so that the access check
- * refuses one, a `CONNECT` among them, in the contract's shape rather than with
- * Node's empty `400`.
+ * Whether a request's `Host` passes the Engine's `Host` check: once at most, in
+ * a form `isHostForm` takes, and, in a request of HTTP/1.1 (`hostRequired`),
+ * once at least. That is what HTTP asks (RFC 9112, section 3.2), and one rule
+ * of the Engine's own beside it: `isHostForm` also refuses an address of a
+ * future version in brackets, which HTTP's form allows. Node's own refusal of a
+ * request of HTTP/1.1 with none is turned off (`nodeServer`), so that the
+ * access check refuses one, a `CONNECT` among them, in the contract's shape
+ * rather than with Node's empty `400`.
  */
 const oneHost = (headers: {
   readonly host?: string | undefined
@@ -190,11 +193,12 @@ const oneHost = (headers: {
  * The access check of a request, its result by its `Authorization`, `Origin`
  * and `Host` headers, for `access`.
  *
- * A request whose `Host` HTTP refuses, given more than once, not in the form
- * HTTP gives one, or missing from a request of HTTP/1.1 (`oneHost`), is
- * refused first, in both modes, before any key is read, as RFC 9112 asks
- * (section 3.2): Node keeps the first of several fields alone, and a second
- * could name anything. That says nothing of what the Engine serves.
+ * A request whose `Host` fails the Engine's `Host` check (`oneHost`), given
+ * more than once, not in a form `isHostForm` takes, or missing from a request
+ * of HTTP/1.1, is refused first, in both modes, before any key is read, as RFC
+ * 9112 asks of HTTP's cases (section 3.2): Node keeps the first of several
+ * fields alone, and a second could name anything. That says nothing of what the
+ * Engine serves.
  *
  * With the key off, a request is admitted only when it carries no `Origin` and
  * its `Host` names this machine's loopback. A browser sends `Origin` with every
@@ -267,10 +271,10 @@ const accessHeaders = (
 /**
  * The refusal of a request whose access check gives `result`, its
  * `Authorization` header being `authorization`: the error, and whether its
- * answer challenges for a key with `WWW-Authenticate: Bearer`, as a `401`
- * must. A request refused for a `Host` HTTP refuses (`oneHost`), or for its
- * `Origin` or its `Host` while the key is off, is `invalid_request`, which no
- * key would change.
+ * answer challenges for a key with `WWW-Authenticate: Bearer`, as a `401` must.
+ * A request refused for a `Host` that fails the Engine's `Host` check
+ * (`oneHost`), or for its `Origin` or its `Host` while the key is off, is
+ * `invalid_request`, which no key would change.
  */
 const refusalOf = (
   result: Exclude<AccessResult, "allowed">,
@@ -288,7 +292,7 @@ const refusalOf = (
   return {
     error: new InvalidRequest({
       message: result === "badHost"
-        ? "The request's Host is missing, given more than once, or not a host and a port as HTTP writes them, which HTTP refuses"
+        ? "The request is missing the Host header HTTP/1.1 requires, gives more than one, or gives one that is not a host the Engine takes, such as a name, an IPv4 address, or an IPv6 address in brackets with no zone, each with or without a port"
         : result === "withOrigin"
         ? "The Engine's key is off, so it refuses a request with an Origin header, which a browser adds to every request a page makes but a GET or a HEAD"
         : "The Engine's key is off, so it serves a request only to this machine's loopback: its Host must name an address of 127.0.0.0/8, [::1] or localhost"
@@ -677,10 +681,10 @@ export const requireAccess = (access: Access, refusals: TargetRefusals = restRef
 
 /**
  * Refuses every request `access` does not admit (`accessCheck`), before its
- * route is looked up: first, in both modes, one whose `Host` HTTP refuses
- * (`oneHost`); then, with the key on, one without a key it takes, so that a
- * client without one learns nothing, not even which paths exist; with the key
- * off, one with an `Origin` or a `Host` that names no loopback address
+ * route is looked up: first, in both modes, one whose `Host` fails the Engine's
+ * `Host` check (`oneHost`); then, with the key on, one without a key it takes,
+ * so that a client without one learns nothing, not even which paths exist; with
+ * the key off, one with an `Origin` or a `Host` that names no loopback address
  * (`refusalOf`). A key is compared in constant time, and never written
  * anywhere: not in a response, a log line or a span. A request it lets in whose
  * target the router would misread, or answer with no body, is refused here, and
@@ -791,20 +795,20 @@ const encodeErrorBody = Schema.encodeSync(ErrorBody)
  * listener rather than to the routes, and would otherwise close without a word:
  * the refusal `refusedFirst` gives, when it gives one, before the access check
  * runs, as a listener that checks more first does; otherwise, in both modes,
- * `invalid_request` for a `Host` HTTP refuses, a `CONNECT` of HTTP/1.1 with
- * none among them, first; then, with the key on, `unauthorized` without a key
- * it takes, as every request; with the key off, `invalid_request` with an
- * `Origin` or a foreign `Host` (`refusalOf`); and `not_found` for one the
- * access check lets in, since the Engine is no proxy. It gives the Node
- * listener, which runs each answer as an Effect with the services it was made
- * with, so that each answer is logged with its method and status, as every
- * other answer is (`inServerSpan`), and traced as a span of its own,
- * `Server.connect`, under the span the listener was made in, though every other
- * answer's is a server span. The socket gets an `error` listener of its own
- * before anything is written, since Node has taken its own off it, and a
- * failing client would otherwise end the process; and it is destroyed once the
- * answer is written, so that a client that keeps its side open holds nothing,
- * and a stop does not wait for it.
+ * `invalid_request` for a `Host` that fails the Engine's `Host` check
+ * (`oneHost`), first; then, with the key on, `unauthorized` without a key it
+ * takes, as every request; with the key off, `invalid_request` with an `Origin`
+ * or a foreign `Host` (`refusalOf`); and `not_found` for one the access check
+ * lets in, since the Engine is no proxy. It gives the Node listener, which runs
+ * each answer as an Effect with the services it was made with, so that each
+ * answer is logged with its method and status, as every other answer is
+ * (`inServerSpan`), and traced as a span of its own, `Server.connect`, under
+ * the span the listener was made in, though every other answer's is a server
+ * span. The socket gets an `error` listener of its own before anything is
+ * written, since Node has taken its own off it, and a failing client would
+ * otherwise end the process; and it is destroyed once the answer is written, so
+ * that a client that keeps its side open holds nothing, and a stop does not
+ * wait for it.
  *
  * It is no `Effect.fn`, whose span would be the parent of every answer's and
  * end as soon as the listener is made: it takes the services as they are, so

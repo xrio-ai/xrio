@@ -397,15 +397,16 @@ describe("Server.layer, before it listens", () => {
     }))
 })
 
-/** The answer to a request whose Host HTTP refuses: missing, given more than once, or not in its form. */
+/** The answer to a request whose Host fails the Engine's Host check (`oneHost`). */
 const badHostMessage =
-  "The request's Host is missing, given more than once, or not a host and a port as HTTP writes them, which HTTP refuses"
+  "The request is missing the Host header HTTP/1.1 requires, gives more than one, or gives one that is not a host the Engine takes, such as a name, an IPv4 address, or an IPv6 address in brackets with no zone, each with or without a port"
 
 /**
- * Host fields, as a request's head writes them, that HTTP refuses: values that hold more than a host and a port, an
- * IPv4 address or a name in brackets, an IPv6 address with a zone, which Node's parser of addresses takes and a Host
- * never holds, and two fields, of which Node keeps the first alone, whatever the second names, the same one twice
- * included.
+ * Host fields, as a request's head writes them, that the Engine's Host check refuses: values that hold more than a
+ * host and a port, an IPv4 address or a name in brackets, an IPv6 address with a zone, which Node's parser of
+ * addresses takes and a Host never holds, an address of a future version, which HTTP's form allows and the Engine
+ * refuses on its own rule, and two fields, of which Node keeps the first alone, whatever the second names, the same
+ * one twice included.
  */
 const malformedHosts = (port: number) => [
   "Host: [::1]rebound.example",
@@ -484,7 +485,7 @@ describe("Server.layer, as it starts", () => {
     }).pipe(Effect.scoped))
 
   // On the live clock, as the other tests here that listen on a socket are.
-  it.live("with its key on, refuses a Host given twice or not in HTTP's form first, with a key or without one", () =>
+  it.live("with its key on, refuses a Host that fails the Engine's Host check first, with a key or without one", () =>
     Effect.gen(function*() {
       const port = yield* listenerPortOf(Server.layer({ host: "127.0.0.1", port: 0, key: Redacted.make(Rest.key) }))
       const answerOf = (headers: string) => answerTo("127.0.0.1", port, `GET /v1/health HTTP/1.1\r\n${headers}\r\n\r\n`)
@@ -496,7 +497,8 @@ describe("Server.layer, as it starts", () => {
           assert.notInclude(refused.headers.join("\n").toLowerCase(), "www-authenticate", headers)
         }
       }
-      // A Host in HTTP's form, of another machine's name, is served with the key: only the key off reads whom it names.
+      // A Host that passes the check, of another machine's name, is served with the key: only the key off reads whom
+      // it names.
       for (const host of ["Host: 127.0.0.1", "Host: rebound.example", "Host: [2001:db8::1]:80"]) {
         assert.strictEqual(
           (yield* answerOf(`${host}\r\nAuthorization: Bearer ${Rest.key}`)).statusLine,
