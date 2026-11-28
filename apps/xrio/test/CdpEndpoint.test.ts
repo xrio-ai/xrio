@@ -15,7 +15,9 @@ import {
   Refusal,
   type StandInBrowser
 } from "@xrio/engine/test/StandInBrowser"
-import { Context, Deferred, Effect, Layer, Logger, Redacted, Schedule, Schema } from "effect"
+import { Context, Deferred, Effect, Layer, Logger, Queue, Redacted, Schedule, Schema } from "effect"
+import type { Socket as NodeSocket } from "node:net"
+import { Writable } from "node:stream"
 import * as CdpEndpoint from "../src/CdpEndpoint.ts"
 import { cdpClient } from "./CdpClient.ts"
 import { answerTo, connection, connectRequest, exchange } from "./RawHttp.ts"
@@ -100,9 +102,95 @@ const loggedLine = (logged: ReadonlyArray<string>, matches: (line: string) => bo
     return line === undefined ? Effect.fail("not logged yet") : Effect.succeed(line)
   }).pipe(Effect.retry({ schedule: Schedule.spaced("20 millis"), times: 250 }))
 
+/** Done once `done` says so, which is asked every 20 milliseconds for 30 seconds at most. */
+const until = (done: () => boolean) =>
+  Effect.suspend(() => done() ? Effect.void : Effect.fail("not yet")).pipe(
+    Effect.retry({ schedule: Schedule.spaced("20 millis"), times: 1500 })
+  )
+
 /** The BrowserContexts the stand-in made so far: each Session's, and its exit's check's before it. */
 const browserContextsMade = (browser: StandInBrowser) =>
   browser.received().filter((command) => command.method === "Target.createBrowserContext").length
+
+/**
+ * The BrowserContexts the stand-in has made and not disposed of: a Session's
+ * alone, once its exit's check has disposed of its own.
+ */
+const browserContextsOpen = (browser: StandInBrowser) => {
+  const disposed = new Set(
+    browser.received()
+      .filter((command) => command.method === "Target.disposeBrowserContext")
+      .map((command) => command.params["browserContextId"])
+  )
+  return browser.browserContexts().filter((browserContextId) => !disposed.has(browserContextId))
+}
+
+/**
+ * `text` as a client's WebSocket frame: final, of text, or of the `opcode`
+ * given, as 0x9 for a ping, and masked, as RFC 6455 has a client send one.
+ */
+const maskedFrame = (text: string, opcode = 0x1) => {
+  const payload = Buffer.from(text)
+  const mask = Buffer.from([0x5a, 0x1b, 0x2c, 0x7d])
+  assert.isAtMost(payload.length, 125, "a frame of the test's is of 125 bytes at most")
+  return Buffer.concat([
+    Buffer.from([0x80 | opcode, 0x80 | payload.length]),
+    mask,
+    Buffer.from(payload.map((byte, index) => byte ^ (mask[index % 4] ?? 0)))
+  ])
+}
+
+/**
+ * Reads on `socket` the frames a server writes, unmasked, as they come, and
+ * gives, as they grow: the payload's length of each text frame read whole,
+ * in order, `whole`; and the opcode of each frame read whole, a control
+ * frame's as a pong's among them, `opcodes`. Once `pauseAfter` text frames
+ * are read whole, the socket is paused, at that frame's end, as a client that
+ * stops reading there; and `begun` is called as each text frame's header is
+ * read, with how many have begun.
+ */
+const framesRead = (socket: NodeSocket, pauseAfter: number, begun: (count: number) => void = () => {}) => {
+  const whole: Array<number> = []
+  const opcodes: Array<number> = []
+  let texts = 0
+  let header = Buffer.alloc(0)
+  // What is left to read of the payload of the frame being read, or -1 while its header is read.
+  let left = -1
+  let length = 0
+  let opcode = 0
+  socket.on("data", (chunk: Buffer) => {
+    let at = 0
+    // The rest of the chunk is read too, a frame's start among it: a pause stops only the chunks after it.
+    while (at < chunk.length) {
+      if (left < 0) {
+        header = Buffer.concat([header, chunk.subarray(at, at + 1)])
+        at++
+        const short = header.length < 2 ? -1 : (header[1] ?? 0) & 0x7f
+        const size = short === 127 ? 10 : short === 126 ? 4 : 2
+        if (short >= 0 && header.length === size) {
+          length = short === 127 ? Number(header.readBigUInt64BE(2)) : short === 126 ? header.readUInt16BE(2) : short
+          left = length
+          opcode = (header[0] ?? 0) & 0x0f
+          if (opcode === 0x1) begun(++texts)
+          header = Buffer.alloc(0)
+        }
+      } else {
+        const taken = Math.min(left, chunk.length - at)
+        at += taken
+        left -= taken
+      }
+      if (left === 0) {
+        left = -1
+        opcodes.push(opcode)
+        if (opcode === 0x1) {
+          whole.push(length)
+          if (whole.length === pauseAfter) socket.pause()
+        }
+      }
+    }
+  })
+  return { whole, opcodes }
+}
 
 /** A request for a WebSocket at `target`, with `headers`, written whole. */
 const upgradeRequest = (
@@ -231,6 +319,24 @@ layer(NodeServices.layer, { excludeTestServices: true })("CdpEndpoint.layer", (i
         )
         assert.strictEqual(answer.statusLine, "HTTP/1.1 400 Bad Request", query)
         assert.include(errorOf(answer.body).message, "takes no query", query)
+      }
+      assert.strictEqual(browserContextsMade(browser), before)
+    }).pipe(Effect.scoped))
+
+  it.effect("answers a HEAD of its path as a path it does not serve, one asking for a WebSocket too", () =>
+    Effect.gen(function*() {
+      const { browser, port } = yield* endpoint
+      const before = browserContextsMade(browser)
+      // The router would look a HEAD up as the GET of its path, were no route of every method to match it first.
+      for (const asks of ["", "Connection: Upgrade\r\nUpgrade: websocket\r\n"]) {
+        const socket = yield* connection("127.0.0.1", port)
+        const read = yield* exchange(
+          socket,
+          `HEAD ${CdpEndpoint.path} HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nAuthorization: Bearer ${key}\r\n${asks}`
+            + "Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n",
+          (bytes) => bytes.includes("\r\n\r\n")
+        )
+        assert.match(read.toString("latin1"), /^HTTP\/1\.1 404 Not Found\r\n/, asks)
       }
       assert.strictEqual(browserContextsMade(browser), before)
     }).pipe(Effect.scoped))
@@ -498,6 +604,334 @@ layer(NodeServices.layer, { excludeTestServices: true })("CdpEndpoint.layer", (i
       assert.include(line, "SocketError")
       yield* browser.waitFor((command) => command.method === "Target.disposeBrowserContext")
     }).pipe(Effect.scoped))
+
+  it.effect(
+    "ends a client's connection as a message would leave more than maxUnsentLength waiting, and discards its Session",
+    () =>
+      Effect.gen(function*() {
+        // Answers of 16 MiB each, none written whole to a client that reads none: the fifth would leave four of them
+        // besides the largest, past 64 MiB. No answer comes after the fifth.
+        const product = "x".repeat(16 * 1024 * 1024)
+        const { browser, logged, port } = yield* endpointWith((command, standIn) =>
+          command.method === "Browser.getVersion"
+            ? Effect.succeed({ protocolVersion: "1.3", product, revision: "", userAgent: "", jsVersion: "" })
+            : answering(command, standIn)
+        )
+        const socket = yield* connection("127.0.0.1", port)
+        const opened = yield* exchange(
+          socket,
+          upgradeRequest(CdpEndpoint.path, `Host: 127.0.0.1:${port}\r\nAuthorization: Bearer ${key}\r\n`),
+          (read) => read.includes("\r\n\r\n")
+        )
+        assert.match(opened.toString("latin1"), /^HTTP\/1\.1 101 /)
+        // The client's own BrowserContext, its Session's, made before the WebSocket opened.
+        const open = browserContextsOpen(browser)
+        assert.lengthOf(open, 1)
+        const own = open[0]
+        // From here on the client reads nothing: the first answer is written in part, to the kernel's buffers, and
+        // the rest wait.
+        socket.removeAllListeners("data")
+        socket.pause()
+        // One at a time, each answer taken before the next is asked for: the connection, holding the first, which
+        // it cannot write, is given no other, so that the rest wait, counted, and the fifth crosses.
+        for (let id = 1; id <= 5; id++) {
+          socket.write(maskedFrame(JSON.stringify({ id, method: "Browser.getVersion" })))
+          yield* Effect.sleep("500 millis")
+        }
+        const line = yield* loggedLine(logged, (entry) => entry.includes("read too slowly"))
+        assert.include(line, "The raw CDP endpoint closed a client's connection")
+        assert.include(line, `past the ${CdpEndpoint.maxUnsentLength} a client may leave unread`)
+        yield* browser.waitFor((command) =>
+          command.method === "Target.disposeBrowserContext" && command.params["browserContextId"] === own
+        )
+        // A paused socket sees no end, so the client reads again, and its connection is found ended.
+        const closed = Effect.callback<void>((resume) => {
+          socket.once("close", () => resume(Effect.void))
+        })
+        socket.resume()
+        yield* closed.pipe(Effect.timeout("10 seconds"))
+      }).pipe(Effect.scoped),
+    { timeout: 60_000 }
+  )
+
+  it.effect(
+    "ends a client's connection as a second message larger than maxUnsentLength would wait with another",
+    () =>
+      Effect.gen(function*() {
+        // Two answers of 72 MiB, the first not yet written whole as the second is taken: only the largest is spared.
+        const product = "x".repeat(72 * 1024 * 1024)
+        const { logged, port } = yield* endpointWith((command, standIn) =>
+          command.method === "Browser.getVersion"
+            ? Effect.succeed({ protocolVersion: "1.3", product, revision: "", userAgent: "", jsVersion: "" })
+            : answering(command, standIn)
+        )
+        const socket = yield* connection("127.0.0.1", port)
+        const opened = yield* exchange(
+          socket,
+          upgradeRequest(CdpEndpoint.path, `Host: 127.0.0.1:${port}\r\nAuthorization: Bearer ${key}\r\n`),
+          (read) => read.includes("\r\n\r\n")
+        )
+        assert.match(opened.toString("latin1"), /^HTTP\/1\.1 101 /)
+        socket.removeAllListeners("data")
+        socket.pause()
+        for (let id = 1; id <= 2; id++) {
+          socket.write(maskedFrame(JSON.stringify({ id, method: "Browser.getVersion" })))
+        }
+        const line = yield* loggedLine(logged, (entry) => entry.includes("read too slowly"))
+        assert.include(line, "besides its largest")
+        assert.include(line, `past the ${CdpEndpoint.maxUnsentLength} a client may leave unread`)
+        // A paused socket sees no end, so the client reads again, and its connection is found ended.
+        const closed = Effect.callback<void>((resume) => {
+          socket.once("close", () => resume(Effect.void))
+        })
+        socket.resume()
+        yield* closed.pipe(Effect.timeout("10 seconds"))
+      }).pipe(Effect.scoped),
+    { timeout: 60_000 }
+  )
+
+  it.effect(
+    "lets an answer larger than maxUnsentLength wait behind a smaller one not yet written whole, sparing the largest",
+    () =>
+      Effect.gen(function*() {
+        // Three answers, of 72 MiB, 24 MiB and 72 MiB, in the order asked. The client reads the first whole, then
+        // stops: the second is not written whole as the third is taken, and is the oldest unwritten, the third the
+        // largest.
+        const large = "x".repeat(72 * 1024 * 1024)
+        const products = [large, "y".repeat(24 * 1024 * 1024), large]
+        let asked = 0
+        const { logged, port } = yield* endpointWith((command, standIn) =>
+          command.method === "Browser.getVersion"
+            ? Effect.sync(() => ({
+              protocolVersion: "1.3",
+              product: products[asked++] ?? "",
+              revision: "",
+              userAgent: "",
+              jsVersion: ""
+            }))
+            : answering(command, standIn)
+        )
+        const socket = yield* connection("127.0.0.1", port)
+        const opened = yield* exchange(
+          socket,
+          upgradeRequest(CdpEndpoint.path, `Host: 127.0.0.1:${port}\r\nAuthorization: Bearer ${key}\r\n`),
+          (read) => read.includes("\r\n\r\n")
+        )
+        assert.match(opened.toString("latin1"), /^HTTP\/1\.1 101 /)
+        socket.removeAllListeners("data")
+        // The client stops as the first answer begins, so that the endpoint cannot write the rest of it, past the
+        // kernel's buffers, before it has read the ping.
+        const firstBegun = yield* Deferred.make<void>()
+        const { opcodes, whole } = framesRead(socket, 1, (count) => {
+          if (count !== 1) return
+          socket.pause()
+          Deferred.doneUnsafe(firstBegun, Effect.void)
+        })
+        for (let id = 1; id <= 2; id++) {
+          socket.write(maskedFrame(JSON.stringify({ id, method: "Browser.getVersion" })))
+        }
+        yield* Deferred.await(firstBegun)
+        // A ping, which the WebSocket answers with a pong behind the rest of the first answer, still being written.
+        socket.write(maskedFrame("p1ng", 0x9))
+        // A margin for the endpoint to read the ping and write its pong: the pause is what keeps the first answer
+        // unwritten, since its rest is far more than the kernel's buffers hold.
+        yield* Effect.sleep("200 millis")
+        socket.resume()
+        const read = (frames: number) => until(() => whole.length >= frames)
+        yield* read(1)
+        // Paused at the first answer's end; the third is asked for, and taken while the second waits.
+        socket.write(maskedFrame(JSON.stringify({ id: 3, method: "Browser.getVersion" })))
+        // Once the stand-in has answered it, the endpoint takes the answer, written again, as it comes. The case
+        // pins the rule only if it does so within this wait, which the endpoint gives the test nothing to see: a
+        // slower run checks less, but cannot fail.
+        yield* Effect.suspend(() => asked === 3 ? Effect.void : Effect.fail("not answered yet")).pipe(
+          Effect.retry({ schedule: Schedule.spaced("20 millis"), times: 500 })
+        )
+        yield* Effect.sleep("3 seconds")
+        assert.isFalse(logged.some((entry) => entry.includes("read too slowly")))
+        socket.resume()
+        yield* read(3)
+        assert.isAbove(whole[0] ?? 0, 72 * 1024 * 1024)
+        assert.isAbove(whole[1] ?? 0, 24 * 1024 * 1024)
+        assert.isAbove(whole[2] ?? 0, 72 * 1024 * 1024)
+        // The pong came behind the first answer, before the second.
+        assert.strictEqual(opcodes.indexOf(0xa), 1)
+        assert.isFalse(logged.some((entry) => entry.includes("read too slowly")))
+      }).pipe(Effect.scoped),
+    { timeout: 90_000 }
+  )
+
+  it.effect(
+    "counts what waits as what the connection holds is counted, by its length, whatever its text",
+    () =>
+      Effect.gen(function*() {
+        // An answer of 16 Mi characters of ASCII, then two of 24 Mi characters of CJK text, 72 MiB each in UTF-8,
+        // to a client that reads none: by their lengths, 64 Mi characters besides the largest are not passed.
+        const cjk = "漢".repeat(24 * 1024 * 1024)
+        const products = ["x".repeat(16 * 1024 * 1024), cjk, cjk]
+        let asked = 0
+        const { logged, port } = yield* endpointWith((command, standIn) =>
+          command.method === "Browser.getVersion"
+            ? Effect.sync(() => ({
+              protocolVersion: "1.3",
+              product: products[asked++] ?? "",
+              revision: "",
+              userAgent: "",
+              jsVersion: ""
+            }))
+            : answering(command, standIn)
+        )
+        const socket = yield* connection("127.0.0.1", port)
+        const opened = yield* exchange(
+          socket,
+          upgradeRequest(CdpEndpoint.path, `Host: 127.0.0.1:${port}\r\nAuthorization: Bearer ${key}\r\n`),
+          (read) => read.includes("\r\n\r\n")
+        )
+        assert.match(opened.toString("latin1"), /^HTTP\/1\.1 101 /)
+        socket.removeAllListeners("data")
+        socket.pause()
+        const { whole } = framesRead(socket, Number.POSITIVE_INFINITY)
+        // One at a time: the connection holds the first, which it cannot write, and the other two wait.
+        for (let id = 1; id <= 3; id++) {
+          socket.write(maskedFrame(JSON.stringify({ id, method: "Browser.getVersion" })))
+          yield* Effect.sleep("1 second")
+        }
+        assert.isFalse(logged.some((entry) => entry.includes("read too slowly")))
+        socket.resume()
+        yield* until(() => whole.length >= 3)
+        assert.isAbove(whole[1] ?? 0, 72 * 1024 * 1024)
+        assert.isAbove(whole[2] ?? 0, 72 * 1024 * 1024)
+        assert.isFalse(logged.some((entry) => entry.includes("read too slowly")))
+      }).pipe(Effect.scoped),
+    { timeout: 90_000 }
+  )
+
+  it.effect("counts a frame Node has taken whole as written, though a pong written behind it is still pending", () =>
+    Effect.gen(function*() {
+      // The connection, as Node keeps a socket: it holds a string as one, counted by its length, and writes what
+      // waits behind a write in progress as one batch. Each write, a batch's too, calls back only once the test says.
+      const callbacks: Array<() => void> = []
+      const held = new Writable({
+        decodeStrings: false,
+        write: (_chunk, _encoding, done) => {
+          callbacks.push(() => done())
+        },
+        writev: (_chunks, done) => {
+          callbacks.push(() => done())
+        }
+      })
+      const written = yield* CdpEndpoint.clientWriter(held, (message) =>
+        Effect.sync(() => {
+          held.write(message)
+        }))
+      yield* Effect.forkScoped(written.writing)
+      const large = "x".repeat(72 * 1024 * 1024)
+      assert.isUndefined(written.take(large))
+      yield* until(() => callbacks.length === 1)
+      // A pong, as the WebSocket writes it in answer to a ping, waits behind the frame.
+      held.write(Buffer.from([0x8a, 0x04, 0x70, 0x31, 0x6e, 0x67]))
+      // Node takes the frame whole, and writes the pong, which is still pending.
+      callbacks.shift()?.()
+      yield* until(() => callbacks.length === 1)
+      assert.strictEqual(held.writableLength, 6)
+      // A second message over the bound is let wait: what is counted besides it is the pong alone.
+      assert.isUndefined(written.take(large))
+    }).pipe(Effect.scoped))
+
+  it.effect("writes a client's messages one at a time, the rest left in the queue while a write waits", () =>
+    Effect.gen(function*() {
+      const outgoing = yield* Queue.unbounded<string>()
+      for (const message of ["first", "second", "third"]) yield* Queue.offer(outgoing, message)
+      // A write that waits until it is let go, as a connection's that a client does not read.
+      const letGo = yield* Deferred.make<void>()
+      const written: Array<string> = []
+      yield* CdpEndpoint.writeEach(
+        outgoing,
+        (message) => Effect.andThen(Effect.sync(() => written.push(message)), Deferred.await(letGo))
+      ).pipe(Effect.forkScoped)
+      yield* until(() => written.length === 1)
+      // The two not yet given to the write are still in the queue, and the write has neither of them.
+      assert.strictEqual(yield* Queue.size(outgoing), 2)
+      yield* Deferred.succeed(letGo, undefined)
+      yield* until(() => written.length === 3)
+      assert.deepStrictEqual(written, ["first", "second", "third"])
+      assert.strictEqual(yield* Queue.size(outgoing), 0)
+    }).pipe(Effect.scoped))
+
+  it.effect(
+    "gives a client that reads as it goes many answers larger than the connection holds at once, no listener left",
+    () =>
+      Effect.gen(function*() {
+        // Sixteen answers of 1 MiB, each past what the connection holds before it says `drain`.
+        const product = "x".repeat(1024 * 1024)
+        const { logged, url } = yield* endpointWith((command, standIn) =>
+          command.method === "Browser.getVersion"
+            ? Effect.succeed({ protocolVersion: "1.3", product, revision: "", userAgent: "", jsVersion: "" })
+            : answering(command, standIn)
+        )
+        // Node warns once an emitter holds more than ten listeners for one event, as a connection would that kept one
+        // for each answer.
+        const warnings: Array<string> = []
+        const warned = (warning: Error) => {
+          warnings.push(warning.name)
+        }
+        yield* Effect.acquireRelease(
+          Effect.sync(() => process.on("warning", warned)),
+          () => Effect.sync(() => process.off("warning", warned))
+        )
+        const cdp = yield* cdpClient(url, key)
+        for (let id = 1; id <= 16; id++) {
+          cdp.socket.send(JSON.stringify({ id, method: "Browser.getVersion", params: {} }))
+        }
+        for (let id = 1; id <= 16; id++) {
+          const answer = Schema.decodeUnknownSync(
+            Schema.fromJsonString(
+              Schema.Struct({ id: Schema.Number, result: Schema.Struct({ product: Schema.String }) })
+            )
+          )(yield* cdp.next)
+          assert.strictEqual(answer.id, id)
+          assert.strictEqual(answer.result.product.length, product.length)
+        }
+        // A warning is emitted on the next tick.
+        yield* Effect.sleep("100 millis")
+        assert.notInclude(warnings, "MaxListenersExceededWarning")
+        assert.isFalse(logged.some((entry) => entry.includes("read too slowly")))
+      }).pipe(Effect.scoped),
+    { timeout: 60_000 }
+  )
+
+  it.effect(
+    "gives a client that reads as it goes an answer larger than maxUnsentLength whole, and what comes after it",
+    () =>
+      Effect.gen(function*() {
+        // One answer of 72 MiB, and a small one sent at once after it, while the first is still being written.
+        const product = "x".repeat(72 * 1024 * 1024)
+        const { logged, url } = yield* endpointWith((command, standIn) =>
+          command.method === "Browser.getVersion"
+            ? Effect.succeed({ protocolVersion: "1.3", product, revision: "", userAgent: "", jsVersion: "" })
+            : answering(command, standIn)
+        )
+        const cdp = yield* cdpClient(url, key)
+        // The next message, or a failure as soon as the connection closes before it comes.
+        const read = Effect.raceFirst(
+          cdp.next,
+          Effect.flatMap(cdp.closedWith, ({ code, reason }) => Effect.fail(`closed with ${code}: ${reason}`))
+        )
+        cdp.socket.send(JSON.stringify({ id: 1, method: "Browser.getVersion", params: {} }))
+        cdp.socket.send(JSON.stringify({ id: 2, method: "Target.getTargets", params: {} }))
+        const first = Schema.decodeUnknownSync(
+          Schema.fromJsonString(Schema.Struct({ id: Schema.Number, result: Schema.Struct({ product: Schema.String }) }))
+        )(yield* read)
+        assert.strictEqual(first.id, 1)
+        assert.strictEqual(first.result.product.length, product.length)
+        const second = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Struct({ id: Schema.Number })))(
+          yield* read
+        )
+        assert.strictEqual(second.id, 2)
+        assert.isFalse(logged.some((entry) => entry.includes("read too slowly")))
+      }).pipe(Effect.scoped),
+    { timeout: 60_000 }
+  )
 
   it.effect("reads the Host a client sent, not the authority of a target in absolute form, before its key", () =>
     Effect.gen(function*() {

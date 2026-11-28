@@ -610,22 +610,32 @@ const servedInSpan = <E, R>(
   }).pipe(Effect.withLogSpan("http.span"))
 
 /**
+ * Why a request the Engine does not serve is refused: naming its method, and
+ * nothing of its target, which a client can have written a caller's text
+ * into, as a URL with a password pasted as a parameter.
+ */
+const notServedMessage = (method: string) => `The Engine serves nothing at this path for ${method}`
+
+/**
+ * The answer to a request let in, by its `method`, for anything the Engine
+ * does not serve: `not_found`, in the contract's shape.
+ */
+const notServed = (method: string) => answerWith(new NotFound({ message: notServedMessage(method) }))
+
+/**
  * How a listener refuses a request it lets in whose target `requireAccess`
  * does not route: `example`, a path the listener serves, which the answer to
- * a target not in origin form names; and `semicolon`, the answer, given the
- * request's method, to a path that holds a `;`, which the router would read
- * only up to it.
+ * a target not in origin form names; and `notServed`, its answer, given the
+ * request's method, to a path it does not serve, which a path that holds a
+ * `;` gets, since the router would read it only up to the `;`.
  */
 export interface TargetRefusals {
   readonly example: string
-  readonly semicolon: (method: string) => Effect.Effect<HttpServerResponse.HttpServerResponse>
+  readonly notServed: (method: string) => Effect.Effect<HttpServerResponse.HttpServerResponse>
 }
 
-/** The REST API's refusals: a `;` path is answered `not_found`, naming its method alone (`notServedMessage`). */
-const restRefusals: TargetRefusals = {
-  example: "/v1/health",
-  semicolon: (method) => answerWith(new NotFound({ message: notServedMessage(method) }))
-}
+/** The REST API's refusals: a `;` path is answered as any path it does not serve (`notServed`). */
+const restRefusals: TargetRefusals = { example: "/v1/health", notServed }
 
 /**
  * Runs `app`, a listener's routes, only for a request the access check of
@@ -657,7 +667,7 @@ export const requireAccess = (access: Access, refusals: TargetRefusals = restRef
           )
         }
         // The router would read only what comes before the `;`, and the Engine serves no such path.
-        if (path.includes(";")) return yield* refusals.semicolon(request.method)
+        if (path.includes(";")) return yield* refusals.notServed(request.method)
         return yield* app
       }
       const { challenge, error } = refusalOf(result, request.headers["authorization"], access)
@@ -697,17 +707,6 @@ const authenticate = (access: Access) =>
 export const effectsServerSpanOff = Layer.succeed(HttpMiddleware.TracerDisabledWhen)(() => true)
 
 /**
- * Why a request the Engine does not serve is refused: naming its method, and
- * nothing of its target, which a client can have written a caller's text
- * into, as a URL with a password pasted as a parameter.
- */
-const notServedMessage = (method: string) => `The Engine serves nothing at this path for ${method}`
-
-/** The answer to `request`, let in, for anything the Engine does not serve: `not_found`, in the contract's shape. */
-const notServed = (request: HttpServerRequest.HttpServerRequest) =>
-  answerWith(new NotFound({ message: notServedMessage(request.method) }))
-
-/**
  * `app`, the router's, serving `request`, with the router's `RouteNotFound`
  * answered `notServed`, whatever the request's method, every method Node's
  * server takes among them. The router looks a `HEAD` up as the `GET` of its
@@ -725,7 +724,7 @@ const answerRouteNotFound = <E, R>(
   Effect.catchIf(
     app,
     (error) => HttpServerError.isHttpServerError(error) && error.reason._tag === "RouteNotFound",
-    () => notServed(request)
+    () => notServed(request.method)
   )
 
 /**

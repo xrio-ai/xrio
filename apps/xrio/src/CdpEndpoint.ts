@@ -8,6 +8,7 @@ import { type CdpError, ConfinedClient } from "@xrio/driver"
 import { SessionPool } from "@xrio/engine"
 import {
   Context,
+  Deferred,
   Effect,
   Exit,
   Fiber,
@@ -25,6 +26,7 @@ import { NetAddress } from "effect/net"
 import * as Socket from "effect/socket/Socket"
 import { randomUUID } from "node:crypto"
 import type { IncomingHttpHeaders, IncomingMessage } from "node:http"
+import type { Writable } from "node:stream"
 import * as Server from "./Server.ts"
 
 /**
@@ -148,7 +150,7 @@ const checked = (
   access: Server.Access,
   refusal: (request: HttpServerRequest.HttpServerRequest) => InvalidRequest | undefined
 ) => {
-  const withKey = Server.requireAccess(access, { example: path, semicolon: () => notServed() })
+  const withKey = Server.requireAccess(access, { example: path, notServed: () => notServed() })
   return (app: Effect.Effect<HttpServerResponse.HttpServerResponse, Types.unhandled>) =>
     Effect.gen(function*() {
       const refused = refusal(yield* HttpServerRequest.HttpServerRequest)
@@ -215,9 +217,12 @@ const notStarted = (error: Effect.Error<ReturnType<SessionPool.SessionPool["Serv
   })
 
 /** Why a client's connection closed, for its close frame and the log. */
-const whyClosed = (error: CdpError | ConfinedClient.ClientConnectionEnded | Socket.SocketError) =>
+const whyClosed = (error: CdpError | ConfinedClient.ClientConnectionEnded | Socket.SocketError | ClientTooSlow) =>
   Match.valueTags(error, {
     ClientConnectionEnded: (ended) => ended.reason,
+    ClientTooSlow: (slow) =>
+      `the client read too slowly: ${slow.unwrittenLength} UTF-16 code units of messages would have waited to be `
+      + `written to it besides its largest, past the ${maxUnsentLength} a client may leave unread`,
     CdpTargetGone: () => "the client's browser channel closed",
     SocketError: () => "the client's WebSocket failed",
     CdpProtocolError: browserProblem,
@@ -243,27 +248,221 @@ const closeReason = (reason: string) => {
 }
 
 /**
- * Serves one DevTools client on `socket`, a WebSocket, confined to `session`
- * (`ConfinedClient.serve`), until it disconnects. Each message is one text
- * frame, as a DevTools client writes and reads one. Should the client be
- * served no more, as when the Session's browser has gone, the socket is
- * closed with code 1011 and why.
+ * How long a client's messages that wait to be written to it, unread, may
+ * be in all, besides the largest of them: 64 Mi, counted as JavaScript
+ * counts a string's length, in UTF-16 code units, which is how Node counts
+ * the strings a connection holds; a character outside the Basic Multilingual
+ * Plane, as an emoji, counts as two. That is 64 MiB of ASCII text, and up to
+ * 192 MiB of other text in UTF-8. In the Engine's memory, a code unit that
+ * waits for the connection takes one byte or two, as JavaScript keeps a
+ * string; one the connection holds is kept as UTF-8 too until the kernel
+ * has taken it, up to five bytes in all. A client that reads more slowly
+ * than its pages send it events, as a screencast's or the Network domain's,
+ * would otherwise grow the Engine's memory without bound.
+ *
+ * Each message is counted, as the endpoint writes it, from when it is taken
+ * until Node has taken it whole: by its length while it waits for the
+ * connection, then in what the connection holds, as Node counts it
+ * (`writableLength`). What the connection holds counts as one message: the
+ * frame last given to it; before it, less than its high-water mark of other
+ * frames; and the control frames its WebSocket writes after it, as a pong,
+ * of 127 bytes at most each. One message that would take what is counted
+ * past this ends the client's connection, and what is not yet written to it
+ * is lost. So a client holds at most its largest message, as written, and
+ * this besides, with what the connection holds around that message's frame.
+ *
+ * That message may be one the driver's connection took from the browser,
+ * which takes 500 MiB at most (`Connection.defaultMaxMessageBytes`), written
+ * again with the client's own ids, which may make it a few characters
+ * longer, or one the endpoint writes of its own, as a command's refusal. A
+ * client is given every message whole while what is counted, as each one is
+ * taken, stays within this. What the connection holds counts whole until
+ * Node has taken it, however much of it the client has read, so a client
+ * that reads as it goes is given one message longer than this at a time,
+ * but not two.
+ */
+export const maxUnsentLength = 64 * 1024 * 1024
+
+/**
+ * A client that would have left more than `maxUnsentLength` UTF-16 code
+ * units of messages, `unwrittenLength`, waiting to be written to it besides
+ * its largest.
+ */
+export class ClientTooSlow extends Schema.TaggedError<ClientTooSlow>()("ClientTooSlow", {
+  unwrittenLength: Schema.Number
+}) {}
+
+/**
+ * The connection a WebSocket runs on, as Node holds it: what it holds, every
+ * write not yet taken whole among it (`writableLength`), a string counted by
+ * its length; whether a write since its last `drain` filled it to its
+ * high-water mark, so that it will say `drain` again once it holds nothing
+ * (`writableNeedDrain`); its close; and `destroy`.
+ */
+export type RawConnection = Pick<Writable, "writableLength" | "writableNeedDrain" | "on" | "off" | "destroy">
+
+/**
+ * Done at once when no write since the last `drain` filled `connection` to
+ * its high-water mark, or else on `drain`, once it holds nothing, or on its
+ * close. Both listeners are taken off however it is done.
+ */
+const drained = (connection: RawConnection) =>
+  Effect.callback<void>((resume) => {
+    if (!connection.writableNeedDrain) return resume(Effect.void)
+    const off = () => {
+      connection.off("drain", done)
+      connection.off("close", done)
+    }
+    const done = () => {
+      off()
+      resume(Effect.void)
+    }
+    connection.on("drain", done)
+    connection.on("close", done)
+    return Effect.sync(off)
+  })
+
+/**
+ * `index`, the first live entry of `array`, after `array` has let go of the
+ * entries before it, which it does once there are more than 1024 of them
+ * and they are most of what it keeps.
+ */
+const letGo = (array: Array<number>, index: number) => {
+  if (index <= 1024 || index * 2 <= array.length) return index
+  array.splice(0, index)
+  return 0
+}
+
+/**
+ * The messages for a client that wait for its connection, by each one's
+ * length, as `maxUnsentLength` counts it, in the order it was taken: their
+ * sum, and the largest of them, so that taking the first off as it is given
+ * to the connection, and counting one with them and with what the connection
+ * holds, each take constant time, amortized over the messages.
+ */
+const waitingMessages = () => {
+  const sizes: Array<number> = []
+  let first = 0
+  let sum = 0
+  // Each size no smaller than any after it, in order: the first is the largest of all.
+  const largest: Array<number> = []
+  let firstLargest = 0
+  return {
+    /**
+     * What a message of `length` taken now would take what is counted to:
+     * what the connection holds, `held`, as one message, those waiting and
+     * this one, but the largest of them.
+     */
+    countedWith: (held: number, length: number) =>
+      held + sum + length - Math.max(held, largest[firstLargest] ?? 0, length),
+    add: (length: number) => {
+      sizes.push(length)
+      sum += length
+      while (largest.length > firstLargest && (largest.at(-1) ?? 0) < length) largest.pop()
+      largest.push(length)
+    },
+    /** Takes off the first message, as it is given to the connection, and gives its length. */
+    taken: () => {
+      const length = sizes[first] ?? 0
+      first++
+      sum -= length
+      if (largest[firstLargest] === length) firstLargest++
+      first = letGo(sizes, first)
+      firstLargest = letGo(largest, firstLargest)
+      return length
+    }
+  }
+}
+
+/**
+ * Gives each message `outgoing` holds to `write`, one at a time, in order,
+ * taking the next only once `write` is done with the last, until `write`
+ * fails. So every message not yet given to the connection is still in the
+ * queue, and the writer holds none it has given. A batch taken at once would
+ * keep the messages before its last, written and no longer counted, until
+ * that last was written too.
+ */
+export const writeEach = <E, R>(
+  outgoing: Queue.Dequeue<string>,
+  write: (message: string) => Effect.Effect<void, E, R>
+) => Queue.take(outgoing).pipe(Effect.flatMap(write), Effect.forever)
+
+/**
+ * The writer of one client's messages to `connection`, by `write`, which
+ * gives a message's frame to the connection at once, as the WebSocket's
+ * does. `take` counts a message as it is taken, as `maxUnsentLength` says,
+ * and queues it; or gives the `ClientTooSlow` it would make, and queues
+ * nothing. `writing` gives each queued message to `write` (`writeEach`),
+ * once the connection is drained (`drained`), until `write` fails. Each
+ * message stays counted until Node has taken it whole: while it waits by its
+ * length, then in what the connection holds.
+ */
+export const clientWriter = <E, R>(connection: RawConnection, write: (message: string) => Effect.Effect<void, E, R>) =>
+  Effect.map(Queue.unbounded<string>(), (outgoing) => {
+    // Each message for the client that waits for its connection, in the order the browser's connection read them.
+    const waiting = waitingMessages()
+    // The length of the message being given to the connection, from when it is taken off `waiting` until `write` has
+    // given its frame to the connection: what the connection holds is then counted with it, and not twice.
+    let handing = 0
+    // What the connection holds, as one message: what Node holds, or the message being given to it, whichever is more.
+    const held = () => Math.max(connection.writableLength, handing)
+    return {
+      take: (message: string): ClientTooSlow | undefined => {
+        // Its length as Node counts what the connection holds, to which the WebSocket gives it as a string.
+        const length = message.length
+        const unwrittenLength = waiting.countedWith(held(), length)
+        if (unwrittenLength > maxUnsentLength) return new ClientTooSlow({ unwrittenLength })
+        waiting.add(length)
+        Queue.offerUnsafe(outgoing, message)
+        return undefined
+      },
+      writing: writeEach(outgoing, (message) =>
+        Effect.sync(() => {
+          handing = waiting.taken()
+        }).pipe(
+          Effect.andThen(write(message)),
+          Effect.andThen(Effect.sync(() => {
+            handing = 0
+          })),
+          Effect.andThen(drained(connection))
+        ))
+    }
+  })
+
+/**
+ * Serves one DevTools client on `socket`, a WebSocket over `connection`,
+ * confined to `session` (`ConfinedClient.serve`), until it disconnects. Each
+ * message is one text frame, as a DevTools client writes and reads one,
+ * given to the connection in the order it is taken, once the connection
+ * holds less than its high-water mark (`drained`), and counted until Node has
+ * taken it whole, as `maxUnsentLength` says. Should the client be served no
+ * more, as when the Session's browser has gone, the socket is closed with
+ * code 1011 and why. A client that would leave more than `maxUnsentLength`
+ * unwritten besides its largest message has its connection ended as the
+ * message that would take it past the bound is taken, its socket destroyed
+ * once why is logged, since a close frame would wait behind what it has not
+ * read.
  */
 const serveSocket = Effect.fn("CdpEndpoint.serveSocket")(function*(
   session: SessionPool.Session,
-  socket: Socket.Socket
+  socket: Socket.Socket,
+  connection: RawConnection
 ) {
   // The reader first, which completes the WebSocket's handshake.
   const pull = yield* Socket.readerString(socket)
   const writer = yield* socket.writer
-  // Each message the browser sends the client, in the order the connection read them, written one after another.
-  const outgoing = yield* Queue.unbounded<string>()
-  const writing = yield* Stream.fromQueue(outgoing).pipe(Stream.runForEach(writer.write), Effect.forkScoped)
+  // The WebSocket writes a message's frame to the connection at once, as it does with no compression of its messages,
+  // which the endpoint's server does not turn on.
+  const written = yield* clientWriter(connection, (message) => writer.write(message))
+  const writing = yield* Effect.forkScoped(written.writing)
+  const tooSlow = yield* Deferred.make<never, ClientTooSlow>()
   const client: ConfinedClient.Client = {
     // The client's frames until it closes the socket, however it closes it.
     messages: Stream.fromPull(Effect.succeed(pull)).pipe(Stream.catchTag("SocketError", () => Stream.empty)),
     send: (message) => {
-      Queue.offerUnsafe(outgoing, message)
+      if (Deferred.isDoneUnsafe(tooSlow)) return
+      const refused = written.take(message)
+      if (refused !== undefined) Deferred.doneUnsafe(tooSlow, Effect.fail(refused))
     }
   }
   yield* Effect.logInfo("A DevTools client connected to the raw CDP endpoint").pipe(
@@ -272,17 +471,22 @@ const serveSocket = Effect.fn("CdpEndpoint.serveSocket")(function*(
   const served = yield* ConfinedClient.serve(session.browserContext, session.follow, client).pipe(
     // The writing ends only should the socket fail, which ends the serving too.
     Effect.raceFirst(Fiber.join(writing)),
+    Effect.raceFirst(Deferred.await(tooSlow)),
     Effect.exit
   )
   if (Exit.isFailure(served)) {
-    const why = Option.match(Exit.findErrorOption(served), {
-      onNone: () => "the client could not be served",
-      onSome: whyClosed
-    })
+    const error = Exit.findErrorOption(served)
+    const why = Option.match(error, { onNone: () => "the client could not be served", onSome: whyClosed })
     yield* Effect.logWarning("The raw CDP endpoint closed a client's connection").pipe(
       Effect.annotateLogs({ "session.id": session.id, reason: why })
     )
-    yield* Effect.ignore(writer.write(new Socket.CloseEvent(1011, closeReason(why))))
+    if (Option.isSome(error) && error.value._tag === "ClientTooSlow") {
+      // Ended at once, its socket destroyed, which frees what waits for it: a close frame would wait behind what
+      // it has not read.
+      yield* Effect.sync(() => connection.destroy())
+    } else {
+      yield* Effect.ignore(writer.write(new Socket.CloseEvent(1011, closeReason(why))))
+    }
   } else {
     yield* Effect.logInfo("A DevTools client disconnected from the raw CDP endpoint").pipe(
       Effect.annotateLogs({ "session.id": session.id })
@@ -344,7 +548,9 @@ const devtools = (pool: SessionPool.SessionPool["Service"]) =>
             }),
           onSuccess: (session) =>
             Effect.annotateCurrentSpan("session.id", session.id).pipe(
-              Effect.andThen(serveSocket(session, socket.value)),
+              Effect.andThen(
+                serveSocket(session, socket.value, NodeHttpServerRequest.toIncomingMessage(request).socket)
+              ),
               // What the log records of it: the WebSocket library wrote the 101, and nothing more is written.
               Effect.as(HttpServerResponse.empty({ status: 101 }))
             )

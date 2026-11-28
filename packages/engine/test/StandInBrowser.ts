@@ -40,6 +40,8 @@ export interface StandInBrowser {
   readonly waitFor: (matches: (command: Command) => boolean) => Effect.Effect<Command>
   /** The parameters the BrowserContext `browserContextId` was made with. */
   readonly madeWith: (browserContextId: string) => Readonly<Record<string, unknown>> | undefined
+  /** The ids of the BrowserContexts made so far, in the order they were made. */
+  readonly browserContexts: () => ReadonlyArray<string>
 }
 
 // The browser's code for a method it does not know.
@@ -120,7 +122,8 @@ export const makeStandInBrowser = (answer: Answer = () => Effect.succeed(undefin
           waiting.add({ matches, found })
           return Deferred.await(found)
         }),
-      madeWith: (browserContextId) => contexts.get(browserContextId)
+      madeWith: (browserContextId) => contexts.get(browserContextId),
+      browserContexts: () => Array.from(contexts.keys())
     }
 
     // Its answers' own, closed only once the calling scope has closed all it
