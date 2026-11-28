@@ -130,7 +130,8 @@ def _text(name: str, value: str) -> str:
     """``value``'s own text, refused unless it is a string: bytes or a number would be sent as other text.
 
     The text is the string's own, read by ``str``'s own method, so that a subclass's ``__str__`` or ``encode``, which
-    the HTTP client would call, sends nothing else.
+    the HTTP client or ``quote`` would call, sends nothing else. It is for the strings the client puts in a request's
+    path and query; what goes in a body is checked by the request's models.
     """
     if not isinstance(value, str):
         message = f"{name} takes a string, not {type(value).__name__}"

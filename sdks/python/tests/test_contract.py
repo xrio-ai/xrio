@@ -14,7 +14,9 @@ left out, and makes nothing required. And ``null`` counts by direction: the
 client may send it only where the Engine takes it, and must read it
 wherever the Engine may write it. A part of a request, every model a request
 holds, leaves a field it is not given out rather than sending ``null``, so
-its fields send no ``null``.
+its fields send no ``null``; and the places the client's own builders write
+``null`` are held to exactly the request fields whose ``null`` the contract
+takes, at any depth.
 
 The client reads openly where the contract can grow by a value, so that a
 newer Engine's answer still reads: a result's literal that also takes any
@@ -28,29 +30,40 @@ So a field added to the contract, or one whose name, type, values or
 """
 
 import copy
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from http import HTTPStatus
-from typing import Any, cast, get_args
+from typing import Any, cast, get_args, get_type_hints
 
 import httpx
 import pytest
 from conftest import Engine
-from pydantic import TypeAdapter
+from pydantic import TypeAdapter, ValidationError
 
 from xrio import BatchEvent, ErrorReport, ErrorType, error_from
-from xrio._client import _MAX_PAGE_MS, FAILED_EVENT, LAST_EVENT_ID
+from xrio._client import _MAX_PAGE_MS, FAILED_EVENT, LAST_EVENT_ID, _fetch, _fetch_urls, _submit_batch
 from xrio._models import (
     BatchEventResponse,
     BatchPartResponse,
     BatchRequest,
     BatchResponse,
     ErrorBody,
+    FetchOptions,
     FetchRequest,
     FetchResponse,
     FetchUrlsRequest,
     FetchUrlsResponse,
     HealthResponse,
+    NetworkQuietCondition,
+    PageOptions,
+    PersonaRequest,
+    RetryRules,
+    ScreenshotRequest,
+    SelectorCondition,
+    TextCondition,
+    TimeCondition,
     UnknownEvent,
+    WaitAction,
+    _Request,
 )
 
 Schema = dict[str, Any]
@@ -262,6 +275,301 @@ def test_a_fetch_of_one_url_or_several_is_sent_as_the_engine_takes_it(document: 
     one, several = alternatives(taken, document)
     assert differences(sdk(FetchRequest, request=True), engine_shape(one, document), sending=True) == []
     assert differences(sdk(FetchUrlsRequest, request=True), engine_shape(several, document), sending=True) == []
+
+
+# The keywords of JSON Schema the readings below are written for, in the places the request schemas use them today:
+# those the request schemas use, references followed, and oneOf and const, which they read too. A test fails on any
+# other a request schema comes to use, at any depth, and on a keyword beside a reference or a map's schema of values,
+# which the readings do not read.
+READ = {
+    "$ref",
+    "additionalProperties",
+    "anyOf",
+    "const",
+    "default",
+    "description",
+    "enum",
+    "items",
+    "maxItems",
+    "maximum",
+    "minItems",
+    "minLength",
+    "minimum",
+    "not",
+    "oneOf",
+    "pattern",
+    "prefixItems",
+    "properties",
+    "required",
+    "type",
+    "uniqueItems",
+}
+
+
+def admits_null(schema: Schema | bool, document: Schema, seen: frozenset[str] = frozenset()) -> bool:  # noqa: FBT001 (a boolean schema is a schema)
+    """Whether ``schema`` takes ``null``, for the keywords the document is written in, its references read.
+
+    Every keyword of a schema must take the value: ``type`` when it names ``null``, ``enum`` and ``const`` when they
+    hold it, ``anyOf`` when a member takes it, ``oneOf`` when exactly one does, ``not`` when its schema does not, and
+    the keywords beside a ``$ref`` as well as the schema it refers to; a keyword about objects, arrays, text or
+    numbers takes any value of another kind. A boolean schema takes every value or none.
+    """
+    if isinstance(schema, bool):
+        return schema
+    if "$ref" in schema:
+        name = schema["$ref"].rsplit("/", 1)[-1]
+        beside = {key: value for key, value in schema.items() if key != "$ref"}
+        if name in seen:
+            return False
+        target = document["components"]["schemas"][name]
+        return admits_null(target, document, seen | {name}) and admits_null(beside, document, seen)
+    kind = schema.get("type")
+    takes = [
+        kind is None or kind == "null" or (isinstance(kind, list) and "null" in kind),
+        "enum" not in schema or None in schema["enum"],
+        "const" not in schema or schema["const"] is None,
+        "anyOf" not in schema or any(admits_null(member, document, seen) for member in schema["anyOf"]),
+        "oneOf" not in schema or sum(admits_null(member, document, seen) for member in schema["oneOf"]) == 1,
+        "not" not in schema or not admits_null(schema["not"], document, seen),
+    ]
+    return all(takes)
+
+
+def takes_null(
+    schema: Schema, document: Schema, at: tuple[str, ...] = (), seen: frozenset[str] = frozenset()
+) -> set[tuple[str, ...]]:
+    """Each place in ``schema`` that takes ``null``, a field or an array's items, as its path of contract names."""
+    name = schema["$ref"].rsplit("/", 1)[-1] if "$ref" in schema else None
+    if name in seen:
+        return set()
+    if name is not None:
+        seen = seen | {name}
+    schema = resolved(schema, document)
+    found: set[tuple[str, ...]] = set()
+    members: list[Schema] = schema.get("anyOf") or schema.get("oneOf") or []
+    for member in members:
+        found |= takes_null(member, document, at, seen)
+    for field_name, field in schema.get("properties", {}).items():
+        # Whether the field takes null is read afresh, so that a field that refers back to its parent is read whole.
+        if admits_null(field, document):
+            found.add((*at, field_name))
+        found |= takes_null(field, document, (*at, field_name), seen)
+    for item in array_items(schema):
+        if admits_null(item, document):
+            found.add((*at, "[]"))
+        if not isinstance(item, bool):
+            found |= takes_null(item, document, (*at, "[]"), seen)
+    return found
+
+
+def array_items(schema: Schema) -> list[Schema | bool]:
+    """The schemas of an array's items, at its one place for them: those its prefixItems give, then its items.
+
+    With no items beside prefixItems, the items past them are any value, ``null`` among them; and past a ``maxItems``
+    that prefixItems already reach, there are none.
+    """
+    first: list[Schema | bool] = schema.get("prefixItems", [])
+    reached = "maxItems" in schema and schema["maxItems"] <= len(first)
+    tail: list[Schema | bool] = []
+    if "items" in schema:
+        tail = [schema["items"]]
+    elif "prefixItems" in schema:
+        tail = [True]
+    return [*first, *([] if reached else tail)]
+
+
+# The keywords whose values are data, not schemas, so that a default's or an example's keys are not read as keywords.
+VALUES = {"$ref", "enum", "const", "default", "examples", "description"}
+
+
+def keywords(schema: object, document: Schema, seen: frozenset[str] = frozenset()) -> set[str]:
+    """Every keyword ``schema`` uses, at any depth, references followed, but the names of an object's properties."""
+    if isinstance(schema, list):
+        return {key for held in schema for key in keywords(held, document, seen)}
+    if not isinstance(schema, dict):
+        return set()
+    found = set(schema)
+    if "$ref" in schema:
+        name = schema["$ref"].rsplit("/", 1)[-1]
+        if name not in seen:
+            found |= keywords(document["components"]["schemas"][name], document, seen | {name})
+        # A keyword beside a reference is not read by the readings, which read the schema referred to, but for these.
+        found |= {f"{key} beside $ref" for key in schema.keys() - {"$ref", "default", "description"}}
+    if isinstance(schema.get("additionalProperties"), dict):
+        # A map's values are not read by the readings either: today the request schemas take no map.
+        found.add("additionalProperties as a schema")
+    for key, held in schema.items():
+        if key == "properties" and isinstance(held, dict):
+            found |= {used for field in held.values() for used in keywords(field, document, seen)}
+        elif key not in VALUES:
+            found |= keywords(held, document, seen)
+    return found
+
+
+def nulls(value: object, at: tuple[str, ...] = ()) -> set[tuple[str, ...]]:
+    """Each place in a body that holds ``null``, as its path of the contract's names, an array's items as ``[]``."""
+    if value is None:
+        return {at}
+    if isinstance(value, dict):
+        return {path for key, held in value.items() for path in nulls(held, (*at, key))}
+    if isinstance(value, list):
+        return {path for held in value for path in nulls(held, (*at, "[]"))}
+    return set()
+
+
+def sent_as_null(build: Callable[[Any], Any], options: type[Any]) -> set[tuple[str, ...]]:
+    """Each place in the bodies the client's own builder of a request writes that holds ``null``.
+
+    Each option is given ``None`` alone, and the whole body the builder writes is read: an option it refuses writes
+    no body, and one it leaves out no ``null``.
+    """
+    sent: set[tuple[str, ...]] = set()
+    for name in get_type_hints(options):
+        try:
+            body = build({name: None}).body
+        except ValidationError:
+            continue
+        sent |= nulls(body)
+    return sent
+
+
+def request_parts() -> list[type[_Request]]:
+    """Every model a request holds, each a part of it."""
+    found: list[type[_Request]] = []
+    waiting: list[type[_Request]] = [_Request]
+    while waiting:
+        for part in waiting.pop().__subclasses__():
+            found.append(part)
+            waiting.append(part)
+    return found
+
+
+def test_a_field_that_takes_null_through_a_union_or_a_reference_is_found() -> None:
+    # A null in a member of a member, behind a reference, inside an array's items, is the field's all the same, and an
+    # array's item that takes null is a place of its own.
+    document = {"components": {"schemas": {"Frame": {"anyOf": [{"type": "string"}, {"anyOf": [{"type": "null"}]}]}}}}
+    frame = {"$ref": "#/components/schemas/Frame"}
+    action = {"type": "object", "properties": {"frame": frame}}
+    formats = {
+        "type": "array",
+        "prefixItems": [{"type": "string"}],
+        "items": {"anyOf": [{"type": "string"}, {"type": "null"}]},
+    }
+    schema = {
+        "type": "object",
+        "properties": {"url": {"type": "string"}, "actions": {"type": "array", "items": action}, "formats": formats},
+    }
+    assert takes_null(schema, document) == {("actions", "[]", "frame"), ("formats", "[]")}
+    # The items past prefixItems, with no items beside them, are any value; and prefixItems' own items are read.
+    open_tail = {"type": "array", "prefixItems": [{"type": "string"}]}
+    first_null = {"type": "array", "prefixItems": [{"type": ["string", "null"]}], "items": {"type": "string"}}
+    assert takes_null({"properties": {"formats": open_tail}}, {}) == {("formats", "[]")}
+    assert takes_null({"properties": {"formats": first_null}}, {}) == {("formats", "[]")}
+    # Past a maxItems its prefixItems already reach, an array has no item to take null.
+    closed = {**open_tail, "maxItems": 1}
+    assert takes_null({"properties": {"formats": closed}}, {}) == set()
+
+
+def test_the_keywords_of_a_schema_are_read_through_its_references() -> None:
+    document = {"components": {"schemas": {"Referer": {"allOf": [{"type": "string"}]}}}}
+    schema = {"$ref": "#/components/schemas/Referer", "if": {}}
+    assert {"allOf", "if"} <= keywords(schema, document)
+    # A keyword beside a reference and a map's schema of values, which the readings do not read, are not in READ.
+    beside = {"$ref": "#/components/schemas/Referer", "properties": {}, "description": "d"}
+    assert keywords(beside, document) - READ == {"allOf", "properties beside $ref"}
+    assert "additionalProperties as a schema" in keywords({"additionalProperties": {"type": "string"}}, {})
+
+
+def test_null_is_read_in_each_form_json_schema_writes_it() -> None:
+    nullable = {"components": {"schemas": {"Referer": {"anyOf": [{"type": "string"}, {"type": "null"}]}}}}
+    referer = {"$ref": "#/components/schemas/Referer"}
+    assert admits_null({"enum": ["a", None]}, {})
+    assert admits_null({"const": None}, {})
+    assert admits_null({"type": ["string", "null"]}, {})
+    assert admits_null({"oneOf": [{"type": "string"}, {"type": "null"}]}, {})
+    assert admits_null(schema=True, document={})
+    assert admits_null(referer, nullable)
+    # A oneOf that two members match, a schema that takes no null, and a reference whose own keywords refuse it.
+    assert not admits_null({"oneOf": [{"type": "string"}, {"type": "null"}, {"enum": [None]}]}, {})
+    assert not admits_null({"type": "string"}, {})
+    assert not admits_null({"not": {}}, {})
+    assert not admits_null(schema=False, document={})
+    assert not admits_null({**referer, "not": {"type": "null"}}, nullable)
+
+
+# A value for each field a part requires, so that each part can be made with its other fields None.
+REQUIRED: dict[str, Any] = {"selector": "#go", "text": "t", "ms": 1, "code": "1", "for_": TextCondition(text="t")}
+# Where in a Fetch's options each kind of part goes.
+PLACES: list[tuple[type[_Request], str]] = [
+    (PersonaRequest, "persona"),
+    (ScreenshotRequest, "screenshot"),
+    (RetryRules, "retry_rules"),
+    (SelectorCondition, "wait_for"),
+    (TextCondition, "wait_for"),
+    (NetworkQuietCondition, "wait_for"),
+    (TimeCondition, "wait_for"),
+]
+
+
+# The client's own builders of each request, with the options each takes.
+BUILDERS: list[tuple[str, Callable[[Any], Any], type[Any]]] = [
+    ("a Fetch", lambda options: _fetch("https://example.com/", options), FetchOptions),
+    ("a Fetch of several URLs", lambda options: _fetch_urls(["https://example.com/"], options), FetchOptions),
+    ("a Batch", lambda options: _submit_batch(["https://example.com/"], options), PageOptions),
+]
+
+
+def made_with_none(part: type[_Request], **given: object) -> _Request:
+    """``part``, each field it requires given a value, ``given``'s as given, and each other field ``None``."""
+    values = {name: REQUIRED[name] if field.is_required() else None for name, field in part.model_fields.items()}
+    return part(**{name: value for name, value in {**values, **given}.items() if name != "type"})
+
+
+def placed(part: _Request) -> dict[str, Any]:
+    """Options that hold ``part`` where a request takes it."""
+    place = next((name for kind, name in PLACES if isinstance(part, kind)), "actions")
+    return {place: [part] if place == "actions" else part}
+
+
+def test_a_part_of_a_request_writes_no_null() -> None:
+    # Inside a part a field given None is left out, so that no part sends null: each part, made with every field it
+    # does not require None, in the body each of the client's builders that takes it writes, holds none; and a wait
+    # action, once for each kind of condition it holds, so that a condition's fields are read there too.
+    conditions = [kind for kind, place in PLACES if place == "wait_for"]
+    parts = [made_with_none(part) for part in request_parts()]
+    parts += [made_with_none(WaitAction, for_=made_with_none(condition)) for condition in conditions]
+    for part in parts:
+        options = placed(part)
+        for request, build, takes_options in BUILDERS:
+            if set(options) <= set(get_type_hints(takes_options)):
+                assert nulls(build(options).body) == set(), (type(part).__name__, request)
+
+
+def test_the_parts_are_every_model_a_request_holds() -> None:
+    # So that a model a request comes to hold that is no part, whose None pydantic would write as null, fails here.
+    held = {
+        name
+        for request in (FetchRequest, FetchUrlsRequest, BatchRequest)
+        for name in TypeAdapter(request).json_schema(by_alias=True, mode="validation").get("$defs", {})
+    }
+    assert held == {part.__name__ for part in request_parts()}
+
+
+def test_a_client_sends_null_for_the_fields_whose_null_the_contract_takes_alone(document: Schema) -> None:
+    # A client sends null only where the contract gives it a meaning, as referer's, a page reached from none; any other
+    # None is refused at a request's top level and left out inside a part, as the test above shows of every part. So
+    # the places the bodies the client's builders write hold null are the request fields whose null the contract
+    # takes, at any depth. A field that comes to take null fails here until the client sends it so, and, inside a
+    # part, until this test also gives it None there; and a request schema that comes to use a keyword the readings
+    # are not written for, at any depth, references followed, fails here before it is read wrongly.
+    fetch = content(document["paths"]["/v1/fetch"]["post"]["requestBody"])
+    batch = content(document["paths"]["/v1/batch"]["post"]["requestBody"])
+    for taken in (fetch, batch):
+        used = keywords(taken, document)
+        assert used <= READ, sorted(used - READ)
+    one, several = alternatives(fetch, document)
+    for (request, build, takes_options), taken in zip(BUILDERS, [one, several, resolved(batch, document)], strict=True):
+        assert sent_as_null(build, takes_options) == takes_null(taken, document), request
 
 
 def test_a_batch_is_sent_as_the_engine_takes_it(document: Schema) -> None:

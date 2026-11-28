@@ -77,7 +77,7 @@ def default_state_directory() -> str:
             "account database has no home folder for this user. Set HOME, or give state_directory"
         )
         raise KeyFileError(message) from None
-    if not os.path.isabs(home):  # noqa: PTH117
+    if not os.path.isabs(home):  # noqa: PTH117 (the text as written, as the Engine tests it, where a Path parses it first)
         message = (
             "No key was given, and the Engine's default state directory would be made from HOME, which is not "
             "an absolute path: set HOME to one, or give state_directory"

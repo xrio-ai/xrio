@@ -500,7 +500,27 @@ class _Disguised(str):
         return ""
 
 
-def test_a_cursor_of_any_non_empty_text_is_sent_as_given_whatever_its_class_compares() -> None:
+class _Encoded(str):
+    """Text whose own ``encode`` gives other bytes, as ``quote`` would call it for a path."""
+
+    __slots__ = ()
+
+    def encode(self, encoding: str = "utf-8", errors: str = "strict") -> bytes:  # noqa: ARG002 (str's own signature)
+        return b"other"
+
+
+def test_a_batchs_id_is_sent_as_its_own_text_whatever_its_class_encodes() -> None:
+    # The id is one segment of the path, as its own text, not what its class's encode gives.
+    engine = _Parts([{"pages": [{"url": "https://example.com/u0", "status": "queued"}]}])
+    with (
+        httpx.Client(transport=httpx.MockTransport(engine)) as http,
+        Xrio(ENGINE, api_key=KEY, http_client=http) as client,
+    ):
+        client.get_batch_pages(_Encoded("b/c"))
+    assert engine.queries == [""]
+
+
+def test_a_cursor_of_any_non_empty_text_is_sent_as_given_whatever_its_class_compares_or_writes() -> None:
     # A space is text the Engine may judge; a class whose equality says it is empty does not make it so.
     engine = _Parts([{"pages": [{"url": "https://example.com/u0", "status": "queued"}]}] * 2)
     with (
