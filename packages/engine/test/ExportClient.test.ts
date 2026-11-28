@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
 import { Duration, Effect, Exit, Fiber, Layer, Logger, Redacted, Schema, Scope } from "effect"
+import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
 import { TestClock } from "effect/testing"
 import { createServer, type ServerResponse } from "node:http"
 import type { Socket } from "node:net"
@@ -161,9 +162,14 @@ const notTaken = "The collector did not take an export of traces, which is dropp
 const stopsWith = (dropped: number) =>
   `Exports of traces dropped since the last report, as the telemetry stops: ${dropped}`
 
-const refused = (status: number) =>
-  `The collector refuses exports of traces with ${status}, which sending again does not change: exports of traces `
-  + "then stop for a minute, and what is recorded meanwhile is dropped"
+/** The warning that the collector refuses exports of `signal` with `status`, with what its pause loses. */
+const refused = (status: number, signal = "traces") =>
+  `The collector refuses exports of ${signal} with ${status}, which sending again does not change: exports of ${signal} `
+  + "then stop for a minute, "
+  + (signal === "metrics"
+    ? "and the counters and histograms keep their totals for the first export after that minute, which a stop "
+      + "before then does not make; a gauge's values meanwhile, but its last, are lost"
+    : "and what is recorded meanwhile is dropped")
 
 const takenAgainAfter = (status: number) =>
   `The collector takes exports of traces again, after refusing them with ${status}`
@@ -356,6 +362,21 @@ describe("ExportClient", () => {
           })
       )
     }).pipe(Effect.scoped), 30_000)
+
+  it.effect("tells a refusal of each signal with what its pause loses: traces' and logs' records, a gauge's values meanwhile", () =>
+    Effect.gen(function*() {
+      const kept = warningsKept()
+      const refusing = HttpClient.make((request) =>
+        Effect.succeed(HttpClientResponse.fromWeb(request, new Response(null, { status: 401 })))
+      )
+      yield* Effect.gen(function*() {
+        const client = yield* ExportClient.bounded(refusing)
+        for (const signal of ["traces", "logs", "metrics"]) {
+          yield* client.execute(HttpClientRequest.post(`http://127.0.0.1:4318/v1/${signal}`))
+        }
+      }).pipe(Effect.scoped, Effect.provide(kept.layer))
+      assert.deepStrictEqual(kept.warnings, [refused(401, "traces"), refused(401, "logs"), refused(401, "metrics")])
+    }))
 
   it.effect(
     "passes on, once, an answer the collector will not change, such as 401, whether or not its body ends",

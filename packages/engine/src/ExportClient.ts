@@ -250,9 +250,9 @@ const countTaken = (signal: Signal) =>
  * Engine sends: once, and again only when the status changes, as when a
  * token renewed for the wrong tenant meets a 403. The exporter then sends
  * nothing for a minute, and Effect logs that only at `Debug`. It names the
- * status and the signal, and no collector or header. The state changes
- * before the warning, with no yield between, so that two refusals cannot
- * both tell it.
+ * status and the signal, and no collector or header, and what the pause
+ * loses ({@link lostInPause}). The state changes before the warning, with no
+ * yield between, so that two refusals cannot both tell it.
  */
 const tellRefused = (signal: Signal, status: number) =>
   Effect.suspend(() => {
@@ -260,9 +260,24 @@ const tellRefused = (signal: Signal, status: number) =>
     signal.refusedWith = status
     return Effect.logWarning(
       `The collector refuses exports of ${signal.name} with ${status}, which sending again does not change: `
-        + `exports of ${signal.name} then stop for a minute, and what is recorded meanwhile is dropped`
+        + `exports of ${signal.name} then stop for a minute, ${lostInPause(signal.name)}`
     )
   })
+
+/**
+ * What a signal named `name` loses while its exporter pauses after a
+ * refusal: a span or log record recorded meanwhile is dropped; the metrics
+ * are read from their registry at each export, so their counters and
+ * histograms, which are cumulative, keep their totals for the first export
+ * after the pause, which a stop within it does not make, since the exporter
+ * skips its last export while the pause holds; of a gauge, only its value
+ * at that export is sent.
+ */
+const lostInPause = (name: string) =>
+  name === "metrics"
+    ? "and the counters and histograms keep their totals for the first export after that minute, which a stop "
+      + "before then does not make; a gauge's values meanwhile, but its last, are lost"
+    : "and what is recorded meanwhile is dropped"
 
 /** Tells, once after a refusal was told, that the collector takes the exports of `signal` again. */
 const tellTakenAgain = (signal: Signal) =>
