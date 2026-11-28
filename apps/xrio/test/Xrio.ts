@@ -2,9 +2,23 @@
 // Imported by path: the package index also loads its Redis module, which needs
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
-import { Clock, ConfigProvider, Console, Effect, FileSystem, Layer, PlatformError, Runtime, Sink, Stdio } from "effect"
+import {
+  type Cause,
+  Clock,
+  ConfigProvider,
+  Console,
+  Effect,
+  FileSystem,
+  Layer,
+  PlatformError,
+  Queue,
+  Runtime,
+  Sink,
+  Stdio,
+  Terminal
+} from "effect"
 import { format } from "node:util"
-import { runWith } from "../src/Cli.ts"
+import { runWith, StdoutIsTerminal } from "../src/Cli.ts"
 import { Place, type Whereabouts } from "../src/ConfigFile.ts"
 
 /** What `xrio` wrote, and the code it would have exited with. */
@@ -35,11 +49,25 @@ interface XrioOptions {
    * the home folder; this process's own if left out.
    */
   readonly place?: Whereabouts
+  /** The terminal the wizard's prompts read and draw on; the process's own if left out. */
+  readonly terminal?: Terminal.Terminal
+  /** Whether standard output is a terminal, where the prompts draw; true if left out, as for a person. */
+  readonly stdoutIsTerminal?: boolean
   /** Whether writing to standard output fails, as on a full disk. */
   readonly failingStdout?: boolean
   /** Whether writing to standard error fails, as when it is closed. */
   readonly failingStderr?: boolean
 }
+
+/** A terminal no one types at: its input ends at once, so the wizard stops at its first prompt. */
+export const quietTerminal = Terminal.make({
+  columns: Effect.succeed(80),
+  rows: Effect.succeed(24),
+  size: Effect.die("no size is read"),
+  readInput: Effect.tap(Queue.unbounded<Terminal.UserInput, Cause.Done>(), (queue) => Queue.end(queue)),
+  readLine: Effect.die("no line is read"),
+  display: () => Effect.void
+})
 
 /** A standard stream that cannot be written to, as on a full disk. */
 const failing = (method: "stdout" | "stderr") => () =>
@@ -105,6 +133,10 @@ export const xrio = (args: ReadonlyArray<string>, options: XrioOptions = {}) =>
     )
     const exit = yield* Effect.exit(
       runWith(args).pipe(
+        options.terminal === undefined
+          ? (effect) => effect
+          : Effect.provideService(Terminal.Terminal, options.terminal),
+        Effect.provideService(StdoutIsTerminal, options.stdoutIsTerminal ?? true),
         Effect.provide(Layer.merge(NodeServices.layer, stdio)),
         Effect.provideService(Console.Console, console),
         Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromEnv({ env })),

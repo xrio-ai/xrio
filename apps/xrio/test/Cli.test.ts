@@ -7,12 +7,15 @@ import { ErrorBody } from "@xrio/contract"
 import { Browser } from "@xrio/driver"
 import { exportedAt, makeCollector } from "@xrio/engine/test/Collector"
 import { systemPath } from "@xrio/engine/test/Paths"
-import { Effect, FileSystem, Schema } from "effect"
+import { type Cause, Effect, FileSystem, Option, Queue, Schema, Terminal } from "effect"
+import { spawnSync } from "node:child_process"
 import { dirname } from "node:path"
 import { DatabaseSync } from "node:sqlite"
+import { fileURLToPath } from "node:url"
 import { engineUnavailable, exitCodes, usageError } from "../src/ExitCode.ts"
+import { valueCut } from "../src/Output.ts"
 import { nameRefused } from "./HeaderReasons.ts"
-import { xrio } from "./Xrio.ts"
+import { quietTerminal, xrio } from "./Xrio.ts"
 
 // A browser that does not exist: nothing in these tests gets as far as starting one.
 const noBrowser = ["--browser", "/nonexistent/xrio-browser"]
@@ -1513,7 +1516,463 @@ describe("xrio's settings", () => {
     }).pipe(Effect.provide(NodeServices.layer)))
 })
 
+/** A key pressed at a terminal: `name`, with `input` its character, if any. */
+const key = (name: string, input?: string): Terminal.UserInput => ({
+  input: Option.fromNullishOr(input),
+  key: { name, ctrl: false, meta: false, shift: false }
+})
+
+/**
+ * The keys a person presses at a wizard's prompt that shows `shown`, who
+ * sets `--echo-endpoint` alone, to `endpoint`, typed at its prompt, and
+ * gives a flag that takes several values none; none for any other prompt,
+ * such as the question whether to run the command, where they quit.
+ */
+const answers = (shown: string, endpoint: string): ReadonlyArray<Terminal.UserInput> | undefined => {
+  const asked = shown.includes("(--echo-endpoint)")
+  if (shown.includes("Set ")) return [asked ? key("y", "y") : key("n", "n")]
+  if (asked) return [...Array.from(endpoint, (character) => key(character, character)), key("enter")]
+  // How many values a flag that takes several is given: its default, none.
+  if (shown.includes(" count ")) return [key("enter")]
+  return undefined
+}
+
+/** A terminal that answers each of the wizard's prompts as it is first drawn, as {@link answers} says. */
+const answering = (endpoint: string) =>
+  Effect.sync(() => {
+    let current: Queue.Queue<Terminal.UserInput, Cause.Done> | undefined
+    let drawn = true
+    return Terminal.make({
+      columns: Effect.succeed(80),
+      rows: Effect.succeed(24),
+      size: Effect.die("the wizard reads no size"),
+      readInput: Effect.tap(Queue.unbounded<Terminal.UserInput, Cause.Done>(), (queue) =>
+        Effect.sync(() => {
+          current = queue
+          drawn = false
+        })),
+      readLine: Effect.die("the wizard reads no line"),
+      display: (shown) =>
+        Effect.suspend(() => {
+          if (drawn || current === undefined) return Effect.void
+          drawn = true
+          const keys = answers(shown, endpoint)
+          return keys === undefined ? Queue.end(current) : Queue.offerAll(current, keys)
+        }).pipe(Effect.asVoid)
+    })
+  })
+
 describe("xrio fetch's messages of what it was given", () => {
+  const named = "https://reader:PASSWORDSECRET2207@shop.example/p?token=QUERYSECRET4821"
+  const secrets = ["PASSWORDSECRET2207", "QUERYSECRET4821", "reader"]
+
+  it.effect("refuses a flag's value without a URL's query or user info, though the command line's own message quotes it", () =>
+    Effect.gen(function*() {
+      const ran = yield* xrio(["fetch", "https://example.com/", ...noBrowser, "--wait-ms", named])
+      assert.strictEqual(ran.code, usageError)
+      assert.include(ran.stderr, "Invalid value for flag --wait-ms")
+      assert.include(ran.stderr, "https://shop.example/p")
+      for (const secret of secrets) assert.notInclude(ran.stdout + ran.stderr, secret)
+    }))
+
+  it.effect("refuses a value with a tab after its scheme without its secrets, which Effect's parser quotes raw", () =>
+    Effect.gen(function*() {
+      // A `$&`, which a replacement string would read as the text it replaces.
+      const raw = "https:\t//reader:PASSWORDSECRET2207@shop.example/p$&?token=QUERYSECRET4821"
+      const ran = yield* xrio(["fetch", "https://example.com/", ...noBrowser, "--wait-ms", raw])
+      assert.strictEqual(ran.code, usageError)
+      assert.include(ran.stderr, "Invalid value for flag --wait-ms")
+      for (const secret of secrets) assert.notInclude(ran.stdout + ran.stderr, secret)
+      // The same value given to a short flag after `=`, which Effect's parser reads as the flag's value.
+      const short = yield* xrio(["fetch", "https://example.com/", ...noBrowser, `-f=${raw}`])
+      assert.strictEqual(short.code, usageError)
+      assert.include(short.stderr, "Invalid value for flag --format")
+      for (const secret of secrets) assert.notInclude(short.stdout + short.stderr, secret)
+      // A slash too many, which a URL parser reads past to the user info; a raw space in the password, which
+      // only the parser reads past; and two URLs, which the parser reads as one, the second's colon as a port's.
+      for (
+        const value of [
+          "https:///reader:PASSWORDSECRET2207@shop.example/p?token=QUERYSECRET4821",
+          "https://reader:PASSWORDSECRET2207 x@shop.example/p?token=QUERYSECRET4821",
+          "https://first.example,https://reader:PASSWORDSECRET2207@shop.example/p?token=QUERYSECRET4821"
+        ]
+      ) {
+        const refused = yield* xrio(["fetch", "https://example.com/", ...noBrowser, "--wait-ms", value])
+        assert.include(refused.stderr, "Invalid value for flag --wait-ms", value)
+        for (const secret of secrets) assert.notInclude(refused.stdout + refused.stderr, secret, value)
+      }
+      // A control character before it, which the parser escapes as it writes the value, and a line break in its
+      // query: the value is cut before the parser writes it.
+      const escaped =
+        "\u001bhttps:\t//reader:PASSWORDSECRET2207@shop.example/p?token=\nQUERYSECRET4821#FRAGMENTSECRET6630"
+      const formatted = yield* xrio(["fetch", "https://example.com/", ...noBrowser, "--wait-ms", escaped])
+      assert.strictEqual(formatted.code, usageError)
+      assert.include(formatted.stderr, "Invalid value for flag --wait-ms")
+      for (const secret of [...secrets, "FRAGMENTSECRET6630"]) {
+        assert.notInclude(formatted.stdout + formatted.stderr, secret)
+      }
+    }))
+
+  it.effect("names a config file that is not there without a URL's secrets it holds in a raw form, as JSON too", () =>
+    Effect.gen(function*() {
+      for (
+        const [path, json] of [
+          ["/nonexistent/https:\t//reader:PASSWORDSECRET2207@shop.example/p?token=QUERYSECRET4821", false],
+          ["/nonexistent/https:\t//reader:PASSWORDSECRET2207@shop.example/p?token=QUERYSECRET4821", true],
+          // A tab before the scheme's colon, which a URL parser drops too, and a slash too many, which it reads past.
+          ["/nonexistent/https\t://reader@shop.example/p?token=QUERYSECRET4821#FRAGMENTSECRET6630", true],
+          ["/nonexistent/https:///reader:PASSWORDSECRET2207@shop.example/p?token=QUERYSECRET4821", false],
+          ["/nonexistent/https:///reader:PASSWORDSECRET2207@shop.example/p?token=QUERYSECRET4821", true],
+          // A user name that is a scheme's name, which a URL parser takes there.
+          ["/nonexistent/https://ftp:PASSWORDSECRET2207@shop.example/p?token=QUERYSECRET4821", true],
+          // A URL after another's host and a space, which the scan of the first's authority must not swallow.
+          [
+            "/nonexistent/https://outer.example https:///reader:PASSWORDSECRET2207@shop.example/p?token=QUERYSECRET4821",
+            true
+          ]
+        ] as const
+      ) {
+        const ran = yield* xrio([
+          "fetch",
+          "https://example.com/",
+          ...noBrowser,
+          "--config",
+          path,
+          ...(json ? ["--json"] : [])
+        ])
+        assert.include(ran.stdout + ran.stderr, "No config file at /nonexistent/https", path)
+        for (const secret of [...secrets, "FRAGMENTSECRET6630", "SECRET2207", "ftp:"]) {
+          assert.notInclude(ran.stdout + ran.stderr, secret, path)
+        }
+      }
+    }))
+
+  it.effect("refuses an argument it does not expect, a subcommand it does not know and a flag it does not know without their secrets", () =>
+    Effect.gen(function*() {
+      // A tab after the scheme, and for the two Effect writes with its control characters escaped, one before
+      // the scheme, so that neither the argument as given nor the step's reading of what is written finds the
+      // user info: each is cut before Effect writes it.
+      const raw = "https:\t//reader:PASSWORDSECRET2207@shop.example/p?token=QUERYSECRET4821"
+      for (
+        const args of [["config", "schema", raw], [`\u001b${raw}`], ["fetch", "https://example.com/", `--\u001b${raw}`]]
+      ) {
+        const ran = yield* xrio(args)
+        assert.strictEqual(ran.code, usageError, args.join(" "))
+        for (const secret of secrets) assert.notInclude(ran.stdout + ran.stderr, secret, args.join(" "))
+      }
+    }))
+
+  it.effect("refuses a URL in another URL's path, in a raw form, without its user info, where Effect and xrio serve quote it", () =>
+    Effect.gen(function*() {
+      const value = "https://archive.example/web/https:\t//reader:PASSWORDSECRET2207@shop.example/p"
+      const runs = [
+        yield* xrio(["fetch", "https://example.com/", ...noBrowser, "--wait-ms", value]),
+        yield* xrio(["config", "schema", value]),
+        yield* xrio(["serve"], { env: { XRIO_HOST: value } })
+      ]
+      for (const ran of runs) {
+        assert.isNotEmpty(ran.stderr)
+        for (const secret of secrets) assert.notInclude(ran.stdout + ran.stderr, secret)
+      }
+    }))
+
+  it.effect("shows a URL setting it reads without the URL's query or fragment", () =>
+    Effect.gen(function*() {
+      // The echo endpoint refuses a user name and a password, so those never reach the table.
+      const ran = yield* xrio(["config", "show"], {
+        env: { XRIO_ECHO_ENDPOINT: "https://echo.example/ip?token=QUERYSECRET4821#FRAGMENTSECRET6630" }
+      })
+      assert.include(shownRow(ran.stdout, "echoEndpoint").value, "https://echo.example/ip")
+      for (const secret of ["QUERYSECRET4821", "FRAGMENTSECRET6630"]) assert.notInclude(ran.stdout + ran.stderr, secret)
+      // A value the echo endpoint takes, which a URL parser reads as one URL with a second inside its path, its
+      // colon read as an empty port's: the second's user info is not written either.
+      const two = yield* xrio([
+        "config",
+        "show",
+        "--echo-endpoint",
+        "https://first.example,https://reader:PASSWORDSECRET2207@shop.example/p?token=QUERYSECRET4821"
+      ])
+      assert.strictEqual(two.code, 0)
+      assert.include(shownRow(two.stdout, "echoEndpoint").value, "https://first.example")
+      for (const secret of secrets) assert.notInclude(two.stdout + two.stderr, secret)
+    }))
+
+  it.effect("shows a path setting, and the config file's path, without the secrets of a URL inside them", () =>
+    Effect.gen(function*() {
+      const shownPath = yield* xrio(["config", "show", "--location-database", `/nonexistent/${named}`])
+      assert.include(shownPath.stdout, "/nonexistent/https://shop.example/p")
+      // A config file at a path that holds such a URL, which must exist for `config show` to name it.
+      const directory = yield* Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const folder = `${yield* fileSystem.makeTempDirectoryScoped()}/${named}`
+        yield* fileSystem.makeDirectory(folder, { recursive: true })
+        yield* fileSystem.writeFileString(`${folder}/xrio.yaml`, "")
+        return folder
+      }).pipe(Effect.provide(NodeServices.layer))
+      const shownFile = yield* xrio(["config", "show", "--config", `${directory}/xrio.yaml`])
+      assert.include(shownFile.stdout, "Config file: ")
+      assert.include(shownFile.stdout, "https://shop.example/p")
+      for (const ran of [shownPath, shownFile]) {
+        for (const secret of secrets) assert.notInclude(ran.stdout + ran.stderr, secret)
+      }
+    }).pipe(Effect.scoped))
+
+  it.effect("refuses a value meant to be a URL that does not parse as one without quoting any of it", () =>
+    Effect.gen(function*() {
+      // A page's URL, the collector's and the proxy's, each in a spelling no URL parser reads as one URL: the
+      // refusal names where the value came from, and none of the value.
+      const raw = "GIVENTEXT9174 https:\t//reader:PASSWORDSECRET2207@shop.example/p?token=QUERYSECRET4821"
+      const runs = [
+        yield* xrio(["fetch", raw, ...noBrowser]),
+        yield* xrio(["fetch", raw, ...noBrowser, "--json"]),
+        yield* xrio(["fetch", "https://example.com/", ...noBrowser, "--otlp-endpoint", raw]),
+        yield* xrio(["fetch", "https://example.com/", ...noBrowser], { env: { XRIO_PROXY: raw } })
+      ]
+      for (const ran of runs) {
+        assert.isNotEmpty(ran.stdout + ran.stderr)
+        for (const part of [...secrets, "GIVENTEXT9174", "shop.example"]) {
+          assert.notInclude(ran.stdout + ran.stderr, part)
+        }
+      }
+    }))
+
+  it.effect("refuses a host from the environment, in a raw form, without its user info or query", () =>
+    Effect.gen(function*() {
+      const ran = yield* xrio(["serve"], {
+        env: { XRIO_HOST: "https:\t//reader:PASSWORDSECRET2207@shop.example/p?token=QUERYSECRET4821" }
+      })
+      assert.include(ran.stderr, "--host https://shop.example/p")
+      for (const secret of secrets) assert.notInclude(ran.stdout + ran.stderr, secret)
+    }))
+
+  it.effect("refuses a host with a line break before its query without the query or the fragment", () =>
+    Effect.gen(function*() {
+      const ran = yield* xrio(["serve", "--host", "https://shop.example/p\n?token=QUERYSECRET4821#FRAGMENTSECRET6630"])
+      assert.include(ran.stderr, "--host https://shop.example/p")
+      for (const secret of ["QUERYSECRET4821", "FRAGMENTSECRET6630"]) assert.notInclude(ran.stdout + ran.stderr, secret)
+    }))
+
+  it.effect("refuses a shell for completions without a URL's secrets, though it asks for output", () =>
+    Effect.gen(function*() {
+      const ran = yield* xrio(["fetch", `--completions=${named}`])
+      assert.isNotEmpty(ran.stderr + ran.stdout)
+      for (const secret of secrets) assert.notInclude(ran.stdout + ran.stderr, secret)
+    }))
+
+  it.effect("writes the wizard's command blocks without a URL typed at its prompts' secrets, with --completions given too", () =>
+    Effect.gen(function*() {
+      // Typed at the prompt, so not on the command line: only the cleaning of standard error reaches it.
+      const typed = "https://reader:PASSWORDSECRET2207@echo.example/ip?token=QUERYSECRET4821#FRAGMENTSECRET6630"
+      // `--no-wizard` starts the wizard too, and a `--help` after `--` is an operand, not a flag.
+      for (
+        const args of [
+          ["config", "show", "--wizard", "--completions=bash"],
+          ["config", "show", "--wizard"],
+          ["config", "show", "--no-wizard", "--completions=bash"],
+          ["config", "show", "--wizard", "--", "--help"]
+        ]
+      ) {
+        const ran = yield* xrio(args, { terminal: yield* answering(typed) })
+        assert.include(ran.stderr, "Command ready", args.join(" "))
+        assert.include(ran.stderr, "https://echo.example/ip", args.join(" "))
+        assert.strictEqual(ran.stdout, "", args.join(" "))
+        for (const secret of [...secrets, "FRAGMENTSECRET6630"]) {
+          assert.notInclude(ran.stdout + ran.stderr, secret, args.join(" "))
+        }
+      }
+    }))
+
+  it.effect("cuts a URL's query where an argument is only the start of that URL in a message", () =>
+    Effect.gen(function*() {
+      // `--wait-for-text` gives the start of the config file's URL, up to its `?`: cut where it stands whole, its
+      // cut there would take away the `?`, and the query after it with it from the step.
+      // The query may go on with any character a URL parser writes as it is, a `,`, a `/` or a `!` among them.
+      for (const after of ["", ",", "/", "!"]) {
+        const env = { XRIO_CONFIG: `/nonexistent/https://example.test/p?${after}token=QUERYSECRET4821/xrio.yaml` }
+        for (const output of [[], ["--json"]]) {
+          const ran = yield* xrio(
+            ["fetch", "https://example.com/", ...noBrowser, "--wait-for-text", "https://example.test/p?", ...output],
+            { env }
+          )
+          const where = `${JSON.stringify(after)} ${output.join(" ")}`
+          assert.notStrictEqual(ran.code, 0, where)
+          assert.include(ran.stdout + ran.stderr, "https://example.test/p", where)
+          assert.notInclude(ran.stdout + ran.stderr, "QUERYSECRET4821", where)
+        }
+      }
+    }))
+
+  it.effect("keeps the rest of a line where an argument's cut keeps the `#` it holds", () =>
+    Effect.gen(function*() {
+      // The `#` is the folder's, before the URL, and the cut keeps it: the rest of the line is not the URL's query.
+      const ran = yield* xrio([
+        "fetch",
+        "https://example.com/",
+        ...noBrowser,
+        "--config",
+        "/nonexistent/C#/https://reader:PASSWORDSECRET2207@shop.example/xrio.yaml"
+      ])
+      assert.notStrictEqual(ran.code, 0)
+      assert.include(ran.stderr, ", which --config names")
+      for (const secret of ["reader", "PASSWORDSECRET2207"]) assert.notInclude(ran.stdout + ran.stderr, secret)
+    }))
+
+  it.effect("refuses a value given to a negated flag without a URL's secrets, though Effect's hint quotes it", () =>
+    Effect.gen(function*() {
+      // A control character first, which Effect escapes as it writes its hint, and a tab after the scheme and a
+      // line break in the query, which hide the URL from the step: only a cut before Effect writes it finds it.
+      const value =
+        "\u001bhttps:\t//reader:PASSWORDSECRET2207@shop.example/p?token=QUERY\nSECRET4821#FRAGMENTSECRET6630"
+      const ran = yield* xrio(["fetch", "https://example.com/", ...noBrowser, `--no-json=${value}`])
+      assert.strictEqual(ran.code, usageError)
+      assert.include(ran.stderr, "no-json")
+      for (const secret of [...secrets, "SECRET4821", "FRAGMENTSECRET6630"]) {
+        assert.notInclude(ran.stdout + ran.stderr, secret)
+      }
+    }))
+
+  it.effect("draws the wizard's prompts only where standard output is a terminal", () =>
+    Effect.gen(function*() {
+      // Drawn on standard output, a prompt would write what is typed to a file or a pipe it is sent to, a partly
+      // typed URL among it, before its secrets can be read as such.
+      for (const stdoutIsTerminal of [true, false]) {
+        const drawn: Array<string> = []
+        const terminal = Terminal.make({
+          ...quietTerminal,
+          display: (text) => Effect.sync(() => void drawn.push(text))
+        })
+        yield* xrio(["config", "show", "--wizard"], { terminal, stdoutIsTerminal })
+        if (stdoutIsTerminal) assert.isNotEmpty(drawn)
+        else assert.isEmpty(drawn)
+      }
+    }))
+
+  it("draws no prompt of the wizard's on a standard output that is a pipe, as `xrio` runs", () => {
+    // `xrio` itself, as a person runs it, its standard output a pipe and its standard input empty: the wizard's
+    // first prompt draws its first frame before it reads a key, so a prompt drawn on standard output is there.
+    const ran = spawnSync(process.execPath, [
+      fileURLToPath(new URL("../src/main.ts", import.meta.url)),
+      "config",
+      "show",
+      "--wizard"
+    ], {
+      stdio: ["ignore", "pipe", "pipe"],
+      encoding: "utf8",
+      timeout: 30_000,
+      env: Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("XRIO_")))
+    })
+    assert.include(ran.stderr, "Command wizard")
+    assert.strictEqual(ran.stdout, "")
+  }, 60_000)
+
+  it.effect("cuts the command line's arguments where the wizard echoes them quoted for a shell, before its first prompt", () =>
+    Effect.gen(function*() {
+      // The wizard writes the command line as it stands, each argument quoted as its `formatShellArg` quotes it,
+      // whole, with `'"'"'` for an apostrophe, so that an argument with one is not in it as given; once with a tab
+      // after the scheme, which hides the user info from the step, and a line break in the query. A terminal no
+      // one types at stops it at its first prompt. With `--wizard` given, `--completions` writes no script.
+      const values = [
+        "--completions=https://reader:PASSWORDSECRET2207@shop.example/p?token=QUERY'SECRET4821#FRAGMENTSECRET6630",
+        "--completions=https:\t//reader:PASSWORDSECRET2207@shop.example/p?token=QUERY'\nSECRET4821#FRAGMENTSECRET6630"
+      ]
+      for (const value of values) {
+        const ran = yield* xrio(["fetch", "--wizard", value], { terminal: quietTerminal })
+        assert.strictEqual(ran.stdout, "", JSON.stringify(value))
+        assert.include(ran.stderr, "'--completions=https://shop.example/p", JSON.stringify(value))
+        for (const secret of [...secrets, "FRAGMENTSECRET6630", "SECRET4821"]) {
+          assert.notInclude(ran.stderr, secret, JSON.stringify(value))
+        }
+      }
+    }))
+
+  it.effect("cuts an argument the wizard splits from a cluster of short flags and quotes for a shell", () =>
+    Effect.gen(function*() {
+      // `-xf=…` is shown as `-x` and `'-f=…'`, which the argument as given does not match; the value inside the
+      // quotes, each `'` written `'"'"'`, does. A tab after the scheme hides the user info from the step, so only
+      // the arguments' cut finds it.
+      const value = "https:\t//reader:PASSWORDSECRET2207@shop.example/p?token=QUERY'SECRET4821#FRAGMENTSECRET6630"
+      const ran = yield* xrio([`-xf=${value}`, "fetch", "--wizard", "--completions=bash"], { terminal: quietTerminal })
+      assert.strictEqual(ran.stdout, "")
+      assert.include(ran.stderr, "'-f=https://shop.example/p")
+      for (const secret of [...secrets, "FRAGMENTSECRET6630", "SECRET4821"]) assert.notInclude(ran.stderr, secret)
+    }))
+
+  it.effect("writes help to standard output for a short cluster that holds `-h` and for `--no-help`", () =>
+    Effect.gen(function*() {
+      // Effect shows help for any form of its flag, whatever its value.
+      for (const args of [["fetch", "-vh"], ["fetch", "--no-help"]]) {
+        const ran = yield* xrio(args)
+        assert.include(ran.stdout, "USAGE", args.join(" "))
+        assert.notInclude(ran.stderr, "USAGE", args.join(" "))
+      }
+    }))
+
+  it.effect("writes a completion script whole, though an operand matches part of it that a URL's cut would change", () =>
+    Effect.gen(function*() {
+      const plain = yield* xrio(["--completions=bash"])
+      // Lines of the script itself, each cut at its `#`, which then reads as text a URL's cut would change; the
+      // script must hold them, or the case tests nothing.
+      const operand = plain.stdout.split("\n").slice(18, 26).map((line) => line.replace(/#.*/u, "#")).join("\n")
+      assert.include(plain.stdout, operand)
+      assert.notStrictEqual(valueCut(operand), operand)
+      const given = yield* xrio(["--completions=bash", "--", operand])
+      assert.strictEqual(given.stdout, plain.stdout)
+    }))
+
+  it.effect("writes a completion script to standard output with a `--wizard` after `--`, an operand", () =>
+    Effect.gen(function*() {
+      const ran = yield* xrio(["--completions=bash", "--", "--wizard"])
+      assert.include(ran.stdout, "complete ")
+      assert.notInclude(ran.stderr, "complete ")
+    }))
+
+  it.effect("says how to get a location database even when its path holds a `#`", () =>
+    Effect.gen(function*() {
+      const ran = yield* xrio([
+        "fetch",
+        "https://example.com/",
+        ...noBrowser,
+        "--location-database",
+        "/nonexistent/C#/db.mmdb"
+      ])
+      assert.include(ran.stderr, "No location database at /nonexistent/C#/db.mmdb: ")
+      assert.include(ran.stderr, "fetch-location-database.sh downloads one, or name yours with --location-database")
+    }))
+
+  it.effect("writes a setting's path without a URL's query or user info, on standard error and as JSON", () =>
+    Effect.gen(function*() {
+      const path = `/nonexistent/${named}`
+      const ran = yield* xrio(["fetch", "https://example.com/", ...noBrowser, "--location-database", path])
+      assert.include(ran.stderr, "No location database at /nonexistent/https://shop.example/p")
+      const json = yield* xrio(["fetch", "https://example.com/", ...noBrowser, "--location-database", path, "--json"])
+      // Each string is cleaned in the JSON, which stays whole.
+      const body = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(ErrorBody))(json.stdout.trim())
+      assert.include(body.error.message, "No location database at /nonexistent/https://shop.example/p")
+      for (const secret of secrets) assert.notInclude(ran.stderr + json.stdout + json.stderr, secret)
+    }))
+
+  it.effect("sends a failed fetch's span without the text of what it was given", () =>
+    Effect.gen(function*() {
+      const collector = yield* makeCollector()
+      const ran = yield* xrio([
+        "fetch",
+        "https://example.com/",
+        ...noBrowser,
+        "--otlp-endpoint",
+        collector.endpoint,
+        "--action",
+        `{bad ${named}`
+      ])
+      assert.strictEqual(ran.code, exitCodes.invalid_request)
+      // The fetch's span reached the collector, and the refusal, cut, went to standard error.
+      assert.include(exportedAt(collector.received, "/v1/traces"), "xrio.fetch")
+      assert.include(ran.stderr, "--action {bad https://shop.example/p")
+      // Nothing the collector receives holds the refused text at all, not even what both cuts would leave of it.
+      for (const sent of collector.received) {
+        for (const part of [...secrets, "{bad", "shop.example"]) assert.notInclude(JSON.stringify(sent), part)
+      }
+    }).pipe(Effect.scoped))
+
   it.effect("names an action it cannot read without a URL's query or user info", () =>
     Effect.gen(function*() {
       const ran = yield* xrio([

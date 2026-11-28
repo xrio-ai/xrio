@@ -10,7 +10,7 @@ import { configFlag } from "./ConfigFile.ts"
 import { engineUnavailable, usageError } from "./ExitCode.ts"
 import { startOutput, startProblem } from "./FetchCommand.ts"
 import * as KeyFile from "./KeyFile.ts"
-import { failToStart, writeListening } from "./Output.ts"
+import { failToStart, valueCut, writeListening } from "./Output.ts"
 import * as Server from "./Server.ts"
 import {
   engineOptionsFor,
@@ -61,9 +61,16 @@ export const keyFileProblem = (error: { readonly path: string; readonly reason: 
  */
 const refuseSetting = (message: string) => failToStart(message, randomUUID(), false, usageError)
 
-/** Why `host` is refused: an address off loopback needs server mode, which this Engine does not have yet. */
+/**
+ * Why `host` is refused: an address off loopback needs server mode, which
+ * this Engine does not have yet. The host is cut as a caller's value is
+ * (`valueCut`), since it can come from `XRIO_HOST`, which the cut of the
+ * command line's arguments does not read.
+ */
 const offLoopback = (host: string) =>
-  `--host ${host} is not an IP address of this machine's loopback interface: the Engine listens on this machine `
+  `--host ${
+    valueCut(host)
+  } is not an IP address of this machine's loopback interface: the Engine listens on this machine `
   + "alone, in 127.0.0.0/8 or on ::1, until server mode, where every client needs an API key"
 
 // No span lasts the Engine's life: under one, every request that carried no

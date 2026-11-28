@@ -5,7 +5,7 @@ import { Command } from "effect/cli"
 import * as BrowserBuilds from "./BrowserBuilds.ts"
 import { configFlag } from "./ConfigFile.ts"
 import { Exit, notUpdated, usageError } from "./ExitCode.ts"
-import { printableLine, warn, writeOutput } from "./Output.ts"
+import { printableLine, warn, writeOwnOutput } from "./Output.ts"
 import { browserDirectoryOf, describeSource, readSettings, type SettingsFlags, settingsFlags } from "./Settings.ts"
 
 /** Says `message` on standard error and exits with `code`. */
@@ -91,7 +91,7 @@ const runUpdate = Effect.fn("xrio.browser.update")(function*(input: {
         notUpdated
       )
     }
-    return yield* writeOutput(
+    return yield* writeOwnOutput(
       `Xrio Browser ${running} is up to date: the release list names no newer security build for ${platform} `
         + "that this release runs"
     )
@@ -122,7 +122,7 @@ const runUpdate = Effect.fn("xrio.browser.update")(function*(input: {
   // A build installed already counts only where this release runs it, as an Engine would refuse another.
   if (Option.isSome(installed) && ReleaseList.standsFor(runnable, installed.value.version, next.version)) {
     // Installed already: nothing to download.
-    return yield* writeOutput(
+    return yield* writeOwnOutput(
       `Xrio Browser ${installed.value.version} is installed already, at `
         + `${printableLine(installed.value.executablePath)}${wins}`
     )
@@ -135,12 +135,12 @@ const runUpdate = Effect.fn("xrio.browser.update")(function*(input: {
     Effect.catch(failed)
   )
   if (done.madeCurrentByAnother) {
-    return yield* writeOutput(
+    return yield* writeOwnOutput(
       `Xrio Browser ${done.current}, which another xrio browser update installed meanwhile, is as new, at `
         + `${printableLine(done.executablePath)}${wins}`
     )
   }
-  return yield* writeOutput(
+  return yield* writeOwnOutput(
     `Installed Xrio Browser ${next.version}${running === undefined ? "" : `, which replaces ${running},`} at `
       + printableLine(done.executablePath)
       + (wins === "" ? "; xrio runs it from the next Engine that starts" : wins)

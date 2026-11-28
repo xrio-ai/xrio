@@ -219,8 +219,13 @@ export const startProblem = (
       // Its message names the browser's path; the browser's own lines are `startOutput`.
       return error.message
     case "LocationDatabaseUnavailable":
-      return `No location database at ${error.path} (${error.reason}); `
-        + "packages/engine/tools/fetch-location-database.sh downloads one, or name yours with --location-database"
+      // The system's reason comes last. The line's first `word:` starts the cut of a URL's secrets in `xrio`'s
+      // output, usually the path's own last part, before the `: ` after it; the reason repeats the path, so a
+      // `#` or a `?` in it then cuts the rest of the line, which loses that reason alone, unless the path holds a
+      // colon before such a `#` or `?`.
+      return `No location database at ${error.path}: `
+        + "packages/engine/tools/fetch-location-database.sh downloads one, or name yours with --location-database. "
+        + `The system said: ${error.reason}`
     case "InvalidAllowEntry":
       return allowProblem(error.entry, reads)
     case "PersonaLibraryError":

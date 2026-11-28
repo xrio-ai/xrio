@@ -3,6 +3,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
 import {
   ActionFailed,
+  Blocked,
   FetchData,
   FetchResponse,
   FetchUrlsResponse,
@@ -14,6 +15,9 @@ import {
 } from "@xrio/contract"
 import { Array as Arr, Effect, Exit, Logger, PlatformError, Schema, Sink, Stdio } from "effect"
 import {
+  ArgumentsCut,
+  argumentsCut,
+  cleanedJsonLine,
   failToStart,
   failWith,
   jsonLogger,
@@ -21,7 +25,10 @@ import {
   printableLine,
   sayNoScreenshot,
   screenshotNotWritten,
+  valueCut,
+  warn,
   writeFetched,
+  writeOutput,
   writePages,
   writeScreenshotOf
 } from "../src/Output.ts"
@@ -47,6 +54,175 @@ const succeeded = (index: number, characters: number) =>
     data: { url: `https://a.test/${index}`, rawHtml: "\u0081".repeat(characters) },
     meta: metaOf(`request of ${index}`)
   })
+
+const cut = " [cut: what may hold a URL's secrets left out]"
+
+// The parts of a URL, of characters a URL holds unescaped.
+const Label = Schema.String.check(Schema.isPattern(/^[a-z0-9]{1,12}$/))
+const Secret = Schema.String.check(Schema.isPattern(/^[A-Za-z0-9]{8,24}$/))
+const named = "https://reader:PASSWORDSECRET2207@shop.example/p?token=QUERYSECRET4821"
+const secrets = ["PASSWORDSECRET2207", "QUERYSECRET4821", "reader"]
+
+describe("cleanedJsonLine", () => {
+  it("writes a log line's strings without a URL's query or user info, and keeps the JSON whole", () => {
+    const line = JSON.stringify({
+      message: `Opened ${named}`,
+      annotations: { page: "https://shop.example/p?token=QUERYSECRET4821#part" },
+      level: "WARN"
+    })
+    const cleaned = cleanedJsonLine(line)
+    const read = JSON.parse(cleaned)
+    assert.strictEqual(read.message, `Opened https://shop.example/p${cut}`)
+    assert.strictEqual(read.annotations.page, `https://shop.example/p${cut}`)
+    assert.strictEqual(read.level, "WARN")
+    for (const secret of secrets) assert.notInclude(cleaned, secret)
+    // A line that is not JSON is cleaned as a text.
+    assert.strictEqual(
+      cleanedJsonLine("At https://shop.example/p?token=QUERYSECRET4821"),
+      `At https://shop.example/p${cut}`
+    )
+    // A line with nothing to cut is left as it is, with no mark, and a JSON line is not written again.
+    assert.strictEqual(
+      cleanedJsonLine("No config file at /home/u/C#/xrio.yaml"),
+      "No config file at /home/u/C#/xrio.yaml"
+    )
+    assert.strictEqual(cleanedJsonLine("{ \"message\": \"ready\" }"), "{ \"message\": \"ready\" }")
+  })
+
+  it("cleans a key that names a URL, as a value is cleaned", () => {
+    const cleaned = cleanedJsonLine(JSON.stringify({ annotations: { [named]: "seen" } }))
+    assert.deepStrictEqual(JSON.parse(cleaned), { annotations: { [`https://shop.example/p${cut}`]: "seen" } })
+    for (const secret of secrets) assert.notInclude(cleaned, secret)
+  })
+
+  it("marks each line that was cut, not the text's end, so a reader can tell which line lost what", () => {
+    assert.strictEqual(
+      cleanedJsonLine("Could not start https://shop.example/p?token=QUERYSECRET4821\nThe browser said: no display"),
+      `Could not start https://shop.example/p${cut}\nThe browser said: no display`
+    )
+  })
+})
+
+describe("valueCut", () => {
+  it("cuts a URL as a URL parser reads it, with a tab or a line break anywhere in it, and a control character before it", () => {
+    for (
+      const value of [
+        "https:\t//reader:PASSWORDSECRET2207@shop.example/p?token=QUERYSECRET4821",
+        "https\t://reader@shop.example/p?token=QUERYSECRET4821#FRAGMENTSECRET6630",
+        "\u001bhttps:\t//reader:PASSWORDSECRET2207@shop.example/p?token=\nQUERYSECRET4821#FRAGMENTSECRET6630",
+        // A slash too many, which a URL parser reads past to the user info.
+        "https:///reader:PASSWORDSECRET2207@shop.example/p?token=QUERYSECRET4821",
+        // A raw space in the password, which only the parser reads past.
+        "https://reader:PASSWORDSECRET2207 x@shop.example/p?token=QUERYSECRET4821",
+        // Two URLs, which the parser reads as one, the second's colon as an empty port's.
+        "https://first.example,https://reader:PASSWORDSECRET2207@shop.example/p?token=QUERYSECRET4821",
+        // And a path that holds a URL, which no parser reads as one, with each spelling of its slashes a parser
+        // takes for a scheme that has an authority.
+        "/home/u/https:\t//reader:PASSWORDSECRET2207@shop.example/p?token=QUERYSECRET4821",
+        "/home/u/https:///reader:PASSWORDSECRET2207@shop.example/p?token=QUERYSECRET4821",
+        "/home/u/https:\\\\reader:PASSWORDSECRET2207@shop.example/p?token=QUERYSECRET4821",
+        "/home/u/https:reader:PASSWORDSECRET2207@shop.example/p?token=QUERYSECRET4821"
+      ]
+    ) {
+      const written = valueCut(value)
+      assert.include(written, "shop.example/p")
+      for (const secret of [...secrets, "FRAGMENTSECRET6630"]) {
+        assert.notInclude(written, secret, JSON.stringify(value))
+      }
+    }
+  })
+
+  it.prop(
+    "cuts a URL in each spelling a URL parser takes, alone or in a path, a scheme's case, its slashes and a tab included",
+    [
+      Schema.Literals(["http", "https", "HTTPS", "Https", "ws", "wss", "ftp"]),
+      Schema.Literals(["//", "///", "/", "\\\\", "/\\", ""]),
+      Secret,
+      Secret,
+      Label,
+      Secret,
+      Secret,
+      Schema.Literals(["", "/home/u/", "./", "https://archive.example/web/"]),
+      Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 80 }))
+    ],
+    ([scheme, slashes, user, password, host, query, fragment, before, tabAt]) => {
+      const url = `${before}${scheme}:${slashes}${user}:${password}@${host}.example/p?token=${query}#${fragment}`
+      const spelled = `${url.slice(0, tabAt)}\t${url.slice(tabAt)}`
+      const written = valueCut(spelled).replaceAll("\t", "")
+      for (const secret of [user, password, query, fragment]) assert.notInclude(written, secret, spelled)
+    }
+  )
+
+  it("cuts a URL in another URL's path, in a raw form or with no slashes, and one after a host and a space", () => {
+    for (
+      const value of [
+        "https://archive.example/web/https:\t//reader:PASSWORDSECRET2207@shop.example/p",
+        "https://archive.example/web/https:reader:PASSWORDSECRET2207@shop.example/p",
+        "/nonexistent/https://outer.example https:///reader:PASSWORDSECRET2207@shop.example/p?token=QUERYSECRET4821"
+      ]
+    ) {
+      const written = valueCut(value)
+      assert.include(written, "shop.example/p", value)
+      for (const secret of secrets) assert.notInclude(written, secret, value)
+    }
+  })
+
+  it("reads a user name that is a scheme's name as a URL parser reads it", () => {
+    assert.strictEqual(
+      valueCut("/home/u/https://ftp:PASSWORDSECRET2207@shop.example/p?token=QUERYSECRET4821"),
+      `/home/u/https://shop.example/p${cut}`
+    )
+  })
+
+  it("leaves whole a value with nothing to cut, a URL with an `@` in its path among them", () => {
+    for (const value of ["https://video.example/@channel", "/home/u/C#/xrio.yaml", "Ready?"]) {
+      assert.strictEqual(valueCut(value), value)
+    }
+  })
+})
+
+describe("argumentsCut", () => {
+  it("cuts a value given after `=` to a short flag, and writes a `$&` in it as it is", () => {
+    const raw = "https:\t//reader:PASSWORDSECRET2207@shop.example/p$&?token=QUERYSECRET4821"
+    const text = argumentsCut(["fetch", `-f=${raw}`])(`Invalid value for flag --format: "${raw}". Expected one of`)
+    assert.include(text, "Invalid value for flag --format")
+    assert.include(text, "shop.example/p$&")
+    for (const secret of secrets) assert.notInclude(text, secret)
+  })
+
+  it("cuts a longer argument before a shorter one it holds, which cut first would leave the longer one unfound", () => {
+    // The shorter holds no `?` or `#`, so cut first it would leave the rest of the longer as it stands, whose tab
+    // after the inner scheme hides that URL's user info from the step.
+    const shorter = "https://u@archive.example"
+    const longer = `${shorter}/web/https:\t//reader:PASSWORDSECRET2207@shop.example/p`
+    const text = argumentsCut([shorter, longer])(`Refused ${longer}`)
+    assert.include(text, "https://shop.example/p")
+    assert.notInclude(text, "PASSWORDSECRET2207")
+  })
+
+  it("leaves a URL with an `@` in its path whole wherever a message names it", () => {
+    const page = "https://shop.example/@team/p"
+    assert.strictEqual(argumentsCut(["fetch", page])(`${page} was not ready in time`), `${page} was not ready in time`)
+  })
+
+  it("builds the cut for a long argument at once, one the step must read to its end", () => {
+    // Paths no parser reads as a URL: with a colon every third character, which the step reads every one of;
+    // of spaces, which a scan for white space at a value's ends would read again from each; and of authorities
+    // with no `@`, which a search for one back to the start would read again from each, or that white space ends,
+    // which a scan to an authority's last `@` past it would read again from each.
+    const started = Date.now()
+    argumentsCut([
+      "fetch",
+      "--wait-for-text",
+      "/a:".repeat(20_000),
+      `/${" ".repeat(60_000)}a`,
+      `/${"http:a/".repeat(18_000)}`,
+      `/${"http:a ".repeat(18_000)}`,
+      "/a://".repeat(25_000)
+    ])("Waiting")
+    assert.isBelow(Date.now() - started, 1_000)
+  })
+})
 
 describe("writePages", () => {
   it.effect("writes the pages' JSON a page at a time, the same text as the whole escaped at once, and a line break", () =>
@@ -131,6 +307,151 @@ const written = <A, E>(effect: Effect.Effect<A, E, Stdio.Stdio>) =>
     )
     return out
   })
+
+describe("xrio's own text", () => {
+  it.effect("writes an error's message cleaned, before its type and after it the retry hint", () =>
+    Effect.gen(function*() {
+      const late = yield* written(
+        failWith(new Timeout({ message: `${named} was not ready`, timeoutMs: 1 }), "a", false)
+      )
+      assert.strictEqual(late.stderr, `xrio: timeout: https://shop.example/p${cut} (trying again may work)\n`)
+      // The page's own URL starts the cut, so the step cuts from the first `#` after it: in the message the
+      // Fetcher writes for a wait that ends, an id selector is lost with the rest of its line, though that URL
+      // holds no query.
+      const wait = yield* written(
+        failWith(
+          new Timeout({
+            message: "https://example.com/ was not ready in time: the wait for the element #more did not end",
+            timeoutMs: 1
+          }),
+          "b",
+          false
+        )
+      )
+      assert.strictEqual(
+        wait.stderr,
+        `xrio: timeout: https://example.com/ was not ready in time: the wait for the element${cut} (trying again may work)\n`
+      )
+    }))
+
+  it.effect("writes a line with a `#` and no URL before it whole", () =>
+    Effect.gen(function*() {
+      const { stderr } = yield* written(
+        failWith(
+          new InvalidRequest({ message: "No config file at /home/u/C#/xrio.yaml, which --config names" }),
+          "c",
+          false
+        )
+      )
+      assert.strictEqual(
+        stderr,
+        "xrio: invalid_request: No config file at /home/u/C#/xrio.yaml, which --config names\n"
+      )
+    }))
+
+  it.effect("writes what a script threw cleaned, on standard error and with --json", () =>
+    Effect.gen(function*() {
+      const threw = new ActionFailed({ message: "The script threw", index: 0, scriptError: `Error: at ${named}` })
+      const plain = yield* written(failWith(threw, "d", false))
+      assert.include(plain.stderr, `Error: at https://shop.example/p${cut}`)
+      const json = yield* written(failWith(threw, "e", true))
+      assert.strictEqual(JSON.parse(json.stdout).error.details.scriptError, `Error: at https://shop.example/p${cut}`)
+      for (const secret of secrets) assert.notInclude(plain.stderr + json.stdout, secret)
+    }))
+
+  it.effect("writes a refused page the caller asked for whole with --json, and the error's message cleaned", () =>
+    Effect.gen(function*() {
+      const page = Schema.decodeUnknownSync(FetchData)({
+        url: "https://shop.example/search?q=shoes",
+        links: ["https://shop.example/search?q=boots#results"],
+        html: "<a href='/p?id=1' style='color:#fff'>p</a>"
+      })
+      const blocked = new Blocked({
+        message: `Blocked at ${named}`,
+        verdict: "challenge",
+        status: 403,
+        attempts: 1,
+        page
+      })
+      const { stdout } = yield* written(failWith(blocked, "f", true))
+      const body = JSON.parse(stdout)
+      assert.strictEqual(body.error.message, `Blocked at https://shop.example/p${cut}`)
+      assert.deepStrictEqual(body.error.details.page.links, ["https://shop.example/search?q=boots#results"])
+      assert.strictEqual(body.error.details.page.html, "<a href='/p?id=1' style='color:#fff'>p</a>")
+      for (const secret of secrets) assert.notInclude(stdout, secret)
+    }))
+
+  it.effect("writes a warning that names a resolved path holding a URL without its user info", () =>
+    Effect.gen(function*() {
+      // The system resolves `https://reader:…@shop.example/p` in a path as `https:/reader:…@shop.example/p`, and an
+      // `sftp://` one as `sftp:/`.
+      for (const scheme of ["https", "sftp"]) {
+        const { stderr } = yield* written(
+          warn(`The build at /tmp/${scheme}:/reader:PASSWORDSECRET2207@shop.example/p/chrome is broken`)
+        )
+        assert.include(stderr, "shop.example/p/chrome", scheme)
+        for (const secret of ["reader", "PASSWORDSECRET2207"]) assert.notInclude(stderr, secret, scheme)
+      }
+    }))
+
+  it.effect("writes a warning without a URL's query or user info", () =>
+    Effect.gen(function*() {
+      const { stderr } = yield* written(warn(`No Screenshot written for ${named}`))
+      assert.strictEqual(stderr, `xrio: No Screenshot written for https://shop.example/p${cut}\n`)
+    }))
+
+  it.effect("cuts an argument the command line gave in a raw form, a tab after its scheme, where a message quotes it", () =>
+    Effect.gen(function*() {
+      const raw = "https:\t//reader:PASSWORDSECRET2207@shop.example/p?token=QUERYSECRET4821"
+      const { stderr } = yield* written(
+        failToStart(`No location database at ${raw}`, "g", false, 3).pipe(
+          Effect.provideService(ArgumentsCut, argumentsCut(["fetch", "--location-database", raw]))
+        )
+      )
+      assert.include(stderr, "No location database at")
+      for (const secret of secrets) assert.notInclude(stderr, secret)
+    }))
+
+  it.effect("writes the browser's lines after a start's refusal cleaned, on standard error and with --json", () =>
+    Effect.gen(function*() {
+      const lines = ["DevTools listening", `Opening ${named}`]
+      const plain = yield* written(failToStart("Could not start the browser", "i", false, 3, lines))
+      assert.include(plain.stderr, `Opening https://shop.example/p${cut}`)
+      const json = yield* written(failToStart("Could not start the browser", "j", true, 3, lines))
+      assert.include(JSON.parse(json.stdout).error.message, `Opening https://shop.example/p${cut}`)
+      for (const secret of secrets) assert.notInclude(plain.stderr + json.stdout, secret)
+    }))
+
+  it.effect("cuts a query a line break in a value holds apart from its URL, as the message is shown on one line", () =>
+    Effect.gen(function*() {
+      const host = "https://shop.example/p\n?token=QUERYSECRET4821#FRAGMENTSECRET6630"
+      const { stderr } = yield* written(failToStart(`--host ${host} is not an IP address`, "h", false, 2))
+      assert.include(stderr, "--host https://shop.example/p")
+      for (const secret of ["QUERYSECRET4821", "FRAGMENTSECRET6630"]) assert.notInclude(stderr, secret)
+    }))
+
+  it.effect("says it cannot write without a URL's secrets that the platform's failure holds", () =>
+    Effect.gen(function*() {
+      const failure = PlatformError.systemError({
+        _tag: "Unknown",
+        module: "Stdio",
+        method: "stdout",
+        description: `EPIPE at ${named}`
+      })
+      const standardError: Array<string> = []
+      const keep = () =>
+        Sink.forEach((chunk: string | Uint8Array) =>
+          Effect.sync(() => standardError.push(typeof chunk === "string" ? chunk : new TextDecoder().decode(chunk)))
+        )
+      yield* Effect.exit(
+        writeOutput("a line").pipe(Effect.provide(Stdio.layerTest({ stdout: () => Sink.fail(failure), stderr: keep })))
+      )
+      assert.strictEqual(
+        standardError.join(""),
+        `xrio: cannot write to stdout: Unknown: Stdio.stdout: EPIPE at https://shop.example/p${cut}\n`
+      )
+    }))
+})
 
 describe("an error xrio writes", () => {
   it.effect("keeps a refused request's field on a line of its own, and puts any other message on one line", () =>

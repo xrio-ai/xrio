@@ -507,7 +507,12 @@ describe.skipIf(executablePath === undefined || locationDatabase === undefined)(
         ...settings(origin)
       ])
       assert.strictEqual(ran.code, exitCodes.action_failed, ran.stderr)
-      assert.include(ran.stderr, "action_failed: actions[0], a click on #absent: No element matches #absent")
+      // A `word:` before a `#` reads as a URL's scheme and its fragment, so the line is cut from the second `#absent`
+      // on, with the mark: the selector is still named once.
+      assert.include(
+        ran.stderr,
+        "action_failed: actions[0], a click on #absent: No element matches [cut: what may hold a URL's secrets left out]"
+      )
     }))
 
   it.effect("exits with the code of a timeout when the page does not answer in time, and says so", () =>

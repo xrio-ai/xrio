@@ -745,6 +745,53 @@ describe.skipIf(process.platform === "win32")("xrio browser update", () => {
       assert.deepStrictEqual(asked, ["/releases.json"])
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
+  it.effect("names a config file whose path holds a URL without its secrets, in what it says it installed", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const { browser, update } = yield* setUp
+      const archive = yield* archiveOf(library)
+      const first = yield* releases([{ version: library, archive }])
+      assert.strictEqual((yield* update(first.list, "--browser", browser)).code, 0)
+      // The browser named by a config file in a folder whose name holds a URL with its user info and query.
+      const folder = `${yield* fileSystem
+        .makeTempDirectoryScoped()}/https://reader:PASSWORDSECRET2207@shop.example/p?token=QUERYSECRET4821`
+      yield* fileSystem.makeDirectory(folder, { recursive: true })
+      yield* fileSystem.writeFileString(`${folder}/xrio.yaml`, `browser: ${JSON.stringify(browser)}\n`)
+      const { list } = yield* releases([{ version: library, archive }])
+      const ran = yield* update(list, "--config", `${folder}/xrio.yaml`)
+      assert.strictEqual(ran.code, 0, ran.stderr)
+      assert.include(ran.stdout, `Xrio Browser ${library} is installed already`)
+      assert.include(ran.stdout, "https://shop.example/p")
+      for (const secret of ["reader", "PASSWORDSECRET2207", "QUERYSECRET4821"]) assert.notInclude(ran.stdout, secret)
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("names a browser directory whose path holds a URL without its user info, in what it says it installed", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const { browser } = yield* setUp
+      const archive = yield* archiveOf(library)
+      const scratch = yield* fileSystem.makeTempDirectoryScoped()
+      // The system resolves the folder as `https:/reader:…@shop.example/p`, one slash after the scheme, and an
+      // `sftp://` one as `sftp:/`.
+      for (const scheme of ["https", "sftp"]) {
+        const directory = `${scratch}/${scheme}://reader:PASSWORDSECRET2207@shop.example/p`
+        // Once to install the build over the older browser named, once to find it installed already.
+        for (const expected of ["Installed Xrio Browser", "is installed already"]) {
+          const { list } = yield* releases([{ version: library, archive }])
+          const ran = yield* xrio(
+            ["browser", "update", "--release-list", list, "--browser-directory", directory, "--browser", browser],
+            { env: { XRIO_BROWSER_PATH: undefined } }
+          )
+          assert.strictEqual(ran.code, 0, ran.stderr)
+          assert.include(ran.stdout, expected, scheme)
+          assert.include(ran.stdout, "shop.example/p", scheme)
+          for (const secret of ["reader", "PASSWORDSECRET2207"]) {
+            assert.notInclude(ran.stdout + ran.stderr, secret, scheme)
+          }
+        }
+      }
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
   it.effect("refuses a build that says its version and does not start as the Engine starts it, and keeps none of it", () =>
     Effect.gen(function*() {
       const archive = yield* archiveOf(library, { script: versionScript(library) })

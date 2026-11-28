@@ -1,12 +1,20 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { Console, Effect, Logger, Option, References, Schema, Stdio } from "effect"
-import { type CliError, Command } from "effect/cli"
+import { Cause, Console, Context, Effect, Logger, Option, References, Schema, Stdio, Terminal } from "effect"
+import { CliError, CliOutput, Command } from "effect/cli"
 import { createRequire } from "node:module"
+import { format } from "node:util"
 import { browserCommand } from "./BrowserCommand.ts"
 import { configCommand } from "./ConfigCommand.ts"
-import { Exit, usageError } from "./ExitCode.ts"
+import { Exit, exitCodes, usageError } from "./ExitCode.ts"
 import { fetchCommand } from "./FetchCommand.ts"
-import { jsonLogger, withFormatCharactersEscaped } from "./Output.ts"
+import {
+  ArgumentsCut,
+  argumentsCut,
+  cleanedJsonLine,
+  jsonLogger,
+  valueCut,
+  withFormatCharactersEscaped
+} from "./Output.ts"
 import { serveCommand } from "./ServeCommand.ts"
 
 // The package's own version, which releases set.
@@ -21,17 +29,65 @@ const xrio = Command.make("xrio").pipe(
   Command.withSubcommands([fetchCommand, serveCommand, configCommand, browserCommand])
 )
 
-// Flags whose answer is the output asked for, which goes to standard output.
-const asksForOutput = (args: ReadonlyArray<string>) =>
-  args.some((arg) =>
-    ["--help", "-h", "--version", "-v", "--completions"].includes(arg) || arg.startsWith("--completions=")
-  )
+/**
+ * Whether standard output is a terminal, where the wizard's prompts draw
+ * what a person types; the process's own by default.
+ */
+export const StdoutIsTerminal = Context.Reference<boolean>("xrio/xrio/StdoutIsTerminal", {
+  // A stream that is no terminal has no `isTTY` at all, though its type says it is a boolean.
+  defaultValue: () => "isTTY" in process.stdout && process.stdout.isTTY
+})
 
-/** `write` with each text it is given written by `escape` first. */
-const escapingWith =
-  (escape: (text: string) => string) =>
-  (write: (...items: ReadonlyArray<unknown>) => void) =>
-  (...items: ReadonlyArray<unknown>) => write(...items.map((item) => typeof item === "string" ? escape(item) : item))
+/** Effect's own flags that act in place of a command, in the order it looks for them, by the names it reads. */
+const actions = [
+  { action: "help", names: ["help", "no-help", "h"] },
+  { action: "version", names: ["version", "no-version", "v"] },
+  { action: "wizard", names: ["wizard", "no-wizard"] },
+  { action: "completions", names: ["completions"] }
+] as const
+
+/**
+ * The names of the flags `args` gives, as Effect's lexer reads them: none
+ * after `--`, which ends the flags; `--name` or `--name=value` as `name`;
+ * and each letter of a short cluster such as `-hv`, to its `=`.
+ */
+const flagNames = (args: ReadonlyArray<string>) => {
+  const end = args.indexOf("--")
+  return (end === -1 ? args : args.slice(0, end)).flatMap((arg) => {
+    if (arg.startsWith("--")) return [arg.slice(2).split("=")[0] ?? ""]
+    if (arg.startsWith("-") && arg.length > 1) return Array.from(arg.slice(1).split("=")[0] ?? "")
+    return []
+  })
+}
+
+/**
+ * Whether the command line asks for an output that goes to standard output:
+ * help, the version, or a completion script. Effect runs the first of its
+ * own flags given, whatever its value, so that `--no-wizard` starts the
+ * wizard too, in the order help, version, wizard, completions: with the
+ * wizard given, `--completions` writes no script, and the wizard's command
+ * blocks go where they go without such a flag, to standard error, cleaned.
+ * Effect 4.1.4's parser reads no flag's name as another flag's value, so
+ * this reading and Effect's agree; should a later parser read one so, what
+ * is typed at the wizard's prompts still goes to standard error, whatever
+ * this says ({@link running}).
+ */
+const asksForOutput = (args: ReadonlyArray<string>) => {
+  const given = new Set(flagNames(args))
+  const first = actions.find(({ names }) => names.some((name) => given.has(name)))
+  return first !== undefined && first.action !== "wizard"
+}
+
+/**
+ * `write` given, for what it is given, the text the console would write,
+ * formatted as it formats it (`util.format`), an error or a format string
+ * with its arguments included, and then written by `rewrite`, which escapes
+ * it, and on standard error cuts and cleans it first: so that a cut reads
+ * the whole text the console writes, not each of its parts.
+ */
+const writingWith =
+  (rewrite: (text: string) => string) => (write: (text: string) => void) => (...items: ReadonlyArray<unknown>) =>
+    write(rewrite(format(...items)))
 
 /**
  * Runs the command line, so that standard output carries only what was asked
@@ -41,40 +97,163 @@ const escapingWith =
  * error too, unless the command line asks for help, the version or shell
  * completions. A command line that cannot be read exits with the code of an
  * invalid request. What the console writes, such as the parser's help and
- * its errors, which quote an argument as given, has Unicode's format
- * characters escaped, and nothing else, so that the parser's colours and
- * line breaks stay and a shell completion script keeps its backslashes
- * (`withFormatCharactersEscaped`). The parser renders an argument before
- * `xrio` sees it, so a character and the text of its escape can show alike
- * there. The log's lines are written as JSON that reads back the same
+ * its errors, has Unicode's format characters escaped, so that the parser's
+ * colors and line breaks stay and a shell completion script keeps its
+ * backslashes (`withFormatCharactersEscaped`). The parser renders an argument
+ * before `xrio` sees it, so a character and the text of its escape can show
+ * alike there. The log's lines are written as JSON that reads back the same
  * (`jsonLogger`).
+ *
+ * What is written to standard error, and the log, is cut of a URL's query,
+ * fragment and user info, within the limits of the telemetry's step and of
+ * the cut of a caller's value (`valueCut`):
+ * - each value a refusal of the parser's quotes is cut before the parser
+ *   formats it ({@link presenterCutting});
+ * - each log line and each text the console writes there has the command
+ *   line's arguments cut from it (`argumentsCut`, which `ArgumentsCut` gives
+ *   every other text `xrio` writes of its own), and is then cleaned, a log
+ *   line string by string so that it stays JSON (`cleanedJsonLine`).
+ *
+ * What goes to standard output, help, the version and completions, is
+ * written whole, its format characters escaped as before, so that a
+ * completion script is written as it is: none of them quotes an argument,
+ * and a cut of the arguments there could rewrite a script's text that an
+ * operand matches. The wizard's command blocks go to standard error,
+ * cleaned, with `--completions` given too ({@link asksForOutput}); the
+ * arguments' cut finds an argument there quoted for a shell too. Once
+ * anything reads the terminal, which only the wizard's prompts do, the
+ * console's `log` and `info` go to standard error, cleaned, whatever the
+ * command line asked, so that what is typed there never reaches standard
+ * output. What a person types at a prompt is drawn as typed, on that
+ * person's own terminal, and the prompts draw nothing when standard output
+ * is not a terminal ({@link StdoutIsTerminal}).
+ *
+ * A failure of no command's own, such as a defect, is logged, cleaned, and
+ * exits with the code of an internal failure.
  */
-const running = <A, R>(args: ReadonlyArray<string>, program: Effect.Effect<A, Exit | CliError.CliError, R>) =>
+export const running = <A, R>(args: ReadonlyArray<string>, program: Effect.Effect<A, Exit | CliError.CliError, R>) =>
   Effect.gen(function*() {
     const console = yield* Console.Console
-    const escaping = escapingWith(withFormatCharactersEscaped)
-    // The same console, with the format characters of what it writes escaped; and, unless the command line asks for
-    // output, writing what it would log to standard error.
+    // Built once for the command line: each text cleaned, a log line string by string.
+    const cut = argumentsCut(args)
+    const cleaned = (text: string) => cleanedJsonLine(text, cut)
+    // A text escaped, as standard output was before; or cleaned, the command line's arguments first, and escaped.
+    const escaping = writingWith(withFormatCharactersEscaped)
+    const cleaning = writingWith((text) => withFormatCharactersEscaped(cleaned(text)))
     const asked = asksForOutput(args)
-    const escapedConsole = new Proxy(console, {
+    // Set once anything reads the terminal: the wizard's prompts, whose answers its command blocks then quote.
+    let prompted = false
+    const terminal = yield* Effect.serviceOption(Terminal.Terminal)
+    // The prompts draw on standard output, what is typed among it: only where that is a terminal, and on no
+    // file or pipe it is sent to, which a partly typed URL could reach before its secrets can be read as such.
+    const onTerminal = yield* StdoutIsTerminal
+    const prompting = Option.map(terminal, (inner) =>
+      Terminal.make({
+        ...inner,
+        display: (text) => onTerminal ? inner.display(text) : Effect.void,
+        readInput: Effect.suspend(() => {
+          prompted = true
+          return inner.readInput
+        }),
+        readLine: Effect.suspend(() => {
+          prompted = true
+          return inner.readLine
+        })
+      }))
+    // Where the console's `log` and `info` write: standard output, escaped and otherwise whole, when the command
+    // line asks for output and nothing has read the terminal yet; and otherwise standard error, cleaned.
+    const logWriter = (target: Console.Console) =>
+      asked && !prompted ? escaping(target.log.bind(target)) : cleaning(target.error.bind(target))
+    // The same console, with the format characters of what it writes escaped, what goes to standard error cleaned,
+    // and its `log` and `info` where `logWriter` sends them.
+    const cleaningConsole = new Proxy(console, {
       get: (target, key, receiver) =>
         key === "log" || key === "info"
-          ? escaping(asked ? target.log.bind(target) : target.error.bind(target))
+          ? logWriter(target)
           : key === "error" || key === "warn"
-          ? escaping(target[key].bind(target))
+          ? cleaning(target[key].bind(target))
           : Reflect.get(target, key, receiver)
     })
-    // The log's lines, JSON, go to the console with what JSON leaves raw escaped, so that they read back the same.
-    const logger = jsonLogger((line) => console.error(line))
+    // The log's lines, JSON, go to the console cleaned, and with what JSON leaves raw escaped, so that they read
+    // back the same.
+    const logger = jsonLogger((line) => console.error(line), cleaned)
     return yield* program.pipe(
       Effect.catchTag(
         "ShowHelp",
         (help) => help.errors.length === 0 ? Effect.void : Effect.fail(new Exit({ code: usageError }))
       ),
-      Effect.provideService(Console.Console, escapedConsole),
+      // A failure of no command's own, such as a defect, is logged here, cleaned, rather than by the runtime,
+      // which would write it as it is; and ends `xrio` as an internal failure.
+      Effect.catchCause((cause) =>
+        Cause.hasInterruptsOnly(cause) || Option.isSome(Option.filter(Cause.findErrorOption(cause), isExit))
+          ? Effect.failCause(cause)
+          : Effect.andThen(Effect.logError("xrio failed", cause), Effect.fail(new Exit({ code: exitCodes.internal })))
+      ),
+      Effect.provideService(Console.Console, cleaningConsole),
+      Option.isSome(prompting) ? Effect.provideService(Terminal.Terminal, prompting.value) : (effect) => effect,
+      Effect.provideService(ArgumentsCut, cut),
+      Effect.provideService(CliOutput.Presenter, presenterCutting(cut)),
       Effect.provide(Logger.layer([logger]))
     )
   }).pipe(Effect.provideService(References.MinimumLogLevel, "Warn"))
+
+/**
+ * Effect's own presenter, with each value an error of a command line that
+ * cannot be read quotes cut at its source ({@link valuesCut}), before the
+ * parser formats it, since it escapes some characters as it does, which a
+ * cut of the text it writes could then not match.
+ */
+const presenterCutting = (cut: (text: string) => string): CliOutput.Presenter => ({
+  present: (event) =>
+    CliOutput.defaultPresenter.present(
+      event._tag === "InvalidInvocation"
+        ? { ...event, errors: event.errors.map((error) => valuesCut(error, cut)) }
+        : event
+    )
+})
+
+/**
+ * `error`, a parser's error, built again by its own class with each value
+ * it quotes from the command line cut (`valueCut`): a refused value, an
+ * unknown flag or subcommand, an argument it did not expect; a refused
+ * value's hint, which can quote the argument whole, with `cut`, the command
+ * line's arguments' cut; and a validation's message cleaned as a text, after
+ * `cut`. An error that quotes no value, such as a missing flag, is left as
+ * it is.
+ */
+const valuesCut = (error: CliError.NonShowHelpErrors, cut: (text: string) => string): CliError.NonShowHelpErrors => {
+  switch (error._tag) {
+    case "InvalidValue":
+      return new CliError.InvalidValue({
+        option: error.option,
+        value: valueCut(error.value),
+        // Effect's hint can quote the argument whole, as for a value given to a negated flag, `--no-json=…`.
+        expected: cut(error.expected),
+        kind: error.kind
+      })
+    case "UnrecognizedOption":
+      return new CliError.UnrecognizedOption({
+        option: valueCut(error.option),
+        command: error.command,
+        suggestions: error.suggestions
+      })
+    case "UnexpectedArgument":
+      return new CliError.UnexpectedArgument({ arguments: error.arguments.map((argument) => valueCut(argument)) })
+    case "UnknownSubcommand":
+      return new CliError.UnknownSubcommand({
+        subcommand: valueCut(error.subcommand),
+        parent: error.parent,
+        suggestions: error.suggestions
+      })
+    case "ValidationError":
+      return new CliError.ValidationError({ message: cleanedJsonLine(error.message, cut) })
+    default:
+      return error
+  }
+}
+
+/** Whether `error` is the `Exit` a command ends with. */
+const isExit = (error: unknown): error is Exit => error instanceof Exit
 
 /** Runs `xrio` with the command line it was started with. */
 export const run = Effect.flatMap(Stdio.Stdio, (stdio) => stdio.args).pipe(

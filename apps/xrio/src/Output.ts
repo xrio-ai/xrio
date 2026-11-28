@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import {
+  type ErrorBody,
   errorInfo,
   type FetchData,
   FetchResponse,
@@ -7,11 +8,327 @@ import {
   type Format,
   Internal,
   toErrorBody,
+  urlSecretsLeftOut,
   type XrioError
 } from "@xrio/contract"
 import { CallerText } from "@xrio/driver"
-import { Effect, FileSystem, Logger, Schema, Stdio, Stream } from "effect"
+import { TelemetryExport } from "@xrio/engine"
+import { Context, Effect, FileSystem, Logger, Schema, Stdio, Stream } from "effect"
 import { Exit, exitCodes } from "./ExitCode.ts"
+
+/** The schemes a URL parser reads with an authority whatever slashes follow their colon, even none. */
+const specialSchemes = new Set(["ftp", "http", "https", "ws", "wss"])
+
+/** Whether `character` can stand in a URL's scheme, after its first letter. */
+const isSchemeCharacter = (character: string) => /^[a-z\d+.-]$/iu.test(character)
+
+/**
+ * `text` with each URL's authority read as a URL parser reads it, and beyond
+ * it one `/` after any other scheme taken as an authority's start when user
+ * info follows, with its user name and password left out, and whether any
+ * were. A URL starts at a scheme, from its first letter. After a scheme the
+ * parser reads with an authority whatever follows its colon
+ * (`specialSchemes`), any run of `/` and `\`, or none, is the authority's
+ * start, written `//`, so that `https:///user:pw@…`, `https:\\user@…` and
+ * `https:user@…` are read as the parser reads them; after any other scheme,
+ * `//` is, and so is one `/` when what follows it holds user info, as a path
+ * the system resolved writes `sftp://user:pw@host` as `sftp:/user:pw@host`.
+ * The authority ends at the first `/`, `?` or `#`, or `\` after a special
+ * scheme, and its user info is all before its last `@`; it also ends at
+ * white space, as the telemetry's step ends one at a space, so that a URL
+ * after a host and a space starts there, and a raw space in a password is
+ * beyond it. Each authority is read once, its last `@` found as it is read,
+ * and passed over, so that a user name such as `ftp:` in it is not read as
+ * another scheme, and each character is read a bounded number of times, so
+ * that the work grows with the text's length.
+ */
+const withAuthoritiesAsParsed = (text: string): { readonly text: string; readonly cut: boolean } => {
+  let written = ""
+  let read = 0
+  let floor = 0
+  let cut = false
+  for (let colon = text.indexOf(":"); colon !== -1; colon = text.indexOf(":", Math.max(colon + 1, floor))) {
+    let start = colon
+    while (start > floor && isSchemeCharacter(text.charAt(start - 1))) start -= 1
+    while (start < colon && !/^[a-z]$/iu.test(text.charAt(start))) start += 1
+    floor = colon + 1
+    if (start === colon) continue
+    const special = specialSchemes.has(text.slice(start, colon).toLowerCase())
+    const isSlash = (character: string) => character === "/" || (special && character === "\\")
+    let slashesEnd = colon + 1
+    // After any other scheme, one `/` starts an authority only when that authority holds user info.
+    let onlyWithUserInfo = false
+    if (special) {
+      while (slashesEnd < text.length && isSlash(text.charAt(slashesEnd))) slashesEnd += 1
+    } else if (text.startsWith("//", colon + 1)) {
+      slashesEnd = colon + 3
+    } else if (text.startsWith("/", colon + 1)) {
+      slashesEnd = colon + 2
+      onlyWithUserInfo = true
+    } else {
+      continue
+    }
+    let authorityEnd = slashesEnd
+    let lastAt = -1
+    const endsAuthority = (character: string) =>
+      "/?#".includes(character) || isSlash(character) || /\s/u.test(character)
+    while (authorityEnd < text.length && !endsAuthority(text.charAt(authorityEnd))) {
+      if (text.charAt(authorityEnd) === "@") lastAt = authorityEnd
+      authorityEnd += 1
+    }
+    if (onlyWithUserInfo && lastAt === -1) continue
+    const hostStart = lastAt === -1 ? slashesEnd : lastAt + 1
+    if (hostStart > slashesEnd) cut = true
+    written += `${text.slice(read, colon + 1)}//${text.slice(hostStart, authorityEnd)}`
+    read = authorityEnd
+    floor = authorityEnd
+  }
+  return { text: written + text.slice(read), cut }
+}
+
+/**
+ * `value`, a value a caller gave, such as a flag's, without a URL's user
+ * name, password, query and fragment, with a mark when anything was cut, and
+ * as given otherwise. A value that a URL parser reads as a URL with a host
+ * is cut by what the parser reads, so that every spelling it takes, a tab or
+ * a line break in it, a control character before it or a slash too many, as
+ * in `https:///user:pw@…`, hides nothing, and is written as
+ * `protocol//host/path`. Any other value, such as a path that holds a URL,
+ * is cleaned as a text ({@link cleanedText}), read as a parser reads a URL:
+ * without its tabs and line breaks, and with each authority's slashes and
+ * user info as the parser reads them (`withAuthoritiesAsParsed`); and a
+ * parsed URL's path is read so too. A URL with an `@` in its path, as
+ * `https://video.example/@channel`, has no user info, and is left whole.
+ * Before the parser reads it, the value goes through the telemetry's step
+ * without its tabs and line breaks, as the parser would read it; the step
+ * ends an authority where another URL's `scheme:` starts, since the parser
+ * can read two URLs as one and hide the second's user info. The parser
+ * reads a raw space in a password, which the step does not, so that a value
+ * that is itself such a URL is cut whole.
+ *
+ * Its limits, which reach only what `xrio` writes on the machine it runs on,
+ * its standard error, `xrio config show`'s and `xrio browser update`'s
+ * standard output and the error body `--json` writes to standard output, and
+ * never a collector but in a text the Engine records too, which the export's
+ * own step cleans: a spelling the URL parser does not read as one URL, or
+ * reads otherwise than a person would, is cut only as far as this reading
+ * goes, such as a tab or a line break inside a URL in free text, slashes too
+ * many or too few, a URL inside another's path, two URLs run together with
+ * no separator, a user name that is itself a scheme, a raw space in a
+ * password, and how a shell quotes a line, which the arguments' cut matches
+ * only as Effect's wizard quotes an argument.
+ *
+ * Where `xrio` refuses a value meant to be a URL, it quotes none of it.
+ */
+export const valueCut = (value: string): string => {
+  const asParsed = value.replaceAll(/[\t\n\r]/gu, "")
+  // The step first, on the value as the parser would read it: the parser can read two URLs as one, as it reads
+  // the colon of `https://one.example,https://user:pw@two.example` as an empty port's, which hides the second's
+  // user info.
+  const stepped = TelemetryExport.withoutUrlSecrets(asParsed)
+  // The parser itself drops the spaces and control characters around a URL.
+  const url = URL.parse(stepped)
+  if (url !== null && url.host !== "") {
+    // What the parser reads as its path is read as any other value, so that a URL in it, as an archive's or a
+    // proxy's address holds one, is cut too.
+    const holdsSecrets = stepped !== asParsed || url.username !== "" || url.password !== "" || url.search !== "" ||
+      url.hash !== ""
+    return cleanedAsRead(value, withAuthoritiesAsParsed(`${url.protocol}//${url.host}${url.pathname}`), holdsSecrets)
+  }
+  return cleanedAsRead(value, withAuthoritiesAsParsed(asParsed), false)
+}
+
+/**
+ * `read`, a value read as a URL parser reads it, cleaned as a text, with the
+ * mark if anything was cut, in the reading or before it (`cutBefore`); or
+ * `value` as it was given, if nothing was.
+ */
+const cleanedAsRead = (value: string, read: { readonly text: string; readonly cut: boolean }, cutBefore: boolean) => {
+  const cleaned = cleanedText(read.text)
+  if (cleaned !== read.text) return cleaned
+  return read.cut || cutBefore ? marked(read.text) : value
+}
+
+/**
+ * `value`, a setting's value that `xrio` writes, each text in it cut as
+ * {@link valueCut} cuts a caller's value, however deep in a list or a map:
+ * a URL, and a URL inside a path, are written without their query,
+ * fragment, user name and password.
+ */
+export const settingUrlsCut = (value: unknown): unknown => {
+  if (typeof value === "string") return valueCut(value)
+  if (Array.isArray(value)) return value.map(settingUrlsCut)
+  if (typeof value === "object" && value !== null && Object.getPrototypeOf(value) === Object.prototype) {
+    return Object.fromEntries(Object.entries(value).map(([key, part]) => [key, settingUrlsCut(part)]))
+  }
+  return value
+}
+
+/** `text` as it stands inside a shell's `'` quotes: each `'` in it written `'"'"'`. */
+const insideShellQuotes = (text: string) => text.replaceAll("'", `'"'"'`)
+
+/**
+ * A cut of `args`, a command line's arguments, from a text: each argument
+ * that {@link valueCut} would change, and so the value after the first `=`
+ * of one that starts with `-`, as `--wait-ms=…` or `-f=…`, is written as it
+ * cuts it, wherever the text quotes it, as given or as it stands inside a
+ * shell's `'` quotes, each `'` written `'"'"'` (`insideShellQuotes`), the
+ * longest first, so that one held in another is not cut first and the other
+ * then missed; one whose cut takes away a `?` or a `#` it holds is cut with
+ * the rest of its line, as the step cuts a line from a URL's `?` or `#`, so
+ * that it cannot take away the `?` of a longer URL it starts. The second
+ * form finds an argument that holds a `'` where Effect's wizard echoes it
+ * quoted for a shell, whole or split from a cluster such as `-xf=…`, and
+ * writes the mark's `'` as `'"'"'` too; an argument with no `'` is found
+ * inside those quotes as given, and the mark's `'` is then written as it is.
+ * It catches what the step alone cannot read in a message of `xrio`'s that
+ * quotes an argument as given, such as a path that holds a URL with a tab
+ * after its scheme. An argument the step would leave whole, such as a path
+ * in a folder named `C#` or a `--wait-for-text 'Ready?'`, is left whole.
+ */
+export const argumentsCut = (args: ReadonlyArray<string>): (text: string) => string => {
+  const given = new Set(args.flatMap((arg) => {
+    const value = arg.startsWith("-") && arg.includes("=") ? arg.slice(arg.indexOf("=") + 1) : arg
+    return [arg, value]
+  }))
+  const cuts = [...given].flatMap((form) => {
+    const cut = valueCut(form)
+    if (cut === form) return []
+    // As given, and as it stands inside a shell's quotes, where the wizard echoes it; the second only when it
+    // differs, for an argument that holds a `'`.
+    const inside = insideShellQuotes(form)
+    return inside === form ? [[form, cut] as const] : [[form, cut] as const, [inside, insideShellQuotes(cut)] as const]
+  }).toSorted(([a], [b]) => b.length - a.length)
+    // One whose cut takes away a `?` or a `#` it holds is cut with the rest of its line, as the step cuts a line
+    // from a URL's `?` or `#`: where it is only the start of a longer URL, as `https://h/p?` is of
+    // `https://h/p?,token=…`, the step could otherwise not read the query after it. Any other keeps what follows,
+    // where the step still cuts a `?` or `#` after the mark.
+    .map(([form, cut]) =>
+      [
+        new RegExp(`${escapedForPattern(form)}${queryMarks(cut) < queryMarks(form) ? "[^\\n]*" : ""}`, "gu"),
+        cut
+      ] as const
+    )
+  // The cut is inserted by a function, so that a `$&` or `$1` in it is written as it is.
+  return (text) => cuts.reduce((result, [form, cut]) => result.replaceAll(form, () => cut), text)
+}
+
+/** How many `?` and `#` `text` holds. */
+const queryMarks = (text: string) => text.match(/[?#]/gu)?.length ?? 0
+
+/** `text`, with each character a regular expression reads as other than itself escaped. */
+const escapedForPattern = (text: string) => text.replaceAll(/[\\^$.*+?()[\]{}|/]/gu, "\\$&")
+
+/**
+ * The cut of the command line's arguments that `xrio`'s own text goes
+ * through ({@link argumentsCut}), which `Cli.running` builds once for the
+ * command line it runs; none by default.
+ */
+export const ArgumentsCut = Context.Reference<(text: string) => string>("xrio/xrio/ArgumentsCut", {
+  defaultValue: () => (text) => text
+})
+
+/**
+ * `text`, `xrio`'s own, written without a URL's query, fragment or user
+ * info, as the telemetry sends every text
+ * (`TelemetryExport.withoutUrlSecrets`), after each authority in a line is
+ * read as a URL parser reads it, and as a resolved path writes it
+ * (`withAuthoritiesAsParsed`), so that a path the system resolved, which
+ * writes `https://user:pw@host` as `https:/user:pw@host`, loses its user
+ * info; each line that was cut ending with a mark: what `xrio` writes about
+ * a command, to its terminal or its log, holds no secret and no URL query
+ * string by default, and a message can quote what a caller gave. The step
+ * reads any `word:` as a scheme, so on a line where one comes before a `?`
+ * or a `#`, all from there to the line's end goes, whether or not the line
+ * names a URL.
+ */
+const cleanedText = (text: string): string =>
+  text.split("\n").map((line) => {
+    // Each authority read as a parser reads it first, so that a path the system resolved, which writes
+    // `https://user:pw@host` as `https:/user:pw@host`, loses its user info; the line as it was when nothing is cut.
+    const read = withAuthoritiesAsParsed(line)
+    const cleaned = TelemetryExport.withoutUrlSecrets(read.text)
+    return cleaned === read.text && !read.cut ? line : marked(cleaned)
+  }).join("\n")
+
+/** `text`, from which something was cut, with the mark that says so after it. */
+const marked = (text: string) => `${text.trimEnd()} ${urlSecretsLeftOut}`
+
+/**
+ * `line`, a line of JSON, such as a log line, with each string in it, each
+ * key included, cleaned as {@link cleanedText} cleans a text, after
+ * `alsoCut`, so that the JSON stays JSON: the step cuts a text to the end
+ * of its line, which in a JSON line would cut the rest of the JSON. Two keys
+ * of one object that clean to the same text keep the last one's value. A
+ * line is left as it is only when neither its strings nor the line read as a
+ * text have anything to cut, since what JSON reads can differ from the text,
+ * as a key given twice is read once, with its last value; otherwise it is
+ * written as JSON writes what it read, cleaned; a value JSON's reading
+ * drops, such as the first of a key given twice, goes with no mark. A line
+ * that is not JSON is cleaned as a text.
+ */
+export const cleanedJsonLine = (line: string, alsoCut: (text: string) => string = (text) => text): string => {
+  let changed = false
+  const clean = (text: string) => {
+    const cleaned = cleanedText(alsoCut(text))
+    if (cleaned !== text) changed = true
+    return cleaned
+  }
+  try {
+    const written = JSON.stringify(JSON.parse(line), (_key, part: unknown) => {
+      if (typeof part === "string") return clean(part)
+      if (typeof part !== "object" || part === null || Array.isArray(part)) return part
+      return Object.fromEntries(Object.entries(part).map(([key, value]) => [clean(key), value]))
+    })
+    return changed || cleanedText(alsoCut(line)) !== line ? written : line
+  } catch {
+    return clean(line)
+  }
+}
+
+/**
+ * `text`, `xrio`'s own, cleaned before it is written to standard error, to
+ * standard output as a line of its own ({@link writeOwnOutput}), or as an
+ * error body's text: the command line's arguments cut ({@link ArgumentsCut}),
+ * then `shown`, then each line read as a URL parser reads a URL's authority
+ * (`withAuthoritiesAsParsed`) and cleaned ({@link cleanedText}), with the
+ * mark when anything was cut. So a path the system resolved, which writes
+ * `https://user:pw@host` as `https:/user:pw@host`, loses its user info as
+ * the parser would read it. On standard error, `shown` escapes the text for
+ * the terminal, so that a line break a value holds, escaped, cannot hide its
+ * query from the cut; an error body's text, a line on standard output and
+ * the line that says a write failed are cleaned as they stand, with no
+ * `shown`.
+ */
+const cleanedOwnText = Effect.fnUntraced(
+  function*(text: string, shown: (written: string) => string = (written) => written) {
+    return cleanedText(shown((yield* ArgumentsCut)(text)))
+  }
+)
+
+/**
+ * `body`, an error body, with the error's own text cleaned ({@link cleanedOwnText}),
+ * its message and a script's error, and the rest as it is: a page refused
+ * and written with `--blocked-page`, and a refused target's `details.url`,
+ * are the caller's, written whole. So is an error in the envelope of a
+ * Fetch of several URLs, which is the result the caller asked for, not
+ * `xrio`'s message of its own.
+ */
+const cleanedBody = Effect.fnUntraced(function*(body: ErrorBody) {
+  const { details } = body.error
+  const scriptError = details?.["scriptError"]
+  const message = yield* cleanedOwnText(body.error.message)
+  return {
+    ...body,
+    error: {
+      ...body.error,
+      message,
+      ...(details === undefined || typeof scriptError !== "string"
+        ? {}
+        : { details: { ...details, scriptError: yield* cleanedOwnText(scriptError) } })
+    }
+  }
+})
 
 /**
  * Writes `parts`, one after another, to standard output or standard error:
@@ -29,7 +346,11 @@ const writeParts = Effect.fn("Output.writeParts")(function*(to: "stdout" | "stde
     Effect.catch((error) =>
       Effect.andThen(
         Effect.ignore(
-          Stream.run(Stream.make(`xrio: cannot write to ${to}: ${error.message}\n`), stdio.stderr({ endOnDone: false }))
+          Effect.flatMap(
+            cleanedOwnText(error.message),
+            (reason) =>
+              Stream.run(Stream.make(`xrio: cannot write to ${to}: ${reason}\n`), stdio.stderr({ endOnDone: false }))
+          )
         ),
         Effect.fail(new Exit({ code: exitCodes.internal }))
       )
@@ -133,6 +454,18 @@ export const writePages = Effect.fn("Output.writePages")(function*(response: Fet
 export const writeOutput = (text: string) => writeLine("stdout", text)
 
 /**
+ * Writes `text`, a line of `xrio`'s own about a command, such as what an
+ * update installed, to standard output, cleaned as it stands ({@link
+ * cleanedOwnText}): a path it names, such as a config file's or a browser's
+ * as the system resolved it, is written without a URL's secrets, as `xrio
+ * config show` writes it. What a command was asked for, such as a page or a
+ * script, goes through {@link writeOutput} as it is.
+ */
+export const writeOwnOutput = Effect.fn("Output.writeOwnOutput")(function*(text: string) {
+  yield* writeLine("stdout", yield* cleanedOwnText(text))
+})
+
+/**
  * `text` with each character `characters` finds written as its JavaScript
  * escape, such as `\u001b`: one past U+FFFF, such as a language tag, as its
  * two UTF-16 code units, `\udb40\udc01`, which JSON reads back as it.
@@ -185,12 +518,13 @@ export const jsonLine = (value: unknown): string =>
 export const jsonText = (json: string) => escaped(json, leftRawByJson)
 
 /**
- * A logger that writes each log line, JSON, to `write` with what JSON leaves
- * raw escaped (`jsonText`), so that it reads back as the same value and no
- * format character in it reaches the terminal.
+ * A logger that writes each log line, JSON, to `write`, cleaned by `clean`
+ * first, as `Cli.running` cleans it of a URL's secrets (`cleanedJsonLine`),
+ * and then with what JSON leaves raw escaped (`jsonText`), so that it reads
+ * back as the same value and no format character in it reaches the terminal.
  */
-export const jsonLogger = (write: (line: string) => void) =>
-  Logger.make((options) => write(jsonText(Logger.formatJson.log(options))))
+export const jsonLogger = (write: (line: string) => void, clean: (line: string) => string = (line) => line) =>
+  Logger.make((options) => write(jsonText(clean(Logger.formatJson.log(options)))))
 
 /** `text` with each character `notOnOneLine` finds escaped, for `printableLine`. */
 const onOneLine = (text: string) => escaped(text, notOnOneLine)
@@ -239,13 +573,16 @@ const printableMessage = (message: string, keepLines: boolean) =>
   keepLines ? message.split("\n").map(printableLine).join("\n") : printableLine(message)
 
 /**
- * Writes an error and ends with `code`: with `--json` as the error body every
- * interface uses, on standard output where the envelope would have been;
+ * Writes an error and ends with `code`: with `--json` as the error body
+ * every interface uses, with its message and a script's error cleaned of a
+ * URL's secrets ({@link cleanedBody}), which `xrio serve`'s body for the
+ * same error is not, on standard output where the envelope would have been;
  * otherwise on standard error, on one line (`printableMessage`), or on the
  * lines of its own of a refusal that `keepLines`, a request's, saying whether
  * trying again may work, followed, for a script that threw, whose value JSON
  * cannot hold or whose code cannot be read, by its `scriptError`, its control
- * and format characters escaped and its backslashes doubled (`printable`).
+ * and format characters escaped and its backslashes doubled (`printable`);
+ * each cleaned as {@link cleanedOwnText} cleans `xrio`'s own text.
  */
 export const failWith = Effect.fn("Output.failWith")(
   function*(
@@ -256,12 +593,14 @@ export const failWith = Effect.fn("Output.failWith")(
     keepLines: boolean = false
   ) {
     if (json) {
-      yield* writeLine("stdout", jsonText(JSON.stringify(toErrorBody(error, requestId))))
+      yield* writeLine("stdout", jsonText(JSON.stringify(yield* cleanedBody(toErrorBody(error, requestId)))))
     } else {
       const { retryable, type } = errorInfo[error._tag]
       yield* writeLine(
         "stderr",
-        `xrio: ${type}: ${printableMessage(error.message, keepLines)}${retryable ? " (trying again may work)" : ""}`
+        `xrio: ${type}: ${yield* cleanedOwnText(error.message, (text) => printableMessage(text, keepLines))}${
+          retryable ? " (trying again may work)" : ""
+        }`
       )
       // What a script threw, or why its code cannot be read, on the lines after, as `--json` gives it in
       // `details`. A page can write what a script throws, so its control characters are shown rather than sent
@@ -269,7 +608,7 @@ export const failWith = Effect.fn("Output.failWith")(
       const scriptError = error._tag === "ActionFailed" || error._tag === "InvalidRequest"
         ? error.scriptError
         : undefined
-      if (scriptError !== undefined) yield* writeLine("stderr", printable(scriptError))
+      if (scriptError !== undefined) yield* writeLine("stderr", yield* cleanedOwnText(scriptError, printable))
     }
     return yield* new Exit({ code })
   }
@@ -279,17 +618,21 @@ export const failWith = Effect.fn("Output.failWith")(
  * Writes why the Engine could not start, and ends with `code`: with `--json`
  * as an internal error's body, whose message has `output` after it;
  * otherwise as `xrio`'s on standard error, on one line
- * (`printableMessage`), and then `output`, what another program wrote, such as the
- * browser's last lines of output, each line as it wrote it but for its
- * control and format characters, escaped, and its backslashes, doubled
- * (`printable`), as a script's error is.
+ * (`printableMessage`), and then `output`, what another program wrote, such
+ * as the browser's last lines of output, each line as it wrote it but for
+ * its control and format characters, escaped, and its backslashes, doubled
+ * (`printable`), as a script's error is; each cleaned of a URL's secrets as
+ * {@link cleanedOwnText} cleans `xrio`'s own text, with the mark on each
+ * line it cut.
  */
 export const failToStart = Effect.fn("Output.failToStart")(
   function*(message: string, requestId: string, json: boolean, code: number, output: ReadonlyArray<string> = []) {
     if (json) {
       return yield* failWith(new Internal({ message: [message, ...output].join("\n") }), requestId, true, code)
     }
-    yield* writeLine("stderr", [`xrio: ${printableMessage(message, false)}`, ...output.map(printable)].join("\n"))
+    const own = yield* cleanedOwnText(message, (text) => printableMessage(text, false))
+    const theirs = yield* Effect.forEach(output, (line) => cleanedOwnText(line, printable))
+    yield* writeLine("stderr", [`xrio: ${own}`, ...theirs].join("\n"))
     return yield* new Exit({ code })
   }
 )
@@ -301,7 +644,7 @@ export const failToStart = Effect.fn("Output.failToStart")(
  * must go on regardless to let go of.
  */
 export const warn = Effect.fn("Output.warn")(function*(message: string) {
-  yield* writeLine("stderr", `xrio: ${printableMessage(message, false)}`)
+  yield* writeLine("stderr", `xrio: ${yield* cleanedOwnText(message, (text) => printableMessage(text, false))}`)
 })
 
 /**

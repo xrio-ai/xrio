@@ -5,7 +5,7 @@ import { Effect, Option, Redacted, Struct } from "effect"
 import { Command } from "effect/cli"
 import { configFlag, type FileRole, keyText, roleNames } from "./ConfigFile.ts"
 import { Exit, usageError } from "./ExitCode.ts"
-import { jsonLine, warn, writeOutput } from "./Output.ts"
+import { jsonLine, settingUrlsCut, valueCut, warn, writeOutput } from "./Output.ts"
 import {
   fileJsonSchema,
   type Read,
@@ -22,12 +22,15 @@ import {
  * which a program reads back as that value: text in quotes, a list or a map
  * as JSON, an empty one `[]` or `{}`. A secret, anything redacted, and a
  * setting with no value are words in brackets, which no JSON value is:
- * `(set, not shown)` and `(unset)`.
+ * `(set, not shown)` and `(unset)`. But a URL in a value, alone or inside a
+ * path, is written without its query, fragment, user name and password,
+ * with the mark that says so (`settingUrlsCut`), as everything `xrio` writes
+ * is: such a value reads back as the cut text, not as the value.
  */
 const shown = (value: unknown): string => {
   if (Redacted.isRedacted(value)) return "(set, not shown)"
   if (Option.isOption(value)) return Option.match(value, { onNone: () => "(unset)", onSome: shown })
-  return jsonLine(value)
+  return jsonLine(settingUrlsCut(value))
 }
 
 /** A read setting's value in words, a secret's never shown whatever its type. */
@@ -67,17 +70,18 @@ const shownWith = (read: Read<unknown>, effective: number | undefined): string =
  * A config file read, on a line of its own, with the name its settings'
  * source column gives it (`roleNames`): a named file; the user's own; and
  * the working directory's, applied over the user's own when that is read
- * too (`withOwn`), with what it may not set.
+ * too (`withOwn`), with what it may not set. Its path is written as a
+ * caller's value is (`valueCut`), so that a URL in it is cut.
  */
 const fileLine = ({ path, role }: { readonly path: string; readonly role: FileRole }, withOwn: boolean): string => {
   switch (role) {
     case "named":
-      return `Config file: ${jsonLine(path)}`
+      return `Config file: ${jsonLine(valueCut(path))}`
     case "user":
-      return `User's own file (${roleNames.user}): ${jsonLine(path)}`
+      return `User's own file (${roleNames.user}): ${jsonLine(valueCut(path))}`
     case "folder":
       return `Working directory's file (${roleNames.folder})${withOwn ? ", applied over the user's own" : ""}: `
-        + `${jsonLine(path)}: ${untrustedFileLimits}`
+        + `${jsonLine(valueCut(path))}: ${untrustedFileLimits}`
     default:
       return role satisfies never
   }
@@ -87,10 +91,12 @@ const fileLine = ({ path, role }: { readonly path: string; readonly role: FileRo
  * `xrio config show`: the settings in effect for the flags given, the
  * environment and the config file, each with its key in `xrio.yaml`, where
  * it came from, and its value as JSON (`shown`), which reads back as the
- * value; a secret's only as set or unset. What the Engine makes of a setting
- * is shown in a column beside it where it differs (`inEffect`). Each config
- * file read is named on a line of its own first, its path JSON too
- * (`fileLine`). A setting that cannot be used ends it with code
+ * value; a secret's only as set or unset, and a URL in a value, alone or
+ * inside a path, without its query, fragment, user name and password, which
+ * reads back as the cut text. What the Engine makes of a setting is shown
+ * in a column beside it where it differs (`inEffect`). Each config file read
+ * is named on a line of its own first, its path JSON too, a URL in it cut the
+ * same way (`fileLine`). A setting that cannot be used ends it with code
  * 2, as for `xrio fetch`.
  */
 const show = Command.make("show", { config: configFlag, settings: settingsFlags }, (input) =>
