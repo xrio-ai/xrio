@@ -108,6 +108,27 @@ const pathOf = (url: string) => url.split(/[?#]/, 1)[0] ?? ""
  * reads, is a path, in origin form, rather than a URL or `*`. A request that
  * does not come from Node's server, as in a test's handler of the Web's
  * requests, has only its path.
+ *
+ * A deliberate departure from RFC 9112 (section 3.2.2), which asks a server
+ * to accept a target in absolute form: the Engine takes a path alone, and
+ * the last hop to it must send one. A request the routes take with any other
+ * target is answered `invalid_request` when it gives the key, saying that
+ * the Engine takes a path alone, and `unauthorized` when it does not, as
+ * every request without the key; a `CONNECT`, whose target is an authority,
+ * is answered apart from the routes (`answerConnect`). Most clients send absolute form only to a proxy, which the
+ * Engine is not, and a proxy, forward or reverse, sends the server it
+ * forwards to a path, so a client behind one reaches the Engine as any other
+ * does; an intermediary that passes the request line on unchanged would not.
+ *
+ * Why: Effect's Node server reads a target in absolute form as a URL, before
+ * the Engine sees it, which takes its `.` and `..` segments out, and their
+ * percent-encoded forms, `%2e` and `%2e%2e`, so that `request.url` can name
+ * a path other than the one written; it also puts the target's host and port
+ * in place of the `Host` header, as RFC 9112 has an origin server take the
+ * target's host. Only Node's request keeps the target
+ * as written, which this reads. To accept the form, the Engine would route
+ * on a path it did not receive, or parse the target itself, for no client
+ * that needs either.
  */
 const inOriginForm = (source: unknown) => !(source instanceof IncomingMessage) || (source.url ?? "").startsWith("/")
 
@@ -307,8 +328,7 @@ const authenticate = (key: Redacted.Redacted) => {
       Effect.gen(function*() {
         const request = yield* HttpServerRequest.HttpServerRequest
         if (givesKey(request.headers["authorization"])) {
-          // A target in absolute form, as a proxy takes, would be read as a URL first, its `.` and `..`
-          // segments taken out, and so name a path other than the one written: the Engine takes a path alone.
+          // The Engine takes a path alone: `inOriginForm` says why.
           if (!inOriginForm(request.source)) {
             return yield* answerWith(
               new InvalidRequest({ message: "The Engine takes a request's target as a path alone, as /v1/health" })
@@ -374,8 +394,7 @@ const answerRouteNotFound = <E, R>(
  * paths the Engine does not serve. Percent-encoding is undone first, as URLs
  * define it, so `/v1/%68ealth` is `/v1/health`. The router would end a path
  * at a `;`, so a path that holds one never reaches it, and a target in
- * absolute form, which would be read as a URL with its `.` and `..` segments
- * taken out, is refused before it does (`authenticate`).
+ * absolute form is refused before it does (`authenticate`, `inOriginForm`).
  */
 const routerConfig = { caseSensitive: true, ignoreDuplicateSlashes: false, ignoreTrailingSlash: false }
 

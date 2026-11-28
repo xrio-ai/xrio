@@ -10,11 +10,29 @@ import { idleEngine } from "./IdleEngine.ts"
 import { answerTo } from "./RawHttp.ts"
 import { key, listenerPort, listening, requestOf, withHandler } from "./RestClient.ts"
 
-/** A path parameter's value as a caller might paste a URL into it, a password and a token in it, percent-encoded. */
-const secretValue = "https%3A%2F%2Freader%3APASSWORDSECRET5521%40shop.example%2Fp%3Ftoken%3DQUERYSECRET7310"
+/** A user name, a password and a token, as a caller might write each into a URL, which nothing exported may hold. */
+const userName = "USERNAMESECRET4417"
+const password = "PASSWORDSECRET5521"
+const token = "QUERYSECRET7310"
 
-/** What the secret value holds that nothing exported may. */
-const secrets = ["PASSWORDSECRET5521", "QUERYSECRET7310"]
+/** A path parameter's value as a caller might paste a URL into it, a user name, a password and a token in it, percent-encoded. */
+const secretValue = encodeURIComponent(`https://${userName}:${password}@shop.example/p?token=${token}`)
+
+/** What the secret value, and every target these tests send that holds a secret, holds that nothing exported may. */
+const secrets = [userName, password, token]
+
+/**
+ * Every line logged, as JSON, kept in `lines`, by the loggers `layer` gives:
+ * the test's alone, or beside those already given, as the telemetry's, when
+ * it is provided over them with `besideOthers`.
+ */
+const keptLines = (options: { readonly besideOthers?: boolean } = {}) => {
+  const lines: Array<string> = []
+  const layer = Logger.layer([Logger.map(Logger.formatJson, (line) => void lines.push(line))], {
+    mergeWithExisting: options.besideOthers ?? false
+  })
+  return { lines, layer }
+}
 
 /**
  * Each operation of the REST API that takes a path parameter, as its OpenAPI
@@ -110,7 +128,7 @@ const collected = Effect.gen(function*() {
  * `withParameters`, answered with the status in `answered`, a server span
  * of its method and route, its template as `url.path`, `origin` and its
  * template as `url.full`, and that status; and a log line under that span with its
- * method, route and status. Nothing exported holds either secret.
+ * method, route and status. Nothing exported holds any of the secrets.
  */
 const assertEachRequest = (
   received: ReadonlyArray<{ readonly path: string; readonly body: string }>,
@@ -349,8 +367,7 @@ describe("The Engine's server span", () => {
 
   it.effect("writes each answer's log line with its route and no URL, with no collector", () =>
     Effect.gen(function*() {
-      const lines: Array<string> = []
-      const logged = Logger.layer([Logger.map(Logger.formatJson, (line) => void lines.push(line))])
+      const { lines, layer: logged } = keptLines()
       const answered = yield* withHandler(async (handler) => {
         const statuses: Array<number> = []
         for (const { method, sent } of withParameters) {
@@ -372,6 +389,63 @@ describe("The Engine's server span", () => {
       assert.notInclude(everything, "http.url")
       for (const secret of secrets) assert.notInclude(everything, secret)
     }).pipe(Effect.provide(idleEngine)))
+
+  it.effect("writes nothing of a refused target's user info or query, to its log or its collector", () =>
+    Effect.gen(function*() {
+      const { collector, telemetry } = yield* collected
+      // The test's own logger beside the telemetry's, which exports each line to the collector.
+      const { lines, layer: logged } = keptLines({ besideOthers: true })
+      const userInfo = `${userName}:${password}@`
+      const answered = yield* Effect.gen(function*() {
+        const port = yield* listenerPort
+        const targets = [
+          // In absolute form, which the Engine refuses with the key.
+          `http://${userInfo}127.0.0.1:${port}/v1/health?token=${token}`,
+          // A path whose start reads as a URL's authority would, which the Engine serves nothing at.
+          `//${userInfo}example.test/v1/health?token=${token}`
+        ]
+        const statusLines: Array<string> = []
+        for (const target of targets) {
+          for (const authorization of [`Authorization: Bearer ${key}\r\n`, ""]) {
+            const answer = yield* answerTo(
+              "127.0.0.1",
+              port,
+              `GET ${target} HTTP/1.1\r\nHost: 127.0.0.1\r\n${authorization}\r\n`
+            )
+            statusLines.push(answer.statusLine)
+          }
+        }
+        return statusLines
+      }).pipe(
+        Effect.provide(
+          Layer.provideMerge(listening, Layer.merge(idleEngine, Layer.provideMerge(logged, telemetry)))
+        ),
+        Effect.scoped
+      )
+      assert.deepStrictEqual(answered, [
+        "HTTP/1.1 400 Bad Request",
+        "HTTP/1.1 401 Unauthorized",
+        "HTTP/1.1 404 Not Found",
+        "HTTP/1.1 401 Unauthorized"
+      ])
+      const statuses = ["400", "401", "401", "404"]
+      const { logs, spans, text } = exported(collector.received)
+
+      // Each answer has its span and its log line, kept and exported, with its method and its status.
+      assert.sameMembers(spans.map((span) => valueOf(span.attributes, "http.response.status_code")), statuses)
+      assert.isTrue(spans.every((span) => valueOf(span.attributes, "http.request.method") === "GET"))
+      const sent = logs.filter((log) => log.body.stringValue === "Sent HTTP response")
+      assert.sameMembers(sent.map((log) => valueOf(log.attributes, "http.status")), statuses)
+      assert.isTrue(sent.every((log) => valueOf(log.attributes, "http.method") === "GET"))
+      const kept = lines.filter((line) => line.includes("Sent HTTP response"))
+      assert.sameMembers(kept.map((line) => /"http\.status":(\d+)/.exec(line)?.[1]), statuses)
+      assert.isTrue(kept.every((line) => line.includes(`"http.method":"GET"`)))
+
+      // A route a line names is a route's pattern, never the path the target wrote.
+      const everything = `${lines.join("\n")}\n${text}`
+      for (const secret of secrets) assert.notInclude(everything, secret)
+      assert.notInclude(everything, "example.test")
+    }).pipe(Effect.scoped, isolated))
 
   it.effect("records no origin for a request that names none, as an HTTP/1.0 one may, rather than make one up", () =>
     Effect.gen(function*() {
