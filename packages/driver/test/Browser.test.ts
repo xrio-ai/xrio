@@ -411,6 +411,32 @@ layer(NodeServices.layer, { excludeTestServices: true })("launch", (it) => {
       })
   )
 
+  it.effect("starts the browser with none of the Engine's secrets in its environment, its key and its proxy's among them", () =>
+    Effect.gen(function*() {
+      // As the browser itself, and the crash handler it starts with its own environment, would read it.
+      const executablePath = yield* browserScript("env >&2\nexit 1")
+      const secrets = { XRIO_API_KEY: "SERVERKEYSECRET5531", XRIO_PROXY: "http://user:PROXYSECRET7719@proxy.test:8080" }
+      // In the launching process's own environment, as the Engine's would hold them, so that a launch that let the
+      // browser inherit it would be seen.
+      const before = Object.fromEntries(Object.keys(secrets).map((name) => [name, process.env[name]]))
+      Object.assign(process.env, secrets)
+      const error = yield* Effect.flip(
+        Browser.launch({ ...options, executablePath, environment: Browser.environmentFrom(process.env) })
+      ).pipe(
+        Effect.ensuring(Effect.sync(() => {
+          for (const [name, value] of Object.entries(before)) {
+            if (value === undefined) delete process.env[name]
+            else process.env[name] = value
+          }
+        }))
+      )
+      assert.include(error.stderr, "PATH=")
+      for (const [name, value] of Object.entries(secrets)) {
+        assert.notInclude(error.stderr, name)
+        assert.notInclude(error.stderr, value)
+      }
+    }))
+
   it.effect("starts the browser with the environment it is given, adding at most its own temporary directory", () =>
     Effect.gen(function*() {
       const executablePath = yield* browserScript("echo \"${ONLY-unset} ${HOME-unset}\" >&2\nexit 1")

@@ -53,10 +53,11 @@ export const isLoopback = (host: string): boolean => {
 }
 
 /**
- * The Engine was asked to listen on an address other machines may reach,
- * which needs an API key that this Engine does not take yet.
+ * The Engine was asked to listen on an address other machines may reach
+ * with no server's key (`Access.serverKey`), which every request from
+ * another machine needs.
  */
-export class OffLoopback extends Schema.TaggedError<OffLoopback>()("OffLoopback", {
+class OffLoopback extends Schema.TaggedError<OffLoopback>()("OffLoopback", {
   host: Schema.String
 }) {}
 
@@ -73,6 +74,228 @@ export class SendingInvalid extends Schema.TaggedError<SendingInvalid>()("Sendin
   atLeast: Schema.Number,
   atMost: Schema.optional(Schema.Number)
 }) {}
+
+/**
+ * The Engine was asked to listen on a host that is no IP address as written,
+ * such as a name, which it does not look up, or an IPv6 address in brackets.
+ */
+class HostNotAnAddress extends Schema.TaggedError<HostNotAnAddress>()("HostNotAnAddress", {
+  host: Schema.String
+}) {}
+
+/**
+ * The Engine was asked to serve requests without its key on an address
+ * other machines may reach, which it does on a loopback address alone.
+ */
+class AuthenticationOffLoopback
+  extends Schema.TaggedError<AuthenticationOffLoopback>()("AuthenticationOffLoopback", { host: Schema.String })
+{}
+
+/**
+ * The Engine was given a server's key and asked to serve requests without a
+ * key, which contradict each other.
+ */
+class AuthenticationOffWithServerKey
+  extends Schema.TaggedError<AuthenticationOffWithServerKey>()("AuthenticationOffWithServerKey", {})
+{}
+
+/**
+ * The Engine was given a server's key outside the form of an Engine's key
+ * (`EngineKey`), which no client could send it.
+ */
+class ServerKeyInvalid extends Schema.TaggedError<ServerKeyInvalid>()("ServerKeyInvalid", {}) {}
+
+/**
+ * Whom the Engine serves: those who give a key it takes, the key file's or a
+ * server's, or, with its key off, any process on this machine.
+ */
+export type Access =
+  | {
+    /** The key in the key file, which every client on this machine reads and sends. */
+    readonly key: Redacted.Redacted
+    /**
+     * A server's key, taken beside the key file's: the one a client on
+     * another machine is given, which listening off loopback needs.
+     */
+    readonly serverKey?: Redacted.Redacted | undefined
+    readonly authentication?: "required" | undefined
+  }
+  | {
+    readonly key: Redacted.Redacted
+    /** No server's key with the key off: `Server.layer` refuses one (`AuthenticationOffWithServerKey`). */
+    readonly serverKey?: never
+    /**
+     * Serves a request without a key, on a loopback address alone, where only
+     * processes of this machine reach it; there is then no server's key.
+     */
+    readonly authentication: "off"
+  }
+
+/**
+ * What the Engine makes of a request before it serves it: refused first, in
+ * both modes, for a `Host` HTTP refuses (`oneHost`); then allowed, or refused
+ * for want of a key it takes, or, with its key off, refused for an `Origin` or
+ * for a `Host` that names no loopback address.
+ */
+type AccessResult = "allowed" | "unauthorized" | "badHost" | "withOrigin" | "foreignHost"
+
+/**
+ * Whether `host`, a `Host` field's value, is in the form HTTP gives one (RFC
+ * 9110, section 7.2, and RFC 3986, section 3.2.2), read whole: a name or an
+ * IPv4 address, of the characters a name may hold, a `%` only before two hex
+ * digits, or an IPv6 address in brackets with no zone, such as `%lo`, which
+ * Node's parser of addresses takes and a `Host` never holds; then at most a
+ * port, of digits. It may be empty, as HTTP lets it be. An address of a
+ * future version in brackets, which RFC 3986 lets a `Host` hold, as `[v1.a]`,
+ * is refused on purpose: no such version is defined, so no address of one can
+ * name this machine or any other, and no client sends one.
+ */
+export const isHostForm = (host: string): boolean => {
+  const bracketed = /^\[([^\]]*)\](?::\d*)?$/.exec(host)?.[1]
+  if (bracketed !== undefined) return !bracketed.includes("%") && isIP(bracketed) === 6
+  return /^(?:[\w.~!$&'()*+,;=-]|%[\dA-Fa-f]{2})*(?::\d*)?$/.test(host)
+}
+
+/**
+ * Whether a request's `Host`, `host`, names this machine's loopback: in the
+ * form HTTP gives one (`isHostForm`), an address of it (`isLoopback`), an
+ * IPv6 one only in brackets, as URLs write it, or `localhost`, with or
+ * without a port, and nothing else; or whether it gives none, as an HTTP/1.0
+ * request may and no browser's does.
+ */
+export const namesLoopback = (host: string | undefined): boolean => {
+  if (host === undefined) return true
+  if (!isHostForm(host)) return false
+  const bracketed = /^\[([^\]]*)\]/.exec(host)?.[1]
+  if (bracketed !== undefined) return isLoopback(bracketed)
+  const name = host.split(":")[0] ?? ""
+  return name.toLowerCase() === "localhost" || isLoopback(name)
+}
+
+/**
+ * Whether a request gives its `Host` as HTTP asks (RFC 9112, section 3.2):
+ * once at most, in the form HTTP gives one (`isHostForm`), and, in a request
+ * of HTTP/1.1 (`hostRequired`), once at least. Node's own refusal of a request
+ * of HTTP/1.1 with none is turned off (`nodeServer`), so that the access check
+ * refuses one, a `CONNECT` among them, in the contract's shape rather than with
+ * Node's empty `400`.
+ */
+const oneHost = (headers: {
+  readonly host?: string | undefined
+  readonly hostFields: number
+  readonly hostRequired: boolean
+}) => headers.hostFields <= 1 && (headers.host === undefined ? !headers.hostRequired : isHostForm(headers.host))
+
+/**
+ * The access check of a request, its result by its `Authorization`, `Origin`
+ * and `Host` headers, for `access`.
+ *
+ * A request whose `Host` HTTP refuses, given more than once, not in the form
+ * HTTP gives one, or missing from a request of HTTP/1.1 (`oneHost`), is
+ * refused first, in both modes, before any key is read, as RFC 9112 asks
+ * (section 3.2): Node keeps the first of several fields alone, and a second
+ * could name anything. That says nothing of what the Engine serves.
+ *
+ * With the key off, a request is admitted only when it carries no `Origin` and
+ * its `Host` names this machine's loopback. A browser sends `Origin` with every
+ * request a page makes but a GET or a HEAD, and with every CORS request; the
+ * Engine's GET and HEAD routes change nothing, so every request a page could
+ * make that acts, a Fetch through the user's Engine and proxy, is refused,
+ * though the page could not read its answer. A page whose name a resolver turns
+ * into a loopback address sends its own name as `Host`, so the `Host` check
+ * refuses its GETs too, which it could read.
+ *
+ * With the key on, a request is admitted when it gives either key, each
+ * compared in constant time (`keyCheck`), every check run and their results
+ * joined with no early exit, so that how long the check takes says nothing of
+ * which key a request gave.
+ */
+const accessCheck = (access: Access) => {
+  const serverKey = access.serverKey
+  const checks = [access.key, ...(serverKey === undefined ? [] : [serverKey])].map(keyCheck)
+  return (headers: {
+    readonly authorization?: string | undefined
+    readonly origin?: string | undefined
+    readonly host?: string | undefined
+    readonly hostFields: number
+    readonly hostRequired: boolean
+  }): AccessResult => {
+    if (!oneHost(headers)) return "badHost"
+    if (access.authentication === "off") {
+      if (headers.origin !== undefined) return "withOrigin"
+      return namesLoopback(headers.host) ? "allowed" : "foreignHost"
+    }
+    // Every check's result taken as a number and joined by bitwise or, so that no result decides which runs next.
+    const matched = checks.map((check) => Number(check(headers.authorization))).reduce((any, one) => any | one, 0)
+    return matched === 1 ? "allowed" : "unauthorized"
+  }
+}
+
+/**
+ * How many `Host` fields `request`, as Node took it, gave, as its client
+ * wrote them: Node keeps the first of several alone in its headers.
+ */
+export const hostFieldsOf = (request: { readonly rawHeaders: ReadonlyArray<string> }): number =>
+  // Each header's name, then its value.
+  request.rawHeaders.filter((field, index) => index % 2 === 0 && field.toLowerCase() === "host").length
+
+/**
+ * The headers `accessCheck` reads, and how many `Host` fields a request gave
+ * (`hostFieldsOf`): for a request Node took, `source`, as its client sent them,
+ * since Effect's request puts an absolute-form target's authority in place of
+ * its `Host` (`inOriginForm`), and Node keeps the first `Host` of several
+ * alone; for one from the Web's `Request`, from `headers`, which hold one at
+ * most. It also gives whether the request's version asks for a `Host`,
+ * `hostRequired`, as HTTP/1.1 does (`oneHost`).
+ */
+const accessHeaders = (
+  headers: Readonly<Record<string, string | ReadonlyArray<string> | undefined>>,
+  source?: unknown
+) => {
+  const sent = source instanceof IncomingMessage ? source.headers : headers
+  const one = (name: string) => {
+    const value = sent[name]
+    return typeof value === "string" ? value : undefined
+  }
+  const host = one("host")
+  const hostFields = source instanceof IncomingMessage ? hostFieldsOf(source) : host === undefined ? 0 : 1
+  // HTTP/1.1 asks every request for a `Host`, HTTP/1.0 none; the Web's `Request` names no version.
+  const hostRequired = source instanceof IncomingMessage && source.httpVersion === "1.1"
+  return { authorization: one("authorization"), origin: one("origin"), host, hostFields, hostRequired }
+}
+
+/**
+ * The refusal of a request whose access check gives `result`, its
+ * `Authorization` header being `authorization`: the error, and whether its
+ * answer challenges for a key with `WWW-Authenticate: Bearer`, as a `401`
+ * must. A request refused for a `Host` HTTP refuses (`oneHost`), or for its
+ * `Origin` or its `Host` while the key is off, is `invalid_request`, which no
+ * key would change.
+ */
+const refusalOf = (
+  result: Exclude<AccessResult, "allowed">,
+  authorization: string | undefined,
+  access: Access
+): { readonly error: XrioError; readonly challenge: boolean } => {
+  if (result === "unauthorized") {
+    return {
+      error: new Unauthorized({
+        message: unauthorizedMessage(authorization, access.serverKey !== undefined)
+      }),
+      challenge: true
+    }
+  }
+  return {
+    error: new InvalidRequest({
+      message: result === "badHost"
+        ? "The request's Host is missing, given more than once, or not a host and a port as HTTP writes them, which HTTP refuses"
+        : result === "withOrigin"
+        ? "The Engine's key is off, so it refuses a request with an Origin header, which a browser adds to every request a page makes but a GET or a HEAD"
+        : "The Engine's key is off, so it serves a request only to this machine's loopback: its Host must name an address of 127.0.0.0/8, [::1] or localhost"
+    }),
+    challenge: false
+  }
+}
 
 const errorResponse = HttpServerResponse.schemaJson(ErrorBody)
 
@@ -101,8 +324,8 @@ const digest = (key: string) => createHash("sha256").update(key).digest()
  * Whether a request's `Authorization` header gives `key`: the key's digest
  * made once for this check, and each header's key compared with it in
  * constant time. Every check of a request's key, `authenticate`'s, the
- * server span's and `answerConnect`'s, is built with this from the same key,
- * so that each lets in the same requests.
+ * server span's and `answerConnect`'s, is built with this from the same keys
+ * (`accessCheck`), so that each lets in the same requests.
  */
 const keyCheck = (key: Redacted.Redacted) => {
   const expected = digest(Redacted.value(key))
@@ -148,26 +371,29 @@ const pathOf = (url: string) => url.split(/[?#]/, 1)[0] ?? ""
  * does not come from Node's server, as in a test's handler of the Web's
  * requests, has only its path.
  *
- * A deliberate departure from RFC 9112 (section 3.2.2), which asks a server
- * to accept a target in absolute form: the Engine takes a path alone, and
- * the last hop to it must send one. A request the routes take with any other
- * target is answered `invalid_request` when it gives the key, saying that
- * the Engine takes a path alone, and `unauthorized` when it does not, as
- * every request without the key; a `CONNECT`, whose target is an authority,
- * is answered apart from the routes (`answerConnect`). Most clients send absolute form only to a proxy, which the
- * Engine is not, and a proxy, forward or reverse, sends the server it
- * forwards to a path, so a client behind one reaches the Engine as any other
- * does; an intermediary that passes the request line on unchanged would not.
+ * A deliberate departure from RFC 9112 (section 3.2.2), which asks a server to
+ * accept a target in absolute form: the Engine takes a path alone, and the last
+ * hop to it must send one, the path and any query. A request the routes take
+ * with any other target is answered `invalid_request` when the access check
+ * lets it in, saying that the Engine takes a path alone, and is refused as
+ * `authenticate` refuses any other otherwise; a `CONNECT`, whose target is an
+ * authority, is answered apart from the routes (`answerConnect`). Most clients
+ * send absolute form only to a proxy, which the Engine is not, and a proxy
+ * sends the server a request is for a path, so a client behind one reaches the
+ * Engine as any other does; a proxy that forwards to another proxy sends that
+ * one absolute form, so a chain works as long as its last hop sends a path. A
+ * last hop that passes on unchanged the absolute form its own client sent it
+ * would not.
  *
- * Why: Effect's Node server reads a target in absolute form as a URL, before
- * the Engine sees it, which takes its `.` and `..` segments out, and their
- * percent-encoded forms, `%2e` and `%2e%2e`, so that `request.url` can name
- * a path other than the one written; it also puts the target's host and port
- * in place of the `Host` header, as RFC 9112 has an origin server take the
- * target's host. Only Node's request keeps the target
- * as written, which this reads. To accept the form, the Engine would route
- * on a path it did not receive, or parse the target itself, for no client
- * that needs either.
+ * Why: Effect's Node server reads an `http:` or `https:` target in absolute
+ * form as a URL, before the Engine sees it, which takes its `.` and `..`
+ * segments out, and their percent-encoded forms, such as `%2e` and `%2e%2e`, so
+ * that `request.url` can name a path other than the one written; it also puts
+ * the target's host and port in place of the `Host` header, as RFC 9112 has an
+ * origin server take the target's host. Only Node's request keeps the target as
+ * written, which this reads. To accept the form, the Engine would route on a
+ * path it did not receive, or parse the target itself, for no client that needs
+ * either.
  */
 const inOriginForm = (source: unknown) => !(source instanceof IncomingMessage) || (source.url ?? "").startsWith("/")
 
@@ -187,27 +413,32 @@ const isEngineKey = Schema.is(EngineKey)
  * Why a request whose `Authorization` header is `header` is refused: by
  * whether it gave a credential with the scheme `Bearer` at all, and whether
  * that is in the form every Engine's key has (`EngineKey`), as one holding
- * whitespace is not. The form is the contract's, and says nothing of this
- * Engine's own key.
+ * whitespace is not; naming the server's key beside the key file's when the
+ * Engine takes one (`withServerKey`). The form is the contract's, and says
+ * nothing of this Engine's own keys.
  */
-const unauthorizedMessage = (header: string | undefined) => {
+const unauthorizedMessage = (header: string | undefined, withServerKey: boolean) => {
   const given = bearerCredential(header)
+  const keys = withServerKey ? "the server's key it was given, or the key in its key file" : "the key in its key file"
   return given === undefined
-    ? "The Engine takes requests with its key alone: send the key in its key file as Authorization: Bearer <key>"
-    : isEngineKey(given)
-    ? "The key is not the key in this Engine's key file"
-    : `The key is not in the form of an Engine's key, which is ${engineKeyForm}`
+    ? `The Engine takes requests with a key alone: send ${keys}, as Authorization: Bearer <key>`
+    : !isEngineKey(given)
+    ? `The key is not in the form of an Engine's key, which is ${engineKeyForm}`
+    : withServerKey
+    ? "The key is neither the server's key this Engine was given nor the key in its key file"
+    : "The key is not the key in this Engine's key file"
 }
 
 /**
- * Answers a request with the key that the REST API failed on with a defect
- * rather than an answer, where Effect would answer with a bare 400 or 500:
- * a path, query or headers that do not decode, as a `Last-Event-ID` that is
- * no number, with `invalid_request` and the schema's message; any other
- * defect, a response the Engine cannot encode among them, with `internal`,
- * its cause logged first under the request id the answer gives, so that
- * every answer of the routes has the contract's shape. A defect inside an
- * operation never reaches it: the operation answers it under its own id.
+ * Answers a request that the access check let in and that the REST API failed
+ * on with a defect, rather than an answer, where Effect would answer with a
+ * bare 400 or 500: a path, query or headers that do not decode, as a
+ * `Last-Event-ID` that is no number, with `invalid_request` and the schema's
+ * message; any other defect, a response the Engine cannot encode among them,
+ * with `internal`, its cause logged first under the request id the answer
+ * gives, so that every answer of the routes has the contract's shape. A defect
+ * inside an operation never reaches it: the operation answers it under its own
+ * id.
  */
 export const answerDefects = (app: Effect.Effect<HttpServerResponse.HttpServerResponse, Types.unhandled>) =>
   Effect.catchDefect(app, (defect) => {
@@ -272,12 +503,12 @@ export const recordRoute = HttpRouter.middleware((app) =>
  * router found, `http.route`, such as `/v1/jobs/:id` (`recordRoute`), and
  * `url.path` and `url.full` as the route's template, `/v1/jobs/{id}`; the
  * answer's status; and the caller's trace, which it joins when the request's
- * headers carry one, as Effect's does, and the request gives `key`, the key
- * `routes` was given. A request without the key, which `authenticate`
- * refuses, starts a trace of the Engine's own, its span a root, whatever its
- * headers name or the span it is served in, so that a client without the key
- * cannot put the Engine's span into a trace it chose, at the user's
- * collector. It records no parameter's value, query, header or address: a
+ * headers carry one, as Effect's does, and `access`, the one `routes` was
+ * given, admits the request (`accessCheck`). A request it does not admit,
+ * which `authenticate` refuses, starts a trace of the Engine's own, its span
+ * a root, whatever its headers name or the span it is served in, so that a
+ * client without a key cannot put the Engine's span into a trace it chose,
+ * at the user's collector. It records no parameter's value, query, header or address: a
  * handler that has decoded and accepted a parameter may record it in a span
  * of its own.
  *
@@ -302,21 +533,22 @@ export const recordRoute = HttpRouter.middleware((app) =>
  * and starts a trace of its own for it, as for a request without the key.
  */
 export const inServerSpan = (
-  key: Redacted.Redacted,
+  access: Access,
   refusedFirst: (request: HttpServerRequest.HttpServerRequest) => XrioError | undefined = () => undefined
 ) => {
-  const givesKey = keyCheck(key)
+  const check = accessCheck(access)
   return <E, R>(
     httpApp: Effect.Effect<HttpServerResponse.HttpServerResponse, E, HttpServerRequest.HttpServerRequest | R>
   ) =>
     servedInSpan(
       httpApp,
-      // The key is read only once `refusedFirst` has given no refusal.
-      (request) => refusedFirst(request) === undefined && givesKey(request.headers["authorization"])
+      // The access check runs only once `refusedFirst` has given no refusal.
+      (request) =>
+        refusedFirst(request) === undefined && check(accessHeaders(request.headers, request.source)) === "allowed"
     )
 }
 
-/** `inServerSpan` for a request that `authorizes` says gives the key (`keyCheck`). */
+/** `inServerSpan` for a request that `authorizes` says the access check lets in (`accessCheck`). */
 const servedInSpan = <E, R>(
   httpApp: Effect.Effect<HttpServerResponse.HttpServerResponse, E, HttpServerRequest.HttpServerRequest | R>,
   authorizes: (request: HttpServerRequest.HttpServerRequest) => boolean
@@ -378,9 +610,9 @@ const servedInSpan = <E, R>(
   }).pipe(Effect.withLogSpan("http.span"))
 
 /**
- * How a listener refuses, with the key given, a target `requireKey` does not
- * route: `example`, a path the listener serves, which the answer to a target
- * not in origin form names; and `semicolon`, the answer, given the
+ * How a listener refuses a request it lets in whose target `requireAccess`
+ * does not route: `example`, a path the listener serves, which the answer to
+ * a target not in origin form names; and `semicolon`, the answer, given the
  * request's method, to a path that holds a `;`, which the router would read
  * only up to it.
  */
@@ -396,17 +628,19 @@ const restRefusals: TargetRefusals = {
 }
 
 /**
- * Runs `app`, a listener's routes, only for a request with the Engine's key
- * (`keyCheck`), whose target is a path that decodes, refused as `refusals`
- * says: as `authenticate`, for a listener of its own that checks more
- * first, as the raw CDP endpoint's does.
+ * Runs `app`, a listener's routes, only for a request the access check of
+ * `access` lets in (`accessCheck`), whose target is a path that decodes,
+ * refused as `refusals` says, and refuses any other (`refusalOf`): as
+ * `authenticate`, and for a listener of its own that checks more first, as
+ * the raw CDP endpoint's does, which gives the key file's key alone.
  */
-export const requireKey = (key: Redacted.Redacted, refusals: TargetRefusals = restRefusals) => {
-  const givesKey = keyCheck(key)
+export const requireAccess = (access: Access, refusals: TargetRefusals = restRefusals) => {
+  const check = accessCheck(access)
   return <E, R>(app: Effect.Effect<HttpServerResponse.HttpServerResponse, E, R>) =>
     Effect.gen(function*() {
       const request = yield* HttpServerRequest.HttpServerRequest
-      if (givesKey(request.headers["authorization"])) {
+      const result = check(accessHeaders(request.headers, request.source))
+      if (result === "allowed") {
         // The Engine takes a path alone: `inOriginForm` says why.
         if (!inOriginForm(request.source)) {
           return yield* answerWith(
@@ -426,25 +660,27 @@ export const requireKey = (key: Redacted.Redacted, refusals: TargetRefusals = re
         if (path.includes(";")) return yield* refusals.semicolon(request.method)
         return yield* app
       }
-      return yield* answerWith(
-        new Unauthorized({ message: unauthorizedMessage(request.headers["authorization"]) }),
-        { headers: { "www-authenticate": "Bearer" } }
-      )
+      const { challenge, error } = refusalOf(result, request.headers["authorization"], access)
+      return yield* answerWith(error, challenge ? { headers: { "www-authenticate": "Bearer" } } : {})
     })
 }
 
 /**
- * Refuses every request without the Engine's key, before its route is looked
- * up, so that a client without it learns nothing, not even which paths exist.
- * The key is compared in constant time, and never written anywhere: not in a
- * response, a log line or a span. A request with the key whose target the
- * router would misread, or answer with no body, is refused here, and one the
- * router finds no route for is answered `not_found` (`answerRouteNotFound`).
+ * Refuses every request `access` does not admit (`accessCheck`), before its
+ * route is looked up: first, in both modes, one whose `Host` HTTP refuses
+ * (`oneHost`); then, with the key on, one without a key it takes, so that a
+ * client without one learns nothing, not even which paths exist; with the key
+ * off, one with an `Origin` or a `Host` that names no loopback address
+ * (`refusalOf`). A key is compared in constant time, and never written
+ * anywhere: not in a response, a log line or a span. A request it lets in whose
+ * target the router would misread, or answer with no body, is refused here, and
+ * one the router finds no route for is answered `not_found`
+ * (`answerRouteNotFound`).
  */
-const authenticate = (key: Redacted.Redacted) =>
+const authenticate = (access: Access) =>
   HttpRouter.middleware(
     (app) =>
-      requireKey(key)(
+      requireAccess(access)(
         Effect.flatMap(
           HttpServerRequest.HttpServerRequest,
           (request) => answerDefects(answerRouteNotFound(app, request))
@@ -467,7 +703,7 @@ export const effectsServerSpanOff = Layer.succeed(HttpMiddleware.TracerDisabledW
  */
 const notServedMessage = (method: string) => `The Engine serves nothing at this path for ${method}`
 
-/** The answer to `request`, with the key, for anything the Engine does not serve: `not_found`, in the contract's shape. */
+/** The answer to `request`, let in, for anything the Engine does not serve: `not_found`, in the contract's shape. */
 const notServed = (request: HttpServerRequest.HttpServerRequest) =>
   answerWith(new NotFound({ message: notServedMessage(request.method) }))
 
@@ -517,14 +753,14 @@ const routerConfig = {
  * the Web's requests alike, so that the tests' handler runs the chain
  * `xrio serve` runs: paths read as `routerConfig` says, and Effect's log
  * line turned off, which records the URL. Each also takes `inServerSpan`,
- * with the Engine's key, as its middleware, given beside these, since a
+ * with the Engine's `Access`, as its middleware, given beside these, since a
  * generic middleware held in an object loses the types each server infers
  * for it.
  */
 export const serveOptions = { disableLogger: true, routerConfig } as const
 
 /**
- * What the Engine serves, every request needing its key: the REST API
+ * What the Engine serves, to whom `access` admits (`authenticate`): the REST API
  * (`RestApi`), its health and its OpenAPI document among its operations,
  * which answer once the Engine has started, and a `HEAD` of each that takes a
  * `GET` as that `GET`, with no body (`answerRouteNotFound`); `not_found` for
@@ -536,7 +772,7 @@ export const serveOptions = { disableLogger: true, routerConfig } as const
  * (`RestHandlers.Sending`).
  */
 export const routes = (
-  key: Redacted.Redacted,
+  access: Access,
   sending: RestHandlers.Sending = RestHandlers.defaultSending
 ): Layer.Layer<never, never, HttpRouter.HttpRouter | Fetcher.Fetcher | Batcher.Batcher | Playbook.Playbooks> =>
   Layer.mergeAll(
@@ -545,24 +781,27 @@ export const routes = (
       Layer.provide([RestHandlers.layer(sending), NodeHttpServer.layerHttpServices]),
       Layer.provide(recordRoute)
     ),
-    authenticate(key),
+    authenticate(access),
     effectsServerSpanOff
   )
 
 const encodeErrorBody = Schema.encodeSync(ErrorBody)
 
 /**
- * The answer to a `CONNECT` request, which Node's server hands to its
- * `connect` listener rather than to the routes, and would otherwise close
- * without a word: the refusal `refusedFirst` gives, when it gives one,
- * before the key is read, as a listener that checks more first does;
- * otherwise `unauthorized` without the key, as every request, and
- * `not_found` with it, since the Engine is no proxy. It gives the Node
+ * The answer to a `CONNECT` request, which Node's server hands to its `connect`
+ * listener rather than to the routes, and would otherwise close without a word:
+ * the refusal `refusedFirst` gives, when it gives one, before the access check
+ * runs, as a listener that checks more first does; otherwise, in both modes,
+ * `invalid_request` for a `Host` HTTP refuses, a `CONNECT` of HTTP/1.1 with
+ * none among them, first; then, with the key on, `unauthorized` without a key
+ * it takes, as every request; with the key off, `invalid_request` with an
+ * `Origin` or a foreign `Host` (`refusalOf`); and `not_found` for one the
+ * access check lets in, since the Engine is no proxy. It gives the Node
  * listener, which runs each answer as an Effect with the services it was made
  * with, so that each answer is logged with its method and status, as every
  * other answer is (`inServerSpan`), and traced as a span of its own,
- * `Server.connect`, under the span the listener was made in, though every
- * other answer's is a server span. The socket gets an `error` listener of its own
+ * `Server.connect`, under the span the listener was made in, though every other
+ * answer's is a server span. The socket gets an `error` listener of its own
  * before anything is written, since Node has taken its own off it, and a
  * failing client would otherwise end the process; and it is destroyed once the
  * answer is written, so that a client that keeps its side open holds nothing,
@@ -573,18 +812,22 @@ const encodeErrorBody = Schema.encodeSync(ErrorBody)
  * that each answer's span sits where Effect's own answers' spans do.
  */
 export const answerConnect = (
-  key: Redacted.Redacted,
+  access: Access,
   refusedFirst: (request: IncomingMessage) => XrioError | undefined = () => undefined
 ) =>
   Effect.map(Effect.context(), (services) => {
-    const givesKey = keyCheck(key)
+    const check = accessCheck(access)
+    // The answer of a request the access check runs on: `not_found` for one it lets in, its refusal otherwise.
+    const checked = (request: IncomingMessage): XrioError => {
+      const result = check(accessHeaders(request.headers, request))
+      return result === "allowed"
+        ? new NotFound({ message: "The Engine serves no CONNECT: it is no proxy" })
+        : refusalOf(result, request.headers["authorization"], access).error
+    }
     const run = Effect.runForkWith(services)
     const answer = Effect.fn("Server.connect")(function*(request: IncomingMessage, socket: Duplex) {
-      // The key is read only once `refusedFirst` has given no refusal.
-      const error = refusedFirst(request)
-        ?? (givesKey(request.headers["authorization"])
-          ? new NotFound({ message: "The Engine serves no CONNECT: it is no proxy" })
-          : new Unauthorized({ message: unauthorizedMessage(request.headers["authorization"]) }))
+      // The access check runs only once `refusedFirst` has given no refusal.
+      const error = refusedFirst(request) ?? checked(request)
       const body = JSON.stringify(encodeErrorBody(toErrorBody(error, randomUUID())))
       const status = errorInfo[error._tag].status
       yield* Effect.sync(() =>
@@ -615,28 +858,85 @@ export const answerConnect = (
  * `CONNECT` with `onConnect`, as `answerConnect` gives it, takes a request for
  * an upgrade as one only when `takesUpgrade` says so, and sends one whose
  * `Expect` it does not meet to the routes, as every other request, so that one
- * without the key is refused with `unauthorized` rather than given Node's bare
- * 417.
+ * the access check refuses is refused in the contract's shape rather than
+ * given Node's bare 417; and so is one of HTTP/1.1 with no `Host`, which Node
+ * would otherwise answer with a bare `400` of its own (`requireHostHeader`).
  */
 export const nodeServer = (
   onConnect: (request: IncomingMessage, socket: Duplex) => void,
   takesUpgrade: (request: IncomingMessage) => boolean
 ) =>
 () => {
-  const node = createServer({ shouldUpgradeCallback: takesUpgrade }).on("connect", onConnect)
+  const node = createServer({ shouldUpgradeCallback: takesUpgrade, requireHostHeader: false }).on("connect", onConnect)
   return node.on("checkExpectation", (request, response) => node.emit("request", request, response))
 }
 
-/** Where the Engine listens, and the key it takes. */
-export interface ServerOptions {
-  /** A loopback address (`isLoopback`); `defaultHost` in the CLI's settings. */
+/** Where the Engine listens, and whom it serves (`Access`). */
+export type ServerOptions = Access & {
+  /**
+   * The address to listen on: a loopback address (`isLoopback`), as
+   * `defaultHost`, or, with a server's key, any other.
+   */
   readonly host: string
   /** The TCP port, or 0 for one the system picks. */
   readonly port: number
-  /** The key in the key file. */
-  readonly key: Redacted.Redacted
   /** How reads of Batches' results, parts' answers and followers' events, are sent, `RestHandlers.defaultSending` unless given. */
   readonly sending?: RestHandlers.Sending
+}
+
+/**
+ * Why the Engine warns as it starts to listen with `options`, a line for
+ * each: off loopback, that it speaks plain HTTP; with its key off, that any
+ * process of this machine can use it.
+ */
+export const startWarnings = (options: ServerOptions): ReadonlyArray<string> => [
+  ...(isLoopback(options.host) ? [] : [
+    `The Engine listens off loopback, on ${options.host}, over plain HTTP: its key and every page it returns `
+    + "travel unencrypted. Put it behind something that ends TLS, or on a network you trust"
+  ]),
+  ...(options.authentication === "off" ?
+    [
+      `The Engine serves requests without its key on ${options.host}: any process of this machine can use it. It `
+      + "refuses a request with an Origin header, which a browser adds to every request a page makes but a GET or a "
+      + "HEAD, and one whose Host names no loopback address"
+    ] :
+    [])
+]
+
+/** What `listenProblem` reads: where to listen, and the server's key and authentication, as `ServerOptions` give them. */
+export interface ListenSettings {
+  readonly host: string
+  readonly serverKey?: Redacted.Redacted | undefined
+  readonly authentication?: "required" | "off" | undefined
+}
+
+/** Why the Engine may not listen, each as `listenProblem` gives it. */
+export type ListenProblem =
+  | ServerKeyInvalid
+  | HostNotAnAddress
+  | AuthenticationOffLoopback
+  | AuthenticationOffWithServerKey
+  | OffLoopback
+
+/**
+ * Why the Engine may not listen with `settings`, as the error `layer` fails
+ * with, or nothing when it may: a server's key outside the key's form; a host
+ * that is no IP address, whatever the key, so that no name is looked up and
+ * no other text is quoted; the key off anywhere but on loopback; the key off
+ * with a server's key; and an address off loopback with no server's key;
+ * each checked in that order. The command checks it before anything starts,
+ * and `layer` again before it listens, so that one rule decides both.
+ */
+export const listenProblem = (settings: ListenSettings): ListenProblem | undefined => {
+  if (settings.serverKey !== undefined && !isEngineKey(Redacted.value(settings.serverKey))) {
+    return new ServerKeyInvalid()
+  }
+  if (isIP(settings.host) === 0) return new HostNotAnAddress({ host: settings.host })
+  const onLoopback = isLoopback(settings.host)
+  if (!onLoopback && settings.authentication === "off") return new AuthenticationOffLoopback({ host: settings.host })
+  if (settings.serverKey !== undefined && settings.authentication === "off") return new AuthenticationOffWithServerKey()
+  if (!onLoopback && settings.serverKey === undefined) return new OffLoopback({ host: settings.host })
+  return undefined
 }
 
 /** The connections the listener has taken a request on, each to serve that one alone (`oneRequestAConnection`). */
@@ -681,30 +981,33 @@ const oneRequestAConnection = <E, R>(
  * The Engine's HTTP listener, serving `routes` on `options.host` and
  * `options.port`, a request whose `Expect` it does not meet and one that asks
  * for an upgrade among them, and answering a `CONNECT` with `answerConnect`,
- * until the Layer closes, which stops taking connections and waits for the
- * requests in flight. It serves one request on a connection, and tells its
- * client to close it (`oneRequestAConnection`), so that a client opens a
- * connection for each; one that keeps it is closed after Node's idle time,
- * about six seconds. It refuses an address off loopback before it listens
- * (`OffLoopback`), so that nothing it starts is reachable from another machine,
- * and a way to send Batches' results it cannot use (`SendingInvalid`). The
- * address it listens on is the `HttpServer`'s.
+ * each to whom `options` says (`Access`), until the Layer closes, which stops
+ * taking connections and waits for the requests in flight. It serves one
+ * request on a connection, and tells its client to close it
+ * (`oneRequestAConnection`), so that a client opens a connection for each;
+ * one that keeps it is closed after Node's idle time, about six seconds.
+ * Before it listens, it refuses what `listenProblem` refuses
+ * (`ListenProblem`), so that nothing it starts serves another machine
+ * without a key or looks up a name; then a way to send Batches' results it
+ * cannot use (`SendingInvalid`). As it starts, it logs `startWarnings` as
+ * warnings. The address it listens on is the `HttpServer`'s.
  */
 export const layer = (
   options: ServerOptions
 ): Layer.Layer<
   HttpServer.HttpServer,
-  OffLoopback | SendingInvalid | HttpServerError.ServeError,
+  ListenProblem | SendingInvalid | HttpServerError.ServeError,
   Fetcher.Fetcher | Batcher.Batcher | Playbook.Playbooks
 > =>
   Layer.unwrap(Effect.gen(function*() {
-    if (!isLoopback(options.host)) return yield* new OffLoopback({ host: options.host })
+    const problem = listenProblem(options)
+    if (problem !== undefined) return yield* problem
     const refused = options.sending === undefined ? undefined : RestHandlers.sendingRefused(options.sending)
     if (refused !== undefined) return yield* new SendingInvalid(refused)
     // No request is taken for an upgrade: the Engine serves none here, so each, a WebSocket's included, goes to
-    // the routes as any other, the key checked first, rather than to an upgrade's handling, which can answer one
-    // before the key is read.
-    const restServer = nodeServer(yield* answerConnect(options.key), () => false)
+    // the routes as any other, the access check first, rather than to an upgrade's handling, which can answer
+    // one before the check runs.
+    const restServer = nodeServer(yield* answerConnect(options), () => false)
     // One request a connection: Node answers it with `Connection: close`, and a request pipelined behind it with
     // its own 503, which never reaches the routes, and `oneRequestAConnection` any Node lets through, as one of
     // HTTP/1.0. What the REST API sends of a Batch is bounded for a connection's one answer
@@ -716,8 +1019,8 @@ export const layer = (
       node.maxRequestsPerSocket = 1
       return node
     }
-    const servedInServerSpan = inServerSpan(options.key)
-    return HttpRouter.serve(routes(options.key, options.sending), {
+    const servedInServerSpan = inServerSpan(options)
+    const served = HttpRouter.serve(routes(options, options.sending), {
       ...serveOptions,
       middleware: (app) => oneRequestAConnection(servedInServerSpan(app)),
       disableListenLog: true
@@ -726,4 +1029,7 @@ export const layer = (
       Layer.provide(effectsServerSpanOff),
       Layer.provideMerge(NodeHttpServer.layerServer(server, { host: options.host, port: options.port }))
     )
+    // Built once the listener is, so that a warning never comes for an Engine that did not start to listen.
+    const warned = Layer.effectDiscard(Effect.forEach(startWarnings(options), (warning) => Effect.logWarning(warning)))
+    return warned.pipe(Layer.provideMerge(served))
   }))

@@ -3,14 +3,15 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
-import { BatchRequest, ErrorBody, HealthResponse, HttpUrl, maxRequestBodyBytes } from "@xrio/contract"
+import { BatchRequest, ErrorBody, HealthResponse, HttpUrl, makeEngineKey, maxRequestBodyBytes } from "@xrio/contract"
 import { Batcher } from "@xrio/engine"
 import { ArticleSite, engineLayer } from "@xrio/engine/test/ArticleSite"
 import { type Export, makeCollector } from "@xrio/engine/test/Collector"
 import { freePort } from "@xrio/engine/test/Servers"
-import { Duration, Effect, FileSystem, Schedule, Schema } from "effect"
+import { Duration, Effect, FileSystem, Redacted, Schedule, Schema } from "effect"
 import { dirname, join, sep } from "node:path"
 import * as KeyFile from "../src/KeyFile.ts"
+import { inContainer, ownAddress } from "./Isolation.ts"
 import { answerTo, connection, connectRequest, exchange } from "./RawHttp.ts"
 import { otherKey } from "./RestClient.ts"
 import { places, serve } from "./ServeProcess.ts"
@@ -258,6 +259,67 @@ describe.skipIf(executablePath === undefined)("xrio serve", () => {
       // A span of the Engine's life would be sent as it stops, with what is left: there is none.
       assert.notInclude(exportedSpans(collector.received).map((span) => span.name), "xrio.serve")
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.live("takes a server's key from XRIO_API_KEY beside the key file's, and writes neither", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const where = yield* places
+      const serverKey = Redacted.value(makeEngineKey())
+      const { drained, handle, url } = yield* serve(where, [], { variables: { XRIO_API_KEY: serverKey } })
+      const key = (yield* fileSystem.readFileString(join(where.stateDirectory, KeyFile.fileName))).trim()
+      assert.strictEqual((yield* get(url, "/v1/health", `Bearer ${serverKey}`)).status, 200)
+      assert.strictEqual((yield* get(url, "/v1/health", `Bearer ${key}`)).status, 200)
+      const other = yield* get(url, "/v1/health", `Bearer ${otherKey(serverKey)}`)
+      assert.strictEqual(other.status, 401)
+      yield* handle.kill({ killSignal: "SIGTERM" })
+      const written = yield* drained
+      for (const given of [serverKey, key]) {
+        assert.notInclude(`${written.stdout}${written.stderr}${JSON.stringify(other.body)}`, given)
+      }
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.live("with --no-authentication, serves a request with no key on loopback, refuses a page's, and warns", () =>
+    Effect.gen(function*() {
+      const where = yield* places
+      const { drained, handle, url } = yield* serve(where, ["--no-authentication"])
+      assert.strictEqual((yield* get(url, "/v1/health")).status, 200)
+      const page = yield* Effect.promise(async () => {
+        const response = await fetch(`${url}/v1/health`, { headers: { origin: "https://page.example" } })
+        return { status: response.status, body: await response.json() }
+      })
+      assert.strictEqual(page.status, 400)
+      assert.strictEqual(Schema.decodeUnknownSync(ErrorBody)(page.body).error.type, "invalid_request")
+      const address = new URL(url)
+      assert.strictEqual(
+        yield* sendRaw(address, "GET /v1/health HTTP/1.1\r\nHost: rebound.example\r\n\r\n"),
+        "HTTP/1.1 400 Bad Request"
+      )
+      yield* handle.kill({ killSignal: "SIGTERM" })
+      const written = yield* drained
+      assert.include(written.stderr, "The Engine serves requests without its key on 127.0.0.1")
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  // Off loopback only inside a container, on Docker's bridge network, as CI's runners are; skipped on any host.
+  it.live.skipIf(!inContainer)(
+    "listens off loopback with a server's key, from the container's own address, and warns of plain HTTP",
+    () =>
+      Effect.gen(function*() {
+        const where = yield* places
+        const serverKey = Redacted.value(makeEngineKey())
+        const { drained, handle, url } = yield* serve(where, ["--host", "0.0.0.0"], {
+          variables: { XRIO_API_KEY: serverKey }
+        })
+        const port = new URL(url).port
+        const own = ownAddress()
+        assert.isDefined(own, "the container's own address")
+        assert.strictEqual((yield* get(`http://${own}:${port}`, "/v1/health", `Bearer ${serverKey}`)).status, 200)
+        assert.strictEqual((yield* get(`http://${own}:${port}`, "/v1/health")).status, 401)
+        yield* handle.kill({ killSignal: "SIGTERM" })
+        const written = yield* drained
+        assert.include(written.stderr, "over plain HTTP")
+        assert.notInclude(`${written.stdout}${written.stderr}`, serverKey)
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
+  )
 
   it.live("listens on another loopback address and the port it is given", () =>
     Effect.gen(function*() {

@@ -3,11 +3,11 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
-import { ErrorBody } from "@xrio/contract"
+import { ErrorBody, makeEngineKey } from "@xrio/contract"
 import { Browser } from "@xrio/driver"
 import { exportedAt, makeCollector } from "@xrio/engine/test/Collector"
 import { systemPath } from "@xrio/engine/test/Paths"
-import { type Cause, Effect, FileSystem, Option, Queue, Schema, Terminal } from "effect"
+import { type Cause, Effect, FileSystem, Option, Queue, Redacted, Schema, Terminal } from "effect"
 import { spawnSync } from "node:child_process"
 import { dirname } from "node:path"
 import { DatabaseSync } from "node:sqlite"
@@ -1743,6 +1743,20 @@ describe("xrio fetch's messages of what it was given", () => {
       })
       assert.include(ran.stderr, "--host https://shop.example/p")
       for (const secret of secrets) assert.notInclude(ran.stdout + ran.stderr, secret)
+    }))
+
+  it.effect("refuses a host from the environment, in a raw form, without its user info or query, with a server's key", () =>
+    Effect.gen(function*() {
+      const serverKey = Redacted.value(makeEngineKey())
+      const ran = yield* xrio(["serve"], {
+        env: {
+          XRIO_HOST: "https:\t//reader:PASSWORDSECRET2207@shop.example/p?token=QUERYSECRET4821",
+          XRIO_API_KEY: serverKey
+        }
+      })
+      assert.include(ran.stderr, "--host https://shop.example/p")
+      assert.include(ran.stderr, "is not an IP address: the Engine listens on an IP address of this machine's")
+      for (const secret of [...secrets, serverKey]) assert.notInclude(ran.stdout + ran.stderr, secret)
     }))
 
   it.effect("refuses a host with a line break before its query without the query or the fragment", () =>

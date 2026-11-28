@@ -189,6 +189,15 @@ layer(NodeServices.layer, { excludeTestServices: true })("CdpEndpoint.layer", (i
         assert.strictEqual(answer.statusLine, "HTTP/1.1 400 Bad Request", host)
         assert.include(errorOf(answer.body).message, `127.0.0.1:${port} or localhost:${port}`, host)
       }
+      // A plain GET of HTTP/1.1 with no Host, which Node's own refusal, turned off on the Engine's listeners, would
+      // have answered with an empty 400: the endpoint answers it in its own shape.
+      const plain = yield* answerTo(
+        "127.0.0.1",
+        port,
+        `GET ${CdpEndpoint.path} HTTP/1.1\r\nAuthorization: Bearer ${key}\r\n\r\n`
+      )
+      assert.strictEqual(plain.statusLine, "HTTP/1.1 400 Bad Request")
+      assert.include(errorOf(plain.body).message, `127.0.0.1:${port} or localhost:${port}`)
       assert.strictEqual(browserContextsMade(browser), before)
       // Its own names, in any case.
       for (const name of [`localhost:${port}`, `LOCALHOST:${port}`, `127.0.0.1:${port}`]) {

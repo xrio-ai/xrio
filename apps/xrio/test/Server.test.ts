@@ -1,13 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it, layer } from "@effect/vitest"
 import { engineKeyForm, ErrorBody, HealthResponse, InvalidRequest, makeEngineKey } from "@xrio/contract"
-import { Effect, Logger, Redacted, Result, Schema } from "effect"
+import { Context, Effect, Layer, Logger, Redacted, Result, Schema } from "effect"
+import { HttpServer } from "effect/http"
 import { IncomingMessage } from "node:http"
 import { Socket } from "node:net"
 import { Duplex, PassThrough } from "node:stream"
 import * as Server from "../src/Server.ts"
 import { idleEngine } from "./IdleEngine.ts"
 import { logged } from "./Logged.ts"
+import { answerTo } from "./RawHttp.ts"
 import * as Rest from "./RestClient.ts"
 
 const key = Rest.key
@@ -37,6 +39,78 @@ const answeredAsGet = (head: Rest.Answered, got: Rest.Answered, where: string) =
 }
 
 layer(idleEngine)("Server.routes", (it) => {
+  it.effect("takes a server's key beside the key file's, and names both when it refuses a key", () =>
+    Effect.gen(function*() {
+      const serverKey = Redacted.value(makeEngineKey())
+      const access = { key: Redacted.make(key), serverKey: Redacted.make(serverKey) }
+      const served: Array<string> = []
+      for (const given of [key, serverKey]) {
+        const answer = yield* Rest.send({ path: "/v1/health", authorization: `Bearer ${given}` }, access)
+        assert.strictEqual(answer.status, 200)
+        served.push(answer.text)
+      }
+      const other = yield* Rest.send(
+        { path: "/v1/health", authorization: `Bearer ${Redacted.value(makeEngineKey())}` },
+        access
+      )
+      assert.strictEqual(other.status, 401)
+      assert.strictEqual(
+        messageOf({ body: Rest.jsonOf(other) }),
+        "The key is neither the server's key this Engine was given nor the key in its key file"
+      )
+      const none = yield* Rest.send({ path: "/v1/health", authorization: null }, access)
+      assert.include(
+        messageOf({ body: Rest.jsonOf(none) }),
+        "the server's key it was given, or the key in its key file"
+      )
+      // Neither key is written back, in any of the four answers.
+      for (const given of [key, serverKey]) assert.notInclude([...served, other.text, none.text].join("\n"), given)
+      // With the key file's key alone, as on loopback, the server's key is refused.
+      assert.strictEqual((yield* Rest.send({ path: "/v1/health", authorization: `Bearer ${serverKey}` })).status, 401)
+    }))
+
+  it.effect("with its key off, serves a request with no key, and refuses one with an Origin, key or not", () =>
+    Effect.gen(function*() {
+      const access = { key: Redacted.make(key), authentication: "off" } as const
+      assert.strictEqual((yield* Rest.send({ path: "/v1/health", authorization: null }, access)).status, 200)
+      assert.strictEqual((yield* Rest.send({ path: "/v1/health", authorization: "Bearer wrong" }, access)).status, 200)
+      for (const origin of ["https://example.com", "null", "http://127.0.0.1:1234"]) {
+        for (const authorization of [null, `Bearer ${key}`]) {
+          const page = yield* Rest.send({ path: "/v1/health", authorization, headers: { origin } }, access)
+          assert.strictEqual(page.status, 400, origin)
+          const body = decodeError(Rest.jsonOf(page))
+          assert.strictEqual(body.error.type, "invalid_request")
+          assert.strictEqual(
+            body.error.message,
+            "The Engine's key is off, so it refuses a request with an Origin header, which a browser adds to every request a page makes but a GET or a HEAD"
+          )
+          assert.isNull(page.headers.get("www-authenticate"))
+        }
+      }
+      // A Fetch as a page could send it (`pageFetch`).
+      const answers = yield* Rest.withHandler(
+        async (handler) => {
+          const fromPage = new Request("http://127.0.0.1/v1/fetch", {
+            method: "POST",
+            body: pageFetch(),
+            headers: { origin: "https://a.example" }
+          })
+          const typeSent = fromPage.headers.get("content-type")
+          const refused = await handler(fromPage)
+          // The same without an Origin, as a local process sends it: its body is read as JSON, and the Guard refuses
+          // its address.
+          const read = await handler(new Request("http://127.0.0.1/v1/fetch", { method: "POST", body: pageFetch() }))
+          return { typeSent, refused: refused.status, read: { status: read.status, body: await read.json() } }
+        },
+        Layer.empty,
+        access
+      )
+      assert.isNull(answers.typeSent)
+      assert.strictEqual(answers.refused, 400)
+      assert.strictEqual(answers.read.status, 403)
+      assert.strictEqual(decodeError(answers.read.body).error.type, "forbidden_target")
+    }))
+
   it.effect("answers its health to a request with the key", () =>
     Effect.gen(function*() {
       const answer = yield* send("/v1/health", `Bearer ${key}`)
@@ -270,7 +344,306 @@ describe("Server.bearerCredential", () => {
   })
 })
 
+/** A Fetch's body as a page could send it: a Blob of no type, so with no Content-Type and no preflight. */
+const pageFetch = () => new Blob([JSON.stringify({ url: "http://10.0.0.1/" })])
+
+/** The listener's own warnings among `lines`, beside the idle Engine's of its browser. */
+const warningsIn = (lines: ReadonlyArray<string>) =>
+  lines.filter((line) => line.includes("\"level\":\"WARN\"") && line.includes("The Engine "))
+
+/**
+ * The port that `server`, built with the idle Engine in the scope this runs
+ * in, listens on: on loopback alone, as every test here listens.
+ */
+const listenerPortOf = (server: ReturnType<typeof Server.layer>) =>
+  Effect.gen(function*() {
+    const built = yield* Layer.build(server.pipe(Layer.provide(idleEngine))).pipe(Effect.orDie)
+    const { address } = Context.get(built, HttpServer.HttpServer)
+    return address._tag === "UnixPathAddress" ? 0 : address.port
+  })
+
+describe("Server.layer, before it listens", () => {
+  it.effect("refuses an address off loopback with no server's key, a server's key outside the form, the key off off loopback, and a name", () =>
+    Effect.gen(function*() {
+      const fileKey = Redacted.make(Rest.key)
+      const conflicting: Server.ServerOptions = { host: "127.0.0.1", port: 0, key: fileKey, authentication: "off" }
+      Object.assign(conflicting, { serverKey: makeEngineKey() })
+      // Each is refused before anything listens. The addresses off loopback are documentation's, which no interface
+      // holds, so that a refusal that broke would fail to listen rather than listen off loopback on this host.
+      const refusals = [
+        [{ host: "192.0.2.1", port: 0, key: fileKey }, "OffLoopback"],
+        [{ host: "2001:db8::1", port: 0, key: fileKey }, "OffLoopback"],
+        [{ host: "192.0.2.1", port: 0, key: fileKey, authentication: "off" }, "AuthenticationOffLoopback"],
+        [{ host: "127.0.0.1", port: 0, key: fileKey, serverKey: Redacted.make("short") }, "ServerKeyInvalid"],
+        [{ host: "192.0.2.1", port: 0, key: fileKey, serverKey: Redacted.make("short") }, "ServerKeyInvalid"],
+        // The type has no room for a server's key with the key off; an object built at run time can still hold both,
+        // which is what the listener's own refusal is for.
+        [conflicting, "AuthenticationOffWithServerKey"],
+        // A name, which the listener would look up, any text that is no IP address, and an IPv6 address in brackets,
+        // with a server's key or without one.
+        [{ host: "localhost", port: 0, key: fileKey }, "HostNotAnAddress"],
+        [{ host: "[::1]", port: 0, key: fileKey }, "HostNotAnAddress"],
+        [{ host: "localhost", port: 0, key: fileKey, authentication: "off" }, "HostNotAnAddress"],
+        [{ host: "localhost", port: 0, key: fileKey, serverKey: makeEngineKey() }, "HostNotAnAddress"],
+        [{ host: "rebound.example", port: 0, key: fileKey, serverKey: makeEngineKey() }, "HostNotAnAddress"],
+        [{ host: "https://shop.example/p", port: 0, key: fileKey, serverKey: makeEngineKey() }, "HostNotAnAddress"]
+      ] as const
+      for (const [options, tag] of refusals) {
+        const failed = yield* Effect.flip(
+          Layer.build(Server.layer(options)).pipe(Effect.provide(idleEngine), Effect.scoped)
+        )
+        assert.strictEqual(failed._tag, tag, options.host)
+      }
+    }))
+})
+
+/** The answer to a request whose Host HTTP refuses: missing, given more than once, or not in its form. */
+const badHostMessage =
+  "The request's Host is missing, given more than once, or not a host and a port as HTTP writes them, which HTTP refuses"
+
+/**
+ * Host fields, as a request's head writes them, that HTTP refuses: values that hold more than a host and a port, an
+ * IPv4 address or a name in brackets, an IPv6 address with a zone, which Node's parser of addresses takes and a Host
+ * never holds, and two fields, of which Node keeps the first alone, whatever the second names, the same one twice
+ * included.
+ */
+const malformedHosts = (port: number) => [
+  "Host: [::1]rebound.example",
+  `Host: [::1]:${port}x`,
+  "Host: 127.0.0.1:80:80",
+  "Host: [127.0.0.1",
+  "Host: [127.0.0.1]",
+  "Host: [localhost]",
+  "Host: [::1%lo]",
+  `Host: [::1%lo]:${port}`,
+  // An address of a version not yet defined, which RFC 3986's form allows and the Engine refuses on purpose.
+  "Host: [v1.a]",
+  "Host: rebound.example/path",
+  "Host: 127.0.0.1\r\nHost: rebound.example",
+  "Host: rebound.example\r\nHost: 127.0.0.1",
+  "Host: 127.0.0.1\r\nHost: 127.0.0.1",
+  `Host: 127.0.0.1\r\nHost: 127.0.0.1:${port}`
+]
+
+describe("Server.layer, as it starts", () => {
+  it.live("logs its warnings once it listens, with its key off on loopback, and none when it cannot listen", () =>
+    Effect.gen(function*() {
+      const lines: Array<string> = []
+      const kept = Logger.layer([Logger.map(Logger.formatJson, (line) => void lines.push(line))])
+      const open = { host: "127.0.0.1", key: Redacted.make(Rest.key), authentication: "off" } as const
+      yield* Layer.build(Server.layer({ ...open, port: 0 }).pipe(Layer.provide(idleEngine), Layer.provide(kept))).pipe(
+        Effect.scoped
+      )
+      const warnings = warningsIn(lines)
+      assert.strictEqual(warnings.length, 1)
+      assert.include(warnings[0] ?? "", "The Engine serves requests without its key on 127.0.0.1")
+      // A port another listener holds: the Engine does not listen, and warns of nothing.
+      lines.length = 0
+      const failed = yield* Effect.gen(function*() {
+        const taken = yield* listenerPortOf(Server.layer({ ...open, port: 0 }))
+        return yield* Effect.flip(
+          Layer.build(Server.layer({ ...open, port: taken }).pipe(Layer.provide(idleEngine), Layer.provide(kept)))
+        )
+      }).pipe(Effect.scoped)
+      assert.strictEqual(failed._tag, "ServeError")
+      assert.deepStrictEqual(warningsIn(lines), [])
+    }))
+
+  // On the live clock, as the other tests here that listen on a socket are.
+  it.live("with its key off, serves a request through the listener only when its one Host names this machine's loopback", () =>
+    Effect.gen(function*() {
+      const port = yield* listenerPortOf(
+        Server.layer({ host: "127.0.0.1", port: 0, key: Redacted.make(Rest.key), authentication: "off" })
+      )
+      const statusOf = (host: string) =>
+        Effect.map(
+          answerTo("127.0.0.1", port, `GET /v1/health HTTP/1.1\r\n${host}\r\n\r\n`),
+          (answer) => ({ status: answer.statusLine, body: answer.body, headers: answer.headers })
+        )
+      for (
+        const host of ["Host: 127.0.0.1", `Host: 127.0.0.1:${port}`, `Host: localhost:${port}`, `Host: [::1]:${port}`]
+      ) {
+        assert.strictEqual((yield* statusOf(host)).status, "HTTP/1.1 200 OK", host)
+      }
+      // A page whose name a resolver turns into a loopback address sends its own name, and is refused, as is
+      // another machine's address.
+      for (const host of ["Host: rebound.example", `Host: rebound.example:${port}`, "Host: 192.0.2.1"]) {
+        const refused = yield* statusOf(host)
+        assert.strictEqual(refused.status, "HTTP/1.1 400 Bad Request", host)
+        assert.include(
+          decodeError(JSON.parse(refused.body)).error.message,
+          "its Host must name an address of 127.0.0.0/8, [::1] or localhost"
+        )
+      }
+      for (const host of malformedHosts(port)) {
+        const refused = yield* statusOf(host)
+        assert.strictEqual(refused.status, "HTTP/1.1 400 Bad Request", host)
+        assert.strictEqual(decodeError(JSON.parse(refused.body)).error.message, badHostMessage, host)
+        assert.notInclude(refused.headers.join("\n").toLowerCase(), "www-authenticate", host)
+      }
+    }).pipe(Effect.scoped))
+
+  // On the live clock, as the other tests here that listen on a socket are.
+  it.live("with its key on, refuses a Host given twice or not in HTTP's form first, with a key or without one", () =>
+    Effect.gen(function*() {
+      const port = yield* listenerPortOf(Server.layer({ host: "127.0.0.1", port: 0, key: Redacted.make(Rest.key) }))
+      const answerOf = (headers: string) => answerTo("127.0.0.1", port, `GET /v1/health HTTP/1.1\r\n${headers}\r\n\r\n`)
+      for (const host of malformedHosts(port)) {
+        for (const headers of [`${host}\r\nAuthorization: Bearer ${Rest.key}`, host]) {
+          const refused = yield* answerOf(headers)
+          assert.strictEqual(refused.statusLine, "HTTP/1.1 400 Bad Request", headers)
+          assert.strictEqual(decodeError(JSON.parse(refused.body)).error.message, badHostMessage, headers)
+          assert.notInclude(refused.headers.join("\n").toLowerCase(), "www-authenticate", headers)
+        }
+      }
+      // A Host in HTTP's form, of another machine's name, is served with the key: only the key off reads whom it names.
+      for (const host of ["Host: 127.0.0.1", "Host: rebound.example", "Host: [2001:db8::1]:80"]) {
+        assert.strictEqual(
+          (yield* answerOf(`${host}\r\nAuthorization: Bearer ${Rest.key}`)).statusLine,
+          "HTTP/1.1 200 OK",
+          host
+        )
+      }
+    }).pipe(Effect.scoped))
+})
+
+describe("Server.layer, a request with no Host", () => {
+  // On the live clock, as the other tests here that listen on a socket are.
+  it.live("refuses one of HTTP/1.1 in the contract's shape, in both modes, where Node would answer bare, and serves one of HTTP/1.0", () =>
+    Effect.gen(function*() {
+      const fileKey = Redacted.make(Rest.key)
+      for (const access of [{ key: fileKey }, { key: fileKey, authentication: "off" as const }]) {
+        const port = yield* listenerPortOf(Server.layer({ host: "127.0.0.1", port: 0, ...access }))
+        const health = (version: string) =>
+          answerTo("127.0.0.1", port, `GET /v1/health ${version}\r\nAuthorization: Bearer ${Rest.key}\r\n\r\n`)
+        const refused = yield* health("HTTP/1.1")
+        assert.strictEqual(refused.statusLine, "HTTP/1.1 400 Bad Request", access.authentication)
+        assert.strictEqual(decodeError(JSON.parse(refused.body)).error.message, badHostMessage)
+        assert.strictEqual((yield* health("HTTP/1.0")).statusLine, "HTTP/1.1 200 OK", access.authentication)
+      }
+    }).pipe(Effect.scoped))
+
+  // On the live clock, as the other tests here that listen on a socket are.
+  it.live("refuses a CONNECT of HTTP/1.1, which Node hands over with no Host, in both modes, and answers one of HTTP/1.0", () =>
+    Effect.gen(function*() {
+      const fileKey = Redacted.make(Rest.key)
+      for (const access of [{ key: fileKey }, { key: fileKey, authentication: "off" as const }]) {
+        const port = yield* listenerPortOf(Server.layer({ host: "127.0.0.1", port: 0, ...access }))
+        const connect = (version: string) =>
+          answerTo("127.0.0.1", port, `CONNECT 192.0.2.1:443 ${version}\r\nAuthorization: Bearer ${Rest.key}\r\n\r\n`)
+        const refused = yield* connect("HTTP/1.1")
+        assert.strictEqual(refused.statusLine, "HTTP/1.1 400 Bad Request", access.authentication)
+        assert.strictEqual(decodeError(JSON.parse(refused.body)).error.message, badHostMessage)
+        // HTTP/1.0 asks for no Host: the access check lets it in, and the Engine is no proxy.
+        assert.strictEqual((yield* connect("HTTP/1.0")).statusLine, "HTTP/1.1 404 Not Found", access.authentication)
+      }
+    }).pipe(Effect.scoped))
+})
+
+describe("Server.startWarnings", () => {
+  it("warns of plain HTTP off loopback, and of the key off, and of nothing else", () => {
+    const fileKey = Redacted.make(Rest.key)
+    assert.deepStrictEqual(Server.startWarnings({ host: "127.0.0.1", port: 0, key: fileKey }), [])
+    const [plain] = Server.startWarnings({ host: "0.0.0.0", port: 0, key: fileKey, serverKey: makeEngineKey() })
+    assert.include(plain ?? "", "over plain HTTP")
+    assert.include(plain ?? "", "Put it behind something that ends TLS, or on a network you trust")
+    const [open] = Server.startWarnings({ host: "127.0.0.1", port: 0, key: fileKey, authentication: "off" })
+    assert.include(open ?? "", "The Engine serves requests without its key on 127.0.0.1")
+  })
+})
+
 const Octet = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 255 }))
+const Port = Schema.Literals(["", ":", ":0", ":8080", ":65535"])
+
+describe("Server.isHostForm", () => {
+  it.prop(
+    "takes a name of the characters a name may hold, its % before two hex digits, or an IPv6 address in brackets, with or without a port",
+    [
+      Schema.String.check(Schema.isPattern(/^[\w.~!$&'()*+,;=-]*$/)),
+      Schema.String.check(Schema.isPattern(/^[\dA-Fa-f]{2}$/)),
+      Schema.Array(Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 65535 }))),
+      Port
+    ],
+    ([name, hex, groups, port]) => {
+      assert.isTrue(Server.isHostForm(`${name}${port}`), name)
+      assert.isTrue(Server.isHostForm(`${name}%${hex}${name}${port}`), name)
+      // Eight groups of 16 bits, as many as were drawn and zeros after.
+      const eight = [...groups, 0, 0, 0, 0, 0, 0, 0, 0].slice(0, 8)
+      assert.isTrue(Server.isHostForm(`[${eight.map((group) => group.toString(16)).join(":")}]${port}`))
+    }
+  )
+
+  it.prop(
+    "refuses an IPv6 address with a zone, whatever the zone, with or without a port",
+    [Schema.String, Port],
+    ([zone, port]) => {
+      assert.isFalse(Server.isHostForm(`[::1%${zone}]${port}`), zone)
+      assert.isFalse(Server.namesLoopback(`[::1%${zone}]${port}`), zone)
+    }
+  )
+
+  it("refuses what holds more than a host and a port, and a % before no two hex digits", () => {
+    for (const host of ["a/b", "a b", "a@b", "a:b", "a:80:80", "[127.0.0.1]", "[localhost]", "[::1", "a%2", "a%zz"]) {
+      assert.isFalse(Server.isHostForm(host), host)
+    }
+    for (const host of ["", ":80", "a%2Fb", "xn--bcher-kva.example"]) assert.isTrue(Server.isHostForm(host), host)
+  })
+})
+
+describe("Server.namesLoopback", () => {
+  it.prop(
+    "takes a loopback address, IPv6 in brackets, or localhost in any case, with or without a port",
+    [
+      Octet,
+      Octet,
+      Octet,
+      Port,
+      Schema.Literals(["[::1]", "[::ffff:127.0.0.1]"]),
+      Schema.Tuple(Array.from({ length: 9 }, () => Schema.Boolean))
+    ],
+    ([b, c, d, port, bracketed, upper]) => {
+      assert.isTrue(Server.namesLoopback(`127.${b}.${c}.${d}${port}`))
+      assert.isTrue(Server.namesLoopback(`${bracketed}${port}`))
+      const localhost = "localhost".split("").map((letter, index) =>
+        upper[index] === true ? letter.toUpperCase() : letter
+      )
+        .join("")
+      assert.isTrue(Server.namesLoopback(`${localhost}${port}`), localhost)
+    }
+  )
+
+  it.prop(
+    "refuses a loopback address followed by anything but a port",
+    [Octet, Schema.String.check(Schema.isPattern(/^[^:\d]./)), Port],
+    ([d, rest, port]) => {
+      assert.isFalse(Server.namesLoopback(`127.0.0.${d}${rest}`), rest)
+      assert.isFalse(Server.namesLoopback(`[::1]${rest}${port}`), rest)
+      assert.isFalse(Server.namesLoopback(`[::1]${port}${rest}`), rest)
+    }
+  )
+
+  it("refuses another machine's name or address, and takes no Host at all", () => {
+    for (
+      const host of [
+        "rebound.example",
+        "rebound.example:80",
+        "192.0.2.1",
+        "[2001:db8::1]",
+        "[::1",
+        "localhost.example",
+        "[127.0.0.1]",
+        "[127.0.0.1]:80",
+        "[localhost]",
+        "[::1%lo]",
+        "[::1%lo]:80",
+        "[::1%25lo]"
+      ]
+    ) {
+      assert.isFalse(Server.namesLoopback(host), host)
+    }
+    assert.isTrue(Server.namesLoopback(undefined))
+  })
+})
 
 describe("Server.isLoopback", () => {
   it.prop(
@@ -313,7 +686,7 @@ describe("Server.isLoopback", () => {
 const connect = (authorization?: string) =>
   Effect.gen(function*() {
     const messages: Array<string> = []
-    const onConnect = yield* Server.answerConnect(Redacted.make(key)).pipe(
+    const onConnect = yield* Server.answerConnect({ key: Redacted.make(key) }).pipe(
       Effect.provide(Logger.layer([Logger.make(({ message }) => {
         messages.push(String(message))
       })]))
@@ -322,9 +695,11 @@ const connect = (authorization?: string) =>
   })
 
 /**
- * What `onConnect`, the listener `answerConnect` gives, answers a `CONNECT`
- * with `authorization` as its header, to `target` when one is given, or with
- * `headers` alone when they are given.
+ * What `onConnect`, the listener `answerConnect` gives, answers a `CONNECT` of
+ * HTTP/1.1 with `authorization` as its header, to `target` when one is given,
+ * or with `headers` when they are given, and a `Host` of `127.0.0.1` when they
+ * give none, written into `headers` itself, since a copy would read a key
+ * whose reads a test counts.
  */
 const connectThrough = (
   onConnect: (request: IncomingMessage, socket: Duplex) => void,
@@ -335,8 +710,13 @@ const connectThrough = (
   } = {}
 ) =>
   Effect.gen(function*() {
+    // As Node gives a CONNECT of HTTP/1.1: with one Host field, in its headers and its raw headers alike.
     const request = new IncomingMessage(new Socket())
-    request.headers = sent.headers ?? (sent.authorization === undefined ? {} : { authorization: sent.authorization })
+    request.httpVersion = "1.1"
+    const given = sent.headers ?? (sent.authorization === undefined ? {} : { authorization: sent.authorization })
+    if (!("host" in given)) given["host"] = "127.0.0.1"
+    request.headers = given
+    request.rawHeaders = ["Host", String(given["host"])]
     if (sent.target !== undefined) request.url = sent.target
     // As the socket of a client that keeps its own side open: what the Engine writes is kept, and nothing is
     // read from it, so it ends only if the Engine destroys it.
@@ -385,7 +765,7 @@ describe("Server.answerConnect", () => {
       assert.strictEqual(decodeError(served.body).error.type, "not_found")
       assert.isNotEmpty(decodeError(served.body).error.requestId ?? "")
       // Through one listener, each answer has an id of its own.
-      const onConnect = yield* Server.answerConnect(Redacted.make(key))
+      const onConnect = yield* Server.answerConnect({ key: Redacted.make(key) })
       const ids = yield* Effect.forEach(
         [undefined, `Bearer ${key}`],
         (authorization) =>
@@ -396,10 +776,21 @@ describe("Server.answerConnect", () => {
       assert.notInclude(JSON.stringify([refused, wrong, served]), key)
     }))
 
+  it.effect("answers a CONNECT with the key off as not_found, and one with an Origin as invalid_request", () =>
+    Effect.gen(function*() {
+      const onConnect = yield* Server.answerConnect({ key: Redacted.make(key), authentication: "off" })
+      const served = yield* connectThrough(onConnect)
+      assert.strictEqual(served.statusLine, "HTTP/1.1 404 Not Found")
+      const page = yield* connectThrough(onConnect, { headers: { origin: "https://example.com" } })
+      assert.strictEqual(page.statusLine, "HTTP/1.1 400 Bad Request")
+      assert.strictEqual(decodeError(page.body).error.type, "invalid_request")
+      assert.notInclude(page.headers, "www-authenticate: bearer")
+    }))
+
   it.effect("logs a CONNECT with its method and status and nothing of its target, encoded or not", () =>
     Effect.gen(function*() {
       const lines: Array<string> = []
-      const onConnect = yield* Server.answerConnect(Redacted.make(key)).pipe(
+      const onConnect = yield* Server.answerConnect({ key: Redacted.make(key) }).pipe(
         Effect.provide(Logger.layer([Logger.map(Logger.formatJson, (line) => void lines.push(line))]))
       )
       const targets = [
@@ -428,7 +819,7 @@ describe("Server.answerConnect", () => {
   it.effect("reads no key of a CONNECT its first check refuses, and reads it of one that check lets by", () =>
     Effect.gen(function*() {
       const onConnect = yield* Server.answerConnect(
-        Redacted.make(key),
+        { key: Redacted.make(key) },
         (request) =>
           request.headers["origin"] === undefined
             ? undefined
@@ -457,22 +848,12 @@ describe("Server.answerConnect", () => {
 
   it.effect("lets a socket that fails, as when its client resets the connection, go without an error thrown", () =>
     Effect.gen(function*() {
-      const onConnect = yield* Server.answerConnect(Redacted.make(key))
+      const onConnect = yield* Server.answerConnect({ key: Redacted.make(key) })
       const socket = new PassThrough()
       onConnect(new IncomingMessage(new Socket()), socket)
       // With no listener of its own, this would throw, and end the process.
       assert.doesNotThrow(() => socket.emit("error", new Error("read ECONNRESET")))
       assert.isTrue(socket.destroyed)
-    }))
-})
-
-layer(idleEngine)("Server.layer", (it) => {
-  it.effect("refuses an address off loopback before it listens", () =>
-    Effect.gen(function*() {
-      const error = yield* Effect.flip(
-        Effect.provide(Effect.void, Server.layer({ host: "0.0.0.0", port: 0, key: Redacted.make(key) }))
-      )
-      assert.deepStrictEqual(error, new Server.OffLoopback({ host: "0.0.0.0" }))
     }))
 })
 

@@ -101,7 +101,7 @@ describe.skipIf(executablePath === undefined || process.platform !== "linux")(
         Effect.gen(function*() {
           const fileSystem = yield* FileSystem.FileSystem
           const where = yield* places
-          const { drained, handle, url, urls } = yield* serve(where, [...echoEndpoint, "--cdp-port", "0"], 2)
+          const { drained, handle, url, urls } = yield* serve(where, [...echoEndpoint, "--cdp-port", "0"], { lines: 2 })
           const endpoint = urls[1] ?? ""
           assert.match(endpoint, /^ws:\/\/127\.0\.0\.1:\d+\/devtools\/browser$/)
           const cdpPort = Number(new URL(endpoint).port)
@@ -208,11 +208,55 @@ describe.skipIf(executablePath === undefined || process.platform !== "linux")(
     )
 
     it.live(
+      "with --no-authentication, still asks every client for the key file's key, while the REST API takes none",
+      () =>
+        Effect.gen(function*() {
+          const fileSystem = yield* FileSystem.FileSystem
+          const where = yield* places
+          const { drained, handle, url, urls } = yield* serve(
+            where,
+            [...echoEndpoint, "--no-authentication", "--cdp-port", "0"],
+            { lines: 2 }
+          )
+          const endpoint = urls[1] ?? ""
+          const cdpPort = Number(new URL(endpoint).port)
+          // The REST listener serves a request without a key.
+          const health = yield* Effect.promise(() => fetch(`${url}/v1/health`))
+          assert.strictEqual(health.status, 200)
+          // The endpoint refuses a WebSocket's upgrade without the key, and one with a key not the key file's.
+          const upgrade = (authorization: string) =>
+            answerTo(
+              "127.0.0.1",
+              cdpPort,
+              `GET ${CdpEndpoint.path} HTTP/1.1\r\nHost: 127.0.0.1:${cdpPort}\r\n${authorization}`
+                + "Connection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\n"
+                + "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"
+            )
+          for (const authorization of ["", `Authorization: Bearer ${"A".repeat(43)}\r\n`]) {
+            const refused = yield* upgrade(authorization)
+            assert.strictEqual(refused.statusLine, "HTTP/1.1 401 Unauthorized", authorization)
+          }
+          // The key file is kept for it, and its key opens a Client Session.
+          const key = (yield* fileSystem.readFileString(join(where.stateDirectory, KeyFile.fileName))).trim()
+          const client = yield* cdpClient(endpoint, key)
+          let version = decode(yield* client.call(1, "Browser.getVersion"))
+          while (version.id !== 1) version = decode(yield* client.next)
+          assert.match(String(version.result?.["product"]), /^(Headless)?Chrome\//)
+          yield* handle.kill({ killSignal: "SIGTERM" })
+          const written = yield* drained
+          // One client connected, the one with the key.
+          assert.strictEqual(written.stderr.split("A DevTools client connected").length - 1, 1)
+          assert.notInclude(written.stderr, key)
+        }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+      120_000
+    )
+
+    it.live(
       "refuses a web page on 127.0.0.1 in a real browser that opens a WebSocket to it, or fetches it",
       () =>
         Effect.gen(function*() {
           const where = yield* places
-          const { drained, handle, urls } = yield* serve(where, [...echoEndpoint, "--cdp-port", "0"], 2)
+          const { drained, handle, urls } = yield* serve(where, [...echoEndpoint, "--cdp-port", "0"], { lines: 2 })
           const endpoint = urls[1] ?? ""
           const httpEndpoint = endpoint.replace(/^ws:/, "http:")
           // A page of a site on this machine that tries the endpoint both ways, and reports what it saw.

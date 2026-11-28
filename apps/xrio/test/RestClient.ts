@@ -36,21 +36,25 @@ export interface Answered {
 export type Handler = (request: Request) => Promise<Response>
 
 /**
- * Runs `use` with a handler of what the Engine serves (`Server.routes`) with
- * the key `key`, run with the Engine this test provides and with
- * `telemetry`, through the Web's requests and responses, so that nothing
- * listens; the handler is disposed of once `use` has ended, which closes
- * `telemetry`, so that it sends what it holds.
+ * Runs `use` with a handler of what the Engine serves (`Server.routes`) to
+ * `access`, the key `key` alone unless given, run with the Engine this test
+ * provides and with `telemetry`, through the Web's requests and responses,
+ * so that nothing listens; the handler is disposed of once `use` has ended,
+ * which closes `telemetry`, so that it sends what it holds.
  */
-export const withHandler = <A>(use: (handler: Handler) => Promise<A>, telemetry: Layer.Layer<never> = Layer.empty) =>
+export const withHandler = <A>(
+  use: (handler: Handler) => Promise<A>,
+  telemetry: Layer.Layer<never> = Layer.empty,
+  access: Server.Access = { key: Redacted.make(key) }
+) =>
   Effect.gen(function*() {
     const services = yield* Effect.context<Fetcher.Fetcher | Batcher.Batcher | Playbook.Playbooks>()
-    const routes = Layer.merge(Server.routes(Redacted.make(key)), telemetry).pipe(
+    const routes = Layer.merge(Server.routes(access), telemetry).pipe(
       Layer.provide(Layer.succeedContext(services))
     )
     return yield* Effect.acquireUseRelease(
       Effect.sync(() =>
-        HttpRouter.toWebHandler(routes, { ...Server.serveOptions, middleware: Server.inServerSpan(Redacted.make(key)) })
+        HttpRouter.toWebHandler(routes, { ...Server.serveOptions, middleware: Server.inServerSpan(access) })
       ),
       ({ handler }) => Effect.promise(() => use(handler)),
       ({ dispose }) => Effect.promise(dispose)
@@ -80,11 +84,15 @@ export const requestOf = (sent: Sent): Request => {
  * Sends `sent` to what the Engine serves, as `withHandler` does, and reads
  * the answer's body whole, so that a stream of events is read until it ends.
  */
-export const send = (sent: Sent) =>
-  withHandler(async (handler): Promise<Answered> => {
-    const response = await handler(requestOf(sent))
-    return { status: response.status, headers: response.headers, text: await response.text() }
-  })
+export const send = (sent: Sent, access?: Server.Access) =>
+  withHandler(
+    async (handler): Promise<Answered> => {
+      const response = await handler(requestOf(sent))
+      return { status: response.status, headers: response.headers, text: await response.text() }
+    },
+    Layer.empty,
+    access
+  )
 
 /**
  * Reads `reader` until `forMs` after it is called, unless the body ends

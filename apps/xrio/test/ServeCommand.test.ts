@@ -3,7 +3,8 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
-import { Effect, FileSystem } from "effect"
+import { engineKeyForm, makeEngineKey } from "@xrio/contract"
+import { Effect, FileSystem, Redacted } from "effect"
 import { usageError } from "../src/ExitCode.ts"
 import { printableLine } from "../src/Output.ts"
 import { keyFileProblem } from "../src/ServeCommand.ts"
@@ -13,22 +14,126 @@ import { xrio } from "./Xrio.ts"
 const noBrowser = ["--browser", "/nonexistent/xrio-browser"]
 
 describe("xrio serve, refusing what it can before anything starts", () => {
-  it.effect("refuses an address off loopback, naming server mode, and creates no state", () =>
+  it.effect("refuses an address off loopback with no server's key, naming where to give one, and creates no state", () =>
     Effect.gen(function*() {
       const fileSystem = yield* FileSystem.FileSystem
       const stateDirectory = `${yield* fileSystem.makeTempDirectoryScoped()}/state`
-      for (const host of ["0.0.0.0", "::", "192.168.1.10", "localhost"]) {
+      for (const host of ["0.0.0.0", "::", "192.168.1.10"]) {
+        for (const unset of [undefined, ""]) {
+          const env = { XRIO_STATE_DIRECTORY: stateDirectory, XRIO_API_KEY: unset }
+          for (
+            const ran of [
+              yield* xrio(["serve", ...noBrowser, "--host", host], { env }),
+              yield* xrio(["serve", ...noBrowser], { env: { ...env, XRIO_HOST: host } })
+            ]
+          ) {
+            assert.strictEqual(ran.code, usageError, host)
+            assert.strictEqual(ran.stdout, "")
+            assert.include(ran.stderr, `--host ${host} is not an IP address of this machine's loopback interface`)
+            assert.include(ran.stderr, "in the variable XRIO_API_KEY, never a flag")
+          }
+        }
+      }
+      assert.isFalse(yield* fileSystem.exists(stateDirectory))
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("refuses a host that is no IP address, with a server's key or without one, and creates no state", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const stateDirectory = `${yield* fileSystem.makeTempDirectoryScoped()}/state`
+      const key = Redacted.value(makeEngineKey())
+      for (const host of ["localhost", "rebound.example", "0.0.0.0.example", "[::1]"]) {
+        for (
+          const env of [
+            { XRIO_STATE_DIRECTORY: stateDirectory, XRIO_API_KEY: key },
+            { XRIO_STATE_DIRECTORY: stateDirectory, XRIO_API_KEY: undefined }
+          ]
+        ) {
+          for (
+            const ran of [
+              yield* xrio(["serve", ...noBrowser, "--host", host], { env }),
+              yield* xrio(["serve", ...noBrowser], { env: { ...env, XRIO_HOST: host } })
+            ]
+          ) {
+            assert.strictEqual(ran.code, usageError, host)
+            assert.strictEqual(ran.stdout, "")
+            assert.include(ran.stderr, `--host ${host} is not an IP address: the Engine listens on an IP address`)
+            assert.notInclude(ran.stderr, "XRIO_API_KEY")
+            assert.notInclude(ran.stderr, key)
+          }
+        }
+      }
+      assert.isFalse(yield* fileSystem.exists(stateDirectory))
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("refuses a server's key outside the key's form, writing none of it, and creates no state", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const stateDirectory = `${yield* fileSystem.makeTempDirectoryScoped()}/state`
+      const outside = "SERVERKEYSECRET4471-not-in-the-form"
+      for (const host of ["127.0.0.1", "0.0.0.0"]) {
         for (
           const ran of [
-            yield* xrio(["serve", ...noBrowser, "--host", host], { env: { XRIO_STATE_DIRECTORY: stateDirectory } }),
-            yield* xrio(["serve", ...noBrowser], { env: { XRIO_HOST: host, XRIO_STATE_DIRECTORY: stateDirectory } })
+            yield* xrio(["serve", ...noBrowser, "--host", host], {
+              env: { XRIO_STATE_DIRECTORY: stateDirectory, XRIO_API_KEY: outside }
+            }),
+            yield* xrio(["serve", ...noBrowser], {
+              env: { XRIO_STATE_DIRECTORY: stateDirectory, XRIO_API_KEY: outside, XRIO_HOST: host }
+            })
           ]
         ) {
           assert.strictEqual(ran.code, usageError, host)
-          assert.strictEqual(ran.stdout, "")
-          assert.include(ran.stderr, `--host ${host} is not an IP address of this machine's loopback interface`)
-          assert.include(ran.stderr, "server mode")
+          assert.include(
+            ran.stderr,
+            `XRIO_API_KEY cannot be used: it is not in the form of an Engine's key, ${engineKeyForm}`
+          )
+          assert.notInclude(`${ran.stdout}${ran.stderr}`, outside)
         }
+      }
+      assert.isFalse(yield* fileSystem.exists(stateDirectory))
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("refuses the key off on an address off loopback, or with a server's key, and creates no state", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const stateDirectory = `${yield* fileSystem.makeTempDirectoryScoped()}/state`
+      const key = Redacted.value(makeEngineKey())
+      for (const host of ["0.0.0.0", "192.168.1.10"]) {
+        for (
+          const ran of [
+            yield* xrio(["serve", ...noBrowser, "--host", host, "--no-authentication"], {
+              env: { XRIO_STATE_DIRECTORY: stateDirectory, XRIO_API_KEY: undefined }
+            }),
+            yield* xrio(["serve", ...noBrowser, "--host", host], {
+              env: { XRIO_STATE_DIRECTORY: stateDirectory, XRIO_NO_AUTHENTICATION: "true", XRIO_API_KEY: key }
+            }),
+            yield* xrio(["serve", ...noBrowser, "--no-authentication"], {
+              env: { XRIO_STATE_DIRECTORY: stateDirectory, XRIO_API_KEY: undefined, XRIO_HOST: host }
+            })
+          ]
+        ) {
+          assert.strictEqual(ran.code, usageError, host)
+          assert.include(ran.stderr, `--no-authentication cannot be used with --host ${host}`)
+          assert.notInclude(`${ran.stdout}${ran.stderr}`, key)
+        }
+      }
+      // On loopback, the default, given by the flag and by the variable.
+      for (
+        const both of [
+          yield* xrio(["serve", ...noBrowser, "--no-authentication"], {
+            env: { XRIO_STATE_DIRECTORY: stateDirectory, XRIO_API_KEY: key }
+          }),
+          yield* xrio(["serve", ...noBrowser, "--no-authentication", "--host", "127.0.0.1"], {
+            env: { XRIO_STATE_DIRECTORY: stateDirectory, XRIO_API_KEY: key }
+          }),
+          yield* xrio(["serve", ...noBrowser, "--no-authentication"], {
+            env: { XRIO_STATE_DIRECTORY: stateDirectory, XRIO_API_KEY: key, XRIO_HOST: "127.0.0.1" }
+          })
+        ]
+      ) {
+        assert.strictEqual(both.code, usageError)
+        assert.include(both.stderr, "--no-authentication and XRIO_API_KEY cannot both be given")
+        assert.notInclude(`${both.stdout}${both.stderr}`, key)
       }
       assert.isFalse(yield* fileSystem.exists(stateDirectory))
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))

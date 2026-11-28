@@ -187,6 +187,24 @@ describe("a browser named without a /", () => {
 })
 
 describe("engineOptions", () => {
+  it("gives the browser an environment without the Engine's secrets, its server's key and its proxy's", () => {
+    const secrets = { XRIO_API_KEY: "SERVERKEYSECRET6643", XRIO_PROXY: "http://user:PROXYSECRET2251@proxy.test:8080" }
+    const before = Object.fromEntries(Object.keys(secrets).map((name) => [name, process.env[name]]))
+    Object.assign(process.env, secrets)
+    try {
+      const { environment } = engineOptions(settings, browser).browser
+      for (const [name, value] of Object.entries(secrets)) {
+        assert.notProperty(environment, name)
+        assert.notInclude(Object.values(environment).join("\n"), value)
+      }
+    } finally {
+      for (const [name, value] of Object.entries(before)) {
+        if (value === undefined) delete process.env[name]
+        else process.env[name] = value
+      }
+    }
+  })
+
   it("gives the Engine the name resolver the settings name, and none when they name none", () => {
     const resolver = Schema.decodeUnknownSync(Relay.NameResolverUrl)("https://resolver.test/dns-query")
     assert.strictEqual(

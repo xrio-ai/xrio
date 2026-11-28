@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { engineKeyForm } from "@xrio/contract"
 import { Engine, Storage } from "@xrio/engine"
 import { Config, Effect, Layer, Option } from "effect"
 import { Command, Flag } from "effect/cli"
@@ -19,6 +20,7 @@ import {
   Port,
   type Reads,
   readSettings,
+  secret,
   settingsFlags,
   telemetry,
   telemetryProblem,
@@ -29,8 +31,9 @@ const serveFlags = {
   host: Flag.String("host").pipe(
     Flag.withFallbackConfig(Config.String("XRIO_HOST").pipe(Config.withDefault(Server.defaultHost))),
     Flag.withDescription(
-      `The address to listen on, an IP address of this machine's loopback interface, in 127.0.0.0/8 or ::1, which no `
-        + `other machine can reach: ${Server.defaultHost} by default (or XRIO_HOST)`
+      `The address to listen on: ${Server.defaultHost} by default, an IP address of this machine's loopback interface, `
+        + "in 127.0.0.0/8 or ::1, which no other machine can reach; any other IP address, never a name, only with a "
+        + "server's key in XRIO_API_KEY, which a client on another machine then sends, over plain HTTP (or XRIO_HOST)"
     )
   ),
   port: Flag.Int("port").pipe(
@@ -41,9 +44,25 @@ const serveFlags = {
         + "standard output in the URL it listens on (or XRIO_PORT)"
     )
   ),
+  noAuthentication: Flag.Boolean("no-authentication").pipe(
+    Flag.withFallbackConfig(Config.Boolean("XRIO_NO_AUTHENTICATION").pipe(Config.withDefault(false))),
+    Flag.withDescription(
+      "Serve the REST API without its key, on a loopback address alone, where only processes of this machine reach "
+        + "it; a request with an Origin header, which a browser adds to every request a page makes but a GET or a "
+        + "HEAD, and one whose Host names no loopback address, are still refused; the raw CDP endpoint, when --cdp-port "
+        + "turns it on, still takes the key file's key and its own checks (or XRIO_NO_AUTHENTICATION=true)"
+    )
+  ),
   config: configFlag,
   settings: settingsFlags
 }
+
+/**
+ * A server's key, from `XRIO_API_KEY` alone, never a flag, where a process
+ * list would show it: none when the variable is unset, empty or blank, as
+ * every secret variable is read (`Settings.secret`).
+ */
+const serverKeyVariable = secret("XRIO_API_KEY")
 
 type ServeInput = Command.Command.Config.Infer<typeof serveFlags>
 
@@ -63,25 +82,59 @@ export const keyFileProblem = (error: { readonly path: string; readonly reason: 
 const refuseSetting = (message: string) => failToStart(message, randomUUID(), false, usageError)
 
 /**
- * Why `host` is refused: an address off loopback needs server mode, which
- * this Engine does not have yet. The host is cut as a caller's value is
- * (`valueCut`), since it can come from `XRIO_HOST`, which the cut of the
- * command line's arguments does not read.
+ * Why `host` is refused: an address off loopback needs a server's key. The
+ * host is cut as a caller's value is (`valueCut`), since it can come from
+ * `XRIO_HOST`, which the cut of the command line's arguments does not read.
  */
 const offLoopback = (host: string) =>
   `--host ${
     valueCut(host)
-  } is not an IP address of this machine's loopback interface: the Engine listens on this machine `
-  + "alone, in 127.0.0.0/8 or on ::1, until server mode, where every client needs an API key"
+  } is not an IP address of this machine's loopback interface, so other machines may reach it: the `
+  + "Engine listens there only with a server's key, which a client on another machine then sends, in the variable XRIO_API_KEY, "
+  + `never a flag: ${engineKeyForm}`
+
+/** Why `xrio serve` refuses to listen, for each reason `Server.listenProblem` gives, in words. */
+const listenRefusal = (problem: Server.ListenProblem): string =>
+  problem._tag === "ServerKeyInvalid"
+    ? serverKeyOutsideForm
+    : problem._tag === "AuthenticationOffLoopback"
+    ? authenticationOffLoopback(problem.host)
+    : problem._tag === "AuthenticationOffWithServerKey"
+    ? authenticationOffWithServerKey
+    : problem._tag === "HostNotAnAddress"
+    ? hostNotAnAddress(problem.host)
+    : offLoopback(problem.host)
+
+/** Why `host` is refused, cut as `offLoopback` cuts it: the Engine listens on an IP address alone, and looks up no name. */
+const hostNotAnAddress = (host: string) =>
+  `--host ${valueCut(host)} is not an IP address: the Engine listens on an IP address of this machine's, written `
+  + "without brackets, such as 127.0.0.1, ::1, or 0.0.0.0 with a server's key, and looks up no name"
+
+/** Why `--no-authentication` and `XRIO_API_KEY` are refused together. */
+const authenticationOffWithServerKey =
+  "--no-authentication and XRIO_API_KEY cannot both be given: the one turns the key off, the other gives one"
+
+/** Why `XRIO_API_KEY` is refused: a key outside the form of an Engine's key. */
+const serverKeyOutsideForm = `XRIO_API_KEY cannot be used: it is not in the form of an Engine's key, ${engineKeyForm}`
+
+/** Why `--no-authentication` is refused with `host`, cut as `offLoopback` cuts it: the key is off on loopback alone. */
+const authenticationOffLoopback = (host: string) =>
+  `--no-authentication cannot be used with --host ${valueCut(host)}: the Engine serves requests without its key on a `
+  + "loopback address alone, in 127.0.0.0/8 or on ::1, where only processes of this machine reach it"
 
 // No span lasts the Engine's life: under one, every request that carried no
 // trace context of its own, and every job, would be a span of a single trace,
 // whose root no collector receives while the Engine runs.
 const run = Effect.fnUntraced(function*(input: ServeInput, reads: Reads) {
-  // Refused before anything starts, so that nothing listens off loopback even for a moment.
-  if (!Server.isLoopback(input.host)) {
-    return yield* refuseSetting(offLoopback(input.host))
-  }
+  const given = yield* serverKeyVariable.pipe(Effect.catch((problem) => refuseSetting(problem.message)))
+  // Refused before anything starts, so that nothing listens off loopback, or without its key, even for a moment;
+  // by the rule the listener checks again (`Server.listenProblem`).
+  const problem = Server.listenProblem({
+    host: input.host,
+    serverKey: Option.getOrUndefined(given),
+    authentication: input.noAuthentication ? "off" : "required"
+  })
+  if (problem !== undefined) return yield* refuseSetting(listenRefusal(problem))
   const settings = valuesOf(reads)
   if (Option.isNone(settings.browser)) {
     return yield* refuseSetting(nameTheBrowser)
@@ -96,7 +149,15 @@ const run = Effect.fnUntraced(function*(input: ServeInput, reads: Reads) {
     Effect.gen(function*() {
       const stateDirectory = yield* Storage.StateDirectory
       const key = yield* KeyFile.ensure(stateDirectory.path)
-      const listener = Server.layer({ host: input.host, port: input.port, key })
+      const listener = Server.layer({
+        host: input.host,
+        port: input.port,
+        key,
+        ...(input.noAuthentication
+          ? { authentication: "off" as const }
+          : { serverKey: Option.getOrUndefined(given), authentication: "required" as const })
+      })
+      // The endpoint takes the key file's key alone, whatever `--no-authentication` says.
       return Option.match(settings.cdpPort, {
         onNone: () => listener,
         onSome: (port) => Layer.merge(listener, CdpEndpoint.layer({ port, key }))
@@ -119,7 +180,11 @@ const run = Effect.fnUntraced(function*(input: ServeInput, reads: Reads) {
         case "KeyFileUnavailable":
           return refuse(keyFileProblem(error))
         case "OffLoopback":
-          return refuseSetting(offLoopback(error.host))
+        case "AuthenticationOffLoopback":
+        case "AuthenticationOffWithServerKey":
+        case "ServerKeyInvalid":
+        case "HostNotAnAddress":
+          return refuseSetting(listenRefusal(error))
         case "CdpEndpointUnavailable":
           return refuse(
             `The raw CDP endpoint cannot listen on ${CdpEndpoint.host} port ${error.port}: ${error.reason}`
@@ -131,7 +196,9 @@ const run = Effect.fnUntraced(function*(input: ServeInput, reads: Reads) {
             }`
           )
         case "ServeError":
-          return refuse(`The Engine cannot listen on ${input.host} port ${input.port}: ${String(error.cause)}`)
+          return refuse(
+            `The Engine cannot listen on ${valueCut(input.host)} port ${input.port}: ${String(error.cause)}`
+          )
         case "NetAddressError":
           return refuse(`The Engine's address cannot be written as a URL: ${error.message}`)
         default:
@@ -142,19 +209,23 @@ const run = Effect.fnUntraced(function*(input: ServeInput, reads: Reads) {
 })
 
 /**
- * `xrio serve`: runs the Engine on the state directory until it is stopped,
- * by SIGINT or SIGTERM, with its HTTP listener on a loopback address, and
- * writes the URL it listens on to standard output once it does. With
- * `--cdp-port`, it also serves the raw CDP endpoint, on a listener of its own
- * on `127.0.0.1` (`CdpEndpoint`), and writes that endpoint's WebSocket URL on
- * the next line. Every request needs the key in the key file of the state
- * directory (`KeyFile`). It runs jobs, and its browsers stay up from one
- * request to the next. It reads the Engine's settings as `xrio fetch` does,
- * from a flag, a variable, the config file or a default, and its own two,
- * `--host` and `--port`, from their flag or variable alone. A setting that
- * cannot be used, a host off loopback included, ends it with the code of an
- * invalid request, as for `xrio fetch`; an Engine that cannot start, with
- * `engineUnavailable`.
+ * `xrio serve`: runs the Engine on the state directory until it is stopped, by
+ * SIGINT or SIGTERM, with its HTTP listener on a loopback address, or on
+ * another with a server's key from `XRIO_API_KEY`, and writes the URL it
+ * listens on to standard output once it does. With `--cdp-port`, it also serves
+ * the raw CDP endpoint, on a listener of its own on `127.0.0.1`
+ * (`CdpEndpoint`), and writes that endpoint's WebSocket URL on the next line.
+ * Every request to the HTTP listener needs the key in the key file of the state
+ * directory (`KeyFile`), or the server's key when one is given, unless
+ * `--no-authentication` turns the key off, on a loopback address alone: the
+ * endpoint takes the key file's key alone, whatever that says. It runs jobs,
+ * and its browsers stay up from one request to the next. It reads the Engine's
+ * settings as `xrio fetch` does, from a flag, a variable, the config file or a
+ * default; its own, `--host`, `--port` and `--no-authentication`, from their
+ * flag or variable alone; and `XRIO_API_KEY` from its variable alone. A setting
+ * that cannot be used, a host off loopback with no key included, ends it with
+ * the code of an invalid request, as for `xrio fetch`; an Engine that cannot
+ * start, with `engineUnavailable`.
  */
 export const serveCommand = Command.make("serve", serveFlags, (input) =>
   Effect.gen(function*() {
@@ -167,6 +238,9 @@ export const serveCommand = Command.make("serve", serveFlags, (input) =>
     )
   })).pipe(
     Command.withDescription(
-      "Run the Engine until it is stopped, listening on this machine for requests that carry the key in its key file"
+      "Run the Engine until it is stopped. It takes requests that carry the key in its key file, or the server's key "
+        + "given in XRIO_API_KEY, which also lets it listen off loopback, over plain HTTP. With --no-authentication, "
+        + "on loopback alone, it takes local processes' requests without a key, and refuses one with an Origin header "
+        + "or a Host that names no loopback address"
     )
   )

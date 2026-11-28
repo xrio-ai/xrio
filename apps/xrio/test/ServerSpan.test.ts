@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
-import { BatchResponse, RestApi } from "@xrio/contract"
+import { BatchResponse, makeEngineKey, RestApi } from "@xrio/contract"
 import { Telemetry } from "@xrio/engine"
 import { isolated, makeCollector } from "@xrio/engine/test/Collector"
-import { Effect, Layer, Logger, Schema } from "effect"
+import { Effect, Layer, Logger, Redacted, Schema } from "effect"
 import { OpenApi } from "effect/http-api"
 import { request } from "node:http"
 import { idleEngine } from "./IdleEngine.ts"
@@ -15,10 +15,13 @@ const userName = "USERNAMESECRET4417"
 const password = "PASSWORDSECRET5521"
 const token = "QUERYSECRET7310"
 
-/** A path parameter's value as a caller might paste a URL into it, a user name, a password and a token in it, percent-encoded. */
+/**
+ * A path parameter's value as a caller might paste a URL into it, a user
+ * name, a password and a token in it, percent-encoded.
+ */
 const secretValue = encodeURIComponent(`https://${userName}:${password}@shop.example/p?token=${token}`)
 
-/** What the secret value, and every target these tests send that holds a secret, holds that nothing exported may. */
+/** What nothing exported may hold: each secret in the secret value, and in every target these tests send with one. */
 const secrets = [userName, password, token]
 
 /**
@@ -363,6 +366,80 @@ describe("The Engine's server span", () => {
         ["http.method", "http.route", "http.status"].map((name) => valueOf(lineOf(unserved), name)),
         ["POST", undefined, "404"]
       )
+    }).pipe(Effect.provide(idleEngine), Effect.scoped, isolated))
+
+  it.effect("joins the trace a request with the server's key names, and starts its own for one with no key", () =>
+    Effect.gen(function*() {
+      const { collector, telemetry } = yield* collected
+      const serverKey = Redacted.value(makeEngineKey())
+      const access = { key: Redacted.make(key), serverKey: Redacted.make(serverKey) }
+      const withServerKey = { trace: "6a2b3c4d5e6f708192a3b4c5d6e7f806", span: "6a2b3c4d5e6f7086" }
+      const withNone = { trace: "7a2b3c4d5e6f708192a3b4c5d6e7f807", span: "7a2b3c4d5e6f7087" }
+      const answered = yield* withHandler(
+        async (handler) => {
+          const statuses: Array<number> = []
+          for (
+            const [authorization, named] of [[`Bearer ${serverKey}`, withServerKey], [null, withNone]] as const
+          ) {
+            const response = await handler(requestOf({
+              path: "/v1/health",
+              authorization,
+              headers: { traceparent: `00-${named.trace}-${named.span}-01` }
+            }))
+            await response.text()
+            statuses.push(response.status)
+          }
+          return statuses
+        },
+        telemetry,
+        access
+      )
+      assert.deepStrictEqual(answered, [200, 401])
+      const { spans, text } = exported(collector.received)
+      const joined = spans.find((span) => valueOf(span.attributes, "http.response.status_code") === "200")
+      assert.strictEqual(joined?.traceId, withServerKey.trace)
+      assert.strictEqual(joined?.parentSpanId, withServerKey.span)
+      const refused = spans.find((span) => valueOf(span.attributes, "http.response.status_code") === "401")
+      assert.isDefined(refused, "the refused request's span")
+      assert.isUndefined(refused?.parentSpanId)
+      assert.notInclude(text, withNone.trace)
+      assert.notInclude(text, serverKey)
+    }).pipe(Effect.provide(idleEngine), Effect.scoped, isolated))
+
+  it.effect("with the key off, joins the trace a request it admits names, and starts its own for one with an Origin", () =>
+    Effect.gen(function*() {
+      const { collector, telemetry } = yield* collected
+      const admitted = { trace: "8a2b3c4d5e6f708192a3b4c5d6e7f808", span: "8a2b3c4d5e6f7088" }
+      const fromPage = { trace: "9a2b3c4d5e6f708192a3b4c5d6e7f809", span: "9a2b3c4d5e6f7089" }
+      const answered = yield* withHandler(
+        async (handler) => {
+          const statuses: Array<number> = []
+          for (const [origin, named] of [[undefined, admitted], ["https://page.example", fromPage]] as const) {
+            const response = await handler(requestOf({
+              path: "/v1/health",
+              authorization: null,
+              headers: {
+                traceparent: `00-${named.trace}-${named.span}-01`,
+                ...(origin === undefined ? {} : { origin })
+              }
+            }))
+            await response.text()
+            statuses.push(response.status)
+          }
+          return statuses
+        },
+        telemetry,
+        { key: Redacted.make(key), authentication: "off" }
+      )
+      assert.deepStrictEqual(answered, [200, 400])
+      const { spans, text } = exported(collector.received)
+      const joined = spans.find((span) => valueOf(span.attributes, "http.response.status_code") === "200")
+      assert.strictEqual(joined?.traceId, admitted.trace)
+      assert.strictEqual(joined?.parentSpanId, admitted.span)
+      const refused = spans.find((span) => valueOf(span.attributes, "http.response.status_code") === "400")
+      assert.isDefined(refused, "the refused request's span")
+      assert.isUndefined(refused?.parentSpanId)
+      assert.notInclude(text, fromPage.trace)
     }).pipe(Effect.provide(idleEngine), Effect.scoped, isolated))
 
   it.effect("writes each answer's log line with its route and no URL, with no collector", () =>

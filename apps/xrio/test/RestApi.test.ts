@@ -527,7 +527,7 @@ layer(idleEngine)("The REST API", (it) => {
         }
       }))
       yield* Layer.build(
-        Server.routes(Redacted.make(key)).pipe(
+        Server.routes({ key: Redacted.make(key) }).pipe(
           Layer.provide(Layer.effect(HttpRouter.HttpRouter, recording)),
           Layer.provide(Layer.succeedContext(services))
         )

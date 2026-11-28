@@ -1037,7 +1037,8 @@ const flaggedSettings = {
       + "--host is, or on a free one the system picks with 0: a DevTools client such as Playwright, given the key in "
       + "the key file, then drives a Client Session of its own there, which pages can tell apart from Chrome more "
       + "easily than the Engine's own interfaces, since such a client does in its pages what the Engine's driver never "
-      + "does, such as enabling the Runtime domain. Without it, there is no endpoint"
+      + "does, such as enabling the Runtime domain. It takes the key file's key and its own checks whatever "
+      + "--no-authentication says. Without it, there is no endpoint"
   })
 }
 
@@ -1093,7 +1094,7 @@ const Reference = Schema.String.check(
 )
 
 /** The variable `name` as a secret: none when it is unset, empty or blank. */
-const secret = (name: string) =>
+export const secret = (name: string) =>
   Config.option(Config.Redacted(name)).pipe(
     Effect.map(Option.filter((value) => Redacted.value(value).trim() !== "")),
     Effect.mapError((error) => new SettingProblem({ message: `${name} cannot be read: ${error.message}` }))

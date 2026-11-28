@@ -33,8 +33,14 @@ export const places = Effect.gen(function*() {
 /** Where a test's `xrio serve` keeps its state, its cache and its config file, as `places` gives them. */
 type Where = { readonly stateDirectory: string | undefined; readonly cacheFolder: string; readonly configFile: string }
 
-/** `xrio serve` with `args`, as `serve` and `serveEnds` start it. */
-const command = (where: Where, args: ReadonlyArray<string>) => {
+/** How a test starts `xrio serve`: how many lines it waits for, and the variables it sets beside its own. */
+export interface ServeOptions {
+  readonly lines?: number
+  readonly variables?: Readonly<Record<string, string>>
+}
+
+/** `xrio serve` with `args`, as `serve` and `serveEnds` start it, and the `variables` `serve` is given beside its own. */
+const command = (where: Where, args: ReadonlyArray<string>, variables: Readonly<Record<string, string>> = {}) => {
   const environment = Object.fromEntries(
     Object.entries(process.env).filter(([name]) => !name.startsWith("XRIO_") && !name.startsWith("OTEL_"))
   )
@@ -49,7 +55,8 @@ const command = (where: Where, args: ReadonlyArray<string>) => {
       XRIO_CONFIG: where.configFile,
       XDG_CACHE_HOME: where.cacheFolder,
       XRIO_BROWSER_PATH: executablePath ?? "",
-      XRIO_CONTENT_WORKERS: "0"
+      XRIO_CONTENT_WORKERS: "0",
+      ...variables
     }
   })
 }
@@ -59,17 +66,19 @@ const command = (where: Where, args: ReadonlyArray<string>) => {
  * or, with none, on what its config file names, or else the default, with
  * `HOME` and `XDG_DATA_HOME` pointed at folders beside `cacheFolder`, so that
  * no test runs on a developer's own state directory, on Linux or macOS. It
- * logs everything, with the browser `XRIO_BROWSER_PATH` names. Gives its
- * first line as `url`, its first `lines` lines as `urls`, once it has written
+ * logs everything, with the browser `XRIO_BROWSER_PATH` names, and sets
+ * `options.variables` beside its own. Gives its first line as `url`, its
+ * first `options.lines` lines, 1 by default, as `urls`, once it has written
  * them whole, its handle, and `drained`, which waits until both its standard
  * output and its standard error have ended and gives all they held;
  * it fails the test if the process ends before it listens. It is stopped when
  * the scope closes, if it still runs.
  */
-export const serve = (where: Where, args: ReadonlyArray<string> = [], lines = 1) =>
+export const serve = (where: Where, args: ReadonlyArray<string> = [], options: ServeOptions = {}) =>
   Effect.gen(function*() {
+    const lines = options.lines ?? 1
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
-    const handle = yield* spawner.spawn(command(where, args))
+    const handle = yield* spawner.spawn(command(where, args, options.variables))
     const written = { stdout: "", stderr: "" }
     const listening = yield* Deferred.make<ReadonlyArray<string>>()
     const stdout = yield* handle.stdout.pipe(

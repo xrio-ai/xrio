@@ -113,9 +113,7 @@ const refusedFirst = (
     })
   }
   const named = headers["host"]
-  // Each header's name, then its value, as the client wrote them.
-  const hosts = request.rawHeaders.filter((field, index) => index % 2 === 0 && field.toLowerCase() === "host")
-  if (hosts.length !== 1 || typeof named !== "string" || !namesEndpoint(named, port)) {
+  if (Server.hostFieldsOf(request) !== 1 || typeof named !== "string" || !namesEndpoint(named, port)) {
     return new InvalidRequest({
       message: `The raw CDP endpoint takes requests to ${host}:${port} or localhost:${port} alone`
     })
@@ -136,21 +134,21 @@ const notServed = (requestId?: string) =>
   )
 
 /**
- * Runs `app`, the endpoint's routes, only for a request that `refusal` does
- * not refuse, one with no `Origin` and by the endpoint's own name
- * (`refusedFirst`), and then only with the Engine's key, in that order, each
- * refused before anything more of it is read: no web page can make one.
- * The key, and the target's form, are checked as the Engine's other listener
- * checks them (`Server.requireKey`), but that a path holding a `;` is
- * answered as any other path the endpoint does not serve, quoting nothing of
+ * Runs `app`, the endpoint's routes, only for a request that `refusal` does not
+ * refuse, one with no `Origin` and by the endpoint's own name (`refusedFirst`),
+ * and then only with the Engine's key, in that order, each refused before
+ * anything more of it is read: no web page can make one. The key, the key
+ * file's alone, and the target's form are checked as the Engine's other
+ * listener checks them (`Server.requireAccess`), but that a path holding a `;`
+ * is answered as any other path the endpoint does not serve, quoting nothing of
  * it. A defect of the routes is answered `internal`, its cause logged first
  * (`Server.answerDefects`).
  */
 const checked = (
-  key: Redacted.Redacted,
+  access: Server.Access,
   refusal: (request: HttpServerRequest.HttpServerRequest) => InvalidRequest | undefined
 ) => {
-  const withKey = Server.requireKey(key, { example: path, semicolon: () => notServed() })
+  const withKey = Server.requireAccess(access, { example: path, semicolon: () => notServed() })
   return (app: Effect.Effect<HttpServerResponse.HttpServerResponse, Types.unhandled>) =>
     Effect.gen(function*() {
       const refused = refusal(yield* HttpServerRequest.HttpServerRequest)
@@ -382,10 +380,12 @@ const devtools = (pool: SessionPool.SessionPool["Service"]) =>
 export const layer = (options: CdpEndpointOptions) =>
   Layer.unwrap(Effect.gen(function*() {
     const pool = yield* SessionPool.SessionPool
+    // The key file's key alone: never a server's key, and never the key off.
+    const access = { key: options.key }
     // Only a WebSocket's request for an upgrade is taken as one, after the checks of the routes, which run first.
     const server = Server.nodeServer(
       // The port the socket was taken on, as the listener's own is known only once it listens.
-      yield* Server.answerConnect(options.key, (request) => refusedFirst(request, request.socket.localPort ?? 0)),
+      yield* Server.answerConnect(access, (request) => refusedFirst(request, request.socket.localPort ?? 0)),
       (request: IncomingMessage) => asksForWebSocket(request.headers.upgrade)
     )
     const served = Layer.unwrap(Effect.gen(function*() {
@@ -401,7 +401,7 @@ export const layer = (options: CdpEndpointOptions) =>
         Layer.mergeAll(HttpRouter.add("GET", path, devtools(pool)), HttpRouter.add("*", "/*", notServed())).pipe(
           Layer.provide(Server.recordRoute)
         ),
-        HttpRouter.middleware(checked(options.key, refusal), { global: true }),
+        HttpRouter.middleware(checked(access, refusal), { global: true }),
         Server.effectsServerSpanOff
       )
       return Layer.merge(
@@ -410,7 +410,7 @@ export const layer = (options: CdpEndpointOptions) =>
         HttpRouter.serve(routes, {
           ...Server.serveOptions,
           // Its key read, for the span's trace, only once the request's `Origin` and `Host` are taken.
-          middleware: Server.inServerSpan(options.key, refusal),
+          middleware: Server.inServerSpan(access, refusal),
           disableListenLog: true
         }).pipe(Layer.provide(Server.effectsServerSpanOff)),
         Layer.succeed(CdpEndpoint, { url: `ws://${NetAddress.formatIp(address.address)}:${address.port}${path}` })
