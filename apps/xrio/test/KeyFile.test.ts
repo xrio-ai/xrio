@@ -9,14 +9,7 @@ import { dirname, join } from "node:path"
 import { format } from "node:util"
 import * as KeyFile from "../src/KeyFile.ts"
 import * as KeyFileProcess from "./KeyFileProcess.ts"
-
-/** Runs `effect` with the umask at `mask`, as loose as a user may set it, and puts it back after. */
-const underUmask = <A, E, R>(mask: number, effect: Effect.Effect<A, E, R>) =>
-  Effect.acquireUseRelease(
-    Effect.sync(() => process.umask(mask)),
-    () => effect,
-    (was) => Effect.sync(() => process.umask(was))
-  )
+import { underUmask } from "./Umask.ts"
 
 /** Runs `effect`, and gives its result with the messages it logged. */
 const withLogged = <A, E, R>(effect: Effect.Effect<A, E, R>) => {

@@ -8,6 +8,7 @@ import { configCommand } from "./ConfigCommand.ts"
 import { statusCommand, stopCommand } from "./EngineCommands.ts"
 import { Exit, exitCodes, usageError } from "./ExitCode.ts"
 import { fetchCommand } from "./FetchCommand.ts"
+import { keyCommand } from "./KeyCommand.ts"
 import {
   ArgumentsCut,
   argumentsCut,
@@ -27,7 +28,15 @@ const version = Schema.decodeUnknownOption(Schema.Struct({ version: Schema.Strin
 /** The `xrio` command and its subcommands. */
 const xrio = Command.make("xrio").pipe(
   Command.withDescription("Xrio: fetch pages through a coherent, current browser"),
-  Command.withSubcommands([fetchCommand, serveCommand, statusCommand, stopCommand, configCommand, browserCommand])
+  Command.withSubcommands([
+    fetchCommand,
+    serveCommand,
+    statusCommand,
+    stopCommand,
+    configCommand,
+    browserCommand,
+    keyCommand
+  ])
 )
 
 /**
