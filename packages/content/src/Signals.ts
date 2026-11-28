@@ -155,8 +155,10 @@ export const PageSignals = Schema.Struct({
    *   and no other such number, is read as stating its own; so is a page
    *   whose title alone states it.
    * - A refusal that states its status in a heading, or that names any other
-   *   such number, as "180 days", "1,250" or a title of "Error 403", is
-   *   missed.
+   *   such number, as "180 days" or "1,250", is missed; so is one that names
+   *   403 again anywhere it shows, as a title of "Error 403" over "Status:
+   *   403" or over "The server answered with error 403.", since the count of
+   *   such numbers then finds two.
    * - Text a browser does not draw but that no `hidden` attribute hides, as
    *   a frame's fallback, is read as shown, and a field's value is not read.
    */
