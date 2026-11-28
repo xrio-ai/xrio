@@ -9,10 +9,20 @@ from xrio._models import ErrorReport, ErrorType, FailureMeta
 class XrioError(Exception):
     """The base of every error this package defines.
 
-    A caller's own mistakes are Python's: a request's option the operation
-    does not take, or a value not of its type, is pydantic's
-    ``ValidationError``; a key no header can carry is a ``ValueError``; and
-    one URL given where a list of them goes is a ``TypeError``.
+    A caller's own mistakes that the client sees are raised before anything is
+    sent, most as Python's errors: a request's option the operation does not
+    take, or a URL or an option not of its type, is pydantic's
+    ``ValidationError``; a given key outside the one form of an Engine's key, a
+    Batch's id or a Site no request can name, or an empty cursor, is a
+    ``ValueError``; and URLs given as one string or as neither a list nor a
+    tuple, or a key, a Batch's id, a Site, a cursor or an ``after`` not of its
+    type, is a ``TypeError``, ``None`` being taken for each that takes it. A
+    key left out for an Engine off loopback is this package's ``KeyFileError``.
+    One the client does not check, as an ``after`` below 0, is the Engine's to
+    refuse, as its ``InvalidRequestError``. Each method's docstring names its
+    own, and each client's says that an error of httpx or Python's standard
+    library that this package does not raise as its own passes through as it
+    is.
     """
 
 
@@ -170,7 +180,14 @@ def error_from(report: ErrorReport, *, status: int | None = None, meta: FailureM
 
 
 class EngineConnectionError(XrioError):
-    """The Engine could not be reached, did not answer in time, or its connection ended before its answer did."""
+    """The Engine could not be reached, or its connection failed.
+
+    The Engine could not be reached or did not answer in time, or the
+    connection ended or broke, as httpx's transport errors say. Or a Batch's
+    events ended before their ``batchEnded`` or a ``failed`` event came, which
+    ``batch_events`` raises with where to follow on from, once an event has
+    come or when its ``after`` is given.
+    """
 
 
 class UnexpectedResponseError(XrioError):

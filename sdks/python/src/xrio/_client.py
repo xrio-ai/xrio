@@ -468,6 +468,12 @@ class Xrio:
 
     Use it as a context manager, or call ``close`` when done, so that its
     connections close.
+
+    An error of httpx or Python's standard library that this package does not
+    raise as its own passes through as it is, such as ``httpx.InvalidURL`` at
+    each call for a ``base_url`` whose port httpx cannot read, or
+    ``httpx.DecodingError`` for an answer whose body httpx cannot decode;
+    httpx's transport errors, for one, are raised as ``EngineConnectionError``.
     """
 
     def __init__(
@@ -497,10 +503,13 @@ class Xrio:
                 ``localhost`` directly, whatever proxy the environment names.
 
         Raises:
-            KeyFileError: No key was given, and the key file could not be read, or
-                the Engine's URL names no loopback address, as the key file holds only this machine's Engine's key.
-            ValueError: The key is not in the one form of an Engine's key, 32 bytes in base64url without padding.
-            TypeError: ``api_key`` is not a string.
+            KeyFileError: No key was given, and the state directory could not be found or used, as one whose name
+                is not UTF-8, or its key file could not be read, holds no key in the one form, or is one the
+                Engine refuses, as one other users can read;
+                or the Engine's URL names no loopback address, as the key file holds only this machine's Engine's key.
+            ValueError: The key given as ``api_key`` is not in the one form of an Engine's key, 32 bytes in base64url
+                without padding.
+            TypeError: ``api_key`` is neither a string nor ``None``.
         """
         self._engine = _Engine(base_url, api_key, state_directory)
         self._http = http_client or httpx.Client(timeout=DEFAULT_TIMEOUT, trust_env=self._engine.trusts_environment)
@@ -537,7 +546,9 @@ class Xrio:
 
         Raises:
             EngineError: The Engine's error, of the class for its type.
-            EngineConnectionError: The Engine could not be reached.
+            EngineConnectionError: The Engine could not be reached or did not answer in time, or the connection
+                ended or broke, as httpx's transport errors say.
+            UnexpectedResponseError: The Engine's answer is not in the contract's shape.
         """
         return self._send(_health())
 
@@ -550,8 +561,10 @@ class Xrio:
 
         Raises:
             EngineError: The Fetch's error, of the class for its type, such as ``BlockedError``.
-            EngineConnectionError: The Engine could not be reached, or did not answer in time.
-            pydantic.ValidationError: An option is not one the Fetch takes, or not of its type.
+            EngineConnectionError: The Engine could not be reached or did not answer in time, or the connection
+                ended or broke, as httpx's transport errors say.
+            UnexpectedResponseError: The Engine's answer is not in the contract's shape.
+            pydantic.ValidationError: ``url`` or an option is not of its type, or an option is not one the Fetch takes.
         """
         return self._send(_fetch(url, options))
 
@@ -567,9 +580,11 @@ class Xrio:
 
         Raises:
             EngineError: The request's error, as for an option the pages cannot share.
-            EngineConnectionError: The Engine could not be reached, or did not answer in time.
-            pydantic.ValidationError: An option is not one the Fetch takes, or not of its type.
-            TypeError: ``urls`` is one string, or not a list or tuple of them.
+            EngineConnectionError: The Engine could not be reached or did not answer in time, or the connection
+                ended or broke, as httpx's transport errors say.
+            UnexpectedResponseError: The Engine's answer is not in the contract's shape.
+            pydantic.ValidationError: A URL or an option is not of its type, or an option is not one the Fetch takes.
+            TypeError: ``urls`` is one string, or neither a list nor a tuple.
         """
         return self._send(_fetch_urls(urls, options))
 
@@ -582,9 +597,11 @@ class Xrio:
 
         Raises:
             EngineError: The submission's error, of the class for its type.
-            EngineConnectionError: The Engine could not be reached.
-            pydantic.ValidationError: An option is not one a Batch takes, or not of its type.
-            TypeError: ``urls`` is one string, or not a list or tuple of them.
+            EngineConnectionError: The Engine could not be reached or did not answer in time, or the connection
+                ended or broke, as httpx's transport errors say.
+            UnexpectedResponseError: The Engine's answer is not in the contract's shape.
+            pydantic.ValidationError: A URL or an option is not of its type, or an option is not one a Batch takes.
+            TypeError: ``urls`` is one string, or neither a list nor a tuple.
         """
         return self._send(_submit_batch(urls, options))
 
@@ -596,7 +613,10 @@ class Xrio:
 
         Raises:
             NotFoundError: The Engine has no Batch of that id.
-            EngineConnectionError: The Engine could not be reached.
+            EngineError: Another error the Engine answers with, of the class for its type, as ``UnauthorizedError``.
+            EngineConnectionError: The Engine could not be reached or did not answer in time, or the connection
+                ended or broke, as httpx's transport errors say.
+            UnexpectedResponseError: The Engine's answer is not in the contract's shape.
             TypeError: ``batch_id`` is not a string.
             ValueError: ``batch_id`` is empty, ``.`` or ``..``, or holds half of a character.
         """
@@ -610,7 +630,10 @@ class Xrio:
 
         Raises:
             NotFoundError: The Engine has no Batch of that id.
-            EngineConnectionError: The Engine could not be reached.
+            EngineError: Another error the Engine answers with, of the class for its type, as ``UnauthorizedError``.
+            EngineConnectionError: The Engine could not be reached or did not answer in time, or the connection
+                ended or broke, as httpx's transport errors say.
+            UnexpectedResponseError: The Engine's answer is not in the contract's shape.
             TypeError: ``batch_id`` is not a string.
             ValueError: ``batch_id`` is empty, ``.`` or ``..``, or holds half of a character.
         """
@@ -631,9 +654,12 @@ class Xrio:
 
         Raises:
             NotFoundError: The Engine has no Batch of that id.
-            InvalidRequestError: The cursor is not one a part of this Batch gave.
-            EngineConnectionError: The Engine could not be reached.
-            TypeError: ``batch_id`` or ``cursor`` is not a string.
+            InvalidRequestError: The Engine refuses the cursor it is sent, as one no part of this Batch gave.
+            EngineError: Another error the Engine answers with, of the class for its type, as ``UnauthorizedError``.
+            EngineConnectionError: The Engine could not be reached or did not answer in time, or the connection
+                ended or broke, as httpx's transport errors say.
+            UnexpectedResponseError: The Engine's answer is not in the contract's shape.
+            TypeError: ``batch_id`` is not a string, or ``cursor`` is neither a string nor ``None``.
             ValueError: ``batch_id`` is empty, ``.`` or ``..``, or holds half of a character, or ``cursor`` is empty.
         """
         return self._send(_get_batch_pages(batch_id, cursor))
@@ -654,7 +680,10 @@ class Xrio:
 
         Raises:
             NotFoundError: The Engine has no Batch of that id.
-            EngineConnectionError: The Engine could not be reached.
+            EngineError: Another error the Engine answers with, of the class for its type, as ``UnauthorizedError``.
+            EngineConnectionError: The Engine could not be reached or did not answer in time, or the connection
+                ended or broke, as httpx's transport errors say.
+            UnexpectedResponseError: The Engine's answer is not in the contract's shape.
             TypeError: ``batch_id`` is not a string.
             ValueError: ``batch_id`` is empty, ``.`` or ``..``, or holds half of a character.
         """
@@ -690,10 +719,15 @@ class Xrio:
 
         Raises:
             NotFoundError: The Engine has no Batch of that id.
-            EngineError: The error that ended the events, of the class for its type.
-            EngineConnectionError: The Engine could not be reached, or the
-                events ended before the Batch did; its message says where to follow on from.
-            TypeError: ``batch_id`` is not a string, or ``after`` not an int.
+            InvalidRequestError: ``after``, as sent, is below 0 or past 2^53 - 1, which the Engine takes as no
+                event's id.
+            EngineError: The error that ended the events, or another the Engine answers with, of the class for its type.
+            EngineConnectionError: The Engine could not be reached or did not answer in time, or the connection
+                ended or broke, as for the other methods; or the events ended before a ``batchEnded`` or a
+                ``failed`` event came, and then its message says where to follow on from, once an event has come or
+                when ``after`` is given.
+            UnexpectedResponseError: The Engine's answer, or an event, is not in the contract's shape.
+            TypeError: ``batch_id`` is not a string, or ``after`` is neither an int nor ``None``, or is a ``bool``.
             ValueError: ``batch_id`` is empty, ``.`` or ``..``, or holds half of a character.
         """
         events = _Events(after)
@@ -731,7 +765,10 @@ class Xrio:
             InvalidRequestError: ``site`` is a host inside a Site, such as
                 ``shop.example.com``, or a Site written otherwise, as ``Example.com``,
                 which the error names; or it is no host.
-            EngineConnectionError: The Engine could not be reached.
+            EngineError: Another error the Engine answers with, of the class for its type, as ``UnauthorizedError``.
+            EngineConnectionError: The Engine could not be reached or did not answer in time, or the connection
+                ended or broke, as httpx's transport errors say.
+            UnexpectedResponseError: The Engine's answer is not in the contract's shape.
             TypeError: ``site`` is not a string.
             ValueError: ``site`` is empty, longer than 253 bytes, ``.`` or ``..``, or holds half of a character.
         """
@@ -752,7 +789,10 @@ class Xrio:
         Raises:
             InvalidRequestError: ``site`` is a host inside a Site, or a Site written otherwise, which the error
                 names; or it is no host.
-            EngineConnectionError: The Engine could not be reached.
+            EngineError: Another error the Engine answers with, of the class for its type, as ``UnauthorizedError``.
+            EngineConnectionError: The Engine could not be reached or did not answer in time, or the connection
+                ended or broke, as httpx's transport errors say.
+            UnexpectedResponseError: The Engine's answer is not in the contract's shape.
             TypeError: ``site`` is not a string.
             ValueError: ``site`` is empty, longer than 253 bytes, ``.`` or ``..``, or holds half of a character.
         """
@@ -764,6 +804,12 @@ class AsyncXrio:
 
     Use it as an async context manager, or await ``close`` when done, so that
     its connections close.
+
+    An error of httpx or Python's standard library that this package does not
+    raise as its own passes through as it is, such as ``httpx.InvalidURL`` at
+    each call for a ``base_url`` whose port httpx cannot read, or
+    ``httpx.DecodingError`` for an answer whose body httpx cannot decode;
+    httpx's transport errors, for one, are raised as ``EngineConnectionError``.
     """
 
     def __init__(
@@ -793,10 +839,13 @@ class AsyncXrio:
                 ``localhost`` directly, whatever proxy the environment names.
 
         Raises:
-            KeyFileError: No key was given, and the key file could not be read, or
-                the Engine's URL names no loopback address, as the key file holds only this machine's Engine's key.
-            ValueError: The key is not in the one form of an Engine's key, 32 bytes in base64url without padding.
-            TypeError: ``api_key`` is not a string.
+            KeyFileError: No key was given, and the state directory could not be found or used, as one whose name
+                is not UTF-8, or its key file could not be read, holds no key in the one form, or is one the
+                Engine refuses, as one other users can read;
+                or the Engine's URL names no loopback address, as the key file holds only this machine's Engine's key.
+            ValueError: The key given as ``api_key`` is not in the one form of an Engine's key, 32 bytes in base64url
+                without padding.
+            TypeError: ``api_key`` is neither a string nor ``None``.
         """
         self._engine = _Engine(base_url, api_key, state_directory)
         self._http = http_client or httpx.AsyncClient(
@@ -835,7 +884,9 @@ class AsyncXrio:
 
         Raises:
             EngineError: The Engine's error, of the class for its type.
-            EngineConnectionError: The Engine could not be reached.
+            EngineConnectionError: The Engine could not be reached or did not answer in time, or the connection
+                ended or broke, as httpx's transport errors say.
+            UnexpectedResponseError: The Engine's answer is not in the contract's shape.
         """
         return await self._send(_health())
 
@@ -848,8 +899,10 @@ class AsyncXrio:
 
         Raises:
             EngineError: The Fetch's error, of the class for its type, such as ``BlockedError``.
-            EngineConnectionError: The Engine could not be reached, or did not answer in time.
-            pydantic.ValidationError: An option is not one the Fetch takes, or not of its type.
+            EngineConnectionError: The Engine could not be reached or did not answer in time, or the connection
+                ended or broke, as httpx's transport errors say.
+            UnexpectedResponseError: The Engine's answer is not in the contract's shape.
+            pydantic.ValidationError: ``url`` or an option is not of its type, or an option is not one the Fetch takes.
         """
         return await self._send(_fetch(url, options))
 
@@ -865,9 +918,11 @@ class AsyncXrio:
 
         Raises:
             EngineError: The request's error, as for an option the pages cannot share.
-            EngineConnectionError: The Engine could not be reached, or did not answer in time.
-            pydantic.ValidationError: An option is not one the Fetch takes, or not of its type.
-            TypeError: ``urls`` is one string, or not a list or tuple of them.
+            EngineConnectionError: The Engine could not be reached or did not answer in time, or the connection
+                ended or broke, as httpx's transport errors say.
+            UnexpectedResponseError: The Engine's answer is not in the contract's shape.
+            pydantic.ValidationError: A URL or an option is not of its type, or an option is not one the Fetch takes.
+            TypeError: ``urls`` is one string, or neither a list nor a tuple.
         """
         return await self._send(_fetch_urls(urls, options))
 
@@ -880,9 +935,11 @@ class AsyncXrio:
 
         Raises:
             EngineError: The submission's error, of the class for its type.
-            EngineConnectionError: The Engine could not be reached.
-            pydantic.ValidationError: An option is not one a Batch takes, or not of its type.
-            TypeError: ``urls`` is one string, or not a list or tuple of them.
+            EngineConnectionError: The Engine could not be reached or did not answer in time, or the connection
+                ended or broke, as httpx's transport errors say.
+            UnexpectedResponseError: The Engine's answer is not in the contract's shape.
+            pydantic.ValidationError: A URL or an option is not of its type, or an option is not one a Batch takes.
+            TypeError: ``urls`` is one string, or neither a list nor a tuple.
         """
         return await self._send(_submit_batch(urls, options))
 
@@ -894,7 +951,10 @@ class AsyncXrio:
 
         Raises:
             NotFoundError: The Engine has no Batch of that id.
-            EngineConnectionError: The Engine could not be reached.
+            EngineError: Another error the Engine answers with, of the class for its type, as ``UnauthorizedError``.
+            EngineConnectionError: The Engine could not be reached or did not answer in time, or the connection
+                ended or broke, as httpx's transport errors say.
+            UnexpectedResponseError: The Engine's answer is not in the contract's shape.
             TypeError: ``batch_id`` is not a string.
             ValueError: ``batch_id`` is empty, ``.`` or ``..``, or holds half of a character.
         """
@@ -908,7 +968,10 @@ class AsyncXrio:
 
         Raises:
             NotFoundError: The Engine has no Batch of that id.
-            EngineConnectionError: The Engine could not be reached.
+            EngineError: Another error the Engine answers with, of the class for its type, as ``UnauthorizedError``.
+            EngineConnectionError: The Engine could not be reached or did not answer in time, or the connection
+                ended or broke, as httpx's transport errors say.
+            UnexpectedResponseError: The Engine's answer is not in the contract's shape.
             TypeError: ``batch_id`` is not a string.
             ValueError: ``batch_id`` is empty, ``.`` or ``..``, or holds half of a character.
         """
@@ -929,9 +992,12 @@ class AsyncXrio:
 
         Raises:
             NotFoundError: The Engine has no Batch of that id.
-            InvalidRequestError: The cursor is not one a part of this Batch gave.
-            EngineConnectionError: The Engine could not be reached.
-            TypeError: ``batch_id`` or ``cursor`` is not a string.
+            InvalidRequestError: The Engine refuses the cursor it is sent, as one no part of this Batch gave.
+            EngineError: Another error the Engine answers with, of the class for its type, as ``UnauthorizedError``.
+            EngineConnectionError: The Engine could not be reached or did not answer in time, or the connection
+                ended or broke, as httpx's transport errors say.
+            UnexpectedResponseError: The Engine's answer is not in the contract's shape.
+            TypeError: ``batch_id`` is not a string, or ``cursor`` is neither a string nor ``None``.
             ValueError: ``batch_id`` is empty, ``.`` or ``..``, or holds half of a character, or ``cursor`` is empty.
         """
         return await self._send(_get_batch_pages(batch_id, cursor))
@@ -954,7 +1020,10 @@ class AsyncXrio:
 
         Raises:
             NotFoundError: The Engine has no Batch of that id.
-            EngineConnectionError: The Engine could not be reached.
+            EngineError: Another error the Engine answers with, of the class for its type, as ``UnauthorizedError``.
+            EngineConnectionError: The Engine could not be reached or did not answer in time, or the connection
+                ended or broke, as httpx's transport errors say.
+            UnexpectedResponseError: The Engine's answer is not in the contract's shape.
             TypeError: ``batch_id`` is not a string.
             ValueError: ``batch_id`` is empty, ``.`` or ``..``, or holds half of a character.
         """
@@ -993,10 +1062,15 @@ class AsyncXrio:
 
         Raises:
             NotFoundError: The Engine has no Batch of that id.
-            EngineError: The error that ended the events, of the class for its type.
-            EngineConnectionError: The Engine could not be reached, or the
-                events ended before the Batch did; its message says where to follow on from.
-            TypeError: ``batch_id`` is not a string, or ``after`` not an int.
+            InvalidRequestError: ``after``, as sent, is below 0 or past 2^53 - 1, which the Engine takes as no
+                event's id.
+            EngineError: The error that ended the events, or another the Engine answers with, of the class for its type.
+            EngineConnectionError: The Engine could not be reached or did not answer in time, or the connection
+                ended or broke, as for the other methods; or the events ended before a ``batchEnded`` or a
+                ``failed`` event came, and then its message says where to follow on from, once an event has come or
+                when ``after`` is given.
+            UnexpectedResponseError: The Engine's answer, or an event, is not in the contract's shape.
+            TypeError: ``batch_id`` is not a string, or ``after`` is neither an int nor ``None``, or is a ``bool``.
             ValueError: ``batch_id`` is empty, ``.`` or ``..``, or holds half of a character.
         """
         events = _Events(after)
@@ -1036,7 +1110,10 @@ class AsyncXrio:
             InvalidRequestError: ``site`` is a host inside a Site, such as
                 ``shop.example.com``, or a Site written otherwise, as ``Example.com``,
                 which the error names; or it is no host.
-            EngineConnectionError: The Engine could not be reached.
+            EngineError: Another error the Engine answers with, of the class for its type, as ``UnauthorizedError``.
+            EngineConnectionError: The Engine could not be reached or did not answer in time, or the connection
+                ended or broke, as httpx's transport errors say.
+            UnexpectedResponseError: The Engine's answer is not in the contract's shape.
             TypeError: ``site`` is not a string.
             ValueError: ``site`` is empty, longer than 253 bytes, ``.`` or ``..``, or holds half of a character.
         """
@@ -1057,7 +1134,10 @@ class AsyncXrio:
         Raises:
             InvalidRequestError: ``site`` is a host inside a Site, or a Site written otherwise, which the error
                 names; or it is no host.
-            EngineConnectionError: The Engine could not be reached.
+            EngineError: Another error the Engine answers with, of the class for its type, as ``UnauthorizedError``.
+            EngineConnectionError: The Engine could not be reached or did not answer in time, or the connection
+                ended or broke, as httpx's transport errors say.
+            UnexpectedResponseError: The Engine's answer is not in the contract's shape.
             TypeError: ``site`` is not a string.
             ValueError: ``site`` is empty, longer than 253 bytes, ``.`` or ``..``, or holds half of a character.
         """

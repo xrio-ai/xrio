@@ -8,13 +8,24 @@ import asyncio
 import pickle
 from array import array
 from pathlib import Path
-from typing import get_args
+from typing import Any, cast, get_args
 from unittest import mock
 
+import httpx
 import pytest
 from pydantic import ValidationError
 
-from xrio import AsyncXrio, ErrorReport, ErrorType, FailureMeta, KeyFileError, Xrio, error_from
+from xrio import (
+    AsyncXrio,
+    ErrorReport,
+    ErrorType,
+    FailureMeta,
+    FetchOptions,
+    KeyFileError,
+    PageOptions,
+    Xrio,
+    error_from,
+)
 from xrio._client import _Engine
 
 # Nothing listens there: each case is refused before anything is sent.
@@ -55,6 +66,66 @@ def test_reads_the_key_file_when_no_key_is_given(tmp_path: Path) -> None:
 def test_refuses_an_option_not_of_its_type_rather_than_change_it(options: dict[str, object]) -> None:
     with Xrio(NOWHERE, api_key=KEY) as client, pytest.raises(ValidationError):
         client.fetch("https://example.com/", **options)  # type: ignore[arg-type]
+
+
+# Every option a request takes at its top level whose None is not sent as null: referer's None alone is, as a page
+# reached from no page.
+FETCH_OPTIONS = sorted(FetchOptions.__optional_keys__ - {"referer"})
+BATCH_OPTIONS = sorted(PageOptions.__optional_keys__ - {"referer"})
+
+
+def _nothing_sent(request: httpx.Request) -> httpx.Response:
+    message = f"sent {request.method} {request.url.path}, where a refused option sends nothing"
+    raise AssertionError(message)
+
+
+@pytest.mark.parametrize("option", FETCH_OPTIONS)
+def test_refuses_an_option_given_none_at_the_top_of_a_fetch_before_sending(option: str) -> None:
+    # None is no such option's value, so it is refused, naming the option on a line of its own, rather than left
+    # out, which would send the Engine's default for what the caller wrote: through each client, and nothing
+    # reaches the stand-in.
+    url, options, named = "https://example.com/", cast("dict[str, Any]", {option: None}), f"\n{option}\n"
+    with (
+        httpx.Client(transport=httpx.MockTransport(_nothing_sent)) as http,
+        Xrio(NOWHERE, api_key=KEY, http_client=http) as client,
+    ):
+        with pytest.raises(ValidationError, match=named):
+            client.fetch(url, **options)
+        with pytest.raises(ValidationError, match=named):
+            client.fetch_urls([url], **options)
+
+    async def awaited() -> None:
+        async with (
+            httpx.AsyncClient(transport=httpx.MockTransport(_nothing_sent)) as http,
+            AsyncXrio(NOWHERE, api_key=KEY, http_client=http) as client,
+        ):
+            with pytest.raises(ValidationError, match=named):
+                await client.fetch(url, **options)
+            with pytest.raises(ValidationError, match=named):
+                await client.fetch_urls([url], **options)
+
+    asyncio.run(awaited())
+
+
+@pytest.mark.parametrize("option", BATCH_OPTIONS)
+def test_refuses_an_option_given_none_at_the_top_of_a_batch_before_sending(option: str) -> None:
+    urls, options, named = ["https://example.com/"], cast("dict[str, Any]", {option: None}), f"\n{option}\n"
+    with (
+        httpx.Client(transport=httpx.MockTransport(_nothing_sent)) as http,
+        Xrio(NOWHERE, api_key=KEY, http_client=http) as client,
+        pytest.raises(ValidationError, match=named),
+    ):
+        client.submit_batch(urls, **options)
+
+    async def awaited() -> None:
+        async with (
+            httpx.AsyncClient(transport=httpx.MockTransport(_nothing_sent)) as http,
+            AsyncXrio(NOWHERE, api_key=KEY, http_client=http) as client,
+        ):
+            with pytest.raises(ValidationError, match=named):
+                await client.submit_batch(urls, **options)
+
+    asyncio.run(awaited())
 
 
 def test_refuses_one_url_given_as_the_list_of_several() -> None:
