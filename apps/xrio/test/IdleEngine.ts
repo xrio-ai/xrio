@@ -15,11 +15,14 @@ import { Effect, FileSystem, Layer, type PlatformError } from "effect"
  * until it is cancelled. A Fetch that gets as far as loading its page gets
  * nothing useful from the stand-in: such tests need a browser. A test may
  * give it the floor of free space it keeps, as one too high for its disk to
- * hold, how long it keeps an ended job, and its Playbooks' settings, as a
- * pinned Mode.
+ * hold, how long it keeps an ended job, its Playbooks' settings, as a
+ * pinned Mode, and its browser's environment, as a `PATH` with no Xvfb on it.
  */
 export const idleEngineWith = (
-  options: Pick<Engine.EngineOptions, "minFreeBytes" | "playbooks"> & { readonly keepEndedForMs?: number } = {}
+  options: Pick<Engine.EngineOptions, "minFreeBytes" | "playbooks"> & {
+    readonly keepEndedForMs?: number
+    readonly browserEnvironment?: Readonly<Record<string, string>>
+  } = {}
 ): Layer.Layer<
   Fetcher.Fetcher | Batcher.Batcher | Playbook.Playbooks | NodeServices.NodeServices,
   Engine.EngineUnavailable | PlatformError.PlatformError
@@ -28,7 +31,11 @@ export const idleEngineWith = (
     const fileSystem = yield* FileSystem.FileSystem
     const browser = yield* makeStandInBrowser()
     return Engine.layer({
-      browser: { executablePath: "/nonexistent/stand-in", screen: { width: 1920, height: 1080 }, environment: {} },
+      browser: {
+        executablePath: "/nonexistent/stand-in",
+        screen: { width: 1920, height: 1080 },
+        environment: options.browserEnvironment ?? {}
+      },
       launch: browser.launch,
       locationDatabase: yield* temporaryFile(maxMindDb([])),
       stateDirectory: yield* fileSystem.makeTempDirectoryScoped(),

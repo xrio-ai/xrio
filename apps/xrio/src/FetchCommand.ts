@@ -367,7 +367,12 @@ const run = Effect.fn("xrio.fetch")(function*(input: FetchInput, reads: Reads, r
   // Written while the Engine still runs: stopping the browser takes a moment.
   return yield* Effect.gen(function*() {
     const fetcher = yield* Fetcher.Fetcher
-    if (request instanceof FetchUrlsRequest) return yield* writePages(yield* fetcher.fetchUrls(request, { requestId }))
+    if (request instanceof FetchUrlsRequest) {
+      // What every page shares, refused once more as the Engine's REST API refuses it, now that the Engine knows
+      // what its browser can do: the checks above ran before it started.
+      yield* fetcher.refuseShared(request)
+      return yield* writePages(yield* fetcher.fetchUrls(request, { requestId }))
+    }
     const response = yield* fetcher.fetch(request, { requestId })
     // The page was fetched, but not all of what was asked for is written, or told: an internal failure, which
     // reports how the Fetch ran and what it cost, as an error the Fetch itself ended with does, unless the result

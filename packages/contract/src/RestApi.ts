@@ -202,7 +202,13 @@ export class FetchGroup extends HttpApiGroup.make("fetch").add(
   }).annotate(
     OpenApi.Summary,
     `Fetch one URL, given as url, or up to ${maxFetchUrls}, given as urls, and answer with each one's content or error`
-  ).annotate(OpenApi.Description, bodyBound)
+  ).annotate(
+    OpenApi.Description,
+    `${bodyBound} A Fetch of several URLs answers each page's error in its page, but what every page shares and none `
+      + "could be fetched with refuses the request as a whole with invalid_request, before any page starts: an option "
+      + "the Fetcher cannot carry out, a country no Session can leave from, headed Mode where a headed Session cannot "
+      + "start, an operating system no Session can present, and a referer the browser cannot send."
+  )
 ) {}
 
 /** What the document says of a read of a part of a Batch's pages. */

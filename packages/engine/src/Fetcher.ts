@@ -377,6 +377,19 @@ export class Fetcher extends Context.Service<Fetcher, {
    */
   readonly fetchUrls: (request: FetchUrlsRequest, options?: FetchOptions) => Effect.Effect<FetchUrlsResponse>
   /**
+   * Refuses, with `InvalidRequest`, a request of several URLs whose pages
+   * share what none of them could be fetched with, before any starts, so
+   * that the request is refused as a whole, not on each page: an option the
+   * Fetcher cannot carry out (`checkPageOptions`), a country no Session can
+   * leave from, headed Mode where a headed Session cannot start, an
+   * operating system no Session here can present, and a referer a browser
+   * that is not Xrio Browser cannot send, in that order. Each is refused as a Fetch of one of
+   * its pages would refuse it, from what the Session Pool found as it
+   * started. A URL the Guard refuses is its own page's, and so is a Site the
+   * settings pin to headed: each holds for one page alone.
+   */
+  readonly refuseShared: (request: FetchUrlsRequest) => Effect.Effect<void, InvalidRequest>
+  /**
    * Runs diagnostic attempts through the same Session Pool, Verdict inspection
    * and Retry Rules as Fetch, and returns the last one. Retains refused and
    * partial pages for measurement, without turning them into successful Fetch
@@ -1146,7 +1159,7 @@ const defaultArrival = { referrer: "https://www.google.com/", referrerPolicy: "o
  * referring page does, and any other Chrome sends it with
  * `Sec-Fetch-Site: none`.
  */
-const checkReferer = (request: FetchRequest, pool: SessionPool["Service"]) =>
+const checkReferer = (request: Pick<FetchRequest, "referer">, pool: SessionPool["Service"]) =>
   request.referer === undefined || request.referer === null || pool.xrioBrowser
     ? Effect.void
     : Effect.fail(
@@ -4960,7 +4973,17 @@ export const make = Effect.fn("Fetcher.make")(function*(
     // can be told apart in the log.
     Effect.suspend(() => diagnosis.pipe(Effect.annotateLogs({ requestId: randomUUID() }))))
 
-  return Fetcher.of({ fetch, fetchUnlessHeld, fetchUrls, diagnose })
+  const refuseShared = Effect.fn("Fetcher.refuseShared")(function*(request: FetchUrlsRequest) {
+    yield* checkPageOptions(request)
+    yield* pool.refuseCountry(request.country).pipe(Effect.mapError(countryRefused))
+    // Headed Mode before the OS, in the order `xrio fetch` refuses them before its browser starts, which on
+    // Linux refuses headed Mode and no OS: both answer a request that fails both with headed Mode's refusal.
+    yield* pool.refuseHeaded(request.mode === "headed").pipe(Effect.mapError(headedRefused))
+    yield* pool.refuseOs(request.persona?.os).pipe(Effect.mapError(osRefused))
+    yield* checkReferer(request, pool)
+  })
+
+  return Fetcher.of({ fetch, fetchUnlessHeld, fetchUrls, refuseShared, diagnose })
 })
 
 /** The Fetcher as a Layer, for the Engine to provide. */

@@ -554,6 +554,30 @@ describe.skipIf(executablePath === undefined || locationDatabase === undefined)(
       }
     }))
 
+  it.effect.skipIf(process.platform !== "linux")(
+    "refuses several URLs whose pages share an OS no Session here can present as a whole, as the REST API does",
+    () =>
+      Effect.gen(function*() {
+        const { origin } = yield* site
+        // Two URLs the Guard refuses each on its own page: the request's refusal comes first. On Linux, the checks
+        // before the browser starts refuse no OS, and no browser here presents macOS: Xrio Browser's library has no
+        // macOS device, and any other presents this machine.
+        const ran = yield* xrio([
+          "fetch",
+          "http://10.0.0.1/",
+          "http://10.0.0.2/",
+          "--json",
+          "--os",
+          "macos",
+          ...settings(origin)
+        ])
+        assert.strictEqual(ran.code, exitCodes.invalid_request, ran.stderr)
+        const body = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(ErrorBody))(ran.stdout.trim())
+        assert.strictEqual(body.error.type, "invalid_request")
+        assert.match(body.error.message, /^Cannot present macos: /)
+      })
+  )
+
   it.effect("exits 0 when every page of several URLs was fetched", () =>
     Effect.gen(function*() {
       const { origin } = yield* site

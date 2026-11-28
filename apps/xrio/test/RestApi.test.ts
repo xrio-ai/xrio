@@ -317,6 +317,47 @@ layer(idleEngine)("The REST API", (it) => {
       assert.deepStrictEqual([refused.status, refused.error.type], [400, "invalid_request"])
     }))
 
+  it.effect("refuses a Fetch of several URLs whose pages share a country no Session can leave from, as a whole", () =>
+    Effect.gen(function*() {
+      // The Engine has no Proxy Source, so no Session can leave from a country. Each URL is one the Guard refuses
+      // too, which a page refuses on its own: the request's refusal comes first, as `xrio fetch` gives it.
+      const refused = yield* refusalOf("/v1/fetch", { urls: ["http://10.0.0.1/", "http://10.0.0.2/"], country: "US" })
+      assert.deepStrictEqual([refused.status, refused.error.type, refused.error.message], [
+        400,
+        "invalid_request",
+        "Cannot fetch from US: without a Proxy Source, Sessions leave from this machine"
+      ])
+    }))
+
+  it.effect.skipIf(process.platform === "win32")(
+    "refuses a Fetch of several URLs whose pages share an OS the Engine's browser cannot present, as a whole",
+    () =>
+      Effect.gen(function*() {
+        // The stand-in browser is not Xrio Browser: it presents this machine alone. On Windows, Windows is this
+        // machine's own.
+        const os = yield* refusalOf("/v1/fetch", {
+          urls: ["http://10.0.0.1/", "http://10.0.0.2/"],
+          persona: { os: "windows" }
+        })
+        assert.deepStrictEqual([os.status, os.error.type], [400, "invalid_request"])
+        assert.match(os.error.message, /^Cannot present windows: /)
+      })
+  )
+
+  it.effect("refuses a Fetch of several URLs whose pages share a referer the Engine's browser cannot send, as a whole", () =>
+    Effect.gen(function*() {
+      // The stand-in browser is not Xrio Browser, on every machine: it sends no referer as a link's visit would.
+      const referer = yield* refusalOf("/v1/fetch", {
+        urls: ["http://10.0.0.1/", "http://10.0.0.2/"],
+        referer: "https://example.com/"
+      })
+      assert.deepStrictEqual([referer.status, referer.error.type, referer.error.message], [
+        400,
+        "invalid_request",
+        "A referer needs Xrio Browser: this browser would send it as no visit from a link does"
+      ])
+    }))
+
   it.effect("submits a Batch, reads it, cancels it and follows its events to its end", () =>
     Effect.gen(function*() {
       const submitted = yield* send({
@@ -550,6 +591,41 @@ layer(idleEngine)("The REST API", (it) => {
       assert.strictEqual((yield* send({ path: openApiPath, authorization: null })).status, 401)
     }))
 })
+
+// A browser whose `PATH` holds no Xvfb, so that no headed Session can start on Linux, whatever the machine has.
+layer(idleEngineWith({ browserEnvironment: { PATH: "/nonexistent/xrio-test-path" } }))(
+  "The REST API with no Xvfb for the browser",
+  (it) => {
+    it.effect.skipIf(process.platform !== "linux")(
+      "refuses a Fetch of several URLs in headed Mode as a whole",
+      () =>
+        Effect.gen(function*() {
+          const refused = yield* refusalOf("/v1/fetch", {
+            urls: ["http://10.0.0.1/", "http://10.0.0.2/"],
+            mode: "headed"
+          })
+          assert.deepStrictEqual([refused.status, refused.error.type], [400, "invalid_request"])
+          assert.match(refused.error.message, /^Cannot fetch in headed Mode: .*Xvfb/)
+        })
+    )
+
+    it.effect.skipIf(process.platform !== "linux")(
+      "refuses a Fetch of several URLs in headed Mode and an OS it cannot present for headed Mode, as xrio fetch does",
+      () =>
+        Effect.gen(function*() {
+          // On Linux, xrio fetch refuses headed Mode before its browser starts, and no OS until it has: the REST
+          // API, which knows both, gives the same one first.
+          const refused = yield* refusalOf("/v1/fetch", {
+            urls: ["http://10.0.0.1/", "http://10.0.0.2/"],
+            mode: "headed",
+            persona: { os: "windows" }
+          })
+          assert.deepStrictEqual([refused.status, refused.error.type], [400, "invalid_request"])
+          assert.match(refused.error.message, /^Cannot fetch in headed Mode: .*Xvfb/)
+        })
+    )
+  }
+)
 
 layer(idleEngineWith({ minFreeBytes: Number.MAX_SAFE_INTEGER }))(
   "The REST API on a disk with too little room",

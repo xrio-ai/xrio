@@ -426,9 +426,10 @@ export class FetchRequest extends Schema.Class<FetchRequest>("FetchRequest")({
    * https page. For an https `url`, name a page whose own policy sends its
    * origin alone, as some search engines' results do, by that origin. Only
    * Xrio Browser arrives that way, so with another browser a referer named
-   * here fails with `InvalidRequest` each page the Guard lets through: the
-   * request's one page, or, of several URLs or a Batch, every such page, the
-   * Batch being accepted first.
+   * here is refused with `InvalidRequest`: a Fetch of several URLs as a
+   * whole, before any page starts; a Fetch of one URL, or each page of a
+   * Batch, the Batch being accepted first, once the Guard lets the page
+   * through.
    *
    * Without one, the Fetch arrives from Google's results as a click on one
    * of them does: under the results page's policy, its `Referer` is
@@ -440,7 +441,7 @@ export class FetchRequest extends Schema.Class<FetchRequest>("FetchRequest")({
   referer: Schema.optionalKey(
     described(
       Schema.NullOr(HttpUrl),
-      `The page the Fetch arrives from, as a link on it opened, ${httpUrlRule}. Only Xrio Browser arrives that way, so with another browser a referer named here fails with invalid_request each page the Guard lets through: the request's one page, or, of several URLs or a Batch, every such page, the Batch being accepted first. Without one, the Fetch arrives from Google's results in Xrio Browser, and with no referer in another; with null, from no page`
+      `The page the Fetch arrives from, as a link on it opened, ${httpUrlRule}. Only Xrio Browser arrives that way, so with another browser a referer named here is refused with invalid_request: a Fetch of several URLs as a whole, before any page starts; a Fetch of one URL, or each page of a Batch, the Batch being accepted first, once the Guard lets the page through. Without one, the Fetch arrives from Google's results in Xrio Browser, and with no referer in another; with null, from no page`
     )
   ),
   /**
@@ -948,8 +949,13 @@ export const maxFetchUrls = 10
  * is each page's own time, counted from the request's start, which its wait
  * for a turn counts against, so that the response comes within it, but for
  * the time the cache takes. One page's failure is its own, and leaves the
- * others' results. More URLs, or pages that must outlast the Engine
- * stopping, are a Batch's.
+ * others' results. But what every page shares and none could be fetched
+ * with refuses the request as a whole, with `InvalidRequest`, before any
+ * page starts: an option the Fetcher cannot carry out, a country no Session
+ * can leave from, an operating system no Session can present, headed Mode
+ * where a headed Session cannot start, and a referer the browser cannot
+ * send. More URLs, or pages that must outlast the Engine stopping, are a
+ * Batch's.
  *
  * With `screenshot`, one Screenshot is at most `maxScreenshotLength`
  * characters of base64, and all of a request's together at most

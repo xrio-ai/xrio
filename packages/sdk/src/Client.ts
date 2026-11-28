@@ -76,7 +76,10 @@ export interface Client {
   fetch(request: FetchRequest, options?: CallOptions): Promise<FetchResult>
   /**
    * Fetches several URLs, up to `maxFetchUrls`, and answers with each one's
-   * content or error: one page's failure leaves the others' results.
+   * content or error: one page's failure leaves the others' results. What
+   * every page shares and none could be fetched with, as a country no
+   * Session can leave from, refuses the request as a whole with
+   * `InvalidRequest`.
    */
   fetchUrls(request: FetchUrlsRequest, options?: CallOptions): Promise<FetchUrlsResult>
   /** Batch, a job of many URLs, which the Engine runs apart from the request that submits it. */

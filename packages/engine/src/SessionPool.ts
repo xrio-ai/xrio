@@ -249,6 +249,23 @@ export class SessionPool extends Context.Service<SessionPool, {
    */
   readonly refuseHeaded: (headed: boolean) => Effect.Effect<void, HeadedUnavailable>
   /**
+   * Refuses `country`, when one is asked for, where no Session could leave
+   * from it, as `fresh` would: with no Proxy Source, or through one whose
+   * user name cannot choose one. So a caller can refuse once, before any
+   * page starts, a request whose pages all ask for it. The Proxy Source itself
+   * was checked as the pool started.
+   */
+  readonly refuseCountry: (country: CountryCode | undefined) => Effect.Effect<void, CountryUnavailable>
+  /**
+   * Refuses `os`, when one is asked for, where no Session could present it,
+   * as `fresh` would: by what the pool found as its browser started, whether
+   * it is Xrio Browser and which operating systems its Persona library's
+   * devices have. So a caller can refuse once, before any page starts, a
+   * request whose pages all ask for it. The module's `checkOs` refuses what a caller
+   * with no pool yet can know.
+   */
+  readonly refuseOs: (os: PersonaOs | undefined) => Effect.Effect<void, OsUnavailable>
+  /**
    * A Fresh Session: its own BrowserContext, behind its own port
    * on the Relay, with its Exit IP checked and its timezone taken
    * from where the Exit IP is. A Session with a Persona shows it in every
@@ -459,6 +476,13 @@ export const checkHeaded = Effect.fn("SessionPool.checkHeaded")(function*(
   const unavailable = headed && platform === "linux" && !(yield* Browser.virtualDisplayAvailable(environment, platform))
   return yield* unavailable ? Effect.fail(noXvfb) : Effect.void
 })
+
+/** The operating systems the devices of `library` have, once each: none for no library. */
+const osesOf = (
+  library: ReadonlyArray<{ readonly device: { readonly operatingSystem: { readonly name: PersonaOs } } }> | undefined
+) => [
+  ...new Set(library?.map((entry) => entry.device.operatingSystem.name))
+]
 
 /**
  * Refuses, before the browser starts, an operating system that no browser on
@@ -888,6 +912,17 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
   const refuseHeaded = (headed: boolean): Effect.Effect<void, HeadedUnavailable> =>
     headed && machineOs === "linux" && !headedOutOfSight ? Effect.fail(noXvfb) : Effect.void
 
+  // As `fresh` would find it. A route's one other failure is the Proxy Source's own, which `make` checked as it started.
+  const refuseCountry = Effect.fn("SessionPool.refuseCountry")(function*(country: CountryCode | undefined) {
+    yield* routeFor(proxySource, "check", country).pipe(Effect.catchTag("InvalidProxySource", () => Effect.void))
+  })
+
+  // As `fresh` would find it, from the library the pool found as its browser started.
+  const initialOses = osesOf(initialLibrary)
+  const refuseOs = Effect.fn("SessionPool.refuseOs")(function*(os: PersonaOs | undefined) {
+    if (os !== undefined) yield* presentation(os, machineOs, initialOses)
+  })
+
   // Where an Exit IP is, as far as the location database knows, with why
   // the database could not place it, if it could not.
   const placed = Effect.fn("SessionPool.placed")(function*(exitIp: ExitIp.ExitIp | undefined) {
@@ -906,7 +941,7 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
           new CdpConnectionClosed({ reason: `Could not start a browser for the Session: ${error.message}` })
         )
       )
-      const personaOses = [...new Set(library?.map((entry) => entry.device.operatingSystem.name))]
+      const personaOses = osesOf(library)
       // First, so that a refusal costs no Exit IP.
       const presented = yield* presentation(freshOptions.os, machineOs, personaOses)
       const opened = yield* Stopwatch.start
@@ -1154,6 +1189,8 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
     direct,
     headedOutOfSight,
     refuseHeaded,
+    refuseCountry,
+    refuseOs,
     fresh
   })
 })

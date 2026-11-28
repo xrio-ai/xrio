@@ -51,7 +51,10 @@ export class XrioClient extends Context.Service<XrioClient, {
   readonly fetch: (request: FetchRequest) => Effect.Effect<ReadFetchResponse, Failure<Calls.FetchError>>
   /**
    * Fetches several URLs, up to `maxFetchUrls`, and answers with each one's
-   * content or error: one page's failure leaves the others' results.
+   * content or error: one page's failure leaves the others' results. What
+   * every page shares and none could be fetched with, as a country no
+   * Session can leave from, refuses the request as a whole with
+   * `InvalidRequest`.
    */
   readonly fetchUrls: (
     request: FetchUrlsRequest

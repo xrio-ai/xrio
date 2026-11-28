@@ -152,9 +152,10 @@ const engineGroup = HttpApiBuilder.group(RestApi, "engine", (handlers) =>
 /**
  * Fetch, as `xrio fetch` runs it: its body decoded as a Fetch of one URL or
  * of several by whether it names `urls`; a request of several URLs whose
- * pages share an option the Fetcher cannot carry out refused as a whole,
- * before anything starts, and otherwise answered with each page's result or
- * error, as one of one URL answers with its result or fails with its error.
+ * pages share what none of them could be fetched with refused as a whole,
+ * before anything starts (`Fetcher.refuseShared`); and otherwise answered
+ * with each page's result or error, as one of one URL answers with its
+ * result or fails with its error.
  */
 const fetchGroup = HttpApiBuilder.group(RestApi, "fetch", (handlers) =>
   Effect.gen(function*() {
@@ -165,7 +166,7 @@ const fetchGroup = HttpApiBuilder.group(RestApi, "fetch", (handlers) =>
         Effect.fnUntraced(function*(requestId): Effect.fn.Return<FetchResponse | FetchUrlsResponse, XrioError> {
           const asked = yield* decodeFetchBody(yield* jsonBodyOf(request))
           if (!(asked instanceof FetchUrlsRequest)) return yield* fetcher.fetch(asked, { requestId })
-          yield* Fetcher.checkPageOptions(asked)
+          yield* fetcher.refuseShared(asked)
           return yield* fetcher.fetchUrls(asked, { requestId })
         })
       ))
