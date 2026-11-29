@@ -744,13 +744,15 @@ describe("The SDK's clients", () => {
       }
       // Every other end fails, naming where to follow again from: a stream the Engine ended or cut after an event,
       // one with no event though the caller asked from the first, and one with none after an event before the end.
+      // It says what did not come, not that the Batch has not ended: `lost`'s Batch has, and its end was not given.
+      const notCome = "its events ended before a batchEnded or a failed event came"
       for (
         const [id, after, given, reason] of [
-          ["early", undefined, [1], "after the event numbered 1"],
+          ["early", undefined, [1], `${notCome}, after the event numbered 1: follow it again after it`],
           ["cut", undefined, [1], "the connection"],
-          ["none", undefined, [], "before the first"],
-          ["lost", undefined, [], "before the first"],
-          ["none", 4, [], "after the event numbered 4"]
+          ["none", undefined, [], `${notCome}, and before any event: follow it again`],
+          ["lost", undefined, [], `${notCome}, and before any event: follow it again`],
+          ["none", 4, [], `${notCome}, after the event numbered 4: follow it again after it`]
         ] as const
       ) {
         const result = yield* followed(id, after)
@@ -773,6 +775,9 @@ describe("The SDK's clients", () => {
         assert.include(result.failure instanceof Error ? result.failure.message : "", reason, id)
       }
       assert.instanceOf(yield* rejection(() => collected(promised.batch.events("early"))), EngineUnreachable)
+      const lost = yield* rejection(() => collected(promised.batch.events("lost")))
+      assert.instanceOf(lost, EngineUnreachable)
+      assert.include(lost instanceof Error ? lost.message : "", `${notCome}, and before any event: follow it again`)
 
       // A loop that stops reading closes the stream's connection, as taking the first event alone does.
       yield* Effect.promise(async () => {

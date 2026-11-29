@@ -42,9 +42,14 @@ export type Failure<E extends XrioError> = Calls.Answered<E> | UnknownError | En
  * checked first as the Engine checks it, so that one with a field its
  * operation does not take fails with `InvalidRequest` before anything is
  * sent, is sent as the caller wrote it, with no default filled in, which
- * the Engine applies, and fails with the Engine's error: one of the contract's error
- * classes, or an `UnknownError` for one this client does not know, from a
- * newer Engine. What a call is given beside its request is checked so too,
+ * the Engine applies, and fails with the Engine's error: one of the
+ * contract's error classes, or an `UnknownError` for one this client does
+ * not know, from a newer Engine. A request holding a value JSON has no form
+ * of, such as `NaN` or a function, fails with `InvalidRequest` too: JSON
+ * would write it as another value, leave it out, or not write it at all. So
+ * does one that is not plain data, as one holding a `Map` or an instance of
+ * a class with no `toJSON`, which JSON would not write whole.
+ * What a call is given beside its request is checked so too,
  * as a program without types may give it: a Batch's id is text a path can
  * name, a Site is a host name a path can name, and a call's options are an
  * object of the options it takes, an option's name looked for among the

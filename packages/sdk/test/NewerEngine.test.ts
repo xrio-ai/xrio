@@ -6,7 +6,7 @@ import type { IncomingMessage, ServerResponse } from "node:http"
 import { runInNewContext } from "node:vm"
 import { EngineUnreachable, UnexpectedResponse, UnknownError, XrioApiError } from "../src/ClientError.ts"
 import { ReadBatchEventResponse } from "../src/Reading.ts"
-import { clients, rejection, standIn } from "./StandIn.ts"
+import { asIf, clients, rejection, standIn } from "./StandIn.ts"
 
 /** A result's `meta` as an Engine gives it, with each value of a set the contract can grow given by `changes`. */
 const meta = (changes: Record<string, unknown> = {}) => ({
@@ -88,7 +88,15 @@ const unknownErrors = {
       page: { url: "https://example.com/", screenshot: { mediaType: "image/webp", data: "AAAA", width: 1, height: 1 } }
     })
   },
-  "unknown-mode": { status: 504, body: { ...error("timeout", { timeoutMs: 5_000 }), meta: failureMeta("remote") } }
+  "unknown-mode": { status: 504, body: { ...error("timeout", { timeoutMs: 5_000 }), meta: failureMeta("remote") } },
+  // A Session's system in an error's `meta`, of a Fetch whose last attempt opened one.
+  "unknown-system": {
+    status: 504,
+    body: {
+      ...error("timeout", { timeoutMs: 5_000 }),
+      meta: { ...failureMeta("headless"), session: { id: "s1", os: "plan9" } }
+    }
+  }
 } as const
 
 /** A page of a Fetch of several URLs, as an Engine gives one, with `changes`. */
@@ -110,6 +118,11 @@ const answers: Readonly<Record<string, Answer>> = {
       },
       meta: meta({ verdict: "throttled", mode: "remote", session: { id: "s1", os: "android" }, newer: 1 })
     }
+  },
+  // A Playbook whose Site the Engine's settings pin to a Mode this client does not know.
+  "GET /v1/playbooks/example.org": {
+    status: 200,
+    body: { data: { site: "example.org", pinnedMode: "remote", modes: {} }, meta: { requestId: "r1" } }
   },
   // A known value that is malformed.
   "POST /v1/fetch malformed": {
@@ -141,6 +154,11 @@ const answers: Readonly<Record<string, Answer>> = {
     body: { ...error("timeout", { timeoutMs: 5_000 }), meta: failureMeta("auto") }
   },
   "POST /v1/fetch ok-block": { status: 502, body: error("blocked", { verdict: "ok", status: 200, attempts: 1 }) },
+  // A Playbook pinned to `auto`, which a Mode a Site is pinned to never is.
+  "GET /v1/playbooks/example.net": {
+    status: 200,
+    body: { data: { site: "example.net", pinnedMode: "auto", modes: {} }, meta: { requestId: "r1" } }
+  },
   "POST /v1/fetch misplaced-meta": {
     status: 403,
     body: { ...error("forbidden_target", { url: "http://10.0.0.1/" }), meta: failureMeta("http") }
@@ -235,14 +253,6 @@ const eventually = async (holds: () => boolean) => {
   for (let tries = 0; tries < 500 && !holds(); tries++) await new Promise((resolve) => setTimeout(resolve, 10))
   assert.isTrue(holds())
 }
-
-/** `value` where a parameter takes a `T`, as a program without types can pass it. */
-// `T` is the type the value is passed as, which only the caller names.
-// oxlint-disable-next-line typescript/no-unnecessary-type-parameters
-const asIf = <T>(value: unknown): T =>
-  // What the test passes is what the types forbid.
-  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
-  value as T
 
 /** Delegates to `iterable`, as a generator of the caller's may. */
 const delegating = async function*<T>(iterable: AsyncIterable<T>) {
@@ -425,6 +435,12 @@ describe("A client of a newer Engine", () => {
       assert.strictEqual(paused.data.status, "paused")
       const promisedPaused = yield* Effect.promise(() => promised.batch.get("paused"))
       assert.strictEqual(promisedPaused.data.status, "paused")
+
+      // A Mode the Engine's settings pin a Site to.
+      const pinned = yield* client.playbooks.show("example.org")
+      assert.strictEqual(pinned.data.pinnedMode, "remote")
+      const promisedPinned = yield* Effect.promise(() => promised.playbooks.show("example.org"))
+      assert.strictEqual(promisedPinned.data.pinnedMode, "remote")
     }).pipe(Effect.scoped))
 
   it.effect("reads a Batch's pages through every part, a page of a status it does not know among them", () =>
@@ -1742,5 +1758,10 @@ describe("A client of a newer Engine", () => {
         )
         assert.instanceOf(rejected, UnexpectedResponse, path)
       }
+      // A Playbook pinned to `auto`.
+      const autoPinned = yield* Effect.flip(client.playbooks.show("example.net"))
+      assert.instanceOf(autoPinned, UnexpectedResponse)
+      assert.include(autoPinned.message, "pinnedMode")
+      assert.instanceOf(yield* rejection(() => promised.playbooks.show("example.net")), UnexpectedResponse)
     }).pipe(Effect.scoped))
 })

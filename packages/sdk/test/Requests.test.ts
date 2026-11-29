@@ -11,8 +11,10 @@ import {
 } from "@xrio/contract"
 import { Effect, Result } from "effect"
 import { OpenApi } from "effect/http-api"
+import { parse } from "node:querystring"
+import { runInNewContext } from "node:vm"
 import { type BatchRequest, type FetchRequest, type FetchUrlsRequest, XrioApiError } from "../src/index.ts"
-import { clients, rejection, standIn } from "./StandIn.ts"
+import { asIf, clients, rejection, standIn } from "./StandIn.ts"
 
 /** A request the stand-in received: its method, its path and its body as JSON. */
 interface Received {
@@ -39,6 +41,9 @@ const recording = Effect.gen(function*() {
   return { client, promised, received }
 })
 
+/** A Fetch the stand-in received, whose body was `body`. */
+const sentFetch = (body: unknown): Received => ({ method: "POST", path: "/v1/fetch", body })
+
 /** A Fetch whose `url` is a getter of its class, which JSON does not write. */
 class Getter {
   get url() {
@@ -62,11 +67,70 @@ class Nothing {
   }
 }
 
+/** A Fetch as an instance of a class of the caller's own, with no `toJSON`. */
+class OwnClassFetch {
+  readonly url = "https://example.com/"
+}
+
+/** The refusal of a Fetch that waits for a text that is an instance of `kind`, which is not plain data. */
+const notPlain = (kind: string) => `["waitFor"]["text"] is an instance of ${kind}, which is not plain data`
+
+/** A text of a class of the caller's own, with no `toJSON`. */
+class OwnClassText {
+  readonly text = "a"
+}
+
+/** A text of a class of the caller's own, whose `toJSON` gives the text JSON writes. */
+class WrittenText {
+  toJSON() {
+    return "written"
+  }
+}
+
+/** A list of Formats of a class of the caller's own, whose prototype holds nothing enumerable. */
+class OwnFormats extends Array<string> {}
+
+/** A list of Formats of a class of the caller's own, whose prototype holds an enumerable method, which is no data. */
+class DescribedFormats extends Array<string> {}
+Object.assign(DescribedFormats.prototype, {
+  describe() {
+    return "markdown"
+  }
+})
+
+/**
+ * A list of Formats of a class of the caller's own, whose prototype holds an enumerable property, which JSON does not
+ * write.
+ */
+class PreferringFormats extends Array<string> {}
+Object.assign(PreferringFormats.prototype, { preferred: "text" })
+
+/** A value whose `toJSON` throws an error whose message is a getter, which is not to be run. */
+class UnreadableThrow {
+  toJSON(): never {
+    throw Object.defineProperty(new Error(), "message", { get: () => "from a getter" })
+  }
+}
+
+/** A value whose `toJSON` throws an error with an empty message. */
+class EmptyThrow {
+  toJSON(): never {
+    throw new Error("")
+  }
+}
+
 /** A Fetch that cannot be written as JSON. */
 class Unwritable {
   readonly url = "https://example.com/"
   toJSON(): never {
     throw new Error("not this one")
+  }
+}
+
+/** A Number whose class's `valueOf` gives `NaN`, so JSON writes `null` in its place, whatever number it holds. */
+class NotANumber extends Number {
+  override valueOf() {
+    return Number.NaN
   }
 }
 
@@ -100,7 +164,10 @@ const at = (value: unknown, key: string): unknown =>
 const fieldsOf = (value: unknown): ReadonlyArray<readonly [string, unknown]> =>
   typeof value === "object" && value !== null ? Object.entries(value) : []
 
-/** The keywords whose schema constrains a value, so that a schema with none of them takes `null`, whatever else it holds. */
+/**
+ * The keywords whose schema constrains a value, so that a schema with none of them takes `null`, whatever else it
+ * holds.
+ */
 const constraining = ["type", "$ref", "anyOf", "oneOf", "allOf", "not", "const", "enum"]
 
 /**
@@ -262,7 +329,8 @@ describe("A client's request", () => {
   it.effect("is checked as it is written, so that what is sent is what was checked, whatever object it is", () =>
     Effect.gen(function*() {
       const { client, promised, received } = yield* recording
-      // A getter JSON does not write: written as `{}`, which has no URL, and so refused before sending.
+      // A getter of its class, which JSON does not write: an instance of a class with no `toJSON`, not plain data, and
+      // so refused before sending.
       const getter = yield* Effect.flip(client.fetch(new Getter()))
       assert.strictEqual(getter._tag, "InvalidRequest")
       // A `toJSON`: checked and sent as what it writes, the other URL.
@@ -307,6 +375,401 @@ describe("A client's request", () => {
         assert.strictEqual(rejected instanceof XrioApiError ? rejected.type : "", "invalid_request")
       }
       assert.deepStrictEqual(received, [])
+    }).pipe(Effect.scoped))
+
+  it.effect("refuses a request that holds a value JSON has no form of, or that is not plain data, before sending, naming where, with the same refusal through both clients", () =>
+    Effect.gen(function*() {
+      const { client, promised, received } = yield* recording
+      const url = "https://example.com/"
+      // An object that holds itself, at the top and in a part.
+      const loop: Record<string, unknown> = { url }
+      loop["self"] = loop
+      const persona: Record<string, unknown> = { os: "linux" }
+      persona["parent"] = persona
+      const formats: ["markdown"] = ["markdown"]
+      // As a program without types may give them, or a typed one by mistake, each where it stands and what it is.
+      const fetches: ReadonlyArray<readonly [unknown, string]> = [
+        // A value JSON has no form of: written as `null`, which for a `referer` would be a Fetch from no page.
+        [{ url, referer: Number.NaN }, `["referer"] is NaN, which JSON has no form of`],
+        [{ url, timeoutMs: Number.POSITIVE_INFINITY }, `["timeoutMs"] is Infinity, which JSON has no form of`],
+        [{ url, timeoutMs: Number.NEGATIVE_INFINITY }, `["timeoutMs"] is -Infinity, which JSON has no form of`],
+        // Inside a part of the request.
+        [{ url, persona: { os: Number.NaN } }, `["persona"]["os"] is NaN, which JSON has no form of`],
+        // Left out, so that a misspelt field holding one would not be seen.
+        [{ url, formatz: () => "markdown" }, `["formatz"] is a function, which JSON has no form of`],
+        [{ url, formatz: Symbol("markdown") }, `["formatz"] is a symbol, which JSON has no form of`],
+        // Before a later value whose `toJSON` throws, which keeps the reason.
+        [{ url, referer: Number.NaN, persona: new Unwritable() }, `["referer"] is NaN, which JSON has no form of`],
+        // As a `toJSON` gives it, which is what would be sent.
+        [{ url, toJSON: () => ({ url, referer: Number.NaN }) }, `["referer"] is NaN, which JSON has no form of`],
+        // Which JSON cannot write at all.
+        [{ url, timeoutMs: 1n }, `["timeoutMs"] is a bigint, which JSON has no form of`],
+        // A request that is itself a function.
+        [() => url, "the request is a function, which JSON has no form of"],
+        // Wrapper objects: a Number or String object, of another realm among them, which JSON would send as the
+        // primitive it converts it to, without its own properties, as `null` for a `NotANumber`; a Symbol object,
+        // which it would send as an ordinary object, `{}` for this one of no properties; and a BigInt object, which
+        // it cannot write at all. The other built-ins a program may pass by mistake are in the table of the next test.
+        [
+          { url, timeoutMs: Object.assign(new Number(5_000), { unit: "seconds" }) },
+          `["timeoutMs"] is an instance of Number, which is not plain data`
+        ],
+        [{ url, timeoutMs: new NotANumber(1) }, `["timeoutMs"] is an instance of NotANumber, which is not plain data`],
+        [
+          { url, timeoutMs: runInNewContext("new Number(5000)") },
+          `["timeoutMs"] is an instance of Number, which is not plain data`
+        ],
+        [
+          { url: Object.assign(new String(url), { formatz: () => "text" }) },
+          `["url"] is an instance of String, which is not plain data`
+        ],
+        [{ url, persona: Object(Symbol("linux")) }, `["persona"] is an instance of Symbol, which is not plain data`],
+        [{ url, timeoutMs: Object(1n) }, `["timeoutMs"] is an instance of BigInt, which is not plain data`],
+        // An instance of a class of the caller's own, and of the contract's, neither with a `toJSON`.
+        [new OwnClassFetch(), "the request is an instance of OwnClassFetch, which is not plain data"],
+        [
+          new FetchRequestSchema({ url: asIf(url) }),
+          "the request is an instance of FetchRequest, which is not plain data"
+        ],
+        // A property JSON does not write: an inherited one, as of an object made from defaults, here of no prototype;
+        // an array's named one, one of a symbol key, and one not enumerable.
+        [
+          { url, persona: Object.create(parse("os=linux")) },
+          `["persona"] inherits the property "os", which JSON does not write`
+        ],
+        [
+          { url, persona: Object.create({ os: "linux" }) },
+          `["persona"] inherits the property "os", which JSON does not write`
+        ],
+        [
+          { url, formats: PreferringFormats.of("markdown") },
+          `["formats"] inherits the property "preferred", which JSON does not write`
+        ],
+        // A list whose prototype is a list of the caller's that holds a setting, which is no realm's `Array.prototype`.
+        [
+          { url, formats: Object.setPrototypeOf(["markdown"], Object.assign([], { preferred: "text" })) },
+          `["formats"] inherits the property "preferred", which JSON does not write`
+        ],
+        // An object whose own field shadows what it inherits from defaults: not plain data all the same, by its kind.
+        [
+          { url, persona: Object.assign(Object.create({ os: "windows" }), { os: "linux" }) },
+          `["persona"] is an object of another kind, which is not plain data`
+        ],
+        // An object whose prototype is an object of no prototype that is no realm's `Object.prototype`: empty; defaults
+        // with a method of their own, as a `toString`; and the prototype of a class that extends `null`.
+        [
+          { url, persona: Object.create(Object.create(null)) },
+          `["persona"] is an object of another kind, which is not plain data`
+        ],
+        [
+          {
+            url,
+            persona: Object.create(
+              Object.create(null, {
+                os: { value: "linux", enumerable: true },
+                toString: {
+                  value() {
+                    return "linux"
+                  }
+                }
+              })
+            )
+          },
+          `["persona"] inherits the property "os", which JSON does not write`
+        ],
+        [
+          { url, persona: runInNewContext("class NullBased extends null {}; Object.create(NullBased.prototype)") },
+          `["persona"] is an instance of NullBased, which is not plain data`
+        ],
+        [
+          { url, formats: Object.assign(formats, { formatz: () => "text" }) },
+          `["formats"] is a list with the property "formatz", which JSON does not write`
+        ],
+        [
+          { url, [Symbol("formatz")]: () => "markdown" },
+          "the request has the property Symbol(formatz), which JSON does not write"
+        ],
+        [
+          Object.defineProperty({ url }, "formatz", { value: ["markdown"], enumerable: false }),
+          `the request has the property "formatz", which JSON does not write`
+        ],
+        // An object that holds itself, which JSON cannot write.
+        [loop, `["self"] is the request itself, which holds it, so JSON cannot write it`],
+        [{ url, persona }, `["persona"]["parent"] is ["persona"] itself, which holds it, so JSON cannot write it`],
+        // A raw JSON value, which JSON writes as the text it holds: here `null`, a Fetch from no page.
+        [
+          { url, referer: runInNewContext(`JSON.rawJSON("null")`) },
+          `["referer"] is a raw JSON value, which is not plain data`
+        ],
+        // A `toJSON` that throws, whose message is kept, of this realm's error or another's; and one whose error's
+        // message cannot be read without running a getter, which is left out.
+        [new Unwritable(), "writing the request threw: not this one"],
+        [
+          { url, referer: runInNewContext(`({ toJSON() { throw new Error("missing referer") } })`) },
+          `writing ["referer"] threw: missing referer`
+        ],
+        [{ url, referer: new UnreadableThrow() }, `writing ["referer"] threw`],
+        // A class thrown, with a message of its own, and an error with an empty message, which says nothing.
+        [
+          {
+            url,
+            referer: runInNewContext(
+              `({ toJSON() { throw class RefererError extends Error { static message = "missing referer" } } })`
+            )
+          },
+          `writing ["referer"] threw: missing referer`
+        ],
+        [{ url, referer: new EmptyThrow() }, `writing ["referer"] threw`],
+        // A getter that throws, named where it stands.
+        [
+          {
+            url,
+            waitFor: {
+              type: "text",
+              get text(): string {
+                throw new Error("missing data")
+              }
+            }
+          },
+          `writing ["waitFor"]["text"] threw: missing data`
+        ],
+        // Right after a part written whole, named at the key that threw, not in the part.
+        [
+          {
+            url,
+            persona: { os: "linux" },
+            referer: runInNewContext(`({ toJSON() { throw new Error("missing referer") } })`)
+          },
+          `writing ["referer"] threw: missing referer`
+        ],
+        // A wrapper object made with a plain prototype, told by what it holds: JSON would write `null`, a Fetch from
+        // no page, though it holds 1.
+        [
+          { url, referer: Reflect.construct(Number, [1], Object) },
+          `["referer"] is a Number object, which is not plain data`
+        ],
+        // After a part written whole and a value beside it, named at the key that threw, not at one written before.
+        [
+          {
+            url,
+            persona: { os: "linux" },
+            timeoutMs: 5_000,
+            referer: runInNewContext(`({ toJSON() { throw new Error("missing referer") } })`)
+          },
+          `writing ["referer"] threw: missing referer`
+        ]
+      ]
+      const fetchUrls: ReadonlyArray<readonly [unknown, string]> = [
+        // Written as `null` in a list.
+        [{ urls: [url, undefined] }, `["urls"][1] is undefined in a list, which JSON has no form of`],
+        [{ urls: [() => url] }, `["urls"][0] is a function, which JSON has no form of`],
+        [{ urls: [url, Symbol("url")] }, `["urls"][1] is a symbol, which JSON has no form of`],
+        // A Set, which JSON writes as `{}`.
+        [{ urls: new Set([url]) }, `["urls"] is an instance of Set, which is not plain data`],
+        // A list of a length JSON cannot write, with one item, told by its first hole before JSON walks into it.
+        [
+          { urls: Object.assign([url], { length: 1_000_000_000 }) },
+          `["urls"][1] is a hole in the list, which JSON would fill from its prototype or write as null`
+        ],
+        // A hole in a list, which JSON writes as `null`, or fills from a realm's `Array.prototype` that holds an item
+        // at that index, as an added URL.
+        [
+          // oxlint-disable-next-line no-sparse-arrays
+          { urls: [url, , url] },
+          `["urls"][1] is a hole in the list, which JSON would fill from its prototype or write as null`
+        ],
+        [
+          runInNewContext(`Array.prototype[1] = "https://other.example/"; ({ urls: [${JSON.stringify(url)}, ,] })`),
+          `["urls"][1] is a hole in the list, which JSON would fill from its prototype or write as null`
+        ]
+      ]
+      const batches: ReadonlyArray<readonly [unknown, string]> = [
+        [{ urls: [url], referer: Number.NaN }, `["referer"] is NaN, which JSON has no form of`]
+      ]
+      // Each where it is, with its refusal through the Effect client, and its call through the Promise client.
+      const calls: ReadonlyArray<
+        readonly [
+          string,
+          Effect.Effect<{ readonly _tag: string; readonly message: string }, unknown>,
+          () => Promise<unknown>
+        ]
+      > = [
+        ...fetches.map(([request, where]) =>
+          [where, Effect.flip(client.fetch(asIf(request))), () => promised.fetch(asIf(request))] as const
+        ),
+        ...fetchUrls.map(([request, where]) =>
+          [where, Effect.flip(client.fetchUrls(asIf(request))), () => promised.fetchUrls(asIf(request))] as const
+        ),
+        ...batches.map(([request, where]) =>
+          [where, Effect.flip(client.batch.submit(asIf(request))), () => promised.batch.submit(asIf(request))] as const
+        )
+      ]
+      for (const [where, refusal, promise] of calls) {
+        const reason = `the request cannot be written as JSON: ${where}`
+        const refused = yield* refusal
+        assert.strictEqual(refused._tag, "InvalidRequest", where)
+        assert.strictEqual(refused.message, reason)
+        const rejected = yield* rejection(promise)
+        assert.instanceOf(rejected, XrioApiError, where)
+        assert.strictEqual(rejected instanceof XrioApiError ? rejected.type : "", "invalid_request", where)
+        assert.strictEqual(rejected instanceof XrioApiError ? rejected.message : "", reason)
+      }
+      assert.deepStrictEqual(received, [])
+      // Plain data, sent as JSON writes it, through both clients: a field that is `undefined`, one not given; a `URL`,
+      // as the text its `toJSON` gives; an object of no prototype; and a plain object of another realm, and one of a
+      // realm whose `Object.prototype` has lost its `constructor`.
+      const sent: ReadonlyArray<readonly [unknown, unknown]> = [
+        [{ url, referer: undefined }, { url }],
+        [{ url: new URL(url) }, { url }],
+        [Object.assign(Object.create(null), { url }), { url }],
+        [runInNewContext(`({ url: ${JSON.stringify(url)}, persona: { os: "linux" } })`), {
+          url,
+          persona: { os: "linux" }
+        }],
+        [runInNewContext(`delete Object.prototype.constructor; ({ url: ${JSON.stringify(url)} })`), { url }],
+        // A realm whose `Object.prototype` has an enumerable property added, which a field shadows; and a list of a
+        // class of the caller's own whose prototype holds nothing enumerable.
+        [
+          runInNewContext(
+            `Object.prototype.os = "windows"; ({ url: ${JSON.stringify(url)}, persona: { os: "linux" } })`
+          ),
+          { url, persona: { os: "linux" } }
+        ],
+        [{ url, formats: OwnFormats.of("markdown") }, { url, formats: ["markdown"] }],
+        // A list of a class whose prototype holds an enumerable method, which is no data of the caller's.
+        [{ url, formats: DescribedFormats.of("markdown") }, { url, formats: ["markdown"] }],
+        // A realm whose `Array.prototype` has an enumerable property added.
+        [
+          runInNewContext(
+            `Array.prototype.preferred = "text"; ({ url: ${JSON.stringify(url)}, formats: ["markdown"] })`
+          ),
+          { url, formats: ["markdown"] }
+        ]
+      ]
+      for (const [request] of sent) {
+        yield* Effect.flip(client.fetch(asIf(request)))
+        yield* rejection(() => promised.fetch(asIf(request)))
+      }
+      assert.deepStrictEqual(received, sent.flatMap(([, body]) => [sentFetch(body), sentFetch(body)]))
+      // This realm's own `Object.prototype` with an enumerable property added, as an older library may add one: what a
+      // program added there is not the caller's, and a plain request is still sent.
+      received.length = 0
+      yield* Effect.acquireUseRelease(
+        // The test adds it on purpose, for the calls in it alone, and takes it away after, however they end.
+        Effect.sync(() =>
+          // oxlint-disable-next-line no-extend-native
+          Object.defineProperty(Object.prototype, "added", {
+            value: 1,
+            enumerable: true,
+            configurable: true,
+            writable: true
+          })
+        ),
+        () =>
+          Effect.gen(function*() {
+            yield* Effect.flip(client.fetch({ url }))
+            yield* rejection(() => promised.fetch({ url }))
+            // And an object of another kind, whose prototype's prototype is that `Object.prototype`: refused by its
+            // kind, not as inheriting what the program added there.
+            const another = { url, persona: Object.create({}) }
+            const refusal = "the request cannot be written as JSON: " +
+              `["persona"] is an object of another kind, which is not plain data`
+            const other = yield* Effect.flip(client.fetch(asIf(another)))
+            assert.strictEqual(other.message, refusal)
+            const rejected = yield* rejection(() => promised.fetch(asIf(another)))
+            assert.strictEqual(rejected instanceof XrioApiError ? rejected.message : "", refusal)
+          }),
+        () => Effect.sync(() => Reflect.deleteProperty(Object.prototype, "added"))
+      )
+      assert.deepStrictEqual(received, [sentFetch({ url }), sentFetch({ url })])
+      // A `Date`, as the text its `toJSON` gives: plain data, which the contract's decoder then judges.
+      const dated = yield* Effect.flip(client.fetch(asIf({ url, country: new Date(0) })))
+      assert.strictEqual(dated._tag, "InvalidRequest")
+      assert.include(dated.message, `"country"`)
+      assert.notInclude(dated.message, "cannot be written as JSON")
+      // One object held twice, which holds itself nowhere: plain data, which the contract's decoder then judges.
+      const shared = {}
+      const twice = yield* Effect.flip(client.fetch(asIf({ url, persona: shared, screenshot: shared })))
+      assert.notInclude(twice.message, "cannot be written as JSON")
+    }).pipe(Effect.scoped))
+
+  it.effect("refuses each built-in a program may pass by mistake that is not plain data, and sends each that is as JSON writes it, through both clients", () =>
+    Effect.gen(function*() {
+      const { client, promised, received } = yield* recording
+      const url = "https://example.com/"
+      /**
+       * A Fetch that waits for `text`, a place that takes any text, so that what JSON makes of a value is sent as it
+       * is.
+       */
+      const waitingFor = (text: unknown) => ({ url, waitFor: { type: "text", text } })
+      const table: ReadonlyArray<
+        readonly [string, unknown, { readonly refused: string } | { readonly sent: unknown }]
+      > = [
+        ["a Map", waitingFor(new Map([["a", "b"]])), { refused: notPlain("Map") }],
+        ["a Set", waitingFor(new Set(["a"])), { refused: notPlain("Set") }],
+        ["a WeakMap", waitingFor(new WeakMap()), { refused: notPlain("WeakMap") }],
+        ["a Date", waitingFor(new Date(0)), { sent: waitingFor("1970-01-01T00:00:00.000Z") }],
+        ["a RegExp", waitingFor(/a/), { refused: notPlain("RegExp") }],
+        ["an Error", waitingFor(new Error("a")), { refused: notPlain("Error") }],
+        ["a URL", waitingFor(new URL(url)), { sent: waitingFor(url) }],
+        ["a URLSearchParams", waitingFor(new URLSearchParams("a=b")), { refused: notPlain("URLSearchParams") }],
+        ["a typed array", waitingFor(new Uint8Array(1)), { refused: notPlain("Uint8Array") }],
+        ["an ArrayBuffer", waitingFor(new ArrayBuffer(1)), { refused: notPlain("ArrayBuffer") }],
+        ["a Promise", waitingFor(Promise.resolve("a")), { refused: notPlain("Promise") }],
+        ["a String object", waitingFor(new String("a")), { refused: notPlain("String") }],
+        [
+          "a String object of a plain prototype",
+          waitingFor(Reflect.construct(String, ["a"], Object)),
+          { refused: `["waitFor"]["text"] is a String object, which is not plain data` }
+        ],
+        [
+          "a Boolean object of a plain prototype",
+          { url, blockedPage: Reflect.construct(Boolean, [true], Object) },
+          { refused: `["blockedPage"] is a Boolean object, which is not plain data` }
+        ],
+        [
+          "a Boolean object",
+          { url, blockedPage: new Boolean(true) },
+          { refused: `["blockedPage"] is an instance of Boolean, which is not plain data` }
+        ],
+        ["a class's instance with no toJSON", waitingFor(new OwnClassText()), { refused: notPlain("OwnClassText") }],
+        ["a class's instance with a toJSON", waitingFor(new WrittenText()), { sent: waitingFor("written") }],
+        [
+          "an object of no prototype",
+          { url, waitFor: Object.assign(Object.create(null), { type: "text", text: "a" }) },
+          { sent: waitingFor("a") }
+        ],
+        [
+          "an object of another realm",
+          runInNewContext(`({ url: ${JSON.stringify(url)}, waitFor: { type: "text", text: "a" } })`),
+          { sent: waitingFor("a") }
+        ],
+        [
+          "a list of another realm",
+          runInNewContext(`({ url: ${JSON.stringify(url)}, formats: ["markdown"] })`),
+          { sent: { url, formats: ["markdown"] } }
+        ],
+        ["JSON.parse's result", JSON.parse(JSON.stringify(waitingFor("a"))), { sent: waitingFor("a") }],
+        ["a spread's result", { ...waitingFor("a") }, { sent: waitingFor("a") }],
+        [
+          "Object.create's, of defaults",
+          { url, waitFor: Object.create({ type: "text", text: "a" }) },
+          { refused: `["waitFor"] inherits the property "type", which JSON does not write` }
+        ]
+      ]
+      for (const [name, request, outcome] of table) {
+        received.length = 0
+        const refused = yield* Effect.flip(client.fetch(asIf(request)))
+        const rejected = yield* rejection(() => promised.fetch(asIf(request)))
+        if ("refused" in outcome) {
+          const reason = `the request cannot be written as JSON: ${outcome.refused}`
+          assert.strictEqual(refused.message, reason, name)
+          assert.strictEqual(rejected instanceof XrioApiError ? rejected.message : "", reason, name)
+          assert.deepStrictEqual(received, [], name)
+        } else {
+          assert.deepStrictEqual(received, [sentFetch(outcome.sent), sentFetch(outcome.sent)], name)
+        }
+      }
     }).pipe(Effect.scoped))
 
   it.effect("sends a null only where the contract gives it a meaning, a referer from no page, through both clients", () =>

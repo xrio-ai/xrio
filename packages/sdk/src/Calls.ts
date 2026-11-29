@@ -393,6 +393,389 @@ const refusedHere = (error: InvalidRequest): RefusedWith<InvalidRequest> =>
 const invalid = (message: string) => refusedHere(new InvalidRequest({ message }))
 
 /**
+ * What a value is, in words, when JSON has no form of it, in a place where
+ * `JSON.stringify` would write it as something else or leave it out, so
+ * that what is sent is not what the caller gave: a number that is not
+ * finite, which it writes as `null`, and so a `NaN` `referer` as one from no
+ * page; a function or a symbol, which it leaves out of an object, so that a
+ * misspelt field holding one is not seen, or writes as `null` in an array;
+ * `undefined` in an array, which it writes as `null`; or a bigint, which it
+ * cannot write at all. `undefined` as an object's field is left out, as a
+ * field not given, and is no reason.
+ */
+const noJsonForm = (value: unknown, inArray: boolean): string | undefined => {
+  if (typeof value === "number") return Number.isFinite(value) ? undefined : String(value)
+  if (typeof value === "function") return "a function"
+  if (typeof value === "symbol") return "a symbol"
+  if (typeof value === "bigint") return "a bigint"
+  return inArray && value === undefined ? "undefined in a list" : undefined
+}
+
+/** `object`'s own data property `key`, read without running a getter: `undefined` for an accessor or none. */
+const ownData = (object: object, key: string): unknown => Reflect.getOwnPropertyDescriptor(object, key)?.value
+
+/**
+ * The properties every realm's `Object.prototype` is made with, by
+ * ECMAScript and its Annex B, none of them enumerable, each but `__proto__`
+ * a method.
+ */
+const objectPrototypeNames = [
+  "constructor",
+  "hasOwnProperty",
+  "isPrototypeOf",
+  "propertyIsEnumerable",
+  "toLocaleString",
+  "toString",
+  "valueOf",
+  "__proto__",
+  "__defineGetter__",
+  "__defineSetter__",
+  "__lookupGetter__",
+  "__lookupSetter__"
+] as const
+
+/**
+ * Whether `prototype` is the `Object.prototype` of some realm, this one's or
+ * another's: an object of no prototype that holds, as its own, one of the
+ * methods every realm's `Object.prototype` is made with
+ * (`objectPrototypeNames`), made in the realm whose `Object.prototype` it
+ * is: a function whose prototype is a `Function.prototype` whose own
+ * prototype is `prototype`, as each of those methods, a built-in function of
+ * its realm, has. Only descriptors and prototypes are read, so that no
+ * getter runs. So one is told whatever has been added to it or taken from
+ * it, short of all of those methods. An object of no prototype that a
+ * program makes, as defaults of `Object.create(null)` given a `toString` of
+ * its own, or the prototype of a class that extends `null`, holds no such
+ * method: its methods were made in the program's realm, whose
+ * `Object.prototype` it is not. An object would pass only if made to, as one
+ * whose method's prototype was set to make it so: this guards against a
+ * mistake, not against code written to get past it.
+ */
+const isObjectPrototype = (prototype: object): boolean =>
+  Reflect.getPrototypeOf(prototype) === null && objectPrototypeNames.some((name) => {
+    const method: unknown = Reflect.getOwnPropertyDescriptor(prototype, name)?.value
+    const functions = typeof method === "function" ? Reflect.getPrototypeOf(method) : null
+    return functions !== null && Reflect.getPrototypeOf(functions) === prototype
+  })
+
+/**
+ * Whether `prototype` is the `Array.prototype` of some realm: an array, as
+ * every realm's `Array.prototype` is, whose own prototype is the
+ * `Object.prototype` of some realm (`isObjectPrototype`). Any other array
+ * made by the language's ordinary means has an `Array.prototype`, or a
+ * prototype of a class that extends `Array`, as its prototype, so an array
+ * a program uses as a prototype is not taken for one.
+ */
+const isArrayPrototype = (prototype: object): boolean => {
+  const above = Reflect.getPrototypeOf(prototype)
+  return Array.isArray(prototype) && above !== null && isObjectPrototype(above)
+}
+
+/**
+ * The first enumerable property `value` inherits and does not hold itself,
+ * of a symbol key or of text, which JSON does not write, or `undefined`: a
+ * value or a getter, not a method, which is no data of the caller's. It
+ * is looked for in each of `value`'s prototypes in turn, up to the first that
+ * is null, the `Object.prototype` of some realm (`isObjectPrototype`), or the
+ * `Array.prototype` of some realm (`isArrayPrototype`), so that what a
+ * program has added to either of those is not taken for the caller's. A
+ * property a nearer prototype holds, or `value` itself, shadows one of the
+ * same key further on. Keys are read by their descriptors, so that no
+ * getter runs.
+ */
+const inheritedKey = (value: object): string | symbol | undefined => {
+  const held = new Set(Reflect.ownKeys(value))
+  let prototype = Reflect.getPrototypeOf(value)
+  while (prototype !== null && !isObjectPrototype(prototype) && !isArrayPrototype(prototype)) {
+    for (const key of Reflect.ownKeys(prototype)) {
+      const inherited = Reflect.getOwnPropertyDescriptor(prototype, key)
+      if (!held.has(key) && inherited?.enumerable === true && typeof inherited.value !== "function") return key
+      held.add(key)
+    }
+    prototype = Reflect.getPrototypeOf(prototype)
+  }
+  return undefined
+}
+
+/**
+ * Whether `value` is a raw JSON value, made by `JSON.rawJSON`, which JSON
+ * writes as the text it holds, not as the object it is: told by the
+ * runtime's own `JSON.isRawJSON`, by its slot, of any realm. A runtime
+ * without it has no raw JSON values either.
+ */
+const isRawJson = (value: object): boolean => {
+  const isRaw: unknown = Reflect.get(JSON, "isRawJSON")
+  return typeof isRaw === "function" && Reflect.apply(isRaw, JSON, [value]) === true
+}
+
+/**
+ * Each wrapper object's slot, read by its primitive's own `valueOf`, which
+ * throws for an object that has not that slot, of any realm.
+ */
+const wrapperSlots = [
+  ["Number", (value: object) => Number.prototype.valueOf.call(value)],
+  ["String", (value: object) => String.prototype.valueOf.call(value)],
+  ["Boolean", (value: object) => Boolean.prototype.valueOf.call(value)],
+  ["BigInt", (value: object) => BigInt.prototype.valueOf.call(value)],
+  ["Symbol", (value: object) => Symbol.prototype.valueOf.call(value)]
+] as const
+
+/**
+ * The kind of wrapper object `value` is, by its slot (`wrapperSlots`), or
+ * `undefined` for any other object: so that one made with a plain
+ * prototype, as by `Reflect.construct(Number, [1], Object)`, is told as well
+ * as one of its own kind's prototype. JSON converts a Number or String
+ * object as `ToNumber` or `ToString` does, through what it finds on the
+ * object and its prototype, so it writes `Reflect.construct(Number, [1],
+ * Object)` as `null`, though it holds 1, and `Reflect.construct(String,
+ * ["a"], Object)` as `"[object String]"`. It writes a Boolean object as the
+ * value it wraps, read from its slot; a Symbol object as an ordinary
+ * object, its own enumerable properties of text keys alone, `{}` with none;
+ * and a BigInt object not at all. `BigInt` and `Symbol` each throw when
+ * called with a new target, as by `new` or `Reflect.construct`, so a BigInt
+ * or Symbol object of a plain prototype is made only by replacing its
+ * prototype after it was made, which is outside the guard; their entries
+ * are kept, as they cost nothing.
+ */
+const wrapperKind = (value: object): string | undefined =>
+  wrapperSlots.find(([, read]) => Result.isSuccess(Result.try(() => read(value))))?.[0]
+
+/** The kind of an object that is not plain data, in words: the name its prototype's own `constructor` has, if any. */
+const kindOf = (prototype: object): string | undefined => {
+  const made = ownData(prototype, "constructor")
+  const name = typeof made === "function" ? ownData(made, "name") : undefined
+  return typeof name === "string" && name !== "" ? `an instance of ${name}` : undefined
+}
+
+/** A property's key as a refusal names it: text as JSON writes it, a symbol as its description shows it. */
+const keyName = (key: string | symbol): string => typeof key === "symbol" ? String(key) : JSON.stringify(key)
+
+/** Whether `key` is an index of an array of `length` items, which JSON writes, from 0 to `length` less one. */
+const isIndexBelow = (key: string, length: number): boolean => /^(?:0|[1-9]\d*)$/.test(key) && Number(key) < length
+
+/**
+ * Why `value`, an object `JSON.stringify` is about to write, is not plain
+ * data, in words, or `undefined` when it is: plain data is an array, or an
+ * object whose prototype is null or the `Object.prototype` of some realm
+ * (`isObjectPrototype`), with no own property JSON does not write and no
+ * enumerable property it inherits and does not hold itself (`inheritedKey`).
+ * JSON writes an array's items, from its `length`, and an object's own
+ * enumerable properties of text keys. So an array with a named property, or
+ * an object with a property of a symbol key or one not enumerable, would be
+ * sent without it; an array or an object that inherits an enumerable
+ * property, as one made by `Object.create` from defaults, or an instance of
+ * a class whose prototype holds one, would be sent without what it inherits,
+ * save an index below its length that an array inherits, which JSON writes
+ * in a hole's place, and which is refused as a hole (`firstHole`); an object
+ * of any other kind would be sent as its own enumerable properties alone, as
+ * `{}` for a `Map`, without what it holds otherwise; a wrapper object as
+ * `wrapperKind` says; and a raw JSON value (`isRawJson`) would be sent as
+ * the text it holds, such as `null`, a `referer` from no page, without this
+ * check seeing it. For an array, what it inherits is named; for an object of
+ * another kind, its kind when it has a name, and what it inherits otherwise,
+ * so that a refusal names what would be lost when its kind does not say
+ * more. A hole in an array is found before JSON walks into it (`firstHole`).
+ * Keys are read by their descriptors, so that no getter runs.
+ */
+const notPlainData = (value: object): string | undefined => {
+  if (isRawJson(value)) return "is a raw JSON value, which is not plain data"
+  const inherits = (key: string | symbol) => `inherits the property ${keyName(key)}, which JSON does not write`
+  if (Array.isArray(value)) {
+    const inherited = inheritedKey(value)
+    if (inherited !== undefined) return inherits(inherited)
+    const length = Reflect.get(value, "length")
+    const named = Reflect.ownKeys(value).find((key) =>
+      key !== "length" && !(typeof key === "string" && typeof length === "number" && isIndexBelow(key, length))
+    )
+    return named === undefined ? undefined : `is a list with the property ${keyName(named)}, which JSON does not write`
+  }
+  const prototype = Reflect.getPrototypeOf(value)
+  if (prototype !== null && !isObjectPrototype(prototype)) {
+    const kind = kindOf(prototype)
+    if (kind !== undefined) return `is ${kind}, which is not plain data`
+    const inherited = inheritedKey(value)
+    return inherited === undefined ? "is an object of another kind, which is not plain data" : inherits(inherited)
+  }
+  const wrapper = wrapperKind(value)
+  if (wrapper !== undefined) return `is a ${wrapper} object, which is not plain data`
+  const hidden = Reflect.ownKeys(value).find((key) =>
+    typeof key === "symbol" || Reflect.getOwnPropertyDescriptor(value, key)?.enumerable !== true
+  )
+  return hidden === undefined ? undefined : `has the property ${keyName(hidden)}, which JSON does not write`
+}
+
+/**
+ * The first index of `list` below its `length` that it does not hold
+ * itself, a hole, which JSON writes as `null` or fills from the list's
+ * prototype, or `undefined` when it has none: looked for before JSON walks
+ * into the list, so that a list whose length JSON cannot write is told by
+ * its hole too. It counts up from 0 against the indexes the list holds, and
+ * stops at the first it does not, so a long list with few items costs
+ * little.
+ */
+const firstHole = (list: object): number | undefined => {
+  const length = Reflect.get(list, "length")
+  const indexes = new Set(Reflect.ownKeys(list))
+  const size = typeof length === "number" ? length : 0
+  for (let index = 0; index < size; index += 1) if (!indexes.has(String(index))) return index
+  return undefined
+}
+
+/** The place of `key` of the object at `place`: an array's index bare, an object's key as JSON writes it. */
+const placeOf = (place: string, key: string, inArray: boolean): string =>
+  `${place}[${inArray ? key : JSON.stringify(key)}]`
+
+/** A place in a request as a refusal names it: `the request` for its top. */
+const placeName = (place: string): string => place === "" ? "the request" : place
+
+/** The message refusing a request that cannot be written as JSON, with the reason `why` when one is known. */
+const unwritableMessage = (why?: string) =>
+  `the request cannot be written as JSON${why === undefined ? "" : `: ${why}`}`
+
+/**
+ * Why `JSON.stringify` could not write a request, in words: that writing
+ * the value at `place` threw, as a getter or `toJSON` of it may, with the
+ * message of what was thrown when that is an own data property of it, as an
+ * `Error`'s is, of any realm, or a class's, read so that no getter runs;
+ * none when it is empty.
+ */
+const thrownReason = (error: unknown, place: string): string => {
+  const message = (typeof error === "object" || typeof error === "function") && error !== null
+    ? Result.getOrUndefined(Result.try(() => ownData(error, "message")))
+    : undefined
+  return `writing ${placeName(place)} threw${typeof message === "string" && message !== "" ? `: ${message}` : ""}`
+}
+
+/**
+ * An object `JSON.stringify` is writing: how many keys it will write,
+ * `size`, the place of each of them in the request, `placeAt`, in its order,
+ * and how many of them it has given the replacer, `given`.
+ */
+interface Writing {
+  readonly holder: object
+  readonly size: number
+  readonly placeAt: (index: number) => string
+  given: number
+}
+
+/**
+ * `value`, an object `JSON.stringify` is about to write at `place`, as it
+ * will write it: an array's indexes below its `length`, counted, never
+ * listed, and an object's own enumerable keys of text, in its order, read
+ * by their descriptors.
+ */
+const writingOf = (value: object, place: string): Writing => {
+  if (Array.isArray(value)) {
+    const length = Reflect.get(value, "length")
+    return {
+      holder: value,
+      size: typeof length === "number" ? length : 0,
+      placeAt: (index) => placeOf(place, String(index), true),
+      given: 0
+    }
+  }
+  const keys = Reflect.ownKeys(value).filter((key): key is string =>
+    typeof key === "string" && Reflect.getOwnPropertyDescriptor(value, key)?.enumerable === true
+  )
+  return { holder: value, size: keys.length, placeAt: (index) => placeOf(place, keys[index] ?? "", false), given: 0 }
+}
+
+/**
+ * `request` written as JSON text, as `JSON.stringify` writes it, when it is
+ * plain data; or why it cannot be (`unwritableMessage`), naming where, as
+ * `["persona"]["os"]` or `["urls"][1]`: at the first value JSON has no form
+ * of (`noJsonForm`), the first object that is not plain data
+ * (`notPlainData`), or the first object that holds itself, which JSON
+ * cannot write; or for a request `JSON.stringify` writes nothing of, as one
+ * whose `toJSON` gives `undefined`, or whose writing throws, as a `toJSON`
+ * or getter of it may, with a reason found before it threw, or else what it
+ * threw and where (`thrownReason`). A hole in a list, an index below its
+ * length it does not hold, is refused at its place, found as the list is
+ * given before JSON walks into it (`firstHole`), as JSON would write it as
+ * `null` or fill it from the list's prototype.
+ *
+ * The check is made inside the one walk that writes the text,
+ * `JSON.stringify`'s own, as its replacer, and not by a walk of its own
+ * before it: so each value is judged as `JSON.stringify` has read it, by
+ * its own reading of each property, once, after it has applied any
+ * `toJSON` as it does, with the key, when that is a function, so that a
+ * `Date` or a `URL` is judged as the text it gives; and what is judged is
+ * what is written. An object's own keys are read just before
+ * `JSON.stringify` lists them to write. It guards against a mistake, not
+ * against code written to get past it. A value made by the language's
+ * ordinary means, a literal, a constructor, a class, `Object.create`, the
+ * result of `JSON.parse` or of a spread, or a built-in such as a `Map`, a
+ * `Date` or a typed array, is inside it: refused when it is not plain data,
+ * sent when it is; a constructor is one called as `new` calls it. Outside
+ * it are a prototype replaced after the value was made, as by
+ * `Object.setPrototypeOf` or an assigned `__proto__`, or set as it was made,
+ * by `Reflect.construct` with another new target, so that a built-in holds
+ * its data in slots behind a plain prototype; a built-in prototype the
+ * program changed; and an object that answers differently each time it is
+ * read, as a `Proxy`, a getter that gives another value each time or
+ * changes the object, or a `toJSON` that gives other things at other times.
+ */
+const asJson = (request: unknown): Result.Result<string, string> => {
+  // Where each object written so far is in the request: the replacer is called with the object holding a value. An
+  // object is written once where it stands, so an object whose place is above the one it is now given holds itself.
+  const places = new WeakMap<object, string>()
+  // The objects JSON is writing, outermost first: JSON reads a value, by a getter or a `toJSON` of it, before the
+  // replacer is given it, so a throw belongs to the next key of the innermost object it has not finished.
+  const writing: Array<Writing> = []
+  let refused: string | undefined
+  const replacer = function(this: object, key: string, value: unknown): unknown {
+    // Once a value is refused, the replacer gives `undefined` for each value JSON gives it after, which JSON has read,
+    // by any getter or `toJSON` of it, and writes as nothing or as `null`, without walking into an object, in text that
+    // is not sent.
+    if (refused !== undefined) return undefined
+    // JSON is back at `this`, so each object it began since has been written.
+    while (writing.length > 0 && writing.at(-1)?.holder !== this) writing.pop()
+    const current = writing.at(-1)
+    if (current !== undefined) current.given += 1
+    // The request itself is held by an object of `JSON.stringify`'s own, which `places` has not seen.
+    const above = places.get(this)
+    const inArray = Array.isArray(this)
+    const place = above === undefined ? "" : placeOf(above, key, inArray)
+    const noForm = noJsonForm(value, inArray)
+    const object = typeof value === "object" && value !== null ? value : undefined
+    // A hole in a list, found before JSON walks into it, at its own place.
+    const hole = object !== undefined && Array.isArray(object) ? firstHole(object) : undefined
+    if (hole !== undefined) {
+      refused = `${placeOf(place, String(hole), true)} is a hole in the list, ` +
+        "which JSON would fill from its prototype or write as null"
+      return undefined
+    }
+    const holder = object === undefined ? undefined : places.get(object)
+    const reason = noForm !== undefined
+      ? `is ${noForm}, which JSON has no form of`
+      : holder !== undefined && place.startsWith(`${holder}[`)
+      ? `is ${placeName(holder)} itself, which holds it, so JSON cannot write it`
+      : object === undefined
+      ? undefined
+      : notPlainData(object)
+    if (reason !== undefined) {
+      refused = `${placeName(place)} ${reason}`
+      return undefined
+    }
+    if (object !== undefined) {
+      places.set(object, place)
+      writing.push(writingOf(object, place))
+    }
+    return value
+  }
+  const text = Result.try((): string | undefined => JSON.stringify(request, replacer))
+  if (Result.isFailure(text)) {
+    // The key JSON was reading as it threw: of the innermost object it had not finished, or the request itself.
+    const reading = writing.findLast((each) => each.given < each.size)
+    const at = reading === undefined ? "" : reading.placeAt(reading.given)
+    return Result.fail(unwritableMessage(refused ?? thrownReason(text.failure, at)))
+  }
+  return refused === undefined && text.success !== undefined
+    ? Result.succeed(text.success)
+    : Result.fail(unwritableMessage(refused))
+}
+
+/**
  * `text` written as one segment of a request's path, for a route that names
  * what it is about by it, `what`, such as a Batch's id: refused, before
  * anything is sent, when it is `.` or `..`, which a URL reads as a step
@@ -670,7 +1053,8 @@ export const make = Effect.fn("Calls.make")(function*(httpClient: HttpClient.Htt
    * client fills in no default, which the Engine applies as it decodes the
    * request, so that a newer Engine whose default has changed applies its
    * own to what the caller did not name. A request that cannot be written as
-   * JSON, or that does not decode, is refused before anything is sent.
+   * JSON, that holds a value JSON would write as another or leave out
+   * (`asJson`), or that does not decode, is refused before anything is sent.
    */
   const checkedAndSent = (
     request: unknown,
@@ -681,12 +1065,9 @@ export const make = Effect.fn("Calls.make")(function*(httpClient: HttpClient.Htt
     RefusedWith<InvalidRequest>
   > =>
     Effect.gen(function*() {
-      const text = yield* Effect.try({
-        try: () => JSON.stringify(request),
-        catch: () => invalid("the request cannot be written as JSON")
-      })
-      // `JSON.stringify` gives no text for what JSON has no form of, as `undefined` or a function.
-      if (text === undefined) return yield* invalid("the request cannot be written as JSON")
+      const written = asJson(request)
+      if (Result.isFailure(written)) return yield* invalid(written.failure)
+      const text = written.success
       yield* decode(JSON.parse(text)).pipe(Effect.mapError(refusedHere))
       // The request is written, as the call reads it, before this pause, and sent after it. A `toJSON` or getter of
       // it may have aborted the caller's signal as it was written, and the Promise client's `runPromiseExit` hears
@@ -857,8 +1238,9 @@ export const make = Effect.fn("Calls.make")(function*(httpClient: HttpClient.Htt
     return new EngineUnreachable({
       url: `${base}${batch.path}/events`,
       reason: point === undefined
-        ? "its events ended before the Batch did, before the first: follow it again"
-        : `its events ended before the Batch did, after the event numbered ${point}: follow it again after it`
+        ? "its events ended before a batchEnded or a failed event came, and before any event: follow it again"
+        : `its events ended before a batchEnded or a failed event came, after the event numbered ${point}: ` +
+          "follow it again after it"
     })
   }
 

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 /**
  * What the SDK's tests share: a key of the form the Engine writes, a
- * stand-in of an Engine on 127.0.0.1, both clients of one, and what a
- * Promise rejected with.
+ * stand-in of an Engine on 127.0.0.1, both clients of one, what a Promise
+ * rejected with, and a value passed as a program without types can pass it.
  *
  * @module
  */
@@ -57,3 +57,11 @@ export const rejection = (promise: () => Promise<unknown>) =>
     }
     throw new Error("Expected a rejection")
   })
+
+/** `value` where a parameter takes a `T`, as a program without types can pass it. */
+// `T` is the type the value is passed as, which only the caller names.
+// oxlint-disable-next-line typescript/no-unnecessary-type-parameters
+export const asIf = <T>(value: unknown): T =>
+  // What the test passes is what the types forbid.
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+  value as T

@@ -91,8 +91,13 @@ export interface CallOptions {
  * checks it, so that one with a field its operation does not take is
  * refused with an `XrioApiError` of type `invalid_request` before anything
  * is sent, is sent as the caller wrote it, with no default filled in, which
- * the Engine applies, and rejects with an `XrioApiError` for the Engine's error, or with
- * `EngineUnreachable` or `UnexpectedResponse`.
+ * the Engine applies, and rejects with an `XrioApiError` for the Engine's
+ * error, or with `EngineUnreachable` or `UnexpectedResponse`. A request
+ * holding a value JSON has no form of, such as `NaN` or a function, is
+ * refused so too: JSON would write it as another value, leave it out, or
+ * not write it at all. So is one that is not plain data, as one holding a
+ * `Map` or an instance of a class with no `toJSON`, which JSON would not
+ * write whole.
  * What a call is given beside its request is checked before anything is
  * sent, so that one a program without types gives that its types do not take
  * rejects so too: a Batch's id, which is text a path can name, a Site, a
