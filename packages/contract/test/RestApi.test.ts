@@ -10,6 +10,9 @@ import {
   BatchRequest,
   BatchServerEvent,
   engineKeyForm,
+  engineLocalScheme,
+  engineProofLabel,
+  engineStopLabel,
   errorInfo,
   FetchRequest,
   FetchUrlsRequest,
@@ -106,6 +109,9 @@ describe("RestApi", () => {
         "get /v1/jobs/{id}/pages",
         "get /v1/playbooks/{site}",
         "post /v1/batch",
+        "post /v1/engine/challenge",
+        "post /v1/engine/proof",
+        "post /v1/engine/stop",
         "post /v1/fetch"
       ]
     )
@@ -143,7 +149,7 @@ describe("RestApi", () => {
     assert.include(typesAt("get", "/v1/jobs/{id}/pages", 400), "invalid_request")
   })
 
-  it("asks every operation for the Engine's key as a bearer token", () => {
+  it("asks every operation but the Engine's proof, its challenge and its stop for the Engine's key as a bearer token, and those for none", () => {
     assert.deepStrictEqual(spec.components.securitySchemes, {
       bearer: {
         type: "http",
@@ -156,9 +162,50 @@ describe("RestApi", () => {
     for (const [path, item] of Object.entries(spec.paths)) {
       for (const method of ["get", "post", "delete"] as const) {
         const asked = item[method]
-        if (asked !== undefined) assert.deepStrictEqual(asked.security, [{ bearer: [] }], `${method} ${path}`)
+        if (asked === undefined) continue
+        const keyless = method === "post" &&
+          ["/v1/engine/proof", "/v1/engine/challenge", "/v1/engine/stop"].includes(path)
+        assert.deepStrictEqual(asked.security, keyless ? [] : [{ bearer: [] }], `${method} ${path}`)
+        // The three name the scheme their refusals carry, which no other operation does.
+        assert.strictEqual(
+          (asked.description ?? "").includes(`names the scheme ${engineLocalScheme} in WWW-Authenticate`),
+          keyless,
+          `${method} ${path}`
+        )
       }
     }
+  })
+
+  it("says of GET /v1/engine's browser that it is the one the Engine started first, which the release check compares with", () => {
+    const answer = asSchema(
+      asSchema(asSchema(operation("get", "/v1/engine").responses["200"])?.["content"])?.["application/json"]
+    )?.["schema"]
+    const data = asSchema(asSchema(asSchema(answer)?.["properties"])?.["data"])
+    assert.strictEqual(
+      describedAs(asSchema(data?.["properties"]), "browser"),
+      "The browser the Engine started first, its headless one, which the release check compares with"
+    )
+  })
+
+  it("gives the proof's and the stop's digests their whole encoding, each with its own label", () => {
+    const answer = asSchema(
+      asSchema(asSchema(operation("post", "/v1/engine/proof").responses["200"])?.["content"])?.["application/json"]
+    )?.["schema"]
+    const proof = asSchema(asSchema(asSchema(answer)?.["properties"])?.["data"])
+    const proofDigest = describedAs(asSchema(proof?.["properties"]), "digest")
+    const stopDigest = describedAs(asSchema(bodyOf("/v1/engine/stop")["properties"]), "digest")
+    assert.strictEqual(
+      proofDigest,
+      `An HMAC-SHA-256 keyed with the UTF-8 of the key file's key, of the UTF-8 of ${engineProofLabel}, a 0 byte, the `
+        + "challenge as the request gave it, a 0 byte, the Engine's process id in decimal digits, a 0 byte and the id "
+        + "of its instance its record gives, in base64url with no padding"
+    )
+    assert.strictEqual(
+      stopDigest,
+      `An HMAC-SHA-256 keyed with the UTF-8 of the key file's key, of the UTF-8 of ${engineStopLabel}, a 0 byte, the `
+        + "challenge, a 0 byte, the process id of the Engine to stop in decimal digits, a 0 byte and the id of its "
+        + "instance its record gives, in base64url with no padding"
+    )
   })
 
   it("answers a Batch's submission with 202 and its events as a stream of server-sent events", () => {

@@ -113,12 +113,12 @@
     "proxy": {
       "type": "string",
       "pattern": "^\\$\\{[A-Za-z_][A-Za-z0-9_]*\\}$",
-      "description": "The proxy Sessions leave through, written as the environment variable that holds its URL, such as ${MY_PROXY}, since the file holds no secret; the variable must be set, and be none xrio reads for another setting or a default path, none the browser is given, such as an LC_* or XDG_* one, and no XRIO_* or OTEL_* one; XRIO_PROXY itself wins over it"
+      "description": "The proxy Sessions leave through, written as the environment variable that holds its URL, such as ${MY_PROXY}, since the file holds no secret; the variable must be set, and be none xrio reads for another setting or a default path, none the browser is given, such as an LC_* or XDG_* one, no XRIO_* or OTEL_* one, and not NODE_OPTIONS, which an Engine a client starts is not given; XRIO_PROXY itself wins over it"
     },
     "otlpHeaders": {
       "type": "string",
       "pattern": "^\\$\\{[A-Za-z_][A-Za-z0-9_]*\\}$",
-      "description": "The headers to send the collector with, such as its credentials, written as the environment variable that holds them, such as ${MY_HEADERS}, since the file holds no secret: name=value pairs separated by commas, each value percent-encoded, as OTEL_EXPORTER_OTLP_HEADERS writes them; the variable must be set, and be none xrio reads for another setting or a default path, none the browser is given, such as an LC_* or XDG_* one, and no XRIO_* or OTEL_* one; XRIO_OTLP_HEADERS itself wins over it"
+      "description": "The headers to send the collector with, such as its credentials, written as the environment variable that holds them, such as ${MY_HEADERS}, since the file holds no secret: name=value pairs separated by commas, each value percent-encoded, as OTEL_EXPORTER_OTLP_HEADERS writes them; the variable must be set, and be none xrio reads for another setting or a default path, none the browser is given, such as an LC_* or XDG_* one, no XRIO_* or OTEL_* one, and not NODE_OPTIONS, which an Engine a client starts is not given; XRIO_OTLP_HEADERS itself wins over it"
     },
     "browserLimits": {
       "type": "object",

@@ -54,22 +54,17 @@ const decodeDescription = Schema.decodeUnknownOption(
  * `describeTimeout`: the `data` of a `200` whose body the contract's
  * `EngineDescriptionResponse` decodes, its release check's state read
  * openly (`ReadDescription`), or none, for any other answer, none
- * in time, or one past `maxDescriptionBytes`. Sent as the health request
- * is (`Finder.look`): only to a URL an Engine listens at
+ * in time, or one past `maxDescriptionBytes`. Sent as the look's requests
+ * are (`Finder.ask`): only to a URL an Engine listens at
  * (`EngineRecord.isEngineUrl`), by `node:http` with an agent of its own, so
  * that no proxy the environment names carries it, with no redirect followed,
  * and with the key set on the request rather than among the options
  * `NODE_DEBUG=net` writes. One call takes the URL and the key from the
- * Engine the look found, after it answered its health request: so it goes
- * only where the health request went, with the key that went with it. That
- * answer does not prove that what listens holds the key, nor that it is the
- * Engine whose process the look read from the record. A stated limit: this
- * request goes on a new connection, so a process that takes the Engine's
- * port in the instant after the health answer receives it and its key, and
- * answers it, as one could take it before the health request
- * (`Finder.answers`). A proof that the Engine holds the key, sent before
- * this request, would not close that instant, since this request still
- * carries the key after it.
+ * Engine the look found, after it proved it holds the key and is the record's
+ * process (`Finder.look`): so it goes only to the URL of an Engine so proven.
+ * A stated limit: this request carries the key on a new connection after the
+ * proof, since the Engine serves one request a connection, so a process that
+ * takes the Engine's port in that instant receives it and its key.
  */
 export const describe = Effect.fn("EngineAsked.describe")(function*(engine: FoundEngine) {
   if (!EngineRecord.isEngineUrl(engine.url)) return Option.none<ReadDescription>()

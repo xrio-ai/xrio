@@ -140,7 +140,10 @@ export type ReleaseCheckState = typeof ReleaseCheckState.Type
 
 /** What the Engine says of itself, `GET /v1/engine`'s answer. */
 export const EngineDescription = Schema.Struct({
-  browser: described(EngineBrowser, "The browser the Engine runs"),
+  browser: described(
+    EngineBrowser,
+    "The browser the Engine started first, its headless one, which the release check compares with"
+  ),
   releaseCheck: described(ReleaseCheckState, "What the Engine's release check has found"),
   settings: Schema.optionalKey(
     described(

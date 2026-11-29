@@ -7,15 +7,17 @@ import { Console, Duration, Effect } from "effect"
 import { type ChildProcess, spawn } from "node:child_process"
 import { createInterface } from "node:readline"
 import { fileURLToPath } from "node:url"
+import * as EngineProof from "../src/EngineProof.ts"
 import * as EngineRecord from "../src/EngineRecord.ts"
 import * as ProcessState from "../src/ProcessState.ts"
 
 /**
  * A process that holds the state directory its first argument names, as an
  * Engine does, writes the record `{ pid, url }` with the URL its second
- * argument gives, or with no URL when that argument is `none`, as an Engine
- * in server mode on one address off loopback writes it, and when it started,
- * as an Engine writes it (`ProcessState.startOf`), prints `held`, and then
+ * argument gives, or with no URL when that argument is `none`, as an Engine in
+ * server mode on one address off loopback writes it, and what an Engine writes
+ * of its own process (`ProcessState.ownIdentity`), and an id of its instance,
+ * as an Engine makes one (`EngineProof.newInstance`), prints `held`, and then
  * waits until it is ended: a stand-in for an Engine that a test can stop by
  * SIGKILL, as the system stops one. Given a number of milliseconds as its
  * third argument, it exits with 2 that long after it has written its record,
@@ -27,13 +29,11 @@ const main = Effect.gen(function*() {
   const stateDirectory = process.argv[2] ?? ""
   yield* EngineRecord.hold(stateDirectory)
   const url = process.argv[3] ?? "http://127.0.0.1:1"
-  const started = yield* ProcessState.startOf(process.pid)
-  const boot = yield* ProcessState.currentBoot()
   yield* EngineRecord.publish(stateDirectory, {
     pid: process.pid,
     ...(url === "none" ? {} : { url }),
-    ...(started === undefined ? {} : { started }),
-    ...(boot === undefined ? {} : { boot })
+    ...(yield* ProcessState.ownIdentity()),
+    instance: EngineProof.newInstance()
   })
   yield* Console.log("held")
   const exitsAfter = Number(process.argv[4] ?? "")

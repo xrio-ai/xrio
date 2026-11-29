@@ -22,8 +22,8 @@ const serving = (answer: (request: IncomingMessage, response: ServerResponse) =>
     ({ close }) => Effect.sync(close)
   )
 
-/** The Engine the exchange is given, at `url`, with a key of the test's own. */
-const engineAt = (url: string) => ({ url, pid: 1, key: Redacted.make("xk_test") })
+/** The Engine the exchange is given, at `url`, with a key of the test's own, and an instance's id of none. */
+const engineAt = (url: string) => ({ url, pid: 1, key: Redacted.make("xk_test"), instance: "" })
 
 const initialize = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} })
 

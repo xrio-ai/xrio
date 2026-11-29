@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { engineChallengePath, EngineChallengeResponse, engineStopPath, EngineStopResponse } from "@xrio/contract"
 import { Storage } from "@xrio/engine"
 import { Duration, Effect, Option, Schema } from "effect"
 import { Command } from "effect/cli"
 import { configFlag } from "./ConfigFile.ts"
 import * as EngineAsked from "./EngineAsked.ts"
 import * as Lines from "./EngineLines.ts"
+import * as EngineProof from "./EngineProof.ts"
 import { engineNotRunning, engineUnavailable, usageError } from "./ExitCode.ts"
 import * as Finder from "./Finder.ts"
 import type { KeyFileUnavailable } from "./KeyFile.ts"
 import { endWith, writeOwnOutput } from "./Output.ts"
-import { hasCode } from "./PrivateFile.ts"
 import * as ProcessState from "./ProcessState.ts"
 import { readSettings, settingsFlags, valuesOf } from "./Settings.ts"
 import * as SteadyClock from "./SteadyClock.ts"
@@ -96,59 +97,102 @@ export const settled = Effect.fnUntraced(function*(stateDirectory: string, wait:
 })
 
 /**
- * What a wait of up to `wait` finds of the process `pid`, checked at once
- * and after each pause (`Finder.pauseBefore`): `ended`, when a check that
- * ended by the deadline found it ended; `endedLate`, when only a check that
- * ended past the deadline found it ended, as one after a pause that ended
- * late or one that crossed the deadline, so that it may have ended in time
- * or not; and `running`, when a check at or past the deadline found it
- * running. The time is read once after each check.
+ * Whether the process of `engine` has ended: no process has its id, or, on
+ * Linux, this system reads a start or a boot its record gives and finds the
+ * process with that id started at another time or the system booted again
+ * (`ProcessState.sameProcess`), so that a process given its id once it ended
+ * is not taken for it. Otherwise its id alone decides, a stated limit:
+ * elsewhere than Linux, for a record that gives neither, and when this system
+ * can read none of what the record gives, a process given its id within the
+ * wait is not taken for the Engine ended; nor is one whose `/proc` entry
+ * cannot be read, whose identity is then not known. On Linux, none of this is
+ * read unless the record names the process-id namespace this process runs in,
+ * and `/proc` numbers its entries as that namespace does
+ * (`ProcessState.sameProcess`): for a record of another, whose ids name other
+ * processes, or one that names none, as one written before records named it,
+ * the process is never found ended: a stop answered in the stop's shape ends
+ * with `engineUnavailable` once the wait is over, and a challenge not given or
+ * a stop not confirmed end at once with `engineUnavailable`, each with its own
+ * line.
  */
-export const endsWithin = Effect.fnUntraced(function*(pid: number, wait: Duration.Duration) {
+const hasEnded = Effect.fnUntraced(function*(engine: Finder.FoundEngine, from?: ProcessState.WatchedFrom) {
+  const found = yield* ProcessState.sameProcess(engine.pid, engine, from)
+  return found === "ended" || found === "other"
+})
+
+/**
+ * What a wait of up to `wait` finds of the process of `engine`, checked at
+ * once and after each pause (`Finder.pauseBefore`), as `hasEnded` reads it:
+ * `ended`, when a check that ended by the deadline found it ended;
+ * `endedLate`, when only a check that ended past the deadline found it ended,
+ * as one after a pause that ended late or one that crossed the deadline, so
+ * that it may have ended in time or not; and `notEnded`, when a check at or
+ * past the deadline did not find it ended, so that its exit is not confirmed:
+ * it still runs, or what this system reads cannot tell a process with its id
+ * from the record's, as when its `/proc` entry cannot be read, or the record
+ * lacks a start or a boot to compare. The time is read once after each check.
+ * No signal is sent to it.
+ */
+export const endsWithin = Effect.fnUntraced(function*(engine: Finder.FoundEngine, wait: Duration.Duration) {
   const deadline = (yield* SteadyClock.now) + Duration.toMillis(wait)
+  // Where this process watches from does not change during the wait, so it is read once.
+  const from = yield* ProcessState.watchedFrom()
   while (true) {
-    const isEnded = yield* ProcessState.hasEnded(pid)
+    const isEnded = yield* hasEnded(engine, from)
     const now = yield* SteadyClock.now
     if (isEnded) return now > deadline ? ("endedLate" as const) : ("ended" as const)
-    if (now >= deadline) return "running" as const
+    if (now >= deadline) return "notEnded" as const
     yield* Finder.pauseBefore(deadline)
   }
 })
 
-/** No process has the id a signal was sent to: it ended, and its parent read its status. */
-class ProcessGone extends Schema.TaggedError<ProcessGone>()("ProcessGone", { pid: Schema.Number }) {}
+const decodeStop = Schema.decodeUnknownOption(Schema.fromJsonString(EngineStopResponse))
 
-/** The signal that asks the Engine's process to stop could not be sent, as to another user's process. */
-class SignalRefused extends Schema.TaggedError<SignalRefused>()("SignalRefused", {
-  pid: Schema.Number,
-  reason: Schema.String
-}) {}
+const decodeChallenge = Schema.decodeUnknownOption(Schema.fromJsonString(EngineChallengeResponse))
 
 /**
- * Asks the process `pid` to stop, by SIGTERM: `sent`; `gone` when no process
- * has that id any more, as when the Engine ended between the look that found
- * it and the signal; or `SignalRefused`, saying why it could not be sent.
+ * Asks `engine`, proven to hold the key (`Finder.look`), to stop: it asks the
+ * Engine for a challenge (`POST /v1/engine/challenge`), and sends
+ * `POST /v1/engine/stop` with that challenge and the stop's digest of it, made
+ * with the key for its process id and the instance its record gives
+ * (`EngineProof.stopDigest`), and no key. It gives `noChallenge` when no
+ * challenge came from the Engine's URL, with the status that came, if one did,
+ * so that no stop was sent; `asked` once what answers there answered in the
+ * stop's shape, which proves nothing of who answered; `refused` with a status
+ * of 400 or above that came from the URL; and `unconfirmed` when no status
+ * came, as for a connection that failed before anything was sent or an answer
+ * not in time, or another status came, a `202` or a `200` that is not a stop's
+ * answer, a body that did not come whole among them, with that status, so that
+ * whether the stop reached the Engine and whether it is stopping are not
+ * known. Whatever answers at its URL by then, as a process that took its port
+ * once it ended, learns nothing of the key, and the digest stops no other
+ * process.
  */
-export const signalStop = Effect.fn("EngineCommands.signalStop")(function*(pid: number) {
-  return yield* Effect.try({
-    try: () => {
-      process.kill(pid, "SIGTERM")
-      return "sent" as const
-    },
-    catch: (cause) =>
-      hasCode(cause, "ESRCH")
-        ? new ProcessGone({ pid })
-        : new SignalRefused({ pid, reason: cause instanceof Error ? cause.message : String(cause) })
-  }).pipe(Effect.catchTag("ProcessGone", () => Effect.succeed("gone" as const)))
+const askStop = Effect.fn("EngineCommands.askStop")(function*(engine: Finder.FoundEngine) {
+  // A challenge the Engine gives, which it takes for one request to stop alone.
+  const given = yield* Finder.ask(engine.url, engineChallengePath, { method: "POST" })
+  const decoded = given?.status === 200 ? decodeChallenge(given.body) : Option.none()
+  if (Option.isNone(decoded)) return { _tag: "noChallenge", status: given?.status } as const
+  const { challenge } = decoded.value.data
+  const digest = EngineProof.stopDigest(engine.key, challenge, engine.pid, engine.instance)
+  const answer = yield* Finder.ask(engine.url, engineStopPath, { method: "POST", body: { challenge, digest } })
+  if (answer === undefined) return { _tag: "unconfirmed", status: undefined } as const
+  // A status of 400 or above is a refusal; any other but the Engine's own answer confirms nothing, a 202 among them.
+  if (answer.status >= 400) return { _tag: "refused", status: answer.status } as const
+  return answer.status === 200 && Option.isSome(decodeStop(answer.body))
+    ? { _tag: "asked" } as const
+    : { _tag: "unconfirmed", status: answer.status } as const
 })
 
 /**
  * `xrio status`: whether an Engine runs on the state directory the settings
- * name. One that runs, and answers a health request sent with the key, is
- * named by its process and URL on standard output, and the command exits 0.
- * A second line says which browser it runs and what its release check has
- * found, as it says of itself (`GET /v1/engine`), or that it did not say,
- * with no such answer in time, which leaves the exit code 0.
+ * name. One that runs, and proves it holds the key and is its record's
+ * process (`Finder.look`), to which no request of the look carries the key,
+ * is named by the process it proved and its URL on standard output, and the
+ * command exits 0. A second line says which browser it runs and what its
+ * release check has found, as it says of itself (`GET /v1/engine`), asked
+ * with the key on a new connection after the proof, a stated limit, or that
+ * it did not say, with no such answer in time, which leaves the exit code 0.
  * With none, it says so and exits with `engineNotRunning`. One that holds
  * the state directory but is not found running is waited for up to 10 s, as
  * one still starting, and then ends the command with `engineUnavailable`;
@@ -183,24 +227,28 @@ export const statusCommand = Command.make("status", engineFlags, (input) =>
 
 /**
  * `xrio stop`: asks the Engine on the state directory the settings name to
- * stop, by SIGTERM to its process, as Ctrl-C to `xrio serve` does, once
- * what listens at the URL its record gives has answered a health request
- * sent with the key. It then waits up to 60 s for that process to end,
- * which it does once it has stopped taking requests, handed back the pages
- * of jobs it was fetching, closed its browsers, let its state directory go
- * and ended its telemetry; and exits 0 with a line on standard output once
- * it has. With no Engine, or one whose process is gone at the signal, it
- * exits with `engineNotRunning`; with one not found running, or when
- * whether one holds the state directory could not be told, within 10 s, a
- * file of the Engine's it cannot use, one the signal cannot reach
- * (`SignalRefused`), or one not found ended within the wait, with
- * `engineUnavailable`; so, at once and with no signal, with one in server
- * mode on one address off loopback, whose record names no loopback URL.
- *
- * Not yet closed: the signal goes to the record's process id, which another
- * process may have once the Engine has ended. The next change closes it:
- * `xrio stop` asks the Engine, proven to hold the key, to stop by a request
- * it answers itself, and signals no process id.
+ * stop, by a request it answers itself (`POST /v1/engine/stop`), as Ctrl-C to
+ * `xrio serve` stops it, once what listens at the URL its record gives has
+ * proven it holds the key and is the record's process (`Finder.look`), and
+ * signals no process. No request of it carries the key: the stop carries a
+ * digest made with it for the Engine's process (`askStop`). Once an answer in
+ * the stop's shape comes from the record's URL, which proves nothing of who
+ * gave it, it waits up to 60 s for the record's process to end, which the
+ * Engine's does once it has stopped taking requests, handed back the pages of
+ * jobs it was fetching, closed its browsers, let its state directory go and
+ * ended its telemetry; and exits 0 once it has, with a line on standard output
+ * that says what it saw, the request answered and the process ended, not that
+ * the request ended it. Every status it names came from the record's URL,
+ * which need not be the Engine's. With no Engine, or one whose process has
+ * ended once no challenge came from its URL or the stop could not be
+ * confirmed, it exits with `engineNotRunning`. It exits with
+ * `engineUnavailable` with one not found running, or when whether one holds
+ * the state directory could not be told, within 10 s; a file of the Engine's
+ * it cannot use; a stop refused, whether the process runs or not; a challenge
+ * not given, or a stop not confirmed, while the process is not found ended, as
+ * one that still runs or one whose `/proc` entry could not be read; or one not
+ * found ended within the wait; and so, at once and asking nothing, with one in
+ * server mode on one address off loopback, whose record names no loopback URL.
  */
 export const stopCommand = Command.make("stop", engineFlags, (input) =>
   Effect.gen(function*() {
@@ -220,21 +268,29 @@ export const stopCommand = Command.make("stop", engineFlags, (input) =>
       return yield* endWith(Lines.notFoundWithin(opened, statusWait, { stop: true }), engineUnavailable)
     }
     const { pid } = found.engine
-    const signaled = yield* signalStop(pid).pipe(
-      Effect.catchTag(
-        "SignalRefused",
-        (refused) => endWith(Lines.signalRefused(pid, refused.reason), engineUnavailable)
-      )
-    )
-    if (signaled === "gone") {
-      return yield* endWith(Lines.goneAtSignal(opened, pid), engineNotRunning)
+    const asked = yield* askStop(found.engine)
+    // Given no challenge, the Engine was not asked to stop: one whose process has ended since the look is none.
+    if (asked._tag === "noChallenge") {
+      return (yield* hasEnded(found.engine))
+        ? yield* endWith(Lines.goneBeforeAsked(opened, pid), engineNotRunning)
+        : yield* endWith(Lines.noChallenge(opened, pid, asked.status), engineUnavailable)
     }
-    const ending = yield* endsWithin(pid, stopWait)
+    if (asked._tag === "refused") return yield* endWith(Lines.stopRefused(opened, pid, asked.status), engineUnavailable)
+    // Unconfirmed, whether it is stopping is not known: whether its process has ended since says what can be said,
+    // and one that has leaves no Engine running.
+    if (asked._tag === "unconfirmed") {
+      const ended = yield* hasEnded(found.engine)
+      return yield* endWith(
+        Lines.stopUnconfirmed(opened, pid, asked.status, ended),
+        ended ? engineNotRunning : engineUnavailable
+      )
+    }
+    const ending = yield* endsWithin(found.engine, stopWait)
     if (ending === "endedLate") {
       return yield* endWith(Lines.endedLate(opened, pid, stopWait), engineUnavailable)
     }
-    if (ending === "running") {
-      return yield* endWith(Lines.stillRuns(opened, pid, stopWait), engineUnavailable)
+    if (ending === "notEnded") {
+      return yield* endWith(Lines.notSeenToEnd(opened, pid, stopWait), engineUnavailable)
     }
     return yield* writeOwnOutput(Lines.stoppedLine(opened, pid))
   })).pipe(Command.withDescription("Stop the Engine on the state directory, once it has closed its browsers"))

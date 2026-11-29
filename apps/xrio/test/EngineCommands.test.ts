@@ -3,9 +3,10 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
+import { EngineProofRequest, EngineStopRequest } from "@xrio/contract"
 import { systemPath } from "@xrio/engine/test/Paths"
 import { listen } from "@xrio/engine/test/Servers"
-import { Effect, FileSystem, Schema } from "effect"
+import { Effect, FileSystem, Redacted, Schema } from "effect"
 import { execFile, spawn } from "node:child_process"
 import { randomBytes } from "node:crypto"
 import { readFileSync, writeFileSync } from "node:fs"
@@ -15,10 +16,12 @@ import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { vi } from "vitest"
 import { runningLine, stoppedLine } from "../src/EngineLines.ts"
+import * as EngineProof from "../src/EngineProof.ts"
 import * as EngineRecord from "../src/EngineRecord.ts"
 import { engineNotRunning, engineUnavailable } from "../src/ExitCode.ts"
 import * as Finder from "../src/Finder.ts"
 import * as KeyFile from "../src/KeyFile.ts"
+import * as ProcessState from "../src/ProcessState.ts"
 import * as EngineRecordProcess from "./EngineRecordProcess.ts"
 import { withVariable } from "./ProcessVariable.ts"
 import { xrio } from "./Xrio.ts"
@@ -34,32 +37,106 @@ const stateDirectory = Effect.flatMap(
 /** A key as an Engine writes its key file: 32 random bytes, in base64url, and a line break. */
 const newKey = () => `${randomBytes(32).toString("base64url")}\n`
 
+/** A request a stand-in received, as `standIn` gives it to its answer. */
+interface Asked {
+  readonly method: string | undefined
+  readonly url: string | undefined
+  /** Whether it carried the key file's key. */
+  readonly keyed: boolean
+  readonly body: string
+  /** The key file's key. */
+  readonly key: Redacted.Redacted
+  /** The process the record now names. */
+  readonly recordPid: () => number
+  /** The id of the Engine's instance the record now gives, the empty one for none, as a client reads it. */
+  readonly recordInstance: () => string
+  /** The challenges the stand-in gave for a stop and has not taken yet. */
+  readonly challenges: Set<string>
+  /** The holder: its process, and its end by SIGTERM, as an Engine asked to stop ends. */
+  readonly holder: { readonly pid: number; readonly stop: () => void }
+}
+
+/** A stand-in's answer: a status and a body, with `close` to end the connection after it. */
+interface Answer {
+  readonly status: number
+  readonly body: string
+  readonly close?: boolean
+}
+
+/** A stand-in's answer, or `drop` to end the connection without one. */
+type Answered = Answer | "drop"
+
 /**
  * A stand-in for an Engine on `directory`: a process that holds it with a
  * record naming a listener of the test's own on `127.0.0.1`, which answers
- * every request as `answer` says, with whether it carried the key file's key
- * and its path, and the key file. Gives the holder and the requests the listener received.
+ * every request as `answer` says, and the key file. Gives the holder and the
+ * requests the listener received.
  */
-const standIn = (
-  directory: string,
-  answer: (keyed: boolean, path: string) => { readonly status: number; readonly body: string }
-) =>
+const standIn = (directory: string, answer: (asked: Asked) => Answered) =>
   Effect.gen(function*() {
     const fileSystem = yield* FileSystem.FileSystem
     const key = newKey()
     yield* fileSystem.writeFileString(join(directory, KeyFile.fileName), key, { mode: 0o600 })
+    const recordFile = join(directory, EngineRecord.recordFileName)
+    const record = () =>
+      Schema.decodeUnknownSync(Schema.fromJsonString(EngineRecord.EngineRecord))(readFileSync(recordFile, "utf8"))
+    const recordPid = () => record().pid
+    const recordInstance = () => record().instance ?? ""
     const received: Array<IncomingMessage> = []
+    const challenges = new Set<string>()
+    // Filled in once the holder has started, which is after the listener.
+    const holding = { pid: 0, stop: () => {} }
     const server = createServer((request, response) => {
       received.push(request)
-      const answered = answer(request.headers.authorization === `Bearer ${key.trim()}`, request.url ?? "")
-      response.writeHead(answered.status, { "content-type": "application/json" })
-      response.end(answered.body)
+      const chunks: Array<Buffer> = []
+      request.on("data", (chunk: Buffer) => chunks.push(chunk))
+      request.on("end", () => {
+        const answered = answer({
+          method: request.method,
+          url: request.url,
+          keyed: request.headers.authorization === `Bearer ${key.trim()}`,
+          body: Buffer.concat(chunks).toString("utf8"),
+          key: Redacted.make(key.trim()),
+          recordPid,
+          recordInstance,
+          challenges,
+          holder: holding
+        })
+        if (answered === "drop") {
+          request.socket.destroy()
+          return
+        }
+        response.writeHead(answered.status, {
+          "content-type": "application/json",
+          ...(answered.close === true ? { connection: "close" } : {})
+        })
+        response.end(answered.body)
+      })
     })
     const port = yield* listen(server, new Set<Socket>())
     const holder = yield* EngineRecordProcess.start(directory, `http://127.0.0.1:${port}`)
+    holding.pid = holder.child.pid ?? 0
+    holding.stop = () => holder.child.kill("SIGTERM")
     assert.strictEqual(holder.line, "held")
-    return { holder, received }
+    return { holder, received, server, port }
   })
+
+/** Each request's method and path, as `standIn` received them. */
+const askedFor = (received: ReadonlyArray<IncomingMessage>) =>
+  received.map((request) => `${request.method} ${request.url}`)
+
+/**
+ * The answer to a request for the proof in `asked`, made with `key` for the
+ * process `pid` and the instance `instance`, by default the one the record
+ * names, as the Engine that wrote it would.
+ */
+const proofAnswer = (asked: Asked, key: Redacted.Redacted, pid: number, instance = asked.recordInstance()): Answer => {
+  const { challenge } = Schema.decodeUnknownSync(Schema.fromJsonString(EngineProofRequest))(asked.body)
+  const digest = EngineProof.proofDigest(key, challenge, pid, instance)
+  return { status: 200, body: JSON.stringify({ data: { digest }, meta: { requestId: "r0" } }) }
+}
+
+const unauthorized = { status: 401, body: JSON.stringify({ error: { type: "unauthorized", message: "no key" } }) }
 
 /** What a stand-in Engine says of itself: Xrio Browser, and a newer build its release check warns of. */
 const description = {
@@ -72,16 +149,39 @@ const description = {
 } as const
 
 /**
- * The answers an Engine gives with the key, its health and what it says of
- * itself (`description`) at `GET /v1/engine`, and the refusal it gives
- * without.
+ * The answers an Engine gives: its proof, without a key, of the challenge for
+ * the process its record names; a challenge for a stop; its stop, which ends
+ * the holder, for a request made with the key for that process and a
+ * challenge it gave, once; with the key, its health and what it says of
+ * itself (`description`) at `GET /v1/engine`; and the refusal it gives
+ * otherwise.
  */
-const engineAnswer = (keyed: boolean, path = "/v1/health") =>
-  !keyed
-    ? { status: 401, body: JSON.stringify({ error: { type: "unauthorized", message: "no key" } }) }
-    : path === "/v1/engine"
-    ? { status: 200, body: JSON.stringify({ data: description, meta: { requestId: "r2" } }) }
-    : { status: 200, body: JSON.stringify({ data: { status: "ok" }, meta: { requestId: "r1" } }) }
+const engineAnswer = (asked: Asked): Answered => {
+  if (asked.method === "POST" && asked.url === "/v1/engine/proof") {
+    return proofAnswer(asked, asked.key, asked.recordPid())
+  }
+  if (asked.method === "POST" && asked.url === "/v1/engine/challenge") {
+    const challenge = EngineProof.newChallenge()
+    asked.challenges.add(challenge)
+    return { status: 200, body: JSON.stringify({ data: { challenge }, meta: { requestId: "r3" } }) }
+  }
+  if (asked.method === "POST" && asked.url === "/v1/engine/stop") {
+    // Taken as the Engine takes it: made with the key for the process and the instance the record names, and then
+    // with a challenge it gave, which it takes then alone.
+    const { challenge, digest } = Schema.decodeUnknownSync(Schema.fromJsonString(EngineStopRequest))(asked.body)
+    if (!EngineProof.asksStop(asked.key, challenge, asked.recordPid(), asked.recordInstance(), digest)) {
+      return unauthorized
+    }
+    if (!asked.challenges.delete(challenge)) return unauthorized
+    asked.holder.stop()
+    return { status: 200, body: JSON.stringify({ data: { status: "stopping" }, meta: { requestId: "r2" } }) }
+  }
+  if (!asked.keyed) return unauthorized
+  if (asked.url === "/v1/engine") {
+    return { status: 200, body: JSON.stringify({ data: description, meta: { requestId: "r4" } }) }
+  }
+  return { status: 200, body: JSON.stringify({ data: { status: "ok" }, meta: { requestId: "r1" } }) }
+}
 
 /** Runs `xrio <args>` as a process of its own, with `env` over a bare environment, to its end. */
 const xrioProcess = (args: ReadonlyArray<string>, env: Readonly<Record<string, string>>) =>
@@ -184,33 +284,31 @@ describe("xrio status and xrio stop", () => {
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)), 60_000)
 
   it.live(
-    "say no Engine runs, with 14, when the Engine's process is gone by the time it is asked to stop",
+    "say no Engine runs, with 14, when the Engine's process is gone once the request to stop gets no answer",
     () =>
       Effect.gen(function*() {
         const directory = yield* stateDirectory
-        yield* standIn(directory, engineAnswer)
+        // An Engine that ends as it is asked to stop: the connection ends with no answer.
+        yield* standIn(directory, (asked) => asked.url === "/v1/engine/stop" ? "drop" : engineAnswer(asked))
         // A process that has ended and been reaped, whose id no process has now: the record names it, as the
-        // record of an Engine that ended between the look that found it and the signal would.
+        // record of an Engine that ended as it was asked to stop would, in this process's process-id namespace, as
+        // `xrio serve` writes its own.
         const gone = spawn(process.execPath, ["-e", ""], { stdio: "ignore" })
         yield* EngineRecordProcess.exited(gone)
         const found = yield* EngineRecord.look(directory)
         const url = found._tag === "Running" ? found.record.url : ""
-        writeFileSync(join(directory, EngineRecord.recordFileName), JSON.stringify({ pid: gone.pid, url }), {
-          mode: 0o600
-        })
-        // The signal to that id answers as the system does for an id no process has, so that no signal reaches
-        // a process given the id since.
-        const kill = process.kill.bind(process)
-        const signals = vi.spyOn(process, "kill").mockImplementation((target, signal) => {
-          if (target !== gone.pid || signal !== "SIGTERM") return kill(target, signal)
-          throw Object.assign(new Error("kill ESRCH"), { code: "ESRCH" })
-        })
-        yield* Effect.addFinalizer(() => Effect.sync(() => signals.mockRestore()))
+        const pidNamespace = yield* ProcessState.currentPidNamespace()
+        writeFileSync(
+          join(directory, EngineRecord.recordFileName),
+          JSON.stringify({ pid: gone.pid, url, ...(pidNamespace === undefined ? {} : { pidNamespace }) }),
+          { mode: 0o600 }
+        )
         const stop = yield* xrio(["stop"], { env: { XRIO_STATE_DIRECTORY: directory } })
         assert.strictEqual(stop.code, engineNotRunning, stop.stderr)
         assert.include(
           stop.stderr,
-          `No Engine runs on ${directory}: its process ${gone.pid} ended before it was asked to stop`
+          `process ${gone.pid}, could not be confirmed: no answer came from its URL, so whether it reached the Engine `
+            + "and whether it is stopping are not known; its process has ended since"
         )
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
     60_000
@@ -223,19 +321,29 @@ describe("xrio status and xrio stop", () => {
       const status = yield* xrio(["status"], { env: { XRIO_STATE_DIRECTORY: directory } })
       assert.strictEqual(status.code, 0, status.stderr)
       assert.include(status.stdout, `An Engine runs on ${directory}: process ${holder.child.pid}`)
-      // Then what it says of itself, asked after its health, on a line of its own.
+      // Then what it says of itself, asked after its proof, on a line of its own.
       assert.include(
         status.stdout,
         "\nIt runs Xrio Browser 156.0.8078.80; the release check warns: A newer security build of Xrio Browser, "
           + "156.0.8078.95, is available: this Engine runs 156.0.8078.80\n"
       )
-      assert.deepStrictEqual(received.map((request) => `${request.method} ${request.url}`), [
-        "GET /v1/health",
-        "GET /v1/engine"
-      ])
+      // Its proof first, with no key; then what it says of itself, which carries the key on a new connection, a
+      // stated limit.
+      assert.deepStrictEqual(askedFor(received), ["POST /v1/engine/proof", "GET /v1/engine"])
+      assert.isUndefined(received[0]?.headers.authorization)
       const stop = yield* xrio(["stop"], { env: { XRIO_STATE_DIRECTORY: directory } })
       assert.strictEqual(stop.code, 0, stop.stderr)
-      assert.include(stop.stdout, `Stopped the Engine on ${directory}: process ${holder.child.pid}`)
+      assert.include(
+        stop.stdout,
+        `Asked the Engine on ${directory} to stop at its URL, and its process ${holder.child.pid} has ended`
+      )
+      // Asked to stop by request, once proven, with no key, and signaled by no one but the stand-in that took it.
+      assert.deepStrictEqual(askedFor(received).slice(2), [
+        "POST /v1/engine/proof",
+        "POST /v1/engine/challenge",
+        "POST /v1/engine/stop"
+      ])
+      assert.isTrue(received.slice(2).every((request) => request.headers.authorization === undefined), "a key was sent")
       // The holder has ended: its exit reaches this process as an event, which may come a moment after `xrio stop`
       // saw the process gone.
       yield* EngineRecordProcess.exited(holder.child).pipe(
@@ -247,10 +355,10 @@ describe("xrio status and xrio stop", () => {
   it.live("say an Engine that does not say what it runs runs, with exit code 0", () =>
     Effect.gen(function*() {
       const directory = yield* stateDirectory
-      // Its health with the key, and nothing it says of itself, as a server that does not serve the route.
+      // Its proof, and nothing it says of itself, as a server that does not serve the route.
       const { holder } = yield* standIn(
         directory,
-        (keyed, path) => path === "/v1/engine" ? { status: 404, body: "{}" } : engineAnswer(keyed)
+        (asked) => asked.url === "/v1/engine" ? { status: 404, body: "{}" } : engineAnswer(asked)
       )
       const status = yield* xrio(["status"], { env: { XRIO_STATE_DIRECTORY: directory } })
       assert.strictEqual(status.code, 0, status.stderr)
@@ -302,7 +410,7 @@ describe("xrio status and xrio stop", () => {
         assert.include(status.stdout, `: process ${holder.child.pid}, at ${url}`)
         const stop = yield* xrio(["stop"], { env: { XRIO_STATE_DIRECTORY: directory } })
         assert.strictEqual(stop.code, 0, stop.stderr)
-        assert.include(stop.stdout, `: process ${holder.child.pid}`)
+        assert.include(stop.stdout, `, and its process ${holder.child.pid} has ended`)
         yield* EngineRecordProcess.exited(holder.child).pipe(
           Effect.timeoutOrElse({ duration: "10 seconds", orElse: () => Effect.die("the holder did not end") })
         )
@@ -326,7 +434,7 @@ describe("xrio status and xrio stop", () => {
         assert.notInclude(status.stdout, "sample-secret")
         const stop = yield* xrio(["stop"], { env: { XRIO_STATE_DIRECTORY: directory } })
         assert.strictEqual(stop.code, 0, stop.stderr)
-        assert.include(stop.stdout, `: process ${holder.child.pid}`)
+        assert.include(stop.stdout, `, and its process ${holder.child.pid} has ended`)
         assert.notInclude(stop.stdout, "sample-secret")
         yield* EngineRecordProcess.exited(holder.child).pipe(
           Effect.timeoutOrElse({ duration: "10 seconds", orElse: () => Effect.die("the holder did not end") })
@@ -346,7 +454,7 @@ describe("xrio status and xrio stop", () => {
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
   it.live(
-    "take a 200 that is not an Engine's health answer for no Engine answering, and signal nothing",
+    "take a 200 that is not an Engine's proof for no Engine answering, and stop nothing",
     () =>
       Effect.gen(function*() {
         const directory = yield* stateDirectory
@@ -364,7 +472,7 @@ describe("xrio status and xrio stop", () => {
   )
 
   it.live(
-    "send the health request and the one for what it says of itself straight to the Engine, never through a proxy",
+    "send the proof's request and the one for what it says of itself straight to the Engine, never through a proxy",
     () =>
       Effect.gen(function*() {
         const fileSystem = yield* FileSystem.FileSystem
@@ -393,13 +501,13 @@ describe("xrio status and xrio stop", () => {
         assert.strictEqual(status.code, 0, status.stderr)
         assert.include(status.stdout, `process ${holder.child.pid}`)
         assert.deepStrictEqual(proxied, [])
-        assert.deepStrictEqual(received.map((request) => request.url), ["/v1/health", "/v1/engine"])
+        assert.deepStrictEqual(askedFor(received), ["POST /v1/engine/proof", "GET /v1/engine"])
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
     60_000
   )
 
   it.live(
-    "take a record only once it is found the same after the Engine at its URL has answered",
+    "take a record only once the Engine at its URL has proven it is the record's process, and found it the same",
     () =>
       Effect.gen(function*() {
         const fileSystem = yield* FileSystem.FileSystem
@@ -408,7 +516,7 @@ describe("xrio status and xrio stop", () => {
         // An Engine that replaced the holder's record between a client's read and its answer, as one started after a
         // killed Engine does: the holder's process must not be named for it.
         let replaced = false
-        const { holder } = yield* standIn(directory, (keyed) => {
+        const { holder } = yield* standIn(directory, (asked) => {
           if (!replaced) {
             replaced = true
             const url = Schema.decodeUnknownSync(Schema.fromJsonString(EngineRecord.EngineRecord))(
@@ -416,7 +524,7 @@ describe("xrio status and xrio stop", () => {
             ).url
             writeFileSync(recordFile, JSON.stringify({ pid: process.pid, url }), { mode: 0o600 })
           }
-          return engineAnswer(keyed)
+          return engineAnswer(asked)
         })
         const status = yield* xrio(["status"], { env: { XRIO_STATE_DIRECTORY: directory } })
         assert.strictEqual(status.code, 0, status.stderr)
@@ -448,7 +556,7 @@ describe("xrio status and xrio stop", () => {
   )
 
   it.live(
-    "keep the key out of what Node writes with NODE_DEBUG=net as it sends the health request",
+    "keep the key out of what Node writes with NODE_DEBUG=net as it asks for the proof",
     () =>
       Effect.gen(function*() {
         const fileSystem = yield* FileSystem.FileSystem
@@ -479,7 +587,293 @@ describe("xrio status and xrio stop", () => {
     )
     assert.strictEqual(
       stoppedLine("/data/\u001b[31mstate", 4242),
-      "Stopped the Engine on /data/\\u001b[31mstate: process 4242"
+      "Asked the Engine on /data/\\u001b[31mstate to stop at its URL, and its process 4242 has ended"
     )
   })
+})
+
+/**
+ * Runs `xrio status` and `xrio stop` on `directory`, whose holder is
+ * `holder`, and checks that neither found an Engine, neither sent the key
+ * file's key or asked anything to stop, and that no process was signaled:
+ * `process.kill` was called with signal 0 alone, which asks whether a process
+ * is there, and the holder still runs.
+ */
+const neitherSendsTheKeyNorStops = (
+  directory: string,
+  holder: { readonly child: { readonly exitCode: number | null } },
+  received: ReadonlyArray<IncomingMessage>
+) =>
+  Effect.gen(function*() {
+    const fileSystem = yield* FileSystem.FileSystem
+    const key = (yield* fileSystem.readFileString(join(directory, KeyFile.fileName))).trim()
+    const kill = process.kill.bind(process)
+    const signals: Array<string | number | undefined> = []
+    const spy = vi.spyOn(process, "kill").mockImplementation((target, signal) => {
+      if (signal !== 0) signals.push(signal)
+      return kill(target, signal)
+    })
+    yield* Effect.addFinalizer(() => Effect.sync(() => spy.mockRestore()))
+    const status = yield* xrio(["status"], { env: { XRIO_STATE_DIRECTORY: directory } })
+    assert.strictEqual(status.code, engineUnavailable, status.stderr)
+    assert.include(status.stderr, "was not found running within 10s")
+    const stop = yield* xrio(["stop"], { env: { XRIO_STATE_DIRECTORY: directory } })
+    assert.strictEqual(stop.code, engineUnavailable, stop.stderr)
+    assert.include(stop.stderr, "so it was not asked to stop")
+    assert.deepStrictEqual(signals, [], "no process was signaled")
+    assert.isNull(holder.child.exitCode, "the holder still runs")
+    assert.isNotEmpty(received)
+    for (const request of received) {
+      // A boolean, so that a failure does not quote the key.
+      assert.isFalse((request.headers.authorization ?? "").includes(key), `the key was sent with ${request.url}`)
+      assert.notStrictEqual(request.url, "/v1/engine/stop")
+    }
+    // Asked for nothing but the proof: no request that would carry the key followed.
+    assert.deepStrictEqual([...new Set(askedFor(received))], ["POST /v1/engine/proof"])
+  })
+
+describe("xrio status and xrio stop, before they send the key", () => {
+  it.live(
+    "never send the key to, or signal, a listener at a stale record's address that cannot prove it",
+    () =>
+      Effect.gen(function*() {
+        const directory = yield* stateDirectory
+        // Another program that took a killed Engine's port, answering every request as a server's refusal does.
+        const { holder, received } = yield* standIn(directory, () => unauthorized)
+        yield* neitherSendsTheKeyNorStops(directory, holder, received)
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    60_000
+  )
+
+  it.live(
+    "take a listener that holds another key for no Engine: its proof fails, and it is sent nothing more",
+    () =>
+      Effect.gen(function*() {
+        const directory = yield* stateDirectory
+        // An Engine of its own, as another user's, proving the key of its key file and not this one's.
+        const other = Redacted.make(newKey().trim())
+        const { holder, received } = yield* standIn(
+          directory,
+          (asked) => asked.url === "/v1/engine/proof" ? proofAnswer(asked, other, asked.recordPid()) : unauthorized
+        )
+        yield* neitherSendsTheKeyNorStops(directory, holder, received)
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    60_000
+  )
+
+  it.live(
+    "take a record only once it is found the same instance after the proof, and stop the instance it then names",
+    () =>
+      Effect.gen(function*() {
+        const directory = yield* stateDirectory
+        const recordFile = join(directory, EngineRecord.recordFileName)
+        // An Engine replaced between the proof and the record's second read by one of another instance, with the
+        // same port and process id: the first proof is the one before it, and the record after it names the new
+        // instance, which a stop must be made for.
+        let replaced = false
+        const { holder } = yield* standIn(directory, (asked) => {
+          if (asked.url === "/v1/engine/proof" && !replaced) {
+            replaced = true
+            const before = asked.recordInstance()
+            const written = Schema.decodeUnknownSync(Schema.fromJsonString(EngineRecord.EngineRecord))(
+              readFileSync(recordFile, "utf8")
+            )
+            writeFileSync(recordFile, JSON.stringify({ ...written, instance: EngineProof.newInstance() }), {
+              mode: 0o600
+            })
+            return proofAnswer(asked, asked.key, asked.recordPid(), before)
+          }
+          return engineAnswer(asked)
+        })
+        const stop = yield* xrio(["stop"], { env: { XRIO_STATE_DIRECTORY: directory } })
+        assert.strictEqual(stop.code, 0, stop.stderr)
+        assert.include(stop.stdout, `process ${holder.child.pid}`)
+        yield* EngineRecordProcess.exited(holder.child).pipe(
+          Effect.timeoutOrElse({ duration: "10 seconds", orElse: () => Effect.die("the holder did not end") })
+        )
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    60_000
+  )
+
+  it.live(
+    "take an Engine of another instance for none, though it holds the key and has the record's process id",
+    () =>
+      Effect.gen(function*() {
+        const directory = yield* stateDirectory
+        // The record a killed Engine left names its instance; what answers at its URL is an Engine started since,
+        // with the same key, port and process id, as where a container gives its Engine the same id each time, but
+        // of an instance of its own.
+        const { holder, received } = yield* standIn(
+          directory,
+          (asked) =>
+            asked.url === "/v1/engine/proof"
+              ? proofAnswer(asked, asked.key, asked.recordPid(), EngineProof.newInstance())
+              : unauthorized
+        )
+        const recordFile = join(directory, EngineRecord.recordFileName)
+        const written = Schema.decodeUnknownSync(Schema.fromJsonString(EngineRecord.EngineRecord))(
+          readFileSync(recordFile, "utf8")
+        )
+        writeFileSync(recordFile, JSON.stringify({ ...written, instance: EngineProof.newInstance() }), { mode: 0o600 })
+        yield* neitherSendsTheKeyNorStops(directory, holder, received)
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    60_000
+  )
+
+  it.live(
+    "stop nothing on a killed Engine's record whose process id another process now has",
+    () =>
+      Effect.gen(function*() {
+        const directory = yield* stateDirectory
+        // The record a killed Engine left, as the Engine now taking the lock has not yet removed it: it names a
+        // process id another process has since been given, and the URL the new Engine listens at, which holds the
+        // key and proves it, but for its own process.
+        const { holder, received } = yield* standIn(
+          directory,
+          (asked) => asked.url === "/v1/engine/proof" ? proofAnswer(asked, asked.key, asked.holder.pid) : unauthorized
+        )
+        const reused = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60_000)"], { stdio: "ignore" })
+        yield* Effect.addFinalizer(() => EngineRecordProcess.kill(reused))
+        const recordFile = join(directory, EngineRecord.recordFileName)
+        const { url } = Schema.decodeUnknownSync(Schema.fromJsonString(EngineRecord.EngineRecord))(
+          readFileSync(recordFile, "utf8")
+        )
+        writeFileSync(recordFile, JSON.stringify({ pid: reused.pid, url }), { mode: 0o600 })
+        yield* neitherSendsTheKeyNorStops(directory, holder, received)
+        assert.isNull(reused.exitCode, "the process given the killed Engine's id still runs")
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    60_000
+  )
+
+  it.live(
+    "send no key and stop nothing when another process takes the port between the proof and the stop's challenge",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const directory = yield* stateDirectory
+        // What reaches the listener that took the port, which answers every request as a server's refusal does.
+        const taken: Array<IncomingMessage> = []
+        const other = createServer((request, response) => {
+          taken.push(request)
+          request.resume()
+          response.writeHead(unauthorized.status, { "content-type": "application/json" }).end(unauthorized.body)
+        })
+        yield* Effect.addFinalizer(() => Effect.sync(() => other.close()))
+        // Filled in once the stand-in listens, which is after its answer is given.
+        const control = { takeOver: () => {} }
+        let switched = false
+        const { holder, received, server, port } = yield* standIn(directory, (asked) => {
+          if (asked.url !== "/v1/engine/proof" || switched) return engineAnswer(asked)
+          // The Engine proves the key, then stops listening and closes the connection; another process takes its
+          // port before the client's next request, for the stop's challenge.
+          switched = true
+          control.takeOver()
+          return { ...proofAnswer(asked, asked.key, asked.recordPid()), close: true }
+        })
+        control.takeOver = () => {
+          server.close()
+          other.listen(port, "127.0.0.1")
+        }
+        const key = (yield* fileSystem.readFileString(join(directory, KeyFile.fileName))).trim()
+        const stop = yield* xrio(["stop"], { env: { XRIO_STATE_DIRECTORY: directory } })
+        assert.strictEqual(stop.code, engineUnavailable, stop.stderr)
+        assert.include(
+          stop.stderr,
+          "was not asked to stop: no challenge for the stop came from its URL, which answered with status 401"
+        )
+        // The prover was asked for its proof alone; the listener that took the port was asked for a challenge, with
+        // no key, refused it, and was sent nothing that could stop a process.
+        assert.deepStrictEqual(askedFor(received), ["POST /v1/engine/proof"])
+        assert.deepStrictEqual(askedFor(taken), ["POST /v1/engine/challenge"])
+        for (const request of [...received, ...taken]) {
+          // A boolean, so that a failure does not quote the key.
+          assert.isFalse((request.headers.authorization ?? "").includes(key), `the key was sent with ${request.url}`)
+        }
+        assert.isNull(holder.child.exitCode, "the holder still runs")
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    60_000
+  )
+})
+
+describe("xrio stop, when the Engine does not take the request", () => {
+  it.live(
+    "says the stop could not be confirmed when a 200 that is not a stop's answer comes from the Engine's URL",
+    () =>
+      Effect.gen(function*() {
+        const directory = yield* stateDirectory
+        // As a process that took the port answers every request with a page of its own.
+        const { holder } = yield* standIn(
+          directory,
+          (asked) => asked.url === "/v1/engine/stop" ? { status: 200, body: "{}" } : engineAnswer(asked)
+        )
+        const stop = yield* xrio(["stop"], { env: { XRIO_STATE_DIRECTORY: directory } })
+        assert.strictEqual(stop.code, engineUnavailable, stop.stderr)
+        assert.include(
+          stop.stderr,
+          "could not be confirmed: its URL answered with status 200, not as the Engine answers a stop"
+        )
+        assert.isNull(holder.child.exitCode)
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    60_000
+  )
+
+  it.live(
+    "says the stop could not be confirmed, not that it was refused, when a 202 comes from the Engine's URL",
+    () =>
+      Effect.gen(function*() {
+        const directory = yield* stateDirectory
+        // A status below 400 refuses nothing, though the Engine answers a stop it takes with a 200 alone.
+        const { holder } = yield* standIn(
+          directory,
+          (asked) => asked.url === "/v1/engine/stop" ? { status: 202, body: "{}" } : engineAnswer(asked)
+        )
+        const stop = yield* xrio(["stop"], { env: { XRIO_STATE_DIRECTORY: directory } })
+        assert.strictEqual(stop.code, engineUnavailable, stop.stderr)
+        assert.include(
+          stop.stderr,
+          "could not be confirmed: its URL answered with status 202, not as the Engine answers a stop"
+        )
+        assert.notInclude(stop.stderr, "refused")
+        assert.isNull(holder.child.exitCode)
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    60_000
+  )
+
+  it.live(
+    "names the status of an Engine that refuses the request to stop, and stops nothing",
+    () =>
+      Effect.gen(function*() {
+        const directory = yield* stateDirectory
+        const { holder } = yield* standIn(
+          directory,
+          (asked) => asked.url === "/v1/engine/stop" ? unauthorized : engineAnswer(asked)
+        )
+        const stop = yield* xrio(["stop"], { env: { XRIO_STATE_DIRECTORY: directory } })
+        assert.strictEqual(stop.code, engineUnavailable, stop.stderr)
+        assert.include(
+          stop.stderr,
+          `process ${holder.child.pid}, was sent and refused: what answers at its URL answered with status 401`
+        )
+        assert.isNull(holder.child.exitCode)
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    60_000
+  )
+
+  it.live(
+    "says whether it is stopping is not known when the request to stop gets no answer",
+    () =>
+      Effect.gen(function*() {
+        const directory = yield* stateDirectory
+        const { holder } = yield* standIn(
+          directory,
+          (asked) => asked.url === "/v1/engine/stop" ? "drop" : engineAnswer(asked)
+        )
+        const stop = yield* xrio(["stop"], { env: { XRIO_STATE_DIRECTORY: directory } })
+        assert.strictEqual(stop.code, engineUnavailable, stop.stderr)
+        assert.include(stop.stderr, "could not be confirmed: no answer came from its URL")
+        assert.include(stop.stderr, "xrio status tells whether it still runs")
+        assert.isNull(holder.child.exitCode)
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    60_000
+  )
 })

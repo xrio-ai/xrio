@@ -162,7 +162,7 @@ const isUserFile = Effect.fn("ConfigFile.isUserFile")(function*(path: string, ow
 const unusable = (path: string, why: string) =>
   // The path cut by itself (`valueCut`), so that a URL in it does not take the reason after it; a name with a `#` or a
   // `?` and no scheme before it may still lose the reason to the line's cleaning, a limit of `valueCut` and of the
-  // writers' cleaning (`failToStart`).
+  // writers' cleaning (`failToStart`, `failWithBody`).
   new SettingProblem({ message: `The config file ${valueCut(path)} cannot be used: ${why}` })
 
 /** The line of `text` that holds its character at `offset`, counted from 1. */

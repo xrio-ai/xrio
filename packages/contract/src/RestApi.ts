@@ -14,6 +14,15 @@ import {
 import { RequestMeta } from "./Common.ts"
 import { EngineDescriptionResponse } from "./Engine.ts"
 import { engineKeyForm } from "./EngineKey.ts"
+import {
+  engineChallengeMs,
+  EngineChallengeResponse,
+  EngineProofRequest,
+  EngineProofResponse,
+  EngineStopRequest,
+  EngineStopResponse,
+  maxEngineRequestBytes
+} from "./EngineProof.ts"
 import { carriesMeta, ErrorBody, errorInfo, ErrorReport, errorTypeDescription, type XrioError } from "./Errors.ts"
 import { FetchRequest, FetchResponse, FetchUrlsRequest, FetchUrlsResponse, maxFetchUrls } from "./Fetch.ts"
 import { described } from "./Field.ts"
@@ -176,7 +185,43 @@ const bodyBound = `The body is JSON of at most ${
 /** The path the Engine serves its OpenAPI document at. */
 export const openApiPath = "/openapi.json"
 
-/** The Engine itself: its health, what it says of itself, and the OpenAPI document of what it serves. */
+/** The path of the Engine's proof that it holds the key file's key, which it answers without a key. */
+export const engineProofPath = "/v1/engine/proof"
+
+/** How long a challenge for a stop is taken, in seconds, for the document. */
+const challengeSeconds = engineChallengeMs / 1_000
+
+/** What the document says of the body of a request served without a key. */
+const engineRequestBound = `Its body is read up to ${maxEngineRequestBytes.toLocaleString("en-US")} bytes.`
+
+/** The path of a challenge the Engine gives for one request to stop it, which it answers without a key. */
+export const engineChallengePath = "/v1/engine/challenge"
+
+/** The path of the Engine's stop by request, which carries a digest made with the key file's key, and no key. */
+export const engineStopPath = "/v1/engine/stop"
+
+/**
+ * The scheme each `unauthorized` answer of the Engine's proof, its challenge
+ * for a stop and its stop names in `WWW-Authenticate`, as RFC 9110 asks of
+ * every `401`: the Engine's own, for the clients of its own machine, which
+ * show they hold the key file's key by digests keyed with it and send no key.
+ * Every other route's `401` names `Bearer`, which these three do not take.
+ */
+export const engineLocalScheme = "XrioLocal"
+
+/** The scheme every other route's `401` names in `WWW-Authenticate`: the key, as `Authorization: Bearer <key>`. */
+export const bearerScheme = "Bearer"
+
+/** What the document says of the refusals of a request served without a key. */
+const engineLocalRefusal = `A refusal with unauthorized names the scheme ${engineLocalScheme} in WWW-Authenticate, `
+  + "the Engine's own for the clients of its machine, not Bearer, which this route does not take. From an address "
+  + "off loopback, no credential changes that answer."
+
+/**
+ * The Engine itself: its health, what it says of itself, its proof that it
+ * holds the key file's key, a challenge for its stop, its stop, and the
+ * OpenAPI document of what it serves.
+ */
 export class EngineGroup extends HttpApiGroup.make("engine").add(
   HttpApiEndpoint.get("health", "/v1/health", {
     success: HealthResponse,
@@ -189,6 +234,59 @@ export class EngineGroup extends HttpApiGroup.make("engine").add(
     OpenApi.Summary,
     "What the Engine says of itself: its browser and its release check's state, to any request the key lets "
       + "through; and the settings it runs with, only to a request on loopback with the key file's key"
+  ),
+  HttpApiEndpoint.post("prove", engineProofPath, {
+    payload: EngineProofRequest,
+    success: EngineProofResponse,
+    error: everyRequest
+  }).annotate(
+    OpenApi.Summary,
+    "The Engine's proof that it holds the key file's key: a keyed digest of the challenge, its process id and instance"
+  ).annotate(
+    OpenApi.Description,
+    "Answered without a key, and only over a connection from a loopback address: from any other it is refused with "
+      + "unauthorized, whatever key it carries. A client of this machine that found the Engine's record asks for it, "
+      + "and takes the Engine only once the digest is the one it makes itself, over the process id and the instance's "
+      + "id the record gives. "
+      + engineRequestBound
+      + " "
+      + engineLocalRefusal
+  ),
+  HttpApiEndpoint.post("challenge", engineChallengePath, {
+    success: EngineChallengeResponse,
+    error: everyRequest
+  }).annotate(
+    OpenApi.Summary,
+    `A challenge for one request to stop the Engine, taken within ${challengeSeconds} seconds, once`
+  ).annotate(
+    OpenApi.Description,
+    "Answered without a key, and only over a connection from a loopback address: from any other it is refused with "
+      + "unauthorized. A request to stop names it, and only one whose digest holds takes it; once taken it is "
+      + "refused, so that no request to stop can be sent again. The challenge says itself when it was given, with a "
+      + "MAC only this instance of the Engine can make, so no number of challenges asked for after it undoes it, and "
+      + "another instance refuses it. "
+      + engineLocalRefusal
+  ),
+  HttpApiEndpoint.post("stop", engineStopPath, {
+    payload: EngineStopRequest,
+    success: EngineStopResponse,
+    error: everyRequest
+  }).annotate(
+    OpenApi.Summary,
+    "Stop the Engine, as SIGTERM does, for a request on loopback that shows it holds the key file's key"
+  ).annotate(
+    OpenApi.Description,
+    "It carries no key: its digest, keyed with the key file's key, of a challenge the Engine gave and the Engine's "
+      + "process id and instance, as its record names them, shows its client holds the key. The Engine stops only "
+      + `for one made for its own process and instance, with a challenge it gave within ${challengeSeconds} seconds `
+      + "and has not taken, which it takes then, over a connection from a loopback address. A body that does not "
+      + "decode is refused with invalid_request; one that does and is not taken, with unauthorized and one message, "
+      + "whatever was wrong. Once taken, the Engine "
+      + "answers, and once its answer is written, or its connection closed before, it takes no new request, ends or "
+      + "hands back its work, closes its browsers and exits with 0. "
+      + engineRequestBound
+      + " "
+      + engineLocalRefusal
   ),
   HttpApiEndpoint.get("openApi", openApiPath, {
     success: Schema.Record(Schema.String, Schema.Unknown),
@@ -340,12 +438,36 @@ const withoutUndefinedIn = (schemas: Record.ReadonlyRecord<string, unknown>) => 
   return Record.map(schemas, (schema) => withoutUndefined(withoutUndefinedWithin(schema, resolve), resolve))
 }
 
-/** A path item of the document whose every operation asks for the key. */
-const askingForTheKey = (item: OpenApi.OpenAPISpecPathItem): OpenApi.OpenAPISpecPathItem => {
+/**
+ * The paths of the Engine's proof, its challenge for a stop and its stop,
+ * served without a key, on loopback: the one list of them, which the
+ * document's requirements and the Engine's refusals of them are made from.
+ */
+export const keylessPathList = [engineProofPath, engineChallengePath, engineStopPath] as const
+
+/** One of the paths served without a key (`keylessPathList`). */
+export type KeylessPath = (typeof keylessPathList)[number]
+
+/** The paths served without a key (`keylessPathList`), as a set, for `isKeylessPath`. */
+const keylessPaths: ReadonlySet<string> = new Set(keylessPathList)
+
+/** Whether `path` is one of the paths served without a key (`keylessPathList`). */
+export const isKeylessPath = (path: string): path is KeylessPath => keylessPaths.has(path)
+
+/**
+ * A path item of the document, at `path`, whose every operation asks for the
+ * key, but for the Engine's proof, its challenge and its stop, which ask for
+ * none (`keylessPathList`): a client of the Engine's machine sends them to an
+ * Engine it found by its record, and a key sent with them would go to
+ * whatever answers there. Their descriptions say each is served on loopback
+ * alone.
+ */
+const askingForTheKey = (item: OpenApi.OpenAPISpecPathItem, path: string): OpenApi.OpenAPISpecPathItem => {
   const asking: OpenApi.OpenAPISpecPathItem = { ...item }
   for (const method of methods) {
     const operation = item[method]
-    if (operation !== undefined) asking[method] = { ...operation, security: [{ bearer: [] }] }
+    const keyless = isKeylessPath(path) && method === "post"
+    if (operation !== undefined) asking[method] = { ...operation, security: keyless ? [] : [{ bearer: [] }] }
   }
   return asking
 }
@@ -354,7 +476,9 @@ const askingForTheKey = (item: OpenApi.OpenAPISpecPathItem): OpenApi.OpenAPISpec
  * The Engine's REST API: each operation's route, its request, its result
  * and its errors, which the Engine encodes with, and its OpenAPI document is
  * made from (`OpenApi.fromApi`), so that no second definition exists. Every
- * request needs the Engine's key, as `Authorization: Bearer <key>`. A body is
+ * request needs the Engine's key, as `Authorization: Bearer <key>`, but for
+ * the three in `keylessPathList`, the Engine's proof, a challenge for its stop
+ * and its stop, which carry none and are served on loopback alone. A body is
  * decoded by the contract's own decoders (`decodeFetchBody`,
  * `decodeBatchRequest`), which refuse a field the operation does not take,
  * at any depth. The query of a read of a Batch's pages refuses a parameter
@@ -370,8 +494,8 @@ export class RestApi extends HttpApi.make("xrio")
   .annotate(OpenApi.Version, "1")
   .annotate(OpenApi.Transform, (spec) => ({
     ...spec,
-    // Each operation asks for the key too: the generator writes each an empty requirement, which would override
-    // the document's own and say that it needs none.
+    // Each operation asks for the key too, but the three in `keylessPathList`: the generator writes each an empty
+    // requirement, which would override the document's own and say that it needs none.
     paths: Record.map(spec.paths, askingForTheKey),
     components: {
       ...spec.components,

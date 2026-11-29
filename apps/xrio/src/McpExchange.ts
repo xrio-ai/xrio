@@ -15,14 +15,16 @@ import * as McpRelay from "./McpRelay.ts"
 const maxAnswerBytes = 128 * 2 ** 20
 
 /**
- * How the relay reaches the Engine `found` at its `/mcp`: by `node:http`
- * with an agent of its own, as the finder sends its health request, so that
- * no proxy the environment names carries the key, which goes to the found
+ * How the relay reaches the Engine `found` at its `/mcp`: by `node:http` with
+ * an agent of its own, as the finder asks for the Engine's proof, so that no
+ * proxy the environment names carries the key. The key goes to the found
  * Engine's loopback URL alone, set on the request and not among the options
- * `NODE_DEBUG=net` writes. An answer is read whole, up to `maxBytes`,
- * `maxAnswerBytes` but in a test.
- * A failure before the request's connection is made is one the message
- * cannot have reached the Engine by, and one after it may have.
+ * `NODE_DEBUG=net` writes, once the look has proven the Engine holds it; it
+ * goes on a new connection after the proof, where what receives it may be
+ * another process, a stated limit. An answer is read whole, up to `maxBytes`,
+ * `maxAnswerBytes` but in a test. A failure before the request's connection is
+ * made is one the message cannot have reached the Engine by, and one after it
+ * may have.
  */
 export const exchangeWith = (found: Finder.FoundEngine, maxBytes: number = maxAnswerBytes): McpRelay.Exchange => {
   const send = Effect.fn("McpExchange.send")(function*(

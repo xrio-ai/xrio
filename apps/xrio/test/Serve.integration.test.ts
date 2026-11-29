@@ -502,7 +502,7 @@ describe.skipIf(executablePath === undefined)("xrio serve", () => {
         for (const command of ["status", "stop"]) {
           const ran = yield* runToEnd(where, main, [command])
           assert.strictEqual(ran.code, engineUnavailable, ran.stderr)
-          assert.include(ran.stderr, "at no loopback URL, so it was not asked for its health")
+          assert.include(ran.stderr, "at no loopback URL, so it was not asked for its proof")
         }
         // Not asked to stop: SIGTERM, as the line says, stops it.
         yield* handle.kill({ killSignal: "SIGTERM" })
@@ -861,6 +861,8 @@ describe.skipIf(executablePath === undefined)("xrio serve", () => {
         assert.isNotEmpty(children)
         const stopped = yield* runToEnd(where, main, ["stop"])
         assert.strictEqual(stopped.code, 0, stopped.stderr)
+        // Stopped by xrio stop's request, which it answered itself, and not by a signal, which ends it with 130.
+        assert.strictEqual(yield* engine.handle.exitCode, 0)
         // Its server, interrupted as the Engine stops, answers the request it was serving 503, with no body: what a
         // Fetch still loading gets, as against the error shape an Engine that runs on gives.
         assert.deepStrictEqual(yield* Fiber.join(fetching), { status: 503, body: "" })

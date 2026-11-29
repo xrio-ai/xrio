@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { HealthResponse } from "@xrio/contract"
+import { engineProofPath, EngineProofResponse } from "@xrio/contract"
 import { Storage } from "@xrio/engine"
 import { Duration, Effect, type FileSystem, Option, type Path, Predicate, Redacted, Schema } from "effect"
 import { spawn } from "node:child_process"
 import { request } from "node:http"
 import { debuglog } from "node:util"
+import * as EngineProof from "./EngineProof.ts"
 import * as EngineRecord from "./EngineRecord.ts"
 import { engineRunning } from "./ExitCode.ts"
 import * as KeyFile from "./KeyFile.ts"
@@ -15,15 +16,24 @@ import * as SteadyClock from "./SteadyClock.ts"
 
 /**
  * An Engine found running on a state directory: what listens at its record's
- * URL answered a health request sent with the key.
+ * URL proved it holds the key and is the record's process (`proven`), and no
+ * key was sent to it. Its process's identity, as its record gives it
+ * (`ProcessState.ProcessIdentity`), tells its process from another given its
+ * id once it ends.
  */
-export interface FoundEngine {
+export interface FoundEngine extends ProcessState.ProcessIdentity {
   /** The URL it listens on. */
   readonly url: string
   /** Its process. */
   readonly pid: number
-  /** The key of its key file, which every request to it needs. */
+  /**
+   * The key of its key file: what the stop's digest is made with, and what a
+   * request that carries the key sends, on a new connection after the proof
+   * (a stated limit: a process that took the port in between would get it).
+   */
   readonly key: Redacted.Redacted
+  /** The id of this instance of the Engine, as its record gives it, the empty one for none (`EngineRecord.instance`). */
+  readonly instance: string
 }
 
 /** No Engine answers on the state directory, or none started there in time. */
@@ -116,10 +126,10 @@ const logsChildProcesses = (): boolean => debuglog("child_process").enabled
 /** How long a client waits by default for an Engine to answer: one that starts launches its browser first. */
 const defaultWait = Duration.seconds(60)
 
-/** How long one health request may take before the Engine is taken not to answer it. */
-const healthTimeout = Duration.seconds(2)
+/** How long one request to the Engine, as its proof, may take before it is taken not to answer it. */
+const askTimeout = Duration.seconds(2)
 
-/** How long one look may take in all, its health request included, unless it is given less. */
+/** How long one look may take in all, its request for the Engine's proof included, unless it is given less. */
 const lookTimeout = Duration.seconds(5)
 
 /** How often a client looks again while it waits. */
@@ -139,60 +149,103 @@ export const pauseBefore = (deadline: number) =>
 /** How many Engines a client starts at most, each after the one before exited for finding another starting. */
 const maxStarts = 3
 
-/** The most bytes of a health answer read: far more than one holds, so that another server's page is not read whole. */
-const maxHealthBytes = 4_096
-
-const isHealthAnswer = (text: string) =>
-  Option.isSome(Schema.decodeUnknownOption(Schema.fromJsonString(HealthResponse))(text))
+/** The most bytes of an Engine's answer read: far more than one holds, so that another server's page is not read whole. */
+const maxAnswerBytes = 4_096
 
 /**
- * Whether the Engine at `url` answers its health request with `key` within
- * `healthTimeout`: `200` with a body the contract's `HealthResponse`
- * decodes. Sent only to a URL an Engine listens at (`isEngineUrl`), by
- * `node:http` with an agent of its own, so that no proxy the environment
- * names carries it, and with no redirect followed, so that the key goes to
- * a loopback address alone.
- *
- * Not yet closed: the key is sent to whatever listens at that address, as
- * another user's process could after an Engine is killed and its port is
- * taken. The next change closes it: a client proves the Engine holds the key
- * by a challenge and a keyed digest before it sends the key, and `xrio stop`
- * asks the proven Engine to stop rather than signaling a process id.
+ * An Engine's answer: its status, and its body as text when it came whole
+ * within `maxAnswerBytes` and in time. A status received with a body that did
+ * not is kept, so that a refusal is never taken for no answer.
  */
-const answers = Effect.fn("Finder.answers")(function*(url: string, key: Redacted.Redacted) {
-  if (!EngineRecord.isEngineUrl(url)) return false
-  return yield* Effect.callback<boolean>((resume) => {
+export interface Answer {
+  readonly status: number
+  readonly body?: string
+}
+
+/**
+ * Asks the Engine at `url` for `path` by `method`, with `body` as JSON when
+ * given, within `askTimeout`: its answer, or none when no status came in
+ * time. Sent only to a URL an Engine listens at (`isEngineUrl`), by
+ * `node:http` with an agent of its own, so that no proxy the environment
+ * names carries it, and with no redirect followed. It sends no key: it sends
+ * the look's proof, a challenge for the stop and the stop
+ * (`keylessPathList`), the stop with a digest made with the key in its place
+ * (`EngineProof`), so that none of them gives the key to whatever answers at
+ * the record's URL. A request that does carry the key, as
+ * `EngineAsked.describe`'s, is sent otherwise, a stated limit.
+ */
+export const ask = Effect.fn("Finder.ask")(function*(
+  url: string,
+  path: string,
+  options: { readonly method: "GET" | "POST"; readonly body?: unknown }
+) {
+  if (!EngineRecord.isEngineUrl(url)) return undefined
+  const body = options.body === undefined ? undefined : JSON.stringify(options.body)
+  // The status as soon as it came, kept should the body not come whole.
+  let status: number | undefined = undefined
+  const statusAlone = (): Answer | undefined => status === undefined ? undefined : { status }
+  return yield* Effect.callback<Answer | undefined>((resume) => {
     const sent = request(
-      new URL("/v1/health", url),
-      { agent: false },
+      new URL(path, url),
+      {
+        agent: false,
+        method: options.method,
+        ...(body === undefined ? {} : { headers: { "content-type": "application/json" } })
+      },
       (response) => {
+        status = response.statusCode ?? 0
         const chunks: Array<Buffer> = []
         let size = 0
         response.on("data", (chunk: Buffer) => {
           size += chunk.length
-          if (size > maxHealthBytes) {
+          if (size > maxAnswerBytes) {
             sent.destroy()
-            resume(Effect.succeed(false))
+            resume(Effect.succeed(statusAlone()))
           } else {
             chunks.push(chunk)
           }
         })
         response.on(
           "end",
-          () =>
-            resume(
-              Effect.succeed(response.statusCode === 200 && isHealthAnswer(Buffer.concat(chunks).toString("utf8")))
-            )
+          () => resume(Effect.succeed({ status: status ?? 0, body: Buffer.concat(chunks).toString("utf8") }))
         )
-        response.on("error", () => resume(Effect.succeed(false)))
+        response.on("error", () => resume(Effect.succeed(statusAlone())))
       }
     )
-    sent.on("error", () => resume(Effect.succeed(false)))
-    // Set on the request, not among the options `request` is given, which `NODE_DEBUG=net` writes to standard error.
-    sent.setHeader("authorization", `Bearer ${Redacted.value(key)}`)
-    sent.end()
+    sent.on("error", () => resume(Effect.succeed(statusAlone())))
+    sent.end(body)
     return Effect.sync(() => sent.destroy())
-  }).pipe(Effect.timeoutOrElse({ duration: healthTimeout, orElse: () => Effect.succeed(false) }))
+  }).pipe(Effect.timeoutOrElse({ duration: askTimeout, orElse: () => Effect.sync(statusAlone) }))
+})
+
+const decodeProof = Schema.decodeUnknownOption(Schema.fromJsonString(EngineProofResponse))
+
+/**
+ * Whether what listens at `url` proves it holds `key` and is the process
+ * `pid` and the instance `instance`, its record's, without the key being
+ * sent: asked for its proof of a new challenge (`POST /v1/engine/proof`,
+ * which needs no key), it answers `200` with a digest equal to the one made
+ * here of that challenge, `pid` and `instance`, compared in constant time
+ * (`EngineProof.proves`). A listener that holds another key, is another
+ * process than `pid`, as one that took a killed Engine's port, or is another
+ * instance, as an Engine started since with the same port, process id and
+ * key, cannot make it. The Engine answers it once it has started and takes
+ * requests, as it answers its health, so a proof answered is the Engine
+ * answering.
+ */
+const proven = Effect.fn("Finder.proven")(function*(
+  url: string,
+  key: Redacted.Redacted,
+  pid: number,
+  instance: string
+) {
+  const challenge = EngineProof.newChallenge()
+  const answer = yield* ask(url, engineProofPath, { method: "POST", body: { challenge } })
+  if (answer?.status !== 200 || answer.body === undefined) return false
+  return Option.match(decodeProof(answer.body), {
+    onNone: () => false,
+    onSome: ({ data }) => EngineProof.proves(key, challenge, pid, instance, data.digest)
+  })
 })
 
 /** What `look` finds of the Engine on a state directory. */
@@ -239,32 +292,32 @@ export interface StopOption {
 /**
  * What every line says of an Engine in server mode on one address off
  * loopback, `pid`, whose record names no loopback URL: that it was not asked
- * for its health, and with `stop`, not to stop either; that the key file's
+ * for its proof, and with `stop`, not to stop either; that the key file's
  * key was sent nowhere; and that SIGTERM to its process stops it.
  */
 export const noLoopbackUrl = (pid: number, options: StopOption = {}) =>
-  `in server mode, process ${pid}, at no loopback URL, so it was not asked for its health${
+  `in server mode, process ${pid}, at no loopback URL, so it was not asked for its proof${
     options.stop === true ? " or to stop" : ""
   }, and the key file's key was sent nowhere: SIGTERM to its process stops it`
 
 /**
- * Whether the process a record with no URL names is the Engine that wrote
- * it: its process has not ended (`ProcessState.hasEnded`), and, on Linux,
- * the record gives when it started and in which boot of the system, and it
- * started then, in this boot (`ProcessState.startOf`, `currentBoot`), so that a
- * process given the id of a killed Engine, in this boot or after a restart,
- * is not taken for it; a record with no start or no boot is not taken there.
- * Elsewhere, where no start is read, the first alone decides, a stated
- * limit.
+ * Whether the process a record with no URL names is the Engine that wrote it
+ * (`ProcessState.sameProcess`): on Linux, only when the record gives when it
+ * started and in which boot of the system, and this system reads both and
+ * finds them so, so that a process given the id of a killed Engine, in this
+ * boot or after a restart, is not taken for it; a record with no start or no
+ * boot, one that names another process-id namespace than this process's or
+ * none, one of another time namespace, or with no `timeNamespace`, whose start
+ * is not compared, and a reading this system cannot make, are not taken there.
+ * Elsewhere, where no start is read, a process with its id is taken for it, a
+ * stated limit.
  */
 const holderRuns = Effect.fn("Finder.holderRuns")(function*(record: EngineRecord.EngineRecord) {
-  if (yield* ProcessState.hasEnded(record.pid)) return false
-  // On Linux, which gives a process's start, a record must give one that holds: one with none, as `xrio serve` writes
-  // when it cannot read its own, names no process that can be told from another given its id.
-  if (process.platform !== "linux") return true
-  return record.started !== undefined && record.boot !== undefined
-    && (yield* ProcessState.currentBoot()) === record.boot
-    && (yield* ProcessState.startOf(record.pid)) === record.started
+  const found = yield* ProcessState.sameProcess(record.pid, record)
+  // On Linux, which gives a process's start, only a match holds: a record with none, as `xrio serve` writes when it
+  // cannot read its own, names no process that can be told from another given its id, and nor does a reading this
+  // system cannot make. Elsewhere, a process with the id is taken for it.
+  return process.platform === "linux" ? found === "same" : found !== "ended"
 })
 
 /**
@@ -282,11 +335,12 @@ const holderRuns = Effect.fn("Finder.holderRuns")(function*(record: EngineRecord
  * `endsWith` ends gives what it found so far: unknown before the lock's
  * check, and one starting after it, whose key file was read whole once that
  * read is done. A record is taken only once what listens at its URL has
- * answered a health request sent with the key file's key, and the record is
- * then read again and found the same: an Engine that holds the lock removes
- * any record before it listens, so a record still there then is taken for the
- * running Engine's own, and so is its process. That what answered holds the
- * key is not proven: it is sent the key, and not asked to show it has it.
+ * proven it holds the key file's key and is the process and the instance the
+ * record names (`proven`), and the record is then read again and found the
+ * same, its process, URL and instance. The key is sent to none of them: what
+ * cannot prove it, as another user's process that took a killed Engine's
+ * port, learns nothing of it, and the record is taken for one still
+ * starting, as a killed Engine's is once a new one takes over.
  * Nothing is written in the state directory: the lock is looked at read-only,
  * and the key read (`KeyFile.read`). Each part of a look is bounded by
  * `timeout` but the lock file's open and read, which SQLite makes
@@ -320,11 +374,21 @@ export const look = Effect.fn("Finder.look")(function*(
     if (read._tag === "Failure") return yield* afterKeyFile(stateDirectory, read.failure)
     const key = read.success
     keyFound = true
-    if (!(yield* answers(url, key))) return startingKeyRead
+    const instance = record.value.instance ?? ""
+    if (!(yield* proven(url, key, record.value.pid, instance))) return startingKeyRead
     const again = yield* EngineRecord.look(stateDirectory)
     const same = again._tag === "Running" && again.record.pid === record.value.pid
-      && again.record.url === url
-    const running: Look = { _tag: "Running", engine: { url, pid: record.value.pid, key } }
+      && again.record.url === url && (again.record.instance ?? "") === instance
+    const running: Look = {
+      _tag: "Running",
+      engine: {
+        url,
+        pid: record.value.pid,
+        key,
+        ...ProcessState.identityOf(record.value),
+        instance
+      }
+    }
     return same ? running : startingKeyRead
   })
   // What a look cut short found so far, by its bound or by `endsWith`: one that read the key file whole has read
@@ -563,7 +627,7 @@ const failure = (state: Started | undefined) =>
  * every spelling of one folder finds one Engine. When no Engine holds it,
  * one is started (`startEngine`); then the caller looks every 100 ms, each
  * look bounded by the time left but for the lock's check (`look`), and each
- * pause too (`pauseBefore`), until an Engine answers its health request,
+ * pause too (`pauseBefore`), until an Engine answers with its proof (`proven`),
  * for at most `wait`. An Engine it started that exits for finding another
  * holding the state directory, as when two callers start one at once, is
  * not waited for: if the state directory is then free, it starts another,

@@ -3,7 +3,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
 import { EngineSettings, settingsDigestLabel } from "@xrio/contract"
 import { Playbook } from "@xrio/engine"
-import { ConfigProvider, Effect, Option, Redacted, Schema } from "effect"
+import { ConfigProvider, Effect, Option, Predicate, Redacted, Schema } from "effect"
 import { Command } from "effect/cli"
 import { createHmac } from "node:crypto"
 import { Place } from "../src/ConfigFile.ts"
@@ -12,10 +12,12 @@ import {
   comparable,
   engineOptions,
   engineVariables,
+  fileJsonSchema,
   type Reads,
   readSettings,
   settingKinds,
   settingsFlags,
+  unordered,
   valuesOf
 } from "../src/Settings.ts"
 
@@ -109,6 +111,39 @@ describe("comparable", () => {
       const settings = comparable(reads, key, Option.none())
       assert.deepStrictEqual(settings.values["echoEndpoint"], { digest: expected("echoEndpoint", values.echoEndpoint) })
       assert.deepStrictEqual(settings.values["allow"], { digest: expected("allow", ["10.0.0.1"]) })
+    }))
+
+  it("names every setting whose value is a list, each as one whose order the Engine reads or not", () => {
+    // Every key of xrio.yaml whose JSON Schema is a list, its group's name before it for one in a group.
+    const lists: Array<string> = []
+    const visit = (properties: unknown, at: string) => {
+      if (!Predicate.isObject(properties)) return
+      for (const [name, schema] of Object.entries(properties)) {
+        if (!Predicate.isObject(schema)) continue
+        if ("type" in schema && schema.type === "array") lists.push(`${at}${name}`)
+        if ("properties" in schema) visit(schema.properties, `${at}${name}.`)
+      }
+    }
+    visit(fileJsonSchema().properties, "")
+    // allow: the Guard lets its destinations through whatever their order, so it is compared sorted. No list setting
+    // whose order the Engine reads exists yet; one added must be placed here, in one list or the other.
+    const readWithoutOrder = ["allow"]
+    const readInOrder: ReadonlyArray<string> = []
+    assert.sameMembers(lists, [...readWithoutOrder, ...readInOrder])
+    assert.sameMembers([...unordered], readWithoutOrder)
+  })
+
+  it.effect("gives allow one digest whatever the order of its entries, as the Guard reads them", () =>
+    Effect.gen(function*() {
+      const one = comparable(yield* readsFor(["--allow", "10.0.0.1", "--allow", "192.168.1.0/24"]), key, Option.none())
+      const other = comparable(yield* readsFor([], { XRIO_ALLOW: "192.168.1.0/24,10.0.0.1" }), key, Option.none())
+      assert.isTrue(isDigest(one.values["allow"]))
+      assert.deepStrictEqual(one.values["allow"], other.values["allow"])
+      // The digest is of the list sorted by code unit, as the cache's key sorts it.
+      const expected = createHmac("sha256", Redacted.value(key))
+        .update(`${settingsDigestLabel}\0allow\0${JSON.stringify(["10.0.0.1", "192.168.1.0/24"])}`)
+        .digest("base64url")
+      assert.deepStrictEqual(one.values["allow"], { digest: expected })
     }))
 
   it.effect("gives two settings of the same value two digests, and another key other digests", () =>

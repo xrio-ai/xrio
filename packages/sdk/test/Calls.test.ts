@@ -33,10 +33,21 @@ const documented = () =>
   )
 
 describe("The calls", () => {
-  it("cover every operation of the REST API but its document and what the Engine says of itself, each with the errors the contract declares for it", () => {
+  it("cover every operation of the REST API but its document, what the Engine says of itself, its proof, its challenge and its stop, each with the errors the contract declares for it", () => {
     const operations = documented()
     // What the Engine says of itself is not sent because no SDK's call for it exists yet; a later change adds it.
-    assert.sameMembers([...Object.keys(declaredErrors), "engine.openApi", "engine.describe"], [...operations.keys()])
+    // Its proof, its challenge and its stop are for clients of its own machine that hold the key file's key alone.
+    assert.sameMembers(
+      [
+        ...Object.keys(declaredErrors),
+        "engine.openApi",
+        "engine.describe",
+        "engine.prove",
+        "engine.challenge",
+        "engine.stop"
+      ],
+      [...operations.keys()]
+    )
     for (const [operation, tags] of Object.entries(declaredErrors)) {
       assert.sameMembers([...tags], [...new Set(operations.get(operation))], operation)
     }

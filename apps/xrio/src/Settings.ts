@@ -1264,7 +1264,8 @@ const checkProxy = (found: { readonly value: Redacted.Redacted; readonly source:
  * every user of the machine, and the file holds no secret: its `proxy` key
  * names the variable that holds it, as `${MY_PROXY}`, which must then be
  * set, and be none whose value `xrio config show` shows (`shownVariables`),
- * none the browser is given and no `XRIO_*` or `OTEL_*` one (`referenced`).
+ * none the browser is given, no `XRIO_*` or `OTEL_*` one, and not
+ * `NODE_OPTIONS`, which an Engine a client starts is not given (`referenced`).
  * Both are checked, the file's reference and the proxy each names, even
  * when `XRIO_PROXY` wins over the file. Without either, or with it empty or
  * blank, Sessions go Direct.
@@ -1276,8 +1277,8 @@ const proxy: Unflagged<Option.Option<Redacted.Redacted>> = {
   schema: Reference,
   description: "The proxy Sessions leave through, written as the environment variable that holds its URL, such as "
     + "${MY_PROXY}, since the file holds no secret; the variable must be set, and be none xrio reads for another "
-    + "setting or a default path, none the browser is given, such as an LC_* or XDG_* one, and no XRIO_* or OTEL_* "
-    + "one; XRIO_PROXY itself wins over it",
+    + "setting or a default path, none the browser is given, such as an LC_* or XDG_* one, no XRIO_* or OTEL_* one, "
+    + "and not NODE_OPTIONS, which an Engine a client starts is not given; XRIO_PROXY itself wins over it",
   read: readProxy
 }
 
@@ -1323,7 +1324,8 @@ const otlpHeaders: Unflagged<Option.Option<Redacted.Redacted<Telemetry.Collector
     + "variable that holds them, such as ${MY_HEADERS}, since the file holds no secret: name=value pairs separated "
     + "by commas, each value percent-encoded, as OTEL_EXPORTER_OTLP_HEADERS writes them; the variable must be set, "
     + "and be none xrio reads for another setting or a default path, none the browser is given, such as an LC_* or "
-    + "XDG_* one, and no XRIO_* or OTEL_* one; XRIO_OTLP_HEADERS itself wins over it",
+    + "XDG_* one, no XRIO_* or OTEL_* one, and not NODE_OPTIONS, which an Engine a client starts is not given; "
+    + "XRIO_OTLP_HEADERS itself wins over it",
   read: readOtlpHeaders
 }
 
@@ -1608,6 +1610,24 @@ export const engineVariables = (
 }
 
 /**
+ * The settings, by their key in `xrio.yaml`, whose value is a list the Engine
+ * reads without regard to its order, and which `comparable` takes sorted, by
+ * code unit as the cache's key sorts them (`Engine.cachePartition`): `allow`,
+ * which the Guard reads as the destinations it lets through, whatever their
+ * order. An entry given twice is two entries, as in the cache's key. No
+ * other setting's value is a list: `playbooks.pinnedModes` and `otlpHeaders`
+ * are maps, whose keys the digest sorts (`SettingsDigest.sortedJson`), and
+ * the rest are single values. A list whose order the Engine reads would stay
+ * in its order; `SettingsComparable.test.ts` names every list setting, so
+ * that a new one is placed here or not on purpose.
+ */
+export const unordered: ReadonlySet<string> = new Set(["allow"])
+
+/** Whether `value` is a list of text, as every list setting's value is. */
+const isTextList = (value: unknown): value is ReadonlyArray<string> =>
+  Array.isArray(value) && value.every((entry) => typeof entry === "string")
+
+/**
  * Every setting `reads` holds but the state directory, by its key in
  * `xrio.yaml`, as `GET /v1/engine` gives the running Engine's. The browser is
  * the executable an Engine run with `engine` launches (`browserFileOf`),
@@ -1615,13 +1635,14 @@ export const engineVariables = (
  * and `null` with no `engine`. Each value is a number, a boolean, `null` when
  * unset, or, for a value that is or holds text, as a path, a URL, a list or a
  * secret, its digest keyed with `key`, the key file's
- * (`SettingsDigest.settingValue`). The Engine answers with its own; a client
- * computes its own the same way, with the key it holds, and compares the two
- * key by key, so that it tells whether the Engine runs with its settings
- * while the answer names no path, URL or secret. Not the client's settings
- * sent for the Engine to compare: until a client has proven that what
- * answers at the record's URL is the Engine, which holds the key, a
- * credential among them, as the proxy's, would go to whatever answers there.
+ * (`SettingsDigest.settingValue`). A list the Engine reads without regard
+ * to its order is taken sorted (`unordered`), so that two orders of it are
+ * one value. The Engine answers with its own; a client computes its own the
+ * same way, with the key it holds, and compares the two key by key, so that
+ * it tells whether the Engine runs with its settings while the answer names
+ * no path, URL or secret. Not the client's settings sent for the Engine to
+ * compare: a client has no need to send them, credentials among them, as the
+ * proxy's, even to an Engine that has proven it holds the key.
  */
 export const comparable = (
   reads: Reads,
@@ -1632,7 +1653,8 @@ export const comparable = (
   const values: Record<string, SettingValue> = {}
   for (const read of engineReads(reads)) {
     const name = keyText(read.names.key)
-    values[name] = settingValue(key, name, read === reads.browser ? browser : read.value)
+    const value = read === reads.browser ? browser : read.value
+    values[name] = settingValue(key, name, unordered.has(name) && isTextList(value) ? value.toSorted() : value)
   }
   return { form: engineSettingsForm, values }
 }

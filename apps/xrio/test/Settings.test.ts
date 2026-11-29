@@ -354,6 +354,14 @@ describe("the JSON Schema of xrio.yaml", () => {
     )
   })
 
+  it("says of proxy and otlpHeaders that their reference may not name NODE_OPTIONS, which the read refuses", () => {
+    const properties = (schema as { readonly properties: Record<string, { readonly description?: string }> })
+      .properties
+    for (const key of ["proxy", "otlpHeaders"]) {
+      assert.include(properties[key]?.description, "not NODE_OPTIONS, which an Engine a client starts is not given")
+    }
+  })
+
   it("takes the files xrio reads, and refuses an unknown key and a secret written in the file", () => {
     const validate = new Ajv2020({ strict: true }).compile(schema)
     const valid = parse(`

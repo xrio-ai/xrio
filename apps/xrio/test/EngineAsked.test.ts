@@ -39,7 +39,7 @@ describe("EngineAsked.describe", () => {
         200,
         JSON.stringify({ data: description, meta: { requestId: "r1" } })
       )
-      const said = yield* EngineAsked.describe({ url, pid: 1, key })
+      const said = yield* EngineAsked.describe({ url, pid: 1, key, instance: "" })
       assert.deepStrictEqual(said, Option.some(description))
       assert.deepStrictEqual(received.map((request) => `${request.method} ${request.url}`), ["GET /v1/engine"])
       assert.strictEqual(received[0]?.headers.authorization, "Bearer sample-key")
@@ -49,7 +49,7 @@ describe("EngineAsked.describe", () => {
     Effect.gen(function*() {
       const later = { ...description, releaseCheck: { state: "later", warning: "A later warning" } }
       const { url } = yield* answering(200, JSON.stringify({ data: later, meta: { requestId: "r1" } }))
-      assert.deepStrictEqual(yield* EngineAsked.describe({ url, pid: 1, key }), Option.some(later))
+      assert.deepStrictEqual(yield* EngineAsked.describe({ url, pid: 1, key, instance: "" }), Option.some(later))
     }).pipe(Effect.scoped))
 
   it.live("gives nothing for another status, a body past its bound, a body that is no description, or a known state with fields the contract refuses", () =>
@@ -69,7 +69,11 @@ describe("EngineAsked.describe", () => {
         ] as const
       ) {
         const { url } = yield* answering(status, body)
-        assert.deepStrictEqual(yield* EngineAsked.describe({ url, pid: 1, key }), Option.none(), `${status}`)
+        assert.deepStrictEqual(
+          yield* EngineAsked.describe({ url, pid: 1, key, instance: "" }),
+          Option.none(),
+          `${status}`
+        )
       }
     }).pipe(Effect.scoped))
 
@@ -78,7 +82,7 @@ describe("EngineAsked.describe", () => {
       const { received, url } = yield* answering(200, "{}")
       // A path, which `xrio serve` never writes, and a host that is no loopback address.
       for (const at of [`${url}/v1`, "http://example.test:43517"]) {
-        assert.deepStrictEqual(yield* EngineAsked.describe({ url: at, pid: 1, key }), Option.none(), at)
+        assert.deepStrictEqual(yield* EngineAsked.describe({ url: at, pid: 1, key, instance: "" }), Option.none(), at)
       }
       assert.deepStrictEqual(received, [])
     }).pipe(Effect.scoped))

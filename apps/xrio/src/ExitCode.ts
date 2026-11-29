@@ -46,14 +46,18 @@ export const notUpdated = 1
 
 /**
  * The Engine could not be had: in `xrio`'s own process, it could not start,
- * for its settings, its state directory, the browser, the location database
- * or the Proxy Source; a running Engine could not be reached, or did not
- * answer. For `xrio status` and `xrio stop`, the Engine that holds the state
- * directory was not found running, or whether one holds it could not be told,
- * within the wait; or the signal that asks the Engine to stop cannot reach
- * its process; or the Engine was not found ended within the wait; or its
- * files cannot be read; or it is in server mode on one address off loopback,
- * at no loopback URL, which neither command asks for its health nor to stop.
+ * for its settings, its state directory, the browser, the location database or
+ * the Proxy Source; a running Engine could not be reached, or did not answer.
+ * For `xrio status` and `xrio stop`, the Engine that holds the state directory
+ * was not found running, or whether one holds it could not be told, within the
+ * wait; or, for `xrio stop`, the record's URL refused the request to stop,
+ * whether the process runs or not, or gave no challenge for it, or the stop
+ * could not be confirmed, no answer or not the Engine's coming from it, while
+ * the process is not found ended, as one that still runs or one whose `/proc`
+ * entry could not be read; or the Engine was not found ended within the wait;
+ * or its files cannot be read; or it is in server mode on one address off
+ * loopback, at no loopback URL, which neither command asks for its proof nor
+ * to stop.
  */
 export const engineUnavailable = 3
 
@@ -62,8 +66,9 @@ export const engineRunning = 13
 
 /**
  * `xrio status` or `xrio stop` found no `xrio serve` holding the state
- * directory's lock, or `xrio stop` found the Engine's process gone at its
- * signal; an `xrio fetch` may still run an Engine of its own there.
+ * directory's lock, or `xrio stop` found that the Engine's process ended
+ * once no challenge for the stop came from its URL or the stop could not be
+ * confirmed; an `xrio fetch` may still run an Engine of its own there.
  */
 export const engineNotRunning = 14
 

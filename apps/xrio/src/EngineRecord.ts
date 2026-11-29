@@ -90,7 +90,35 @@ export const EngineRecord = Schema.Struct({
    * `ProcessState.currentBoot` gives it, since `started` counts from the boot and
    * a record outlives one: none elsewhere.
    */
-  boot: Schema.optional(Schema.String)
+  boot: Schema.optional(Schema.String),
+  /**
+   * The process-id namespace its process runs in, on Linux, as
+   * `ProcessState.currentPidNamespace` gives it, so that a client in another,
+   * whose process ids name other processes, takes nothing it reads of its id
+   * for the Engine's: none elsewhere. A record with none, as one written before
+   * records named it, names no process a client on Linux can watch.
+   */
+  pidNamespace: Schema.optional(Schema.String),
+  /**
+   * The time namespace its process runs in, on Linux 5.6 and later, as
+   * `ProcessState.currentTimeNamespace` gives it, since the kernel gives a
+   * process's start with its reader's boottime offset: a client in another
+   * compares no start with `started`. `none` (`ProcessState.noTimeNamespaces`)
+   * on a kernel with no time namespaces, which a process with no `/proc` of
+   * its own also gives, harmlessly, since it then names no process-id
+   * namespace either; absent elsewhere, or where the link could not be read,
+   * which no client takes for a match.
+   */
+  timeNamespace: Schema.optional(Schema.String),
+  /**
+   * The id of this instance of the Engine, 32 random bytes `xrio serve` makes
+   * once as it starts (`EngineProof.newInstance`), which its proof and a
+   * request to stop it cover: so that a client takes no other instance for
+   * the one the record names, one that took its port and process id among
+   * them, on every system, and none written by an Engine before it. A record
+   * with none is taken as giving the empty one, which no Engine proves.
+   */
+  instance: Schema.optional(Schema.String)
 })
 export type EngineRecord = typeof EngineRecord.Type
 

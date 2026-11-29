@@ -4,13 +4,17 @@
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer"
 import * as NodeHttpServerRequest from "@effect/platform-node/NodeHttpServerRequest"
 import {
+  bearerScheme,
   EngineKey,
   engineKeyForm,
+  engineLocalScheme,
   type EngineSettings,
   ErrorBody,
   errorInfo,
   Internal,
   InvalidRequest,
+  isKeylessPath,
+  type KeylessPath,
   NotFound,
   RestApi,
   toErrorBody,
@@ -281,35 +285,28 @@ const accessHeaders = (
 
 /**
  * The refusal of a request whose access check gives `result`, its
- * `Authorization` header being `authorization`: the error, and whether its
- * answer challenges for a key with `WWW-Authenticate: Bearer`, as a `401` must.
- * A request refused for a `Host` that fails the Engine's `Host` check
- * (`oneHost`), or for its `Origin` or its `Host` while the key is off, is
- * `invalid_request`, which no key would change.
+ * `Authorization` header being `authorization`: `unauthorized` without a key
+ * it takes, whose answer carries the challenge a `401` must, from
+ * `withChallenge`, or from `answerConnect`'s own write. A request refused
+ * for a `Host` that fails the Engine's `Host` check (`oneHost`), or for its
+ * `Origin` or its `Host` while the key is off, is `invalid_request`, which no
+ * key would change.
  */
 const refusalOf = (
   result: Exclude<AccessResult, "allowed">,
   authorization: string | undefined,
   access: Access
-): { readonly error: XrioError; readonly challenge: boolean } => {
+): XrioError => {
   if (result === "unauthorized") {
-    return {
-      error: new Unauthorized({
-        message: unauthorizedMessage(authorization, access.serverKey !== undefined)
-      }),
-      challenge: true
-    }
+    return new Unauthorized({ message: unauthorizedMessage(authorization, access.serverKey !== undefined) })
   }
-  return {
-    error: new InvalidRequest({
-      message: result === "badHost"
-        ? "The request is missing the Host header HTTP/1.1 requires, gives more than one, or gives one that is not a host the Engine takes, such as a name, an IPv4 address, or an IPv6 address in brackets with no zone, each with or without a port"
-        : result === "withOrigin"
-        ? "The Engine's key is off, so it refuses a request with an Origin header, which a browser adds to every request a page makes but a GET or a HEAD"
-        : "The Engine's key is off, so it serves a request only to this machine's loopback: its Host must name an address of 127.0.0.0/8, [::1] or localhost"
-    }),
-    challenge: false
-  }
+  return new InvalidRequest({
+    message: result === "badHost"
+      ? "The request is missing the Host header HTTP/1.1 requires, gives more than one, or gives one that is not a host the Engine takes, such as a name, an IPv4 address, or an IPv6 address in brackets with no zone, each with or without a port"
+      : result === "withOrigin"
+      ? "The Engine's key is off, so it refuses a request with an Origin header, which a browser adds to every request a page makes but a GET or a HEAD"
+      : "The Engine's key is off, so it serves a request only to this machine's loopback: its Host must name an address of 127.0.0.0/8, [::1] or localhost"
+  })
 }
 
 const errorResponse = HttpServerResponse.schemaJson(ErrorBody)
@@ -321,15 +318,9 @@ const errorResponse = HttpServerResponse.schemaJson(ErrorBody)
  * of its type. An error the contract builds always encodes, so a failure to
  * is a defect.
  */
-export const answerWith = (
-  error: XrioError,
-  options: { readonly headers?: Readonly<Record<string, string>>; readonly requestId?: string } = {}
-) =>
+export const answerWith = (error: XrioError, options: { readonly requestId?: string } = {}) =>
   Effect.suspend(() =>
-    errorResponse(toErrorBody(error, options.requestId ?? randomUUID()), {
-      status: errorInfo[error._tag].status,
-      headers: options.headers ?? {}
-    })
+    errorResponse(toErrorBody(error, options.requestId ?? randomUUID()), { status: errorInfo[error._tag].status })
   ).pipe(Effect.orDie)
 
 /** A key, hashed, so that comparing two takes the same time whatever their lengths. */
@@ -652,19 +643,58 @@ export interface TargetRefusals {
 /** The REST API's refusals: a `;` path is answered as any path it does not serve (`notServed`). */
 const restRefusals: TargetRefusals = { example: "/v1/health", notServed }
 
+/** What a listener's routes take without a key, and how they are refused (`requireAccess`), none unless given. */
+export interface KeylessRoutes {
+  /** Whether a request the access check refuses for want of a key alone is let in all the same. */
+  readonly takes?: (request: HttpServerRequest.HttpServerRequest) => boolean
+  /**
+   * The message of the one refusal a route gives a request it does not take,
+   * whatever key the request carries, which the access check gives such a
+   * request before the target's checks, once the access check finds it
+   * unauthorized or lets it in, so that no key changes the answer; none for
+   * any other request.
+   */
+  readonly refusal?: (request: HttpServerRequest.HttpServerRequest) => string | undefined
+  /** The scheme each `401` names in `WWW-Authenticate` (`withChallenge`), `Bearer` unless given. */
+  readonly scheme?: (request: HttpServerRequest.HttpServerRequest) => string
+}
+
 /**
  * Runs `app`, a listener's routes, only for a request the access check of
- * `access` lets in (`accessCheck`), whose target is a path that decodes,
- * refused as `refusals` says, and refuses any other (`refusalOf`): as
- * `authenticate`, and for a listener of its own that checks more first, as
- * the raw CDP endpoint's does, which gives the key file's key alone.
+ * `access` lets in (`accessCheck`), or one it refuses for want of a key alone
+ * that `keyless` takes, whose target is a path that decodes, refused as
+ * `refusals` says, and refuses any other (`refusalOf`). A request `keyless`
+ * gives a refusal of the route's own is refused with it once the access check
+ * finds it unauthorized or lets it in, whatever key it carries, before its
+ * target is checked. So it is for `authenticate`, whose `keyless` takes the
+ * Engine's proof, a challenge for its stop and its stop on loopback
+ * (`isKeylessRequest`) and refuses them off it as their routes do
+ * (`keylessRefusalOf`); and for a listener of its own that checks more first,
+ * as the raw CDP endpoint's does, which gives the key file's key alone and
+ * takes no request without it. Each `401` it gives names the scheme `keyless`
+ * gives for its request, `Bearer` unless given (`withChallenge`).
  */
-export const requireAccess = (access: Access, refusals: TargetRefusals = restRefusals) => {
+export const requireAccess = (
+  access: Access,
+  refusals: TargetRefusals = restRefusals,
+  keyless: KeylessRoutes = {}
+) => {
   const check = accessCheck(access)
   return <E, R>(app: Effect.Effect<HttpServerResponse.HttpServerResponse, E, R>) =>
     Effect.gen(function*() {
       const request = yield* HttpServerRequest.HttpServerRequest
-      const result = check(accessHeaders(request.headers, request.source))
+      const checked = check(accessHeaders(request.headers, request.source))
+      // A request `keyless` takes needs no key, but passes every other check.
+      const result = checked === "unauthorized" && keyless.takes?.(request) === true ? "allowed" : checked
+      // A route that refuses alike every request it does not take refuses it here, before the target's checks,
+      // whatever key it carries, once the access check finds it unauthorized or lets it in.
+      const routeRefusal = result === "unauthorized" || result === "allowed" ? keyless.refusal?.(request) : undefined
+      if (routeRefusal !== undefined) {
+        return withChallenge(
+          keyless.scheme?.(request) ?? bearerScheme,
+          yield* answerWith(new Unauthorized({ message: routeRefusal }))
+        )
+      }
       if (result === "allowed") {
         // The Engine takes a path alone: `inOriginForm` says why.
         if (!inOriginForm(request.source)) {
@@ -685,34 +715,79 @@ export const requireAccess = (access: Access, refusals: TargetRefusals = restRef
         if (path.includes(";")) return yield* refusals.notServed(request.method)
         return yield* app
       }
-      const { challenge, error } = refusalOf(result, request.headers["authorization"], access)
-      return yield* answerWith(error, challenge ? { headers: { "www-authenticate": "Bearer" } } : {})
+      return withChallenge(
+        keyless.scheme?.(request) ?? bearerScheme,
+        yield* answerWith(refusalOf(result, request.headers["authorization"], access))
+      )
     })
 }
 
 /**
  * Refuses every request `access` does not admit (`accessCheck`), before its
- * route is looked up: first, in both modes, one whose `Host` fails the Engine's
- * `Host` check (`oneHost`); then, with the key on, one without a key it takes,
- * so that a client without one learns nothing, not even which paths exist; with
- * the key off, one with an `Origin` or a `Host` that names no loopback address
- * (`refusalOf`). A key is compared in constant time, and never written
- * anywhere: not in a response, a log line or a span. A request it lets in whose
- * target the router would misread, or answer with no body, is refused here, and
- * one the router finds no route for is answered `not_found`
- * (`answerRouteNotFound`).
+ * route is looked up: first, in both modes, one whose `Host` fails the
+ * Engine's `Host` check (`oneHost`); then, with the key on, one without a key
+ * it takes, but for the Engine's proof, a challenge for its stop and its stop
+ * on loopback (`isKeylessRequest`), so that a client without one learns
+ * nothing else, not even which paths exist, but for those three, which it
+ * refuses from off loopback as their routes do, whatever key a request
+ * carries, naming the Engine's own scheme (`keylessRefusalOf`,
+ * `restSchemeOf`); with the key off, one with an `Origin` or a `Host` that
+ * names no loopback address (`refusalOf`). A key is compared in constant time,
+ * and never written anywhere: not in a response, a log line or a span. A
+ * request it lets in whose target the router would misread, or answer with no
+ * body, is refused here, and one the router finds no route for is answered
+ * `not_found` (`answerRouteNotFound`).
  */
 const authenticate = (access: Access) =>
   HttpRouter.middleware(
     (app) =>
-      requireAccess(access)(
+      requireAccess(access, restRefusals, { takes: isKeylessRequest, refusal: keylessRefusalOf, scheme: restSchemeOf })(
         Effect.flatMap(
           HttpServerRequest.HttpServerRequest,
-          (request) => answerDefects(answerRouteNotFound(app, request))
+          (request) =>
+            Effect.map(
+              answerDefects(answerRouteNotFound(app, request)),
+              (response) => withChallenge(restSchemeOf(request), response)
+            )
         )
       ),
     { global: true }
   )
+
+/**
+ * `response`, and a `401` with HTTP's authentication challenge (RFC 9110,
+ * section 15.5.2), `WWW-Authenticate` naming `scheme`, which every `401` the
+ * Engine gives carries: the access check's own refusals (`requireAccess`),
+ * and the routes'. `answerConnect` writes its answer raw, and `Bearer` with
+ * it. This challenge is HTTP's, not the challenge the Engine gives for a stop.
+ */
+const withChallenge = (
+  scheme: string,
+  response: HttpServerResponse.HttpServerResponse
+): HttpServerResponse.HttpServerResponse =>
+  response.status === 401 && response.headers["www-authenticate"] === undefined
+    ? HttpServerResponse.setHeader(response, "www-authenticate", scheme)
+    : response
+
+/**
+ * The scheme a REST route's `401` names: the Engine's own
+ * (`engineLocalScheme`) for the proof, the challenge for a stop and the stop,
+ * which take no bearer token, from any address, so that a client off
+ * loopback is told the same as one on it; `Bearer` for every other.
+ */
+const restSchemeOf = (request: HttpServerRequest.HttpServerRequest): string =>
+  isKeylessRoute(request) ? engineLocalScheme : bearerScheme
+
+/**
+ * The route's own refusal of a request from off loopback to the proof, the
+ * challenge for a stop or the stop (`keylessPathOf`), none of which is served
+ * there, whatever key it carries (`RestHandlers.keylessRefusals`); none for
+ * any other request.
+ */
+const keylessRefusalOf = (request: HttpServerRequest.HttpServerRequest): string | undefined => {
+  const path = keylessPathOf(request)
+  return path === undefined || fromLoopback(request) ? undefined : RestHandlers.keylessRefusals[path]
+}
 
 /**
  * Effect's own server span turned off for every request the Engine serves,
@@ -787,10 +862,18 @@ export const serveOptions = { disableLogger: true, routerConfig } as const
  * Batches' results, parts' answers and followers' events, sent as `sending`
  * says (`RestHandlers.Sending`), its default unless given, and the settings
  * it runs with, `options.settings`, in `GET /v1/engine`'s answer to a
- * request `showsSettings` admits.
+ * request `fromThisMachine` admits; its proof that it holds the key file's
+ * key, to any request on loopback (`isKeylessRequest`); and its stop,
+ * `options.stop`, to a request on loopback made with that key for its
+ * process (`RestHandlers.Proving`).
  */
 export const routes = (
-  options: Access & { readonly sending?: RestHandlers.Sending; readonly settings?: EngineSettings }
+  options: Access & {
+    readonly sending?: RestHandlers.Sending
+    readonly settings?: EngineSettings
+    readonly stop?: Effect.Effect<void>
+    readonly instance?: string | undefined
+  }
 ): Layer.Layer<never, never, HttpRouter.HttpRouter | EngineServices> =>
   Layer.mergeAll(
     // Every route records itself for its span and log line (`recordRoute`), a route added here among them.
@@ -800,7 +883,15 @@ export const routes = (
         Layer.provide([
           RestHandlers.layer({
             sending: options.sending,
-            describing: { settings: options.settings, showsSettings: showsSettings(options) }
+            describing: { settings: options.settings, showsSettings: fromThisMachine(options) },
+            proving: {
+              key: options.key,
+              // A test's listener with no record proves the empty instance, as a record with none is read.
+              instance: options.instance ?? "",
+              onLoopback: fromLoopback,
+              // An Engine run with no stop of its own, as a test's, takes the request and goes on.
+              stop: options.stop ?? Effect.void
+            }
           }),
           NodeHttpServer.layerHttpServices
         ]),
@@ -849,7 +940,7 @@ export const answerConnect = (
       const result = check(accessHeaders(request.headers, request))
       return result === "allowed"
         ? new NotFound({ message: "The Engine serves no CONNECT: it is no proxy" })
-        : refusalOf(result, request.headers["authorization"], access).error
+        : refusalOf(result, request.headers["authorization"], access)
     }
     const run = Effect.runForkWith(services)
     const answer = Effect.fn("Server.connect")(function*(request: IncomingMessage, socket: Duplex) {
@@ -861,7 +952,7 @@ export const answerConnect = (
         socket.end(
           `HTTP/1.1 ${status} ${STATUS_CODES[status] ?? ""}\r\n`
             + "content-type: application/json\r\n"
-            + (error._tag === "Unauthorized" ? "www-authenticate: Bearer\r\n" : "")
+            + (error._tag === "Unauthorized" ? `www-authenticate: ${bearerScheme}\r\n` : "")
             + `content-length: ${Buffer.byteLength(body)}\r\n`
             + "connection: close\r\n\r\n"
             + body,
@@ -898,23 +989,43 @@ export const nodeServer = (
   return node.on("checkExpectation", (request, response) => node.emit("request", request, response))
 }
 
+/** Whether `request` came over a connection from a loopback address (`isLoopback`): never one not of Node's. */
+const fromLoopback = (request: HttpServerRequest.HttpServerRequest): boolean => {
+  const incoming: unknown = NodeHttpServerRequest.toIncomingMessage(request)
+  const remote = incoming instanceof IncomingMessage ? incoming.socket.remoteAddress : undefined
+  // Every request this listener serves is one of Node's; any other is taken for one from off loopback.
+  return remote !== undefined && isLoopback(remote)
+}
+
 /**
  * Whether a request is given the settings the Engine runs with: one that
  * carries the key file's key, checked as every key is (`keyCheck`), over a
- * connection from a loopback address (`isLoopback`), whatever `--host` is.
+ * connection from a loopback address (`fromLoopback`), whatever `--host` is.
  * Not one with a server's key, which a client on another machine is given:
  * though every value among them that holds text is a digest that only a
  * holder of the key file's key can make, such a client has no use for them,
  * and its key no part in their making. Nor one with no key, with the key
  * off: any process of the machine can then ask, another user's included.
  */
-const showsSettings = (access: Access) => {
+const fromThisMachine = (access: Access) => {
   const fromKeyFile = keyCheck(access.key)
-  return (request: HttpServerRequest.HttpServerRequest): boolean => {
-    const incoming: unknown = NodeHttpServerRequest.toIncomingMessage(request)
-    const remote = incoming instanceof IncomingMessage ? incoming.socket.remoteAddress : undefined
-    // Every request this listener serves is one of Node's; any other is shown nothing.
-    return remote !== undefined && isLoopback(remote) && fromKeyFile(request.headers["authorization"])
+  return (request: HttpServerRequest.HttpServerRequest): boolean =>
+    fromLoopback(request) && fromKeyFile(request.headers["authorization"])
+}
+
+/**
+ * `path` as the router matches it: each segment with its percent-escapes
+ * decoded on its own, so that `%70` is `p`; or none for one that does not
+ * decode, or whose segment holds an escaped `/`, `%2F`, which the router
+ * takes for part of that segment, so that it never joins two segments into a
+ * path it serves, as `/v1%2Fengine/proof` would join into the proof's.
+ */
+const decodedPath = (path: string): string | undefined => {
+  try {
+    const segments = path.split("/").map((segment) => decodeURIComponent(segment))
+    return segments.some((segment) => segment.includes("/")) ? undefined : segments.join("/")
+  } catch {
+    return undefined
   }
 }
 
@@ -937,6 +1048,42 @@ export const restNodeServer = (onConnect: (request: IncomingMessage, socket: Dup
   return node
 }
 
+/**
+ * Whether `request` asks for the Engine's proof that it holds the key file's
+ * key (`POST /v1/engine/proof`), a challenge for its stop
+ * (`POST /v1/engine/challenge`) or its stop (`POST /v1/engine/stop`), its path
+ * read as the router reads it, its percent-escapes decoded, over a connection
+ * from a loopback address: the three requests served without a key. A client
+ * of this machine sends them to an Engine it found by its record, where a key
+ * sent with them would go to whatever answers there. Each carries digests
+ * keyed with the key file's key in its place, which tell nothing of the key:
+ * the proof, one the Engine makes of the client's challenge, and the stop, one
+ * the client makes of a challenge the Engine gave, for the Engine's process
+ * and instance, which the Engine checks (`RestHandlers.Proving`); the
+ * challenge, the time it was given with random bytes and a MAC under a secret
+ * of the Engine's, tells nothing of the key either. From off loopback none of
+ * the three is served, whatever key the request carries
+ * (`RestHandlers.Proving.onLoopback`): a client of another machine has no
+ * record of the Engine to check, and an Engine in server mode is stopped on
+ * its own machine.
+ */
+const isKeylessRequest = (request: HttpServerRequest.HttpServerRequest): boolean =>
+  fromLoopback(request) && isKeylessRoute(request)
+
+/**
+ * Which of the three paths served without a key (`keylessPathList`) `request`
+ * is a `POST` to, its path read as the router reads it, from any address; none
+ * for any other request.
+ */
+const keylessPathOf = (request: HttpServerRequest.HttpServerRequest): KeylessPath | undefined => {
+  if (request.method !== "POST") return undefined
+  const path = decodedPath(pathOf(request.url))
+  return path !== undefined && isKeylessPath(path) ? path : undefined
+}
+
+/** Whether `request` is a `POST` to one of the three paths served without a key (`keylessPathOf`). */
+const isKeylessRoute = (request: HttpServerRequest.HttpServerRequest): boolean => keylessPathOf(request) !== undefined
+
 /** Where the Engine listens, and whom it serves (`Access`). */
 export type ServerOptions = Access & {
   /**
@@ -950,6 +1097,19 @@ export type ServerOptions = Access & {
   readonly sending?: RestHandlers.Sending
   /** The settings the Engine runs with (`Settings.comparable`), for `GET /v1/engine`; none unless given. */
   readonly settings?: EngineSettings
+  /**
+   * Stops the Engine, as SIGTERM does, once the answer to a stop it was asked
+   * for by request (`POST /v1/engine/stop`) has been written, or its
+   * connection closed before it was; with none, the request is answered and
+   * the Engine goes on.
+   */
+  readonly stop?: Effect.Effect<void>
+  /**
+   * The id of this instance of the Engine, as its record gives it
+   * (`EngineRecord.instance`), which its proof and a request to stop it
+   * cover; the empty one unless given.
+   */
+  readonly instance?: string | undefined
 }
 
 /**

@@ -8,14 +8,21 @@ import {
   BrowserProduct,
   BuildVersion,
   decodeBatchRequest,
+  decodeEngineProofRequest,
+  decodeEngineStopRequest,
   decodeFetchBody,
   type EngineBrowser,
+  engineChallengePath,
+  engineProofPath,
   type EngineSettings,
+  engineStopPath,
   type FetchResponse,
   FetchUrlsRequest,
   type FetchUrlsResponse,
   Internal,
   InvalidRequest,
+  type KeylessPath,
+  maxEngineRequestBytes,
   maxRequestBodyBytes,
   type Playbook as ContractPlaybook,
   RestApi,
@@ -23,15 +30,19 @@ import {
   toErrorBody,
   toServerErrorEvent,
   toServerEvent,
+  Unauthorized,
   type XrioError
 } from "@xrio/contract"
 import { Batcher, Fetcher, JobQueue, Playbook, ReleaseCheck, SessionPool, Site } from "@xrio/engine"
-import { ByteSize, Cause, Deferred, Effect, Layer, Option, Schema, Semaphore, Stream } from "effect"
+import { ByteSize, Cause, Deferred, Effect, Layer, Option, Redacted, Schema, Semaphore, Stream } from "effect"
 import { HttpIncomingMessage, type HttpServerRequest, HttpServerResponse } from "effect/http"
 import { HttpApiBuilder, OpenApi } from "effect/http-api"
 import { IncomingMessage, ServerResponse } from "node:http"
+import { asksStop, proofDigest } from "./EngineProof.ts"
 import { ReadTurn } from "./ReadTurn.ts"
 import { withRequestId } from "./RequestIds.ts"
+import * as SteadyClock from "./SteadyClock.ts"
+import * as StopChallenges from "./StopChallenges.ts"
 
 /** An event as its stream writes it: its data as JSON. */
 const encodeServerEvent = Schema.encodeEffect(BatchServerEvent)
@@ -90,22 +101,26 @@ const keepAliveComment = Buffer.from(": keepalive\n\n", "utf8")
 const namesJson = (contentType: string) => /^application\/json\s*(;|$)/i.test(contentType.trim())
 
 /**
- * A request's body read as JSON, within `maxRequestBodyBytes`: one of a type
- * other than JSON, one longer than the bound, and one that does not read or
- * parse, are each refused with `invalid_request`. Its type is left unchecked
- * when it names none, as a client that sends JSON without saying so does.
+ * A request's body read as JSON, within `maxBytes`, `maxRequestBodyBytes`
+ * unless given: one of a type other than JSON, one longer than the bound, and
+ * one that does not read or parse, are each refused with `invalid_request`.
+ * Its type is left unchecked when it names none, as a client that sends JSON
+ * without saying so does.
  */
-const jsonBodyOf = Effect.fn("RestApi.body")(function*(request: HttpServerRequest.HttpServerRequest) {
+const jsonBodyOf = Effect.fn("RestApi.body")(function*(
+  request: HttpServerRequest.HttpServerRequest,
+  maxBytes: number = maxRequestBodyBytes
+) {
   const contentType = request.headers["content-type"]
   if (contentType !== undefined && !namesJson(contentType)) {
     return yield* new InvalidRequest({ message: "The Engine takes a request's body as JSON alone" })
   }
   const text = yield* request.text.pipe(
-    Effect.provideService(HttpIncomingMessage.MaxBodySize, ByteSize.bytes(maxRequestBodyBytes)),
+    Effect.provideService(HttpIncomingMessage.MaxBodySize, ByteSize.bytes(maxBytes)),
     Effect.mapError((error) =>
       new InvalidRequest({
         message: error.reason._tag === "RequestParseError" && error.reason.reason === "BodyTooLarge"
-          ? `The request's body is longer than the ${maxRequestBodyBytes.toLocaleString("en-US")} bytes `
+          ? `The request's body is longer than the ${maxBytes.toLocaleString("en-US")} bytes `
             + "the Engine reads of one"
           : "The request's body could not be read"
       })
@@ -147,11 +162,68 @@ export interface Describing {
 const describingNothing: Describing = { showsSettings: () => false }
 
 /**
+ * What the Engine answers of itself beside its description: its proof that it
+ * holds the key file's key, `key`, made over its own process id and instance
+ * (`EngineProof`), and its stop by request (`POST /v1/engine/stop`), taken for
+ * a request made with `key` for its own process and instance
+ * (`EngineProof.asksStop`) and carried out by `stop` once the answer is
+ * written, or its connection closed before it was, each over a connection
+ * `onLoopback` admits alone, as is a challenge for the stop
+ * (`POST /v1/engine/challenge`). With none, as a test's handlers give, the
+ * three are refused.
+ */
+export interface Proving {
+  /** The key file's key, which the proof is made with. */
+  readonly key: Redacted.Redacted
+  /**
+   * The id of this instance of the Engine, as its record gives it
+   * (`EngineRecord.instance`), which its proof and a request to stop it
+   * cover: made once as `xrio serve` starts, so that no read of the system's
+   * later turns a stop away.
+   */
+  readonly instance: string
+  /**
+   * Whether `request` came over a connection from a loopback address, to
+   * which alone the proof, a challenge for the stop and the stop are given.
+   */
+  readonly onLoopback: (request: HttpServerRequest.HttpServerRequest) => boolean
+  /** Stops the Engine, as SIGTERM does: run once the stop's answer has been written, or its connection closed. */
+  readonly stop: Effect.Effect<void>
+}
+
+/** Why a proof asked from off loopback is refused (`Proving.onLoopback`), as a `401`. */
+const proofRefused = "The Engine gives its proof to a connection from this machine alone"
+
+/**
+ * Why a stop is refused, as a `401`, the same whatever was wrong: a digest not
+ * made with the key file's key for this Engine's process and instance; a
+ * challenge the Engine did not give, gave too long ago or has taken; or a
+ * request from off loopback.
+ */
+const stopRefused = "The Engine is stopped by a request made with the key file's key for this Engine's process and "
+  + "instance, and a challenge it gave, over a connection from this machine"
+
+/**
+ * The one refusal, as a `401`, of a request to each of the three routes served
+ * without a key that is not served: the proof's, and the stop's for a
+ * challenge and the stop. The handlers give it, and so does the access check,
+ * to a request to one of them from off loopback, whatever key it carries, so
+ * that no credential changes the answer (`Server.requireAccess`). It is keyed
+ * by the contract's `KeylessPath`, so a path served without a key needs its
+ * refusal here.
+ */
+export const keylessRefusals: { readonly [Path in KeylessPath]: string } = {
+  [engineProofPath]: proofRefused,
+  [engineChallengePath]: stopRefused,
+  [engineStopPath]: stopRefused
+}
+
+/**
  * The health request's answer, what the Engine says of itself, and the
  * OpenAPI document, made from `RestApi` once, as the routes are built, each
  * in a span of its own.
  */
-const engineGroup = (describing: Describing) =>
+const engineGroup = (describing: Describing, proving: Proving | undefined) =>
   HttpApiBuilder.group(RestApi, "engine", (handlers) =>
     Effect.gen(function*() {
       const document = yield* Effect.sync((): Record<string, unknown> => ({ ...OpenApi.fromApi(RestApi) }))
@@ -159,6 +231,7 @@ const engineGroup = (describing: Describing) =>
       const pool = yield* SessionPool.SessionPool
       const releaseCheck = yield* ReleaseCheck.ReleaseCheckStatus
       const browser = describedBrowser(pool)
+      const challenges = new StopChallenges.StopChallenges()
       return handlers
         .handle("health", () =>
           withRequestId("RestApi.health", (requestId) =>
@@ -175,6 +248,67 @@ const engineGroup = (describing: Describing) =>
               },
               meta: { requestId }
             }))))
+        .handleRaw("prove", ({ request }) =>
+          withRequestId("RestApi.prove", (requestId) =>
+            Effect.gen(function*() {
+              if (proving === undefined) {
+                return yield* new Unauthorized({ message: "This Engine proves no key" })
+              }
+              if (!proving.onLoopback(request)) {
+                return yield* new Unauthorized({ message: keylessRefusals[engineProofPath] })
+              }
+              // Read by the Engine itself, within a bound of its own, since any process of the machine may send it
+              // without a key, and decoded strictly, a field it does not take refused.
+              const { challenge } = yield* decodeEngineProofRequest(yield* jsonBodyOf(request, maxEngineRequestBytes))
+              const digest = proofDigest(proving.key, challenge, process.pid, proving.instance)
+              return { data: { digest }, meta: { requestId } }
+            })))
+        .handle("challenge", ({ request }) =>
+          withRequestId("RestApi.challenge", (requestId) =>
+            Effect.gen(function*() {
+              if (proving === undefined || !proving.onLoopback(request)) {
+                return yield* new Unauthorized({ message: keylessRefusals[engineChallengePath] })
+              }
+              return { data: { challenge: challenges.give(yield* SteadyClock.now) }, meta: { requestId } }
+            })))
+        .handleRaw("stop", ({ request }) =>
+          withRequestId("RestApi.stop", (requestId) =>
+            Effect.gen(function*() {
+              if (proving === undefined || !proving.onLoopback(request)) {
+                return yield* new Unauthorized({ message: keylessRefusals[engineStopPath] })
+              }
+              // Read as the proof's request is, and taken only with a digest made with the key for this process as
+              // its record names it, its id and the id of this instance (`Proving.instance`), and then a challenge
+              // this instance gave and has not taken, which it takes in the same step, with no effect between the
+              // check and the take. A request whose digest does not hold takes nothing. Every refusal is the same.
+              const asked = yield* decodeEngineStopRequest(yield* jsonBodyOf(request, maxEngineRequestBytes))
+              const now = yield* SteadyClock.now
+              const taken = asksStop(proving.key, asked.challenge, process.pid, proving.instance, asked.digest)
+                && challenges.take(asked.challenge, now)
+              if (!taken) {
+                return yield* new Unauthorized({ message: keylessRefusals[engineStopPath] })
+              }
+              // The Engine stops once Node has written its answer (`finish`), or the connection closed before it had
+              // (`close`), whichever comes first; served otherwise, as in a test, once the request's scope closes.
+              const response = responseOf(request)
+              if (response === undefined) {
+                yield* Effect.addFinalizer(() =>
+                  proving.stop
+                )
+              } else {
+                let stopping = false
+                const stopOnce = () => {
+                  if (stopping) {
+                    return
+                  }
+                  stopping = true
+                  runSoon(proving.stop)
+                }
+                response.once("finish", stopOnce)
+                response.once("close", stopOnce)
+              }
+              return { data: { status: "stopping" as const }, meta: { requestId } }
+            })))
         .handle("openApi", () =>
           Effect.succeed(document).pipe(Effect.withSpan("RestApi.openApi")))
     }))
@@ -710,10 +844,14 @@ const playbookGroup = HttpApiBuilder.group(RestApi, "playbook", (handlers) =>
  * settings unless given.
  */
 export const layer = (
-  options: { readonly sending?: Sending | undefined; readonly describing?: Describing | undefined } = {}
+  options: {
+    readonly sending?: Sending | undefined
+    readonly describing?: Describing | undefined
+    readonly proving?: Proving | undefined
+  } = {}
 ) =>
   Layer.mergeAll(
-    engineGroup(options.describing ?? describingNothing),
+    engineGroup(options.describing ?? describingNothing, options.proving),
     fetchGroup,
     batchGroup(options.sending ?? defaultSending),
     playbookGroup

@@ -66,7 +66,7 @@ describe("the record of an Engine in server mode", () => {
         const found = yield* Finder.look(directory)
         assert.deepStrictEqual(found, { _tag: "NoLoopbackUrl", pid })
         const hint = "and the key file's key was sent nowhere: SIGTERM to its process stops it"
-        const named = `in server mode, process ${pid}, at no loopback URL, so it was not asked for its health`
+        const named = `in server mode, process ${pid}, at no loopback URL, so it was not asked for its proof`
         const env = { XRIO_STATE_DIRECTORY: directory }
         const status = yield* xrio(["status"], { env })
         assert.strictEqual(status.code, engineUnavailable, status.stderr)
@@ -157,19 +157,33 @@ describe("the record of an Engine in server mode", () => {
         // start: not this process's.
         // With this boot's id, so that the start alone tells it apart.
         const boot = yield* ProcessState.currentBoot()
+        // In this process's namespace, as `xrio serve` writes its own, so that the start alone is what differs.
+        const pidNamespace = yield* ProcessState.currentPidNamespace()
+        const timeNamespace = yield* ProcessState.currentTimeNamespace()
         yield* EngineRecord.publish(directory, {
           pid: process.pid,
           started: `${started}0`,
-          ...(boot === undefined ? {} : { boot })
+          ...(boot === undefined ? {} : { boot }),
+          ...(pidNamespace === undefined ? {} : { pidNamespace }),
+          ...(timeNamespace === undefined ? {} : { timeNamespace })
         })
         assert.deepStrictEqual(yield* Finder.look(directory), { _tag: "Starting" })
         // With this process's own start, the record is its own.
         yield* EngineRecord.publish(directory, {
           pid: process.pid,
           ...(started === undefined ? {} : { started }),
-          ...(boot === undefined ? {} : { boot })
+          ...(boot === undefined ? {} : { boot }),
+          ...(pidNamespace === undefined ? {} : { pidNamespace }),
+          ...(timeNamespace === undefined ? {} : { timeNamespace })
         })
         assert.deepStrictEqual(yield* Finder.look(directory), { _tag: "NoLoopbackUrl", pid: process.pid })
+        // And with no namespace, as a record written before records named it: no Engine it can name.
+        yield* EngineRecord.publish(directory, {
+          pid: process.pid,
+          ...(started === undefined ? {} : { started }),
+          ...(boot === undefined ? {} : { boot })
+        })
+        assert.deepStrictEqual(yield* Finder.look(directory), { _tag: "Starting" })
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
   )
 
@@ -179,8 +193,15 @@ describe("the record of an Engine in server mode", () => {
       Effect.gen(function*() {
         const directory = yield* stateDirectory
         yield* EngineRecord.hold(directory)
-        // This process's id, there and running, with no start: nothing tells it from another given that id.
-        yield* EngineRecord.publish(directory, { pid: process.pid })
+        // This process's id, there and running, in its namespace, with no start: nothing tells it from another
+        // given that id.
+        const pidNamespace = yield* ProcessState.currentPidNamespace()
+        const timeNamespace = yield* ProcessState.currentTimeNamespace()
+        yield* EngineRecord.publish(directory, {
+          pid: process.pid,
+          ...(pidNamespace === undefined ? {} : { pidNamespace }),
+          ...(timeNamespace === undefined ? {} : { timeNamespace })
+        })
         assert.deepStrictEqual(yield* Finder.look(directory), { _tag: "Starting" })
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
   )
@@ -253,15 +274,35 @@ describe("the record of an Engine in server mode", () => {
         const boot = yield* ProcessState.currentBoot()
         assert.isDefined(started)
         assert.isDefined(boot)
+        const pidNamespace = yield* ProcessState.currentPidNamespace()
+        const timeNamespace = yield* ProcessState.currentTimeNamespace()
+        assert.isDefined(pidNamespace)
         yield* EngineRecord.hold(directory)
-        // This process's id and start, as a process of a later boot could have, with another boot's id.
-        yield* EngineRecord.publish(directory, { pid: process.pid, started: started ?? "", boot: `${boot}-before` })
+        // This process's id, start and namespace, as a process of a later boot could have, with another boot's id.
+        yield* EngineRecord.publish(directory, {
+          pid: process.pid,
+          started: started ?? "",
+          boot: `${boot}-before`,
+          pidNamespace,
+          ...(timeNamespace === undefined ? {} : { timeNamespace })
+        })
         assert.deepStrictEqual(yield* Finder.look(directory), { _tag: "Starting" })
         // And with no boot at all.
-        yield* EngineRecord.publish(directory, { pid: process.pid, started: started ?? "" })
+        yield* EngineRecord.publish(directory, {
+          pid: process.pid,
+          started: started ?? "",
+          pidNamespace,
+          ...(timeNamespace === undefined ? {} : { timeNamespace })
+        })
         assert.deepStrictEqual(yield* Finder.look(directory), { _tag: "Starting" })
         // With this boot's id, the record is this process's own.
-        yield* EngineRecord.publish(directory, { pid: process.pid, started: started ?? "", boot: boot ?? "" })
+        yield* EngineRecord.publish(directory, {
+          pid: process.pid,
+          started: started ?? "",
+          boot: boot ?? "",
+          pidNamespace,
+          ...(timeNamespace === undefined ? {} : { timeNamespace })
+        })
         assert.deepStrictEqual(yield* Finder.look(directory), { _tag: "NoLoopbackUrl", pid: process.pid })
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
   )

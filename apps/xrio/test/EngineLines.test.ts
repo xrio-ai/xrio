@@ -102,7 +102,7 @@ const rows: ReadonlyArray<readonly [name: string, written: Effect.Effect<string,
   [
     "an Engine at no loopback URL",
     onStderr(Lines.atNoLoopbackUrl(path, 4242)),
-    "process 4242, at no loopback URL, so it was not asked for its health, and the key file's key was sent nowhere: "
+    "process 4242, at no loopback URL, so it was not asked for its proof, and the key file's key was sent nowhere: "
     + "SIGTERM to its process stops it"
   ],
   [
@@ -180,24 +180,62 @@ const rows: ReadonlyArray<readonly [name: string, written: Effect.Effect<string,
     onStdout(Lines.notDescribed()),
     "It did not say which browser it runs or what its release check has found"
   ],
-  ["the Engine has stopped, on standard output", onStdout(Lines.stoppedLine(path, 4242)), ": process 4242"],
   // xrio mcp
   [
     "an Engine started in the background, through warn",
     onStderrWarned(Lines.startedInBackground(path, 4242)),
     ": process 4242"
   ],
-  ["the signal is refused", onStderr(Lines.signalRefused(4242, reason)), "process 4242 cannot be asked to stop:"],
   [
-    "the process is gone at the signal",
-    onStderr(Lines.goneAtSignal(path, 4242)),
+    "the stop was answered and the process has ended, on standard output",
+    onStdout(Lines.stoppedLine(path, 4242)),
+    "to stop at its URL, and its process 4242 has ended"
+  ],
+  [
+    "no challenge for the stop, with a status",
+    onStderr(Lines.noChallenge(path, 4242, 401)),
+    "was not asked to stop: no challenge for the stop came from its URL, which answered with status 401"
+  ],
+  [
+    "no challenge for the stop, and no answer",
+    onStderr(Lines.noChallenge(path, 4242, undefined)),
+    "was not asked to stop: no challenge for the stop came from its URL"
+  ],
+  [
+    "the process ended before it was asked to stop",
+    onStderr(Lines.goneBeforeAsked(path, 4242)),
     "process 4242 ended before it was asked to stop"
   ],
-  ["found ended after the wait", onStderr(Lines.endedLate(path, 4242, wait)), "found ended only after the 10s wait"],
   [
-    "still runs after the wait",
-    onStderr(Lines.stillRuns(path, 4242, wait)),
-    "was asked to stop and still runs after 10s"
+    "the stop is refused",
+    onStderr(Lines.stopRefused(path, 4242, 401)),
+    "was sent and refused: what answers at its URL answered with status 401"
+  ],
+  [
+    "the stop is not confirmed, with no answer, the process still there",
+    onStderr(Lines.stopUnconfirmed(path, 4242, undefined, false)),
+    "could not be confirmed: no answer came from its URL, so whether it reached the Engine and whether it is "
+    + "stopping are not known; xrio status tells"
+  ],
+  [
+    "the stop is not confirmed, with a 200 that is not a stop's answer",
+    onStderr(Lines.stopUnconfirmed(path, 4242, 200, false)),
+    "could not be confirmed: its URL answered with status 200, not as the Engine answers a stop"
+  ],
+  [
+    "the stop is not confirmed, the process ended since",
+    onStderr(Lines.stopUnconfirmed(path, 4242, undefined, true)),
+    "whether it is stopping are not known; its process has ended since"
+  ],
+  [
+    "found ended after the wait",
+    onStderr(Lines.endedLate(path, 4242, wait)),
+    "was answered at its URL as the Engine answers a stop, and its process was found ended only after the 10s wait"
+  ],
+  [
+    "not seen to end within the wait",
+    onStderr(Lines.notSeenToEnd(path, 4242, wait)),
+    "was answered at its URL as the Engine answers a stop, and its process was not seen to end within 10s"
   ],
   ["the key file cannot be used", onStderr(Lines.fileLine(keyFileProblem)), "cannot be used:"],
   ["the record cannot be used", onStderr(Lines.fileLine(recordProblem)), "cannot be used:"],
@@ -211,7 +249,7 @@ const rows: ReadonlyArray<readonly [name: string, written: Effect.Effect<string,
   [
     "…, and was not asked in time",
     onStderr(Lines.alreadyRuns(path, { _tag: "NotAsked" })),
-    "not asked for its health in time"
+    "not asked for its proof in time"
   ],
   [
     "…: the running Engine",

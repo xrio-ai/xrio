@@ -27,7 +27,7 @@ const stateDirectory = Effect.flatMap(
 /**
  * A listener on 127.0.0.1 that takes each request and never answers, with the
  * request lines it received, so that a look that reads the key file waits for
- * its health answer until something ends the look.
+ * the Engine's proof until something ends the look.
  */
 const silentListener = Effect.gen(function*() {
   const requests: Array<string> = []
@@ -100,9 +100,9 @@ const keyBackThenSlowLock = (directory: string, lockChecks: Array<number>) => {
 
 /**
  * A listener on 127.0.0.1 that answers every request at once with `503`,
- * which is no health answer, as an Engine that has stopped answers one: so
- * that a look's health request fails at once, whatever else this machine
- * runs.
+ * which is no proof, as an Engine that has stopped answers a request: so
+ * that a look's request for the proof fails at once, whatever else this
+ * machine runs.
  */
 const refusingListener = Effect.gen(function*() {
   const server = createServer((_, response) => {
@@ -309,7 +309,7 @@ describe("the finder, on a file system whose entries change or answer slowly", (
   )
 
   it.live(
-    "has a refused xrio serve say it did not ask the first Engine for its health when its look cannot tell",
+    "has a refused xrio serve say it did not ask the first Engine for its proof when its look cannot tell",
     () =>
       Effect.gen(function*() {
         const directory = yield* stateDirectory
@@ -326,7 +326,7 @@ describe("the finder, on a file system whose entries change or answer slowly", (
           })
         })
         assert.strictEqual(ran.code, engineRunning, ran.stderr)
-        assert.include(ran.stderr, ", and was not asked for its health in time")
+        assert.include(ran.stderr, ", and was not asked for its proof in time")
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
     30_000
   )
@@ -583,13 +583,13 @@ describe("the finder, on a file system whose entries change or answer slowly", (
       Effect.gen(function*() {
         const directory = yield* stateDirectory
         const { port, requests } = yield* silentListener
-        // The wait is under the health request's own 2 s, so that the look's bound, not that request's timeout,
+        // The wait is under the proof request's own 2 s, so that the look's bound, not that request's timeout,
         // ends each look after the first once it has read the key file; and long enough that the first look ends
         // by itself under load and the next reaches the key file's read.
         const reason = yield* keyBackThenNoAnswer(directory, `http://127.0.0.1:${port}`, Duration.millis(1500))
         assert.include(reason, "was not found running in time")
         assert.notInclude(reason, "key file")
-        assert.include(requests, "GET /v1/health")
+        assert.include(requests, "POST /v1/engine/proof")
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
     30_000
   )
@@ -603,11 +603,11 @@ describe("the finder, on a file system whose entries change or answer slowly", (
         yield* EngineRecord.hold(directory)
         yield* EngineRecord.publish(directory, { pid: process.pid, url: `http://127.0.0.1:${port}` })
         writeFileSync(join(directory, KeyFile.fileName), `${Redacted.value(makeEngineKey())}\n`, { mode: 0o600 })
-        // The end comes while the look waits for its health answer, well within its bound and the request's 2 s,
+        // The end comes while the look waits for the Engine's proof, well within its bound and the request's 2 s,
         // as the exit of an Engine `findOrStart` started ends a look.
         const found = yield* Finder.look(directory, Duration.seconds(5), Effect.sleep(Duration.millis(500)))
         assert.deepStrictEqual(found, { _tag: "Starting", keyRead: true })
-        assert.include(requests, "GET /v1/health")
+        assert.include(requests, "POST /v1/engine/proof")
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
     30_000
   )
