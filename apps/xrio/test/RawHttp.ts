@@ -83,10 +83,26 @@ export const answerTo = (host: string, port: number, request: string) =>
   })
 
 /**
- * A `CONNECT` to `example.test:443`, with `headers`, its `Host` by default,
- * and `authorization` as its header when given, written whole.
+ * Sends `request`, written whole, to `port` on `host`, on a connection that
+ * keeps its own side open, and gives all the other side wrote once it has
+ * ended its side, as a listener does after its answer to a `CONNECT`.
  */
-export const connectRequest = (authorization?: string, headers = "Host: example.test:443\r\n") =>
-  `CONNECT example.test:443 HTTP/1.1\r\n${headers}`
+export const answerToEnd = (host: string, port: number, request: string) =>
+  Effect.gen(function*() {
+    const socket = yield* connection(host, port, { allowHalfOpen: true })
+    return (yield* exchange(socket, request, (_read, ended) => ended)).toString("utf8")
+  })
+
+/**
+ * A `CONNECT` to `target`, `example.test:443` by default, with `headers`, a
+ * `Host` of that name by default, and `authorization` as its header when
+ * given, written whole.
+ */
+export const connectRequest = (
+  authorization?: string,
+  headers = "Host: example.test:443\r\n",
+  target = "example.test:443"
+) =>
+  `CONNECT ${target} HTTP/1.1\r\n${headers}`
   + (authorization === undefined ? "" : `Authorization: ${authorization}\r\n`)
   + "\r\n"

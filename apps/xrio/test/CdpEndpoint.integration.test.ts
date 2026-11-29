@@ -3,14 +3,17 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
+import { makeEngineKey } from "@xrio/contract"
 import { Browser } from "@xrio/driver"
-import { Effect, FileSystem, Queue, Schema } from "effect"
+import { Effect, FileSystem, Queue, Redacted, Schema } from "effect"
 import { createServer } from "node:http"
+import { connect } from "node:net"
 import { join } from "node:path"
 import * as CdpEndpoint from "../src/CdpEndpoint.ts"
 import { engineUnavailable } from "../src/ExitCode.ts"
 import * as KeyFile from "../src/KeyFile.ts"
 import { cdpClient } from "./CdpClient.ts"
+import { inContainer, ownAddress } from "./Isolation.ts"
 import { answerTo } from "./RawHttp.ts"
 import { places, serve, serveEnds } from "./ServeProcess.ts"
 
@@ -30,6 +33,30 @@ const Message = Schema.fromJsonString(Schema.Struct({
   sessionId: Schema.optionalKey(Schema.String)
 }))
 const decode = Schema.decodeUnknownSync(Message)
+
+/** Sends `method` on `client`, and gives its answer, read past the events that come before it. */
+const call = (
+  client: Effect.Success<ReturnType<typeof cdpClient>>,
+  id: number,
+  method: string,
+  params: object = {},
+  sessionId?: string
+) =>
+  Effect.gen(function*() {
+    let message = decode(yield* client.call(id, method, params, sessionId))
+    while (message.id !== id) message = decode(yield* client.next)
+    return message
+  })
+
+/** A WebSocket's request to the endpoint on `port` of 127.0.0.1, with `authorization` as written, and its answer. */
+const upgrade = (port: number, authorization: string) =>
+  answerTo(
+    "127.0.0.1",
+    port,
+    `GET ${CdpEndpoint.path} HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\n${authorization}`
+      + "Connection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\n"
+      + "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"
+  )
 
 /**
  * The TCP ports `pid` listens on, each with its address as the kernel writes
@@ -63,6 +90,8 @@ const listening = (pid: number) =>
 
 // 127.0.0.1 as `/proc/net/tcp` writes it, its bytes in the machine's order.
 const loopbackInProc = "0100007F"
+// 0.0.0.0, every address of IPv4, as `/proc/net/tcp` writes it.
+const everyAddressInProc = "00000000"
 
 describe.skipIf(executablePath === undefined || process.platform !== "linux")(
   "xrio serve, the raw CDP endpoint",
@@ -111,12 +140,6 @@ describe.skipIf(executablePath === undefined || process.platform !== "linux")(
 
           const key = (yield* fileSystem.readFileString(join(where.stateDirectory, KeyFile.fileName))).trim()
           const first = yield* cdpClient(endpoint, key)
-          const call = (client: typeof first, id: number, method: string, params: object = {}, sessionId?: string) =>
-            Effect.gen(function*() {
-              let message = decode(yield* client.call(id, method, params, sessionId))
-              while (message.id !== id) message = decode(yield* client.next)
-              return message
-            })
           assert.match(
             String((yield* call(first, 1, "Browser.getVersion")).result?.["product"]),
             /^(Headless)?Chrome\//
@@ -207,6 +230,73 @@ describe.skipIf(executablePath === undefined || process.platform !== "linux")(
       120_000
     )
 
+    // Off loopback only inside a container, on Docker's bridge network, as CI's runners are; skipped on any host.
+    it.live.skipIf(!inContainer)(
+      "keeps the endpoint on 127.0.0.1 alone while the REST API listens on every address with a server's key, which the endpoint refuses",
+      () =>
+        Effect.gen(function*() {
+          const fileSystem = yield* FileSystem.FileSystem
+          const where = yield* places
+          const serverKey = Redacted.value(makeEngineKey())
+          const { drained, handle, url, urls } = yield* serve(
+            where,
+            [...echoEndpoint, "--host", "0.0.0.0", "--cdp-port", "0"],
+            { lines: 2, variables: { XRIO_API_KEY: serverKey } }
+          )
+          const endpoint = urls[1] ?? ""
+          assert.match(endpoint, /^ws:\/\/127\.0\.0\.1:\d+\/devtools\/browser$/)
+          const restPort = Number(new URL(url).port)
+          const cdpPort = Number(new URL(endpoint).port)
+          // Bound as the kernel holds it: the REST API on every address of IPv4, the endpoint on 127.0.0.1 alone.
+          const ports = yield* listening(handle.pid)
+          assert.sameMembers(ports.map(({ port }) => port), [restPort, cdpPort])
+          assert.strictEqual(ports.find(({ port }) => port === restPort)?.address, everyAddressInProc)
+          assert.strictEqual(ports.find(({ port }) => port === cdpPort)?.address, loopbackInProc)
+          // At the container's own address, the REST API answers with the server's key, and the endpoint's port
+          // refuses the connection.
+          const own = ownAddress()
+          assert.isDefined(own, "the container's own address")
+          const health = yield* Effect.promise(() =>
+            fetch(`http://${own}:${restPort}/v1/health`, { headers: { authorization: `Bearer ${serverKey}` } })
+              .then(async (response) => {
+                await response.text()
+                return response.status
+              })
+          )
+          assert.strictEqual(health, 200)
+          // The connection itself refused, not reset or timed out: nothing listens there.
+          const reached = yield* Effect.callback<string>((resume) => {
+            const socket = connect({ host: own ?? "", port: cdpPort })
+            socket.once("connect", () => {
+              socket.destroy()
+              resume(Effect.succeed("connected"))
+            })
+            socket.once("error", (error: NodeJS.ErrnoException) => resume(Effect.succeed(error.code ?? error.message)))
+            // Destroyed too should the test end before either.
+            return Effect.sync(() => socket.destroy())
+          })
+          assert.strictEqual(reached, "ECONNREFUSED", "the endpoint's port at the container's own address")
+          // On 127.0.0.1, it refuses the server's key, for the key, and serves the key file's.
+          const refused = yield* upgrade(cdpPort, `Authorization: Bearer ${serverKey}\r\n`)
+          assert.strictEqual(refused.statusLine, "HTTP/1.1 401 Unauthorized")
+          const key = (yield* fileSystem.readFileString(join(where.stateDirectory, KeyFile.fileName))).trim()
+          const client = yield* cdpClient(endpoint, key)
+          assert.match(
+            String((yield* call(client, 1, "Browser.getVersion")).result?.["product"]),
+            /^(Headless)?Chrome\//
+          )
+          yield* Effect.sync(() => client.socket.close())
+          yield* client.closed
+          yield* handle.kill({ killSignal: "SIGTERM" })
+          assert.strictEqual(yield* handle.exitCode, 130)
+          const written = yield* drained
+          assert.strictEqual(written.stdout, `${url}\n${endpoint}\n`)
+          assert.notInclude(`${written.stdout}${written.stderr}`, serverKey)
+          assert.notInclude(written.stderr, key)
+        }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+      120_000
+    )
+
     it.live(
       "with --no-authentication, still asks every client for the key file's key, while the REST API takes none",
       () =>
@@ -224,24 +314,17 @@ describe.skipIf(executablePath === undefined || process.platform !== "linux")(
           const health = yield* Effect.promise(() => fetch(`${url}/v1/health`))
           assert.strictEqual(health.status, 200)
           // The endpoint refuses a WebSocket's upgrade without the key, and one with a key not the key file's.
-          const upgrade = (authorization: string) =>
-            answerTo(
-              "127.0.0.1",
-              cdpPort,
-              `GET ${CdpEndpoint.path} HTTP/1.1\r\nHost: 127.0.0.1:${cdpPort}\r\n${authorization}`
-                + "Connection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\n"
-                + "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"
-            )
           for (const authorization of ["", `Authorization: Bearer ${"A".repeat(43)}\r\n`]) {
-            const refused = yield* upgrade(authorization)
+            const refused = yield* upgrade(cdpPort, authorization)
             assert.strictEqual(refused.statusLine, "HTTP/1.1 401 Unauthorized", authorization)
           }
           // The key file is kept for it, and its key opens a Client Session.
           const key = (yield* fileSystem.readFileString(join(where.stateDirectory, KeyFile.fileName))).trim()
           const client = yield* cdpClient(endpoint, key)
-          let version = decode(yield* client.call(1, "Browser.getVersion"))
-          while (version.id !== 1) version = decode(yield* client.next)
-          assert.match(String(version.result?.["product"]), /^(Headless)?Chrome\//)
+          assert.match(
+            String((yield* call(client, 1, "Browser.getVersion")).result?.["product"]),
+            /^(Headless)?Chrome\//
+          )
           yield* handle.kill({ killSignal: "SIGTERM" })
           const written = yield* drained
           // One client connected, the one with the key.

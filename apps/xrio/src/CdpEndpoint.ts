@@ -82,8 +82,9 @@ const namesEndpoint = (header: string | undefined, port: number): boolean => {
  *
  * - **An `Origin` header**, of any value, is refused, whatever key it gives.
  *   A browser sends one with every WebSocket it opens, every request a page
- *   makes in CORS mode and every one but a GET or a HEAD, `null` from a file
- *   or a sandboxed frame. A page's GET or HEAD to another origin without
+ *   makes to another origin in CORS mode and every one but a GET or a HEAD,
+ *   `null` from a file or a sandboxed frame (the Fetch standard's "append a
+ *   request `Origin` header"). A page's GET or HEAD to another origin without
  *   CORS, as a `no-cors` fetch, an image or a navigation, carries none, and
  *   is refused for the key instead: the browser leaves a page's own
  *   `Authorization` header out of such a request, which carries only the
@@ -91,8 +92,8 @@ const namesEndpoint = (header: string | undefined, port: number): boolean => {
  *   `Authorization` is a CORS request, which carries an `Origin`. The
  *   browser's own HTTP authentication may still add an `Authorization` of a
  *   scheme such as Basic, which the endpoint refuses: it takes the key as
- *   `Bearer` alone. A DevTools client such as Playwright, Puppeteer or
- *   Node's own `WebSocket` sends no `Origin`.
+ *   `Bearer` alone. A DevTools client such as Playwright, Puppeteer or Node's
+ *   own `WebSocket` sends no `Origin`.
  * - **A `Host` that does not name the endpoint** (`namesEndpoint`) is
  *   refused, against a page that rebinds its own name to this machine, whose
  *   GET and HEAD requests are then of its own origin, carry no `Origin`, and
