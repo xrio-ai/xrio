@@ -5,9 +5,13 @@
 
 # Dependencies and build output
 node_modules/
-dist/
-.tsbuild/
-coverage/
+/packages/*/dist/
+/sdks/*/dist/
+/.tsbuild/
+/apps/*/.tsbuild/
+/packages/*/.tsbuild/
+/tests/.tsbuild/
+/coverage/
 *.tsbuildinfo
 
 # Python

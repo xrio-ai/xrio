@@ -1,0 +1,5 @@
+{
+  "name": "@fixture/typed",
+  "private": true,
+  "devDependencies": { "@types/node": "1.0.0", "@types/scope__typed": "1.0.0", "@types/typed": "1.0.0" }
+}

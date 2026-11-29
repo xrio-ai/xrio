@@ -21,13 +21,42 @@
     {
       "files": ["packages/contract/**", "packages/sdk/**"],
       "rules": {
+        "xrio/declared-imports": "error",
+        "no-eval": "error",
+        "typescript/no-implied-eval": "error",
         "import/no-commonjs": ["error", { "allowConditionalRequire": false }],
         "no-restricted-properties": [
           "error",
           {
-            "object": "process",
+            "property": "constructor",
+            "message": "An MIT package loads modules by import alone, each of which xrio/declared-imports holds to what it declares: a function's constructor is Function, which runs any text, an import included."
+          },
+          {
+            "property": "eval",
+            "message": "An MIT package loads modules by import alone, each of which xrio/declared-imports holds to what it declares: eval runs any text it is given, an import included, reached on globalThis or any other object."
+          },
+          {
+            "property": "Function",
+            "message": "An MIT package loads modules by import alone, each of which xrio/declared-imports holds to what it declares: Function runs any text it is given, an import included, reached on globalThis or any other object."
+          },
+          {
             "property": "getBuiltinModule",
-            "message": "An MIT package loads modules by import alone, which the compiler resolves against what it declares."
+            "message": "An MIT package loads modules by import alone, each of which xrio/declared-imports holds to what it declares: getBuiltinModule, on process or any other object, reaches createRequire, which would load any."
+          },
+          {
+            "property": "require",
+            "message": "An MIT package loads modules by import alone, each of which xrio/declared-imports holds to what it declares: a require reached as a property, as a module's or import.meta's, loads any name it is given."
+          }
+        ],
+        "no-restricted-globals": [
+          "error",
+          {
+            "name": "require",
+            "message": "An MIT package loads modules by import alone, each of which xrio/declared-imports holds to what it declares: a runtime that gives an ES module require loads any name it is given."
+          },
+          {
+            "name": "Function",
+            "message": "An MIT package loads modules by import alone, each of which xrio/declared-imports holds to what it declares: Function runs any text it is given, an import included, under any name it is then known by."
           }
         ],
         "no-restricted-imports": [
@@ -36,11 +65,21 @@
             "paths": [
               {
                 "name": "node:module",
-                "message": "An MIT package loads modules by import alone, which the compiler resolves against what it declares: createRequire would load any."
+                "message": "An MIT package loads modules by import alone, each of which xrio/declared-imports holds to what it declares: createRequire would load any."
               },
               {
                 "name": "module",
-                "message": "An MIT package loads modules by import alone, which the compiler resolves against what it declares: createRequire would load any."
+                "message": "An MIT package loads modules by import alone, each of which xrio/declared-imports holds to what it declares: createRequire would load any."
+              },
+              {
+                "name": "node:process",
+                "importNames": ["getBuiltinModule"],
+                "message": "An MIT package loads modules by import alone, each of which xrio/declared-imports holds to what it declares: getBuiltinModule reaches createRequire, which would load any."
+              },
+              {
+                "name": "process",
+                "importNames": ["getBuiltinModule"],
+                "message": "An MIT package loads modules by import alone, each of which xrio/declared-imports holds to what it declares: getBuiltinModule reaches createRequire, which would load any."
               }
             ]
           }
@@ -48,5 +87,14 @@
       }
     }
   ],
-  "ignorePatterns": ["**/dist/**", "**/.tsbuild/**", "**/generated/**", "tests/reference/detectors/**"]
+  "ignorePatterns": [
+    ".tsbuild/**",
+    "apps/*/.tsbuild/**",
+    "packages/*/.tsbuild/**",
+    "packages/*/dist/**",
+    "tests/.tsbuild/**",
+    "packages/driver/src/generated/**",
+    "packages/engine/src/generated/**",
+    "tests/reference/detectors/**"
+  ]
 }

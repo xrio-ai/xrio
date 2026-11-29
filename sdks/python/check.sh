@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MIT
 # Checks the Python SDK as CI does, but for its tests, which need an Engine:
-# its format, lint and types on the oldest Python it supports, then its
+# its format, lint and types on the oldest Python it supports, the tests of
+# what its package imports and depends on, which need none, then its
 # package. The package is built as PyPI would take it, checked with twine,
 # each archive held to the SDK's own files, and installed with the locked
 # versions of its dependencies in an environment of its own, from which it
@@ -17,6 +18,22 @@ uv=(uv run --locked --python "$oldest")
 "${uv[@]}" ruff format --check .
 "${uv[@]}" ruff check .
 "${uv[@]}" mypy
+# The tests of what the package imports and depends on, by name, with
+# `addopts` cleared and `conftest.py` not loaded as a plugin, so that neither
+# can deselect or skip them: they hold what the source imports, and what the
+# SDK depends on, to what it declares and to the licenses it may take, and
+# need nothing beyond this folder.
+package_tests=(
+  tests/test_package.py::test_depends_at_run_time_on_no_package_under_a_license_the_mit_sdk_cannot_take
+  tests/test_package.py::test_refuses_a_license_off_the_list_and_a_requirement_with_extras
+  tests/test_package.py::test_reads_each_import_and_each_way_to_import_by_name
+  tests/test_package.py::test_holds_each_submodule_of_a_shared_namespace_to_the_distribution_that_holds_it
+  tests/test_package.py::test_tells_installed_files_apart_by_folder_and_recorded_hash
+  tests/test_package.py::test_counts_as_declared_only_what_the_license_test_follows
+  tests/test_package.py::test_reads_the_sources_and_stubs_of_the_sdk
+  tests/test_package.py::test_imports_only_python_itself_and_what_it_declares
+)
+"${uv[@]}" pytest -q -o addopts="" --noconftest -p no:cacheprovider "${package_tests[@]}"
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT

@@ -2,9 +2,11 @@
 # SPDX-License-Identifier: MIT
 # Tests check.sh: that it passes on the SDK as it is, and fails, saying why, on
 # a copy whose wheel would hold a module the SDK does not own, as a copied
-# dependency's would be, and on one whose source distribution would hold a
-# file not its own. Each runs check.sh in a copy of this folder, so that the
-# SDK's own files are never changed.
+# dependency's would be, on one whose source distribution would hold a file
+# not its own, and on one whose source imports a module it does not declare
+# while a pytest option and a hook keep the test that refuses it from
+# running. Each runs check.sh in a copy of this folder, so that the SDK's own
+# files are never changed.
 #
 # usage: test-check.sh
 set -euo pipefail
@@ -45,4 +47,40 @@ copy a-stray-file
 printf '\n[tool.uv.build-backend]\nsource-include = ["tests/conftest.py"]\n' >> "$work/a-stray-file/pyproject.toml"
 refused a-stray-file "The sdist holds other files than the SDK's own"
 
-echo "check.sh passes the SDK and refuses a copied module and a stray file"
+# An undeclared import, anyio, which only httpx requires, with the test that
+# refuses it deselected through `addopts` and skipped by a hook in
+# conftest.py: check.sh runs that test by name, with `addopts` cleared and
+# conftest.py not loaded as a plugin, so neither can keep it from running.
+copy a-deselected-test
+python3 -I - "$work/a-deselected-test" <<'EOF'
+import pathlib
+import sys
+
+copy = pathlib.Path(sys.argv[1])
+
+
+def change(path: pathlib.Path, old: str, new: str) -> None:
+    """Replaces `old` in the file at `path`, failing when it is not there, so that a case never runs unchanged."""
+    text = path.read_text()
+    if old not in text:
+        sys.exit(f"{path} does not hold {old!r}")
+    path.write_text(text.replace(old, new, 1))
+
+
+client = copy / "src" / "xrio" / "_client.py"
+change(client, "\nimport httpx\n", "\nimport anyio\nimport httpx\n")
+change(client, "\nDEFAULT_TIMEOUT = ", "\n_CANCELLED = anyio.get_cancelled_exc_class\n\nDEFAULT_TIMEOUT = ")
+deselect = '"--deselect=tests/test_package.py::test_imports_only_python_itself_and_what_it_declares", '
+change(copy / "pyproject.toml", 'addopts = ["', f'addopts = [{deselect}"')
+conftest = copy / "tests" / "conftest.py"
+conftest.write_text(
+    conftest.read_text()
+    + "\n\ndef pytest_runtest_setup(item: pytest.Item) -> None:\n"
+    + '    """Skips the test of what the source imports."""\n'
+    + '    if item.name == "test_imports_only_python_itself_and_what_it_declares":\n'
+    + '        pytest.skip("skipped by a hook")\n'
+)
+EOF
+refused a-deselected-test "FAILED tests/test_package.py::test_imports_only_python_itself_and_what_it_declares"
+
+echo "check.sh passes the SDK and refuses a copied module, a stray file and an undeclared import a pytest option and hook keep untested"

@@ -1592,6 +1592,7 @@ source = { editable = "." }
 dependencies = [
     { name = "httpx" },
     { name = "pydantic" },
+    { name = "pydantic-core" },
     { name = "typing-extensions" },
 ]
 
@@ -1610,6 +1611,7 @@ dev = [
 requires-dist = [
     { name = "httpx", specifier = ">=0.28,<1" },
     { name = "pydantic", specifier = ">=2.12,<3" },
+    { name = "pydantic-core" },
     { name = "typing-extensions", specifier = ">=4.12" },
 ]
 

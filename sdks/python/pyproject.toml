@@ -8,7 +8,9 @@ readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
 requires-python = ">=3.10"
-dependencies = ["httpx>=0.28,<1", "pydantic>=2.12,<3", "typing-extensions>=4.12"]
+# pydantic-core is imported for its error type: with no version of its own,
+# it is whichever version pydantic requires.
+dependencies = ["httpx>=0.28,<1", "pydantic>=2.12,<3", "pydantic-core", "typing-extensions>=4.12"]
 classifiers = [
   "Development Status :: 3 - Alpha",
   "Intended Audience :: Developers",

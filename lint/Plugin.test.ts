@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import { RuleTester } from "oxlint/plugins-dev"
-import { describe, it } from "vitest"
-import { effectFnDefaultParameterType } from "./Plugin.ts"
+import { afterAll, describe, it } from "vitest"
+import { declaredImports, effectFnDefaultParameterType } from "./Plugin.ts"
 
 RuleTester.describe = describe
 RuleTester.it = it
@@ -74,6 +77,298 @@ tester.run("effect-fn-default-parameter-type", effectFnDefaultParameterType, {
       name: "a default in Effect.fnUntracedEager",
       code: `Effect.fnUntracedEager(function*(after = -1) { return after })`,
       errors: [{ messageId: "untyped", data: { parameter: "after" } }]
+    }
+  ]
+})
+
+// Files of the fixture packages, which need not exist: one whose manifest declares one dependency in each field, and
+// one that declares only the @types packages of `node`, `typed` and `@scope/typed`, which carry those packages' types
+// but declare no package of those names.
+const declaring = join(import.meta.dirname, "fixtures", "declaring", "src", "File.ts")
+const typed = join(import.meta.dirname, "fixtures", "typed", "File.ts")
+// A manifest that begins with a byte-order mark, which npm and the compiler pass over, written for the run since the
+// formatter takes the mark off a committed file.
+const markedFolder = mkdtempSync(join(tmpdir(), "declared-imports-"))
+writeFileSync(
+  join(markedFolder, "package.json"),
+  `\uFEFF${JSON.stringify({ name: "@fixture/marked", dependencies: { listed: "1.0.0" } })}`
+)
+afterAll(() => rmSync(markedFolder, { recursive: true }))
+const marked = join(markedFolder, "File.ts")
+const undeclared = (name: string) => ({ messageId: "undeclared", data: { name, package: "@fixture/declaring" } })
+
+tester.run("declared-imports", declaredImports, {
+  valid: [
+    { name: "a dependency", filename: declaring, code: `import { a } from "listed"` },
+    {
+      name: "a dependency of a manifest that begins with a byte-order mark",
+      filename: marked,
+      code: `import "listed"`
+    },
+    { name: "a scoped development dependency's subpath", filename: declaring, code: `import "@scope/listed/sub"` },
+    { name: "a peer dependency's types", filename: declaring, code: `import type { A } from "peer"` },
+    { name: "an optional dependency, imported dynamically", filename: declaring, code: `await import("optional")` },
+    { name: "a template literal with no expressions", filename: declaring, code: "await import(`listed`)" },
+    { name: "a module built into Node", filename: declaring, code: `import { join } from "node:path"` },
+    { name: "the package itself, by its own name", filename: declaring, code: `import "@fixture/declaring/effect"` },
+    { name: "a file of the package", filename: declaring, code: `export * from "./Other.ts"` },
+    { name: "a file above the importing one", filename: declaring, code: `import "../Other.ts"` },
+    {
+      name: "a reference's path to a file of the package's own",
+      filename: declaring,
+      code: `/// <reference path="Other.d.ts" />`
+    },
+    {
+      name: "a JSDoc comment of a TypeScript file, whose types the compiler does not take from it",
+      filename: declaring,
+      code: `/** Reads it as \`import("yaml")\` would. */\nexport const a = 1`
+    },
+    {
+      name: "an attribute whose name ends as types does",
+      filename: declaring,
+      code: `/// <reference preserve-types="yaml" path="Other.d.ts" />`
+    }
+  ],
+  invalid: [
+    {
+      name: "an undeclared package",
+      filename: declaring,
+      code: `import { parse } from "yaml"`,
+      errors: [undeclared("yaml")]
+    },
+    {
+      name: "an undeclared package's subpath",
+      filename: declaring,
+      code: `import { parse } from "yaml/util"`,
+      errors: [undeclared("yaml")]
+    },
+    {
+      name: "an undeclared package of a scope another package of it is declared in",
+      filename: declaring,
+      code: `import "@scope/other"`,
+      errors: [undeclared("@scope/other")]
+    },
+    {
+      name: "a package whose name only starts as a declared one does",
+      filename: declaring,
+      code: `import "listed-too"`,
+      errors: [undeclared("listed-too")]
+    },
+    {
+      name: "a type-only import",
+      filename: declaring,
+      code: `import type { Document } from "yaml"`,
+      errors: [undeclared("yaml")]
+    },
+    {
+      name: "a named re-export",
+      filename: declaring,
+      code: `export { parse } from "yaml"`,
+      errors: [undeclared("yaml")]
+    },
+    {
+      name: "a re-export of everything",
+      filename: declaring,
+      code: `export * from "yaml"`,
+      errors: [undeclared("yaml")]
+    },
+    {
+      name: "an import-equals declaration",
+      filename: declaring,
+      code: `import yaml = require("yaml")`,
+      errors: [undeclared("yaml")]
+    },
+    {
+      name: "an import type",
+      filename: declaring,
+      code: `type Document = import("yaml").Document`,
+      errors: [undeclared("yaml")]
+    },
+    {
+      name: "a dynamic import",
+      filename: declaring,
+      code: `await import("yaml")`,
+      errors: [undeclared("yaml")]
+    },
+    {
+      name: "a types reference",
+      filename: declaring,
+      code: `/// <reference types="yaml" />`,
+      errors: [{ messageId: "typesReference" }]
+    },
+    {
+      name: "a module built into Node without its scheme, which a package of that name would serve",
+      filename: declaring,
+      code: `import type { Stats } from "fs"`,
+      errors: [{ messageId: "bareBuiltin", data: { specifier: "fs" } }]
+    },
+    {
+      name: "a subpath of a module built into Node without its scheme",
+      filename: declaring,
+      code: `import { readFile } from "fs/promises"`,
+      errors: [{ messageId: "bareBuiltin", data: { specifier: "fs/promises" } }]
+    },
+    {
+      name: "a types reference to a declared package, which the compiler looks up among the @types folders first",
+      filename: declaring,
+      code: `/// <reference types="peer" />`,
+      errors: [{ messageId: "typesReference" }]
+    },
+    {
+      name: "a types reference to a package whose @types package is declared",
+      filename: typed,
+      code: `/// <reference types="node" />`,
+      errors: [{ messageId: "typesReference" }]
+    },
+    {
+      name: "a types reference by a relative path, which the compiler joins to each @types folder",
+      filename: declaring,
+      code: `/// <reference types="../yaml" />`,
+      errors: [{ messageId: "typesReference" }]
+    },
+    {
+      name: "a types reference with another attribute first",
+      filename: declaring,
+      code: `/// <reference preserve="true" types="yaml" />`,
+      errors: [{ messageId: "typesReference" }]
+    },
+    {
+      name: "a types reference in capitals",
+      filename: declaring,
+      code: `/// <REFERENCE TYPES="yaml" />`,
+      errors: [{ messageId: "typesReference" }]
+    },
+    {
+      name: "a package whose types alone an @types package declared carries, imported for its values",
+      filename: typed,
+      code: `import { a } from "typed"`,
+      errors: [{ messageId: "undeclared", data: { name: "typed", package: "@fixture/typed" } }]
+    },
+    {
+      name: "a path that leaves the package's folder",
+      filename: declaring,
+      code: `import "../../Elsewhere.ts"`,
+      errors: [{ messageId: "outside", data: { specifier: "../../Elsewhere.ts", package: "@fixture/declaring" } }]
+    },
+    {
+      name: "a path to an undeclared package's installed files",
+      filename: declaring,
+      code: `export { parse } from "../../../../node_modules/yaml/dist/index.js"`,
+      errors: [{
+        messageId: "outside",
+        data: { specifier: "../../../../node_modules/yaml/dist/index.js", package: "@fixture/declaring" }
+      }]
+    },
+    {
+      name: "a path from the file system's root",
+      filename: declaring,
+      code: `import "/File.ts"`,
+      errors: [{ messageId: "outside", data: { specifier: "/File.ts", package: "@fixture/declaring" } }]
+    },
+    {
+      name: "a subpath import",
+      filename: declaring,
+      code: `import "#internal"`,
+      errors: [{ messageId: "subpath", data: { specifier: "#internal" } }]
+    },
+    {
+      name: "a type-only import of a package whose @types package alone is declared",
+      filename: typed,
+      code: `import type { A } from "@scope/typed"`,
+      errors: [{ messageId: "undeclared", data: { name: "@scope/typed", package: "@fixture/typed" } }]
+    },
+    {
+      name: "an import type of such a package",
+      filename: typed,
+      code: `type A = import("typed").A`,
+      errors: [{ messageId: "undeclared", data: { name: "typed", package: "@fixture/typed" } }]
+    },
+    {
+      name: "a type-only re-export of such a package",
+      filename: typed,
+      code: `export type { A } from "typed"`,
+      errors: [{ messageId: "undeclared", data: { name: "typed", package: "@fixture/typed" } }]
+    },
+    {
+      name: "a path into the package's own node_modules folder",
+      filename: declaring,
+      code: `import "../node_modules/listed/node_modules/yaml/index.js"`,
+      errors: [{
+        messageId: "outside",
+        data: { specifier: "../node_modules/listed/node_modules/yaml/index.js", package: "@fixture/declaring" }
+      }]
+    },
+    {
+      name: "a reference's path out of the package",
+      filename: declaring,
+      code: `/// <reference path="../../../../node_modules/yaml/dist/index.d.ts" />`,
+      errors: [{
+        messageId: "outside",
+        data: { specifier: "./../../../../node_modules/yaml/dist/index.d.ts", package: "@fixture/declaring" }
+      }]
+    },
+    {
+      name: "a reference's path out of the package, written with backslashes",
+      filename: declaring,
+      code: String.raw`/// <reference path="..\..\..\..\node_modules\yaml\dist\index.d.ts" />`,
+      errors: [{
+        messageId: "outside",
+        data: { specifier: String.raw`./..\..\..\..\node_modules\yaml\dist\index.d.ts`, package: "@fixture/declaring" }
+      }]
+    },
+    {
+      name: "an import's path out of the package, written with backslashes",
+      filename: declaring,
+      code: String.raw`import "..\\..\\Elsewhere.ts"`,
+      errors: [{
+        messageId: "outside",
+        data: { specifier: String.raw`..\..\Elsewhere.ts`, package: "@fixture/declaring" }
+      }]
+    },
+    {
+      name: "a types reference held in another attribute's value after a space",
+      filename: declaring,
+      code: `/// <reference data-note=" types='yaml'" path="Other.d.ts" />`,
+      errors: [{ messageId: "typesReference" }]
+    },
+    {
+      name: "a path into the package's own built output",
+      filename: declaring,
+      code: `import { parse } from "../dist/Leak.js"`,
+      errors: [{ messageId: "outside", data: { specifier: "../dist/Leak.js", package: "@fixture/declaring" } }]
+    },
+    {
+      name: "a declared package's subpath that climbs out of it",
+      filename: declaring,
+      code: `import { parse } from "listed/../../../../node_modules/yaml/dist/index.js"`,
+      errors: [{
+        messageId: "climbs",
+        data: { specifier: "listed/../../../../node_modules/yaml/dist/index.js", name: "listed" }
+      }]
+    },
+    {
+      name: "a types reference after the directive's end",
+      filename: declaring,
+      code: `/// <reference /> types="yaml"`,
+      errors: [{ messageId: "typesReference" }]
+    },
+    {
+      name: "a dynamic import of a computed specifier",
+      filename: declaring,
+      code: `const name = "listed"\nawait import(name)`,
+      errors: [{ messageId: "computed" }]
+    },
+    {
+      name: "a dynamic import of a template literal with an expression",
+      filename: declaring,
+      code: "const name = \"listed\"\nawait import(`${name}`)",
+      errors: [{ messageId: "computed" }]
+    },
+    {
+      name: "a file no package.json holds",
+      filename: "/File.ts",
+      code: `import "listed"`,
+      errors: [{ messageId: "noManifest" }]
     }
   ]
 })
