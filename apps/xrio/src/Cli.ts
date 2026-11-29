@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { Cause, Console, Context, Effect, Logger, Option, References, Schema, Stdio, Terminal } from "effect"
+import { Cause, Console, Context, Effect, Logger, Option, References, Stdio, Terminal } from "effect"
 import { CliError, CliOutput, Command } from "effect/cli"
-import { createRequire } from "node:module"
 import { format } from "node:util"
 import { browserCommand } from "./BrowserCommand.ts"
 import { configCommand } from "./ConfigCommand.ts"
@@ -18,12 +17,7 @@ import {
   withFormatCharactersEscaped
 } from "./Output.ts"
 import { serveCommand } from "./ServeCommand.ts"
-
-// The package's own version, which releases set.
-const packageJson: unknown = createRequire(import.meta.url)("../package.json")
-const version = Schema.decodeUnknownOption(Schema.Struct({ version: Schema.String }))(packageJson).pipe(
-  Option.match({ onNone: () => "unknown", onSome: (found) => found.version })
-)
+import { version } from "./Version.ts"
 
 /** The `xrio` command and its subcommands. */
 const xrio = Command.make("xrio").pipe(

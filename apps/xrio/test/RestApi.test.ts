@@ -25,6 +25,7 @@ import { Context, Effect, Layer, Redacted, Schema, Stream } from "effect"
 import { Base64Url } from "effect/encoding"
 import { HttpRouter } from "effect/http"
 import { OpenApi } from "effect/http-api"
+import * as Mcp from "../src/Mcp.ts"
 import * as Server from "../src/Server.ts"
 import { idleEngine, idleEngineWith } from "./IdleEngine.ts"
 import { decoder, jsonOf, key, partsOf, requestOf, send, sendAndCut, serverEvents, withHandler } from "./RestClient.ts"
@@ -552,7 +553,7 @@ layer(idleEngine)("The REST API", (it) => {
       }
     }))
 
-  it.effect("serves no route its OpenAPI document leaves out, and leaves out none it serves", () =>
+  it.effect("serves no route its OpenAPI document leaves out, and leaves out none it serves, but the MCP server's", () =>
     Effect.gen(function*() {
       const services = yield* Effect.context<Fetcher.Fetcher | Batcher.Batcher>()
       const added: Array<string> = []
@@ -576,9 +577,13 @@ layer(idleEngine)("The REST API", (it) => {
       const documented = Object.entries(OpenApi.fromApi(RestApi).paths).flatMap(([path, item]) =>
         Object.keys(item).map((method) => `${method.toUpperCase()} ${path.replaceAll(/\{(\w+)\}/g, ":$1")}`)
       )
+      // The MCP server's routes, at its path alone, speak the Model Context Protocol, which the document of the REST
+      // API does not describe.
+      const mcp = added.filter((route) => route.endsWith(` ${Mcp.path}`))
+      assert.include(mcp, `POST ${Mcp.path}`)
       // The operations alone, the document itself among them: a request no route serves is answered `not_found`
       // by the key's check around the router, so that a HEAD of a GET's path finds that GET (`Server.routes`).
-      assert.sameMembers(added, documented)
+      assert.sameMembers(added.filter((route) => !mcp.includes(route)), documented)
       assert.include(documented, `GET ${openApiPath}`)
     }).pipe(Effect.scoped))
 

@@ -303,13 +303,24 @@ const endedPage = (url: HttpUrl, outcome: PageOutcome): EndedPage => {
 
 const decodeUrl = Schema.decodeUnknownEffect(HttpUrl)
 
-const notFound = (batch: JobId) => new NotFound({ message: `No Batch has the id ${batch}` })
+/**
+ * The error for a Batch the Engine does not have. It names no id: the caller
+ * has the one it sent, and an id is the caller's text, which a message, and so
+ * a span's status and a log line, would carry as given, a line break and a
+ * URL's query in it included.
+ */
+const notFound = () =>
+  new NotFound({ message: "The Engine has no Batch of that id: it may have expired, or never existed" })
 
-/** The contract's errors for the queue's. */
-const asContractError = (batch: JobId) => (error: JobQueue.JobNotFound | JobQueue.JobQueueFailed) =>
+/**
+ * The contract's errors for the queue's, which name no Batch's id the caller
+ * sent, as `notFound` says why: a queue's reason that names a job names the
+ * Engine's own id of one it found, never the caller's text.
+ */
+const asContractError = (error: JobQueue.JobNotFound | JobQueue.JobQueueFailed) =>
   error._tag === "JobNotFound"
-    ? notFound(batch)
-    : new Internal({ message: `The Batch ${batch} could not be read or changed: ${error.reason}` })
+    ? notFound()
+    : new Internal({ message: `The Batch could not be read or changed: ${error.reason}` })
 
 /** A Batch's job's summary as the Batch. */
 const batchFrom = (summary: JobQueue.JobSummary): Batch => {
@@ -326,8 +337,8 @@ const batchFrom = (summary: JobQueue.JobSummary): Batch => {
 }
 
 /** A job's summary as a Batch: another kind's job is no Batch. */
-const batchOf = (batch: JobId, summary: JobQueue.JobSummary) =>
-  summary.kind === kind.name ? Effect.succeed(batchFrom(summary)) : Effect.fail(notFound(batch))
+const batchOf = (summary: JobQueue.JobSummary) =>
+  summary.kind === kind.name ? Effect.succeed(batchFrom(summary)) : Effect.fail(notFound())
 
 /** Each event of a Batch's job as the Batch's: a page's with the URL its event read. */
 const toEvent = (
@@ -395,13 +406,13 @@ export const make = Effect.fn("Batcher.make")(function*() {
   })
 
   const get = Effect.fn("Batcher.get")(function*(batch: JobId) {
-    return yield* batchOf(batch, yield* queue.get(batch).pipe(Effect.mapError(asContractError(batch))))
+    return yield* batchOf(yield* queue.get(batch).pipe(Effect.mapError(asContractError)))
   })
 
   const pages = Effect.fn("Batcher.pages")(function*(batch: JobId, options: { readonly cursor?: BatchCursor } = {}) {
     const after = options.cursor === undefined ? undefined : yield* readBatchCursor(options.cursor, batch)
     const { items, next } = yield* queue.items(kind, batch, { after, limit: maxFetchUrls, maxBytes: maxPartKeptBytes })
-      .pipe(Effect.mapError(asContractError(batch)))
+      .pipe(Effect.mapError(asContractError))
     const part = items.map(({ input, status, outcome }): BatchPage => {
       if (outcome !== undefined) return endedPage(input.url, outcome)
       // An item ends with an outcome unless a cancel stopped it.
@@ -436,13 +447,13 @@ export const make = Effect.fn("Batcher.make")(function*() {
     // it, and about 32 MiB for one whose URL is short.
     queue.events(kind, batch, { ...options, inputPath: "$.url", maxBytes: maxPartKeptBytes }).pipe(
       Stream.mapEffect(toEvent),
-      Stream.mapError(asContractError(batch)),
+      Stream.mapError(asContractError),
       Stream.withSpan("Batcher.events")
     )
 
   const cancel = Effect.fn("Batcher.cancel")(function*(batch: JobId) {
     yield* get(batch)
-    return yield* batchOf(batch, yield* queue.cancel(batch).pipe(Effect.mapError(asContractError(batch))))
+    return yield* batchOf(yield* queue.cancel(batch).pipe(Effect.mapError(asContractError)))
   })
 
   return Batcher.of({ submit, submitAndRead, get, pages, events, cancel })

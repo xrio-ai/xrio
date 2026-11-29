@@ -33,6 +33,8 @@ import { createHash, randomUUID, timingSafeEqual } from "node:crypto"
 import { createServer, IncomingMessage, maxHeaderSize, STATUS_CODES } from "node:http"
 import { BlockList, isIP } from "node:net"
 import type { Duplex } from "node:stream"
+import * as Mcp from "./Mcp.ts"
+import * as ReadTurn from "./ReadTurn.ts"
 import * as RestHandlers from "./RestHandlers.ts"
 
 /** The address the Engine listens on unless its settings name another: this machine's own, over IPv4. */
@@ -765,7 +767,8 @@ export const serveOptions = { disableLogger: true, routerConfig } as const
 /**
  * What the Engine serves, to whom `access` admits (`authenticate`): the REST API
  * (`RestApi`), its health and its OpenAPI document among its operations,
- * which answer once the Engine has started, and a `HEAD` of each that takes a
+ * which answer once the Engine has started; its MCP server at `/mcp`
+ * (`Mcp.layer`), whose answers are the Model Context Protocol's; and a `HEAD` of each that takes a
  * `GET` as that `GET`, with no body (`answerRouteNotFound`); `not_found` for
  * any other path or method, a path read as `routerConfig` says, one holding a
  * `;` included (`authenticate`); and `invalid_request` for a path that does not
@@ -780,10 +783,14 @@ export const routes = (
 ): Layer.Layer<never, never, HttpRouter.HttpRouter | Fetcher.Fetcher | Batcher.Batcher | Playbook.Playbooks> =>
   Layer.mergeAll(
     // Every route records itself for its span and log line (`recordRoute`), a route added here among them.
-    HttpApiBuilder.layer(RestApi).pipe(
-      Layer.provide([RestHandlers.layer(sending), NodeHttpServer.layerHttpServices]),
-      Layer.provide(recordRoute)
-    ),
+    // One turn to read Batches' results for both, so that the MCP server's reads wait for the REST API's.
+    Layer.mergeAll(
+      HttpApiBuilder.layer(RestApi).pipe(
+        Layer.provide([RestHandlers.layer(sending), NodeHttpServer.layerHttpServices]),
+        Layer.provide(recordRoute)
+      ),
+      Mcp.layer.pipe(Layer.provide(recordRoute))
+    ).pipe(Layer.provide(ReadTurn.layer)),
     authenticate(access),
     effectsServerSpanOff
   )

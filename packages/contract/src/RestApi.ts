@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-import { type JsonSchema, Record, Schema, SchemaTransformation } from "effect"
+import { Record, Schema, SchemaTransformation } from "effect"
 import { HttpApi, HttpApiEndpoint, HttpApiGroup, HttpApiSchema, OpenApi } from "effect/http-api"
 import {
   BatchEvent,
@@ -17,6 +17,7 @@ import { carriesMeta, ErrorBody, errorInfo, ErrorReport, errorTypeDescription, t
 import { FetchRequest, FetchResponse, FetchUrlsRequest, FetchUrlsResponse, maxFetchUrls } from "./Fetch.ts"
 import { described } from "./Field.ts"
 import { HealthResponse } from "./Health.ts"
+import { type Resolve, withoutUndefined, withoutUndefinedWithin } from "./JsonSchemas.ts"
 import { PlaybookResetResponse, PlaybookResponse, SiteName } from "./Playbook.ts"
 
 /**
@@ -319,47 +320,15 @@ const bearer = {
 /** The methods a path item of the document can hold an operation under. */
 const methods = ["get", "put", "post", "delete", "options", "head", "patch", "trace"] as const
 
-/** Whether `node` is a JSON Schema, an object of the document's. */
-const isSchema = (node: unknown): node is JsonSchema.JsonSchema =>
-  typeof node === "object" && node !== null && !Array.isArray(node)
-
-/** Whether `node` is `{ "type": "null" }` alone, as Effect writes `undefined`. */
-const isNullAlone = (node: unknown) => isSchema(node) && Object.keys(node).length === 1 && node["type"] === "null"
-
 /**
- * A property's schema without the `null` Effect 4.1.4 writes for the
- * `undefined` a decoding default takes: `anyOf` of the field's schema and
- * `{ "type": "null" }`, for a field whose schema, or the component its
- * `$ref` names, has a `default`. A body is JSON, which carries no
- * `undefined`, and the contract's decoders refuse `null` there, so the
- * document gives such a field as optional and not nullable. A field that
- * takes `null`, as `referer`, has no default, and keeps its `null`.
+ * A document's component `schemas`, each written `withoutUndefined`, within
+ * and as a whole: a component that is a defaulted field's schema alone, as
+ * the Retry Rules', is written as one property is. A `$ref` names one of
+ * them.
  */
-const withoutUndefined = (
-  property: unknown,
-  components: Record.ReadonlyRecord<string, unknown>
-): unknown => {
-  if (!isSchema(property)) return property
-  const members = property["anyOf"]
-  if (!Array.isArray(members) || members.length !== 2) return property
-  const field = members.find((member) => !isNullAlone(member))
-  if (!isSchema(field) || !members.some(isNullAlone)) return property
-  const ref = field["$ref"]
-  const target = typeof ref === "string" ? components[ref.replace("#/components/schemas/", "")] : undefined
-  if (!("default" in field) && !(isSchema(target) && "default" in target)) return property
-  const { anyOf: _members, ...rest } = property
-  return { ...field, ...rest }
-}
-
-/** `node` and every schema within it, each property `withoutUndefined`. */
-const withoutUndefinedWithin = (node: unknown, components: Record.ReadonlyRecord<string, unknown>): unknown => {
-  if (Array.isArray(node)) return node.map((each) => withoutUndefinedWithin(each, components))
-  if (!isSchema(node)) return node
-  const out = Record.map(node, (each) => withoutUndefinedWithin(each, components))
-  const properties = out["properties"]
-  return isSchema(properties)
-    ? { ...out, properties: Record.map(properties, (property) => withoutUndefined(property, components)) }
-    : out
+const withoutUndefinedIn = (schemas: Record.ReadonlyRecord<string, unknown>) => {
+  const resolve: Resolve = (ref) => schemas[ref.replace("#/components/schemas/", "")]
+  return Record.map(schemas, (schema) => withoutUndefined(withoutUndefinedWithin(schema, resolve), resolve))
 }
 
 /** A path item of the document whose every operation asks for the key. */
@@ -398,11 +367,7 @@ export class RestApi extends HttpApi.make("xrio")
     components: {
       ...spec.components,
       // The requests' bodies are components, so their defaulted fields are there, inline ones included.
-      schemas: Record.map(
-        spec.components.schemas,
-        // A component that is a defaulted field's schema alone, as the Retry Rules', is written as one property is.
-        (schema) => withoutUndefined(withoutUndefinedWithin(schema, spec.components.schemas), spec.components.schemas)
-      ),
+      schemas: withoutUndefinedIn(spec.components.schemas),
       securitySchemes: { ...spec.components.securitySchemes, ...bearer }
     },
     security: [{ bearer: [] }]

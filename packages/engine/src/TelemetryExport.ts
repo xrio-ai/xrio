@@ -174,6 +174,84 @@ const urlPartKey = /(^|\.)(query|fragment)$/
 const urlKey = /(^|\.)(url|target|full|path)$/
 
 /**
+ * The names of the Engine's MCP server's tools, which the export keeps where
+ * Effect's MCP server records the name of a tool a client called, and only
+ * there: one place for both, so that every tool's name is one the export keeps.
+ * It lives here rather than with the server, since the export is built apart
+ * from it, with the Engine's telemetry; a name left here after its tool is gone
+ * would be kept, and no other.
+ */
+export const mcpToolNames = ["fetch", "batch", "job"] as const
+
+const isMcpToolName = (name: string) => mcpToolNames.some((tool) => tool === name)
+
+/**
+ * The attributes of a span of Effect's MCP server, one it makes for each
+ * request and marks with `mcp.method.name`, that the export sends as they
+ * are: those the library sets from values of its own, the method, the
+ * protocol's revision, the transport, the operation and the outcome; and a
+ * tool's name when it is one of the server's (`mcpToolNames`). Every other
+ * is sent as the mark, since the library records the client's own text in
+ * them as sent, a JSON-RPC id, a session's id, a tool's or a prompt's name
+ * or a resource's URI, which no cut of a URL's secrets can bound, and a
+ * session's id lets whoever holds the key act in that client's session, where
+ * a collector may be a third party's. So an attribute a later version records
+ * from the client is masked too.
+ */
+const mcpKept = new Set([
+  "mcp.method.name",
+  "mcp.protocol.version",
+  "network.transport",
+  "gen_ai.operation.name",
+  "rpc.status_code",
+  "error.type"
+])
+
+/** An OTLP attribute, as the export reads one. */
+interface Attribute {
+  readonly key: string
+  readonly value: unknown
+}
+
+const isAttribute = (value: unknown): value is Attribute =>
+  typeof value === "object" && value !== null && "key" in value && typeof value.key === "string" && "value" in value
+
+/**
+ * `attribute`, of a span of Effect's MCP server, as it is sent: as it is
+ * when `mcpKept` names it, or it is a tool's name of the server's, and as
+ * the mark otherwise.
+ */
+const mcpAttributeSent = (attribute: Attribute): Attribute => {
+  const { key, value } = attribute
+  if (mcpKept.has(key)) return attribute
+  const toolName = typeof value === "object" && value !== null && "stringValue" in value ? value.stringValue : undefined
+  if (key === "gen_ai.tool.name" && typeof toolName === "string" && isMcpToolName(toolName)) return attribute
+  return { key, value: { stringValue: urlSecretsLeftOut } }
+}
+
+/**
+ * `value` with its attributes sent as `mcpAttributeSent` sends them, when it
+ * is a span of Effect's MCP server, which an attribute `mcp.method.name`
+ * marks; nothing for any other.
+ */
+const mcpSpanSent = (value: unknown): unknown => {
+  if (typeof value !== "object" || value === null || !("attributes" in value)) return undefined
+  const { attributes } = value
+  if (!Array.isArray(attributes) || !attributes.some((each) => isAttribute(each) && each.key === "mcp.method.name")) {
+    return undefined
+  }
+  return { ...value, attributes: attributes.map((each) => isAttribute(each) ? mcpAttributeSent(each) : each) }
+}
+
+/**
+ * A span name Effect's MCP server gives a request, its method and the name
+ * the client sent, as `tools/call <name>`: sent so for a tool's call whose
+ * name is one of the server's tools, and as the method alone otherwise, a
+ * prompt's among them, whatever its name.
+ */
+const callersSpanName = /^(tools\/call|prompts\/get) (.*)$/s
+
+/**
  * What an OTLP attribute, `{ key, value }`, is sent as when its key tells
  * what it holds, or nothing for one sent as any other: one of a
  * {@link urlPartKey} as the mark alone; one of a {@link urlKey} with its
@@ -192,14 +270,25 @@ const attributeSent = (value: unknown): { readonly key: string; readonly value: 
   return cleaned === attribute.stringValue ? undefined : { key, value: { stringValue: cleaned } }
 }
 
-// The JSON replacer of the export: each string in it cleaned, and an
-// attribute whose key tells it holds a URL's query, fragment or whole URL
-// sent as `attributeSent` gives it; and, as Effect's own JSON serialization
-// writes them, a number that is not finite as a string and bytes as base64.
-// The holder is read for bytes, since a Buffer's `toJSON` runs before the
-// replacer.
+// The JSON replacer of the export: a span Effect's MCP server names for a
+// request's method and the name its client sent, by its method alone unless
+// it is a tool's call naming one of the server's tools (`callersSpanName`),
+// and with its attributes sent as `mcpSpanSent` sends them; each string in it
+// cleaned; an attribute whose key tells it holds a URL's query, fragment or
+// whole URL sent as `attributeSent` gives it; and, as Effect's own JSON
+// serialization writes them, a number that is not finite as a string and
+// bytes as base64. The holder is read for bytes, since a Buffer's `toJSON`
+// runs before the replacer.
 function cleanedForExport(this: Record<string, unknown>, key: string, value: unknown): unknown {
+  const spanName = key === "name" && typeof value === "string" ? callersSpanName.exec(value) : null
+  if (spanName !== null) {
+    return spanName[1] === "tools/call" && isMcpToolName(spanName[2] ?? "")
+      ? spanName[0]
+      : spanName[1]
+  }
   if (typeof value === "string") return withoutUrlSecrets(value)
+  const span = mcpSpanSent(value)
+  if (span !== undefined) return span
   const attribute = attributeSent(value)
   if (attribute !== undefined) return attribute
   if (typeof value === "number" && !Number.isFinite(value)) return String(value)
@@ -211,13 +300,16 @@ function cleanedForExport(this: Record<string, unknown>, key: string, value: unk
 const json = (data: unknown) => HttpBody.text(JSON.stringify(data, cleanedForExport), "application/json")
 
 /**
- * OTLP/HTTP's JSON, as Effect's exporters send it, with every string in it,
- * a span's status message, its events' attributes, such as an exception's
- * message and stack, a log's body and attributes, and every other, cleaned
- * by {@link withoutUrlSecrets}; and each attribute whose key tells what it
- * holds sent as {@link attributeSent} gives it: a query or fragment alone,
- * such as `url.query`, as the mark, and a URL, a target or a path, such as
- * `http.url` or `url.path`, cut as a request's target is.
+ * OTLP/HTTP's JSON, as Effect's exporters send it, with every string in it, a
+ * span's status message, its events' attributes, such as an exception's message
+ * and stack, a log's body and attributes, and every other, cleaned by
+ * {@link withoutUrlSecrets}; and each attribute whose key tells what it holds
+ * sent as {@link attributeSent} gives it: a query or fragment alone, such as
+ * `url.query`, as the mark, and a URL, a target or a path, such as `http.url` or
+ * `url.path`, cut as a request's target is. A span of Effect's MCP server sends
+ * only the attributes it sets from values of its own, and a tool's name of the
+ * server's, every other as the mark (`mcpSpanSent`), and is named for its method
+ * alone unless it is a tool's call naming one of the server's tools.
  */
 export const serialization = Layer.succeed(OtlpSerialization.OtlpSerialization, {
   traces: json,

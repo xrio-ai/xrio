@@ -3,14 +3,14 @@ import { assert, describe, it } from "@effect/vitest"
 import { type BatchEvent, BatchServerEvent, NotFound } from "@xrio/contract"
 import { Effect, Result, Schema, Stream } from "effect"
 import { Sse } from "effect/encoding"
+import { withRequestId } from "../src/RequestIds.ts"
 import {
   answerChunks,
   eventChunks,
   sendingRefused,
   serverEventBytes,
   serverEventsOf,
-  watchStall,
-  withRequestId
+  watchStall
 } from "../src/RestHandlers.ts"
 import { logged } from "./Logged.ts"
 

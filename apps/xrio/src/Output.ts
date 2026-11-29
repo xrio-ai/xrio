@@ -167,22 +167,25 @@ const insideShellQuotes = (text: string) => text.replaceAll("'", `'"'"'`)
 
 /**
  * A cut of `args`, a command line's arguments, from a text: each argument
- * that {@link valueCut} would change, and so the value after the first `=`
- * of one that starts with `-`, as `--wait-ms=…` or `-f=…`, is written as it
- * cuts it, wherever the text quotes it, as given or as it stands inside a
- * shell's `'` quotes, each `'` written `'"'"'` (`insideShellQuotes`), the
- * longest first, so that one held in another is not cut first and the other
- * then missed; one whose cut takes away a `?` or a `#` it holds is cut with
- * the rest of its line, as the step cuts a line from a URL's `?` or `#`, so
- * that it cannot take away the `?` of a longer URL it starts. The second
- * form finds an argument that holds a `'` where Effect's wizard echoes it
- * quoted for a shell, whole or split from a cluster such as `-xf=…`, and
- * writes the mark's `'` as `'"'"'` too; an argument with no `'` is found
- * inside those quotes as given, and the mark's `'` is then written as it is.
- * It catches what the step alone cannot read in a message of `xrio`'s that
+ * that {@link valueCut} would change, and so the value after the first `=` of
+ * one that starts with `-`, as `--wait-ms=…` or `-f=…`, is written as it cuts
+ * it, wherever the text quotes it, as given or as it stands inside a shell's
+ * `'` quotes, each `'` written `'"'"'` (`insideShellQuotes`), the longest
+ * first, so that one held in another is not cut first and the other then
+ * missed; one whose cut takes away a `?` or a `#` it holds is cut with the
+ * rest of its line, as the step cuts a line from a URL's `?` or `#`, so that
+ * it cannot take away the `?` of a longer URL it starts. The second form
+ * finds an argument that holds a `'` where Effect's wizard echoes it quoted
+ * for a shell, whole or split from a cluster such as `-xf=…`, and writes the
+ * mark's `'` as `'"'"'` too; an argument with no `'` is found inside those
+ * quotes as given, and the mark's `'` is then written as it is. Each form is
+ * found as text, not compiled into a pattern, so that a value of any length,
+ * as one an MCP tool's arguments hold within a request's bound, is cut, where
+ * a pattern of its length would pass what a regular expression may hold. It
+ * catches what the step alone cannot read in a message of `xrio`'s that
  * quotes an argument as given, such as a path that holds a URL with a tab
- * after its scheme. An argument the step would leave whole, such as a path
- * in a folder named `C#` or a `--wait-for-text 'Ready?'`, is left whole.
+ * after its scheme. An argument the step would leave whole, such as a path in
+ * a folder named `C#` or a `--wait-for-text 'Ready?'`, is left whole.
  */
 export const argumentsCut = (args: ReadonlyArray<string>): (text: string) => string => {
   const given = new Set(args.flatMap((arg) => {
@@ -201,21 +204,34 @@ export const argumentsCut = (args: ReadonlyArray<string>): (text: string) => str
     // from a URL's `?` or `#`: where it is only the start of a longer URL, as `https://h/p?` is of
     // `https://h/p?,token=…`, the step could otherwise not read the query after it. Any other keeps what follows,
     // where the step still cuts a `?` or `#` after the mark.
-    .map(([form, cut]) =>
-      [
-        new RegExp(`${escapedForPattern(form)}${queryMarks(cut) < queryMarks(form) ? "[^\\n]*" : ""}`, "gu"),
-        cut
-      ] as const
-    )
-  // The cut is inserted by a function, so that a `$&` or `$1` in it is written as it is.
-  return (text) => cuts.reduce((result, [form, cut]) => result.replaceAll(form, () => cut), text)
+    .map(([form, cut]) => ({ form, cut, restOfLine: queryMarks(cut) < queryMarks(form) }))
+  return (text) => cuts.reduce((result, each) => cutEach(result, each), text)
+}
+
+/**
+ * `text` with each `form` in it, from its start, written as `cut`, and with
+ * `restOfLine`, the rest of that line after it too, found as text.
+ */
+const cutEach = (
+  text: string,
+  { cut, form, restOfLine }: { readonly form: string; readonly cut: string; readonly restOfLine: boolean }
+) => {
+  let written = ""
+  let from = 0
+  for (let at = text.indexOf(form); at !== -1; at = text.indexOf(form, from)) {
+    written += text.slice(from, at) + cut
+    if (!restOfLine) from = at + form.length
+    else {
+      // Looked for only when the rest of the line goes, so that each form's cut reads the text once.
+      const lineEnd = text.indexOf("\n", at + form.length)
+      from = lineEnd === -1 ? text.length : lineEnd
+    }
+  }
+  return written + text.slice(from)
 }
 
 /** How many `?` and `#` `text` holds. */
 const queryMarks = (text: string) => text.match(/[?#]/gu)?.length ?? 0
-
-/** `text`, with each character a regular expression reads as other than itself escaped. */
-const escapedForPattern = (text: string) => text.replaceAll(/[\\^$.*+?()[\]{}|/]/gu, "\\$&")
 
 /**
  * The cut of the command line's arguments that `xrio`'s own text goes
@@ -240,7 +256,7 @@ export const ArgumentsCut = Context.Reference<(text: string) => string>("xrio/xr
  * or a `#`, all from there to the line's end goes, whether or not the line
  * names a URL.
  */
-const cleanedText = (text: string): string =>
+export const cleanedText = (text: string): string =>
   text.split("\n").map((line) => {
     // Each authority read as a parser reads it first, so that a path the system resolved, which writes
     // `https://user:pw@host` as `https:/user:pw@host`, loses its user info; the line as it was when nothing is cut.

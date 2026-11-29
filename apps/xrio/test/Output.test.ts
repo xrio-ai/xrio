@@ -182,6 +182,23 @@ describe("valueCut", () => {
 })
 
 describe("argumentsCut", () => {
+  it("reads a long line once for each value it cuts, however often the value comes", () => {
+    const value = "https://reader:PASSWORDSECRET2207@shop.example/p"
+    const line = Array.from({ length: 100_000 }, () => value).join(" and ")
+    const started = performance.now()
+    const text = argumentsCut([value])(line)
+    // With a look for the line's end after each of them, this took 3.1 seconds on the development machine.
+    assert.isBelow(performance.now() - started, 1_000)
+    assert.notInclude(text, "PASSWORDSECRET2207")
+  })
+
+  it("cuts a value of any length, found as text, where a pattern of its length would pass a regular expression's", () => {
+    const long = `https://example.com/${"p".repeat(2_000_000)}?token=QUERYSECRET4821`
+    const text = argumentsCut([long])(`No Batch has the id ${long}`)
+    assert.include(text, "No Batch has the id https://example.com/")
+    assert.notInclude(text, "QUERYSECRET4821")
+  })
+
   it("cuts a value given after `=` to a short flag, and writes a `$&` in it as it is", () => {
     const raw = "https:\t//reader:PASSWORDSECRET2207@shop.example/p$&?token=QUERYSECRET4821"
     const text = argumentsCut(["fetch", `-f=${raw}`])(`Invalid value for flag --format: "${raw}". Expected one of`)

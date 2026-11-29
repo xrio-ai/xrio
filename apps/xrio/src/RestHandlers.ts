@@ -25,30 +25,9 @@ import { Batcher, Fetcher, JobQueue, Playbook, Site } from "@xrio/engine"
 import { ByteSize, Cause, Deferred, Effect, Layer, Option, Schema, Semaphore, Stream } from "effect"
 import { HttpIncomingMessage, type HttpServerRequest, HttpServerResponse } from "effect/http"
 import { HttpApiBuilder, OpenApi } from "effect/http-api"
-import { randomUUID } from "node:crypto"
 import { IncomingMessage, ServerResponse } from "node:http"
-
-/**
- * Runs the operation `name`'s `answer` under a new request id, in a span of
- * its own that records the id, as every log line it writes does: so that a
- * trace can be found from the id a client reports. An error it ends with is
- * answered with that id, in the contract's shape at its own status, and a
- * defect as `internal`, its cause logged under the id first.
- */
-export const withRequestId = <A, R>(name: string, answer: (requestId: string) => Effect.Effect<A, XrioError, R>) =>
-  Effect.suspend(() => {
-    const requestId = randomUUID()
-    return answer(requestId).pipe(
-      Effect.catchDefect((defect) =>
-        Effect.logError("The Engine failed to answer a request", Cause.die(defect)).pipe(
-          Effect.andThen(Effect.fail(new Internal({ message: "The Engine failed to answer the request" })))
-        )
-      ),
-      Effect.withSpan(name, { attributes: { "request.id": requestId } }),
-      Effect.mapError((error) => toErrorBody(error, requestId)),
-      Effect.annotateLogs({ requestId })
-    )
-  })
+import { ReadTurn } from "./ReadTurn.ts"
+import { withRequestId } from "./RequestIds.ts"
 
 /** An event as its stream writes it: its data as JSON. */
 const encodeServerEvent = Schema.encodeEffect(BatchServerEvent)
@@ -487,43 +466,49 @@ const batchResponse = (requestId: string) => (data: BatchResponse["data"]): Batc
 /**
  * Batch: a submission, a read and a cancel each answer with the Batch as it
  * then stands, a read of its pages with a part of them, and its events follow
- * it as server-sent events, each under the following request's id. A Batch the
- * Engine does not have is `not_found` before its stream starts; a failure once
- * it has begun ends the stream with a `failed` event in the contract's shape,
- * which a defect does as `internal` (`serverEventsOf`).
+ * it as server-sent events, each under the following request's id. A Batch
+ * the Engine does not have is `not_found` before its stream starts; a failure
+ * once it has begun ends the stream with a `failed` event in the contract's
+ * shape, which a defect does as `internal` (`serverEventsOf`).
  *
- * Parts are read, decoded and encoded as JSON one at a time: one read of a part
- * of large pages held 2.8 to 5.0 times its answer's bytes while it did, in the
- * cases measured, so that reads side by side would hold as many times that. A
- * follower's reads of its events, ten at most and their pages' requests and
- * results within a part's bound, take the same turn, and its events are each
- * encoded once into one buffer, written in slices of it. Reads are sent
- * `sending.atOnce` at a time at most, a part's answer or one read of a
- * follower's events, each holding a place from before its read until it has
- * been handed whole to the system or its connection has closed, so that the
- * Engine holds no more of them than that on their way to clients, and a read
- * waits for a place before it reads anything, so that nothing is read with
- * nowhere to go. A follower holds a place for one read at a time, and none
- * while it waits for the Batch's next event. A place is apart from the turn to
- * read, which a read gives back once read, so that a slow client's send holds a
- * place and never the turn: another client's read waits only while every place
- * is held. A send for which the Engine held bytes at both of two looks
- * `sending.stallMs` apart, and of which the system took nothing between, is
- * ended and its connection closed (`watchStall`), so that a client that stops
- * reading gives its place back; a follower then asks again with its last
- * event's id. So a follower waiting for a slow page, whose client takes what it
- * is sent, holds no bytes and is not ended for the wait.
+ * Parts are read, decoded and encoded as JSON one at a time, in the Engine's
+ * one turn to read Batches' results, which the MCP server's reads take too
+ * (`ReadTurn`): one read of a part of large pages held 2.8 to 5.0 times its
+ * answer's bytes while it did, in the cases measured, so that reads side by
+ * side would hold as many times that. A follower's reads of its events, ten at
+ * most and their pages' requests and results within a part's bound, take the
+ * same turn, and its events are each encoded once into one buffer, written in
+ * slices of it. Reads are sent `sending.atOnce` at a time at most, a part's
+ * answer or one read of a follower's events, each holding a place from before
+ * its read until it has been handed whole to the system or its connection has
+ * closed, so that the Engine holds no more of them than that on their way to
+ * clients, and a read waits for a place before it reads anything, so that
+ * nothing is read with nowhere to go. A follower holds a place for one read at
+ * a time, and none while it waits for the Batch's next event. A place is apart
+ * from the turn to read, which a read gives back once read, so that a slow
+ * client's send holds a place and never the turn: another client's read waits
+ * only while every place is held. A send for which the Engine held bytes at
+ * both of two looks `sending.stallMs` apart, and of which the system took
+ * nothing between, is ended and its connection closed (`watchStall`), so that a
+ * client that stops reading gives its place back; a follower then asks again
+ * with its last event's id. So a follower waiting for a slow page, whose client
+ * takes what it is sent, holds no bytes and is not ended for the wait.
  *
  * So, whatever the number of clients, the Engine holds for Batches' results
- * `sending.atOnce` reads at most. Each takes its place before its turn to read,
- * so the places are shared by reads waiting for the turn, the read in progress
- * if there is one, and reads being sent. Each is of a part's bound at most in
- * stored requests and results, but for a page kept before the bounds, alone:
- * what it holds is that read decoded, encoded, and on its way to the system,
- * several times its bytes. In the cases measured, one read of a part raised the
- * Engine's resident memory by 2.8 to 5.0 times its answer's bytes. With sixteen
- * slow clients against four places, its resident memory rose about as much as
- * with eight, where without the bound it rose with each.
+ * `sending.atOnce` reads at most for the REST API's clients, one more of the
+ * MCP server's while it has the turn to read, and the MCP server's held
+ * results, within their own bound (`McpParts.maxHeldLength`), or the one just
+ * held alone when it is longer, as a rendered part of a Batch's pages can be. A
+ * REST read takes its place before its turn to read, so the places are shared
+ * by reads waiting for the turn, a REST read in progress if there is one, and
+ * reads being sent; the MCP server's reads take the turn and no place. Each
+ * read is of a part's bound at most in stored requests and results, but for a
+ * page kept before the bounds, alone: what it holds is that read decoded,
+ * encoded, and on its way to the system, several times its bytes. In the cases
+ * measured, one read of a part raised the Engine's resident memory by 2.8 to
+ * 5.0 times its answer's bytes. With sixteen slow clients against four places,
+ * its resident memory rose about as much as with eight, where without the bound
+ * it rose with each.
  */
 const batchGroup = (sending: Sending) =>
   HttpApiBuilder.group(RestApi, "batch", (handlers) =>
@@ -538,7 +523,7 @@ const batchGroup = (sending: Sending) =>
         )
       }
       const batcher = yield* Batcher.Batcher
-      const reading = yield* Semaphore.make(1)
+      const reading = yield* ReadTurn
       const sendingPlaces = yield* Semaphore.make(sending.atOnce)
       const keepAlive = Stream.tick(serverEventsKeepAliveMs).pipe(
         Stream.drop(1),
@@ -667,9 +652,9 @@ const playbookGroup = HttpApiBuilder.group(RestApi, "playbook", (handlers) =>
 
 /**
  * The handlers of every operation of the REST API, which need the Engine's
- * Fetcher, Batcher and Playbooks, sending reads of Batches' results, parts'
- * answers and followers' events, as `sending` says, `defaultSending` unless
- * given.
+ * Fetcher, Batcher and Playbooks and its turn to read Batches' results
+ * (`ReadTurn`), sending reads of Batches' results, parts' answers and
+ * followers' events, as `sending` says, `defaultSending` unless given.
  */
 export const layer = (sending: Sending = defaultSending) =>
   Layer.mergeAll(engineGroup, fetchGroup, batchGroup(sending), playbookGroup)

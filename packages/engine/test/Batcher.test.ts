@@ -80,6 +80,32 @@ const loadingBatcher = (maxStoredBytes: number, characters?: number) =>
 
 const urls = (count: number) => Array.from({ length: count }, (_, index) => `https://site${index}.example/`)
 
+describe("The Batcher's errors", () => {
+  it.effect("name no Batch's id, the caller's text, for a Batch it does not have or cannot read", () =>
+    Effect.gen(function*() {
+      const storage = yield* Storage.layerMemory.pipe(Layer.build, Effect.map(Context.get(Storage.Storage)))
+      const batcher = yield* idleBatcherOn(Layer.succeed(Storage.Storage, storage))
+      // A caller's id with a URL's query split over two lines, which a message would carry into its spans as given.
+      const id = JobId.make("https://example.com/?token=secret-\nrest-2f9e")
+      const missing = [
+        yield* Effect.flip(batcher.get(id)),
+        yield* Effect.flip(batcher.pages(id)),
+        yield* Effect.flip(batcher.cancel(id)),
+        yield* Effect.flip(Stream.runCollect(batcher.events(id)))
+      ]
+      // Its storage failing, as a read the queue cannot make.
+      yield* storage.sql`DROP TABLE job_items`
+      yield* storage.sql`DROP TABLE jobs`
+      const failed = yield* Effect.flip(batcher.get(id))
+      assert.deepStrictEqual(missing.map((error) => error._tag), ["NotFound", "NotFound", "NotFound", "NotFound"])
+      assert.strictEqual(failed._tag, "Internal")
+      for (const error of [...missing, failed]) {
+        assert.notInclude(error.message, "secret-")
+        assert.notInclude(error.message, "rest-2f9e")
+      }
+    }))
+})
+
 describe("Batcher.submit", () => {
   it.effect("refuses what every page would refuse before anything is queued", () =>
     Effect.gen(function*() {
