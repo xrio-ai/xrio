@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it, layer } from "@effect/vitest"
-import { BatchRequest, maxRequestBodyBytes } from "@xrio/contract"
+import { maxRequestBodyBytes } from "@xrio/contract"
 import { Batcher, Telemetry } from "@xrio/engine"
 import { isolated, makeCollector } from "@xrio/engine/test/Collector"
 import { Clock, Deferred, Effect, Fiber, Layer, Schema, Stream, Tracer } from "effect"
@@ -15,6 +15,7 @@ import {
   sweepEveryMs
 } from "../src/McpSessions.ts"
 import { restNodeServer } from "../src/Server.ts"
+import { heldReads } from "./HeldReads.ts"
 import { idleEngine } from "./IdleEngine.ts"
 import { openSession, post, type Send, stateless } from "./McpClient.ts"
 import { key, withHandler } from "./RestClient.ts"
@@ -24,26 +25,6 @@ type McpClientSession = Awaited<ReturnType<typeof openSession>>
 /** The status a ping on `session` is answered with: 200 while the transport has the session, 404 once it has ended. */
 const pinged = async (send: Send, session: McpClientSession) =>
   (await post(send, { jsonrpc: "2.0", id: 1_000, method: "ping" }, { headers: session.headers })).status
-
-/**
- * A Batcher that is the Engine's own, but that its reads of a Batch wait
- * until `release` is called before they read it, so that a `job` call is in
- * flight until then; `started` counts the reads that have begun. The `job`
- * tool reads the Batch before it takes the turn to read its pages, so that
- * any number of such calls are in flight at once.
- */
-const heldReads = Effect.gen(function*() {
-  const real = yield* Batcher.Batcher
-  const batch = yield* real.submit(Schema.decodeUnknownSync(BatchRequest)({ urls: ["https://one.example/"] }))
-  const { promise: released, resolve: release } = Promise.withResolvers<void>()
-  let started = 0
-  const held = Batcher.Batcher.of({
-    ...real,
-    get: (id) =>
-      Effect.sync(() => started++).pipe(Effect.andThen(Effect.promise(() => released)), Effect.andThen(real.get(id)))
-  })
-  return { batch, held, release, started: () => started }
-})
 
 /** `answer`, or "waiting" when it has not come within 2 s. */
 const within = <A>(answer: Promise<A>) =>

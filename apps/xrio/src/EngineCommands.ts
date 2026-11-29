@@ -2,14 +2,13 @@
 import { Storage } from "@xrio/engine"
 import { Duration, Effect, Option, Schema } from "effect"
 import { Command } from "effect/cli"
-import { randomUUID } from "node:crypto"
 import { configFlag } from "./ConfigFile.ts"
 import * as EngineAsked from "./EngineAsked.ts"
 import * as Lines from "./EngineLines.ts"
 import { engineNotRunning, engineUnavailable, usageError } from "./ExitCode.ts"
 import * as Finder from "./Finder.ts"
 import type { KeyFileUnavailable } from "./KeyFile.ts"
-import { failToStart, writeOwnOutput } from "./Output.ts"
+import { endWith, writeOwnOutput } from "./Output.ts"
 import { hasCode } from "./PrivateFile.ts"
 import * as ProcessState from "./ProcessState.ts"
 import { readSettings, settingsFlags, valuesOf } from "./Settings.ts"
@@ -25,16 +24,13 @@ const statusWait = Duration.seconds(10)
 /** How long `xrio stop` waits for the Engine's process to end once it has asked it to: it closes its browsers first. */
 const stopWait = Duration.seconds(60)
 
-/** Ends the command with `message` on standard error and `code`. */
-const end = (message: string, code: number) => failToStart(message, randomUUID(), false, code)
-
 /**
  * The state directory the settings name, as they name it: `lookWithin`
  * resolves it, without creating or changing it.
  */
 const stateDirectoryOf = Effect.fnUntraced(function*(input: EngineInput) {
   const { reads } = yield* readSettings(input.config, input.settings).pipe(
-    Effect.catch((problem) => end(problem.message, usageError))
+    Effect.catch((problem) => endWith(problem.message, usageError))
   )
   return valuesOf(reads).stateDirectory
 })
@@ -54,11 +50,11 @@ export const lookWithin = Effect.fn("EngineCommands.lookWithin")(function*(given
   const resolved = yield* Storage.findStateDirectory(given).pipe(
     Effect.map((opened) => ({ _tag: "Resolved" as const, opened })),
     Effect.timeoutOrElse({ duration: wait, orElse: () => Effect.succeed({ _tag: "Unresolved" as const }) }),
-    Effect.catch((error) => end(Lines.unusableFolder(error.path, error.reason), engineUnavailable))
+    Effect.catch((error) => endWith(Lines.unusableFolder(error.path, error.reason), engineUnavailable))
   )
   if (resolved._tag === "Unresolved") return { opened: given, found: { _tag: "Unknown" } as const }
   if (resolved.opened === undefined) {
-    return yield* end(Lines.missingFolder(given), engineNotRunning)
+    return yield* endWith(Lines.missingFolder(given), engineNotRunning)
   }
   const left = Math.max(deadline - (yield* SteadyClock.now), 1)
   return { opened: resolved.opened, found: yield* settled(resolved.opened, Duration.millis(left)) }
@@ -86,7 +82,7 @@ export const settled = Effect.fnUntraced(function*(stateDirectory: string, wait:
   while (true) {
     const left = Math.max(deadline - (yield* SteadyClock.now), 1)
     const found = yield* Finder.look(stateDirectory, Duration.millis(left)).pipe(
-      Effect.catch((error) => end(Lines.fileLine(error), engineUnavailable))
+      Effect.catch((error) => endWith(Lines.fileLine(error), engineUnavailable))
     )
     keyProblem = Finder.keyProblemAfter(keyProblem, found)
     told = Finder.toldAfter(told, found)
@@ -172,13 +168,15 @@ export const statusCommand = Command.make("status", engineFlags, (input) =>
       const described = yield* EngineAsked.describe(found.engine)
       return yield* writeOwnOutput(Option.match(described, { onNone: Lines.notDescribed, onSome: Lines.describedLine }))
     }
-    if (found._tag === "None") return yield* end(Lines.noEngine(opened), engineNotRunning)
-    if (found._tag === "Unknown") return yield* end(Lines.notTold(opened, statusWait), engineUnavailable)
-    if (found._tag === "NoLoopbackUrl") return yield* end(Lines.atNoLoopbackUrl(opened, found.pid), engineUnavailable)
-    if (found._tag === "Starting" && found.keyFile !== undefined) {
-      return yield* end(Lines.fileLine(found.keyFile), engineUnavailable)
+    if (found._tag === "None") return yield* endWith(Lines.noEngine(opened), engineNotRunning)
+    if (found._tag === "Unknown") return yield* endWith(Lines.notTold(opened, statusWait), engineUnavailable)
+    if (found._tag === "NoLoopbackUrl") {
+      return yield* endWith(Lines.atNoLoopbackUrl(opened, found.pid), engineUnavailable)
     }
-    return yield* end(Lines.notFoundWithin(opened, statusWait), engineUnavailable)
+    if (found._tag === "Starting" && found.keyFile !== undefined) {
+      return yield* endWith(Lines.fileLine(found.keyFile), engineUnavailable)
+    }
+    return yield* endWith(Lines.notFoundWithin(opened, statusWait), engineUnavailable)
   })).pipe(Command.withDescription(
     "Say whether an Engine runs on the state directory, with its process and URL, its browser and its release check"
   ))
@@ -208,35 +206,35 @@ export const stopCommand = Command.make("stop", engineFlags, (input) =>
   Effect.gen(function*() {
     // Each line cuts what it names by itself (`EngineLines`).
     const { opened, found } = yield* lookWithin(yield* stateDirectoryOf(input), statusWait)
-    if (found._tag === "None") return yield* end(Lines.noEngine(opened), engineNotRunning)
+    if (found._tag === "None") return yield* endWith(Lines.noEngine(opened), engineNotRunning)
     if (found._tag === "Unknown") {
-      return yield* end(Lines.notTold(opened, statusWait, { stop: true }), engineUnavailable)
+      return yield* endWith(Lines.notTold(opened, statusWait, { stop: true }), engineUnavailable)
     }
     if (found._tag === "NoLoopbackUrl") {
-      return yield* end(Lines.atNoLoopbackUrl(opened, found.pid, { stop: true }), engineUnavailable)
+      return yield* endWith(Lines.atNoLoopbackUrl(opened, found.pid, { stop: true }), engineUnavailable)
     }
     if (found._tag === "Starting" && found.keyFile !== undefined) {
-      return yield* end(Lines.fileLine(found.keyFile), engineUnavailable)
+      return yield* endWith(Lines.fileLine(found.keyFile), engineUnavailable)
     }
     if (found._tag === "Starting") {
-      return yield* end(Lines.notFoundWithin(opened, statusWait, { stop: true }), engineUnavailable)
+      return yield* endWith(Lines.notFoundWithin(opened, statusWait, { stop: true }), engineUnavailable)
     }
     const { pid } = found.engine
     const signaled = yield* signalStop(pid).pipe(
       Effect.catchTag(
         "SignalRefused",
-        (refused) => end(Lines.signalRefused(pid, refused.reason), engineUnavailable)
+        (refused) => endWith(Lines.signalRefused(pid, refused.reason), engineUnavailable)
       )
     )
     if (signaled === "gone") {
-      return yield* end(Lines.goneAtSignal(opened, pid), engineNotRunning)
+      return yield* endWith(Lines.goneAtSignal(opened, pid), engineNotRunning)
     }
     const ending = yield* endsWithin(pid, stopWait)
     if (ending === "endedLate") {
-      return yield* end(Lines.endedLate(opened, pid, stopWait), engineUnavailable)
+      return yield* endWith(Lines.endedLate(opened, pid, stopWait), engineUnavailable)
     }
     if (ending === "running") {
-      return yield* end(Lines.stillRuns(opened, pid, stopWait), engineUnavailable)
+      return yield* endWith(Lines.stillRuns(opened, pid, stopWait), engineUnavailable)
     }
     return yield* writeOwnOutput(Lines.stoppedLine(opened, pid))
   })).pipe(Command.withDescription("Stop the Engine on the state directory, once it has closed its browsers"))

@@ -12,6 +12,7 @@ import { CallerText } from "@xrio/driver"
 import { TelemetryExport } from "@xrio/engine"
 import { ReadFetchResponse, ReadFetchUrlsResponse } from "@xrio/sdk/effect"
 import { Context, Effect, FileSystem, Logger, Schema, Stdio, Stream } from "effect"
+import { randomUUID } from "node:crypto"
 import { Exit, exitCodeOf, exitCodes } from "./ExitCode.ts"
 
 /** The schemes a URL parser reads with an authority whatever slashes follow their colon, even none. */
@@ -719,6 +720,12 @@ export const failToStart = Effect.fn("Output.failToStart")(
     return yield* new Exit({ code })
   }
 )
+
+/**
+ * Ends a command that has no `--json` with `message` on standard error, as
+ * `failToStart` writes it, and `code`.
+ */
+export const endWith = (message: string, code: number) => failToStart(message, randomUUID(), false, code)
 
 /**
  * Writes `message` as a line of `xrio`'s on standard error, as a warning that

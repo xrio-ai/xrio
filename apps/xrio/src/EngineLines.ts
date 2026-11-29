@@ -1,16 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 /**
- * The lines `xrio status`, `xrio stop` and a refused `xrio serve` write about
- * an Engine and its state directory, each given what it names as it came:
+ * The lines `xrio status`, `xrio stop`, a refused `xrio serve` and `xrio mcp`
+ * write about an Engine and its state directory, each given what it names as it came:
  * every path and value in them, a state directory, a reason the system or
  * Storage gives, which may quote a path again, is cut by itself through
  * `valueCut`, as `xrio config show` writes a path, so that a URL's secrets
  * it may hold are left out, and a URL in a value does not take what the
  * line gives after it, the process, the URL, the reason or the hint. The
  * writers then clean each line as a whole (`failToStart`,
- * `writeOwnOutput`). `EngineLines.test.ts` holds every line here to that,
+ * `writeOwnOutput`, and `warn` for `xrio mcp`'s). `EngineLines.test.ts` holds every line here to that,
  * at least one row each. Stated limits, of `valueCut` and of the writers' cleaning
- * (`failToStart`, `writeOwnOutput`), and not of these lines, each cutting
+ * (`failToStart`, `writeOwnOutput` and `warn`), and not of these lines, each cutting
  * more than it needs and never less: `valueCut` cuts a reason from a quoted
  * path's URL to the reason's end, so a reason's own words after such a path,
  * as "which does not exist", may go; and where a value holds a `#` or a `?`
@@ -118,6 +118,13 @@ export const describedLine = (described: Pick<ReadDescription, "browser" | "rele
  */
 export const notDescribed = () =>
   printableLine("It did not say which browser it runs or what its release check has found")
+
+/**
+ * An Engine a client has started in the background on the state directory,
+ * by its process, so that one that never comes to answer can be found.
+ */
+export const startedInBackground = (path: string, pid: number) =>
+  `Started an Engine in the background on ${valueCut(path)}: process ${pid}`
 
 /** The Engine on the state directory has stopped, on standard output, as the terminal shows it. */
 export const stoppedLine = (path: string, pid: number) =>

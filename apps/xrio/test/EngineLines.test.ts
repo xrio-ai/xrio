@@ -5,16 +5,16 @@ import { Duration, Effect, Option, Sink, Stdio } from "effect"
 import { parse } from "../src/ConfigFile.ts"
 import * as Lines from "../src/EngineLines.ts"
 import { startProblem } from "../src/FetchCommand.ts"
-import { failToStart, writeOwnOutput } from "../src/Output.ts"
+import { failToStart, warn, writeOwnOutput } from "../src/Output.ts"
 
 /**
- * Every line `xrio status`, `xrio stop` and a refused `xrio serve` add or
- * change that writes a path, a reason the system or Storage gives, a
+ * Every line `xrio status`, `xrio stop`, a refused `xrio serve` and
+ * `xrio mcp` add or change that writes a path, a reason the system or Storage gives, a
  * configuration key or another caller's value, at least one row each, the table the
  * project asked for: made by a search of this change's diff for every line
  * that puts a value into text and goes to one of the writers, `failToStart`
- * (through the commands' `end`, `refuse` and `refused`), `writeOwnOutput` and
- * a config file's `SettingProblem`. Each row's line is built from values that
+ * (through `endWith` and the commands' `refuse` and `refused`), `writeOwnOutput`,
+ * `warn`, for `xrio mcp`'s line, and a config file's `SettingProblem`. Each row's line is built from values that
  * hold a `#`, a `?` and a URL with a user name and a password, and written by
  * the writer it goes out by: it must keep what the row names, the line's last
  * part among its rows, and hold neither the query nor the password.
@@ -77,6 +77,9 @@ const onStderr = (line: string) => written(failToStart(line, "r", false, 3)).pip
 
 /** A line that goes to standard output through `writeOwnOutput`. */
 const onStdout = (line: string) => written(writeOwnOutput(line)).pipe(Effect.map((out) => out.stdout))
+
+/** A line that goes to standard error through `warn`, as `xrio mcp` names an Engine it starts. */
+const onStderrWarned = (line: string) => written(warn(line)).pipe(Effect.map((out) => out.stderr))
 
 /** A config file's refusal of `text`, as `xrio` writes it, through `failToStart`. */
 const configRefusal = (text: string) =>
@@ -178,6 +181,12 @@ const rows: ReadonlyArray<readonly [name: string, written: Effect.Effect<string,
     "It did not say which browser it runs or what its release check has found"
   ],
   ["the Engine has stopped, on standard output", onStdout(Lines.stoppedLine(path, 4242)), ": process 4242"],
+  // xrio mcp
+  [
+    "an Engine started in the background, through warn",
+    onStderrWarned(Lines.startedInBackground(path, 4242)),
+    ": process 4242"
+  ],
   ["the signal is refused", onStderr(Lines.signalRefused(4242, reason)), "process 4242 cannot be asked to stop:"],
   [
     "the process is gone at the signal",
@@ -245,7 +254,7 @@ const rows: ReadonlyArray<readonly [name: string, written: Effect.Effect<string,
   ["a config file that is no mapping", configRefusal("- 1\n"), "it must be a mapping of settings to their values"]
 ]
 
-describe("the lines of xrio status, xrio stop and a refused xrio serve", () => {
+describe("the lines of xrio status, xrio stop, a refused xrio serve and xrio mcp", () => {
   for (const [name, line, keeps] of rows) {
     it.effect(`keep what they give and leave out a URL's secrets: ${name}`, () =>
       Effect.gen(function*() {

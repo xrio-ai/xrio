@@ -229,14 +229,15 @@ layer(idleEngine)("The MCP server's tools", (it) => {
       const results = yield* inSession((session) =>
         Promise.all([
           session.callTool("job", { id }),
-          session.callTool("job", { id: "a".repeat(maxJobIdLength + 1) }),
-          session.callTool("fetch", { cursor: "a".repeat(maxCursorLength + 1) }),
+          // Of a letter no hexadecimal digit is, so that no request id, which is hexadecimal, can hold a run of it.
+          session.callTool("job", { id: "q".repeat(maxJobIdLength + 1) }),
+          session.callTool("fetch", { cursor: "q".repeat(maxCursorLength + 1) }),
           // A cursor in the form the reader takes, longer than the bound: without it, it would reach the Batcher.
           session.callTool("job", {
             cursor: cursorOf({
               _tag: "BatchPart",
-              batch: JobId.make("b".repeat(200)),
-              cursor: batchCursor(JobId.make("b".repeat(200)), 0)
+              batch: JobId.make("w".repeat(200)),
+              cursor: batchCursor(JobId.make("w".repeat(200)), 0)
             })
           })
         ])
@@ -245,8 +246,8 @@ layer(idleEngine)("The MCP server's tools", (it) => {
         assert.strictEqual(errorTypeOf(result), "invalid_request")
         for (const text of textsOf(result)) {
           assert.notInclude(text, "secret-8c2d")
-          assert.notInclude(text, "aaaa")
-          assert.notInclude(text, "bbbb")
+          assert.notInclude(text, "qqqq")
+          assert.notInclude(text, "wwww")
         }
       }
       // Each refused by its bound, as its message says.

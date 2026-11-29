@@ -1,0 +1,150 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import { assert, describe, it } from "@effect/vitest"
+import { Deferred, Effect, Exit, Fiber } from "effect"
+import { spawn } from "node:child_process"
+import { PassThrough, Writable } from "node:stream"
+import { endCodeOf, makeLineWriter, readInput, settleOutput } from "../src/McpCommand.ts"
+import type { ReadLine } from "../src/McpRelay.ts"
+import * as StuckOutputProcess from "./StuckOutputProcess.ts"
+
+describe("xrio mcp's writing of standard output", () => {
+  it.live("fails a line with OutputClosed once a write has failed, the stream's error heard, not thrown", () =>
+    Effect.gen(function*() {
+      // A stream every write of which fails, as standard output once the client has closed its end of the pipe.
+      const closed = new Writable({ write: (_chunk, _encoding, done) => done(new Error("write EPIPE")) })
+      const write = yield* makeLineWriter(closed)
+      const first = yield* Effect.flip(write("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}"))
+      // The stream's `error` event, which Node emits after the write's callback, has been heard by then.
+      yield* Effect.sleep(10)
+      const second = yield* Effect.flip(write("{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{}}"))
+      assert.deepStrictEqual([first.reason, second.reason], ["write EPIPE", "write EPIPE"])
+      assert.isTrue(closed.destroyed)
+    }))
+
+  it.live("hears a write that fails once the scope it was made in has closed, as one still pending as the relay ends", () =>
+    Effect.gen(function*() {
+      // A stream that holds each write, as standard output whose reader has stopped reading.
+      let fail: ((cause: Error) => void) | undefined
+      const holding = () => fail !== undefined
+      const blocked = new Writable({
+        write: (_chunk, _encoding, done) => {
+          fail = done
+        }
+      })
+      const closed = Effect.callback<void>((resume) => {
+        blocked.once("close", () => resume(Effect.void))
+      })
+      yield* Effect.scoped(Effect.gen(function*() {
+        const write = yield* makeLineWriter(blocked)
+        const pending = yield* Effect.forkChild(write("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}"))
+        while (!holding()) yield* Effect.sleep(5)
+        yield* Fiber.interrupt(pending)
+      }))
+      // The write fails once its scope has closed; with no listener left, Node's `error` would be unhandled.
+      fail?.(new Error("write EPIPE"))
+      yield* closed
+      assert.isTrue(blocked.destroyed)
+    }))
+})
+
+describe("xrio mcp's end", () => {
+  it.live("gives up on standard output past its wait when a write is still pending, as to a client that reads no more", () =>
+    Effect.gen(function*() {
+      // A stream that never finishes a write, as standard output whose reader stays open but reads no more.
+      const stuck = new Writable({ highWaterMark: 1, write: () => undefined })
+      const write = yield* makeLineWriter(stuck)
+      yield* Effect.forkChild(write("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}"))
+      yield* Effect.yieldNow
+      let gaveUp = false
+      yield* settleOutput(stuck, 50, () => {
+        gaveUp = true
+      })
+      assert.isTrue(gaveUp)
+    }))
+
+  it("gives the end's exit code, 130 once the relay has ended on a signal and 0 otherwise", () => {
+    assert.deepStrictEqual([endCodeOf(Exit.interrupt()), endCodeOf(Exit.void)], [130, 0])
+  })
+
+  it.live(
+    "ends a process whose standard output is a pipe held open and not read, once its wait has passed",
+    () =>
+      Effect.gen(function*() {
+        const child = spawn(process.execPath, [StuckOutputProcess.path], { stdio: ["ignore", "pipe", "pipe"] })
+        // Held open, and never read: the pipe fills, and the process's write of its long line waits on it.
+        child.stdout.pause()
+        const exited = yield* Effect.promise(() =>
+          Promise.race([
+            new Promise<number | null>((resolve) => child.once("exit", (code) => resolve(code))),
+            new Promise<"still running">((resolve) => setTimeout(() => resolve("still running"), 10_000))
+          ])
+        )
+        if (exited === "still running") child.kill("SIGKILL")
+        // 130 only as `xrio mcp`'s own end gives up on standard output after a signal: a process whose write had
+        // come through would exit 0.
+        assert.strictEqual(exited, 130)
+      }),
+    { timeout: 20_000 }
+  )
+
+  it.live("waits for standard output's pending writes, and gives up on nothing once they are done", () =>
+    Effect.gen(function*() {
+      // A stream that finishes each write a little later, as a client that reads its answers.
+      const slow = new Writable({ highWaterMark: 1, write: (_chunk, _encoding, done) => void setTimeout(done, 20) })
+      const write = yield* makeLineWriter(slow)
+      const written = yield* Effect.forkChild(write("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}"))
+      yield* Effect.yieldNow
+      let gaveUp = false
+      yield* settleOutput(slow, 2_000, () => {
+        gaveUp = true
+      })
+      yield* Fiber.join(written)
+      assert.deepStrictEqual([gaveUp, slow.writableLength], [false, 0])
+    }))
+})
+
+describe("xrio mcp's reading of standard input", () => {
+  it.live("hands on every line, the last without a line break among them, before it ends", () =>
+    Effect.gen(function*() {
+      const input = new PassThrough()
+      const handed: Array<ReadLine> = []
+      const relay = {
+        // Each line handed on a while after it comes, as one waits for room among the messages in flight.
+        line: (read: ReadLine) => Effect.sleep(5).pipe(Effect.andThen(Effect.sync(() => void handed.push(read))))
+      }
+      input.write("{\"a\":1}\n{\"b\"")
+      input.end(":2}\n{\"c\":3}")
+      yield* readInput(relay, input)
+      assert.deepStrictEqual(handed, [
+        { _tag: "Line", line: "{\"a\":1}" },
+        { _tag: "Line", line: "{\"b\":2}" },
+        { _tag: "Line", line: "{\"c\":3}" }
+      ])
+    }))
+
+  it.live("hands on no more of a chunk's lines once its reading has been stopped", () =>
+    Effect.gen(function*() {
+      const input = new PassThrough()
+      const handed: Array<ReadLine> = []
+      const first = yield* Deferred.make<void>()
+      const go = yield* Deferred.make<void>()
+      const relay = {
+        // The first line waits for room until the reading has been stopped, as standard output closed meanwhile.
+        line: (read: ReadLine) =>
+          Effect.suspend(() => {
+            handed.push(read)
+            return handed.length === 1
+              ? Deferred.succeed(first, undefined).pipe(Effect.andThen(Deferred.await(go)))
+              : Effect.void
+          })
+      }
+      const reading = yield* Effect.forkChild(readInput(relay, input))
+      input.write("{\"a\":1}\n{\"b\":2}\n{\"c\":3}\n")
+      yield* Deferred.await(first)
+      yield* Fiber.interrupt(reading)
+      yield* Deferred.succeed(go, undefined)
+      // The chunk's other lines would follow at once, were they handed on.
+      yield* Effect.sleep(20)
+      assert.deepStrictEqual(handed, [{ _tag: "Line", line: "{\"a\":1}" }])
+    }))
+})

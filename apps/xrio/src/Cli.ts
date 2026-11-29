@@ -8,6 +8,7 @@ import { statusCommand, stopCommand } from "./EngineCommands.ts"
 import { Exit, exitCodes, usageError } from "./ExitCode.ts"
 import { fetchCommand } from "./FetchCommand.ts"
 import { keyCommand } from "./KeyCommand.ts"
+import { mcpCommand } from "./McpCommand.ts"
 import {
   ArgumentsCut,
   argumentsCut,
@@ -27,6 +28,7 @@ const xrio = Command.make("xrio").pipe(
     serveCommand,
     statusCommand,
     stopCommand,
+    mcpCommand,
     configCommand,
     browserCommand,
     keyCommand
