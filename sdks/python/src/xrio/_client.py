@@ -537,14 +537,18 @@ class Xrio:
     Engine's redirects past its limit, or httpx's ``RuntimeError`` for a call
     through an HTTP client that is closed. httpx's transport errors that reach
     the caller are raised as ``EngineConnectionError``, and an answer whose
-    body does not decode as ``UnexpectedResponseError``. The client's own close
-    of an answer takes nothing from what came before it, a Batch's
-    ``batchEnded``, an answer or an error, whatever it fails with. A close that
-    a caller's own transport makes fail inside httpx's ``send`` or ``read``, as
-    of a redirect httpx follows or of an answer it has read whole, reaches the
-    caller as ``EngineConnectionError``, or as the transport's own error when
-    it is not httpx's: httpx's own transport raises no transport error from a
-    close.
+    body does not decode as ``UnexpectedResponseError``. The client's own
+    close of an answer takes nothing from what came before it, a Batch's
+    ``batchEnded``, an answer or an error, whatever ``Exception`` the close
+    fails with. A ``BaseException`` that is no ``Exception`` and no exception
+    group, as a cancellation or a ``KeyboardInterrupt``, goes on to the caller
+    in its place. An exception group that is no ``Exception`` goes on whole
+    before Python 3.12, and from 3.12 only what is left of it without its
+    ``Exception`` members, if anything is. A close that a caller's own
+    transport makes fail inside httpx's ``send`` or ``read``, as of a redirect
+    httpx follows or of an answer it has read whole, reaches the caller as
+    ``EngineConnectionError``, or as the transport's own error when it is not
+    httpx's: httpx's own transport raises no transport error from a close.
     """
 
     def __init__(
@@ -612,7 +616,7 @@ class Xrio:
 
     def _send(self, call: _Call[_ResultModel]) -> _ResultModel:
         # Streamed and read here, so that an answer whose body does not decode keeps its status, and a close that
-        # fails takes nothing from it, as for a Batch's events.
+        # fails with an Exception takes nothing from it, as for a Batch's events.
         try:
             response = self._http.send(self._engine.request(self._http, call), stream=True)
         except httpx.DecodingError as error:
@@ -626,7 +630,8 @@ class Xrio:
         except httpx.TransportError as error:
             raise self._engine.unreachable(error) from error
         finally:
-            # The client's own close takes nothing from the answer or an error already raised, whatever it fails with.
+            # The client's own close takes nothing from the answer or an error already raised, whatever Exception it
+            # fails with.
             with contextlib.suppress(Exception):
                 response.close()
         return _result(response, call.model)
@@ -845,11 +850,11 @@ class Xrio:
             except httpx.DecodingError as error:
                 raise _undecodable(error, response.status_code) from error
             finally:
-                # The client's own close, which fails with httpx's error only through a caller's transport, and with
-                # the socket's own through any, takes nothing from what came before it: a batchEnded read, an error on
-                # its way out, or a caller's own close. A stream that ran out is closed by httpx as it does, in the
-                # loop: a failure there with httpx's error is a cut stream's, and one with the socket's own error
-                # reaches the caller as it is, as each client's docstring says.
+                # The client's own close, which fails with httpx's error only through a caller's transport, and with the
+                # socket's own through any, takes nothing from what came before it, whatever Exception it fails with: a
+                # batchEnded read, an error on its way out, or a caller's own close. A stream that ran out is closed by
+                # httpx as it does, in the loop: a failure there with httpx's error is a cut stream's, and one with the
+                # socket's own error reaches the caller as it is, as each client's docstring says.
                 with contextlib.suppress(Exception):
                     response.close()
         except httpx.DecodingError as error:
@@ -923,18 +928,22 @@ class AsyncXrio:
     Engine's redirects past its limit, or httpx's ``RuntimeError`` for a call
     through an HTTP client that is closed. httpx's transport errors that reach
     the caller are raised as ``EngineConnectionError``, and an answer whose
-    body does not decode as ``UnexpectedResponseError``. The client's own close
-    of an answer takes nothing from what came before it, a Batch's
-    ``batchEnded``, an answer or an error, whatever it fails with. A close that
-    a caller's own transport makes fail inside httpx's ``send`` or ``read``, as
-    of a redirect httpx follows or of an answer it has read whole, reaches the
-    caller as ``EngineConnectionError``, or as the transport's own error when
-    it is not httpx's: httpx's own transport raises no transport error from a
-    close. A cancellation that a caller's own transport raises as the client
-    closes is honored as the caller's own, and what was already read, an end or
-    an error, is not given: the client cannot tell the two apart on every
-    Python and loop it runs on, and to take a real cancellation for a stray one
-    would be the worse fault.
+    body does not decode as ``UnexpectedResponseError``. The client's own
+    close of an answer takes nothing from what came before it, a Batch's
+    ``batchEnded``, an answer or an error, whatever ``Exception`` the close
+    fails with. A ``BaseException`` that is no ``Exception`` and no exception
+    group, as a cancellation or a ``KeyboardInterrupt``, goes on to the caller
+    in its place. An exception group that is no ``Exception`` goes on whole
+    before Python 3.12, and from 3.12 only what is left of it without its
+    ``Exception`` members, if anything is. A close that a caller's own
+    transport makes fail inside httpx's ``send`` or ``read``, as of a redirect
+    httpx follows or of an answer it has read whole, reaches the caller as
+    ``EngineConnectionError``, or as the transport's own error when it is not
+    httpx's: httpx's own transport raises no transport error from a close. A
+    cancellation that a caller's own transport raises as the client closes
+    goes on to the caller in its place too, honored as the caller's own: the
+    client cannot tell the two apart on every Python and loop it runs on, and
+    to take a real cancellation for a stray one would be the worse fault.
     """
 
     def __init__(
@@ -1004,7 +1013,7 @@ class AsyncXrio:
 
     async def _send(self, call: _Call[_ResultModel]) -> _ResultModel:
         # Streamed and read here, so that an answer whose body does not decode keeps its status, and a close that
-        # fails takes nothing from it, as for a Batch's events.
+        # fails with an Exception takes nothing from it, as for a Batch's events.
         try:
             response = await self._http.send(self._engine.request(self._http, call), stream=True)
         except httpx.DecodingError as error:
@@ -1018,7 +1027,8 @@ class AsyncXrio:
         except httpx.TransportError as error:
             raise self._engine.unreachable(error) from error
         finally:
-            # The client's own close takes nothing from the answer or an error already raised, whatever it fails with.
+            # The client's own close takes nothing from the answer or an error already raised, whatever Exception it
+            # fails with.
             with contextlib.suppress(Exception):
                 await response.aclose()
         return _result(response, call.model)
@@ -1244,11 +1254,11 @@ class AsyncXrio:
             except httpx.DecodingError as error:
                 raise _undecodable(error, response.status_code) from error
             finally:
-                # The client's own close, which fails with httpx's error only through a caller's transport, and with
-                # the socket's own through any, takes nothing from what came before it: a batchEnded read, an error on
-                # its way out, or a caller's own close. A stream that ran out is closed by httpx as it does, in the
-                # loop: a failure there with httpx's error is a cut stream's, and one with the socket's own error
-                # reaches the caller as it is, as each client's docstring says.
+                # The client's own close, which fails with httpx's error only through a caller's transport, and with the
+                # socket's own through any, takes nothing from what came before it, whatever Exception it fails with: a
+                # batchEnded read, an error on its way out, or a caller's own close. A stream that ran out is closed by
+                # httpx as it does, in the loop: a failure there with httpx's error is a cut stream's, and one with the
+                # socket's own error reaches the caller as it is, as each client's docstring says.
                 with contextlib.suppress(Exception):
                     await response.aclose()
         except httpx.DecodingError as error:
