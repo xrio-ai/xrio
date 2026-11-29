@@ -7,13 +7,20 @@ import { Option, Schema } from "effect"
 const privateUseCountry = /^(AA|Q[M-Z]|X[A-Z]|ZZ)$/
 
 /**
+ * Two letters, in either case, as the CountryCode a request's `country`
+ * takes, codes for private use included; undefined for anything else.
+ */
+export const countryCodeOf = (value: string | undefined): CountryCode | undefined =>
+  // Checked before case mapping, which turns `ß` into `SS`.
+  value === undefined || !/^[a-zA-Z]{2}$/.test(value)
+    ? undefined
+    : Option.getOrUndefined(Schema.decodeOption(CountryCode)(value.toUpperCase()))
+
+/**
  * The country a source of location names, as a CountryCode, or undefined
  * when it names none: not two letters, or a code for private use.
  */
 export const countryOf = (value: string | undefined): CountryCode | undefined => {
-  // Checked before case mapping, which turns `ß` into `SS`.
-  if (value === undefined || !/^[a-zA-Z]{2}$/.test(value)) return undefined
-  const upper = value.toUpperCase()
-  if (privateUseCountry.test(upper)) return undefined
-  return Option.getOrUndefined(Schema.decodeOption(CountryCode)(upper))
+  const code = countryCodeOf(value)
+  return code === undefined || privateUseCountry.test(code) ? undefined : code
 }

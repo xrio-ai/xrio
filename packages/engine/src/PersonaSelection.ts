@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import type { Persona } from "@xrio/contract"
 import { Effect, Random, Schema } from "effect"
-import { complete, type Entry } from "./PersonaLibrary.ts"
+import { complete, type Device, type Entry } from "./PersonaLibrary.ts"
 
 /** What the machine running the browser can back. */
 export interface Host {
@@ -76,14 +76,21 @@ export const fieldTrialsAt = (bucket: number): Persona["fieldTrials"] => ({
 })
 
 /**
- * A Session's Persona: a device the host can back, drawn by weight, with what
- * a Windows device's Windows installs in `windowsLocale`, a drawn color scheme,
- * which a Linux device keeps light, and drawn field-trial groups
- * (`PersonaLibrary.complete`). Fails when no device fits the host, and when
- * `windowsLocale` is not a language tag.
+ * What a Session draws before the place of its Exit IP is known: a device
+ * the host can back, drawn by weight, the color scheme its user picked and
+ * its Chrome installation's field-trial groups. No place weighs any of them,
+ * so a Session draws them once, and the checks of its Exit IP present the
+ * same device as its pages.
  */
-export const choose = Effect.fn("PersonaSelection.choose")(
-  function*(entries: ReadonlyArray<Entry>, host: Host, windowsLocale: string) {
+export interface DrawnDevice {
+  readonly device: Device
+  readonly colorScheme: Persona["preferences"]["colorScheme"]
+  readonly fieldTrials: Persona["fieldTrials"]
+}
+
+/** Draws a Session's device from `entries`. Fails when no device fits the host. */
+export const drawDevice = Effect.fn("PersonaSelection.drawDevice")(
+  function*(entries: ReadonlyArray<Entry>, host: Host) {
     const entry = atPoint(eligible(entries, host), yield* Random.next)
     if (entry === undefined) {
       const otherArchitecture = entries.filter((e) => e.device.operatingSystem.architecture !== host.architecture)
@@ -95,12 +102,24 @@ export const choose = Effect.fn("PersonaSelection.choose")(
           `another CPU architecture, ${moreThreads.length} more threads and ${moreMemory.length} more memory`
       })
     }
-    const persona = complete(
-      entry.device,
-      windowsLocale,
-      colorSchemeAt(yield* Random.next),
-      fieldTrialsAt(yield* Random.next)
-    )
+    const drawn: DrawnDevice = {
+      device: entry.device,
+      colorScheme: colorSchemeAt(yield* Random.next),
+      fieldTrials: fieldTrialsAt(yield* Random.next)
+    }
+    return drawn
+  }
+)
+
+/**
+ * A Session's Persona: its drawn device, with what a Windows device's Windows
+ * installs in `windowsLocale`, and the drawn color scheme, which a Linux
+ * device keeps light (`PersonaLibrary.complete`). Fails when `windowsLocale`
+ * is not a language tag.
+ */
+export const personaOf = Effect.fn("PersonaSelection.personaOf")(
+  function*(drawn: DrawnDevice, windowsLocale: string) {
+    const persona = complete(drawn.device, windowsLocale, drawn.colorScheme, drawn.fieldTrials)
     if (persona === undefined) {
       return yield* new PersonaUnavailable({
         reason: `the Windows locale ${JSON.stringify(windowsLocale)} is not a language tag`

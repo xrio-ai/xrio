@@ -37,10 +37,19 @@ import * as PersonaLibrary from "../src/PersonaLibrary.ts"
 import * as Relay from "../src/Relay.ts"
 import * as SessionPool from "../src/SessionPool.ts"
 import * as Stopwatch from "../src/Stopwatch.ts"
-import { browserDirectory, browserWith, headedOutOfSight, isXrioBrowser } from "./Browsers.ts"
+import { browserDirectory, browsersToCompare, browserWith, headedOutOfSight, isXrioBrowser } from "./Browsers.ts"
 import { pinnedLibrary } from "./Library.ts"
 import { maxMindDb, temporaryFile } from "./MaxMindDb.ts"
-import { eventually, makeFakeProxy, makeHttpSite, makeStalledSite, makeTextSite, makeTlsTextSite } from "./Servers.ts"
+import { deviceOf, headerOf, identityOf, requestsFor } from "./RequestIdentity.ts"
+import {
+  eventually,
+  makeFakeProxy,
+  makeHttpSite,
+  makeStalledSite,
+  makeTextSite,
+  makeTlsTextSite,
+  type Received
+} from "./Servers.ts"
 import { timeScale } from "./TimeScale.ts"
 
 // The browser to test, usually a build of Xrio Browser.
@@ -334,25 +343,34 @@ const makePool = (
     )
   })
 
+// An IP echo endpoint that places the exit in Berlin, and a page beside it
+// for a Session's first page, so that its request is never the check's.
+const inBerlinAnswers = {
+  "/trace": { status: 200, body: "ip=93.184.216.34\n" },
+  "/page": { status: 200, body: "<!DOCTYPE html><p>A page</p>", type: "text/html" }
+}
+
 /**
  * A Session Pool whose Proxy Source is a stand-in proxy whose first
  * `brokenExits` exits are broken, through which an IP echo endpoint over
  * HTTPS answers with 93.184.216.34, the browser trusting the endpoint's
- * certificate.
+ * certificate, on `browserPath`, the browser under test by default. The
+ * endpoint's site also serves a page, `/page`, and what it received is
+ * `received.berlin`.
  */
-const poolWithBrokenExits = (brokenExits: number) =>
+const poolWithBrokenExits = (brokenExits: number, browserPath = executablePath ?? "") =>
   Effect.gen(function*() {
-    const echo = yield* makeTlsTextSite({ "/trace": { status: 200, body: "ip=93.184.216.34\n" } })
+    const echo = yield* makeTlsTextSite(inBerlinAnswers)
     const proxy = yield* makeFakeProxy({
       tunnels: { [`127.0.0.1:${echo.port}`]: echo.port },
       failingExits: Array.from({ length: brokenExits }, () => "broken" as const)
     })
-    const browser = yield* browserWith(executablePath ?? "", [`--ignore-certificate-errors-spki-list=${echo.pin}`])
+    const browser = yield* browserWith(browserPath, [`--ignore-certificate-errors-spki-list=${echo.pin}`])
     const pool = yield* makePool({
       echoEndpoint: `${echo.origin}/trace`,
       proxySource: { url: `http://user-session-abc123:secret@127.0.0.1:${proxy.port}` }
     }, browser)
-    return { pool, proxy }
+    return { pool, proxy: { ...proxy, endpoint: echo.origin }, received: { berlin: echo.received, unitedStates: [] } }
   })
 
 /**
@@ -364,15 +382,20 @@ const poolWithBrokenExits = (brokenExits: number) =>
 type ExitTo = "US" | "broken" | "silent"
 
 /**
- * A Session Pool whose Proxy Source is a stand-in proxy that asks for
- * Germany, whose first exits take the check where `exits` says, and whose
- * later exits reach an IP echo endpoint over HTTPS that answers with
- * 93.184.216.34, in Berlin, the browser trusting both endpoints'
- * certificates. Only the servers `exits` names are started.
+ * A Session Pool on `browserPath`, the browser under test by default, whose
+ * Proxy Source is a stand-in proxy with the user name `user`, by default one
+ * that asks for Germany, whose first exits take the check where `exits` says,
+ * and whose later exits reach an IP echo endpoint over HTTPS that answers
+ * with 93.184.216.34, in Berlin, the browser trusting both endpoints'
+ * certificates, and whose site also serves a page, `/page`. Only the servers
+ * `exits` names are started.
  */
-const poolWithExits = (exits: ReadonlyArray<ExitTo>) =>
+const poolWithExits = (
+  exits: ReadonlyArray<ExitTo>,
+  { browserPath = executablePath ?? "", user = "user-country-de-session-abc123" } = {}
+) =>
   Effect.gen(function*() {
-    const inBerlin = yield* makeTlsTextSite({ "/trace": { status: 200, body: "ip=93.184.216.34\n" } })
+    const inBerlin = yield* makeTlsTextSite(inBerlinAnswers)
     const inUnitedStates = exits.includes("US")
       ? yield* makeTlsTextSite({ "/trace": { status: 200, body: "ip=8.8.8.8\nloc=US\n" } })
       : undefined
@@ -387,14 +410,80 @@ const poolWithExits = (exits: ReadonlyArray<ExitTo>) =>
       exitTunnels: exits.map((exit) => ({ [endpoint]: ports[exit] ?? inBerlin.port }))
     })
     const pins = [inBerlin.pin, ...(inUnitedStates === undefined ? [] : [inUnitedStates.pin])]
-    const browser = yield* browserWith(executablePath ?? "", [
-      `--ignore-certificate-errors-spki-list=${pins.join(",")}`
-    ])
+    const browser = yield* browserWith(browserPath, [`--ignore-certificate-errors-spki-list=${pins.join(",")}`])
     const pool = yield* makePool({
       echoEndpoint: `${inBerlin.origin}/trace`,
-      proxySource: { url: `http://user-country-de-session-abc123:secret@127.0.0.1:${proxy.port}` }
+      proxySource: { url: `http://${user}:secret@127.0.0.1:${proxy.port}` }
     }, browser)
-    return { pool, proxy: { ...proxy, endpoint: inBerlin.origin } }
+    return {
+      pool,
+      proxy: { ...proxy, endpoint: inBerlin.origin },
+      // What each endpoint received, the requests of the checks that reached it among them.
+      received: { berlin: inBerlin.received, unitedStates: inUnitedStates?.received ?? [] }
+    }
+  })
+
+/** What a pool helper gives: the pool, where its echo endpoint's site is, and what each endpoint received. */
+interface PoolWithEndpoints {
+  readonly pool: Effect.Success<ReturnType<typeof makePool>>
+  readonly proxy: { readonly endpoint: string }
+  readonly received: { readonly berlin: ReadonlyArray<Received>; readonly unitedStates: ReadonlyArray<Received> }
+}
+
+/**
+ * Checks that `check` shows the device of the Session's first page, and its
+ * languages: `languages` when the Session presents a Persona and they are
+ * given, and otherwise the first page's own. A Session that presents the
+ * machine shows the browser's own in both.
+ */
+const assertCheckShows = (
+  pool: PoolWithEndpoints["pool"],
+  check: Received,
+  firstPage: Received,
+  languages?: string
+) =>
+  assert.deepStrictEqual(identityOf(check), {
+    device: deviceOf(firstPage),
+    languages: pool.presentsPersonas && languages !== undefined ? languages : headerOf(firstPage, "accept-language")
+  })
+
+/** Every line `effect` logged, at any level, Debug and Trace included, as its message and annotations written out. */
+const withLogs = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+  Effect.gen(function*() {
+    const logs: Array<string> = []
+    const logger = Logger.make((options) => {
+      logs.push(JSON.stringify({
+        message: String(options.message),
+        annotations: options.fiber.getRef(References.CurrentLogAnnotations)
+      }))
+    })
+    // Every level, Debug and Trace included, which a run can log with its level set to all.
+    const value = yield* effect.pipe(
+      Effect.provide(Logger.layer([logger])),
+      Effect.provideService(References.MinimumLogLevel, "All")
+    )
+    return { value, logs }
+  })
+
+/**
+ * What the IP echo endpoint received from a Session of `made`'s pool as
+ * `fresh(options)` prepared it: the requests of its checks, on each exit it
+ * tried whose check reached an endpoint, and then the request of its own
+ * first page, a page on the site of the endpoint of the exit it kept, with
+ * every line logged from the pool's start through the Session's preparing.
+ */
+const checksAndFirstPage = <E, R>(made: Effect.Effect<PoolWithEndpoints, E, R>, options: SessionPool.FreshOptions) =>
+  Effect.gen(function*() {
+    // Logged from the pool's start, which reads its Proxy Source, through the Session's preparing.
+    const { value: { pool, proxy, received }, logs: started } = yield* withLogs(made)
+    const { value: session, logs: prepared } = yield* withLogs(pool.fresh(options))
+    const logs = [...started, ...prepared]
+    const checks = [...requestsFor(received.unitedStates, "/trace"), ...requestsFor(received.berlin, "/trace")]
+    const page = yield* session.openPage
+    yield* Page.navigate(page, `${proxy.endpoint}/page`, { maxWait })
+    const firstPages = requestsFor(received.berlin, "/page")
+    assert.lengthOf(firstPages, 1, "the endpoint's site received the Session's first page")
+    return { pool, logs, checks, firstPage: firstPages[0] ?? { line: "", headers: [] } }
   })
 
 /**
@@ -1306,6 +1395,104 @@ layer(NodeServices.layer, { excludeTestServices: true })("SessionPool with a bro
           "The Session's next exit learned no Exit IP, so it closes that one instead of the one in another country"
         )
         assert.notInclude(warnings, "The Session's Exit IP is in another country than asked for")
+      })
+  )
+
+  for (const browserPath of browsersToCompare) {
+    const browserName = browserPath === executablePath ? "the browser under test" : "the reference browser"
+    // The reference browser presents the machine; the browser under test, a Persona where it is Xrio Browser on Linux.
+    const presentsAsExpected = (pool: PoolWithEndpoints["pool"]) => {
+      if (browserPath !== executablePath) assert.isFalse(pool.presentsPersonas, "the reference browser")
+    }
+
+    it.effect.skipIf(executablePath === undefined || process.platform === "win32")(
+      `shows the IP echo endpoint, on each exit, its pages' device, with a Persona in the languages of the country asked for, in ${browserName}`,
+      () =>
+        Effect.gen(function*() {
+          // The Proxy Source's own country is another, which the country asked for overrides.
+          const { pool, checks, firstPage } = yield* checksAndFirstPage(
+            poolWithExits(["US"], { browserPath, user: "user-country-us-session-abc123" }),
+            { country: countryCode("DE") }
+          )
+          presentsAsExpected(pool)
+          assert.strictEqual(checks.length, 2, "one check on the exit in another country, one on the exit kept")
+          // German, as the first page in Berlin has it.
+          for (const check of checks) assertCheckShows(pool, check, firstPage)
+          if (pool.presentsPersonas) assert.match(headerOf(firstPage, "accept-language"), /^de-DE,/)
+        })
+    )
+
+    it.effect.skipIf(executablePath === undefined || process.platform === "win32")(
+      `shows the IP echo endpoint its pages' device on the exit that replaces one its check could not get through, in ${browserName}`,
+      () =>
+        Effect.gen(function*() {
+          const { pool, checks, firstPage } = yield* checksAndFirstPage(poolWithBrokenExits(1, browserPath), {})
+          presentsAsExpected(pool)
+          // The broken exit's check reached no endpoint; the next one's did.
+          assert.strictEqual(checks.length, 1)
+          for (const check of checks) assertCheckShows(pool, check, firstPage, "en-US,en;q=0.9")
+        })
+    )
+
+    it.effect.skipIf(executablePath === undefined || process.platform === "win32")(
+      `shows the IP echo endpoint its pages' device, with a Persona in the languages of the Proxy Source's own country, in ${browserName}`,
+      () =>
+        Effect.gen(function*() {
+          // As written, and percent-encoded, its value or its flag's dashes, which the Relay decodes for the proxy.
+          const users = [
+            "user-country-de-session-abc123",
+            "user-country-%64%65-session-abc123",
+            "user%2Dcountry%2Dde-session-abc123"
+          ]
+          for (const user of users) {
+            const { pool, checks, firstPage } = yield* checksAndFirstPage(poolWithExits([], { browserPath, user }), {})
+            presentsAsExpected(pool)
+            assert.strictEqual(checks.length, 1, user)
+            for (const check of checks) assertCheckShows(pool, check, firstPage)
+            if (pool.presentsPersonas) assert.match(headerOf(firstPage, "accept-language"), /^de-DE,/, user)
+          }
+        })
+    )
+
+    it.effect.skipIf(executablePath === undefined || process.platform === "win32")(
+      `shows the IP echo endpoint its pages' device, with a Persona in US English when no country is known, in ${browserName}`,
+      () =>
+        Effect.gen(function*() {
+          // A -country- that is no code; and one inside the -session- value, which the Session's own name
+          // replaces, so that the proxy is asked for no country.
+          for (const user of ["user-country-anywhere-session-abc123", "user-session-abc123%2Dcountry%2Dde"]) {
+            const { pool, logs, checks, firstPage } = yield* checksAndFirstPage(
+              poolWithExits([], { browserPath, user }),
+              {}
+            )
+            presentsAsExpected(pool)
+            assert.strictEqual(checks.length, 1, user)
+            for (const check of checks) assertCheckShows(pool, check, firstPage, "en-US,en;q=0.9")
+            // Its pages have the languages of its Exit IP's place.
+            if (pool.presentsPersonas) assert.match(headerOf(firstPage, "accept-language"), /^de-DE,/, user)
+            // No line logged, its annotations included, quotes the word the first user name gives as its country.
+            for (const line of logs) assert.notInclude(line, "anywhere")
+          }
+        })
+    )
+  }
+
+  it.effect.skipIf(executablePath === undefined || process.platform === "win32")(
+    "refuses a Session no device fits before it opens an exit",
+    () =>
+      Effect.gen(function*() {
+        const { origin } = yield* site
+        const proxy = yield* makeFakeProxy()
+        const pool = yield* makePool({
+          echoEndpoint: `${origin}/trace`,
+          proxySource: { url: `http://user-session-abc123:secret@127.0.0.1:${proxy.port}` },
+          host: { threads: 1, architecture: "x86", memory: 2 }
+        })
+        if (!pool.presentsPersonas) return
+        const error = yield* Effect.flip(pool.fresh())
+        assert.strictEqual(error._tag, "PersonaUnavailable")
+        assert.deepStrictEqual(proxy.received, [])
+        assert.strictEqual(proxy.accepted(), 0, "no connection reached the stand-in proxy")
       })
   )
 

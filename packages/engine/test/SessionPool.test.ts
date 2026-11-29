@@ -262,6 +262,68 @@ describe("routeFor", () => {
     }))
 })
 
+/**
+ * The country a Session's route asks the proxy for, when its request asks
+ * for none, through a Proxy Source with the user name `user`: read from the
+ * route `routeFor` gives, as the pool reads it.
+ */
+const countryAskedOf = (user: string) =>
+  Effect.map(
+    SessionPool.routeFor({ url: `http://${user}:secret@proxy.example:8000` }, "a1", undefined),
+    SessionPool.routeCountry
+  )
+
+describe("routeCountry", () => {
+  it.effect("reads the route's -country-, in either case, the last one counting", () =>
+    Effect.gen(function*() {
+      assert.strictEqual(yield* countryAskedOf("user-country-de-session-abc"), "DE")
+      assert.strictEqual(yield* countryAskedOf("user-session-abc-country-US"), "US")
+      assert.strictEqual(yield* countryAskedOf("country-fr-country-it-session-abc"), "IT")
+      // A code a request's country takes, though ISO 3166 leaves it for private use.
+      assert.strictEqual(yield* countryAskedOf("user-country-xk-session-abc"), "XK")
+    }))
+
+  it.effect("reads it as the proxy receives it, once the Relay has decoded the user name", () =>
+    Effect.gen(function*() {
+      // The value percent-encoded, the flag's dashes, or the dash after its value.
+      assert.strictEqual(yield* countryAskedOf("user-country-%64%65-session-abc"), "DE")
+      assert.strictEqual(yield* countryAskedOf("user%2Dcountry%2Dde-session-abc"), "DE")
+      assert.strictEqual(yield* countryAskedOf("user-country-de%2Dzone-z-session-abc"), "DE")
+      // A -country- inside the -session- value, which the Session's own name replaces: the proxy is asked for none.
+      assert.isUndefined(yield* countryAskedOf("user-session-abc%2Dcountry%2Dde"))
+    }))
+
+  it.effect("reads no country from a value that is no country code, from no -country-, or from a Direct route", () =>
+    Effect.gen(function*() {
+      for (const user of ["user-country-any-session-abc", "user-country--session-abc", "user-country-d3-session-abc"]) {
+        assert.isUndefined(yield* countryAskedOf(user), user)
+      }
+      assert.isUndefined(yield* countryAskedOf("user-session-abc"))
+      assert.isUndefined(SessionPool.routeCountry({ _tag: "Direct" }))
+    }))
+
+  it.effect.prop(
+    "reads two letters after the last -country-, in either case, plain or percent-encoded, whatever the account name holds, and nothing else",
+    [
+      Schema.Array(Schema.Literals(["acme", "session", "country", "x1"])).check(Schema.isMinLength(1)),
+      Schema.String.check(Schema.isPattern(/^[a-zA-Z0-9]{0,3}$/)),
+      Schema.Boolean,
+      Schema.Boolean
+    ],
+    ([words, value, countryFirst, encoded]) =>
+      Effect.gen(function*() {
+        // The value as written, or each of its bytes percent-encoded, which the proxy receives decoded.
+        const written = encoded ? Buffer.from(value).toString("hex").replaceAll(/../g, "%$&") : value
+        const user = `${words.join("-")}${flags(countryFirst, written, "abc")}-zone-z`
+        assert.strictEqual(
+          yield* countryAskedOf(user),
+          /^[a-zA-Z]{2}$/.test(value) ? value.toUpperCase() : undefined,
+          user
+        )
+      })
+  )
+})
+
 /** The pool's other services: a Relay, a location database with nothing in it, and the content package. */
 const services = Effect.map(
   temporaryFile(maxMindDb([])),

@@ -5,7 +5,10 @@ import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
 import { makeEngineKey } from "@xrio/contract"
 import { Browser } from "@xrio/driver"
+import { browserWith, isXrioBrowserAt } from "@xrio/engine/test/Browsers"
 import { listeningOf } from "@xrio/engine/test/ProcessListeners"
+import { deviceOf, headerOf, identityOf, requestsFor } from "@xrio/engine/test/RequestIdentity"
+import { eventually, makeFakeProxy, makeTlsTextSite, unusedPort } from "@xrio/engine/test/Servers"
 import { Effect, FileSystem, Queue, Redacted, Schema } from "effect"
 import { createServer } from "node:http"
 import { join } from "node:path"
@@ -191,6 +194,67 @@ describe.skipIf(executablePath === undefined || process.platform !== "linux")(
           assert.notInclude(written.stderr, key)
           assert.notInclude(written.stderr, "m4rk3r")
           assert.include(written.stderr, "Sent HTTP response")
+        }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+      120_000
+    )
+
+    it.live(
+      "shows the IP echo endpoint, through the Proxy Source, a Client Session's device as its client's pages show it, with a Persona in the Proxy Source's own country's languages, which its page does not take",
+      () =>
+        Effect.gen(function*() {
+          const fileSystem = yield* FileSystem.FileSystem
+          // An echo endpoint over HTTPS, which places the exit in the United States, behind a stand-in proxy whose user
+          // name names France, and a page on its site for the client. They are named at a port where nothing listens,
+          // which the stand-in proxy's tunnel alone leads to the site, so a request reaches it only through the
+          // proxy. The browser trusts the site's certificate, and the Guard lets 127.0.0.1 through.
+          const site = yield* makeTlsTextSite({
+            "/trace": { status: 200, body: "ip=8.8.8.8\nloc=US\n" },
+            "/page": { status: 200, body: "<!DOCTYPE html><p>A page</p>", type: "text/html" }
+          })
+          const origin = `https://127.0.0.1:${unusedPort}`
+          const proxy = yield* makeFakeProxy({ tunnels: { [`127.0.0.1:${unusedPort}`]: site.port } })
+          const browser = yield* browserWith(executablePath ?? "", [
+            `--ignore-certificate-errors-spki-list=${site.pin}`
+          ])
+          const personas = yield* isXrioBrowserAt(executablePath ?? "")
+          const where = yield* places
+          const { drained, handle, urls } = yield* serve(
+            where,
+            ["--echo-endpoint", `${origin}/trace`, "--allow", "127.0.0.1", "--cdp-port", "0"],
+            {
+              lines: 2,
+              variables: {
+                XRIO_BROWSER_PATH: browser,
+                XRIO_PROXY: `http://user-country-fr-session-abc123:secret@127.0.0.1:${proxy.port}`
+              }
+            }
+          )
+          const key = (yield* fileSystem.readFileString(join(where.stateDirectory, KeyFile.fileName))).trim()
+          // The Client Session, and its check, are made as the client connects.
+          const client = yield* cdpClient(urls[1] ?? "", key)
+          yield* call(client, 1, "Target.createTarget", { url: `${origin}/page` })
+          yield* eventually(() => requestsFor(site.received, "/page").length > 0, "20 seconds")
+          const [check, ...otherChecks] = requestsFor(site.received, "/trace")
+          const [page] = requestsFor(site.received, "/page")
+          assert.isDefined(check, "the Client Session's check reached the endpoint")
+          assert.deepStrictEqual(otherChecks, [])
+          if (check !== undefined && page !== undefined) {
+            // With a Persona, the check in the languages of France, which the Proxy Source names, and the page in US
+            // English, not the check's: those of the United States, where the endpoint places its Exit IP, which a
+            // place not known gives too. Presenting the machine, both in the browser's own.
+            assert.deepStrictEqual(identityOf(check), {
+              device: deviceOf(page),
+              languages: personas ? "fr-FR,fr;q=0.9,en-US;q=0.8,en;q=0.7" : headerOf(page, "accept-language")
+            })
+            if (personas) assert.strictEqual(headerOf(page, "accept-language"), "en-US,en;q=0.9")
+          }
+          yield* Effect.sync(() => client.socket.close())
+          yield* client.closed
+          yield* handle.kill({ killSignal: "SIGTERM" })
+          assert.strictEqual(yield* handle.exitCode, 130)
+          const written = (yield* drained).stderr
+          assert.notInclude(written, key)
+          assert.notInclude(written, "secret")
         }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
       120_000
     )

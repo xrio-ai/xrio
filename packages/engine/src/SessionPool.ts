@@ -18,10 +18,18 @@ import { randomBytes } from "node:crypto"
 import { availableParallelism, totalmem } from "node:os"
 import { fileURLToPath } from "node:url"
 import * as BrowserHealth from "./BrowserHealth.ts"
+import { countryCodeOf } from "./Country.ts"
 import * as ExitIp from "./ExitIp.ts"
 import { type Location, LocationDatabase } from "./LocationDatabase.ts"
 import * as PersonaLibrary from "./PersonaLibrary.ts"
-import { choose, type Host, memoryBucket, type PersonaUnavailable } from "./PersonaSelection.ts"
+import {
+  drawDevice,
+  type DrawnDevice,
+  type Host,
+  memoryBucket,
+  personaOf,
+  type PersonaUnavailable
+} from "./PersonaSelection.ts"
 import { checkRoute, InvalidProxySource, Relay, type RelayPort, type RelayUnavailable, type Route } from "./Relay.ts"
 import type { Runnable } from "./ReleaseList.ts"
 import { sessionLanguages, windowsLocale } from "./SessionLanguages.ts"
@@ -68,14 +76,21 @@ export interface SessionPoolOptions {
    * control, as a real browser's cannot be.
    */
   readonly launch?: typeof Browser.launch
+  /**
+   * What the machine running the browser can back, which Personas are drawn
+   * for: `host` if not given. Another is for tests that need a machine no
+   * device fits, which the machine they run on is not.
+   */
+  readonly host?: Host
 }
 
 /** What a Fresh Session must be. */
 export interface FreshOptions {
   /**
    * The country its Exit IP should be in: an exit found in another is
-   * replaced while the check's time lasts (see `fresh`). Its timezone follows
-   * the Exit IP.
+   * replaced while the check's time lasts (see `fresh`). With a Persona,
+   * the checks present its languages; the Session's own timezone and
+   * languages follow the Exit IP.
    */
   readonly country?: CountryCode
   /**
@@ -275,6 +290,15 @@ export class SessionPool extends Context.Service<SessionPool, {
    * workers that run in their processes (see `Timezones`). Closing the scope
    * discards it.
    *
+   * A Session with a Persona draws its device before its first check, and
+   * each check of its Exit IP presents that device, with no timezone and the
+   * languages of the country asked for, else of the Proxy Source's own
+   * `-country-` as the proxy is asked for it (`routeCountry`), else US
+   * English; its own BrowserContext then completes the same device for its
+   * Exit IP's place. A Session that presents the machine checks with the
+   * browser's own identity, which its pages show too. A Session no device
+   * fits fails with `PersonaUnavailable` before it opens an exit.
+   *
    * Through a Proxy Source, a Session whose check cannot reach the IP echo
    * endpoint at all takes another exit, with a warning, since its pages
    * would leave through the same broken exit; and so does one whose Exit IP
@@ -353,6 +377,26 @@ const flagValue = (username: string, name: string) => {
 /** The user name with `value` as the value of its flag found at `at`. */
 const withValue = (username: string, at: { readonly start: number; readonly end: number }, value: string) =>
   `${username.slice(0, at.start)}${value}${username.slice(at.end)}`
+
+// A user name's percent-encoding decoded, as the Relay decodes it for the proxy.
+const decodePercent = Option.liftThrowable(decodeURIComponent)
+
+/**
+ * The country `route`'s `-country-` names, read in its user name as the
+ * proxy receives it, its percent-encoding decoded as the Relay decodes it,
+ * when its value, in either case, is a country code as a request's `country`
+ * takes one, a code ISO 3166 leaves for private use included, as it is for a
+ * request; undefined otherwise, as for a Direct route or one with no such
+ * flag. Read from the route `routeFor` gives, not the Proxy Source as
+ * written, so that it is the country the proxy is asked for.
+ */
+export const routeCountry = (route: Route): CountryCode | undefined => {
+  const written = route._tag === "Direct" ? undefined : URL.parse(route.url)?.username
+  // One that is not percent-encoding the Relay could decode names no country.
+  const username = written === undefined ? undefined : Option.getOrUndefined(decodePercent(written))
+  const at = username === undefined ? undefined : flagValue(username, "country")
+  return username === undefined || at === undefined ? undefined : countryCodeOf(username.slice(at.start, at.end))
+}
 
 /**
  * The Route of a Session called `session`: Direct without a Proxy
@@ -650,24 +694,14 @@ export const makeSessionContext = Effect.fn("SessionPool.makeSessionContext")(fu
 })
 
 /**
- * What a Session presents: a Persona of `os` from the library, a Windows
- * device's Windows that of its Exit IP's country, and that country's timezone
- * and languages. A Session whose country is unknown presents US English.
+ * What a Session presents in a place: its drawn device, a Windows device's
+ * Windows that of `country`, and that country's languages, with `timezone`
+ * if given. Without a country, US English.
  */
-const sessionSettings = Effect.fn("SessionPool.sessionSettings")(
-  function*(
-    library: ReadonlyArray<PersonaLibrary.Entry>,
-    os: PersonaOs,
-    country: CountryCode | undefined,
-    timezone: string | undefined
-  ) {
-    const persona = yield* choose(
-      library.filter((entry) => entry.device.operatingSystem.name === os),
-      host,
-      country === undefined ? "en-US" : windowsLocale(country)
-    )
+const settingsIn = Effect.fn("SessionPool.settingsIn")(
+  function*(drawn: DrawnDevice, country: CountryCode | undefined, timezone?: string) {
     const settings: BrowserContext.SessionSettings = {
-      persona,
+      persona: yield* personaOf(drawn, country === undefined ? "en-US" : windowsLocale(country)),
       languages: country === undefined ? ["en-US", "en"] : sessionLanguages(country),
       ...(timezone === undefined ? {} : { timezone })
     }
@@ -688,11 +722,13 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
   const { proxySource } = options
   const direct = proxySource === undefined
   const limits = yield* BrowserHealth.decodeLimits(options.browserLimits)
-
-  if (proxySource !== undefined) {
-    // Now, so that a mistake shows before the browser starts, not with the first Session.
-    yield* routeFor(proxySource, "check", undefined)
-  }
+  const browserHost = options.host ?? host
+  // The route now, so that a mistake shows before the browser starts, not
+  // with the first Session. The country its user name asks the proxy for,
+  // which a Session's own name, in hexadecimal, never changes, is where a
+  // Session's exit is most likely to be when the request asks for none: read
+  // for the checks' languages alone, as no exit is judged by it.
+  const proxyCountry = routeCountry(yield* routeFor(proxySource, "check", undefined))
 
   const startBrowser = Effect.fn("SessionPool.startBrowser")(function*(headed: boolean) {
     // Set after the caller's options, which a value of a wider type than this
@@ -947,6 +983,19 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
       const personaOses = osesOf(library)
       // First, so that a refusal costs no Exit IP.
       const presented = yield* presentation(freshOptions.os, machineOs, personaOses)
+      // Its device too, which no place weighs: drawn once, so that each of
+      // its checks presents it, and its pages after them.
+      const drawn = library === undefined || !presented.persona
+        ? undefined
+        : yield* drawDevice(library.filter((entry) => entry.device.operatingSystem.name === presented.os), browserHost)
+      const requested = freshOptions.country
+      // What every check of the Session presents: its device, in the country
+      // asked for, or else the Proxy Source's own, which its exit is most
+      // likely in. It has no timezone, since the timezone follows the Exit
+      // IP's place, which the check is there to learn: a page the endpoint
+      // answers with keeps the browser's own. A Session that presents the
+      // machine has the browser's own identity in its checks as in its pages.
+      const checkSettings = drawn === undefined ? undefined : yield* settingsIn(drawn, requested ?? proxyCountry)
       const opened = yield* Stopwatch.start
       // What is left of the time its checks share, read on the stopwatch of
       // its browser time, which starts with it: a step of the wall clock, as
@@ -976,8 +1025,9 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
 
       // A route on a new exit, in a scope of its own so that it can be closed
       // for the next, and the check of its Exit IP in a BrowserContext of its
-      // own on the route's port: the same sticky session, while the Session
-      // starts without the endpoint's cache, cookies or connections.
+      // own on the route's port, which presents the Session's device: the
+      // same sticky session, while the Session starts without the endpoint's
+      // cache, cookies or connections.
       const checkedRoute = Effect.fn("SessionPool.checkedRoute")(function*() {
         // Random, so that each Session leaves from an exit of its own.
         const id = randomBytes(8).toString("hex")
@@ -995,7 +1045,10 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
         const check = timely
           ? Effect.scoped(
             Effect.flatMap(
-              BrowserContext.make(connection, { proxyServer: relayPort.proxyServer }),
+              BrowserContext.make(connection, {
+                proxyServer: relayPort.proxyServer,
+                ...(checkSettings === undefined ? {} : { session: checkSettings })
+              }),
               (context) => ExitIp.check(context, { endpoint, maxWait })
             )
           ).pipe(
@@ -1041,7 +1094,6 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
         return { id, scope, relayPort, carriesUdp, ...checked, location, unplaced, exitCountry }
       })
 
-      const requested = freshOptions.country
       // Why the Session's pages should not leave from `route`'s exit, if they
       // should not: the check could not reach the echo endpoint through it at
       // all, so that its pages would fail as the check did; or its Exit IP is
@@ -1107,9 +1159,7 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
       } else if (location.timezone === undefined) {
         yield* warn("The Session keeps the browser's own timezone", "the location database has none for its Exit IP")
       }
-      const settings = library === undefined || !presented.persona
-        ? undefined
-        : yield* sessionSettings(library, presented.os, exitCountry, location.timezone)
+      const settings = drawn === undefined ? undefined : yield* settingsIn(drawn, exitCountry, location.timezone)
       const browserContext = settings === undefined
         ? yield* BrowserContext.make(connection, { proxyServer })
         : yield* makeSessionContext(

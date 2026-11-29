@@ -6,16 +6,21 @@ import { assert, describe, it, layer } from "@effect/vitest"
 import { Effect, Random, Schema } from "effect"
 import {
   atPoint,
-  choose,
   colorSchemeAt,
+  drawDevice,
   eligible,
   fieldTrialsAt,
   type Host,
-  memoryBucket
+  memoryBucket,
+  personaOf
 } from "../src/PersonaSelection.ts"
 import { pinnedLibrary } from "./Library.ts"
 
 const server: Host = { threads: 32, architecture: "x86", memory: 32 }
+
+/** A Persona drawn from `entries` for `host`, completed for `windowsLocale`. */
+const choose = (entries: Parameters<typeof drawDevice>[0], host: Host, windowsLocale: string) =>
+  Effect.flatMap(drawDevice(entries, host), (drawn) => personaOf(drawn, windowsLocale))
 
 layer(NodeServices.layer, { excludeTestServices: true })("choosing a Persona from the library", (it) => {
   const library = Effect.map(pinnedLibrary, ({ entries }) => entries)
@@ -49,6 +54,20 @@ layer(NodeServices.layer, { excludeTestServices: true })("choosing a Persona fro
       assert.deepStrictEqual(persona.fonts.packs, ["japanese"])
       assert.strictEqual(persona.speech.voices[0]?.lang, "ja-JP")
       assert.include(entries.map((entry) => entry.device.id), persona.id)
+    }))
+
+  it.effect("draws the same device whatever the place it is completed for, which changes only its Windows' language", () =>
+    Effect.gen(function*() {
+      const entries = yield* library
+      for (const seed of ["a Session", "another Session", "a third Session"]) {
+        const drawn = yield* drawDevice(entries, server).pipe(Random.withSeed(seed))
+        const inJapan = yield* personaOf(drawn, "ja-Jpan-JP")
+        const inGermany = yield* personaOf(drawn, "de-DE")
+        const { fonts: _japanFonts, speech: _japanSpeech, ...japanRest } = inJapan
+        const { fonts: _germanyFonts, speech: _germanySpeech, ...germanyRest } = inGermany
+        assert.deepStrictEqual(japanRest, germanyRest)
+        assert.strictEqual(inJapan.id, drawn.device.id)
+      }
     }))
 
   it.effect("draws a Linux device with no font pack, no voice and the light scheme", () =>

@@ -55,11 +55,13 @@ export const parseEcho = (text: string): ExitIp | undefined => {
 const unknown = (reason: string) => new ExitIpUnknown({ reason })
 
 /**
- * Asks an IP echo endpoint, from a page in the Session's own BrowserContext,
- * which address the Session's traffic leaves from. The request
- * takes the Session's route and passes the Guard like any page's, and the
- * endpoint sees the browser's own fingerprint from the exit, not another
- * client's just before it. The page is closed when the check ends.
+ * Asks an IP echo endpoint, from a page in `browserContext`, which address
+ * the traffic of its route leaves from. The Session Pool gives the check a
+ * BrowserContext of its own on the Session's route, so that the request
+ * passes the Guard like any page's, and the endpoint sees the browser's own
+ * fingerprint from the exit, not another client's just before it; with a
+ * Persona, that context presents the Session's device. The page is closed
+ * when the check ends.
  *
  * Fails with `ExitIpUnknown` when the endpoint answers with no readable
  * public address. When the endpoint cannot be reached at all, the
