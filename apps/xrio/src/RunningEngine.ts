@@ -1,0 +1,164 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import * as NodeHttpClient from "@effect/platform-node/NodeHttpClient"
+import * as NodeServices from "@effect/platform-node/NodeServices"
+import type { EngineSettings, SettingValue } from "@xrio/contract"
+import { XrioClient } from "@xrio/sdk/effect"
+import { Effect, Layer, Option } from "effect"
+import { timingSafeEqual } from "node:crypto"
+import * as http from "node:http"
+import * as https from "node:https"
+import * as EngineAsked from "./EngineAsked.ts"
+import { EngineConnection, EngineNotReached, SettingsDiffer, SettingsRefused } from "./EngineConnection.ts"
+import * as EngineLines from "./EngineLines.ts"
+import * as Finder from "./Finder.ts"
+import { valueCut } from "./Output.ts"
+import * as ProcessState from "./ProcessState.ts"
+import { comparable, engineOptionsFor, engineVariables, nameTheBrowser, type Reads, valuesOf } from "./Settings.ts"
+
+/** Whether two digests, as `GET /v1/engine` gives them, are one, compared in constant time. */
+const sameDigest = (ours: string, theirs: string): boolean => {
+  const left = Buffer.from(ours)
+  const right = Buffer.from(theirs)
+  return left.length === right.length && timingSafeEqual(left, right)
+}
+
+/** Whether two settings' values, as `Settings.comparable` gives them, are one: a digest by its own, in constant time. */
+const sameValue = (ours: SettingValue | undefined, theirs: SettingValue | undefined): boolean => {
+  if (typeof ours === "object" && ours !== null && typeof theirs === "object" && theirs !== null) {
+    return sameDigest(ours.digest, theirs.digest)
+  }
+  return ours === theirs
+}
+
+/**
+ * The keys of the settings that differ between the command's, `ours`, and
+ * the running Engine's, `theirs`: the command's in their order, then any the
+ * Engine gives that the command has not. Every setting of the form is
+ * compared, so that a value of the Engine's that is unset in the command's,
+ * or set in its alone, is named too.
+ */
+export const differingSettings = (ours: EngineSettings, theirs: EngineSettings): ReadonlyArray<string> => {
+  const names = [...Object.keys(ours.values), ...Object.keys(theirs.values).filter((name) => !(name in ours.values))]
+  return names.filter((name) => !sameValue(ours.values[name], theirs.values[name]))
+}
+
+/**
+ * The client's transport to the found Engine: Node's own HTTP client, with
+ * agents of its own, as `EngineAsked` and the finder ask the Engine, so that
+ * no proxy the environment names carries the key file's key off the machine,
+ * as the runtime's `fetch` would where `NODE_USE_ENV_PROXY` is set. It follows
+ * no redirect, which the client refuses anyway. Its agents are made here,
+ * outside any scope, so that they last as long as the command that uses the
+ * client, whose process ends them. A stated limit: under `NODE_DEBUG`, Node
+ * writes each request's options to standard error, its path among them, so a
+ * job's id and a cursor the command line gave; the key, set on the request's
+ * headers, which Effect redacts as Node writes them, is not among what it
+ * writes.
+ */
+const direct = NodeHttpClient.layerNodeHttpNoAgent.pipe(
+  Layer.provide(
+    Layer.sync(NodeHttpClient.HttpAgent)(() => ({ http: new http.Agent(), https: new https.Agent() }))
+  )
+)
+
+/**
+ * Why the finder found no Engine, `line`, and, where the Engine it started,
+ * process `pid`, has not `ended`, that it still runs: named, so that it can
+ * be found, and with what `xrio stop` can do once it answers, which it cannot
+ * before. One that has ended is not named, since nothing is left to stop.
+ */
+export const notFoundReason = (line: string, pid: number | undefined, ended: boolean): string =>
+  pid === undefined || ended
+    ? line
+    : `${line}. The Engine it started, process ${pid}, still runs: once it answers, xrio stop with this command's settings stops it`
+
+/**
+ * What a command does with what the running Engine at `url` said of itself
+ * (`asked`), given its own settings, `ours`: goes on where the settings it
+ * gives are the command's; ends where it did not answer (`EngineNotReached`),
+ * as an Engine that cannot be reached; and ends where its answer gives no
+ * settings this `xrio` reads, or settings that differ, naming each
+ * (`SettingsDiffer`).
+ */
+export const settingsVerdict = (
+  asked: EngineAsked.Asked,
+  ours: EngineSettings,
+  url: string
+): Effect.Effect<void, EngineNotReached | SettingsDiffer> => {
+  if (asked._tag === "NoAnswer") {
+    return Effect.fail(
+      new EngineNotReached({
+        reason: `The Engine at ${valueCut(url)} did not answer when asked the settings it runs with`
+      })
+    )
+  }
+  const theirs = asked._tag === "Read" ? Option.fromUndefinedOr(asked.description.settings) : Option.none()
+  if (Option.isNone(theirs) || theirs.value.form !== ours.form) return Effect.fail(new SettingsDiffer({ settings: [] }))
+  const differing = differingSettings(ours, theirs.value)
+  return differing.length > 0 ? Effect.fail(new SettingsDiffer({ settings: differing })) : Effect.void
+}
+
+/**
+ * A client of the Engine on the state directory `reads` name, which finds
+ * that Engine or starts one (`Finder.findOrStart`), given the command's
+ * settings as variables, `config` among them, so that one it starts runs
+ * with them. A setting no Engine can run with is refused before anything
+ * starts (`SettingsRefused`): none named and none installed, as `xrio serve`
+ * refuses it. A browser named by a path that is not there is `xrio serve`'s
+ * to find as it launches it, and an Engine started so exits before it is
+ * found, which the finder says. An Engine already running is
+ * used only with the command's settings: each of them is compared with the
+ * settings it says it runs with (`EngineAsked.ask`, within its 2 s, a newer
+ * Engine's release check read openly), a value of text by its digest keyed
+ * with the key file's key, in constant time, so that neither side gives a
+ * path, a URL or a secret (`settingsVerdict`). One that did not answer is
+ * not reached; any setting that differs, or an answer that gives none this
+ * `xrio` reads, ends the command (`SettingsDiffer`). Every request that
+ * carries the key goes to the found Engine's loopback URL directly
+ * (`direct`). Each Engine the finder starts is named in a debug line as it
+ * starts, and, where the finder found none running, in the reason while it
+ * still runs (`notFoundReason`).
+ */
+const connectWith = Effect.fn("RunningEngine.connect")(function*(reads: Reads, config: Option.Option<string>) {
+  const settings = valuesOf(reads)
+  // The Engine's options as `xrio serve` makes them, for the browser it runs: made before anything starts, so that
+  // a browser named alone that no folder of `PATH` holds, or none at all, is refused here and starts nothing, as
+  // `xrio serve` would refuse it.
+  if (Option.isNone(settings.browser)) return yield* new SettingsRefused({ reason: nameTheBrowser })
+  const options = yield* engineOptionsFor(settings, settings.browser.value).pipe(
+    Effect.mapError((unusable) => new SettingsRefused({ reason: unusable.message }))
+  )
+  const started: Array<number> = []
+  // Each Engine it starts is named in a debug log line as it is started, so that one that never comes to answer can
+  // be found by its process; at the default level nothing is written, so that a command's output is as it was.
+  const runInBackground = Effect.runForkWith(yield* Effect.context())
+  const found = yield* Finder.findOrStart(settings.stateDirectory, {
+    variables: engineVariables(config, reads),
+    onStart: (pid) => {
+      started.push(pid)
+      void runInBackground(Effect.logDebug(EngineLines.startedInBackground(settings.stateDirectory, pid)))
+    }
+  }).pipe(
+    Effect.catch((problem) =>
+      Effect.gen(function*() {
+        const line = EngineLines.notFoundLine(problem)
+        const pid = started.at(-1)
+        // Named only while it still runs: one the finder saw exit is gone, and `xrio stop` would find nothing.
+        const ended = pid === undefined ? true : yield* ProcessState.hasEnded(pid)
+        return yield* new EngineNotReached({ reason: notFoundReason(line, pid, ended) })
+      })
+    )
+  )
+  yield* settingsVerdict(yield* EngineAsked.ask(found), comparable(reads, found.key, Option.some(options)), found.url)
+  return yield* XrioClient.make({ url: found.url, key: found.key }).pipe(
+    Effect.provide(direct),
+    Effect.mapError((error) => new EngineNotReached({ reason: error.message }))
+  )
+})
+
+/** `connectWith`, on Node's file system, which the finder and the browser's look read. */
+const connect = (reads: Reads, config: Option.Option<string>) =>
+  connectWith(reads, config).pipe(Effect.provide(NodeServices.layer))
+
+/** The connection a command of the CLI reaches the Engine through: the running Engine, found or started. */
+export const connection = EngineConnection.of({ connect })

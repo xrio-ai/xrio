@@ -2,9 +2,11 @@
 import { Cause, Console, Context, Effect, Logger, Option, References, Stdio, Terminal } from "effect"
 import { CliError, CliOutput, Command } from "effect/cli"
 import { format } from "node:util"
+import { batchCommand, jobCommand } from "./BatchCommand.ts"
 import { browserCommand } from "./BrowserCommand.ts"
 import { configCommand } from "./ConfigCommand.ts"
 import { statusCommand, stopCommand } from "./EngineCommands.ts"
+import { EngineConnection } from "./EngineConnection.ts"
 import { Exit, exitCodes, usageError } from "./ExitCode.ts"
 import { fetchCommand } from "./FetchCommand.ts"
 import { keyCommand } from "./KeyCommand.ts"
@@ -17,6 +19,7 @@ import {
   valueCut,
   withFormatCharactersEscaped
 } from "./Output.ts"
+import * as RunningEngine from "./RunningEngine.ts"
 import { serveCommand } from "./ServeCommand.ts"
 import { skillCommand } from "./SkillCommand.ts"
 import { version } from "./Version.ts"
@@ -26,6 +29,8 @@ export const xrio = Command.make("xrio").pipe(
   Command.withDescription("Xrio: fetch pages through a coherent, current browser"),
   Command.withSubcommands([
     fetchCommand,
+    batchCommand,
+    jobCommand,
     serveCommand,
     statusCommand,
     stopCommand,
@@ -265,7 +270,9 @@ const isExit = (error: unknown): error is Exit => error instanceof Exit
 
 /** Runs `xrio` with the command line it was started with. */
 export const run = Effect.flatMap(Stdio.Stdio, (stdio) => stdio.args).pipe(
-  Effect.flatMap((args) => running(args, Command.run(xrio, { version })))
+  Effect.flatMap((args) => running(args, Command.run(xrio, { version }))),
+  // The running Engine, found or started with each command's settings, for the commands that send it requests.
+  Effect.provideService(EngineConnection, RunningEngine.connection)
 )
 
 /** Runs `xrio` with `args`, the command line without the program's name, as tests do. */

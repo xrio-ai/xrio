@@ -5,6 +5,7 @@ import { Duration, Effect, Option, Sink, Stdio } from "effect"
 import { parse } from "../src/ConfigFile.ts"
 import * as Lines from "../src/EngineLines.ts"
 import { startProblem } from "../src/FetchCommand.ts"
+import * as Finder from "../src/Finder.ts"
 import { failToStart, warn, writeOwnOutput } from "../src/Output.ts"
 
 /**
@@ -239,6 +240,12 @@ const rows: ReadonlyArray<readonly [name: string, written: Effect.Effect<string,
   ],
   ["the key file cannot be used", onStderr(Lines.fileLine(keyFileProblem)), "cannot be used:"],
   ["the record cannot be used", onStderr(Lines.fileLine(recordProblem)), "cannot be used:"],
+  // A command that finds or starts the Engine, as xrio mcp, xrio fetch, xrio batch and xrio job do
+  [
+    "no Engine could be found or started",
+    onStderr(Lines.notFoundLine(new Finder.EngineNotFound({ stateDirectory: path, reason }))),
+    "No Engine could be found or started on"
+  ],
   // A refused xrio serve
   [
     "…, and a file of the Engine's",

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 /**
- * The lines `xrio status`, `xrio stop`, a refused `xrio serve` and `xrio mcp`
+ * The lines `xrio status`, `xrio stop`, a refused `xrio serve`, `xrio mcp`,
+ * and `xrio fetch`, `xrio batch` and `xrio job` as they find or start one,
  * write about an Engine and its state directory, each given what it names as
  * it came: every path and value in them, a state directory, a reason the
  * system or Storage gives, which may quote a path again, is cut by itself
@@ -23,9 +24,19 @@
  * @module
  */
 import { type EngineDescription, ReleaseCheckState } from "@xrio/contract"
+import type { Storage } from "@xrio/engine"
 import { Duration, Schema } from "effect"
 import type { ReadDescription, UnknownReleaseCheck } from "./EngineAsked.ts"
-import { noLoopbackUrl, type StopOption } from "./Finder.ts"
+import type { EngineRecordUnavailable } from "./EngineRecord.ts"
+import {
+  type EngineNotFound,
+  noLoopbackUrl,
+  type StopOption,
+  type VariableNameInvalid,
+  type VariableNotPassed,
+  type VariableTooLong
+} from "./Finder.ts"
+import type { KeyFileUnavailable } from "./KeyFile.ts"
 import { fileProblem, printableLine, sentence, valueCut } from "./Output.ts"
 
 /** A file of the Engine's, its key file, its lock or its record, that cannot be used, as a sentence. */
@@ -241,3 +252,27 @@ export const replacedAsOpened = (path: string) =>
 /** The record of the running Engine could not be written, and why. */
 export const recordNotWritten = (reason: string) =>
   `The record of the running Engine cannot be written: ${valueCut(reason)}`
+
+/**
+ * Why no Engine could be found or started, as a sentence for standard
+ * error, each path and reason cut as `xrio status` cuts them
+ * (this module's own).
+ */
+export const notFoundLine = (
+  problem:
+    | EngineNotFound
+    | VariableNameInvalid
+    | VariableNotPassed
+    | VariableTooLong
+    | EngineRecordUnavailable
+    | KeyFileUnavailable
+    | Storage.StorageUnavailable
+) =>
+  // A refusal of the caller's settings as the Engine's variables, whose message names no value.
+  problem._tag === "VariableNameInvalid" || problem._tag === "VariableNotPassed" || problem._tag === "VariableTooLong"
+    ? problem.message
+    : problem._tag === "EngineNotFound"
+    ? `No Engine could be found or started on ${valueCut(problem.stateDirectory)}: ${valueCut(problem.reason)}`
+    : problem._tag === "StorageUnavailable"
+    ? unusableFolder(problem.path, problem.reason)
+    : fileLine(problem)

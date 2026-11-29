@@ -67,8 +67,34 @@ const decodeDescription = Schema.decodeUnknownOption(
  * takes the Engine's port in that instant receives it and its key.
  */
 export const describe = Effect.fn("EngineAsked.describe")(function*(engine: FoundEngine) {
-  if (!EngineRecord.isEngineUrl(engine.url)) return Option.none<ReadDescription>()
-  return yield* Effect.callback<Option.Option<ReadDescription>>((resume) => {
+  const asked = yield* ask(engine)
+  return asked._tag === "Read" ? Option.some(asked.description) : Option.none<ReadDescription>()
+})
+
+/**
+ * What came of asking the Engine what it is (`ask`): its description, read
+ * as `describe` reads it; an answer that gives none this `xrio` reads, a
+ * status other than `200`, a body the contract's response does not decode,
+ * or one past `maxDescriptionBytes`; or no answer, a connection refused or
+ * ended before the answer did, or none within `describeTimeout`.
+ */
+export type Asked =
+  | { readonly _tag: "Read"; readonly description: ReadDescription }
+  | { readonly _tag: "Unreadable" }
+  | { readonly _tag: "NoAnswer" }
+
+const unreadable: Asked = { _tag: "Unreadable" }
+const noAnswer: Asked = { _tag: "NoAnswer" }
+
+/**
+ * `describe`'s request, sent as it says, with what came of it (`Asked`), so
+ * that a command can tell an Engine that did not answer from one whose
+ * answer it cannot read. A URL no Engine listens at is asked nothing, and
+ * read as an answer this `xrio` cannot read.
+ */
+export const ask = Effect.fn("EngineAsked.ask")(function*(engine: FoundEngine) {
+  if (!EngineRecord.isEngineUrl(engine.url)) return unreadable
+  return yield* Effect.callback<Asked>((resume) => {
     const sent = request(new URL("/v1/engine", engine.url), { agent: false }, (response) => {
       const chunks: Array<Buffer> = []
       let size = 0
@@ -76,7 +102,7 @@ export const describe = Effect.fn("EngineAsked.describe")(function*(engine: Foun
         size += chunk.length
         if (size > maxDescriptionBytes) {
           sent.destroy()
-          resume(Effect.succeed(Option.none()))
+          resume(Effect.succeed(unreadable))
         } else {
           chunks.push(chunk)
         }
@@ -85,13 +111,16 @@ export const describe = Effect.fn("EngineAsked.describe")(function*(engine: Foun
         const answer = response.statusCode === 200
           ? decodeDescription(Buffer.concat(chunks).toString("utf8"))
           : Option.none()
-        resume(Effect.succeed(Option.map(answer, ({ data }) => data)))
+        resume(Effect.succeed(Option.match(answer, {
+          onNone: () => unreadable,
+          onSome: ({ data }): Asked => ({ _tag: "Read", description: data })
+        })))
       })
-      response.on("error", () => resume(Effect.succeed(Option.none())))
+      response.on("error", () => resume(Effect.succeed(noAnswer)))
     })
-    sent.on("error", () => resume(Effect.succeed(Option.none())))
+    sent.on("error", () => resume(Effect.succeed(noAnswer)))
     sent.setHeader("authorization", `Bearer ${Redacted.value(engine.key)}`)
     sent.end()
     return Effect.sync(() => sent.destroy())
-  }).pipe(Effect.timeoutOrElse({ duration: describeTimeout, orElse: () => Effect.succeed(Option.none()) }))
+  }).pipe(Effect.timeoutOrElse({ duration: describeTimeout, orElse: () => Effect.succeed(noAnswer) }))
 })

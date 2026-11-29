@@ -1,19 +1,48 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import type { XrioClient } from "@xrio/sdk/effect"
-import { Context, type Effect, Schema } from "effect"
+import { Context, type Effect, type Option, Schema } from "effect"
 import type { Reads } from "./Settings.ts"
 
 /** No Engine could be reached on the state directory the settings name: none answered, and none could be started. */
 export class EngineNotReached extends Schema.TaggedError<EngineNotReached>()("EngineNotReached", {
-  /** Why, in words for the person who runs `xrio`, naming the state directory. */
+  /** Why, in words for the person who runs `xrio`, naming the state directory, or the Engine's URL where one was found. */
   reason: Schema.String
 }) {}
 
 /**
+ * The running Engine's settings are not the command's: each setting that
+ * differs, by its key in `xrio.yaml`, and never a value; or, where the
+ * Engine gave none a command can read, no setting named.
+ */
+export class SettingsDiffer extends Schema.TaggedError<SettingsDiffer>()("SettingsDiffer", {
+  /** The key of each setting that differs, in the order of the command's settings. */
+  settings: Schema.Array(Schema.String)
+}) {
+  override get message() {
+    return this.settings.length === 0
+      ? "The running Engine does not say the settings it runs with in a form this xrio reads"
+      : `The running Engine runs with other settings than this command's: ${this.settings.join(", ")}`
+  }
+}
+
+/** A setting the command gives that no Engine can run with, as a browser that is not there: refused before any start. */
+export class SettingsRefused extends Schema.TaggedError<SettingsRefused>()("SettingsRefused", {
+  reason: Schema.String
+}) {
+  override get message() {
+    return this.reason
+  }
+}
+
+/**
  * How a command reaches the Engine it sends its requests to: a client of
- * the Engine that runs on the state directory the settings `reads` name.
- * A command that runs the Engine in its own process asks for none.
+ * the Engine that runs on the state directory the settings `reads` name,
+ * with those settings and the config file `config` names, if any. A command
+ * that runs the Engine in its own process asks for none.
  */
 export class EngineConnection extends Context.Service<EngineConnection, {
-  readonly connect: (reads: Reads) => Effect.Effect<XrioClient.XrioClient["Service"], EngineNotReached>
+  readonly connect: (
+    reads: Reads,
+    config: Option.Option<string>
+  ) => Effect.Effect<XrioClient.XrioClient["Service"], EngineNotReached | SettingsDiffer | SettingsRefused>
 }>()("xrio/xrio/EngineConnection") {}

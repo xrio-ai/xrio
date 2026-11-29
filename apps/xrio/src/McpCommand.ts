@@ -1,44 +1,17 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import type { Storage } from "@xrio/engine"
 import { Effect, Exit, type FileSystem, type Path, type Stdio } from "effect"
 import { Command } from "effect/cli"
 import type { Readable, Writable } from "node:stream"
 import { configFlag } from "./ConfigFile.ts"
 import * as EngineLines from "./EngineLines.ts"
-import type { EngineRecordUnavailable } from "./EngineRecord.ts"
 import { engineUnavailable, usageError } from "./ExitCode.ts"
 import * as Finder from "./Finder.ts"
-import type { KeyFileUnavailable } from "./KeyFile.ts"
 import { exchangeWith } from "./McpExchange.ts"
 import * as McpRelay from "./McpRelay.ts"
-import { endWith, valueCut, warn } from "./Output.ts"
+import { endWith, warn } from "./Output.ts"
 import { engineVariables, readSettings, settingsFlags, valuesOf } from "./Settings.ts"
 
 const mcpFlags = { config: configFlag, settings: settingsFlags }
-
-/**
- * Why no Engine could be found or started, as a sentence for standard
- * error, each path and reason cut as `xrio status` cuts them
- * (`EngineLines`).
- */
-const notFoundLine = (
-  problem:
-    | Finder.EngineNotFound
-    | Finder.VariableNameInvalid
-    | Finder.VariableNotPassed
-    | Finder.VariableTooLong
-    | EngineRecordUnavailable
-    | KeyFileUnavailable
-    | Storage.StorageUnavailable
-) =>
-  // A refusal of the caller's settings as the Engine's variables, whose message names no value.
-  problem._tag === "VariableNameInvalid" || problem._tag === "VariableNotPassed" || problem._tag === "VariableTooLong"
-    ? problem.message
-    : problem._tag === "EngineNotFound"
-    ? `No Engine could be found or started on ${valueCut(problem.stateDirectory)}: ${valueCut(problem.reason)}`
-    : problem._tag === "StorageUnavailable"
-    ? EngineLines.unusableFolder(problem.path, problem.reason)
-    : EngineLines.fileLine(problem)
 
 /**
  * Writes lines to `output`, standard output but in a test: each line failing
@@ -194,7 +167,9 @@ export const mcpCommand = Command.make("mcp", mcpFlags, (input) =>
     const connect = Finder.findOrStart(stateDirectory, { variables, onStart }).pipe(
       Effect.provideContext(services),
       Effect.map(exchangeWith),
-      Effect.mapError((problem) => new McpRelay.EngineGone({ reason: notFoundLine(problem), mayHaveArrived: false }))
+      Effect.mapError((problem) =>
+        new McpRelay.EngineGone({ reason: EngineLines.notFoundLine(problem), mayHaveArrived: false })
+      )
     )
     const write = yield* makeLineWriter()
     const relay = yield* McpRelay.make({ connect, write }).pipe(

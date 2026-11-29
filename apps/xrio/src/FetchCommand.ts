@@ -19,7 +19,7 @@ import { Argument, Command, Flag } from "effect/cli"
 import { randomUUID } from "node:crypto"
 import { configFlag } from "./ConfigFile.ts"
 import { EngineConnection } from "./EngineConnection.ts"
-import { engineUnavailable, exitCodeOf, exitCodes } from "./ExitCode.ts"
+import { engineUnavailable, exitCodes } from "./ExitCode.ts"
 import {
   type Content,
   failToStart,
@@ -32,8 +32,7 @@ import {
   writeContent,
   writeFetched,
   writePages,
-  writeScreenshotOf,
-  type WrittenErrorBody
+  writeScreenshotOf
 } from "./Output.ts"
 import { pageFlags, pageOptionsOf } from "./PageOptions.ts"
 import {
@@ -50,6 +49,7 @@ import {
   telemetryProblem,
   valuesOf
 } from "./Settings.ts"
+import { failToConnect, failWithClientError, failWithUnknownError } from "./ThroughEngine.ts"
 
 const fetchFlags = {
   urls: Argument.String("url").pipe(
@@ -74,6 +74,12 @@ const fetchFlags = {
   json: Flag.Boolean("json").pipe(
     Flag.withDefault(false),
     Flag.withDescription("Write the response as JSON, with how it was obtained, or the error as JSON")
+  ),
+  inProcess: Flag.Boolean("in-process").pipe(
+    Flag.withDefault(false),
+    Flag.withDescription(
+      "Run an Engine in this command's own process, with this command's settings, rather than send the request to the running Engine or start one: for a run that must leave no process behind, or whose settings are not the running Engine's"
+    )
   ),
   config: configFlag,
   settings: settingsFlags
@@ -340,15 +346,7 @@ const writeUnknown = Effect.fn("xrio.fetch.writeUnknown")(
       const page = Option.getOrUndefined(decodeReadPage(error.details?.["page"]))
       yield* writeRefusedPage(page, asked, input.json)
     }
-    // What a script threw, or why its code cannot be read, on the lines after, as for an error this `xrio` knows.
-    const scriptError = error.details?.["scriptError"]
-    return yield* failWithBody(
-      unknownErrorBody(error),
-      input.json,
-      exitCodeOf(error.type),
-      false,
-      typeof scriptError === "string" ? scriptError : undefined
-    )
+    return yield* failWithUnknownError(error, input.json)
   }
 )
 
@@ -415,18 +413,6 @@ const inProcess = Effect.fn("xrio.fetch.inProcess")(
   }
 )
 
-/** The body of an error a client read from a newer Engine, which this `xrio` does not know, as the Engine gave it. */
-const unknownErrorBody = (error: UnknownError): WrittenErrorBody => ({
-  error: {
-    type: error.type,
-    message: error.message,
-    retryable: error.retryable,
-    ...(error.requestId === undefined ? {} : { requestId: error.requestId }),
-    ...(error.details === undefined ? {} : { details: error.details })
-  },
-  ...(error.meta === undefined ? {} : { meta: error.meta })
-})
-
 /**
  * Sends the request `asked` to a running Engine through its REST API, with
  * `client`, and writes the answer as `inProcess` writes its own Engine's
@@ -456,9 +442,8 @@ const throughEngine = Effect.fn("xrio.fetch.throughEngine")(
           case "UnknownError":
             return writeUnknown(error, asked, input)
           case "EngineUnreachable":
-            return failToStart(error.message, requestId, input.json, engineUnavailable)
           case "UnexpectedResponse":
-            return failWith(new Internal({ message: error.message }), requestId, input.json)
+            return failWithClientError(error, requestId, input.json)
           default:
             return writeFailed(error, asked, input, error.requestId)
         }
@@ -469,19 +454,20 @@ const throughEngine = Effect.fn("xrio.fetch.throughEngine")(
 
 /**
  * Asks for the request the command line gives, refusing it under
- * `requestId`, the id of what `xrio` itself refuses, and runs it in `xrio`'s
- * own process (`inProcess`), as `xrio fetch` does; or, where the caller
- * provides an `EngineConnection`, as tests do and the command will once it
- * finds the running Engine itself, sends it to that Engine through its REST
- * API (`throughEngine`), ending with `engineUnavailable` when it cannot be
- * reached.
+ * `requestId`, the id of what `xrio` itself refuses, and sends it through
+ * the caller's `EngineConnection`, as `xrio` gives its commands the running
+ * Engine, found or started with this command's settings, to that Engine's
+ * REST API (`throughEngine`); or ends `xrio` for why it gave none
+ * (`failToConnect`). With `--in-process`, or where the caller provides no
+ * connection, as tests do, it runs the request in `xrio`'s own process
+ * (`inProcess`).
  */
 const run = Effect.fn("xrio.fetch")(function*(input: FetchInput, reads: Reads, requestId: string) {
   const asked = yield* ask(input, requestId)
   const connection = yield* Effect.serviceOption(EngineConnection)
-  if (Option.isNone(connection)) return yield* inProcess(input, reads, requestId, asked)
-  const client = yield* connection.value.connect(reads).pipe(
-    Effect.catchTag("EngineNotReached", (error) => failToStart(error.reason, requestId, input.json, engineUnavailable))
+  if (input.inProcess || Option.isNone(connection)) return yield* inProcess(input, reads, requestId, asked)
+  const client = yield* connection.value.connect(reads, input.config).pipe(
+    Effect.catch((error) => failToConnect(error, requestId, input.json, true))
   )
   return yield* throughEngine(client, asked, input, requestId)
 })

@@ -87,3 +87,59 @@ describe("EngineAsked.describe", () => {
       assert.deepStrictEqual(received, [])
     }).pipe(Effect.scoped))
 })
+
+/** A listener on `127.0.0.1` that takes each request and then does `withRequest` to it: answers nothing, or drops it. */
+const unanswering = (withRequest: "stall" | "drop") =>
+  Effect.gen(function*() {
+    const server = createServer((request) => {
+      if (withRequest === "drop") request.socket.destroy()
+    })
+    const port = yield* listen(server, new Set<Socket>())
+    return `http://127.0.0.1:${port}`
+  })
+
+describe("EngineAsked.ask", () => {
+  it.live("tells an answer it reads from one it cannot read, as describe reads both", () =>
+    Effect.gen(function*() {
+      const later = { ...description, releaseCheck: { state: "later" } }
+      const read = yield* answering(200, JSON.stringify({ data: later, meta: { requestId: "r1" } }))
+      assert.deepStrictEqual(yield* EngineAsked.ask({ url: read.url, pid: 1, key, instance: "" }), {
+        _tag: "Read",
+        description: later
+      })
+      // Another status, a body that is no description, and settings of a form this xrio does not read, as a later
+      // Engine's may be, which the contract's description does not decode.
+      const laterForm = { ...description, settings: { form: 2, values: {} } }
+      for (
+        const [status, body] of [
+          [404, "{}"],
+          [200, "not JSON"],
+          [200, JSON.stringify({ data: laterForm, meta: { requestId: "r1" } })],
+          // A body past its bound, cut as it passes it, is an answer read and not taken: not no answer.
+          [200, JSON.stringify({ data: description, meta: { requestId: "x".repeat(70_000) } })]
+        ] as const
+      ) {
+        const { url } = yield* answering(status, body)
+        assert.deepStrictEqual(yield* EngineAsked.ask({ url, pid: 1, key, instance: "" }), { _tag: "Unreadable" })
+      }
+    }).pipe(Effect.scoped))
+
+  it.live(
+    "gives no answer for an Engine that drops the request or does not answer within its bound",
+    () =>
+      Effect.gen(function*() {
+        for (const withRequest of ["drop", "stall"] as const) {
+          const url = yield* unanswering(withRequest)
+          const began = Date.now()
+          assert.deepStrictEqual(
+            yield* EngineAsked.ask({ url, pid: 1, key, instance: "" }),
+            { _tag: "NoAnswer" },
+            withRequest
+          )
+          // Within its 2 s, and a margin for a loaded machine.
+          assert.isBelow(Date.now() - began, 10_000, withRequest)
+        }
+      }).pipe(Effect.scoped),
+    30_000
+  )
+})

@@ -5,6 +5,7 @@ import { Deferred, Duration, Effect, Fiber, FileSystem, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
+import * as ProcessState from "../src/ProcessState.ts"
 
 /** The script `xrio` runs from, which a test runs as a process of its own. */
 export const main = fileURLToPath(new URL("../src/main.ts", import.meta.url))
@@ -156,4 +157,25 @@ export const serveEnds = (where: Where, args: ReadonlyArray<string> = []) =>
       })
     )
     return { exitCode, stdout, stderr }
+  })
+
+/** An Engine's process, by its id and its start, as read when the process was named or as its record gave it, on Linux. */
+export interface Launched {
+  readonly pid: number
+  readonly started: string | undefined
+}
+
+/**
+ * Whether an Engine is still running and not a process given its id since:
+ * its start the one read as it was named, or its record's, which is given
+ * on Linux;
+ * elsewhere, where there is none, a process with its id. One that has ended
+ * but whose exit has not been read yet keeps its start, and is not taken for
+ * running.
+ */
+export const stillOurs = ({ pid, started }: Launched) =>
+  Effect.gen(function*() {
+    if (yield* ProcessState.hasEnded(pid)) return false
+    if (started !== undefined) return (yield* ProcessState.startOf(pid)) === started
+    return process.platform !== "linux"
   })

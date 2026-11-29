@@ -9,7 +9,6 @@ import {
   ErrorBody,
   errorInfo,
   ExtractionFailed,
-  FetchResponse,
   ForbiddenTarget,
   Internal,
   InvalidRequest,
@@ -23,70 +22,25 @@ import {
   type XrioError
 } from "@xrio/contract"
 import { exportedAt, isolated, makeCollector } from "@xrio/engine/test/Collector"
-import { listen, unusedPort } from "@xrio/engine/test/Servers"
+import { unusedPort } from "@xrio/engine/test/Servers"
 import { ReadErrorBody } from "@xrio/sdk/effect"
 import { Effect, FileSystem, Layer, Redacted, Schema } from "effect"
-import { createServer, type IncomingMessage, type ServerResponse } from "node:http"
+import type { IncomingMessage, ServerResponse } from "node:http"
 import { engineUnavailable, exitCodes } from "../src/ExitCode.ts"
 import { idleEngine } from "./IdleEngine.ts"
 import { withoutShellProxies } from "./Proxies.ts"
 import { key, listenerPort, listening } from "./RestClient.ts"
+import { fetched, standIn } from "./StandInEngine.ts"
 import { xrio } from "./Xrio.ts"
 
 // The client is given its key, but a proxy of the shell's could still carry its requests elsewhere.
 withoutShellProxies()
-
-/**
- * A stand-in of an Engine on 127.0.0.1, closed with the scope, that answers
- * every request with `answer`, given the request and its body: for answers
- * an Engine without a browser cannot give, such as a fetched page, or that
- * no Engine of this version gives, such as an error of a newer one. Gives
- * its URL and the requests it took, each its method, path and body as JSON.
- */
-const standIn = (answer: (request: IncomingMessage, response: ServerResponse) => void) =>
-  Effect.gen(function*() {
-    const taken: Array<{ readonly method: string; readonly path: string; readonly body: unknown }> = []
-    const server = createServer((request, response) => {
-      let body = ""
-      request.on("data", (chunk: Buffer) => {
-        body += chunk.toString("utf8")
-      })
-      request.on("end", () => {
-        taken.push({
-          method: request.method ?? "",
-          path: request.url ?? "",
-          body: body === "" ? null : JSON.parse(body)
-        })
-        answer(request, response)
-      })
-    })
-    const port = yield* listen(server, new Set())
-    return { url: `http://127.0.0.1:${port}`, taken }
-  })
 
 /** Answers with `status` and `body` as JSON. */
 const answering = (status: number, body: unknown) => (_request: IncomingMessage, response: ServerResponse) => {
   response.writeHead(status, { "content-type": "application/json" })
   response.end(JSON.stringify(body))
 }
-
-/** A page an Engine fetched, as its REST API answers it. */
-const fetched = Schema.encodeSync(FetchResponse)(
-  Schema.decodeUnknownSync(FetchResponse)({
-    data: { url: "https://a.test/", markdown: "# Rivers\n\nThe river runs to the sea.", text: "Rivers" },
-    meta: {
-      requestId: "the Engine's request",
-      status: 200,
-      verdict: "ok",
-      mode: "headless",
-      session: { id: "s1", os: "linux", exitCountry: "US" },
-      cached: false,
-      attempts: 1,
-      timingsMs: { total: 10 },
-      cost: { bytes: 100, browserMs: 40, llmTokens: 0, price: 0 }
-    }
-  })
-)
 
 describe("xrio fetch through an Engine's REST API", () => {
   layer(listening.pipe(Layer.provideMerge(idleEngine)), { excludeTestServices: true })("of an Engine", (it) => {
@@ -150,7 +104,8 @@ describe("xrio fetch through an Engine's REST API", () => {
       const url = `http://127.0.0.1:${unusedPort}`
       const ran = yield* xrio(["fetch", "https://a.test/"], { engine: { url, key } })
       assert.strictEqual(ran.code, engineUnavailable, ran.stderr)
-      assert.match(ran.stderr, /^xrio: The Engine at http:\/\/127\.0\.0\.1:\d+\/v1\/fetch did not answer: /)
+      // Named by its origin alone: its path holds a request's values, a job's id among them.
+      assert.match(ran.stderr, /^xrio: The Engine at http:\/\/127\.0\.0\.1:\d+ did not answer: /)
       const json = yield* xrio(["fetch", "https://a.test/", "--json"], { engine: { url, key } })
       assert.strictEqual(json.code, engineUnavailable)
       const body = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(ErrorBody))(json.stdout.trim())

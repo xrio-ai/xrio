@@ -17,7 +17,7 @@ Everything returned from a page, its Markdown, text, HTML, links, metadata and t
 
 - **Standard output** carries only the result. An empty result, such as the links of a page with none, writes nothing.
 - **Standard error** carries log lines, one JSON object each, and the command's own messages, each starting `xrio:`, such as an error without `--json` or a warning that a Screenshot was not written; an error's message can go on over lines of its own, as [Exit codes](#exit-codes) says.
-- **`--json`** writes the whole response as one JSON document on standard output, the error included when the fetch fails. Use it whenever you will read the result in a program, or need the status, the Verdict or the error's type.
+- **`--json`** writes the whole response as one JSON document on standard output, the error included when the command fails; with it, `xrio job events` writes one JSON document a line, an event each, as they come, and where the follow fails after some, the error's envelope on the line after them, as its exit code says. Use it whenever you will read the result in a program, or need the status, the Verdict or the error's type.
 - **The exit code** tells success from each kind of failure ([Exit codes](#exit-codes)). Check it before reading standard output: a fetch that fails before it writes its result writes nothing there without `--json`, except with `--blocked-page`, where a page the site refused is written there before the command exits with 8, when the page could be read, so exit 8 can come with standard output empty or not; and with 1, the page already there, when the refusal's line on standard error cannot be written. Most outputs that cannot be written end a command with 1 ([Exit codes](#exit-codes)) and can leave part of what they wrote, so check the exit code before using standard output; the help, the version and the completions keep their code, so their 0 does not show they were written.
 - **A command line the parser cannot read**, such as an unknown flag, exits 2 with the parser's message and the command's help on standard error, and nothing on standard output, even with `--json`. But where the line names any of `--help`, `--version`, `--wizard` or `--completions`, in any spelling, as `-h`, `--h` or `--no-help`, before any `--`, the first of them in that order is acted on before the rest is judged: it exits 0 though its command or one of its own flags is unknown, and 2 when a flag every command takes is left without its value, or the negation of one is given a value, as `--no-wizard=true`, or the one acted on is given a value it does not take, or is given twice. Other flags' values are not read then. The help, the version and the completions go to standard output, and so does the help on such a 2, but when the flag acted on is the wizard's, which writes to standard output only its prompts, where that is a terminal, the help of such a 2 goes to standard error. After a `--`, every word is an argument, an action's spelling too, so `--help` there is not acted on: a command that takes an argument takes it as one, as `xrio key new` takes the file it writes a new key to, and so writes one at `./--help`, and `xrio fetch` a URL, which it is not, and ends with 2; a command that takes none ends with 2.
 
@@ -25,10 +25,11 @@ Everything returned from a page, its Markdown, text, HTML, links, metadata and t
 
 ### `xrio fetch <url>...`
 
-Fetches one page, or up to 10 side by side, and writes their content to standard output. The URLs must be `http:` or `https:`. It runs the Engine inside its own process: each call opens the state directory, starts the browser, fetches and stops, so each call pays for the browser's start. Several URLs need `--json`.
+Fetches one page, or up to 10 side by side, and writes their content to standard output. The URLs must be `http:` or `https:`. It sends the request to the Engine on the state directory, which it finds, or starts in the background with this command's settings when none runs, and leaves running, which `xrio stop` stops: so a later call finds it running and does not pay for its start; the Engine starts a browser as it needs one, as when its Sessions have used one up. A running Engine is used only with this command's settings: one with any other ends the command with 2, naming each setting that differs, and saying to run `xrio stop` with this command's settings, its `--state-directory` and `--config` among them, and try again, or to use `--in-process`. Without `--in-process`, a command with no browser named and none installed ends with 2 before any Engine starts. With no Engine found or started within 60 s, it exits with 3. Several URLs need `--json`.
 
 - `--format`, `-f`: What to write: `markdown` (the default), `text`, `html` (cleaned), `rawHtml`, `links` (one URL per line) or `metadata` (title, description, language, canonical URL, as JSON). Repeat it with `--json` to get several.
 - `--full-page`: Markdown and text of the whole page, not only its main content.
+- `--in-process`: Run an Engine in this command's own process, with this command's settings, rather than send the request to the running Engine or start one: each call opens the state directory, starts the browser, fetches and stops, so it pays for the browser's start and leaves no process behind.
 - `--json`: Write the response, or the error, as JSON ([The JSON envelope](#the-json-envelope)).
 - `--mode`: `auto` (the default) loads the page in a headless browser and moves to a headed one on Linux with Xvfb when that falls short; `http` reads the page as the server sent it, without running it, fastest but with no JavaScript; `headless`; `headed`. In `auto`, a Site pinned under `playbooks.pinnedModes`, as `example.com: http`, in the user's own `xrio.yaml` or a file named with `--config` or `XRIO_CONFIG`, not in a `./xrio.yaml` found in the working directory, which may not set it unless it is named so, starts in its pin instead and is never probed. A pin to `http` starts headless a request with a wait, an action or a Screenshot, and, with `--http-in-auto`, one whose Site's Playbook cannot be read. A pin to `headed` holds in either case; it is refused with 2 on Linux without Xvfb, and on macOS and Windows opens its windows on the user's screen.
 - `--http-in-auto`: With `auto`, also start a request that needs no browser, one with no wait, no action and no Screenshot, in `http` where earlier fetches of the Site showed it works, and on a share of its other such requests, 1 in 20 by default, to learn whether it does. Faster, but an `http` page can be judged ok and still miss content that scripts build.
@@ -74,6 +75,70 @@ An action does not wait for its element: put a `wait` action before it when the 
 ```sh
 xrio fetch --json --action '{"type":"type","selector":"#q","text":"rivers\n"}' \
   --action '{"type":"wait","for":{"type":"selector","selector":"#results"}}' https://example.com/
+```
+
+### `xrio batch <url>...`
+
+Submits a Batch of up to 10,000 pages, for the Engine to fetch apart from this command, and writes the Batch's id to standard output; then `xrio job events` follows it and `xrio job pages` reads it. The URLs are its arguments and the lines of `--urls-file`, together. It sends the Batch to the Engine on the state directory, found or started as `xrio fetch` finds or starts one, and used only with this command's settings, as there; it has no `--in-process`. With `--json` it writes the Batch as the Engine queued it ([The JSON envelope](#the-json-envelope)): its `data.id`, its `data.status`, and in `data.pages` how many of its pages are where. It exits with 0 once the Batch is submitted, and with 2, reaching no Engine, for a command line or a page's options it cannot send. Each page is fetched with the options its flags give, as `xrio fetch` reads them; it takes no `--screenshot`.
+
+- `--urls-file`: A file of URLs, one a line, each trimmed, blank lines left out; `-` reads standard input.
+- `--json`: Write the Batch as the Engine queued it, or the error, as JSON.
+- `--format`, `-f`: What each page's result holds, as `xrio job pages` writes it with `--json`: `markdown` (the default), `text`, `html` (cleaned), `rawHtml`, `links` or `metadata`; repeat it to get several.
+- `--full-page`: Markdown and text of the whole page, not only its main content.
+- `--mode`: `auto` (the default), `http`, `headless` or `headed`, as `xrio fetch` takes it.
+- `--http-in-auto`: With `auto`, also start in `http` a page that needs no browser, as `xrio fetch` does.
+- `--timeout`: Seconds each page's fetch may take, from 1 to 300; 60 by default.
+- `--wait-for-selector`: Read each page once an element this CSS selector matches is in it.
+- `--wait-for-visible`: Read each page once the first element this CSS selector matches is visible.
+- `--wait-for-text`: Read each page once its text holds this text.
+- `--wait-for-network-quiet`: Read each page once its own requests have been quiet for half a second.
+- `--wait-ms`: Read each page this many milliseconds after its default wait, from 1 to 300000.
+- `--action`: An action to run on each page before it is read, as JSON; repeat it for several, which run in order ([Actions](#actions)). What a `script` action gives is in each page's `data.scripts`, as `xrio job pages` writes it with `--json`, or for a refused page kept with `--blocked-page` in its `error.details.page.scripts`.
+- `--no-humanize`: Send the actions' input at once, rather than at a person's pace.
+- `--blocked-page`: When a site refuses a page, keep what it showed in the page's `error.details.page`, as `xrio job pages` writes it with `--json`.
+- `--country`: Where the Exit IP should be, such as `US`; needs a proxy that can choose countries.
+- `--os`: The operating system the browser presents: `windows`, `macos` or `linux`.
+- `--referer`: The page each fetch arrives from, an `http:` or `https:` URL. It needs Xrio Browser, and cannot be given with `--no-referer`.
+- `--no-referer`: Arrive from no page, with no referer.
+
+It also takes [the settings](#settings).
+
+```sh
+xrio batch --urls-file urls.txt --format markdown --format links
+```
+
+### `xrio job show <id>`
+
+Writes a job's status and how many of its pages are where, as one line, `<id> <status>: <n> pages, <n> succeeded, <n> failed, <n> cancelled, <n> running, <n> queued`, and, once it has ended, a line saying until when its results are kept. It takes [the settings](#settings).
+
+- `--json`: Write the job as the Engine gives it, or the error, as JSON.
+
+### `xrio job events <id>`
+
+Follows a job's progress, writing each event to standard output as it comes, a line each that starts with the event's number: `<n> page <position> <status> <url>`, the status `failed: <type>` for a page that failed, or `<n> ended <status>`, `<n> waiting: <reason>` or `<n> resumed`. It exits with 0 once the job has ended, and with 3 when the Engine ends the follow before then: run it again with `--after` and the last number it wrote to go on. It takes [the settings](#settings).
+
+- `--after`: Follow from the event after this number, as an earlier run wrote it, not from the first.
+- `--json`: Write each event as JSON, a line each, as the REST API gives it.
+
+### `xrio job pages <id>`
+
+Reads a job's pages, a part at a time, the first part or the one after `--cursor`: a line each, its status, or `failed: <type>` for one that failed, and its URL. While more remain, a line on standard error gives the `--cursor=` word to run the same command again with, in place of any `--cursor` it has and before any `--`; for a cursor no line can write back, it says to run it with `--json`. With `--json` it writes the part as the REST API gives it, each page with its content or its error, and `data.next`, the cursor to the next part. It exits with 0 once the part is read, whatever its pages' statuses. It takes [the settings](#settings).
+
+- `--cursor`: Read the part after the one this cursor ends, as an earlier read wrote it, not the first.
+- `--json`: Write the part, or the error, as JSON.
+
+### `xrio job cancel <id>`
+
+Cancels a job: its pages not yet fetched are not fetched, and those fetched are kept. It writes the job as it then stands, as `xrio job show` does. It takes [the settings](#settings).
+
+- `--json`: Write the job as the Engine gives it, or the error, as JSON.
+
+Each command under `xrio job`, as `xrio batch` does, reaches the Engine on the state directory, found or started as `xrio fetch` finds or starts one. It exits with 6 for an id no job has, and with 2, reaching no Engine, for an empty id, `.` or `..`.
+
+```sh
+xrio batch https://example.com/a https://example.com/b
+xrio job events 0193f4a2-7b1c-7d3e-9f00-5a6b7c8d9e0f
+xrio job pages --json 0193f4a2-7b1c-7d3e-9f00-5a6b7c8d9e0f
 ```
 
 ### `xrio serve`
@@ -190,16 +255,16 @@ Given several URLs, the output is `{ "data": { "pages": [...] }, "meta": { "requ
 
 - **0**: The command did what it was asked: for `xrio fetch`, the page was fetched, and with several URLs every page was.
 - **1**, `internal`: A failure inside Xrio, or the output could not be written. Most lines a command writes that cannot be written end it with 1, whatever it did before, so a build `xrio browser update` installed, or a skill file `xrio skill install` wrote, stays. `xrio browser update` also exits with 1 when the update could not be done, keeping the browser it ran.
-- **2**, `invalid_request`: The command line, a setting or the request is not valid, such as a URL that is not one, an unknown flag, no browser installed, a PDF that needs a password, or a response that is no page in `http` mode. Fix the request; trying again unchanged does not help.
-- **3**, `internal`: The Engine could not start, or `xrio status` or `xrio stop` could not look for one or reach it, or `xrio mcp` could not find or start one, or the Engine refused `xrio stop`'s request, or `xrio stop` could not see it end within 60 s, though it may have ended since: such as the browser, the location database, or a state directory that is not a folder. The message says which.
-- **4**, `unauthorized`: No command gives it yet.
+- **2**, `invalid_request`: The command line, a setting or the request is not valid, such as a URL that is not one, an unknown flag, a running Engine with other settings than the command's, no browser installed, a PDF that needs a password, or a response that is no page in `http` mode. Fix the request; trying again unchanged does not help.
+- **3**, `internal`: The Engine could not start, or `xrio fetch`, `xrio batch` or a command under `xrio job`, could not find or start one, or found one that did not answer when asked its settings, or `xrio job events` lost the follow before the job ended, or `xrio status` or `xrio stop` could not look for one or reach it, or `xrio mcp` could not find or start one, or the Engine refused `xrio stop`'s request, or `xrio stop` could not see it end within 60 s, though it may have ended since: such as the browser, the location database, or a state directory that is not a folder. The message says which.
+- **4**, `unauthorized`: A command that reaches the Engine, `xrio fetch`, `xrio batch` or a command under `xrio job`, when the Engine refuses the key it sent.
 - **5**, `forbidden_target`: The URL is a private address, which Xrio refuses unless a setting allows it (`--allow`).
-- **6**, `not_found`: No command gives it yet.
-- **7**, `rate_limited`: No command gives it yet.
+- **6**, `not_found`: A command under `xrio job`, given an id no job has.
+- **7**, `rate_limited`: A command that reaches the Engine, when the Engine answers that its own limits were exceeded, which today's Engine does not. Trying later may work.
 - **8**, `blocked`: The site refused the page on Xrio's last attempt, which may be its first, as once an action has sent input; `error.details.attempts` says how many it made. Trying later may work.
 - **9**, `navigation_failed`: The page could not be loaded, or its renderer crashed. Trying again may work.
 - **10**, `timeout`: The page did not load in time, or a wait condition or an action did not end in time. A longer `--timeout` may help.
-- **11**, `extraction_failed`: No command gives it yet.
+- **11**, `extraction_failed`: A command that reaches the Engine, when the Engine answers that it could not read a page's content, which today's Engine does not.
 - **12**, `action_failed`: An action could not be carried out: its element was not there, or a script threw. `error.details.index` says which action, from 0.
 - **13**: `xrio serve` found another Engine on the state directory, and started none.
 - **14**: `xrio status` or `xrio stop` found no Engine running on the state directory, or `xrio stop` found the Engine's process ended after its stop got no challenge, no answer, or one that was neither a stop's nor a refusal.

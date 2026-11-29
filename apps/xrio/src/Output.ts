@@ -10,7 +10,7 @@ import {
 } from "@xrio/contract"
 import { CallerText } from "@xrio/driver"
 import { TelemetryExport } from "@xrio/engine"
-import { ReadFetchResponse, ReadFetchUrlsResponse } from "@xrio/sdk/effect"
+import { ReadBatchPartResponse, ReadFetchResponse, ReadFetchUrlsResponse } from "@xrio/sdk/effect"
 import { Context, Effect, FileSystem, Logger, Schema, Stdio, Stream } from "effect"
 import { randomUUID } from "node:crypto"
 import { Exit, exitCodeOf, exitCodes } from "./ExitCode.ts"
@@ -437,7 +437,8 @@ export const writeFetched = Effect.fn("Output.writeFetched")(
 const noPages = `"pages":[]`
 
 /**
- * The JSON of a Fetch of several URLs, `encoded`, as `jsonText` writes it,
+ * The JSON of an answer that holds pages, `encoded`, a Fetch of several
+ * URLs' or a part of a Batch's pages, as `jsonText` writes it,
  * in parts, each made only as it is taken: the envelope up to its pages,
  * each page, the rest of the envelope, and a line break. Joined, they are
  * the text `jsonText` gives of the whole. The envelope is written with no
@@ -450,7 +451,9 @@ const noPages = `"pages":[]`
  * scripts' values to `maxScriptBytes`, so one page fits in a string even
  * with every character escaped; ten pages together may not.
  */
-function* pagesJsonParts(encoded: typeof ReadFetchUrlsResponse.Encoded): Iterable<string> {
+function* pagesJsonParts(
+  encoded: { readonly data: { readonly pages: ReadonlyArray<unknown> } }
+): Iterable<string> {
   const envelope = jsonText(JSON.stringify({ ...encoded, data: { ...encoded.data, pages: [] } }))
   const cut = envelope.indexOf(noPages) + noPages.length - 1
   yield envelope.slice(0, cut)
@@ -478,6 +481,17 @@ export const writePages = Effect.fn("Output.writePages")(function*(response: Rea
   return missed === undefined
     ? undefined
     : yield* new Exit({ code: "error" in missed ? exitCodeOf(missed.error.type) : exitCodes.internal })
+})
+
+/**
+ * Writes a part of a Batch's pages to standard output as JSON, as the REST
+ * API gives it, `{ "data": { "pages": [...], "next": ... }, "meta": {
+ * "requestId": ... } }`, each page as the Engine gave it, its content or its
+ * error among it, a page at a time (`pagesJsonParts`).
+ */
+export const writeBatchPart = Effect.fn("Output.writeBatchPart")(function*(response: ReadBatchPartResponse) {
+  const encoded = yield* Schema.encodeEffect(ReadBatchPartResponse)(response).pipe(Effect.orDie)
+  yield* writeParts("stdout", pagesJsonParts(encoded))
 })
 
 /** Writes `text` as a line to standard output, as `writeLine` does. */
@@ -736,6 +750,33 @@ export const endWith = (message: string, code: number) => failToStart(message, r
 export const warn = Effect.fn("Output.warn")(function*(message: string) {
   yield* writeLine("stderr", `xrio: ${yield* cleanedOwnText(message, (text) => printableMessage(text, false))}`)
 })
+
+/**
+ * Writes `message`, a line of `xrio`'s on standard error as `warn` writes
+ * one, followed by `flag` with `value`, a value the user is to give back to
+ * a command, as one word a POSIX shell reads back as it is: `flag=value`,
+ * which a value that starts with `-` cannot be taken apart from, bare when
+ * it holds only characters no shell reads otherwise and in single quotes
+ * otherwise. `value` is not cleaned of what reads as a URL's secrets, as
+ * `message` is: it is a cursor the Engine gave, its opaque text. A value
+ * holding a character `onOneLine` escapes, a control or format character or
+ * a line or paragraph separator, cannot be written so that it reads back,
+ * so `otherwise` is written in place of the whole line.
+ */
+export const warnWithArgument = Effect.fn("Output.warnWithArgument")(
+  function*(message: string, flag: string, value: string, otherwise: string) {
+    if (onOneLine(value) !== value) {
+      yield* warn(otherwise)
+    } else {
+      const word = `${flag}=${value}`
+      const said = yield* cleanedOwnText(message, (text) => printableMessage(text, false))
+      yield* writeLine(
+        "stderr",
+        `xrio: ${said} ${/^[\w./=:@%+,-]+$/u.test(word) ? word : `'${insideShellQuotes(word)}'`}`
+      )
+    }
+  }
+)
 
 /**
  * Says on standard error that no Screenshot was written to `path`, and why,

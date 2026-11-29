@@ -17,6 +17,7 @@ import {
   Runtime,
   Sink,
   Stdio,
+  Stream,
   Terminal
 } from "effect"
 import { FetchHttpClient } from "effect/http"
@@ -64,12 +65,16 @@ interface XrioOptions {
   readonly failingStderr?: boolean
   /** A text whose writes to standard error fail, as on a stream that refuses them, while other writes are kept. */
   readonly failingStderrWith?: string
+  /** What standard input holds; nothing if left out. */
+  readonly stdin?: string
   /**
    * The Engine `xrio fetch` sends its requests to, by its URL and the key
    * the client sends; without it, `xrio fetch` runs the Engine in its own
    * process.
    */
   readonly engine?: { readonly url: string; readonly key: string }
+  /** A connection of the test's own, given to the commands that reach an Engine, over `engine`. */
+  readonly connection?: EngineConnection["Service"]
   /**
    * Calls of Effect's file system to make otherwise, over Node's, as a test
    * makes a file system that is slow to answer: `xrio` runs on the result.
@@ -144,7 +149,8 @@ export const xrio = (args: ReadonlyArray<string>, options: XrioOptions = {}) =>
       })
     const stdio = Stdio.layerTest({
       stdout: options.failingStdout === true ? failing("stdout") : collect("stdout"),
-      stderr: options.failingStderr === true ? failing("stderr") : collect("stderr")
+      stderr: options.failingStderr === true ? failing("stderr") : collect("stderr"),
+      ...(options.stdin === undefined ? {} : { stdin: Stream.succeed(new TextEncoder().encode(options.stdin)) })
     })
     const console = new Proxy(globalThis.console, {
       get: (target, key, receiver) => {
@@ -203,7 +209,9 @@ export const xrio = (args: ReadonlyArray<string>, options: XrioOptions = {}) =>
         Effect.provideService(Console.Console, console),
         Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromEnv({ env })),
         options.place === undefined ? (effect) => effect : Effect.provideService(Place, options.place),
-        options.engine === undefined
+        options.connection !== undefined
+          ? Effect.provideService(EngineConnection, options.connection)
+          : options.engine === undefined
           ? (effect) => effect
           : Effect.provideService(EngineConnection, connectionTo(options.engine)),
         Effect.provideService(Clock.Clock, Clock.Clock.defaultValue())
