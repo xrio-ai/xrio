@@ -13,14 +13,16 @@ import {
 } from "./Fetchers.ts"
 import { timeScale } from "./TimeScale.ts"
 
-// Three of the Fetcher's tests with a browser that bound a Fetch on the wall
+// Four of the Fetcher's tests with a browser that bound a Fetch on the wall
 // clock and have failed on a loaded machine: the wait past a command's usual
-// 30 seconds, and a Fetch's end within the request's time when a script never
-// settles or leaves a loop behind. They are a file of their own, so that they
-// can be run and counted by themselves. Other tests bound a Fetch on the wall
-// clock too, and a new one goes into the file of its group, as they are; it
-// comes here only once it has failed so. What they share with the other
-// Fetcher files is in Fetchers.ts.
+// 30 seconds, a Fetch's end within the request's time when a script never
+// settles or leaves a loop behind, and its end by its own time while its
+// page's Formats are made, a case made again when its set-up overruns the
+// page's time. They are a file of their own, so that they can be run and
+// counted by themselves. Other tests bound a Fetch on the wall clock too, and
+// a new one goes into the file of its group, as they are; it comes here only
+// once it has failed so. What they share with the other Fetcher files is in
+// Fetchers.ts.
 
 /**
  * How far past its `timeoutMs` a Fetch may answer, as these tests time it,
@@ -35,6 +37,21 @@ import { timeScale } from "./TimeScale.ts"
  * of the timer gave 3.99 to 7 ms.
  */
 const answerLatenessMs = 2 * 7
+
+/**
+ * How far past its `timeoutMs` the Fetch of the page whose Formats outlast
+ * their time may answer, the one case here measured beside test suites
+ * starting on the CI machine. Twice the largest time past `timeoutMs` among
+ * the 20 Fetches whose own timer ended them, ten of each Mode, on 2026-11-29:
+ * 19 ms. They ran beside two unit suites starting together every 45 s, in a
+ * container of the CI runner's image at a quarter of the runners' CPU weight,
+ * the machine 64 to 75% busy on average and up to 97%. It bounds how late
+ * the timer answers, not how busy the machine is: an answer seconds late
+ * still fails. `answerLatenessMs` was counted on this same page, beside 64
+ * busy processes; the two script cases keep it, though no count measured
+ * them under such load.
+ */
+const formatsAnswerLatenessMs = 2 * 19
 
 describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
   layer(fetcherLayer((origin) => Effect.succeed(`${origin}/trace`)), { excludeTestServices: true })(
@@ -283,20 +300,44 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
             // that its own timer ends it in every run, as it ends the other cases only in a few. Made in a request of
             // 5 seconds, these Formats took the request 1.3 seconds or more, so a load that ended past the time, and
             // gave the same error as the timer, would answer far past the allowance.
+            //
+            // The page reaches its Formats only once its Session is prepared and its 21 MB are loaded and read, all
+            // within nine tenths of the second. On a machine whose threads other work fills for a few seconds, as a
+            // test suite's start beside it does, that set-up can overrun: the Fetch then ends at the page's deadline,
+            // with one of these errors, and the timer this case is about never runs against the Formats. Such a run
+            // tells nothing of the case, so it is made again, at most `tries` times in all, and said in the output,
+            // so that a machine growing slower is seen. A run that reaches the Formats is held to the bounds below.
+            const tries = 3
+            const page = `${origin}/long`
+            const overrunMessages = [
+              `${page} did not answer in time`,
+              `No time was left to load ${page} after preparing its Session`,
+              `The Session to load ${page} was not prepared in the page's time`
+            ]
             yield* Effect.forEach(["http", "headless"] as const, (mode) =>
               Effect.gen(function*() {
-                const startedAt = yield* Clock.currentTimeMillis
-                const error = yield* Effect.flip(
-                  fetcher.fetch(yield* request({ url: `${origin}/long?mode=${mode}`, mode, timeoutMs }))
-                )
-                const tookMs = (yield* Clock.currentTimeMillis) - startedAt
-                assert.deepStrictEqual(
-                  [error._tag, error.message],
-                  ["Timeout", `The fetch took longer than ${timeoutMs} ms`],
-                  mode
-                )
-                assert.isAtLeast(tookMs, timeoutMs, mode)
-                assert.isAtMost(tookMs, timeoutMs + answerLatenessMs, mode)
+                for (let tried = 1;; tried += 1) {
+                  const startedAt = yield* Clock.currentTimeMillis
+                  const error = yield* Effect.flip(
+                    fetcher.fetch(yield* request({ url: `${page}?mode=${mode}`, mode, timeoutMs }))
+                  )
+                  const tookMs = (yield* Clock.currentTimeMillis) - startedAt
+                  if (tried < tries && error._tag === "Timeout" && overrunMessages.includes(error.message)) {
+                    yield* Effect.logWarning("The case's set-up overran its page's time, so it is made again").pipe(
+                      Effect.annotateLogs({ mode, tried, tries, tookMs, error: error.message })
+                    )
+                    continue
+                  }
+                  const label = `${mode}, try ${tried} of ${tries}`
+                  assert.deepStrictEqual(
+                    [error._tag, error.message],
+                    ["Timeout", `The fetch took longer than ${timeoutMs} ms`],
+                    label
+                  )
+                  assert.isAtLeast(tookMs, timeoutMs, label)
+                  assert.isAtMost(tookMs, timeoutMs + formatsAnswerLatenessMs, label)
+                  return
+                }
               }), { concurrency: "unbounded" })
           })
       )

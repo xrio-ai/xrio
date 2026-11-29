@@ -107,11 +107,25 @@ describe("the record of an Engine in server mode", () => {
     () =>
       Effect.gen(function*() {
         const directory = yield* stateDirectory
-        // A shell starts a process that exits at once, prints its id, and becomes `sleep`, which never reads that
-        // process's status: so it stays a process that has exited, `Z`, until `sleep` ends.
+        // A shell starts a process, prints its id, and becomes `sleep`, which never reads that process's status:
+        // so once the process exits, it stays a process that has exited, `Z`, until `sleep` ends. The process
+        // exits only once its parent is `sleep`, since the shell itself reaps a child that exits before its
+        // `exec`, as one that exits at once can. It is given its parent's id, since its own `$PPID` would name
+        // whatever adopted it if the parent were gone before it started; and it exits once that parent is gone,
+        // or after about as long as `sleep` lasts, so that it never outlives the test.
+        const childScript = [
+          `checks=0`,
+          `while [ "$checks" -lt 3000 ] && read -r name < "/proc/$1/comm"; do`,
+          `  [ "$name" = sleep ] && exit`,
+          `  checks=$((checks + 1))`,
+          `  sleep 0.01`,
+          `done`
+        ].join("\n")
         const parent = yield* Effect.acquireRelease(
           Effect.sync(() =>
-            spawn("sh", ["-c", "true & echo $!; exec sleep 30"], { stdio: ["ignore", "pipe", "ignore"] })
+            spawn("sh", ["-c", `sh -c "$1" sh "$$" & echo $!; exec sleep 30`, "sh", childScript], {
+              stdio: ["ignore", "pipe", "ignore"]
+            })
           ),
           (child) => Effect.sync(() => child.kill("SIGKILL"))
         )

@@ -5,7 +5,15 @@ import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
 import { Content } from "@xrio/content"
 import { CountryCode } from "@xrio/contract"
-import { Browser, BrowserContext, type Connection, Page, type Protocol } from "@xrio/driver"
+import {
+  Browser,
+  BrowserContext,
+  type CdpError,
+  type CdpTimeout,
+  type Connection,
+  Page,
+  type Protocol
+} from "@xrio/driver"
 import {
   Clock,
   Duration,
@@ -77,13 +85,27 @@ const reading = `const read = () => [
 // A page whose `readScopes()` reads the page, a frame and a pop-up from
 // another site, and each kind of worker. localhost is another site than
 // 127.0.0.1, so its frames and pop-ups have a renderer of their own.
+// `readingProgress()` says whether `readScopes()` was called, and names the
+// scopes that have not answered its latest call, for a test whose wait for it
+// ran out.
 const scopesPage = `<!DOCTYPE html><script>${reading}
 const answer = (source) => new Promise((resolve) => addEventListener("message", function answered(event) {
   if (event.source !== source()) return
   removeEventListener("message", answered)
   resolve(event.data)
 }))
+let called = false
+const unanswered = new Set()
+window.readingProgress = () => ({ called, unanswered: [...unanswered] })
+const tracked = (name, answering) => {
+  unanswered.add(name)
+  return answering.then((reading) => {
+    unanswered.delete(name)
+    return reading
+  })
+}
 window.readScopes = async () => {
+  called = true
   const otherSite = location.origin.replace("127.0.0.1", "localhost")
   const frame = document.createElement("iframe")
   const frameRead = answer(() => frame.contentWindow)
@@ -106,8 +128,13 @@ window.readScopes = async () => {
     registration.active.postMessage("read", [channel.port2])
     return read
   })
-  const [frameReading, popupReading, dedicated, shared, service] =
-    await Promise.all([frameRead, popupRead, dedicatedWorker, sharedWorker, serviceWorker])
+  const [frameReading, popupReading, dedicated, shared, service] = await Promise.all([
+    tracked("frame", frameRead),
+    tracked("popup", popupRead),
+    tracked("dedicatedWorker", dedicatedWorker),
+    tracked("sharedWorker", sharedWorker),
+    tracked("serviceWorker", serviceWorker)
+  ])
   return { page: read(), frame: frameReading, popup: popupReading, dedicatedWorker: dedicated, sharedWorker: shared, serviceWorker: service }
 }
 </script><body>`
@@ -188,9 +215,72 @@ const Scopes = Schema.Struct({
   serviceWorker: Reading
 })
 
+const ReadingProgress = Schema.Struct({ called: Schema.Boolean, unanswered: Schema.Array(Schema.String) })
+
+/** What a command to the page failed with, for a test's message: its tag, and its message or reason when it has one. */
+const describedFailure = (error: CdpError) =>
+  error._tag === "CdpProtocolError"
+    ? `${error._tag}: ${error.message}`
+    : error._tag === "CdpConnectionClosed"
+    ? `${error._tag}: ${error.reason}`
+    : error._tag
+
+/**
+ * Fails, once the wait for the `/scopes` page's reading has run out, saying
+ * what the page says of the reading when it is then asked: the scopes still
+ * pending; that every scope had answered but the reading had not come back;
+ * or that the reading had not begun. When the ask itself gets no account, it
+ * says why: no answer within its own wait, the command's failure, the page's
+ * exception, or an answer that is no account of the reading.
+ */
+const failWithReadingProgress = (page: Page.Page, timedOut: CdpTimeout) =>
+  Effect.gen(function*() {
+    const asked = yield* Effect.result(
+      page.send("Runtime.evaluate", { expression: "readingProgress()", returnByValue: true }, {
+        timeout: Duration.seconds(2)
+      })
+    )
+    const waitEnded = `once the wait of ${timedOut.timeoutMs} ms had run out`
+    if (asked._tag === "Failure") {
+      return assert.fail(
+        asked.failure._tag === "CdpTimeout"
+          ? `${waitEnded}, the page answered nothing in ${asked.failure.timeoutMs} ms, not even what it had of the reading`
+          : `${waitEnded}, asking the page what it had of the reading failed with ${describedFailure(asked.failure)}`
+      )
+    }
+    const { exceptionDetails, result } = asked.success
+    if (exceptionDetails !== undefined) {
+      return assert.fail(
+        `${waitEnded}, the page threw when asked what it had of the reading: ${
+          exceptionDetails.exception?.description ?? exceptionDetails.text
+        }`
+      )
+    }
+    const said = Schema.decodeUnknownOption(ReadingProgress)(result.value)
+    if (Option.isNone(said)) {
+      return assert.fail(
+        `${waitEnded}, the page answered with no account of the reading: ${
+          result.unserializableValue ?? JSON.stringify(result.value)
+        }`
+      )
+    }
+    const whenAsked = `when the page was asked, ${waitEnded}`
+    return assert.fail(
+      !said.value.called
+        ? `the reading had not begun ${whenAsked}`
+        : said.value.unanswered.length === 0
+        ? `every scope had answered ${whenAsked}, but the reading had not come back`
+        : `${said.value.unanswered.join(", ")} still had not answered ${whenAsked}`
+    )
+  })
+
 /**
  * What a Session shows in every scope of the `/scopes` page. Only the test
- * runs script in the page; the gesture lets it open a pop-up.
+ * runs script in the page; the gesture lets it open a pop-up. Its reading
+ * takes well under a second, even on a machine kept 99% busy by test suites
+ * starting beside it; once in CI it took the whole wait, which said nothing
+ * of which scope never answered. So when the wait runs out, the case fails
+ * saying what the page then says of the reading (`failWithReadingProgress`).
  */
 const scopesShown = (session: SessionPool.Session, origin: string) =>
   Effect.gen(function*() {
@@ -201,7 +291,9 @@ const scopesShown = (session: SessionPool.Session, origin: string) =>
       awaitPromise: true,
       returnByValue: true,
       userGesture: true
-    }, { timeout: Duration.seconds(15) })
+    }, { timeout: Duration.seconds(15) }).pipe(
+      Effect.catchTag("CdpTimeout", (timedOut) => failWithReadingProgress(page, timedOut))
+    )
     assert.isUndefined(evaluation.exceptionDetails, evaluation.exceptionDetails?.exception?.description)
     return yield* Schema.decodeUnknownEffect(Scopes)(evaluation.result.value)
   })
