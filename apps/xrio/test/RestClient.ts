@@ -48,7 +48,9 @@ export const withHandler = <A>(
 ) =>
   Effect.gen(function*() {
     const services = yield* Effect.context<Server.EngineServices>()
-    const routes = Layer.merge(Server.routes(access), telemetry).pipe(
+    // The telemetry under the routes, as `xrio serve` provides it, so that what runs as they are built exports too.
+    const routes = Server.routes(access).pipe(
+      Layer.provideMerge(telemetry),
       Layer.provide(Layer.succeedContext(services))
     )
     return yield* Effect.acquireUseRelease(

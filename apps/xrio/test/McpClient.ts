@@ -61,6 +61,30 @@ export const post = async (
   }
 }
 
+/**
+ * Posts a request of 2026-07-28, which keeps no session: its revision in its
+ * header and its metadata, its method in its own header too, with `params`
+ * and `headers` beside, such as a session's id.
+ */
+export const stateless = (
+  send: Send,
+  method: string,
+  params: Readonly<Record<string, unknown>> = {},
+  headers: Readonly<Record<string, string>> = {}
+) =>
+  post(send, {
+    jsonrpc: "2.0",
+    id: 1,
+    method,
+    params: {
+      ...params,
+      _meta: {
+        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+        "io.modelcontextprotocol/clientCapabilities": {}
+      }
+    }
+  }, { headers: { ...headers, "mcp-protocol-version": "2026-07-28", "mcp-method": method } })
+
 /** The revision of the protocol the tests' client speaks. */
 const protocolVersion = "2025-11-25"
 

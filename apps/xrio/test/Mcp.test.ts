@@ -16,7 +16,7 @@ import * as Mcp from "../src/Mcp.ts"
 import { cursorOf, maxCursorLength, maxPartLength } from "../src/McpParts.ts"
 import { maxJobIdLength } from "../src/McpTools.ts"
 import { idleEngine } from "./IdleEngine.ts"
-import { openSession, post, readToEnd, type Send, textsOf, type ToolResult } from "./McpClient.ts"
+import { openSession, post, readToEnd, type Send, stateless, textsOf, type ToolResult } from "./McpClient.ts"
 import { decoder, key, otherKey, requestOf, withHandler } from "./RestClient.ts"
 
 const decodeError = decoder(ErrorBody)
@@ -271,6 +271,33 @@ layer(idleEngine)("The MCP server's access", (it) => {
     method: "initialize",
     params: { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "xrio-tests", version: "1" } }
   }
+
+  it.effect("serves no 2026-07-28 subscription, and says through discovery that its lists do not change", () =>
+    Effect.gen(function*() {
+      const [discovered, listened] = yield* withHandler(async (handler) => {
+        const discoveredFirst = await stateless(handler, "server/discover")
+        // A stream held open would never end: given a second, its answer is named as one, so that the test fails
+        // at its assertion.
+        const answered = await Promise.race([
+          stateless(handler, "subscriptions/listen", { notifications: { toolsListChanged: true } }),
+          new Promise<"held open">((resolve) => setTimeout(() => resolve("held open"), 1_000))
+        ])
+        return [discoveredFirst, answered] as const
+      })
+      assert.notStrictEqual(listened, "held open", "subscriptions/listen held a stream open")
+      if (listened === "held open") return
+      const discovery = Schema.decodeUnknownSync(Schema.Struct({
+        result: Schema.Struct({
+          capabilities: Schema.Struct({ tools: Schema.Struct({ listChanged: Schema.Boolean }) })
+        })
+      }))(discovered.messages[0])
+      const refusal = Schema.decodeUnknownSync(Schema.Struct({ error: Schema.Struct({ code: Schema.Number }) }))(
+        listened.messages[0]
+      )
+      assert.isFalse(discovery.result.capabilities.tools.listChanged)
+      // JSON-RPC's Method not found, in an answer that ends, not a stream held open.
+      assert.strictEqual(refusal.error.code, -32601)
+    }))
 
   it.effect("answers a client asking for 2025-03-26, the one revision with batches, with 2025-11-25", () =>
     Effect.gen(function*() {

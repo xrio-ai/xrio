@@ -918,6 +918,25 @@ const showsSettings = (access: Access) => {
   }
 }
 
+/**
+ * The REST listener's Node server, `nodeServer`'s with no upgrade taken, for
+ * each listen. One request a connection: Node answers it with `Connection:
+ * close`, and a request pipelined behind it with its own 503, which never
+ * reaches the routes, and `oneRequestAConnection` any Node lets through, as
+ * one of HTTP/1.0. What the REST API sends of a Batch is bounded for a
+ * connection's one answer (`RestHandlers.Sending`), which a second on the
+ * same connection would break. The REST listener's alone: the raw CDP
+ * endpoint's server keeps Node's own. Its other limits are Node's, among
+ * them `requestTimeout`, 300 s, which ends a request whose body has not all
+ * come by then.
+ */
+export const restNodeServer = (onConnect: (request: IncomingMessage, socket: Duplex) => void) => () => {
+  const node = nodeServer(onConnect, () => false)()
+  // At its limit Node says `Connection: close` and leaves the closing to the client, or to its idle timeout.
+  node.maxRequestsPerSocket = 1
+  return node
+}
+
 /** Where the Engine listens, and whom it serves (`Access`). */
 export type ServerOptions = Access & {
   /**
@@ -1056,18 +1075,7 @@ export const layer = (
     // No request is taken for an upgrade: the Engine serves none here, so each, a WebSocket's included, goes to
     // the routes as any other, the access check first, rather than to an upgrade's handling, which can answer
     // one before the check runs.
-    const restServer = nodeServer(yield* answerConnect(options), () => false)
-    // One request a connection: Node answers it with `Connection: close`, and a request pipelined behind it with
-    // its own 503, which never reaches the routes, and `oneRequestAConnection` any Node lets through, as one of
-    // HTTP/1.0. What the REST API sends of a Batch is bounded for a connection's one answer
-    // (`RestHandlers.Sending`), which a second on the same connection would break. The REST listener's alone: the
-    // raw CDP endpoint's server keeps Node's own.
-    const server = () => {
-      const node = restServer()
-      // At its limit Node says `Connection: close` and leaves the closing to the client, or to its idle timeout.
-      node.maxRequestsPerSocket = 1
-      return node
-    }
+    const server = restNodeServer(yield* answerConnect(options))
     const servedInServerSpan = inServerSpan(options)
     const served = HttpRouter.serve(routes(options), {
       ...serveOptions,

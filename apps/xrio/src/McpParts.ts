@@ -149,9 +149,9 @@ export interface Part {
  * The most characters of results the Engine holds at once for their parts to
  * be read: 64 Mi, about 128 MiB as JavaScript keeps text. Past it, the result
  * read least recently is let go, until the rest fit, but the one just held,
- * which is kept alone when it is longer: a page's Formats take at most
- * 33,554,432 characters of JSON, so a Fetch of one page always fits, but a
- * Fetch of several large pages, or a part of a Batch's, can pass it.
+ * which is kept alone when it is longer, whatever makes it so: a Fetch of
+ * several large pages, a part of a Batch's pages, or one page whose rendering,
+ * its heading, header and content, is that long.
  */
 export const maxHeldLength = 64 * 2 ** 20
 
