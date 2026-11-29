@@ -48,7 +48,10 @@ export type Failure<E extends XrioError> = Calls.Answered<E> | UnknownError | En
  * of, such as `NaN` or a function, fails with `InvalidRequest` too: JSON
  * would write it as another value, leave it out, or not write it at all. So
  * does one that is not plain data, as one holding a `Map` or an instance of
- * a class with no `toJSON`, which JSON would not write whole.
+ * a class with no `toJSON`, which JSON would not write whole. An answer that
+ * is a redirect, which an Engine never gives, fails with
+ * `UnexpectedResponse`, naming its status and at most the origin it points
+ * to, when the transport gives it back as it is; see `make`.
  * What a call is given beside its request is checked so too,
  * as a program without types may give it: a Batch's id is text a path can
  * name, a Site is a host name a path can name, and a call's options are an
@@ -157,7 +160,13 @@ const engineError = <E extends XrioError>(failure: Calls.CallFailure<E>): Failur
  * fails with `InvalidOptions` for a URL, a key or a state directory that
  * cannot be used, or a state directory that cannot be found, and
  * with `KeyUnavailable` when the key file cannot be read, holds no key, or
- * would be sent off the machine.
+ * would be sent off the machine. The client leaves the transport as it is
+ * given. An Engine never answers with a redirect; a transport that follows
+ * redirects, as the runtime's `fetch` does by default, hides one from the
+ * client, which then reads the answer it was led to, and sends the request
+ * again to where it points, the key with it on the same origin. A program
+ * keeps `FetchHttpClient` from following one by its `RequestInit`:
+ * `FetchHttpClient.layer.pipe(Layer.provide(Layer.succeed(FetchHttpClient.RequestInit, { redirect: "manual" })))`.
  */
 export const make = Effect.fn("XrioClient.make")(function*(options: Options) {
   const calls = yield* Calls.make(yield* HttpClient.HttpClient, options)

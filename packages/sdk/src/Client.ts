@@ -8,7 +8,7 @@
  * @module
  */
 import type { InvalidRequest, XrioError } from "@xrio/contract"
-import { Cause, Context, Effect, Exit, Result, Schema, Stream } from "effect"
+import { Cause, Context, Effect, Exit, Layer, Result, Schema, Stream } from "effect"
 import { FetchHttpClient, HttpClient } from "effect/http"
 import * as Calls from "./Calls.ts"
 import {
@@ -97,7 +97,10 @@ export interface CallOptions {
  * refused so too: JSON would write it as another value, leave it out, or
  * not write it at all. So is one that is not plain data, as one holding a
  * `Map` or an instance of a class with no `toJSON`, which JSON would not
- * write whole.
+ * write whole. A redirect is not followed: an answer that is one rejects
+ * with `UnexpectedResponse`, naming its status and at most the origin it
+ * points to, and the request is not sent again, with the key, to where it
+ * points.
  * What a call is given beside its request is checked before anything is
  * sent, so that one a program without types gives that its types do not take
  * rejects so too: a Batch's id, which is text a path can name, a Site, a
@@ -493,6 +496,15 @@ const run = async <A, E extends XrioError>(
 }
 
 /**
+ * The runtime's `fetch`, by `FetchHttpClient`, asked not to follow a
+ * redirect, so that an answer that is one comes back as it is, and the
+ * request is not sent again, with the key, to where it points.
+ */
+const notFollowing = FetchHttpClient.layer.pipe(
+  Layer.provide(Layer.succeed(FetchHttpClient.RequestInit, { redirect: "manual" }))
+)
+
+/**
  * A client of the Engine at `options.url`, through the runtime's own
  * `fetch`. Its options are checked and its key read as it is made, from
  * the key file when none is given and the URL is on this machine's
@@ -504,7 +516,7 @@ const run = async <A, E extends XrioError>(
 export const createClient = async (options: Options): Promise<Client> => {
   const made = await Effect.runPromiseExit(
     Effect.flatMap(HttpClient.HttpClient, (httpClient) => Calls.make(httpClient, options)).pipe(
-      Effect.provide(FetchHttpClient.layer)
+      Effect.provide(notFollowing)
     )
   )
   if (Exit.isFailure(made)) {

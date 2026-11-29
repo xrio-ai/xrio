@@ -31,7 +31,7 @@ import {
   type Unauthorized,
   XrioError
 } from "@xrio/contract"
-import { Context, Effect, Option, Result, Schema, Stream } from "effect"
+import { Context, Effect, Option, Redacted, Result, Schema, Scope, Stream } from "effect"
 import { Sse } from "effect/encoding"
 import { HttpClient, HttpClientError, HttpClientRequest, HttpClientResponse } from "effect/http"
 import { HttpApiClient } from "effect/http-api"
@@ -370,16 +370,92 @@ const unreachable = (url: string, error: HttpClientError.HttpClientError) => {
   })
 }
 
-/** The answer to the request `send` makes to `url`, unread, or `EngineUnreachable` when none came. */
+/**
+ * The answer to the request `send` makes to `url`, unread; or
+ * `EngineUnreachable` when none came; or, for an answer that is a redirect,
+ * which the client does not follow, `UnexpectedResponse` (`redirected`), its
+ * body given up (`giveUp`). A transport of the program's may fail with the
+ * answer attached: a failure of its own status, as one filtered by
+ * `HttpClient.filterStatusOk` gives, is read as the answer it carries when
+ * that is an error's status, 400 or more, the Engine's error among them; any
+ * failure that carries a redirect, as a decoding of the transport's own
+ * does, is read as that redirect; and the transport's refusal of any other
+ * answer, as of one of 200 to 299 that it did not want, stays a failure. The
+ * request is aborted as its scope closes, which a one-shot call's and a
+ * follow's do as they end.
+ */
 const answerTo = <R>(
   send: Effect.Effect<HttpClientResponse.HttpClientResponse, HttpClientError.HttpClientError | Schema.SchemaError, R>,
-  url: string
+  url: string,
+  key: Redacted.Redacted
 ) =>
   send.pipe(
     // The request was decoded by the contract's own schema, so encoding it cannot fail.
     Effect.catchTag("SchemaError", (error) => Effect.die(error)),
-    Effect.mapError((error) => unreachable(url, error))
+    Effect.catch((error) => {
+      const carried = error.response
+      return carried !== undefined &&
+          ((error.reason._tag === "StatusCodeError" && carried.status >= 400) || isRedirect(carried.status))
+        ? Effect.succeed(carried)
+        : Effect.fail(unreachable(url, error))
+    }),
+    Effect.flatMap((response) => {
+      if (!isRedirect(response.status)) return Effect.succeed(response)
+      const refused = redirected(url, response, key)
+      giveUp(response)
+      return Effect.fail(refused)
+    })
   )
+
+/**
+ * Gives up the body of `response`, an answer the client does not read: hands
+ * it over from Effect's response and cancels it, so that a transport's body
+ * is released at once, its cancel's failure being nothing of the caller's. A
+ * transport whose answers are not the runtime's `Response`s keeps its own,
+ * and is told by its request's signal, aborted as the request's scope closes.
+ */
+const giveUp = (response: HttpClientResponse.HttpClientResponse): void => {
+  Option.match(HttpClientResponse.toWeb(response), {
+    onNone: () => undefined,
+    onSome: ({ body }) => void body?.cancel().catch(() => undefined)
+  })
+}
+
+/** Whether `status` is a redirect's, one of 300 to 399. */
+const isRedirect = (status: number): boolean => status >= 300 && status <= 399
+
+/**
+ * The failure of a request whose answer was a redirect, which the client
+ * does not follow: an `UnexpectedResponse` that names the answer's status
+ * and, at most, the origin its `Location` names, never its path or query,
+ * which may hold what the caller would not have quoted, nor user
+ * information, which no origin holds. The `Location` is read against the URL
+ * the answer came from, as its transport gives it, after any redirect that
+ * transport followed, or else the URL of the request it answers. No origin
+ * is named when the `Location` is missing, cannot be read, has none, as a
+ * `data:` URL, or holds the client's `key`, as an answer that echoes it
+ * would. The Engine answers with no redirect; a transport that follows
+ * redirects hides one from the client, which then reads what it was led to.
+ */
+const redirected = (
+  url: string,
+  response: HttpClientResponse.HttpClientResponse,
+  key: Redacted.Redacted
+): UnexpectedResponse => {
+  const location = response.headers["location"]
+  const origin = location === undefined
+    ? undefined
+    : URL.parse(location, response.url === "" ? response.request.url : response.url)?.origin
+  const named =
+    origin === undefined || origin === "null" || origin.toLowerCase().includes(Redacted.value(key).toLowerCase())
+      ? undefined
+      : origin
+  return new UnexpectedResponse({
+    url,
+    status: response.status,
+    reason: `it is a redirect${named === undefined ? "" : ` to ${named}`}, which the client does not follow`
+  })
+}
 
 /**
  * A refusal of a request before it is sent, of one the Engine would refuse
@@ -1039,10 +1115,10 @@ export const make = Effect.fn("Calls.make")(function*(httpClient: HttpClient.Htt
   const { base, key } = yield* checked(options)
 
   const keyed = httpClient.pipe(HttpClient.mapRequest(HttpClientRequest.bearerToken(key)))
-  const api = yield* HttpApiClient.makeWith(RestApi, { httpClient: keyed, baseUrl: base })
-  // A follow's request belongs to the follow's scope, which ends with its stream: so that its connection closes
-  // as the stream ends, whether it ended, failed, as for an answer that is not events, or was left.
-  const scopedApi = yield* HttpApiClient.makeWith(RestApi, { httpClient: HttpClient.withScope(keyed), baseUrl: base })
+  // Each request belongs to its call's scope, a one-shot call's or, for a follow, its stream's: so that it is aborted,
+  // and its connection closed, as the call ends, whether it succeeded, failed, as on a redirect, or was interrupted.
+  const scoped = HttpClient.withScope(keyed)
+  const api = yield* HttpApiClient.makeWith(RestApi, { httpClient: scoped, baseUrl: base })
   const urls = HttpApiClient.urlBuilder(RestApi, { baseUrl: base })
 
   /**
@@ -1061,7 +1137,7 @@ export const make = Effect.fn("Calls.make")(function*(httpClient: HttpClient.Htt
     decode: (input: unknown) => Effect.Effect<unknown, InvalidRequest>,
     url: string
   ): Effect.Effect<
-    Effect.Effect<HttpClientResponse.HttpClientResponse, HttpClientError.HttpClientError>,
+    Effect.Effect<HttpClientResponse.HttpClientResponse, HttpClientError.HttpClientError, Scope.Scope>,
     RefusedWith<InvalidRequest>
   > =>
     Effect.gen(function*() {
@@ -1073,26 +1149,31 @@ export const make = Effect.fn("Calls.make")(function*(httpClient: HttpClient.Htt
       // it may have aborted the caller's signal as it was written, and the Promise client's `runPromiseExit` hears
       // that signal only once the fiber first pauses: this pause lets it stop the call before the request begins.
       yield* Effect.yieldNow
-      return keyed.execute(HttpClientRequest.post(url).pipe(HttpClientRequest.bodyText(text, "application/json")))
+      return scoped.execute(HttpClientRequest.post(url).pipe(HttpClientRequest.bodyText(text, "application/json")))
     })
 
   /**
    * Sends one request to `path`, `send` giving its answer unread: its body
    * read whole, a read the connection's failure ends being
    * `EngineUnreachable`; a status of success read as JSON by `schema`, the
-   * operation's result as a client reads it; any other status as the error
+   * operation's result as a client reads it; a redirect's as the redirect
+   * the client does not follow (`answerTo`); any other status as the error
    * it reports (`errorOf`), with the operation's errors, `tags`.
    */
   const call = <S extends Schema.Top & { readonly DecodingServices: never }, Tag extends XrioError["_tag"]>(
     path: string,
     tags: ReadonlyArray<Tag>,
-    send: Effect.Effect<HttpClientResponse.HttpClientResponse, HttpClientError.HttpClientError | Schema.SchemaError>,
+    send: Effect.Effect<
+      HttpClientResponse.HttpClientResponse,
+      HttpClientError.HttpClientError | Schema.SchemaError,
+      Scope.Scope
+    >,
     schema: S
   ): Effect.Effect<{ readonly value: S["Type"]; readonly status: number }, CallFailure<ErrorOf<Tag>>> => {
     const sent = `${base}${path}`
     const decode = Schema.decodeUnknownEffect(schema)
     return Effect.gen(function*() {
-      const response = yield* answerTo(send, sent)
+      const response = yield* answerTo(send, sent, key)
       const { status } = response
       const json = yield* jsonOf(sent, response)
       if (status < 200 || status > 299) return yield* errorOf(tags, sent, status, json)
@@ -1107,6 +1188,8 @@ export const make = Effect.fn("Calls.make")(function*(httpClient: HttpClient.Htt
       )
       return { value, status }
     }).pipe(
+      // The request's scope, which closes as the call ends.
+      Effect.scoped,
       Effect.tapError((failure) =>
         failure._tag === "Refused" && failure.error.requestId !== undefined
           ? Effect.annotateCurrentSpan("xrio.request_id", failure.error.requestId)
@@ -1158,7 +1241,7 @@ export const make = Effect.fn("Calls.make")(function*(httpClient: HttpClient.Htt
     const { status, value } = yield* call(
       pagesPath,
       declaredErrors["batch.pages"],
-      keyed.execute(HttpClientRequest.get(`${urls.batch.pages({ params, query: {} })}${query}`)),
+      scoped.execute(HttpClientRequest.get(`${urls.batch.pages({ params, query: {} })}${query}`)),
       ReadBatchPartResponse
     )
     yield* checkedPages(`${base}${pagesPath}`, status, value.data.pages)
@@ -1188,8 +1271,9 @@ export const make = Effect.fn("Calls.make")(function*(httpClient: HttpClient.Htt
       const headers = yield* lastEvent(after)
       const url = `${base}${batch.path}/events`
       const response = yield* answerTo(
-        scopedApi.batch.events({ params: batch.params, headers, responseMode: "response-only" }),
-        url
+        api.batch.events({ params: batch.params, headers, responseMode: "response-only" }),
+        url,
+        key
       )
       const { status } = response
       if (status < 200 || status > 299) {

@@ -131,8 +131,9 @@ export class EngineUnreachable extends Schema.TaggedError<EngineUnreachable>()("
  * The Engine answered with something the contract does not describe for the
  * request, as this client reads the contract's answers: a body that is not
  * JSON, a result or an error that does not decode, a known value that is
- * malformed or stands where the contract does not take it, or an event whose
- * name or id is not its payload's. Something else that listens at its URL
+ * malformed or stands where the contract does not take it, an event whose
+ * name or id is not its payload's, or a redirect, which the client does not
+ * follow and the Engine never answers with. Something else that listens at its URL
  * gives one; an Engine of another version gives an `UnknownError` instead,
  * or a value it does not know, as the client reads them openly.
  */
