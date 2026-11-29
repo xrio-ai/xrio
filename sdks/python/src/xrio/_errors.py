@@ -212,6 +212,10 @@ class UnexpectedResponseError(XrioError):
 class KeyFileError(XrioError):
     """No API key was given, and the Engine's key file could not be read, or is not one to read.
 
-    As for an Engine not on a loopback address, whose key the key file does not hold, or a default state
-    directory that a relative ``HOME`` would make.
+    As for an Engine not on a loopback address, whose key the key file does not hold; a state directory
+    given empty, or given or named by ``XRIO_STATE_DIRECTORY`` and holding a NUL character, U+FFFD, bytes
+    that are not UTF-8 or an unpaired surrogate that stands for no byte, or relative and read from a
+    working directory that cannot be found, or whose name holds U+FFFD or bytes that are not UTF-8; or a
+    default state directory that a relative ``HOME`` would make, or a ``HOME`` or ``XDG_DATA_HOME`` that
+    holds U+FFFD or bytes that are not UTF-8.
     """

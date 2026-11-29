@@ -6,16 +6,26 @@ defines it, and its words for a refusal of a key outside it.
 """
 
 import errno
+import functools
 import os
 import re
 import stat
 import sys
+from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Final, Literal, NamedTuple
 
 from xrio._errors import KeyFileError
 
 FILE_NAME = "engine.key"
-"""The key file's name in the Engine's state directory."""
+"""The key file's name in the Engine's state directory, the contract's ``keyFileName``."""
+
+STATE_DIRECTORY_VARIABLE: Final = "XRIO_STATE_DIRECTORY"
+"""The environment variable that names a state directory, the contract's ``stateDirectoryVariable``."""
+
+DATA_HOME_VARIABLE: Final = "XDG_DATA_HOME"
+"""The XDG variable the default state directory is made from where it is read, the contract's ``dataHomeVariable``."""
 
 KEY_FORM = (
     "32 bytes in base64url without padding: 43 characters, each a letter, a digit, - or _, the last one of "
@@ -48,64 +58,397 @@ keeps, so that a file the Engine refuses is refused here too.
 """
 
 _MAX_BYTES = 1024
-"""The most bytes a key file holds: well over a key's 43 and a line break, as the Engine reads it."""
+"""The most bytes a key file holds, the contract's ``maxKeyFileBytes``: well over a key's 43 and a line break."""
 
 
-def _as_written(base: str, *parts: str) -> str:
-    """``base`` and ``parts`` joined as written, not normalized, as the Engine joins its default folders.
+_REPLACEMENT_CHARACTER = "\ufffd"
+"""U+FFFD, the contract's ``replacementCharacter``: what Node puts in place of bytes it cannot read as UTF-8."""
+
+_LONE_SURROGATE = re.compile("[\ud800-\udfff]")
+"""Half of a surrogate pair, which no UTF-8 holds: a whole pair a caller writes is made one character first."""
+
+
+def _as_node_reads(text: str, platform: str) -> str:
+    """``text`` as Node reads the name the system gives for it, so that the client reads what the Engine reads.
+
+    On POSIX, the system gives bytes: Python reads them with the system's
+    encoding, which is not UTF-8 in every locale, and gives bytes it cannot
+    read as lone surrogates, where Node reads them as UTF-8, with U+FFFD in
+    place of bytes that are not. So the bytes themselves are read. On Windows,
+    the system gives text, which Node reads as it is, but for a lone
+    surrogate, which UTF-8 cannot hold and Node reads as U+FFFD; Python's own
+    encoding of it, which a legacy code page may make, is not read.
+
+    A stated limit: on POSIX, a locale whose file system codec does not
+    give back the bytes it read, as CP932's, can change a name before the
+    client reads it, so that the client refuses, or reads, another folder
+    than the one named, as Python's own reading of the name does for every
+    caller of ``os.path``. And in a locale whose encoding is neither UTF-8
+    nor ASCII, as ISO-8859-1's, a caller's text that the encoding can write
+    is written in it, not as UTF-8 as Node writes it, since Python reads
+    every name the system gives there as such text: the client cannot tell
+    the two apart.
+
+    Raises:
+        UnicodeEncodeError: On POSIX, the system's encoding cannot write
+            ``text``, as a character outside ASCII given in a C locale.
+    """
+    if platform == "win32":
+        return _LONE_SURROGATE.sub(_REPLACEMENT_CHARACTER, text)
+    return os.fsencode(text).decode("utf-8", errors="replace")
+
+
+def _as_the_system_writes(text: str, platform: str) -> str:
+    """``text``, read by ``_as_node_reads`` and holding no U+FFFD, as the system's own text for the same name."""
+    if platform == "win32":
+        return text
+    return os.fsdecode(text.encode("utf-8"))
+
+
+@dataclass(frozen=True)
+class StateDirectoryMade:
+    """The default state directory, and the variable whose folder it was made from, as the contract makes them."""
+
+    path: str
+    made_from: Literal["HOME", "XDG_DATA_HOME"]
+
+
+@dataclass(frozen=True)
+class RelativeHome:
+    """The default state directory would be made from a ``HOME`` that is not an absolute path, the contract's own.
+
+    ``instead_of`` names the XDG variable that, set to an absolute path, would
+    have been used instead, on a system that reads it.
+    """
+
+    instead_of: Literal["XDG_DATA_HOME"] | None
+
+
+@dataclass(frozen=True)
+class UnreadableFolder:
+    """The default state directory would be made from a folder that holds U+FFFD, the contract's own.
+
+    ``variable`` names whose, and ``instead_of`` the XDG variable that ``HOME``
+    stands in for, if any.
+    """
+
+    variable: Literal["HOME", "XDG_DATA_HOME"]
+    instead_of: Literal["XDG_DATA_HOME"] | None
+
+
+def _separator_of(platform: str) -> str:
+    """A path's separator on ``platform``, as ``sys.platform`` names it: a backslash on Windows, ``/`` elsewhere."""
+    return "\\" if platform == "win32" else "/"
+
+
+_ABSOLUTE_ON_WINDOWS = re.compile(r"[\\/]|[A-Za-z]:[\\/]")
+"""A path absolute on Windows as Node's ``path`` reads it: from a separator, or from a drive's letter and one."""
+
+
+def _is_absolute_on(platform: str, path: str) -> bool:
+    """Whether ``path`` is absolute on ``platform``, as the contract reads it, Node's ``path`` there.
+
+    Not ``os.path.isabs``, which reads the running system's paths, and on
+    Windows, from Python 3.13, takes a path from the root without a drive as
+    relative.
+    """
+    if platform == "win32":
+        return _ABSOLUTE_ON_WINDOWS.match(path) is not None
+    return path.startswith("/")
+
+
+def _as_written(platform: str, base: str, *parts: str) -> str:
+    """``base`` and ``parts`` joined with ``platform``'s separator as written, not normalized, as the contract joins.
 
     The system then reads the path as it does any other (``_resolved``), so a
     ``..`` after a symbolic link goes up from where the link leads.
     """
-    return os.sep.join([base.removesuffix(os.sep), *parts])  # noqa: PTH118 (pathlib would normalize what is written)
+    separator = _separator_of(platform)
+    return separator.join([base.removesuffix(separator), *parts])
+
+
+def default_state_directory_of(
+    platform: str, home: str, data_home: str | None
+) -> StateDirectoryMade | RelativeHome | UnreadableFolder:
+    """The default state directory made from a place, the contract's ``defaultStateDirectory``.
+
+    ``xrio`` in ``~/Library/Application Support`` on macOS; on any other
+    system, in ``data_home`` (``XDG_DATA_HOME``), or in ``~/.local/share``
+    when that is unset, empty or relative. A pure function of what it is
+    given, the system as ``sys.platform`` names it and each folder as Node
+    reads it, so that the contract's table of cases holds it to the Engine's
+    rule.
+    """
+    if platform != "darwin" and data_home is not None and _is_absolute_on(platform, data_home):
+        if _REPLACEMENT_CHARACTER in data_home:
+            return UnreadableFolder(DATA_HOME_VARIABLE, None)
+        return StateDirectoryMade(_as_written(platform, data_home, "xrio"), DATA_HOME_VARIABLE)
+    instead_of: Literal["XDG_DATA_HOME"] | None = None if platform == "darwin" else DATA_HOME_VARIABLE
+    if not _is_absolute_on(platform, home):
+        return RelativeHome(instead_of)
+    if _REPLACEMENT_CHARACTER in home:
+        return UnreadableFolder("HOME", instead_of)
+    if platform == "darwin":
+        return StateDirectoryMade(_as_written(platform, home, "Library", "Application Support", "xrio"), "HOME")
+    return StateDirectoryMade(_as_written(platform, home, ".local", "share", "xrio"), "HOME")
 
 
 def default_state_directory() -> str:
     """Where the Engine keeps its state unless told otherwise, as ``xrio`` finds it, written as it is made.
 
     ``XRIO_STATE_DIRECTORY`` when it is set; otherwise ``xrio`` in the
-    system's folder for an application's data: ``~/Library/Application
-    Support`` on macOS, and elsewhere ``XDG_DATA_HOME``, or ``~/.local/share``
-    when that is unset, empty or relative. Neither ``--state-directory`` nor
-    the config file's ``stateDirectory`` is read: give such a directory as
-    ``state_directory``.
+    system's folder for an application's data, by the contract's rule
+    (``default_state_directory_of``), each folder read as Node reads its bytes:
+    ``~/Library/Application Support`` on macOS, and elsewhere
+    ``XDG_DATA_HOME``, or ``~/.local/share`` when that is unset, empty or
+    relative. Neither ``--state-directory`` nor the config file's
+    ``stateDirectory`` is read: give such a directory as ``state_directory``.
 
     Returns:
         The state directory's path, as written.
 
     Raises:
         KeyFileError: The folder would be made from a ``HOME`` that is set but
-            is not an absolute path, which ``xrio`` refuses too, or no home folder can be found.
+            is not an absolute path, or from a ``HOME`` or ``XDG_DATA_HOME``
+            that holds U+FFFD or bytes that are not UTF-8, which ``xrio``
+            refuses too, or no home folder can be found.
     """
-    named = os.environ.get("XRIO_STATE_DIRECTORY")
+    named = os.environ.get(STATE_DIRECTORY_VARIABLE)
     if named:
         return named
-    data = os.environ.get("XDG_DATA_HOME", "")
-    if sys.platform != "darwin" and os.path.isabs(data):  # noqa: PTH117 (a path as written, which pathlib reads)
-        return _as_written(data, "xrio")
-    # With no HOME, the account's own home folder, as Node's and Python's lookups both take it; a HOME that is set
-    # but not absolute is refused, as xrio refuses it.
+    # With no HOME, the account's own home folder, as Node's and Python's lookups both take it.
     home = os.environ.get("HOME")
-    try:
-        if home is None:
+    if home is None:
+        try:
             home = str(Path.home())
-    except RuntimeError:
-        # No HOME, and no entry of this user's in the account database, as in some containers: the Engine cannot
-        # find its default either.
+        except RuntimeError:
+            # No HOME, and no entry of this user's in the account database, as in some containers.
+            home = None
+    data = os.environ.get(DATA_HOME_VARIABLE)
+    # No home folder is read as an empty one, which is no absolute path: the default is then made from an
+    # absolute XDG_DATA_HOME, or refused for want of a home below.
+    made = default_state_directory_of(
+        sys.platform,
+        "" if home is None else _as_node_reads(home, sys.platform),
+        None if data is None else _as_node_reads(data, sys.platform),
+    )
+    if isinstance(made, StateDirectoryMade):
+        return _as_the_system_writes(made.path, sys.platform)
+    if isinstance(made, UnreadableFolder):
+        message = (
+            f"No key was given, and the Engine's default state directory would be made from {made.variable}, "
+            "which holds U+FFFD or bytes that are not UTF-8, as xrio refuses it: U+FFFD stands for bytes that "
+            f"could not be read as UTF-8. Set {made.variable} so that its bytes are UTF-8, or give state_directory"
+        )
+        raise KeyFileError(message)
+    if home is None:
+        # The Engine cannot find its default either.
         message = (
             "No key was given, and the Engine's default state directory cannot be found: HOME is unset and the "
             "account database has no home folder for this user. Set HOME, or give state_directory"
         )
-        raise KeyFileError(message) from None
-    if not os.path.isabs(home):  # noqa: PTH117 (the text as written, as the Engine tests it, where a Path parses it first)
+        raise KeyFileError(message)
+    message = (
+        "No key was given, and the Engine's default state directory would be made from HOME, which is not "
+        "an absolute path: set HOME to one, or give state_directory"
+    )
+    raise KeyFileError(message)
+
+
+def _is_utf_8(text: str, platform: str) -> bool:
+    """Whether the name the system gives for ``text`` is UTF-8, as the Engine reads a name (``_as_node_reads``)."""
+    if platform == "win32":
+        return _LONE_SURROGATE.search(text) is None
+    try:
+        os.fsencode(text).decode("utf-8")
+    except UnicodeDecodeError:
+        return False
+    return True
+
+
+_NOT_TAKEN_BY_THE_ENGINE = (
+    "is empty or holds a NUL character, U+FFFD or bytes that are not UTF-8, as xrio would not take one: U+FFFD "
+    "stands for bytes that could not be read as UTF-8"
+)
+"""Why a state directory the Engine would not take is refused, as a clause after its name."""
+
+_UNWRITABLE = "holds an unpaired surrogate, which no name in UTF-8 can hold, as xrio would not take one"
+"""Why a state directory no system can name in UTF-8 is refused, as a clause after its name."""
+
+
+def _as_the_system_names(text: str, platform: str) -> str | None:
+    """``text``, a name a caller gives, as the system's own text for the name Node would write for it.
+
+    Node writes a name as UTF-8. On POSIX, text the system's encoding cannot
+    write, as a character outside ASCII in a C locale, is turned into the
+    system's own text for the bytes it names: each character as UTF-8, as
+    Node writes it, and each of the system's own stand-ins for a byte, as
+    a name it gave holds, as that byte. Text it can write, its own, is kept.
+    On Windows the system takes text as it is. ``None`` for an unpaired
+    surrogate that stands for no byte, which no name in UTF-8 can hold.
+    """
+    if platform == "win32":
+        return text
+    try:
+        os.fsencode(text)
+    except UnicodeEncodeError:
+        try:
+            return os.fsdecode(text.encode("utf-8", "surrogateescape"))
+        except UnicodeEncodeError:
+            return None
+    return text
+
+
+def _why_unusable(state_directory: str, platform: str) -> str | None:
+    """Why the client refuses ``state_directory``, the system's own text for it, before the system is asked.
+
+    As the Engine's settings refuse one, by the TypeScript client's rule:
+    empty, or holding a NUL character, U+FFFD or bytes that are not UTF-8,
+    read as Node reads the name (``_as_node_reads``), each of which would name
+    another folder than the one meant.
+    """
+    if state_directory == "" or "\x00" in state_directory:
+        return _NOT_TAKEN_BY_THE_ENGINE
+    return _NOT_TAKEN_BY_THE_ENGINE if _REPLACEMENT_CHARACTER in _as_node_reads(state_directory, platform) else None
+
+
+def _paired(text: str) -> str:
+    """``text`` with each surrogate pair in it as the one character the pair stands for, as Node reads a pair.
+
+    A caller's text can hold a pair as two code points, which a name in UTF-8
+    holds as one character. A caller's half alone is kept, and refused as
+    one; one of the system's stand-ins for a byte stays that byte.
+    """
+    return text.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "surrogatepass")
+
+
+class _CLibrary(NamedTuple):
+    """The C library's ``realpath`` and ``free``, and the ``ctypes`` functions that read its error and its answer."""
+
+    realpath: Callable[[bytes, None], int | None]
+    """``realpath(3)``, whose answer is a pointer to memory it allocates, ``None`` when it fails."""
+    free: Callable[[int], None]
+    """``free(3)``, for that memory."""
+    get_errno: Callable[[], int]
+    """The error number the last call in this thread left, kept by ``use_errno``."""
+    string_at: Callable[[int], bytes]
+    """The bytes a pointer points at, up to the NUL that ends them."""
+
+
+@functools.cache
+def _c_library() -> _CLibrary | None:
+    """The C library's ``realpath(3)`` and ``free(3)``, or ``None`` where Python cannot call them.
+
+    ``ctypes`` is imported here and not as the module is, so that a Python
+    built without libffi, which has none, still imports the SDK; a C library
+    without either symbol gives ``None`` too.
+    """
+    try:
+        import ctypes  # noqa: PLC0415 (a Python built without libffi has none, and the SDK still imports there)
+    except ImportError:
+        return None
+    try:
+        library = ctypes.CDLL(None, use_errno=True)
+        realpath, free = library.realpath, library.free
+    except (OSError, AttributeError):
+        return None
+    # The answer is taken as a pointer, not as text, so that the memory realpath gives can be freed.
+    realpath.argtypes = [ctypes.c_char_p, ctypes.c_void_p]
+    realpath.restype = ctypes.c_void_p
+    free.argtypes = [ctypes.c_void_p]
+    free.restype = None
+    return _CLibrary(realpath, free, ctypes.get_errno, ctypes.string_at)
+
+
+def _real_path(name: str, platform: str) -> str:
+    """``name`` as the system reads it, every symbolic link followed, as the Engine resolves a state directory.
+
+    On POSIX by the C library's own ``realpath(3)``, which the Engine's
+    ``fs.promises.realpath`` calls. Where Python and Node both use glibc, on a
+    Linux whose C library it is, the two are one function, so they read one
+    name alike: a folder in it that is not one, as a name that goes up from a
+    file, too many links, or a name longer than the C library takes, is
+    refused as the Engine refuses it. On another C library, as musl or
+    macOS's, the same call is made, and its agreement with the Engine is not
+    checked here; macOS's may give a program built there another symbol than
+    the one ``ctypes`` finds. The name goes as the file system's bytes, and
+    the answer comes back the same way, stand-ins for bytes included. On
+    Windows by ``os.path.realpath``, given the name anchored as the Engine
+    anchors it; its agreement with the Engine's resolver there is not checked
+    here.
+
+    A stated limit: where Python cannot call the C library (``_c_library``),
+    the client reads the name with ``os.path.realpath``, which takes, where
+    the Engine refuses, a name that goes up from a file on Python 3.10, more
+    passes through links than the C library takes, and a name longer than it
+    takes.
+
+    Raises:
+        OSError: The name is refused, with the system's own error, as
+            ``FileNotFoundError`` for one that does not exist.
+    """
+    library = None if platform == "win32" else _c_library()
+    if library is None:
+        return os.path.realpath(name, strict=True)
+    found = library.realpath(os.fsencode(name), None)
+    if not found:
+        # This call's own error, kept for this thread by use_errno.
+        number = library.get_errno()
+        raise OSError(number, os.strerror(number), name)
+    try:
+        return os.fsdecode(library.string_at(found))
+    finally:
+        library.free(found)
+
+
+def _checked_name(written: str, platform: str) -> str:
+    """The name the system opens for ``written``, a state directory given or named, refused as the Engine refuses it.
+
+    Checked alone, and then made absolute where it is read from, as the
+    Engine anchors a flag or a variable: an absolute name as it is, and a
+    relative one, relative as the contract reads ``platform``'s names, joined
+    to the working directory, read once, as written and not normalized, and
+    checked again whole. So the name resolved is the name checked, whatever
+    the working directory becomes after, and on Windows ``D:state`` is joined
+    to it as the Engine joins it.
+
+    Raises:
+        KeyFileError: It is empty or holds a NUL character, U+FFFD, bytes that
+            are not UTF-8, or an unpaired surrogate that stands for no byte
+            (``_why_unusable``, ``_as_the_system_names``); or it is relative,
+            and the working directory it is read from cannot be found, as the
+            Engine cannot start without one, or holds U+FFFD or bytes that are
+            not UTF-8.
+    """
+    named = _as_the_system_names(_paired(written), platform)
+    why = _UNWRITABLE if named is None else _why_unusable(named, platform)
+    if named is None or why is not None:
         message = (
-            "No key was given, and the Engine's default state directory would be made from HOME, which is not "
-            "an absolute path: set HOME to one, or give state_directory"
+            f"No key was given, and the Engine's state directory {written!r} {why}. Give the client its key or "
+            "another state directory"
         )
         raise KeyFileError(message)
-    if sys.platform == "darwin":
-        return _as_written(home, "Library", "Application Support", "xrio")
-    return _as_written(home, ".local", "share", "xrio")
+    if _is_absolute_on(platform, named):
+        return named
+    try:
+        working = str(Path.cwd())
+    except OSError as error:
+        message = (
+            f"No key was given, and the Engine's state directory {written!r} is relative, and the working directory "
+            f"it is read from cannot be found: {error.strerror}. Give it as an absolute path, or give the client its "
+            "key"
+        )
+        raise KeyFileError(message) from None
+    anchored = _as_written(platform, working, named)
+    if _why_unusable(anchored, platform) is not None:
+        message = (
+            f"No key was given, and the Engine's state directory {written!r} is read from the working directory, "
+            f"{working!r}, whose name holds U+FFFD or bytes that are not UTF-8, which xrio refuses in a path read from "
+            "there: U+FFFD stands for bytes that could not be read as UTF-8. Give it as an absolute path, or give the "
+            "client its key"
+        )
+        raise KeyFileError(message)
+    return anchored
 
 
 def _resolved(state_directory: str | os.PathLike[str]) -> str:
@@ -115,26 +458,30 @@ def _resolved(state_directory: str | os.PathLike[str]) -> str:
     spellings of one state directory find one key file.
 
     Raises:
-        KeyFileError: It does not exist, or its resolved name is not UTF-8, which the Engine refuses.
+        KeyFileError: It is empty or holds a NUL character, U+FFFD, bytes that are not UTF-8 or an unpaired
+            surrogate that stands for no byte, as the Engine refuses a state directory that does, or it is relative
+            and read from a working directory that cannot be found, or whose name holds U+FFFD or bytes that are
+            not UTF-8; or it does not exist or cannot be read, as the Engine reads it, or its resolved name is not
+            UTF-8, which the Engine refuses too.
     """
+    # The name's own text, read once by str's own method: a subclass's methods, which os.path would call, could
+    # name another directory than the one checked.
+    written = str.__str__(os.fspath(state_directory))
+    named = _checked_name(written, sys.platform)
     try:
-        resolved = os.path.realpath(state_directory, strict=True)
+        # The name checked, not the path-like object, which could give another when asked again.
+        resolved = _real_path(named, sys.platform)
     except FileNotFoundError:
         message = (
-            f"No key was given, and the Engine's state directory {os.fspath(state_directory)} does not exist: "
-            "start the Engine with xrio serve"
+            f"No key was given, and the Engine's state directory {written!r} does not exist: start the Engine with "
+            "xrio serve"
         )
         raise KeyFileError(message) from None
     except OSError as error:
-        message = (
-            f"No key was given, and the Engine's state directory {os.fspath(state_directory)} cannot be read: "
-            f"{error.strerror}"
-        )
+        message = f"No key was given, and the Engine's state directory {written!r} cannot be read: {error.strerror}"
         raise KeyFileError(message) from None
-    try:
-        resolved.encode("utf-8")
-    except UnicodeEncodeError:
-        message = "No key was given, and the Engine's state directory resolves to a name that is not UTF-8"
+    if not _is_utf_8(resolved, sys.platform):
+        message = f"No key was given, and the Engine's state directory {written!r} resolves to a name that is not UTF-8"
         raise KeyFileError(message) from None
     return resolved
 
@@ -157,8 +504,15 @@ def read_key(state_directory: str | os.PathLike[str]) -> str:
         The key.
 
     Raises:
-        KeyFileError: The file is missing or cannot be read, holds no key, or
-            is one the Engine would refuse. Its message names the file, never what it holds.
+        KeyFileError: The state directory is empty or holds a NUL character,
+            U+FFFD, bytes that are not UTF-8 or an unpaired surrogate that
+            stands for no byte, or is relative and read from a working
+            directory that cannot be found, or whose name holds U+FFFD or
+            bytes that are not UTF-8; or it does not exist or cannot be read,
+            or resolves to a name that is not UTF-8; or the file is missing or
+            cannot be read, holds no key, or is one the Engine would refuse.
+            Its message names the state directory or the file, never what the
+            file holds.
     """
     path = os.path.join(_resolved(state_directory), FILE_NAME)  # noqa: PTH118 (a path as the system gave it)
     descriptor = _opened(path)

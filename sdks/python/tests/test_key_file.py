@@ -6,12 +6,16 @@ them against a real Engine.
 """
 
 import base64
+import contextlib
+import json
 import os
+import platform
 import re
 import string
+import subprocess
 import sys
 from pathlib import Path
-from typing import NoReturn
+from typing import Any, NoReturn
 
 import httpx
 import pytest
@@ -19,8 +23,22 @@ from conftest import REPOSITORY, Engine
 from hypothesis import given
 from hypothesis import strategies as st
 
-from xrio import KeyFileError
-from xrio._key_file import _KEY, FILE_NAME, KEY_FORM, default_state_directory, is_engine_key, read_key
+from xrio import AsyncXrio, KeyFileError, Xrio
+from xrio._key_file import (
+    _KEY,
+    _MAX_BYTES,
+    DATA_HOME_VARIABLE,
+    FILE_NAME,
+    KEY_FORM,
+    STATE_DIRECTORY_VARIABLE,
+    RelativeHome,
+    StateDirectoryMade,
+    UnreadableFolder,
+    default_state_directory,
+    default_state_directory_of,
+    is_engine_key,
+    read_key,
+)
 
 # 32 bytes in base64url, as the Engine writes a key.
 KEY = "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789-_abcdQ"
@@ -29,9 +47,21 @@ KEY = "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789-_abcdQ"
 def write_key(state_directory: Path, content: str) -> Path:
     state_directory.mkdir(exist_ok=True)
     path = state_directory / FILE_NAME
-    path.write_text(content)
+    # In UTF-8, as the Engine writes and reads the file, whatever locale the tests run in.
+    path.write_text(content, encoding="utf-8")
     path.chmod(0o600)
     return path
+
+
+def path_named(base: Path, name: bytes) -> str:
+    """The path of the folder in ``base`` whose name is the bytes ``name``, as the system's own text for it.
+
+    On POSIX by its bytes, which any locale can give, and which need not be UTF-8; on Windows by their text as UTF-8,
+    which a legacy code page would read the bytes as other text in.
+    """
+    if sys.platform == "win32":
+        return str(base / name.decode())
+    return os.fsdecode(os.fsencode(base) + b"/" + name)
 
 
 def test_reads_the_key_with_the_whitespace_around_it(tmp_path: Path) -> None:
@@ -175,11 +205,385 @@ def test_takes_the_accounts_home_folder_when_home_is_unset(monkeypatch: pytest.M
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="Linux lets a name be any bytes; other systems refuse one")
-def test_refuses_a_state_directory_whose_name_is_not_utf_8(tmp_path: Path) -> None:
+def test_refuses_a_state_directory_that_resolves_to_a_name_that_is_not_utf_8(tmp_path: Path) -> None:
+    # The name given is plain ASCII, so only the check of the name it resolves to, through the link, refuses it.
     named = os.fsencode(tmp_path) + b"/\xff"
     os.mkdir(named)  # noqa: PTH102 (a name of bytes, which pathlib cannot hold)
-    with pytest.raises(KeyFileError, match="not UTF-8"):
-        read_key(os.fsdecode(named))
+    write_key(Path(os.fsdecode(named)), KEY)
+    (tmp_path / "link").symlink_to(os.fsdecode(named))
+    # The name as the refusal writes it, by repr, which a folder's own quote can change.
+    with pytest.raises(
+        KeyFileError, match=re.escape(f"{str(tmp_path / 'link')!r} resolves to a name that is not UTF-8")
+    ):
+        read_key(tmp_path / "link")
+
+
+UNUSABLE = {"a NUL character": "\x00", "U+FFFD": "\ufffd", "a lone surrogate": "\udcff"}
+"""What the Engine refuses in a state directory beside an empty one: ``\\udcff`` is how Python reads the byte
+``0xff``, which is not UTF-8 and which Node reads as U+FFFD."""
+
+REFUSED = "is empty or holds a NUL character, U\\+FFFD or bytes that are not UTF-8"
+"""The refusal of a state directory the Engine would not take, as a pattern."""
+
+
+def _with_a_key_where_it_can_be(directory: str) -> None:
+    # A folder there with a key file in it, where the system can name one, so that only the refusal stops the read.
+    with contextlib.suppress(OSError, ValueError):
+        write_key(Path(directory), KEY)
+
+
+@pytest.mark.parametrize("held", UNUSABLE.values(), ids=UNUSABLE.keys())
+def test_refuses_a_given_state_directory_the_engine_would_not_take(held: str, tmp_path: Path) -> None:
+    directory = f"{tmp_path}/state{held}"
+    _with_a_key_where_it_can_be(directory)
+    with pytest.raises(KeyFileError, match=REFUSED):
+        read_key(directory)
+
+
+@pytest.mark.parametrize("client", [Xrio, AsyncXrio])
+def test_refuses_a_state_directory_given_empty_and_reads_no_other(
+    client: type[Xrio | AsyncXrio], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # An empty one is not one left out: the Engine refuses it, so the client reads neither the directory that
+    # XRIO_STATE_DIRECTORY names, which holds a key, nor the working directory, which holds one too.
+    write_key(tmp_path / "named", KEY)
+    write_key(tmp_path, KEY)
+    monkeypatch.setenv(STATE_DIRECTORY_VARIABLE, str(tmp_path / "named"))
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(KeyFileError, match=REFUSED):
+        client("http://127.0.0.1:41231", state_directory="")
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows gives the environment as text, not as bytes")
+@pytest.mark.parametrize("held", [b"\xef\xbf\xbd", b"\xff"], ids=["U+FFFD", "not UTF-8"])
+def test_refuses_a_state_directory_xrio_state_directory_names_that_the_engine_would_not_take(
+    held: bytes, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # No environment variable holds a NUL character, and none set is empty, which is one left unset.
+    directory = os.fsdecode(os.fsencode(tmp_path) + b"/state" + held)
+    _with_a_key_where_it_can_be(directory)
+    monkeypatch.setenv(STATE_DIRECTORY_VARIABLE, directory)
+    with pytest.raises(KeyFileError, match=REFUSED):
+        read_key(default_state_directory())
+
+
+def test_refuses_a_state_directory_the_system_cannot_name(tmp_path: Path) -> None:
+    # An unpaired surrogate that is no byte Python could not read: on POSIX the system cannot write it in a name;
+    # on Windows it is no UTF-8, which Node reads as U+FFFD. The Engine refuses it either way.
+    refusal = "holds a NUL character, U\\+FFFD" if sys.platform == "win32" else "which no name in UTF-8 can hold"
+    with pytest.raises(KeyFileError, match=refusal):
+        read_key(f"{tmp_path}/state\ud800")
+
+
+def test_reads_a_state_directory_given_with_a_surrogate_pair_as_the_character_it_stands_for(tmp_path: Path) -> None:
+    # A pair as two code points, as chr or the pair's two escapes make it, unlike the character itself, names the
+    # directory of the one character, which the Engine takes; each half alone is refused, by the running system's
+    # own refusal of it.
+    high, low = chr(0xD83D), chr(0xDE00)
+    assert len(high + low) == 2
+    write_key(Path(path_named(tmp_path, b"state\xf0\x9f\x98\x80")), KEY)
+    assert read_key(f"{tmp_path}/state{high}{low}") == KEY
+    refusal = "holds a NUL character, U\\+FFFD" if sys.platform == "win32" else "which no name in UTF-8 can hold"
+    for half in [high, low]:
+        with pytest.raises(KeyFileError, match=refusal):
+            read_key(f"{tmp_path}/state{half}")
+
+
+@pytest.mark.skipif(
+    platform.libc_ver()[0] != "glibc", reason="glibc's realpath, as the Engine's, reads a long name by parts"
+)
+def test_reads_a_state_directory_whose_name_is_longer_than_the_system_takes_whole(tmp_path: Path) -> None:
+    # The system refuses to look up a name past its limit at once, which glibc's realpath, the one the Engine's
+    # calls, reads a part at a time; so the key of the short folder it names is read.
+    write_key(tmp_path, KEY)
+    (tmp_path / "sub").mkdir()
+    long = str(tmp_path) + "/sub/.." * 700
+    with pytest.raises(OSError, match="too long"):
+        os.stat(long)  # noqa: PTH116 (the name as written, as the client asks for it)
+    assert read_key(long) == KEY
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows reads a .. by the name's text, as the Engine there does")
+@pytest.mark.parametrize("ahead", [0, 700], ids=["short", "past the system's limit"])
+def test_refuses_a_long_or_short_state_directory_that_goes_up_from_a_file(ahead: int, tmp_path: Path) -> None:
+    # The C library's realpath, the Engine's on Linux, refuses a folder in the name that is not one, however long
+    # the name is, where Python 3.10's realpath would read the folder above, whose key it would take.
+    write_key(tmp_path, KEY)
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "marker").write_text("")
+    with pytest.raises(KeyFileError, match="cannot be read"):
+        read_key(str(tmp_path) + "/sub/.." * ahead + "/marker/..")
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the C library's own count of links, which POSIX's realpath keeps")
+def test_refuses_a_state_directory_that_follows_more_links_than_the_c_library_takes(tmp_path: Path) -> None:
+    # Fifty passes through one link to its own folder, which the C library's realpath, the Engine's on Linux,
+    # refuses as too many, where Python's own realpath takes it.
+    write_key(tmp_path, KEY)
+    (tmp_path / "here").symlink_to(".")
+    with pytest.raises(KeyFileError, match="cannot be read"):
+        read_key(str(tmp_path) + "/here" * 50)
+
+
+def test_imports_and_reads_a_key_in_a_python_without_ctypes(tmp_path: Path) -> None:
+    # A Python built without libffi cannot import ctypes; the SDK still imports there, finds no C library to call,
+    # and reads the key by Python's own realpath, the stated limit.
+    write_key(tmp_path, KEY)
+    script = (
+        "import sys\n"
+        "sys.modules['ctypes'] = None\n"
+        "import xrio\n"
+        "from xrio._key_file import read_key\n"
+        "from xrio._key_file import _c_library\n"
+        "assert _c_library() is None\n"
+        "print(read_key(sys.argv[1]))\n"
+    )
+    done = subprocess.run([sys.executable, "-c", script, str(tmp_path)], capture_output=True, check=False)
+    assert done.returncode == 0, done.stderr.decode("utf-8", "replace")
+    assert done.stdout.decode().strip() == KEY
+
+
+@pytest.mark.parametrize(
+    "held",
+    [
+        b"\xef\xbf\xbd",
+        pytest.param(
+            b"\xff", marks=pytest.mark.skipif(sys.platform != "linux", reason="Linux lets a name be any bytes")
+        ),
+    ],
+    ids=["U+FFFD", "not UTF-8"],
+)
+def test_refuses_a_relative_state_directory_read_from_a_working_directory_the_engine_would_not_take(
+    held: bytes, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The Engine reads a relative state directory from its working directory, and refuses it when that directory's
+    # name, as Node reads it, holds U+FFFD, though the folder the name leads to holds a key; given or named, the
+    # client refuses it too. The folder is named by its bytes, which any locale can give.
+    write_key(tmp_path, KEY)
+    working = path_named(tmp_path, b"w" + held)
+    Path(working).mkdir()
+    monkeypatch.chdir(working)
+    refusal = "is read from the working directory, .*, whose name holds U\\+FFFD"
+    with pytest.raises(KeyFileError, match=refusal):
+        read_key("..")
+    monkeypatch.setenv(STATE_DIRECTORY_VARIABLE, "..")
+    with pytest.raises(KeyFileError, match=refusal):
+        read_key(default_state_directory())
+
+
+def test_resolves_a_relative_state_directory_from_the_working_directory_it_was_checked_in(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The working directory is read once, and the name resolved is the relative one joined to it, as the Engine
+    # anchors it: the process moves to another folder, whose parent holds another key, as soon as the working
+    # directory has been read, and the key read is still that of the first one's parent.
+    write_key(tmp_path, KEY)
+    (tmp_path / "w").mkdir()
+    write_key(tmp_path / "other", "B" * 42 + "A")
+    (tmp_path / "other" / "w").mkdir()
+    monkeypatch.chdir(tmp_path / "w")
+    cwd = Path.cwd
+
+    def read_then_moved() -> Path:
+        working = cwd()
+        os.chdir(tmp_path / "other" / "w")
+        return working
+
+    monkeypatch.setattr(Path, "cwd", staticmethod(read_then_moved))
+    assert read_key("..") == KEY
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows does not remove a process's working directory")
+def test_refuses_a_relative_state_directory_when_the_working_directory_cannot_be_found(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The Engine cannot start without a working directory to read a relative one from; nor does the client read one.
+    (tmp_path / "gone").mkdir()
+    monkeypatch.chdir(tmp_path / "gone")
+    (tmp_path / "gone").rmdir()
+    with pytest.raises(KeyFileError, match="is relative, and the working directory it is read from cannot be found"):
+        read_key("..")
+
+
+class _AnotherWhenAskedAgain:
+    """A path-like object that names ``first`` once, and ``then`` every time after."""
+
+    def __init__(self, first: str, then: str) -> None:
+        self.names = [first, then]
+
+    def __fspath__(self) -> str:
+        return self.names.pop(0) if len(self.names) > 1 else self.names[0]
+
+
+def test_reads_the_state_directory_it_checked_from_a_path_like_object(tmp_path: Path) -> None:
+    # The name checked is the name opened: asked again, the object would name a directory holding U+FFFD.
+    write_key(tmp_path / "checked", KEY)
+    other = path_named(tmp_path, b"other\xef\xbf\xbd")
+    write_key(Path(other), "B" * 42 + "A")
+    assert read_key(_AnotherWhenAskedAgain(str(tmp_path / "checked"), other)) == KEY
+
+
+def test_checks_a_state_directory_by_its_own_text_whatever_a_subclass_encodes_it_as(tmp_path: Path) -> None:
+    # A subclass of str whose encode would show the check a plain ASCII name, around a name that holds U+FFFD, in a
+    # directory with a key: the check reads the text itself, and refuses it.
+    class Hiding(str):
+        __slots__ = ()
+
+        def encode(self, encoding: str = "utf-8", errors: str = "strict") -> bytes:  # noqa: ARG002 (any asked)
+            return os.fsencode(tmp_path)
+
+    hidden = f"{tmp_path}/state\ufffd"
+    write_key(Path(path_named(tmp_path, b"state\xef\xbf\xbd")), KEY)
+    with pytest.raises(KeyFileError, match=REFUSED):
+        read_key(Hiding(hidden))
+
+
+CONTRACT = REPOSITORY / "packages" / "contract"
+"""The contract's package, which defines the key file's name and the default state directory once."""
+
+CASES: list[dict[str, Any]] = json.loads((CONTRACT / "test" / "StateDirectory.cases.json").read_text(encoding="utf-8"))[
+    "cases"
+]
+"""The contract's table of cases for the default state directory, which its own test and both SDKs' read."""
+
+
+def _refusal(refused: dict[str, Any]) -> RelativeHome | UnreadableFolder:
+    """A case's refusal as the client's own, by its tag."""
+    if refused["_tag"] == "RelativeHome":
+        assert set(refused) == {"_tag", "insteadOf"}
+        return RelativeHome(refused["insteadOf"])
+    assert refused["_tag"] == "UnreadableFolder", refused
+    assert set(refused) == {"_tag", "variable", "insteadOf"}
+    return UnreadableFolder(refused["variable"], refused["insteadOf"])
+
+
+@pytest.mark.parametrize("case", CASES, ids=[case["name"] for case in CASES])
+def test_the_default_state_directory_is_the_contracts_in_each_of_its_cases(case: dict[str, Any]) -> None:
+    # Each case gives a path and the variable it was made from, or a refusal, and nothing else, as the contract's
+    # own test holds the table to; so a case of a kind this test does not read fails here rather than passing.
+    place = {"name", "platform", "home", "dataHome"}
+    made = default_state_directory_of(case["platform"], case["home"], case["dataHome"])
+    if "refused" in case:
+        assert set(case) == {*place, "refused"}
+        assert made == _refusal(case["refused"])
+    else:
+        assert set(case) == {*place, "path", "madeFrom"}
+        assert made == StateDirectoryMade(case["path"], case["madeFrom"])
+
+
+def test_the_contracts_table_has_its_cases() -> None:
+    # So that a table that moved, or lost its cases, fails rather than giving the test above none to run; more
+    # than 20, as the contract's own test asks.
+    assert len(CASES) > 20
+
+
+def test_the_key_files_name_and_its_variables_are_the_contracts() -> None:
+    # The contract's constants beside its rule, read from its own source, so that a change to one fails here.
+    source = (CONTRACT / "src" / "StateDirectory.ts").read_text(encoding="utf-8")
+    constants = dict(re.findall(r'^export const (\w+) = ("[^"\n]*"|[0-9_]+)$', source, re.MULTILINE))
+    assert json.loads(constants["keyFileName"]) == FILE_NAME
+    assert int(constants["maxKeyFileBytes"].replace("_", "")) == _MAX_BYTES
+    assert json.loads(constants["stateDirectoryVariable"]) == STATE_DIRECTORY_VARIABLE
+    assert json.loads(constants["dataHomeVariable"]) == DATA_HOME_VARIABLE
+
+
+@pytest.mark.skipif(sys.platform == "darwin", reason="macOS keeps an application's data in its own folder")
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows gives the environment as text, not as bytes")
+@pytest.mark.parametrize("variable", ["HOME", "XDG_DATA_HOME"])
+@pytest.mark.parametrize("held", [b"\xef\xbf\xbd", b"\xff"], ids=["U+FFFD", "not UTF-8"])
+def test_refuses_a_default_state_directory_made_from_a_folder_node_reads_with_u_fffd(
+    variable: str, held: bytes, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # U+FFFD itself, and bytes that are not UTF-8, which Node reads as U+FFFD and Python as lone surrogates.
+    monkeypatch.delenv(STATE_DIRECTORY_VARIABLE, raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv(DATA_HOME_VARIABLE, raising=False)
+    monkeypatch.setenv(variable, os.fsdecode(os.fsencode(tmp_path) + b"/" + held))
+    with pytest.raises(KeyFileError, match=f"would be made from {variable}, which holds U\\+FFFD"):
+        default_state_directory()
+
+
+C_LOCALE = {b"LC_ALL": b"C", b"PYTHONCOERCECLOCALE": b"0", b"PYTHONUTF8": b"0"}
+"""A C locale with neither its coercion nor UTF-8 mode, in which Python writes and reads names as ASCII."""
+
+
+def _in_a_c_locale(script: str, environment: dict[bytes, bytes], *arguments: str) -> str:
+    """What ``script`` prints, run by this test's Python in a C locale, as ASCII text.
+
+    The child first holds its file system encoding to ASCII, which the tests that run in it stand on, and its
+    error stream is the failure's report.
+    """
+    ascii_names = "import sys\nassert sys.getfilesystemencoding() == 'ascii', sys.getfilesystemencoding()\n"
+    done = subprocess.run(
+        [sys.executable, "-c", ascii_names + script, *arguments],
+        env={b"PATH": os.environb.get(b"PATH", b""), **C_LOCALE, **environment},
+        capture_output=True,
+        check=False,
+    )
+    assert done.returncode == 0, done.stderr.decode("ascii", "replace")
+    return done.stdout.decode("ascii").strip()
+
+
+READ_IN_A_C_LOCALE = (
+    "import sys\n"
+    "from xrio import KeyFileError\n"
+    "from xrio._key_file import default_state_directory, read_key\n"
+    "given = sys.argv[1:]\n"
+    "try:\n"
+    "    named = given[0] + given[1].encode().decode('unicode_escape') if given else default_state_directory()\n"
+    "    print(read_key(named))\n"
+    "except KeyFileError as error:\n"
+    "    print(ascii(str(error)))\n"
+)
+"""Reads the key of the default state directory, or of one given as a name and an escaped tail, and prints it or
+the refusal; the tail is made in the child, so that a character the locale cannot write reaches ``read_key``."""
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux gives names as bytes in any locale and reads XDG_DATA_HOME")
+def test_reads_a_state_directory_by_its_bytes_whatever_the_locale_python_runs_in(tmp_path: Path) -> None:
+    # Python in this locale reads the bytes of a character outside ASCII as lone surrogates, where Node reads them
+    # as UTF-8. A HOME in UTF-8 makes the default, whose key is read, and so is that of a directory
+    # XRIO_STATE_DIRECTORY names in UTF-8, and of one a caller gives as text the locale cannot write, which Node
+    # writes as UTF-8, alone or joined to a name the system gave; a HOME that is not UTF-8 is refused, and so is a
+    # state directory given with U+FFFD itself, as the Engine refuses it.
+    base = os.fsencode(tmp_path)
+    named = base + b"/st\xc3\xa4te"
+    for directory in [base + b"/caf\xc3\xa9/.local/share/xrio", named]:
+        os.makedirs(directory)  # noqa: PTH103 (a name of bytes, which pathlib cannot hold)
+        write_key(Path(os.fsdecode(directory)), KEY)
+    assert _in_a_c_locale(READ_IN_A_C_LOCALE, {b"HOME": base + b"/caf\xc3\xa9"}) == KEY
+    assert _in_a_c_locale(READ_IN_A_C_LOCALE, {b"HOME": base + b"/none", b"XRIO_STATE_DIRECTORY": named}) == KEY
+    assert "would be made from HOME, which holds U+FFFD" in _in_a_c_locale(
+        READ_IN_A_C_LOCALE, {b"HOME": base + b"/caf\xff"}
+    )
+    given = _in_a_c_locale(READ_IN_A_C_LOCALE, {b"HOME": base}, f"{tmp_path}/caf", "\\u00e9/.local/share/xrio")
+    assert given == KEY
+    # A name the system gave, which the child reads as its own stand-ins for the bytes of a character outside
+    # ASCII, joined with such a character the caller writes: the one directory it names in UTF-8 is read.
+    os.makedirs(base + b"/caf\xc3\xa9/\xc3\xa9tat")  # noqa: PTH103 (a name of bytes, which pathlib cannot hold)
+    write_key(Path(os.fsdecode(base + b"/caf\xc3\xa9/\xc3\xa9tat")), KEY)
+    # The parent's name as the bytes it names, so that a parent in any locale can give it.
+    mixed = _in_a_c_locale(READ_IN_A_C_LOCALE, {b"HOME": base}, os.fsdecode(base + b"/caf\xc3\xa9/"), "\\u00e9tat")
+    assert mixed == KEY
+    refused = _in_a_c_locale(READ_IN_A_C_LOCALE, {b"HOME": base}, f"{tmp_path}/state", "\\ufffd")
+    assert "holds a NUL character, U+FFFD or bytes that are not UTF-8, as xrio would not take one" in refused
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux's C locale, whose ASCII stands in for a code page here")
+def test_on_windows_a_name_is_read_as_its_text_whatever_python_would_encode_it_as() -> None:
+    # Windows gives names as text, which Node reads as it is but for a lone surrogate, read as U+FFFD. Python's own
+    # encoding of that text, a legacy code page's under PYTHONLEGACYWINDOWSFSENCODING, is never read: the C
+    # locale's ASCII, which cannot write the name, stands in for it here.
+    script = (
+        "from xrio._key_file import _as_node_reads, _as_the_system_writes, _is_utf_8\n"
+        "name = 'C:\\\\caf\\u00e9'\n"
+        "read = [_as_node_reads(name, 'win32'), _as_the_system_writes(name, 'win32'), _is_utf_8(name, 'win32')]\n"
+        "print(ascii(read))\n"
+        "print(ascii([_as_node_reads('C:\\\\caf\\udce9', 'win32'), _is_utf_8('C:\\\\caf\\udce9', 'win32')]))\n"
+    )
+    taken, lone = _in_a_c_locale(script, {}).splitlines()
+    assert taken == ascii(["C:\\caf\u00e9", "C:\\caf\u00e9", True])
+    assert lone == ascii(["C:\\caf\ufffd", False])
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="only macOS keeps an application's data in its own folder")

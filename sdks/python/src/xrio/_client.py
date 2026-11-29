@@ -330,7 +330,8 @@ class _Engine:
             raise KeyFileError(message)
         if api_key is None:
             # The key file's key, which read_key holds to the one form.
-            key = read_key(state_directory or default_state_directory())
+            # A state directory given empty is refused as the Engine refuses one, not taken as none given.
+            key = read_key(state_directory if state_directory is not None else default_state_directory())
         else:
             # The key's own text, read once, is the one checked and the one sent, whatever its class writes.
             key = _text("api_key", api_key)
@@ -581,10 +582,15 @@ class Xrio:
                 ``localhost`` directly, whatever proxy the environment names.
 
         Raises:
-            KeyFileError: No key was given, and the state directory could not be found or used, as one whose name
-                is not UTF-8, or its key file could not be read, holds no key in the one form, or is one the
-                Engine refuses, as one other users can read;
-                or the Engine's URL names no loopback address, as the key file holds only this machine's Engine's key.
+            KeyFileError: No key was given, and the state directory could not be found or used, as one given empty,
+                or one given, or named by ``XRIO_STATE_DIRECTORY``, that holds a NUL character, U+FFFD, bytes that
+                are not UTF-8 or an unpaired surrogate that stands for no byte, or that is relative and read from a
+                working directory that cannot be found, or whose name holds U+FFFD or bytes that are not UTF-8; a
+                default made from a ``HOME`` that is not an absolute path, or from a ``HOME`` or ``XDG_DATA_HOME``
+                that holds U+FFFD or bytes that are not UTF-8; or one that does not exist, or resolves through a
+                link to a name that is not UTF-8. Or its key file could not be read, holds no key in the one form,
+                or is one the Engine refuses, as one other users can read; or the Engine's URL names no loopback
+                address, as the key file holds only this machine's Engine's key.
             ValueError: ``base_url`` is no http or https URL that names a host, as one written without its scheme
                 or one httpx cannot read, or its port is not between 1 and 65535, or it holds a user name, a
                 password, a query or a fragment; or the key given as
@@ -976,10 +982,15 @@ class AsyncXrio:
                 ``localhost`` directly, whatever proxy the environment names.
 
         Raises:
-            KeyFileError: No key was given, and the state directory could not be found or used, as one whose name
-                is not UTF-8, or its key file could not be read, holds no key in the one form, or is one the
-                Engine refuses, as one other users can read;
-                or the Engine's URL names no loopback address, as the key file holds only this machine's Engine's key.
+            KeyFileError: No key was given, and the state directory could not be found or used, as one given empty,
+                or one given, or named by ``XRIO_STATE_DIRECTORY``, that holds a NUL character, U+FFFD, bytes that
+                are not UTF-8 or an unpaired surrogate that stands for no byte, or that is relative and read from a
+                working directory that cannot be found, or whose name holds U+FFFD or bytes that are not UTF-8; a
+                default made from a ``HOME`` that is not an absolute path, or from a ``HOME`` or ``XDG_DATA_HOME``
+                that holds U+FFFD or bytes that are not UTF-8; or one that does not exist, or resolves through a
+                link to a name that is not UTF-8. Or its key file could not be read, holds no key in the one form,
+                or is one the Engine refuses, as one other users can read; or the Engine's URL names no loopback
+                address, as the key file holds only this machine's Engine's key.
             ValueError: ``base_url`` is no http or https URL that names a host, as one written without its scheme
                 or one httpx cannot read, or its port is not between 1 and 65535, or it holds a user name, a
                 password, a query or a fragment; or the key given as
