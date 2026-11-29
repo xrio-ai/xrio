@@ -4,7 +4,7 @@ import { assert, describe, it } from "@effect/vitest"
 import { makeEngineKey } from "@xrio/contract"
 import { systemPath } from "@xrio/engine/test/Paths"
 import { listen } from "@xrio/engine/test/Servers"
-import { Duration, Effect, Exit, FileSystem, type Path, Redacted, Scope } from "effect"
+import { Duration, Effect, Exit, Fiber, FileSystem, type Path, Redacted, Scope } from "effect"
 import { rmSync, writeFileSync } from "node:fs"
 import { createServer } from "node:http"
 import type { Socket } from "node:net"
@@ -202,6 +202,46 @@ describe("the finder, on a file system whose entries change or answer slowly", (
           "no look of the status wait began after the key file's second read"
         )
         assert.deepStrictEqual(settled, { _tag: "Starting", keyRead: true })
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    30_000
+  )
+
+  it.live(
+    "launches the variables it checked, whatever the caller does with its own object meanwhile",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const directory = yield* stateDirectory
+        const written = join(yield* fileSystem.makeTempDirectoryScoped(), "environment.json")
+        // The Engine's stand-in writes the names of its environment's variables, then exits.
+        const standIn = [
+          process.execPath,
+          "-e",
+          `require("node:fs").writeFileSync(${JSON.stringify(written)}, JSON.stringify(Object.keys(process.env)))`
+        ]
+        const variables: Record<string, string> = { XRIO_MAX_AGE: "5" }
+        // The state directory's open is slowed, and the caller changes its object while it waits.
+        const fiber = yield* Effect.forkScoped(
+          Effect.flip(
+            onFileSystem(
+              (fs) => ({
+                stat: (path) => path === directory ? Effect.delay(fs.stat(path), Duration.millis(300)) : fs.stat(path)
+              }),
+              Finder.findOrStart(directory, { xrio: standIn, variables, wait: Duration.seconds(10) })
+            )
+          )
+        )
+        yield* Effect.sleep(Duration.millis(100))
+        // A name holding `=`, which the call's check at its start never saw: Node would split it into NODE_OPTIONS
+        // and a value it takes as options, so the stand-in still runs and writes its file.
+        variables["NODE_OPTIONS=--stack-trace-limit=1 --stack-trace-limit"] = "2"
+        variables["XRIO_CHANGED_MEANWHILE"] = "1"
+        yield* Fiber.join(fiber)
+        const names: unknown = JSON.parse(yield* fileSystem.readFileString(written))
+        assert.isArray(names)
+        assert.include(names, "XRIO_MAX_AGE")
+        assert.notInclude(names, "NODE_OPTIONS")
+        assert.notInclude(names, "XRIO_CHANGED_MEANWHILE")
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
     30_000
   )

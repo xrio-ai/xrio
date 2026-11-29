@@ -6,7 +6,14 @@ import * as BrowserBuilds from "./BrowserBuilds.ts"
 import { configFlag } from "./ConfigFile.ts"
 import { Exit, notUpdated, usageError } from "./ExitCode.ts"
 import { printableLine, warn, writeOwnOutput } from "./Output.ts"
-import { browserDirectoryOf, describeSource, readSettings, type SettingsFlags, settingsFlags } from "./Settings.ts"
+import {
+  browserDirectoryOf,
+  browserFileOf,
+  describeSource,
+  readSettings,
+  type SettingsFlags,
+  settingsFlags
+} from "./Settings.ts"
 
 /** Says `message` on standard error and exits with `code`. */
 const stop = (message: string, code: number) => Effect.andThen(warn(message), Effect.fail(new Exit({ code })))
@@ -77,7 +84,10 @@ const runUpdate = Effect.fn("xrio.browser.update")(function*(input: {
   // None where no browser is named and none installed for this release: the update then installs its first.
   const running = Option.isSome(named)
     // A setting that cannot be used, as one naming no browser that says its version.
-    ? yield* BrowserBuilds.versionOf(named.value).pipe(Effect.catch((error) => stop(error.message, usageError)))
+    ? yield* browserFileOf(named.value).pipe(
+      Effect.flatMap(BrowserBuilds.versionOf),
+      Effect.catch((error) => stop(error.message, usageError))
+    )
     : Option.getOrUndefined(Option.map(installed, ({ version }) => version))
   const wins = Option.isSome(named)
     ? `; ${describeSource(names, source)} still names the browser xrio runs, which wins over it`

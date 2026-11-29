@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { Cause, Duration, Effect, Fiber, FileSystem, Ref, Schema, Stream } from "effect"
+import { Cause, Duration, Effect, Fiber, FileSystem, Option, PlatformError, Ref, Schema, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { randomBytes } from "node:crypto"
 import { access, constants } from "node:fs/promises"
@@ -360,6 +360,32 @@ export const xvfbArguments = (screen: LaunchOptions["screen"], authority: string
 
 /** A launch error caused by `cause`. */
 const failed = (message: string, stderr = "") => (cause: unknown) => new BrowserLaunchError({ message, stderr, cause })
+
+/**
+ * Why the system would not start the browser, as Effect names the reason of
+ * its `PlatformError`, such as `PermissionDenied` for a file that may not be
+ * run, or `NotFound` for one gone since it was found or whose `#!`
+ * interpreter is missing, after a colon: the reason's name alone, never the
+ * system's message, which repeats the path.
+ */
+const launchReason = (cause: PlatformError.PlatformError): string => `: ${cause.reason._tag}`
+
+/**
+ * How a browser whose exit code the spawner could not give ended, from its
+ * error: by the signal it names, as Node's `exit` event gives one with no
+ * code, as `: it was ended by SIGTERM`; nothing for any other error. The
+ * signal's name alone, never the error's message, which names the command.
+ */
+const endedBy = (error: PlatformError.PlatformError): string => {
+  const cause = error.reason.cause
+  // The spawner's own wording, "Process interrupted due to receipt of signal: 'SIGTERM'", which a test pins, so that
+  // an update of Effect that changes it is told.
+  const signal = /signal: '(SIG[A-Z0-9]+)'/u.exec(cause instanceof Error ? cause.message : "")?.[1]
+  return signal === undefined ? "" : `: it was ended by ${signal}`
+}
+
+/** How long a browser that did not answer is waited for to give its exit code, should it have exited. */
+const exitCodeWait = Duration.millis(100)
 
 /** How long Xvfb gets to tell its display, and then to accept `virtualDisplay`'s connection. */
 const displayTimeout = Duration.seconds(10)
@@ -944,7 +970,9 @@ const start = Effect.fnUntraced(function*(options: LaunchOptions) {
     // as a caller's text is.
     Effect.mapError((cause) =>
       new BrowserLaunchError({
-        message: `Could not start the browser at ${CallerText.withoutPlainTextSecrets(options.executablePath)}`,
+        message: `Could not start the browser at ${CallerText.withoutPlainTextSecrets(options.executablePath)}${
+          launchReason(cause)
+        }`,
         stderr: "",
         cause: CallerText.withoutPathSecrets(cause, options.executablePath)
       })
@@ -963,11 +991,23 @@ const start = Effect.fnUntraced(function*(options: LaunchOptions) {
   const startTimeout = options.startTimeout ?? "30 seconds"
   const connected = yield* connect(handle, startTimeout, options.maxMessageBytes).pipe(
     Effect.catch((cause) =>
-      Effect.flatMap(
-        lastWords,
-        (stderr) =>
-          Effect.fail(new BrowserLaunchError({ message: "The browser did not answer after starting", stderr, cause }))
-      )
+      Effect.gen(function*() {
+        const stderr = yield* lastWords
+        // How it ended, when it has, as a wrapper that exits before it answers does, or one a signal ended, waiting at
+        // most `exitCodeWait` for it.
+        const ended = yield* handle.exitCode.pipe(
+          Effect.map((code) => `: it exited with ${code}`),
+          Effect.catch((error) => Effect.succeed(endedBy(error))),
+          Effect.timeoutOption(exitCodeWait),
+          Effect.map(Option.getOrElse(() => ""))
+        )
+        return yield* new BrowserLaunchError({
+          message: `The browser at ${CallerText.withoutPlainTextSecrets(options.executablePath)} did not answer after `
+            + `starting${ended}`,
+          stderr,
+          cause
+        })
+      })
     )
   )
   const browser: Browser = { ...connected, userDataDir }

@@ -6,6 +6,7 @@ import * as NodeHttpServerRequest from "@effect/platform-node/NodeHttpServerRequ
 import {
   EngineKey,
   engineKeyForm,
+  type EngineSettings,
   ErrorBody,
   errorInfo,
   Internal,
@@ -765,7 +766,7 @@ const routerConfig = {
 export const serveOptions = { disableLogger: true, routerConfig } as const
 
 /**
- * What the Engine serves, to whom `access` admits (`authenticate`): the REST API
+ * What the Engine serves, to whom `options` admits (`authenticate`): the REST API
  * (`RestApi`), its health and its OpenAPI document among its operations,
  * which answer once the Engine has started; its MCP server at `/mcp`
  * (`Mcp.layer`), whose answers are the Model Context Protocol's; and a `HEAD` of each that takes a
@@ -775,23 +776,30 @@ export const serveOptions = { disableLogger: true, routerConfig } as const
  * decode, or a request the REST API cannot decode. Served with `routerConfig`,
  * and run with the Engine's Fetcher, Batcher and Playbooks, reads of Batches'
  * results, parts' answers and followers' events, sent as `sending` says
- * (`RestHandlers.Sending`).
+ * (`RestHandlers.Sending`), its default unless given, and
+ * the settings it runs with, `options.settings`, in `GET /v1/engine`'s answer
+ * to a request `showsSettings` admits.
  */
 export const routes = (
-  access: Access,
-  sending: RestHandlers.Sending = RestHandlers.defaultSending
+  options: Access & { readonly sending?: RestHandlers.Sending; readonly settings?: EngineSettings }
 ): Layer.Layer<never, never, HttpRouter.HttpRouter | Fetcher.Fetcher | Batcher.Batcher | Playbook.Playbooks> =>
   Layer.mergeAll(
     // Every route records itself for its span and log line (`recordRoute`), a route added here among them.
     // One turn to read Batches' results for both, so that the MCP server's reads wait for the REST API's.
     Layer.mergeAll(
       HttpApiBuilder.layer(RestApi).pipe(
-        Layer.provide([RestHandlers.layer(sending), NodeHttpServer.layerHttpServices]),
+        Layer.provide([
+          RestHandlers.layer({
+            sending: options.sending,
+            describing: { settings: options.settings, showsSettings: showsSettings(options) }
+          }),
+          NodeHttpServer.layerHttpServices
+        ]),
         Layer.provide(recordRoute)
       ),
       Mcp.layer.pipe(Layer.provide(recordRoute))
     ).pipe(Layer.provide(ReadTurn.layer)),
-    authenticate(access),
+    authenticate(options),
     effectsServerSpanOff
   )
 
@@ -881,6 +889,26 @@ export const nodeServer = (
   return node.on("checkExpectation", (request, response) => node.emit("request", request, response))
 }
 
+/**
+ * Whether a request is given the settings the Engine runs with: one that
+ * carries the key file's key, checked as every key is (`keyCheck`), over a
+ * connection from a loopback address (`isLoopback`), whatever `--host` is.
+ * Not one with a server's key, which a client on another machine is given:
+ * though every value among them that holds text is a digest that only a
+ * holder of the key file's key can make, such a client has no use for them,
+ * and its key no part in their making. Nor one with no key, with the key
+ * off: any process of the machine can then ask, another user's included.
+ */
+const showsSettings = (access: Access) => {
+  const fromKeyFile = keyCheck(access.key)
+  return (request: HttpServerRequest.HttpServerRequest): boolean => {
+    const incoming: unknown = NodeHttpServerRequest.toIncomingMessage(request)
+    const remote = incoming instanceof IncomingMessage ? incoming.socket.remoteAddress : undefined
+    // Every request this listener serves is one of Node's; any other is shown nothing.
+    return remote !== undefined && isLoopback(remote) && fromKeyFile(request.headers["authorization"])
+  }
+}
+
 /** Where the Engine listens, and whom it serves (`Access`). */
 export type ServerOptions = Access & {
   /**
@@ -890,8 +918,10 @@ export type ServerOptions = Access & {
   readonly host: string
   /** The TCP port, or 0 for one the system picks. */
   readonly port: number
-  /** How reads of Batches' results, parts' answers and followers' events, are sent, `RestHandlers.defaultSending` unless given. */
+  /** How reads of Batches' results, parts' answers and followers' events, are sent, `RestHandlers.layer`'s default unless given. */
   readonly sending?: RestHandlers.Sending
+  /** The settings the Engine runs with (`Settings.comparable`), for `GET /v1/engine`; none unless given. */
+  readonly settings?: EngineSettings
 }
 
 /**
@@ -1030,7 +1060,7 @@ export const layer = (
       return node
     }
     const servedInServerSpan = inServerSpan(options)
-    const served = HttpRouter.serve(routes(options, options.sending), {
+    const served = HttpRouter.serve(routes(options), {
       ...serveOptions,
       middleware: (app) => oneRequestAConnection(servedInServerSpan(app)),
       disableListenLog: true

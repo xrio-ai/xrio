@@ -3,10 +3,19 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime"
 import * as NodeServices from "@effect/platform-node/NodeServices"
-import { Console, Effect } from "effect"
+import { Console, Effect, Option } from "effect"
+import { Command } from "effect/cli"
 import { appendFileSync } from "node:fs"
 import { fileURLToPath } from "node:url"
 import * as Finder from "../src/Finder.ts"
+import {
+  comparable,
+  engineOptionsFor,
+  engineVariables,
+  readSettings,
+  settingsFlags,
+  valuesOf
+} from "../src/Settings.ts"
 
 /** The script `xrio` runs from, which the Engine this process starts runs `serve` in. */
 const main = fileURLToPath(new URL("../src/main.ts", import.meta.url))
@@ -18,16 +27,33 @@ const main = fileURLToPath(new URL("../src/main.ts", import.meta.url))
  * prints what it found as one line of JSON, `{ "url", "pid" }`, or why it
  * found none. The process of each Engine it starts is added, as a line, to
  * the file its second argument names, as it starts, so that a test can end
- * it whatever the client finds.
+ * it whatever the client finds. Any further arguments are setting flags, as
+ * a command of the CLI's takes them: it reads its settings from them, its
+ * environment and the config files as such a command does, gives an Engine it
+ * starts those its flags gave (`Settings.engineVariables`), and prints its
+ * own settings as `GET /v1/engine` gives an Engine's, made with the key it
+ * found, as `settings`.
  */
-const program = Effect.gen(function*() {
-  const startedFile = process.argv[3]
-  const engine = yield* Finder.findOrStart(process.argv[2] ?? "", {
-    xrio: [process.execPath, main],
-    ...(startedFile === undefined ? {} : { onStart: (pid: number) => appendFileSync(startedFile, `${pid}\n`) })
-  })
-  yield* Console.log(JSON.stringify({ url: engine.url, pid: engine.pid }))
-}).pipe(Effect.catch((error) => Console.log(JSON.stringify({ refused: error._tag }))))
+const client = Command.make("client", { settings: settingsFlags }, ({ settings: flags }) =>
+  Effect.gen(function*() {
+    const { reads } = yield* readSettings(Option.none(), flags)
+    const startedFile = process.argv[3]
+    const engine = yield* Finder.findOrStart(process.argv[2] ?? "", {
+      xrio: [process.execPath, main],
+      variables: engineVariables(Option.none(), reads),
+      ...(startedFile === undefined ? {} : { onStart: (pid: number) => appendFileSync(startedFile, `${pid}\n`) })
+    })
+    // The Engine's options as `xrio serve` makes them, for the browser it runs.
+    const settings = valuesOf(reads)
+    const browser = Option.isSome(settings.browser)
+      ? Option.some(yield* engineOptionsFor(settings, settings.browser.value))
+      : Option.none()
+    yield* Console.log(
+      JSON.stringify({ url: engine.url, pid: engine.pid, settings: comparable(reads, engine.key, browser) })
+    )
+  }).pipe(Effect.catch((error) => Console.log(JSON.stringify({ refused: error._tag })))))
+
+const program = Command.runWith(client, { version: "test" })(process.argv.slice(4))
 
 /** This file, which a test runs as a process of its own. */
 export const path = fileURLToPath(import.meta.url)

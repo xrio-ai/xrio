@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { engineKeyForm } from "@xrio/contract"
 import { Engine, Storage } from "@xrio/engine"
-import { Config, Duration, Effect, Layer, Option } from "effect"
+import { Config, Duration, Effect, Layer, Option, Redacted } from "effect"
 import { Command, Flag } from "effect/cli"
 import { HttpServer } from "effect/http"
 import { NetAddress } from "effect/net"
@@ -19,6 +19,7 @@ import * as ProcessState from "./ProcessState.ts"
 import { sendingRange } from "./RestHandlers.ts"
 import * as Server from "./Server.ts"
 import {
+  comparable,
   engineOptionsFor,
   nameTheBrowser,
   Port,
@@ -130,6 +131,14 @@ const hostNotAnAddress = (host: string) =>
 const authenticationOffWithServerKey =
   "--no-authentication and XRIO_API_KEY cannot both be given: the one turns the key off, the other gives one"
 
+/** Why `XRIO_API_KEY` is refused: the key file's own key, which every client of this user on this machine reads. */
+const serverKeyIsKeyFiles = "XRIO_API_KEY cannot be used: it is the key in the state directory's key file, which every "
+  + "client of this user on this machine reads; give a server's key of its own, such as one xrio key new makes"
+
+/** Whether the server's key `given` is the key file's key, `key`, which a server's key may not be. */
+const isKeyFilesKey = (given: Redacted.Redacted, key: Redacted.Redacted) =>
+  Redacted.value(given) === Redacted.value(key)
+
 /** Why `XRIO_API_KEY` is refused: a key outside the form of an Engine's key. */
 const serverKeyOutsideForm = `XRIO_API_KEY cannot be used: it is not in the form of an Engine's key, ${engineKeyForm}`
 
@@ -215,14 +224,20 @@ const run = Effect.fnUntraced(function*(input: ServeInput, reads: Reads) {
   })
   if (problem !== undefined) return yield* refuseSetting(listenRefusal(problem))
   const settings = valuesOf(reads)
-  if (Option.isNone(settings.browser)) {
-    // An Engine already on the state directory is named first, as it would be with a browser named: looked for
-    // without writing anything, so that a refused start leaves no state behind.
-    const running = yield* engineOn(settings.stateDirectory)
-    if (running !== undefined) return yield* refuseRunning(running)
-    return yield* refuseSetting(nameTheBrowser)
+  // A server's key that is the key file's own, refused before anything starts: read from a key file already in the
+  // state directory as Storage resolves it, which writes nothing. One made later is new, so it cannot be the server's
+  // key, which the listener checks again with the key the Engine took.
+  if (Option.isSome(given)) {
+    const folder = yield* Storage.findStateDirectory(settings.stateDirectory).pipe(
+      Effect.orElseSucceed(() => undefined)
+    )
+    const kept = folder === undefined ? Option.none() : yield* KeyFile.read(folder).pipe(Effect.option)
+    if (Option.isSome(kept) && isKeyFilesKey(given.value, kept.value)) return yield* refuseSetting(serverKeyIsKeyFiles)
   }
-  const base = yield* engineOptionsFor(settings, settings.browser.value)
+  if (Option.isNone(settings.browser)) return yield* refuseSetting(nameTheBrowser)
+  const base = yield* engineOptionsFor(settings, settings.browser.value).pipe(
+    Effect.catch((unusable) => refuseSetting(unusable.message))
+  )
   // The command's Engine runs jobs, at the Engine's default concurrency: `xrio fetch` leaves them to it.
   const { concurrency: _leftToJobs, ...jobs } = base.jobs ?? {}
   // The state directory is held for this Engine before the Engine starts, so that a second one starts nothing:
@@ -250,10 +265,16 @@ const run = Effect.fnUntraced(function*(input: ServeInput, reads: Reads) {
         )
       }
       const key = yield* KeyFile.ensure(opened.path)
+      // A server's key is the one a client on another machine is given; were it the key file's, that client would
+      // hold what every client of this user on this machine reads, and be given what only the key file's key is given, as the
+      // Engine's settings (`Server.showsSettings`).
+      if (Option.isSome(given) && isKeyFilesKey(given.value, key)) return yield* refuseSetting(serverKeyIsKeyFiles)
       const listener = Server.layer({
         host: input.host,
         port: input.port,
         key,
+        // What `GET /v1/engine` gives a client of this machine, to tell whether it runs with the client's settings.
+        settings: comparable(reads, key, Option.some(options)),
         ...(input.noAuthentication
           ? { authentication: "off" as const }
           : { serverKey: Option.getOrUndefined(given), authentication: "required" as const })
@@ -358,6 +379,12 @@ export const serveCommand = Command.make("serve", serveFlags, (input) =>
     const { reads } = yield* readSettings(input.config, input.settings).pipe(
       Effect.catch((problem) => refuseSetting(problem.message))
     )
+    // An Engine already on the state directory is named before any refusal of this command's own settings, its
+    // telemetry's, its listener's, its server's key's and its browser's among them: looked for without writing
+    // anything, so that a refused start leaves no state behind. Settings that cannot be read name no state
+    // directory, so their refusal comes first.
+    const running = yield* engineOn(valuesOf(reads).stateDirectory)
+    if (running !== undefined) return yield* refuseRunning(running)
     return yield* run(input, reads).pipe(
       // The state directory's hold lasts the Engine's life, and is let go as the command ends.
       Effect.scoped,

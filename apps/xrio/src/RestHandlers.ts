@@ -7,6 +7,7 @@ import {
   BatchServerEvent,
   decodeBatchRequest,
   decodeFetchBody,
+  type EngineSettings,
   type FetchResponse,
   FetchUrlsRequest,
   type FetchUrlsResponse,
@@ -114,19 +115,43 @@ const jsonBodyOf = Effect.fn("RestApi.body")(function*(request: HttpServerReques
 })
 
 /**
- * The health request's answer, and the OpenAPI document, made from
- * `RestApi` once, as the routes are built, each in a span of its own.
+ * What makes the Engine's description (`EngineDescription`, `GET /v1/engine`):
+ * the settings it runs with (`Settings.comparable`), if it was given them,
+ * and which requests they are given to (`Server.routes`).
  */
-const engineGroup = HttpApiBuilder.group(RestApi, "engine", (handlers) =>
-  Effect.gen(function*() {
-    const document = yield* Effect.sync((): Record<string, unknown> => ({ ...OpenApi.fromApi(RestApi) }))
-    return handlers
-      .handle("health", () =>
-        withRequestId("RestApi.health", (requestId) =>
-          Effect.succeed({ data: { status: "ok" as const }, meta: { requestId } })))
-      .handle("openApi", () =>
-        Effect.succeed(document).pipe(Effect.withSpan("RestApi.openApi")))
-  }))
+export interface Describing {
+  readonly settings?: EngineSettings | undefined
+  /** Whether `request` is given the settings. */
+  readonly showsSettings: (request: HttpServerRequest.HttpServerRequest) => boolean
+}
+
+/** A description with no settings, as a test's handlers give. */
+const describingNothing: Describing = { showsSettings: () => false }
+
+/**
+ * The health request's answer, what the Engine says of itself, and the
+ * OpenAPI document, made from `RestApi` once, as the routes are built, each
+ * in a span of its own.
+ */
+const engineGroup = (describing: Describing) =>
+  HttpApiBuilder.group(RestApi, "engine", (handlers) =>
+    Effect.gen(function*() {
+      const document = yield* Effect.sync((): Record<string, unknown> => ({ ...OpenApi.fromApi(RestApi) }))
+      return handlers
+        .handle("health", () =>
+          withRequestId("RestApi.health", (requestId) =>
+            Effect.succeed({ data: { status: "ok" as const }, meta: { requestId } })))
+        .handle("describe", ({ request }) =>
+          withRequestId("RestApi.describe", (requestId) =>
+            Effect.sync(() => ({
+              data: describing.settings !== undefined && describing.showsSettings(request)
+                ? { settings: describing.settings }
+                : {},
+              meta: { requestId }
+            }))))
+        .handle("openApi", () =>
+          Effect.succeed(document).pipe(Effect.withSpan("RestApi.openApi")))
+    }))
 
 /**
  * Fetch, as `xrio fetch` runs it: its body decoded as a Fetch of one URL or
@@ -217,7 +242,7 @@ export const sendingRefused = (sending: Sending) =>
  * alone a page kept before the bounds, which can be larger; and a send ended
  * after 30 to 60 seconds without progress.
  */
-export const defaultSending: Sending = { atOnce: 4, stallMs: 30_000 }
+const defaultSending: Sending = { atOnce: 4, stallMs: 30_000 }
 
 /** The Node socket that serves `request`, none for a request served otherwise, as in a test's handler. */
 const socketOf = (request: HttpServerRequest.HttpServerRequest) => {
@@ -654,7 +679,16 @@ const playbookGroup = HttpApiBuilder.group(RestApi, "playbook", (handlers) =>
  * The handlers of every operation of the REST API, which need the Engine's
  * Fetcher, Batcher and Playbooks and its turn to read Batches' results
  * (`ReadTurn`), sending reads of Batches' results, parts' answers and
- * followers' events, as `sending` says, `defaultSending` unless given.
+ * followers' events, as `sending` says, `defaultSending` unless given, and
+ * describing the Engine as `describing` says (`Describing`), with no
+ * settings unless given.
  */
-export const layer = (sending: Sending = defaultSending) =>
-  Layer.mergeAll(engineGroup, fetchGroup, batchGroup(sending), playbookGroup)
+export const layer = (
+  options: { readonly sending?: Sending | undefined; readonly describing?: Describing | undefined } = {}
+) =>
+  Layer.mergeAll(
+    engineGroup(options.describing ?? describingNothing),
+    fetchGroup,
+    batchGroup(options.sending ?? defaultSending),
+    playbookGroup
+  )

@@ -1452,6 +1452,16 @@ describe("xrio's settings", () => {
           }
         }
       }
+      // NODE_OPTIONS, which an Engine a client starts is not given, is refused before its value is read. Its value is
+      // one Node takes, since the command's own Node reads it too.
+      for (const key of ["proxy", "otlpHeaders"]) {
+        const file = yield* configFile(`${key}: \${NODE_OPTIONS}\n`)
+        const ran = yield* xrio(["config", "show", "--config", file], {
+          env: { NODE_OPTIONS: "--max-old-space-size=4096" }
+        })
+        assert.strictEqual(ran.code, usageError, key)
+        assert.include(ran.stderr, `${key} in ${file} names NODE_OPTIONS, which an Engine a client starts is not given`)
+      }
       // xrio serve refuses the reference before it reads its host, so it never prints it.
       const file = yield* configFile("otlpHeaders: ${XRIO_HOST}\n")
       const served = yield* xrio(["serve", "--config", file], {

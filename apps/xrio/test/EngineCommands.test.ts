@@ -17,8 +17,10 @@ import { vi } from "vitest"
 import { runningLine, stoppedLine } from "../src/EngineLines.ts"
 import * as EngineRecord from "../src/EngineRecord.ts"
 import { engineNotRunning, engineUnavailable } from "../src/ExitCode.ts"
+import * as Finder from "../src/Finder.ts"
 import * as KeyFile from "../src/KeyFile.ts"
 import * as EngineRecordProcess from "./EngineRecordProcess.ts"
+import { withVariable } from "./ProcessVariable.ts"
 import { xrio } from "./Xrio.ts"
 
 const main = fileURLToPath(new URL("../src/main.ts", import.meta.url))
@@ -75,6 +77,18 @@ const xrioProcess = (args: ReadonlyArray<string>, env: Readonly<Record<string, s
       }
     )
   })
+
+describe("Finder.findOrStart with an Engine running", () => {
+  it.live("finds it whatever the variables for one it would start, a variable too long or an XRIO_PORT no port", () =>
+    Effect.gen(function*() {
+      const directory = yield* stateDirectory
+      const { holder } = yield* standIn(directory, engineAnswer)
+      const tooLong = { XRIO_ALLOW: "a".repeat(Finder.maxVariableBytes) }
+      assert.strictEqual((yield* Finder.findOrStart(directory, { variables: tooLong })).pid, holder.child.pid)
+      const found = yield* withVariable("XRIO_PORT", "port-text-9", Finder.findOrStart(directory))
+      assert.strictEqual(found.pid, holder.child.pid)
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+})
 
 describe("xrio status and xrio stop", () => {
   it.effect("say no Engine runs on a state directory that does not exist, and create none", () =>

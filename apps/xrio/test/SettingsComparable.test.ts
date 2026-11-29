@@ -1,0 +1,262 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import * as NodeServices from "@effect/platform-node/NodeServices"
+import { assert, describe, it } from "@effect/vitest"
+import { EngineSettings, settingsDigestLabel } from "@xrio/contract"
+import { Playbook } from "@xrio/engine"
+import { ConfigProvider, Effect, Option, Redacted, Schema } from "effect"
+import { Command } from "effect/cli"
+import { createHmac } from "node:crypto"
+import { Place } from "../src/ConfigFile.ts"
+import * as Finder from "../src/Finder.ts"
+import {
+  comparable,
+  engineOptions,
+  engineVariables,
+  type Reads,
+  readSettings,
+  settingKinds,
+  settingsFlags,
+  valuesOf
+} from "../src/Settings.ts"
+
+const key = Redacted.make("A".repeat(43))
+
+const proxy = "http://user-session-1:secret@proxy.test:8080"
+
+const workingDirectory = "/nonexistent-work"
+
+/**
+ * The settings `xrio` reads with the command line `args` and the variables
+ * `env`, in `workingDirectory`, with no config file, as every command reads
+ * them (`readSettings`).
+ */
+const readsFor = (args: ReadonlyArray<string>, env: Readonly<Record<string, string>> = {}) =>
+  Effect.gen(function*() {
+    const found: Array<Reads> = []
+    const probe = Command.make("probe", { settings: settingsFlags }, ({ settings: flags }) =>
+      Effect.map(readSettings(Option.none(), flags), ({ reads }) => {
+        found.push(reads)
+      }))
+    yield* Command.runWith(probe, { version: "test" })(args)
+    const reads = found[0]
+    assert.isDefined(reads)
+    return reads
+  }).pipe(
+    Effect.provideService(Place, { workingDirectory, platform: "linux", home: "/nonexistent-home" }),
+    Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromEnv({ env })),
+    Effect.provide(NodeServices.layer)
+  )
+
+/** Settings whose value is or holds text, given as a digest when they have one, and `null` when unset. */
+const textSettings = new Set([
+  "browser",
+  "browserDirectory",
+  "locationDatabase",
+  "echoEndpoint",
+  "nameResolver",
+  "otlpEndpoint",
+  "otlpHeaders",
+  "releaseList",
+  "allow",
+  "proxy",
+  "playbooks.pinnedModes"
+])
+
+const isDigest = Schema.is(Schema.Struct({ digest: Schema.String }))
+
+describe("comparable", () => {
+  it.effect("gives every setting but the state directory, numbers and booleans as they are, and every value that is or holds text as its digest", () =>
+    Effect.gen(function*() {
+      const reads = yield* readsFor(
+        ["--max-age", "5", "--echo-endpoint", "https://echo.test/trace-token", "--allow", "10.0.0.1"],
+        { XRIO_PROXY: proxy }
+      )
+      const settings = comparable(reads, key, Option.none())
+      assert.strictEqual(settings.form, 1)
+      // One test pins which settings there are (`settingKinds`); every one of them but the state directory is here.
+      assert.sameMembers(
+        Object.keys(settings.values),
+        settingKinds().map(([name]) => name).filter((name) => name !== "stateDirectory")
+      )
+      for (const [name, value] of Object.entries(settings.values)) {
+        if (textSettings.has(name)) {
+          assert.isTrue(value === null || isDigest(value), name)
+        } else {
+          assert.isTrue(value === null || typeof value === "boolean" || typeof value === "number", name)
+        }
+      }
+      assert.strictEqual(settings.values["maxAge"], 5)
+      assert.strictEqual(settings.values["releaseCheck"], false)
+      // A count of Sites, not a list of them.
+      assert.strictEqual(settings.values["metricSites"], 100)
+      for (const name of ["echoEndpoint", "allow", "proxy", "locationDatabase"]) {
+        assert.isTrue(isDigest(settings.values[name]), name)
+      }
+      // What the contract decodes, with no path, URL or secret in its text.
+      const text = JSON.stringify(Schema.decodeUnknownSync(EngineSettings)(settings))
+      for (const secret of ["trace-token", "echo.test", "secret", "proxy.test", "10.0.0.1", "/nonexistent-home"]) {
+        assert.notInclude(text, secret)
+      }
+    }))
+
+  it.effect("makes each digest of the setting's key and its value as JSON, keyed with the key file's key", () =>
+    Effect.gen(function*() {
+      const reads = yield* readsFor(["--echo-endpoint", "https://echo.test/", "--allow", "10.0.0.1"])
+      const values = valuesOf(reads)
+      const expected = (name: string, value: unknown) =>
+        createHmac("sha256", Redacted.value(key)).update(`${settingsDigestLabel}\0${name}\0${JSON.stringify(value)}`)
+          .digest("base64url")
+      const settings = comparable(reads, key, Option.none())
+      assert.deepStrictEqual(settings.values["echoEndpoint"], { digest: expected("echoEndpoint", values.echoEndpoint) })
+      assert.deepStrictEqual(settings.values["allow"], { digest: expected("allow", ["10.0.0.1"]) })
+    }))
+
+  it.effect("gives two settings of the same value two digests, and another key other digests", () =>
+    Effect.gen(function*() {
+      const url = "https://resolver.test/dns-query"
+      const reads = yield* readsFor(["--echo-endpoint", url, "--name-resolver", url])
+      const settings = comparable(reads, key, Option.none())
+      assert.isTrue(isDigest(settings.values["echoEndpoint"]))
+      assert.notDeepEqual(settings.values["echoEndpoint"], settings.values["nameResolver"])
+      const other = comparable(reads, Redacted.make("B".repeat(43)), Option.none())
+      assert.notDeepEqual(other.values["echoEndpoint"], settings.values["echoEndpoint"])
+      assert.deepStrictEqual(other.values["maxAge"], settings.values["maxAge"])
+    }))
+})
+
+describe("comparable's browser", () => {
+  it.effect("is the executable the Engine runs, so that one name found at two places gives two digests", () =>
+    Effect.gen(function*() {
+      const reads = yield* readsFor(["--browser", "chrome"])
+      // As `engineOptionsFor` gives them for a browser named alone that `PATH` found at `executable`: launched there.
+      const at = (executable: string) =>
+        comparable(reads, key, Option.some(engineOptions(valuesOf(reads), executable))).values["browser"]
+      assert.isTrue(isDigest(at("/usr/bin/chrome")))
+      assert.notDeepEqual(at("/usr/bin/chrome"), at("/opt/other/chrome"))
+      assert.deepStrictEqual(at("/usr/bin/chrome"), at("/usr/bin/chrome"))
+      assert.strictEqual(comparable(reads, key, Option.none()).values["browser"], null)
+    }))
+})
+
+/** The digest `comparable` gives the collector headers `headers`, given in `XRIO_OTLP_HEADERS`. */
+const headersDigest = (headers: string) =>
+  Effect.map(
+    readsFor([], { XRIO_OTLP_HEADERS: headers }),
+    (reads) => comparable(reads, key, Option.none()).values["otlpHeaders"]
+  )
+
+describe("comparable's digests of a record", () => {
+  it.effect("give one digest for the same collector headers in either order, and another for other headers", () =>
+    Effect.gen(function*() {
+      const one = yield* headersDigest("authorization=Bearer t1,x-team=one")
+      assert.isTrue(isDigest(one))
+      assert.deepStrictEqual(yield* headersDigest("x-team=one,authorization=Bearer t1"), one)
+      assert.notDeepEqual(yield* headersDigest("authorization=Bearer t2,x-team=one"), one)
+    }))
+
+  it.effect("give one digest for the same pinned Modes in either order", () =>
+    Effect.gen(function*() {
+      const reads = yield* readsFor([])
+      const pinned = (value: Record<string, string>) =>
+        comparable(
+          {
+            ...reads,
+            pinnedModes: { ...reads.pinnedModes, value: Schema.decodeUnknownSync(Playbook.PinnedModes)(value) }
+          },
+          key,
+          Option.none()
+        ).values["playbooks.pinnedModes"]
+      const one = pinned({ "a.test": "headed", "b.test": "headless" })
+      assert.isTrue(isDigest(one))
+      assert.deepStrictEqual(pinned({ "b.test": "headless", "a.test": "headed" }), one)
+      assert.notDeepEqual(pinned({ "a.test": "headless", "b.test": "headed" }), one)
+    }))
+})
+
+/** `count` distinct private ranges, each a /24. */
+const ranges = (count: number) => Array.from({ length: count }, (_, index) => `10.${index >> 8}.${index & 255}.0/24`)
+
+/** Whether `xrio` refuses the command line `args` as it reads its settings. */
+const refuses = (args: ReadonlyArray<string>) =>
+  Effect.gen(function*() {
+    const probe = Command.make("probe", { settings: settingsFlags }, ({ settings: flags }) =>
+      Effect.asVoid(readSettings(Option.none(), flags)))
+    return (yield* Effect.exit(Command.runWith(probe, { version: "test" })(args)))._tag === "Failure"
+  }).pipe(
+    Effect.provideService(Place, { workingDirectory, platform: "linux", home: "/nonexistent-home" }),
+    Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromEnv({ env: {} })),
+    Effect.provide(NodeServices.layer)
+  )
+
+describe("engineVariables", () => {
+  it.effect("is given no flag's text that its variable would read otherwise: no empty text, no private destination XRIO_ALLOW would split or trim", () =>
+    Effect.gen(function*() {
+      // An empty variable is unset, so an empty flag the command took would not reach the Engine: every flag
+      // refuses one.
+      const flags = yield* readsFor([])
+      for (const read of Object.values(flags) as ReadonlyArray<{ readonly names: { readonly flag?: string } }>) {
+        const { flag } = read.names
+        if (flag === undefined) continue
+        assert.isTrue(yield* refuses([`--${flag}`, ""]), `--${flag} with no text`)
+      }
+      // `XRIO_ALLOW` splits at commas and trims each entry, so the flag refuses an entry it would read otherwise: with a
+      // comma, or with a space at an end, as an IPv6 address with a zone, which the Guard takes, may have.
+      for (const entry of ["office,printer.local", "fe80::1%eth0 ", " office", "office,"]) {
+        assert.isTrue(yield* refuses(["--allow", entry]), JSON.stringify(entry))
+      }
+      assert.isFalse(yield* refuses(["--allow", "fe80::1%eth0"]))
+      // A long list is read whatever its length; the finder refuses its variable, should it be too long for one.
+      assert.isFalse(yield* refuses(ranges(11_000).flatMap((range) => ["--allow", range])))
+      assert.isFalse(yield* refuses(["--allow", "office", "--allow", "printer.local"]))
+    }))
+
+  it.effect("gives each setting its flag gave in its variable, the config file in XRIO_CONFIG, and no state directory", () =>
+    Effect.gen(function*() {
+      const reads = yield* readsFor(
+        ["--max-age", "5", "--allow", "10.0.0.1", "--allow", "10.0.0.2", "--state-directory", "/var/xrio/state"],
+        { XRIO_SITE_MAX_IN_FLIGHT: "3", XRIO_PROXY: proxy }
+      )
+      assert.deepStrictEqual(engineVariables(Option.none(), reads), {
+        XRIO_MAX_AGE: "5",
+        XRIO_ALLOW: "10.0.0.1,10.0.0.2"
+      })
+      assert.deepStrictEqual(engineVariables(Option.some("xrio.yaml"), reads), {
+        XRIO_CONFIG: "xrio.yaml",
+        XRIO_MAX_AGE: "5",
+        XRIO_ALLOW: "10.0.0.1,10.0.0.2"
+      })
+    }))
+
+  it.effect("joins 11,000 private ranges given as flags into one XRIO_ALLOW longer than one variable can hold", () =>
+    Effect.gen(function*() {
+      const reads = yield* readsFor(ranges(11_000).flatMap((range) => ["--allow", range]))
+      const variables = engineVariables(Option.none(), reads)
+      assert.isAbove(Buffer.byteLength(`XRIO_ALLOW=${variables["XRIO_ALLOW"]}`) + 1, Finder.maxVariableBytes)
+    }))
+
+  it.effect("gives an Engine that reads them, beside the rest of its caller's environment, the settings its caller read", () =>
+    Effect.gen(function*() {
+      const caller = { XRIO_SITE_MAX_IN_FLIGHT: "3", XRIO_PROXY: proxy }
+      const reads = yield* readsFor(
+        [
+          "--max-age",
+          "5",
+          "--allow",
+          "10.0.0.1",
+          "--allow",
+          "10.0.0.2",
+          "--location-database",
+          "relative/location.mmdb",
+          "--echo-endpoint",
+          "https://echo.test/"
+        ],
+        caller
+      )
+      const engine = yield* readsFor([], { ...caller, ...engineVariables(Option.none(), reads) })
+      assert.deepStrictEqual(
+        comparable(engine, key, Option.none()),
+        comparable(reads, key, Option.none())
+      )
+      assert.strictEqual(valuesOf(engine).locationDatabase, `${workingDirectory}/relative/location.mmdb`)
+    }))
+})

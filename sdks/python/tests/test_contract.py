@@ -73,6 +73,9 @@ from xrio._models import (
 Schema = dict[str, Any]
 Shape = dict[str, Any]
 
+# The operations the client does not send: the document itself, and what the Engine says of itself.
+NOT_SENT = {"/openapi.json", "/v1/engine"}
+
 # Each operation the client sends, as the document names it, with what the client knows of it: each parameter it
 # sends, where, its name, whether the operation requires it and its shape, as a job's id and the last event's
 # sequence, sent as text; and the statuses of the answers it reads that are no error.
@@ -271,7 +274,8 @@ def test_the_client_sends_each_operation_the_engine_serves_and_reads_each_succes
         )
         for path, item in document["paths"].items()
         for method, operation in item.items()
-        if path != "/openapi.json"
+        # What the Engine says of itself is for the clients of its own machine that start it, as the CLI's commands are.
+        if path not in NOT_SENT
     }
     assert served == OPERATIONS
 

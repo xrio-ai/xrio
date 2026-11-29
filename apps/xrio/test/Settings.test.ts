@@ -24,6 +24,7 @@ import {
   valuesOf
 } from "../src/Settings.ts"
 import { nameRefused, unreadable } from "./HeaderReasons.ts"
+import { withVariable } from "./ProcessVariable.ts"
 
 /** Settings as read, each one given or at its default, whichever a test leaves alone. */
 const settings: Settings = {
@@ -72,20 +73,7 @@ const browser = "/opt/xrio/chrome"
  * browser's launch takes it (`Browser.environmentFrom`), and put back after.
  */
 const withPath = <A, E, R>(path: string | undefined, effect: Effect.Effect<A, E, R>) =>
-  Effect.acquireUseRelease(
-    Effect.sync(() => {
-      const before = process.env["PATH"]
-      if (path === undefined) delete process.env["PATH"]
-      else process.env["PATH"] = path
-      return before
-    }),
-    () => effect,
-    (before) =>
-      Effect.sync(() => {
-        if (before === undefined) delete process.env["PATH"]
-        else process.env["PATH"] = before
-      })
-  )
+  withVariable("PATH", path, effect)
 
 /**
  * The cache's partition for the Engine `xrio` would run with the command
@@ -100,7 +88,9 @@ const partitionFor = (args: ReadonlyArray<string>, workingDirectory: string, pat
       Effect.gen(function*() {
         const read = valuesOf((yield* readSettings(Option.none(), flags)).reads)
         partitions.push(
-          Engine.cachePartition(yield* engineOptionsFor(read, Option.getOrElse(read.browser, () => "unnamed")))
+          Engine.cachePartition(
+            yield* engineOptionsFor(read, Option.getOrElse(read.browser, () => "/opt/xrio/unnamed"))
+          )
         )
       }))
     yield* withPath(path, Command.runWith(probe, { version: "test" })(args))
@@ -110,6 +100,10 @@ const partitionFor = (args: ReadonlyArray<string>, workingDirectory: string, pat
     Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromEnv({ env: {} })),
     Effect.provide(NodeServices.layer)
   )
+
+/** Why `xrio` refuses to build the Engine's options for the command line `args`, as `partitionFor` runs it. */
+const refusal = (args: ReadonlyArray<string>, workingDirectory: string, path?: string) =>
+  Effect.map(Effect.flip(partitionFor(args, workingDirectory, path)), (error) => String(error))
 
 /** A folder of the test's own holding a program named `name`, which does nothing. */
 const folderWithProgram = (name: string) =>
@@ -130,8 +124,8 @@ describe("the cache's partition", () => {
         assert.isString(fromA, args.join(" "))
         assert.notStrictEqual(fromA, fromB, args.join(" "))
       }
-      // A name no folder of PATH holds, and an absolute path, are the same wherever xrio runs.
-      for (const args of [["--browser", "xrio-no-such-browser"], ["--location-database", "/srv/db.mmdb"]]) {
+      // An absolute path is the same wherever xrio runs.
+      for (const args of [["--browser", "/opt/xrio/chrome"], ["--location-database", "/srv/db.mmdb"]]) {
         const fromA = yield* partitionFor(args, "/checkout-a")
         assert.isString(fromA, args.join(" "))
         assert.strictEqual(fromA, yield* partitionFor(args, "/checkout-b"), args.join(" "))
@@ -159,29 +153,68 @@ describe("a browser named without a /", () => {
       const timed = `${first}/10:00`
       yield* fileSystem.makeDirectory(timed)
       yield* fileSystem.writeFileString(`${timed}/xrio-test-browser`, "#!/bin/sh\n")
+      yield* fileSystem.chmod(`${timed}/xrio-test-browser`, 0o755)
       assert.include(yield* partitionFor(args, timed, ""), JSON.stringify(`${timed}/xrio-test-browser`))
-      // A name no folder holds, and any name without PATH, are keyed by the name alone.
+      // A name no folder holds, of PATH or, without PATH, of the default folders, is refused: no launch looks it up again.
       assert.include(
-        yield* partitionFor(["--browser", "xrio-no-such-browser"], "/checkout", first),
-        "\"xrio-no-such-browser\""
+        yield* refusal(["--browser", "xrio-no-such-browser"], "/checkout", first),
+        `The browser xrio-no-such-browser is in none of PATH's folders, ${first}.`
       )
-      assert.include(yield* partitionFor(args, first), "\"xrio-test-browser\"")
-      // A folder, not a file, of that name is passed over.
+      assert.include(
+        yield* refusal(args, first),
+        "The browser xrio-test-browser is in none of the default folders, /usr/bin and /bin"
+      )
+      // The first file of that name is taken, whether or not it can run: the Engine launches it, and one that cannot
+      // run fails the start, naming it, rather than a later folder's being run.
+      const unrunnable = yield* fileSystem.makeTempDirectoryScoped()
+      yield* fileSystem.writeFileString(`${unrunnable}/xrio-test-browser`, "#!/bin/sh\n")
+      yield* fileSystem.chmod(`${unrunnable}/xrio-test-browser`, 0o644)
+      assert.include(
+        yield* partitionFor(args, "/checkout", `${unrunnable}:${second}`),
+        JSON.stringify(`${unrunnable}/xrio-test-browser`)
+      )
+      // A folder, not a file, of that name is passed over, and with no file of the name the name is refused.
       yield* fileSystem.makeDirectory(`${second}/xrio-test-folder`)
       assert.include(
-        yield* partitionFor(["--browser", "xrio-test-folder"], "/checkout", second),
-        "\"xrio-test-folder\""
+        yield* refusal(["--browser", "xrio-test-folder"], "/checkout", second),
+        `The browser xrio-test-folder is in none of PATH's folders, ${second}.`
       )
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
-  it.effect("is given to the Engine by its name, for its launch to look up in PATH", () =>
+  it.effect("is looked for in the default folders without PATH, as the launch looks for it then", () =>
+    Effect.gen(function*() {
+      const unset = yield* withPath(undefined, engineOptionsFor(settings, "sh"))
+      const given = yield* withPath("/usr/bin:/bin", engineOptionsFor(settings, "sh"))
+      assert.notStrictEqual(unset.browser.executablePath, "sh")
+      assert.strictEqual(unset.browser.executablePath, given.browser.executablePath)
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("is given to the Engine as the file PATH holds of its name, which the Engine launches and keys its cache by", () =>
     Effect.gen(function*() {
       const folder = yield* folderWithProgram("xrio-test-browser")
       const options = yield* withPath(folder, engineOptionsFor(settings, "xrio-test-browser"))
-      assert.strictEqual(options.browser.executablePath, "xrio-test-browser")
-      assert.strictEqual(options.browserFoundAt, `${folder}/xrio-test-browser`)
+      assert.strictEqual(options.browser.executablePath, `${folder}/xrio-test-browser`)
+      assert.include(Engine.cachePartition(options), JSON.stringify(`${folder}/xrio-test-browser`))
+      // One given by its path is launched as given.
       const given = yield* withPath(folder, engineOptionsFor(settings, `${folder}/xrio-test-browser`))
-      assert.notProperty(given, "browserFoundAt")
+      assert.strictEqual(given.browser.executablePath, `${folder}/xrio-test-browser`)
+      // One named alone that no folder holds is refused, naming it and the folders it was looked for in.
+      const missing = yield* Effect.flip(withPath(folder, engineOptionsFor(settings, "xrio-no-such-browser")))
+      assert.strictEqual(
+        missing.message,
+        `The browser xrio-no-such-browser is in none of PATH's folders, ${folder}. Name it by its path, or put it in `
+          + "one of them"
+      )
+      // An empty entry, which the look reads as the working directory, is named so.
+      const trailing = yield* Effect.flip(withPath(`${folder}:`, engineOptionsFor(settings, "xrio-no-such-browser")))
+      assert.include(trailing.message, `in none of PATH's folders, ${folder} and the working directory.`)
+      // With PATH unset, the folders it looks in, and advice that does not name PATH as set.
+      const unset = yield* Effect.flip(withPath(undefined, engineOptionsFor(settings, "xrio-no-such-browser")))
+      assert.strictEqual(
+        unset.message,
+        "The browser xrio-no-such-browser is in none of the default folders, /usr/bin and /bin, which are looked in "
+          + "since PATH is unset. Name it by its path, or set PATH to folders that hold it"
+      )
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 })
 

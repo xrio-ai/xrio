@@ -387,7 +387,9 @@ const inProcess = Effect.fn("xrio.fetch.inProcess")(
       Effect.catchTag("OsUnavailable", (error) => refuse(Fetcher.osRefused(error)))
     )
     // Built once, so that the check reads the environment the browser starts with.
-    const options = yield* engineOptionsFor(settings, browser)
+    const options = yield* engineOptionsFor(settings, browser).pipe(
+      Effect.catch((problem) => refuse(new InvalidRequest({ message: problem.message })))
+    )
     yield* SessionPool.checkHeaded(request.mode === "headed", options.browser.environment).pipe(
       Effect.catchTag("HeadedUnavailable", (error) => refuse(Fetcher.headedRefused(error)))
     )

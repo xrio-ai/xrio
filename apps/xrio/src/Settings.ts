@@ -1,5 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { HttpUrl, ResolvedMode, stateDirectoryVariable } from "@xrio/contract"
+import {
+  type EngineSettings,
+  engineSettingsForm,
+  HttpUrl,
+  ResolvedMode,
+  type SettingValue,
+  stateDirectoryVariable
+} from "@xrio/contract"
 import { Browser } from "@xrio/driver"
 import {
   BrowserHealth,
@@ -44,6 +51,8 @@ import {
   replacementCharacter,
   type UnusableFolder
 } from "./Folders.ts"
+import { valueCut } from "./Output.ts"
+import { settingValue } from "./SettingsDigest.ts"
 
 /**
  * Where a setting's value came from, in the order `xrio` looks: its flag, its
@@ -123,6 +132,12 @@ export interface Read<A> {
   readonly names: SettingNames
   readonly value: A
   readonly source: Source
+  /**
+   * The text its flag was given, once for each time it was, when its flag
+   * gave it: what an Engine a client starts is given in its variable
+   * (`engineVariables`), so that it reads the same value the same way.
+   */
+  readonly given?: ReadonlyArray<string>
 }
 
 /**
@@ -378,7 +393,13 @@ const flagged = <A, B>(
     given(reading, Option.map(flag, (text): Written => ({ _tag: "Text", text, source: { _tag: "Flag" } }))).pipe(
       Effect.flatMap(Option.match({
         onNone: () => Effect.map(fallback, (found): Read<B> => ({ names, value: found, source: { _tag: "Default" } })),
-        onSome: (found) => Effect.succeed<Read<B>>({ names, value: value(found.value), source: found.source })
+        onSome: (found) =>
+          Effect.succeed<Read<B>>({
+            names,
+            value: value(found.value),
+            source: found.source,
+            ...(found.source._tag === "Flag" ? { given: Option.toArray(flag) } : {})
+          })
       }))
     )
   return {
@@ -469,30 +490,46 @@ const madeAbsolute = Effect.fn("Settings.madeAbsolute")(function*(path: string, 
 })
 
 /**
+ * Whether `command` names a program alone, as `chrome` does, for a look in
+ * `PATH`, rather than a file by its path, with a `/` or the system's own
+ * separator. `sep` is `/` except on Windows, where `xrio` does not run yet,
+ * so no test reaches `includes(sep)` where it differs.
+ */
+const isNamedAlone = (command: string): boolean => !command.includes("/") && !command.includes(sep)
+
+/**
  * A program to run, `command`, made absolute as a path is (`anchoredPath`)
  * when it names a file, with a `/` or the system's own separator, or starts
  * with `~` in the file; a name alone, such as `chrome`, is left as it is,
- * for its launch to look up in `PATH` (`browserFoundAt`).
+ * for the Engine's options to look up in `PATH` as the file it launches
+ * (`browserFileOf`, `engineOptionsFor`).
  */
 const anchoredCommand = (command: string, from: ReadFrom) =>
-  // `sep` is `/` except on Windows, where `xrio` does not run yet, so no test reaches `includes(sep)` where it differs.
-  command.includes("/") || command.includes(sep) || (from.inFile && command.startsWith("~"))
+  !isNamedAlone(command) || (from.inFile && command.startsWith("~"))
     ? anchoredPath(command, from)
     : Effect.succeed(command)
 
 /**
+ * The folders a launch looks in for a program named alone when its `PATH` is
+ * unset: the C library's `_PATH_DEFPATH`, as glibc's and macOS's `paths.h`
+ * give it, which Node's launch takes then.
+ */
+const defaultPath = "/usr/bin:/bin"
+
+/**
  * For a browser named alone, `command`, the file of that name in the first
- * folder of `path`, the `PATH` its launch is given, that holds one, made
- * absolute against the working directory (`Place`), for the cache to key its
- * results by (`Engine.EngineOptions.browserFoundAt`); none for a browser
- * given by a path, or a name no folder holds, or without `PATH`. Only
- * whether a file is there is asked, not whether the launch would run it.
+ * folder of `path`, the `PATH` its launch is given, or of `defaultPath` when
+ * that is unset, that holds one, joined as written and made absolute against
+ * the working directory (`Place`), an empty entry being that directory, not
+ * resolved through links; none for a name no folder holds. It is the file the
+ * Engine launches (`engineOptionsFor`), its cache keys its results by and a
+ * client compares it by (`comparable`), so the three are one file: one that
+ * cannot run fails the start, naming it, and no later folder is tried.
  */
 const browserFoundAt = Effect.fn("Settings.browserFoundAt")(function*(command: string, path: string | undefined) {
-  if (command.includes("/") || command.includes(sep)) return Option.none<string>()
   const { workingDirectory } = yield* Place
   const fileSystem = yield* FileSystem.FileSystem
-  for (const folder of path?.split(delimiter) ?? []) {
+  for (const folder of (path ?? defaultPath).split(delimiter)) {
     const absolute = folder === ""
       ? workingDirectory
       : isAbsolute(folder)
@@ -659,7 +696,9 @@ const flaggedSettings = {
     schema: Path,
     anchor: anchoredCommand,
     description: "The browser to run, a build of Xrio Browser: by default the build xrio browser update installed for "
-      + "this release, in --browser-directory. A name without a /, such as chrome, is looked up in PATH"
+      + "this release, in --browser-directory. A name without a /, such as chrome, is looked up in PATH, or in "
+      + "/usr/bin:/bin without it, and the first file of that name is the one run: one that cannot run fails the "
+      + "start, which tries no later folder"
       + relativePathClause
   }),
   // Made from its default only where it is needed (`browserDirectoryOf`), so that a default that cannot be made,
@@ -1139,6 +1178,14 @@ const referenced = (
           + "is not xrio's"
       })
     }
+    // An Engine a client starts is not given NODE_OPTIONS (`Finder.engineEnvironment`), so a secret read from it
+    // would be read by the client and not by the Engine it starts.
+    if (variable === "NODE_OPTIONS") {
+      return yield* new SettingProblem({
+        message: `${key} in ${path} names NODE_OPTIONS, which an Engine a client starts is not given: name one of `
+          + "its own"
+      })
+    }
     // The browser is given a few of the Engine's variables, which a page that took a renderer could read.
     if (Object.keys(Browser.environmentFrom({ [variable]: "" })).length > 0) {
       return yield* new SettingProblem({
@@ -1355,12 +1402,28 @@ export const allowFromText = (text: string): ReadonlyArray<string> =>
 export const allowEntryProblem = (entries: ReadonlyArray<string>, entry: string): string =>
   `its entry ${entries.indexOf(entry) + 1} is not a host name, an IP address or a CIDR range`
 
-/** Checks each private destination as the Guard reads it. */
-const checkAllow: Check<ReadonlyArray<string>> = (entries) =>
-  Guard.make({ allow: entries }).pipe(
+/**
+ * Checks the private destinations: each as `XRIO_ALLOW` would read it back,
+ * and each as the Guard reads it.
+ */
+const checkAllow: Check<ReadonlyArray<string>> = (entries) => {
+  // An Engine a client starts is given its caller's list in `XRIO_ALLOW` (`engineVariables`), which splits it at
+  // commas and trims each entry: an entry it would read otherwise, one with a comma, with a space at an end or empty,
+  // which the Guard may take, as an IPv6 address with a zone and a space after it, is refused wherever it is given.
+  const unlike = entries.findIndex((entry) => allowFromText(entry)[0] !== entry)
+  if (unlike !== -1) {
+    return Effect.fail(
+      new CheckFailed({
+        reason: `its entry ${unlike + 1} holds a comma or a space at an end, or is empty, which XRIO_ALLOW reads `
+          + "otherwise: give each entry by itself, with no space around it"
+      })
+    )
+  }
+  return Guard.make({ allow: entries }).pipe(
     Effect.asVoid,
     Effect.mapError((error) => new CheckFailed({ reason: allowEntryProblem(entries, error.entry) }))
   )
+}
 const AllowList = Schema.Array(Schema.String)
 
 /**
@@ -1384,7 +1447,9 @@ const allow: Flagged<ReadonlyArray<string>> = {
           ? Option.none()
           : Option.some({ _tag: "Parsed", value: entries, source: { _tag: "Flag" } } satisfies Written),
         []
-      )
+      ).pipe(Effect.map((read): Read<ReadonlyArray<string>> =>
+        read.source._tag === "Flag" ? { ...read, given: entries } : read
+      ))
     )
   )
 }
@@ -1508,6 +1573,69 @@ export type Settings = { readonly [Name in keyof Reads]: Reads[Name] extends Rea
 
 /** The settings' values, without where each came from. */
 export const valuesOf = (reads: Reads): Settings => Struct.map(reads, Struct.lambda<ValueOf>((read) => read.value))
+
+/** Every setting `reads` holds but the state directory, which names the Engine: it is found by it. */
+const engineReads = (reads: Reads): ReadonlyArray<Read<unknown>> =>
+  (Object.values(reads) as ReadonlyArray<Read<unknown>>).filter((read) => read !== reads.stateDirectory)
+
+/**
+ * The variables an Engine a client starts is given, over its caller's
+ * environment, so that it runs with the settings `reads` and `config` hold: the
+ * config file the command named, in `XRIO_CONFIG`, and each setting its flag
+ * gave, in that setting's variable, as the flag's text (`Read.given`), which
+ * a variable is read as a flag is, from the same working directory; the
+ * private destinations joined with commas, as `XRIO_ALLOW` holds them, each
+ * of which that variable reads back as it is (`checkAllow`). The rest the Engine reads as the
+ * command did, from the same environment, working directory and files. Given
+ * as variables, not flags, so that no setting is in the Engine's arguments,
+ * which any process of the machine can read, as a collector's URL with its
+ * credentials; `proxy` and `otlpHeaders`, which have no flag, stay in the
+ * variables they were read from. The state directory is the finder's to set,
+ * as the folder it opened.
+ */
+export const engineVariables = (
+  config: Option.Option<string>,
+  reads: Reads
+): Readonly<Record<string, string>> => {
+  const variables: Record<string, string> = {}
+  if (Option.isSome(config)) variables["XRIO_CONFIG"] = config.value
+  for (const read of engineReads(reads)) {
+    const { variable } = read.names
+    if (read.given === undefined || variable === undefined) continue
+    variables[variable] = read.given.join(",")
+  }
+  return variables
+}
+
+/**
+ * Every setting `reads` holds but the state directory, by its key in
+ * `xrio.yaml`, as `GET /v1/engine` gives the running Engine's. The browser is
+ * the executable an Engine run with `engine` launches (`browserFileOf`),
+ * rather than the name it was given, which another `PATH` finds elsewhere,
+ * and `null` with no `engine`. Each value is a number, a boolean, `null` when
+ * unset, or, for a value that is or holds text, as a path, a URL, a list or a
+ * secret, its digest keyed with `key`, the key file's
+ * (`SettingsDigest.settingValue`). The Engine answers with its own; a client
+ * computes its own the same way, with the key it holds, and compares the two
+ * key by key, so that it tells whether the Engine runs with its settings
+ * while the answer names no path, URL or secret. Not the client's settings
+ * sent for the Engine to compare: until a client has proven that what
+ * answers at the record's URL is the Engine, which holds the key, a
+ * credential among them, as the proxy's, would go to whatever answers there.
+ */
+export const comparable = (
+  reads: Reads,
+  key: Redacted.Redacted,
+  engine: Option.Option<Engine.EngineOptions>
+): EngineSettings => {
+  const browser = Option.map(engine, (options) => options.browser.executablePath)
+  const values: Record<string, SettingValue> = {}
+  for (const read of engineReads(reads)) {
+    const name = keyText(read.names.key)
+    values[name] = settingValue(key, name, read === reads.browser ? browser : read.value)
+  }
+  return { form: engineSettingsForm, values }
+}
 
 /** The Proxy Source the settings name, if any. */
 export const proxySourceOf = (settings: Settings): Option.Option<SessionPool.ProxySource> =>
@@ -1646,18 +1774,56 @@ export const engineOptions = (settings: Settings, executablePath: string): Engin
 })
 
 /**
- * The Engine's options for the browser at `executablePath`, as
- * `engineOptions` gives them, and, for a browser named alone, the file its
- * launch's `PATH` holds of that name (`browserFoundAt`), which the cache keys
- * its results by in the name's place, so that two `PATH`s that find two
- * programs share none. Every command that runs the Engine builds its options
- * here, so that none leaves the lookup out.
+ * The folders `path` names, as the look reads them (`browserFoundAt`), for a
+ * line: each cut by itself (`valueCut`), an empty entry as the working
+ * directory, which it looks in, joined with commas and "and" before the last.
+ */
+const foldersLookedIn = (path: string): string => {
+  const folders = path.split(delimiter).map((folder) => folder === "" ? "the working directory" : valueCut(folder))
+  return folders.length > 1 ? `${folders.slice(0, -1).join(", ")} and ${folders.at(-1)}` : (folders[0] ?? "")
+}
+
+/**
+ * The file a browser named `named` is, as the Engine launches it and
+ * `xrio browser update` reads its version: for one named alone, the file
+ * `path`, the `PATH` of the browser's environment, holds of that name
+ * (`browserFoundAt`), and otherwise the path it was given. A name alone that
+ * no folder holds is refused, so that nothing looks it up again: a launch
+ * given the bare name would search `PATH` once more, and could run a file
+ * put there since, under a digest and a cache's key of the name.
+ */
+export const browserFileOf = (
+  named: string,
+  path: string | undefined = Browser.environmentFrom(process.env)["PATH"]
+): Effect.Effect<string, SettingProblem, FileSystem.FileSystem> =>
+  !isNamedAlone(named) ?
+    Effect.succeed(named) :
+    Effect.flatMap(browserFoundAt(named, path), (found) =>
+      Option.isSome(found)
+        ? Effect.succeed(found.value)
+        : Effect.fail(
+          new SettingProblem({
+            // The name and the folders are a caller's values, each cut by itself (`valueCut`), as a path is.
+            message: path === undefined
+              ? `The browser ${valueCut(named)} is in none of the default folders, ${foldersLookedIn(defaultPath)}, `
+                + "which are looked in since PATH is unset. Name it by its path, or set PATH to folders that hold it"
+              : `The browser ${valueCut(named)} is in none of PATH's folders, ${foldersLookedIn(path)}. Name it by `
+                + "its path, or put it in one of them"
+          })
+        ))
+
+/**
+ * The Engine's options for the browser `executablePath` names, as
+ * `engineOptions` gives them, with the file the browser is
+ * (`browserFileOf`) as the executable it launches: for one named alone, the
+ * file its `PATH` holds of that name, which the cache also keys its results
+ * by, so that two `PATH`s that find two programs share none, and a client's
+ * comparison names the same file. Every command that runs the Engine builds
+ * its options here, so that none leaves the look out.
  */
 export const engineOptionsFor = Effect.fn("Settings.engineOptionsFor")(function*(
   settings: Settings,
   executablePath: string
 ) {
-  const options = engineOptions(settings, executablePath)
-  const found = yield* browserFoundAt(executablePath, options.browser.environment["PATH"])
-  return Option.isSome(found) ? { ...options, browserFoundAt: found.value } : options
+  return engineOptions(settings, yield* browserFileOf(executablePath))
 })

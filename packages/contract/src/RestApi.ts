@@ -12,6 +12,7 @@ import {
   maxBatchUrls
 } from "./Batch.ts"
 import { RequestMeta } from "./Common.ts"
+import { EngineDescriptionResponse } from "./Engine.ts"
 import { engineKeyForm } from "./EngineKey.ts"
 import { carriesMeta, ErrorBody, errorInfo, ErrorReport, errorTypeDescription, type XrioError } from "./Errors.ts"
 import { FetchRequest, FetchResponse, FetchUrlsRequest, FetchUrlsResponse, maxFetchUrls } from "./Fetch.ts"
@@ -175,12 +176,19 @@ const bodyBound = `The body is JSON of at most ${
 /** The path the Engine serves its OpenAPI document at. */
 export const openApiPath = "/openapi.json"
 
-/** The Engine itself: its health, and the OpenAPI document of what it serves. */
+/** The Engine itself: its health, what it says of itself, and the OpenAPI document of what it serves. */
 export class EngineGroup extends HttpApiGroup.make("engine").add(
   HttpApiEndpoint.get("health", "/v1/health", {
     success: HealthResponse,
     error: everyRequest
   }).annotate(OpenApi.Summary, "The Engine's health: it is running and takes requests"),
+  HttpApiEndpoint.get("describe", "/v1/engine", {
+    success: EngineDescriptionResponse,
+    error: everyRequest
+  }).annotate(
+    OpenApi.Summary,
+    "What the Engine says of itself: the settings it runs with, to a request on loopback with the key file's key"
+  ),
   HttpApiEndpoint.get("openApi", openApiPath, {
     success: Schema.Record(Schema.String, Schema.Unknown),
     error: everyRequest

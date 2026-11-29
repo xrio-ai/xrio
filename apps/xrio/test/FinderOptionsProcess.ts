@@ -18,9 +18,12 @@ import * as Finder from "../src/Finder.ts"
  * `{ "execArgv", "args", "nodeOptions", "serverVariables" }`, the last the
  * names of `XRIO_HOST`, `XRIO_API_KEY`, `XRIO_PORT`, `XRIO_NO_AUTHENTICATION`
  * and `XRIO_CDP_PORT` it has, and exits 0, which ends the client's wait
- * at once.
+ * at once. With `XRIO_TEST_CLEAR_NODE_DEBUG` of 1, the client removes
+ * `NODE_DEBUG` from its environment before it looks.
  */
 const client = Effect.gen(function*() {
+  // A client that removes NODE_DEBUG from its environment after Node has read it.
+  if (process.env["XRIO_TEST_CLEAR_NODE_DEBUG"] === "1") delete process.env["NODE_DEBUG"]
   const engine = yield* Finder.findOrStart(process.argv[2] ?? "")
   yield* Console.log(JSON.stringify({ url: engine.url, pid: engine.pid }))
 }).pipe(

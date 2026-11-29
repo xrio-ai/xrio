@@ -268,18 +268,6 @@ export class InvalidJobSettings extends Schema.TaggedError<InvalidJobSettings>()
 export interface EngineOptions {
   /** The browser Sessions run in, headless and, for headed Sessions, with windows. */
   readonly browser: SessionPool.SessionPoolOptions["browser"]
-  /**
-   * For a browser named without a `/`, which its launch looks up in `PATH`:
-   * the file of that name in the first folder of `PATH` that holds one, made
-   * absolute, which the cache keys its results by in the name's place, so
-   * that two `PATH`s that find two programs share no result. Left out for a
-   * browser given by a path, and for a name no folder holds, which the cache
-   * keys by the name alone. The launch still finds the browser by its name,
-   * so a folder before it that the launch passes over, or a `PATH` it reads
-   * otherwise, can run another program under this key: a limit, which a
-   * browser given by its path avoids.
-   */
-  readonly browserFoundAt?: string
   /** The location database: a MaxMind DB file with city records, such as DB-IP Lite City. */
   readonly locationDatabase: string
   /**
@@ -496,9 +484,9 @@ const pageVariable = (name: string) =>
 /**
  * The Engine's settings that change what a Fetch returns, which keep its
  * cached results apart from those of other settings: the browser, by the
- * file `PATH` holds for one named alone (`EngineOptions.browserFoundAt`),
- * and its screen, which decide the Persona, what a page lays out and the referer a
- * request gets by default; the variables of its environment that set its
+ * file it launches (`browser.executablePath`), and its screen, which decide
+ * the Persona, what a page lays out and the referer a request gets by
+ * default; the variables of its environment that set its
  * locale, time zone and fonts, `LANG`, `LANGUAGE`, `TZ`, `LC_*` and
  * `FONTCONFIG_*`; the location database, which gives a Session its timezone
  * and languages; how Sessions leave, Direct or through which Proxy Source,
@@ -509,6 +497,10 @@ const pageVariable = (name: string) =>
  * that a page read there under a pin is never returned to a request in `auto`
  * without `httpInAuto` once the pin is gone. A change to any of them keeps
  * apart the results of every Site.
+ *
+ * `xrio` gives the browser as a path, a browser named alone as the file its
+ * `PATH` holds of that name, so that two `PATH`s that find two programs share
+ * no result.
  *
  * Runs whose home or XDG folders differ share their results, so a run that
  * changes the user's own fonts should use a state directory of its own.
@@ -524,7 +516,7 @@ export const cachePartition = (options: EngineOptions): string => {
   const parsed = source !== undefined && URL.canParse(source) ? new URL(source) : undefined
   return JSON.stringify({
     browser: {
-      executablePath: options.browserFoundAt ?? options.browser.executablePath,
+      executablePath: options.browser.executablePath,
       screen: options.browser.screen,
       // By code unit, as `allow` is: an order by the process's locale would
       // change the key, and lose every result kept, with the locale alone.

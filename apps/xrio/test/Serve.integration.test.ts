@@ -3,7 +3,16 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
-import { BatchRequest, ErrorBody, HealthResponse, HttpUrl, makeEngineKey, maxRequestBodyBytes } from "@xrio/contract"
+import {
+  BatchRequest,
+  EngineDescriptionResponse,
+  EngineSettings,
+  ErrorBody,
+  HealthResponse,
+  HttpUrl,
+  makeEngineKey,
+  maxRequestBodyBytes
+} from "@xrio/contract"
 import { Batcher } from "@xrio/engine"
 import { ArticleSite, engineLayer } from "@xrio/engine/test/ArticleSite"
 import { type Export, makeCollector } from "@xrio/engine/test/Collector"
@@ -14,7 +23,7 @@ import { execFileSync, spawnSync } from "node:child_process"
 import { readFileSync } from "node:fs"
 import { createServer } from "node:http"
 import type { Socket } from "node:net"
-import { dirname, join, sep } from "node:path"
+import { delimiter, dirname, join, sep } from "node:path"
 import { DatabaseSync } from "node:sqlite"
 import * as EngineRecord from "../src/EngineRecord.ts"
 import { engineNotRunning, engineRunning, engineUnavailable } from "../src/ExitCode.ts"
@@ -118,6 +127,26 @@ const startedEngines = (stateDirectory: string, startedFile: string) =>
     const recorded = recordedPid(stateDirectory)
     return recorded === undefined ? pids : [...pids, recorded]
   })
+
+/**
+ * The words of process `pid`'s command line, or its variables, as `/proc`
+ * gives them; nothing when they cannot be read, as for a process that has
+ * ended.
+ */
+const procWords = (pid: number, file: "cmdline" | "environ"): ReadonlyArray<string> | undefined => {
+  try {
+    return readFileSync(`/proc/${pid}/${file}`, "utf8").split("\0")
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * Whether process `pid` is an Engine's browser, by its command line's first
+ * word, the executable the Engine was given: not merely any child of the
+ * Engine's, as a content worker is.
+ */
+const isBrowser = (pid: number) => procWords(pid, "cmdline")?.[0] === executablePath
 
 /** Sends `GET path` to `url` with `authorization` when given, and gives the status and the JSON body. */
 const get = (url: string, path: string, authorization?: string) =>
@@ -529,10 +558,24 @@ describe.skipIf(executablePath === undefined)("xrio serve", () => {
       assert.strictEqual(second.code, engineRunning, second.stderr)
       assert.include(second.stderr, `process ${record.pid}, at ${first.url}`)
       assert.strictEqual(second.stdout, "")
-      // Named first even when this one names no browser, which it would otherwise be refused for.
-      const unnamed = yield* runToEnd(where, main, ["serve"], { XRIO_BROWSER_PATH: undefined })
-      assert.strictEqual(unnamed.code, engineRunning, unnamed.stderr)
-      assert.include(unnamed.stderr, `process ${record.pid}, at ${first.url}`)
+      // Named first, before any refusal of the second's own settings, whichever it would be refused for: no browser
+      // named, one no folder holds, an address off loopback with no server's key, and a server's key that is the key
+      // file's.
+      const fileKey = (yield* fileSystem.readFileString(join(where.stateDirectory, KeyFile.fileName))).trim()
+      for (
+        const [args, env] of [
+          [["serve"], { XRIO_BROWSER_PATH: undefined }],
+          [["serve", "--browser", "xrio-missing-browser"], {}],
+          [["serve", "--host", "0.0.0.0"], {}],
+          [["serve"], { XRIO_API_KEY: fileKey }]
+        ] as const
+      ) {
+        const refused = yield* runToEnd(where, main, args, env)
+        // Named by its arguments and its variables' names, since two cases share their arguments.
+        const named = `${args.join(" ")} ${Object.keys(env).join(" ")}`
+        assert.strictEqual(refused.code, engineRunning, `${named}: ${refused.stderr}`)
+        assert.include(refused.stderr, `process ${record.pid}, at ${first.url}`, named)
+      }
       // Killed as the system kills a process, with no chance to let the state directory go.
       yield* first.handle.kill({ killSignal: "SIGKILL" })
       yield* first.handle.exitCode.pipe(Effect.ignore)
@@ -594,6 +637,140 @@ describe.skipIf(executablePath === undefined)("xrio serve", () => {
         assert.isFalse(reached, "a raw CDP endpoint on the port XRIO_CDP_PORT named")
         const stopped = yield* runToEnd(where, main, ["stop"])
         assert.strictEqual(stopped.code, 0, stopped.stderr)
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
+  )
+
+  // On Linux, whose `/proc` it reads.
+  it.live.skipIf(process.platform !== "linux")(
+    "starts an Engine for a client with the settings its flags gave, in its variables, so that no process's arguments hold them or the client's proxy, no other child of the Engine has the proxy, and GET /v1/engine gives the client's own settings",
+    () =>
+      Effect.gen(function*() {
+        const where = yield* places
+        const { stateDirectory } = where
+        const startedFile = join(dirname(where.cacheFolder), "started")
+        yield* Effect.addFinalizer(() =>
+          startedEngines(stateDirectory, startedFile).pipe(Effect.flatMap(endAll), Effect.ignore)
+        )
+        // A proxy no Fetch reaches: the port is closed, so a Fetch through it fails once the browser has started.
+        const proxy = "http://user-session-1:proxy-secret@127.0.0.1:9"
+        const echo = "https://echo.test/echo-secret"
+        const ran = yield* runToEnd(
+          where,
+          FinderProcess.path,
+          [stateDirectory, startedFile, "--max-age", "7", "--echo-endpoint", echo],
+          { XRIO_PROXY: proxy }
+        )
+        const found = Schema.decodeUnknownSync(
+          Schema.fromJsonString(Schema.Struct({ url: Schema.String, pid: Schema.Int, settings: EngineSettings }))
+        )(ran.stdout.trim())
+        assert.strictEqual(found.settings.values["maxAge"], 7)
+        const key = readFileSync(join(stateDirectory, KeyFile.fileName), "utf8").trim()
+        const described = yield* get(found.url, "/v1/engine", `Bearer ${key}`)
+        assert.strictEqual(described.status, 200)
+        assert.deepStrictEqual(Schema.decodeUnknownSync(EngineDescriptionResponse)(described.body).data, {
+          settings: found.settings
+        })
+        // A Fetch, so that the Engine starts its browser, whose processes are the Engine's children.
+        yield* post(found.url, "/v1/fetch", key, JSON.stringify({ url: "https://example.com/" }))
+        const descendants = () => {
+          const all = processes()
+          const under: Array<number> = []
+          let next = [found.pid]
+          while (next.length > 0) {
+            next = all.filter((one) => next.includes(one.ppid)).map((one) => one.pid)
+            under.push(...next)
+          }
+          return under
+        }
+        yield* until(() => descendants().some(isBrowser), "the Engine's browser")
+        const children = descendants()
+        let browsers = 0
+        for (const pid of [found.pid, ...children]) {
+          const words = procWords(pid, "cmdline")
+          const environment = procWords(pid, "environ")
+          // A child that ended between the listing and the reads has nothing to read; the browser, which runs on, has.
+          if (words === undefined || environment === undefined) continue
+          if (words[0] === executablePath) browsers++
+          const line = words.join(" ")
+          assert.isFalse(line.includes("proxy-secret"), `process ${pid}'s command line holds the proxy's password`)
+          assert.isFalse(line.includes("echo-secret"), `process ${pid}'s command line holds the echo endpoint's path`)
+          if (pid !== found.pid) {
+            assert.isFalse(
+              environment.some((entry) => entry.includes("proxy-secret")),
+              `process ${pid}'s environment holds the proxy`
+            )
+          }
+        }
+        assert.isAbove(browsers, 0, "no browser process was read")
+        // The Engine has them as variables, the proxy where its client read it.
+        const environment = procWords(found.pid, "environ") ?? []
+        assert.isTrue(environment.includes("XRIO_MAX_AGE=7"), "XRIO_MAX_AGE in the Engine's environment")
+        assert.isTrue(
+          environment.includes(`XRIO_ECHO_ENDPOINT=${echo}`),
+          "XRIO_ECHO_ENDPOINT in the Engine's environment"
+        )
+        assert.isTrue(environment.includes(`XRIO_PROXY=${proxy}`), "XRIO_PROXY in the Engine's environment")
+        const stopped = yield* runToEnd(where, main, ["stop"])
+        assert.strictEqual(stopped.code, 0, stopped.stderr)
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
+  )
+
+  // On Linux and macOS, where a link to the browser runs it by the link's name.
+  it.live(
+    "gives in GET /v1/engine the browser a client names alone as the executable PATH finds, as the client makes its own",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const where = yield* places
+        const { stateDirectory } = where
+        const startedFile = join(dirname(where.cacheFolder), "started")
+        yield* Effect.addFinalizer(() =>
+          startedEngines(stateDirectory, startedFile).pipe(Effect.flatMap(endAll), Effect.ignore)
+        )
+        // The browser by a name of its own, which only PATH's first folder holds.
+        const folder = yield* fileSystem.makeTempDirectoryScoped()
+        yield* fileSystem.symlink(executablePath ?? "", join(folder, "xrio-named-browser"))
+        const ran = yield* runToEnd(
+          where,
+          FinderProcess.path,
+          [stateDirectory, startedFile, "--browser", "xrio-named-browser"],
+          { PATH: `${folder}${delimiter}${process.env["PATH"] ?? ""}` }
+        )
+        const found = Schema.decodeUnknownSync(
+          Schema.fromJsonString(Schema.Struct({ url: Schema.String, pid: Schema.Int, settings: EngineSettings }))
+        )(ran.stdout.trim())
+        const key = readFileSync(join(stateDirectory, KeyFile.fileName), "utf8").trim()
+        const described = yield* get(found.url, "/v1/engine", `Bearer ${key}`)
+        // The client's map holds the executable's digest; an Engine that gave the name would give another.
+        assert.deepStrictEqual(Schema.decodeUnknownSync(EngineDescriptionResponse)(described.body).data, {
+          settings: found.settings
+        })
+        const stopped = yield* runToEnd(where, main, ["stop"])
+        assert.strictEqual(stopped.code, 0, stopped.stderr)
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
+  )
+
+  it.live(
+    "fails its start on the first file PATH holds of a browser named alone when that file cannot run, naming it, and tries no later folder",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const where = yield* places
+        // The first folder holds a file of the name that cannot run; the second, the browser itself by that name.
+        const first = yield* fileSystem.makeTempDirectoryScoped()
+        const second = yield* fileSystem.makeTempDirectoryScoped()
+        yield* fileSystem.writeFileString(join(first, "xrio-named-browser"), "not a program\n")
+        yield* fileSystem.chmod(join(first, "xrio-named-browser"), 0o644)
+        yield* fileSystem.symlink(executablePath ?? "", join(second, "xrio-named-browser"))
+        const ran = yield* runToEnd(where, main, ["serve", "--browser", "xrio-named-browser"], {
+          PATH: `${first}${delimiter}${second}${delimiter}${process.env["PATH"] ?? ""}`
+        })
+        assert.strictEqual(ran.code, engineUnavailable, ran.stderr)
+        assert.include(
+          ran.stderr,
+          `Could not start the browser at ${join(first, "xrio-named-browser")}: PermissionDenied`
+        )
+        assert.strictEqual(ran.stdout, "")
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
   )
 

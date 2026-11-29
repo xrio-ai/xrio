@@ -99,6 +99,7 @@ describe("RestApi", () => {
         "delete /v1/jobs/{id}",
         "delete /v1/playbooks/{site}",
         "get /openapi.json",
+        "get /v1/engine",
         "get /v1/health",
         "get /v1/jobs/{id}",
         "get /v1/jobs/{id}/events",

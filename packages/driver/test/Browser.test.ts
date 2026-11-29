@@ -359,8 +359,22 @@ layer(NodeServices.layer, { excludeTestServices: true })("launch", (it) => {
     Effect.gen(function*() {
       const executablePath = yield* browserScript("echo 'No usable sandbox!' >&2\nexit 1")
       const error = yield* Effect.flip(Browser.launch({ ...options, executablePath }))
-      assert.strictEqual(error.message, "The browser did not answer after starting")
+      // Its path, and its exit code, since it exited, as a wrapper that exits before it answers does.
+      assert.strictEqual(
+        error.message,
+        `The browser at ${executablePath} did not answer after starting: it exited with 1`
+      )
       assert.strictEqual(error.stderr, "No usable sandbox!")
+    }))
+
+  it.effect("names a browser a signal ended before it answered, by the signal", () =>
+    Effect.gen(function*() {
+      const executablePath = yield* browserScript("kill -TERM $$")
+      const error = yield* Effect.flip(Browser.launch({ ...options, executablePath }))
+      assert.strictEqual(
+        error.message,
+        `The browser at ${executablePath} did not answer after starting: it was ended by SIGTERM`
+      )
     }))
 
   it.effect("starts the browser with the request settings, once each", () =>
@@ -520,7 +534,8 @@ layer(NodeServices.layer, { excludeTestServices: true })("launch", (it) => {
         "exec sleep 60"
       ].join("\n"))
       const error = yield* Effect.flip(Browser.launch({ ...options, executablePath, startTimeout: "200 millis" }))
-      assert.strictEqual(error.message, "The browser did not answer after starting")
+      // One still running gives no exit code.
+      assert.strictEqual(error.message, `The browser at ${executablePath} did not answer after starting`)
       assert.strictEqual(error.stderr, "Starting")
 
       // Checked while this test's own scope is still open.

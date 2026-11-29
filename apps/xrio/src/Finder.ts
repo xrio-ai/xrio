@@ -1,14 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { HealthResponse } from "@xrio/contract"
 import { Storage } from "@xrio/engine"
-import { Duration, Effect, type FileSystem, Option, type Path, Redacted, Schema } from "effect"
+import { Duration, Effect, type FileSystem, Option, type Path, Predicate, Redacted, Schema } from "effect"
 import { spawn } from "node:child_process"
 import { request } from "node:http"
+import { debuglog } from "node:util"
 import * as EngineRecord from "./EngineRecord.ts"
 import { engineRunning } from "./ExitCode.ts"
 import * as KeyFile from "./KeyFile.ts"
 import { fileProblem } from "./Output.ts"
 import * as ProcessState from "./ProcessState.ts"
+import { Port } from "./Settings.ts"
 import * as SteadyClock from "./SteadyClock.ts"
 
 /**
@@ -29,6 +31,87 @@ export class EngineNotFound extends Schema.TaggedError<EngineNotFound>()("Engine
   stateDirectory: Schema.String,
   reason: Schema.String
 }) {}
+
+/**
+ * The variables of server mode and of the raw CDP endpoint, which an Engine a
+ * client starts never gets, from its caller's environment or from
+ * `FindOptions.variables`: so that it listens on loopback, asks for a key and
+ * takes the key file's alone, and opens no raw CDP endpoint nobody asked it
+ * for.
+ */
+export const neverPassed: ReadonlySet<string> = new Set([
+  "XRIO_HOST",
+  "XRIO_API_KEY",
+  "XRIO_NO_AUTHENTICATION",
+  "XRIO_CDP_PORT"
+])
+
+/**
+ * Whether `name` has a variable's form: letters, digits and `_`, not
+ * starting with a digit. Another, as one holding `=`, which Node splits at
+ * as it starts the child, could give it a variable under another name, one
+ * `engineEnvironment` left out among them.
+ */
+const isVariableName = (name: string): boolean => /^[A-Za-z_][A-Za-z0-9_]*$/u.test(name)
+
+/**
+ * `FindOptions.variables` holds a name that is no variable's
+ * (`isVariableName`): refused before anything is opened or started. It keeps
+ * nothing of the name, since the part after an `=` in one is a value, which a
+ * log of the error would print.
+ */
+export class VariableNameInvalid extends Schema.TaggedError<VariableNameInvalid>()("VariableNameInvalid", {}) {
+  override get message() {
+    return "A variable for an Engine a client starts has a name that is no variable's: letters, digits and _, not "
+      + "starting with a digit"
+  }
+}
+
+/**
+ * `FindOptions.variables` names `variable`, one of the variables an Engine a
+ * client starts never gets (`neverPassed`): refused before anything is
+ * opened or started.
+ */
+export class VariableNotPassed extends Schema.TaggedError<VariableNotPassed>()("VariableNotPassed", {
+  variable: Schema.String
+}) {
+  override get message() {
+    return `${this.variable} is never given to an Engine a client starts, which listens on loopback, asks for a key and `
+      + "opens no raw CDP endpoint"
+  }
+}
+
+/**
+ * The most bytes one variable of a child's environment may hold, its name,
+ * the `=` and the end of its text included: Linux's `MAX_ARG_STRLEN`, 32
+ * pages of 4 KiB. A launch given a longer one fails.
+ */
+export const maxVariableBytes = 131_072
+
+/**
+ * `FindOptions.variables` names `variable` with a value too long for one
+ * variable of a child's environment (`maxVariableBytes`), as many
+ * `--allow`s joined into `XRIO_ALLOW` can be: refused where an Engine would
+ * be started, so that one already running is still found, naming the
+ * variable and never its value.
+ */
+export class VariableTooLong extends Schema.TaggedError<VariableTooLong>()("VariableTooLong", {
+  variable: Schema.String
+}) {
+  override get message() {
+    return `${this.variable}, as the caller's settings give it, takes ${maxVariableBytes.toLocaleString("en-US")} `
+      + "bytes or more with its name, more than one variable of an Engine a client starts can hold"
+  }
+}
+
+/**
+ * Whether Node's log of child processes is on: as Node itself says, by the
+ * `NODE_DEBUG` it started with, whatever `process.env` holds since. That log
+ * writes each child's whole environment to standard error as it is started,
+ * so an Engine started while it is on would have its caller's settings and
+ * secrets, a proxy's among them, written there.
+ */
+const logsChildProcesses = (): boolean => debuglog("child_process").enabled
 
 /** How long a client waits by default for an Engine to answer: one that starts launches its browser first. */
 const defaultWait = Duration.seconds(60)
@@ -295,6 +378,16 @@ export interface FindOptions {
   readonly wait?: Duration.Duration
   /** Told the process of each Engine started, as it starts, for a caller that must end each Engine it started. */
   readonly onStart?: (pid: number) => void
+  /**
+   * The variables an Engine started is given over this process's
+   * environment, so that it runs with the caller's settings: those
+   * `Settings.engineVariables` makes of the command's reads. Never a flag,
+   * so that none is in the Engine's arguments, which any process of the
+   * machine can read. One of `neverPassed` is refused (`VariableNotPassed`),
+   * and so are a name that is no variable's (`VariableNameInvalid`) and one
+   * too long for a child's environment (`VariableTooLong`).
+   */
+  readonly variables?: Readonly<Record<string, string>>
 }
 
 /**
@@ -343,19 +436,22 @@ const thisXrio = (): ReadonlyArray<string> => engineCommand(process.execPath, pr
  * `XRIO_NO_AUTHENTICATION` and `XRIO_CDP_PORT` are left out too, so that an
  * Engine a client starts listens on loopback, asks for a key and takes the
  * key file's alone, and opens no raw CDP endpoint nobody asked it for,
- * whatever its caller's environment holds; `XRIO_PORT` stays.
+ * whatever its caller's environment holds (`neverPassed`); `XRIO_PORT`
+ * stays. Then `variables`, the caller's settings (`FindOptions.variables`),
+ * are set over it, none of those four among them, which `findOrStart`
+ * refuses before it starts anything.
  */
-const engineEnvironment = (stateDirectory: string) => {
-  const {
-    NODE_OPTIONS: _left,
-    XRIO_HOST: _host,
-    XRIO_API_KEY: _serverKey,
-    XRIO_NO_AUTHENTICATION: _keyOff,
-    XRIO_CDP_PORT: _cdpPort,
-    ...rest
-  } = process.env
-  return { ...rest, XRIO_STATE_DIRECTORY: stateDirectory }
-}
+const engineEnvironment = (
+  stateDirectory: string,
+  variables: Readonly<Record<string, string>> = {}
+): Readonly<Record<string, string | undefined>> => ({
+  ...Object.fromEntries(
+    Object.entries({ ...process.env, ...variables }).filter(([name]) =>
+      name !== "NODE_OPTIONS" && !neverPassed.has(name)
+    )
+  ),
+  XRIO_STATE_DIRECTORY: stateDirectory
+})
 
 /**
  * What a wait has learned once a look has given `found`, `told` being what
@@ -367,6 +463,27 @@ const engineEnvironment = (stateDirectory: string) => {
  */
 export const toldAfter = (told: Look | undefined, found: Look): Look =>
   found._tag === "Unknown" && told !== undefined ? told : found
+
+/**
+ * The code of the error Node threw as it refused a launch, as
+ * `ERR_INVALID_ARG_VALUE` or `E2BIG`, and never its message, which can quote
+ * a variable's value: `unknown` for an error with no code of that form.
+ */
+const refusalCode = (error: unknown): string => {
+  const code: unknown = Predicate.isObject(error) && "code" in error ? error.code : undefined
+  return typeof code === "string" && /^[A-Z][A-Z0-9_]*$/u.test(code) ? code : "unknown"
+}
+
+/** `XRIO_PORT`'s text read as `--port` falls back to it: by the same `Port`, as text. */
+const decodePort = Schema.decodeUnknownOption(Schema.toCodecStringTree(Port))
+
+/**
+ * Whether `xrio serve` reads `text`, `XRIO_PORT` as an Engine a client
+ * starts is given it (`engineEnvironment`), as a port: unset or empty,
+ * which is its default, or text its `Port` reads.
+ */
+const portReadable = (text: string | undefined): boolean =>
+  text === undefined || text === "" || Option.isSome(decodePort(text))
 
 /** How an Engine a client started stands. */
 type Started =
@@ -381,24 +498,36 @@ interface StartedEngine {
 }
 
 /**
- * Starts `xrio serve` on `stateDirectory` in the background: detached, in a
- * process group and a session of its own, so that neither the caller's
- * terminal nor the end of the caller's process group reaches it, with no
- * standard input, output or error, and not waited for. Gives how it stands,
+ * Starts `xrio serve` in the background, with `environment`, which names
+ * its state directory in `XRIO_STATE_DIRECTORY` (`engineEnvironment`):
+ * detached, in a process group and a session of its own, so that neither
+ * the caller's terminal nor the end of the caller's process group reaches
+ * it, with no standard input, output or error, and not waited for. Gives how it stands,
  * read as the client waits, and when it ends, so that a look the client is
  * in ends with it.
  */
-const startEngine = Effect.fn("Finder.startEngine")(function*(stateDirectory: string, options: FindOptions) {
+const startEngine = Effect.fn("Finder.startEngine")(function*(
+  environment: Readonly<Record<string, string | undefined>>,
+  options: FindOptions
+) {
   const xrio = options.xrio ?? thisXrio()
   return yield* Effect.sync(() => {
     const [command = process.execPath, ...args] = xrio
     let state: Started = { _tag: "Running" }
     const { promise: ended, resolve: end } = Promise.withResolvers<void>()
-    const child = spawn(command, [...args, "serve"], {
-      detached: true,
-      stdio: "ignore",
-      env: engineEnvironment(stateDirectory)
-    })
+    let child: ReturnType<typeof spawn>
+    try {
+      child = spawn(command, [...args, "serve"], {
+        detached: true,
+        stdio: "ignore",
+        env: environment
+      })
+    } catch (error) {
+      // A launch Node refuses at once, as one whose environment the system cannot hold, throws rather than emits. Its
+      // message can quote what it refused, a variable's value among them, so the reason gives its code alone.
+      const failed: Started = { _tag: "NotStarted", reason: `Node refused to start it (${refusalCode(error)})` }
+      return { state: (): Started => failed, ended: Effect.void } satisfies StartedEngine
+    }
     child.once("exit", (code) => {
       state = { _tag: "Exited", code }
       end()
@@ -422,7 +551,9 @@ const failure = (state: Started | undefined) =>
   state?._tag === "NotStarted"
     ? `no Engine could be started: ${state.reason}`
     : state?._tag === "Exited" && state.code !== engineRunning
-    ? `the Engine started there exited with ${state.code ?? "a signal"} before it was found running`
+    ? `the Engine started there exited with ${
+      state.code ?? "a signal"
+    } before it was found running; xrio serve, run in a terminal with the same settings, says why`
     : undefined
 
 /**
@@ -441,7 +572,14 @@ const failure = (state: Started | undefined) =>
  * exit ends, and once the pause ends during a pause, at most `lookEvery`
  * later; no look follows it, and a wait that ends at its deadline says why.
  * An Engine in server mode at no loopback URL ends the wait at once, named
- * as such, with nothing sent to it (`noLoopbackUrl`).
+ * as such, with nothing sent to it (`noLoopbackUrl`). Variables for an
+ * Engine it starts that name one of `neverPassed`, or a name that is no
+ * variable's, are refused at once (`VariableNotPassed`,
+ * `VariableNameInvalid`), before the state directory is opened; variables
+ * too long for a child's environment are refused where an Engine would be
+ * started (`VariableTooLong`), so that one already running is still found.
+ * One that exits at once is told by its exit code, with `xrio serve` to run
+ * in a terminal to see why: a stated limit, since its output goes nowhere.
  *
  * A stated limit: an Engine's state can change during a look, so the
  * finder's answer is of an instant within the call, and its deadline is kept
@@ -451,6 +589,12 @@ export const findOrStart = Effect.fn("Finder.findOrStart")(function*(
   stateDirectory: string,
   options: FindOptions = {}
 ) {
+  // Copied once, as the call begins: what is checked here and below is then what is launched, whatever the caller
+  // does with its own object meanwhile.
+  const variables: Readonly<Record<string, string>> = { ...options.variables }
+  if (Object.keys(variables).some((name) => !isVariableName(name))) return yield* new VariableNameInvalid()
+  const refused = Object.keys(variables).find((name) => neverPassed.has(name))
+  if (refused !== undefined) return yield* new VariableNotPassed({ variable: refused })
   const wait = options.wait ?? defaultWait
   const deadline = (yield* SteadyClock.now) + Duration.toMillis(wait)
   // The wait covers the state directory's open too: one that has not been opened when it ends is told so.
@@ -523,7 +667,30 @@ export const findOrStart = Effect.fn("Finder.findOrStart")(function*(
     if ((yield* SteadyClock.now) >= deadline) continue
     const free = found._tag === "None" && (state === undefined || state._tag === "Exited")
     if (free && starts < maxStarts) {
-      started = yield* startEngine(opened, options)
+      // A variable no environment can hold, refused where an Engine would be started, so that one already running
+      // is still found.
+      const tooLong = Object.entries(variables).find(([name, value]) =>
+        Buffer.byteLength(`${name}=${value}`) + 1 > maxVariableBytes
+      )
+      if (tooLong !== undefined) return yield* new VariableTooLong({ variable: tooLong[0] })
+      // `XRIO_PORT` is passed on, and an Engine started with one it cannot read exits at once: said here, of the
+      // environment that Engine would be given, its caller's variables over this process's, rather than as that
+      // Engine's exit code alone.
+      const environment = engineEnvironment(opened, variables)
+      if (!portReadable(environment["XRIO_PORT"])) {
+        return yield* notFound(
+          "no Engine was started: XRIO_PORT, which an Engine a client starts is given, is not a port from 0 to 65535"
+        )
+      }
+      // Not started while Node logs its children's environments, which hold the caller's settings and secrets.
+      if (logsChildProcesses()) {
+        return yield* notFound(
+          "no Engine was started: NODE_DEBUG turns on Node's log of child processes, which would write the Engine's "
+            + "environment, its settings and secrets among them, to standard error"
+        )
+      }
+      // Started with the environment the checks above read, so that what they found holds of what is launched.
+      started = yield* startEngine(environment, options)
       starts++
     }
     yield* pauseBefore(deadline)
@@ -533,6 +700,12 @@ export const findOrStart = Effect.fn("Finder.findOrStart")(function*(
   options?: FindOptions
 ) => Effect.Effect<
   FoundEngine,
-  EngineNotFound | EngineRecord.EngineRecordUnavailable | KeyFile.KeyFileUnavailable | Storage.StorageUnavailable,
+  | EngineNotFound
+  | EngineRecord.EngineRecordUnavailable
+  | KeyFile.KeyFileUnavailable
+  | Storage.StorageUnavailable
+  | VariableNameInvalid
+  | VariableNotPassed
+  | VariableTooLong,
   FileSystem.FileSystem | Path.Path
 >

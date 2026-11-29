@@ -5,17 +5,18 @@ import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
 import { makeEngineKey } from "@xrio/contract"
 import { systemPath } from "@xrio/engine/test/Paths"
-import { Clock, Duration, Effect, FileSystem, type Path, Redacted, Scope } from "effect"
+import { Cause, Clock, Duration, Effect, FileSystem, type Path, Redacted, Scope } from "effect"
 import { execFile } from "node:child_process"
 import { writeFileSync } from "node:fs"
 import { join } from "node:path"
-import { promisify } from "node:util"
+import { inspect, promisify } from "node:util"
 import { vi } from "vitest"
 import * as EngineRecord from "../src/EngineRecord.ts"
 import * as Finder from "../src/Finder.ts"
 import * as SteadyClock from "../src/SteadyClock.ts"
 import * as FinderOptionsProcess from "./FinderOptionsProcess.ts"
 import { lateClock } from "./LateClock.ts"
+import { withVariable } from "./ProcessVariable.ts"
 
 /** A state directory of the test's own, resolved as Storage resolves one. */
 const stateDirectory = Effect.flatMap(
@@ -62,7 +63,170 @@ const takingOver = (directory: string) =>
 /** A stand-in for `xrio`, to which `serve` is added: Node running `program`, which takes no Engine's part. */
 const standIn = (program: string) => [process.execPath, "-e", program]
 
+/** `effect` with this process's `XRIO_PORT` set to `port`, and put back after. */
+const withPort = <A, E, R>(port: string, effect: Effect.Effect<A, E, R>) => withVariable("XRIO_PORT", port, effect)
+
 describe("Finder.findOrStart", () => {
+  it.live(
+    "starts no Engine while NODE_DEBUG turns on Node's log of child processes, which would write the caller's proxy, though process.env no longer names it",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const folder = yield* fileSystem.makeTempDirectoryScoped()
+        // Node reads NODE_DEBUG as it starts: a client that removes it from process.env after is still logged.
+        for (const clear of [false, true]) {
+          const directory = yield* stateDirectory
+          const written = join(folder, `engine-options-${clear}.json`)
+          const { stdout, stderr } = yield* Effect.promise(() =>
+            run(process.execPath, [FinderOptionsProcess.path, directory], {
+              env: {
+                ...process.env,
+                NODE_DEBUG: "child_process",
+                XRIO_PROXY: "http://user-session-1:debug-log-secret@127.0.0.1:9",
+                XRIO_TEST_ENGINE_OPTIONS: written,
+                ...(clear ? { XRIO_TEST_CLEAR_NODE_DEBUG: "1" } : {})
+              },
+              timeout: 60_000
+            })
+          )
+          assert.deepInclude(JSON.parse(stdout), { refused: "EngineNotFound" }, String(clear))
+          assert.include(stdout, "NODE_DEBUG turns on Node's log of child processes")
+          assert.isFalse(stderr.includes("debug-log-secret"), "the proxy's password on the client's standard error")
+          // The Engine, which writes this file as it starts, was never started.
+          assert.isFalse(yield* fileSystem.exists(written))
+        }
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    60_000
+  )
+
+  it.live(
+    "says, rather than start an Engine that would exit at once, that XRIO_PORT is no port, and takes one xrio serve takes",
+    () =>
+      Effect.gen(function*() {
+        const directory = yield* stateDirectory
+        const started: Array<number> = []
+        const refused = yield* Effect.flip(
+          withPort(
+            "port-text-9",
+            Finder.findOrStart(directory, { xrio: standIn("process.exit(2)"), onStart: (pid) => started.push(pid) })
+          )
+        )
+        assert.strictEqual(refused._tag, "EngineNotFound")
+        const reason = refused._tag === "EngineNotFound" ? refused.reason : ""
+        assert.include(reason, "XRIO_PORT, which an Engine a client starts is given, is not a port")
+        assert.notInclude(reason, "port-text-9")
+        assert.lengthOf(started, 0)
+        // `+80` is a port xrio serve takes, so the Engine is started, and its exit is told with what to run.
+        const taken = yield* Effect.flip(
+          withPort(
+            "+80",
+            Finder.findOrStart(directory, { xrio: standIn("process.exit(2)"), onStart: (pid) => started.push(pid) })
+          )
+        )
+        assert.include(
+          taken._tag === "EngineNotFound" ? taken.reason : "",
+          "exited with 2 before it was found running; xrio serve, run in a terminal with the same settings, says why"
+        )
+        assert.lengthOf(started, 1)
+        // The port checked is the one the Engine would be given, the caller's variables over this process's, both ways.
+        const overridden = yield* Effect.flip(
+          withPort(
+            "port-text-9",
+            Finder.findOrStart(directory, { xrio: standIn("process.exit(2)"), variables: { XRIO_PORT: "8080" } })
+          )
+        )
+        assert.include(overridden._tag === "EngineNotFound" ? overridden.reason : "", "exited with 2")
+        const given = yield* Effect.flip(
+          withPort(
+            "8080",
+            Finder.findOrStart(directory, { xrio: standIn("process.exit(2)"), variables: { XRIO_PORT: "port-text-9" } })
+          )
+        )
+        assert.include(
+          given._tag === "EngineNotFound" ? given.reason : "",
+          "XRIO_PORT, which an Engine a client starts is given"
+        )
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    30_000
+  )
+
+  it.live("refuses a variable too long for an Engine's environment, naming it, and starts nothing", () =>
+    Effect.gen(function*() {
+      const directory = yield* stateDirectory
+      for (const name of ["XRIO_ALLOW", "XRIO_ECHO_ENDPOINT"]) {
+        const started: Array<number> = []
+        const value = "a".repeat(Finder.maxVariableBytes - name.length - 1)
+        const refused = yield* Effect.flip(
+          Finder.findOrStart(directory, {
+            xrio: standIn("process.exit(2)"),
+            variables: { [name]: value },
+            onStart: (pid) => started.push(pid)
+          })
+        )
+        assert.strictEqual(refused._tag, "VariableTooLong", name)
+        assert.strictEqual(refused._tag === "VariableTooLong" ? refused.variable : "", name)
+        assert.notInclude(refused.message, value)
+        // Refused where an Engine would be started: nothing was.
+        assert.lengthOf(started, 0, name)
+      }
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.live("says why when Node refuses the Engine's launch at once, as for a variable it cannot pass", () =>
+    Effect.gen(function*() {
+      const directory = yield* stateDirectory
+      // A variable with a NUL in it, which Node refuses as it is given the launch, by throwing an error that quotes it.
+      const value = "http://user-session-1:launch-secret@127.0.0.1:9\u0000"
+      const refused = yield* Effect.flip(
+        Finder.findOrStart(directory, { xrio: standIn("process.exit(0)"), variables: { XRIO_ECHO_ENDPOINT: value } })
+      )
+      assert.strictEqual(refused._tag, "EngineNotFound")
+      const reason = refused._tag === "EngineNotFound" ? refused.reason : ""
+      assert.strictEqual(reason, "no Engine could be started: Node refused to start it (ERR_INVALID_ARG_VALUE)")
+      assert.isFalse(reason.includes("launch-secret"), "the reason quotes the variable's value")
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.live("refuses variables for an Engine it starts that name server mode's or the raw CDP endpoint's, and starts nothing", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const directory = yield* stateDirectory
+      assert.sameMembers([...Finder.neverPassed], [
+        "XRIO_HOST",
+        "XRIO_API_KEY",
+        "XRIO_NO_AUTHENTICATION",
+        "XRIO_CDP_PORT"
+      ])
+      // A state directory not there yet, which the finder's open would make: one still not there was not opened.
+      const unopened = join(directory, "state")
+      // A name that is no variable's, as one holding `=`, which Node would split into another name and a value.
+      const malformed = yield* Effect.flip(
+        Finder.findOrStart(unopened, {
+          xrio: standIn("process.exit(2)"),
+          variables: { "NODE_OPTIONS=--stack-trace-limit=1 X": "1" }
+        })
+      )
+      assert.strictEqual(malformed._tag, "VariableNameInvalid")
+      // Neither its message nor its logged form holds the name, whose part after `=` is a value.
+      for (const shown of [malformed.message, inspect(malformed), Cause.pretty(Cause.fail(malformed))]) {
+        assert.notInclude(shown, "stack-trace-limit")
+      }
+      assert.isFalse(yield* fileSystem.exists(unopened))
+      for (const name of Finder.neverPassed) {
+        const started: Array<number> = []
+        const refused = yield* Effect.flip(
+          Finder.findOrStart(unopened, {
+            xrio: standIn("process.exit(2)"),
+            variables: { XRIO_MAX_AGE: "5", [name]: "1" },
+            onStart: (pid) => started.push(pid)
+          })
+        )
+        assert.strictEqual(refused._tag, "VariableNotPassed", name)
+        assert.strictEqual(refused._tag === "VariableNotPassed" ? refused.variable : "", name)
+        assert.lengthOf(started, 0, name)
+        // Refused before the state directory was opened: it is still not there.
+        assert.isFalse(yield* fileSystem.exists(unopened), name)
+      }
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
   it.live(
     "ends the wait at once when the Engine it started exits for another reason than one running",
     () =>

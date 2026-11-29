@@ -33,9 +33,10 @@ const documented = () =>
   )
 
 describe("The calls", () => {
-  it("cover every operation of the REST API but its document, each with the errors the contract declares for it", () => {
+  it("cover every operation of the REST API but its document and what the Engine says of itself, each with the errors the contract declares for it", () => {
     const operations = documented()
-    assert.sameMembers([...Object.keys(declaredErrors), "engine.openApi"], [...operations.keys()])
+    // What the Engine says of itself is for the clients of its own machine that start it, as the CLI's commands.
+    assert.sameMembers([...Object.keys(declaredErrors), "engine.openApi", "engine.describe"], [...operations.keys()])
     for (const [operation, tags] of Object.entries(declaredErrors)) {
       assert.sameMembers([...tags], [...new Set(operations.get(operation))], operation)
     }

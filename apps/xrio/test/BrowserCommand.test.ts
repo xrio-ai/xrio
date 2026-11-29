@@ -11,6 +11,7 @@ import { mkdirSync, readFileSync, readlinkSync, realpathSync, writeFileSync } fr
 import { createServer } from "node:http"
 import * as BrowserBuilds from "../src/BrowserBuilds.ts"
 import { notUpdated, usageError } from "../src/ExitCode.ts"
+import { withVariable } from "./ProcessVariable.ts"
 import { xrio } from "./Xrio.ts"
 
 const platform = `${process.platform}-${process.arch}`
@@ -245,6 +246,29 @@ const setUp = Effect.gen(function*() {
 })
 
 describe.skipIf(process.platform === "win32")("xrio browser update", () => {
+  it.effect("reads the version of the first file PATH holds of a browser named alone, as the Engine launches it", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const { list } = yield* releases([{ version: library, archive: yield* archiveOf(library) }])
+      const { browser, directory } = yield* setUp
+      // The first folder holds a file of the name that cannot run; the second, the stand-in browser by that name.
+      const first = yield* fileSystem.makeTempDirectoryScoped()
+      const second = yield* fileSystem.makeTempDirectoryScoped()
+      yield* fileSystem.writeFileString(`${first}/xrio-update-browser`, "not a program\n", { mode: 0o644 })
+      yield* fileSystem.symlink(browser, `${second}/xrio-update-browser`)
+      // The command runs in this process, whose own PATH the browser's look reads, so it is set here and put back.
+      const args = ["browser", "update", "--release-list", list, "--browser-directory", directory]
+      const ran = yield* withVariable(
+        "PATH",
+        `${first}:${second}:${process.env["PATH"] ?? ""}`,
+        xrio([...args, "--browser", "xrio-update-browser"], { env: { XRIO_BROWSER_PATH: undefined } })
+      )
+      // Refused for the first file, which the Engine would fail to start on too, not run past to the second.
+      assert.strictEqual(ran.code, usageError, ran.stderr)
+      assert.include(ran.stderr, `${first}/xrio-update-browser`)
+      assert.notInclude(ran.stdout, "Installed")
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
   it.effect("installs a newer security build this release runs, whose archive matches the list, beside the one it ran", () =>
     Effect.gen(function*() {
       const fileSystem = yield* FileSystem.FileSystem

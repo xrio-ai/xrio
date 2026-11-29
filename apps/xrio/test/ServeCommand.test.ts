@@ -15,7 +15,7 @@ import { fileProblem, printableLine, sentence } from "../src/Output.ts"
 import * as EngineRecordProcess from "./EngineRecordProcess.ts"
 import { xrio } from "./Xrio.ts"
 
-// A browser that does not exist, which these commands never reach.
+// A browser that does not exist, which these commands reach only in the Engine's start, which it makes fail.
 const noBrowser = ["--browser", "/nonexistent/xrio-browser"]
 
 describe("xrio serve, refusing what it can before anything starts", () => {
@@ -40,6 +40,76 @@ describe("xrio serve, refusing what it can before anything starts", () => {
         }
       }
       assert.isFalse(yield* fileSystem.exists(stateDirectory))
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("refuses a browser named alone that no folder holds with code 2, as xrio fetch does, naming it", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const stateDirectory = `${yield* fileSystem.makeTempDirectoryScoped()}/state`
+      const env = { XRIO_STATE_DIRECTORY: stateDirectory }
+      for (
+        const args of [["serve", "--browser", "xrio-missing-browser"], [
+          "fetch",
+          "https://example.com/",
+          "--browser",
+          "xrio-missing-browser"
+        ]]
+      ) {
+        const ran = yield* xrio(args, { env })
+        assert.strictEqual(ran.code, usageError, `${args[0]}: ${ran.stderr}`)
+        assert.include(ran.stderr, "The browser xrio-missing-browser is in none of PATH's folders", args[0])
+      }
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("refuses a server's key that is the key file's own before anything starts, and takes another", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const stateDirectory = `${yield* fileSystem.makeTempDirectoryScoped()}/state`
+      yield* fileSystem.makeDirectory(stateDirectory, { mode: 0o700 })
+      const key = Redacted.value(yield* KeyFile.ensure(stateDirectory))
+      const lock = join(stateDirectory, EngineRecord.lockFileName)
+      const same = yield* xrio(["serve", ...noBrowser], {
+        env: { XRIO_STATE_DIRECTORY: stateDirectory, XRIO_API_KEY: key }
+      })
+      assert.strictEqual(same.code, usageError, same.stderr)
+      assert.strictEqual(same.stdout, "")
+      assert.include(same.stderr, "XRIO_API_KEY cannot be used: it is the key in the state directory's key file")
+      assert.notInclude(`${same.stdout}${same.stderr}`, key)
+      // Nothing started: the state directory was not held.
+      assert.isFalse(yield* fileSystem.exists(lock))
+      // Another key goes past this check, and the start holds the state directory, which makes its lock file.
+      const other = yield* xrio(["serve", ...noBrowser], {
+        env: { XRIO_STATE_DIRECTORY: stateDirectory, XRIO_API_KEY: Redacted.value(makeEngineKey()) }
+      })
+      assert.notInclude(other.stderr, "it is the key in the state directory's key file")
+      assert.isTrue(yield* fileSystem.exists(lock), other.stderr)
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("reads the key file where Storage resolves the state directory, a .. after a link included", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const folder = yield* fileSystem.makeTempDirectoryScoped()
+      // `link/../state` names `x/state`, as the system resolves it, and `state` beside `link` as its text reads.
+      yield* fileSystem.makeDirectory(join(folder, "x", "y"), { recursive: true })
+      yield* fileSystem.symlink(join(folder, "x", "y"), join(folder, "link"))
+      const resolved = join(folder, "x", "state")
+      yield* fileSystem.makeDirectory(resolved, { mode: 0o700 })
+      const key = Redacted.value(yield* KeyFile.ensure(resolved))
+      const ran = yield* xrio(["serve", ...noBrowser], {
+        env: { XRIO_STATE_DIRECTORY: `${folder}/link/../state`, XRIO_API_KEY: key }
+      })
+      assert.strictEqual(ran.code, usageError, ran.stderr)
+      assert.include(ran.stderr, "XRIO_API_KEY cannot be used: it is the key in the state directory's key file")
+      assert.isFalse(yield* fileSystem.exists(join(resolved, EngineRecord.lockFileName)))
+      // A key file in the folder the text names, which is no state directory of this start, refuses nothing.
+      const textual = join(folder, "state")
+      yield* fileSystem.makeDirectory(textual, { mode: 0o700 })
+      const other = Redacted.value(yield* KeyFile.ensure(textual))
+      const past = yield* xrio(["serve", ...noBrowser], {
+        env: { XRIO_STATE_DIRECTORY: `${folder}/link/../state`, XRIO_API_KEY: other }
+      })
+      assert.notInclude(past.stderr, "it is the key in the state directory's key file")
+      assert.isTrue(yield* fileSystem.exists(join(resolved, EngineRecord.lockFileName)), past.stderr)
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
   it.effect("refuses a host that is no IP address, with a server's key or without one, and creates no state", () =>
