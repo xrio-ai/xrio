@@ -280,7 +280,14 @@ const engineGroup = (describing: Describing, proving: Proving | undefined) =>
               // Read as the proof's request is, and taken only with a digest made with the key for this process as
               // its record names it, its id and the id of this instance (`Proving.instance`), and then a challenge
               // this instance gave and has not taken, which it takes in the same step, with no effect between the
-              // check and the take. A request whose digest does not hold takes nothing. Every refusal is the same.
+              // check and the take. A request whose digest does not hold takes nothing. A stop with no proof set up,
+              // or from off loopback, gets the one `401` above, before its body is read; `requireAccess` gives every
+              // stop from off loopback that same `401` before it reaches this handler, once its `Host` passes and,
+              // with the key off, its `Origin` and `Host` do, so the check above is a second one. Of the stops that
+              // pass it, every one refused once its body decodes gets the same `401`, and a body that does not decode
+              // is refused with `400`, `invalid_request`, before any digest is checked. `requireAccess` answers some
+              // stops before they reach this handler: with `400` for a `Host` the Engine's check refuses, for an
+              // `Origin` or a `Host` naming no loopback address with the key off, or for a target that is not a path.
               const asked = yield* decodeEngineStopRequest(yield* jsonBodyOf(request, maxEngineRequestBytes))
               const now = yield* SteadyClock.now
               const taken = asksStop(proving.key, asked.challenge, process.pid, proving.instance, asked.digest)

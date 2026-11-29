@@ -260,7 +260,7 @@ export type Look =
      * the wait goes on, since a new Engine may be making its own, and what a
      * wait names when it ends on this look, or on a later one before a look
      * reads the key file or finds no Engine or one running
-     * (`keyProblemAfter`).
+     * (`learnedAfter`).
      */
     readonly keyFile?: KeyFile.KeyFileUnavailable
     /**
@@ -424,7 +424,7 @@ const afterKeyFile = Effect.fn("Finder.afterKeyFile")(
  * one running. What `findOrStart` and `xrio status` and `xrio stop` name
  * when their wait ends with a problem kept.
  */
-export const keyProblemAfter = (
+const keyProblemAfter = (
   kept: KeyFile.KeyFileUnavailable | undefined,
   found: Look
 ): KeyFile.KeyFileUnavailable | undefined => {
@@ -518,15 +518,35 @@ const engineEnvironment = (
 })
 
 /**
- * What a wait has learned once a look has given `found`, `told` being what
- * the looks before it learned: `found`, but for a look cut short before the
+ * What a wait has been told once a look has given `found`, `told` being what
+ * the looks before it told: `found`, but for a look cut short before the
  * lock's check (`Unknown`), which learned nothing and so keeps what an
- * earlier look of the same wait learned, as `keyProblemAfter` keeps a key
+ * earlier look of the same wait told, as `keyProblemAfter` keeps a key
  * file's problem through it. A wait whose every look was cut short could
  * not tell.
  */
-export const toldAfter = (told: Look | undefined, found: Look): Look =>
+const toldAfter = (told: Look | undefined, found: Look): Look =>
   found._tag === "Unknown" && told !== undefined ? told : found
+
+/**
+ * What a wait of `findOrStart`, `xrio status` or `xrio stop` has learned
+ * from its looks: what they told (`toldAfter`), none before the first, and
+ * the key file's problem it keeps (`keyProblemAfter`), none unless a look
+ * found one. One value, so that the two are kept from the same looks.
+ */
+export interface Learned {
+  readonly told: Look | undefined
+  readonly keyProblem: KeyFile.KeyFileUnavailable | undefined
+}
+
+/** What a wait has learned before its first look: nothing. */
+export const nothingLearned: Learned = { told: undefined, keyProblem: undefined }
+
+/** What a wait has learned once a look has given `found`, `learned` being what the looks before it learned. */
+export const learnedAfter = (learned: Learned, found: Look): Learned => ({
+  told: toldAfter(learned.told, found),
+  keyProblem: keyProblemAfter(learned.keyProblem, found)
+})
 
 /**
  * The code of the error Node threw as it refused a launch, as
@@ -674,10 +694,8 @@ export const findOrStart = Effect.fn("Finder.findOrStart")(function*(
   const notFound = (reason: string) => new EngineNotFound({ stateDirectory: opened, reason })
   let started: StartedEngine | undefined
   let starts = 0
-  // What the wait has learned, which a look cut short before the lock's check does not replace (`toldAfter`).
-  let told: Look | undefined
-  // The key file's problem, as `keyProblemAfter` keeps it.
-  let keyProblem: KeyFile.KeyFileUnavailable | undefined = undefined
+  // What the wait has learned from its looks (`learnedAfter`).
+  let learned = nothingLearned
   while (true) {
     // How the Engine this client started stands, read once for this pass. One that has failed ends the wait
     // before another look, whether time is left or not: one that ended during a pause is told now, not after
@@ -688,6 +706,7 @@ export const findOrStart = Effect.fn("Finder.findOrStart")(function*(
     if (failed !== undefined) return yield* notFound(failed)
     const left = deadline - (yield* SteadyClock.now)
     if (left <= 0) {
+      const { keyProblem, told } = learned
       return yield* notFound(
         keyProblem !== undefined
           ? `the Engine that holds it was not found running in time, and ${fileProblem(keyProblem)}`
@@ -719,8 +738,7 @@ export const findOrStart = Effect.fn("Finder.findOrStart")(function*(
     const found = yield* looked
     if (found._tag === "Running") return found.engine
     if (found._tag === "NoLoopbackUrl") return yield* notFound(`an Engine holds it ${noLoopbackUrl(found.pid)}`)
-    told = toldAfter(told, found)
-    keyProblem = keyProblemAfter(keyProblem, found)
+    learned = learnedAfter(learned, found)
     // Read again: an Engine that failed during the look is told now, so that its exit is not taken for a free
     // folder, as `free` would take it, and another Engine started after it.
     const state = started?.state()

@@ -108,11 +108,11 @@ export const noTimeNamespaces = "none"
  * `/proc/<pid>/stat` with the boottime offset of the reader's time namespace,
  * so two starts compare only when both were read in one. It is
  * `noTimeNamespaces` where the link is missing (`ENOENT`): on a kernel with no
- * time namespaces, and for a process with no `/proc` of its own, which then
- * reads no process-id namespace either, so that `sameProcess` answers
- * `unknown` before it compares any start. It is undefined where the link
- * cannot be read otherwise, and elsewhere than Linux, so that an unread link
- * never matches.
+ * time namespaces, and for a process that finds no `/proc/self`, as where no
+ * `/proc` is mounted, which then reads no process-id namespace either, so
+ * that `sameProcess` answers `unknown` before it compares any start. It is
+ * undefined where the link cannot be read otherwise, and elsewhere than
+ * Linux, so that an unread link never matches.
  */
 export const currentTimeNamespace = Effect.fn("ProcessState.currentTimeNamespace")(function*() {
   return yield* Effect.sync(() => {

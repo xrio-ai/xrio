@@ -9,7 +9,6 @@ import * as Lines from "./EngineLines.ts"
 import * as EngineProof from "./EngineProof.ts"
 import { engineNotRunning, engineUnavailable, usageError } from "./ExitCode.ts"
 import * as Finder from "./Finder.ts"
-import type { KeyFileUnavailable } from "./KeyFile.ts"
 import { endWith, writeOwnOutput } from "./Output.ts"
 import * as ProcessState from "./ProcessState.ts"
 import { readSettings, settingsFlags, valuesOf } from "./Settings.ts"
@@ -62,37 +61,42 @@ export const lookWithin = Effect.fn("EngineCommands.lookWithin")(function*(given
 })
 
 /**
+ * The look a wait ends on, once it has made one, from what its looks
+ * learned (`Finder.learnedAfter`): what they told, which every look sets,
+ * so that `found`, its last, stands in only for the type; or, with the key
+ * file's problem a look under the held lock found kept, an Engine still
+ * starting with that problem, when the wait ends on a look that is not of
+ * no Engine or of one running.
+ */
+const endingOf = ({ keyProblem, told }: Finder.Learned, found: Finder.Look): Finder.Look =>
+  keyProblem !== undefined ? { _tag: "Starting", keyFile: keyProblem } : told ?? found
+
+/**
  * What `Finder.look` finds on `stateDirectory`, waiting up to `wait` for an
  * Engine that holds it but was not found running yet, as one still
  * starting: each look bounded by the time left, but for the lock's check
  * (`Finder.look`), so that the wait ends when it says. A look that ends on
  * its bound before the lock's check, `Unknown`, comes only when the time
  * is out, so it ends the wait too, with what an earlier look learned, when
- * one did (`Finder.toldAfter`). When the wait ends with a key file's problem
- * kept (`Finder.keyProblemAfter`), it gives an Engine still starting with
- * that problem, in place of the `Starting` the wait learned.
+ * one did. When the wait ends with a key file's problem kept, it gives an
+ * Engine still starting with that problem, in place of the `Starting` the
+ * wait learned (`endingOf`).
  */
 export const settled = Effect.fnUntraced(function*(stateDirectory: string, wait: Duration.Duration) {
   const deadline = (yield* SteadyClock.now) + Duration.toMillis(wait)
-  let keyProblem: KeyFileUnavailable | undefined = undefined
-  let told: Finder.Look | undefined = undefined
-  // The look the wait ends on, with the key file's problem a look under the held lock found, as
-  // `Finder.keyProblemAfter` keeps it, when the wait ends on a look that is not of no Engine or of one running.
-  const ending = (found: Finder.Look): Finder.Look =>
-    keyProblem !== undefined ? { _tag: "Starting", keyFile: keyProblem } : found
+  let learned = Finder.nothingLearned
   while (true) {
     const left = Math.max(deadline - (yield* SteadyClock.now), 1)
     const found = yield* Finder.look(stateDirectory, Duration.millis(left)).pipe(
       Effect.catch((error) => endWith(Lines.fileLine(error), engineUnavailable))
     )
-    keyProblem = Finder.keyProblemAfter(keyProblem, found)
-    told = Finder.toldAfter(told, found)
+    learned = Finder.learnedAfter(learned, found)
     if (found._tag !== "Starting" || (yield* SteadyClock.now) + Duration.toMillis(Finder.lookEvery) >= deadline) {
-      return ending(told)
+      return endingOf(learned, found)
     }
     yield* Finder.pauseBefore(deadline)
     // No look follows a pause that ended past the deadline.
-    if ((yield* SteadyClock.now) >= deadline) return ending(told)
+    if ((yield* SteadyClock.now) >= deadline) return endingOf(learned, found)
   }
 })
 
