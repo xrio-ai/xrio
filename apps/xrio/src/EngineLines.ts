@@ -39,7 +39,7 @@ export const missingFolder = (path: string) => `No Engine runs on ${valueCut(pat
 /** No Engine holds the state directory. */
 export const noEngine = (path: string) => `No Engine runs on ${valueCut(path)}`
 
-/** A wait that ended before its look could tell whether an Engine holds the state directory. */
+/** A wait that ended before any look of it could tell whether an Engine holds the state directory. */
 export const notTold = (path: string, wait: Duration.Duration, { stop = false }: StopOption = {}) =>
   `Whether an Engine holds ${valueCut(path)} could not be told within ${Duration.format(wait)}${
     stop ? ", so none was asked to stop" : ""

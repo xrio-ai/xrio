@@ -69,13 +69,15 @@ export const lookWithin = Effect.fn("EngineCommands.lookWithin")(function*(given
  * starting: each look bounded by the time left, but for the lock's check
  * (`Finder.look`), so that the wait ends when it says. A look that ends on
  * its bound before the lock's check, `Unknown`, comes only when the time
- * is out, so it ends the wait too. When the wait ends with a key file's
- * problem kept (`Finder.keyProblemAfter`), it gives an Engine still starting
- * with that problem, in place of the last look's `Starting` or `Unknown`.
+ * is out, so it ends the wait too, with what an earlier look learned, when
+ * one did (`Finder.toldAfter`). When the wait ends with a key file's problem
+ * kept (`Finder.keyProblemAfter`), it gives an Engine still starting with
+ * that problem, in place of the `Starting` the wait learned.
  */
 export const settled = Effect.fnUntraced(function*(stateDirectory: string, wait: Duration.Duration) {
   const deadline = (yield* SteadyClock.now) + Duration.toMillis(wait)
   let keyProblem: KeyFileUnavailable | undefined = undefined
+  let told: Finder.Look | undefined = undefined
   // The look the wait ends on, with the key file's problem a look under the held lock found, as
   // `Finder.keyProblemAfter` keeps it, when the wait ends on a look that is not of no Engine or of one running.
   const ending = (found: Finder.Look): Finder.Look =>
@@ -86,12 +88,13 @@ export const settled = Effect.fnUntraced(function*(stateDirectory: string, wait:
       Effect.catch((error) => end(Lines.fileLine(error), engineUnavailable))
     )
     keyProblem = Finder.keyProblemAfter(keyProblem, found)
+    told = Finder.toldAfter(told, found)
     if (found._tag !== "Starting" || (yield* SteadyClock.now) + Duration.toMillis(Finder.lookEvery) >= deadline) {
-      return ending(found)
+      return ending(told)
     }
     yield* Finder.pauseBefore(deadline)
     // No look follows a pause that ended past the deadline.
-    if ((yield* SteadyClock.now) >= deadline) return ending(found)
+    if ((yield* SteadyClock.now) >= deadline) return ending(told)
   }
 })
 
@@ -149,8 +152,8 @@ export const signalStop = Effect.fn("EngineCommands.signalStop")(function*(pid: 
  * With none, it says so and exits with `engineNotRunning`. One that holds
  * the state directory but is not found running is waited for up to 10 s, as
  * one still starting, and then ends the command with `engineUnavailable`;
- * so do a wait whose look could not tell whether an Engine holds the state
- * directory, a file of the Engine's it cannot use, and, at once, an Engine
+ * so do a wait in which no look could tell whether an Engine holds the
+ * state directory, a file of the Engine's it cannot use, and, at once, an Engine
  * in server mode on one address off loopback, whose record names no
  * loopback URL, which it sends nothing. It writes nothing in the state
  * directory.
