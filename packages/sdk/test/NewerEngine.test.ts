@@ -328,6 +328,26 @@ const heldFollow = (events: ReadonlyArray<string>, cancel: (signal: AbortSignal 
   return { body, answer }
 }
 
+/**
+ * A follow's answer whose body gives `text` in pieces of 64 KiB, as the
+ * Engine writes an event, each read apart, and then ends.
+ */
+const inSlices = (text: string) => () => {
+  const bytes = new TextEncoder().encode(text)
+  let at = 0
+  return Promise.resolve(
+    new Response(
+      new ReadableStream<Uint8Array>({
+        pull: (controller) => {
+          if (at >= bytes.length) controller.close()
+          else controller.enqueue(bytes.slice(at, at += 65_536))
+        }
+      }),
+      { status: 200, headers: { "content-type": "text/event-stream" } }
+    )
+  )
+}
+
 /** A body's cancel that fails. */
 const failingCancel = () => Promise.reject(new Error("the body could not be cancelled"))
 
@@ -962,9 +982,9 @@ describe("A client of a newer Engine", () => {
       // An event the client cannot read, and a body's cancel held open until it is released, which a cleanup that
       // waited on it would wait on too.
       const malformed = sseEvent({ type: "pageEnded", sequence: 1, position: 0, page: page({ status: 5 }) })
-      // And an event larger than the reader takes, which never ends.
-      const tooLarge = `data: ${"x".repeat(10 * 1024 * 1024)}`
-      const cases = [["abort", malformed], ["return", malformed], ["abort", tooLarge], ["return", tooLarge]] as const
+      // And a stream the reader refuses, as one with a retry line, which the Engine never sends.
+      const refused = "retry: 1000\n\n"
+      const cases = [["abort", malformed], ["return", malformed], ["abort", refused], ["return", refused]] as const
       for (const [later, unread] of cases) {
         const held: { release?: () => void } = {}
         const follow = heldFollow(
@@ -1026,8 +1046,8 @@ describe("A client of a newer Engine", () => {
     Effect.gen(function*() {
       const [, promised] = yield* clients(yield* newerEngine)
       const malformed = sseEvent({ type: "pageEnded", sequence: 1, position: 0, page: page({ status: 5 }) })
-      const tooLarge = `data: ${"x".repeat(10 * 1024 * 1024)}`
-      const cases = [["abort", malformed], ["return", malformed], ["abort", tooLarge], ["return", tooLarge]] as const
+      const refused = "retry: 1000\n\n"
+      const cases = [["abort", malformed], ["return", malformed], ["abort", refused], ["return", refused]] as const
       for (const [later, unread] of cases) {
         // A cancel that only notes it began, and never ends.
         const follow = heldFollow([unread], () => new Promise<void>(() => undefined))
@@ -1615,6 +1635,33 @@ describe("A client of a newer Engine", () => {
       assert.deepStrictEqual(steps, ["queued", between.signal.reason])
       // The counter is in the client's way: the second half's first read began its request.
       assert.isNotEmpty(begun)
+    }).pipe(Effect.scoped))
+
+  it.effect("gives a page's event past the server-sent events decoder's own bound of 10 MiB, given in slices as the Engine writes it, through both clients", () =>
+    Effect.gen(function*() {
+      const [client, promised] = yield* clients(yield* newerEngine)
+      // A page whose Markdown alone passes 10 MiB, which the contract lets a page's result hold, as a large page's may.
+      const markdown = "x".repeat(11 * 2 ** 20)
+      const ended = page({ status: "succeeded", data: { url: "https://example.com/", markdown }, meta: meta() })
+      const stream = sseEvent({ type: "pageEnded", sequence: 1, position: 0, page: ended }) +
+        sseEvent({ type: "batchEnded", sequence: 2, status: "completed" })
+      const [effect, promise] = yield* answeredBy(
+        { answer: inSlices(stream) },
+        Effect.all([
+          Stream.runCollect(client.batch.events("large")),
+          Effect.promise(async () => {
+            const followed: Array<unknown> = []
+            for await (const event of promised.batch.events("large")) followed.push(event.data)
+            return followed
+          })
+        ])
+      )
+      assert.deepStrictEqual(effect.map((event) => event.data.type), ["pageEnded", "batchEnded"])
+      assert.include(JSON.stringify(effect[0]?.data), markdown)
+      assert.deepStrictEqual(promise, [
+        { type: "pageEnded", sequence: 1, position: 0, page: ended },
+        { type: "batchEnded", sequence: 2, status: "completed" }
+      ])
     }).pipe(Effect.scoped))
 
   it.effect("hands on an event of a kind it does not know with its payload, and goes on to the Batch's end", () =>

@@ -1289,7 +1289,10 @@ export const make = Effect.fn("Calls.make")(function*(httpClient: HttpClient.Htt
       }
       return bodyOf(response).pipe(
         Stream.decodeText(),
-        Stream.pipeThroughChannel(Sse.decode()),
+        // A follow reads an event of any length the Engine sends, as `pages` reads a page of any length: a `pageEnded`
+        // carries its page whole. The decoder refuses an event when, at the end of a piece it is given, what it holds of
+        // it passes `maxEventSize`, and no length passes infinity.
+        Stream.pipeThroughChannel(Sse.decode({ maxEventSize: Number.POSITIVE_INFINITY })),
         // Mapped where it fails, as `Stream.catch` would close the failed stream first, before `toldOnFailure`.
         Stream.mapError((cause): CallFailure<BatchError> =>
           HttpClientError.isHttpClientError(cause)
