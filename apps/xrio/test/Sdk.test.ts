@@ -227,7 +227,9 @@ const withCallersSpan = (written: string, attributes: Readonly<Record<string, un
  * client `spans` by name, `url.path`, `url.template` and `url.full`. The
  * SDK's request is named by its runner's own run, the last that names the
  * Engine's URL; the other host's, whose only run naming it is the
- * annotations', is taken for one of the SDK's by that run: limit 5.
+ * annotations', is taken for one of the SDK's by that run, as a program's
+ * own client span within a call is when a run on it names the Engine's
+ * origin.
  */
 const underAnnotations = <A, E>(
   annotations: Readonly<Record<string, string>>,
@@ -3402,6 +3404,38 @@ describe("The SDK's clients", () => {
         [`http://127.0.0.1:1/v1/playbooks/${site}`, [], "Ended"]
       ])
       assert.isFalse(holdsAnywhere(spans, key))
+      // Where the context's annotations, written as the span is made, already make it a span the SDK takes, one with a
+      // run naming the Engine's origin or a method with no URL after it, it is named as the SDK names such a span, and
+      // the generator's name does not stand: a run naming the Engine's URL names it by that run's route, and a method
+      // with no URL after it by that method alone.
+      const annotated = [
+        [
+          { "http.request.method": "GET", "url.full": "http://127.0.0.1:1/v1/health", "url.path": "/v1/health" },
+          "GET /v1/health"
+        ],
+        [{ "http.request.method": "GET" }, "GET"]
+      ] as const
+      for (const [annotations, named] of annotated) {
+        const recorded = recordingTracer()
+        yield* Effect.exit(
+          Effect.flatMap(
+            XrioClient.make({ url: "http://127.0.0.1:1", key }).pipe(
+              Effect.provide(Layer.succeed(HttpClient.HttpClient)(throwing))
+            ),
+            (sdk) => sdk.playbooks.show(site)
+          )
+        ).pipe(
+          Effect.annotateSpans(annotations),
+          Effect.provideService(HttpClient.SpanNameGenerator, (request) => request.url),
+          Effect.withTracer(recorded.tracer)
+        )
+        assert.deepStrictEqual(
+          recorded.spans.filter((span) => span.kind === "client").map((span) => span.name),
+          [named],
+          named
+        )
+        assert.isFalse(holdsAnywhere(recorded.spans, site), named)
+      }
     }).pipe(Effect.scoped, isolated))
 
   it.effect("send the request and export its span when the program's tracer refuses the SDK's own template, as without the SDK", () =>
@@ -3519,6 +3553,49 @@ describe("The SDK's clients", () => {
         assert.isFalse(holdsAnywhere(spans, site), `${refused}: the Site`)
         assert.isFalse(holdsAnywhere(spans, key), `${refused}: the key`)
       }
+    }).pipe(Effect.scoped, isolated))
+
+  it.effect("decide a program's client span once, at the first use of it that is not a write of an attribute, so one decided none of the SDK's keeps what is written on it after, as Effect alone does", () =>
+    Effect.gen(function*() {
+      const engine = "http://127.0.0.1:1"
+      // A program's own client span, made within a call as the SDK's request is prepared, that writes a run naming the
+      // Engine's URL, after reading its own id, which decides it, or before.
+      const cases = [["its id read first", true], ["its id read after", false]] as const
+      const found: Array<readonly [string, unknown, unknown]> = []
+      for (const [label, readFirst] of cases) {
+        const { spans, tracer } = recordingTracer()
+        const writing = (span: Tracer.Span) => {
+          span.attribute("http.request.method", "GET")
+          span.attribute("url.full", `${engine}/v1/health`)
+          span.attribute("url.path", "/v1/health")
+        }
+        const preparing = HttpClient.make((request) => Effect.succeed(answerWith(request, { status: "ok" }))).pipe(
+          HttpClient.mapRequestEffect((request) =>
+            Effect.as(
+              Effect.useSpan("the program's own", { kind: "client" }, (span) =>
+                Effect.sync(() => {
+                  const id = readFirst ? span.spanId : undefined
+                  writing(span)
+                  return id ?? span.spanId
+                })),
+              request
+            )
+          )
+        )
+        yield* Effect.flatMap(
+          XrioClient.make({ url: engine, key }).pipe(Effect.provide(Layer.succeed(HttpClient.HttpClient)(preparing))),
+          (client) => client.health
+        ).pipe(Effect.withTracer(tracer))
+        const own = spans.find((span) => span.kind === "client" && span.name !== "GET /v1/health")
+        const taken = spans.filter((span) => span.kind === "client" && span.name === "GET /v1/health")
+        found.push([label, own?.attributes.get("url.full"), taken.length])
+      }
+      // Read first, it is the program's own, named and recorded as written; written first, it is taken for one of the
+      // SDK's, as a program's client span with a run naming the Engine's origin is, beside the SDK's own request.
+      assert.deepStrictEqual(found, [
+        ["its id read first", `${engine}/v1/health`, 1],
+        ["its id read after", undefined, 2]
+      ])
     }).pipe(Effect.scoped, isolated))
 
   it.effect("send the request and export its span when the program's tracer refuses the route's template as its path, with no path", () =>
@@ -4137,7 +4214,8 @@ describe("The SDK's clients", () => {
 
   it.effect("name a span of the SDK's by each of HTTP's own methods, and HTTP with _OTHER for any other", () =>
     Effect.gen(function*() {
-      // A caller's client span with each method and the Engine's health URL, which limit 5 takes for one of the SDK's.
+      // A caller's client span with each method and the Engine's health URL, which the SDK takes for one of its own, as
+      // it takes a program's client span within a call with a run naming the Engine's origin.
       const methods = ["CONNECT", "DELETE", "GET", "HEAD", "OPTIONS", "PATCH", "POST", "PUT", "QUERY", "TRACE", "BREW"]
       for (const method of methods) {
         const spans = yield* withCallersSpan(method, {
@@ -4951,7 +5029,8 @@ describe("The SDK's clients", () => {
       const clientSpans = spansIn(collector).filter((span) => span.kind === clientSpan)
       assert.deepStrictEqual(clientSpans.map((span) => span.name).toSorted(), ["GET", "GET /v1/health"])
       assertNoneOf(collector, ["CALLERSOWN", "/elsewhere"])
-      // The other half: a redirect that leaves the Engine's URL is not the SDK's, and is left as Effect made it.
+      // The other half: a redirect that leaves the Engine's origin is not the SDK's, and is left as Effect made it.
+      // Every header is recorded, none redacted: Effect's `followRedirects` takes the key off a hop to another origin.
       const away = yield* traceRecorder
       const awayCollector = yield* makeCollector()
       const server = createServer((_request, response) => {
@@ -4969,9 +5048,12 @@ describe("The SDK's clients", () => {
       )
       yield* Effect.scoped(
         Effect.flatMap(XrioClient.make({ url, key }).pipe(Effect.provide(following)), (client) => client.health).pipe(
+          Effect.provideService(HttpClient.TracerHeaderFilter, () => true),
+          Effect.provideService(Headers.CurrentRedactedNames, []),
           Effect.provide(telemetryTo(awayCollector))
         )
       )
+      assertNoneOf(awayCollector, [key])
       const hops = spansIn(awayCollector).filter((span) => span.kind === clientSpan)
       assert.strictEqual(hops[0]?.name, "GET /v1/health")
       // Named and recorded as Effect's client and the caller's tracer would, its own path in it.
@@ -4983,6 +5065,54 @@ describe("The SDK's clients", () => {
         ],
         ["GET", "/moved/here", true]
       )
+    }).pipe(Effect.scoped, isolated))
+
+  it.live("take, within a call, a span of a request to the Engine's origin for its own whatever its path, so a redirect the transport follows within that origin records no key", () =>
+    Effect.gen(function*() {
+      const collector = yield* makeCollector()
+      // An Engine reached at a path below its origin, and a server in front of it that sends the request on to another
+      // path of the same origin, which the transport follows. That request carries the key, since it goes to the same
+      // server, and every header is recorded, none redacted.
+      const carried: Array<string | undefined> = []
+      const server = createServer((request, response) => {
+        if (request.url?.startsWith("/elsewhere/") === true) carried.push(request.headers.authorization)
+        if (request.url?.startsWith("/engine/") === true) {
+          response.writeHead(307, { location: "/elsewhere/v1/health?moved=ELSEWHERESECRET" }).end()
+          return
+        }
+        response.writeHead(200, { "content-type": "application/json" })
+        response.end(JSON.stringify({ data: { status: "ok" }, meta: { requestId: "the stand-in's" } }))
+      })
+      const origin = `http://127.0.0.1:${yield* listen(server, new Set())}`
+      const following = Layer.effect(HttpClient.HttpClient)(
+        Effect.gen(function*() {
+          const client = yield* HttpClient.HttpClient
+          return client.pipe(HttpClient.followRedirects())
+        })
+      ).pipe(
+        Layer.provide(FetchHttpClient.layer),
+        Layer.provide(Layer.succeed(FetchHttpClient.RequestInit)({ redirect: "manual" }))
+      )
+      yield* Effect.scoped(
+        Effect.flatMap(
+          XrioClient.make({ url: `${origin}/engine`, key }).pipe(Effect.provide(following)),
+          (client) => client.health
+        ).pipe(
+          Effect.provideService(HttpClient.TracerHeaderFilter, () => true),
+          Effect.provideService(Headers.CurrentRedactedNames, []),
+          Effect.provide(telemetryTo(collector))
+        )
+      )
+      const hops = spansIn(collector).filter((span) => span.kind === clientSpan)
+      // The first is named by its route; the second, on the Engine's origin but under none of its routes, by its
+      // method alone, with no path.
+      assert.sameDeepMembers(
+        hops.map((span) => [span.name, attributeOf(span, "url.path"), attributeOf(span, "url.full")]),
+        [["GET /v1/health", "/v1/health", undefined], ["GET", undefined, undefined]]
+      )
+      assertNoneOf(collector, [key, "elsewhere", "ELSEWHERESECRET"])
+      // What makes this the case: the hop within the origin carried the key.
+      assert.deepStrictEqual(carried, [`Bearer ${key}`])
     }).pipe(Effect.scoped, isolated))
 
   it.live("name a redirect's next request by its route, with nothing of where it went, its Location included", () =>

@@ -173,54 +173,57 @@ const engineError = <E extends XrioError>(failure: Calls.CallFailure<E>): Failur
  * status, timing, switches of tracing and trace context as the `HttpClient`
  * gives them: each attempt its own, and each redirect the `HttpClient`
  * follows, as with `followRedirects`, though not one the runtime's `fetch`
- * follows itself. A request to the Engine's own URL, decided by the URL the
- * `HttpClient` writes on its span, is named for its method and its route,
- * one of those the client sends, such as `GET /v1/jobs/{id}`, a `HEAD` for
- * the `GET` route the Engine serves it by, with the route's template as
- * `url.path`, and for its method alone, with no `url.path`, where no route
- * is its, a method that is not one of HTTP's own being named `HTTP` and
- * recorded as `_OTHER`; and has neither `url.full`, `url.query` nor any
- * header, the key's and a redirect's `Location` among them, and keeps the
- * answer's status only where it is an HTTP status, a whole number from 100
- * to 599, and `error.type` only where it is that status as text. Neither
- * span holds a path parameter's value or the key from what the client or
- * the `HttpClient` writes on it. A failed call's span names only its
- * error's kind, and records no request id: the refusal the call fails with
- * holds the id the Engine gave, which, for a refusal an operation of the
- * Engine gave, that operation's span records, in the same trace where the
- * request carried its trace context, as it does unless the program turns
- * that off. A failed request's span keeps its errors' kinds, their count
- * and their names where a name is on the client's list of names, the
- * runtime's own errors', the platform's for an abort and a timeout, those
- * of Node's `fetch` for its timeouts, the `HttpClient`'s for its failures,
- * and the client's own, any other given as `Error`, each saying only why,
- * such as `The Engine answered 404`, and each error of its cause chain that
- * its own message is left out. It keeps neither their stack frames nor
- * their stack annotations, since either can quote the request, nor an
- * error's other fields, which can hold it. The error the call fails with is
- * unchanged, with its own stack. Every other span, of the program's or of a
- * request to another host, is the program's tracer's own.
+ * follows itself. A request to the Engine's origin, whatever its path,
+ * decided by the URL the `HttpClient` writes on its span, is named for its
+ * method and its route, one of those the client sends, such as `GET
+ * /v1/jobs/{id}`, a `HEAD` for the `GET` route the Engine serves it by,
+ * with the route's template as `url.path`, and for its method alone, with
+ * no `url.path`, where no route is its, a method that is not one of HTTP's
+ * own being named `HTTP` and recorded as `_OTHER`; and has neither
+ * `url.full`, `url.query` nor any header, the key's and a redirect's
+ * `Location` among them, and keeps the answer's status only where it is an
+ * HTTP status, a whole number from 100 to 599, and `error.type` only where
+ * it is that status as text. Neither span holds a path parameter's value or
+ * the key from what the client or the `HttpClient` writes on it. A failed
+ * call's span names only its error's kind, and records no request id: the
+ * refusal the call fails with holds the id the Engine gave, which, for a
+ * refusal an operation of the Engine gave, that operation's span records,
+ * in the same trace where the request carried its trace context, as it does
+ * unless the program turns that off. A failed request's span keeps its
+ * errors' kinds, their count and their names where a name is on the
+ * client's list of names, the runtime's own errors', the platform's for an
+ * abort and a timeout, those of Node's `fetch` for its timeouts, the
+ * `HttpClient`'s for its failures, and the client's own, any other given as
+ * `Error`, each saying only why, such as `The Engine answered 404`, and
+ * each error of its cause chain that its own message is left out. It keeps
+ * neither their stack frames nor their stack annotations, since either can
+ * quote the request, nor an error's other fields, which can hold it. The
+ * error the call fails with is unchanged, with its own stack. Every other
+ * span, of the program's or of a request to another origin, is the
+ * program's tracer's own.
  *
  * Its limits: an `HttpClient` that sets a tracer of its own inside it
  * records its requests itself, and the client never sees them. A tracer
  * given only to the `HttpClient`'s own layer is not the one used during a
  * call: give the program's tracer in the context the call runs in, as by
  * providing it to the program, not to the `HttpClient` alone. Within a
- * call, a span of a request to the Engine's own URL is the client's,
- * whoever sends it, and a redirect that leaves the Engine's URL is not: a
- * followed redirect's span is the `HttpClient`'s own, whether a redirect is
- * followed being the `HttpClient`'s, and a later change takes, within a
- * call, a span of a request to the Engine's origin for one of the client's,
- * whatever its path. A cleanup the follow's code adds to the caller's
- * scope, as a pull or a finalizer of the follow's own scope adds one to the
- * scope of the context it runs in, runs where the `HttpClient` alone runs
- * it: in the caller's scope's close, or, added once that scope is closed,
- * at once in the context that adds it. One that keeps no context of its
- * own, added while that scope is open, runs in the context that closes that
- * scope, and a request it sends is traced as one of the client's only where
- * that close is within a call, as within a pull or the follow's own close;
- * and where one is added once that scope is closed, by a pull or the
- * follow's close, a request it sends is traced as one of the client's,
+ * call, a span of a request to the Engine's origin is the client's,
+ * whatever its path and whoever sends it, and a redirect that leaves the
+ * Engine's origin is not: a followed redirect's span is the `HttpClient`'s
+ * own, whether a redirect is followed being the `HttpClient`'s; on a hop to
+ * another origin `followRedirects` takes `Authorization` off, as Node's
+ * `fetch` does on one it follows itself, and an `HttpClient` of the
+ * program's own that sends it there is that program's. A cleanup the
+ * follow's code adds to the caller's scope, as a pull or a finalizer of the
+ * follow's own scope adds one to the scope of the context it runs in, runs
+ * where the `HttpClient` alone runs it: in the caller's scope's close, or,
+ * added once that scope is closed, at once in the context that adds it. One
+ * that keeps no context of its own, added while that scope is open, runs in
+ * the context that closes that scope, and a request it sends to the
+ * Engine's origin is traced as one of the client's only where that close is
+ * within a call, as within a pull or the follow's own close; and where one
+ * is added once that scope is closed, by a pull or the follow's close, a
+ * request it sends to the Engine's origin is traced as one of the client's,
  * which differs from the `HttpClient` alone. What code that kept that
  * scope, or a scope or fiber it made from it, does through it from a
  * context outside the call runs in that code's own context: a request
@@ -228,50 +231,59 @@ const engineError = <E extends XrioError>(failure: Calls.CallFailure<E>): Failur
  * program's tracer's own, the Site and the key among what it may hold. One
  * that keeps the context it was added in, as one `Effect.addFinalizer` or
  * `Effect.acquireRelease` adds, runs in that context: where a pull, or the
- * follow's close, added it, a request it sends is traced as one of the
- * client's, named by its route, which differs from the `HttpClient` alone,
- * where it is exported with its URL. An `HttpClient` that writes a
- * request's URL onto a span itself, under a name of its own, records what
- * it writes; and so does a program that annotates spans with a request's
- * values itself, through the context, on the client's call spans as on its
- * own. A client span a program makes within a call that holds a run of a
- * method, whatever it is, the Engine's URL as `url.full`, in any spelling
- * of it, and a `url.path`, in the order Effect's client writes a request's,
+ * follow's close, added it, a request it sends to the Engine's origin is
+ * traced as one of the client's, named by its route, or by its method alone
+ * where no route is its, which differs from the `HttpClient` alone, where
+ * it is exported with its URL. An `HttpClient` that writes a request's URL
+ * onto a span itself, under a name of its own, records what it writes; and
+ * so does a program that annotates spans with a request's values itself,
+ * through the context, on the client's call spans as on its own. A client
+ * span a program makes within a call that holds a run of a method, whatever
+ * it is, a URL on the Engine's origin as `url.full`, in any spelling of it,
+ * and a `url.path`, in the order Effect's client writes a request's,
  * whether the program writes them itself or through the context's
  * annotations, is taken for one of the client's requests whatever else it
- * holds: it is named by the last such run's route, or `HTTP`, with `_OTHER`
- * as its method, for a method that is not one of HTTP's own, and loses its
- * URL; and so is one whose last method has no `url.full` after it, named by
- * that method alone, or `HTTP`. That takes in a request to another host
- * made within a call under annotations that name the Engine's URL, and one
- * whose redaction throws before its URL is written. A request whose own
- * accessors throw as the `HttpClient` reads them before it writes anything
- * on the span, with a name generator of the program's that names a span by
- * the request's values, has its span named as that generator names it: the
- * `HttpClient` has then written nothing on the span, no method, no URL and
- * no header. And within a call the client stands between the `HttpClient`
- * and the tracer: code that reads the tracer's own state during a call, a
- * span's identity as an object, the moment the tracer is asked for a span,
- * or the order of calls on it, may see the client's stand-in and its
- * timing, and a tracer that looks spans or links up by their identity as
- * objects may not find the stand-in or the link it was given, while what
- * the tracer exports from a span's ids and fields is as above. A tracer
- * that throws as it is asked for a span, or as an attribute is written:
- * since the client keeps a span's writes until it decides it, and its
- * `error.type` until it ends, the throw can come later than under the
- * `HttpClient` alone, so that the span can be ended or left unended, and
- * the call can end, otherwise than under the `HttpClient` alone; whatever
- * it does, no span of the client's requests holds a query, the key, a path
- * parameter's value, or a name that holds one, beyond what the limits above
- * allow. A follow runs in a scope of its own, closed as the follow ends;
- * each pull, and that close, runs with the scope of the context it runs in,
- * as under the `HttpClient` alone, so that what either adds to that scope
- * is the caller's, run where the `HttpClient` alone runs it, as above.
- * Whether a failure of a finalizer after the follow's consumer stops is
- * recorded on the follow's own span can differ from the `HttpClient` alone.
- * No span of the client's requests holds a query, the key, a path
- * parameter's value, or a name that holds one, and the caller gets every
- * failure it would get without it.
+ * holds: it is named by the last such run's method and route, by its method
+ * alone where no route is its, or `HTTP`, with `_OTHER` as its method, for
+ * a method that is not one of HTTP's own, and loses its URL; and so is one
+ * whose last method has no `url.full` after it, whatever runs come before
+ * it, named by that method alone, or `HTTP`, which is decided first where a
+ * span is both. That takes in a request to another origin made within a
+ * call under annotations that name the Engine's origin, and one whose
+ * redaction throws before its URL is written. Both are decided once, at the
+ * span's first read that is not of an attribute, or at its end, from what
+ * was written before then, so a span decided then to be neither keeps what
+ * is written on it after, as written. A request whose own accessors throw
+ * as the `HttpClient` reads them before it writes anything on the span,
+ * with a name generator of the program's that names a span by the request's
+ * values, has its span named as that generator names it, where what was
+ * written before, the context's annotations among it, makes it neither of
+ * the two kinds of span above that are taken, and as above where they do:
+ * the `HttpClient` has then written nothing on the span, no method, no URL
+ * and no header. And within a call the client stands between the
+ * `HttpClient` and the tracer: code that reads the tracer's own state
+ * during a call, a span's identity as an object, the moment the tracer is
+ * asked for a span, or the order of calls on it, may see the client's
+ * stand-in and its timing, and a tracer that looks spans or links up by
+ * their identity as objects may not find the stand-in or the link it was
+ * given, while what the tracer exports from a span's ids and fields is as
+ * above. A tracer that throws as it is asked for a span, or as an attribute
+ * is written: since the client keeps a span's writes until it decides it,
+ * and its `error.type` until it ends, the throw can come later than under
+ * the `HttpClient` alone, so that the span can be ended or left unended,
+ * and the call can end, otherwise than under the `HttpClient` alone;
+ * whatever it does, no span of the client's requests holds a query, the
+ * key, a path parameter's value, or a name that holds one, beyond what the
+ * limits above allow. A follow runs in a scope of its own, closed as the
+ * follow ends; each pull, and that close, runs with the scope of the
+ * context it runs in, as under the `HttpClient` alone, so that what either
+ * adds to that scope is the caller's, run where the `HttpClient` alone runs
+ * it, as above. Whether a failure of a finalizer after the follow's
+ * consumer stops is recorded on the follow's own span can differ from the
+ * `HttpClient` alone. No span of the client's requests holds a query, the
+ * key, a path parameter's value, or a name that holds one, from what the
+ * client or the `HttpClient` writes, and the caller gets every failure it
+ * would get without it.
  */
 export const make = Effect.fn("XrioClient.make")(function*(options: Options) {
   const calls = yield* Calls.make(yield* HttpClient.HttpClient, options)

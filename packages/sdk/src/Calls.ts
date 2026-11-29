@@ -980,32 +980,33 @@ const ownLink = (link: Tracer.SpanLink): Tracer.SpanLink => ({
  * of an attribute, or at its end, the attributes before then kept for it,
  * as one of the SDK's where any run on it of what Effect's HTTP client's
  * runner writes first on a request's span, its method, its URL and its
- * path, in that order, names the Engine's own URL, `engine`, wherever the
+ * path, in that order, names the Engine's origin, `engine`'s, wherever the
  * run is (`runsAt`), or where its last method has no URL after it
  * (`cutShortAt`), and as any other otherwise. One cut short is named by its
- * last method, told first, whatever runs come before it; any other of the
- * SDK's is named by the last run that names the Engine's URL: for a
- * request's span the runner's own, written after the context's annotations,
- * a transport's among them, so it keeps its own route where the annotations
- * name another. A span whose only such run is among the context's
- * annotations, or one a transport writes, is decided by that run. The rule,
- * whole: a client span within a call is the SDK's if any `url.full` on it,
- * in a run, is a string that names the Engine's URL, or if its last
- * `http.request.method` has no `url.full` after it (`cutShortAt`), whatever
- * the method is; a method that is not one of HTTP's own, a string or not,
- * is never converted, read or exported (`methodName`), and a `url.full`
- * that is not a string names no URL, its value never converted
- * (`requestWrittenAt`). Nothing else a span holds decides. Of the URL, its
- * origin and its path under the Engine's decide. A span of a request to the
- * Engine's own URL is made as the SDK records one: named by its method and
- * its route's template, its route being the one of the routes the SDK's
- * calls send whose method and path are its, or, for a `HEAD`, the `GET`
- * route of its path, as the Engine serves it, with that template as
- * `url.path` and `url.template`; and, where no route is its, by its method
- * alone, with no `url.path`; keeping no `url.template` but the route's;
- * with neither `url.full` nor `url.query`, nor any header; keeping an
- * answer's status only where it is an HTTP status, a whole number from 100
- * to 599, and `error.type` only where it is that status as text; with
+ * last method, decided first, whatever runs come before it; any other of
+ * the SDK's is named by the last run that names a URL on the Engine's
+ * origin: for a request's span the runner's own, written after the
+ * context's annotations, a transport's among them, so it keeps its own
+ * route where the annotations name another. A span whose only such run is
+ * among the context's annotations, or one a transport writes, is decided by
+ * that run. The rule, whole: a client span within a call is the SDK's if
+ * any `url.full` on it, in a run, is a string that names a URL on the
+ * Engine's origin, or if its last `http.request.method` has no `url.full`
+ * after it (`cutShortAt`), whatever the method is; a method that is not one
+ * of HTTP's own, a string or not, is never converted, read or exported
+ * (`methodName`), and a `url.full` that is not a string names no URL, its
+ * value never converted (`requestWrittenAt`). Nothing else a span holds
+ * decides. Of the URL, its origin alone decides, whatever its path, and its
+ * path, where it is at or under the client URL's own, names its route. A
+ * span of a request to the Engine's origin is made as the SDK records one:
+ * named by its method and its route's template, its route being the one of
+ * the routes the SDK's calls send whose method and path are its, or, for a
+ * `HEAD`, the `GET` route of its path, as the Engine serves it, with that
+ * template as `url.path` and `url.template`; and, where no route is its, by
+ * its method alone, with no `url.path`; keeping no `url.template` but the
+ * route's; with neither `url.full` nor `url.query`, nor any header; keeping
+ * an answer's status only where it is an HTTP status, a whole number from
+ * 100 to 599, and `error.type` only where it is that status as text; with
  * `_OTHER` as the method of one whose method is not one of HTTP's own; and
  * ended with a success that holds no value, or a failure that quotes
  * nothing of the request (`quietExit`). Everything else is Effect's own.
@@ -1077,22 +1078,24 @@ const urlDecidedSpan = (
   // How a span of the SDK's is made: its route, if one is its, its name, and whether its method is one of HTTP's own,
   // without which no method of any write is kept on it.
   type Decided = { readonly route: Route | undefined; readonly name: string; readonly methodIsKnown: boolean }
-  // The route and name of the request to the Engine's own URL whose run begins at `start`, none for a run of any
-  // other.
+  // The route and name of the request to the Engine's origin whose run begins at `start`, whatever its path, none for
+  // a run of any other. Its path names its route only where it is at or under the client URL's own; elsewhere on
+  // that origin, as a redirect the transport followed can lead, no route is its.
   const engineRequestAt = (start: number): Decided | undefined => {
     const request = requestWrittenAt(written, start)
     if (request === undefined) return undefined
     const { method, url } = request
-    if (url.origin !== engine.origin || !(url.pathname === engine.pathname || url.pathname.startsWith(enginePath))) {
-      return undefined
-    }
-    const path = `/${url.pathname.slice(enginePath.length)}`
+    if (url.origin !== engine.origin) return undefined
+    const underEngine = url.pathname === engine.pathname || url.pathname.startsWith(enginePath)
+    const path = underEngine ? `/${url.pathname.slice(enginePath.length)}` : undefined
     // A HEAD is served by its path's GET route, as the Engine's router serves it, and by no other. A method that is
     // not a string is equal to no route's, `===` converting nothing, and one that is a string but not HTTP's own names
     // the span `HTTP`.
-    const found = routes.find((each) =>
-      (each.method === method || (method === "HEAD" && each.method === "GET")) && isRouteOf(each, path)
-    )
+    const found = path === undefined ?
+      undefined :
+      routes.find((each) =>
+        (each.method === method || (method === "HEAD" && each.method === "GET")) && isRouteOf(each, path)
+      )
     const named = methodName(method)
     return {
       route: found,
@@ -1101,10 +1104,10 @@ const urlDecidedSpan = (
     }
   }
   // How the span is made, decided once, at its first read that is not of an attribute, or at its end, from what was
-  // written before then: as one cut short, named by its last method, where that method has no URL after it, told
-  // first, since a run before that method, as the context's annotations write one, is not the request the runner
-  // began; or else as one of the SDK's where any run on it names the Engine's URL, named by the last that does; or
-  // else none, for a span the tracer makes as it would without the SDK.
+  // written before then: as one cut short, named by its last method, where that method has no URL after it,
+  // decided first, since a run before that method, as the context's annotations write one, is not the request the
+  // runner began; or else as one of the SDK's where any run on it names a URL on the Engine's origin, named by the last
+  // that does; or else none, for a span the tracer makes as it would without the SDK.
   const decide = (): Decided | undefined => {
     const cut = cutShortAt(written)
     if (cut !== undefined) return { route: undefined, name: cut.name, methodIsKnown: cut.methodIsKnown }
@@ -1199,86 +1202,97 @@ const urlDecidedSpan = (
  * body's read among it, run so that Effect's own HTTP client makes each
  * request's span, each request it sends its own, retries and redirects
  * included, as it would anyway; and so that the span of a request to the
- * Engine's own URL, `engine`, decided by the URL Effect writes on it, is
- * named by its method and its route's template, as the contract's document
- * writes the route, such as `GET /v1/jobs/{id}`, a `HEAD` by the `GET`
- * route the Engine serves it by, or by its method alone where no route is
- * its, and recorded with no path parameter's value (`urlDecidedSpan`).
- * Every other span the call's tracer is given, of the caller's program, or
- * of a request to another host, as one a transport makes as it prepares the
- * SDK's, is the tracer's own. The caller's own switches of tracing are
- * Effect's client's to read, as for any request.
+ * Engine's origin, `engine`'s, whatever its path, decided by the URL Effect
+ * writes on it, is named by its method and its route's template, as the
+ * contract's document writes the route, such as `GET /v1/jobs/{id}`, a
+ * `HEAD` by the `GET` route the Engine serves it by, or by its method alone
+ * where no route is its, and recorded with no path parameter's value
+ * (`urlDecidedSpan`). Every other span the call's tracer is given, of the
+ * caller's program, or of a request to another origin, as one a transport
+ * makes as it prepares the SDK's, is the tracer's own. The caller's own
+ * switches of tracing are Effect's client's to read, as for any request.
  *
  * Its limits: a transport that sets a tracer of its own inside its client
  * records its requests itself, and the SDK never sees them. A tracer given
  * only to the transport's layer is not the one used during a call, which is
  * the tracer of the context the call runs in. Within a call, a span of a
- * request to the Engine's own URL is the SDK's, whoever sends it, and a
- * redirect that leaves the Engine's URL is not: a followed redirect's span
- * is Effect's own, whether a redirect is followed being the transport's,
- * and a later change takes, within a call, a span of a request to the
- * Engine's origin for one of the SDK's, whatever its path. A cleanup the
- * follow's code adds to the caller's scope, as a pull or a finalizer of the
- * follow's own scope adds one to the scope of the context it runs in, runs
- * where Effect alone runs it: in the caller's scope's close, or, added once
- * that scope is closed, at once in the context that adds it. One that keeps
- * no context of its own, added while that scope is open, runs in the
- * context that closes that scope, under the SDK's wrapper only where that
- * close is within a call, as within a pull or the follow's own close; and
- * one added once that scope is closed runs under the wrapper of the pull,
- * or of the follow's close, that adds it, so that a request one a pull, or
- * the follow's close, adds then sends is taken as one of the SDK's, which
- * differs from Effect alone. What code that kept that scope, or a scope or
- * fiber it made from it, does through it from a context outside the call
- * runs in that code's own context: a request either sends outside a call is
- * the program's own, and its span is the program's tracer's own, the Site
- * and the key among what it may hold. One that keeps the context it was
- * added in, as one `Effect.addFinalizer` or `Effect.acquireRelease` adds,
- * runs in that context, with the wrapper of the pull, or of the follow's
- * close, that added it: a request it sends is taken as one of the SDK's,
- * named by its route, which differs from Effect alone, where it is exported
- * with its URL. A transport that writes a request's URL onto a span itself,
- * under a name of its own, records what it writes; and so does a program
- * that annotates spans with a request's values itself, through the context,
- * on the SDK's call spans as on its own. A client span a program makes
- * within a call that holds a run of a method, whatever it is, the Engine's
- * URL as `url.full`, in any spelling of it, and a `url.path`, in the order
- * Effect's client writes a request's, whether the program writes them
- * itself or through the context's annotations, is taken for one of the
- * SDK's requests whatever else it holds: it is named by the last such run's
- * route, or `HTTP`, with `_OTHER` as its method, for a method that is not
- * one of HTTP's own, and loses its URL; and so is one whose last method has
- * no `url.full` after it, named by that method alone, or `HTTP`. That takes
- * in a request to another host made within a call under annotations that
- * name the Engine's URL, and one whose redaction throws before its URL is
- * written: the SDK decides by nothing that a span of its own could fail to
- * hold, since one it missed would be exported with its request's values. A
- * request whose own accessors throw as Effect's client reads them before it
- * writes anything on the span, with a name generator of the program's that
- * names a span by the request's values, has its span named as that
- * generator names it: Effect's client has then written nothing on the span,
- * no method, no URL and no header. And within a call the SDK stands between
- * the HTTP client and the tracer (`urlDecidedSpan`): code that reads the
- * tracer's own state during a call, a span's identity as an object, the
- * moment the tracer is asked for a span, or the order of calls on it, may
- * see the stand-in and its timing, and a tracer that looks spans or links
- * up by their identity as objects may not find the stand-in or the link it
- * was given, while what the tracer exports from a span's ids and fields is
- * as above. A tracer that throws as it is asked for a span, or as an
- * attribute is written: since the SDK keeps a span's writes until it
- * decides it, and its `error.type` until it ends, the throw can come later
- * than under Effect alone, so that the span can be ended or left unended,
- * and the call can end, otherwise than under Effect alone; whatever it
- * does, no span of the SDK's requests holds a query, the key, a path
- * parameter's value, or a name that holds one, beyond what the limits above
- * allow. A follow runs in a scope of its own, closed under the wrapper as
- * the follow ends; each pull, and that close, runs with the scope of the
- * context it runs in, as under Effect alone, so that what either adds to
- * that scope is the caller's, run where Effect alone runs it, as above.
- * Whether a failure of a finalizer after the follow's consumer stops is
- * recorded on the follow's own span can differ from Effect alone. No span
- * of the SDK's requests holds a query, the key, a path parameter's value,
- * or a name that holds one, and the caller gets every failure it would get
+ * request to the Engine's origin is the SDK's, whatever its path and
+ * whoever sends it, and a redirect that leaves the Engine's origin is not:
+ * a followed redirect's span is Effect's own, whether a redirect is
+ * followed being the transport's; on a hop to another origin Effect's
+ * `followRedirects` takes `Authorization` off, as Node's `fetch` does on
+ * one it follows itself, and a transport of the program's own that sends it
+ * there is that program's. A cleanup the follow's code adds to the caller's
+ * scope, as a pull or a finalizer of the follow's own scope adds one to the
+ * scope of the context it runs in, runs where Effect alone runs it: in the
+ * caller's scope's close, or, added once that scope is closed, at once in
+ * the context that adds it. One that keeps no context of its own, added
+ * while that scope is open, runs in the context that closes that scope,
+ * under the SDK's wrapper only where that close is within a call, as within
+ * a pull or the follow's own close; and one added once that scope is closed
+ * runs under the wrapper of the pull, or of the follow's close, that adds
+ * it, so that a request one a pull, or the follow's close, adds then sends
+ * to the Engine's origin is taken as one of the SDK's, which differs from
+ * Effect alone. What code that kept that scope, or a scope or fiber it made
+ * from it, does through it from a context outside the call runs in that
+ * code's own context: a request either sends outside a call is the
+ * program's own, and its span is the program's tracer's own, the Site and
+ * the key among what it may hold. One that keeps the context it was added
+ * in, as one `Effect.addFinalizer` or `Effect.acquireRelease` adds, runs in
+ * that context, with the wrapper of the pull, or of the follow's close,
+ * that added it: a request it sends to the Engine's origin is taken as one
+ * of the SDK's, named by its route, or by its method alone where no route
+ * is its, which differs from Effect alone, where it is exported with its
+ * URL. A transport that writes a request's URL onto a span itself, under a
+ * name of its own, records what it writes; and so does a program that
+ * annotates spans with a request's values itself, through the context, on
+ * the SDK's call spans as on its own. A client span a program makes within
+ * a call that holds a run of a method, whatever it is, a URL on the
+ * Engine's origin as `url.full`, in any spelling of it, and a `url.path`,
+ * in the order Effect's client writes a request's, whether the program
+ * writes them itself or through the context's annotations, is taken for one
+ * of the SDK's requests whatever else it holds: it is named by the last
+ * such run's method and route, by its method alone where no route is its,
+ * or `HTTP`, with `_OTHER` as its method, for a method that is not one of
+ * HTTP's own, and loses its URL; and so is one whose last method has no
+ * `url.full` after it, whatever runs come before it, named by that method
+ * alone, or `HTTP`, which is decided first where a span is both. That takes
+ * in a request to another origin made within a call under annotations that
+ * name the Engine's origin, and one whose redaction throws before its URL
+ * is written: the SDK decides by nothing that a span of its own could fail
+ * to hold, since one it missed would be exported with its request's values.
+ * Both are decided once, at the span's first read that is not of an
+ * attribute, or at its end, from what was written before then, so a span
+ * decided then to be neither keeps what is written on it after, as written.
+ * A request whose own accessors throw as Effect's client reads them before
+ * it writes anything on the span, with a name generator of the program's
+ * that names a span by the request's values, has its span named as that
+ * generator names it, where what was written before, the context's
+ * annotations among it, makes it neither of the two kinds of span above
+ * that are taken, and as above where they do: Effect's client has then
+ * written nothing on the span, no method, no URL and no header. And within
+ * a call the SDK stands between the HTTP client and the tracer
+ * (`urlDecidedSpan`): code that reads the tracer's own state during a call,
+ * a span's identity as an object, the moment the tracer is asked for a
+ * span, or the order of calls on it, may see the stand-in and its timing,
+ * and a tracer that looks spans or links up by their identity as objects
+ * may not find the stand-in or the link it was given, while what the tracer
+ * exports from a span's ids and fields is as above. A tracer that throws as
+ * it is asked for a span, or as an attribute is written: since the SDK
+ * keeps a span's writes until it decides it, and its `error.type` until it
+ * ends, the throw can come later than under Effect alone, so that the span
+ * can be ended or left unended, and the call can end, otherwise than under
+ * Effect alone; whatever it does, no span of the SDK's requests holds a
+ * query, the key, a path parameter's value, or a name that holds one,
+ * beyond what the limits above allow. A follow runs in a scope of its own,
+ * closed under the wrapper as the follow ends; each pull, and that close,
+ * runs with the scope of the context it runs in, as under Effect alone, so
+ * that what either adds to that scope is the caller's, run where Effect
+ * alone runs it, as above. Whether a failure of a finalizer after the
+ * follow's consumer stops is recorded on the follow's own span can differ
+ * from Effect alone. No span of the SDK's requests holds a query, the key,
+ * a path parameter's value, or a name that holds one, from what the SDK or
+ * Effect's client writes, and the caller gets every failure it would get
  * without it.
  */
 const inRouteSpan = (engine: URL) => <A, E, R>(send: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> =>
@@ -1288,7 +1302,7 @@ const inRouteSpan = (engine: URL) => <A, E, R>(send: Effect.Effect<A, E, R>): Ef
  * `stream`, a call's stream of what the Engine answers, with each of its
  * pulls, and the close of a scope of its own, run as `inRouteSpan` runs a
  * call, under a wrapper of the tracer of the context each runs in, so that
- * a request to the Engine's own URL made as its body is read, or as a
+ * a request to the Engine's origin made as its body is read, or as a
  * finalizer of its own scope runs, a transport's among them, is one of the
  * SDK's too. Each runs with the scope of the context it runs in, as under
  * Effect alone: what a pull, or a finalizer of the follow's own scope, adds
