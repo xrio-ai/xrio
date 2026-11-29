@@ -113,9 +113,18 @@ export const serve = (where: Where, args: ReadonlyArray<string> = [], options: S
       ),
       Effect.forkScoped
     )
+    // Its standard error read to its end first, which can come after its exit, so that its last line is in what the
+    // test is told; 5 s at most, should a child of the Engine's hold the pipe open.
     const ended = Effect.flatMap(
       handle.exitCode,
-      (code) => Effect.die(`xrio serve exited with ${code} before it listened: ${written.stderr}`)
+      (code) =>
+        Fiber.join(stderr).pipe(
+          Effect.timeout(Duration.seconds(5)),
+          Effect.ignore,
+          Effect.andThen(
+            Effect.suspend(() => Effect.die(`xrio serve exited with ${code} before it listened: ${written.stderr}`))
+          )
+        )
     )
     const urls = yield* Effect.raceFirst(Deferred.await(listening), ended).pipe(
       Effect.timeoutOrElse({

@@ -10,6 +10,7 @@ import * as Guard from "../src/Guard.ts"
 import * as Relay from "../src/Relay.ts"
 import * as Telemetry from "../src/Telemetry.ts"
 import { isolated } from "./Collector.ts"
+import { listenerInodes, stillListening } from "./ProcessListeners.ts"
 import {
   askForTunnel,
   bodyTimesThrough,
@@ -1464,8 +1465,15 @@ describe("Relay ports", () => {
       const { port, proxyServer } = yield* relay.open(direct).pipe(Scope.provide(scope))
       assert.strictEqual(proxyServer, `http://127.0.0.1:${port}`)
       assert.isTrue(yield* isListening(port))
+      // On Linux, whose /proc it reads, the port's listener is read by the socket's own number, so that another
+      // listener given the port once it is closed, whatever it answers, is not taken for the Relay's. Elsewhere, as
+      // before, nothing accepts a connection there, which another listener given the port could.
+      const linux = process.platform === "linux"
+      const held = linux ? listenerInodes(process.pid, port) : new Set<string>()
+      if (linux) assert.isNotEmpty(held, "the Relay's listener")
       yield* Scope.close(scope, Exit.void)
-      assert.isFalse(yield* isListening(port))
+      if (linux) assert.isFalse(stillListening(held), "the Relay's listener once its scope is closed")
+      else assert.isFalse(yield* isListening(port))
     }))
 
   it.live("gives each Session its own port and route", () =>

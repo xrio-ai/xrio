@@ -16,7 +16,8 @@ import {
 import { Batcher } from "@xrio/engine"
 import { ArticleSite, engineLayer } from "@xrio/engine/test/ArticleSite"
 import { type Export, makeCollector } from "@xrio/engine/test/Collector"
-import { freePort, listen } from "@xrio/engine/test/Servers"
+import { listenerInodes, listeningOf, stillListening } from "@xrio/engine/test/ProcessListeners"
+import { freePort, listen, unusedPort } from "@xrio/engine/test/Servers"
 import { Duration, Effect, Fiber, FileSystem, Redacted, Schedule, Schema, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { execFileSync, spawnSync } from "node:child_process"
@@ -218,6 +219,9 @@ const exportedSpans = (received: ReadonlyArray<Export>): ReadonlyArray<typeof Ex
 // OTLP's number for a span a server made for a request it took.
 const serverKind = 2
 
+/** An Engine's start ended because its port was in use: that port. */
+class PortTaken extends Schema.TaggedError<PortTaken>()("PortTaken", { port: Schema.Number }) {}
+
 describe.skipIf(executablePath === undefined)("xrio serve", () => {
   it.live("listens on 127.0.0.1, answers its health with the key alone, keeps the key out of its logs, and stops on SIGTERM", () =>
     Effect.gen(function*() {
@@ -299,14 +303,24 @@ describe.skipIf(executablePath === undefined)("xrio serve", () => {
       }
       // One whose client keeps its side open, until the scope closes, holds nothing: the stop below is not held by it.
       yield* connectTo(address)
+      // The Engine's listening socket, on Linux, whose /proc it reads; elsewhere its URL alone.
+      const linux = process.platform === "linux"
+      const held = linux ? listenerInodes(handle.pid, Number(address.port)) : new Set<string>()
+      if (linux) assert.isNotEmpty(held, "the Engine's listener")
 
       const stopping = Date.now()
       yield* handle.kill({ killSignal: "SIGTERM" })
       // Ended by its signal, as a program the user stopped, well before the 20 s a held connection would make it wait.
       assert.strictEqual(yield* handle.exitCode, 130)
       assert.isBelow(Date.now() - stopping, 15_000)
-      const after = yield* Effect.exit(Effect.tryPromise(() => fetch(`${url}/v1/health`)))
-      assert.isTrue(after._tag === "Failure", "nothing listens once it has stopped")
+      // Its listener is closed once it has stopped, no child of its holding it: read by the socket's own number, so
+      // that another listener given the port meanwhile, whatever it answers, is not taken for the Engine's.
+      // Elsewhere, as before, nothing answers at its URL, which another listener given the port could.
+      if (linux) assert.isFalse(stillListening(held), "the Engine's listener once it has stopped")
+      else {
+        const after = yield* Effect.exit(Effect.tryPromise(() => fetch(`${url}/v1/health`)))
+        assert.isTrue(after._tag === "Failure", "nothing listens once it has stopped")
+      }
       // It logged each request, a CONNECT's too, and nothing of the key, up to its last line.
       const written = yield* drained
       assert.include(written.stderr, "Sent HTTP response")
@@ -512,9 +526,22 @@ describe.skipIf(executablePath === undefined)("xrio serve", () => {
 
   it.live("listens on another loopback address and the port it is given", () =>
     Effect.gen(function*() {
-      const port = yield* freePort("::1")
-      const { url } = yield* serve(yield* places, ["--host", "::1", "--port", String(port)])
-      assert.strictEqual(url, `http://[::1]:${port}`)
+      const where = yield* places
+      // `freePort` lets the port go before the Engine binds it, and another listener can be given it meanwhile, which
+      // ends the Engine before it listens: a start that ends so, saying the port is in use, is made again on another
+      // port, twice at most, each in a scope of its own, closed before the next. Any other end fails the case.
+      const started = yield* Effect.gen(function*() {
+        const given = yield* freePort("::1")
+        const served = yield* serve(where, ["--host", "::1", "--port", String(given)]).pipe(
+          Effect.catchDefect((defect) =>
+            String(defect).includes(`The Engine cannot listen on ::1 port ${given}: Error: listen EADDRINUSE`)
+              ? Effect.fail(new PortTaken({ port: given }))
+              : Effect.die(defect)
+          )
+        )
+        return { given, url: served.url }
+      }).pipe(Effect.scoped, Effect.retry({ times: 2, while: (error) => error._tag === "PortTaken" }), Effect.orDie)
+      assert.strictEqual(started.url, `http://[::1]:${started.given}`)
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
   it.live("runs the jobs waiting in its state directory", () =>
@@ -604,7 +631,9 @@ describe.skipIf(executablePath === undefined)("xrio serve", () => {
         yield* Effect.addFinalizer(() =>
           startedEngines(stateDirectory, startedFile).pipe(Effect.flatMap(endAll), Effect.ignore)
         )
-        const cdpPort = yield* freePort("127.0.0.1")
+        // A port the system gives no listener that asks for any, so that neither another process nor the Engine's own
+        // listener can be given it.
+        const cdpPort = unusedPort
         // Were all of them passed, the Engine would refuse to start, since the key off and a server's key cannot both
         // be given, so nothing listens off loopback even then.
         const ran = yield* runToEnd(where, FinderProcess.path, [stateDirectory, startedFile], {
@@ -618,23 +647,21 @@ describe.skipIf(executablePath === undefined)("xrio serve", () => {
         )(ran.stdout.trim())
         assert.match(engine.url, /^http:\/\/127\.0\.0\.1:\d+$/)
         assert.strictEqual((yield* get(engine.url, "/v1/health")).status, 401)
-        // Bound on loopback alone, not on every address, which its loopback URL would reach as well: the container's
-        // own address refuses the connection.
-        const own = ownAddress()
-        assert.isDefined(own, "the container's own address")
-        const offLoopback = yield* Effect.promise(() =>
-          fetch(`http://${own}:${new URL(engine.url).port}/v1/health`).then(() => true, () => false)
+        // Its REST listener on 127.0.0.1, and no other: bound on loopback alone, not on every address, which its
+        // loopback URL would reach as well, and with no raw CDP endpoint, which nobody asked it for, at the port the
+        // client's environment named or any other. The case opens no Session, so the Relay listens on nothing. Read
+        // from the Engine's own sockets, in its /proc entry, so that another process listening at the container's own
+        // address on the same port, or on any port, whatever it answers, is not taken for the Engine.
+        const enginePort = Number(new URL(engine.url).port)
+        assert.deepStrictEqual(
+          listeningOf(engine.pid),
+          [{ address: "127.0.0.1", port: enginePort }],
+          `the Engine's listeners, XRIO_CDP_PORT naming ${cdpPort}`
         )
-        assert.isFalse(offLoopback, "the Engine answered at the container's own address")
         const environment = readFileSync(`/proc/${engine.pid}/environ`, "utf8").split("\0")
         for (const name of ["XRIO_HOST", "XRIO_API_KEY", "XRIO_NO_AUTHENTICATION", "XRIO_CDP_PORT"]) {
           assert.isUndefined(environment.find((entry) => entry.startsWith(`${name}=`)), name)
         }
-        // No raw CDP endpoint, which nobody asked it for: nothing listens on the port the client's environment named.
-        const reached = yield* Effect.promise(() =>
-          fetch(`http://127.0.0.1:${cdpPort}/json/version`).then(() => true, () => false)
-        )
-        assert.isFalse(reached, "a raw CDP endpoint on the port XRIO_CDP_PORT named")
         const stopped = yield* runToEnd(where, main, ["stop"])
         assert.strictEqual(stopped.code, 0, stopped.stderr)
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))

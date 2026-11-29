@@ -5,9 +5,9 @@ import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
 import { makeEngineKey } from "@xrio/contract"
 import { Browser } from "@xrio/driver"
+import { listeningOf } from "@xrio/engine/test/ProcessListeners"
 import { Effect, FileSystem, Queue, Redacted, Schema } from "effect"
 import { createServer } from "node:http"
-import { connect } from "node:net"
 import { join } from "node:path"
 import * as CdpEndpoint from "../src/CdpEndpoint.ts"
 import { engineUnavailable } from "../src/ExitCode.ts"
@@ -58,41 +58,6 @@ const upgrade = (port: number, authorization: string) =>
       + "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"
   )
 
-/**
- * The TCP ports `pid` listens on, each with its address as the kernel writes
- * it, read from `/proc`: those whose sockets the process holds, as its file
- * descriptors name them, among the listening sockets of `/proc/net/tcp` and
- * `tcp6`.
- */
-const listening = (pid: number) =>
-  Effect.gen(function*() {
-    const fileSystem = yield* FileSystem.FileSystem
-    const descriptors = yield* fileSystem.readDirectory(`/proc/${pid}/fd`)
-    const sockets = new Set<string>()
-    for (const descriptor of descriptors) {
-      const target = yield* fileSystem.readLink(`/proc/${pid}/fd/${descriptor}`).pipe(Effect.orElseSucceed(() => ""))
-      const inode = /^socket:\[(\d+)\]$/.exec(target)?.[1]
-      if (inode !== undefined) sockets.add(inode)
-    }
-    const found: Array<{ readonly address: string; readonly port: number }> = []
-    for (const table of ["/proc/net/tcp", "/proc/net/tcp6"]) {
-      const rows = (yield* fileSystem.readFileString(table)).split("\n").slice(1)
-      for (const row of rows) {
-        const [, local, , state, , , , , , inode] = row.trim().split(/\s+/)
-        // 0A is a listening socket.
-        if (state !== "0A" || local === undefined || inode === undefined || !sockets.has(inode)) continue
-        const [address = "", port = "0"] = local.split(":")
-        found.push({ address, port: Number.parseInt(port, 16) })
-      }
-    }
-    return found
-  })
-
-// 127.0.0.1 as `/proc/net/tcp` writes it, its bytes in the machine's order.
-const loopbackInProc = "0100007F"
-// 0.0.0.0, every address of IPv4, as `/proc/net/tcp` writes it.
-const everyAddressInProc = "00000000"
-
 describe.skipIf(executablePath === undefined || process.platform !== "linux")(
   "xrio serve, the raw CDP endpoint",
   () => {
@@ -103,7 +68,7 @@ describe.skipIf(executablePath === undefined || process.platform !== "linux")(
           const where = yield* places
           const { drained, handle, url } = yield* serve(where, echoEndpoint)
           const address = new URL(url)
-          const ports = yield* listening(handle.pid)
+          const ports = listeningOf(handle.pid)
           assert.deepStrictEqual(
             ports.map(({ port }) => port),
             [Number(address.port)]
@@ -134,9 +99,9 @@ describe.skipIf(executablePath === undefined || process.platform !== "linux")(
           const endpoint = urls[1] ?? ""
           assert.match(endpoint, /^ws:\/\/127\.0\.0\.1:\d+\/devtools\/browser$/)
           const cdpPort = Number(new URL(endpoint).port)
-          const ports = yield* listening(handle.pid)
+          const ports = listeningOf(handle.pid)
           assert.sameMembers(ports.map(({ port }) => port), [Number(new URL(url).port), cdpPort])
-          assert.strictEqual(ports.find(({ port }) => port === cdpPort)?.address, loopbackInProc)
+          assert.strictEqual(ports.find(({ port }) => port === cdpPort)?.address, "127.0.0.1")
 
           const key = (yield* fileSystem.readFileString(join(where.stateDirectory, KeyFile.fileName))).trim()
           const first = yield* cdpClient(endpoint, key)
@@ -248,12 +213,13 @@ describe.skipIf(executablePath === undefined || process.platform !== "linux")(
           const restPort = Number(new URL(url).port)
           const cdpPort = Number(new URL(endpoint).port)
           // Bound as the kernel holds it: the REST API on every address of IPv4, the endpoint on 127.0.0.1 alone.
-          const ports = yield* listening(handle.pid)
+          const ports = listeningOf(handle.pid)
           assert.sameMembers(ports.map(({ port }) => port), [restPort, cdpPort])
-          assert.strictEqual(ports.find(({ port }) => port === restPort)?.address, everyAddressInProc)
-          assert.strictEqual(ports.find(({ port }) => port === cdpPort)?.address, loopbackInProc)
-          // At the container's own address, the REST API answers with the server's key, and the endpoint's port
-          // refuses the connection.
+          assert.strictEqual(ports.find(({ port }) => port === restPort)?.address, "0.0.0.0")
+          assert.strictEqual(ports.find(({ port }) => port === cdpPort)?.address, "127.0.0.1")
+          // At the container's own address, the REST API answers with the server's key. The endpoint is on 127.0.0.1
+          // alone, as its own sockets above show: a connection to the container's own address on its port is not
+          // made, since another process may listen there and take it.
           const own = ownAddress()
           assert.isDefined(own, "the container's own address")
           const health = yield* Effect.promise(() =>
@@ -264,18 +230,6 @@ describe.skipIf(executablePath === undefined || process.platform !== "linux")(
               })
           )
           assert.strictEqual(health, 200)
-          // The connection itself refused, not reset or timed out: nothing listens there.
-          const reached = yield* Effect.callback<string>((resume) => {
-            const socket = connect({ host: own ?? "", port: cdpPort })
-            socket.once("connect", () => {
-              socket.destroy()
-              resume(Effect.succeed("connected"))
-            })
-            socket.once("error", (error: NodeJS.ErrnoException) => resume(Effect.succeed(error.code ?? error.message)))
-            // Destroyed too should the test end before either.
-            return Effect.sync(() => socket.destroy())
-          })
-          assert.strictEqual(reached, "ECONNREFUSED", "the endpoint's port at the container's own address")
           // On 127.0.0.1, it refuses the server's key, for the key, and serves the key file's.
           const refused = yield* upgrade(cdpPort, `Authorization: Bearer ${serverKey}\r\n`)
           assert.strictEqual(refused.statusLine, "HTTP/1.1 401 Unauthorized")

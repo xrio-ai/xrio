@@ -11,6 +11,7 @@
     "./test/Collector": "./test/Collector.ts",
     "./test/MaxMindDb": "./test/MaxMindDb.ts",
     "./test/Paths": "./test/Paths.ts",
+    "./test/ProcessListeners": "./test/ProcessListeners.ts",
     "./test/Servers": "./test/Servers.ts",
     "./test/ReleaseServer": "./test/ReleaseServer.ts",
     "./test/StandInBrowser": "./test/StandInBrowser.ts"

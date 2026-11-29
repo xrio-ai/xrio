@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
+import { unusedPort } from "@xrio/engine/test/Servers"
 import { Effect, Fiber, Redacted } from "effect"
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http"
 import { exchangeWith } from "../src/McpExchange.ts"
@@ -42,9 +43,8 @@ describe("xrio mcp's exchange with the Engine", () => {
 
   it.live("says a message was not sent when its connection could not be made, and may have been once it was", () =>
     Effect.gen(function*() {
-      // A port that was listened on and is closed again, so that nothing listens there.
-      const closed = yield* Effect.scoped(serving((_request, response) => response.end()))
-      const refused = yield* Effect.flip(exchangeWith(engineAt(closed.url)).post(initialize, {}))
+      // A port nothing listens on, which no listener is given, so the connection is refused.
+      const refused = yield* Effect.flip(exchangeWith(engineAt(`http://127.0.0.1:${unusedPort}`)).post(initialize, {}))
       // A server that reads the request whole, then ends the connection with no answer.
       const cut = yield* serving((request, _response) => {
         request.resume()
