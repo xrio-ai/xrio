@@ -12,17 +12,19 @@ class XrioError(Exception):
     A caller's own mistakes that the client sees are raised before anything is
     sent, most as Python's errors: a request's option the operation does not
     take, or a URL or an option not of its type, is pydantic's
-    ``ValidationError``; a given key outside the one form of an Engine's key, a
-    Batch's id or a Site no request can name, or an empty cursor, is a
-    ``ValueError``; and URLs given as one string or as neither a list nor a
-    tuple, or a key, a Batch's id, a Site, a cursor or an ``after`` not of its
-    type, is a ``TypeError``, ``None`` being taken for each that takes it. A
-    key left out for an Engine off loopback is this package's ``KeyFileError``.
-    One the client does not check, as an ``after`` below 0, is the Engine's to
-    refuse, as its ``InvalidRequestError``. Each method's docstring names its
-    own, and each client's says that an error of httpx or Python's standard
-    library that this package does not raise as its own passes through as it
-    is.
+    ``ValidationError``; a ``base_url`` that is no http or https URL naming a
+    host, whose port is not between 1 and 65535, or that holds a user name, a
+    password, a query or a fragment, a given key outside the one form of an
+    Engine's key, a Batch's id or a Site no request can name, or an empty
+    cursor, is a ``ValueError``; and URLs given as one string or as neither a
+    list nor a tuple, or a key, a Batch's id, a Site, a cursor or an ``after``
+    not of its type, is a ``TypeError``, ``None`` being taken for each that
+    takes it. A key left out for an Engine off loopback is this package's
+    ``KeyFileError``. One the client does not check, as an ``after`` below 0,
+    is the Engine's to refuse, as its ``InvalidRequestError``. Each method's
+    docstring names its own, and each client's says that an error of httpx or
+    Python's standard library that this package does not raise as its own
+    passes through as it is.
     """
 
 
@@ -191,18 +193,20 @@ class EngineConnectionError(XrioError):
 
 
 class UnexpectedResponseError(XrioError):
-    """The Engine answered with something that is not in the contract's shape."""
+    """The Engine answered with something that is not in the contract's shape, or a body that does not decode."""
 
     def __init__(self, message: str, *, status: int | None = None) -> None:
         """Makes the error.
 
         Args:
             message: What was unexpected.
-            status: The HTTP status of the response, when there was one.
+            status: The HTTP status of the response, when the client saw it.
         """
         super().__init__(message)
         self.status: int | None = status
-        """The HTTP status of the response, when there was one."""
+        """The HTTP status of the response, when the client saw it: ``None`` for a body httpx reads inside its
+        ``send``, before giving the response, as a redirect's that a caller's HTTP client follows, and for an
+        error made without one."""
 
 
 class KeyFileError(XrioError):

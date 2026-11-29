@@ -21,6 +21,7 @@ from conftest import ENGINE, KEY, frame
 
 from xrio import (
     AsyncXrio,
+    BatchEndedEvent,
     BatchPage,
     BatchPart,
     BlockedError,
@@ -96,15 +97,47 @@ class _Recorded(_Chunks):
         self.closed = True
 
 
+class _FailingClose(_Chunks):
+    """A stream whose close fails with ``error``, httpx's transport error, as a caller's transport may make it fail."""
+
+    error: type[Exception] = httpx.CloseError
+
+    def close(self) -> None:
+        message = "the connection broke as the stream closed"
+        raise self.error(message)
+
+    async def aclose(self) -> None:
+        message = "the connection broke as the stream closed"
+        raise self.error(message)
+
+
+class _RawFailingClose(_FailingClose):
+    """A stream whose close fails with the socket's own error, as a caller's transport may make it fail."""
+
+    error = OSError
+
+
+FAILING_CLOSES = pytest.mark.parametrize(
+    "failing", [_FailingClose, _RawFailingClose], ids=["httpx's error", "the socket's"]
+)
+"""Each way the client's own close can fail."""
+
+EVERY_CLOSE = pytest.mark.parametrize(
+    "stream", [_Chunks, _FailingClose, _RawFailingClose], ids=["closing", "httpx's error", "the socket's"]
+)
+"""A close that closes, and each way it can fail."""
+
+
 class _Engine:
     """A stand-in whose stream of a Batch's events gives ``chunks``, each as it is, and then closes."""
 
-    def __init__(self, chunks: list[str]) -> None:
+    def __init__(self, chunks: list[str], stream: type[_Chunks] = _Chunks) -> None:
         self._chunks = chunks
+        self._stream = stream
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         assert request.url.path.endswith("/events"), request.url.path
-        return httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=_Chunks(self._chunks))
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=self._stream(self._chunks))
 
 
 def read_sync(answer: Answer, after: int | None) -> tuple[list[object], BaseException | None]:
@@ -183,7 +216,7 @@ async def test_a_stream_that_follows_on_from_nothing_and_gives_nothing_is_an_err
     steps, error = await read(reader, _Engine([]))
     assert steps == []
     assert isinstance(error, EngineConnectionError)
-    assert "ended before the Batch did" in str(error)
+    assert "ended before a batchEnded or a failed event came" in str(error)
     assert "follow on with" not in str(error)
 
 
@@ -247,6 +280,29 @@ async def test_an_event_whose_name_or_id_is_not_its_own_is_refused(reader: str, 
     _, error = await read(reader, _Engine(chunks))
     assert isinstance(error, UnexpectedResponseError)
     assert said in str(error)
+    # The status of the answer the events came in, which the client saw.
+    assert error.status == 200
+
+
+@both
+@pytest.mark.parametrize(
+    ("chunks", "said"),
+    [
+        (["event: failed\ndata: {}\n\n"], "a failure not in the contract's shape"),
+        (
+            [frame({"type": "pageEnded", "sequence": 1, "position": "first", "page": {}})],
+            "held an event named 'pageEnded' that is not in the contract's shape",
+        ),
+    ],
+    ids=["a failure that is no error", "an event not in its shape"],
+)
+async def test_an_event_not_in_the_contracts_shape_carries_its_answers_status(
+    reader: str, chunks: list[str], said: str
+) -> None:
+    _, error = await read(reader, _Engine(chunks))
+    assert isinstance(error, UnexpectedResponseError), error
+    assert said in str(error)
+    assert error.status == 200
 
 
 def answering(status: int, body: object) -> httpx.Client:
@@ -655,3 +711,125 @@ async def test_a_site_is_sent_as_one_segment_of_its_path_and_its_answer_read(sit
         assert playbook.data.checks == PlaybookChecks(cleared=1, median_ms=1500, longest_ms=1500.5)
     for forgotten in reset:
         assert (forgotten.data.site, forgotten.data.forgotten) == ("example.com", 3)
+
+
+BATCH_ENDED = frame({"type": "batchEnded", "sequence": 1, "status": "completed"})
+"""The end of a Batch's events, after one page."""
+
+
+@both
+@FAILING_CLOSES
+async def test_a_close_that_fails_once_the_batch_ended_takes_nothing_from_its_end(
+    reader: str, failing: type[_Chunks]
+) -> None:
+    # The batchEnded is read before the stream closes: a close that fails then gives the caller the end all the same.
+    steps, error = await read(reader, _Engine([page_ended(0), BATCH_ENDED], failing))
+    assert error is None
+    assert [type(step) for step in steps] == [PageEndedEvent, BatchEndedEvent]
+
+
+@both
+@FAILING_CLOSES
+async def test_a_close_that_fails_after_a_failed_event_takes_nothing_from_its_error(
+    reader: str, failing: type[_Chunks]
+) -> None:
+    steps, error = await read(reader, _Engine([page_ended(0), FAILED], failing))
+    assert [type(step) for step in steps] == [PageEndedEvent]
+    assert isinstance(error, InternalError)
+
+
+@both
+async def test_a_close_that_fails_before_an_end_is_still_a_cut_stream(reader: str) -> None:
+    steps, error = await read(reader, _Engine([page_ended(2)], _FailingClose))
+    assert len(steps) == 1
+    assert isinstance(error, EngineConnectionError)
+    assert "follow on with after=2" in str(error)
+
+
+GZIP_THAT_IS_NOT = {"content-encoding": "gzip"}
+"""Headers of an answer whose body is marked gzip, which a body of plain text, long enough for its header to be read,
+is not."""
+
+
+@pytest.mark.parametrize("status", [200, 500])
+@EVERY_CLOSE
+async def test_an_answer_whose_body_does_not_decode_is_one_not_in_the_contracts_shape(
+    status: int, stream: type[_Chunks]
+) -> None:
+    # Streamed, as httpx's transport gives every answer, the body is read and decoded by the client, which keeps the
+    # answer's status; a close that fails takes nothing from the error.
+    def answer(_: httpx.Request) -> httpx.Response:
+        headers = {"content-type": "application/json", **GZIP_THAT_IS_NOT}
+        return httpx.Response(status, headers=headers, stream=stream(["not gzip"]))
+
+    with (
+        httpx.Client(transport=httpx.MockTransport(answer)) as http,
+        Xrio(ENGINE, api_key=KEY, http_client=http) as client,
+        pytest.raises(UnexpectedResponseError, match="does not decode as its encoding says") as raised,
+    ):
+        client.health()
+    assert raised.value.status == status
+    async with (
+        httpx.AsyncClient(transport=httpx.MockTransport(answer)) as async_http,
+        AsyncXrio(ENGINE, api_key=KEY, http_client=async_http) as async_client,
+    ):
+        with pytest.raises(UnexpectedResponseError, match="does not decode as its encoding says") as awaited:
+            await async_client.health()
+    assert awaited.value.status == status
+
+
+async def test_a_call_whose_answer_is_decoded_as_it_is_sent_and_does_not_decode_has_no_status() -> None:
+    # A body httpx reads inside its send, as a redirect's that a caller's HTTP client follows, or a stand-in's given
+    # whole, is decoded before the answer is given: an error all the same, with no status, through each client.
+    def answer(_: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200, headers={"content-type": "application/json", **GZIP_THAT_IS_NOT}, content=b"not gzip"
+        )
+
+    with (
+        httpx.Client(transport=httpx.MockTransport(answer)) as http,
+        Xrio(ENGINE, api_key=KEY, http_client=http) as client,
+        pytest.raises(UnexpectedResponseError, match="does not decode as its encoding says") as raised,
+    ):
+        client.health()
+    assert raised.value.status is None
+    async with (
+        httpx.AsyncClient(transport=httpx.MockTransport(answer)) as async_http,
+        AsyncXrio(ENGINE, api_key=KEY, http_client=async_http) as async_client,
+    ):
+        with pytest.raises(UnexpectedResponseError, match="does not decode as its encoding says") as awaited:
+            await async_client.health()
+    assert awaited.value.status is None
+
+
+@both
+async def test_an_answer_decoded_as_it_is_sent_that_does_not_decode_has_no_status(reader: str) -> None:
+    # A body httpx reads inside its send, as a redirect's that a caller's HTTP client follows, or a stand-in's given
+    # whole, is decoded before the answer is given: an error all the same, with no status.
+    def answer(_: httpx.Request) -> httpx.Response:
+        headers = {"content-type": "text/event-stream", **GZIP_THAT_IS_NOT}
+        return httpx.Response(200, headers=headers, content=b"not gzip")
+
+    steps, error = await read(reader, answer)
+    assert steps == []
+    assert isinstance(error, UnexpectedResponseError), error
+    assert error.status is None
+
+
+@both
+@pytest.mark.parametrize("status", [200, 500])
+@EVERY_CLOSE
+async def test_a_batchs_events_whose_body_does_not_decode_are_an_answer_not_in_the_contracts_shape(
+    reader: str, status: int, stream: type[_Chunks]
+) -> None:
+    # Streamed, as an Engine's events are, the body is decoded as it is read: in the events' loop for a 200, and in
+    # the read of an error's body for another status. A close that fails then takes nothing from the error.
+    def answer(_: httpx.Request) -> httpx.Response:
+        headers = {"content-type": "text/event-stream", **GZIP_THAT_IS_NOT}
+        return httpx.Response(status, headers=headers, stream=stream(["not gzip"]))
+
+    steps, error = await read(reader, answer)
+    assert steps == []
+    assert isinstance(error, UnexpectedResponseError), error
+    assert "does not decode as its encoding says" in str(error)
+    assert error.status == status

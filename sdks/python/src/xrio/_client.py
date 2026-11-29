@@ -6,6 +6,7 @@ answer is read as (``_Call``), and each client only sends it, so that the two
 clients cannot differ in what they send or read.
 """
 
+import contextlib
 import ipaddress
 import os
 from collections.abc import AsyncGenerator, Generator, Iterator
@@ -13,7 +14,7 @@ from dataclasses import dataclass
 from importlib.metadata import version
 from types import TracebackType
 from typing import Any, Generic, TypeVar
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote
 
 import httpx
 from pydantic import BaseModel, TypeAdapter, ValidationError
@@ -235,6 +236,56 @@ def _reset_playbook(site: str) -> _Call[PlaybookResetResponse]:
     return _Call("DELETE", _playbook_path(site), PlaybookResetResponse)
 
 
+_LARGEST_PORT = 65535
+"""The largest port a TCP connection can name."""
+
+_SCHEMES = frozenset({"http", "https"})
+"""The schemes of an Engine's URL: http, which an Engine's listener speaks, and https, for an Engine behind something
+that ends TLS."""
+
+
+def _why_not_an_engines_url(base_url: str) -> str | None:
+    """Why ``base_url`` is no URL a request can reach an Engine at, or ``None`` when it is one.
+
+    It is read with ``httpx.URL``, the parser each request is built with, so that the check and the request read one
+    URL. The reason quotes nothing of it: a URL may hold a name and a password, and what a URL written without its
+    scheme reads as its scheme can be the name. httpx's own refusal, which can quote part of it, is dropped where it
+    is caught, here.
+    """
+    try:
+        url = httpx.URL(base_url)
+        # Decoded as it is read, as for a host whose first label starts with xn--: idna's refusal of one quotes it.
+        host = url.host
+    except (httpx.InvalidURL, UnicodeError):
+        return "this one does not read as a URL"
+    if url.scheme not in _SCHEMES:
+        return "this one's scheme is not http or https" if url.scheme else "this one has no scheme"
+    if not host:
+        return "this one names no host"
+    # httpx reads a port as any integer: httpcore reads 0, xrio serve's own default, as no port, and sends each request
+    # to 80 or 443, and the socket layer may read one past 65535 as another.
+    if url.port is not None and not 1 <= url.port <= _LARGEST_PORT:
+        return f"this one's port is not between 1 and {_LARGEST_PORT}"
+    # As the TypeScript clients refuse them. A name and a password httpx would send as HTTP's Basic credentials, in
+    # the Authorization header in place of the key, so that each request reached the Engine without its key and was
+    # refused as unauthorized, and they would put a password wherever an error carries the URL. A query or a fragment
+    # would take every call's route: the call's path, joined after it, would be read as part of them. httpx reads an
+    # empty one as none, so the text is what is read.
+    if url.userinfo or "?" in base_url or "#" in base_url:
+        return "this one holds a user name, a password, a query or a fragment, which no Engine's URL has"
+    return None
+
+
+def _undecodable(error: httpx.DecodingError, status: int | None = None) -> UnexpectedResponseError:
+    """The error of an answer whose body does not decode as its ``Content-Encoding`` says.
+
+    It is the Engine's answer at fault, as for one not in the contract's shape. ``status`` is the answer's, when it is
+    known: a body httpx reads inside ``send``, as a redirect's that a caller's HTTP client follows, has none.
+    """
+    message = f"The Engine answered with a body that does not decode as its encoding says: {error}"
+    return UnexpectedResponseError(message, status=status)
+
+
 def _is_loopback(base_url: str) -> bool:
     """Whether ``base_url`` names a loopback address itself, as ``xrio serve`` listens on one.
 
@@ -242,7 +293,7 @@ def _is_loopback(base_url: str) -> bool:
     file's key elsewhere.
     """
     try:
-        return ipaddress.ip_address(urlsplit(base_url).hostname or "").is_loopback
+        return ipaddress.ip_address(httpx.URL(base_url).host).is_loopback
     except ValueError:
         return False
 
@@ -250,7 +301,7 @@ def _is_loopback(base_url: str) -> bool:
 def _names_localhost(base_url: str) -> bool:
     """Whether ``base_url`` names ``localhost``, which a request to this machine takes no proxy to reach."""
     # A name with a dot at its end is the same name, written in full.
-    return (urlsplit(base_url).hostname or "").removesuffix(".") == "localhost"
+    return httpx.URL(base_url).host.removesuffix(".") == "localhost"
 
 
 class _Engine:
@@ -258,6 +309,15 @@ class _Engine:
 
     def __init__(self, base_url: str, api_key: str | None, state_directory: str | os.PathLike[str] | None) -> None:
         self.base_url = base_url.rstrip("/")
+        # Refused here, named for what it is: written without one, as localhost:41231, its host is read as its scheme,
+        # and each call would fail as an Engine that could not be reached.
+        problem = _why_not_an_engines_url(self.base_url)
+        if problem is not None:
+            message = (
+                f"base_url takes an Engine's http or https URL that names a host, such as http://127.0.0.1:41231: "
+                f"{problem}"
+            )
+            raise ValueError(message)
         on_this_machine = _is_loopback(self.base_url)
         if api_key is None and not on_this_machine:
             # The key file holds this machine's Engine's key: sent to another, it would give that one this one's key.
@@ -391,6 +451,8 @@ class _Events:
         self._after = None if after is None else _after(after)
         self.last: BatchEventResponse | None = None
         self.ended: BatchEventResponse | None = None
+        self.status: int | None = None
+        """The status of the answer the events came in, once it is known."""
 
     @property
     def cursor(self) -> int | None:
@@ -417,7 +479,7 @@ class _Events:
                     body = _read(ErrorBody, event.data)
                 except ValidationError as error:
                     message = f"A Batch's events ended with a failure not in the contract's shape{_named(error)}"
-                    raise UnexpectedResponseError(message) from error
+                    raise UnexpectedResponseError(message, status=self.status) from error
                 raise error_from(body.error, meta=body.meta)
             try:
                 step = _read(BatchEventResponse, event.data)
@@ -426,10 +488,10 @@ class _Events:
                     f"A Batch's events held an event named {event.event!r} that is not in the contract's shape"
                     f"{_named(error)}"
                 )
-                raise UnexpectedResponseError(message) from error
+                raise UnexpectedResponseError(message, status=self.status) from error
             if step.data.type != event.event:
                 message = f"A Batch's events held an event named {event.event!r} that holds a {step.data.type!r}"
-                raise UnexpectedResponseError(message)
+                raise UnexpectedResponseError(message, status=self.status)
             # The id each step carries, in its own lines, is its sequence, which a follower sends back: one with
             # another, or with none, which takes the stream's last, would make a follower miss events or see them
             # twice.
@@ -438,7 +500,7 @@ class _Events:
                     f"A Batch's events held a {step.data.type!r} event of sequence {step.data.sequence} "
                     f"whose own id is {event.own_id!r}"
                 )
-                raise UnexpectedResponseError(message)
+                raise UnexpectedResponseError(message, status=self.status)
             self.last = step
             if step.data.type == "batchEnded":
                 # Kept rather than given: the client closes the stream first, and gives it then.
@@ -457,10 +519,10 @@ class _Events:
         return self.ended
 
     def ended_early(self) -> EngineConnectionError:
-        """The error of a stream that ended before its Batch did, saying where to follow on from."""
+        """The error of a stream that ended before a ``batchEnded`` or a ``failed`` event, saying where to follow on."""
         sequence = self.cursor
         follow = "" if sequence is None else f": follow on with after={sequence}"
-        return EngineConnectionError(f"The Batch's events ended before the Batch did{follow}")
+        return EngineConnectionError(f"The Batch's events ended before a batchEnded or a failed event came{follow}")
 
 
 class Xrio:
@@ -470,10 +532,19 @@ class Xrio:
     connections close.
 
     An error of httpx or Python's standard library that this package does not
-    raise as its own passes through as it is, such as ``httpx.InvalidURL`` at
-    each call for a ``base_url`` whose port httpx cannot read, or
-    ``httpx.DecodingError`` for an answer whose body httpx cannot decode;
-    httpx's transport errors, for one, are raised as ``EngineConnectionError``.
+    raise as its own passes through as it is, such as
+    ``httpx.TooManyRedirects`` from a caller's HTTP client that follows the
+    Engine's redirects past its limit, or httpx's ``RuntimeError`` for a call
+    through an HTTP client that is closed. httpx's transport errors that reach
+    the caller are raised as ``EngineConnectionError``, and an answer whose
+    body does not decode as ``UnexpectedResponseError``. The client's own close
+    of an answer takes nothing from what came before it, a Batch's
+    ``batchEnded``, an answer or an error, whatever it fails with. A close that
+    a caller's own transport makes fail inside httpx's ``send`` or ``read``, as
+    of a redirect httpx follows or of an answer it has read whole, reaches the
+    caller as ``EngineConnectionError``, or as the transport's own error when
+    it is not httpx's: httpx's own transport raises no transport error from a
+    close.
     """
 
     def __init__(
@@ -488,6 +559,9 @@ class Xrio:
 
         Args:
             base_url: The URL the Engine listens on, as ``xrio serve`` writes it, such as ``http://127.0.0.1:41231``.
+                It holds no user name, password, query or fragment, as no Engine's URL does: the Engine is given its
+                key and no other credentials, and a proxy in front of it that asks for its own goes in the caller's
+                own ``http_client``.
             api_key: The Engine's key, as for a server, which an Engine on another
                 machine needs. Without one, for a URL whose host is a loopback address, not a name, the
                 key in the key file of ``state_directory`` is read, once, as the client is made.
@@ -507,8 +581,10 @@ class Xrio:
                 is not UTF-8, or its key file could not be read, holds no key in the one form, or is one the
                 Engine refuses, as one other users can read;
                 or the Engine's URL names no loopback address, as the key file holds only this machine's Engine's key.
-            ValueError: The key given as ``api_key`` is not in the one form of an Engine's key, 32 bytes in base64url
-                without padding.
+            ValueError: ``base_url`` is no http or https URL that names a host, as one written without its scheme
+                or one httpx cannot read, or its port is not between 1 and 65535, or it holds a user name, a
+                password, a query or a fragment; or the key given as
+                ``api_key`` is not in the one form of an Engine's key, 32 bytes in base64url without padding.
             TypeError: ``api_key`` is neither a string nor ``None``.
         """
         self._engine = _Engine(base_url, api_key, state_directory)
@@ -535,10 +611,24 @@ class Xrio:
             self._http.close()
 
     def _send(self, call: _Call[_ResultModel]) -> _ResultModel:
+        # Streamed and read here, so that an answer whose body does not decode keeps its status, and a close that
+        # fails takes nothing from it, as for a Batch's events.
         try:
-            response = self._http.send(self._engine.request(self._http, call))
+            response = self._http.send(self._engine.request(self._http, call), stream=True)
+        except httpx.DecodingError as error:
+            raise _undecodable(error) from error
         except httpx.TransportError as error:
             raise self._engine.unreachable(error) from error
+        try:
+            response.read()
+        except httpx.DecodingError as error:
+            raise _undecodable(error, response.status_code) from error
+        except httpx.TransportError as error:
+            raise self._engine.unreachable(error) from error
+        finally:
+            # The client's own close takes nothing from the answer or an error already raised, whatever it fails with.
+            with contextlib.suppress(Exception):
+                response.close()
         return _result(response, call.model)
 
     def health(self) -> HealthResponse:
@@ -548,7 +638,8 @@ class Xrio:
             EngineError: The Engine's error, of the class for its type.
             EngineConnectionError: The Engine could not be reached or did not answer in time, or the connection
                 ended or broke, as httpx's transport errors say.
-            UnexpectedResponseError: The Engine's answer is not in the contract's shape.
+            UnexpectedResponseError: The Engine's answer is not in the contract's shape, or its body does not
+                decode as its encoding says.
         """
         return self._send(_health())
 
@@ -563,7 +654,8 @@ class Xrio:
             EngineError: The Fetch's error, of the class for its type, such as ``BlockedError``.
             EngineConnectionError: The Engine could not be reached or did not answer in time, or the connection
                 ended or broke, as httpx's transport errors say.
-            UnexpectedResponseError: The Engine's answer is not in the contract's shape.
+            UnexpectedResponseError: The Engine's answer is not in the contract's shape, or its body does not
+                decode as its encoding says.
             pydantic.ValidationError: ``url`` or an option is not of its type, or an option is not one the Fetch takes.
         """
         return self._send(_fetch(url, options))
@@ -582,7 +674,8 @@ class Xrio:
             EngineError: The request's error, as for an option the pages cannot share.
             EngineConnectionError: The Engine could not be reached or did not answer in time, or the connection
                 ended or broke, as httpx's transport errors say.
-            UnexpectedResponseError: The Engine's answer is not in the contract's shape.
+            UnexpectedResponseError: The Engine's answer is not in the contract's shape, or its body does not
+                decode as its encoding says.
             pydantic.ValidationError: A URL or an option is not of its type, or an option is not one the Fetch takes.
             TypeError: ``urls`` is one string, or neither a list nor a tuple.
         """
@@ -599,7 +692,8 @@ class Xrio:
             EngineError: The submission's error, of the class for its type.
             EngineConnectionError: The Engine could not be reached or did not answer in time, or the connection
                 ended or broke, as httpx's transport errors say.
-            UnexpectedResponseError: The Engine's answer is not in the contract's shape.
+            UnexpectedResponseError: The Engine's answer is not in the contract's shape, or its body does not
+                decode as its encoding says.
             pydantic.ValidationError: A URL or an option is not of its type, or an option is not one a Batch takes.
             TypeError: ``urls`` is one string, or neither a list nor a tuple.
         """
@@ -616,7 +710,8 @@ class Xrio:
             EngineError: Another error the Engine answers with, of the class for its type, as ``UnauthorizedError``.
             EngineConnectionError: The Engine could not be reached or did not answer in time, or the connection
                 ended or broke, as httpx's transport errors say.
-            UnexpectedResponseError: The Engine's answer is not in the contract's shape.
+            UnexpectedResponseError: The Engine's answer is not in the contract's shape, or its body does not
+                decode as its encoding says.
             TypeError: ``batch_id`` is not a string.
             ValueError: ``batch_id`` is empty, ``.`` or ``..``, or holds half of a character.
         """
@@ -633,7 +728,8 @@ class Xrio:
             EngineError: Another error the Engine answers with, of the class for its type, as ``UnauthorizedError``.
             EngineConnectionError: The Engine could not be reached or did not answer in time, or the connection
                 ended or broke, as httpx's transport errors say.
-            UnexpectedResponseError: The Engine's answer is not in the contract's shape.
+            UnexpectedResponseError: The Engine's answer is not in the contract's shape, or its body does not
+                decode as its encoding says.
             TypeError: ``batch_id`` is not a string.
             ValueError: ``batch_id`` is empty, ``.`` or ``..``, or holds half of a character.
         """
@@ -658,7 +754,8 @@ class Xrio:
             EngineError: Another error the Engine answers with, of the class for its type, as ``UnauthorizedError``.
             EngineConnectionError: The Engine could not be reached or did not answer in time, or the connection
                 ended or broke, as httpx's transport errors say.
-            UnexpectedResponseError: The Engine's answer is not in the contract's shape.
+            UnexpectedResponseError: The Engine's answer is not in the contract's shape, or its body does not
+                decode as its encoding says.
             TypeError: ``batch_id`` is not a string, or ``cursor`` is neither a string nor ``None``.
             ValueError: ``batch_id`` is empty, ``.`` or ``..``, or holds half of a character, or ``cursor`` is empty.
         """
@@ -683,7 +780,8 @@ class Xrio:
             EngineError: Another error the Engine answers with, of the class for its type, as ``UnauthorizedError``.
             EngineConnectionError: The Engine could not be reached or did not answer in time, or the connection
                 ended or broke, as httpx's transport errors say.
-            UnexpectedResponseError: The Engine's answer is not in the contract's shape.
+            UnexpectedResponseError: The Engine's answer is not in the contract's shape, or its body does not
+                decode as its encoding says.
             TypeError: ``batch_id`` is not a string.
             ValueError: ``batch_id`` is empty, ``.`` or ``..``, or holds half of a character.
         """
@@ -726,7 +824,8 @@ class Xrio:
                 ended or broke, as for the other methods; or the events ended before a ``batchEnded`` or a
                 ``failed`` event came, and then its message says where to follow on from, once an event has come or
                 when ``after`` is given.
-            UnexpectedResponseError: The Engine's answer, or an event, is not in the contract's shape.
+            UnexpectedResponseError: The Engine's answer, or an event, is not in the contract's shape, or its body
+                does not decode as its encoding says.
             TypeError: ``batch_id`` is not a string, or ``after`` is neither an int nor ``None``, or is a ``bool``.
             ValueError: ``batch_id`` is empty, ``.`` or ``..``, or holds half of a character.
         """
@@ -738,12 +837,23 @@ class Xrio:
                 if not response.is_success:
                     raise _error(response.status_code, response.read())
                 answered = True
+                events.status = response.status_code
                 for chunk in response.iter_bytes():
                     yield from events.feed(chunk)
                     if events.ended is not None:
                         break
+            except httpx.DecodingError as error:
+                raise _undecodable(error, response.status_code) from error
             finally:
-                response.close()
+                # The client's own close, which fails with httpx's error only through a caller's transport, and with
+                # the socket's own through any, takes nothing from what came before it: a batchEnded read, an error on
+                # its way out, or a caller's own close. A stream that ran out is closed by httpx as it does, in the
+                # loop: a failure there with httpx's error is a cut stream's, and one with the socket's own error
+                # reaches the caller as it is, as each client's docstring says.
+                with contextlib.suppress(Exception):
+                    response.close()
+        except httpx.DecodingError as error:
+            raise _undecodable(error) from error
         except httpx.TransportError as error:
             raise (events.ended_early() if answered else self._engine.unreachable(error)) from error
         yield events.end()
@@ -768,7 +878,8 @@ class Xrio:
             EngineError: Another error the Engine answers with, of the class for its type, as ``UnauthorizedError``.
             EngineConnectionError: The Engine could not be reached or did not answer in time, or the connection
                 ended or broke, as httpx's transport errors say.
-            UnexpectedResponseError: The Engine's answer is not in the contract's shape.
+            UnexpectedResponseError: The Engine's answer is not in the contract's shape, or its body does not
+                decode as its encoding says.
             TypeError: ``site`` is not a string.
             ValueError: ``site`` is empty, longer than 253 bytes, ``.`` or ``..``, or holds half of a character.
         """
@@ -792,7 +903,8 @@ class Xrio:
             EngineError: Another error the Engine answers with, of the class for its type, as ``UnauthorizedError``.
             EngineConnectionError: The Engine could not be reached or did not answer in time, or the connection
                 ended or broke, as httpx's transport errors say.
-            UnexpectedResponseError: The Engine's answer is not in the contract's shape.
+            UnexpectedResponseError: The Engine's answer is not in the contract's shape, or its body does not
+                decode as its encoding says.
             TypeError: ``site`` is not a string.
             ValueError: ``site`` is empty, longer than 253 bytes, ``.`` or ``..``, or holds half of a character.
         """
@@ -806,10 +918,23 @@ class AsyncXrio:
     its connections close.
 
     An error of httpx or Python's standard library that this package does not
-    raise as its own passes through as it is, such as ``httpx.InvalidURL`` at
-    each call for a ``base_url`` whose port httpx cannot read, or
-    ``httpx.DecodingError`` for an answer whose body httpx cannot decode;
-    httpx's transport errors, for one, are raised as ``EngineConnectionError``.
+    raise as its own passes through as it is, such as
+    ``httpx.TooManyRedirects`` from a caller's HTTP client that follows the
+    Engine's redirects past its limit, or httpx's ``RuntimeError`` for a call
+    through an HTTP client that is closed. httpx's transport errors that reach
+    the caller are raised as ``EngineConnectionError``, and an answer whose
+    body does not decode as ``UnexpectedResponseError``. The client's own close
+    of an answer takes nothing from what came before it, a Batch's
+    ``batchEnded``, an answer or an error, whatever it fails with. A close that
+    a caller's own transport makes fail inside httpx's ``send`` or ``read``, as
+    of a redirect httpx follows or of an answer it has read whole, reaches the
+    caller as ``EngineConnectionError``, or as the transport's own error when
+    it is not httpx's: httpx's own transport raises no transport error from a
+    close. A cancellation that a caller's own transport raises as the client
+    closes is honored as the caller's own, and what was already read, an end or
+    an error, is not given: the client cannot tell the two apart on every
+    Python and loop it runs on, and to take a real cancellation for a stray one
+    would be the worse fault.
     """
 
     def __init__(
@@ -824,6 +949,9 @@ class AsyncXrio:
 
         Args:
             base_url: The URL the Engine listens on, as ``xrio serve`` writes it, such as ``http://127.0.0.1:41231``.
+                It holds no user name, password, query or fragment, as no Engine's URL does: the Engine is given its
+                key and no other credentials, and a proxy in front of it that asks for its own goes in the caller's
+                own ``http_client``.
             api_key: The Engine's key, as for a server, which an Engine on another
                 machine needs. Without one, for a URL whose host is a loopback address, not a name, the
                 key in the key file of ``state_directory`` is read, once, as the client is made.
@@ -843,8 +971,10 @@ class AsyncXrio:
                 is not UTF-8, or its key file could not be read, holds no key in the one form, or is one the
                 Engine refuses, as one other users can read;
                 or the Engine's URL names no loopback address, as the key file holds only this machine's Engine's key.
-            ValueError: The key given as ``api_key`` is not in the one form of an Engine's key, 32 bytes in base64url
-                without padding.
+            ValueError: ``base_url`` is no http or https URL that names a host, as one written without its scheme
+                or one httpx cannot read, or its port is not between 1 and 65535, or it holds a user name, a
+                password, a query or a fragment; or the key given as
+                ``api_key`` is not in the one form of an Engine's key, 32 bytes in base64url without padding.
             TypeError: ``api_key`` is neither a string nor ``None``.
         """
         self._engine = _Engine(base_url, api_key, state_directory)
@@ -873,10 +1003,24 @@ class AsyncXrio:
             await self._http.aclose()
 
     async def _send(self, call: _Call[_ResultModel]) -> _ResultModel:
+        # Streamed and read here, so that an answer whose body does not decode keeps its status, and a close that
+        # fails takes nothing from it, as for a Batch's events.
         try:
-            response = await self._http.send(self._engine.request(self._http, call))
+            response = await self._http.send(self._engine.request(self._http, call), stream=True)
+        except httpx.DecodingError as error:
+            raise _undecodable(error) from error
         except httpx.TransportError as error:
             raise self._engine.unreachable(error) from error
+        try:
+            await response.aread()
+        except httpx.DecodingError as error:
+            raise _undecodable(error, response.status_code) from error
+        except httpx.TransportError as error:
+            raise self._engine.unreachable(error) from error
+        finally:
+            # The client's own close takes nothing from the answer or an error already raised, whatever it fails with.
+            with contextlib.suppress(Exception):
+                await response.aclose()
         return _result(response, call.model)
 
     async def health(self) -> HealthResponse:
@@ -886,7 +1030,8 @@ class AsyncXrio:
             EngineError: The Engine's error, of the class for its type.
             EngineConnectionError: The Engine could not be reached or did not answer in time, or the connection
                 ended or broke, as httpx's transport errors say.
-            UnexpectedResponseError: The Engine's answer is not in the contract's shape.
+            UnexpectedResponseError: The Engine's answer is not in the contract's shape, or its body does not
+                decode as its encoding says.
         """
         return await self._send(_health())
 
@@ -901,7 +1046,8 @@ class AsyncXrio:
             EngineError: The Fetch's error, of the class for its type, such as ``BlockedError``.
             EngineConnectionError: The Engine could not be reached or did not answer in time, or the connection
                 ended or broke, as httpx's transport errors say.
-            UnexpectedResponseError: The Engine's answer is not in the contract's shape.
+            UnexpectedResponseError: The Engine's answer is not in the contract's shape, or its body does not
+                decode as its encoding says.
             pydantic.ValidationError: ``url`` or an option is not of its type, or an option is not one the Fetch takes.
         """
         return await self._send(_fetch(url, options))
@@ -920,7 +1066,8 @@ class AsyncXrio:
             EngineError: The request's error, as for an option the pages cannot share.
             EngineConnectionError: The Engine could not be reached or did not answer in time, or the connection
                 ended or broke, as httpx's transport errors say.
-            UnexpectedResponseError: The Engine's answer is not in the contract's shape.
+            UnexpectedResponseError: The Engine's answer is not in the contract's shape, or its body does not
+                decode as its encoding says.
             pydantic.ValidationError: A URL or an option is not of its type, or an option is not one the Fetch takes.
             TypeError: ``urls`` is one string, or neither a list nor a tuple.
         """
@@ -937,7 +1084,8 @@ class AsyncXrio:
             EngineError: The submission's error, of the class for its type.
             EngineConnectionError: The Engine could not be reached or did not answer in time, or the connection
                 ended or broke, as httpx's transport errors say.
-            UnexpectedResponseError: The Engine's answer is not in the contract's shape.
+            UnexpectedResponseError: The Engine's answer is not in the contract's shape, or its body does not
+                decode as its encoding says.
             pydantic.ValidationError: A URL or an option is not of its type, or an option is not one a Batch takes.
             TypeError: ``urls`` is one string, or neither a list nor a tuple.
         """
@@ -954,7 +1102,8 @@ class AsyncXrio:
             EngineError: Another error the Engine answers with, of the class for its type, as ``UnauthorizedError``.
             EngineConnectionError: The Engine could not be reached or did not answer in time, or the connection
                 ended or broke, as httpx's transport errors say.
-            UnexpectedResponseError: The Engine's answer is not in the contract's shape.
+            UnexpectedResponseError: The Engine's answer is not in the contract's shape, or its body does not
+                decode as its encoding says.
             TypeError: ``batch_id`` is not a string.
             ValueError: ``batch_id`` is empty, ``.`` or ``..``, or holds half of a character.
         """
@@ -971,7 +1120,8 @@ class AsyncXrio:
             EngineError: Another error the Engine answers with, of the class for its type, as ``UnauthorizedError``.
             EngineConnectionError: The Engine could not be reached or did not answer in time, or the connection
                 ended or broke, as httpx's transport errors say.
-            UnexpectedResponseError: The Engine's answer is not in the contract's shape.
+            UnexpectedResponseError: The Engine's answer is not in the contract's shape, or its body does not
+                decode as its encoding says.
             TypeError: ``batch_id`` is not a string.
             ValueError: ``batch_id`` is empty, ``.`` or ``..``, or holds half of a character.
         """
@@ -996,7 +1146,8 @@ class AsyncXrio:
             EngineError: Another error the Engine answers with, of the class for its type, as ``UnauthorizedError``.
             EngineConnectionError: The Engine could not be reached or did not answer in time, or the connection
                 ended or broke, as httpx's transport errors say.
-            UnexpectedResponseError: The Engine's answer is not in the contract's shape.
+            UnexpectedResponseError: The Engine's answer is not in the contract's shape, or its body does not
+                decode as its encoding says.
             TypeError: ``batch_id`` is not a string, or ``cursor`` is neither a string nor ``None``.
             ValueError: ``batch_id`` is empty, ``.`` or ``..``, or holds half of a character, or ``cursor`` is empty.
         """
@@ -1023,7 +1174,8 @@ class AsyncXrio:
             EngineError: Another error the Engine answers with, of the class for its type, as ``UnauthorizedError``.
             EngineConnectionError: The Engine could not be reached or did not answer in time, or the connection
                 ended or broke, as httpx's transport errors say.
-            UnexpectedResponseError: The Engine's answer is not in the contract's shape.
+            UnexpectedResponseError: The Engine's answer is not in the contract's shape, or its body does not
+                decode as its encoding says.
             TypeError: ``batch_id`` is not a string.
             ValueError: ``batch_id`` is empty, ``.`` or ``..``, or holds half of a character.
         """
@@ -1069,7 +1221,8 @@ class AsyncXrio:
                 ended or broke, as for the other methods; or the events ended before a ``batchEnded`` or a
                 ``failed`` event came, and then its message says where to follow on from, once an event has come or
                 when ``after`` is given.
-            UnexpectedResponseError: The Engine's answer, or an event, is not in the contract's shape.
+            UnexpectedResponseError: The Engine's answer, or an event, is not in the contract's shape, or its body
+                does not decode as its encoding says.
             TypeError: ``batch_id`` is not a string, or ``after`` is neither an int nor ``None``, or is a ``bool``.
             ValueError: ``batch_id`` is empty, ``.`` or ``..``, or holds half of a character.
         """
@@ -1082,13 +1235,24 @@ class AsyncXrio:
                 if not response.is_success:
                     raise _error(response.status_code, await response.aread())
                 answered = True
+                events.status = response.status_code
                 async for chunk in response.aiter_bytes():
                     for step in events.feed(chunk):
                         yield step
                     if events.ended is not None:
                         break
+            except httpx.DecodingError as error:
+                raise _undecodable(error, response.status_code) from error
             finally:
-                await response.aclose()
+                # The client's own close, which fails with httpx's error only through a caller's transport, and with
+                # the socket's own through any, takes nothing from what came before it: a batchEnded read, an error on
+                # its way out, or a caller's own close. A stream that ran out is closed by httpx as it does, in the
+                # loop: a failure there with httpx's error is a cut stream's, and one with the socket's own error
+                # reaches the caller as it is, as each client's docstring says.
+                with contextlib.suppress(Exception):
+                    await response.aclose()
+        except httpx.DecodingError as error:
+            raise _undecodable(error) from error
         except httpx.TransportError as error:
             raise (events.ended_early() if answered else self._engine.unreachable(error)) from error
         yield events.end()
@@ -1113,7 +1277,8 @@ class AsyncXrio:
             EngineError: Another error the Engine answers with, of the class for its type, as ``UnauthorizedError``.
             EngineConnectionError: The Engine could not be reached or did not answer in time, or the connection
                 ended or broke, as httpx's transport errors say.
-            UnexpectedResponseError: The Engine's answer is not in the contract's shape.
+            UnexpectedResponseError: The Engine's answer is not in the contract's shape, or its body does not
+                decode as its encoding says.
             TypeError: ``site`` is not a string.
             ValueError: ``site`` is empty, longer than 253 bytes, ``.`` or ``..``, or holds half of a character.
         """
@@ -1137,7 +1302,8 @@ class AsyncXrio:
             EngineError: Another error the Engine answers with, of the class for its type, as ``UnauthorizedError``.
             EngineConnectionError: The Engine could not be reached or did not answer in time, or the connection
                 ended or broke, as httpx's transport errors say.
-            UnexpectedResponseError: The Engine's answer is not in the contract's shape.
+            UnexpectedResponseError: The Engine's answer is not in the contract's shape, or its body does not
+                decode as its encoding says.
             TypeError: ``site`` is not a string.
             ValueError: ``site`` is empty, longer than 253 bytes, ``.`` or ``..``, or holds half of a character.
         """

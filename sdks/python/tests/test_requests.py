@@ -259,6 +259,65 @@ def test_refuses_a_batch_id_no_path_can_name_before_sending_it(batch_id: str, re
     asyncio.run(awaited())
 
 
+HOLDS_WHAT_NONE_HAS = "this one holds a user name, a password, a query or a fragment, which no Engine's URL has"
+"""The refusal of a ``base_url`` that holds a user name, a password, a query or a fragment, worded as the
+TypeScript clients' is."""
+
+
+@pytest.mark.parametrize(
+    ("base_url", "problem"),
+    [
+        ("localhost:41231", "this one's scheme is not http or https"),
+        ("127.0.0.1:41231", "this one has no scheme"),
+        # A space before it, which urlsplit would strip and httpx, which each request is built with, does not.
+        (" http://127.0.0.1:41231", "this one has no scheme"),
+        ("ftp://alice:secret@127.0.0.1:41231", "this one's scheme is not http or https"),
+        # A URL written without its scheme reads its user's name as one: it is not quoted either.
+        ("alice:secret@engine.example.com", "this one's scheme is not http or https"),
+        ("https:///engine", "this one names no host"),
+        # httpx refuses a character that is not printable, a line break and a NUL among them, and a port it cannot
+        # read; its refusal of a host it cannot encode quotes the host.
+        ("http://127.0.0.1\n:41231", "this one does not read as a URL"),
+        ("http://127.0.0.1/\x00", "this one does not read as a URL"),
+        ("http://127.0.0.1:port", "this one does not read as a URL"),
+        # A port httpx reads as a number, and the socket layer as another, 106767 being 41231 past 65536.
+        ("http://127.0.0.1:106767", "this one's port is not between 1 and 65535"),
+        # Port 0, xrio serve's own default, which httpcore reads as no port, and one below it, which httpx reads too.
+        ("http://127.0.0.1:0", "this one's port is not between 1 and 65535"),
+        ("http://127.0.0.1:-1", "this one's port is not between 1 and 65535"),
+        ("http://alice:secret@exa\uff0fmple.com", "this one does not read as a URL"),
+        # A label that starts with xn-- but does not decode, which idna refuses as httpx reads the host, quoting it.
+        ("http://xn--ls8h.la:41231", "this one does not read as a URL"),
+        # A name and a password, a name alone, and a password alone, which httpx would send as HTTP's Basic
+        # credentials in place of the key.
+        ("http://alice:secret@127.0.0.1:41231", HOLDS_WHAT_NONE_HAS),
+        ("http://alice@127.0.0.1:41231", HOLDS_WHAT_NONE_HAS),
+        ("http://:secret@127.0.0.1:41231", HOLDS_WHAT_NONE_HAS),
+        # A query or a fragment, even an empty one, which httpx reads as none, would take every call's route.
+        ("http://127.0.0.1:41231/?", HOLDS_WHAT_NONE_HAS),
+        ("http://127.0.0.1:41231?ready=1", HOLDS_WHAT_NONE_HAS),
+        ("http://127.0.0.1:41231/#", HOLDS_WHAT_NONE_HAS),
+        ("http://127.0.0.1:41231#engine", HOLDS_WHAT_NONE_HAS),
+    ],
+)
+@pytest.mark.parametrize("client", [Xrio, AsyncXrio])
+@pytest.mark.parametrize("api_key", [KEY, None], ids=["a key given", "none"])
+def test_refuses_a_base_url_that_is_no_engines_url_as_the_client_is_made(
+    client: type[Xrio | AsyncXrio], api_key: str | None, base_url: str, problem: str
+) -> None:
+    # Named for what it is, before any key file is looked for, rather than as an Engine each call cannot reach; and
+    # with nothing of the URL, which may hold a name and a password, in it or in an error it carries.
+    pattern = (
+        f"^base_url takes an Engine's http or https URL that names a host, such as http://127.0.0.1:41231: {problem}$"
+    )
+    with pytest.raises(ValueError, match=pattern) as raised:
+        client(base_url, api_key=api_key)
+    assert "secret" not in str(raised.value)
+    assert "alice" not in str(raised.value)
+    assert raised.value.__cause__ is None
+    assert raised.value.__context__ is None
+
+
 @pytest.mark.parametrize("error_type", get_args(ErrorType))
 def test_each_engine_error_survives_pickle_as_a_process_pool_hands_it_back(error_type: ErrorType) -> None:
     report = ErrorReport(type=error_type, message="m", retryable=True, request_id="r", details={"a": 1})
