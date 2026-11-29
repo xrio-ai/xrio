@@ -7,11 +7,10 @@ import { ConfigProvider, Effect, FileSystem, Option, Schema } from "effect"
 import { join } from "node:path"
 import { stringify } from "yaml"
 import { type Key, load, type LoadedFile, parse, type Whereabouts } from "../src/ConfigFile.ts"
-import { printableLine } from "../src/Output.ts"
+import { printableLine, valueCut } from "../src/Output.ts"
 
 const keys: ReadonlyArray<Key> = [["maxAge"], ["proxy"], ["siteLimits", "maxInFlight"], ["siteLimits", "intervalMs"]]
 
-/** Why the file `text` cannot be used, as `parse` says. */
 /** Why `parse` refuses `text`, as `xrio` writes it to the terminal (`printableLine`). */
 const refusal = (text: string) =>
   parse("/etc/xrio.yaml", text, keys).pipe(
@@ -146,6 +145,24 @@ const valuesIn = (contents: typeof Contents.Type) =>
       : [[name, value]]
   )
 
+/**
+ * That a file with the key `name`, which no setting has, at its top or in a
+ * group, is refused, naming the key as the refusal writes it: cut by itself
+ * through `valueCut`, so that a URL in it is written without its secrets,
+ * and then the explanation, on one line, as `printableLine` writes it. The
+ * writers' cleaning of the whole line, which may cut more, is not part of it.
+ */
+const assertRefusedNaming = (name: string) =>
+  Effect.gen(function*() {
+    if (keys.some((key) => key.includes(name))) return
+    const written = printableLine(valueCut(name))
+    assert.include(yield* refusal(stringify({ [name]: 1 })), `${written} is no setting of xrio's`)
+    assert.include(
+      yield* refusal(stringify({ siteLimits: { [name]: 1 } })),
+      `siteLimits.${written} is no setting of xrio's`
+    )
+  })
+
 describe("parse, for any file", () => {
   it.effect.prop(
     "reads back every value a file of known keys holds",
@@ -158,18 +175,23 @@ describe("parse, for any file", () => {
   )
 
   it.effect.prop(
-    "refuses any key that is no setting's, naming it",
+    "refuses any key that is no setting's, naming it as valueCut writes it",
     [Schema.String.check(Schema.isMinLength(1))],
-    ([name]) =>
-      Effect.gen(function*() {
-        if (keys.some((key) => key.includes(name))) return
-        assert.include(yield* refusal(stringify({ [name]: 1 })), `${printableLine(name)} is no setting of xrio's`)
-        assert.include(
-          yield* refusal(stringify({ siteLimits: { [name]: 1 } })),
-          `siteLimits.${printableLine(name)} is no setting of xrio's`
-        )
-      })
+    ([name]) => assertRefusedNaming(name)
   )
+
+  // The input the property above shrank to on a seed where it once expected the key whole: `valueCut` reads its
+  // `A:` as a scheme and cuts from its `?` on, which is that function's own limit and keeps no secret.
+  it.effect("refuses a key that reads as a scheme followed by a ?, naming it as valueCut writes it", () =>
+    Effect.gen(function*() {
+      const name = "\u0000\u0000A:\u0000\u0000?"
+      yield* assertRefusedNaming(name)
+      // What the refusal writes of it, in full: the key cut at its `?`, then the explanation.
+      assert.include(
+        yield* refusal(stringify({ [name]: 1 })),
+        "\\u0000\\u0000A:\\u0000\\u0000 [cut: what may hold a URL's secrets left out] is no setting of xrio's"
+      )
+    }))
 
   it.effect.prop(
     "never shows a value of a file it cannot read",
