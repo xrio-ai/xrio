@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: MIT
 import { assert, describe, it } from "@effect/vitest"
 import { NotFound, RestApi } from "@xrio/contract"
-import { Effect } from "effect"
-import { FetchHttpClient } from "effect/http"
+import { Cause, Effect, Exit, Layer, Tracer } from "effect"
+import { FetchHttpClient, HttpClient } from "effect/http"
 import { OpenApi } from "effect/http-api"
-import { declaredErrors } from "../src/Calls.ts"
+import { declaredErrors, exportedErrorNames } from "../src/Calls.ts"
 import { EngineUnreachable, UnexpectedResponse } from "../src/ClientError.ts"
 import * as XrioClient from "../src/XrioClient.ts"
 import { key } from "./StandIn.ts"
@@ -115,5 +115,66 @@ describe("The Effect client's failure", () => {
     // client's type.
     const made: XrioClient.Failure<NotFound> = new NotFound({ message: "made" })
     assert.notProperty(made, "requestId")
+  })
+})
+
+/** The names of the errors a failed request's span ends with, as Effect's OTLP tracer exports them. */
+const exportedName = (name: string) =>
+  Effect.gen(function*() {
+    const ended: Array<Exit.Exit<unknown, unknown>> = []
+    const tracer = Tracer.make({
+      span: (options) => {
+        const span = new Tracer.NativeSpan(options)
+        const end = span.end.bind(span)
+        span.end = (time, exit) => {
+          if (span.name === "GET /v1/jobs/{id}") ended.push(exit)
+          end(time, exit)
+        }
+        return span
+      }
+    })
+    const transport = Layer.succeed(HttpClient.HttpClient)(
+      HttpClient.make(() => Effect.die(Object.assign(new Error("refused"), { name })))
+    )
+    yield* Effect.flatMap(
+      XrioClient.make({ url: "http://127.0.0.1:1", key }).pipe(Effect.provide(transport)),
+      (client) => Effect.exit(client.batch.get("JOBSECRET4417"))
+    ).pipe(Effect.withTracer(tracer))
+    const [exit] = ended
+    return exit !== undefined && Exit.isFailure(exit)
+      ? Cause.prettyErrors(exit.cause).map((error) => error.name)
+      : []
+  })
+
+describe("A failed request's span", () => {
+  it.effect("keeps each error's name on the SDK's list, and gives every other as Error, one from a request's value among them", () =>
+    Effect.gen(function*() {
+      for (const name of exportedErrorNames) assert.deepStrictEqual(yield* exportedName(name), [name], name)
+      // Names off the list: one made from the request's own value, one that is not an identifier, one with a letter
+      // outside ASCII, and a plain identifier the list does not hold.
+      for (const name of ["RefusedJOBSECRET4417", "Refused JOBSECRET4417", "ÉchecTransport", "ProxyError"]) {
+        assert.deepStrictEqual(yield* exportedName(name), ["Error"], name)
+      }
+    }))
+})
+
+/** The names of the error constructors `holder` holds, `Error` and each whose prototype is an `Error`. */
+const errorsOf = (holder: object) =>
+  Object.getOwnPropertyNames(holder).filter((name) => {
+    const value: unknown = Reflect.get(holder, name)
+    return typeof value === "function" && (value === Error || Reflect.get(value, "prototype") instanceof Error)
+  })
+
+describe("The SDK's list of error names", () => {
+  it("holds the name of each error the runtime has, JavaScript's and the platform's", () => {
+    // Read from the runtime itself, the globals and `WebAssembly`'s, not from the list, so that a name the list
+    // leaves out fails here.
+    const webAssembly: unknown = Reflect.get(globalThis, "WebAssembly")
+    const ownErrors = [
+      ...errorsOf(globalThis),
+      ...(typeof webAssembly === "object" && webAssembly !== null ? errorsOf(webAssembly) : [])
+    ]
+    assert.includeMembers(ownErrors, ["SuppressedError", "CompileError"])
+    for (const name of ownErrors) assert.isTrue(exportedErrorNames.has(name), name)
   })
 })

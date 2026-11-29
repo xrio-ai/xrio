@@ -511,7 +511,10 @@ const notFollowing = FetchHttpClient.layer.pipe(
  * loopback: it rejects with `InvalidOptions` for a URL, a key or a state
  * directory that cannot be used, or a state directory that cannot be found,
  * and with `KeyUnavailable` when the key file cannot be read, holds
- * no key, or would be sent off the machine.
+ * no key, or would be sent off the machine. Its requests run as the Effect
+ * client's do, each in a span of its route that holds no path parameter's
+ * value, in a runtime of its own, whose spans go to Effect's default tracer,
+ * which sends them nowhere.
  */
 export const createClient = async (options: Options): Promise<Client> => {
   const made = await Effect.runPromiseExit(

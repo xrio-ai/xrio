@@ -31,7 +31,22 @@ import {
   type Unauthorized,
   XrioError
 } from "@xrio/contract"
-import { Context, Effect, Option, Redacted, Result, Schema, Scope, Stream } from "effect"
+import {
+  Cause,
+  Channel,
+  Clock,
+  Context,
+  Effect,
+  Exit,
+  Option,
+  Redacted,
+  References,
+  Result,
+  Schema,
+  Scope,
+  Stream,
+  Tracer
+} from "effect"
 import { Sse } from "effect/encoding"
 import { HttpClient, HttpClientError, HttpClientRequest, HttpClientResponse } from "effect/http"
 import { HttpApiClient } from "effect/http-api"
@@ -406,6 +421,925 @@ const answerTo = <R>(
       return Effect.fail(refused)
     })
   )
+
+/** A route as the contract's document names it, with its method, such as `GET /v1/jobs/{id}`. */
+interface Route {
+  readonly method: "GET" | "POST" | "DELETE"
+  readonly template: string
+  /** Its segments: each literal one as it is, and `undefined` for each path parameter. */
+  readonly segments: ReadonlyArray<string | undefined>
+}
+
+/** The route of `method` and `template`, its segments read once. */
+const routeOf = (method: Route["method"], template: string): Route => ({
+  method,
+  template,
+  segments: template.slice(1).split("/").map((segment) => segment.startsWith("{") ? undefined : segment)
+})
+
+/**
+ * The path the Engine's router matches against its routes, decoded with
+ * `decodeURI`, which leaves an escape of a reserved character such as `%2F`
+ * or `%3B` encoded. It is the path for choosing a route only: the router
+ * keeps a `%25` encoded, where `decodeURI` gives `%`. None where the Engine
+ * refuses the path before routing it, for either of its two reasons: the
+ * path does not decode, like `/v1/jobs/%ZZ`, or it holds a raw `;`, like
+ * `/v1/playbooks/example.com;v=1`.
+ */
+const routedPath = (path: string): string | undefined => {
+  if (path.includes(";")) return undefined
+  try {
+    return decodeURI(path)
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * Whether `path`, as a request writes it, is one of `route`'s, as the
+ * Engine reads a path (`routedPath`), so that `/v1/%68ealth` is
+ * `/v1/health`, and a path it refuses before routing is no route's: each
+ * literal segment equal to the route's, and each path parameter any one
+ * segment, the empty one included, as the router takes `/v1/jobs//events`
+ * for the events of a Batch whose id is empty.
+ */
+const isRouteOf = (route: Route, path: string): boolean => {
+  const decoded = routedPath(path)
+  if (decoded === undefined) return false
+  const parts = decoded.slice(1).split("/")
+  return parts.length === route.segments.length
+    && parts.every((part, at) => {
+      const segment = route.segments[at]
+      return segment === undefined || part === segment
+    })
+}
+
+/**
+ * Every route the SDK's calls send a request of, as the contract's
+ * document writes it, so that a request to the Engine, a redirect's next
+ * one among them, is named by its own route.
+ */
+const routes: ReadonlyArray<Route> = [
+  routeOf("GET", "/v1/health"),
+  routeOf("POST", "/v1/fetch"),
+  routeOf("POST", "/v1/batch"),
+  routeOf("GET", "/v1/jobs/{id}"),
+  routeOf("DELETE", "/v1/jobs/{id}"),
+  routeOf("GET", "/v1/jobs/{id}/events"),
+  routeOf("GET", "/v1/jobs/{id}/pages"),
+  routeOf("GET", "/v1/playbooks/{site}"),
+  routeOf("DELETE", "/v1/playbooks/{site}")
+]
+
+/** Why a span of the SDK's own failed, in words that quote nothing of a request: its URL can hold a parameter's value. */
+class SpanFailure extends Schema.TaggedError<SpanFailure>()("SpanFailure", { message: Schema.String }) {}
+
+/**
+ * Ends `span`, a span of the SDK's own, as `exit` came, but with a failure
+ * whose message is `failed` alone, so that nothing a call's error holds,
+ * as the URL `EngineUnreachable` and `UnexpectedResponse` name, a
+ * parameter's value in it, reaches the tracer: a success as one, each
+ * interruption by the same fiber, without its annotations
+ * (`quietInterrupt`), and any other failure as `failed`. It ends at time 0
+ * where the tracer's timing is turned off
+ * (`References.TracerTimingEnabled`), as Effect ends its own spans then.
+ */
+const endQuietly = (span: Tracer.Span, exit: Exit.Exit<unknown, unknown>, failed: string | undefined) =>
+  Effect.gen(function*() {
+    const now = (yield* References.TracerTimingEnabled) ? yield* Clock.currentTimeNanos : BigInt(0)
+    yield* Effect.sync(() =>
+      span.end(
+        now,
+        Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)
+          ? Exit.failCause(
+            Cause.fromReasons(
+              exit.cause.reasons.flatMap((reason) => reason._tag === "Interrupt" ? [quietInterrupt(reason)] : [])
+            )
+          )
+          : failed === undefined
+          ? Exit.void
+          : Exit.fail(new SpanFailure({ message: failed }))
+      )
+    )
+  })
+
+/** The `_tag` of `value`, when it is a tagged object. */
+const tagOf = (value: unknown): string | undefined =>
+  typeof value === "object" && value !== null && "_tag" in value && typeof value._tag === "string"
+    ? value._tag
+    : undefined
+
+/**
+ * What a call's failure is, in words that quote nothing of it: the kind of
+ * its error, and, for a refusal, whether the Engine answered with it, as one
+ * with the request's id did, or the client refused the call before sending
+ * it, as one without did.
+ */
+const failureName = (exit: Exit.Exit<unknown, unknown>): string | undefined => {
+  if (Exit.isSuccess(exit)) return undefined
+  const failure = Option.getOrUndefined(Cause.findErrorOption(exit.cause))
+  if (failure === undefined) return "The call ended with a defect"
+  if (!(failure instanceof Refused)) return `The call failed with ${tagOf(failure) ?? "an error"}`
+  const { _tag } = failure.error
+  return !("requestId" in failure.error) || typeof failure.error.requestId !== "string"
+    ? `The call was refused with ${_tag}`
+    : `The Engine refused the call with ${_tag}`
+}
+
+/**
+ * `effect`, an operation of the client's, in a span named `name`, as
+ * `Effect.fn` would run it, so that a trace names the operation; but ended
+ * with a failure that names only the kind of the error (`endQuietly`),
+ * since the error's own message can name the URL the request went to. It
+ * records no request id: what an answer gives as its id is the answerer's
+ * text, which can echo a request's value; the caller's error holds it,
+ * and, for a refusal an operation of the Engine gave, that operation's
+ * span records it, in the same trace where the request carried its trace
+ * context.
+ */
+const inOperation = (name: string) => <A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> =>
+  Effect.acquireUseRelease(
+    Effect.makeSpan(name),
+    (span) => Effect.withParentSpan(effect, span),
+    (span, exit) => endQuietly(span, exit, failureName(exit))
+  )
+
+/**
+ * The stream `build` makes, an operation of the client's that gives a
+ * stream, in a span named `name` for as long as the stream runs, which
+ * quotes nothing of its failure (`endQuietly`), as `inOperation` runs one
+ * that gives a value. The span ends with the operation's own outcome, its
+ * whole cause kept as it passes, a defect's included, not its consumer's: a
+ * failure of what the caller does with an element, or the caller's mapping
+ * of a refusal, is not the operation's. It records no request id, as
+ * `inOperation` records none.
+ */
+const inStreamOperation = <A, E, R>(
+  name: string,
+  build: Effect.Effect<Stream.Stream<A, E, R>, E, R>
+): Stream.Stream<A, E, R> =>
+  Stream.unwrap(Effect.gen(function*() {
+    let failed: Exit.Exit<never, unknown> | undefined
+    const span = yield* Effect.acquireRelease(
+      Effect.makeSpan(name),
+      (made, exit) => {
+        const own = failed ?? (Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause) ? exit : Exit.void)
+        return endQuietly(made, own, failureName(own))
+      }
+    )
+    const keepCause = (cause: Cause.Cause<E>) =>
+      Effect.sync(() => {
+        failed = Exit.failCause(cause)
+      })
+    const stream = yield* build.pipe(Effect.tapCause(keepCause), Effect.withParentSpan(span))
+    return stream.pipe(Stream.tapCause(keepCause), Stream.provideService(Tracer.ParentSpan, span))
+  }))
+
+/** The attributes Effect's HTTP client gives a request's span that write its URL, a path parameter's value in it. */
+const urlAttributes = new Set(["url.full", "url.path", "url.query"])
+
+/**
+ * Whether `name` is a header's attribute, which the SDK never records on its
+ * requests' spans, whatever a program's header filter lets through: the
+ * key's, a redirect's `Location`, and any other that can name the request's
+ * URL, as `Content-Location` does.
+ */
+const isHeaderAttribute = (name: string) =>
+  name.startsWith("http.request.header.") || name.startsWith("http.response.header.")
+
+/** `key` of `from`, read as a tracer would, or nothing where reading it fails, as a getter that throws does. */
+const readSafely = (from: object, key: string): unknown => {
+  try {
+    return Reflect.get(from, key)
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * The names an error of a failed request's span is exported by: those of
+ * the runtime's own errors, each of JavaScript's and the platform's,
+ * `WebAssembly`'s among them, the platform's for an abort and a timeout,
+ * those of Node's `fetch` for a connection's, an answer's headers' and its
+ * body's timeouts, Effect's for an HTTP client's and a transport's
+ * failures, and the SDK's own. Any other name, which could quote the
+ * request, is exported as `Error`, and no name is compared with a
+ * request's values.
+ */
+export const exportedErrorNames: ReadonlySet<string> = new Set([
+  "Error",
+  "AggregateError",
+  "EvalError",
+  "RangeError",
+  "ReferenceError",
+  "SyntaxError",
+  "TypeError",
+  "URIError",
+  "SuppressedError",
+  "DOMException",
+  "QuotaExceededError",
+  "CompileError",
+  "LinkError",
+  "RuntimeError",
+  "SuspendError",
+  "AbortError",
+  "TimeoutError",
+  "ConnectTimeoutError",
+  "HeadersTimeoutError",
+  "BodyTimeoutError",
+  "HttpClientError",
+  "TransportError",
+  "EncodeError",
+  "InvalidUrlError",
+  "StatusCodeError",
+  "DecodeError",
+  "EmptyBodyError",
+  "EngineUnreachable",
+  "InvalidOptions",
+  "KeyUnavailable",
+  "UnexpectedResponse",
+  "UnknownError",
+  "XrioApiError"
+])
+
+/**
+ * Whether `error` is an `Error`, of this realm or another's, as one a
+ * `node:vm` context makes, which `instanceof` does not see: by the
+ * runtime's own `Error.isError`, which reads no field and cannot throw,
+ * where the runtime has it; and by `instanceof` where it has not, which a
+ * proxy's prototype can make throw, so that is asked guarded, and an error
+ * that cannot be asked is taken as no `Error`.
+ */
+const isError = (error: object): boolean => {
+  try {
+    const check: unknown = Reflect.get(Error, "isError")
+    return typeof check === "function" ? check(error) === true : error instanceof Error
+  } catch {
+    return false
+  }
+}
+
+/**
+ * `error`, an error of a failed request, as one that says `message` and
+ * whose cause is `cause`, of the kind it is: a primitive as the message
+ * itself; an `Error` as an `Error`; any other object as an object. It keeps
+ * its name where the name is one of `exportedErrorNames`, and is named
+ * `Error` otherwise; and has no stack but its name and `message`: no frame,
+ * which can quote the request. What else it holds, its class's other fields
+ * among them, can hold the request, and is left out.
+ */
+const quietOne = (error: unknown, message: string, cause: unknown): unknown => {
+  if (typeof error !== "object" || error === null) return message
+  const name = readSafely(error, "name")
+  const named = typeof name === "string" && exportedErrorNames.has(name) ? name : "Error"
+  if (isError(error)) {
+    const made = cause === undefined ? new Error(message) : new Error(message, { cause })
+    made.name = named
+    made.stack = `${named}: ${message}`
+    return made
+  }
+  return { name: named, message, ...(cause === undefined ? {} : { cause }) }
+}
+
+/**
+ * `error`, a reason's error or defect, made so that it says `message` and
+ * nothing of the request (`quietOne`), with each error of its cause chain
+ * made so too, with a message that says its own is left out. The chain is
+ * read as a list, not by recursion, so a chain of any length is made, and a
+ * chain that leads back to an error already read ends there, as Effect's
+ * export ends it. A field that cannot be read, as a getter that throws, is
+ * taken as absent.
+ */
+const quietError = (error: unknown, message: string): unknown => {
+  const chain: Array<unknown> = [error]
+  const seen = new Set<unknown>([error])
+  let link = error
+  while (typeof link === "object" && link !== null) {
+    const cause = readSafely(link, "cause")
+    if (cause === undefined || seen.has(cause)) break
+    chain.push(cause)
+    seen.add(cause)
+    link = cause
+  }
+  let made: unknown = undefined
+  for (let at = chain.length - 1; at >= 0; at -= 1) {
+    made = quietOne(chain[at], at === 0 ? message : "Its message is left out, as it can quote the request", made)
+  }
+  return made
+}
+
+/**
+ * Whether `error` is one of Effect's HTTP client's, or not where asking
+ * throws, as a proxy's `has` can.
+ */
+const isHttpClientError = (error: unknown): error is HttpClientError.HttpClientError => {
+  try {
+    return HttpClientError.isHttpClientError(error)
+  } catch {
+    return false
+  }
+}
+
+/**
+ * What a request's span holds of an answer's status: whether one was
+ * written on it, by Effect's client or by the context's annotations, and
+ * the one kept, where it was an HTTP status (`record`).
+ */
+interface KeptStatus {
+  readonly written: boolean
+  readonly status: number | undefined
+}
+
+/**
+ * Why a request failed, as `error` says, in words that quote nothing of the
+ * request, its fields read guarded (`readSafely`, `isHttpClientError`), and
+ * that hold whatever wrote the span's status (`kept`):
+ * - where the error holds an answer: its status, where it is an HTTP status
+ *   and the span holds no other; that it came with no HTTP status; or that
+ *   it came with another than the one the span holds;
+ * - where it holds none, as when a header filter throws once Effect's client
+ *   has written the status: that the request failed after a status was
+ *   recorded on its span, or after one that is no HTTP status was written
+ *   there; or that no answer came.
+ */
+const whyFailed = (error: unknown, kept: KeptStatus) => {
+  const response = isHttpClientError(error) ? readSafely(error, "response") : undefined
+  if (typeof response !== "object" || response === null) {
+    if (kept.status !== undefined) return "The request failed after a status was recorded on its span"
+    if (kept.written) return "The request failed after a status that is no HTTP status was written on its span"
+    return "No answer came"
+  }
+  // Read once, and named only where it is an HTTP status (`isHttpStatus`), as a transport's answer can give any
+  // number, as a Batch's id, and only where the span holds no other, as one can change as it is read.
+  const status = readSafely(response, "status")
+  if (!isHttpStatus(status)) return "An answer came with no HTTP status"
+  if (kept.status !== undefined && status !== kept.status) {
+    return "An answer came with a status other than the one its span holds"
+  }
+  return `The Engine answered ${status}`
+}
+
+/**
+ * An interruption, by the same fiber, without its annotations, which a
+ * tracer can export and which can quote the request.
+ */
+const quietInterrupt = (reason: Cause.Interrupt): Cause.Interrupt => Cause.makeInterruptReason(reason.fiberId)
+
+/**
+ * How a request's span ended with `exit`, holding nothing of the request: a
+ * success with no value, where Effect's client ends it with the answer,
+ * which holds the request, its URL and its key's header among it; or each of
+ * its reasons kept, of its own kind, an interruption by the same fiber, and
+ * a failure's error made one that says why in words that quote nothing of
+ * the request (`quietError`), as `whyFailed` gives them from the error and
+ * what the span holds of its status (`kept`). A reason's
+ * annotations, which a tracer can export, as Effect's OTLP tracer writes
+ * them into an error's stack, can quote the request too, so each reason is
+ * made without them.
+ */
+const quietExit = (exit: Exit.Exit<unknown, unknown>, kept: KeptStatus): Exit.Exit<unknown, unknown> => {
+  if (Exit.isSuccess(exit)) return Exit.void
+  return Exit.failCause(Cause.fromReasons(exit.cause.reasons.map((reason): Cause.Reason<unknown> => {
+    if (reason._tag === "Interrupt") return quietInterrupt(reason)
+    const original = reason._tag === "Fail" ? reason.error : reason.defect
+    const quiet = quietError(original, whyFailed(original, kept))
+    return reason._tag === "Fail" ? Cause.makeFailReason(quiet) : Cause.makeDieReason(quiet)
+  })))
+}
+
+/**
+ * The start of each run among `written`, a span's attributes in the order
+ * written, the last first. A run is what Effect's HTTP client's runner
+ * writes first on a request's span: its method, then its URL, `url.full`,
+ * then its path, `url.path`. Every run is one, wherever it is, the
+ * context's annotations and what a transport writes after the runner among
+ * them, since a bound on where a run may be, or which of them counts, could
+ * miss a span of the SDK's, which would then be exported with its request's
+ * values.
+ */
+const runsAt = function*(written: ReadonlyArray<readonly [string, unknown]>): Generator<number> {
+  for (let at = written.length - 3; at >= 0; at -= 1) {
+    if (
+      written[at]?.[0] === "http.request.method" && written[at + 1]?.[0] === "url.full"
+      && written[at + 2]?.[0] === "url.path"
+    ) yield at
+  }
+}
+
+/**
+ * The name of a request's span that Effect's HTTP client's runner began and
+ * did not finish: one whose last `http.request.method` has no `url.full`
+ * written after it, named by that method where it is one of HTTP's own and
+ * `HTTP` otherwise (`methodName`); or none. In effect 4.1.4 the runner
+ * writes the method first (`src/http/HttpClient.ts:884`); then it reads the
+ * request's query entries again for the kinds of their values
+ * (`src/http/HttpClient.ts:889`, `src/http/internal/tracing.ts:48`),
+ * computes the redacted query and `url.full` with the program's
+ * `UrlParams.CurrentRedactedNames`, and writes `url.full` and `url.path`
+ * back to back (`src/http/internal/tracing.ts:22-24`): a query entry of the
+ * program's that throws as it is read again, and a pattern that throws, are
+ * the program code that can end a request's span with a method and no URL.
+ * It is told before any run is, since a run before its last method, as the
+ * context's annotations write one, is not the request the runner began.
+ * With no URL to say whose request it is, such a span is taken for one of
+ * the SDK's, since a span of the SDK's missed would be exported with its
+ * request's values.
+ */
+const cutShortAt = (
+  written: ReadonlyArray<readonly [string, unknown]>
+): { readonly name: string; readonly methodIsKnown: boolean } | undefined => {
+  for (let at = written.length - 1; at >= 0; at -= 1) {
+    const name = written[at]?.[0]
+    if (name === "url.full") return undefined
+    if (name === "http.request.method") {
+      const method = written[at]?.[1]
+      return { name: methodName(method), methodIsKnown: isKnownMethod(method) }
+    }
+  }
+  return undefined
+}
+
+/** Whether `value` is an HTTP status: a whole number from 100 to 599, compared converting nothing. */
+const isHttpStatus = (value: unknown): value is number =>
+  typeof value === "number" && Number.isInteger(value) && value >= 100 && value <= 599
+
+/**
+ * The methods a span of the SDK's is named by and keeps, HTTP's own, as
+ * OpenTelemetry's conventions know them.
+ */
+const knownMethods: ReadonlySet<unknown> = new Set([
+  "CONNECT",
+  "DELETE",
+  "GET",
+  "HEAD",
+  "OPTIONS",
+  "PATCH",
+  "POST",
+  "PUT",
+  "QUERY",
+  "TRACE"
+])
+
+/** Whether `method` is one of HTTP's own (`knownMethods`), compared with `===`, which converts nothing. */
+const isKnownMethod = (method: unknown): method is string => knownMethods.has(method)
+
+/**
+ * A request's method as a span's name holds it: the method where it is one
+ * of HTTP's own (`knownMethods`), and `HTTP`, as OpenTelemetry's
+ * conventions name a span of a method they do not know, for any other
+ * value, which is never converted, read or kept, since it can hold what the
+ * program put there, a key among it; such a span holds `_OTHER` as its
+ * method, the conventions' value for one they do not know. A transport can
+ * make Effect's client write such a method, since the runner writes
+ * `request.method` as the request it was given holds it
+ * (`src/http/HttpClient.ts:884`).
+ */
+const methodName = (method: unknown): string => isKnownMethod(method) ? method : "HTTP"
+
+/**
+ * The request a run beginning at `start` among `written` names, by its
+ * method, whatever it is, and its URL, where its `url.full` is a string
+ * that is a URL, which every span of the SDK's holds: Effect's client
+ * writes it as the redacted `href` of the URL it sends to
+ * (`src/http/internal/tracing.ts:23`), a string whatever the program's
+ * redaction does. Nothing else is checked, since a span of the SDK's that a
+ * further check missed would be exported with its request's values. None
+ * otherwise, as for a program's span with another kind of value there,
+ * whose values are never converted, so that nothing the program wrote can
+ * throw here.
+ */
+const requestWrittenAt = (
+  written: ReadonlyArray<readonly [string, unknown]>,
+  start: number
+): { readonly method: unknown; readonly url: URL } | undefined => {
+  const method = written[start]?.[1]
+  const full = written[start + 1]?.[1]
+  if (typeof full !== "string") return undefined
+  const url = URL.parse(full)
+  return url === null ? undefined : { method, url }
+}
+
+/**
+ * The options of each span the SDK has had a tracer make as one of its own
+ * (`urlDecidedSpan`). A call made within another call's request asks the
+ * outer call's tracer for its spans, so the outer call is given a span the
+ * inner one has already decided, with no `url.full`, and makes it as it is
+ * asked: deciding it again would take it for a request cut short and name
+ * it by its method alone. Only the SDK adds to it, so no options a program
+ * made are among them.
+ */
+const decidedByTheSdk = new WeakSet<object>()
+
+/**
+ * The span the tracer made for each stand-in the SDK hands out
+ * (`urlDecidedSpan`), made at its first read that is not of an attribute,
+ * or at its end: one record for every request of every call and client,
+ * kept only as long as the stand-in is, so that the tracer is given its own
+ * span wherever the SDK hands it one of its stand-ins, as a span's parent,
+ * in a link a span is made with, or in one added to a stand-in later,
+ * whichever call made it. A call made within another call's request asks
+ * the outer call's tracer for its spans: one it has decided is the SDK's is
+ * passed on as it decided it (`decidedByTheSdk`), and any other, as another
+ * host's request it sends, is made over a stand-in of the outer call's, so
+ * the record is followed to its end (`own`).
+ */
+const madeBy = new WeakMap<object, () => Tracer.Span>()
+
+/**
+ * The tracer's own span for `span`, one of the SDK's stand-ins, followed
+ * through each stand-in it was made over, or `span` itself for any other.
+ */
+const own = (span: Tracer.AnySpan): Tracer.AnySpan => {
+  let at = span
+  for (let made = madeBy.get(at); made !== undefined; made = madeBy.get(at)) at = made()
+  return at
+}
+
+/**
+ * A link that reads both from `link` whenever the tracer reads them, and
+ * never before, as the tracer would read them from `link`: its span, with
+ * the tracer's own span for any of the SDK's stand-ins (`own`), and its
+ * attributes, a getter's among them. So a span getter that names another
+ * span later, or keeps the first it names, gives the tracer what it would
+ * without the SDK. The link is another object than `link`, a plain one
+ * with these two fields alone, so a tracer that looks links up by their
+ * identity as objects, or reads a link's class or another field of it,
+ * sees the difference.
+ */
+const ownLink = (link: Tracer.SpanLink): Tracer.SpanLink => ({
+  get span() {
+    return own(link.span)
+  },
+  get attributes() {
+    return link.attributes
+  }
+})
+
+/**
+ * A client span the caller's `tracer` makes at its first read that is not
+ * of an attribute, or at its end, the attributes before then kept for it,
+ * as one of the SDK's where any run on it of what Effect's HTTP client's
+ * runner writes first on a request's span, its method, its URL and its
+ * path, in that order, names the Engine's own URL, `engine`, wherever the
+ * run is (`runsAt`), or where its last method has no URL after it
+ * (`cutShortAt`), and as any other otherwise. One cut short is named by its
+ * last method, told first, whatever runs come before it; any other of the
+ * SDK's is named by the last run that names the Engine's URL: for a
+ * request's span the runner's own, written after the context's annotations,
+ * a transport's among them, so it keeps its own route where the annotations
+ * name another. A span whose only such run is among the context's
+ * annotations, or one a transport writes, is decided by that run. The rule,
+ * whole: a client span within a call is the SDK's if any `url.full` on it,
+ * in a run, is a string that names the Engine's URL, or if its last
+ * `http.request.method` has no `url.full` after it (`cutShortAt`), whatever
+ * the method is; a method that is not one of HTTP's own, a string or not,
+ * is never converted, read or exported (`methodName`), and a `url.full`
+ * that is not a string names no URL, its value never converted
+ * (`requestWrittenAt`). Nothing else a span holds decides. Of the URL, its
+ * origin and its path under the Engine's decide. A span of a request to the
+ * Engine's own URL is made as the SDK records one: named by its method and
+ * its route's template, its route being the one of the routes the SDK's
+ * calls send whose method and path are its, or, for a `HEAD`, the `GET`
+ * route of its path, as the Engine serves it, with that template as
+ * `url.path` and `url.template`; and, where no route is its, by its method
+ * alone, with no `url.path`; keeping no `url.template` but the route's;
+ * with neither `url.full` nor `url.query`, nor any header; keeping an
+ * answer's status only where it is an HTTP status, a whole number from 100
+ * to 599, and `error.type` only where it is that status as text; with
+ * `_OTHER` as the method of one whose method is not one of HTTP's own; and
+ * ended with a success that holds no value, or a failure that quotes
+ * nothing of the request (`quietExit`). Everything else is Effect's own.
+ * Any other span, of a request elsewhere or of none, a caller's span with a
+ * URL in its attributes among them, is made as the tracer would make it,
+ * with every attribute as it came. Every read of the span, `in`, its keys
+ * and its prototype among them, goes to the span the tracer made (`made`),
+ * and a link added to it later is given the tracer's own span for any of
+ * the SDK's stand-ins (`ownLink`). Its stand-in is kept in `madeBy` by
+ * `inRouteSpan`.
+ */
+const urlDecidedSpan = (
+  tracer: Tracer.Tracer,
+  options: Parameters<Tracer.Tracer["span"]>[0],
+  engine: URL
+) => {
+  const enginePath = engine.pathname.endsWith("/") ? engine.pathname : `${engine.pathname}/`
+  const written: Array<readonly [string, unknown]> = []
+  let made: Tracer.Span | undefined
+  let route: Route | undefined
+  let routed = false
+  let methodIsKnown = true
+  // Whether a status was written on the span, by Effect's client or the context's annotations, and the one kept,
+  // where it is an HTTP status (`record`).
+  let held: KeptStatus = { written: false, status: undefined }
+  // The last `error.type` written, written on the span as it ends where it is the status it holds then, as text.
+  let heldErrorType: { readonly value: unknown } | undefined
+  const record = (span: Tracer.Span, name: string, value: unknown) => {
+    if (!routed) return span.attribute(name, value)
+    // The route's own template, written as the span is made, is the one it keeps: a context's annotation of one
+    // is left out, as every header and URL but the path.
+    if (isHeaderAttribute(name) || name === "url.template" || (urlAttributes.has(name) && name !== "url.path")) return
+    // A method that is not one of HTTP's own is never exported: a span whose method is not one holds `_OTHER`, the
+    // value OpenTelemetry's conventions give a method they do not know, whatever an annotation wrote under that
+    // name, and on one whose method is, any write of another is left out.
+    if (name === "http.request.method") {
+      if (!methodIsKnown) return span.attribute(name, "_OTHER")
+      if (!isKnownMethod(value)) return
+    }
+    // The answer's status, as the transport gave it, which Effect's client writes as it is and as text in
+    // `error.type` (`src/http/HttpClient.ts:898`, `:903`): kept only where it is an HTTP status, a whole number from 100
+    // to 599, and `error.type` only where it is the status the span holds as it ends, so that a transport's answer
+    // puts no text of its own on a span of the SDK's, and an annotation of another status leaves none beside it.
+    if (name === "http.response.status_code") {
+      // A status that is no HTTP status is not written, so the span still holds the one before it, if any.
+      held = { written: true, status: isHttpStatus(value) ? value : held.status }
+      if (isHttpStatus(value)) span.attribute(name, value)
+      return
+    }
+    if (name === "error.type") {
+      heldErrorType = { value }
+      return
+    }
+    if (name === "url.path") {
+      if (route === undefined) return
+      // The route's template, in place of the path Effect's client wrote: a tracer that refuses a template that is
+      // not that path goes without `url.path`, and the request goes on, as it does with the path; one that refuses
+      // the path itself, where the template is it, refuses it as it does without the SDK.
+      if (route.template === value) return span.attribute(name, route.template)
+      try {
+        span.attribute(name, route.template)
+      } catch {
+        // Left out.
+      }
+      return
+    }
+    span.attribute(name, value)
+  }
+  // How a span of the SDK's is made: its route, if one is its, its name, and whether its method is one of HTTP's own,
+  // without which no method of any write is kept on it.
+  type Decided = { readonly route: Route | undefined; readonly name: string; readonly methodIsKnown: boolean }
+  // The route and name of the request to the Engine's own URL whose run begins at `start`, none for a run of any
+  // other.
+  const engineRequestAt = (start: number): Decided | undefined => {
+    const request = requestWrittenAt(written, start)
+    if (request === undefined) return undefined
+    const { method, url } = request
+    if (url.origin !== engine.origin || !(url.pathname === engine.pathname || url.pathname.startsWith(enginePath))) {
+      return undefined
+    }
+    const path = `/${url.pathname.slice(enginePath.length)}`
+    // A HEAD is served by its path's GET route, as the Engine's router serves it, and by no other. A method that is
+    // not a string is equal to no route's, `===` converting nothing, and one that is a string but not HTTP's own names
+    // the span `HTTP`.
+    const found = routes.find((each) =>
+      (each.method === method || (method === "HEAD" && each.method === "GET")) && isRouteOf(each, path)
+    )
+    const named = methodName(method)
+    return {
+      route: found,
+      name: found === undefined ? named : `${named} ${found.template}`,
+      methodIsKnown: isKnownMethod(method)
+    }
+  }
+  // How the span is made, decided once, at its first read that is not of an attribute, or at its end, from what was
+  // written before then: as one cut short, named by its last method, where that method has no URL after it, told
+  // first, since a run before that method, as the context's annotations write one, is not the request the runner
+  // began; or else as one of the SDK's where any run on it names the Engine's URL, named by the last that does; or
+  // else none, for a span the tracer makes as it would without the SDK.
+  const decide = (): Decided | undefined => {
+    const cut = cutShortAt(written)
+    if (cut !== undefined) return { route: undefined, name: cut.name, methodIsKnown: cut.methodIsKnown }
+    for (const start of runsAt(written)) {
+      const request = engineRequestAt(start)
+      if (request !== undefined) return request
+    }
+    return undefined
+  }
+  // What the tracer threw when it was asked for the span, kept so that it is never asked again.
+  let refused: { readonly error: unknown } | undefined
+  // The span the tracer made, kept as soon as it is made, then given the route's template, which the SDK writes
+  // itself and a tracer that refuses it loses alone, as it loses nothing of Effect's client then, and what was
+  // written before it was decided (`record`).
+  const span = () => {
+    if (made !== undefined) return made
+    if (refused !== undefined) throw refused.error
+    const decided = decide()
+    routed = decided !== undefined
+    route = decided?.route
+    methodIsKnown = decided?.methodIsKnown ?? true
+    try {
+      if (decided === undefined) made = tracer.span(options)
+      else {
+        const named = { ...options, name: decided.name }
+        decidedByTheSdk.add(named)
+        made = tracer.span(named)
+      }
+    } catch (error) {
+      refused = { error }
+      throw error
+    }
+    const kept = made
+    if (route !== undefined) {
+      try {
+        kept.attribute("url.template", route.template)
+      } catch {
+        // The template is the SDK's own write, which Effect's client would not have made: a tracer that refuses it
+        // goes without it, and the request goes on as it would without the SDK.
+      }
+    }
+    for (const [name, value] of written) record(kept, name, value)
+    return kept
+  }
+  // The proxy's own target is never read: every read goes to the span the tracer made.
+  const proxy = new Proxy<Tracer.Span>(Object.create(null), {
+    get: (_target, key) => {
+      if (key === "attribute") {
+        return (name: string, value: unknown) => {
+          if (made !== undefined) return record(made, name, value)
+          written.push([name, value])
+        }
+      }
+      // A span the tracer refused to make reads as ended, so that Effect's end of it, which reads its status first
+      // (`src/internal/effect.ts:6249`), asks the tracer nothing more and throws nothing more, which Effect would
+      // combine with the tracer's own throw, as Effect's client alone makes no span then.
+      if (refused !== undefined && made === undefined && key === "status") {
+        return { _tag: "Ended", startTime: options.startTime, endTime: options.startTime, exit: Exit.void }
+      }
+      const inner = span()
+      if (key === "end" && routed) {
+        return (time: bigint, exit: Exit.Exit<unknown, unknown>) => {
+          try {
+            if (held.status !== undefined && heldErrorType?.value === String(held.status)) {
+              inner.attribute("error.type", heldErrorType.value)
+            }
+          } finally {
+            inner.end(time, quietExit(exit, held))
+          }
+        }
+      }
+      if (key === "addLinks") {
+        return (links: ReadonlyArray<Tracer.SpanLink>) => inner.addLinks(links.map(ownLink))
+      }
+      // Read with the span the tracer made as its receiver, as a tracer whose spans keep private fields needs.
+      const value: unknown = Reflect.get(inner, key, inner)
+      return typeof value === "function" ? value.bind(inner) : value
+    },
+    has: (_target, key) => Reflect.has(span(), key),
+    ownKeys: () => Reflect.ownKeys(span()),
+    getOwnPropertyDescriptor: (_target, key) => {
+      const descriptor = Reflect.getOwnPropertyDescriptor(span(), key)
+      return descriptor === undefined ? undefined : { ...descriptor, configurable: true }
+    },
+    getPrototypeOf: () => Reflect.getPrototypeOf(span())
+  })
+  return { proxy, span }
+}
+
+/**
+ * `send`, a call's sending of a request and its reading of the answer, its
+ * body's read among it, run so that Effect's own HTTP client makes each
+ * request's span, each request it sends its own, retries and redirects
+ * included, as it would anyway; and so that the span of a request to the
+ * Engine's own URL, `engine`, decided by the URL Effect writes on it, is
+ * named by its method and its route's template, as the contract's document
+ * writes the route, such as `GET /v1/jobs/{id}`, a `HEAD` by the `GET`
+ * route the Engine serves it by, or by its method alone where no route is
+ * its, and recorded with no path parameter's value (`urlDecidedSpan`).
+ * Every other span the call's tracer is given, of the caller's program, or
+ * of a request to another host, as one a transport makes as it prepares the
+ * SDK's, is the tracer's own. The caller's own switches of tracing are
+ * Effect's client's to read, as for any request.
+ *
+ * Its limits: a transport that sets a tracer of its own inside its client
+ * records its requests itself, and the SDK never sees them. A tracer given
+ * only to the transport's layer is not the one used during a call, which is
+ * the tracer of the context the call runs in. Within a call, a span of a
+ * request to the Engine's own URL is the SDK's, whoever sends it, and a
+ * redirect that leaves the Engine's URL is not: a followed redirect's span
+ * is Effect's own, whether a redirect is followed being the transport's,
+ * and a later change takes, within a call, a span of a request to the
+ * Engine's origin for one of the SDK's, whatever its path. A cleanup the
+ * follow's code adds to the caller's scope, as a pull or a finalizer of the
+ * follow's own scope adds one to the scope of the context it runs in, runs
+ * where Effect alone runs it: in the caller's scope's close, or, added once
+ * that scope is closed, at once in the context that adds it. One that keeps
+ * no context of its own, added while that scope is open, runs in the
+ * context that closes that scope, under the SDK's wrapper only where that
+ * close is within a call, as within a pull or the follow's own close; and
+ * one added once that scope is closed runs under the wrapper of the pull,
+ * or of the follow's close, that adds it, so that a request one a pull, or
+ * the follow's close, adds then sends is taken as one of the SDK's, which
+ * differs from Effect alone. What code that kept that scope, or a scope or
+ * fiber it made from it, does through it from a context outside the call
+ * runs in that code's own context: a request either sends outside a call is
+ * the program's own, and its span is the program's tracer's own, the Site
+ * and the key among what it may hold. One that keeps the context it was
+ * added in, as one `Effect.addFinalizer` or `Effect.acquireRelease` adds,
+ * runs in that context, with the wrapper of the pull, or of the follow's
+ * close, that added it: a request it sends is taken as one of the SDK's,
+ * named by its route, which differs from Effect alone, where it is exported
+ * with its URL. A transport that writes a request's URL onto a span itself,
+ * under a name of its own, records what it writes; and so does a program
+ * that annotates spans with a request's values itself, through the context,
+ * on the SDK's call spans as on its own. A client span a program makes
+ * within a call that holds a run of a method, whatever it is, the Engine's
+ * URL as `url.full`, in any spelling of it, and a `url.path`, in the order
+ * Effect's client writes a request's, whether the program writes them
+ * itself or through the context's annotations, is taken for one of the
+ * SDK's requests whatever else it holds: it is named by the last such run's
+ * route, or `HTTP`, with `_OTHER` as its method, for a method that is not
+ * one of HTTP's own, and loses its URL; and so is one whose last method has
+ * no `url.full` after it, named by that method alone, or `HTTP`. That takes
+ * in a request to another host made within a call under annotations that
+ * name the Engine's URL, and one whose redaction throws before its URL is
+ * written: the SDK decides by nothing that a span of its own could fail to
+ * hold, since one it missed would be exported with its request's values. A
+ * request whose own accessors throw as Effect's client reads them before it
+ * writes anything on the span, with a name generator of the program's that
+ * names a span by the request's values, has its span named as that
+ * generator names it: Effect's client has then written nothing on the span,
+ * no method, no URL and no header. And within a call the SDK stands between
+ * the HTTP client and the tracer (`urlDecidedSpan`): code that reads the
+ * tracer's own state during a call, a span's identity as an object, the
+ * moment the tracer is asked for a span, or the order of calls on it, may
+ * see the stand-in and its timing, and a tracer that looks spans or links
+ * up by their identity as objects may not find the stand-in or the link it
+ * was given, while what the tracer exports from a span's ids and fields is
+ * as above. A tracer that throws as it is asked for a span, or as an
+ * attribute is written: since the SDK keeps a span's writes until it
+ * decides it, and its `error.type` until it ends, the throw can come later
+ * than under Effect alone, so that the span can be ended or left unended,
+ * and the call can end, otherwise than under Effect alone; whatever it
+ * does, no span of the SDK's requests holds a query, the key, a path
+ * parameter's value, or a name that holds one, beyond what the limits above
+ * allow. A follow runs in a scope of its own, closed under the wrapper as
+ * the follow ends; each pull, and that close, runs with the scope of the
+ * context it runs in, as under Effect alone, so that what either adds to
+ * that scope is the caller's, run where Effect alone runs it, as above.
+ * Whether a failure of a finalizer after the follow's consumer stops is
+ * recorded on the follow's own span can differ from Effect alone. No span
+ * of the SDK's requests holds a query, the key, a path parameter's value,
+ * or a name that holds one, and the caller gets every failure it would get
+ * without it.
+ */
+const inRouteSpan = (engine: URL) => <A, E, R>(send: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> =>
+  Effect.flatMap(routedTracer(engine), (routed) => send.pipe(Effect.withTracer(routed)))
+
+/**
+ * `stream`, a call's stream of what the Engine answers, with each of its
+ * pulls, and the close of a scope of its own, run as `inRouteSpan` runs a
+ * call, under a wrapper of the tracer of the context each runs in, so that
+ * a request to the Engine's own URL made as its body is read, or as a
+ * finalizer of its own scope runs, a transport's among them, is one of the
+ * SDK's too. Each runs with the scope of the context it runs in, as under
+ * Effect alone: what a pull, or a finalizer of the follow's own scope, adds
+ * to that scope is the caller's, run where Effect alone runs it. One that
+ * keeps no context of its own runs in the context that closes that scope,
+ * or, added once that scope is closed, at once in the context that adds it,
+ * and one that keeps the context it was added in keeps the wrapper of the
+ * pull, or the close, that added it.
+ */
+const inRouteStream = (engine: URL) => {
+  const underWrapper = inRouteSpan(engine)
+  return <A, E, R>(stream: Stream.Stream<A, E, R>): Stream.Stream<A, E, R> =>
+    Stream.fromChannel(Channel.fromTransform((_upstream, streamScope: Scope.Scope) =>
+      Effect.gen(function*() {
+        const scope = yield* Scope.make()
+        // Closed as the scope the stream is run in closes, in the context it is closed in, under its own wrapper, not
+        // in the first pull's context, which `Effect.addFinalizer` would restore.
+        yield* Scope.addFinalizerExit(streamScope, (exit) => underWrapper(Scope.close(scope, exit)))
+        // Each pull runs in the context it is pulled in, under a wrapper made from its own tracer, so that a pull under
+        // another tracer, or another switch of tracing, is traced as it says; `Stream.toPull` would keep the first
+        // pull's context for every pull after it.
+        const pull = yield* Channel.toPullScoped(stream.channel, scope)
+        return underWrapper(pull)
+      })
+    ))
+}
+
+/** The wrapper of the context's tracer that `inRouteSpan` runs a call's whole read with, and `inRouteStream` a stream. */
+const routedTracer = (engine: URL) =>
+  Effect.gen(function*() {
+    const tracer = yield* Effect.tracer
+    return Tracer.make({
+      span: (asked) => {
+        const options = {
+          ...asked,
+          parent: Option.map(asked.parent, own),
+          links: asked.links.map(ownLink)
+        }
+        if (decidedByTheSdk.has(asked)) {
+          // Passed on marked, so that a call further out, which asks for the span next, passes it on too.
+          decidedByTheSdk.add(options)
+          return tracer.span(options)
+        }
+        if (options.kind !== "client") return tracer.span(options)
+        const { proxy, span } = urlDecidedSpan(tracer, options, engine)
+        madeBy.set(proxy, span)
+        return proxy
+      },
+      ...(tracer.context === undefined ? {} : { context: tracer.context })
+    })
+  })
 
 /**
  * Gives up the body of `response`, an answer the client does not read: hands
@@ -1114,6 +2048,7 @@ const lastEvent = (
 export const make = Effect.fn("Calls.make")(function*(httpClient: HttpClient.HttpClient, options: Options) {
   const { base, key } = yield* checked(options)
 
+  const engine = new URL(base)
   const keyed = httpClient.pipe(HttpClient.mapRequest(HttpClientRequest.bearerToken(key)))
   // Each request belongs to its call's scope, a one-shot call's or, for a follow, its stream's: so that it is aborted,
   // and its connection closed, as the call ends, whether it succeeded, failed, as on a redirect, or was interrupted.
@@ -1153,7 +2088,8 @@ export const make = Effect.fn("Calls.make")(function*(httpClient: HttpClient.Htt
     })
 
   /**
-   * Sends one request to `path`, `send` giving its answer unread: its body
+   * Sends one request to `path`, its whole read under the wrapper of the
+   * caller's tracer (`inRouteSpan`), `send` giving its answer unread: its body
    * read whole, a read the connection's failure ends being
    * `EngineUnreachable`; a status of success read as JSON by `schema`, the
    * operation's result as a client reads it; a redirect's as the redirect
@@ -1188,13 +2124,9 @@ export const make = Effect.fn("Calls.make")(function*(httpClient: HttpClient.Htt
       )
       return { value, status }
     }).pipe(
-      // The request's scope, which closes as the call ends.
+      // The request's scope, which closes as the call ends, under the wrapper.
       Effect.scoped,
-      Effect.tapError((failure) =>
-        failure._tag === "Refused" && failure.error.requestId !== undefined
-          ? Effect.annotateCurrentSpan("xrio.request_id", failure.error.requestId)
-          : Effect.void
-      )
+      inRouteSpan(engine)
     )
   }
 
@@ -1221,7 +2153,7 @@ export const make = Effect.fn("Calls.make")(function*(httpClient: HttpClient.Htt
    * without it, as the Engine bounds a part: each failed page's error is
    * checked as a Fetch of several URLs' is (`checkedPage`).
    */
-  const batchPart = Effect.fn("Calls.batchPart")(function*(
+  const batchPart = Effect.fnUntraced(function*(
     id: string,
     reading: { readonly cursor?: string } = {}
   ) {
@@ -1238,17 +2170,19 @@ export const make = Effect.fn("Calls.make")(function*(httpClient: HttpClient.Htt
     // to judge, its `invalid_request` passing through, and so written into the query here, not by the contract's
     // schema of today's form of one.
     const query = cursor === undefined ? "" : `?cursor=${encodeURIComponent(cursor)}`
+    const asked = HttpClientRequest.get(`${urls.batch.pages({ params, query: {} })}${query}`)
     const { status, value } = yield* call(
       pagesPath,
       declaredErrors["batch.pages"],
-      scoped.execute(HttpClientRequest.get(`${urls.batch.pages({ params, query: {} })}${query}`)),
+      scoped.execute(asked),
       ReadBatchPartResponse
     )
     yield* checkedPages(`${base}${pagesPath}`, status, value.data.pages)
     return value
-  })
+  }, inOperation("Calls.batchPart"))
 
-  const getBatch = Effect.fn("Calls.getBatch")(function*(id: string) {
+  // Each operation in a span of its own (`inOperation`), which quotes nothing of its failure.
+  const getBatch = Effect.fnUntraced(function*(id: string) {
     const { params, path } = yield* job(id)
     const { value } = yield* call(
       path,
@@ -1257,7 +2191,7 @@ export const make = Effect.fn("Calls.make")(function*(httpClient: HttpClient.Htt
       ReadBatchResponse
     )
     return value
-  })
+  }, inOperation("Calls.getBatch"))
 
   /**
    * A Batch's events after `after`, as the Engine streams them, or, at or
@@ -1309,7 +2243,7 @@ export const make = Effect.fn("Calls.make")(function*(httpClient: HttpClient.Htt
         toldOnFailure,
         Stream.takeUntil(isBatchEnd)
       )
-    }).pipe(Stream.unwrap)
+    }).pipe(Stream.unwrap, inRouteStream(engine))
 
   /**
    * The failure of a follow of a Batch's events after `after` that the
@@ -1338,53 +2272,62 @@ export const make = Effect.fn("Calls.make")(function*(httpClient: HttpClient.Htt
       api.engine.health({ responseMode: "response-only" }),
       ReadHealthResponse
     )
-      .pipe(Effect.map(({ value }) => value), Effect.withSpan("Calls.health")),
-    fetch: Effect.fn("Calls.fetch")(function*(request) {
+      .pipe(Effect.map(({ value }) => value), inOperation("Calls.health")),
+    fetch: Effect.fnUntraced(function*(request) {
       return yield* fetchAs(request, decodeFetchRequest, ReadFetchResponse)
-    }),
-    fetchUrls: Effect.fn("Calls.fetchUrls")(function*(request) {
+    }, inOperation("Calls.fetch")),
+    fetchUrls: Effect.fnUntraced(function*(request) {
       return yield* fetchAs(request, decodeFetchUrlsRequest, ReadFetchUrlsResponse)
-    }),
-    submitBatch: Effect.fn("Calls.submitBatch")(function*(request) {
+    }, inOperation("Calls.fetchUrls")),
+    submitBatch: Effect.fnUntraced(function*(request) {
       const send = yield* checkedAndSent(request, decodeBatchRequest, urls.batch.submit())
       const { value } = yield* call("/v1/batch", declaredErrors["batch.submit"], send, ReadBatchResponse)
       return value
-    }),
+    }, inOperation("Calls.submitBatch")),
     getBatch,
     batchEvents: (id, following = {}) =>
-      Stream.unwrap(Effect.gen(function*() {
-        yield* optionsOf(following, batchEventsOptions)
-        const batch = yield* job(id)
-        // Read once, for the request and a failure's point to follow again from, as a getter may give another each time.
-        const after = following.after
-        // Whether this follow gave the Batch's end, and the sequence of the last event it gave.
-        let last: number | undefined
-        let ended = false
-        return follow(batch, after).pipe(
-          Stream.tap((event) =>
-            Effect.sync(() => {
-              last = event.data.sequence
-              ended = isBatchEnd(event)
-            })
-          ),
-          Stream.concat(
-            Stream.fromEffectDrain(
-              Effect.suspend(() => ended ? Effect.void : Effect.fail(endedEarly(batch, after, last)))
+      inStreamOperation(
+        "Calls.batchEvents",
+        Effect.gen(function*() {
+          yield* optionsOf(following, batchEventsOptions)
+          const batch = yield* job(id)
+          // Read once, for the request and a failure's point to follow again from, as a getter may give another each
+          // time.
+          const after = following.after
+          // Whether this follow gave the Batch's end, and the sequence of the last event it gave.
+          let last: number | undefined
+          let ended = false
+          return follow(batch, after).pipe(
+            Stream.tap((event) =>
+              Effect.sync(() => {
+                last = event.data.sequence
+                ended = isBatchEnd(event)
+              })
+            ),
+            Stream.concat(
+              Stream.fromEffectDrain(
+                Effect.suspend(() => ended ? Effect.void : Effect.fail(endedEarly(batch, after, last)))
+              )
             )
           )
-        )
-      })).pipe(Stream.withSpan("Calls.batchEvents")),
+        })
+      ),
     batchPart,
     everyBatchPage: (id) =>
-      Stream.paginate(
-        undefined as string | undefined,
-        (cursor) =>
-          Effect.map(
-            batchPart(id, cursor === undefined ? {} : { cursor }),
-            ({ data }) => [data.pages, Option.fromUndefinedOr(data.next)] as const
+      inStreamOperation(
+        "Calls.everyBatchPage",
+        Effect.succeed(
+          Stream.paginate(
+            undefined as string | undefined,
+            (cursor) =>
+              Effect.map(
+                batchPart(id, cursor === undefined ? {} : { cursor }),
+                ({ data }) => [data.pages, Option.fromUndefinedOr(data.next)] as const
+              )
           )
-      ).pipe(Stream.withSpan("Calls.everyBatchPage")),
-    cancelBatch: Effect.fn("Calls.cancelBatch")(function*(id) {
+        )
+      ),
+    cancelBatch: Effect.fnUntraced(function*(id) {
       const { params, path } = yield* job(id)
       const { value } = yield* call(
         path,
@@ -1393,8 +2336,8 @@ export const make = Effect.fn("Calls.make")(function*(httpClient: HttpClient.Htt
         ReadBatchResponse
       )
       return value
-    }),
-    showPlaybook: Effect.fn("Calls.showPlaybook")(function*(site) {
+    }, inOperation("Calls.cancelBatch")),
+    showPlaybook: Effect.fnUntraced(function*(site) {
       const { params, path } = yield* namedSite(site)
       const { value } = yield* call(
         path,
@@ -1403,8 +2346,8 @@ export const make = Effect.fn("Calls.make")(function*(httpClient: HttpClient.Htt
         ReadPlaybookResponse
       )
       return value
-    }),
-    resetPlaybook: Effect.fn("Calls.resetPlaybook")(function*(site) {
+    }, inOperation("Calls.showPlaybook")),
+    resetPlaybook: Effect.fnUntraced(function*(site) {
       const { params, path } = yield* namedSite(site)
       const { value } = yield* call(
         path,
@@ -1413,7 +2356,7 @@ export const make = Effect.fn("Calls.make")(function*(httpClient: HttpClient.Htt
         ReadPlaybookResetResponse
       )
       return value
-    })
+    }, inOperation("Calls.resetPlaybook"))
   }
   return calls
 })
