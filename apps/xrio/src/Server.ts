@@ -113,7 +113,7 @@ class ServerKeyInvalid extends Schema.TaggedError<ServerKeyInvalid>()("ServerKey
  */
 export type Access =
   | {
-    /** The key in the key file, which every client on this machine reads and sends. */
+    /** The key in the key file, which a local client reads and sends when it is given no other key. */
     readonly key: Redacted.Redacted
     /**
      * A server's key, taken beside the key file's: the one a client on

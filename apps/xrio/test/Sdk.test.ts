@@ -905,8 +905,8 @@ describe("The SDK's clients", () => {
     }))
 
   it("bound a key file and hold its key to the contract's one form, as the Engine does", () => {
-    // The SDK keeps its own copy of the key file's bound, which is the Engine's and copyleft, held to the Engine's;
-    // its form of a key is the contract's, as the Engine's is, so a key one refuses the other refuses.
+    // The key file's bound and the form of a key are the contract's, for the SDK as for the Engine, so a file too long,
+    // or a key outside the form, that one refuses the other refuses.
     assert.strictEqual(SdkKeyFile.maxKeyFileBytes, KeyFile.maxKeyFileBytes)
     assert.strictEqual(SdkKeyFile.Key, KeyFile.Key)
     assert.isFalse(Schema.is(SdkKeyFile.Key)("a".repeat(43)))

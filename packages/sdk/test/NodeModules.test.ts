@@ -63,8 +63,7 @@ describe("A client", () => {
         assert.sameMembers([...new Set(loaded.map(({ module }) => module))], [
           "node:fs",
           "node:fs/promises",
-          "node:os",
-          "node:path"
+          "node:os"
         ])
         assert.isTrue(loaded.every(({ by }) => by.endsWith(join("src", "KeyFile.ts"))), JSON.stringify(loaded))
       }).pipe(Effect.scoped),

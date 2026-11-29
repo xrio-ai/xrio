@@ -1,0 +1,256 @@
+{
+  "description": "The default state directory, as the contract's defaultStateDirectory makes it, for each place: the system as process.platform names it, the home folder, and XDG_DATA_HOME as the environment gives it, null when it is not set. Each case gives either the path and the variable whose folder it was made from, HOME or XDG_DATA_HOME, or the refusal: RelativeHome, or UnreadableFolder naming the variable, each with the variable that would have been used instead, null for none. The contract's tests read this file; it is plain JSON so that the Python SDK's tests can read the same cases.",
+  "cases": [
+    {
+      "name": "XDG_DATA_HOME, absolute",
+      "platform": "linux",
+      "home": "/home/u",
+      "dataHome": "/srv/data",
+      "path": "/srv/data/xrio",
+      "madeFrom": "XDG_DATA_HOME"
+    },
+    {
+      "name": "XDG_DATA_HOME unset",
+      "platform": "linux",
+      "home": "/home/u",
+      "dataHome": null,
+      "path": "/home/u/.local/share/xrio",
+      "madeFrom": "HOME"
+    },
+    {
+      "name": "XDG_DATA_HOME empty",
+      "platform": "linux",
+      "home": "/home/u",
+      "dataHome": "",
+      "path": "/home/u/.local/share/xrio",
+      "madeFrom": "HOME"
+    },
+    {
+      "name": "XDG_DATA_HOME relative",
+      "platform": "linux",
+      "home": "/home/u",
+      "dataHome": "data",
+      "path": "/home/u/.local/share/xrio",
+      "madeFrom": "HOME"
+    },
+    {
+      "name": "XDG_DATA_HOME with a trailing separator",
+      "platform": "linux",
+      "home": "/home/u",
+      "dataHome": "/srv/data/",
+      "path": "/srv/data/xrio",
+      "madeFrom": "XDG_DATA_HOME"
+    },
+    {
+      "name": "XDG_DATA_HOME with .., joined as written",
+      "platform": "linux",
+      "home": "/home/u",
+      "dataHome": "/work/link/..",
+      "path": "/work/link/../xrio",
+      "madeFrom": "XDG_DATA_HOME"
+    },
+    {
+      "name": "HOME with .., joined as written",
+      "platform": "linux",
+      "home": "/work/link/..",
+      "dataHome": null,
+      "path": "/work/link/../.local/share/xrio",
+      "madeFrom": "HOME"
+    },
+    {
+      "name": "HOME the root",
+      "platform": "linux",
+      "home": "/",
+      "dataHome": null,
+      "path": "/.local/share/xrio",
+      "madeFrom": "HOME"
+    },
+    {
+      "name": "another system, XDG_DATA_HOME unset",
+      "platform": "freebsd",
+      "home": "/home/u",
+      "dataHome": null,
+      "path": "/home/u/.local/share/xrio",
+      "madeFrom": "HOME"
+    },
+    {
+      "name": "another system reads XDG_DATA_HOME",
+      "platform": "freebsd",
+      "home": "/home/u",
+      "dataHome": "/srv/data",
+      "path": "/srv/data/xrio",
+      "madeFrom": "XDG_DATA_HOME"
+    },
+    {
+      "name": "a Windows path in XDG_DATA_HOME is relative off Windows",
+      "platform": "linux",
+      "home": "/home/u",
+      "dataHome": "C:\\data",
+      "path": "/home/u/.local/share/xrio",
+      "madeFrom": "HOME"
+    },
+    {
+      "name": "macOS",
+      "platform": "darwin",
+      "home": "/Users/u",
+      "dataHome": null,
+      "path": "/Users/u/Library/Application Support/xrio",
+      "madeFrom": "HOME"
+    },
+    {
+      "name": "macOS, whatever XDG_DATA_HOME says",
+      "platform": "darwin",
+      "home": "/Users/u",
+      "dataHome": "/srv/data",
+      "path": "/Users/u/Library/Application Support/xrio",
+      "madeFrom": "HOME"
+    },
+    {
+      "name": "HOME empty",
+      "platform": "linux",
+      "home": "",
+      "dataHome": null,
+      "refused": {
+        "_tag": "RelativeHome",
+        "insteadOf": "XDG_DATA_HOME"
+      }
+    },
+    {
+      "name": "HOME relative",
+      "platform": "linux",
+      "home": "relative-home",
+      "dataHome": null,
+      "refused": {
+        "_tag": "RelativeHome",
+        "insteadOf": "XDG_DATA_HOME"
+      }
+    },
+    {
+      "name": "HOME relative, XDG_DATA_HOME relative",
+      "platform": "linux",
+      "home": "relative-home",
+      "dataHome": "data",
+      "refused": {
+        "_tag": "RelativeHome",
+        "insteadOf": "XDG_DATA_HOME"
+      }
+    },
+    {
+      "name": "HOME relative on macOS",
+      "platform": "darwin",
+      "home": "relative-home",
+      "dataHome": null,
+      "refused": {
+        "_tag": "RelativeHome",
+        "insteadOf": null
+      }
+    },
+    {
+      "name": "HOME relative, XDG_DATA_HOME absolute",
+      "platform": "linux",
+      "home": "relative-home",
+      "dataHome": "/srv",
+      "path": "/srv/xrio",
+      "madeFrom": "XDG_DATA_HOME"
+    },
+    {
+      "name": "HOME holding U+FFFD",
+      "platform": "linux",
+      "home": "/home/\ufffd",
+      "dataHome": null,
+      "refused": {
+        "_tag": "UnreadableFolder",
+        "variable": "HOME",
+        "insteadOf": "XDG_DATA_HOME"
+      }
+    },
+    {
+      "name": "HOME holding U+FFFD on macOS",
+      "platform": "darwin",
+      "home": "/Users/\ufffd",
+      "dataHome": null,
+      "refused": {
+        "_tag": "UnreadableFolder",
+        "variable": "HOME",
+        "insteadOf": null
+      }
+    },
+    {
+      "name": "XDG_DATA_HOME holding U+FFFD",
+      "platform": "linux",
+      "home": "/home/u",
+      "dataHome": "/srv/\ufffd",
+      "refused": {
+        "_tag": "UnreadableFolder",
+        "variable": "XDG_DATA_HOME",
+        "insteadOf": null
+      }
+    },
+    {
+      "name": "a relative XDG_DATA_HOME holding U+FFFD is not read",
+      "platform": "linux",
+      "home": "/home/u",
+      "dataHome": "data\ufffd",
+      "path": "/home/u/.local/share/xrio",
+      "madeFrom": "HOME"
+    },
+    {
+      "name": "Windows, XDG_DATA_HOME unset",
+      "platform": "win32",
+      "home": "C:\\Users\\u",
+      "dataHome": null,
+      "path": "C:\\Users\\u\\.local\\share\\xrio",
+      "madeFrom": "HOME"
+    },
+    {
+      "name": "Windows, XDG_DATA_HOME on a drive",
+      "platform": "win32",
+      "home": "C:\\Users\\u",
+      "dataHome": "D:\\data",
+      "path": "D:\\data\\xrio",
+      "madeFrom": "XDG_DATA_HOME"
+    },
+    {
+      "name": "Windows, XDG_DATA_HOME relative to a drive",
+      "platform": "win32",
+      "home": "C:\\Users\\u",
+      "dataHome": "D:data",
+      "path": "C:\\Users\\u\\.local\\share\\xrio",
+      "madeFrom": "HOME"
+    },
+    {
+      "name": "Windows, XDG_DATA_HOME from the root",
+      "platform": "win32",
+      "home": "C:\\Users\\u",
+      "dataHome": "/srv",
+      "path": "/srv\\xrio",
+      "madeFrom": "XDG_DATA_HOME"
+    },
+    {
+      "name": "Windows, HOME a share",
+      "platform": "win32",
+      "home": "\\\\server\\share\\u",
+      "dataHome": null,
+      "path": "\\\\server\\share\\u\\.local\\share\\xrio",
+      "madeFrom": "HOME"
+    },
+    {
+      "name": "Windows, HOME with a trailing separator",
+      "platform": "win32",
+      "home": "C:\\Users\\u\\",
+      "dataHome": null,
+      "path": "C:\\Users\\u\\.local\\share\\xrio",
+      "madeFrom": "HOME"
+    },
+    {
+      "name": "Windows, HOME relative",
+      "platform": "win32",
+      "home": "Users\\u",
+      "dataHome": null,
+      "refused": {
+        "_tag": "RelativeHome",
+        "insteadOf": "XDG_DATA_HOME"
+      }
+    }
+  ]
+}

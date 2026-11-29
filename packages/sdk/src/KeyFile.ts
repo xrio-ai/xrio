@@ -9,28 +9,32 @@
  *
  * @module
  */
-import { EngineKey, engineKeyForm } from "@xrio/contract"
+import {
+  dataHomeVariable,
+  defaultStateDirectory as defaultStateDirectoryOf,
+  EngineKey,
+  engineKeyForm,
+  keyFileName,
+  maxKeyFileBytes,
+  separatorOf,
+  stateDirectoryVariable
+} from "@xrio/contract"
 import { Config, Effect, Option, Redacted, Result, Schema } from "effect"
 import { constants } from "node:fs"
 import { open } from "node:fs/promises"
 import { homedir } from "node:os"
-import { posix, win32 } from "node:path"
 import { InvalidOptions, KeyUnavailable } from "./ClientError.ts"
 
-/** The key file's name in the state directory, as the Engine writes it. */
-export const fileName = "engine.key"
+/** The key file's name in the state directory, as the Engine writes it: the contract's `keyFileName`. */
+export const fileName = keyFileName
 
 /** A key as the key file holds it: an Engine's key, in the contract's one form (`EngineKey`). */
 export const Key = EngineKey
 
 const isKey = Schema.is(Key)
 
-/**
- * The most bytes of a key file that are read: well over a key's 43 and its
- * line break, so that a file far longer, which holds no key, is refused
- * without being read whole.
- */
-export const maxKeyFileBytes = 1_024
+/** The most bytes a key file may hold and be taken: the contract's `maxKeyFileBytes`, which says how a reader reads it. */
+export { maxKeyFileBytes }
 
 /** Where a program runs, which the default state directory depends on. */
 export interface Place {
@@ -41,9 +45,6 @@ export interface Place {
   /** The environment's variables. */
   readonly env: Readonly<Record<string, string | undefined>>
 }
-
-/** U+FFFD, which stands in a path for bytes that could not be read as UTF-8, and which the Engine refuses in one. */
-const replacementCharacter = "\uFFFD"
 
 /** Why a folder holding U+FFFD cannot be used, as a clause after it. */
 const notUtf8 = "which stands for bytes that could not be read as UTF-8"
@@ -102,9 +103,10 @@ const checkedGiven = (directory: string): Result.Result<string, InvalidOptions> 
  * The state directory whose key file a client reads when it is given
  * neither a key nor a state directory, found as `xrio serve` finds its own:
  * the one `XRIO_STATE_DIRECTORY` names when it is set and not empty;
- * otherwise `xrio` in `~/Library/Application Support` on macOS, and on any
- * other system in `XDG_DATA_HOME`, or in `~/.local/share` when that is
- * unset, empty or relative. Joined as written, as the Engine joins it, so
+ * otherwise the contract's default (`defaultStateDirectory` of
+ * `@xrio/contract`): `xrio` in `~/Library/Application Support` on macOS,
+ * and on any other system in `XDG_DATA_HOME`, or in `~/.local/share` when
+ * that is unset, empty or relative. Joined as written, as the Engine joins it, so
  * that a `..` after a symbolic link goes up from where the link leads. It
  * cannot be found, as the Engine refuses to start, when it would be made
  * from a home folder that is not an absolute path, or from a folder whose
@@ -114,28 +116,20 @@ const checkedGiven = (directory: string): Result.Result<string, InvalidOptions> 
  * here: give it to the client.
  */
 export const defaultStateDirectory = (place: Place): Result.Result<string, InvalidOptions> => {
-  const path = place.platform === "win32" ? win32 : posix
-  const named = place.env["XRIO_STATE_DIRECTORY"]
-  if (named !== undefined && named !== "") return checkedPath(named, "XRIO_STATE_DIRECTORY")
-  const data = place.env["XDG_DATA_HOME"]
-  const fromData = place.platform !== "darwin" && data !== undefined && path.isAbsolute(data)
-  const [variable, folder] = fromData ? ["XDG_DATA_HOME", data] : ["HOME", place.home]
-  if (!fromData && !path.isAbsolute(place.home)) {
-    return Result.fail(
-      notFound(
-        `HOME is not an absolute path${
-          place.platform === "darwin" ? "" : ", and XDG_DATA_HOME is unset, empty or relative"
-        }`
-      )
-    )
-  }
-  if (folder.includes(replacementCharacter)) return Result.fail(notFound(`${variable} holds U+FFFD, ${notUtf8}`))
-  const directory = fromData
-    ? joinedAsWritten(path.sep, folder, "xrio")
-    : place.platform === "darwin"
-    ? joinedAsWritten(path.sep, folder, "Library", "Application Support", "xrio")
-    : joinedAsWritten(path.sep, folder, ".local", "share", "xrio")
-  return checkedPath(directory, variable)
+  const named = place.env[stateDirectoryVariable]
+  if (named !== undefined && named !== "") return checkedPath(named, stateDirectoryVariable)
+  const made = defaultStateDirectoryOf({
+    platform: place.platform,
+    home: place.home,
+    dataHome: place.env[dataHomeVariable]
+  })
+  if (Result.isSuccess(made)) return checkedPath(made.success.path, made.success.madeFrom)
+  const refusal = made.failure
+  // A relative home is said in the contract's words; a folder holding U+FFFD in the SDK's own, as before this
+  // module's rule moved to the contract, so that a client's refusal reads as it did.
+  return Result.fail(
+    notFound(refusal._tag === "RelativeHome" ? refusal.reason : `${refusal.variable} holds U+FFFD, ${notUtf8}`)
+  )
 }
 
 /**
@@ -143,8 +137,8 @@ export const defaultStateDirectory = (place: Place): Result.Result<string, Inval
  * program's `ConfigProvider`, its environment's unless it gives another.
  */
 const variables = Config.all({
-  XRIO_STATE_DIRECTORY: Config.option(Config.String("XRIO_STATE_DIRECTORY")),
-  XDG_DATA_HOME: Config.option(Config.String("XDG_DATA_HOME"))
+  [stateDirectoryVariable]: Config.option(Config.String(stateDirectoryVariable)),
+  [dataHomeVariable]: Config.option(Config.String(dataHomeVariable))
 }).pipe(
   Config.map((read) =>
     Object.fromEntries(Object.entries(read).map(([name, value]) => [name, Option.getOrUndefined(value)]))
@@ -180,7 +174,7 @@ export const pathOf = Effect.fn("KeyFile.pathOf")(function*(stateDirectory: stri
     : checkedGiven(stateDirectory)
   const directory = yield* Result.match(found, { onSuccess: Effect.succeed, onFailure: Effect.fail })
   // Joined as written, as the Engine opens its state directory, following a link before it reads a `..`.
-  return joinedAsWritten((process.platform === "win32" ? win32 : posix).sep, directory, fileName)
+  return joinedAsWritten(separatorOf(process.platform), directory, fileName)
 })
 
 /**

@@ -1,30 +1,28 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { EngineKey, makeEngineKey } from "@xrio/contract"
+import { EngineKey, keyFileName, makeEngineKey, maxKeyFileBytes } from "@xrio/contract"
 import { Storage } from "@xrio/engine"
 import { Clock, Duration, Effect, FileSystem, Option, Path, Redacted, Schema } from "effect"
 import { randomUUID } from "node:crypto"
 import * as PrivateFile from "./PrivateFile.ts"
 
 /**
- * The key file's name in the state directory. It holds the key every client
- * of the Engine that serves the state directory sends with each request, as
- * `Authorization: Bearer <key>`: whoever can read the file can use the Engine,
- * so it is readable and writable by the Engine's user only, as the state
- * directory is.
+ * The key file's name in the state directory. It holds the key a local
+ * client of the Engine that serves the state directory sends with each
+ * request, as `Authorization: Bearer <key>`, to an Engine that takes the key
+ * file's key: whoever can read the file can use the Engine, so it is
+ * readable and writable by the Engine's user only, as the state directory
+ * is. Its name is the contract's, `keyFileName`, which the Engine's
+ * clients read it by.
  */
-export const fileName = "engine.key"
+export const fileName = keyFileName
 
 /** A key as the key file holds it: an Engine's key, in the contract's one form (`EngineKey`). */
 export const Key = EngineKey
 
 const isKey = Schema.is(Key)
 
-/**
- * The most bytes a key file may hold: well over a key's 43 and its line
- * break, so that whitespace around it is taken, and one longer is refused
- * without being read whole.
- */
-export const maxKeyFileBytes = 1_024
+/** The most bytes a key file may hold and be taken: the contract's `maxKeyFileBytes`, which says how a reader reads it. */
+export { maxKeyFileBytes }
 
 /**
  * How old a key being written, `engine.key.<id>`, must be to be taken for one
@@ -79,8 +77,8 @@ export class KeyFileUnavailable extends Schema.TaggedError<KeyFileUnavailable>()
  * device would hold a read until another process wrote to it, and a link
  * could name a file outside the private state directory. The file is read
  * as `PrivateFile.read` reads one, so that what is checked is what is read,
- * and a file longer than `maxKeyFileBytes` is refused without being read
- * whole. With no key file, it says the Engine makes one as it starts.
+ * and a file longer than `maxKeyFileBytes` is refused after at most one
+ * byte more is read. With no key file, it says the Engine makes one as it starts.
  */
 export const read = Effect.fn("KeyFile.read")(function*(stateDirectory: string, options: KeyFileOptions = {}) {
   const path = yield* Path.Path

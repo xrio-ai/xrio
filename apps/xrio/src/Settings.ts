@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { HttpUrl, ResolvedMode } from "@xrio/contract"
+import { HttpUrl, ResolvedMode, stateDirectoryVariable } from "@xrio/contract"
 import { Browser } from "@xrio/driver"
 import {
   BrowserHealth,
@@ -704,7 +704,7 @@ const flaggedSettings = {
       key: ["stateDirectory"],
       flag: "state-directory",
       kind: "state",
-      variable: "XRIO_STATE_DIRECTORY",
+      variable: stateDirectoryVariable,
       metavar: "string",
       schema: Path,
       anchor: anchoredPath,

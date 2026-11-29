@@ -1,5 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { Config, Effect, Option, Schema } from "effect"
+import {
+  dataHomeVariable,
+  defaultStateDirectory as defaultStateDirectoryOf,
+  RelativeHome,
+  replacementCharacter,
+  replacementMeaning,
+  UnreadableFolder,
+  type UnusableFolder
+} from "@xrio/contract"
+import { Config, Effect, Option, Result } from "effect"
 import { isAbsolute, sep } from "node:path"
 
 /**
@@ -13,70 +22,18 @@ export const joinedAsWritten = (base: string, ...parts: ReadonlyArray<string>): 
   parts.length === 0 ? base : [base.endsWith(sep) ? base.slice(0, -1) : base, ...parts].join(sep)
 
 /**
- * `, and <insteadOf> is unset, empty or relative`, for a folder made from
- * `HOME` in the place of the XDG variable `insteadOf`, if any.
+ * U+FFFD, the character Node puts in place of bytes it cannot read as UTF-8,
+ * as the contract defines it with the two refusals of a folder that holds it
+ * or is made from a relative home (`RelativeHome`, `UnreadableFolder`). A
+ * file whose real name holds U+FFFD cannot be named: a limit.
  */
-const unsetInstead = (insteadOf: Option.Option<string>) =>
-  Option.match(insteadOf, { onNone: () => "", onSome: (variable) => `, and ${variable} is unset, empty or relative` })
-
-/**
- * A folder would be made from `HOME`, which is not an absolute path, so that
- * it would move with the working directory: `insteadOf` names the XDG Base
- * Directory Specification's variable that, set to an absolute path, would
- * have been used instead, on a system that reads it.
- */
-class RelativeHome extends Schema.TaggedError<RelativeHome>()("RelativeHome", {
-  insteadOf: Schema.Option(Schema.String)
-}) {
-  /** Why, in words, for a message that says what could not be made from it. */
-  get reason(): string {
-    return `HOME is not an absolute path${unsetInstead(this.insteadOf)}`
-  }
-
-  /** Why, and what to do instead: set `HOME` to an absolute path, or `otherwise`, such as naming the setting. */
-  advice(otherwise: string): string {
-    return `${this.reason}. Set HOME to an absolute path, or ${otherwise}`
-  }
-}
-
-/**
- * U+FFFD, the character Node puts in place of bytes it cannot read as UTF-8
- * as it reads a command line, the environment or a file. A path holding it
- * may name another file than the one meant, since the bytes are gone, so it
- * is refused. A file whose real name holds U+FFFD cannot be named: a limit.
- */
-export const replacementCharacter = "\uFFFD"
-
-/** What U+FFFD in a path means, in words. */
-const meaning = "bytes that could not be read as UTF-8, so it would name another file or folder than the one meant"
+export { replacementCharacter }
 
 /** Why a path holding U+FFFD is refused, as a clause after it: `which stands for ...`. */
-export const notUtf8 = `which stands for ${meaning}`
+export const notUtf8 = `which stands for ${replacementMeaning}`
 
-/**
- * A folder would be made from `variable`, `HOME` or an XDG variable, whose
- * value holds U+FFFD, which stands for bytes Node could not read as UTF-8,
- * so that it would name another folder than the one meant. `insteadOf` names
- * the XDG variable that `HOME` stands in for, unset, empty or relative, if
- * any, as `RelativeHome`'s does.
- */
-class UnreadableFolder extends Schema.TaggedError<UnreadableFolder>()("UnreadableFolder", {
-  variable: Schema.String,
-  insteadOf: Schema.Option(Schema.String)
-}) {
-  /** Why, in words, for a message that says what could not be made from it. */
-  get reason(): string {
-    return `${this.variable} holds U+FFFD${unsetInstead(this.insteadOf)}: U+FFFD stands for ${meaning}`
-  }
-
-  /** Why, and what to do instead, `otherwise`, such as naming the setting. */
-  advice(otherwise: string): string {
-    return `${this.reason}. Set ${this.variable} so that its bytes are UTF-8, or ${otherwise}`
-  }
-}
-
-/** Why a folder `xrio` makes from the home folder or an XDG variable cannot be made. */
-export type UnusableFolder = RelativeHome | UnreadableFolder
+/** Why a folder `xrio` makes from the home folder or an XDG variable cannot be made, as the contract defines it. */
+export type { UnusableFolder }
 
 /**
  * `parts` in the home folder, `home`, joined as written; refused when `home`
@@ -180,22 +137,30 @@ export const defaultBrowserDirectory = (
 
 /**
  * Where the Engine keeps its state by default, in the system's folder for an
- * application's data: `xrio` in `~/Library/Application Support` on macOS; on
- * Linux, and on any other system until it has its own, such as Windows, in
- * `XDG_DATA_HOME`, or in `~/.local/share` when that is unset, empty or
- * relative. Joined as written, as the config file and the location
+ * application's data, as the contract defines it once for the Engine and
+ * its clients (`defaultStateDirectory` of `@xrio/contract`): `xrio` in
+ * `~/Library/Application Support` on macOS; on Linux, and on any other
+ * system until it has its own, such as Windows, in `XDG_DATA_HOME`, read
+ * here on such a system alone, or in `~/.local/share` when that is unset,
+ * empty or relative. Joined as written, as the config file and the location
  * database are, so that a `..` in the variable reaches the Engine, which
  * reads it as the system does, where the path has reached, as it reads one
  * in a state directory a setting names. Refused when it would be made from
  * a relative `home` (`RelativeHome`), or one that holds U+FFFD
  * (`UnreadableFolder`).
  */
-export const defaultStateDirectory = (
+export const defaultStateDirectory: (
   platform: NodeJS.Platform,
   home: string
-): Effect.Effect<string, UnusableFolder | Config.ConfigError> =>
-  userFolder(platform, home, { macOS: "Application Support", variable: "XDG_DATA_HOME", fallback: `.local${sep}share` })
-    .pipe(Effect.map((data) => joinedAsWritten(data, "xrio")))
+) => Effect.Effect<string, UnusableFolder | Config.ConfigError> = Effect.fn("Folders.defaultStateDirectory")(
+  function*(platform: NodeJS.Platform, home: string) {
+    const dataHome = platform === "darwin"
+      ? undefined
+      : Option.getOrUndefined(yield* Config.option(Config.String(dataHomeVariable)))
+    const made = defaultStateDirectoryOf({ platform, home, dataHome })
+    return Result.isSuccess(made) ? made.success.path : yield* made.failure
+  }
+)
 
 /**
  * Where the user's own config file may be, in the order it is looked for in,
