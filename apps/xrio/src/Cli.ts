@@ -18,10 +18,11 @@ import {
   withFormatCharactersEscaped
 } from "./Output.ts"
 import { serveCommand } from "./ServeCommand.ts"
+import { skillCommand } from "./SkillCommand.ts"
 import { version } from "./Version.ts"
 
-/** The `xrio` command and its subcommands. */
-const xrio = Command.make("xrio").pipe(
+/** The `xrio` command and its subcommands, which the skill file describes. */
+export const xrio = Command.make("xrio").pipe(
   Command.withDescription("Xrio: fetch pages through a coherent, current browser"),
   Command.withSubcommands([
     fetchCommand,
@@ -31,7 +32,8 @@ const xrio = Command.make("xrio").pipe(
     mcpCommand,
     configCommand,
     browserCommand,
-    keyCommand
+    keyCommand,
+    skillCommand
   ])
 )
 

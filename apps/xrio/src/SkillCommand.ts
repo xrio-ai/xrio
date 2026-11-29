@@ -1,0 +1,788 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import { Config, Context, Effect, Exit as EffectExit, Option, Ref, Result, Schema } from "effect"
+import { Command, Flag } from "effect/cli"
+import { createHash, randomBytes } from "node:crypto"
+import { type BigIntStats, constants } from "node:fs"
+import { type FileHandle, link, lstat, mkdir, open, readFile, readlink, rename, unlink } from "node:fs/promises"
+import { isAbsolute } from "node:path"
+import { fileURLToPath } from "node:url"
+import { parse } from "yaml"
+import { Place } from "./ConfigFile.ts"
+import { Exit, exitCodes } from "./ExitCode.ts"
+import { lookUp, type LookupFailed, type Lookups, type PathRefused, reaches, sharedReason } from "./FolderLookup.ts"
+import { inHome, replacementCharacter } from "./Folders.ts"
+import { warn, writeOwnOutput } from "./Output.ts"
+import { codeOf, readBounded, sameEntry } from "./PrivateFile.ts"
+
+/** The coding tools whose skill folders `xrio skill install` writes to. */
+const skillTools = ["claude", "codex"] as const
+
+/** A coding tool whose skill folder `xrio skill install` writes to: `claude`, Claude Code, or `codex`, Codex. */
+export type SkillTool = (typeof skillTools)[number]
+
+/** Each tool's name, as a person reads it in a message. */
+const toolNames: { readonly [Tool in SkillTool]: string } = { claude: "Claude Code", codex: "Codex" }
+
+/**
+ * The folder each tool reads the skill from, below the home folder for the
+ * user's own skills, or below the working directory for a project's: a skill
+ * is a folder of its name holding `SKILL.md`, in the format both tools read.
+ * Claude Code reads `~/.claude/skills`, or `skills` in the folder
+ * `CLAUDE_CONFIG_DIR` names, and a project's `.claude/skills`;
+ * Codex reads `~/.agents/skills` and a project's `.agents/skills`, as each
+ * tool's documentation of skills says.
+ */
+export const skillFolders: { readonly [Tool in SkillTool]: ReadonlyArray<string> } = {
+  claude: [".claude", "skills", "xrio"],
+  codex: [".agents", "skills", "xrio"]
+}
+
+/** The variable that names Claude Code's own folder, which it reads in place of `~/.claude`. */
+const claudeConfigVariable = "CLAUDE_CONFIG_DIR"
+
+/** The name of the file a tool reads in a skill's folder. */
+const skillFileName = "SKILL.md"
+
+/** The skill file as the repository holds it, beside this package's source, which `xrio skill install` copies. */
+export const skillSource = fileURLToPath(new URL("../skill/SKILL.md", import.meta.url))
+
+/**
+ * The value of `metadata.written-by` in the frontmatter of the skill file,
+ * which tells a file `xrio skill install` wrote from one it did not.
+ */
+export const writtenBy = "xrio skill install"
+
+/** The line of the skill file's frontmatter that holds {@link writtenBy}, which the stamp follows. */
+const writtenByLine = `  written-by: ${writtenBy}\n`
+
+/** The key, under `metadata`, of the SHA-256 of what `xrio skill install` wrote, without the line that holds it. */
+const digestKey = "written-sha256"
+
+/** The most of a file found in the skill's place that is read, to tell whether it is one `xrio` wrote. */
+const mostRead = 1024 * 1024
+
+/** The frontmatter a tool reads, between a `---` on the file's first line and the next line that is `---`. */
+const frontmatter = /^---\n([\s\S]*?)\n---(?:\n|$)/u
+
+const WrittenByXrio = Schema.Struct({
+  metadata: Schema.Struct({ "written-by": Schema.Literal(writtenBy), [digestKey]: Schema.String })
+})
+const isWrittenByXrio = Schema.is(WrittenByXrio)
+
+/** The SHA-256 of `text`, as UTF-8, in hexadecimal. */
+const sha256 = (text: string) => createHash("sha256").update(text).digest("hex")
+
+/** The line `stamped` adds to a skill file's frontmatter for the digest `digest`. */
+const digestLine = (digest: string) => `  ${digestKey}: ${digest}\n`
+
+/**
+ * `source`, the repository's skill file, as `xrio skill install` writes it:
+ * with the SHA-256 of `source` under `metadata`, right after the line that
+ * says who wrote it, so that a later run can tell the file it wrote, as it
+ * wrote it, from one edited since ({@link writtenUnchanged}). `source` must
+ * hold that line once, which a test of the repository's file checks.
+ */
+export const stamped = (source: string): string =>
+  source.replace(writtenByLine, `${writtenByLine}${digestLine(sha256(source))}`)
+
+/**
+ * Whether `text`, a skill file's, is one `xrio skill install` wrote and no
+ * one has changed since: its frontmatter, read as YAML, gives
+ * `metadata.written-by` as {@link writtenBy} and a `metadata.written-sha256`
+ * that is the SHA-256 of the file without the line that holds it. A file
+ * with no frontmatter, frontmatter that cannot be read as YAML, or any byte
+ * changed but in that line is not.
+ */
+export const writtenUnchanged = (text: string): boolean => {
+  const found = frontmatter.exec(text)?.[1]
+  if (found === undefined) return false
+  const read = Result.try(() => parse(found))
+  if (Result.isFailure(read) || !isWrittenByXrio(read.success)) return false
+  const digest = read.success.metadata[digestKey]
+  const line = `${writtenByLine}${digestLine(digest)}`
+  return text.includes(line) && sha256(text.replace(line, writtenByLine)) === digest
+}
+
+/**
+ * The skill cannot be installed there, for `reason`, in words: its checks
+ * refused the path or what is at the skill file's place, or the path cannot
+ * be followed as it stands, which the user can fix. No skill file was
+ * written for the tool, though folders made on the way may stay, and so may
+ * the new file of the run's own, once made, when the system refuses its
+ * removal, which `reason` then names.
+ */
+class SkillRefused extends Schema.TaggedError<SkillRefused>()("SkillRefused", { reason: Schema.String }) {}
+
+/**
+ * The skill could not be written, for `reason`, in words, as the system
+ * refused a step, as making a folder, writing a file or putting it in
+ * place, or refused a lookup for a reason other than how the path stands,
+ * as `EIO`; what was at the skill file's place is kept.
+ */
+class SkillNotWritten extends Schema.TaggedError<SkillNotWritten>()("SkillNotWritten", { reason: Schema.String }) {}
+
+/** A call of the file system's failed with the system's error `code`, when it gave one. */
+class SystemCallFailed extends Schema.TaggedError<SystemCallFailed>()("SystemCallFailed", {
+  code: Schema.UndefinedOr(Schema.String)
+}) {}
+
+/** `effect`, a call of the file system's, failing with `SystemCallFailed` and the system's error code. */
+const systemCall = <A>(effect: () => Promise<A>) =>
+  Effect.tryPromise({ try: effect, catch: (cause) => new SystemCallFailed({ code: codeOf(cause) }) })
+
+/** `(<code>)` after a reason, for the system's error code when it gave one, and nothing otherwise. */
+const codeWords = (code: string | undefined) => code === undefined ? "" : ` (${code})`
+
+/** Why the system refused a step of the writing in `folder`, by its error `code`, in words, never its message. */
+const writeReason = (code: string | undefined, folder: string): string => {
+  switch (code) {
+    case "EACCES":
+    case "EPERM":
+      return `this user may not write in ${folder}${codeWords(code)}`
+    case "EROFS":
+      return `the file system of ${folder} can only be read`
+    case "ENOSPC":
+    case "EDQUOT":
+      return `the file system of ${folder}, or this user's share of it, is full`
+    default:
+      return `the writing in ${folder} failed${codeWords(code)}`
+  }
+}
+
+/** `effect`, a step of the writing in `folder`, failing with `SkillNotWritten` for why the system refused it. */
+const writing = <A>(folder: string, effect: () => Promise<A>) =>
+  systemCall(effect).pipe(
+    Effect.mapError((error) => new SkillNotWritten({ reason: writeReason(error.code, folder) }))
+  )
+
+/** `effect`, a read of the file at `path`, failing with `SkillNotWritten` for why the system refused it. */
+const reading = <A>(path: string, effect: () => Promise<A>) =>
+  systemCall(effect).pipe(
+    Effect.mapError((error) => new SkillNotWritten({ reason: `${path} could not be read${codeWords(error.code)}` }))
+  )
+
+/** Node's own file system calls, for the path's rule (`FolderLookup`). */
+const skillLookups: Lookups = {
+  lstat: (path) => lstat(path, { bigint: true }),
+  readlink: (path) => readlink(path, { encoding: "buffer" }),
+  cwd: () => process.cwd()
+}
+
+/**
+ * The system's error codes for a path that cannot be followed as it
+ * stands, as through a folder that does not exist or that this user may
+ * not look in: a refusal the user can fix by the path or its folders.
+ */
+const pathCodes: ReadonlySet<string> = new Set(["ENOENT", "ENOTDIR", "ELOOP", "ENAMETOOLONG", "EACCES", "EPERM"])
+
+/** Why the system could not look a path up, by its error `code`, in words, and never the runtime's message. */
+const lookupWords = (code: string | undefined) =>
+  code === "ENOENT"
+    ? "a folder on its path does not exist"
+    : code === "ENOTDIR"
+    ? "a part of its path is not a folder"
+    : code === "ELOOP"
+    ? "its path goes through too many symbolic links"
+    : code === "ENAMETOOLONG"
+    ? "its path is too long"
+    : code === "EACCES" || code === "EPERM"
+    ? `this user may not look in a folder on its path (${code})`
+    : `the lookup failed${codeWords(code)}`
+
+/**
+ * A lookup of `path` the system refused with its error `code`: a refusal
+ * (`SkillRefused`, code 2) where the code says the path cannot be followed
+ * as it stands (`pathCodes`), which the user can fix; and otherwise, as for
+ * `EIO`, a step the system refused (`SkillNotWritten`, code 1).
+ */
+const lookupFailed = (path: string, code: string | undefined) =>
+  code !== undefined && pathCodes.has(code)
+    ? new SkillRefused({ reason: `${path}: ${lookupWords(code)}` })
+    : new SkillNotWritten({ reason: `${path}: ${lookupWords(code)}` })
+
+/**
+ * Why the path's rule could not look `path` up (`FolderLookup`): the rule's
+ * own refusal, with its reason, as a refusal; or the system's, by its error
+ * code (`lookupFailed`).
+ */
+const notLookedUp = (path: string, error: PathRefused | LookupFailed) =>
+  error._tag === "PathRefused"
+    ? new SkillRefused({ reason: `${path}: ${error.reason}` })
+    : lookupFailed(path, error.code)
+
+/** What to do in place of a folder another user could change. */
+const advice = "install the skill in a folder only you can change"
+
+/**
+ * `folder` as the file system reaches it, every link followed, with the
+ * folders on the way that their group may write in; refused when another
+ * user could change a name on the way to it (`lookUp`), since that user
+ * could then choose what an agent reads as its instructions. A folder its
+ * group may write in is taken: it is a folder the agent's tool reads its
+ * skills from, so whoever can write in it can put a skill there with or
+ * without `xrio`, and refusing would not keep that group from the skills
+ * the tool reads, while a umask of 002 leaves such folders writable by
+ * their group. Refusing would close the limits `writeWhole` states, where a
+ * member acts between the check and the write; those are stated instead.
+ */
+const ownFolder = (folder: string) =>
+  lookUp(folder, skillLookups, "no secret").pipe(
+    Effect.mapError((error) => notLookedUp(folder, error)),
+    Effect.flatMap((looked) =>
+      "shared" in looked
+        ? Effect.fail(new SkillRefused({ reason: sharedReason(looked, advice) }))
+        : Effect.succeed(looked)
+    )
+  )
+
+/** The entry of `path`, a folder the lookup reached, as `lstat` gives it. */
+const entryOf = (path: string) =>
+  systemCall(() => lstat(path, { bigint: true })).pipe(Effect.mapError(({ code }) => lookupFailed(path, code)))
+
+/**
+ * `parts` below `base`, each folder made where it is missing and checked
+ * before anything is made in it (`ownFolder`): so a folder is made only in
+ * one no other user can change, but the members of a group that may write
+ * in it, and a link on the way, as a skills folder kept elsewhere, is
+ * followed and checked where it leads. A folder is made `0755`, less the
+ * umask, since a skill is no secret, and never writable by its group,
+ * whatever the umask.
+ *
+ * It gives the last folder as the file system reaches it, refused when any
+ * user may put an entry in it, as a sticky folder such as `/tmp` lets any
+ * user do, since another user could then put a file in the skill file's
+ * place before it is written; and the folders on the way that their group
+ * may write in, each once, in the order they were reached. Among those are
+ * the skill's own folder and the tool's skills folder above it when their
+ * group may write in them with the sticky bit set too: there the group's
+ * new entries, another skill or a file beside the skill file, are what the
+ * tool reads. Higher up, the sticky bit keeps the entries this run makes,
+ * as in `/tmp`, from the group.
+ */
+const ownFolders = Effect.fn("SkillCommand.ownFolders")(function*(base: string, parts: ReadonlyArray<string>) {
+  // The folders on the way that their group may write in, each told apart by its entry (`sameEntry`), not by its
+  // name, since the lookups of the folders below `base` each walk the whole path, by whatever spelling it takes.
+  const named: Array<{ readonly name: string; readonly info: BigIntStats }> = []
+  const name = Effect.fn("SkillCommand.name")(function*(path: string, entry?: BigIntStats) {
+    const info = entry ?? (yield* entryOf(path))
+    if (!named.some((each) => sameEntry(each.info, info))) named.push({ name: path, info })
+  })
+  /**
+   * The folder `given`, its path as given, leads to: looked up and checked
+   * (`ownFolder`), then found, by the file system by that path, to be the
+   * folder the lookup reached, before anything is made in it, with its
+   * entry. They differ where a link's text is not where it leads, as one
+   * of /proc's, where `..` follows a folder this user may not look in, or
+   * where a name on the path changes as the command runs.
+   */
+  const reach = Effect.fn("SkillCommand.reach")(function*(given: string) {
+    const looked = yield* ownFolder(given)
+    for (const each of looked.groupWritable) yield* name(each)
+    const entry = yield* entryOf(looked.reached)
+    const same = yield* reaches(`${given}/.`, entry, skillLookups).pipe(
+      Effect.mapError((error) => notLookedUp(given, error))
+    )
+    if (!same) {
+      return yield* new SkillRefused({
+        reason: `${given} leads the file system to another folder than its links' text names, or to none, as a `
+          + "link of /proc's or a name changed as it ran can: install the skill by a path without such links"
+      })
+    }
+    return { folder: looked.reached, entry }
+  })
+  let given = base
+  let at = yield* reach(given)
+  // The tool's skills folder as the lookup reached it, any link to it followed: the folder before the last.
+  let skills = at
+  for (const part of parts) {
+    skills = at
+    given = `${given}/${part}`
+    const next = `${at.folder}/${part}`
+    // A folder there already, or a link to one, is checked as any other; whatever else is there fails the check.
+    yield* systemCall(() => mkdir(next, { mode: 0o755 })).pipe(
+      Effect.catch(({ code }) =>
+        code === "EEXIST" ? Effect.void : Effect.fail(new SkillNotWritten({ reason: writeReason(code, at.folder) }))
+      )
+    )
+    at = yield* reach(given)
+  }
+  if ((at.entry.mode & 0o002n) !== 0n) {
+    return yield* new SkillRefused({
+      reason: `${at.folder} lets any user put a file in it, a sticky folder too: ${advice}`
+    })
+  }
+  // Sticky and writable by their group, the skills folder and the skill's own are named too: there the group's new
+  // entries, another skill or a file beside the skill file, are what the tool reads.
+  if ((skills.entry.mode & 0o1020n) === 0o1020n) yield* name(skills.folder, skills.entry)
+  if ((at.entry.mode & 0o1020n) === 0o1020n) yield* name(at.folder, at.entry)
+  return { folder: at.folder, groupWritable: named.map((each) => each.name) }
+})
+
+/**
+ * What is at the skill file's place: nothing; a regular file of this user's
+ * or root's and its text; a folder; one another user owns; or anything else,
+ * a link, a named pipe or a file this user cannot read among them.
+ */
+type Existing =
+  | { readonly _tag: "Nothing" }
+  | { readonly _tag: "File"; readonly text: string }
+  | { readonly _tag: "Folder" }
+  | { readonly _tag: "Another's" }
+  | { readonly _tag: "Other" }
+
+/**
+ * Closes `file` once its use has ended: on a stop, the close is started and
+ * not waited on; otherwise it runs where a stop that comes then can cut it,
+ * its own failure let go.
+ */
+const closedUnlessStopped = (file: FileHandle, exit: EffectExit.Exit<unknown, unknown>) =>
+  EffectExit.hasInterrupts(exit)
+    ? Effect.sync(() => {
+      void file.close().catch(() => undefined)
+    })
+    : Effect.interruptible(systemCall(() => file.close()).pipe(Effect.ignore))
+
+/**
+ * What is at `path`, the skill file's place, opened without following a
+ * link and without waiting, so that a named pipe there cannot hold the
+ * command, and read through the one handle: a regular file of at most
+ * {@link mostRead} bytes, read whole as UTF-8 text, however few bytes each
+ * read gives; a folder; a file another user than root owns; or else
+ * something `xrio` did not write, a file this user may not read included,
+ * which `--force` may still replace. What cannot be opened, as a link, a
+ * socket or what this user may not read, is told the same way from its
+ * entry.
+ */
+const existingSkillFile = Effect.fn("SkillCommand.existingSkillFile")(function*(path: string) {
+  const flags = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK
+  const self = process.geteuid?.()
+  const calls = yield* SkillPlacing
+  return yield* Effect.acquireUseRelease(
+    // The open and the close can be stopped, as `writeWhole`'s can, so that a SIGINT or SIGTERM waits on neither.
+    Effect.interruptible(systemCall(() => calls.open(path, flags, 0))),
+    (file) =>
+      Effect.gen(function*() {
+        const info = yield* reading(path, () => file.stat())
+        if (info.isDirectory()) return { _tag: "Folder" } satisfies Existing
+        if (self !== undefined && info.uid !== self && info.uid !== 0) return { _tag: "Another's" } satisfies Existing
+        if (!info.isFile()) return { _tag: "Other" } satisfies Existing
+        const bytes = yield* readBounded(
+          (buffer, offset, length, position) =>
+            reading(path, () => file.read(buffer, offset, length, position)).pipe(Effect.map((read) => read.bytesRead)),
+          mostRead
+        )
+        if (bytes === undefined) return { _tag: "Other" } satisfies Existing
+        // A byte order mark is kept as the character it is, so that a file that starts with one reads as other text.
+        const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true })
+        return Result.match(Result.try(() => decoder.decode(bytes)), {
+          onFailure: (): Existing => ({ _tag: "Other" }),
+          onSuccess: (text): Existing => ({ _tag: "File", text })
+        })
+      }),
+    (file, exit) => closedUnlessStopped(file, exit)
+  ).pipe(
+    // Only the open fails with `SystemCallFailed`: the reads fail as `SkillNotWritten`. Whatever cannot be opened
+    // is told from its entry, as an opened one is from its handle, whichever error the system gives, since that
+    // differs by system: a link, which `O_NOFOLLOW` refuses, a socket (`ENXIO` on Linux, `EOPNOTSUPP` on macOS), and
+    // what this user may not read.
+    Effect.catchTag("SystemCallFailed", ({ code }) =>
+      code === "ENOENT"
+        ? Effect.succeed<Existing>({ _tag: "Nothing" })
+        : systemCall(() => lstat(path, { bigint: true })).pipe(
+          Effect.mapError(({ code: looked }) => lookupFailed(path, looked)),
+          Effect.flatMap((info) =>
+            info.isDirectory()
+              ? Effect.succeed<Existing>({ _tag: "Folder" })
+              : self !== undefined && info.uid !== BigInt(self) && info.uid !== 0n
+              ? Effect.succeed<Existing>({ _tag: "Another's" })
+              // A file of this user's or root's that the system did not refuse to open, which could not be opened for
+              // another reason, as too many open files: nothing can be told of it, so the run ends rather than refuse
+              // or replace it unread. One it refused to open (`EACCES`, `EPERM`) is a file xrio did not write.
+              : info.isFile() && code !== "EACCES" && code !== "EPERM"
+              ? Effect.fail(new SkillNotWritten({ reason: `${path} could not be opened${codeWords(code)}` }))
+              : Effect.succeed<Existing>({ _tag: "Other" })
+          )
+        ))
+  )
+})
+
+/**
+ * The file system calls an install makes at the skill file's place: the open
+ * of what is there and of the new file, and the link, rename and removal that
+ * put the new file in place. Node's own, but where a test makes one fail, as an
+ * `unlink` with `EIO`, or wait for ever.
+ */
+export interface PlacingCalls {
+  readonly open: (path: string, flags: number, mode: number) => Promise<FileHandle>
+  readonly link: (existing: string, path: string) => Promise<void>
+  readonly rename: (from: string, to: string) => Promise<void>
+  readonly unlink: (path: string) => Promise<void>
+}
+
+/** The file system calls an install makes at the skill file's place: Node's own, unless a test gives others. */
+export const SkillPlacing = Context.Reference<PlacingCalls>("xrio/xrio/SkillCommand/SkillPlacing", {
+  defaultValue: () => ({ open, link, rename, unlink })
+})
+
+/**
+ * Writes `text` to the skill file's place in `folder` whole: first to a new
+ * file of this run's own beside it, created only if nothing is there and
+ * never through a link, written and closed, a failed close refusing it too,
+ * since it can mean a write that did not reach the disk; then put in place
+ * so that an agent reads the old file or the new one, never part of one. To
+ * an empty place it is linked, which fails if anything has come there since
+ * it was found empty, so that nothing is replaced unasked; over a file
+ * found there, which `replace` says may go, it is renamed. The new file is
+ * removed on every failure the process sees once this run has made it, and
+ * a removal the system refuses then is said in the failure's reason. Once
+ * it is linked, its first name is removed, one already gone counting as
+ * removed; a removal the system refuses then leaves the skill file in
+ * place, and gives why the new file's first name is left (`left`), for the
+ * command to say with its warnings, before the line that says what it did.
+ * A SIGINT or SIGTERM ends it at its next step, the skill file in place
+ * whole or not at all, and what it would have said may go unsaid: the new
+ * file, if it stays, is `.SKILL.md.<twelve hexadecimal digits>` beside the
+ * skill file, which no tool reads as a skill and no later run removes.
+ *
+ * It is not synced to the disk before it is put in place: a loss of power
+ * just after it can leave the file empty, which the next run refuses as a
+ * file it did not write, until it is run with `--force`. That keeps the
+ * command to calls Node's permission model allows, which refuses every
+ * sync, and which a test runs it under to show that it uses no network.
+ *
+ * "Whole" is this run's own bytes only where no one else may write in
+ * `folder`. The check and the write are not one step, and in a folder its
+ * group may write in, a member of the group can act between them, each a
+ * stated limit:
+ * - a file the member puts at the skill file's place after the check is
+ *   overwritten by the rename;
+ * - the new file, once closed, can be replaced by the member's own before
+ *   it is linked or renamed by its path, which then puts the member's file
+ *   in place;
+ * - a folder on the way swapped in that instant, as for a link, takes the
+ *   new file and its rename to a folder of the member's choosing that this
+ *   user may write in, where the rename overwrites a `SKILL.md` the command
+ *   never checked.
+ */
+const writeWhole = Effect.fn("SkillCommand.writeWhole")(function*(folder: string, text: string, replace: boolean) {
+  const calls = yield* SkillPlacing
+  const path = `${folder}/${skillFileName}`
+  const staged = `${folder}/.${skillFileName}.${randomBytes(6).toString("hex")}`
+  const flags = constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW
+  const unremoved = (code: string | undefined) =>
+    `${staged}, the file ${path} was first written to, could not be removed${codeWords(code)}: remove it`
+  // A name already gone is removed: what is said of a removal the system refuses, if it is refused.
+  const unremovedUnlessGone = (code: string | undefined) => code === "ENOENT" ? undefined : unremoved(code)
+  // Why the new file is left under its first name when the write fails, if it is: said with the failure.
+  const leftOnFailure = yield* Ref.make<string | undefined>(undefined)
+  const removeStaged = systemCall(() => calls.unlink(staged)).pipe(
+    Effect.catch(({ code }) => Ref.set(leftOnFailure, unremovedUnlessGone(code)))
+  )
+  /**
+   * Puts the new file in place: linked to an empty place, which fails if anything came there, or renamed over one;
+   * once in place, with why the new file's first name, which the system would not remove, is left, if it is.
+   */
+  const putInPlace: Effect.Effect<string | undefined, SkillRefused | SkillNotWritten> = replace
+    ? writing(folder, () => calls.rename(staged, path)).pipe(Effect.as(undefined))
+    : systemCall(() => calls.link(staged, path)).pipe(
+      Effect.catch(({ code }) =>
+        Effect.fail(
+          code === "EEXIST"
+            ? new SkillRefused({
+              reason: `${path} appeared while the skill was written, and is kept: run xrio skill install again`
+            })
+            : code === "EPERM" || code === "EOPNOTSUPP" || code === "ENOTSUP"
+            ? new SkillNotWritten({
+              reason: `${path} could not be linked into place${
+                codeWords(code)
+              }: its file system may not support hard links, as FAT and exFAT do not, or a policy forbids them; install the skill on another file system`
+            })
+            : new SkillNotWritten({ reason: writeReason(code, folder) })
+        )
+      ),
+      // Linked, the new file's first name goes: one the system will not remove is said, not left in silence.
+      Effect.andThen(
+        systemCall(() => calls.unlink(staged)).pipe(
+          Effect.as(undefined),
+          Effect.catch(({ code }) => Effect.succeed(unremovedUnlessGone(code)))
+        )
+      )
+    )
+  const left = yield* Effect.acquireUseRelease(
+    // The open can be stopped, so that a SIGINT or SIGTERM does not wait on it: a file it makes after the stop is the
+    // staged file a stop may leave.
+    Effect.interruptible(writing(folder, () => calls.open(staged, flags, 0o644))),
+    (file) =>
+      Effect.gen(function*() {
+        yield* writing(folder, () => file.writeFile(text))
+        yield* writing(folder, () => file.close())
+        return yield* putInPlace
+      }),
+    // Run only once this run's open made the new file: closed, its own failure let go, and removed unless put in
+    // place, a removal the system refuses said with the failure. On a stop, the close and the removal are started
+    // and not waited on, so that the run ends at once; the new file stays if they do not finish first.
+    (file, exit) =>
+      EffectExit.hasInterrupts(exit)
+        ? Effect.sync(() => {
+          void file.close().catch(() => undefined).then(() => calls.unlink(staged)).catch(() => undefined)
+        })
+        // Without a stop, the close and the removal run where one that comes now can cut them.
+        : Effect.interruptible(
+          systemCall(() => file.close()).pipe(
+            Effect.ignore,
+            Effect.andThen(EffectExit.isSuccess(exit) ? Effect.void : removeStaged)
+          )
+        )
+  ).pipe(
+    Effect.catch((error) =>
+      Effect.flatMap(Ref.get(leftOnFailure), (note) =>
+        Effect.fail(
+          note === undefined
+            ? error
+            : error._tag === "SkillRefused"
+            ? new SkillRefused({ reason: `${error.reason}; and ${note}` })
+            : new SkillNotWritten({ reason: `${error.reason}; and ${note}` })
+        ))
+    )
+  )
+  return { path, left }
+})
+
+/** What `xrio skill install` did for one tool. */
+type Outcome = "written" | "updated" | "replaced" | "unchanged"
+
+/**
+ * Installs `text`, the stamped skill file (`stamped`), for `tool` below
+ * `base`, the home folder or the working directory: its folders made where
+ * missing, each checked first (`ownFolders`), and the file written whole
+ * (`writeWhole`), unless the one there is already the same. A file there
+ * that `xrio skill install` wrote and no one has changed since
+ * ({@link writtenUnchanged}) is updated; anything else at its place, a file
+ * it wrote that was edited since included, is replaced only when `force`
+ * says so, and otherwise refused. A folder there, and a file another user
+ * owns, are refused either way: a file cannot be renamed over a folder, and
+ * another user may change that file again.
+ */
+const installSkill = Effect.fn("SkillCommand.installSkill")(function*(
+  where: Where,
+  text: string,
+  force: boolean
+): Effect.fn.Return<
+  {
+    readonly path: string
+    readonly outcome: Outcome
+    readonly groupWritable: ReadonlyArray<string>
+    readonly left?: string | undefined
+  },
+  SkillRefused | SkillNotWritten
+> {
+  const { folder, groupWritable } = yield* ownFolders(where.base, where.parts)
+  return yield* placeIn(folder, groupWritable, text, force)
+})
+
+/** `installSkill`'s step once its folders are found: the file at `folder`'s skill file's place, looked at and written. */
+const placeIn = Effect.fn("SkillCommand.placeIn")(function*(
+  folder: string,
+  groupWritable: ReadonlyArray<string>,
+  text: string,
+  force: boolean
+) {
+  const place = `${folder}/${skillFileName}`
+  const existing = yield* existingSkillFile(place)
+  switch (existing._tag) {
+    case "Folder":
+      return yield* new SkillRefused({ reason: `${place} is a folder: remove it, and run xrio skill install again` })
+    case "Another's":
+      return yield* new SkillRefused({ reason: `${place} is another user's: ${advice}` })
+    case "File":
+      if (existing.text === text) return { path: place, outcome: "unchanged" as const, groupWritable }
+      break
+    default:
+      break
+  }
+  const ours = existing._tag === "File" && writtenUnchanged(existing.text)
+  if (existing._tag !== "Nothing" && !ours && !force) {
+    return yield* new SkillRefused({
+      reason: existing._tag === "File" && frontmatter.test(existing.text) && existing.text.includes(writtenByLine)
+        ? `${place} was written by xrio skill install and changed since: give --force to replace it, or move it away`
+        : `${place} is not a skill file xrio skill install wrote: give --force to replace it, or move it away`
+    })
+  }
+  const { path, left } = yield* writeWhole(folder, text, existing._tag !== "Nothing")
+  const outcome: Outcome = existing._tag === "Nothing" ? "written" : ours ? "updated" : "replaced"
+  return { path, outcome, groupWritable, left }
+})
+
+/** The warning for each folder in `folders` its group may write in, for `tool`. */
+const groupWarnings = (tool: SkillTool, folders: ReadonlyArray<string>) =>
+  folders.map((folder) =>
+    `${folder} has its group's write bit set: its group can change the skills ${toolNames[tool]} reads there`
+  )
+
+/** Each of `lines` said on standard error, each tried whether or not one before it could be written: the first failure. */
+const sayEach = (lines: ReadonlyArray<string>) =>
+  Effect.map(
+    Effect.forEach(lines, (line) => Effect.exit(warn(line))),
+    (said) => said.find(EffectExit.isFailure)
+  )
+
+/** The line `xrio skill install` writes for what it did for one tool. */
+const outcomeLine = (tool: SkillTool, path: string, outcome: Outcome) => {
+  const name = toolNames[tool]
+  switch (outcome) {
+    case "written":
+      return `${name}: wrote ${path}`
+    case "updated":
+      return `${name}: updated ${path}`
+    case "replaced":
+      return `${name}: replaced ${path}, a file xrio skill install had not written as it was`
+    case "unchanged":
+      return `${name}: ${path} is up to date`
+    default:
+      return outcome satisfies never
+  }
+}
+
+/**
+ * Ends the command, saying on standard error that `what` was not installed
+ * and why: with the code of an invalid request for a refusal the user can
+ * fix, and of an internal failure for a step the system refused.
+ */
+const stopFor = (what: string, error: SkillRefused | SkillNotWritten) =>
+  Effect.andThen(
+    warn(`${what} was not installed: ${error.reason}`),
+    Effect.fail(
+      new Exit({ code: error._tag === "SkillRefused" ? exitCodes.invalid_request : exitCodes.internal })
+    )
+  )
+
+/** Where a tool's skill goes: a folder that must exist, and the folders below it, made where missing. */
+interface Where {
+  readonly base: string
+  readonly parts: ReadonlyArray<string>
+}
+
+/**
+ * Refuses (`SkillRefused`) on Windows, where `xrio` does not run yet, whose
+ * files' modes say nothing of who may change a folder.
+ */
+const onAPlatformItRunsOn = Effect.fn("SkillCommand.onAPlatformItRunsOn")(function*() {
+  const { platform } = yield* Place
+  return platform === "win32"
+    ? yield* new SkillRefused({ reason: "xrio skill install does not run on Windows yet" })
+    : undefined
+})
+
+/**
+ * Where `tool`'s skill goes: for `project`, below the working directory;
+ * otherwise below the home folder, or, for Claude Code, below the folder
+ * `CLAUDE_CONFIG_DIR` names when it is set and not empty, which Claude Code
+ * reads in place of `~/.claude`, its personal skills among what it holds.
+ * Refused (`SkillRefused`) where that folder's path is not absolute or holds
+ * U+FFFD, since it would name another folder than the one meant.
+ */
+const whereFor = Effect.fn("SkillCommand.whereFor")(function*(tool: SkillTool, project: boolean) {
+  const { workingDirectory, home } = yield* Place
+  const parts = skillFolders[tool]
+  if (project) {
+    return workingDirectory.includes(replacementCharacter)
+      ? yield* new SkillRefused({ reason: "the working directory's path holds U+FFFD, so it cannot be named" })
+      : { base: workingDirectory, parts } satisfies Where
+  }
+  if (tool === "claude") {
+    const named = yield* Config.option(Config.String(claudeConfigVariable)).pipe(
+      Effect.mapError(() => new SkillRefused({ reason: `${claudeConfigVariable} cannot be read` }))
+    )
+    const folder = Option.filter(named, (value) => value !== "")
+    if (Option.isSome(folder)) {
+      if (!isAbsolute(folder.value)) {
+        return yield* new SkillRefused({
+          reason:
+            `${claudeConfigVariable} is not an absolute path: set it to Claude Code's folder by its absolute path, or unset it`
+        })
+      }
+      if (folder.value.includes(replacementCharacter)) {
+        return yield* new SkillRefused({ reason: `${claudeConfigVariable} holds U+FFFD, so it cannot be named` })
+      }
+      return { base: folder.value, parts: parts.slice(1) } satisfies Where
+    }
+  }
+  return yield* inHome(home, [], Option.none()).pipe(
+    Effect.mapError((error) =>
+      new SkillRefused({ reason: error.advice("give --project to install it in the working directory") })
+    ),
+    Effect.map((base): Where => ({ base, parts }))
+  )
+})
+
+const skillFlags = {
+  tool: Flag.Literals("tool", skillTools).pipe(
+    Flag.atLeast(0),
+    Flag.withDescription(
+      "Which tool to install the skill for: claude, in .claude/skills/xrio, or for this user in CLAUDE_CONFIG_DIR's skills/xrio when it is set and not empty, or codex, in .agents/skills/xrio; may be repeated, and both by default"
+    )
+  ),
+  project: Flag.Boolean("project").pipe(
+    Flag.withDefault(false),
+    Flag.withDescription(
+      "Install the skill for the project in the working directory, in its own folders, rather than for this user, in the home folder"
+    )
+  ),
+  force: Flag.Boolean("force").pipe(
+    Flag.withDefault(false),
+    Flag.withDescription(
+      "Replace a file at the skill's place that xrio skill install did not write, or that was changed since it wrote it"
+    )
+  )
+}
+
+/**
+ * `xrio skill install`: writes the skill file, which teaches a coding agent
+ * to use `xrio`, where each tool asked for reads it, and says on standard
+ * output what it did for each, and on standard error each folder on the way
+ * that its group may write in. It writes files and nothing else. A refusal,
+ * such as a folder another user could change or a file it did not write, or
+ * a path that cannot be followed as it stands, ends it with the code of an invalid request (`SkillRefused`); a
+ * step the system refuses, or a lookup it refuses for another reason, with
+ * that of an internal failure (`SkillNotWritten`); either once what it did
+ * for the tools before is written.
+ */
+const install = Command.make("install", skillFlags, ({ tool, project, force }) =>
+  Effect.gen(function*() {
+    const source = yield* Effect.tryPromise({
+      try: () => readFile(skillSource, "utf8"),
+      catch: (cause) =>
+        new SkillNotWritten({ reason: `its source, ${skillSource}, cannot be read${codeWords(codeOf(cause))}` })
+    }).pipe(Effect.catch((error) => stopFor("the skill", error)))
+    const text = stamped(source)
+    yield* onAPlatformItRunsOn().pipe(Effect.catch((error) => stopFor("the skill", error)))
+    const tools: ReadonlyArray<SkillTool> = tool.length === 0 ? skillTools : [...new Set(tool)]
+    for (const each of tools) {
+      // A SIGINT or SIGTERM ends the run with 130 at its next step, and what it would have said after that step may
+      // go unsaid: the lines below, a staged file left among them. No line here holds a stopped run.
+      const { path, outcome, groupWritable, left } = yield* whereFor(each, project).pipe(
+        Effect.flatMap((where) => installSkill(where, text, force)),
+        // A refusal or a failure before the file is in place says its reason alone: the warning for a folder its
+        // group may write in goes with a file in place.
+        Effect.catch((error) => stopFor(`the skill for ${toolNames[each]}`, error))
+      )
+      // The warnings first, so that a line on standard output that cannot be written does not keep them back, then a
+      // file of this run's own left beside the skill file; a line that could not be written ends the run once each
+      // has been tried.
+      const failed = yield* sayEach([...groupWarnings(each, groupWritable), ...(left === undefined ? [] : [left])])
+      if (failed !== undefined) return yield* Effect.failCause(failed.cause)
+      yield* writeOwnOutput(outcomeLine(each, path, outcome))
+      if (left !== undefined) return yield* new Exit({ code: exitCodes.internal })
+    }
+    return undefined
+  })).pipe(
+    Command.withDescription(
+      "Write the skill file that teaches a coding agent to use xrio where Claude Code or Codex reads it, for this user or the project in the working directory; nothing else is written or sent"
+    )
+  )
+
+/** `xrio skill`: the agent skill file. */
+export const skillCommand = Command.make("skill").pipe(
+  Command.withDescription("Install the skill file that teaches a coding agent to use xrio"),
+  Command.withSubcommands([install])
+)

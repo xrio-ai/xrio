@@ -9,6 +9,7 @@ import {
   ConfigProvider,
   Console,
   Effect,
+  Fiber,
   FileSystem,
   Layer,
   PlatformError,
@@ -61,6 +62,8 @@ interface XrioOptions {
   readonly failingStdout?: boolean
   /** Whether writing to standard error fails, as when it is closed. */
   readonly failingStderr?: boolean
+  /** A text whose writes to standard error fail, as on a stream that refuses them, while other writes are kept. */
+  readonly failingStderrWith?: string
   /**
    * The Engine `xrio fetch` sends its requests to, by its URL and the key
    * the client sends; without it, `xrio fetch` runs the Engine in its own
@@ -72,6 +75,16 @@ interface XrioOptions {
    * makes a file system that is slow to answer: `xrio` runs on the result.
    */
   readonly fileSystem?: (live: FileSystem.FileSystem) => Partial<FileSystem.FileSystem>
+  /**
+   * Once it resolves, the run is interrupted, as SIGINT or SIGTERM would
+   * interrupt it, and ends as it then ends, with what it wrote kept.
+   */
+  readonly interruptedAt?: Promise<void>
+  /**
+   * Once the run writes text holding this to standard error, it is
+   * interrupted there, as `interruptedAt` says.
+   */
+  readonly interruptedAtStderr?: string
 }
 
 /** A terminal no one types at: its input ends at once, so the wizard stops at its first prompt. */
@@ -110,13 +123,25 @@ const failing = (method: "stdout" | "stderr") => () =>
 export const xrio = (args: ReadonlyArray<string>, options: XrioOptions = {}) =>
   Effect.scoped(Effect.gen(function*() {
     const written = { stdout: "", stderr: "" }
+    // The run, once forked to be interrupted: interrupted at once, in the write itself, when standard error is given
+    // the text a test waits for, so that the interruption is there as the run's next step begins.
+    const forked: { running?: Fiber.Fiber<unknown, unknown> } = {}
+    const { interruptedAt, interruptedAtStderr } = options
     const append = (to: "stdout" | "stderr", text: string) => {
       written[to] += text
+      if (to === "stderr" && interruptedAtStderr !== undefined && written.stderr.includes(interruptedAtStderr)) {
+        forked.running?.interruptUnsafe()
+      }
     }
     const collect = (to: "stdout" | "stderr") => () =>
-      Sink.forEach((chunk: string | Uint8Array) =>
-        Effect.sync(() => append(to, typeof chunk === "string" ? chunk : new TextDecoder().decode(chunk)))
-      )
+      Sink.forEach((chunk: string | Uint8Array) => {
+        const text = typeof chunk === "string" ? chunk : new TextDecoder().decode(chunk)
+        const refused = to === "stderr" && options.failingStderrWith !== undefined
+          && text.includes(options.failingStderrWith)
+        return refused
+          ? Effect.fail(PlatformError.systemError({ _tag: "WriteZero", module: "Stdio", method: to }))
+          : Effect.sync(() => append(to, text))
+      })
     const stdio = Stdio.layerTest({
       stdout: options.failingStdout === true ? failing("stdout") : collect("stdout"),
       stderr: options.failingStderr === true ? failing("stderr") : collect("stderr")
@@ -158,6 +183,16 @@ export const xrio = (args: ReadonlyArray<string>, options: XrioOptions = {}) =>
     )
     const exit = yield* Effect.exit(
       runWith(args).pipe(
+        (effect) =>
+          interruptedAt === undefined && interruptedAtStderr === undefined ? effect : Effect.gen(function*() {
+            const running = yield* Effect.forkChild(effect)
+            forked.running = running
+            if (interruptedAt !== undefined) {
+              yield* Effect.promise(() => interruptedAt)
+              yield* Fiber.interrupt(running)
+            }
+            return yield* Fiber.join(running)
+          }),
         // The file system's change applies within the layer that gives Node's, which it is made from.
         (effect) => (options.fileSystem === undefined ? effect : onFileSystem(options.fileSystem, effect)),
         options.terminal === undefined
