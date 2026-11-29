@@ -5,8 +5,11 @@ import {
   BatchPartResponse,
   type BatchResponse,
   BatchServerEvent,
+  BrowserProduct,
+  BuildVersion,
   decodeBatchRequest,
   decodeFetchBody,
+  type EngineBrowser,
   type EngineSettings,
   type FetchResponse,
   FetchUrlsRequest,
@@ -22,7 +25,7 @@ import {
   toServerEvent,
   type XrioError
 } from "@xrio/contract"
-import { Batcher, Fetcher, JobQueue, Playbook, Site } from "@xrio/engine"
+import { Batcher, Fetcher, JobQueue, Playbook, ReleaseCheck, SessionPool, Site } from "@xrio/engine"
 import { ByteSize, Cause, Deferred, Effect, Layer, Option, Schema, Semaphore, Stream } from "effect"
 import { HttpIncomingMessage, type HttpServerRequest, HttpServerResponse } from "effect/http"
 import { HttpApiBuilder, OpenApi } from "effect/http-api"
@@ -115,9 +118,24 @@ const jsonBodyOf = Effect.fn("RestApi.body")(function*(request: HttpServerReques
 })
 
 /**
- * What makes the Engine's description (`EngineDescription`, `GET /v1/engine`):
- * the settings it runs with (`Settings.comparable`), if it was given them,
- * and which requests they are given to (`Server.routes`).
+ * The browser `pool` started, as `GET /v1/engine` gives it
+ * (`EngineBrowser`): its product and version only where the product is of
+ * the usual form (`BrowserProduct`), so that whatever else a browser
+ * reports, a path among it, is not given.
+ */
+export const describedBrowser = (
+  pool: Pick<SessionPool.SessionPool["Service"], "browserProduct" | "browserVersion" | "xrioBrowser">
+): EngineBrowser =>
+  Schema.is(BrowserProduct)(pool.browserProduct) && Schema.is(BuildVersion)(pool.browserVersion)
+    ? { product: pool.browserProduct, version: pool.browserVersion, xrioBrowser: pool.xrioBrowser }
+    : { xrioBrowser: pool.xrioBrowser }
+
+/**
+ * The settings part of the Engine's description (`EngineDescription`,
+ * `GET /v1/engine`): the settings it runs with (`Settings.comparable`), if it
+ * was given them, and which requests they are given to (`Server.routes`).
+ * Its browser and its release check's state the handler takes from the
+ * Engine itself.
  */
 export interface Describing {
   readonly settings?: EngineSettings | undefined
@@ -137,16 +155,24 @@ const engineGroup = (describing: Describing) =>
   HttpApiBuilder.group(RestApi, "engine", (handlers) =>
     Effect.gen(function*() {
       const document = yield* Effect.sync((): Record<string, unknown> => ({ ...OpenApi.fromApi(RestApi) }))
+      // The browser the Session Pool started, and what the release check has found as the Engine warns of it.
+      const pool = yield* SessionPool.SessionPool
+      const releaseCheck = yield* ReleaseCheck.ReleaseCheckStatus
+      const browser = describedBrowser(pool)
       return handlers
         .handle("health", () =>
           withRequestId("RestApi.health", (requestId) =>
             Effect.succeed({ data: { status: "ok" as const }, meta: { requestId } })))
         .handle("describe", ({ request }) =>
           withRequestId("RestApi.describe", (requestId) =>
-            Effect.sync(() => ({
-              data: describing.settings !== undefined && describing.showsSettings(request)
-                ? { settings: describing.settings }
-                : {},
+            Effect.map(releaseCheck.current, (found) => ({
+              data: {
+                browser,
+                releaseCheck: found,
+                ...(describing.settings !== undefined && describing.showsSettings(request)
+                  ? { settings: describing.settings }
+                  : {})
+              },
               meta: { requestId }
             }))))
         .handle("openApi", () =>

@@ -5,7 +5,21 @@
  * the Engine runs, or, for a browser this release of `xrio` is not made for,
  * one that it is.
  */
-import { Clock, Duration, Effect, Exit, Fiber, type FileSystem, Layer, Option, type Path, Schema } from "effect"
+import type { ReleaseCheckState } from "@xrio/contract"
+import {
+  Clock,
+  Context,
+  Duration,
+  Effect,
+  Exit,
+  Fiber,
+  type FileSystem,
+  Layer,
+  Option,
+  type Path,
+  Ref,
+  Schema
+} from "effect"
 import type { SqlError } from "effect/sql/SqlError"
 import * as ReleaseList from "./ReleaseList.ts"
 import { runnableBuilds, SessionPool } from "./SessionPool.ts"
@@ -101,9 +115,6 @@ const knownOf = (sql: Storage["Service"]["sql"], key: string) =>
     Effect.map(([row]) => row)
   )
 
-/** No builds: what an Engine tells before any read is kept. */
-const noBuilds = ReleaseList.noBuilds
-
 type FoundByPlatform = ReleaseList.FoundByPlatform
 
 const forPlatform = ReleaseList.forPlatform
@@ -151,7 +162,9 @@ const releaseWords = (next: Extract<ReleaseList.Next, { readonly _tag: "NeedsRel
  * version or, where this release runs one version alone
  * (`ReleaseList.Runnable.alone`), an older version of its own major; or,
  * where that version cannot be told, the release made for it, with no
- * direction.
+ * direction. Each is `newer`, of a build newer than the browser, but the
+ * last, of a build this release is made for that is not newer than the
+ * browser it is not made for, which is `notMadeFor` (`ReleaseCheckState`).
  */
 const warningOf = (found: ReleaseList.Found, browser: RunningBrowser) => {
   const next = ReleaseList.nextBuild(found, browser.version, browser.runnable)
@@ -160,7 +173,7 @@ const warningOf = (found: ReleaseList.Found, browser: RunningBrowser) => {
   if (next._tag === "NeedsRelease") {
     const text = `A newer security build of Xrio Browser, ${version}, is available for ${releaseWords(next)}: this `
       + `Engine runs ${browser.version}`
-    return { version, text }
+    return { state: "newer", version, text } as const
   }
   const installs = next.installable ? ", and xrio browser update installs it" : ""
   // For a browser this release is not made for, the newest fix on the list, where it is not the build that
@@ -175,16 +188,16 @@ const warningOf = (found: ReleaseList.Found, browser: RunningBrowser) => {
       + `${releaseWords(ReleaseList.needsRelease(newer, browser.runnable))}: this Engine runs ${browser.version}, `
       + `which this release of xrio is not made for, and the security build ${version} is one it is made for`
       + installs
-    return { version: newer, text }
+    return { state: "newer", version: newer, text } as const
   }
   if (ReleaseList.isNewer(version, browser.version)) {
     const text = `A newer security build of Xrio Browser, ${version}, is available: this Engine runs ${browser.version}`
       + installs
-    return { version, text }
+    return { state: "newer", version, text } as const
   }
   const text = `This Engine runs Xrio Browser ${browser.version}, which this release of xrio is not made for: the `
     + `security build ${version} is one it is made for${installs}`
-  return { version, text }
+  return { state: "notMadeFor", version, text } as const
 }
 
 /**
@@ -200,24 +213,35 @@ interface Unkept {
  * What one turn leaves the next, held by `run` across them, a failed turn's
  * included: the warning in force while a read is under way or not yet kept,
  * a result read and not yet kept, and the claim whose read this Engine
- * waits for, if any.
+ * waits for, if any. With them rides `report`, which no turn changes, so
+ * that every call of `warnOf` that takes what was carried reaches it.
  */
 interface Carried {
   warned: string | undefined
   unkept: Option.Option<Unkept>
   waitingFor: Option.Option<number>
+  /** Tells what the check has found as it warns of it (`ReleaseCheckStatus`). */
+  readonly report: (state: ReleaseCheckState) => Effect.Effect<void>
 }
 
 /**
  * Warns of the build `ReleaseList.nextBuild` chooses from `found` for
  * `browser` (`warningOf`), unless that is the warning in force, and makes it
- * so.
+ * so; and reports what it found, `current`, or `newer` or `notMadeFor` with
+ * that warning.
+ * With no builds known, as before any read is kept, it does neither.
  */
-const warnOf = (found: ReleaseList.Found, browser: RunningBrowser, carried: Carried) =>
+const warnOf = (found: ReleaseList.Found | undefined, browser: RunningBrowser, carried: Carried) =>
   Effect.suspend(() => {
+    if (found === undefined) return Effect.void
     const warning = warningOf(found, browser)
-    if (warning === undefined || warning.text === carried.warned) return Effect.void
-    return Effect.logWarning(warning.text).pipe(
+    const reported = carried.report(
+      warning === undefined
+        ? { state: "current" }
+        : { state: warning.state, version: warning.version, warning: warning.text }
+    )
+    if (warning === undefined || warning.text === carried.warned) return reported
+    return Effect.andThen(reported, Effect.logWarning(warning.text)).pipe(
       Effect.annotateLogs({ version: warning.version, runningVersion: browser.version }),
       Effect.tap(() =>
         Effect.sync(() => {
@@ -311,7 +335,8 @@ const turn = Effect.fn("ReleaseCheck.turn")(function*(
     )
   const now = yield* Clock.currentTimeMillis
   const earlier = yield* lookAndRecord(now)
-  const before = foundOf(earlier, platform) ?? noBuilds
+  // None where no read is known yet, of which nothing is told.
+  const before = foundOf(earlier, platform)
   /** What this Engine tells of a read: its own platform's builds, or those read before where it read nothing. */
   const toldOf = (versions: Option.Option<FoundByPlatform>) =>
     Option.match(versions, { onNone: () => before, onSome: (all) => forPlatform(all, platform) })
@@ -431,12 +456,25 @@ const lookAsItCloses = Effect.fn("ReleaseCheck.lookAsItCloses")(
       yield* Effect.sleep(closingLook)
       const row = yield* knownOf(sql, key)
       kept = row?.read_claim === claim
-      if (kept) yield* warnOf(foundOf(row, platform) ?? noBuilds, browser, carried)
+      if (kept) yield* warnOf(foundOf(row, platform), browser, carried)
     }
   },
   // A database that fails as the Engine closes leaves the warning to the next Engine.
   (effect) => Effect.ignore(effect)
 )
+
+/** Whether the check reads the list for `browser`: Xrio Browser, whose version is four whole numbers. */
+const reads = (browser: Pick<RunningBrowser, "xrioBrowser" | "version">) =>
+  browser.xrioBrowser && Schema.is(ReleaseList.BuildVersion)(browser.version)
+
+/**
+ * What the check has found before it has read anything, for `browser`
+ * (`ReleaseCheckStatus`): `notRead` for a browser it reads the list for,
+ * and `off` for any other (`reads`).
+ */
+export const startingState = (browser: Pick<RunningBrowser, "xrioBrowser" | "version">): ReleaseCheckState => ({
+  state: reads(browser) ? "notRead" : "off"
+})
 
 /**
  * The check, for as long as it runs, a `turn` at a time. A database that
@@ -446,16 +484,26 @@ const lookAsItCloses = Effect.fn("ReleaseCheck.lookAsItCloses")(
  * no longer than a day; a result read and not yet kept is kept first then.
  * An Engine that closes while it waits for another's read looks for that
  * read's result for `closingGrace`. For any browser but Xrio Browser it
- * reads nothing.
+ * reads nothing, and so for one whose version is not four whole numbers
+ * (`ReleaseList.BuildVersion`), which it could not compare with a build's,
+ * nor name in a warning `GET /v1/engine` gives (`reads`).
  */
 export const run = Effect.fn("ReleaseCheck.run")(
-  function*(options: ReleaseCheckOptions, browser: RunningBrowser, platform: string) {
+  function*(
+    options: ReleaseCheckOptions,
+    browser: RunningBrowser,
+    platform: string,
+    report: (state: ReleaseCheckState) => Effect.Effect<void> = () => Effect.void
+  ) {
     if (!browser.xrioBrowser) {
       return yield* Effect.logDebug("No release check: the browser is not Xrio Browser")
     }
+    if (!reads(browser)) {
+      return yield* Effect.logWarning("No release check: the browser does not report its version as four whole numbers")
+    }
     const key = keyOf(options.list)
     let failures = 0
-    const carried: Carried = { warned: undefined, unkept: Option.none(), waitingFor: Option.none() }
+    const carried: Carried = { warned: undefined, unkept: Option.none(), waitingFor: Option.none(), report }
     // A close while another Engine's read is under way looks for its result, whether it comes during the
     // wait between turns or during a turn's own reads of the database.
     const othersReadAsItCloses = Effect.suspend(() =>
@@ -490,6 +538,19 @@ export const run = Effect.fn("ReleaseCheck.run")(
 )
 
 /**
+ * What the Engine's release check has found, as the Engine warns of it, for
+ * `GET /v1/engine` (`ReleaseCheckState`): `off` where the check is off or
+ * reads nothing for the browser (`reads`), `notRead` until a read of the
+ * list is known, as the row of an earlier read or this Engine's own, and
+ * then `current`, or the warning in force, as `newer` for a build newer
+ * than the browser or `notMadeFor` for one that is not (`warningOf`). A read
+ * that fails leaves it as it was.
+ */
+export class ReleaseCheckStatus extends Context.Service<ReleaseCheckStatus, {
+  readonly current: Effect.Effect<ReleaseCheckState>
+}>()("xrio/engine/ReleaseCheckStatus") {}
+
+/**
  * The check as a Layer: it runs in the background, beside the Engine, from
  * once its browser has started until the Layer closes, comparing the list
  * with that browser on this machine's platform, by which builds this
@@ -499,29 +560,43 @@ export const run = Effect.fn("ReleaseCheck.run")(
  * start, as the Engine's stop waits for a statement it has begun. It then
  * waits up to `closingGrace` for a read under way, and keeps what the
  * Engine's own read brought in one write, which can wait for the database's
- * lock.
+ * lock. It gives what the check has found (`ReleaseCheckStatus`): `notRead`
+ * until a read is known, for a browser it reads the list for, and `off` for
+ * another, which it reads nothing for (`reads`).
  */
 export const layer = (
   options: ReleaseCheckOptions
-): Layer.Layer<never, never, SessionPool | Storage | FileSystem.FileSystem | Path.Path> =>
-  Layer.effectDiscard(Effect.gen(function*() {
-    const pool = yield* SessionPool
-    // As `xrio browser update` asks it. A library that cannot be read is warned of, and no build taken as runnable.
-    const runnable = yield* runnableBuilds(process.platform).pipe(
-      Effect.catch((error) =>
-        Effect.as(
-          Effect.logWarning("The release check could not read the Persona library, and names no build runnable").pipe(
-            Effect.annotateLogs({ reason: error.message })
-          ),
-          { madeFor: undefined, alone: true }
+): Layer.Layer<ReleaseCheckStatus, never, SessionPool | Storage | FileSystem.FileSystem | Path.Path> =>
+  Layer.effect(
+    ReleaseCheckStatus,
+    Effect.gen(function*() {
+      const pool = yield* SessionPool
+      const found = yield* Ref.make(startingState({ xrioBrowser: pool.xrioBrowser, version: pool.browserVersion }))
+      // As `xrio browser update` asks it. A library that cannot be read is warned of, and no build taken as runnable.
+      const runnable = yield* runnableBuilds(process.platform).pipe(
+        Effect.catch((error) =>
+          Effect.as(
+            Effect.logWarning("The release check could not read the Persona library, and names no build runnable").pipe(
+              Effect.annotateLogs({ reason: error.message })
+            ),
+            { madeFor: undefined, alone: true }
+          )
         )
       )
-    )
-    yield* Effect.forkScoped(
-      run(
-        options,
-        { xrioBrowser: pool.xrioBrowser, version: pool.browserVersion, runnable },
-        ReleaseList.thisPlatform()
+      yield* Effect.forkScoped(
+        run(
+          options,
+          { xrioBrowser: pool.xrioBrowser, version: pool.browserVersion, runnable },
+          ReleaseList.thisPlatform(),
+          (state) => Ref.set(found, state)
+        )
       )
-    )
-  }))
+      return ReleaseCheckStatus.of({ current: Ref.get(found) })
+    })
+  )
+
+/** The status of an Engine whose release check is off, which reads no list. */
+export const statusOff: Layer.Layer<ReleaseCheckStatus> = Layer.succeed(
+  ReleaseCheckStatus,
+  ReleaseCheckStatus.of({ current: Effect.succeed({ state: "off" }) })
+)

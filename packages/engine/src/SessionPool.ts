@@ -224,6 +224,8 @@ export class SessionPool extends Context.Service<SessionPool, {
   readonly xrioBrowser: boolean
   /** The version of the browser the pool started first, its headless one, such as `156.0.8078.80`. */
   readonly browserVersion: string
+  /** That browser's product, as it reports it, such as `HeadlessChrome/156.0.8078.80`. */
+  readonly browserProduct: string
   /** Whether Sessions present Personas: on Linux in Xrio Browser. Elsewhere they present the machine. */
   readonly presentsPersonas: boolean
   /**
@@ -711,7 +713,7 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
       : undefined
     // One per connection, since it owns the browser's auto-attach there.
     const targets = yield* Targets.make(connection)
-    return { connection, xrioBrowser, browserVersion, library, targets }
+    return { connection, xrioBrowser, browserVersion, browserProduct: version.product, library, targets }
   })
   const launchServices = (yield* Effect.context<Effect.Services<ReturnType<typeof startBrowser>>>()).pipe(
     Context.omit(Scope.Scope)
@@ -897,9 +899,10 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
 
   // The headless browser now, so that a browser that cannot start stops the
   // pool, and so that what it is tells what every Session presents.
-  const { xrioBrowser, browserVersion, library: initialLibrary } = yield* slots.headless.launching.withPermits(1)(
-    Effect.uninterruptibleMask((restore) => running(slots.headless, restore, false))
-  )
+  const { xrioBrowser, browserVersion, browserProduct, library: initialLibrary } = yield* slots.headless.launching
+    .withPermits(1)(
+      Effect.uninterruptibleMask((restore) => running(slots.headless, restore, false))
+    )
   yield* initialLibrary === undefined
     ? Effect.logInfo("Sessions present this machine: the browser applies no Persona")
     : Effect.logInfo(`Sessions present Personas from a library of ${initialLibrary.length} devices`)
@@ -1185,6 +1188,7 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
   return SessionPool.of({
     xrioBrowser,
     browserVersion,
+    browserProduct,
     presentsPersonas,
     direct,
     headedOutOfSight,

@@ -615,12 +615,18 @@ const jobQueue = (settings: typeof JobSettings.Type, floor: Storage.Floor | unde
  * Engine takes the path it resolved to, which the Layer also gives as
  * `Storage.StateDirectory`. With `releaseCheck`, the release check runs
  * beside it, from once the browser has started, and stops before the browser
- * does.
+ * does; the Layer gives what it has found (`ReleaseCheck.ReleaseCheckStatus`),
+ * `off` without it.
  */
 export const layer = (
   options: EngineOptions
 ): Layer.Layer<
-  Fetcher.Fetcher | Playbook.Playbooks | Batcher.Batcher | Storage.StateDirectory | SessionPool.SessionPool,
+  | Fetcher.Fetcher
+  | Playbook.Playbooks
+  | Batcher.Batcher
+  | Storage.StateDirectory
+  | SessionPool.SessionPool
+  | ReleaseCheck.ReleaseCheckStatus,
   EngineUnavailable,
   FileSystem.FileSystem | Path.Path | ChildProcessSpawner.ChildProcessSpawner
 > => {
@@ -693,7 +699,7 @@ export const layer = (
           // reads the browser that pool started, and closes before it. The
           // core size limit comes first, whichever builds the pool.
           return options.releaseCheck === undefined
-            ? engine
+            ? Layer.merge(engine, ReleaseCheck.statusOff)
             : Layer.merge(engine, ReleaseCheck.layer(options.releaseCheck).pipe(Layer.provide(pool))).pipe(
               Layer.provide(CoreSizeLimit.layer)
             )

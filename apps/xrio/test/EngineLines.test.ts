@@ -118,6 +118,65 @@ const rows: ReadonlyArray<readonly [name: string, written: Effect.Effect<string,
     onStdout(Lines.runningLine(path, { pid: 4242, url })),
     `: process 4242, at ${url}`
   ],
+  [
+    "what the running Engine runs and its release check warns of, on standard output",
+    onStdout(Lines.describedLine({
+      browser: { product: key, version: "156.0.8078.80", xrioBrowser: false },
+      releaseCheck: { state: "newer", version: "156.0.8078.95", warning: `A newer build is at ${key}` }
+    })),
+    "; the release check warns: A newer build is at"
+  ],
+  [
+    "what it runs, Xrio Browser, and a check that has read no list",
+    onStdout(Lines.describedLine({
+      browser: { product: "HeadlessChrome/156.0.8078.80", version: "156.0.8078.80", xrioBrowser: true },
+      releaseCheck: { state: "notRead" }
+    })),
+    "It runs Xrio Browser 156.0.8078.80; the release check has read no release list yet"
+  ],
+  [
+    "what it runs, Xrio Browser of a version not in the usual form, and a check that finds no newer build",
+    onStdout(Lines.describedLine({ browser: { xrioBrowser: true }, releaseCheck: { state: "current" } })),
+    "It runs Xrio Browser, of a version it does not report in the usual form; the release check finds no newer "
+    + "security build"
+  ],
+  [
+    "what it runs, another browser of a product not in the usual form, and a check that is off",
+    onStdout(Lines.describedLine({ browser: { xrioBrowser: false }, releaseCheck: { state: "off" } })),
+    "It runs a browser other than Xrio Browser, of a product it does not report in the usual form; the release "
+    + "check is off"
+  ],
+  [
+    "what it runs, and a check that names a build this release is made for, which is not newer",
+    onStdout(Lines.describedLine({
+      browser: { product: "HeadlessChrome/157.0.8100.20", version: "157.0.8100.20", xrioBrowser: true },
+      releaseCheck: {
+        state: "notMadeFor",
+        version: "156.0.8078.95",
+        warning: "This Engine runs Xrio Browser 157.0.8100.20, which this release of xrio is not made for"
+      }
+    })),
+    "It runs Xrio Browser 157.0.8100.20; the release check warns: This Engine runs Xrio Browser 157.0.8100.20, "
+    + "which this release of xrio is not made for"
+  ],
+  [
+    "a check's state this xrio does not know, with a warning, as a newer Engine may give",
+    onStdout(Lines.describedLine({
+      browser: { xrioBrowser: true },
+      releaseCheck: { state: "later", warning: `A later state, read at ${key}` }
+    })),
+    "; the release check warns: A later state, read at"
+  ],
+  [
+    "a check's state this xrio does not know, with no warning",
+    onStdout(Lines.describedLine({ browser: { xrioBrowser: true }, releaseCheck: { state: `later ${key}` } })),
+    "; the release check's state is later"
+  ],
+  [
+    "the running Engine did not say what it runs",
+    onStdout(Lines.notDescribed()),
+    "It did not say which browser it runs or what its release check has found"
+  ],
   ["the Engine has stopped, on standard output", onStdout(Lines.stoppedLine(path, 4242)), ": process 4242"],
   ["the signal is refused", onStderr(Lines.signalRefused(4242, reason)), "process 4242 cannot be asked to stop:"],
   [

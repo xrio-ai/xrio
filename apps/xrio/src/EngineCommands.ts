@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Storage } from "@xrio/engine"
-import { Duration, Effect, Schema } from "effect"
+import { Duration, Effect, Option, Schema } from "effect"
 import { Command } from "effect/cli"
 import { randomUUID } from "node:crypto"
 import { configFlag } from "./ConfigFile.ts"
+import * as EngineAsked from "./EngineAsked.ts"
 import * as Lines from "./EngineLines.ts"
 import { engineNotRunning, engineUnavailable, usageError } from "./ExitCode.ts"
 import * as Finder from "./Finder.ts"
@@ -149,6 +150,9 @@ export const signalStop = Effect.fn("EngineCommands.signalStop")(function*(pid: 
  * `xrio status`: whether an Engine runs on the state directory the settings
  * name. One that runs, and answers a health request sent with the key, is
  * named by its process and URL on standard output, and the command exits 0.
+ * A second line says which browser it runs and what its release check has
+ * found, as it says of itself (`GET /v1/engine`), or that it did not say,
+ * with no such answer in time, which leaves the exit code 0.
  * With none, it says so and exits with `engineNotRunning`. One that holds
  * the state directory but is not found running is waited for up to 10 s, as
  * one still starting, and then ends the command with `engineUnavailable`;
@@ -162,7 +166,12 @@ export const statusCommand = Command.make("status", engineFlags, (input) =>
   Effect.gen(function*() {
     // Each line cuts what it names by itself (`EngineLines`).
     const { opened, found } = yield* lookWithin(yield* stateDirectoryOf(input), statusWait)
-    if (found._tag === "Running") return yield* writeOwnOutput(Lines.runningLine(opened, found.engine))
+    if (found._tag === "Running") {
+      yield* writeOwnOutput(Lines.runningLine(opened, found.engine))
+      // What the Engine says of itself, asked with the key the look found, in one call.
+      const described = yield* EngineAsked.describe(found.engine)
+      return yield* writeOwnOutput(Option.match(described, { onNone: Lines.notDescribed, onSome: Lines.describedLine }))
+    }
     if (found._tag === "None") return yield* end(Lines.noEngine(opened), engineNotRunning)
     if (found._tag === "Unknown") return yield* end(Lines.notTold(opened, statusWait), engineUnavailable)
     if (found._tag === "NoLoopbackUrl") return yield* end(Lines.atNoLoopbackUrl(opened, found.pid), engineUnavailable)
@@ -170,7 +179,9 @@ export const statusCommand = Command.make("status", engineFlags, (input) =>
       return yield* end(Lines.fileLine(found.keyFile), engineUnavailable)
     }
     return yield* end(Lines.notFoundWithin(opened, statusWait), engineUnavailable)
-  })).pipe(Command.withDescription("Say whether an Engine runs on the state directory, with its process and URL"))
+  })).pipe(Command.withDescription(
+    "Say whether an Engine runs on the state directory, with its process and URL, its browser and its release check"
+  ))
 
 /**
  * `xrio stop`: asks the Engine on the state directory the settings name to

@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { BatchPartResponse } from "@xrio/contract"
-import type { Batcher, Fetcher, Playbook } from "@xrio/engine"
 import { Effect, Layer, Redacted, Schema } from "effect"
 import { HttpRouter, HttpServer } from "effect/http"
 import * as Server from "../src/Server.ts"
@@ -48,7 +47,7 @@ export const withHandler = <A>(
   access: Server.Access = { key: Redacted.make(key) }
 ) =>
   Effect.gen(function*() {
-    const services = yield* Effect.context<Fetcher.Fetcher | Batcher.Batcher | Playbook.Playbooks>()
+    const services = yield* Effect.context<Server.EngineServices>()
     const routes = Layer.merge(Server.routes(access), telemetry).pipe(
       Layer.provide(Layer.succeedContext(services))
     )

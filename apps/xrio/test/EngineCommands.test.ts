@@ -37,10 +37,13 @@ const newKey = () => `${randomBytes(32).toString("base64url")}\n`
 /**
  * A stand-in for an Engine on `directory`: a process that holds it with a
  * record naming a listener of the test's own on `127.0.0.1`, which answers
- * every request as `answer` says, with whether it carried the key file's key,
- * and the key file. Gives the holder and the requests the listener received.
+ * every request as `answer` says, with whether it carried the key file's key
+ * and its path, and the key file. Gives the holder and the requests the listener received.
  */
-const standIn = (directory: string, answer: (keyed: boolean) => { readonly status: number; readonly body: string }) =>
+const standIn = (
+  directory: string,
+  answer: (keyed: boolean, path: string) => { readonly status: number; readonly body: string }
+) =>
   Effect.gen(function*() {
     const fileSystem = yield* FileSystem.FileSystem
     const key = newKey()
@@ -48,7 +51,7 @@ const standIn = (directory: string, answer: (keyed: boolean) => { readonly statu
     const received: Array<IncomingMessage> = []
     const server = createServer((request, response) => {
       received.push(request)
-      const answered = answer(request.headers.authorization === `Bearer ${key.trim()}`)
+      const answered = answer(request.headers.authorization === `Bearer ${key.trim()}`, request.url ?? "")
       response.writeHead(answered.status, { "content-type": "application/json" })
       response.end(answered.body)
     })
@@ -58,11 +61,27 @@ const standIn = (directory: string, answer: (keyed: boolean) => { readonly statu
     return { holder, received }
   })
 
-/** The health answer an Engine gives with the key, and the refusal it gives without. */
-const engineAnswer = (keyed: boolean) =>
-  keyed
-    ? { status: 200, body: JSON.stringify({ data: { status: "ok" }, meta: { requestId: "r1" } }) }
-    : { status: 401, body: JSON.stringify({ error: { type: "unauthorized", message: "no key" } }) }
+/** What a stand-in Engine says of itself: Xrio Browser, and a newer build its release check warns of. */
+const description = {
+  browser: { product: "HeadlessChrome/156.0.8078.80", version: "156.0.8078.80", xrioBrowser: true },
+  releaseCheck: {
+    state: "newer",
+    version: "156.0.8078.95",
+    warning: "A newer security build of Xrio Browser, 156.0.8078.95, is available: this Engine runs 156.0.8078.80"
+  }
+} as const
+
+/**
+ * The answers an Engine gives with the key, its health and what it says of
+ * itself (`description`) at `GET /v1/engine`, and the refusal it gives
+ * without.
+ */
+const engineAnswer = (keyed: boolean, path = "/v1/health") =>
+  !keyed
+    ? { status: 401, body: JSON.stringify({ error: { type: "unauthorized", message: "no key" } }) }
+    : path === "/v1/engine"
+    ? { status: 200, body: JSON.stringify({ data: description, meta: { requestId: "r2" } }) }
+    : { status: 200, body: JSON.stringify({ data: { status: "ok" }, meta: { requestId: "r1" } }) }
 
 /** Runs `xrio <args>` as a process of its own, with `env` over a bare environment, to its end. */
 const xrioProcess = (args: ReadonlyArray<string>, env: Readonly<Record<string, string>>) =>
@@ -204,7 +223,16 @@ describe("xrio status and xrio stop", () => {
       const status = yield* xrio(["status"], { env: { XRIO_STATE_DIRECTORY: directory } })
       assert.strictEqual(status.code, 0, status.stderr)
       assert.include(status.stdout, `An Engine runs on ${directory}: process ${holder.child.pid}`)
-      assert.deepStrictEqual(received.map((request) => `${request.method} ${request.url}`), ["GET /v1/health"])
+      // Then what it says of itself, asked after its health, on a line of its own.
+      assert.include(
+        status.stdout,
+        "\nIt runs Xrio Browser 156.0.8078.80; the release check warns: A newer security build of Xrio Browser, "
+          + "156.0.8078.95, is available: this Engine runs 156.0.8078.80\n"
+      )
+      assert.deepStrictEqual(received.map((request) => `${request.method} ${request.url}`), [
+        "GET /v1/health",
+        "GET /v1/engine"
+      ])
       const stop = yield* xrio(["stop"], { env: { XRIO_STATE_DIRECTORY: directory } })
       assert.strictEqual(stop.code, 0, stop.stderr)
       assert.include(stop.stdout, `Stopped the Engine on ${directory}: process ${holder.child.pid}`)
@@ -214,6 +242,22 @@ describe("xrio status and xrio stop", () => {
         Effect.timeoutOrElse({ duration: "10 seconds", orElse: () => Effect.die("the holder did not end") })
       )
       assert.deepStrictEqual(yield* EngineRecord.look(directory), { _tag: "None" })
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)), 60_000)
+
+  it.live("say an Engine that does not say what it runs runs, with exit code 0", () =>
+    Effect.gen(function*() {
+      const directory = yield* stateDirectory
+      // Its health with the key, and nothing it says of itself, as a server that does not serve the route.
+      const { holder } = yield* standIn(
+        directory,
+        (keyed, path) => path === "/v1/engine" ? { status: 404, body: "{}" } : engineAnswer(keyed)
+      )
+      const status = yield* xrio(["status"], { env: { XRIO_STATE_DIRECTORY: directory } })
+      assert.strictEqual(status.code, 0, status.stderr)
+      const [running, said, ...rest] = status.stdout.split("\n")
+      assert.include(running, `An Engine runs on ${directory}: process ${holder.child.pid}, at http://127.0.0.1:`)
+      assert.strictEqual(said, "It did not say which browser it runs or what its release check has found")
+      assert.deepStrictEqual(rest, [""])
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)), 60_000)
 
   it.live(
@@ -320,7 +364,7 @@ describe("xrio status and xrio stop", () => {
   )
 
   it.live(
-    "send the health request straight to the Engine, never through a proxy Node is told to use",
+    "send the health request and the one for what it says of itself straight to the Engine, never through a proxy",
     () =>
       Effect.gen(function*() {
         const fileSystem = yield* FileSystem.FileSystem
@@ -349,7 +393,7 @@ describe("xrio status and xrio stop", () => {
         assert.strictEqual(status.code, 0, status.stderr)
         assert.include(status.stdout, `process ${holder.child.pid}`)
         assert.deepStrictEqual(proxied, [])
-        assert.strictEqual(received.length, 1)
+        assert.deepStrictEqual(received.map((request) => request.url), ["/v1/health", "/v1/engine"])
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
     60_000
   )

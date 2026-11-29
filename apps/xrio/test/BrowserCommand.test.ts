@@ -975,7 +975,7 @@ describe.skipIf(process.platform === "win32")("BrowserBuilds.install", () => {
   )
 
   // On the live clock, as the wait for the lock pauses on it.
-  it.live("takes over no lock that another machine or container sharing the browser directory wrote", () =>
+  it.live("takes over no lock written under another boot or PID namespace sharing the browser directory", () =>
     Effect.gen(function*() {
       const fileSystem = yield* FileSystem.FileSystem
       const { contents, directory } = yield* setUp

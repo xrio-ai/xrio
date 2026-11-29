@@ -4,10 +4,12 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
 import { EngineDescriptionResponse, type EngineSettings, makeEngineKey } from "@xrio/contract"
+import { ReleaseCheck } from "@xrio/engine"
 import { Effect, Layer, Redacted, Schema } from "effect"
 import { HttpServer } from "effect/http"
+import * as RestHandlers from "../src/RestHandlers.ts"
 import * as Server from "../src/Server.ts"
-import { idleEngine } from "./IdleEngine.ts"
+import { idleEngine, idleEngineWith } from "./IdleEngine.ts"
 import { inContainer, ownAddress } from "./Isolation.ts"
 import { key } from "./RestClient.ts"
 
@@ -18,6 +20,12 @@ const settings: EngineSettings = {
 }
 
 const decodeDescription = Schema.decodeUnknownSync(Schema.fromJsonString(EngineDescriptionResponse))
+
+/** What the idle Engine says of itself to any request: the stand-in browser it runs, and no release check. */
+const itself = {
+  browser: { product: "HeadlessChrome/156.0.0.0", version: "156.0.0.0", xrioBrowser: false },
+  releaseCheck: { state: "off" }
+} as const
 
 /** `GET /v1/engine` at `address` on the listener's port, with `authorization` when given. */
 const description = (address: string, authorization?: string) =>
@@ -32,19 +40,86 @@ const description = (address: string, authorization?: string) =>
     })
   })
 
-/** `effect` with an Engine that starts no browser listening as `options` say, with `settings`. */
+/**
+ * `effect` with an Engine that starts no browser listening as `options` say,
+ * with `settings`, with `releaseCheck` in place of its own release check's
+ * status when given, and `engine` in place of the idle Engine when given.
+ */
 const servedWith = <A, E>(
   options: Server.ServerOptions,
-  effect: Effect.Effect<A, E, HttpServer.HttpServer>
+  effect: Effect.Effect<A, E, HttpServer.HttpServer>,
+  { engine = idleEngine, releaseCheck }: {
+    readonly releaseCheck?: Layer.Layer<ReleaseCheck.ReleaseCheckStatus>
+    readonly engine?: typeof idleEngine
+  } = {}
 ) =>
   effect.pipe(
     Effect.provide(
-      Server.layer({ ...options, settings }).pipe(Layer.provide(idleEngine), Layer.provideMerge(NodeServices.layer))
+      Server.layer({ ...options, settings }).pipe(
+        Layer.provide(releaseCheck === undefined ? engine : Layer.merge(engine, releaseCheck)),
+        Layer.provideMerge(NodeServices.layer)
+      )
     ),
     Effect.scoped
   )
 
 describe("GET /v1/engine", () => {
+  it("gives the browser's product and version only where its product is of the usual form", () => {
+    const xrio = { browserProduct: "HeadlessChrome/156.0.8078.80", browserVersion: "156.0.8078.80", xrioBrowser: true }
+    assert.deepStrictEqual(RestHandlers.describedBrowser(xrio), {
+      product: "HeadlessChrome/156.0.8078.80",
+      version: "156.0.8078.80",
+      xrioBrowser: true
+    })
+    // A product a browser may report, a path or another version's form, is not given; whether it is Xrio Browser is.
+    for (
+      const product of ["CustomChrome//opt/browser/chrome", "Chrome/156.0", "Chrome/156.0.8078.80 (/opt)", "/156.0.0.0"]
+    ) {
+      const version = product.replace(/^[^/]*\//u, "")
+      assert.deepStrictEqual(
+        RestHandlers.describedBrowser({ browserProduct: product, browserVersion: version, xrioBrowser: false }),
+        { xrioBrowser: false },
+        product
+      )
+    }
+  })
+
+  // On the live clock, since it listens on a socket.
+  it.live("gives the browser the Engine runs and what its release check has found, to a server's key too", () =>
+    Effect.gen(function*() {
+      const serverKey = Redacted.value(makeEngineKey())
+      // A build the release list may name, past the four-digit major and five-digit parts of a Persona's version.
+      const newer = {
+        state: "newer",
+        version: "156.0.8078.100000",
+        warning: "A newer security build of Xrio Browser, 156.0.8078.100000, is available: this Engine runs 156.0.0.0"
+      } as const
+      const status = Layer.succeed(
+        ReleaseCheck.ReleaseCheckStatus,
+        ReleaseCheck.ReleaseCheckStatus.of({ current: Effect.succeed(newer) })
+      )
+      const answer = yield* servedWith(
+        { host: "127.0.0.1", port: 0, key: Redacted.make(key), serverKey: Redacted.make(serverKey) },
+        description("127.0.0.1", `Bearer ${serverKey}`),
+        { releaseCheck: status }
+      )
+      assert.strictEqual(answer.status, 200)
+      assert.deepStrictEqual(decodeDescription(answer.text).data, { browser: itself.browser, releaseCheck: newer })
+    }))
+
+  // On the live clock, since it listens on a socket.
+  it.live("gives a browser whose product is not of the usual form as whether it is Xrio Browser alone", () =>
+    Effect.gen(function*() {
+      const answer = yield* servedWith(
+        { host: "127.0.0.1", port: 0, key: Redacted.make(key) },
+        description("127.0.0.1", `Bearer ${key}`),
+        { engine: idleEngineWith({ browserProduct: "CustomChrome//opt/browser/chrome" }) }
+      )
+      assert.strictEqual(answer.status, 200, answer.text)
+      assert.notInclude(answer.text, "/opt/browser")
+      assert.deepStrictEqual(decodeDescription(answer.text).data.browser, { xrioBrowser: false })
+    }))
+
   // On the live clock, since it listens on a socket.
   it.live("gives the settings to a request on loopback with the key file's key, and not with a server's key", () =>
     Effect.gen(function*() {
@@ -58,9 +133,9 @@ describe("GET /v1/engine", () => {
         })
       )
       assert.strictEqual(answers.file.status, 200)
-      assert.deepStrictEqual(decodeDescription(answers.file.text).data, { settings })
+      assert.deepStrictEqual(decodeDescription(answers.file.text).data, { ...itself, settings })
       assert.strictEqual(answers.server.status, 200)
-      assert.deepStrictEqual(decodeDescription(answers.server.text).data, {})
+      assert.deepStrictEqual(decodeDescription(answers.server.text).data, itself)
       assert.strictEqual(answers.none.status, 401)
     }))
 
@@ -71,8 +146,8 @@ describe("GET /v1/engine", () => {
         Effect.all({ none: description("127.0.0.1"), file: description("127.0.0.1", `Bearer ${key}`) })
       )
       assert.strictEqual(answers.none.status, 200)
-      assert.deepStrictEqual(decodeDescription(answers.none.text).data, {})
-      assert.deepStrictEqual(decodeDescription(answers.file.text).data, { settings })
+      assert.deepStrictEqual(decodeDescription(answers.none.text).data, itself)
+      assert.deepStrictEqual(decodeDescription(answers.file.text).data, { ...itself, settings })
     }))
 
   // Off loopback only inside a container, on Docker's bridge network, as CI's runners are; skipped on any host.
@@ -91,8 +166,8 @@ describe("GET /v1/engine", () => {
           })
         )
         assert.strictEqual(answers.offLoopback.status, 200)
-        assert.deepStrictEqual(decodeDescription(answers.offLoopback.text).data, {})
-        assert.deepStrictEqual(decodeDescription(answers.onLoopback.text).data, { settings })
+        assert.deepStrictEqual(decodeDescription(answers.offLoopback.text).data, itself)
+        assert.deepStrictEqual(decodeDescription(answers.onLoopback.text).data, { ...itself, settings })
       })
   )
 })

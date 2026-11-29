@@ -3,6 +3,7 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
+import type { ReleaseCheckState } from "@xrio/contract"
 import {
   Clock,
   Context,
@@ -79,6 +80,16 @@ const warnings = () => {
   return { logged, versions, layer: Logger.layer([logger]) }
 }
 
+/** What the check reports while a test runs (`ReleaseCheck.run`'s `report`), in order, and the callback that gathers it. */
+const reports = () => {
+  const reported: Array<ReleaseCheckState> = []
+  const report = (state: ReleaseCheckState) =>
+    Effect.sync(() => {
+      reported.push(state)
+    })
+  return { reported, report }
+}
+
 /** A pause on the live clock, which a test clock does not hold, as while the server answers. */
 const pause = (ms: number) => Effect.promise(() => new Promise((resolve) => setTimeout(resolve, ms)))
 
@@ -113,10 +124,16 @@ const sharedStorage = opened(Storage.layerMemory)
  * the test ends: in the test's scope, so that it stops before its database
  * and its list do, as the Engine's does.
  */
-const checking = (storage: Layer.Layer<Storage.Storage>, url: string, browser = running, platform = "linux-x64") =>
+const checking = (
+  storage: Layer.Layer<Storage.Storage>,
+  url: string,
+  browser = running,
+  platform = "linux-x64",
+  report?: (state: ReleaseCheckState) => Effect.Effect<void>
+) =>
   Effect.gen(function*() {
     const fiber = yield* Effect.forkScoped(
-      ReleaseCheck.run({ list: urlOf(url) }, browser, platform).pipe(Effect.provide(storage))
+      ReleaseCheck.run({ list: urlOf(url) }, browser, platform, report).pipe(Effect.provide(storage))
     )
     // Stopped first as the test ends, the test clock moved through the closing grace, as a closing Engine's time passes.
     yield* Effect.addFinalizer(() => stop(fiber))
@@ -259,6 +276,41 @@ const yesterdays = "A newer security build of Xrio Browser, 156.0.8078.90, is av
 const newer = "A newer security build of Xrio Browser, 156.0.8078.95, is available: this Engine runs 156.0.8078.80"
 
 describe("ReleaseCheck", () => {
+  it.effect("reports what it has found as it warns of it: the newer build, or none to warn of", () =>
+    Effect.gen(function*() {
+      for (
+        const [browser, found] of [
+          [running, { state: "newer", version: "156.0.8078.95", warning: newer }],
+          [newest, { state: "current" }]
+        ] as const
+      ) {
+        const { layer } = warnings()
+        yield* Effect.gen(function*() {
+          const { report, reported } = reports()
+          const { server, storage } = yield* setUp()
+          yield* checking(
+            storage,
+            `${server.origin}/releases.json`,
+            browser,
+            "linux-x64",
+            report
+          )
+          yield* eventually(() => reported.length > 0, "a report")
+          assert.deepStrictEqual(reported.at(-1), found)
+        }).pipe(Effect.scoped, Effect.provide(layer))
+      }
+    }))
+
+  it.effect("reports nothing while no read of the list is known, as when it cannot be read", () =>
+    Effect.gen(function*() {
+      const { report, reported } = reports()
+      const { server, storage } = yield* setUp(() => [500, {}, "no"])
+      yield* checking(storage, `${server.origin}/releases.json`, running, "linux-x64", report)
+      yield* eventually(() => server.received.length === 1)
+      yield* settle
+      assert.deepStrictEqual(reported, [])
+    }).pipe(Effect.scoped))
+
   it.effect("reads the list once a day, and warns of a newer security build of its version on its platform", () => {
     const { layer, logged } = warnings()
     return Effect.gen(function*() {
@@ -1216,7 +1268,7 @@ describe("ReleaseCheck", () => {
     }).pipe(Effect.scoped, Effect.provide(layer))
   })
 
-  it.effect("tells a browser this release does not run of the newest build it runs, an older one too", () =>
+  it.effect("tells a browser this release does not run of the newest build it runs, an older one too, as notMadeFor", () =>
     Effect.gen(function*() {
       const download = { url: "b.tar.gz", sha256: "0".repeat(64), size: 1, executable: "chrome" }
       for (
@@ -1232,14 +1284,27 @@ describe("ReleaseCheck", () => {
       ) {
         const { layer, logged } = warnings()
         yield* Effect.gen(function*() {
+          const { report, reported } = reports()
           const { server, storage } = yield* setUp(() => [200, json, served])
           // Of a later major version than this release, made for 156, runs.
-          yield* checking(storage, `${server.origin}/releases.json`, runningAt("157.0.8100.20"))
+          yield* checking(
+            storage,
+            `${server.origin}/releases.json`,
+            runningAt("157.0.8100.20"),
+            "linux-x64",
+            report
+          )
           yield* eventually(() => logged.length === 1)
           assert.deepStrictEqual(logged, [
             "This Engine runs Xrio Browser 157.0.8100.20, which this release of xrio is not made for: the security "
             + `build 156.0.8078.95 is one it is made for${installs}`
           ])
+          // Reported as a build this release is made for, not as a newer one, which it is not.
+          assert.deepStrictEqual(reported.at(-1), {
+            state: "notMadeFor",
+            version: "156.0.8078.95",
+            warning: logged[0] ?? ""
+          })
         }).pipe(Effect.scoped, Effect.provide(layer))
       }
     }))
@@ -1257,16 +1322,28 @@ describe("ReleaseCheck", () => {
       for (const browser of ["157.0.8100.20", "155.0.8000.90"]) {
         const { layer, logged, versions } = warnings()
         yield* Effect.gen(function*() {
+          const { report, reported } = reports()
           const { server, storage } = yield* setUp(() => [200, json, both])
-          yield* checking(storage, `${server.origin}/releases.json`, runningAt(browser))
+          yield* checking(
+            storage,
+            `${server.origin}/releases.json`,
+            runningAt(browser),
+            "linux-x64",
+            report
+          )
           yield* eventually(() => logged.length === 1)
           assert.deepStrictEqual(logged, [
             "A newer security build of Xrio Browser, 157.0.8100.30, is available for a newer release of xrio: this "
             + `Engine runs ${browser}, which this release of xrio is not made for, and the security build `
             + "156.0.8078.95 is one it is made for"
           ])
-          // The field gives the build the message leads with.
+          // The field gives the build the message leads with, and so does the report, as newer, which it is.
           assert.deepStrictEqual(versions, ["157.0.8100.30"])
+          assert.deepStrictEqual(reported.at(-1), {
+            state: "newer",
+            version: "157.0.8100.30",
+            warning: logged[0] ?? ""
+          })
         }).pipe(Effect.scoped, Effect.provide(layer))
       }
     }))
@@ -1338,6 +1415,34 @@ describe("ReleaseCheck", () => {
     }).pipe(Effect.scoped, Effect.provide(layer))
   })
 
+  it.effect("reads nothing, and reports nothing, for Xrio Browser whose version is not four whole numbers", () =>
+    Effect.gen(function*() {
+      const { report, reported } = reports()
+      const { server, storage } = yield* setUp()
+      yield* Fiber.join(
+        yield* checking(
+          storage,
+          `${server.origin}/releases.json`,
+          { ...running, version: "/opt/browser/chrome" },
+          "linux-x64",
+          report
+        )
+      )
+      yield* TestClock.adjust("2 days")
+      yield* settle
+      assert.lengthOf(server.received, 0)
+      assert.deepStrictEqual(reported, [])
+    }).pipe(Effect.scoped))
+
+  it("starts as notRead for a browser it reads the list for, and off for any other", () => {
+    assert.deepStrictEqual(ReleaseCheck.startingState(running), { state: "notRead" })
+    assert.deepStrictEqual(ReleaseCheck.startingState({ ...running, xrioBrowser: false }), { state: "off" })
+    // Xrio Browser whose version is not four whole numbers, which no whole Engine on Linux reaches.
+    for (const version of ["/opt/browser/chrome", "156.0.8078", "156.0.8078.80 "]) {
+      assert.deepStrictEqual(ReleaseCheck.startingState({ ...running, version }), { state: "off" }, version)
+    }
+  })
+
   it.effect("reads nothing for a browser other than Xrio Browser", () =>
     Effect.gen(function*() {
       const { server, storage } = yield* setUp()
@@ -1372,7 +1477,7 @@ describe("ReleaseCheck", () => {
           Effect.succeed(command.method === "Xrio.createSessionContext" ? { browserContextId: "persona" } : undefined),
         { product: `HeadlessChrome/${libraryVersion}` }
       )
-      yield* Layer.build(Engine.layer({
+      const built = yield* Layer.build(Engine.layer({
         browser: { executablePath: "/nonexistent/stand-in", screen: { width: 1920, height: 1080 }, environment: {} },
         launch: browser.launch,
         locationDatabase: yield* temporaryFile(maxMindDb([])),
@@ -1390,10 +1495,65 @@ describe("ReleaseCheck", () => {
             + `runs ${libraryVersion}`
           : `A newer security build of Xrio Browser, ${next}, is available: this Engine runs ${libraryVersion}`
       ])
+      // The Engine gives what its check has found, as it warned of it.
+      const found = yield* Context.get(built, ReleaseCheck.ReleaseCheckStatus).current
+      assert.deepStrictEqual(found, { state: "newer", version: next, warning: logged[0] ?? "" })
       // Asked for its own path, of the list's own server, with no proxy's form of the request.
       assert.deepStrictEqual(server.received.map(({ line }) => line), ["GET /releases.json HTTP/1.1"])
       assert.strictEqual(proxy.accepted(), 0)
       assert.deepStrictEqual(proxy.received, [])
     }).pipe(Effect.scoped, Effect.provide(Layer.merge(layer, NodeServices.layer)))
   }, { timeout: 30_000 })
+
+  // On the live clock, with a whole Engine whose check is on.
+  it.live(
+    "gives notRead for Xrio Browser until a read is known, and off for another browser, which it reads nothing for",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const [libraryVersion = ""] = new Set(
+          (yield* PersonaLibrary.read(fileURLToPath(new URL("../personas", import.meta.url)))).map(([, entry]) =>
+            entry.device.browserVersion
+          )
+        )
+        // A list that cannot be read, so that no read is ever known.
+        const server = yield* serveReleases(() => [500, {}, "no"])
+        for (
+          const [xrioBrowser, state] of [[true, "notRead"], [false, "off"]] as const
+        ) {
+          const browser = yield* makeStandInBrowser(
+            (command) =>
+              Effect.succeed(
+                xrioBrowser && command.method === "Xrio.createSessionContext"
+                  ? { browserContextId: "persona" }
+                  : undefined
+              ),
+            { product: `HeadlessChrome/${libraryVersion}` }
+          )
+          const before = server.received.length
+          yield* Effect.gen(function*() {
+            const built = yield* Layer.build(Engine.layer({
+              browser: {
+                executablePath: "/nonexistent/stand-in",
+                screen: { width: 1920, height: 1080 },
+                environment: {}
+              },
+              launch: browser.launch,
+              locationDatabase: yield* temporaryFile(maxMindDb([])),
+              stateDirectory: yield* fileSystem.makeTempDirectoryScoped(),
+              allow: [],
+              jobs: { concurrency: 0 },
+              releaseCheck: { list: urlOf(`${server.origin}/releases.json`) }
+            }))
+            // Xrio Browser's read is refused, and another browser's never sent; then the refusal is let settle.
+            if (xrioBrowser) yield* eventually(() => server.received.length > before, "the list's read")
+            yield* settle
+            assert.strictEqual(server.received.length, before + (xrioBrowser ? 1 : 0))
+            const found = yield* Context.get(built, ReleaseCheck.ReleaseCheckStatus).current
+            assert.deepStrictEqual(found, { state }, String(xrioBrowser))
+          }).pipe(Effect.scoped)
+        }
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    { timeout: 30_000 }
+  )
 })

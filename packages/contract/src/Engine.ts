@@ -47,8 +47,101 @@ export const EngineSettings = Schema.Struct({
 })
 export type EngineSettings = typeof EngineSettings.Type
 
+/** Four whole numbers of up to nine digits each, `BuildVersion`'s rule and the version in `BrowserProduct`. */
+const buildVersionPattern = String.raw`(0|[1-9][0-9]{0,8})(\.(0|[1-9][0-9]{0,8})){3}`
+
+/**
+ * A build's version, four whole numbers of up to nine digits each, as a
+ * release list names a build and a browser reports its own: the one rule
+ * for both, so that a build the release check warns of is one the Engine can
+ * say it warns of. Wider than a Persona's `BrowserVersion`, since a release
+ * list may name a build no Persona's version would; use `BrowserVersion` for
+ * the version a Persona presents.
+ */
+export const BuildVersion = Schema.String.check(
+  Schema.isPattern(new RegExp(`^${buildVersionPattern}$`, "u"), {
+    message: "Expected a version of four whole numbers, such as 156.0.8078.80"
+  })
+)
+
+/**
+ * A browser's product of the usual form, a name of letters and digits, a
+ * slash and its version (`BuildVersion`), such as
+ * `HeadlessChrome/156.0.8078.80`: so that it holds no path.
+ */
+export const BrowserProduct = Schema.String.check(
+  Schema.isPattern(new RegExp(`^[A-Za-z][A-Za-z0-9]{0,63}/${buildVersionPattern}$`, "u"), {
+    message: "Expected a browser's product, a name, a slash and a version, such as HeadlessChrome/156.0.8078.80"
+  })
+)
+
+/**
+ * The browser the Engine runs, as it says of itself once started: the
+ * browser its Session Pool started first, its headless one, which the
+ * release check compares with, so that the two name one browser. A later
+ * browser of the pool, of another version, as after its file was changed
+ * in place under a running Engine, is not named. Its product and version
+ * are given only where the browser reports a product of the usual form
+ * (`BrowserProduct`), since a browser can report anything as its product,
+ * and whether it is Xrio Browser always. Nothing of the file it was started
+ * from, which is a path.
+ */
+export const EngineBrowser = Schema.Struct({
+  product: Schema.optionalKey(
+    described(BrowserProduct, "The browser's product as it reports it, such as HeadlessChrome/156.0.8078.80")
+  ),
+  version: Schema.optionalKey(
+    described(BuildVersion, "The browser's version, its product after the name, such as 156.0.8078.80")
+  ),
+  xrioBrowser: described(Schema.Boolean, "Whether the browser is Xrio Browser")
+})
+export type EngineBrowser = typeof EngineBrowser.Type
+
+/**
+ * What the Engine's release check has found, as the Engine warns of it:
+ * `off` where the check is off, the browser is not Xrio Browser, or it does
+ * not report its version as four whole numbers (`BuildVersion`), `notRead`
+ * before any read of the release list is known, `current` where the list
+ * read names no build to warn of, `newer` with a build newer than the
+ * browser and the warning the Engine logs, and `notMadeFor`, for a browser
+ * this release of `xrio` is not made for, with a build it is made for that
+ * is not newer, and that warning. A warning names builds and the release
+ * of `xrio` they need, and nothing of the machine.
+ */
+export const ReleaseCheckState = Schema.Union([
+  Schema.Struct({
+    state: described(
+      Schema.Literal("off"),
+      "The check is off, the browser is not Xrio Browser, or it does not report its version as four whole numbers"
+    )
+  }),
+  Schema.Struct({
+    state: described(Schema.Literal("notRead"), "The check is on, and no read of the release list is known yet")
+  }),
+  Schema.Struct({
+    state: described(Schema.Literal("current"), "The release list read names no build to warn of")
+  }),
+  Schema.Struct({
+    state: described(Schema.Literal("newer"), "The release list read names a security build newer than the browser"),
+    version: described(BuildVersion, "The build the warning names first"),
+    warning: described(Schema.String, "The warning the Engine logs")
+  }),
+  Schema.Struct({
+    state: described(
+      Schema.Literal("notMadeFor"),
+      "The browser is one this release of xrio is not made for, and the release list read names a security build it "
+        + "is made for, which is not newer"
+    ),
+    version: described(BuildVersion, "The build the warning names"),
+    warning: described(Schema.String, "The warning the Engine logs")
+  })
+])
+export type ReleaseCheckState = typeof ReleaseCheckState.Type
+
 /** What the Engine says of itself, `GET /v1/engine`'s answer. */
 export const EngineDescription = Schema.Struct({
+  browser: described(EngineBrowser, "The browser the Engine runs"),
+  releaseCheck: described(ReleaseCheckState, "What the Engine's release check has found"),
   settings: Schema.optionalKey(
     described(
       EngineSettings,

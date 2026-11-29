@@ -22,7 +22,9 @@
  *
  * @module
  */
-import { Duration } from "effect"
+import { type EngineDescription, ReleaseCheckState } from "@xrio/contract"
+import { Duration, Schema } from "effect"
+import type { ReadDescription, UnknownReleaseCheck } from "./EngineAsked.ts"
 import { noLoopbackUrl, type StopOption } from "./Finder.ts"
 import { fileProblem, printableLine, sentence, valueCut } from "./Output.ts"
 
@@ -62,6 +64,60 @@ export const notFoundWithin = (
 /** The running Engine on the state directory, on standard output, as the terminal shows it. */
 export const runningLine = (path: string, engine: { readonly pid: number; readonly url: string }) =>
   printableLine(`An Engine runs on ${valueCut(path)}: process ${engine.pid}, at ${valueCut(engine.url)}`)
+
+const isKnown = Schema.is(ReleaseCheckState)
+
+/**
+ * What the running Engine's release check has found, as `describedLine`
+ * words it: a state this `xrio` does not know, as a newer Engine's, by its
+ * warning when it gives one, and otherwise by its name.
+ */
+const releaseCheckWords = (found: ReleaseCheckState | UnknownReleaseCheck) => {
+  if (!isKnown(found)) {
+    return found.warning === undefined
+      ? `the release check's state is ${valueCut(found.state)}, which this xrio does not know`
+      : `the release check warns: ${valueCut(found.warning)}`
+  }
+  switch (found.state) {
+    case "off":
+      return "the release check is off"
+    case "notRead":
+      return "the release check has read no release list yet"
+    case "current":
+      return "the release check finds no newer security build"
+    case "newer":
+    case "notMadeFor":
+      return `the release check warns: ${valueCut(found.warning)}`
+    default:
+      return found satisfies never
+  }
+}
+
+/** The browser the running Engine runs, as `describedLine` words it: by its product, or by its kind where it gives none. */
+const browserWords = ({ product, version, xrioBrowser }: EngineDescription["browser"]) =>
+  xrioBrowser
+    ? version === undefined
+      ? "Xrio Browser, of a version it does not report in the usual form"
+      : `Xrio Browser ${valueCut(version)}`
+    : product === undefined
+    ? "a browser other than Xrio Browser, of a product it does not report in the usual form"
+    : `${valueCut(product)}, not Xrio Browser`
+
+/**
+ * The browser the running Engine runs, and what its release check has
+ * found, as it says of itself (`GET /v1/engine`), on standard output after
+ * `runningLine`, as the terminal shows it.
+ */
+export const describedLine = (described: Pick<ReadDescription, "browser" | "releaseCheck">) =>
+  printableLine(`It runs ${browserWords(described.browser)}; ${releaseCheckWords(described.releaseCheck)}`)
+
+/**
+ * The running Engine did not say what it runs, on standard output after
+ * `runningLine`: no answer in time, or one that is not a `200` the contract
+ * describes within its bound (`EngineAsked.describe`).
+ */
+export const notDescribed = () =>
+  printableLine("It did not say which browser it runs or what its release check has found")
 
 /** The Engine on the state directory has stopped, on standard output, as the terminal shows it. */
 export const stoppedLine = (path: string, pid: number) =>

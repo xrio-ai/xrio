@@ -667,9 +667,11 @@ describe.skipIf(executablePath === undefined)("xrio serve", () => {
         const key = readFileSync(join(stateDirectory, KeyFile.fileName), "utf8").trim()
         const described = yield* get(found.url, "/v1/engine", `Bearer ${key}`)
         assert.strictEqual(described.status, 200)
-        assert.deepStrictEqual(Schema.decodeUnknownSync(EngineDescriptionResponse)(described.body).data, {
-          settings: found.settings
-        })
+        // The settings it runs with; its browser is the one this machine has.
+        assert.deepStrictEqual(
+          Schema.decodeUnknownSync(EngineDescriptionResponse)(described.body).data.settings,
+          found.settings
+        )
         // A Fetch, so that the Engine starts its browser, whose processes are the Engine's children.
         yield* post(found.url, "/v1/fetch", key, JSON.stringify({ url: "https://example.com/" }))
         const descendants = () => {
@@ -742,9 +744,10 @@ describe.skipIf(executablePath === undefined)("xrio serve", () => {
         const key = readFileSync(join(stateDirectory, KeyFile.fileName), "utf8").trim()
         const described = yield* get(found.url, "/v1/engine", `Bearer ${key}`)
         // The client's map holds the executable's digest; an Engine that gave the name would give another.
-        assert.deepStrictEqual(Schema.decodeUnknownSync(EngineDescriptionResponse)(described.body).data, {
-          settings: found.settings
-        })
+        assert.deepStrictEqual(
+          Schema.decodeUnknownSync(EngineDescriptionResponse)(described.body).data.settings,
+          found.settings
+        )
         const stopped = yield* runToEnd(where, main, ["stop"])
         assert.strictEqual(stopped.code, 0, stopped.stderr)
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))

@@ -17,7 +17,7 @@ import {
   Unauthorized,
   type XrioError
 } from "@xrio/contract"
-import type { Batcher, Fetcher, Playbook } from "@xrio/engine"
+import type { Batcher, Fetcher, Playbook, ReleaseCheck, SessionPool } from "@xrio/engine"
 import { Cause, Clock, Context, Effect, Exit, Layer, Option, Redacted, Schema, type Types } from "effect"
 import {
   HttpEffect,
@@ -37,6 +37,14 @@ import type { Duplex } from "node:stream"
 import * as Mcp from "./Mcp.ts"
 import * as ReadTurn from "./ReadTurn.ts"
 import * as RestHandlers from "./RestHandlers.ts"
+
+/** The Engine's services the routes are run with. */
+export type EngineServices =
+  | Fetcher.Fetcher
+  | Batcher.Batcher
+  | Playbook.Playbooks
+  | SessionPool.SessionPool
+  | ReleaseCheck.ReleaseCheckStatus
 
 /** The address the Engine listens on unless its settings name another: this machine's own, over IPv4. */
 export const defaultHost = "127.0.0.1"
@@ -773,16 +781,17 @@ export const serveOptions = { disableLogger: true, routerConfig } as const
  * `GET` as that `GET`, with no body (`answerRouteNotFound`); `not_found` for
  * any other path or method, a path read as `routerConfig` says, one holding a
  * `;` included (`authenticate`); and `invalid_request` for a path that does not
- * decode, or a request the REST API cannot decode. Served with `routerConfig`,
- * and run with the Engine's Fetcher, Batcher and Playbooks, reads of Batches'
- * results, parts' answers and followers' events, sent as `sending` says
- * (`RestHandlers.Sending`), its default unless given, and
- * the settings it runs with, `options.settings`, in `GET /v1/engine`'s answer
- * to a request `showsSettings` admits.
+ * decode, or a request the REST API cannot decode. Served with
+ * `routerConfig`, and run with the Engine's Fetcher, Batcher, Playbooks,
+ * Session Pool and release check's status (`EngineServices`), reads of
+ * Batches' results, parts' answers and followers' events, sent as `sending`
+ * says (`RestHandlers.Sending`), its default unless given, and the settings
+ * it runs with, `options.settings`, in `GET /v1/engine`'s answer to a
+ * request `showsSettings` admits.
  */
 export const routes = (
   options: Access & { readonly sending?: RestHandlers.Sending; readonly settings?: EngineSettings }
-): Layer.Layer<never, never, HttpRouter.HttpRouter | Fetcher.Fetcher | Batcher.Batcher | Playbook.Playbooks> =>
+): Layer.Layer<never, never, HttpRouter.HttpRouter | EngineServices> =>
   Layer.mergeAll(
     // Every route records itself for its span and log line (`recordRoute`), a route added here among them.
     // One turn to read Batches' results for both, so that the MCP server's reads wait for the REST API's.
@@ -1037,7 +1046,7 @@ export const layer = (
 ): Layer.Layer<
   HttpServer.HttpServer,
   ListenProblem | SendingInvalid | HttpServerError.ServeError,
-  Fetcher.Fetcher | Batcher.Batcher | Playbook.Playbooks
+  EngineServices
 > =>
   Layer.unwrap(Effect.gen(function*() {
     const problem = listenProblem(options)

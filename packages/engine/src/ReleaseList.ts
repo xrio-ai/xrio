@@ -5,6 +5,7 @@
  * from, each request over this machine's own connection with nothing about
  * its user in it.
  */
+import { BuildVersion as ContractBuildVersion } from "@xrio/contract"
 import { type Duration, Effect, Exit, Result, Schema, Scope } from "effect"
 import { type ClientRequest, type IncomingMessage, request as httpRequest } from "node:http"
 import { request as httpsRequest } from "node:https"
@@ -45,13 +46,10 @@ export type ReleaseListUrl = typeof ReleaseListUrl.Type
 
 /**
  * A build's version, as Chromium numbers its releases: four whole numbers,
- * major first, such as `156.0.8078.80`.
+ * major first, such as `156.0.8078.80`. The contract's, so that a build
+ * read here is one `GET /v1/engine` can name.
  */
-export const BuildVersion = Schema.String.check(
-  Schema.isPattern(/^(0|[1-9][0-9]{0,8})(\.(0|[1-9][0-9]{0,8})){3}$/u, {
-    message: "Expected a version of four whole numbers, such as 156.0.8078.80"
-  })
-)
+export const BuildVersion = ContractBuildVersion
 
 /** The four numbers of `version`, major first. */
 const numbersOf = (version: string) => version.split(".").map(Number)

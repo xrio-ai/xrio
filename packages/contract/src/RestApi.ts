@@ -187,7 +187,8 @@ export class EngineGroup extends HttpApiGroup.make("engine").add(
     error: everyRequest
   }).annotate(
     OpenApi.Summary,
-    "What the Engine says of itself: the settings it runs with, to a request on loopback with the key file's key"
+    "What the Engine says of itself: its browser and its release check's state, to any request the key lets "
+      + "through; and the settings it runs with, only to a request on loopback with the key file's key"
   ),
   HttpApiEndpoint.get("openApi", openApiPath, {
     success: Schema.Record(Schema.String, Schema.Unknown),

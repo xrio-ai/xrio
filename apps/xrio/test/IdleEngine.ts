@@ -2,10 +2,11 @@
 // Imported by path: the package index also loads its Redis module, which needs
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
-import { type Batcher, Engine, type Fetcher, type Playbook } from "@xrio/engine"
+import { Engine } from "@xrio/engine"
 import { maxMindDb, temporaryFile } from "@xrio/engine/test/MaxMindDb"
 import { makeStandInBrowser } from "@xrio/engine/test/StandInBrowser"
 import { Effect, FileSystem, Layer, type PlatformError } from "effect"
+import type { EngineServices } from "../src/Server.ts"
 
 /**
  * A real Engine on a state directory of its own, run on the Session Pool's
@@ -16,20 +17,24 @@ import { Effect, FileSystem, Layer, type PlatformError } from "effect"
  * nothing useful from the stand-in: such tests need a browser. A test may
  * give it the floor of free space it keeps, as one too high for its disk to
  * hold, how long it keeps an ended job, its Playbooks' settings, as a
- * pinned Mode, and its browser's environment, as a `PATH` with no Xvfb on it.
+ * pinned Mode, its browser's environment, as a `PATH` with no Xvfb on it,
+ * and the product its stand-in browser reports.
  */
 export const idleEngineWith = (
   options: Pick<Engine.EngineOptions, "minFreeBytes" | "playbooks"> & {
     readonly keepEndedForMs?: number
     readonly browserEnvironment?: Readonly<Record<string, string>>
+    readonly browserProduct?: string
   } = {}
 ): Layer.Layer<
-  Fetcher.Fetcher | Batcher.Batcher | Playbook.Playbooks | NodeServices.NodeServices,
+  EngineServices | NodeServices.NodeServices,
   Engine.EngineUnavailable | PlatformError.PlatformError
 > =>
   Layer.unwrap(Effect.gen(function*() {
     const fileSystem = yield* FileSystem.FileSystem
-    const browser = yield* makeStandInBrowser()
+    const browser = yield* (options.browserProduct === undefined
+      ? makeStandInBrowser()
+      : makeStandInBrowser(undefined, { product: options.browserProduct }))
     return Engine.layer({
       browser: {
         executablePath: "/nonexistent/stand-in",
