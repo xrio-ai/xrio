@@ -49,9 +49,18 @@ const cookiesOf = (received: ReadonlyArray<Received>, path: string) =>
 const ended = <A, E extends { readonly _tag: string }, R>(effect: Effect.Effect<A, E, R>) =>
   effect.pipe(Effect.match({ onFailure: (error) => error._tag, onSuccess: () => "ok" }))
 
-/** What `sent` requests were, every header with its value, but for which of the two paths they asked for. */
+/**
+ * What `sent` requests were, every header with its value, but for which of
+ * the two paths they asked for. The browser's own request for the Exit IP
+ * check page's favicon is left out: it is the browser's and not the Engine's,
+ * and it comes once that page has loaded, so whether it falls among one
+ * Fetch's requests, the next one's or neither is a matter of timing.
+ */
 const shape = (sent: ReadonlyArray<Received>) =>
-  sent.map(({ headers, line }) => ({ line: line.replace(/^GET \/playbook-(empty|full) /, "GET /playbook "), headers }))
+  sent.filter(({ line }) => !line.startsWith("GET /favicon.ico ")).map(({ headers, line }) => ({
+    line: line.replace(/^GET \/playbook-(empty|full) /, "GET /playbook "),
+    headers
+  }))
 
 // Sites only these tests' Playbooks know, which no request may name.
 const knownOnlyToPlaybooks = ["pinned-only.example", "learned-only.example"]
@@ -335,7 +344,7 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
     it.effect("sends the same requests, naming no Site of a Playbook, whatever the Playbooks hold", () =>
       Effect.gen(function*() {
         const playbooks = yield* Playbooks
-        const { received } = yield* LocalSite
+        const { origin, received } = yield* LocalSite
         const local = Site.Site.make("127.0.0.1")
         // The requests of one Fetch, the Exit IP check's among them.
         const sentFor = (path: string) =>
@@ -357,7 +366,8 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
         const full = yield* sentFor("/playbook-full")
         // The same requests, with the same headers and values in the same order: only the path differs.
         assert.deepStrictEqual(shape(full), shape(empty))
-        const written = JSON.stringify(full)
+        // Without the site's own address, whose port the system chose and may hold the Playbooks' digits.
+        const written = JSON.stringify(full).replaceAll(new URL(origin).host, "")
         for (const name of knownOnlyToPlaybooks) assert.notInclude(written, name)
         assert.notInclude(written, "4321")
       }))

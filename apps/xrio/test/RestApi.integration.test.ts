@@ -15,6 +15,7 @@ import {
 import { Fetcher } from "@xrio/engine"
 import { ArticleSite, engineLayer } from "@xrio/engine/test/ArticleSite"
 import { listen } from "@xrio/engine/test/Servers"
+import { timeScale } from "@xrio/engine/test/TimeScale"
 import { Effect, Layer, Schema } from "effect"
 import { OpenApi } from "effect/http-api"
 import { createServer, type Server } from "node:http"
@@ -93,36 +94,40 @@ describe.skipIf(executablePath === undefined)("The REST API with a browser", () 
           assert.deepStrictEqual(Object.keys(overHttp.meta), ["requestId"])
         }))
 
-      it.effect("answers each error a Fetch ends with in the contract's shape, at its status, as the Engine gives it", () =>
-        Effect.gen(function*() {
-          const site = yield* ArticleSite
-          const fetcher = yield* Fetcher.Fetcher
-          const refused = yield* refusingSite
-          const cases = [
-            { body: { url: refused, retryRules: { maxAttempts: 1 } }, type: "blocked", status: 502 },
-            { body: { url: nowhere }, type: "navigation_failed", status: 502 },
-            { body: { url: site.url("127.0.0.1", "/stalled"), timeoutMs: 5_000 }, type: "timeout", status: 504 },
-            {
-              body: {
-                url: site.url("127.0.0.1", "/acts"),
-                actions: [{ type: "script", code: "throw new Error('no')" }]
-              },
-              type: "action_failed",
-              status: 422
+      it.effect(
+        "answers each error a Fetch ends with in the contract's shape, at its status, as the Engine gives it",
+        () =>
+          Effect.gen(function*() {
+            const site = yield* ArticleSite
+            const fetcher = yield* Fetcher.Fetcher
+            const refused = yield* refusingSite
+            const cases = [
+              { body: { url: refused, retryRules: { maxAttempts: 1 } }, type: "blocked", status: 502 },
+              { body: { url: nowhere }, type: "navigation_failed", status: 502 },
+              { body: { url: site.url("127.0.0.1", "/stalled"), timeoutMs: 5_000 }, type: "timeout", status: 504 },
+              {
+                body: {
+                  url: site.url("127.0.0.1", "/acts"),
+                  actions: [{ type: "script", code: "throw new Error('no')" }]
+                },
+                type: "action_failed",
+                status: 422
+              }
+            ] as const
+            for (const { body, status, type } of cases) {
+              const answered = yield* sendOver({ path: "/v1/fetch", body })
+              assert.strictEqual(answered.status, status, type)
+              const overHttp = decodeError(jsonOf(answered))
+              const own = toErrorBody(yield* Effect.flip(fetcher.fetch(Schema.decodeUnknownSync(FetchRequest)(body))))
+              assert.deepStrictEqual([overHttp.error.type, own.error.type], [type, type])
+              assert.strictEqual(overHttp.error.retryable, own.error.retryable)
+              assert.isNotEmpty(overHttp.error.requestId ?? "")
+              // Each began an attempt, so each says how its Fetch ran.
+              assert.isAtLeast(overHttp.meta?.attempts ?? 0, 1, type)
             }
-          ] as const
-          for (const { body, status, type } of cases) {
-            const answered = yield* sendOver({ path: "/v1/fetch", body })
-            assert.strictEqual(answered.status, status, type)
-            const overHttp = decodeError(jsonOf(answered))
-            const own = toErrorBody(yield* Effect.flip(fetcher.fetch(Schema.decodeUnknownSync(FetchRequest)(body))))
-            assert.deepStrictEqual([overHttp.error.type, own.error.type], [type, type])
-            assert.strictEqual(overHttp.error.retryable, own.error.retryable)
-            assert.isNotEmpty(overHttp.error.requestId ?? "")
-            // Each began an attempt, so each says how its Fetch ran.
-            assert.isAtLeast(overHttp.meta?.attempts ?? 0, 1, type)
-          }
-        }))
+          }),
+        { timeout: 120_000 * timeScale }
+      )
 
       it.effect("runs a Batch to its end, its events followed as they happen, a failed page as the Engine fails it", () =>
         Effect.gen(function*() {

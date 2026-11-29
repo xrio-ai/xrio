@@ -127,7 +127,7 @@ echo "== Build and ASan checks"
 check "default build targets and test-list inputs" "$tools/test-build-targets.sh"
 # This test also needs infra/ci-runner, which the browser-only copy lacks.
 check "complete browser input identities" python3 -B "$browser_dir/tools/test-browser-inputs.py"
-check "ASan report capture and copied resources" env \
+check "ASan wrapper: report capture, copied resources, PATH and links" env \
   CXX="${CXX:-$src/third_party/llvm-build/Release+Asserts/bin/clang++}" "$tools/test-asan-executable.sh"
 # This test also reads the cases that crash a renderer on purpose, in packages/,
 # which the browser-only copy lacks.

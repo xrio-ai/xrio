@@ -4,8 +4,9 @@
 # Checks capture after stderr is discarded, capture forwarded to a caller,
 # capture completion, resource lookup in a copied fixture, shutdown of the
 # independent logging helper, the mark of a browser that a test crashes on
-# purpose, and a caller whose PATH holds none of the wrapper's tools. Requires
-# Linux and ASan C++.
+# purpose, a caller whose PATH holds none of the wrapper's tools, and a caller
+# that runs the browser through a link of another name. Requires Linux and
+# ASan C++.
 set -euo pipefail
 [[ $(uname -s) == Linux ]] || { echo 'This test requires Linux.' >&2; exit 1; }
 here=$(cd "$(dirname "$0")" && pwd)
@@ -41,6 +42,10 @@ int main(int argc, char** argv) {
   if (argc == 2 && std::string(argv[1]) == "path") {
     const char* path = std::getenv("PATH");
     std::cout << (path ? path : "(unset)") << '\n';
+    return 0;
+  }
+  if (argc == 2 && std::string(argv[1]) == "name") {
+    std::cout << argv[0] << '\n';
     return 0;
   }
   if (argc == 2 && std::string(argv[1]) == "hold") {
@@ -220,4 +225,20 @@ shown=$(env -i "$fixture/copied/chrome" path 2>/dev/null) && [[ $shown == "(unse
   { echo 'The wrapper did not start the browser without a PATH, or gave it one.' >&2; exit 1; }
 wait_for_complete_reports 7
 wait_for_copiers_to_exit
-echo 'ASan stderr capture, forwarding, completion, shutdown, the mark of a browser crashed on purpose and a caller without the tools on its PATH passed.'
+
+# A caller may run the browser through a link of another name in another
+# folder, and tell the browser's process apart by the path it ran it by. The
+# wrapper finds its files beside the file at the end of the link, where
+# Chromium reads its resources, and the browser's first argument is the path
+# its caller ran it by, a link's or the wrapper's own.
+mkdir -p "$fixture/named"
+ln -s "$fixture/original/chrome" "$fixture/named/xrio-named-browser"
+[[ $("$fixture/named/xrio-named-browser" 2>/dev/null) == original ]] ||
+  { echo 'The wrapper run through a link did not start the browser beside the file it names.' >&2; exit 1; }
+[[ $("$fixture/named/xrio-named-browser" name 2>/dev/null) == "$fixture/named/xrio-named-browser" ]] ||
+  { echo 'The browser run through a link does not have the path its caller ran it by.' >&2; exit 1; }
+[[ $("$fixture/copied/chrome" name 2>/dev/null) == "$fixture/copied/chrome" ]] ||
+  { echo 'The browser does not have the path its caller ran it by.' >&2; exit 1; }
+wait_for_complete_reports 10
+wait_for_copiers_to_exit
+echo 'ASan stderr capture, forwarding, completion, shutdown, the mark of a browser crashed on purpose, a caller without the tools on its PATH and a caller by a link of another name passed.'

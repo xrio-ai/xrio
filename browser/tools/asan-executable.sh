@@ -17,8 +17,14 @@ caller_path=$PATH
 tools_path=${PATH:+$PATH:}/usr/bin:/bin
 PATH=$tools_path
 
-directory=$(cd "$(dirname "$0")" && pwd)
-program=$(basename "$0")
+# A caller may run the browser through a link of another name in another
+# folder. The system follows the link, and Chromium finds its resources beside
+# the file /proc/self/exe names, at the end of every link. The wrapper's
+# neighbors are beside that file too, so it resolves its own path through
+# every link.
+self=$(readlink -f -- "$0")
+directory=$(dirname "$self")
+program=$(basename "$self")
 executable=$directory/$program.real
 
 # Locale tests copy the wrapper and link its neighbors into a private fixture.
@@ -61,12 +67,21 @@ PATH=$caller_path
 # distinguish a complete capture from one interrupted before the copier ended.
 #
 # exec preserves the executable's process identity, signal behavior and exit
-# status. The copier is a child of the browser after exec, but it cannot end
+# status. -a gives the browser the path its caller ran it by, which the system
+# gives this script as $0, so that a caller may tell its browser's process
+# apart by that first argument, as it may a real browser's that it ran by a
+# path. (A real executable run by a bare name that PATH found would see that
+# name instead.) On Linux, Chromium starts the children that run its own
+# executable from /proc/self/exe or the file it names, never from its first
+# argument, so they are unaffected; a helper with an executable of its own,
+# such as the crash handler, is started from its own file in that same folder,
+# so it is unaffected too.
+# The copier is a child of the browser after exec, but it cannot end
 # before the browser's standard error closes; once the browser exits, init reaps
 # it. The marker is written only after tee itself reports success, so a failed
 # report write leaves a capture that the validator rejects as incomplete.
 # shellcheck disable=SC2016
-exec "$executable" "$@" 2> >(
+exec -a "$0" "$executable" "$@" 2> >(
   PATH=$tools_path
   exec setsid bash -c '
     exec 3>&- 4>&-

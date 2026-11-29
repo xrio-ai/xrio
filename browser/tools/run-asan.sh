@@ -136,8 +136,9 @@ done < /work/browser/unit_tests.txt
 # ASan browser processes exceed the runner's memory limit at the default file
 # concurrency. Some Persona files read many Sessions at once in one browser,
 # and two of those side by side exceed it too, so Persona runs one file at a
-# time.
-for run in parity:2 persona:1 integration:2; do
+# time. Two integration files side by side passed 12 GiB less page cache and
+# reached the memory limit, so integration runs one file at a time as well.
+for run in parity:2 persona:1 integration:1; do
   suite=${run%:*}
   phase "$suite" pnpm "test:$suite" --maxWorkers="${run#*:}" \
     --reporter=json --outputFile="/reports/$suite.json"

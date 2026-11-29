@@ -14,7 +14,8 @@
     "./test/ProcessListeners": "./test/ProcessListeners.ts",
     "./test/Servers": "./test/Servers.ts",
     "./test/ReleaseServer": "./test/ReleaseServer.ts",
-    "./test/StandInBrowser": "./test/StandInBrowser.ts"
+    "./test/StandInBrowser": "./test/StandInBrowser.ts",
+    "./test/TimeScale": "./test/TimeScale.ts"
   },
   "scripts": {
     "generate:chrome-locales": "node scripts/generate-chrome-locales.ts",
