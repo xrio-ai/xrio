@@ -2,6 +2,9 @@
 import { Internal, InvalidRequest, type XrioError } from "@xrio/contract"
 import type { UnknownError, XrioClient } from "@xrio/sdk/effect"
 import { Effect, Option, type Stdio } from "effect"
+import { type Command, Flag } from "effect/cli"
+import { randomUUID } from "node:crypto"
+import { configFlag } from "./ConfigFile.ts"
 import {
   EngineConnection,
   type EngineNotReached,
@@ -10,7 +13,7 @@ import {
 } from "./EngineConnection.ts"
 import { engineUnavailable, type Exit, exitCodeOf } from "./ExitCode.ts"
 import { failToStart, failWith, failWithBody, type WrittenErrorBody } from "./Output.ts"
-import type { Reads } from "./Settings.ts"
+import { type Reads, readSettings, settingsFlags, telemetry, telemetryProblem, valuesOf } from "./Settings.ts"
 
 /** The body of an error a client read from a newer Engine, which this `xrio` does not know, as the Engine gave it. */
 const unknownErrorBody = (error: UnknownError): WrittenErrorBody => ({
@@ -128,7 +131,7 @@ export const failToConnect = (
  * (`failToConnect`), or with `engineUnavailable` when the caller provides
  * no connection.
  */
-export const clientOf = Effect.fn("ThroughEngine.clientOf")(
+const clientOf = Effect.fn("ThroughEngine.clientOf")(
   function*(
     reads: Reads,
     config: Option.Option<string>,
@@ -144,3 +147,61 @@ export const clientOf = Effect.fn("ThroughEngine.clientOf")(
     )
   }
 )
+
+/** The flags every command that reaches the Engine takes, beside its own. */
+export const engineFlags = {
+  json: Flag.Boolean("json").pipe(
+    Flag.withDefault(false),
+    Flag.withDescription("Write the Engine's answer as JSON, as its REST API gives it, or the error as JSON")
+  ),
+  config: configFlag,
+  settings: settingsFlags
+}
+
+type EngineInput = Command.Command.Config.Infer<typeof engineFlags>
+
+/** How a command refuses what it cannot send, before any Engine is reached: the error, under the command's id. */
+export type Refuse = (error: XrioError, keepLines?: boolean) => Effect.Effect<never, Exit, Stdio.Stdio>
+
+/**
+ * Runs a command that reaches the Engine, in a span named `name`, under
+ * the collector the command line's settings name. A setting that cannot be
+ * used is refused as an invalid request, before anything else, as `xrio
+ * fetch` refuses one. Then `prepare` checks the rest of the command line,
+ * refusing (`Refuse`) what cannot be sent, before any Engine is reached,
+ * so that a command line that cannot be used ends with its own code. Then
+ * `use` runs with a client of the Engine on the state directory the
+ * settings name (`clientOf`) and what `prepare` gave, and `xrio` ends with
+ * what a call of the client failed with (`failWithClientError`). Each
+ * error is written under the command's own request id, but the Engine's,
+ * under the id the Engine gave it.
+ */
+export const withClient = <P, A, R1, R2>(
+  name: string,
+  input: EngineInput,
+  prepare: (refuse: Refuse) => Effect.Effect<P, Exit, R1>,
+  use: (client: XrioClient.XrioClient["Service"], prepared: P) => Effect.Effect<A, ClientFailure | Exit, R2>
+) =>
+  Effect.gen(function*() {
+    const requestId = randomUUID()
+    const refuse: Refuse = (error, keepLines = false) => failWith(error, requestId, input.json, undefined, keepLines)
+    const { reads } = yield* readSettings(input.config, input.settings).pipe(
+      Effect.catch((problem) => refuse(new InvalidRequest({ message: problem.message })))
+    )
+    return yield* Effect.gen(function*() {
+      const prepared = yield* prepare(refuse)
+      const client = yield* clientOf(reads, input.config, requestId, input.json)
+      return yield* use(client, prepared).pipe(
+        Effect.catch((error) =>
+          error._tag === "Exit" ? Effect.fail(error) : failWithClientError(error, requestId, input.json)
+        )
+      )
+    }).pipe(
+      Effect.withSpan(name),
+      Effect.provide(telemetry(valuesOf(reads))),
+      Effect.catchTag(
+        "InvalidTelemetryOptions",
+        (error) => failToStart(telemetryProblem(error), requestId, input.json, engineUnavailable)
+      )
+    )
+  })

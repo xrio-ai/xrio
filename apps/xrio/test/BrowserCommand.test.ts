@@ -3,6 +3,7 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
+import { ErrorBody } from "@xrio/contract"
 import { ReleaseList, SessionPool } from "@xrio/engine"
 import { Duration, Effect, FileSystem, Option, Result, Schema } from "effect"
 import { execFileSync, spawnSync } from "node:child_process"
@@ -10,7 +11,9 @@ import { createHash } from "node:crypto"
 import { mkdirSync, readFileSync, readlinkSync, realpathSync, writeFileSync } from "node:fs"
 import { createServer } from "node:http"
 import * as BrowserBuilds from "../src/BrowserBuilds.ts"
+import { EngineConnection } from "../src/EngineConnection.ts"
 import { notUpdated, usageError } from "../src/ExitCode.ts"
+import { nameTheBrowser } from "../src/Settings.ts"
 import { withVariable } from "./ProcessVariable.ts"
 import { xrio } from "./Xrio.ts"
 
@@ -1051,5 +1054,115 @@ describe.skipIf(process.platform === "win32")("BrowserBuilds.install", () => {
       assert.include(error.message, "another xrio browser update is installing a build")
       assert.strictEqual(yield* fileSystem.readFileString(`${directory}/.lock`), held)
       assert.deepStrictEqual(yield* contents(), [".lock"])
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+})
+
+describe.skipIf(process.platform === "win32")("xrio browser path", () => {
+  /** The envelope `xrio browser path --json` writes. */
+  const readPath = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Struct({
+    data: Schema.Struct({ path: Schema.String }),
+    meta: Schema.Struct({ requestId: Schema.String })
+  })))
+  const readError = Schema.decodeUnknownSync(Schema.fromJsonString(ErrorBody))
+  // A connection that fails the test if asked, so that each run shows it looks for no Engine.
+  const connection = EngineConnection.of({ connect: () => Effect.die("no Engine is to be looked for") })
+
+  it.effect("writes the browser a setting names, as a line and in the envelope, looking for no Engine", () =>
+    Effect.gen(function*() {
+      const { browser, directory } = yield* setUp
+      const args = ["browser", "path", "--browser-directory", directory]
+      const ran = yield* xrio([...args, "--browser", browser], { connection })
+      assert.strictEqual(ran.code, 0, ran.stderr)
+      assert.strictEqual(ran.stdout, `${browser}\n`)
+      assert.strictEqual(ran.stderr, "")
+      const json = yield* xrio([...args, "--browser", browser, "--json"], { connection })
+      assert.strictEqual(json.code, 0, json.stderr)
+      const written = readPath(json.stdout.trim())
+      assert.strictEqual(written.data.path, browser)
+      assert.isString(written.meta.requestId)
+      // From the variable as from the flag.
+      const fromVariable = yield* xrio(args, { connection, env: { XRIO_BROWSER_PATH: browser } })
+      assert.strictEqual(fromVariable.stdout, `${browser}\n`, fromVariable.stderr)
+      const fromVariableJson = yield* xrio([...args, "--json"], { connection, env: { XRIO_BROWSER_PATH: browser } })
+      assert.strictEqual(readPath(fromVariableJson.stdout.trim()).data.path, browser, fromVariableJson.stderr)
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("writes a path that reads as a URL's query, user info or scheme as it is, with nothing cut from it", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const { browser, directory } = yield* setUp
+      // Folders whose names a URL parser reads as a scheme and a query, and as user info with a password.
+      const scratch = yield* fileSystem.makeTempDirectoryScoped()
+      const args = ["browser", "path", "--browser-directory", directory]
+      for (const folder of ["chrome:stable?blue", "https:", "https://reader:PASSWORD4471@example.test"]) {
+        yield* fileSystem.makeDirectory(`${scratch}/${folder}`, { recursive: true })
+        const named = `${scratch}/${folder}/chrome`
+        yield* fileSystem.symlink(browser, named)
+        const ran = yield* xrio([...args, "--browser", named], { connection })
+        assert.strictEqual(ran.code, 0, ran.stderr)
+        assert.strictEqual(ran.stdout, `${named}\n`)
+        const json = yield* xrio([...args, "--browser", named, "--json"], { connection })
+        assert.strictEqual(json.code, 0, json.stderr)
+        assert.strictEqual(readPath(json.stdout.trim()).data.path, named)
+      }
+      // A tab, which a line would otherwise carry raw, written as its escape, and the path itself in JSON's text.
+      const tabbed = `${scratch}/https\t:reader:PASSWORD4471@example.test`
+      yield* fileSystem.makeDirectory(tabbed, { recursive: true })
+      yield* fileSystem.symlink(browser, `${tabbed}/chrome`)
+      const ran = yield* xrio([...args, "--browser", `${tabbed}/chrome`], { connection })
+      assert.strictEqual(ran.code, 0, ran.stderr)
+      assert.strictEqual(ran.stdout, `${scratch}/https\\u0009:reader:PASSWORD4471@example.test/chrome\n`)
+      const json = yield* xrio([...args, "--browser", `${tabbed}/chrome`, "--json"], { connection })
+      assert.strictEqual(readPath(json.stdout.trim()).data.path, `${tabbed}/chrome`)
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("writes the first file PATH holds of a browser named alone, as the Engine launches it", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const { browser, directory } = yield* setUp
+      const first = yield* fileSystem.makeTempDirectoryScoped()
+      const second = yield* fileSystem.makeTempDirectoryScoped()
+      yield* fileSystem.symlink(browser, `${first}/xrio-path-browser`)
+      yield* fileSystem.symlink(browser, `${second}/xrio-path-browser`)
+      const args = ["browser", "path", "--browser-directory", directory]
+      // The command runs in this process, whose own PATH the browser's look reads, so it is set here and put back.
+      const ran = yield* withVariable(
+        "PATH",
+        `${first}:${second}:${process.env["PATH"] ?? ""}`,
+        xrio([...args, "--browser", "xrio-path-browser"], { connection })
+      )
+      assert.strictEqual(ran.code, 0, ran.stderr)
+      // The file joined as written, not resolved through its link.
+      assert.strictEqual(ran.stdout, `${first}/xrio-path-browser\n`)
+      // A name no folder holds is refused, naming it, as xrio fetch refuses it.
+      const missing = yield* withVariable(
+        "PATH",
+        first,
+        xrio([...args, "--browser", "xrio-no-such-browser", "--json"], { connection })
+      )
+      assert.strictEqual(missing.code, usageError, missing.stderr)
+      const body = readError(missing.stdout.trim())
+      assert.strictEqual(body.error.type, "invalid_request")
+      assert.include(body.error.message, "xrio-no-such-browser")
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("writes the build xrio browser update installed where no setting names one, and code 2 with none", () =>
+    Effect.gen(function*() {
+      const { directory, update } = yield* setUp
+      const args = ["browser", "path", "--browser-directory", directory]
+      const none = yield* xrio(args, { connection, env: { XRIO_BROWSER_PATH: undefined } })
+      assert.strictEqual(none.code, usageError, none.stderr)
+      assert.strictEqual(none.stdout, "")
+      assert.strictEqual(none.stderr, `xrio: invalid_request: ${nameTheBrowser}\n`)
+      const noneJson = yield* xrio([...args, "--json"], { connection, env: { XRIO_BROWSER_PATH: undefined } })
+      assert.strictEqual(noneJson.code, usageError, noneJson.stderr)
+      assert.strictEqual(readError(noneJson.stdout.trim()).error.message, nameTheBrowser)
+
+      const { list } = yield* releases([{ version: library, archive: yield* archiveOf(library) }])
+      const installed = yield* update(list)
+      assert.strictEqual(installed.code, 0, installed.stderr)
+      const ran = yield* xrio(args, { connection, env: { XRIO_BROWSER_PATH: undefined } })
+      assert.strictEqual(ran.code, 0, ran.stderr)
+      assert.strictEqual(ran.stdout, `${realpathSync(directory)}/${library}/chrome\n`)
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 })

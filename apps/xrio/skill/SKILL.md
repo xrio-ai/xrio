@@ -141,6 +141,25 @@ xrio job events 0193f4a2-7b1c-7d3e-9f00-5a6b7c8d9e0f
 xrio job pages --json 0193f4a2-7b1c-7d3e-9f00-5a6b7c8d9e0f
 ```
 
+### `xrio playbook show <site>`
+
+Writes a Site's Playbook, what the Engine has learned of how its attempts there end in each Mode: a line `<site>: <n> attempts kept`, or `<site>: no attempts kept` for a Site the Engine has none at, which is no error; `Pinned to start in <mode>` where the settings pin the Site to a Mode; a line for each Mode it has attempts in, `<mode>: <n> of <n> attempts succeeded`; and, once a check there has cleared, a line saying how long checks took to clear. It takes [the settings](#settings).
+
+- `--json`: Write the Playbook as the Engine gives it, or the error, as JSON.
+
+### `xrio playbook reset <site>`
+
+Forgets a Site's attempts, so that its Playbook is learned again from its next ones, and writes how many it forgot, as `<site>: forgot <n> attempts; its Playbook is learned again from its next attempts`, or that there were none to forget, which is no error. A Mode the settings pin the Site to stays pinned. Beside another Engine that holds the database's write lock at that moment, an attempt recorded just before the reset can land after it. It takes [the settings](#settings).
+
+- `--json`: Write what the reset did as the Engine gives it, or the error, as JSON.
+
+Each command under `xrio playbook`, as `xrio batch` does, reaches the Engine on the state directory, found or started as `xrio fetch` finds or starts one. The Site is a registrable domain, such as `example.com`, or a host that has none, such as an IP address or `localhost`, in lowercase and punycode, with no port. A host inside a Site, as `shop.example.com`, or a Site written otherwise, as `Example.com`, exits with 2, as the Engine refuses it; so do an empty Site, `.`, `..` and one longer than 253 bytes, reaching no Engine.
+
+```sh
+xrio playbook show example.com
+xrio playbook reset example.com
+```
+
 ### `xrio serve`
 
 Runs the Engine until it is stopped by SIGINT or SIGTERM, then exits with 130, or by `xrio stop`'s request, then exits with 0. Once it listens, it writes the URL of its REST API on standard output, as one line such as `http://127.0.0.1:43517`, and with `--cdp-port` the raw CDP endpoint's WebSocket URL on the next line. Each request needs the key in `engine.key` in the state directory, or the server's key given in `XRIO_API_KEY`, sent as `Authorization: Bearer <key>`, unless it runs with `--no-authentication`, but for three, which carry no key and are served only to a client on a loopback address: the Engine's proof that it holds the key file's key, which `xrio status`, `xrio stop` and `xrio mcp` ask for, and a challenge for its stop and the stop, which `xrio stop` sends, the stop with a digest made with that key in its place. Never print a key or put it on a command line: give it to `curl` on standard input, as in `printf 'Authorization: Bearer %s\n' "$(cat "$STATE_DIRECTORY/engine.key")" | curl --noproxy '*' --header @- "$URL/v1/health"`, with `STATE_DIRECTORY` set to the state directory and `URL` to the URL it wrote, when that is a loopback address. The key file's key is for clients on this machine alone: never send it off loopback, where it goes over plain HTTP; a client on another machine sends the server's key.
@@ -193,6 +212,12 @@ Writes the JSON Schema of `xrio.yaml`, the config file, to standard output.
 ### `xrio browser update`
 
 Installs the newest security build of Xrio Browser on the release list that this release runs, verified by its SHA-256, when the browser it runs is older, is one this release does not run, as one of a later major version, or none is installed, and says on standard output what it did. It needs a release list (`--release-list`): without one it exits with 2, and with 2 too, before it asks for anything, when the browser a setting names does not say its version. It exits with 0 once it has said what it did: installed the build, found it installed already, or found nothing to do. It exits with 1, keeping the browser it ran, when the update could not be done, as a release list that cannot be read or a download that fails its checks. It takes [the settings](#settings).
+
+### `xrio browser path`
+
+Writes the path of the browser an Engine started with these settings runs, as one line: the one a setting names, for a name without a `/` the first file of that name in `PATH`, or else the build `xrio browser update` installed last for this release. It reads the settings and asks no running Engine, starting none: a command uses a running Engine only where it runs with the same settings, this browser among them, and which browser a running Engine runs, `xrio status` says. It exits with 2 when no browser is named and none is installed, or when a browser named alone is in none of the folders of `PATH`. It takes [the settings](#settings).
+
+- `--json`: Write the path in the envelope, as `data.path`, or the error, as JSON.
 
 ### `xrio skill install`
 
@@ -256,8 +281,8 @@ Given several URLs, the output is `{ "data": { "pages": [...] }, "meta": { "requ
 - **0**: The command did what it was asked: for `xrio fetch`, the page was fetched, and with several URLs every page was.
 - **1**, `internal`: A failure inside Xrio, or the output could not be written. Most lines a command writes that cannot be written end it with 1, whatever it did before, so a build `xrio browser update` installed, or a skill file `xrio skill install` wrote, stays. `xrio browser update` also exits with 1 when the update could not be done, keeping the browser it ran.
 - **2**, `invalid_request`: The command line, a setting or the request is not valid, such as a URL that is not one, an unknown flag, a running Engine with other settings than the command's, no browser installed, a PDF that needs a password, or a response that is no page in `http` mode. Fix the request; trying again unchanged does not help.
-- **3**, `internal`: The Engine could not start, or `xrio fetch`, `xrio batch` or a command under `xrio job`, could not find or start one, or found one that did not answer when asked its settings, or `xrio job events` lost the follow before the job ended, or `xrio status` or `xrio stop` could not look for one or reach it, or `xrio mcp` could not find or start one, or the Engine refused `xrio stop`'s request, or `xrio stop` could not see it end within 60 s, though it may have ended since: such as the browser, the location database, or a state directory that is not a folder. The message says which.
-- **4**, `unauthorized`: A command that reaches the Engine, `xrio fetch`, `xrio batch` or a command under `xrio job`, when the Engine refuses the key it sent.
+- **3**, `internal`: The Engine could not start, or `xrio fetch`, `xrio batch`, a command under `xrio job`, or one under `xrio playbook`, could not find or start one, or found one that did not answer when asked its settings, or `xrio job events` lost the follow before the job ended, or `xrio status` or `xrio stop` could not look for one or reach it, or `xrio mcp` could not find or start one, or the Engine refused `xrio stop`'s request, or `xrio stop` could not see it end within 60 s, though it may have ended since: such as the browser, the location database, or a state directory that is not a folder. The message says which.
+- **4**, `unauthorized`: A command that reaches the Engine, `xrio fetch`, `xrio batch`, a command under `xrio job`, or one under `xrio playbook`, when the Engine refuses the key it sent.
 - **5**, `forbidden_target`: The URL is a private address, which Xrio refuses unless a setting allows it (`--allow`).
 - **6**, `not_found`: A command under `xrio job`, given an id no job has.
 - **7**, `rate_limited`: A command that reaches the Engine, when the Engine answers that its own limits were exceeded, which today's Engine does not. Trying later may work.

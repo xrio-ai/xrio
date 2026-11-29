@@ -19,6 +19,7 @@ import {
   valueCut,
   withFormatCharactersEscaped
 } from "./Output.ts"
+import { playbookCommand } from "./PlaybookCommand.ts"
 import * as RunningEngine from "./RunningEngine.ts"
 import { serveCommand } from "./ServeCommand.ts"
 import { skillCommand } from "./SkillCommand.ts"
@@ -31,6 +32,7 @@ export const xrio = Command.make("xrio").pipe(
     fetchCommand,
     batchCommand,
     jobCommand,
+    playbookCommand,
     serveCommand,
     statusCommand,
     stopCommand,

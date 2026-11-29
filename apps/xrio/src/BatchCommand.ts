@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { BatchRequest, decodeBatchRequest, InvalidRequest, maxBatchUrls, type XrioError } from "@xrio/contract"
+import { BatchRequest, decodeBatchRequest, InvalidRequest, maxBatchUrls } from "@xrio/contract"
 import { CallerText } from "@xrio/driver"
 import { Fetcher } from "@xrio/engine"
 import {
@@ -11,36 +11,9 @@ import {
 } from "@xrio/sdk/effect"
 import { DateTime, Effect, FileSystem, Option, Schema, Stdio, Stream } from "effect"
 import { Argument, Command, Flag } from "effect/cli"
-import { randomUUID } from "node:crypto"
-import { configFlag } from "./ConfigFile.ts"
-import { engineUnavailable, type Exit } from "./ExitCode.ts"
-import {
-  failToStart,
-  failWith,
-  jsonText,
-  printableLine,
-  warnWithArgument,
-  writeBatchPart,
-  writeOutput
-} from "./Output.ts"
+import { jsonText, printableLine, warnWithArgument, writeBatchPart, writeOutput } from "./Output.ts"
 import { pageFlags, pageOptionsOf } from "./PageOptions.ts"
-import { readSettings, settingsFlags, telemetry, telemetryProblem, valuesOf } from "./Settings.ts"
-import { type ClientFailure, clientOf, failWithClientError } from "./ThroughEngine.ts"
-
-/** The flags every command that reaches the Engine takes, beside its own. */
-const engineFlags = {
-  json: Flag.Boolean("json").pipe(
-    Flag.withDefault(false),
-    Flag.withDescription("Write the Engine's answer as JSON, as its REST API gives it, or the error as JSON")
-  ),
-  config: configFlag,
-  settings: settingsFlags
-}
-
-type EngineInput = Command.Command.Config.Infer<typeof engineFlags>
-
-/** How a command refuses what it cannot send, before any Engine is reached: the error, under the command's id. */
-type Refuse = (error: XrioError, keepLines?: boolean) => Effect.Effect<never, Exit, Stdio.Stdio>
+import { engineFlags, type Refuse, withClient } from "./ThroughEngine.ts"
 
 /**
  * A job's id as the command line gives it, `id`, refused (`Refuse`) as the
@@ -56,49 +29,6 @@ const checkJobId = (id: string) => (refuse: Refuse) =>
     : id === "." || id === ".."
     ? refuse(new InvalidRequest({ message: `${id} is no Batch's id: no path can name it` }))
     : Effect.void
-
-/**
- * Runs a command that reaches the Engine, in a span named `name`, under
- * the collector the command line's settings name. A setting that cannot be
- * used is refused as an invalid request, before anything else, as `xrio
- * fetch` refuses one. Then `prepare` checks the rest of the command line,
- * refusing (`Refuse`) what cannot be sent, before any Engine is reached,
- * so that a command line that cannot be used ends with its own code. Then
- * `use` runs with a client of the Engine on the state directory the
- * settings name (`clientOf`) and what `prepare` gave, and `xrio` ends with
- * what a call of the client failed with (`failWithClientError`). Each
- * error is written under the command's own request id, but the Engine's,
- * under the id the Engine gave it.
- */
-const withClient = <P, A, R1, R2>(
-  name: string,
-  input: EngineInput,
-  prepare: (refuse: Refuse) => Effect.Effect<P, Exit, R1>,
-  use: (client: XrioClient.XrioClient["Service"], prepared: P) => Effect.Effect<A, ClientFailure | Exit, R2>
-) =>
-  Effect.gen(function*() {
-    const requestId = randomUUID()
-    const refuse: Refuse = (error, keepLines = false) => failWith(error, requestId, input.json, undefined, keepLines)
-    const { reads } = yield* readSettings(input.config, input.settings).pipe(
-      Effect.catch((problem) => refuse(new InvalidRequest({ message: problem.message })))
-    )
-    return yield* Effect.gen(function*() {
-      const prepared = yield* prepare(refuse)
-      const client = yield* clientOf(reads, input.config, requestId, input.json)
-      return yield* use(client, prepared).pipe(
-        Effect.catch((error) =>
-          error._tag === "Exit" ? Effect.fail(error) : failWithClientError(error, requestId, input.json)
-        )
-      )
-    }).pipe(
-      Effect.withSpan(name),
-      Effect.provide(telemetry(valuesOf(reads))),
-      Effect.catchTag(
-        "InvalidTelemetryOptions",
-        (error) => failToStart(telemetryProblem(error), requestId, input.json, engineUnavailable)
-      )
-    )
-  })
 
 /**
  * Writes a Batch as the Engine answered about it: with `--json` as the

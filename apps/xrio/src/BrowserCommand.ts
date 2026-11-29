@@ -1,15 +1,18 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { InvalidRequest } from "@xrio/contract"
 import { ReleaseList, SessionPool } from "@xrio/engine"
 import { Effect, Option, Result } from "effect"
-import { Command } from "effect/cli"
+import { Command, Flag } from "effect/cli"
+import { randomUUID } from "node:crypto"
 import * as BrowserBuilds from "./BrowserBuilds.ts"
 import { configFlag } from "./ConfigFile.ts"
 import { Exit, notUpdated, usageError } from "./ExitCode.ts"
-import { printableLine, warn, writeOwnOutput } from "./Output.ts"
+import { failWith, jsonLine, printableLine, warn, writeOutput, writeOwnOutput } from "./Output.ts"
 import {
   browserDirectoryOf,
   browserFileOf,
   describeSource,
+  nameTheBrowser,
   readSettings,
   type SettingsFlags,
   settingsFlags
@@ -173,8 +176,59 @@ const update = Command.make("update", { config: configFlag, settings: settingsFl
   )
 )
 
+/**
+ * `xrio browser path`'s handler: writes the file these settings resolve the
+ * browser to, the one an Engine started with them launches: the one a
+ * setting names, for one named alone the file `PATH` holds of that name
+ * (`browserFileOf`), or else the build `xrio browser update` installed last
+ * for this release (`readSettings`). It reads the settings alone: it starts,
+ * looks for and asks no Engine. A command uses a running Engine only where
+ * it runs with the same settings, the browser's file among them, so the
+ * file is the browser of every Engine these settings use or start; what a
+ * running Engine was started with is `xrio status`'s to say. The path is
+ * written as it resolved, with nothing cut from it: it is the command's whole
+ * answer, the caller's own setting asked for, and a file's name may hold what
+ * reads as a URL's query or user info, as `/opt/chrome:stable?beta/chrome`,
+ * which a cut would turn into another file's. With `--json` it is JSON's text
+ * of it (`jsonLine`), and otherwise one line with its backslashes doubled and
+ * its control and format characters escaped (`printableLine`). With no browser
+ * named and none installed, or a setting that cannot be used, it ends as an
+ * invalid request, code 2, as `xrio fetch` does.
+ */
+const runPath = Effect.fn("xrio.browser.path")(function*(input: {
+  readonly json: boolean
+  readonly config: Option.Option<string>
+  readonly settings: SettingsFlags
+}) {
+  const requestId = randomUUID()
+  const refuse = (message: string) => failWith(new InvalidRequest({ message }), requestId, input.json)
+  const { reads } = yield* readSettings(input.config, input.settings).pipe(
+    Effect.catch((problem) => refuse(problem.message))
+  )
+  if (Option.isNone(reads.browser.value)) return yield* refuse(nameTheBrowser)
+  const file = yield* browserFileOf(reads.browser.value.value).pipe(
+    Effect.catch((problem) => refuse(problem.message))
+  )
+  if (input.json) return yield* writeOutput(jsonLine({ data: { path: file }, meta: { requestId } }))
+  return yield* writeOutput(printableLine(file))
+})
+
+const path = Command.make("path", {
+  json: Flag.Boolean("json").pipe(
+    Flag.withDefault(false),
+    Flag.withDescription("Write the path as JSON, in the envelope, or the error as JSON")
+  ),
+  config: configFlag,
+  settings: settingsFlags
+}, runPath).pipe(
+  Command.withDescription(
+    "Write the path of the browser an Engine started with these settings runs; it reads the settings and asks no "
+      + "running Engine; xrio status names the browser a running Engine runs"
+  )
+)
+
 /** `xrio browser`: the builds of Xrio Browser that `xrio` runs. */
 export const browserCommand = Command.make("browser").pipe(
-  Command.withDescription("Manage the build of Xrio Browser that xrio runs"),
-  Command.withSubcommands([update])
+  Command.withDescription("Manage the build of Xrio Browser that xrio runs, and name the browser it runs"),
+  Command.withSubcommands([update, path])
 )

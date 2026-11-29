@@ -561,9 +561,9 @@ export const browserDirectoryOf = Effect.fn("Settings.browserDirectoryOf")(funct
 })
 
 /**
- * What `xrio fetch` and `xrio serve` say when no setting names a browser and
- * none is installed for this release: where to name one, or how to install
- * one.
+ * What `xrio fetch`, `xrio serve` and `xrio browser path` say when no setting
+ * names a browser and none is installed for this release: where to name one,
+ * or how to install one.
  */
 export const nameTheBrowser = "Name the browser to run: --browser, XRIO_BROWSER_PATH or browser in xrio.yaml; or "
   + "install one for this release with xrio browser update"
