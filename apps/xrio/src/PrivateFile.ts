@@ -75,9 +75,12 @@ export const ownershipProblem = (
   return undefined
 }
 
+/** The system's error code of `cause`, a failure of a file system call, when it has one. */
+export const codeOf = (cause: unknown) =>
+  cause instanceof Error && "code" in cause && typeof cause.code === "string" ? cause.code : undefined
+
 /** Whether `cause` is Node's error with the system's error `code`, as `ENOENT`. */
-export const hasCode = (cause: unknown, code: string): boolean =>
-  cause instanceof Error && "code" in cause && cause.code === code
+export const hasCode = (cause: unknown, code: string): boolean => codeOf(cause) === code
 
 /** What `read` finds at a file's place. */
 export type Found =

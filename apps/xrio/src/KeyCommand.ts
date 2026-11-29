@@ -7,8 +7,17 @@ import { type BigIntStats, constants } from "node:fs"
 import { chmod, link, lstat, mkdtemp, open, readlink, rmdir, unlink } from "node:fs/promises"
 import { basename, dirname, isAbsolute } from "node:path"
 import { Exit as XrioExit, exitCodes, usageError } from "./ExitCode.ts"
+import {
+  lookUp,
+  type LookupFailed,
+  type Lookups,
+  type PathRefused,
+  reaches,
+  sharedReason,
+  workingDirectory
+} from "./FolderLookup.ts"
 import { warn } from "./Output.ts"
-import { sameEntry } from "./PrivateFile.ts"
+import { codeOf, sameEntry } from "./PrivateFile.ts"
 
 /** Something is at the path named already, a symbolic link included: `xrio key new` writes a new file only. */
 class PathTaken extends Schema.TaggedError<PathTaken>()("PathTaken", {}) {}
@@ -25,17 +34,15 @@ class KeyNotChecked extends Schema.TaggedError<KeyNotChecked>()("KeyNotChecked",
 /** A step of the writing, as its failure is told. */
 type Step = "look" | "open" | "mode" | "write" | "close" | "link"
 
-/** The system's error code of `cause`, a failure of a file system call, when it has one. */
-const codeOf = (cause: unknown) =>
-  cause instanceof Error && "code" in cause && typeof cause.code === "string" ? cause.code : undefined
-
 /**
  * Why the system refused a step of the writing, in words, with its error
  * code where there are none for it, and never the runtime's message, which
  * repeats the path.
  */
-const systemReason = (cause: unknown, step: Step): string => {
-  const code = codeOf(cause)
+const systemReason = (cause: unknown, step: Step): string => reasonOf(codeOf(cause), step)
+
+/** Why the system refused a step of the writing with its error `code`, in words, as `systemReason` gives it. */
+const reasonOf = (code: string | undefined, step: Step): string => {
   switch (code) {
     case "ENOENT":
       return "a folder on its path does not exist"
@@ -74,12 +81,7 @@ interface KeyHandle {
 }
 
 /** The file system calls the writer makes: Node's own (`nodeFiles`), or a test's that fails or waits at one. */
-export interface Files {
-  readonly lstat: (path: string) => Promise<BigIntStats>
-  /** Where a symbolic link leads, as the bytes the link holds. */
-  readonly readlink: (path: string) => Promise<Uint8Array>
-  /** The working directory, from which a relative path starts. */
-  readonly cwd: () => string
+export interface Files extends Lookups {
   readonly mkdtemp: (prefix: string) => Promise<string>
   readonly chmod: (path: string, mode: number) => Promise<void>
   readonly open: (path: string, flags: number, mode: number) => Promise<KeyHandle>
@@ -158,160 +160,28 @@ export const leftWords = (left: Leftover | undefined): string | undefined =>
 /** `message` as a line of `xrio`'s on standard error, told when it can be: standard error refusing it changes nothing. */
 const tell = (message: string) => warn(message).pipe(Effect.catchTag("Exit", () => Effect.void))
 
-/** Who besides this user and root could change a name on a path: who `lookUp` refuses it for. */
-type Changer = "anyone" | "its group" | "its owner" | "the link's owner"
-
-/** A name on a path that `who` could change, as `lookUp` gives it. */
-interface Shared {
-  readonly shared: string
-  readonly who: Changer
-}
-
-/** How many symbolic links a path's lookup follows before it gives up, as Linux's does (`ELOOP`). */
-const mostLinks = 40
-
-/** The names of `path`, one per folder on the way, without the empty ones and `.`, which name no step. */
-const namesOf = (path: string) => path.split("/").filter((name) => name !== "" && name !== ".")
-
 /**
- * Where `folder` leads, followed as the file system looks a path up, from
- * the root, a name at a time: a symbolic link is read, and its path
- * followed in its place, from the root for one that starts there and from
- * the link's own folder otherwise, and `..` is the parent of the folder the
- * lookup has reached, so that a path through a link followed by `..` leads
- * where the file system takes it. `folder` is an absolute path, and a
- * link's target is read as its bytes, as the kernel reads them. It gives
- * the folder reached, every link on the way followed, or, as `shared`, the
- * first name the lookup goes through that another user could change: a
- * folder, a link's own folder included, that lets another user change its
- * entries, and so rename what the writing makes in it, or a folder or a
- * link on the way to it, being one its group or any user may write in
- * without the sticky bit, or one owned by a user who is neither this one
- * nor root, who may always do so; or a link owned by such a user, who may
- * change where it leads, even in a sticky folder. A folder its group may
- * write in is refused whoever is in the group, since the command cannot
- * tell, and so is one a Linux ACL lets another user write in, which shows
- * in its group's bits. On a system with no users' ids, only the rule of the
- * write bits is read.
+ * A step of the path's rule that could not be taken (`FolderLookup`), as
+ * the writing's failure: with the rule's own reason, or the system's, in
+ * the words of a step that looks a path up.
  */
-const lookUp = Effect.fn("KeyCommand.lookUp")(function*(
-  folder: string,
-  files: Files
-): Effect.fn.Return<Shared | { readonly reached: string }, KeyNotWritten> {
-  const self = process.geteuid?.()
-  const ownedByAnother = (info: BigIntStats) => {
-    const owner = Number(info.uid)
-    return self !== undefined && owner !== self && owner !== 0
-  }
-  /** Who besides this user and root may change the entries of a folder of mode and owner `info`: none for none. */
-  const othersMayChange = (info: BigIntStats): Changer | undefined => {
-    const mode = Number(info.mode & 0o1022n)
-    const sticky = (mode & 0o1000) !== 0
-    return ownedByAnother(info)
-      ? "its owner"
-      : (mode & 0o002) !== 0 && !sticky
-      ? "anyone"
-      : (mode & 0o020) !== 0 && !sticky
-      ? "its group"
-      : undefined
-  }
-  const root = othersMayChange(yield* attempt("look", () => files.lstat("/")))
-  if (root !== undefined) return { shared: "/", who: root }
-  const pending = namesOf(folder)
-  let at = "/"
-  let links = 0
-  for (let name = pending.shift(); name !== undefined; name = pending.shift()) {
-    if (name === "..") {
-      at = dirname(at)
-      continue
-    }
-    const next = at === "/" ? `/${name}` : `${at}/${name}`
-    const info = yield* attempt("look", () => files.lstat(next))
-    if (info.isSymbolicLink()) {
-      if (ownedByAnother(info)) return { shared: next, who: "the link's owner" }
-      links += 1
-      if (links > mostLinks) {
-        return yield* new KeyNotWritten({ reason: "its path goes through too many symbolic links" })
-      }
-      const bytes = yield* attempt("look", () => files.readlink(next))
-      // Read as UTF-8 text, as every path here is, and refused where that would change it, a byte order mark at its
-      // start kept as the character it is, so that no other name is followed in its place.
-      const to = yield* Effect.try({
-        try: () => new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes),
-        catch: () => new KeyNotWritten({ reason: "a link on its path leads to a name that is not UTF-8 text" })
-      })
-      pending.unshift(...namesOf(to))
-      if (isAbsolute(to)) at = "/"
-      continue
-    }
-    if (!info.isDirectory()) return yield* new KeyNotWritten({ reason: "a part of its path is not a folder" })
-    const who = othersMayChange(info)
-    if (who !== undefined) return { shared: next, who }
-    at = next
-  }
-  return { reached: at }
-})
+const keyNotWrittenFor = (error: PathRefused | LookupFailed) =>
+  new KeyNotWritten({ reason: error._tag === "PathRefused" ? error.reason : reasonOf(error.code, "look") })
 
-/**
- * Why a path through `name` is refused, in words, by who besides this user
- * and root could change it (`lookUp`): its group, which may hold another
- * user, though the command cannot tell, anyone, the folder's owner, or a
- * link's owner, who may change where it leads.
- */
-const refusalOf = (name: string, who: Changer) => {
-  const advice = "write the key in a folder only you can change"
-  switch (who) {
-    case "its group":
-      return `${name} has its group's write bit set, and its group may hold another user: ${advice}, such as one after chmod g-w`
-    case "anyone":
-      return `${name} has the write bit set for any user: ${advice}`
-    case "its owner":
-      return `${name} is another user's, who may change its entries: ${advice}`
-    case "the link's owner":
-      return `${name} is a link another user owns, who may change where it leads: ${advice}`
-    default:
-      return who satisfies never
-  }
-}
-
-/**
- * Whether `path`, as the file system looks it up, reaches `entry`: false
- * where it reaches another, or none (`ENOENT`, `ENOTDIR`); and refused
- * (`KeyNotWritten`) with the file system's own reason where it refuses the
- * lookup, as through a folder this user may not look in.
- */
-const reaches = (path: string, entry: BigIntStats, files: Files) =>
-  Effect.tryPromise({ try: () => files.lstat(path), catch: (cause) => ({ cause }) }).pipe(
-    Effect.map((info) => sameEntry(info, entry)),
-    Effect.catch(({ cause }) => {
-      const code = codeOf(cause)
-      return code === "ENOENT" || code === "ENOTDIR"
-        ? Effect.succeed(false)
-        : Effect.fail(new KeyNotWritten({ reason: systemReason(cause, "look") }))
+/** The working directory, from which a relative path starts, as the file system names it (`workingDirectory`). */
+const ownWorkingDirectory = (files: Files) =>
+  workingDirectory(files).pipe(
+    Effect.catchTags({
+      LookupFailed: (error) => Effect.fail(keyNotWrittenFor(error)),
+      WorkingDirectoryNotNamed: () =>
+        Effect.fail(
+          new KeyNotWritten({
+            reason:
+              "the working directory's name, as the runtime gives it, does not lead to it: give the file's path whole"
+          })
+        )
     })
   )
-
-/**
- * The working directory, from which a relative path starts, as the file
- * system names it: refused (`KeyNotWritten`) when it is gone, or when the
- * name the runtime gives for it does not lead to it, whatever the cause: a
- * name holding bytes that are not UTF-8 text, which the runtime decodes
- * with U+FFFD in their place, or a folder renamed after the runtime first
- * read its name.
- */
-const workingDirectory = Effect.fn("KeyCommand.workingDirectory")(function*(files: Files) {
-  const named = yield* Effect.try({
-    try: () => files.cwd(),
-    // A working directory that was removed, which the system can no longer name.
-    catch: (cause) => new KeyNotWritten({ reason: systemReason(cause, "look") })
-  })
-  const here = yield* attempt("look", () => files.lstat("."))
-  return (yield* reaches(named, here, files))
-    ? named
-    : yield* new KeyNotWritten({
-      reason: "the working directory's name, as the runtime gives it, does not lead to it: give the file's path whole"
-    })
-})
 
 /**
  * Writes `key`, and a line break, to a new file at `target`, the path as the
@@ -407,7 +277,7 @@ const write = Effect.fn("KeyCommand.writeKeyToNewFile")(
       // The first check and the check of where the file system leads read a relative path as given, from the folder
       // the process is in, so that a working directory renamed as the command runs is refused, not told as another
       // folder's file.
-      const absolute = isAbsolute(target) ? target : `${yield* workingDirectory(files)}/${target}`
+      const absolute = isAbsolute(target) ? target : `${yield* ownWorkingDirectory(files)}/${target}`
       // Nothing there, or a path the file system refuses to look up, refused as it refuses it.
       const taken = yield* Effect.tryPromise({
         try: () =>
@@ -416,10 +286,10 @@ const write = Effect.fn("KeyCommand.writeKeyToNewFile")(
       })
       if (taken) return yield* new PathTaken()
       if (target.endsWith("/")) return yield* new KeyNotWritten({ reason: "its path names a folder: name a file" })
-      const lookedUp = yield* lookUp(dirname(absolute), files)
+      const lookedUp = yield* lookUp(dirname(absolute), files, "a secret").pipe(Effect.mapError(keyNotWrittenFor))
       if ("shared" in lookedUp) {
         return yield* new KeyNotWritten({
-          reason: refusalOf(lookedUp.shared, lookedUp.who)
+          reason: sharedReason(lookedUp, "write the key in a folder only you can change")
         })
       }
       // The folder the lookup reached, which it checked, every link on the way followed: the file is made, linked and
@@ -430,7 +300,7 @@ const write = Effect.fn("KeyCommand.writeKeyToNewFile")(
       // none. They differ where a link's text is not where it leads, as one of /proc's, or where a name on the path,
       // the working directory's among them, changes as the command runs.
       const byLookup = yield* attempt("look", () => files.lstat(folder))
-      if (!(yield* reaches(`${dirname(target)}/.`, byLookup, files))) {
+      if (!(yield* reaches(`${dirname(target)}/.`, byLookup, files).pipe(Effect.mapError(keyNotWrittenFor)))) {
         return yield* new KeyNotWritten({
           reason:
             "the file system follows its path to another folder than its links' text names, or to none, as a link of "
