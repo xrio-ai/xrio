@@ -1,16 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, layer } from "@effect/vitest"
-import { Effect, FileSystem, Schema } from "effect"
-import { existsSync } from "node:fs"
+import { Effect, Exit, Fiber, FileSystem, Option, Schedule, Schema, Scope } from "effect"
+import { accessSync, constants, statSync } from "node:fs"
 import { connect } from "node:net"
-import { delimiter, dirname, join } from "node:path"
+import { delimiter, dirname, join, resolve } from "node:path"
 import * as Browser from "../src/Browser.ts"
 import * as BrowserContext from "../src/BrowserContext.ts"
 import * as Page from "../src/Page.ts"
 import * as UserDataDir from "../src/UserDataDir.ts"
 import * as Launcher from "./Launcher.ts"
-import { stillStarted } from "./Processes.ts"
+import { killChild, recordedKills, stillStarted } from "./Processes.ts"
 import { standInBrowser } from "./StandInBrowser.ts"
 import { makeTestServer } from "./TestServer.ts"
 import { isXrioBrowser } from "./XrioBrowser.ts"
@@ -18,10 +18,26 @@ import { isXrioBrowser } from "./XrioBrowser.ts"
 const executablePath = process.env["XRIO_BROWSER_PATH"]
 const screen = { width: 1920, height: 1080 }
 
+/** Whether `path` is a regular file this process's user may run. */
+const runnable = (path: string) => {
+  try {
+    accessSync(path, constants.X_OK)
+    return statSync(path).isFile()
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Xvfb as a launch finds it on the PATH, by its absolute path: the first
+ * regular file of that name this process's user may run, an empty entry
+ * being the working directory.
+ */
+const xvfbPath = (process.env["PATH"] ?? "").split(delimiter).map((directory) => resolve(directory, "Xvfb"))
+  .find(runnable)
+
 /** Whether Xvfb is on the PATH, as a browser with windows on Linux needs it. */
-const hasXvfb = (process.env["PATH"] ?? "").split(delimiter).some((directory) =>
-  directory !== "" && existsSync(join(directory, "Xvfb"))
-)
+const hasXvfb = xvfbPath !== undefined
 
 /** Whether the browser is Xrio Browser, asked only where the browser's windows are tested. */
 const xrioBrowser = process.platform === "linux" && hasXvfb && (await isXrioBrowser())
@@ -219,6 +235,125 @@ describe.skipIf(process.platform !== "linux" || !hasXvfb)("A browser with window
         // Its abstract socket too, which clients try first.
         assert.strictEqual(yield* answer(`\0${socket}`, cookie), 1)
         assert.strictEqual((yield* fileSystem.stat(XAUTHORITY)).mode & 0o077, 0)
+      }))
+
+    // Effect's spawner releases the server by signaling its process group by
+    // the group's number, also once the server has ended, and the system may
+    // give an empty group's number to another process. So a server that ends
+    // under a running browser is released at once, which the spawner's
+    // SIGTERM to its group shows, and not again when the launch closes. A
+    // stand-in browser, which never uses the display, keeps running and
+    // keeps the launch open meanwhile.
+    it.effect(
+      "which, should it end under a running browser, is released at once, and not again as the browser closes",
+      () =>
+        Effect.gen(function*() {
+          const kills = yield* recordedKills
+          const scope = yield* Scope.make()
+          // So that a case that fails closes the launch too.
+          yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
+          const { connection, userDataDir } = yield* Browser.launch({
+            executablePath: yield* standInBrowser(),
+            headless: false,
+            screen,
+            webRtcPolicy: "default",
+            environment: Browser.environmentFrom(process.env)
+          }).pipe(Scope.provide(scope))
+          const authority = `${dirname(userDataDir)}/Xauthority`
+          const xvfb = yield* xvfbGiven(`${authority}\0`)
+          // Ended by a signal, as a crash would end it: with no exit code, the
+          // spawner's own exit handler signals nothing, as it would at once
+          // for a nonzero code whatever this case checks, and leaves the
+          // signal to the release.
+          assert.isTrue(
+            yield* killChild(xvfb, `\0-auth\0${authority}\0`),
+            "the server was not this process's running child"
+          )
+          // The signals the release sends; the signal 0 that asks whether the group has ended delivers nothing.
+          const signals = () =>
+            kills.filter(({ processId, signal }) => processId === -xvfb && signal !== 0).map(({ signal }) => signal)
+          const released = yield* Effect.sync(() => signals().length > 0).pipe(
+            Effect.repeat({ schedule: Schedule.spaced("10 millis"), until: (signaled) => signaled }),
+            Effect.timeoutOption("1 second")
+          )
+          assert.isTrue(Option.isSome(released), "the server was not released within a second of its end")
+          assert.strictEqual(signals()[0], "SIGTERM")
+          // The browser still runs and answers: a closed connection would fail this.
+          yield* connection.send("Browser.getVersion", {})
+          const before = signals().length
+          yield* Scope.close(scope, Exit.void)
+          assert.strictEqual(signals().length, before, "the server's group was signaled again as the browser closed")
+        })
+    )
+
+    // A wrapper on the PATH may start a helper in a process group of its own,
+    // which keeps the display's pipe and stderr while it fails to start a
+    // server, and end at once with exit code 0, which leaves the spawner's
+    // exit handler silent. The wrapper's group then has no process left, and
+    // its number is free: it is released at once, while the display is still
+    // awaited, and the helper's last line still reaches the launch's error.
+    it.effect("which, should it end with its group while its start is still awaited, is released at once", () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const kills = yield* recordedKills
+        const directory = yield* fileSystem.makeTempDirectoryScoped()
+        const wrappers = yield* fileSystem.makeTempDirectoryScoped()
+        const marks = yield* fileSystem.makeTempDirectoryScoped()
+        yield* fileSystem.writeFileString(
+          join(wrappers, "Xvfb"),
+          [
+            "#!/bin/sh",
+            // Its process ID, the number of the group the spawner made it lead.
+            `echo $$ > '${marks}/wrapper'`,
+            // The helper's first command runs once `setsid` has taken it out of the wrapper's group.
+            `setsid sh -c ': > "$1"; sleep 1; echo "the helper could not start a server" >&2; sleep 0.5' helper '${marks}/left' &`,
+            `until [ -e '${marks}/left' ]; do sleep 0.01; done`,
+            ""
+          ].join("\n")
+        )
+        yield* fileSystem.chmod(join(wrappers, "Xvfb"), 0o755)
+        const starting = yield* Browser.virtualDisplay(screen, directory, {
+          ...Browser.environmentFrom(process.env),
+          PATH: `${wrappers}${delimiter}${process.env["PATH"] ?? ""}`
+        }).pipe(Effect.flip, Effect.forkChild)
+        const wrapper = yield* fileSystem.readFileString(join(marks, "wrapper")).pipe(
+          Effect.map((text) => Number(text.trim())),
+          Effect.filterOrFail((processId) => processId > 0),
+          Effect.retry(Schedule.spaced("10 millis")),
+          Effect.timeout("5 seconds")
+        )
+        // The release's SIGTERM to the wrapper's group; the signal 0 that asks whether the group has ended delivers
+        // nothing.
+        const released = yield* Effect.sync(() =>
+          kills.some(({ processId, signal }) => processId === -wrapper && signal === "SIGTERM")
+        ).pipe(
+          Effect.repeat({ schedule: Schedule.spaced("10 millis"), until: (signaled) => signaled }),
+          Effect.timeoutOption("1 second")
+        )
+        assert.isTrue(Option.isSome(released), "the wrapper's group was not released within a second of its end")
+        assert.isUndefined(starting.pollUnsafe(), "the release came only once the start had failed")
+        const failure = yield* Fiber.join(starting)
+        assert.include(failure.stderr, "the helper could not start a server")
+      }))
+
+    // A wrapper on the PATH may start the server and end, leaving it in the
+    // wrapper's process group, which then keeps the group's number: the
+    // server is not released then, and serves until its scope closes.
+    it.effect("which, started by a wrapper that ends and leaves it running, serves until its scope closes", () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const directory = yield* fileSystem.makeTempDirectoryScoped()
+        const wrappers = yield* fileSystem.makeTempDirectoryScoped()
+        yield* fileSystem.writeFileString(join(wrappers, "Xvfb"), `#!/bin/sh\n'${xvfbPath ?? ""}' "$@" &\n`)
+        yield* fileSystem.chmod(join(wrappers, "Xvfb"), 0o755)
+        const { environment: { DISPLAY, XAUTHORITY } } = yield* Browser.virtualDisplay(screen, directory, {
+          ...Browser.environmentFrom(process.env),
+          PATH: `${wrappers}${delimiter}${process.env["PATH"] ?? ""}`
+        })
+        const cookie = (yield* fileSystem.readFile(XAUTHORITY)).slice(-16)
+        // Long after the wrapper has ended and been collected.
+        yield* Effect.sleep("500 millis")
+        assert.strictEqual(yield* answer(`/tmp/.X11-unix/X${DISPLAY.slice(1)}`, cookie), 1)
       }))
 
     // The Engine's environment holds credentials, which a record of the

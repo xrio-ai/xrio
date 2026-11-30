@@ -1,5 +1,18 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { Cause, Duration, Effect, Fiber, FileSystem, Option, PlatformError, Ref, Schema, Stream } from "effect"
+import {
+  Cause,
+  Duration,
+  Effect,
+  Exit,
+  Fiber,
+  FileSystem,
+  Option,
+  PlatformError,
+  Ref,
+  Schema,
+  Scope,
+  Stream
+} from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { randomBytes } from "node:crypto"
 import { access, constants } from "node:fs/promises"
@@ -585,6 +598,21 @@ export const virtualDisplayAvailable = Effect.fn("Browser.virtualDisplayAvailabl
 })
 
 /**
+ * Whether no process is left in the process group numbered `processId`,
+ * asked with signal 0, which delivers nothing: the system answers ESRCH only
+ * when no process is in that group. Any other answer, success or EPERM, is a
+ * group that still holds the number.
+ */
+const groupEnded = (processId: number): boolean => {
+  try {
+    process.kill(-processId, 0)
+    return false
+  } catch (error) {
+    return error instanceof Error && "code" in error && error.code === "ESRCH"
+  }
+}
+
+/**
  * Starts an X server for a browser with windows on Linux: Xvfb, with a screen
  * of the given size (`xvfbArguments`), and its cookie in `directory`, which
  * only this process's user may read and the browser's network service
@@ -600,7 +628,12 @@ export const virtualDisplayAvailable = Effect.fn("Browser.virtualDisplayAvailabl
  * connected. Killed while the server starts, this process leaves none
  * either: a server that cannot report its display stops. Only a kill in the
  * moment between the report and this process's connection leaves it
- * running.
+ * running. A server that ends before the scope closes, as one that
+ * crashes, is released at once rather than with the scope, when no other
+ * process is left in its process group: Effect's spawner starts it as the
+ * leader of a process group whose number is its process id, and releasing
+ * it signals that group by the number, also after the server has ended,
+ * when the system may already have given the number to another process.
  */
 export const virtualDisplay = Effect.fn("Browser.virtualDisplay")(function*(
   screen: LaunchOptions["screen"],
@@ -614,6 +647,9 @@ export const virtualDisplay = Effect.fn("Browser.virtualDisplay")(function*(
   yield* fileSystem.writeFile(authority, xauthority(cookie), { mode: 0o600 }).pipe(
     Effect.mapError(failed("Could not write the X server's cookie"))
   )
+  // In a scope of its own, closed with the caller's, in its place there, or
+  // as soon as the server's group has ended (below).
+  const own = yield* Scope.fork(yield* Effect.scope)
   const handle = yield* spawner.spawn(
     ChildProcess.make("Xvfb", xvfbArguments(screen, authority), {
       env: xvfbEnvironment(environment),
@@ -623,7 +659,24 @@ export const virtualDisplay = Effect.fn("Browser.virtualDisplay")(function*(
       forceKillAfter: closeTimeout,
       additionalFds: { fd3: { type: "output" } }
     })
-  ).pipe(Effect.mapError(failed("Could not start Xvfb, which a browser with windows needs on Linux")))
+  ).pipe(
+    Scope.provide(own),
+    Effect.mapError(failed("Could not start Xvfb, which a browser with windows needs on Linux"))
+  )
+  // Released as soon as its end has been collected, when no other process is
+  // left in its group: its number is then free, and the release would
+  // otherwise wait for the scope. A process still in the group keeps the
+  // number, and the server is released with the scope, in its place, so that
+  // neither a server a wrapper started and left running nor a helper still
+  // writing why a start failed is signaled early. With no input to fail, its
+  // exit code settles only once its end has been collected. Its stderr and
+  // its display are still read after the release, which closes neither.
+  yield* handle.exitCode.pipe(
+    Effect.ignore,
+    Effect.andThen(Effect.sync(() => groupEnded(handle.pid))),
+    Effect.flatMap((ended) => ended ? Scope.close(own, Exit.void) : Effect.void),
+    Effect.forkScoped
+  )
   const { lastWords } = yield* keepStderr(handle.stderr, "xvfb")
 
   const display = yield* handle.getOutputFd(3).pipe(

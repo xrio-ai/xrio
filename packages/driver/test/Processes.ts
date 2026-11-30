@@ -39,6 +39,25 @@ export const stillStarted = (processId: number, started: string | undefined): bo
 }
 
 /**
+ * Sends SIGKILL to `processId`, and gives whether it did, only while it is
+ * still a running child of this process whose command line holds
+ * `commandLine`, checked in the same synchronous step as the signal: Node
+ * collects a child only between steps, so within one its number cannot pass
+ * to another process. A child that has ended, not yet collected, has an empty
+ * command line and is not signaled.
+ */
+export const killChild = (processId: number, commandLine: string) =>
+  Effect.try(() => {
+    const stat = readFileSync(`/proc/${processId}/stat`, "utf8")
+    const parent = Number(stat.slice(stat.lastIndexOf(")") + 2).split(" ")[1])
+    if (parent !== process.pid || !readFileSync(`/proc/${processId}/cmdline`, "utf8").includes(commandLine)) {
+      return false
+    }
+    process.kill(processId, "SIGKILL")
+    return true
+  })
+
+/**
  * The process IDs of `parent`'s children, as `pgrep` lists them now, or,
  * given `commandPattern`, of those whose command lines match it, which lists
  * none that has ended, whose command line is gone. `pgrep` runs with no
@@ -80,3 +99,32 @@ export const endsWithin = (child: ChildProcess, millis: number) =>
       resume(Effect.succeed(true))
     })
   })
+
+/** A call of `process.kill`, as `recordedKills` keeps it. */
+export interface KillCall {
+  readonly processId: number
+  readonly signal: string | number | undefined
+}
+
+/**
+ * Each call of `process.kill` this process makes while the scope is open, Effect's spawner's among them, recorded and
+ * then passed on as made, so that a case can see which group the spawner signals, and when. `process.kill` is put back
+ * when the scope closes.
+ */
+export const recordedKills = Effect.acquireRelease(
+  Effect.sync(() => {
+    const original = Object.getOwnPropertyDescriptor(process, "kill")
+    const kill = process.kill.bind(process)
+    const calls: Array<KillCall> = []
+    process.kill = (processId: number, signal?: string | number) => {
+      calls.push({ processId, signal })
+      return kill(processId, signal)
+    }
+    return { original, calls }
+  }),
+  ({ original }) =>
+    Effect.sync(() => {
+      if (original === undefined) Reflect.deleteProperty(process, "kill")
+      else Object.defineProperty(process, "kill", original)
+    })
+).pipe(Effect.map(({ calls }): ReadonlyArray<KillCall> => calls))
