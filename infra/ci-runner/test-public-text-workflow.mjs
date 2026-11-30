@@ -1,0 +1,736 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Holds the public text workflow to four properties that keep a pull request
+// from its secrets and its steps:
+// 1. it runs only as the default branch has it: on pull_request_target alone,
+//    with no permission but reading contents;
+// 2. it runs nothing of the pull request's: no action, no git command but the
+//    ones listed below for each step, as whole commands, no assignment that
+//    redirects them, and none of the programs listed below that fetch code;
+// 3. no text of the event reaches a command: no expression in a command, and
+//    none but those listed below, each where it is listed;
+// 4. secrets reach the step that fetches the check alone, and the head's SHA
+//    the step that fetches it into a bare repository alone, each of the two
+//    steps named once in the workflow's one job, on a GitHub-hosted runner;
+//    and no other workflow file declares an environment, at any depth and
+//    whatever its value, or calls a workflow from outside the repository, so
+//    no job of another, as on a self-hosted runner, gets the key.
+// It reads git's index: `.github` and the workflows' folder must be folders
+// there, and every entry under the workflows' folder a regular file, held by
+// its blob id, this workflow's and every other's. A changed file, a new one or
+// a removed one fails here until its blob id below changes or is added in the
+// same pull request, where a reviewer sees both; an entry that is not a regular
+// file, as a symbolic link, fails whatever is held. It reads what is committed,
+// not the disk, which git can change on checkout, and it reads the workflows'
+// text from their blobs; so a change shows here once it is staged. Whoever
+// changes this workflow checks these four properties again, adds an edit below
+// for any new way in, and only then sets its blob id; whoever changes another
+// checks that no job in it declares an environment and none calls a workflow
+// from outside the repository. The test reads the files with one YAML parser
+// and GitHub with another, so it is the blob ids that hold the properties. The
+// checks by pattern, of this workflow and of the other files' `environment`
+// keys and calls, say which property an edit broke, and another way past them
+// is not a gap in what is held. The checks of this workflow read its text, with
+// a YAML parser for its structure, so they stop the edits listed below and
+// their like, and a command hidden from that text, through eval, a variable or
+// quoting that splits a word, is what review has to catch. A test cannot hold
+// what runs before it in its own job: the pull request's own code runs in the
+// job before this test, so a change to ci.yml, to this test or to anything the
+// job runs before it can keep it from failing, which review has to catch. What
+// keeps the secrets from any other branch's run is the environment's branch
+// policy. Each edit must fail with the problem it is written to cause.
+import { execFileSync } from "node:child_process"
+import { createHash } from "node:crypto"
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { dirname, join } from "node:path"
+import { fileURLToPath } from "node:url"
+import { parse } from "yaml"
+
+const path = fileURLToPath(new URL("../../.github/workflows/public-text.yml", import.meta.url))
+// The blob id git's index gives each file under the workflows' folder, by its
+// path there, as last checked against this file's header (`git rev-parse
+// :.github/workflows/<file>`). A file changed, added or removed fails the test
+// until its line here changes in the same pull request.
+const expectedBlobs = new Map([
+  ["ci.yml", "5824e67cbe3d71a784388fa604166697e313d2be"],
+  ["public-text.yml", "ec01af88a3b557e4c9bad62990dbdadef418ea73"]
+])
+const fetchCommits = "Fetch the pull request's commits as data"
+const fetchCheck = "Fetch the check"
+
+// Where each expression may stand: "run-name", "concurrency", or the env of
+// the step named.
+const expressions = new Map([
+  ["github.event.pull_request.number", ["run-name", "concurrency"]],
+  ["github.token", [fetchCommits]],
+  ["github.repository", [fetchCommits]],
+  ["github.event.pull_request.base.sha", [fetchCommits]],
+  ["github.event.pull_request.head.sha", [fetchCommits]],
+  ["secrets.PUBLIC_TEXT_CHECK_KEY", [fetchCheck]],
+  ["secrets.PUBLIC_TEXT_CHECK_SOURCE", [fetchCheck]],
+  ["secrets.PUBLIC_TEXT_CHECK_FOLDER", [fetchCheck]]
+])
+
+// The git commands each step may run, as written, its runs of spaces made one.
+const gitCommands = new Map([
+  [fetchCommits, [
+    `git init -q --bare "$RUNNER_TEMP/pull.git"`,
+    `git -C "$RUNNER_TEMP/pull.git" fetch -q --no-tags "https://github.com/$REPOSITORY.git" "+$BASE:refs/base" "+$HEAD:refs/head"`
+  ]],
+  [fetchCheck, [
+    `git clone -q --depth 1 --filter=blob:none --no-checkout --no-tags --branch main "$SOURCE" "$source_dir"`,
+    `git -C "$source_dir" checkout -q main -- "$FOLDER"`
+  ]]
+])
+
+// The assignments each step may make to the names below, as written, its runs
+// of spaces made one: what the listed commands read, git's settings, and what
+// changes how a program is found or started.
+const assignments = new Map([
+  [fetchCommits, [
+    `GIT_CONFIG_COUNT=1`,
+    `GIT_CONFIG_KEY_0=http.https://github.com/.extraheader`,
+    `GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $credential"`
+  ]],
+  [fetchCheck, [
+    `export GIT_SSH_COMMAND="ssh -o UserKnownHostsFile=$RUNNER_TEMP/known_hosts -o StrictHostKeyChecking=yes"`,
+    `source_dir="$RUNNER_TEMP/source"`
+  ]]
+])
+const guarded =
+  /(^|[^\w.-])(SOURCE|FOLDER|REPOSITORY|BASE|HEAD|KEY|TOKEN|RUNNER_TEMP|GITHUB_[A-Z_]*|PATH|HOME|BASH_ENV|ENV|LD_[A-Z_]*|PYTHON[A-Z_]*|source_dir|GIT_[A-Z0-9_]*)=/m
+
+// A word as a command could start it, bounded by anything but a word
+// character, `.` or `-` on both sides, so `/usr/bin/git` and `"git"` are words
+// and `pull.git`, `GIT_` and `github` are not.
+const word = (names) => new RegExp(`(^|[^\\w.-])(${names})($|[^\\w.-])`, "m")
+// Programs that can fetch code, refused by name.
+const otherFetchers = word("curl|wget|gh|svn|hg|rsync|scp|sftp|tar|unzip|nc")
+const gitWord = word("git")
+const escaped = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+// A listed command, matched only as a whole command: at a line's start or
+// after an operator, past any assignments before it, and ending at the line's
+// end or an operator, so that no argument can follow it.
+const wholeCommand = (command) =>
+  new RegExp(
+    `(?<=(?:^|&&|\\|\\||;|\\||\\{|\\()[ ]*(?:[A-Z_][A-Z0-9_]*=(?:"[^"]*"|\\S+) )*)${escaped(command)}`
+      + `(?=[ ]*(?:$|&&|\\|\\||;|\\||\\)|\\}))`,
+    "gm"
+  )
+
+// A listed assignment, matched only when a space or the line's end follows
+// it, so that nothing written onto it is left behind to be read alone.
+const wholeAssignment = (assignment) => new RegExp(`${escaped(assignment)}(?=[ ]|$)`, "gm")
+
+// An expression and what it reads, or null for text the scan cannot read.
+const expressionsIn = (text) => {
+  const found = [...text.matchAll(/\$\{\{([^}]*)\}\}/g)].map((match) => match[1].trim())
+  return found.length === text.split("${{").length - 1 ? found : null
+}
+
+// A script as the shell reads its words: comment lines dropped, continued
+// lines joined, and runs of spaces made one.
+const scriptText = (script) =>
+  script
+    .split("\n")
+    .filter((line) => !line.trim().startsWith("#"))
+    .join("\n")
+    .replace(/\\\n\s*/g, " ")
+    .replace(/[ \t]+/g, " ")
+
+const problems = (text) => {
+  const found = []
+  let workflow
+  try {
+    workflow = parse(text)
+  } catch (error) {
+    return [`it cannot be read: ${error instanceof Error ? error.message : String(error)}`]
+  }
+  const triggers = typeof workflow?.on === "string" ? [workflow.on] : Object.keys(workflow?.on ?? {})
+  if (triggers.length !== 1 || triggers[0] !== "pull_request_target") {
+    found.push(`trigger: it runs on ${JSON.stringify(triggers)}, not on pull_request_target alone`)
+  }
+  if (JSON.stringify(workflow?.permissions) !== JSON.stringify({ contents: "read" })) {
+    found.push(`permissions: they are ${JSON.stringify(workflow?.permissions)}, not contents: read alone`)
+  }
+  if (workflow?.env !== undefined) found.push("environment: it sets environment for every job")
+
+  // Every expression, by where it stands.
+  const seen = []
+  const walk = (value, at) => {
+    if (typeof value === "string") {
+      const read = expressionsIn(value)
+      if (read === null) found.push(`unreadable expression: at ${at.join(".")}`)
+      for (const expression of read ?? []) seen.push({ expression, at })
+    } else if (value !== null && typeof value === "object") {
+      for (const [key, inner] of Object.entries(value)) walk(inner, [...at, key])
+    }
+  }
+  walk(workflow, [])
+
+  const jobs = Object.entries(workflow?.jobs ?? {})
+  if (jobs.length !== 1) found.push(`jobs: it has ${jobs.length}, not one`)
+  // Each fetching step's name once in the whole workflow, since a step's name
+  // is what places its secrets.
+  for (const named of [fetchCommits, fetchCheck]) {
+    const count = jobs.flatMap(([, job]) => (Array.isArray(job?.steps) ? job.steps : []))
+      .filter((step) => step?.name === named).length
+    if (count !== 1) found.push(`step names: the workflow has ${count} steps named "${named}", not one`)
+  }
+  for (const [name, job] of jobs) {
+    const runner = job?.["runs-on"]
+    if (typeof runner !== "string" || !/^ubuntu-(latest|[0-9]+\.[0-9]+)$/.test(runner)) {
+      found.push(`runner: job ${name} runs on ${JSON.stringify(runner)}, not a GitHub-hosted Ubuntu runner`)
+    }
+    for (const key of ["env", "permissions", "container", "services"]) {
+      if (job?.[key] !== undefined) found.push(`job setting: job ${name} sets ${key}`)
+    }
+    const steps = Array.isArray(job?.steps) ? job.steps : []
+    if (steps.length === 0) found.push(`steps: job ${name} has none`)
+    steps.forEach((step, index) => {
+      const label = `job ${name}, step ${index + 1}`
+      if (step?.uses !== undefined) found.push(`action: ${label} uses ${JSON.stringify(step.uses)}`)
+      const run = typeof step?.run === "string" ? step.run : ""
+      if (run.includes("${{")) found.push(`expression in a command: ${label}`)
+      let script = scriptText(run)
+      for (const command of gitCommands.get(step?.name) ?? []) script = script.replace(wholeCommand(command), "")
+      for (const assignment of assignments.get(step?.name) ?? []) {
+        script = script.replace(wholeAssignment(assignment), "")
+      }
+      if (gitWord.test(script)) found.push(`git command: ${label} runs one the test does not list for it`)
+      if (guarded.test(script)) found.push(`assignment: ${label} sets a name the test guards`)
+      if (otherFetchers.test(script)) found.push(`fetching program: ${label} runs one`)
+      if (/--work-tree|GIT_WORK_TREE|GIT_DIR/.test(run)) found.push(`work tree: ${label} points git at one`)
+    })
+  }
+
+  for (const { expression, at } of seen) {
+    const places = expressions.get(expression)
+    let place
+    if (at.length === 1 && at[0] === "run-name") place = "run-name"
+    else if (at[0] === "concurrency") place = "concurrency"
+    else if (at[0] === "jobs" && at[2] === "steps" && at[4] === "env" && at.length === 6) {
+      place = workflow.jobs[at[1]].steps[at[3]]?.name
+    }
+    if (places === undefined || place === undefined || !places.includes(place)) {
+      found.push(`expression: ${expression} stands at ${at.join(".")}, where the test does not allow it`)
+    }
+  }
+  return found
+}
+
+const checkStep = "      - name: Check the pull request's text\n"
+const beforeStatus = "          status=0\n"
+// Each edit replaces the first occurrence of `from` with `to`, or appends
+// `append` to the file, and must fail with `problem`.
+const edits = [
+  {
+    name: "a pull_request trigger",
+    from: "  pull_request_target:\n",
+    to: "  pull_request:\n",
+    problem: "trigger"
+  },
+  {
+    name: "a second trigger",
+    from: "on:\n",
+    to: "on:\n  push:\n",
+    problem: "trigger"
+  },
+  {
+    name: "no permissions",
+    from: "permissions:\n  contents: read\n",
+    to: "",
+    problem: "permissions"
+  },
+  {
+    name: "write permissions",
+    from: "  contents: read\n",
+    to: "  contents: write\n",
+    problem: "permissions"
+  },
+  {
+    name: "environment for every job",
+    from: "permissions:\n",
+    to: "env:\n  A: b\npermissions:\n",
+    problem: "environment"
+  },
+  {
+    name: "job permissions",
+    from: "    environment: public-text\n",
+    to: "    environment: public-text\n    permissions: write-all\n",
+    problem: "job setting"
+  },
+  {
+    name: "a secret at the job's level",
+    from: "    environment: public-text\n",
+    to: "    environment: public-text\n    env:\n      KEY: ${{ secrets.PUBLIC_TEXT_CHECK_KEY }}\n",
+    problem: "job setting"
+  },
+  {
+    name: "a self-hosted runner",
+    from: "runs-on: ubuntu-24.04",
+    to: "runs-on: [self-hosted, linux, x64]",
+    problem: "runner"
+  },
+  {
+    name: "a checkout action",
+    from: "    steps:\n",
+    to: "    steps:\n      - uses: actions/checkout@v6\n",
+    problem: "action"
+  },
+  {
+    name: "the title in a command",
+    from: "          set -uo pipefail\n",
+    to: `          set -uo pipefail\n          echo "\${{ github.event.pull_request.title }}"\n`,
+    problem: "expression in a command"
+  },
+  {
+    name: "a formatted title in a command",
+    from: "          set -uo pipefail\n",
+    to: `          set -uo pipefail\n          echo "\${{ format('{0}', github.event.pull_request.title) }}"\n`,
+    problem: "unreadable expression"
+  },
+  {
+    name: "the title in a step's environment",
+    from: checkStep,
+    to: `${checkStep}        env:\n          TITLE: \${{ github.event.pull_request.title }}\n`,
+    problem: "expression"
+  },
+  {
+    name: "a secret in the check step",
+    from: checkStep,
+    to: `${checkStep}        env:\n          KEY: \${{ secrets.PUBLIC_TEXT_CHECK_KEY }}\n`,
+    problem: "expression"
+  },
+  {
+    name: "every secret in the check step",
+    from: checkStep,
+    to: `${checkStep}        env:\n          ALL: \${{ toJSON(secrets) }}\n`,
+    problem: "expression"
+  },
+  {
+    name: "a second step named as the one that fetches the check",
+    from: checkStep,
+    to:
+      `      - name: Fetch the check\n        env:\n          KEY: \${{ secrets.PUBLIC_TEXT_CHECK_KEY }}\n        run: python3 -I "$RUNNER_TEMP/check/pull_request_text.py"\n${checkStep}`,
+    problem: "step names"
+  },
+  {
+    name: "a second step named as the one that fetches the commits",
+    from: checkStep,
+    to:
+      `      - name: Fetch the pull request's commits as data\n        env:\n          HEAD: \${{ github.event.pull_request.head.sha }}\n        run: echo "$HEAD"\n${checkStep}`,
+    problem: "step names"
+  },
+  {
+    name: "a work tree of the head",
+    from: beforeStatus,
+    to: `          git -C "$RUNNER_TEMP/pull.git" worktree add "$RUNNER_TEMP/tree" refs/head\n${beforeStatus}`,
+    problem: "git command"
+  },
+  {
+    name: "a work tree of the head after another word",
+    from: beforeStatus,
+    to:
+      `          if [[ -d "$RUNNER_TEMP/pull.git" ]]; then git -C "$RUNNER_TEMP/pull.git" worktree add "$RUNNER_TEMP/tree" refs/head; fi\n${beforeStatus}`,
+    problem: "git command"
+  },
+  {
+    name: "git in another shell",
+    from: beforeStatus,
+    to:
+      `          bash -c 'git -C "$RUNNER_TEMP/pull.git" worktree add "$RUNNER_TEMP/tree" refs/head'\n${beforeStatus}`,
+    problem: "git command"
+  },
+  {
+    name: "git in a substitution",
+    from: beforeStatus,
+    to: `          tree=$(git -C "$RUNNER_TEMP/pull.git" ls-tree -r refs/head)\n${beforeStatus}`,
+    problem: "git command"
+  },
+  {
+    name: "a clone of the head branch in a step of its own",
+    from: "    steps:\n",
+    to:
+      `    steps:\n      - name: Look at the head\n        run: git clone -q --branch "$GITHUB_HEAD_REF" "https://github.com/$GITHUB_REPOSITORY.git" "$RUNNER_TEMP/head"\n`,
+    problem: "git command"
+  },
+  {
+    name: "a pull of the head",
+    from: beforeStatus,
+    to: `          git -C "$RUNNER_TEMP/check" pull -q origin "refs/pull/1/head"\n${beforeStatus}`,
+    problem: "git command"
+  },
+  {
+    name: "a checkout of the head in the fetching step",
+    from: `git -C "$source_dir" checkout -q main -- "$FOLDER"`,
+    to: `git -C "$source_dir" checkout -q refs/head -- .`,
+    problem: "git command"
+  },
+  {
+    name: "the head's SHA in the fetch command",
+    from: `"+$HEAD:refs/head"`,
+    to: `"+\${{ github.event.pull_request.head.sha }}:refs/head"`,
+    problem: "expression in a command"
+  },
+  {
+    name: "git started by its path",
+    from: beforeStatus,
+    to: `          /usr/bin/git -C "$RUNNER_TEMP/pull.git" worktree add "$RUNNER_TEMP/tree" refs/head\n${beforeStatus}`,
+    problem: "git command"
+  },
+  {
+    name: "git in quotes",
+    from: beforeStatus,
+    to: `          "git" -C "$RUNNER_TEMP/pull.git" worktree add "$RUNNER_TEMP/tree" refs/head\n${beforeStatus}`,
+    problem: "git command"
+  },
+  {
+    name: "an argument after an allowed command",
+    from: `git -C "$source_dir" checkout -q main -- "$FOLDER"`,
+    to: `git -C "$source_dir" checkout -q main -- "$FOLDER" "$RUNNER_TEMP/../x"`,
+    problem: "git command"
+  },
+  {
+    name: "a second job",
+    problem: "jobs",
+    append: `\n  other:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: "true"\n`
+  },
+  {
+    name: "an option written onto an allowed assignment",
+    from: `-o StrictHostKeyChecking=yes"\n`,
+    to: `-o StrictHostKeyChecking=yes"' -o ProxyCommand=true'\n`,
+    problem: "assignment"
+  },
+  {
+    name: "a second job with both fetching steps",
+    problem: "step names",
+    append:
+      `\n  copy:\n    runs-on: ubuntu-24.04\n    environment: public-text\n    steps:\n      - name: Fetch the pull request's commits as data\n        run: "true"\n      - name: Fetch the check\n        env:\n          KEY: \${{ secrets.PUBLIC_TEXT_CHECK_KEY }}\n        run: python3 -I "$RUNNER_TEMP/other.py"\n`
+  },
+  {
+    name: "the check's address set in the script",
+    from: `          source_dir="$RUNNER_TEMP/source"\n`,
+    to:
+      `          SOURCE=$(jq -r .pull_request.head.repo.ssh_url "$GITHUB_EVENT_PATH")\n          source_dir="$RUNNER_TEMP/source"\n`,
+    problem: "assignment"
+  },
+  {
+    name: "git's settings changed",
+    from: "GIT_CONFIG_KEY_0=http.https://github.com/.extraheader",
+    to: "GIT_CONFIG_KEY_0=core.worktree",
+    problem: "assignment"
+  },
+  {
+    name: "a download by its path",
+    from: beforeStatus,
+    to:
+      `          /usr/bin/curl -sL "https://github.com/$GITHUB_REPOSITORY/archive/refs/head.tar.gz" -o x.tgz\n${beforeStatus}`,
+    problem: "fetching program"
+  },
+  {
+    name: "a work tree named to git",
+    from: beforeStatus,
+    to: `          export GIT_WORK_TREE="$RUNNER_TEMP/tree"\n${beforeStatus}`,
+    problem: "work tree"
+  },
+  {
+    name: "a download",
+    from: beforeStatus,
+    to: `          curl -sL "https://github.com/$GITHUB_REPOSITORY/archive/refs/head.tar.gz" -o x.tgz\n${beforeStatus}`,
+    problem: "fetching program"
+  }
+]
+
+const here = "infra/ci-runner/test-public-text-workflow.mjs"
+const why = `the check's key belongs to public-text.yml alone; see the header of ${here}`
+const workflowsFolder = dirname(path)
+const toCheck = (file) =>
+  file === "public-text.yml"
+    ? `check it for the four properties in the header of ${here} and add an edit there for any new way in`
+    : "check that no job in it declares an environment and none calls a workflow from outside the repository, "
+      + `since ${why}`
+const run = (root, ...args) => execFileSync("git", ["-C", root, ...args], { stdio: ["ignore", "pipe", "pipe"] })
+
+// No other workflow file declares an environment, and no job of one calls a
+// workflow from outside the repository: an environment's secrets reach only a
+// job that declares that environment, however a step spells their names, and a
+// job of a workflow another repository holds could declare it on main. So any
+// `environment` key, at any depth and whatever its value, a literal, an
+// expression or a variable, is refused, and so is a job whose `uses` does not
+// start with `./`. A workflow this repository's own job calls is a file here,
+// and is read as the others are.
+const otherProblems = (file, text) => {
+  let workflow
+  try {
+    workflow = parse(text)
+  } catch (error) {
+    return [`unreadable: ${file} cannot be read: ${error instanceof Error ? error.message : String(error)}`]
+  }
+  const found = []
+  const walk = (value, at) => {
+    if (value === null || typeof value !== "object") return
+    for (const [key, inner] of Object.entries(value)) {
+      if (key === "environment") {
+        found.push(
+          `environment: ${file} has an environment key at ${
+            [...at, key].join(".")
+          }, which this test refuses wherever it stands; ${why}`
+        )
+      }
+      walk(inner, [...at, key])
+    }
+  }
+  walk(workflow, [])
+  for (const [name, job] of Object.entries(workflow?.jobs ?? {})) {
+    if (job?.uses !== undefined && !String(job.uses).startsWith("./")) {
+      found.push(`remote workflow: ${file}'s job ${name} calls one from outside the repository; ${why}`)
+    }
+  }
+  return found
+}
+// Reads git's index for the whole test, and every case goes through it: each
+// entry under .github, at any depth, as git records it. `.github` and the
+// workflows' folder must be folders there; every entry under the workflows'
+// folder must be a regular file, held by its blob id, so that a change, a new
+// file or a removed one fails until its line in `expectedBlobs` changes; and
+// the workflows' text is read from those blobs alone. A missing
+// public-text.yml is a line of its own. It returns its failures, and the
+// workflow's text and the other workflows' when they could be read.
+const checkIndex = (root, expected) => {
+  const failures = []
+  let raw
+  try {
+    raw = run(root, "ls-files", "-s", "-z", "--full-name", "--", ".github")
+  } catch {
+    return { failures: ["index: git's index cannot be read here"] }
+  }
+  // Paths are read as UTF-8 strictly: a byte that is not UTF-8, read as U+FFFD, would make two paths one.
+  let listing
+  try {
+    listing = new TextDecoder("utf-8", { fatal: true }).decode(raw)
+  } catch {
+    return { failures: ["index: a path under .github is not UTF-8: rename it"] }
+  }
+  const held = new Map()
+  for (const record of listing.split("\0").filter(Boolean)) {
+    // The path follows the first tab, whole: with -z git writes it verbatim, a tab in it included.
+    const tab = record.indexOf("\t")
+    const [mode, blob, stage] = record.slice(0, tab).split(" ")
+    const entry = record.slice(tab + 1)
+    if (entry === ".github" || entry === ".github/workflows") {
+      failures.push(`folder: ${entry} is not a folder in git's index (mode ${mode}): make it one`)
+      continue
+    }
+    if (!entry.startsWith(".github/workflows/")) continue
+    const file = entry.slice(".github/workflows/".length)
+    if (stage !== "0" || (mode !== "100644" && mode !== "100755")) {
+      failures.push(`entry: ${file} is not a regular file in git's index (mode ${mode}): make it one, or remove it`)
+      continue
+    }
+    held.set(file, blob)
+  }
+  for (const [file, blob] of held) {
+    const want = expected.get(file)
+    if (want === undefined) {
+      failures.push(
+        `new: ${file} is new under the workflows' folder (blob ${blob}): ${
+          toCheck(file)
+        }, then add it to expectedBlobs in ${here}`
+      )
+    } else if (blob !== want) {
+      failures.push(
+        `changed: ${file} changed (blob ${blob}): ${toCheck(file)}, then set its blob in expectedBlobs in ${here}`
+      )
+    }
+  }
+  for (const file of expected.keys()) {
+    if (!held.has(file) && file !== "public-text.yml") {
+      failures.push(
+        `removed: ${file} is no longer a file under the workflows' folder: restore it, or remove it from expectedBlobs in ${here}`
+      )
+    }
+  }
+  if (!held.has("public-text.yml")) {
+    failures.push(
+      "missing: public-text.yml is not a file under the workflows' folder, and this test reads it: restore it"
+    )
+    return { failures }
+  }
+  const read = (file) => run(root, "cat-file", "blob", held.get(file)).toString("utf8")
+  const source = read("public-text.yml")
+  failures.push(...problems(source).map((problem) => `public-text.yml: ${problem}`))
+  const others = [...held.keys()]
+    .filter((file) => !file.includes("/") && /\.ya?ml$/i.test(file) && file !== "public-text.yml")
+    .map((file) => [file, read(file)])
+  for (const [file, text] of others) failures.push(...otherProblems(file, text))
+  return { failures, source, others, held: [...held.keys()] }
+}
+const checked = checkIndex(dirname(dirname(workflowsFolder)), expectedBlobs)
+if (checked.source === undefined) {
+  for (const failure of checked.failures) process.stderr.write(`FAIL: ${failure}\n`)
+  process.exit(1)
+}
+const { source, others, held } = checked
+const failures = [...checked.failures]
+
+// The same reading, shown on repositories of its own: each case must give its
+// line and never an exception.
+const workflowText = "on: pull_request_target\n"
+const blobOf = (text) => createHash("sha1").update(`blob ${Buffer.byteLength(text)}\0`).update(text).digest("hex")
+const indexCases = [
+  {
+    name: ".github as a link",
+    build: (root) => {
+      mkdirSync(join(root, "real", "workflows"), { recursive: true })
+      writeFileSync(join(root, "real", "workflows", "public-text.yml"), workflowText)
+      symlinkSync("real", join(root, ".github"))
+    },
+    line: "folder: .github is not a folder"
+  },
+  {
+    name: "a link under the workflows' folder",
+    build: (root) => {
+      mkdirSync(join(root, ".github", "workflows"), { recursive: true })
+      writeFileSync(join(root, "copy.yml"), "jobs: {}\n")
+      writeFileSync(join(root, ".github", "workflows", "public-text.yml"), workflowText)
+      symlinkSync("../../copy.yml", join(root, ".github", "workflows", "ci.yml"))
+    },
+    line: "entry: ci.yml is not a regular file"
+  },
+  {
+    name: "the workflow removed, its blob line kept",
+    build: (root) => {
+      mkdirSync(join(root, ".github", "workflows"), { recursive: true })
+      writeFileSync(join(root, ".github", "workflows", "ci.yml"), "jobs: {}\n")
+    },
+    line: "missing: public-text.yml is not a file"
+  },
+  {
+    name: "a changed workflow beside a copy whose name holds a tab",
+    build: (root) => {
+      mkdirSync(join(root, ".github", "workflows"), { recursive: true })
+      writeFileSync(join(root, ".github", "workflows", "public-text.yml"), "on: push\n")
+      writeFileSync(join(root, ".github", "workflows", "public-text.yml\tx"), workflowText)
+    },
+    line: "changed: public-text.yml changed"
+  },
+  {
+    name: "a path that is not UTF-8 beside one holding U+FFFD",
+    build: (root) => {
+      const folder = join(root, ".github", "workflows")
+      mkdirSync(folder, { recursive: true })
+      writeFileSync(join(folder, "public-text.yml"), workflowText)
+      writeFileSync(join(folder, "a\ufffd.yml"), "jobs: {}\n")
+      writeFileSync(Buffer.concat([Buffer.from(`${folder}/a`), Buffer.from([0xff]), Buffer.from(".yml")]), "jobs: {}\n")
+    },
+    line: "index: a path under .github is not UTF-8"
+  },
+  {
+    name: "a workflow whose name holds #",
+    build: (root) => {
+      mkdirSync(join(root, ".github", "workflows"), { recursive: true })
+      writeFileSync(join(root, ".github", "workflows", "public-text.yml"), workflowText)
+      writeFileSync(
+        join(root, ".github", "workflows", "ci.yml#x.yml"),
+        "jobs:\n  a:\n    runs-on: ubuntu-24.04\n    environment: public-text\n"
+      )
+    },
+    line: "environment: ci.yml#x.yml has"
+  },
+  {
+    name: "a blob that differs from the file checked out",
+    build: (root) => {
+      // Checked out, the file is the workflow's text in UTF-16, as its expected blob holds it; committed,
+      // git has converted it to UTF-8, so the blob differs from what the disk shows.
+      mkdirSync(join(root, ".github", "workflows"), { recursive: true })
+      writeFileSync(join(root, ".gitattributes"), "*.yml working-tree-encoding=UTF-16LE\n")
+      writeFileSync(join(root, ".github", "workflows", "public-text.yml"), Buffer.from(workflowText, "utf16le"))
+    },
+    expected: new Map([["public-text.yml", blobOf(Buffer.from(workflowText, "utf16le"))]]),
+    line: "changed: public-text.yml changed"
+  }
+]
+for (const { name, build, expected = new Map([["public-text.yml", blobOf(workflowText)]]), line } of indexCases) {
+  const root = mkdtempSync(join(tmpdir(), "public-text-index-"))
+  try {
+    run(root, "init", "-q")
+    build(root)
+    run(root, "add", "-A")
+    const found = checkIndex(root, expected).failures
+    if (!found.some((each) => each.startsWith(line))) {
+      failures.push(`the index case "${name}" does not give "${line}": ${JSON.stringify(found)}`)
+    }
+  } catch (error) {
+    failures.push(
+      `the index case "${name}" ends in an exception: ${error instanceof Error ? error.message : String(error)}`
+    )
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+}
+
+// The same check, shown to fail on the edits it is for, in a copy of ci.yml.
+const ci = others.find(([file]) => file === "ci.yml")?.[1]
+if (ci === undefined) failures.push("the other workflows: ci.yml is not among them; update this test")
+const otherEdits = [
+  {
+    name: "an environment in ci.yml",
+    from: "    runs-on:",
+    to: "    environment: public-text\n    runs-on:",
+    problem: "environment"
+  },
+  {
+    name: "an environment by an expression in ci.yml",
+    from: "    runs-on:",
+    to: "    environment: ${{ format('{0}-{1}', 'public', 'text') }}\n    runs-on:",
+    problem: "environment"
+  },
+  {
+    name: "an environment by a variable in ci.yml",
+    from: "    runs-on:",
+    to: "    environment:\n      name: ${{ vars.SOME_NAME }}\n    runs-on:",
+    problem: "environment"
+  },
+  {
+    name: "an environment key written as a YAML escape in ci.yml",
+    from: "    runs-on:",
+    to: "    \"environmen\\u0074\": public-text\n    runs-on:",
+    problem: "environment"
+  },
+  {
+    name: "a workflow from outside the repository called from ci.yml",
+    from: "jobs:\n",
+    to:
+      "jobs:\n  report:\n    uses: some-owner/some-repo/.github/workflows/report.yml@0123456789abcdef0123456789abcdef01234567\n",
+    problem: "remote workflow"
+  }
+]
+for (const { name, from, to, problem } of ci === undefined ? [] : otherEdits) {
+  if (!ci.includes(from)) {
+    failures.push(`the edit "${name}" no longer applies to ci.yml; update it`)
+  } else if (!otherProblems("ci.yml", ci.replace(from, to)).some((each) => each.startsWith(`${problem}:`))) {
+    failures.push(`the edit "${name}" does not fail with "${problem}"`)
+  }
+}
+for (const { name, from, to, append = "", problem } of edits) {
+  if (from !== undefined && !source.includes(from)) {
+    failures.push(`the edit "${name}" no longer applies to public-text.yml; update it`)
+    continue
+  }
+  const found = problems((from === undefined ? source : source.replace(from, to)) + append)
+  if (!found.some((each) => each.startsWith(`${problem}:`))) {
+    failures.push(`the edit "${name}" does not fail with "${problem}": ${JSON.stringify(found)}`)
+  }
+}
+
+if (failures.length > 0) {
+  for (const failure of failures) process.stderr.write(`FAIL: ${failure}\n`)
+  process.exit(1)
+}
+process.stdout.write(
+  `the ${held.length} files under the workflows' folder match their blobs, public-text.yml holds, `
+    + `each of its ${edits.length} edits fails with the problem it causes, `
+    + `and none of the ${others.length} other workflow file(s) declares an environment or calls a workflow `
+    + "from outside the repository\n"
+)

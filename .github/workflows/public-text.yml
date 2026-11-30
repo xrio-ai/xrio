@@ -1,0 +1,123 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+name: Public text
+# GitHub names a pull_request_target run by the pull request's title unless
+# the workflow names it, so a refused title would be repeated there.
+run-name: Public text of pull request ${{ github.event.pull_request.number }}
+
+# Checks that a pull request adds no text that names something this project
+# keeps private: in the lines it adds, the names of the files it changes, its
+# commit messages, its title and its description. The check and the names it
+# looks for are kept private too, so they are fetched from a private repository
+# with a read-only deploy key.
+#
+# pull_request_target runs this file as the default branch has it, whatever the
+# pull request changes, and nothing below runs anything of the pull request's:
+# its commits are fetched into a bare repository and read as data, and no
+# checkout of them is made. So a pull request cannot change what the job does
+# or reach its secrets.
+#
+# The secrets are an environment's, which allows main alone: a workflow run on
+# any other branch, as a pull request that edits a workflow would start, is
+# refused them. The job holds a secret, so it runs on a fresh GitHub-hosted
+# machine for each job.
+on:
+  pull_request_target:
+    # Edited: a change of the title or the description is checked again.
+    types: [opened, synchronize, reopened, edited, ready_for_review]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: public-text-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  public-text:
+    name: public text
+    runs-on: ubuntu-24.04
+    environment: public-text
+    timeout-minutes: 10
+    steps:
+      - name: Fetch the pull request's commits as data
+        env:
+          TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          credential=$(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)
+          echo "::add-mask::$credential"
+          # The token reaches git by its environment, never its command line.
+          # Git's messages are dropped, so that every failure of the job reads
+          # the same, a single line.
+          if ! {
+            git init -q --bare "$RUNNER_TEMP/pull.git" &&
+              GIT_CONFIG_COUNT=1 \
+                GIT_CONFIG_KEY_0=http.https://github.com/.extraheader \
+                GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $credential" \
+                git -C "$RUNNER_TEMP/pull.git" fetch -q --no-tags \
+                "https://github.com/$REPOSITORY.git" "+$BASE:refs/base" "+$HEAD:refs/head"
+          } >/dev/null 2>&1; then
+            echo "The pull request's commits could not be fetched."
+            exit 1
+          fi
+
+      - name: Fetch the check
+        env:
+          # The deploy key's private half.
+          KEY: ${{ secrets.PUBLIC_TEXT_CHECK_KEY }}
+          # The private repository's SSH address, and the folder in it that
+          # holds the check, which this file does not name.
+          SOURCE: ${{ secrets.PUBLIC_TEXT_CHECK_SOURCE }}
+          FOLDER: ${{ secrets.PUBLIC_TEXT_CHECK_FOLDER }}
+        run: |
+          set -euo pipefail
+          # The key goes from the environment to the agent through a pipe, and
+          # is never written to a file.
+          eval "$(ssh-agent -s)" >/dev/null
+          trap 'ssh-agent -k >/dev/null 2>&1' EXIT
+          # GitHub's published host key, so the key is offered to GitHub alone.
+          echo 'github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl' \
+            > "$RUNNER_TEMP/known_hosts"
+          export GIT_SSH_COMMAND="ssh -o UserKnownHostsFile=$RUNNER_TEMP/known_hosts -o StrictHostKeyChecking=yes"
+          source_dir="$RUNNER_TEMP/source"
+          # Only the check's folder is kept: the clone checks out nothing, the
+          # checkout of one path fetches that path's files alone, and the
+          # clone is removed once the folder is moved out of it. Git's messages
+          # would name the private repository, so they are dropped, and a
+          # failure says only that the check was not fetched.
+          if ! {
+            printf '%s\n' "$KEY" | ssh-add -q - &&
+              git clone -q --depth 1 --filter=blob:none --no-checkout --no-tags --branch main "$SOURCE" "$source_dir" &&
+              git -C "$source_dir" checkout -q main -- "$FOLDER" &&
+              mv "$source_dir/$FOLDER" "$RUNNER_TEMP/check" &&
+              rm -rf "$source_dir"
+          } >/dev/null 2>&1; then
+            echo "The public text check could not be fetched."
+            exit 1
+          fi
+
+      - name: Check the pull request's text
+        # The check prints where each finding is and its rule's name, never
+        # the words it matched, and exits 0 when it finds nothing and 3 when it
+        # finds something, a status Python never exits with of itself. Its
+        # standard error is dropped, and any other end, such as a check that
+        # could not start or failed, prints one line. It prints file
+        # names a pull request chose, so the runner reads no workflow command
+        # while it runs.
+        run: |
+          set -uo pipefail
+          token=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
+          echo "::stop-commands::$token"
+          # The runner starts this with bash -e, which would end the step at
+          # the check's status before commands are read again.
+          status=0
+          python3 -I "$RUNNER_TEMP/check/pull_request_text.py" "$RUNNER_TEMP/pull.git" "$GITHUB_EVENT_PATH" 2>/dev/null ||
+            status=$?
+          echo "::$token::"
+          if [[ $status -ne 0 && $status -ne 3 ]]; then
+            echo "The public text check could not run."
+          fi
+          [[ $status -eq 0 ]]
