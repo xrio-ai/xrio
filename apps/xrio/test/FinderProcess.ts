@@ -8,6 +8,7 @@ import { Command } from "effect/cli"
 import { appendFileSync } from "node:fs"
 import { fileURLToPath } from "node:url"
 import * as Finder from "../src/Finder.ts"
+import * as ProcessState from "../src/ProcessState.ts"
 import {
   comparable,
   engineOptionsFor,
@@ -26,13 +27,14 @@ const main = fileURLToPath(new URL("../src/main.ts", import.meta.url))
  * starts one with this repository's `xrio` and its own environment, and
  * prints what it found as one line of JSON, `{ "url", "pid" }`, or why it
  * found none. The process of each Engine it starts is added, as a line, to
- * the file its second argument names, as it starts, so that a test can end
- * it whatever the client finds. Any further arguments are setting flags, as
- * a command of the CLI's takes them: it reads its settings from them, its
- * environment and the config files as such a command does, gives an Engine it
- * starts those its flags gave (`Settings.engineVariables`), and prints its
- * own settings as `GET /v1/engine` gives an Engine's, made with the key it
- * found, as `settings`.
+ * the file its second argument names, as it starts, by its id and then, on
+ * Linux, its start, read then, so that a test can end it whatever the client
+ * finds, and only while it is still that process. Any further arguments are
+ * setting flags, as a command of the CLI's takes them: it reads its settings
+ * from them, its environment and the config files as such a command does,
+ * gives an Engine it starts those its flags gave (`Settings.engineVariables`),
+ * and prints its own settings as `GET /v1/engine` gives an Engine's, made with
+ * the key it found, as `settings`.
  */
 const client = Command.make("client", { settings: settingsFlags }, ({ settings: flags }) =>
   Effect.gen(function*() {
@@ -41,7 +43,10 @@ const client = Command.make("client", { settings: settingsFlags }, ({ settings: 
     const engine = yield* Finder.findOrStart(process.argv[2] ?? "", {
       xrio: [process.execPath, main],
       variables: engineVariables(Option.none(), reads),
-      ...(startedFile === undefined ? {} : { onStart: (pid: number) => appendFileSync(startedFile, `${pid}\n`) })
+      ...(startedFile === undefined ? {} : {
+        onStart: (pid: number) =>
+          appendFileSync(startedFile, `${pid} ${Effect.runSync(ProcessState.startOf(pid)) ?? ""}\n`)
+      })
     })
     // The Engine's options as `xrio serve` makes them, for the browser it runs.
     const settings = valuesOf(reads)

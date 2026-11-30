@@ -2,6 +2,7 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
 import { BrowserContext, Page } from "@xrio/driver"
+import { startOf } from "@xrio/driver/test/Processes"
 import { Effect, FileSystem, Schema, Stream } from "effect"
 import { createHash, X509Certificate } from "node:crypto"
 import { readFileSync } from "node:fs"
@@ -9,6 +10,7 @@ import { createServer } from "node:http"
 import { createServer as createHttpsServer } from "node:https"
 import { connect, type Server, type Socket } from "node:net"
 import { browserEventBound, browserExitBound, launch } from "./Launch.ts"
+import { killNetworkService } from "./NetworkService.ts"
 
 const certificate = readFileSync(new URL("./fixtures/loopback-test-only.pem", import.meta.url))
 const publicKey = new X509Certificate(certificate).publicKey.export({ type: "spki", format: "der" })
@@ -200,10 +202,16 @@ layer(NodeServices.layer, { excludeTestServices: true })("Prefetch proxy lookup"
               assert.strictEqual(candidates.length, 1, "exactly one network service process is reported")
               const candidate = candidates[0]
               if (candidate === undefined) return yield* new FixtureFailure({ cause: "missing network service" })
-              yield* Effect.try({
-                try: () => process.kill(candidate.id, "SIGKILL"),
+              // Its start, read before anything is awaited after the browser named it.
+              const started = startOf(candidate.id)
+              // Only while it is still this browser's (`killNetworkService`), so that an ID given again once the service
+              // ended is not signalled.
+              const browser = processes.processInfo.find((info) => info.type === "browser")?.id
+              const signalled = yield* Effect.try({
+                try: () => killNetworkService({ id: candidate.id, browser, started }),
                 catch: (cause) => new FixtureFailure({ cause })
               })
+              if (!signalled) return yield* new FixtureFailure({ cause: "the network service is not this browser's" })
             }
             yield* Effect.gen(function*() {
               while (!statuses.some((event) => event.status === "Ready" || event.status === "Failure")) {

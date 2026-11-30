@@ -1,10 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { startOf } from "@xrio/driver/test/Processes"
 import { maxMindDb, temporaryFile } from "@xrio/engine/test/MaxMindDb"
 import { systemPath } from "@xrio/engine/test/Paths"
-import { Deferred, Duration, Effect, Fiber, FileSystem, Stream } from "effect"
+import { Deferred, Duration, Effect, Fiber, FileSystem, Schema, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
+import { spawn } from "node:child_process"
+import { readFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
+import * as EngineRecord from "../src/EngineRecord.ts"
 import * as ProcessState from "../src/ProcessState.ts"
 
 /** The script `xrio` runs from, which a test runs as a process of its own. */
@@ -171,11 +175,110 @@ export interface Launched {
  * on Linux;
  * elsewhere, where there is none, a process with its id. One that has ended
  * but whose exit has not been read yet keeps its start, and is not taken for
- * running.
+ * running. Off Linux its true is for a wait, never grounds for a signal: a
+ * process the system gave the id since passes it there.
  */
 export const stillOurs = ({ pid, started }: Launched) =>
   Effect.gen(function*() {
     if (yield* ProcessState.hasEnded(pid)) return false
     if (started !== undefined) return (yield* ProcessState.startOf(pid)) === started
     return process.platform !== "linux"
+  })
+
+/** The Engine whose record is in `stateDirectory`, by its process and, on Linux, its start, if one can be read. */
+export const recordedEngine = (stateDirectory: string): Launched | undefined => {
+  try {
+    const record: unknown = JSON.parse(readFileSync(join(stateDirectory, EngineRecord.recordFileName), "utf8"))
+    return Schema.is(EngineRecord.EngineRecord)(record) ? { pid: record.pid, started: record.started } : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/** An Engine whose start was read, the only kind a cleanup signals. */
+type Started = Launched & { readonly started: string }
+
+/**
+ * Sends `signal` to `engine` only while a start read for its ID now is the
+ * one read for it, checked in the same synchronous step as the signal, so
+ * that a child of this process's, which Node collects only between such
+ * steps, keeps its ID until the signal. So the start is read by the driver's
+ * synchronous `startOf`, not by the Effect `ProcessState.startOf` that
+ * `stillOurs` uses. Where no start is read, as off Linux, nothing is sent.
+ * One that has ended but is not yet collected passes, and the signal reaches
+ * nothing.
+ */
+const signalIfOurs = (engine: Started, signal: NodeJS.Signals) =>
+  Effect.try(() => {
+    const now = startOf(engine.pid)
+    if (now !== undefined && now === engine.started) process.kill(engine.pid, signal)
+  }).pipe(Effect.ignore)
+
+/**
+ * Runs `xrio stop` on `where`'s state directory as a process of this one's,
+ * with Node's own `spawn` and no output kept, and gives once it has ended or
+ * once `within` milliseconds have passed, when it is killed with SIGKILL
+ * through Node's handle on it, which signals nothing once the process has
+ * been collected. It gives then without waiting for the process to end, so
+ * that a process the system holds in a wait it cannot be woken from holds the
+ * cleanup no longer than `within`; Effect's spawner would wait for its end.
+ */
+export const stopWithin = (where: Where, within: number) =>
+  Effect.callback<void>((resume) => {
+    const child = spawn(process.execPath, [main, "stop"], { env: environmentFor(where), stdio: "ignore" })
+    const timer = setTimeout(() => {
+      child.kill("SIGKILL")
+      resume(Effect.void)
+    }, within)
+    const ended = () => {
+      clearTimeout(timer)
+      resume(Effect.void)
+    }
+    child.once("exit", ended)
+    child.once("error", ended)
+  })
+
+/**
+ * Ends `engines`, Engines a test started on `where`'s state directory, as the
+ * test's cleanup. `xrio stop` there first, which stops an Engine that wrote its
+ * record wherever it runs, given up to 60 s (`stopWithin`, or `stop` where a
+ * test gives its own); then, should a record be there after it, as one an
+ * Engine published after the first request looked, once more, given as long.
+ * Then, with the Engine that record names, SIGTERM to each still running, so
+ * that it closes its browsers, up to 30 s for them to end, and SIGKILL to each
+ * still running after that, waited for up to 10 s, each wait by the steady
+ * clock and past its deadline by at most one check of the Engines. Each is
+ * signalled only while its start is the one read for it (`signalIfOurs`), so
+ * where no start is read, as off Linux, an Engine that wrote no record, or
+ * one that stopped answering, is left running.
+ */
+export const endEngines = (
+  where: Where,
+  engines: ReadonlyArray<Launched>,
+  stop: (where: Where) => Effect.Effect<void> = (stopping) => stopWithin(stopping, 60_000)
+) =>
+  Effect.gen(function*() {
+    yield* stop(where)
+    // The record as it stands now too, for an Engine that published it while the cleanup ran, which the first request
+    // may have found no Engine for, whether it was named at its launch or not: it is asked to stop once more, bounded
+    // as before, which stops it wherever it runs, its start read or not. An Engine the first request stopped has
+    // removed its record as it ended.
+    const last = where.stateDirectory === undefined ? undefined : recordedEngine(where.stateDirectory)
+    if (last !== undefined) yield* stop(where)
+    const ours = [...engines, ...(last === undefined ? [] : [last])].filter((engine): engine is Started =>
+      engine.started !== undefined
+    )
+    const anyOurs = Effect.map(Effect.forEach(ours, stillOurs), (each) => each.some(Boolean))
+    const signal = (name: NodeJS.Signals) => Effect.forEach(ours, (engine) => signalIfOurs(engine, name))
+    const whileAnyOurs = (millis: number) =>
+      Effect.gen(function*() {
+        const deadline = performance.now() + millis
+        const left = () => Math.max(0, deadline - performance.now())
+        while (left() > 0 && (yield* anyOurs)) yield* Effect.sleep(Duration.millis(Math.min(100, left())))
+      })
+    yield* signal("SIGTERM")
+    yield* whileAnyOurs(30_000)
+    // One that outlives SIGTERM is killed, so that no Engine of the test's outlives it.
+    yield* signal("SIGKILL")
+    yield* whileAnyOurs(10_000)
   })

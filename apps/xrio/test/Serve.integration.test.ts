@@ -18,7 +18,7 @@ import { ArticleSite, engineLayer } from "@xrio/engine/test/ArticleSite"
 import { type Export, makeCollector } from "@xrio/engine/test/Collector"
 import { listenerInodes, listeningOf, stillListening } from "@xrio/engine/test/ProcessListeners"
 import { freePort, listen, unusedPort } from "@xrio/engine/test/Servers"
-import { Duration, Effect, Fiber, FileSystem, Redacted, Schedule, Schema, Stream } from "effect"
+import { Duration, Effect, Exit, Fiber, FileSystem, Redacted, Schedule, Schema, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { execFileSync, spawnSync } from "node:child_process"
 import { readFileSync } from "node:fs"
@@ -33,7 +33,18 @@ import * as FinderProcess from "./FinderProcess.ts"
 import { inContainer, ownAddress } from "./Isolation.ts"
 import { answerTo, connection, connectRequest, exchange } from "./RawHttp.ts"
 import { otherKey } from "./RestClient.ts"
-import { environmentFor, executablePath, main, places, serve, type Where } from "./ServeProcess.ts"
+import {
+  endEngines,
+  environmentFor,
+  executablePath,
+  type Launched,
+  main,
+  places,
+  recordedEngine,
+  serve,
+  stillOurs,
+  type Where
+} from "./ServeProcess.ts"
 
 /**
  * Runs `node <script> <args>` with `where`'s environment, and `env` over it,
@@ -83,50 +94,68 @@ const until = (holds: () => boolean, what: string, within: Duration.Input = "30 
     Effect.asVoid
   )
 
-/** Sends `signal` to `pid`, if it still runs: one that ended meanwhile is no failure of the test's cleanup. */
-const signal = (pid: number, name: NodeJS.Signals) => Effect.try(() => process.kill(pid, name)).pipe(Effect.ignore)
-
-/** The process of the Engine whose record is in `stateDirectory`, if one can be read. */
-const recordedPid = (stateDirectory: string) => {
-  try {
-    const record: unknown = JSON.parse(readFileSync(join(stateDirectory, EngineRecord.recordFileName), "utf8"))
-    return Schema.is(EngineRecord.EngineRecord)(record) ? record.pid : undefined
-  } catch {
-    return undefined
-  }
-}
-
 /**
- * Ends each of `pids` that still runs, as a test's cleanup: SIGTERM, so that
- * an Engine closes its browsers, then SIGKILL to each still running after
- * 30 s.
+ * The Engines a test's clients started on `stateDirectory`, each by its
+ * process and, on Linux, its start: those the clients wrote to `startedFile`
+ * as they started them, and the one the Engine record names. An Engine still
+ * starting is waited for first, up to the finder's 60 s, past it by at most one
+ * look's synchronous read of the lock, as the finder's own look is bounded:
+ * where the case `succeeded`, while an Engine holds the state directory with
+ * no record yet; where it did not, as one cut at its time out, which may have
+ * cut a client between its Engine's spawn and the line naming it, until an
+ * Engine holds it with a record whose process is still that record's, a look
+ * that fails keeping it waiting. An Engine whose start is cut before the line
+ * that names it, and that writes no record within those 60 s, is not found, a
+ * stated limit of this cleanup.
  */
-const endAll = (pids: ReadonlyArray<number>) =>
+const startedEngines = (stateDirectory: string, startedFile: string, succeeded: boolean) =>
   Effect.gen(function*() {
-    const running = pids.filter((pid) => !hasEnded(pid))
-    for (const pid of running) yield* signal(pid, "SIGTERM")
-    yield* until(() => running.every(hasEnded), "the end of the test's Engines").pipe(Effect.ignore)
-    for (const pid of running.filter((one) => !hasEnded(one))) yield* signal(pid, "SIGKILL")
+    const fileSystem = yield* FileSystem.FileSystem
+    const pending = EngineRecord.look(stateDirectory).pipe(
+      Effect.flatMap((found) =>
+        succeeded
+          ? Effect.succeed(found._tag === "Starting")
+          : found._tag === "Running"
+          ? Effect.map(stillOurs({ pid: found.record.pid, started: found.record.started }), (ours) => !ours)
+          : Effect.succeed(true)
+      ),
+      Effect.orElseSucceed(() => !succeeded)
+    )
+    const deadline = performance.now() + 60_000
+    const left = () => Math.max(0, deadline - performance.now())
+    while (
+      left() > 0
+      && (yield* pending.pipe(
+        Effect.timeoutOrElse({ duration: Duration.millis(left()), orElse: () => Effect.succeed(false) })
+      ))
+    ) {
+      yield* Effect.sleep(Duration.millis(Math.min(100, left())))
+    }
+    const written = yield* fileSystem.readFileString(startedFile).pipe(Effect.orElseSucceed(() => ""))
+    const engines = written.split("\n").filter((line) => line !== "").map((line): Launched => {
+      const [pid = "", started = ""] = line.split(" ")
+      return { pid: Number(pid), started: started === "" ? undefined : started }
+    })
+    const recorded = recordedEngine(stateDirectory)
+    return recorded === undefined ? engines : [...engines, recorded]
   })
 
 /**
- * The processes of the Engines a test's clients started on `stateDirectory`:
- * those the clients wrote to `startedFile` as they started them, and the one
- * the Engine record names, waited for up to 30 s while an Engine holds the
- * state directory without a record yet, as one still starting does.
+ * The file a test's clients write the Engines they start to, beside
+ * `where`'s cache folder, with each of those Engines and the record's ended
+ * when the scope closes, whatever became of the test (`startedEngines`,
+ * `endEngines`).
  */
-const startedEngines = (stateDirectory: string, startedFile: string) =>
+const endsStartedEngines = (where: Where & { readonly stateDirectory: string }) =>
   Effect.gen(function*() {
-    const fileSystem = yield* FileSystem.FileSystem
-    yield* EngineRecord.look(stateDirectory).pipe(
-      Effect.repeat({ until: (found) => found._tag !== "Starting", schedule: Schedule.spaced("100 millis") }),
-      Effect.timeoutOrElse({ duration: "30 seconds", orElse: () => Effect.void }),
-      Effect.ignore
+    const startedFile = join(dirname(where.cacheFolder), "started")
+    yield* Effect.addFinalizer((exit) =>
+      startedEngines(where.stateDirectory, startedFile, Exit.isSuccess(exit)).pipe(
+        Effect.flatMap((engines) => endEngines(where, engines)),
+        Effect.ignore
+      )
     )
-    const written = yield* fileSystem.readFileString(startedFile).pipe(Effect.orElseSucceed(() => ""))
-    const pids = written.split("\n").filter((line) => line !== "").map(Number)
-    const recorded = recordedPid(stateDirectory)
-    return recorded === undefined ? pids : [...pids, recorded]
+    return startedFile
   })
 
 /**
@@ -627,10 +656,7 @@ describe.skipIf(executablePath === undefined)("xrio serve", () => {
       Effect.gen(function*() {
         const where = yield* places
         const { stateDirectory } = where
-        const startedFile = join(dirname(where.cacheFolder), "started")
-        yield* Effect.addFinalizer(() =>
-          startedEngines(stateDirectory, startedFile).pipe(Effect.flatMap(endAll), Effect.ignore)
-        )
+        const startedFile = yield* endsStartedEngines(where)
         // A port the system gives no listener that asks for any, so that neither another process nor the Engine's own
         // listener can be given it.
         const cdpPort = unusedPort
@@ -674,10 +700,7 @@ describe.skipIf(executablePath === undefined)("xrio serve", () => {
       Effect.gen(function*() {
         const where = yield* places
         const { stateDirectory } = where
-        const startedFile = join(dirname(where.cacheFolder), "started")
-        yield* Effect.addFinalizer(() =>
-          startedEngines(stateDirectory, startedFile).pipe(Effect.flatMap(endAll), Effect.ignore)
-        )
+        const startedFile = yield* endsStartedEngines(where)
         // A proxy no Fetch reaches: the port is closed, so a Fetch through it fails once the browser has started.
         const proxy = "http://user-session-1:proxy-secret@127.0.0.1:9"
         const echo = "https://echo.test/echo-secret"
@@ -752,10 +775,7 @@ describe.skipIf(executablePath === undefined)("xrio serve", () => {
         const fileSystem = yield* FileSystem.FileSystem
         const where = yield* places
         const { stateDirectory } = where
-        const startedFile = join(dirname(where.cacheFolder), "started")
-        yield* Effect.addFinalizer(() =>
-          startedEngines(stateDirectory, startedFile).pipe(Effect.flatMap(endAll), Effect.ignore)
-        )
+        const startedFile = yield* endsStartedEngines(where)
         // The browser by a name of its own, which only PATH's first folder holds.
         const folder = yield* fileSystem.makeTempDirectoryScoped()
         yield* fileSystem.symlink(executablePath ?? "", join(folder, "xrio-named-browser"))
@@ -808,13 +828,9 @@ describe.skipIf(executablePath === undefined)("xrio serve", () => {
     Effect.gen(function*() {
       const fileSystem = yield* FileSystem.FileSystem
       const where = yield* places
-      const { stateDirectory } = where
       // The Engines the clients start are no processes of the test's: each client writes the process of each it
       // starts to this file as it starts it, and each is ended here whatever the test finds.
-      const startedFile = join(dirname(where.cacheFolder), "started")
-      yield* Effect.addFinalizer(() =>
-        startedEngines(stateDirectory, startedFile).pipe(Effect.flatMap(endAll), Effect.ignore)
-      )
+      const startedFile = yield* endsStartedEngines(where)
       const FoundLine = Schema.fromJsonString(Schema.Struct({ url: Schema.String, pid: Schema.Int }))
       const [one, two] = yield* Effect.all(
         [
@@ -881,7 +897,7 @@ describe.skipIf(executablePath === undefined)("xrio serve", () => {
         const submitted = yield* send("/v1/batch", { urls: [`http://127.0.0.1:${port}/batched`], timeoutMs: 120_000 })
         assert.strictEqual("status" in submitted ? submitted.status : submitted.failed, 202)
         yield* until(() => visits.includes("/stalled") && visits.includes("/batched"), "the two pages' requests")
-        const pid = recordedPid(where.stateDirectory)
+        const pid = recordedEngine(where.stateDirectory)?.pid
         assert.isDefined(pid)
         // Its browsers, among the processes it started.
         const children = processes().filter((each) => each.ppid === pid).map((each) => each.pid)

@@ -10,6 +10,8 @@
   "references": [
     { "path": "../packages/contract/tsconfig.src.json" },
     { "path": "../packages/driver/tsconfig.src.json" },
-    { "path": "../packages/engine/tsconfig.src.json" }
+    { "path": "../packages/driver/tsconfig.test.json" },
+    { "path": "../packages/engine/tsconfig.src.json" },
+    { "path": "../packages/engine/tsconfig.test.json" }
   ]
 }

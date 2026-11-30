@@ -9,6 +9,7 @@ import * as BrowserContext from "../src/BrowserContext.ts"
 import * as Page from "../src/Page.ts"
 import * as UserDataDir from "../src/UserDataDir.ts"
 import * as Launcher from "./Launcher.ts"
+import { stillStarted } from "./Processes.ts"
 import { browserScript } from "./StandInBrowser.ts"
 import { isXrioBrowser } from "./XrioBrowser.ts"
 
@@ -220,7 +221,15 @@ layer(NodeServices.layer, { excludeTestServices: true })("Browser", (it) => {
           .toSorted((first, second) => first.started - second.started || first.id - second.id)
         const [handler] = crashpadHandlers
         assert.isDefined(handler, "the browser runs Crashpad's handler")
-        yield* Effect.try(() => process.kill(handler.id, "SIGSEGV"))
+        // Only while it is the handler read above, by its start, read in the same step as the signal
+        // (`stillStarted`, which never passes a start that cannot be read): its parent, not this process, collects it
+        // once it ends, after which the system may give its ID to another process.
+        const signalled = yield* Effect.try(() => {
+          if (!stillStarted(handler.id, String(handler.started))) return false
+          process.kill(handler.id, "SIGSEGV")
+          return true
+        })
+        assert.isTrue(signalled, "Crashpad's handler is the one read")
         yield* Effect.forEach(crashpadHandlers, ({ id }) => Launcher.untilEnded(id))
 
         // Crashpad's database, where its handler writes every dump.

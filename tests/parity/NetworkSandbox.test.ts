@@ -7,6 +7,7 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { createServer } from "node:http"
 import { openPageIn } from "../SessionPage.ts"
 import { browserEventBound, launch } from "./Launch.ts"
+import { killNetworkService } from "./NetworkService.ts"
 import { sandboxedThreads } from "./Seccomp.ts"
 import { listen, serveBlankPage } from "./Server.ts"
 
@@ -76,12 +77,24 @@ const withoutForks = Effect.fn("NetworkSandbox.withoutForks")(function*<A, E, R>
   )
 })
 
-/** Ends the network service `processId` at once, as a crash would. */
-const kill = Effect.fn("NetworkSandbox.kill")(function*(processId: number) {
+/**
+ * Ends the network service `killed` names at once, as a crash would, only
+ * while it is still its browser's, by the start read as `sandboxedThreads`
+ * gave it (`killNetworkService`), so that an ID the system gave another
+ * process once the service ended is not signalled.
+ */
+const kill = Effect.fn("NetworkSandbox.kill")(function*(
+  killed: { readonly processId: number; readonly browserProcessId: number; readonly started: string | undefined }
+) {
   yield* Effect.try({
-    try: () => process.kill(processId, "SIGKILL"),
+    try: () => killNetworkService({ id: killed.processId, browser: killed.browserProcessId, started: killed.started }),
     catch: (cause) => new NetworkServiceKillError({ cause })
-  })
+  }).pipe(
+    Effect.filterOrFail(
+      (signalled) => signalled,
+      () => new NetworkServiceKillError({ cause: `process ${killed.processId} is not the browser's own` })
+    )
+  )
 })
 
 /**
@@ -161,7 +174,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("NetworkSandbox", (it) 
       const blankPage = yield* serveBlankPage()
       yield* openPageIn(session, blankPage)
       const killed = yield* sandboxedThreads(connection, networkService)
-      yield* kill(killed.processId)
+      yield* kill(killed)
       yield* loadThroughSandboxedReplacement(connection, session, blankPage, killed.processId)
     }).pipe(Effect.scoped))
 
@@ -180,7 +193,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("NetworkSandbox", (it) 
       yield* withoutForks(
         killed.browserProcessId,
         Effect.gen(function*() {
-          yield* kill(killed.processId)
+          yield* kill(killed)
           // The browser tries again at once, and fails each time until it can fork.
           yield* Effect.sleep("1 second")
           assert.deepStrictEqual(

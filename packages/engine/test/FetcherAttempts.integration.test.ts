@@ -29,6 +29,7 @@ import {
 import { pinnedLibrary } from "./Library.ts"
 import { maxMindDb, temporaryFile } from "./MaxMindDb.ts"
 import { eventually, listen, makeStalledSite, makeTextSite, unusedPort } from "./Servers.ts"
+import { signalDescendant } from "./Signals.ts"
 import { timeScale } from "./TimeScale.ts"
 import { afterMs, hour, steppingBack, steppingBy } from "./WallClock.ts"
 
@@ -41,6 +42,51 @@ const machine = process.platform === "win32" ? "windows" : process.platform === 
 class DiagnosticFixtureError extends Schema.TaggedError<DiagnosticFixtureError>()("DiagnosticFixtureError", {
   message: Schema.String
 }) {}
+
+/**
+ * The line of a wrapper script that writes, to `processFile`, the wrapper's
+ * own process, which the browser it `exec`s into keeps: its ID and, on Linux,
+ * its start, read from `/proc` in the same moment. `cut` counts the fields of
+ * `/proc/<id>/stat` from the line's start, so it reads the start only while
+ * the process's name holds no space, as these wrappers' names, `browser` and
+ * the shell's, do.
+ */
+const recordsItself = (processFile: string) =>
+  `printf '%s %s' "$$" "$(cut -d ' ' -f 22 /proc/$$/stat 2>/dev/null)" > ${quote(processFile)}`
+
+/**
+ * The browser a wrapper wrote to `processFile` as it started, as the process
+ * it `exec`s into keeps its ID: its ID and, on Linux, its start, read by the
+ * wrapper itself from `/proc` in the same moment.
+ */
+const launchedBrowser = (processFile: string) =>
+  Effect.gen(function*() {
+    const fileSystem = yield* FileSystem.FileSystem
+    const [id = "", started = ""] = (yield* fileSystem.readFileString(processFile)).trim().split(" ")
+    const processId = yield* Schema.decodeUnknownEffect(Schema.Int.check(Schema.isGreaterThan(0)))(Number(id))
+    return { processId, started: started === "" ? undefined : started }
+  })
+
+/**
+ * Kills the browser `launched` names with SIGKILL, as a crash would, only
+ * while it is this process's child and, on Linux, still has the start its
+ * wrapper wrote (`signalDescendant`), so that an ID the system gave another
+ * process once the browser ended, a later launch's among them, is not
+ * signalled.
+ */
+const killBrowser = (launched: { readonly processId: number; readonly started: string | undefined }) =>
+  Effect.try({
+    try: () => signalDescendant(launched.processId, { ancestor: process.pid, started: launched.started }, "SIGKILL"),
+    catch: (error) => new DiagnosticFixtureError({ message: String(error) })
+  }).pipe(
+    Effect.filterOrFail(
+      (signalled) => signalled,
+      () =>
+        new DiagnosticFixtureError({
+          message: `the browser's process ${launched.processId} is not this process's child of that start`
+        })
+    )
+  )
 
 /**
  * A diagnosis of an article that waits for a selector it never has, in
@@ -64,7 +110,7 @@ const diagnosedThroughABrowserExit = (maxAttempts: number) =>
       wrapper,
       [
         "#!/usr/bin/env bash",
-        `printf '%s' "$$" > ${quote(processFile)}`,
+        recordsItself(processFile),
         `exec 3< <(exec 4>&-; exec tee ${quote(commandsFile)} <&3)`,
         `exec ${quote(executablePath ?? "")} "$@"`
       ].join("\n") + "\n"
@@ -97,13 +143,7 @@ const diagnosedThroughABrowserExit = (maxAttempts: number) =>
             () => existsSync(commandsFile) && readFileSync(commandsFile, "utf8").includes(query),
             Duration.millis(diagnosticRequest.timeoutMs)
           )
-          const processId = yield* Schema.decodeUnknownEffect(Schema.Int.check(Schema.isGreaterThan(0)))(
-            Number(yield* fileSystem.readFileString(processFile))
-          )
-          yield* Effect.try({
-            try: () => process.kill(processId, "SIGKILL"),
-            catch: (error) => new DiagnosticFixtureError({ message: String(error) })
-          })
+          yield* killBrowser(yield* launchedBrowser(processFile))
         })
       }, { concurrency: 2 })
       return operations.attempt
@@ -341,7 +381,11 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           const processFile = `${directory}/process`
           yield* fileSystem.writeFileString(
             wrapper,
-            ["#!/bin/sh", `printf '%s' "$$" > ${quote(processFile)}`, `exec ${quote(executablePath ?? "")} "$@"`]
+            [
+              "#!/bin/sh",
+              recordsItself(processFile),
+              `exec ${quote(executablePath ?? "")} "$@"`
+            ]
               .join("\n") + "\n"
           )
           yield* fileSystem.chmod(wrapper, 0o700)
@@ -376,13 +420,7 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
               ),
               exit: Effect.gen(function*() {
                 yield* Deferred.await(asked)
-                const processId = yield* Schema.decodeUnknownEffect(Schema.Int.check(Schema.isGreaterThan(0)))(
-                  Number(yield* fileSystem.readFileString(processFile))
-                )
-                yield* Effect.try({
-                  try: () => process.kill(processId, "SIGKILL"),
-                  catch: (error) => new DiagnosticFixtureError({ message: String(error) })
-                })
+                yield* killBrowser(yield* launchedBrowser(processFile))
               })
             }, { concurrency: 2 })
             return operations.attempt
@@ -417,7 +455,11 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           const processFile = `${directory}/process`
           yield* fileSystem.writeFileString(
             wrapper,
-            ["#!/bin/sh", `printf '%s' "$$" > ${quote(processFile)}`, `exec ${quote(executablePath ?? "")} "$@"`]
+            [
+              "#!/bin/sh",
+              recordsItself(processFile),
+              `exec ${quote(executablePath ?? "")} "$@"`
+            ]
               .join("\n") + "\n"
           )
           yield* fileSystem.chmod(wrapper, 0o700)
@@ -459,13 +501,7 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
               // Once the page's request is in flight, while the Fetch waits for the network to go quiet.
               exit: Effect.gen(function*() {
                 yield* Deferred.await(asked)
-                const processId = yield* Schema.decodeUnknownEffect(Schema.Int.check(Schema.isGreaterThan(0)))(
-                  Number(yield* fileSystem.readFileString(processFile))
-                )
-                yield* Effect.try({
-                  try: () => process.kill(processId, "SIGKILL"),
-                  catch: (error) => new DiagnosticFixtureError({ message: String(error) })
-                })
+                yield* killBrowser(yield* launchedBrowser(processFile))
               })
             }, { concurrency: 2 })
             return operations.fetched

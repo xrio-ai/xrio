@@ -6,6 +6,7 @@ import { assert, layer } from "@effect/vitest"
 import { Content } from "@xrio/content"
 import { FetchRequest } from "@xrio/contract"
 import { Browser, BrowserMemory, Connection, Page } from "@xrio/driver"
+import { startOf } from "@xrio/driver/test/Processes"
 import { Clock, Effect, Exit, Fiber, FileSystem, Layer, Logger, Path, Schedule, Schema, Scope } from "effect"
 import type { BrowserLimitsSettings } from "../src/BrowserHealth.ts"
 import * as Engine from "../src/Engine.ts"
@@ -18,6 +19,7 @@ import { page } from "./BlockSite.ts"
 import { browserDirectory, isXrioBrowser } from "./Browsers.ts"
 import { maxMindDb, temporaryFile } from "./MaxMindDb.ts"
 import { makeTextSite } from "./Servers.ts"
+import { signalDescendant } from "./Signals.ts"
 
 // The browser to test, usually a build of Xrio Browser.
 const executablePath = process.env["XRIO_BROWSER_PATH"]
@@ -107,13 +109,15 @@ const loads = (session: SessionPool.Session, origin: string) =>
     return (yield* Page.content(opened)).includes("Rivers of Europe")
   }))
 
-/** The process id of the browser on `connection`, its main process. */
+/** The process of the browser on `connection`, its main process: its ID, and its start, read as the browser named it. */
 const browserProcess = (connection: Connection.Connection) =>
   Effect.gen(function*() {
     const { processInfo } = yield* connection.send("SystemInfo.getProcessInfo")
     const browser = processInfo.find((info) => info.type === "browser")
     assert.isDefined(browser)
-    return browser?.id ?? 0
+    // Its start, read before anything is awaited after the browser named it, for the check that goes with its signal.
+    const id = browser?.id ?? 0
+    return { id, started: startOf(id) }
   })
 
 /**
@@ -166,10 +170,15 @@ layer(NodeServices.layer, { excludeTestServices: true })("SessionPool's browser 
           const stopped = yield* pool.fresh({ os: machine })
           const { connection } = stopped.browserContext
           const directory = yield* browserDirectory(connection)
-          const processId = yield* browserProcess(connection)
+          const browser = yield* browserProcess(connection)
           const stoppedAt = yield* Clock.currentTimeMillis
-          // Stopped, it answers nothing, and only the pool's SIGKILL ends it.
-          process.kill(processId, "SIGSTOP")
+          // Stopped, it answers nothing, and only the pool's SIGKILL ends it. Signalled only while it is this
+          // process's child with the start read as the browser named it, so that an ID given again, to another of the
+          // pool's browsers among others, once the browser ended is not.
+          assert.isTrue(
+            signalDescendant(browser.id, { ancestor: process.pid, started: browser.started }, "SIGSTOP"),
+            "the browser is this process's child of that start"
+          )
           yield* removed(directory)
           const found = logged.find((entry) => entry.message === stoppedAnswering)
           assert.isDefined(found)

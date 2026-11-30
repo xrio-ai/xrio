@@ -2,6 +2,7 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
 import { Browser, BrowserContext, Page } from "@xrio/driver"
+import { startOf } from "@xrio/driver/test/Processes"
 import { Duration, Effect, Schema } from "effect"
 import { createHash, X509Certificate } from "node:crypto"
 import { readFileSync } from "node:fs"
@@ -12,6 +13,7 @@ import { implemented } from "../persona/implemented.ts"
 import { linuxHardwareSessionsFor, linuxSessionsFor, windowsSession } from "../persona/Sessions.ts"
 import { openRegularPage } from "../RegularPage.ts"
 import { browserEventBound, browserExitBound, launch } from "./Launch.ts"
+import { killNetworkService } from "./NetworkService.ts"
 import { listen } from "./Server.ts"
 
 class FixtureFailure extends Schema.TaggedError<FixtureFailure>()("FixtureFailure", { cause: Schema.Unknown }) {}
@@ -308,10 +310,16 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session operating syst
       assert.strictEqual(processes.length, 1)
       const service = processes[0]
       assert.isDefined(service)
-      yield* Effect.try({
-        try: () => service !== undefined && process.kill(service.id, "SIGKILL"),
+      // Its start, read before anything is awaited after the browser named it.
+      const started = service === undefined ? undefined : startOf(service.id)
+      // Only while it is still this browser's (`killNetworkService`), so that an ID given again once the service ended
+      // is not signalled.
+      const browser = processInfo.find((info) => info.type === "browser")?.id
+      const signalled = yield* Effect.try({
+        try: () => service !== undefined && killNetworkService({ id: service.id, browser, started }),
         catch: (cause) => new FixtureFailure({ cause })
       })
+      assert.isTrue(signalled, "the network service is this browser's")
       // A request racing native service reconnection can fail in ordinary Chrome
       // too. Wait for an actual successful response, allowing only that observed
       // transient error, and still check every request the fixture receives.

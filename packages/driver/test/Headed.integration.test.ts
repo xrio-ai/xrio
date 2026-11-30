@@ -10,6 +10,7 @@ import * as BrowserContext from "../src/BrowserContext.ts"
 import * as Page from "../src/Page.ts"
 import * as UserDataDir from "../src/UserDataDir.ts"
 import * as Launcher from "./Launcher.ts"
+import { stillStarted } from "./Processes.ts"
 import { standInBrowser } from "./StandInBrowser.ts"
 import { makeTestServer } from "./TestServer.ts"
 import { isXrioBrowser } from "./XrioBrowser.ts"
@@ -182,11 +183,12 @@ const xvfbEndsOnceKilled = Effect.fn("xvfbEndsOnceKilled")(function*(browser: st
   const xvfb = yield* xvfbGiven(`${directory}/`)
   // Should the check fail, the server would outlive the test, and nothing else would stop it.
   const { started } = UserDataDir.parseStat(yield* fileSystem.readFileString(`/proc/${xvfb}/stat`))
+  // Signalled only while it has that start, read in the same step as the signal (`stillStarted`, which never passes a
+  // start that cannot be read), so that a process given its ID since it ended is not.
   yield* Effect.addFinalizer(() =>
-    Effect.flatMap(
-      UserDataDir.isRunning(xvfb, started),
-      (running) => running ? Effect.ignore(Effect.try(() => process.kill(xvfb, "SIGKILL"))) : Effect.void
-    )
+    Effect.ignore(Effect.try(() => {
+      if (stillStarted(xvfb, started)) process.kill(xvfb, "SIGKILL")
+    }))
   )
   yield* Launcher.killLauncher(launched)
   // Its shutdown syncs its profile to disk, which takes seconds when the disk is busy.
