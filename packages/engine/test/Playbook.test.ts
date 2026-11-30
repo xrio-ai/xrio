@@ -206,7 +206,7 @@ describe("Playbooks", () => {
     Effect.gen(function*() {
       const cases = [
         ["shop.acme.example", "shop.acme.example is not a Site; its Site is acme.example"],
-        ["Amazon.com", "Amazon.com is not a Site; its Site is acme.example"],
+        ["Acme.example", "Acme.example is not a Site; its Site is acme.example"],
         ["acme.example:8080", "acme.example:8080 is not a Site; its Site is acme.example"],
         ["acme.example/deals", "acme.example/deals is not a host name"],
         ["", " is not a host name"],
