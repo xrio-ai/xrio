@@ -11,11 +11,27 @@ here="$(cd "$(dirname "$0")" && pwd)"
 fixture=$(mktemp -d)
 readonly here fixture
 pids=()
+starts=()
+# shellcheck source=../../tests/process-start.sh
+source "$here/../../tests/process-start.sh"
+# Notes each of its arguments, a process, for the cleanup, with its start read
+# now, as it is started or as its ID is read from the file it wrote.
+own() {
+  local pid
+  for pid in "$@"; do
+    pids+=("$pid")
+    starts+=("$(start_of "$pid")")
+  done
+}
+# Each still running is killed, but only while it has the start noted for it
+# (process-start.sh): two are another process's children, whose IDs come from
+# files, and the shell collects a child of its own as soon as it ends.
 cleanup() {
-  if ((${#pids[@]})); then
-    kill -KILL "${pids[@]}" 2>/dev/null || true
-    wait "${pids[@]}" 2>/dev/null || true
-  fi
+  local index
+  for index in "${!pids[@]}"; do
+    signal_if_started KILL "${pids[index]}" "${starts[index]}" 2>/dev/null || true
+  done
+  if ((${#pids[@]})); then wait "${pids[@]}" 2>/dev/null || true; fi
   rm -rf "$fixture"
 }
 trap cleanup EXIT
@@ -42,7 +58,7 @@ running() {
 # In the child, `$$` is still the shell's process ID.
 bash -c '{ while [[ -e /proc/$$ && $(< "/proc/$$/comm") != sleep ]]; do sleep 0.01; done; } &
   echo "$!" > "$1/zombie.pid"; exec sleep 10' reaper "$fixture" &
-pids+=("$!")
+own "$!"
 zombie=
 for _ in {1..50}; do
   [[ -s $fixture/zombie.pid ]] && zombie=$(cat "$fixture/zombie.pid")
@@ -88,7 +104,8 @@ COMMAND
 env --default-signal=INT XRIO_MEMORY_CHECK=cancelled-fixture bash "$here/run-browser-tests.sh" \
   bash "$fixture/command.sh" "$fixture" > "$fixture/log" 2>&1 &
 wrapper=$!
-pids+=("$wrapper")
+own "$wrapper"
+wrapper_started=${starts[-1]}
 for _ in {1..100}; do
   [[ -f $fixture/command.ready && -f $fixture/browser.ready ]] && break
   sleep 0.1
@@ -99,8 +116,8 @@ done
 }
 member=$(cat "$fixture/member.pid")
 browser=$(cat "$fixture/browser.pid")
-pids+=("$member" "$browser")
-kill -INT "$wrapper"
+own "$member" "$browser"
+signal_if_started INT "$wrapper" "$wrapper_started" || fail 'the wrapper ended before it was cancelled'
 status=0
 wait "$wrapper" || status=$?
 cat "$fixture/log"

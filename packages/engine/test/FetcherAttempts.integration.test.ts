@@ -9,6 +9,7 @@ import * as Engine from "../src/Engine.ts"
 import * as Fetcher from "../src/Fetcher.ts"
 import * as Stopwatch from "../src/Stopwatch.ts"
 import { makeBlockSite, page } from "./BlockSite.ts"
+import { killsBrowserAtFrameTree } from "./BrowserFilters.ts"
 import { isXrioBrowserAt } from "./Browsers.ts"
 import {
   browserReadingThrough,
@@ -327,18 +328,9 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           const fileSystem = yield* FileSystem.FileSystem
           const directory = yield* fileSystem.makeTempDirectoryScoped({ prefix: "xrio-diagnostic-unbegun-" })
           // The first read of a page's frame is the diagnosis's document observer setting up, before its page is
-          // asked for: the filter kills the browser there, by the wrapper's process, which the browser's is.
-          const wrapper = yield* browserReadingThrough(directory, [
-            "my $killed = 0;",
-            "while (my $message = <STDIN>) {",
-            String.raw`  if (!$killed && $message =~ /"method":"Page\.getFrameTree"/) {`,
-            "    $killed = 1;",
-            "    kill 'KILL', $ARGV[1];",
-            "    next;",
-            "  }",
-            "  print $message;",
-            "}"
-          ], `${directory}/unused`)
+          // asked for: the filter kills the browser there, by the wrapper's process, which the browser's is, while it
+          // is still the filter's parent (`killsBrowserAtFrameTree`).
+          const wrapper = yield* browserReadingThrough(directory, killsBrowserAtFrameTree, `${directory}/unused`)
           const database = yield* temporaryFile(maxMindDb([["93.184.216.0/24", { country: { iso_code: "DE" } }]]))
           const stateDirectory = yield* fileSystem.makeTempDirectoryScoped()
           const { origin } = yield* LocalSite

@@ -5,19 +5,27 @@
 # shell's input and its status comes back, and stopping the shell removes the
 # container.
 set -euo pipefail
+[[ $(uname -s) == Linux ]] || { echo 'This test requires Linux.' >&2; exit 1; }
 here=$(cd "$(dirname "$0")" && pwd)
+# shellcheck source=../../tests/process-start.sh
+source "$here/../../tests/process-start.sh"
 work=$(mktemp -d)
 # A stand-in client or container left by a failed check would run until killed.
+# Each is killed only while it has the start the stand-in wrote beside its ID
+# as it began (process-start.sh), so that an ID the system has given another
+# process since the stand-in ended is not signalled.
 cleanup() {
   local process
   for process in "$work"/*.pid "$work"/*.container; do
-    if [[ -s $process ]]; then kill -KILL "$(<"$process")" 2>/dev/null || true; fi
+    [[ -s $process && -s $process.start ]] || continue
+    signal_if_started KILL "$(<"$process")" "$(<"$process.start")" 2>/dev/null || true
   done
   rm -rf "$work"
 }
 trap cleanup EXIT
 mkdir "$work/bin"
-# docker's stand-in. `run --name <name>` reads its input, then exits with the
+# docker's stand-in, which writes its own ID, and its container's, each with its
+# start beside it. `run --name <name>` reads its input, then exits with the
 # status the input names, or, given "wait", runs until `rm --force <name>`,
 # ignoring signals, as a client that passes them on to a container's bash
 # does. Given "slow", it first takes a second to create the container. Given
@@ -28,6 +36,8 @@ cat >"$work/bin/docker" <<'SH'
 #!/usr/bin/env bash
 set -euo pipefail
 dir=$STAND_IN_DIR
+# shellcheck source=/dev/null
+source "$PROCESS_START"
 case $1 in
   run)
     [[ $2 == --name ]] || exit 125
@@ -36,6 +46,7 @@ case $1 in
     input=$(cat)
     printf '%s\n' "$input" >"$dir/$name.input"
     echo $$ >"$dir/$name.pid"
+    start_of $$ >"$dir/$name.pid.start"
     if [[ $input == slow || $input == orphan ]]; then sleep 1; fi
     : >"$dir/$name.created"
     case $input in
@@ -49,6 +60,7 @@ case $1 in
           until [[ -e $dir/$name.removed ]]; do sleep 0.1; done
         ) </dev/null >/dev/null 2>&1 &
         echo $! >"$dir/$name.container"
+        start_of $! >"$dir/$name.container.start"
         exit 0
         ;;
       *) exit "$input" ;;
@@ -69,7 +81,7 @@ case $1 in
 esac
 SH
 chmod +x "$work/bin/docker"
-export PATH="$work/bin:$PATH" STAND_IN_DIR=$work
+export PATH="$work/bin:$PATH" STAND_IN_DIR=$work PROCESS_START=$here/../../tests/process-start.sh
 
 fail() {
   echo "test-run-container: $*" >&2
@@ -99,13 +111,15 @@ for stop in HUP:wait INT:wait TERM:wait TERM:slow TERM:orphan; do
   set -m
   container "$name" <<<"$input" &
   shell=$!
+  shell_started=$(start_of "$shell")
   set +m
   for _ in $(seq 100); do
     [[ -e $work/$ready ]] && break
     sleep 0.1
   done
   [[ -e $work/$ready ]] || fail "the container named $name did not start"
-  kill -"$signal" "$shell"
+  # Only while it is still the job started above, which bash collects as soon as it ends (process-start.sh).
+  signal_if_started "$signal" "$shell" "$shell_started" || fail "the shell for $name ended before $signal reached it"
   status=0
   wait "$shell" || status=$?
   [[ $status -eq $((128 + $(kill -l "$signal"))) ]] || fail "the shell stopped by $signal ($input) exited with $status"

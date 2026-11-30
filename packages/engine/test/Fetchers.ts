@@ -17,6 +17,7 @@ import { type PlaybookSettingsInput } from "../src/Playbook.ts"
 import type { SiteLimitsSettings } from "../src/Politeness.ts"
 import type { ProxySource } from "../src/SessionPool.ts"
 import { checkInAFrame, failedPage, page, passingCheckPage } from "./BlockSite.ts"
+import { perlProgram } from "./BrowserFilters.ts"
 import { maxMindDb, temporaryFile } from "./MaxMindDb.ts"
 import { listen, makeTextSite, type Received } from "./Servers.ts"
 import { timeScale } from "./TimeScale.ts"
@@ -748,16 +749,8 @@ export const browserReadingThrough = (
 ) =>
   Effect.gen(function*() {
     const fileSystem = yield* FileSystem.FileSystem
-    // Each message ends with a NUL, and is passed on at once.
     const program = (name: string, lines: ReadonlyArray<string>) =>
-      Effect.as(
-        fileSystem.writeFileString(
-          `${directory}/${name}`,
-          ["$/ = \"\\0\";", "$| = 1;", "sub mark { open(my $file, '>', $_[0]); close($file); }", ...lines]
-            .join("\n") + "\n"
-        ),
-        `${directory}/${name}`
-      )
+      Effect.as(fileSystem.writeFileString(`${directory}/${name}`, perlProgram(lines)), `${directory}/${name}`)
     const commands = yield* program("commands.pl", filter)
     const answers = answersFilter === undefined ? undefined : yield* program("answers.pl", answersFilter)
     const wrapper = `${directory}/browser`

@@ -36,11 +36,24 @@ fixture="$(mktemp -d)"
 readonly here fixture
 fail() { echo "FAIL: $*" >&2; exit 1; }
 pids=()
+starts=()
+# shellcheck source=../../tests/process-start.sh
+source "$here/../../tests/process-start.sh"
+# Notes process $1 for the cleanup, with its start read now, as it is started.
+own() {
+  pids+=("$1")
+  starts+=("$(start_of "$1")")
+}
+# Each still running is killed, on success too, as the `sleep 60` the cleanup
+# under test leaves is, but only while it has the start noted for it
+# (process-start.sh): the cleanup under test ends three of these first, and
+# the shell collects each as soon as it ends.
 cleanup() {
-  if ((${#pids[@]})); then
-    kill -KILL "${pids[@]}" 2>/dev/null || true
-    wait "${pids[@]}" 2>/dev/null || true
-  fi
+  local index
+  for index in "${!pids[@]}"; do
+    signal_if_started KILL "${pids[index]}" "${starts[index]}" 2>/dev/null || true
+  done
+  if ((${#pids[@]})); then wait "${pids[@]}" 2>/dev/null || true; fi
   rm -rf "$fixture"
 }
 trap cleanup EXIT
@@ -53,17 +66,17 @@ mkdir "$fixture/stubborn"
 cp /bin/bash "$fixture/stubborn/chrome"
 "$fixture/chrome" 60 &
 browser=$!
-pids+=("$browser")
+own "$browser"
 "$fixture/chrome_crashpad_handler" 60 &
 crashpad=$!
-pids+=("$crashpad")
+own "$crashpad"
 # shellcheck disable=SC2016 # The fixture shell expands its positional argument.
 "$fixture/stubborn/chrome" -c 'trap "" TERM; echo ready > "$1"; while :; do sleep 0.1; done' fixture "$fixture/ready" &
 stubborn=$!
-pids+=("$stubborn")
+own "$stubborn"
 sleep 60 &
 unrelated=$!
-pids+=("$unrelated")
+own "$unrelated"
 for _ in {1..50}; do
   [[ -f $fixture/ready ]] && break
   sleep 0.1

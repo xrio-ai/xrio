@@ -57,12 +57,20 @@ unshare --user --map-root-user --net -- bash -c '
       if [[ $address == *:* ]]; then ip -6 addr add "$address/128" dev leak0 nodad; else ip addr add "$address/32" dev leak0; fi
     fi
   done < /etc/resolv.conf
+  # The listener is signalled only while it has the start read as it was started (process-start.sh).
+  source "$here/../process-start.sh"
   node "$here/resolver.ts" "$log" "${resolvers[@]}" &
   listener=$!
+  started=$(start_of "$listener")
   for _ in $(seq 50); do grep -q "^listening" "$log" 2>/dev/null && break; sleep 0.1; done
-  grep -q "^listening" "$log" || { echo "The DNS listener did not start" >&2; kill "$listener"; exit 1; }
+  if ! grep -q "^listening" "$log"; then
+    echo "The DNS listener did not start" >&2
+    signal_if_started TERM "$listener" "$started" || true
+    exit 1
+  fi
   status=0
   unshare --user --map-user="$uid" --map-group="$gid" -- env XRIO_LEAK_DNS_LOG="$log" "$@" || status=$?
-  kill "$listener"
+  # A listener that ended during the run recorded none of the queries after: the run fails.
+  signal_if_started TERM "$listener" "$started" || { echo "The DNS listener ended during the run" >&2; exit 1; }
   exit "$status"
 ' leak-namespace "$uid" "$gid" "$here" "$log" "$@"

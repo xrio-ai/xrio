@@ -10,6 +10,8 @@
 set -euo pipefail
 [[ $(uname -s) == Linux ]] || { echo 'This test requires Linux.' >&2; exit 1; }
 here=$(cd "$(dirname "$0")" && pwd)
+# shellcheck source=../../tests/process-start.sh
+source "$here/../../tests/process-start.sh"
 fixture=$(mktemp -d)
 trap 'rm -rf "$fixture"' EXIT
 mkdir -p "$fixture/original/locales" "$fixture/copied/locales" "$fixture/reports"
@@ -165,6 +167,7 @@ done
 setsid "$fixture/copied/chrome" hold > /dev/null \
   3>"$fixture/command-pipe" 4>"$fixture/event-pipe" 2>"$fixture/shutdown-caller" &
 browser=$!
+browser_started=$(start_of "$browser")
 for (( attempt = 0; attempt < 100; ++attempt )); do
   grep -q '^held$' "$fixture/shutdown-caller" && break
   sleep 0.05
@@ -189,7 +192,9 @@ for pid in $copier; do
     fi
   done
 done
-kill -KILL -- "-$browser"
+# Only while its leader still has the start read as it was started, so that the
+# group's number is still its (process-start.sh).
+signal_group_if_started KILL "$browser" "$browser_started" || { echo 'The browser stand-in ended before its group was killed.' >&2; exit 1; }
 set +e
 wait "$browser" 2>/dev/null
 result=$?
