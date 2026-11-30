@@ -11,6 +11,7 @@
   "references": [
     { "path": "tsconfig.src.json" },
     { "path": "../contract/tsconfig.src.json" },
-    { "path": "../driver/tsconfig.src.json" }
+    { "path": "../driver/tsconfig.src.json" },
+    { "path": "../driver/tsconfig.test.json" }
   ]
 }

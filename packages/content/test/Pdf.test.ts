@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { assert, layer } from "@effect/vitest"
+import { assert, beforeEach, describe, it, layer } from "@effect/vitest"
 import type { Format } from "@xrio/contract"
+import { childrenOf, endsWithin, idleProcess, startOf, stillStarted } from "@xrio/driver/test/Processes"
 import {
   Cause,
   Clock,
@@ -33,22 +34,72 @@ const pdfUrl = "https://example.com/reports/rivers.pdf"
 const numbers = { filler: "0 ", open: "[", close: "] TJ" }
 
 /**
+ * The start of each reader a case has taken, by its process ID, on Linux, as
+ * `startOf` read it when the case took it: so that a reader the pool started
+ * in the place of one that ended, given its ID, is not taken for it. Only
+ * the reader a case takes is noted, so that a later look for another leaves
+ * the start of one taken before as it was.
+ */
+const readerStarts = new Map<number, string | undefined>()
+
+// Each case notes the readers it takes afresh, so that a reader of this case is never checked against a start an
+// earlier case noted for its ID.
+beforeEach(() => readerStarts.clear())
+
+/**
+ * Notes `processId`, a reader the case has just taken, with its start
+ * (`readerStarts`). An ID already noted keeps the start it was first noted
+ * with: a reader the pool started in an earlier one's place, given its ID,
+ * then matches neither, so that a case that signals either by that ID fails
+ * instead of signalling the other.
+ */
+const noteReader = (processId: number) => {
+  if (!readerStarts.has(processId)) readerStarts.set(processId, startOf(processId))
+  return processId
+}
+
+/**
  * The process IDs of the worker processes this test's process runs with a
  * heap of `heapMb`: a heap a test gives the readers it makes alone, so that
  * they are told from the shared Content service's, which can start again
  * meanwhile.
  */
-const readerPids = (heapMb: number): ReadonlyArray<number> =>
-  // `[W]`, so that the shell running `pgrep`, whose own command holds the pattern, is not found by it.
-  execFileSync("bash", ["-c", `pgrep -P ${process.pid} -f 'max-old-space-size=${heapMb} .*[W]orker.ts' || true`], {
-    encoding: "utf8"
-  }).trim().split("\n").filter((line) => line !== "").map(Number)
+const readerPids = (heapMb: number): ReadonlyArray<number> => childWorkers(`max-old-space-size=${heapMb} .*`)
 
-/** The one reader with a heap of `heapMb` started since `before`. */
+/**
+ * The process IDs of this test's process's children whose command lines
+ * match `pattern` and then run a worker (`childrenOf`).
+ */
+const childWorkers = (pattern: string): ReadonlyArray<number> => childrenOf(process.pid, `${pattern}Worker.ts`)
+
+/** The one reader with a heap of `heapMb` started since `before`, taken, with its start noted (`noteReader`). */
 const startedSince = (heapMb: number, before: ReadonlyArray<number>) => {
   const [started] = readerPids(heapMb).filter((pid) => !before.includes(pid))
   assert.isDefined(started)
-  return started ?? 0
+  return noteReader(started ?? 0)
+}
+
+/**
+ * Whether `processId` is still the reader the case took with that ID: one of
+ * this process's running workers, and, on Linux, with the start noted as the
+ * case took it (`readerStarts`, `stillStarted`), which a start that could not
+ * be read never matches. Elsewhere, where no start is read, a reader the pool
+ * started in its place with its ID would pass, a process this test's own
+ * process started.
+ */
+const stillReader = (processId: number) =>
+  childWorkers("").includes(processId) && stillStarted(processId, readerStarts.get(processId))
+
+/**
+ * Sends `signal` to `processId`, a reader the case took and expects to be
+ * running, only while it is still that reader (`stillReader`), checked in
+ * the same synchronous step as the signal. Node collects a child only
+ * between such steps, so a reader that passes keeps its ID until the signal;
+ * one that does not fails the case instead.
+ */
+const signalReader = (processId: number, signal: NodeJS.Signals) => {
+  assert.isTrue(stillReader(processId), `the reader ${processId} the case took is no longer running`)
+  process.kill(processId, signal)
 }
 
 /**
@@ -74,7 +125,7 @@ const answersHeld = () =>
         Effect.suspend(() =>
           !armed || processId === undefined
             ? Effect.void
-            : Effect.andThen(Queue.offer(held, processId), Deferred.await(gateOf(processId)))
+            : Effect.andThen(Queue.offer(held, noteReader(processId)), Deferred.await(gateOf(processId)))
         ),
       arm: Effect.sync(() => void (armed = true)),
       next: Queue.take(held).pipe(Effect.timeout("30 seconds")),
@@ -82,20 +133,21 @@ const answersHeld = () =>
     }
   })
 
-/** A failure to signal a process the test started. */
+/** A failure to ask whether a process the test started is there. */
 class SignalFailed extends Schema.TaggedError<SignalFailed>()("SignalFailed", {
   processId: Schema.Number,
   cause: Schema.Defect()
 }) {}
 
 /**
- * Sends `signal` to `processId`: whether the process was there to take it.
- * A process already gone (`ESRCH`) answers false; any other failure, such as
- * no permission to signal the process, is passed on as `SignalFailed`.
+ * Whether a process has the id `processId`, as signal 0 asks, which sends
+ * nothing. A process already gone (`ESRCH`) answers false; any other failure,
+ * such as no permission to signal the process, is passed on as
+ * `SignalFailed`.
  */
-const signaled = (processId: number, signal: NodeJS.Signals | 0) =>
+const isThere = (processId: number) =>
   Effect.try({
-    try: () => process.kill(processId, signal),
+    try: () => process.kill(processId, 0),
     catch: (cause) => new SignalFailed({ processId, cause })
   }).pipe(
     Effect.catchIf(
@@ -106,13 +158,20 @@ const signaled = (processId: number, signal: NodeJS.Signals | 0) =>
 
 /** Waits, within 30 seconds, until `processId` is gone, as the system has reaped it. */
 const reaped = (processId: number) =>
-  signaled(processId, 0).pipe(
+  isThere(processId).pipe(
     Effect.repeat({ until: (there) => !there, schedule: Schedule.spaced("1 millis") }),
     Effect.timeout("30 seconds")
   )
 
-/** `SIGCONT` sent to `processId`, a stopped process, which may have ended already. */
-const goingOn = (processId: number) => Effect.asVoid(signaled(processId, "SIGCONT"))
+/**
+ * `SIGCONT` sent to `processId`, a stopped reader, which may have ended
+ * already: then it is sent nothing, since it is checked as `signalReader`
+ * checks one (`stillReader`).
+ */
+const goingOn = (processId: number) =>
+  Effect.sync(() => {
+    if (stillReader(processId)) process.kill(processId, "SIGCONT")
+  })
 
 /** `live`, with `replaced` in place of what it names. */
 const replacing = (live: Clock.Clock, replaced: Partial<Clock.Clock>): Clock.Clock => ({
@@ -858,11 +917,11 @@ layer(Content.layer, { excludeTestServices: true })("Content.readPdf", (it) => {
         // The second ended, and the process that takes its place held, so that the slow PDF can only go to the
         // first, which is stopped while it holds it: it is not read until the case lets the first go on.
         yield* holds.arm
-        process.kill(second, "SIGKILL")
+        signalReader(second, "SIGKILL")
         const secondAgain = yield* holds.next
         // Held by the stop, not by its size.
         const slow = yield* Effect.forkChild(readers.readPdf(quick))
-        process.kill(first, "SIGSTOP")
+        signalReader(first, "SIGSTOP")
         yield* untilBusy(readers)
         // The second let answer: two quick PDFs are read on it, the first reader free, rather than behind the
         // slow one, which is still in the first's hands after both.
@@ -872,7 +931,7 @@ layer(Content.layer, { excludeTestServices: true })("Content.readPdf", (it) => {
           [html, html]
         )
         assert.isUndefined(slow.pollUnsafe())
-        process.kill(first, "SIGCONT")
+        signalReader(first, "SIGCONT")
         yield* Fiber.join(slow)
       }).pipe(Effect.scoped),
     { timeout: 60_000 }
@@ -890,15 +949,15 @@ layer(Content.layer, { excludeTestServices: true })("Content.readPdf", (it) => {
           yield* readers.readPdf(pdfOf({ pages: layOut(rivers) }))
           const running = readerPids(2001)
           assert.lengthOf(running, 1)
-          const reader = running[0] ?? 0
+          const reader = noteReader(running[0] ?? 0)
           // The reader stopped before it is given the PDF, so that it holds it until the signal, which a stopped
           // process takes once it goes on; SIGKILL ends it stopped or not.
-          process.kill(reader, "SIGSTOP")
+          signalReader(reader, "SIGSTOP")
           const reading = yield* Effect.forkChild(Effect.flip(readers.readPdf(pdfOf({ pages: layOut(rivers) }))))
           // Once the PDF is in the reader's hands: counted on it, with only the pool's own steps, and no wait,
           // between that and its call's sending.
           yield* untilBusy(readers)
-          process.kill(reader, signal)
+          signalReader(reader, signal)
           yield* goingOn(reader)
           const error = yield* Fiber.join(reading)
           assert.deepInclude(error, {
@@ -928,7 +987,7 @@ layer(Content.layer, { excludeTestServices: true })("Content.readPdf", (it) => {
         // takes the first for one that does not answer: the next PDF is read on the second, rather than wait
         // for the first to start.
         yield* holds.arm
-        process.kill(first, "SIGKILL")
+        signalReader(first, "SIGKILL")
         const firstAgain = yield* holds.next
         assert.strictEqual(yield* readers.readPdf(quick), html)
         // The first is let answer, so that the slow PDF goes to it, the first free in order: with both idle,
@@ -944,11 +1003,11 @@ layer(Content.layer, { excludeTestServices: true })("Content.readPdf", (it) => {
         const { order, ended } = endings()
         // Held by the stop, not by its size.
         const slow = yield* Effect.forkChild(readers.readPdf(quick).pipe(ended("slow")))
-        process.kill(firstAgain, "SIGSTOP")
-        process.kill(second, "SIGKILL")
+        signalReader(firstAgain, "SIGSTOP")
+        signalReader(second, "SIGKILL")
         yield* holds.next
         const next = yield* seenWaiting(readers.readPdf(quick).pipe(ended("next")))
-        process.kill(firstAgain, "SIGCONT")
+        signalReader(firstAgain, "SIGCONT")
         yield* Fiber.join(slow)
         assert.strictEqual(yield* Fiber.join(next), html)
         assert.deepStrictEqual(order, ["slow", "next"])
@@ -970,9 +1029,9 @@ layer(Content.layer, { excludeTestServices: true })("Content.readPdf", (it) => {
         // one that answers. That process starts only once the pool has seen the last one end, so once both are
         // held, it takes neither reader for one that answers, however late the system told it of the ends.
         yield* holds.arm
-        process.kill(first, "SIGKILL")
+        signalReader(first, "SIGKILL")
         yield* holds.next
-        process.kill(second, "SIGKILL")
+        signalReader(second, "SIGKILL")
         const secondAgain = yield* holds.next
         // Two PDFs wait together, each yielding before every step it takes, so that both look while the other
         // is between its steps; both are seen waiting before the second reader, not the first the pool would
@@ -1006,9 +1065,9 @@ layer(Content.layer, { excludeTestServices: true })("Content.readPdf", (it) => {
         // The reader ended from outside, its next process held, and that one ended too while it is held, and
         // the end seen, before the hold is let go.
         yield* holds.arm
-        process.kill(startedSince(2017, []), "SIGKILL")
+        signalReader(startedSince(2017, []), "SIGKILL")
         const ended = yield* holds.next
-        process.kill(ended, "SIGKILL")
+        signalReader(ended, "SIGKILL")
         yield* reaped(ended)
         yield* holds.release(ended)
         // The pool does not take the ended process for one that answers, and the process that takes its place is
@@ -1036,11 +1095,11 @@ layer(Content.layer, { excludeTestServices: true })("Content.readPdf", (it) => {
         // for one that answers; the first, given a PDF, stopped while it holds it. The next PDF can be read only
         // on the first, once it goes on.
         yield* holds.arm
-        process.kill(second, "SIGKILL")
+        signalReader(second, "SIGKILL")
         yield* holds.next
         // Held by the stop, not by its size.
         const slow = yield* Effect.forkChild(readers.readPdf(quick))
-        process.kill(first, "SIGSTOP")
+        signalReader(first, "SIGSTOP")
         // The next PDF waits on a test clock, which moves a second meanwhile, and whose wall time steps a minute
         // ahead once it is seen waiting, past the 30 s a reader is given to start. A wait timed by the wall would
         // give up on the first then and take the second, which never answers; timed by the monotonic clock, it
@@ -1053,7 +1112,7 @@ layer(Content.layer, { excludeTestServices: true })("Content.readPdf", (it) => {
         assert.isUndefined(next.pollUnsafe())
         // The first goes on, reads the slow PDF, and is free: the next PDF goes to it as the pool next looks, a
         // step of the test clock on.
-        process.kill(first, "SIGCONT")
+        signalReader(first, "SIGCONT")
         yield* Fiber.join(slow)
         yield* stepping(test, 1_000, () => next.pollUnsafe() !== undefined)
         assert.strictEqual(yield* Fiber.join(next), html)
@@ -1124,7 +1183,7 @@ layer(Content.layer, { excludeTestServices: true })("Content.readPdf", (it) => {
         const { order, ended } = endings()
         // Held by the stop, not by its size.
         const slow = yield* Effect.forkChild(readers.readPdf(quick).pipe(ended("slow")))
-        process.kill(first, "SIGSTOP")
+        signalReader(first, "SIGSTOP")
         yield* untilBusy(readers)
         yield* holds.arm
         const cut = yield* Effect.forkChild(yielding(readers.readPdf(quick)))
@@ -1133,7 +1192,7 @@ layer(Content.layer, { excludeTestServices: true })("Content.readPdf", (it) => {
         // The next PDF, seen waiting before the first goes on, is read only if it waits for the first, rather
         // than for the start left going, and so after the slow one.
         const next = yield* seenWaiting(readers.readPdf(quick).pipe(ended("next")))
-        process.kill(first, "SIGCONT")
+        signalReader(first, "SIGCONT")
         yield* Fiber.join(slow)
         assert.strictEqual(yield* Fiber.join(next), html)
         assert.deepStrictEqual(order, ["slow", "next"])
@@ -1170,7 +1229,7 @@ layer(Content.layer, { excludeTestServices: true })("Content.readPdf", (it) => {
         // The one reader, given a PDF, stopped while it holds it, so that it reads it only once the pool has
         // closed, which ends it; another read waits for it meanwhile.
         const slow = yield* Effect.forkChild(readers.readPdf(quick))
-        process.kill(startedSince(2011, []), "SIGSTOP")
+        signalReader(startedSince(2011, []), "SIGSTOP")
         yield* untilBusy(readers)
         // The waiting read waits for its turn behind the held one, which no clock shows: given a moment to take
         // its place, though a close that comes before it does fails it the same way. Nothing else can end it.
@@ -1307,9 +1366,10 @@ layer(Content.layer, { excludeTestServices: true })("Content.readPdf", (it) => {
         yield* readers.readPdf(quick)
         // The warmed reader held stopped first, and then given a PDF, which it takes and cannot end, so that the
         // PDF stays in hand until the cleanup ends the reader; another waits for its turn behind it.
-        const [reader] = readerPids(2015)
-        assert.isDefined(reader)
-        process.kill(reader ?? 0, "SIGSTOP")
+        const [found] = readerPids(2015)
+        assert.isDefined(found)
+        const reader = noteReader(found ?? 0)
+        signalReader(reader, "SIGSTOP")
         const slow = yield* Effect.forkChild(readers.readPdf(inflatingPdfOf(32, numbers)))
         yield* untilBusy(readers)
         // Started at once, so that it runs, before the case goes on, to its wait for the pool's one PDF turn,
@@ -1364,7 +1424,7 @@ layer(Content.layer, { excludeTestServices: true })("Content.readPdf", (it) => {
         // or never: the clock it would wait out does not move, so a wait that did not end with the read would
         // last to the case's own time out.
         yield* holds.arm
-        process.kill(startedSince(2003, []), "SIGKILL")
+        signalReader(startedSince(2003, []), "SIGKILL")
         yield* holds.next
         const test = yield* TestClock.make()
         // The clock moved past every wait as the case ends, however it ends, from before the read starts, so that
@@ -1684,5 +1744,43 @@ layer(Content.layer)("Content.readPdf, for any layout", (it) => {
       }),
     // Each run starts a worker that loads pdf.js, about a fifth of a second.
     { timeout: 60_000, arbitrary: { runs: 25 } }
+  )
+})
+
+describe("the PDF test's own signals", () => {
+  it.live("send nothing to a child of this test's process that runs no worker, and fail the case instead", () =>
+    Effect.gen(function*() {
+      const child = yield* idleProcess()
+      assert.throws(() => signalReader(child.pid ?? 0, "SIGTERM"), /is no longer running/u)
+      assert.isFalse(yield* endsWithin(child, 1_000), "a process that runs no worker was signalled")
+    }).pipe(Effect.scoped))
+
+  // On Linux, where a reader's start is read.
+  it.live.skipIf(process.platform !== "linux")(
+    "send nothing to a worker of this process whose start is not the one the case took with its id",
+    () =>
+      Effect.gen(function*() {
+        // A child that runs as a reader does, by its command line, in the place of the one the case took.
+        const child = yield* idleProcess(["Worker.ts"])
+        const pid = child.pid ?? 0
+        readerStarts.set(pid, "0")
+        assert.throws(() => signalReader(pid, "SIGTERM"), /is no longer running/u)
+        assert.isFalse(yield* endsWithin(child, 1_000), "a reader the case did not take was signalled")
+      }).pipe(Effect.scoped)
+  )
+
+  // On Linux, where a reader's start is read.
+  it.live.skipIf(process.platform !== "linux")(
+    "keep the start of a reader the case took first, when a later one is taken with its id",
+    () =>
+      Effect.gen(function*() {
+        // As a reader the case took, noted with its start, whose ID the pool's replacement then has.
+        const child = yield* idleProcess(["Worker.ts"])
+        const pid = child.pid ?? 0
+        readerStarts.set(pid, "0")
+        noteReader(pid)
+        assert.throws(() => signalReader(pid, "SIGTERM"), /is no longer running/u)
+        assert.isFalse(yield* endsWithin(child, 1_000), "the replacement was taken for the earlier reader")
+      }).pipe(Effect.scoped)
   )
 })

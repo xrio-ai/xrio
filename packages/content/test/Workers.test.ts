@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
 import { type Format, maxPageDepth, maxPageElements, type ResolvedMode } from "@xrio/contract"
+import { childrenOf, endsWithin, idleProcess, startOf, stillStarted } from "@xrio/driver/test/Processes"
 import { Duration, Effect, Fiber, Layer, Logger, Option, Scheduler, Tracer } from "effect"
-import { execFileSync, spawn } from "node:child_process"
+import { type ChildProcess, spawn } from "node:child_process"
+import { createInterface } from "node:readline"
 import { fileURLToPath } from "node:url"
 import * as Content from "../src/Content.ts"
 import { longestHold } from "./Holds.ts"
@@ -142,11 +144,38 @@ const startWorkersProcess = async () => {
       (code) => reject(new Error(`the process ended with code ${code} before it was ready: ${written}`))
     )
   })
-  const workers = execFileSync("bash", ["-c", `pgrep -P ${parent.pid}`], { encoding: "utf8" }).trim().split("\n").map(
-    Number
-  )
+  const workers = childrenOf(parent.pid ?? 0)
   assert.strictEqual(workers.length, 2)
+  for (const worker of workers) workerStarts.set(worker, startOf(worker))
   return { parent, workers, output: () => written }
+}
+
+/** The start of each worker a case has found, by its process ID, on Linux, as `startOf` read it then. */
+const workerStarts = new Map<number, string | undefined>()
+
+/**
+ * Sends `signal` to `worker`, a worker of `parent`'s the case found and
+ * expects to be running, only while all of these hold, read in the same
+ * synchronous step as the signal: Node has not collected `parent`, this
+ * process's child, so that its ID is still its own; `parent` still has
+ * `worker` as a child; and, on Linux, `worker`'s start is the one noted as
+ * the case found it (`workerStarts`, `stillStarted`), which a start that
+ * could not be read never matches. Once `parent` has collected a worker that
+ * ended, the system can give its ID to another process, which is not
+ * signalled; the case fails instead. `parent` could collect it between that
+ * read and the signal, the window any signal sent by a process's number
+ * leaves. Elsewhere, where no start is read, a worker `parent` started in
+ * its place with its ID would pass, a process this test's own child started.
+ */
+const signalWorker = (parent: ChildProcess, worker: number, signal: NodeJS.Signals) => {
+  assert.isTrue(parent.exitCode === null && parent.signalCode === null, `the parent ${parent.pid} has ended`)
+  assert.include(
+    childrenOf(parent.pid ?? 0),
+    worker,
+    `the worker ${worker} is no longer a child of process ${parent.pid}`
+  )
+  assert.isTrue(stillStarted(worker, workerStarts.get(worker)), `the worker ${worker} is not the one the case found`)
+  process.kill(worker, signal)
 }
 
 const inProcess: Layer.Layer<Content.Content> = Content.layer
@@ -751,20 +780,20 @@ describe("Content.layerWorkers", () => {
     () =>
       Effect.promise(async () => {
         const { parent, workers, output } = await startWorkersProcess()
-        // As a terminal's Ctrl+C, or a service manager stopping every process,
-        // reaches the workers in the parent's process group.
-        for (const pid of workers) {
-          process.kill(pid, "SIGINT")
-          process.kill(pid, "SIGTERM")
-        }
-        await new Promise((resolve) => setTimeout(resolve, 1_500))
         try {
+          // As a terminal's Ctrl+C, or a service manager stopping every process,
+          // reaches the workers in the parent's process group.
+          for (const pid of workers) {
+            signalWorker(parent, pid, "SIGINT")
+            signalWorker(parent, pid, "SIGTERM")
+          }
+          await new Promise((resolve) => setTimeout(resolve, 1_500))
           assert.deepStrictEqual(workers.filter(alive), workers)
           assert.notInclude(output(), "starts again")
           // An exit the pool did not cause is logged where this test reads.
           const [first] = workers
           assert.isDefined(first)
-          process.kill(first, "SIGKILL")
+          signalWorker(parent, first, "SIGKILL")
           const until = Date.now() + 10_000
           while (!output().includes("starts again") && Date.now() < until) {
             await new Promise((resolve) => setTimeout(resolve, 100))
@@ -799,5 +828,82 @@ describe("Content.layerWorkers", () => {
         assert.deepStrictEqual(rendersParsed(spans), [undefined, true])
       }).pipe(Effect.provide(Content.layerWorkers({ size: 1, heapMb: 64, smallPage: 0 }))),
     60_000
+  )
+})
+
+/**
+ * An idle child of the test's that starts an idle child of its own, a
+ * grandchild of the test's, and gives the grandchild's ID once it has written
+ * it, as a parent of workers does. The child ends the grandchild, then
+ * itself, on SIGTERM, which it is sent when the scope closes: the release is
+ * in place from the spawn on, so that a child that never names the grandchild
+ * is ended too. A child that ends, fails to start, or writes anything but an
+ * ID first fails the case, with what happened.
+ */
+const withGrandchild = Effect.gen(function*() {
+  const child = yield* Effect.acquireRelease(
+    Effect.sync(() =>
+      spawn(process.execPath, [
+        "-e",
+        [
+          // Its handler first, so that a SIGTERM that comes as it starts the grandchild still ends both.
+          "let grandchild",
+          "process.on(\"SIGTERM\", () => { grandchild?.kill(\"SIGKILL\"); process.exit(0) })",
+          "grandchild = require(\"node:child_process\").spawn(process.execPath, [\"-e\", \"setInterval(() => {}, 1000)\"], { stdio: \"ignore\" })",
+          "console.log(grandchild.pid)",
+          "setInterval(() => {}, 1000)"
+        ].join("\n")
+      ], { stdio: ["ignore", "pipe", "inherit"] })
+    ),
+    (spawned) => Effect.sync(() => spawned.kill("SIGTERM"))
+  )
+  const line = yield* Effect.callback<string>((resume) => {
+    createInterface({ input: child.stdout }).once("line", (text) => resume(Effect.succeed(text)))
+    child.once(
+      "exit",
+      (code, signal) => resume(Effect.die(`the child ended with ${code ?? signal} before naming its own`))
+    )
+    child.once("error", (cause) => resume(Effect.die(cause)))
+  })
+  if (!/^\d+$/u.test(line)) return yield* Effect.die(`the child wrote ${JSON.stringify(line)}, not its own child's ID`)
+  return { child, grandchild: Number(line) }
+})
+
+describe("the workers test's own signals", () => {
+  it.live("send nothing to a process that is not a child of the parent named, and fail the case instead", () =>
+    Effect.gen(function*() {
+      const parent = yield* idleProcess()
+      const other = yield* idleProcess()
+      assert.throws(() => signalWorker(parent, other.pid ?? 0, "SIGTERM"), /is no longer a child of process/u)
+      assert.isFalse(yield* endsWithin(other, 1_000), "a process that is not the parent's child was signalled")
+    }).pipe(Effect.scoped))
+
+  it.live("send nothing once Node has collected the parent named, whose ID another process may have since", () =>
+    Effect.gen(function*() {
+      const parent = yield* idleProcess()
+      const other = yield* idleProcess()
+      parent.kill("SIGKILL")
+      assert.isTrue(yield* endsWithin(parent, 10_000), "the parent did not end")
+      assert.throws(() => signalWorker(parent, other.pid ?? 0, "SIGTERM"), /has ended/u)
+      assert.isFalse(yield* endsWithin(other, 1_000), "a process was signalled for a parent that has ended")
+    }).pipe(Effect.scoped))
+
+  // On Linux, where a worker's start is read.
+  it.live.skipIf(process.platform !== "linux")(
+    "send nothing to a child of the parent named whose start is not the one the case found with its id",
+    () =>
+      Effect.gen(function*() {
+        // The parent's child, in the place of the worker the case found.
+        const { child, grandchild } = yield* withGrandchild
+        workerStarts.set(grandchild, "0")
+        assert.throws(() => signalWorker(child, grandchild, "SIGTERM"), /is not the one the case found/u)
+        // Still running a second later, as `pgrep` lists it: it lists no process that has ended.
+        yield* Effect.sleep("1 second")
+        assert.include(
+          childrenOf(child.pid ?? 0, "setInterval"),
+          grandchild,
+          "a worker the case did not find was signalled"
+        )
+      }).pipe(Effect.scoped)
   )
 })

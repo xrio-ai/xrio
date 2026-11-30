@@ -58,7 +58,8 @@
       "infra/packages/runtime-check.mjs"
     ],
     "ignoreBinaries": [
-      "mkfifo"
+      "mkfifo",
+      "pgrep"
     ]
   }
 }

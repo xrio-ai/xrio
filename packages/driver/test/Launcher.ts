@@ -5,10 +5,12 @@ import * as NodeRuntime from "@effect/platform-node/NodeRuntime"
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { Console, Duration, Effect, FileSystem, Option, Schedule, Schema, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
+import { spawnSync } from "node:child_process"
 import { basename, dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import * as Browser from "../src/Browser.ts"
 import * as UserDataDir from "../src/UserDataDir.ts"
+import { startOf, stillStarted } from "./Processes.ts"
 import { makeTestServer } from "./TestServer.ts"
 
 /**
@@ -65,9 +67,24 @@ const main = Effect.gen(function*() {
  * Starts a launcher with `environment`, whose `TMPDIR` decides where its
  * browser's user data directory goes, and returns what it printed. Closing
  * the scope stops it, and so closes its browser. Its browser is headless
- * unless `headless` is false. A launcher that `neverCollected` has a parent
- * that never collects it once it ends, so that it stays a zombie: a shell
- * that starts it, then becomes a program that never waits.
+ * unless `headless` is false.
+ *
+ * A launcher that is not `neverCollected` runs in this process's own process
+ * group, not one of its own: Effect's spawner signals a child that leads a
+ * group by the group's number, also once the child has ended, when the
+ * number could name another group; a child in this process's group it
+ * signals through Node's handle on it instead, which signals nothing once
+ * the child has been collected.
+ *
+ * A launcher that `neverCollected` has a parent that never collects it once
+ * it ends, so that it stays a zombie: a shell that starts it, then becomes a
+ * program that never waits, `sleep` for 300 s. That shell leads a group of
+ * its own, which the launcher joins, so that closing the scope ends the
+ * launcher too, however the case ended. The group is signalled while `sleep`
+ * still runs in it, so its number is still that group's, as long as the
+ * scope closes within those 300 s, as every case's timeout makes it: should
+ * `sleep` end first, Effect's spawner signals the group by its number once it
+ * has collected the shell, the limit above.
  */
 export const start = Effect.fn("Launcher.start")(function*(
   executablePath: string,
@@ -85,7 +102,8 @@ export const start = Effect.fn("Launcher.start")(function*(
       : ChildProcess.make(process.execPath, launcherArguments, {
         env: environment,
         stderr: "inherit",
-        forceKillAfter: "10 seconds"
+        forceKillAfter: "10 seconds",
+        detached: false
       })
   )
   // Its log lines, if any, come before.
@@ -96,8 +114,61 @@ export const start = Effect.fn("Launcher.start")(function*(
     Stream.runHead
   )
   if (Option.isNone(line)) return yield* Effect.die("the launcher ended before its browser answered")
-  return yield* decodeLaunched(line.value)
+  const launched = yield* decodeLaunched(line.value)
+  // A launcher that `neverCollected` is a child of the shell started here, which then runs `sleep`; any other, of
+  // this process. Both starts are read now, once the launcher has printed its line, while both should still run. An
+  // ID reused in the moment between that line and this read, as by a browser the launcher collected at once, would
+  // have the start of the process given it read for it, a stated limit.
+  const started: Started = {
+    ...launched,
+    parent: neverCollected ? handle.pid : process.pid,
+    launcherStarted: startOf(launched.launcher),
+    browserStarted: startOf(launched.browser)
+  }
+  return started
 }, Effect.timeout("60 seconds"))
+
+/**
+ * A launcher `start` started: what it printed; the process that is its
+ * parent, the one that collects it once it ends; and, on Linux, when the
+ * launcher and its browser started, as `start` read them.
+ */
+export type Started = typeof Launched.Type & {
+  readonly parent: number
+  readonly launcherStarted: string | undefined
+  readonly browserStarted: string | undefined
+}
+
+/**
+ * What `ps` gives of process `processId` in `field`, at any width, or nothing
+ * when no process has that ID. The `ps` run here can itself be given the ID
+ * once its process has gone, and would then list itself: it is not taken for
+ * that process.
+ */
+const processField = (processId: number, field: "ppid" | "command") => {
+  const ran = spawnSync("ps", ["-ww", "-o", `${field}=`, "-p", String(processId)], { encoding: "utf8" })
+  return ran.status === 0 && ran.pid !== processId ? ran.stdout.trim() : undefined
+}
+
+/**
+ * Sends `signal` to the launcher of `launched` only while it is still that
+ * launcher, read in the same synchronous step as the signal: its parent the
+ * one `start` gave and, on Linux, its start the one `start` read
+ * (`stillStarted`), which a start that could not be read never matches. Its
+ * parent is this process, which collects a child only between such steps, so
+ * that the launcher keeps its ID until the signal; or, for one that
+ * `neverCollected`, the shell, which never collects it. So an ID the system
+ * has given another process since the launcher was collected is not
+ * signalled.
+ */
+const signalLauncher = Effect.fn("Launcher.signalLauncher")(function*(launched: Started, signal: NodeJS.Signals) {
+  yield* Effect.sync(() => {
+    if (
+      Number(processField(launched.launcher, "ppid")) === launched.parent
+      && stillStarted(launched.launcher, launched.launcherStarted)
+    ) process.kill(launched.launcher, signal)
+  })
+})
 
 /** Waits until a process has ended, as a launch judges it, which fails after `within`. */
 export const untilEnded = (processId: number, within: Duration.Input = "10 seconds") =>
@@ -108,10 +179,26 @@ export const untilEnded = (processId: number, within: Duration.Input = "10 secon
 
 /**
  * Kills a launcher's browser with SIGKILL, every process in its group, which
- * the driver starts the browser in, and waits until it has ended.
+ * the driver starts the browser in, and waits until it has ended. The group
+ * is signalled only while the browser, which leads it, is still the launch's,
+ * read right before the signal, so that a group whose number the system has
+ * given another process since the browser ended is not signalled: on Linux,
+ * by the start `start` read for it; elsewhere, where no start is read, by its
+ * launch's user data directory, which no other launch's browser has, as a
+ * word of the command line `ps` gives as one line, where an argument holding
+ * that text would pass too. Either way, the browser could end, and its number
+ * be given again, between that read and the signal, the window any signal
+ * sent by a process's number leaves.
  */
-export const killBrowser = Effect.fn("Launcher.killBrowser")(function*(launched: typeof Launched.Type) {
-  yield* Effect.try(() => process.kill(-launched.browser, "SIGKILL")).pipe(Effect.ignore)
+export const killBrowser = Effect.fn("Launcher.killBrowser")(function*(launched: Started) {
+  yield* Effect.try(() => {
+    const command = process.platform === "linux" ? undefined : processField(launched.browser, "command")
+    const isLaunchBrowser = process.platform === "linux"
+      ? stillStarted(launched.browser, launched.browserStarted)
+      // The switch as a whole word, so that a directory whose name merely starts with this one's does not match.
+      : command !== undefined && ` ${command} `.includes(` --user-data-dir=${launched.userDataDir} `)
+    if (isLaunchBrowser) process.kill(-launched.browser, "SIGKILL")
+  }).pipe(Effect.ignore)
   yield* untilEnded(launched.browser)
 })
 
@@ -164,13 +251,13 @@ export const untilGroupEnded = Effect.fn("Launcher.untilGroupEnded")(function*(g
 })
 
 /** Asks a launcher to stop, with SIGTERM: it closes its browser and removes its directory. */
-export const stop = Effect.fn("Launcher.stop")(function*(launched: typeof Launched.Type) {
-  yield* Effect.try(() => process.kill(launched.launcher, "SIGTERM")).pipe(Effect.ignore)
+export const stop = Effect.fn("Launcher.stop")(function*(launched: Started) {
+  yield* signalLauncher(launched, "SIGTERM")
 })
 
 /** Kills a launcher alone with SIGKILL and waits until it has ended. Its browser outlives it if it can. */
-export const killLauncher = Effect.fn("Launcher.killLauncher")(function*(launched: typeof Launched.Type) {
-  yield* Effect.try(() => process.kill(launched.launcher, "SIGKILL")).pipe(Effect.ignore)
+export const killLauncher = Effect.fn("Launcher.killLauncher")(function*(launched: Started) {
+  yield* signalLauncher(launched, "SIGKILL")
   yield* untilEnded(launched.launcher)
 })
 
@@ -178,6 +265,6 @@ export const killLauncher = Effect.fn("Launcher.killLauncher")(function*(launche
  * Kills a launcher's browser, then the launcher, so that neither cleans up,
  * as an out-of-memory kill or a power loss would.
  */
-export const kill = (launched: typeof Launched.Type) => Effect.andThen(killBrowser(launched), killLauncher(launched))
+export const kill = (launched: Started) => Effect.andThen(killBrowser(launched), killLauncher(launched))
 
 if (import.meta.main) NodeRuntime.runMain(main.pipe(Effect.scoped, Effect.provide(NodeServices.layer)))

@@ -291,11 +291,13 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned", (it)
         )
         const socket = `${killed.launchDirectory}/xrio-launcher`
         yield* fileSystem.remove(socket)
+        // In this process's own process group, as the thread case's below, so that Effect's spawner reaches it through
+        // Node's handle on it, and not its group by the group's number.
         const starting = yield* spawner.spawn(ChildProcess.make("python3", [
           "-c",
           "import socket, sys, time\ns = socket.socket(socket.AF_UNIX)\ns.bind(sys.argv[1])\nprint('bound', flush=True)\ntime.sleep(0.05)\ns.listen()\ntime.sleep(60)",
           socket
-        ]))
+        ], { detached: false }))
         yield* starting.stdout.pipe(Stream.decodeText(), Stream.splitLines, Stream.runHead)
 
         yield* UserDataDir.removeAbandoned(directory)
@@ -559,11 +561,13 @@ layer(NodeServices.layer, { excludeTestServices: true })("isRunning", (it) => {
       Effect.gen(function*() {
         const fileSystem = yield* FileSystem.FileSystem
         const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
-        // The first thread ends, a zombie, while a second sleeps.
+        // The first thread ends, a zombie, while a second sleeps. In this process's own process group, so that
+        // Effect's spawner signals it through Node's handle on it, which signals nothing once it has been collected,
+        // and not its own group by the group's number.
         const handle = yield* spawner.spawn(ChildProcess.make("python3", [
           "-c",
           "import ctypes, threading, time\nthreading.Thread(target=time.sleep, args=(60,)).start()\nctypes.CDLL(None).pthread_exit(None)"
-        ]))
+        ], { detached: false }))
         const firstThread = fileSystem.readFileString(`/proc/${handle.pid}/stat`).pipe(
           Effect.map(UserDataDir.parseStat),
           Effect.option

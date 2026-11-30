@@ -4,7 +4,7 @@ import { assert, describe, it } from "@effect/vitest"
 import { makeEngineKey } from "@xrio/contract"
 import { systemPath } from "@xrio/engine/test/Paths"
 import { listen } from "@xrio/engine/test/Servers"
-import { Duration, Effect, Exit, Fiber, FileSystem, type Path, Redacted, Scope } from "effect"
+import { Duration, Effect, Exit, Fiber, FileSystem, Option, type Path, Redacted, Schedule, Scope } from "effect"
 import { rmSync, writeFileSync } from "node:fs"
 import { createServer } from "node:http"
 import type { Socket } from "node:net"
@@ -14,6 +14,7 @@ import * as EngineRecord from "../src/EngineRecord.ts"
 import { engineRunning, engineUnavailable } from "../src/ExitCode.ts"
 import * as Finder from "../src/Finder.ts"
 import * as KeyFile from "../src/KeyFile.ts"
+import * as ProcessState from "../src/ProcessState.ts"
 import * as EngineRecordProcess from "./EngineRecordProcess.ts"
 import { onFileSystem } from "./FileSystemChange.ts"
 import { xrio } from "./Xrio.ts"
@@ -479,24 +480,38 @@ describe("the finder, on a file system whose entries change or answer slowly", (
     () =>
       Effect.gen(function*() {
         const directory = yield* stateDirectory
-        const started: Array<number> = []
-        yield* Effect.addFinalizer(() =>
-          Effect.sync(() => {
-            for (const pid of started) {
-              try {
-                process.kill(pid, "SIGKILL")
-              } catch {
-                // Ended already.
-              }
-            }
-          })
+        // The Engine it starts is a holder that takes the lock and writes its record, makes no key file, and exits by
+        // itself 10 s after writing its record, past the 5 s wait below. So nothing signals it: once it has ended and
+        // been collected, its ID could name another process. Each is named as the finder spawns it, with its start read
+        // then, so that its end is waited for by its process, on Linux by its start too, and not by the lock, which it
+        // may not have taken yet.
+        const started: Array<{ readonly pid: number; readonly started: string | undefined }> = []
+        // Ended only when the system says no process has its ID or the one there has exited, or, on Linux, when the
+        // start read there now is another: a start that cannot be read says neither.
+        const ended = Effect.forEach(started, (holder) =>
+          Effect.gen(function*() {
+            if (yield* ProcessState.hasEnded(holder.pid)) return true
+            const now = yield* ProcessState.startOf(holder.pid)
+            return holder.started !== undefined && now !== undefined && now !== holder.started
+          })).pipe(Effect.map((each) => each.every(Boolean)))
+        const endsWithin20s = ended.pipe(
+          Effect.repeat({ until: (all) => all, schedule: Schedule.spaced("100 millis") }),
+          Effect.timeoutOption(Duration.seconds(20)),
+          Effect.map(Option.isSome)
         )
-        // The Engine it starts is a holder that takes the lock and writes its record, and makes no key file.
+        // Should the case fail before its own wait, the holder is still waited for, so that it does not outlive the test,
+        // and a wait that cannot see it end says so.
+        yield* Effect.addFinalizer(() =>
+          Effect.flatMap(
+            endsWithin20s,
+            (confirmed) => confirmed ? Effect.void : Effect.die("the holder was not seen to end within 20 s")
+          )
+        )
         const refused = yield* Effect.flip(
           Finder.findOrStart(directory, {
-            xrio: [process.execPath, EngineRecordProcess.path, directory, "http://127.0.0.1:2"],
+            xrio: [process.execPath, EngineRecordProcess.path, directory, "http://127.0.0.1:2", "10000"],
             wait: Duration.seconds(5),
-            onStart: (pid) => started.push(pid)
+            onStart: (pid) => started.push({ pid, started: Effect.runSync(ProcessState.startOf(pid)) })
           })
         )
         assert.lengthOf(started, 1)
@@ -507,8 +522,11 @@ describe("the finder, on a file system whose entries change or answer slowly", (
             join(directory, KeyFile.fileName)
           } cannot be used: there is none`
         )
+        // It ends by itself, with no signal from the test.
+        assert.isTrue(yield* endsWithin20s, "the holder did not end by itself within 20 s")
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-    30_000
+    // The 5 s wait and up to 20 s for the holder's end, with the rest for the holder's start under load.
+    60_000
   )
 
   it.live(

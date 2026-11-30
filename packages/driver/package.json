@@ -6,7 +6,8 @@
   "license": "AGPL-3.0-only",
   "type": "module",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./test/Processes": "./test/Processes.ts"
   },
   "scripts": {
     "generate:protocol": "node scripts/generate-protocol.ts",
