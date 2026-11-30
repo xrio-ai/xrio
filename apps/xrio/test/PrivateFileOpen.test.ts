@@ -2,7 +2,7 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
 import { systemPath } from "@xrio/engine/test/Paths"
-import { Duration, Effect, FileSystem } from "effect"
+import { Duration, Effect, Fiber, FileSystem } from "effect"
 import { randomBytes } from "node:crypto"
 import type { FileHandle } from "node:fs/promises"
 import { join } from "node:path"
@@ -21,60 +21,159 @@ import { xrio } from "./Xrio.ts"
  */
 const openDelay = 500
 
+/**
+ * The longest a case waits for what the mock signals, beyond any delay the
+ * case gives the mock: a step takes it only on a machine stalled for seconds.
+ * One open took 4 s behind a busy pool of Node's threads in a probe, so on a
+ * machine that slow, a case whose steps together outlast its own time limit
+ * fails by that limit, whose message names no step.
+ */
+const hang = Duration.seconds(5)
+
 const opens = vi.hoisted(() => {
-  const counts = { slow: false, slowClose: false, closed: 0, opened: 0, delay: 0 }
-  /** `handle`, counted as given, with its `close` counted once it has closed, after a wait while `slowClose` is set. */
-  const counted = (handle: FileHandle, delay: number) => {
-    counts.opened++
-    const close = handle.close.bind(handle)
-    handle.close = async () => {
-      if (counts.slowClose) await new Promise((resolve) => setTimeout(resolve, delay))
-      await close()
-      counts.closed++
-    }
-    return handle
+  const state = {
+    slow: false,
+    delay: 0,
+    /** While set, each open waits for it before Node's own. */
+    openHold: undefined as Promise<void> | undefined,
+    /** While set, each handle's `close` waits for it before the handle's own. */
+    closeHold: undefined as Promise<void> | undefined,
+    /** The opens begun, the handles they gave, the handles closed, and the opens that failed. */
+    begun: 0,
+    opened: 0,
+    closed: 0,
+    failed: 0
   }
-  return Object.assign(counts, { counted })
+  let waiting: Array<() => void> = []
+  /** Wakes every `until` waiting, to check its condition again, after a count has changed. */
+  const changed = () => {
+    const woken = waiting
+    waiting = []
+    for (const wake of woken) wake()
+  }
+  return Object.assign(state, {
+    changed,
+    /** Resolves once `check` holds, checked again each time a count changes. */
+    until: (check: () => boolean): Promise<void> =>
+      new Promise((resolve) => {
+        const look = () => (check() ? resolve() : waiting.push(look))
+        look()
+      }),
+    /** Whether every open begun has failed or given a handle since closed. */
+    settled: () => state.begun === state.closed + state.failed,
+    /** Holds every open from now until the function it gives is called. */
+    holdOpens: () => {
+      const { promise: held, resolve: release } = Promise.withResolvers<void>()
+      state.openHold = held
+      return () => {
+        state.openHold = undefined
+        release()
+      }
+    },
+    /** Holds every handle's close from now until the function it gives is called. */
+    holdCloses: () => {
+      const { promise: held, resolve: release } = Promise.withResolvers<void>()
+      state.closeHold = held
+      return () => {
+        state.closeHold = undefined
+        release()
+      }
+    },
+    /** Starts the counts again; only once the opens before are settled, so that none of theirs comes in later. */
+    reset: () => {
+      state.begun = 0
+      state.opened = 0
+      state.closed = 0
+      state.failed = 0
+    },
+    /** `handle`, counted as given, with its `close` counted once it has closed. */
+    counted: (handle: FileHandle) => {
+      state.opened++
+      changed()
+      const close = handle.close.bind(handle)
+      handle.close = async () => {
+        if (state.closeHold !== undefined) await state.closeHold
+        await close()
+        state.closed++
+        changed()
+      }
+      return handle
+    }
+  })
 })
 
-// Node's `open`, made to wait `opens.delay`, or `openDelay` when that is 0, first while `opens.slow` is
-// set, and each handle's `close` while `opens.slowClose` is, counting the handles it gives and those
-// closed, so that a test can see a handle that came after its read ended be closed. The finder's, the
-// record's and `xrio serve`'s cases below are here for this same mock, which reaches every read of the
-// Engine's private files.
+// Node's `open`, counting each open as it begins, then held while `opens.openHold` is set, then made to wait
+// `opens.delay`, or `openDelay` when that is 0, while `opens.slow` is set; with each handle's `close` held while
+// `opens.closeHold` is; counting the handles it gives, those closed and the opens that failed, each count waking
+// the cases' waits, so that a case waits for what it checks, such as a handle that came after its read ended to
+// be closed, not for a time it guesses long enough. The finder's, the record's and `xrio serve`'s cases below are
+// here for this same mock, which reaches every read of the Engine's private files.
 vi.mock("node:fs/promises", async (original) => {
   const actual = await original<typeof import("node:fs/promises")>()
   return {
     ...actual,
     open: async (...args: Parameters<typeof actual.open>) => {
+      opens.begun++
+      opens.changed()
+      if (opens.openHold !== undefined) await opens.openHold
       if (opens.slow) await new Promise((resolve) => setTimeout(resolve, opens.delay || openDelay))
-      return opens.counted(await actual.open(...args), openDelay)
+      const handle = await actual.open(...args).catch((cause: unknown) => {
+        opens.failed++
+        opens.changed()
+        throw cause
+      })
+      return opens.counted(handle)
     }
   }
 })
 
+/** Fails the case, saying what did not happen, when `effect` takes longer than `within`, by default `hang`. */
+const orHang = (what: string, within: Duration.Input = hang) => <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+  effect.pipe(
+    Effect.timeoutOrElse({
+      duration: within,
+      orElse: () =>
+        Effect.sync(() => assert.fail(`${what}: not within ${Duration.format(Duration.fromInputUnsafe(within))}`))
+    })
+  )
+
+/** Waits until the mock's counts meet `check`, as `orHang` bounds it. */
+const until = (check: () => boolean, what: string, within?: Duration.Input) =>
+  Effect.promise(() => opens.until(check)).pipe(orHang(what, within))
+
+/**
+ * Waits until every open begun has failed or given a handle since closed,
+ * `delay` and a hang at most, and stops the mock's waits for the next case.
+ */
+const settle = (delay: Duration.Input = Duration.zero) =>
+  until(opens.settled, "every handle given closed", Duration.sum(Duration.fromInputUnsafe(delay), hang)).pipe(
+    Effect.ensuring(Effect.sync(() => {
+      opens.slow = false
+      opens.delay = 0
+    }))
+  )
+
 describe("PrivateFile.read, interrupted", () => {
   it.live(
-    "ends with its caller's timeout while the open is still under way, and closes the handle that comes later",
+    "ends at once when its caller gives up while the open is still under way, and closes the handle that comes later",
     () =>
       Effect.gen(function*() {
         const fileSystem = yield* FileSystem.FileSystem
         const file = join(yield* fileSystem.makeTempDirectoryScoped(), "engine.json")
         yield* fileSystem.writeFileString(file, "{}", { mode: 0o600 })
-        opens.slow = true
-        opens.opened = 0
-        opens.closed = 0
-        const begun = Date.now()
-        const read = yield* PrivateFile.read(file, 1_024).pipe(
-          Effect.timeoutOrElse({ duration: Duration.millis(20), orElse: () => Effect.succeed("timed out" as const) })
-        )
-        const took = Date.now() - begun
-        assert.strictEqual(read, "timed out")
-        assert.isBelow(took, openDelay / 2)
-        yield* Effect.sleep(Duration.millis(openDelay * 2))
-        opens.slow = false
+        opens.reset()
+        // The open is held until the read has ended, so that it is under way however slow the machine is: a caller
+        // that gives up by a time it sets, as a timeout, could give up before the open began, or after it ended.
+        const release = opens.holdOpens()
+        yield* Effect.addFinalizer(() => Effect.sync(release))
+        const reading = yield* Effect.forkChild(PrivateFile.read(file, 1_024))
+        yield* until(() => opens.begun === 1, "the read's open begun")
+        // A caller's timeout ends the read as this does, by interrupting it.
+        yield* Fiber.interrupt(reading).pipe(orHang("the read ended, its open still held"))
+        assert.strictEqual(opens.opened, 0)
+        release()
+        yield* until(() => opens.closed === 1, "the handle that came after the read ended closed")
         assert.strictEqual(opens.opened, 1)
-        assert.strictEqual(opens.closed, 1)
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
     10_000
   )
@@ -85,15 +184,13 @@ describe("PrivateFile.read, interrupted", () => {
       const file = join(yield* fileSystem.makeTempDirectoryScoped(), "engine.json")
       yield* fileSystem.writeFileString(file, "{}", { mode: 0o600 })
       opens.slow = true
-      opens.opened = 0
-      opens.closed = 0
+      opens.reset()
       const found = yield* PrivateFile.read(file, 1_024)
       opens.slow = false
       assert.strictEqual(found?.kind, "File")
       assert.strictEqual(found?.kind === "File" ? found.bytes?.toString() : undefined, "{}")
-      yield* Effect.sleep(Duration.millis(50))
+      yield* until(() => opens.closed === 1, "its handle closed")
       assert.strictEqual(opens.opened, 1)
-      assert.strictEqual(opens.closed, 1)
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)), 10_000)
 
   it.live("ends without waiting for its handle's close, which comes later", () =>
@@ -101,19 +198,19 @@ describe("PrivateFile.read, interrupted", () => {
       const fileSystem = yield* FileSystem.FileSystem
       const file = join(yield* fileSystem.makeTempDirectoryScoped(), "engine.json")
       yield* fileSystem.writeFileString(file, "{}", { mode: 0o600 })
-      opens.slowClose = true
-      opens.opened = 0
-      opens.closed = 0
-      const begun = Date.now()
-      const found = yield* PrivateFile.read(file, 1_024)
-      const took = Date.now() - begun
+      opens.reset()
+      // The close is held until the read has ended, so that a read that waited for it would not end. The read runs
+      // in a fiber of its own, whose end the case waits for: a read that waited for the close would do so where
+      // nothing interrupts it, and the case would wait with it, not fail when its wait runs out.
+      const release = opens.holdCloses()
+      yield* Effect.addFinalizer(() => Effect.sync(release))
+      const reading = yield* Effect.forkChild(PrivateFile.read(file, 1_024))
+      const found = yield* Fiber.join(reading).pipe(orHang("the read ended, its handle's close still held"))
       assert.strictEqual(found?.kind, "File")
-      assert.isBelow(took, openDelay / 2)
       assert.strictEqual(opens.closed, 0)
-      yield* Effect.sleep(Duration.millis(openDelay * 2))
-      opens.slowClose = false
+      release()
+      yield* until(() => opens.closed === 1, "its handle closed")
       assert.strictEqual(opens.opened, 1)
-      assert.strictEqual(opens.closed, 1)
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)), 10_000)
 })
 
@@ -134,8 +231,7 @@ describe("Finder.findOrStart, on a file system slow to open", () => {
         assert.strictEqual(refused._tag, "EngineNotFound")
         // Before the fix, the finder paused `lookEvery`, 100 ms, after the look that took the last of the time.
         assert.isBelow(took, 30 + Duration.toMillis(Finder.lookEvery) - 10)
-        yield* Effect.sleep(Duration.millis(openDelay * 2))
-        opens.slow = false
+        yield* settle(openDelay)
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
     10_000
   )
@@ -156,8 +252,7 @@ describe("EngineRecord.holder, on a file system slow to open", () => {
         assert.isBelow(took, openDelay / 2)
         assert.isUndefined(running?.record)
         assert.include(running?.unreadable?.reason ?? "", "it could not be read within 50ms")
-        yield* Effect.sleep(Duration.millis(openDelay * 2))
-        opens.slow = false
+        yield* settle(openDelay)
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
     10_000
   )
@@ -195,7 +290,7 @@ describe("xrio serve, refused, on a file system slow to open", () => {
         assert.include(ran.stderr, "was not found running at its record's URL yet")
         // Given 3 s of its own, the look would read the record and the key file, 2 s each, and end at 5 s.
         assert.isBelow(took, 4_000)
-        yield* Effect.sleep(Duration.millis(2 * opens.delay))
+        yield* settle(opens.delay)
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
     20_000
   )
@@ -231,6 +326,6 @@ describe("Finder.findOrStart, on a file system slow to open, when the Engine it 
       // Told once the look under way ended, it would have come 5 s after that look began.
       assert.isBelow(took, 4_000)
       // The handle of the open the look left comes 5 s after it began, and is closed then.
-      yield* Effect.sleep(Duration.millis(opens.delay + 500))
+      yield* settle(opens.delay)
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)), 30_000)
 })
