@@ -37,7 +37,10 @@ jobs:
     name: public text
     runs-on: ubuntu-24.04
     environment: public-text
-    timeout-minutes: 10
+    # A run takes seconds, and five minutes is many times the longest seen. The
+    # limit bounds what text crafted to slow the check can cost, and a run it
+    # ends fails.
+    timeout-minutes: 5
     steps:
       - name: Fetch the pull request's commits as data
         env:

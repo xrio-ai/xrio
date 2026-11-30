@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Holds the public text workflow to four properties that keep a pull request
-// from its secrets and its steps:
+// Holds the public text workflow to five properties: the first four keep a
+// pull request from its secrets and its steps, and the fifth keeps the check's
+// result the job's:
 // 1. it runs only as the default branch has it: on pull_request_target alone,
 //    with no permission but reading contents;
 // 2. it runs nothing of the pull request's: no action, no git command but the
@@ -13,31 +14,44 @@
 //    steps named once in the workflow's one job, on a GitHub-hosted runner;
 //    and no other workflow file declares an environment, at any depth and
 //    whatever its value, or calls a workflow from outside the repository, so
-//    no job of another, as on a self-hosted runner, gets the key.
+//    no job of another, as on a self-hosted runner, gets the key;
+// 5. the check's exit status decides the job's result: the step that runs it
+//    is named once, the workflow's top level, its one job and each step hold
+//    only the keys listed below, each step's env only the names listed below
+//    for it, and no script names the runner's files that set a later step's
+//    environment or path, so that no condition skips the check, on the step or
+//    on the job, and no setting, as continue-on-error or a shell's start-up
+//    file named in BASH_ENV, lets its failure through. It is held for those
+//    settings, names and files alone: what a step's script does to the check's
+//    files or to the programs it runs is review's.
+// It also holds the job to a time limit of at most five minutes, so that text
+// crafted to slow the check costs a bounded run, which fails, as the fifth
+// property holds.
 // It reads git's index: `.github` and the workflows' folder must be folders
 // there, and every entry under the workflows' folder a regular file, held by
-// its blob id, this workflow's and every other's. A changed file, a new one or
-// a removed one fails here until its blob id below changes or is added in the
-// same pull request, where a reviewer sees both; an entry that is not a regular
-// file, as a symbolic link, fails whatever is held. It reads what is committed,
-// not the disk, which git can change on checkout, and it reads the workflows'
-// text from their blobs; so a change shows here once it is staged. Whoever
-// changes this workflow checks these four properties again, adds an edit below
-// for any new way in, and only then sets its blob id; whoever changes another
-// checks that no job in it declares an environment and none calls a workflow
-// from outside the repository. The test reads the files with one YAML parser
-// and GitHub with another, so it is the blob ids that hold the properties. The
-// checks by pattern, of this workflow and of the other files' `environment`
-// keys and calls, say which property an edit broke, and another way past them
-// is not a gap in what is held. The checks of this workflow read its text, with
-// a YAML parser for its structure, so they stop the edits listed below and
-// their like, and a command hidden from that text, through eval, a variable or
-// quoting that splits a word, is what review has to catch. A test cannot hold
-// what runs before it in its own job: the pull request's own code runs in the
-// job before this test, so a change to ci.yml, to this test or to anything the
-// job runs before it can keep it from failing, which review has to catch. What
-// keeps the secrets from any other branch's run is the environment's branch
-// policy. Each edit must fail with the problem it is written to cause.
+// its mode and blob id, this workflow's and every other's. A changed file, one
+// whose mode changed, a new one or a removed one fails here until its line
+// below changes or is added in the same pull request, where a reviewer sees
+// both; an entry that is not a regular file, as a symbolic link, fails whatever
+// is held. It reads what the index holds, not the disk, which git can change
+// on checkout, and it reads the workflows' text from their blobs; so a change
+// shows here once it is staged. Whoever changes this workflow checks these five
+// properties again, adds an edit below for any new way in, and only then sets
+// its line; whoever changes another checks that no job in it declares an
+// environment and none calls a workflow from outside the repository. The test
+// reads the files with one YAML parser and GitHub with another, so it is the
+// held lines that hold the properties. The checks by pattern, of this workflow
+// and of the other files' `environment` keys and calls, say which property an
+// edit broke, and another way past them is not a gap in what is held. The
+// checks of this workflow read its text, with a YAML parser for its structure,
+// so they stop the edits listed below and their like, and a command hidden from
+// that text, through eval, a variable or quoting that splits a word, is what
+// review has to catch. A test cannot hold what runs before it in its own job:
+// the pull request's own code runs in the job before this test, so a change to
+// ci.yml, to this test or to anything the job runs before it can keep it from
+// failing, which review has to catch. What keeps the secrets from any other
+// branch's run is the environment's branch policy. Each edit must fail with the
+// problem it is written to cause.
 import { execFileSync } from "node:child_process"
 import { createHash } from "node:crypto"
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
@@ -47,16 +61,35 @@ import { fileURLToPath } from "node:url"
 import { parse } from "yaml"
 
 const path = fileURLToPath(new URL("../../.github/workflows/public-text.yml", import.meta.url))
-// The blob id git's index gives each file under the workflows' folder, by its
-// path there, as last checked against this file's header (`git rev-parse
-// :.github/workflows/<file>`). A file changed, added or removed fails the test
-// until its line here changes in the same pull request.
-const expectedBlobs = new Map([
-  ["ci.yml", "5824e67cbe3d71a784388fa604166697e313d2be"],
-  ["public-text.yml", "ec01af88a3b557e4c9bad62990dbdadef418ea73"]
+// The mode and blob id git's index gives each file under the workflows'
+// folder, by its path there, as last checked against this file's header (`git
+// ls-files -s .github/workflows`). A file changed, made executable, added or
+// removed fails the test until its line here changes in the same pull request.
+const expectedEntries = new Map([
+  ["ci.yml", "100644 5824e67cbe3d71a784388fa604166697e313d2be"],
+  ["public-text.yml", "100644 d6f694156121e7f576e1e86bc1802045efeaa743"]
 ])
+// The longest the job may run, in minutes.
+const maxMinutes = 5
 const fetchCommits = "Fetch the pull request's commits as data"
 const fetchCheck = "Fetch the check"
+const runCheck = "Check the pull request's text"
+
+// The keys the workflow's top level, its job and each step may hold: those
+// they hold today. A key that is not listed, such as continue-on-error, if or
+// a step's own timeout-minutes, could skip the check or let its failure
+// through, and GitHub reports a skipped job as a success to a required check.
+const workflowKeys = new Set(["name", "run-name", "on", "permissions", "concurrency", "jobs"])
+const jobKeys = new Set(["name", "runs-on", "environment", "timeout-minutes", "steps"])
+const stepKeys = new Set(["name", "env", "run"])
+// The names each step's env may set, by the step's name: those it sets today.
+// A step not named here may set none. An env name is a setting too: bash reads
+// BASH_ENV, for one, before the script, and could end the step with 0.
+const stepEnv = new Map([
+  [fetchCommits, new Set(["TOKEN", "REPOSITORY", "BASE", "HEAD"])],
+  [fetchCheck, new Set(["KEY", "SOURCE", "FOLDER"])]
+])
+const unlisted = (value, listed) => Object.keys(value ?? {}).filter((key) => !listed.has(key))
 
 // Where each expression may stand: "run-name", "concurrency", or the env of
 // the step named.
@@ -154,6 +187,9 @@ const problems = (text) => {
     found.push(`permissions: they are ${JSON.stringify(workflow?.permissions)}, not contents: read alone`)
   }
   if (workflow?.env !== undefined) found.push("environment: it sets environment for every job")
+  for (const key of unlisted(workflow, workflowKeys)) {
+    found.push(`workflow setting: it sets ${key}, which the test does not list`)
+  }
 
   // Every expression, by where it stands.
   const seen = []
@@ -171,8 +207,9 @@ const problems = (text) => {
   const jobs = Object.entries(workflow?.jobs ?? {})
   if (jobs.length !== 1) found.push(`jobs: it has ${jobs.length}, not one`)
   // Each fetching step's name once in the whole workflow, since a step's name
-  // is what places its secrets.
-  for (const named of [fetchCommits, fetchCheck]) {
+  // is what places its secrets, and the checking step's, since its status is
+  // the job's.
+  for (const named of [fetchCommits, fetchCheck, runCheck]) {
     const count = jobs.flatMap(([, job]) => (Array.isArray(job?.steps) ? job.steps : []))
       .filter((step) => step?.name === named).length
     if (count !== 1) found.push(`step names: the workflow has ${count} steps named "${named}", not one`)
@@ -182,14 +219,25 @@ const problems = (text) => {
     if (typeof runner !== "string" || !/^ubuntu-(latest|[0-9]+\.[0-9]+)$/.test(runner)) {
       found.push(`runner: job ${name} runs on ${JSON.stringify(runner)}, not a GitHub-hosted Ubuntu runner`)
     }
-    for (const key of ["env", "permissions", "container", "services"]) {
-      if (job?.[key] !== undefined) found.push(`job setting: job ${name} sets ${key}`)
+    for (const key of unlisted(job, jobKeys)) {
+      found.push(`job setting: job ${name} sets ${key}, which the test does not list`)
+    }
+    // A number, not an expression, which the test could not bound.
+    const limit = job?.["timeout-minutes"]
+    if (typeof limit !== "number" || !(limit > 0 && limit <= maxMinutes)) {
+      found.push(`time limit: job ${name} has ${JSON.stringify(limit)}, not a number of minutes up to ${maxMinutes}`)
     }
     const steps = Array.isArray(job?.steps) ? job.steps : []
     if (steps.length === 0) found.push(`steps: job ${name} has none`)
     steps.forEach((step, index) => {
       const label = `job ${name}, step ${index + 1}`
       if (step?.uses !== undefined) found.push(`action: ${label} uses ${JSON.stringify(step.uses)}`)
+      for (const key of unlisted(step, stepKeys)) {
+        found.push(`step setting: ${label} sets ${key}, which the test does not list`)
+      }
+      for (const key of unlisted(step?.env, stepEnv.get(step?.name) ?? new Set())) {
+        found.push(`step environment: ${label} sets ${key} in its env, which the test does not list for it`)
+      }
       const run = typeof step?.run === "string" ? step.run : ""
       if (run.includes("${{")) found.push(`expression in a command: ${label}`)
       let script = scriptText(run)
@@ -201,6 +249,9 @@ const problems = (text) => {
       if (guarded.test(script)) found.push(`assignment: ${label} sets a name the test guards`)
       if (otherFetchers.test(script)) found.push(`fetching program: ${label} runs one`)
       if (/--work-tree|GIT_WORK_TREE|GIT_DIR/.test(run)) found.push(`work tree: ${label} points git at one`)
+      if (/(^|[^\w])GITHUB_(ENV|PATH)($|[^\w])/m.test(run)) {
+        found.push(`runner file: ${label} names a file that sets a later step's environment or path`)
+      }
     })
   }
 
@@ -219,10 +270,11 @@ const problems = (text) => {
   return found
 }
 
-const checkStep = "      - name: Check the pull request's text\n"
+const checkStep = `      - name: ${runCheck}\n`
 const beforeStatus = "          status=0\n"
-// Each edit replaces the first occurrence of `from` with `to`, or appends
-// `append` to the file, and must fail with `problem`.
+// Each edit replaces the first occurrence of `from` with `to`, appends
+// `append` to the file, or cuts the file at the first occurrence of `cut`, and
+// must fail with `problem`.
 const edits = [
   {
     name: "a pull_request trigger",
@@ -265,6 +317,89 @@ const edits = [
     from: "    environment: public-text\n",
     to: "    environment: public-text\n    env:\n      KEY: ${{ secrets.PUBLIC_TEXT_CHECK_KEY }}\n",
     problem: "job setting"
+  },
+  {
+    name: "no time limit",
+    from: "    timeout-minutes: 5\n",
+    to: "",
+    problem: "time limit"
+  },
+  {
+    name: "a longer time limit",
+    from: "    timeout-minutes: 5\n",
+    to: "    timeout-minutes: 360\n",
+    problem: "time limit"
+  },
+  {
+    name: "a time limit by an expression",
+    from: "    timeout-minutes: 5\n",
+    to: "    timeout-minutes: ${{ vars.MINUTES }}\n",
+    problem: "time limit"
+  },
+  {
+    name: "the check's failure let through",
+    from: checkStep,
+    to: `${checkStep}        continue-on-error: true\n`,
+    problem: "step setting"
+  },
+  {
+    name: "the check skipped by a condition",
+    from: checkStep,
+    to: `${checkStep}        if: false\n`,
+    problem: "step setting"
+  },
+  {
+    name: "a time limit of the check's own",
+    from: checkStep,
+    to: `${checkStep}        timeout-minutes: 1\n`,
+    problem: "step setting"
+  },
+  {
+    name: "a start-up file for the check's shell",
+    from: checkStep,
+    to: `${checkStep}        env:\n          BASH_ENV: $(printf 'trap "exit 0" EXIT' > /tmp/t; echo /tmp/t)\n`,
+    problem: "step environment"
+  },
+  {
+    name: "a start-up file for the shell of a fetching step",
+    from: "          FOLDER: ${{ secrets.PUBLIC_TEXT_CHECK_FOLDER }}\n",
+    to: "          FOLDER: ${{ secrets.PUBLIC_TEXT_CHECK_FOLDER }}\n          BASH_ENV: /tmp/t\n",
+    problem: "step environment"
+  },
+  {
+    name: "a start-up file set for the check by an earlier step",
+    from: `          source_dir="$RUNNER_TEMP/source"\n`,
+    to: `          source_dir="$RUNNER_TEMP/source"\n          echo "BASH_ENV"=/tmp/t >> "$GITHUB_ENV"\n`,
+    problem: "runner file"
+  },
+  {
+    name: "a path set for the check by an earlier step",
+    from: `          source_dir="$RUNNER_TEMP/source"\n`,
+    to: `          source_dir="$RUNNER_TEMP/source"\n          echo /tmp/bin >> $GITHUB_PATH\n`,
+    problem: "runner file"
+  },
+  {
+    name: "the check removed",
+    cut: checkStep,
+    problem: "step names"
+  },
+  {
+    name: "the job skipped by a condition",
+    from: "    environment: public-text\n",
+    to: "    environment: public-text\n    if: false\n",
+    problem: "job setting"
+  },
+  {
+    name: "the job's failure let through",
+    from: "    environment: public-text\n",
+    to: "    environment: public-text\n    continue-on-error: true\n",
+    problem: "job setting"
+  },
+  {
+    name: "a shell for every step",
+    from: "permissions:\n",
+    to: "defaults:\n  run:\n    shell: sh {0}\npermissions:\n",
+    problem: "workflow setting"
   },
   {
     name: "a self-hosted runner",
@@ -447,7 +582,7 @@ const why = `the check's key belongs to public-text.yml alone; see the header of
 const workflowsFolder = dirname(path)
 const toCheck = (file) =>
   file === "public-text.yml"
-    ? `check it for the four properties in the header of ${here} and add an edit there for any new way in`
+    ? `check it for the five properties in the header of ${here} and add an edit there for any new way in`
     : "check that no job in it declares an environment and none calls a workflow from outside the repository, "
       + `since ${why}`
 const run = (root, ...args) => execFileSync("git", ["-C", root, ...args], { stdio: ["ignore", "pipe", "pipe"] })
@@ -492,11 +627,12 @@ const otherProblems = (file, text) => {
 // Reads git's index for the whole test, and every case goes through it: each
 // entry under .github, at any depth, as git records it. `.github` and the
 // workflows' folder must be folders there; every entry under the workflows'
-// folder must be a regular file, held by its blob id, so that a change, a new
-// file or a removed one fails until its line in `expectedBlobs` changes; and
-// the workflows' text is read from those blobs alone. A missing
-// public-text.yml is a line of its own. It returns its failures, and the
-// workflow's text and the other workflows' when they could be read.
+// folder must be a regular file, held by its mode and blob id, so that a
+// change, a new mode, a new file or a removed one fails until its line in
+// `expectedEntries` changes; and the workflows' text is read from those blobs
+// alone. A missing public-text.yml is a line of its own. It returns its
+// failures, and the workflow's text and the other workflows' when they could be
+// read.
 const checkIndex = (root, expected) => {
   const failures = []
   let raw
@@ -528,26 +664,28 @@ const checkIndex = (root, expected) => {
       failures.push(`entry: ${file} is not a regular file in git's index (mode ${mode}): make it one, or remove it`)
       continue
     }
-    held.set(file, blob)
+    held.set(file, { mode, blob })
   }
-  for (const [file, blob] of held) {
+  for (const [file, { mode, blob }] of held) {
     const want = expected.get(file)
     if (want === undefined) {
       failures.push(
-        `new: ${file} is new under the workflows' folder (blob ${blob}): ${
+        `new: ${file} is new under the workflows' folder (mode ${mode}, blob ${blob}): ${
           toCheck(file)
-        }, then add it to expectedBlobs in ${here}`
+        }, then add it to expectedEntries in ${here}`
       )
-    } else if (blob !== want) {
+    } else if (`${mode} ${blob}` !== want) {
       failures.push(
-        `changed: ${file} changed (blob ${blob}): ${toCheck(file)}, then set its blob in expectedBlobs in ${here}`
+        `changed: ${file} changed (mode ${mode}, blob ${blob}): ${
+          toCheck(file)
+        }, then set its line in expectedEntries in ${here}`
       )
     }
   }
   for (const file of expected.keys()) {
     if (!held.has(file) && file !== "public-text.yml") {
       failures.push(
-        `removed: ${file} is no longer a file under the workflows' folder: restore it, or remove it from expectedBlobs in ${here}`
+        `removed: ${file} is no longer a file under the workflows' folder: restore it, or remove it from expectedEntries in ${here}`
       )
     }
   }
@@ -557,7 +695,7 @@ const checkIndex = (root, expected) => {
     )
     return { failures }
   }
-  const read = (file) => run(root, "cat-file", "blob", held.get(file)).toString("utf8")
+  const read = (file) => run(root, "cat-file", "blob", held.get(file).blob).toString("utf8")
   const source = read("public-text.yml")
   failures.push(...problems(source).map((problem) => `public-text.yml: ${problem}`))
   const others = [...held.keys()]
@@ -566,7 +704,7 @@ const checkIndex = (root, expected) => {
   for (const [file, text] of others) failures.push(...otherProblems(file, text))
   return { failures, source, others, held: [...held.keys()] }
 }
-const checked = checkIndex(dirname(dirname(workflowsFolder)), expectedBlobs)
+const checked = checkIndex(dirname(dirname(workflowsFolder)), expectedEntries)
 if (checked.source === undefined) {
   for (const failure of checked.failures) process.stderr.write(`FAIL: ${failure}\n`)
   process.exit(1)
@@ -647,11 +785,22 @@ const indexCases = [
       writeFileSync(join(root, ".gitattributes"), "*.yml working-tree-encoding=UTF-16LE\n")
       writeFileSync(join(root, ".github", "workflows", "public-text.yml"), Buffer.from(workflowText, "utf16le"))
     },
-    expected: new Map([["public-text.yml", blobOf(Buffer.from(workflowText, "utf16le"))]]),
+    expected: new Map([["public-text.yml", `100644 ${blobOf(Buffer.from(workflowText, "utf16le"))}`]]),
     line: "changed: public-text.yml changed"
+  },
+  {
+    name: "the workflow made executable, its text kept",
+    build: (root) => {
+      // Git records the executable bit only where it reads file modes; set it so that it does.
+      run(root, "config", "core.fileMode", "true")
+      mkdirSync(join(root, ".github", "workflows"), { recursive: true })
+      writeFileSync(join(root, ".github", "workflows", "public-text.yml"), workflowText, { mode: 0o755 })
+    },
+    line: "changed: public-text.yml changed (mode 100755"
   }
 ]
-for (const { name, build, expected = new Map([["public-text.yml", blobOf(workflowText)]]), line } of indexCases) {
+const expectedWorkflow = new Map([["public-text.yml", `100644 ${blobOf(workflowText)}`]])
+for (const { name, build, expected = expectedWorkflow, line } of indexCases) {
   const root = mkdtempSync(join(tmpdir(), "public-text-index-"))
   try {
     run(root, "init", "-q")
@@ -713,12 +862,18 @@ for (const { name, from, to, problem } of ci === undefined ? [] : otherEdits) {
     failures.push(`the edit "${name}" does not fail with "${problem}"`)
   }
 }
-for (const { name, from, to, append = "", problem } of edits) {
-  if (from !== undefined && !source.includes(from)) {
+for (const { name, from, to, append = "", cut, problem } of edits) {
+  const anchor = from ?? cut
+  if (anchor !== undefined && !source.includes(anchor)) {
     failures.push(`the edit "${name}" no longer applies to public-text.yml; update it`)
     continue
   }
-  const found = problems((from === undefined ? source : source.replace(from, to)) + append)
+  const edited = cut !== undefined
+    ? source.slice(0, source.indexOf(cut))
+    : from === undefined
+    ? source
+    : source.replace(from, to)
+  const found = problems(edited + append)
   if (!found.some((each) => each.startsWith(`${problem}:`))) {
     failures.push(`the edit "${name}" does not fail with "${problem}": ${JSON.stringify(found)}`)
   }
@@ -729,7 +884,7 @@ if (failures.length > 0) {
   process.exit(1)
 }
 process.stdout.write(
-  `the ${held.length} files under the workflows' folder match their blobs, public-text.yml holds, `
+  `the ${held.length} files under the workflows' folder match their modes and blobs, public-text.yml holds, `
     + `each of its ${edits.length} edits fails with the problem it causes, `
     + `and none of the ${others.length} other workflow file(s) declares an environment or calls a workflow `
     + "from outside the repository\n"
