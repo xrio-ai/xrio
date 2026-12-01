@@ -9,6 +9,7 @@ import {
   Fiber,
   FiberSet,
   Option,
+  Predicate,
   Schema,
   type Scope,
   Semaphore,
@@ -100,6 +101,13 @@ export class TargetNotSetUp extends Schema.TaggedError<TargetNotSetUp>()("Target
  * does not wait for it to end.
  */
 export interface Follower {
+  /**
+   * Whether the line logged for a target of the BrowserContext that was not
+   * set up leaves out what the browser said, keeping which step failed and
+   * the tag of each error: for a caller whose texts hold nothing its own
+   * code did not write. One follower of the BrowserContext asking is enough.
+   */
+  readonly withoutBrowserText?: boolean
   /**
    * Prepares a target the browser holds, before any of its scripts run: the
    * target runs once every follower's `setUp` has ended. Those of different
@@ -275,6 +283,14 @@ const what: Readonly<Record<TargetType, string>> = {
 
 // How a target is told apart in a log.
 const described = (target: Target) => ({ targetId: target.targetId, type: target.type })
+
+/** What `cause` holds, without what any error says: each error's tag, or the kind of each other reason. */
+const tagsOf = (cause: Cause.Cause<unknown>) =>
+  cause.reasons.map((reason) =>
+    Cause.isFailReason(reason) && Predicate.hasProperty(reason.error, "_tag") && typeof reason.error._tag === "string"
+      ? reason.error._tag
+      : reason._tag
+  )
 
 // A follower's notice, logged should it die, so that it cuts no other follower short.
 const guarded = (effect: Effect.Effect<void> | undefined, target: Target) =>
@@ -459,7 +475,10 @@ export const make = Effect.fn("Targets.make")(function*(connection: Connection) 
         reason === "timedOut" ? `took longer than ${Duration.format(setUpBound)}` : "failed"
       }, so the page is closed rather than run`
     })
-    yield* Effect.logWarning(error.message, cause).pipe(Effect.annotateLogs(described(target)))
+    const withoutBrowserText = [...attached.context.followers].some((follower) => follower.withoutBrowserText === true)
+    yield* (withoutBrowserText
+      ? Effect.logWarning(error.message).pipe(Effect.annotateLogs({ failedWith: tagsOf(cause) }))
+      : Effect.logWarning(error.message, cause)).pipe(Effect.annotateLogs(described(target)))
     yield* Deferred.fail(attached.context.failed, error)
     yield* closePage(page).pipe(Effect.timeoutOption(setUpBound))
   })

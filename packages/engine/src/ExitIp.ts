@@ -6,6 +6,7 @@ import { type Duration, Effect, Schema } from "effect"
 import { canonicalAddress } from "./Address.ts"
 import { countryOf } from "./Country.ts"
 import * as Guard from "./Guard.ts"
+import * as UrlNaming from "./UrlNaming.ts"
 
 /** The Exit IP a Session's traffic appears to come from, as an IP echo endpoint saw it. */
 export interface ExitIp {
@@ -93,13 +94,22 @@ export const check = Effect.fn("ExitIp.check")(
     // allow-list holds no entry that could be invalid.
     const publicOnly = yield* Guard.make({ allow: [] }).pipe(Effect.orDie)
     yield* publicOnly.checkAddress(exitIp.address).pipe(
-      Effect.mapError(() => unknown(`the endpoint saw ${exitIp.address}, which is not a public address`))
+      // The address is the endpoint's text, which a Fetch whose texts hold none but the Engine's leaves out.
+      Effect.mapError(() =>
+        unknown(UrlNaming.siteText(
+          `the endpoint saw ${exitIp.address}, which is not a public address`,
+          "the endpoint saw an address that is not public"
+        ))
+      )
     )
     return exitIp
   },
   (effect) =>
     effect.pipe(
-      Effect.catchTag("UnreadableContent", (error) => Effect.fail(unknown(error.reason))),
+      Effect.catchTag(
+        "UnreadableContent",
+        (error) => Effect.fail(unknown(UrlNaming.siteText(error.reason, "the endpoint's answer could not be read")))
+      ),
       Effect.catchTag(
         "FormatsTooLong",
         () => Effect.fail(unknown("the endpoint's page is longer than one result holds"))

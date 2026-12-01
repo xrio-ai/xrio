@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { Deferred, Effect, FileSystem, Schema } from "effect"
+import { type Context, Deferred, Effect, FileSystem, Schema } from "effect"
 import { endianness } from "node:os"
 import { addressBytes, addressOfBytes, type Endpoint } from "./Address.ts"
 
@@ -136,9 +136,11 @@ export class ConnectionClosed extends Schema.TaggedError<ConnectionClosed>()("Co
  * waiting when it starts. A caller that asks while a read is under way waits
  * for the next, since a read that started before it asked may not list a
  * socket connected since. So the reads follow the time one read takes, not
- * how many callers ask.
+ * how many callers ask. The fiber that reads runs in `own`, the context the
+ * reads were made in, not that of the caller that started it: it serves
+ * every caller after that one, whose tracing and log annotations are its own.
  */
-const sharedRead = <E>(table: Effect.Effect<string, E>): Effect.Effect<string, E> => {
+const sharedRead = <E>(table: Effect.Effect<string, E>, own: Context.Context<never>): Effect.Effect<string, E> => {
   // A span of its own for each read, so that a trace counts the reads and
   // shows none under a lookup that did not ask for it, since one fiber reads
   // for every batch in turn; a lookup that waits marks its own span.
@@ -166,7 +168,10 @@ const sharedRead = <E>(table: Effect.Effect<string, E>): Effect.Effect<string, E
     }
     reading = true
     // Detached, so that a caller that gives up does not end the read the others wait for.
-    return Effect.andThen(Effect.forkDetach(readFor(batch)), Deferred.await(batch))
+    return Effect.andThen(
+      Effect.forkDetach(Effect.updateContext<void, never, never, never>(readFor(batch), () => own)),
+      Deferred.await(batch)
+    )
   })
 }
 
@@ -196,13 +201,15 @@ export interface Owners {
  */
 export const makeOwners = Effect.fn("SocketTable.makeOwners")(function*(directory: string = "/proc/net") {
   const fileSystem = yield* FileSystem.FileSystem
+  const own = yield* Effect.context()
   const tables = ["tcp", "tcp6"].map((name) =>
     sharedRead(
       fileSystem.readFileString(`${directory}/${name}`).pipe(
         Effect.mapError((error) =>
           new OwnerUnknown({ reason: `${directory}/${name} could not be read: ${error.message}` })
         )
-      )
+      ),
+      own
     )
   )
   const ownerOf = Effect.fn("SocketTable.ownerOf")(function*(client: Endpoint, server: Endpoint) {

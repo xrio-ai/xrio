@@ -22,6 +22,7 @@ import * as SocketTable from "./SocketTable.ts"
 import * as Socks5 from "./Socks5.ts"
 import * as Telemetry from "./Telemetry.ts"
 import * as UdpAssociation from "./UdpAssociation.ts"
+import * as UrlNaming from "./UrlNaming.ts"
 
 /** How one Session's traffic leaves the machine. */
 export type Route =
@@ -659,7 +660,17 @@ export const make = Effect.fn("Relay.make")(function*(options: RelayOptions = {}
 
   const open = Effect.fn("Relay.open")(function*(route: Route) {
     const upstream = route._tag === "ProxySource" ? yield* parseProxySource(route.url) : undefined
-    const run = yield* FiberSet.makeRuntime<never, void, never>()
+    // The port's connections run in the context of the call that opened it,
+    // the Fetch that prepared the Session, so its lines follow that Fetch's
+    // naming of what its connections reach (`UrlNaming`). For a Fetch whose
+    // texts name nothing a site chose, they are not traced either: a span of
+    // theirs that fails holds the Guard's or the connection's error, whose
+    // fields name the host a page sent the Session to and the addresses it
+    // resolves to.
+    const naming = yield* UrlNaming.Current
+    const run = yield* FiberSet.makeRuntime<never, void, never>().pipe(
+      naming.namesSiteText ? identity : Effect.withTracerEnabled(false)
+    )
     // Every socket of this Session, so that closing it cuts them all.
     const sockets = new Set<Socket>()
     const track = (socket: Socket) => {
@@ -896,7 +907,7 @@ export const make = Effect.fn("Relay.make")(function*(options: RelayOptions = {}
             Effect.logInfo(
               error._tag === "ForbiddenDestination" ? "The Guard refused a name" : "A name could not be resolved"
             ).pipe(
-              Effect.annotateLogs({ name, reason: error.reason }),
+              UrlNaming.annotateConnection("name", name, error.reason),
               Effect.as({ status: error._tag === "ForbiddenDestination" ? 403 : 502, body: {} })
             )
           )
@@ -929,7 +940,7 @@ export const make = Effect.fn("Relay.make")(function*(options: RelayOptions = {}
         Effect.tapError((error) =>
           Effect.logInfo(
             error._tag === "ForbiddenDestination" ? "The Guard refused a destination" : "A tunnel could not be opened"
-          ).pipe(Effect.annotateLogs({ destination: target.host, reason: error.reason }))
+          ).pipe(UrlNaming.annotateConnection("destination", target.host, error.reason))
         ),
         Effect.tapError(countSourceFailure)
       )
@@ -1083,7 +1094,7 @@ export const make = Effect.fn("Relay.make")(function*(options: RelayOptions = {}
         Effect.tapError((error) =>
           Effect.logInfo(
             error._tag === "ForbiddenDestination" ? "The Guard refused a destination" : "A request could not be sent"
-          ).pipe(Effect.annotateLogs({ destination: url.hostname, reason: error.reason }))
+          ).pipe(UrlNaming.annotateConnection("destination", url.hostname, error.reason))
         )
       )
       yield* exchange(req, res, outgoing).pipe(Effect.tapError(countSourceFailure))

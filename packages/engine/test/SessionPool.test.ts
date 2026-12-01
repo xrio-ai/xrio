@@ -5,12 +5,14 @@ import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it, layer } from "@effect/vitest"
 import { Content } from "@xrio/content"
 import { CountryCode, type PersonaOs } from "@xrio/contract"
-import type { Browser } from "@xrio/driver"
+import type { Browser, Connection } from "@xrio/driver"
 import {
+  Cause,
   Clock,
   Deferred,
   Duration,
   Effect,
+  Exit,
   Fiber,
   FileSystem,
   Layer,
@@ -18,15 +20,18 @@ import {
   Option,
   Path,
   References,
-  Schema
+  Schema,
+  Scope
 } from "effect"
+import * as BrowserHealth from "../src/BrowserHealth.ts"
 import * as Guard from "../src/Guard.ts"
 import * as LocationDatabase from "../src/LocationDatabase.ts"
 import * as Relay from "../src/Relay.ts"
 import * as ReleaseList from "../src/ReleaseList.ts"
 import * as SessionPool from "../src/SessionPool.ts"
+import * as UrlNaming from "../src/UrlNaming.ts"
 import { maxMindDb, temporaryFile } from "./MaxMindDb.ts"
-import type { Refusal } from "./StandIn.ts"
+import { Refusal } from "./StandIn.ts"
 import {
   type Answer,
   type Command,
@@ -420,23 +425,31 @@ const firstOf = (...answers: ReadonlyArray<Answer>): Answer => (command, browser
     (given, answer) => given === undefined ? answer(command, browser) : Effect.succeed(given)
   )
 
+/** How a pool on a stand-in differs from the default one. */
+interface PoolOptions {
+  /** Its browsers' limits, each one given in place of the default's. */
+  readonly browserLimits?: BrowserHealth.BrowserLimitsSettings
+  /** How it launches each browser, given the stand-in: the stand-in's own launch by default. */
+  readonly launchOf?: (browser: StandInBrowser) => SessionPool.SessionPoolOptions["launch"]
+}
+
 /**
  * A pool on a stand-in browser that answers as `answer` does, its Sessions
  * Direct or through `proxySource`, which leads nowhere: the stand-in's pages
  * reach no network. The check's endpoint is an address, which no name lookup
- * precedes.
+ * precedes. Its browsers are never checked while a test runs, so that the
+ * stand-in's health is no part of it, unless `options` says otherwise.
  */
-const poolOn = (answer: Answer, proxySource?: SessionPool.ProxySource) =>
+const poolOn = (answer: Answer, proxySource?: SessionPool.ProxySource, options: PoolOptions = {}) =>
   Effect.gen(function*() {
     const browser = yield* makeStandInBrowser(answer)
     // Built in the test's scope, so that they outlive the pool's making.
     const provided = yield* Layer.build(yield* services)
     const pool = yield* SessionPool.make({
       browser: { executablePath: "/nonexistent/stand-in", screen: { width: 1, height: 1 }, environment: {} },
-      launch: browser.launch,
+      launch: options.launchOf?.(browser) ?? browser.launch,
       echoEndpoint: "https://1.1.1.1/cdn-cgi/trace",
-      // Never checked while a test runs, so that the stand-in's health is no part of it.
-      browserLimits: { checkIntervalMs: 3_600_000 },
+      browserLimits: { checkIntervalMs: 3_600_000, ...options.browserLimits },
       ...(proxySource === undefined ? {} : { proxySource })
     }).pipe(Effect.provide(provided))
     return { browser, pool }
@@ -744,3 +757,210 @@ layer(NodeServices.layer, { excludeTestServices: true })("SessionPool.fresh, for
       assert.isFalse(browser.received().some(handled("L2")))
     }).pipe(Effect.scoped))
 })
+
+/** What a fiber runs with of what a Fetch sets: the request id on its log lines, and whether it is traced. */
+interface RunsWith {
+  readonly requestId: unknown
+  readonly traced: boolean
+}
+
+/** What the fiber running runs with. */
+const runsWith = Effect.map(
+  Effect.all([References.CurrentLogAnnotations, References.TracerEnabled]),
+  ([annotations, traced]): RunsWith => ({ requestId: annotations["requestId"], traced })
+)
+
+/** What the pool's own fibers run with in these tests: no request id, and traced, as the pool was made. */
+const poolsOwn: RunsWith = { requestId: undefined, traced: true }
+
+/**
+ * `effect` as a Fetch told that its URL is the caller's text runs it: with
+ * its request id on its lines, and untraced.
+ */
+const asAToldFetch = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+  effect.pipe(Effect.annotateLogs({ requestId: "the-fetch" }), Effect.withTracerEnabled(false))
+
+/**
+ * The stand-in's launch, which also records what the fiber that closes each
+ * browser's scope runs with, in `closedIn`, by a finalizer that runs in that
+ * fiber's context, and each browser's connection, in `connections`.
+ */
+const recording = (closedIn: Array<RunsWith>, connections: Array<Connection.Connection>) =>
+(
+  browser: StandInBrowser
+): NonNullable<SessionPool.SessionPoolOptions["launch"]> =>
+(options) =>
+  Effect.gen(function*() {
+    yield* Scope.addFinalizer(
+      yield* Scope.Scope,
+      Effect.flatMap(runsWith, (now) =>
+        Effect.sync(() => {
+          closedIn.push(now)
+        }))
+    )
+    const launched = yield* browser.launch(options)
+    connections.push(launched.connection)
+    return launched
+  })
+
+/** A log line's message, the request id and the reason it was annotated with, and its cause, rendered. */
+interface Line {
+  readonly message: string
+  readonly requestId: unknown
+  readonly reason: unknown
+  readonly cause: string
+}
+
+/** `effect` with every line logged, its own fibers' and those they fork, kept in `lines`. */
+const keepingLines = (lines: Array<Line>) => <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+  effect.pipe(Effect.provide(Logger.layer([
+    Logger.make((options) => {
+      const annotations = options.fiber.getRef(References.CurrentLogAnnotations)
+      lines.push({
+        message: String(options.message),
+        requestId: annotations["requestId"],
+        reason: annotations["reason"],
+        cause: Cause.pretty(options.cause)
+      })
+    })
+  ])))
+
+/** Waits, on the live clock, until `done` holds. */
+const until = (done: () => boolean): Effect.Effect<void> =>
+  Effect.suspend(() => done() ? Effect.void : Effect.andThen(Effect.sleep(Duration.millis(10)), until(done)))
+
+/** The lines of `lines` whose message is `message`. */
+const linesOf = (lines: ReadonlyArray<Line>, message: string) => lines.filter((line) => line.message === message)
+
+layer(NodeServices.layer, { excludeTestServices: true })(
+  "SessionPool, its browsers' fibers, whichever Fetch's Session started them",
+  (it) => {
+    it.effect("closes a browser in the pool's context, not that of the Fetch whose Session ended last on it", () =>
+      Effect.gen(function*() {
+        const closedIn: Array<RunsWith> = []
+        const { pool } = yield* poolOn(echoing("ip=1.1.1.1"), undefined, {
+          browserLimits: { sessionsPerBrowser: 1 },
+          launchOf: recording(closedIn, [])
+        })
+        // Its one Session retires the browser the pool started, and its end closes it.
+        yield* asAToldFetch(freshClosed(pool))
+        yield* until(() => closedIn.length === 1)
+        assert.deepStrictEqual(closedIn, [poolsOwn])
+      }).pipe(Effect.scoped))
+
+    it.effect("stops, in the pool's context, a browser launched for a Session that gave up as it ended", () =>
+      Effect.gen(function*() {
+        const closedIn: Array<RunsWith> = []
+        let launches = 0
+        let givingUp: Fiber.Fiber<unknown, unknown> | undefined
+        // The second browser's connection gives up its Session as the launch's last step begins, the pool's
+        // listening to every target's events, which the launch then ends without waiting on: so it ends with the
+        // browser, which no Session takes, before the fiber the Session left to stop it runs.
+        const launchOf = (browser: StandInBrowser): SessionPool.SessionPoolOptions["launch"] => (options) =>
+          Effect.map(recording(closedIn, [])(browser)(options), (launched) => {
+            if (++launches !== 2) return launched
+            const { connection } = launched
+            const listenEverywhere = <const E extends Connection.EventName>(events: ReadonlyArray<E>) =>
+              Effect.andThen(Effect.sync(() => givingUp?.interruptUnsafe()), connection.listenEverywhere(events))
+            return { ...launched, connection: { ...connection, listenEverywhere } }
+          })
+        const { pool } = yield* poolOn(echoing("ip=1.1.1.1"), undefined, {
+          browserLimits: { sessionsPerBrowser: 1 },
+          launchOf
+        })
+        yield* freshClosed(pool)
+        yield* until(() => closedIn.length === 1)
+        givingUp = yield* Effect.forkDetach(asAToldFetch(pool.fresh({ checkMaxWait }).pipe(Effect.scoped)))
+        assert.isTrue(Exit.hasInterrupts(yield* Fiber.await(givingUp)))
+        yield* until(() => closedIn.length === 2)
+        assert.deepStrictEqual(closedIn, [poolsOwn, poolsOwn])
+      }).pipe(Effect.scoped))
+
+    it.effect("checks a browser in the pool's context, not that of the Fetch whose Session launched it", () => {
+      const lines: Array<Line> = []
+      return Effect.gen(function*() {
+        let unanswered = false
+        const answer: Answer = (command, browser) =>
+          unanswered && command.method === "Browser.getVersion" ? Effect.never : echoing("ip=1.1.1.1")(command, browser)
+        const { pool } = yield* poolOn(answer, undefined, {
+          browserLimits: { sessionsPerBrowser: 1, checkIntervalMs: 50, answerTimeoutMs: 50 }
+        })
+        // The browser the pool started is retired and closed; the next Session, a Fetch's, launches another.
+        yield* freshClosed(pool)
+        yield* asAToldFetch(pool.fresh({ checkMaxWait }))
+        unanswered = true
+        const stopped = "The browser stopped answering; replacing it and discarding its Sessions"
+        yield* until(() => linesOf(lines, stopped).length > 0)
+        assert.deepStrictEqual(linesOf(lines, stopped).map((line) => line.requestId), [undefined])
+      }).pipe(Effect.scoped, keepingLines(lines))
+    })
+
+    it.effect("hears a browser's connection close in the pool's context, not that of the Fetch whose Session launched it", () => {
+      const lines: Array<Line> = []
+      return Effect.gen(function*() {
+        const connections: Array<Connection.Connection> = []
+        const { pool } = yield* poolOn(echoing("ip=1.1.1.1"), undefined, {
+          browserLimits: { sessionsPerBrowser: 1 },
+          launchOf: recording([], connections)
+        })
+        yield* freshClosed(pool)
+        yield* asAToldFetch(pool.fresh({ checkMaxWait }))
+        // The stand-in gives every launch the same connection: the browser the pool started has closed already.
+        assert.lengthOf(connections, 2)
+        yield* connections[1]!.abandon("The test closed the connection")
+        const closed = "The browser connection closed; discarding its Sessions"
+        yield* until(() => linesOf(lines, closed).length > 0)
+        assert.deepStrictEqual(linesOf(lines, closed).map((line) => line.requestId), [undefined])
+      }).pipe(Effect.scoped, keepingLines(lines))
+    })
+  }
+)
+
+/** As a Fetch told that its URL is the caller's text names what it reaches. */
+const namedAsCallerText = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+  Effect.provideService(effect, UrlNaming.Current, UrlNaming.callerText("https://search.example"))
+
+layer(NodeServices.layer, { excludeTestServices: true })(
+  "SessionPool.fresh, for a Fetch whose texts hold none but the Engine's own",
+  (it) => {
+    it.effect("leaves the address the IP echo endpoint gave out of its warning, which other Fetches keep", () => {
+      const lines: Array<Line> = []
+      return Effect.gen(function*() {
+        // An address that is not public, which the endpoint chose.
+        const { pool } = yield* poolOn(echoing("ip=192.0.2.17"))
+        yield* namedAsCallerText(freshClosed(pool))
+        yield* freshClosed(pool)
+        const unlearned = "The Session's Exit IP could not be learned, so it keeps the browser's own timezone"
+        assert.deepStrictEqual(linesOf(lines, unlearned).map((line) => line.reason), [
+          "the endpoint saw an address that is not public",
+          "the endpoint saw 192.0.2.17, which is not a public address"
+        ])
+      }).pipe(Effect.scoped, keepingLines(lines))
+    })
+
+    it.effect("leaves what the browser said out of the line of a target it could not set up, which other Fetches keep", () => {
+      const lines: Array<Line> = []
+      return Effect.gen(function*() {
+        const browserSaid = "a text the page could have chosen"
+        // The browser refuses to follow what a page starts, which every page's set-up asks.
+        const refusing: Answer = (command) =>
+          Effect.succeed(
+            command.method === "Target.setAutoAttach" && command.cdpSessionId !== undefined
+              ? new Refusal(browserSaid)
+              : undefined
+          )
+        const { browser, pool } = yield* poolOn(firstOf(refusing, closesPages, echoing("ip=1.1.1.1")))
+        const told = yield* namedAsCallerText(pool.fresh({ checkMaxWait }))
+        yield* pageOpened(browser, told.browserContext.id, "P1")
+        yield* Effect.flip(told.failed)
+        const other = yield* pool.fresh({ checkMaxWait })
+        yield* pageOpened(browser, other.browserContext.id, "P2")
+        yield* Effect.flip(other.failed)
+        const notSetUp = linesOf(lines, "Setting up the page failed, so the page is closed rather than run")
+        assert.lengthOf(notSetUp, 2)
+        assert.notInclude(notSetUp[0]?.cause, browserSaid)
+        assert.include(notSetUp[1]?.cause, browserSaid)
+      }).pipe(Effect.scoped, keepingLines(lines))
+    })
+  }
+)

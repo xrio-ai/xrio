@@ -20,7 +20,7 @@ import {
   type Sitelink,
   Timeout
 } from "@xrio/contract"
-import { Context, Effect, Exit, Layer, Result, Schema } from "effect"
+import { Cause, Context, Effect, Exit, Layer, Option, Result, Schema } from "effect"
 import { randomUUID } from "node:crypto"
 import * as Cost from "./Cost.ts"
 import { Fetcher, type FetchError } from "./Fetcher.ts"
@@ -110,8 +110,11 @@ export class Searcher extends Context.Service<Searcher, {
    * is one whose URL an earlier result has, and a sitelink likewise. The
    * page's extras are the first page's, a page that found nothing included.
    * The query is the caller's text, so it is on no log line or span of the
-   * Searcher's own; the Fetcher's cut a page's URL as they cut any URL's
-   * query.
+   * Searcher's own, and each page's Fetch is told that its URL is the
+   * caller's text, so that its error messages and log lines name the results
+   * page's origin alone, whatever page it was redirected to, and nothing a
+   * site chose, and so that it is not traced: the Searcher's span of each
+   * page stands for its Fetch, with the Engine's own values alone.
    */
   readonly search: (
     request: SearchRequest,
@@ -228,6 +231,19 @@ const withoutPageUrl = (error: FetchError): FetchError => {
   }
 }
 
+/**
+ * How a page's Fetch ended, for its span: the Verdict of the page it
+ * answered with, the tag of the error it ended with, or that it was stopped
+ * or failed with a defect.
+ */
+const endingOf = (exit: Exit.Exit<FetchResponse, SearchError>): string =>
+  Exit.isSuccess(exit)
+    ? exit.value.meta.verdict
+    : Option.match(Cause.findErrorOption(exit.cause), {
+      onNone: () => Cause.hasInterruptsOnly(exit.cause) ? "interrupted" : "defect",
+      onSome: (error) => error._tag
+    })
+
 /** The error of a Search whose time ran out. */
 const timedOut = (time: SearchTime) =>
   new Timeout({ message: "The Search ran out of time before its results were read", timeoutMs: time.timeoutMs })
@@ -258,7 +274,8 @@ export const make = Effect.fn("Searcher.make")(function*(fetch: FetchPage, setti
     time: SearchTime,
     requestId: string
   ) {
-    const left = time.deadline - (yield* Monotonic.nowExact)
+    const asked = yield* Monotonic.nowExact
+    const left = time.deadline - asked
     if (left <= 0) return yield* timedOut(time)
     // Held to the Search's deadline, though the Fetch may be given more, so
     // that the Search answers as its time runs out, not once the stopped
@@ -280,9 +297,22 @@ export const make = Effect.fn("Searcher.make")(function*(fetch: FetchPage, setti
             referer: null,
             ...(query.country === undefined ? {} : { country: query.country })
           }),
-          { requestId }
+          // A results page's URL holds the query, and a page it redirects to
+          // can hold it in its path or its host.
+          { requestId, urlHoldsCallerText: true }
         ).pipe(Effect.mapError(withoutPageUrl)),
       () => Effect.fail(timedOut(time))
+    ).pipe(
+      // The page's Fetch, told that its URL is the caller's text, is not
+      // traced, so this span stands for it, with the Engine's own values alone.
+      Effect.onExit((exit) =>
+        Effect.flatMap(Monotonic.nowExact, (ended) =>
+          Effect.annotateCurrentSpan({
+            "search.page.origin": new URL(url).origin,
+            "search.page.ended": endingOf(exit),
+            "search.page.tookMs": Math.floor(ended - asked)
+          }))
+      )
     )
     const unreadablePage = (reason: string) => unreadable(backend.name, query.page, reason)
     // The page's own URL, after any redirect: what its relative links

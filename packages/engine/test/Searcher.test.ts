@@ -15,7 +15,7 @@ import {
 } from "@xrio/contract"
 import { Arbitrary, Clock, Effect, Fiber, Logger, References, Result, Schema, Tracer } from "effect"
 import { TestClock } from "effect/testing"
-import type { FetchError } from "../src/Fetcher.ts"
+import type { FetchError, FetchOptions } from "../src/Fetcher.ts"
 import * as Monotonic from "../src/Monotonic.ts"
 import * as Searcher from "../src/Searcher.ts"
 import { bingPage, type Page, type ShownResult } from "./BingPages.ts"
@@ -79,18 +79,18 @@ const searcherAnswering = (
   settings?: Searcher.SearcherSettings
 ) => {
   const requests: Array<FetchRequest> = []
-  const requestIds: Array<string | undefined> = []
-  const searcher = searcherOver((request, options) => {
+  const options: Array<FetchOptions | undefined> = []
+  const searcher = searcherOver((request, fetchOptions) => {
     const asked = requests.filter((earlier) => earlier.url === request.url).length
     requests.push(request)
-    requestIds.push(options?.requestId)
+    options.push(fetchOptions)
     const page = answer(pageOf(request), asked)
     if ("_tag" in page) return Effect.fail(page)
     return Effect.succeed(
       answered(request, bingPage(page), page.redirected === true ? `${request.url}&rdr=1&rdrig=5D2F0A` : request.url)
     )
   }, settings)
-  return { requestIds, requests, searcher }
+  return { options, requests, searcher }
 }
 
 /** A Search of "night trains" on the Bing backend, with what `fields` give. */
@@ -170,14 +170,18 @@ describe("Searcher", () => {
 
   it.effect("says in meta which backend answered, how each page was read, and what the pages cost together", () =>
     Effect.gen(function*() {
-      const { requestIds, requests, searcher } = searcherAnswering((page) => ({
+      const { options, requests, searcher } = searcherAnswering((page) => ({
         results: results(10, page * 10 + 1),
         next: true
       }))
       const { meta } = yield* searcher.search(search({ limit: 20 }), { requestId: "search-1" })
       assert.strictEqual(meta.requestId, "search-1")
-      // Each page's Fetch carries the Search's id, so that their log lines and spans name it.
-      assert.deepStrictEqual(requestIds, ["search-1", "search-1"])
+      // Each page's Fetch carries the Search's id, so that their log lines and spans name it, and is told that its
+      // URL holds the caller's text, so that they name its origin alone.
+      assert.deepStrictEqual(options, [
+        { requestId: "search-1", urlHoldsCallerText: true },
+        { requestId: "search-1", urlHoldsCallerText: true }
+      ])
       assert.deepStrictEqual(
         [...meta.pages],
         requests.map((request): SearchPageMeta => ({
@@ -923,5 +927,29 @@ describe("Searcher", () => {
       ])
       const recorded = JSON.stringify([lines, spans.map((span) => [span.name, [...span.attributes]])])
       for (const word of query.split(" ")) assert.notInclude(recorded, word)
+    }))
+
+  it.effect("records on each page's span, which stands for its untraced Fetch, the origin asked, how it ended and its time", () =>
+    Effect.gen(function*() {
+      const spans: Array<Tracer.Span> = []
+      const tracer = Tracer.make({
+        span(options) {
+          const span = Tracer.nativeTracer.span(options)
+          spans.push(span)
+          return span
+        }
+      })
+      // A page of results, then a page the site refused.
+      const { requests, searcher } = searcherAnswering((page) =>
+        page === 0 ? { results: results(10), next: true } : blocked
+      )
+      yield* searcher.search(search({ limit: 20 })).pipe(Effect.provideService(Tracer.Tracer, tracer), Effect.flip)
+      const origin = new URL(requests[0]?.url ?? "").origin
+      const pages = spans.filter((span) => span.name === "Searcher.fetchPage").map((span) => span.attributes)
+      assert.deepStrictEqual(
+        pages.map((attributes) => [attributes.get("search.page.origin"), attributes.get("search.page.ended")]),
+        [[origin, "ok"], [origin, "Blocked"]]
+      )
+      for (const attributes of pages) assert.isAtLeast(Number(attributes.get("search.page.tookMs")), 0)
     }))
 })

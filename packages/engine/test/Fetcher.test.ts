@@ -87,6 +87,7 @@ import {
   screenshotRefusal,
   screenshotRefused,
   screenshotTooLong,
+  unreadRefusal,
   verdictOf,
   withinScreenshotsLength,
   withinTimeLimit
@@ -97,6 +98,7 @@ import * as Playbook from "../src/Playbook.ts"
 import * as Politeness from "../src/Politeness.ts"
 import { Site } from "../src/Site.ts"
 import * as Storage from "../src/Storage.ts"
+import * as UrlNaming from "../src/UrlNaming.ts"
 import { openPlaybooks, unlearned } from "./Playbooks.ts"
 import { hour, withWallTime } from "./WallClock.ts"
 
@@ -727,6 +729,16 @@ describe("pdfRefused", () => {
       "InvalidRequest"
     )
   })
+
+  it.effect("leaves the reader's account out, and names the origin alone, in a Fetch whose URL is its caller's text", () =>
+    Effect.gen(function*() {
+      // A reader's account of a PDF the site wrote, which can hold what the site was given.
+      const error = new Content.UnreadablePdf({ reason: "damaged", detail: "Unknown font night-trains." })
+      const { message } = yield* Effect.sync(() => pdfRefused("https://a.test/night-trains.pdf", error)).pipe(
+        Effect.provideService(UrlNaming.Current, UrlNaming.callerText("https://a.test"))
+      )
+      assert.strictEqual(message, "https://a.test is a PDF too damaged to read")
+    }))
 })
 
 describe("screenshotRefused", () => {
@@ -1352,6 +1364,27 @@ describe("diagnosticError", () => {
     assert.notInclude(error.message, "QUERY8812")
     assert.notInclude(error.message, "PASSWORD7740")
   })
+
+  it.effect("leaves a reader's account of a page out, in a Fetch whose URL is its caller's text", () =>
+    Effect.gen(function*() {
+      // A reader's account, which a site's text can shape.
+      const error = new Content.UnreadableContent({ reason: "unexpected night-trains in the page" })
+      const { message } = yield* Effect.sync(() => diagnosticError(error)).pipe(
+        Effect.provideService(UrlNaming.Current, UrlNaming.callerText("https://a.test"))
+      )
+      assert.strictEqual(message, "The page could not be read")
+    }))
+
+  it.effect("leaves the browser's message out, in a Fetch whose URL is its caller's text, keeping the command and its code", () =>
+    Effect.gen(function*() {
+      // The browser's message, which the Engine's own code did not write.
+      const error = new CdpProtocolError({ method: "DOM.getDocument", code: -32000, message: "night-trains in a node" })
+      const { message } = yield* Effect.sync(() => diagnosticError(error)).pipe(
+        Effect.provideService(UrlNaming.Current, UrlNaming.callerText("https://a.test"))
+      )
+      assert.strictEqual(message, "The browser refused DOM.getDocument (-32000)")
+      assert.strictEqual(diagnosticError(error).message, "The browser: night-trains in a node")
+    }))
 
   it("gives every error a diagnosis can carry a message", () => {
     for (const [tag, error] of Object.entries(diagnosisFailures)) {
@@ -2256,6 +2289,20 @@ describe("withinTimeLimit", () => {
       const ended = yield* endOf(1_500, refused, undefined)
       const error = Exit.isFailure(ended) ? Option.getOrUndefined(Exit.findErrorOption(ended)) : undefined
       assert.instanceOf(error, Timeout)
+    }))
+})
+
+describe("unreadRefusal", () => {
+  it.effect("says why a refused page could not be read, leaving out a reader's account in a Fetch whose URL is its caller's text", () =>
+    Effect.gen(function*() {
+      // A reader's account, which a site's text can shape.
+      const error = new Content.UnreadableContent({ reason: "unexpected night-trains in the page" })
+      const reason = Effect.sync(() => unreadRefusal(error))
+      assert.strictEqual(yield* reason, "it could not be read into its Formats: unexpected night-trains in the page")
+      assert.strictEqual(
+        yield* reason.pipe(Effect.provideService(UrlNaming.Current, UrlNaming.callerText("https://a.test"))),
+        "it could not be read into its Formats"
+      )
     }))
 })
 

@@ -88,6 +88,7 @@ import * as Stopwatch from "./Stopwatch.ts"
 import { CurrentLockCutoff } from "./Storage.ts"
 import * as Telemetry from "./Telemetry.ts"
 import * as TimeLimit from "./TimeLimit.ts"
+import * as UrlNaming from "./UrlNaming.ts"
 import * as Verdict from "./Verdict.ts"
 import * as WaitCondition from "./WaitCondition.ts"
 
@@ -110,6 +111,19 @@ export interface FetchOptions {
    * `meta` alone, since each page has an id of its own.
    */
   readonly requestId?: string
+  /**
+   * The request's URL is its caller's text beyond its origin, as a search
+   * engine's results page's URL holds the query, so the Fetch's error
+   * messages and log lines, and the Relay's lines about its Session's
+   * connections, name the origin it was asked for and nothing more of any
+   * URL, a page it was redirected to included, and nothing else a site
+   * chose, such as a host it sends the Fetch to, a media type or a reader's
+   * account of a page, since a site can write that text into any of it. Such
+   * a Fetch, and what it opens, is not traced: a span that fails holds its
+   * error with every field, whatever its message says. A Fetch not told so
+   * names a URL without its query, fragment and credentials.
+   */
+  readonly urlHoldsCallerText?: boolean
 }
 
 /**
@@ -645,20 +659,6 @@ export const recordWithin = Effect.fn("Fetcher.recordWithin")(function*(
 
 const isBlock = Schema.is(BlockVerdict)
 
-/**
- * A URL without its query, fragment and credentials, for messages and traces,
- * which must not record them: they can hold tokens. Its scheme is kept,
- * whatever it is, so a `blob:` URL stays one.
- */
-const withoutQuery = (url: string) => {
-  const parsed = new URL(url)
-  parsed.username = ""
-  parsed.password = ""
-  parsed.search = ""
-  parsed.hash = ""
-  return parsed.href
-}
-
 /** A response header's value, whatever the case of its name. */
 const headerOf = (headers: Readonly<Record<string, unknown>>, name: string): string | undefined => {
   const value = Object.entries(headers).find(([candidate]) => candidate.toLowerCase() === name)?.[1]
@@ -712,7 +712,7 @@ export const checkRequest = Effect.fn("Fetcher.checkRequest")(
       Effect.asVoid,
       Effect.mapError((error) =>
         new ForbiddenTarget({
-          message: `The Guard refuses ${withoutQuery(request.url)}: ${error.reason}`,
+          message: `The Guard refuses ${UrlNaming.named(request.url)}: ${error.reason}`,
           url: request.url
         })
       )
@@ -775,9 +775,9 @@ export const pdfRefused = (url: string, error: Content.UnreadablePdf) => {
   const why = {
     needsPassword: "that needs a password to open; Xrio reads PDFs anyone can open",
     tooLarge: "too large to read",
-    damaged: `too damaged to read: ${error.detail}`
+    damaged: `too damaged to read${UrlNaming.siteText(`: ${error.detail}`)}`
   }[error.reason]
-  return new InvalidRequest({ message: `${withoutQuery(url)} is a PDF ${why}` })
+  return new InvalidRequest({ message: `${UrlNaming.named(url)} is a PDF ${why}` })
 }
 
 /** The error for a response whose body is longer than the Fetcher reads, which says how long it may be. */
@@ -785,7 +785,7 @@ export const bodyRefused = (error: Page.BodyTooLarge) => {
   const mebibytes = error.maxBodyBytes / mebibyte
   const most = Number.isInteger(mebibytes) ? `${mebibytes} MiB` : `${error.maxBodyBytes} bytes`
   return new InvalidRequest({
-    message: `${withoutQuery(error.url)} sent a body larger than ${most}, the most the Engine reads of one response`
+    message: `${UrlNaming.named(error.url)} sent a body larger than ${most}, the most the Engine reads of one response`
   })
 }
 
@@ -924,7 +924,7 @@ export const failedOrRefused = <E>(
  */
 export const screenshotTooLong = (url: string) =>
   new InvalidRequest({
-    message: `The Screenshot of ${withoutQuery(url)} is longer than ${
+    message: `The Screenshot of ${UrlNaming.named(url)} is longer than ${
       maxScreenshotLength.toLocaleString("en-US")
     } characters of base64, the most one Screenshot may take`
   })
@@ -983,10 +983,10 @@ export const withinScreenshotsLength = (
   if (!pages.some((page) => screenshotOf(page) !== undefined)) return { data: { pages: ended }, meta: requestMeta }
   const refusal = (url: string, passed: Passed) =>
     passed === "screenshots"
-      ? `The Screenshot of ${withoutQuery(url)} would take this request's Screenshots past ${
+      ? `The Screenshot of ${UrlNaming.named(url)} would take this request's Screenshots past ${
         bound.toLocaleString("en-US")
       } characters of base64 together, the most one request's may take`
-      : `The Screenshot of ${withoutQuery(url)} would take this request's response past ${
+      : `The Screenshot of ${UrlNaming.named(url)} would take this request's response past ${
         maxResponseLength.toLocaleString("en-US")
       } characters of JSON, the most one string holds`
   // A page without its Screenshot, for the bound it would pass.
@@ -1097,7 +1097,7 @@ const htmlRefusal = (html: string) =>
  */
 export const screenshotRefused = (url: string, area: ScreenshotArea) =>
   new InvalidRequest({
-    message: `${withoutQuery(url)} went on to another document during each capture of its Screenshot${
+    message: `${UrlNaming.named(url)} went on to another document during each capture of its Screenshot${
       area === "page"
         ? ": drawing the whole page fires a resize event at it, which a viewport Screenshot does not"
         : ""
@@ -1126,7 +1126,7 @@ export const notSetUp = (error: Targets.TargetNotSetUp) =>
  */
 export const rendererCrashed = (error: Page.PageCrashed) =>
   new NavigationFailed({
-    message: `The page's renderer crashed at ${withoutQuery(error.url)}`,
+    message: `The page's renderer crashed at ${UrlNaming.named(error.url)}`,
     reason: "PAGE_CRASHED"
   })
 
@@ -1358,10 +1358,12 @@ class NotPrepared extends Schema.TaggedError<NotPrepared>()("NotPrepared", {
 
 /** The error for a request whose page had no time left once its Session was prepared. */
 const noTimeLeft = (request: FetchRequest) =>
-  new NotBegun({ message: `No time was left to load ${withoutQuery(request.url)} after preparing its Session` })
+  new NotBegun({ message: `No time was left to load ${UrlNaming.named(request.url)} after preparing its Session` })
 
 const notPreparedInTime = (request: FetchRequest) =>
-  new NotPrepared({ message: `The Session to load ${withoutQuery(request.url)} was not prepared in the page's time` })
+  new NotPrepared({
+    message: `The Session to load ${UrlNaming.named(request.url)} was not prepared in the page's time`
+  })
 
 /** Whether an attempt failed with `error` before anything was sent for its page. */
 const notBegun = (error: unknown): error is NotBegun | NoTurnInTime =>
@@ -1370,7 +1372,7 @@ const notBegun = (error: unknown): error is NotBegun | NoTurnInTime =>
 /** The error of a request whose page the Site's limits give no turn or start in time. */
 const noTurn = (request: FetchRequest) => (error: NoTurnInTime) =>
   new Timeout({
-    message: `${withoutQuery(request.url)} had no turn among ${error.site}'s requests in time: ${error.reason}`,
+    message: `${UrlNaming.named(request.url)} had no turn among ${error.site}'s requests in time: ${error.reason}`,
     timeoutMs: request.timeoutMs
   })
 
@@ -1962,6 +1964,23 @@ const notDrawn = (reason: string) =>
   )
 
 /**
+ * Why the page the site refused was left out of `Blocked` when it could not be
+ * read into its Formats, for its line: what failed, and why, but for a
+ * reader's account of the page, which a site's text can shape, in a Fetch
+ * whose texts name nothing a site chose (`UrlNaming.siteText`).
+ */
+export const unreadRefusal = (error: Content.ReadFailure) =>
+  `it could not be read into its Formats${
+    error._tag === "UnreadableContent"
+      ? UrlNaming.siteText(`: ${error.reason}`)
+      : error._tag === "FormatsTooLong"
+      ? `: its Formats are longer than one result holds (${error.passed} passed the bound)`
+      : error._tag === "PageTooLarge"
+      ? ": it takes more memory to read than a Content worker has"
+      : `: it ${Content.refusalOf(error)}`
+  }`
+
+/**
  * The page the site refused, for `Blocked`: its content as `dataOf` renders
  * it, made by `renderBy` (`madeBy`); or nothing when its response, in `http`
  * Mode, is no page, when it cannot be read into its Formats, or when they are
@@ -1995,19 +2014,7 @@ export const refusedPageOf = Effect.fn("Fetcher.refusedPageOf")(
         onSome: (data) => Effect.succeed({ page: data })
       })),
       // Whatever the render fails with, a defect included, the page is left out, and the block stays.
-      Effect.catch((error) =>
-        leftOut(
-          `it could not be read into its Formats: ${
-            error._tag === "UnreadableContent"
-              ? error.reason
-              : error._tag === "FormatsTooLong"
-              ? `its Formats are longer than one result holds (${error.passed} passed the bound)`
-              : error._tag === "PageTooLarge"
-              ? "it takes more memory to read than a Content worker has"
-              : `it ${Content.refusalOf(error)}`
-          }`
-        )
-      ),
+      Effect.catch((error) => leftOut(unreadRefusal(error))),
       // Nothing of a defect is put in the log, which it could carry the page's data into, or fail to be written as.
       Effect.catchDefect(() => leftOut("it could not be read into its Formats: an unexpected failure"))
     )
@@ -2067,7 +2074,7 @@ interface Refusal {
 
 /** What `Blocked` says of a refusal. */
 const refusalMessage = (refusal: Pick<Refusal, "url" | "status">) =>
-  `The site refused ${withoutQuery(refusal.url)} (HTTP ${refusal.status})`
+  `The site refused ${UrlNaming.named(refusal.url)} (HTTP ${refusal.status})`
 
 /**
  * An attempt another followed: how it ended, how long it took, and what began
@@ -2391,7 +2398,12 @@ type InternalFailure = Exclude<
  */
 const internalMessage = (error: InternalFailure): string =>
   Match.valueTags(error, {
-    CdpProtocolError: (protocolError) => `The browser: ${protocolError.message}`,
+    // The browser's message is the browser's text; the command and its code are the Engine's own.
+    CdpProtocolError: (protocolError) =>
+      UrlNaming.siteText(
+        `The browser: ${protocolError.message}`,
+        `The browser refused ${protocolError.method} (${protocolError.code})`
+      ),
     CdpConnectionClosed: (closed) => `The browser: ${closed.reason}`,
     CdpTimeout: (timeout) => `The browser did not answer ${timeout.method} in time`,
     CdpTargetGone: (gone) => `The browser: the page went away during ${gone.method}`,
@@ -2399,7 +2411,7 @@ const internalMessage = (error: InternalFailure): string =>
       `The browser's answer to ${tooLarge.method} was ${tooLarge.bytes} bytes, past the ${tooLarge.maxBytes} the Engine reads of one`,
     DocumentKeptChanging: (changing) => changing.message,
     UnreadableEvent: (unreadable) => `The browser sent an event that could not be read: ${unreadable.method}`,
-    UnreadableContent: (unreadable) => `The page could not be read: ${unreadable.reason}`
+    UnreadableContent: (unreadable) => `The page could not be read${UrlNaming.siteText(`: ${unreadable.reason}`)}`
   })
 
 // A Fetch's `Internal` error for one of these errors.
@@ -2475,7 +2487,7 @@ const unreachedReason = (why: Unreached) =>
 const actionsUnreached = (url: string, actions: Action.Prepared, index: number, why: Unreached) =>
   Effect.fail(
     new ActionFailed({
-      message: `${actions.descriptions[index] ?? actions.first}: ${withoutQuery(url)} ${
+      message: `${actions.descriptions[index] ?? actions.first}: ${UrlNaming.named(url)} ${
         unreachedReason(why)
       }: actions do not reach it`,
       index
@@ -2845,13 +2857,15 @@ export const make = Effect.fn("Fetcher.make")(function*(
       const { networkError, response } = navigation
       if (networkError !== undefined) {
         return yield* new NavigationFailed({
-          message: `${withoutQuery(navigation.url)} could not be loaded: ${errorName(networkError)}`,
+          message: `${UrlNaming.named(navigation.url)} could not be loaded: ${errorName(networkError)}`,
           reason: errorName(networkError)
         })
       }
       if (response === undefined) {
         return yield* new Internal({
-          message: `${withoutQuery(request.url)} went on to a document without an HTTP response, such as a blank page`
+          message: `${
+            UrlNaming.named(request.url)
+          } went on to a document without an HTTP response, such as a blank page`
         })
       }
       const pdf = Page.showsPdf(navigation)
@@ -3157,7 +3171,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
     ) {
       const response = bodies.of(document.loaderId)
       if (Option.isNone(response)) {
-        return yield* new Internal({ message: `The body of the PDF ${withoutQuery(document.url)} was not read` })
+        return yield* new Internal({ message: `The body of the PDF ${UrlNaming.named(document.url)} was not read` })
       }
       return yield* content.readPdf(response.value.body)
     }
@@ -3819,7 +3833,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
     if (navigation.response === undefined) {
       return navigation.loaded
         ? yield* new Internal({
-          message: `${withoutQuery(url)} went on to a document without an HTTP response, such as a blank page`
+          message: `${UrlNaming.named(url)} went on to a document without an HTTP response, such as a blank page`
         })
         : yield* new NoAnswer({ url })
     }
@@ -4014,7 +4028,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
           ).pipe(
             Effect.annotateLogs({
               session: session.id,
-              url: withoutQuery(url),
+              url: UrlNaming.named(url),
               reason:
                 "the browser can preload or preconnect what a 103 names before the response the hold stops, and only Xrio Browser can be told not to"
             })
@@ -4144,7 +4158,9 @@ export const make = Effect.fn("Fetcher.make")(function*(
       // bytes were read, by the type it was sent as (`Content.bytesToTell`).
       if (served._tag === "Download") {
         return yield* new InvalidRequest({
-          message: `${withoutQuery(url)} is a file to download, ${served.mediaType}; Xrio fetches pages`
+          message: `${UrlNaming.named(url)} is a file to download${
+            UrlNaming.siteText(`, ${served.mediaType}`)
+          }; Xrio fetches pages`
         })
       }
       // A response that is no page is judged as a page that shows nothing,
@@ -4155,7 +4171,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
         : served._tag === "NotAPage"
         ? ""
         : served.html
-      if (html === undefined) return yield* new InvalidRequest({ message: textTooLongMessage(withoutQuery(url)) })
+      if (html === undefined) return yield* new InvalidRequest({ message: textTooLongMessage(UrlNaming.named(url)) })
       // A page shown in a `<pre>` is counted for `rawHtml` as the text the
       // result holds, not as the document made of it.
       const source = served._tag === "Page" && served.text !== html
@@ -4261,7 +4277,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
             if (!page.pdf && ready !== undefined) {
               return Effect.fail(
                 new InvalidRequest({
-                  message: `${withoutQuery(response.url)} ${
+                  message: `${UrlNaming.named(response.url)} ${
                     unreachedReason(why)
                   }: ${ready.description} cannot be checked`
                 })
@@ -4571,9 +4587,9 @@ export const make = Effect.fn("Fetcher.make")(function*(
       Effect.catchTag("NavigationError", (error) =>
         Effect.fail(
           error.download
-            ? new InvalidRequest({ message: `${withoutQuery(url)} is a file to download; Xrio fetches pages` })
+            ? new InvalidRequest({ message: `${UrlNaming.named(url)} is a file to download; Xrio fetches pages` })
             : new NavigationFailed({
-              message: `${withoutQuery(url)} could not be loaded: ${errorName(error.reason)}`,
+              message: `${UrlNaming.named(url)} could not be loaded: ${errorName(error.reason)}`,
               reason: errorName(error.reason)
             })
         )),
@@ -4583,7 +4599,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
       ),
       Effect.catchTags({
         NoAnswer: (error) =>
-          Effect.fail(new Timeout({ message: `${withoutQuery(error.url)} did not answer in time`, timeoutMs })),
+          Effect.fail(new Timeout({ message: `${UrlNaming.named(error.url)} did not answer in time`, timeoutMs })),
         // The first attempt had no time left for its page.
         NotBegun: (error) => Effect.fail(new Timeout({ message: error.message, timeoutMs })),
         // The first attempt's Session was not prepared in the page's time.
@@ -4591,21 +4607,23 @@ export const make = Effect.fn("Fetcher.make")(function*(
         ActionOutOfTime: (error) =>
           Effect.fail(
             new Timeout({
-              message: `${withoutQuery(url)}: ${error.action} did not end within the page's time`,
+              message: `${UrlNaming.named(url)}: ${error.action} did not end within the page's time`,
               timeoutMs
             })
           ),
         NotAPage: (error) =>
           Effect.fail(
             new InvalidRequest({
-              message: `${withoutQuery(error.url)} is ${error.mediaType}, not a page; Xrio fetches pages`
+              message: `${UrlNaming.named(error.url)} is ${
+                UrlNaming.siteText(error.mediaType, "of another type")
+              }, not a page; Xrio fetches pages`
             })
           ),
         NotReady: (error) =>
           Effect.fail(
             new Timeout({
               message: `${
-                withoutQuery(error.url)
+                UrlNaming.named(error.url)
               } was not ready in time: the wait for ${error.condition} did not end within the page's time`,
               timeoutMs
             })
@@ -4623,12 +4641,12 @@ export const make = Effect.fn("Fetcher.make")(function*(
       Effect.catchTag("DocumentKeptChanging", internal),
       Effect.catchTag(
         "NotHeld",
-        () => Effect.fail(new Internal({ message: `The browser loaded ${withoutQuery(url)} instead of holding it` }))
+        () => Effect.fail(new Internal({ message: `The browser loaded ${UrlNaming.named(url)} instead of holding it` }))
       ),
       Effect.catchTag("UnreadableContent", internal),
       Effect.catchTag(
         ["PageTooDeep", "PageTooManyElements"],
-        (error) => Effect.fail(new InvalidRequest({ message: parseRefusal(withoutQuery(url), error) }))
+        (error) => Effect.fail(new InvalidRequest({ message: parseRefusal(UrlNaming.named(url), error) }))
       ),
       Effect.catchTag("FormatsTooLong", (error) => Effect.fail(formatsRefused(error))),
       Effect.catchTag("PageTooLarge", () => Effect.fail(new InvalidRequest({ message: pageTooLargeMessage }))),
@@ -4637,7 +4655,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
       Effect.catchTag("ScreenshotTooLong", () => Effect.fail(screenshotTooLong(url))),
       Effect.catchTag(
         "HtmlTooLarge",
-        () => Effect.fail(new InvalidRequest({ message: htmlRefusal(`The HTML of ${withoutQuery(url)}`) }))
+        () => Effect.fail(new InvalidRequest({ message: htmlRefusal(`The HTML of ${UrlNaming.named(url)}`) }))
       ),
       Effect.catchTags(failures()),
       // A page with no turn ends its Fetch only when no attempt began, so it has nothing to report.
@@ -4655,9 +4673,18 @@ export const make = Effect.fn("Fetcher.make")(function*(
   ) =>
     Effect.suspend(() => {
       const requestId = options.requestId ?? randomUUID()
-      return run(request, requestId, whenNoTurn).pipe(
+      const fetched = run(request, requestId, whenNoTurn).pipe(
         Telemetry.timeFetch(request.url),
         Effect.annotateLogs({ requestId })
+      )
+      if (options.urlHoldsCallerText !== true) return fetched
+      const { origin } = new URL(request.url)
+      // Not traced: a span that fails holds its error with every field, such
+      // as a page's final URL or its media type, whatever its message says.
+      // What the Fetch opens, its Session's connections among them, keeps it.
+      return fetched.pipe(
+        Effect.withTracerEnabled(false),
+        Effect.provideService(UrlNaming.Current, UrlNaming.callerText(origin))
       )
     })
 
@@ -4676,7 +4703,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
   const fetchFile = Effect.fn("Fetcher.fetchFile")(function*(url: HttpUrl, options: FileOptions) {
     const { hostname } = new URL(url)
     yield* Effect.annotateCurrentSpan({ "fetch.host": hostname })
-    const notRead = (reason: string) => new FileNotRead({ url: withoutQuery(url), reason })
+    const notRead = (reason: string) => new FileNotRead({ url: UrlNaming.named(url), reason })
     yield* guard.checkHost(hostname).pipe(
       Effect.mapError((error) => notRead(`the Guard refuses its host: ${error.reason}`))
     )

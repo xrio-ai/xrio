@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it, layer } from "@effect/vitest"
-import { Deferred, Effect, Fiber, FileSystem, Schema } from "effect"
+import { Deferred, Effect, Fiber, FileSystem, Schema, Tracer } from "effect"
 import { endianness } from "node:os"
 import { addressOfBytes, type Endpoint } from "../src/Address.ts"
 import * as SocketTable from "../src/SocketTable.ts"
@@ -274,5 +274,32 @@ describe("SocketTable.makeOwners' reads", () => {
       )
       assert.deepStrictEqual(yield* Fiber.join(later), [1002, 1003])
       assert.strictEqual(reads.length, 2)
+    }))
+
+  it.effect("reads in the context the owners were made in, not that of the lookup that starts the read", () =>
+    Effect.gen(function*() {
+      const fileSystem = FileSystem.makeNoop({
+        readFileString: () => Effect.succeed(tableOf([], endianness()))
+      })
+      const spans: Array<string> = []
+      const tracer = Tracer.make({
+        span(options) {
+          spans.push(options.name)
+          return Tracer.nativeTracer.span(options)
+        }
+      })
+      const traced = <A, E>(effect: Effect.Effect<A, E>, enabled: boolean) =>
+        effect.pipe(Effect.withTracerEnabled(enabled), Effect.provideService(Tracer.Tracer, tracer))
+      const lookup = { host: "127.0.0.1", port: 50001 }
+      const owners = SocketTable.makeOwners("/tables").pipe(Effect.provideService(FileSystem.FileSystem, fileSystem))
+      const tracedOwners = yield* traced(owners, true)
+      const untracedOwners = yield* traced(owners, false)
+      // A lookup that is not traced, as one for a Session whose Fetch is not, starts reads that are.
+      yield* Effect.flip(traced(tracedOwners.ownerOf(lookup, relay), false))
+      assert.deepStrictEqual(spans.filter((name) => name === "SocketTable.read").length, 2)
+      // And a traced lookup starts no read's span on owners made untraced.
+      spans.length = 0
+      yield* Effect.flip(traced(untracedOwners.ownerOf(lookup, relay), true))
+      assert.deepStrictEqual(spans.filter((name) => name.startsWith("SocketTable.")), ["SocketTable.ownerOf"])
     }))
 })

@@ -1,7 +1,19 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
-import { Deferred, Effect, Exit, FileSystem, Logger, type LogLevel, References, Schedule, Schema, Scope } from "effect"
+import {
+  Deferred,
+  Effect,
+  Exit,
+  FileSystem,
+  Logger,
+  type LogLevel,
+  References,
+  Schedule,
+  Schema,
+  Scope,
+  Tracer
+} from "effect"
 import { TestClock } from "effect/testing"
 import { connect } from "node:net"
 import { endianness } from "node:os"
@@ -9,6 +21,7 @@ import * as ConnectUdp from "../src/ConnectUdp.ts"
 import * as Guard from "../src/Guard.ts"
 import * as Relay from "../src/Relay.ts"
 import * as Telemetry from "../src/Telemetry.ts"
+import * as UrlNaming from "../src/UrlNaming.ts"
 import { isolated } from "./Collector.ts"
 import { listenerInodes, stillListening } from "./ProcessListeners.ts"
 import {
@@ -1253,6 +1266,124 @@ describe("Relay UDP associations", () => {
       assert.strictEqual(association.status, 101)
       yield* Scope.close(scope, Exit.void)
       yield* eventually(() => association.closed())
+    }))
+})
+
+/**
+ * What `ask` logs through a Session's port opened by a Fetch whose texts
+ * follow `naming`, on a Relay that resolves names only from `names`.
+ */
+const loggedFor = (
+  naming: UrlNaming.UrlNaming,
+  ask: (port: number) => Effect.Effect<unknown, unknown>,
+  names: Readonly<Record<string, ReadonlyArray<string>>> = {}
+) =>
+  withLogs(
+    Effect.gen(function*() {
+      const relay = yield* makeRelay([], names)
+      const { port } = yield* relay.open(direct)
+      yield* ask(port)
+    }).pipe(Effect.provideService(UrlNaming.Current, naming)),
+    ["Info"]
+  ).pipe(Effect.map(({ logged }) => logged.map(({ annotations, message }) => [message, annotations])))
+
+/**
+ * The spans `ask` makes through a Session's port opened by a Fetch whose texts
+ * follow `naming`, on a Relay that resolves names only from `names`, each as
+ * the JSON of its name, its attributes and how it ended, with the fields of
+ * any error it ended with, as a tracer receives them.
+ */
+const tracedFor = (
+  naming: UrlNaming.UrlNaming,
+  ask: (port: number) => Effect.Effect<unknown, unknown>,
+  names: Readonly<Record<string, ReadonlyArray<string>>> = {}
+) =>
+  Effect.gen(function*() {
+    const spans: Array<Tracer.Span> = []
+    const tracer = Tracer.make({
+      span(options) {
+        const span = Tracer.nativeTracer.span(options)
+        spans.push(span)
+        return span
+      }
+    })
+    yield* Effect.gen(function*() {
+      const relay = yield* makeRelay([], names)
+      const { port } = yield* relay.open(direct)
+      yield* ask(port)
+    }).pipe(Effect.provideService(UrlNaming.Current, naming), Effect.provideService(Tracer.Tracer, tracer))
+    return spans.map((span) =>
+      JSON.stringify([span.name, [...span.attributes], span.status._tag === "Ended" ? span.status.exit : "open"])
+    )
+  })
+
+const callerText = UrlNaming.callerText("https://search.example.com")
+
+/** A name a page could give, in another case and with the root's dot, which the Relay reads apart from that form. */
+const pageName = "Night-Trains.Example."
+
+/** A name that resolves to an address a page's own name server could make of what the page was given. */
+const resolvingPrivately = { "night-trains.example": ["10.23.45.67"] }
+
+describe("Relay's lines about a connection", () => {
+  it.live("name neither the name nor the reason it does not resolve, in a Fetch whose URL is its caller's text", () =>
+    Effect.gen(function*() {
+      assert.deepStrictEqual(yield* loggedFor(callerText, (port) => askForName(port, pageName)), [
+        ["A name could not be resolved", {}]
+      ])
+    }))
+
+  it.live("name a name that does not resolve, and why, for any other Fetch", () =>
+    Effect.gen(function*() {
+      assert.deepStrictEqual(yield* loggedFor(UrlNaming.byDefault, (port) => askForName(port, pageName)), [
+        ["A name could not be resolved", { name: pageName, reason: "night-trains.example does not resolve" }]
+      ])
+    }))
+
+  it.live("name neither a tunnel's destination nor the address the Guard refuses, in a Fetch whose URL is its caller's text", () =>
+    Effect.gen(function*() {
+      const logged = yield* loggedFor(
+        callerText,
+        (port) => openTunnel(port, "night-trains.example:443"),
+        resolvingPrivately
+      )
+      assert.deepStrictEqual(logged, [["The Guard refused a destination", {}]])
+    }))
+
+  it.live("trace nothing of the connections, in a Fetch whose URL is its caller's text", () =>
+    Effect.gen(function*() {
+      const traced = yield* tracedFor(
+        callerText,
+        (port) => openTunnel(port, "night-trains.example:443"),
+        resolvingPrivately
+      )
+      for (const span of traced) {
+        assert.notInclude(span, "night-trains")
+        assert.notInclude(span, "10.23.45.67")
+      }
+    }))
+
+  it.live("trace the connections for any other Fetch, the Guard's refusal with its destination", () =>
+    Effect.gen(function*() {
+      const traced = yield* tracedFor(
+        UrlNaming.byDefault,
+        (port) => openTunnel(port, "night-trains.example:443"),
+        resolvingPrivately
+      )
+      assert.isTrue(traced.some((span) => span.includes("night-trains.example") && span.includes("10.23.45.67")))
+    }))
+
+  it.live("name a tunnel's destination the Guard refuses, and why, for any other Fetch", () =>
+    Effect.gen(function*() {
+      const logged = yield* loggedFor(
+        UrlNaming.byDefault,
+        (port) => openTunnel(port, "night-trains.example:443"),
+        resolvingPrivately
+      )
+      assert.deepStrictEqual(logged, [[
+        "The Guard refused a destination",
+        { destination: "night-trains.example", reason: "it resolves to 10.23.45.67, a private network (RFC 1918)" }
+      ]])
     }))
 })
 

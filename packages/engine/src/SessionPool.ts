@@ -35,6 +35,7 @@ import type { Runnable } from "./ReleaseList.ts"
 import { sessionLanguages, windowsLocale } from "./SessionLanguages.ts"
 import * as Stopwatch from "./Stopwatch.ts"
 import * as Telemetry from "./Telemetry.ts"
+import * as UrlNaming from "./UrlNaming.ts"
 
 /**
  * A Proxy Source: one proxy, of any kind, whose user name
@@ -748,12 +749,29 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
       ? yield* PersonaLibrary.load(personasDirectory, browserVersion)
       : undefined
     // One per connection, since it owns the browser's auto-attach there.
-    const targets = yield* Targets.make(connection)
+    // Not traced, nor is its event fiber, which sets up and supervises the
+    // targets of every Session on the browser: its spans would be no Fetch's,
+    // and one that fails holds what the browser said of a Session's page or
+    // worker, though that Session may be a Fetch's whose texts hold none but
+    // the Engine's own. The commands a Fetch sends from its own fiber keep
+    // its tracing.
+    const targets = yield* Targets.make(connection).pipe(Effect.withTracerEnabled(false))
     return { connection, xrioBrowser, browserVersion, browserProduct: version.product, library, targets }
   })
-  const launchServices = (yield* Effect.context<Effect.Services<ReturnType<typeof startBrowser>>>()).pipe(
-    Context.omit(Scope.Scope)
-  )
+  /** What a browser's launch needs but its scope, which each launch is given. */
+  type PoolServices = Exclude<Effect.Services<ReturnType<typeof startBrowser>>, Scope.Scope>
+  const poolContext: Context.Context<PoolServices> = (yield* Effect.context<
+    Effect.Services<ReturnType<typeof startBrowser>>
+  >()).pipe(Context.omit(Scope.Scope))
+  /**
+   * `effect` in the pool's own context, as every fiber of a browser's runs:
+   * its launch, its event fiber, its checks and its close outlive the Session
+   * that started them and serve the Sessions after it, so none keeps that
+   * Session's Fetch's context, its tracing, its log annotations or how its
+   * texts name what it reaches (`UrlNaming`), which a forked fiber would.
+   */
+  const inPool = <A, E>(effect: Effect.Effect<A, E, PoolServices>) =>
+    Effect.updateContext<A, E, PoolServices, never>(effect, () => poolContext)
   const owner = yield* Scope.Scope
 
   /** A browser the pool started, until its scope closes. */
@@ -795,7 +813,7 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
     if (browser.closing) return
     browser.closing = true
     if (browser.slot.current === browser) browser.slot.current = undefined
-    yield* Scope.close(browser.scope, Exit.void).pipe(Effect.forkIn(owner))
+    yield* Scope.close(browser.scope, Exit.void).pipe(inPool, Effect.forkIn(owner))
   })
 
   /** Gives `browser` no new Sessions, and closes it once its open ones have ended. */
@@ -873,15 +891,15 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
       // left a zombie under a PID 1 that reaps no orphans, such as Node in a
       // container.
       const launch = yield* startBrowser(slot.headed).pipe(
-        Effect.provide(launchServices),
         Scope.provide(scope),
         Effect.onExit((exit) => Exit.isFailure(exit) ? Scope.close(scope, exit) : Effect.void),
+        inPool,
         Effect.forkIn(owner)
       )
       const started = yield* restore(Fiber.join(launch)).pipe(
         // The scope too, for a launch that ended with a browser as the Session gave up.
         Effect.onInterrupt(() =>
-          Effect.forkIn(Effect.andThen(Fiber.interrupt(launch), Scope.close(scope, Exit.void)), owner)
+          Effect.forkIn(inPool(Effect.andThen(Fiber.interrupt(launch), Scope.close(scope, Exit.void))), owner)
         )
       )
       if (scope.state._tag === "Closed") return yield* Effect.interrupt
@@ -900,9 +918,10 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
               close(browser)
             )
         )),
+        inPool,
         Effect.forkIn(owner)
       )
-      yield* watch(browser).pipe(Effect.provide(launchServices), Effect.forkIn(scope))
+      yield* watch(browser).pipe(inPool, Effect.forkIn(scope))
       return browser
     })
   }
@@ -1190,7 +1209,11 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
       const dialogs = freshOptions.leavesDialogs === true
         ? undefined
         : yield* Page.answerPopUpDialogs(targets, browserContext, dialogWait)
-      const followed = yield* targets.follow(browserContext)
+      // The line logged for a target not set up holds what the browser said,
+      // unless the Fetch's texts name nothing its own code did not write.
+      const followed = yield* targets.follow(browserContext, {
+        withoutBrowserText: !(yield* UrlNaming.Current).namesSiteText
+      })
       if (requested !== undefined && exitCountry !== requested) {
         yield* exitCountry === undefined
           ? warn("The Session's country could not be confirmed", `asked for ${requested}`)

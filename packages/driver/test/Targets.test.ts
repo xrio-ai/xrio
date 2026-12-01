@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
-import { Clock, Deferred, Duration, Effect, Exit, Fiber, Option, Queue, Scope } from "effect"
+import { Cause, Clock, Deferred, Duration, Effect, Exit, Fiber, Logger, Option, Queue, References, Scope } from "effect"
 import { TestClock } from "effect/testing"
 import * as Connection from "../src/Connection.ts"
+import { CdpProtocolError } from "../src/Errors.ts"
 import * as Page from "../src/Page.ts"
 import * as Targets from "../src/Targets.ts"
 import {
@@ -414,6 +415,53 @@ describe("Targets", () => {
       )
       yield* marker(connection)
       assert.deepStrictEqual(yield* nextCommands(browser, 1), [[undefined, "Browser.getVersion", {}]])
+    }))
+
+  it.effect("logs what the browser said of a set-up it refused, unless a follower asks for none of the browser's text", () =>
+    Effect.gen(function*() {
+      const browserSaid = "a text the page could have chosen"
+      // The line of a frame whose set-up the browser refused, with a follower that asks for the browser's text or not.
+      const lineOf = (withoutBrowserText: boolean) =>
+        Effect.gen(function*() {
+          const lines: Array<ReadonlyArray<string>> = []
+          const logger = Logger.make((options) => {
+            lines.push([
+              String(options.message),
+              JSON.stringify(options.fiber.getRef(References.CurrentLogAnnotations)),
+              Cause.pretty(options.cause),
+              JSON.stringify(options.cause)
+            ])
+          })
+          yield* Effect.gen(function*() {
+            const { browser, follow } = yield* setUp()
+            const followed = yield* follow("C1", {
+              withoutBrowserText,
+              setUp: (target) =>
+                target.type === "iframe"
+                  ? Effect.fail(
+                    new CdpProtocolError({
+                      method: "Emulation.setTimezoneOverride",
+                      code: -32000,
+                      message: browserSaid
+                    })
+                  )
+                  : Effect.void
+            })
+            yield* nextCommands(browser, 2)
+            yield* attach(browser, undefined, "S1", targetInfo("P1", "page"))
+            yield* nextCommands(browser, 2)
+            yield* attach(browser, "S1", "S2", targetInfo("F1", "iframe"))
+            yield* Effect.flip(followed.failed)
+          }).pipe(Effect.scoped, Effect.provide(Logger.layer([logger])))
+          return lines.find(([message]) => message?.startsWith("Setting up the page's frame failed") === true) ?? []
+        })
+      const kept = yield* lineOf(false)
+      assert.isTrue(kept.some((text) => text.includes(browserSaid)))
+      const leftOut = yield* lineOf(true)
+      assert.isNotEmpty(leftOut)
+      for (const text of leftOut) assert.notInclude(text, browserSaid)
+      // Which step failed, and how, by the Engine's own words: the error's tag.
+      assert.isTrue(leftOut.some((text) => text.includes("CdpProtocolError")))
     }))
 
   it.effect("closes nothing for a set-up told only that its target has gone, which never runs", () =>
