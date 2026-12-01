@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import * as PathPattern from "./PathPattern.ts"
 
 /**
  * A site's robots.txt, read as RFC 9309 reads it, for the group the Engine
@@ -21,14 +22,8 @@ export interface RobotsTxt {
 }
 
 /** One `Allow` or `Disallow` line of a group, read once for every URL it is matched against. */
-interface Rule {
+interface Rule extends PathPattern.PathPattern {
   readonly allow: boolean
-  /** The pattern's length in the form it is compared in, by which the longest match is found. */
-  readonly length: number
-  /** The runs of text between the pattern's `*`s, each in the form it is compared in. */
-  readonly literals: ReadonlyArray<string>
-  /** Whether the pattern ends in `$`, and so matches only to the path's end. */
-  readonly anchored: boolean
 }
 
 /**
@@ -79,12 +74,12 @@ export const parse = (body: Uint8Array, cut: boolean = body.byteLength > maxByte
       inStart = true
       if (value === "*") obeyed = true
     } else if (key === "allow" || key === "disallow") {
-      if (value !== "" && !isPathPattern(value)) continue
+      if (value !== "" && !PathPattern.isPathPattern(value)) continue
       inStart = false
       // An empty pattern matches nothing: `Disallow:` alone allows every path.
       if (!obeyed || value === "") continue
       const allow = key === "allow"
-      rules.set(`${allow} ${value}`, ruleOf(allow, value))
+      rules.set(`${allow} ${value}`, { allow, ...PathPattern.parse(value) })
     } else if (key === "sitemap") {
       // A string of its own, so that a short value does not keep its whole line, which a slice of it would.
       if (value !== "") sitemaps.push(lineDecoder.decode(utf8.encode(value)))
@@ -100,10 +95,10 @@ export const parse = (body: Uint8Array, cut: boolean = body.byteLength > maxByte
  * allowed. `/robots.txt` itself is always allowed.
  */
 export const allows = (robots: RobotsTxt, url: URL): boolean => {
-  const path = canonical(`${url.pathname || "/"}${queryOf(url)}`)
+  const path = PathPattern.pathOf(url)
   if (path === "/robots.txt") return true
   for (const rule of robots.rules) {
-    if (matches(rule, path)) return rule.allow
+    if (PathPattern.matches(rule, path)) return rule.allow
   }
   return true
 }
@@ -152,6 +147,7 @@ const readableLines = (bytes: Uint8Array, cut: boolean): Array<string> => {
 
 // Decodes a line readableLines found well formed, leaving a byte order mark inside the file as the character it is.
 const lineDecoder = new TextDecoder("utf-8", { ignoreBOM: true })
+const utf8 = new TextEncoder()
 
 /**
  * The length of the UTF-8 sequence that starts at `index`, as RFC 3629
@@ -223,124 +219,5 @@ const isProductToken = (value: string): boolean => {
   return true
 }
 
-/**
- * Whether a rule's value is a path pattern the RFC's grammar reads: it
- * starts with `/`, or with `*` as the RFC's examples write, and holds no
- * blank, a tab or a space. `readableLines` has left out every line with a
- * control character other than the tab, so a blank is the one character
- * left that the grammar's `UTF8-char-noctl` excludes; it allows DEL and the
- * C1 controls.
- */
-const isPathPattern = (value: string): boolean =>
-  (value.startsWith("/") || value.startsWith("*")) && !value.includes(" ") && !value.includes("\t")
-
-/**
- * A rule read from its value: each run of text between its `*`s, and before
- * a final `$`, made canonical, so that `*` and an ending `$` keep their
- * meaning and a `$` anywhere else is the character itself.
- */
-const ruleOf = (allow: boolean, value: string): Rule => {
-  const anchored = value.endsWith("$")
-  const literals = (anchored ? value.slice(0, -1) : value).split("*").map(canonical)
-  const length = literals.reduce((sum, literal) => sum + literal.length, literals.length - 1 + Number(anchored))
-  return { allow, length, literals, anchored }
-}
-
-/**
- * The URL's query with its `?`, which an empty query keeps: `/page?` is
- * another URL than `/page`, though `URL.search` reads both as empty.
- */
-const queryOf = (url: URL): string => {
-  if (url.search !== "") return url.search
-  // Neither a path nor a query holds a `#` unencoded, so the first one starts the fragment.
-  const beforeFragment = url.href.split("#")[0] ?? ""
-  return beforeFragment.endsWith("?") ? "?" : ""
-}
-
-/**
- * Whether a rule matches `path` from its start: each `*` any run of
- * characters, and a final `$` the path's end. Each run of text between the
- * `*`s is taken at its first place after the one before, which finds a
- * match whenever there is one: each run is searched for once, from where the
- * one before it ended, and never again, so no pattern a site writes makes
- * the matcher backtrack.
- */
-const matches = ({ anchored, literals }: Rule, path: string): boolean => {
-  const first = literals[0] ?? ""
-  if (literals.length === 1) return anchored ? path === first : path.startsWith(first)
-  if (!path.startsWith(first)) return false
-  let at = first.length
-  const last = literals.length - 1
-  for (let index = 1; index < last; index++) {
-    const literal = literals[index] ?? ""
-    const found = path.indexOf(literal, at)
-    if (found === -1) return false
-    at = found + literal.length
-  }
-  const end = literals[last] ?? ""
-  return anchored ? path.length - end.length >= at && path.endsWith(end) : path.includes(end, at)
-}
-
 /** The longest pattern first, and at equal length `Allow` first. */
 const bySpecificity = (a: Rule, b: Rule): number => b.length - a.length || Number(b.allow) - Number(a.allow)
-
-/**
- * Whether a path or a pattern compares the character percent-encoded,
- * whichever way it was written: controls, the space, non-ASCII and the
- * marks RFC 3986 allows nowhere in a URI unencoded, `"`, `<`, `>`, `\`, `^`,
- * `` ` ``, `{`, `|` and `}`, so that a pattern a site wrote plainly matches
- * the URL a browser sends, which may encode them; and
- * `*` and `$`, which a pattern writes encoded to mean the characters
- * themselves. Any other reserved character, as `'`, `:` or `/`, compares as
- * written, since RFC 3986 makes it another URI when it is encoded. A
- * pattern's text has no `*` and no final `$` left once they are read as
- * wildcards. A `%` that starts no escape is the character itself, which RFC
- * 3986 writes `%25`; kept bare, it could start an escape with what follows
- * once that is decoded, and so compare as a character it is not.
- */
-const comparesEncoded = (character: string): boolean => {
-  const code = character.charCodeAt(0)
-  return code <= 0x20 || code >= 0x7f || "\"<>\\^`{|}*$%".includes(character)
-}
-
-/** Whether an octet is one RFC 3986 calls unreserved, which compares as itself when percent-encoded. */
-const isUnreserved = (code: number): boolean =>
-  (code >= 0x30 && code <= 0x39) || (code >= 0x41 && code <= 0x5a) || (code >= 0x61 && code <= 0x7a) ||
-  code === 0x2d || code === 0x2e || code === 0x5f || code === 0x7e
-
-const isHexDigit = (code: number): boolean =>
-  (code >= 0x30 && code <= 0x39) || (code >= 0x41 && code <= 0x46) || (code >= 0x61 && code <= 0x66)
-
-/**
- * Text in the form the RFC compares: the characters `comparesEncoded`
- * names percent-encoded as UTF-8, a `%` that starts no escape among them;
- * an encoded unreserved octet decoded; and every other encoding's hex in
- * uppercase. So every `%` of the result starts a whole escape of two
- * uppercase digits, made from one character or one escape of the text, never
- * by a `%` and an octet decoded after it, and the form of a form is itself.
- */
-const canonical = (text: string): string => {
-  // Its parts joined once, so that the form is one flat string: one built by
-  // `+=` a character at a time is kept as a tree of them, which held 16 MB
-  // for a 500 KiB pattern.
-  const parts: Array<string> = []
-  for (let index = 0; index < text.length; index++) {
-    const character = text[index] ?? ""
-    if (character === "%" && isHexDigit(text.charCodeAt(index + 1)) && isHexDigit(text.charCodeAt(index + 2))) {
-      const hex = text.slice(index + 1, index + 3)
-      const octet = Number.parseInt(hex, 16)
-      parts.push(isUnreserved(octet) ? String.fromCharCode(octet) : `%${hex.toUpperCase()}`)
-      index += 2
-    } else if (comparesEncoded(character)) {
-      const whole = String.fromCodePoint(text.codePointAt(index) ?? 0)
-      for (const octet of utf8.encode(whole)) parts.push(`%${octet.toString(16).toUpperCase().padStart(2, "0")}`)
-      index += whole.length - 1
-    } else {
-      parts.push(character)
-    }
-  }
-  return parts.join("")
-}
-
-// Encodes a lone surrogate as U+FFFD, as a URL does.
-const utf8 = new TextEncoder()

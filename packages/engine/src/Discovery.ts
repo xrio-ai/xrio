@@ -1,0 +1,302 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import type { HttpUrl } from "@xrio/contract"
+import { Effect, Schema } from "effect"
+import * as PathPattern from "./PathPattern.ts"
+import type { RobotsTxts, RobotsTxtUnreachable } from "./RobotsTxts.ts"
+import * as Site from "./Site.ts"
+
+/**
+ * Which URLs a discovery, a Crawl or a Map, loads: one set of rules for both,
+ * so that the two never follow different ones. A URL is loaded when it is in
+ * the discovery's scope, no deeper than its depth allows, passes its include
+ * and exclude rules, and its origin's robots.txt allows it, unless the
+ * request overrides robots.txt. Each URL is loaded once, by its key
+ * (`keyOf`), which the discovery's caller keeps.
+ */
+export interface Discovery {
+  /**
+   * Whether the discovery loads its start URL, the one its request gives:
+   * by robots.txt alone, unless the request overrides it, since the start
+   * URL sets the scope, and the include and exclude rules choose which found
+   * URLs are followed, so that a start page that matches none of them is
+   * still read for its links. Fails as `judge` does.
+   */
+  readonly judgeStart: () => Effect.Effect<"Load" | "Disallowed", RobotsTxtUnreachable>
+  /**
+   * Whether the discovery loads `url`, found `depth` links from its start
+   * URL, and why not when it does not: a URL a page links to, or one a
+   * redirect leads to, at its page's depth, even back to the start URL. The
+   * checks of `Rules.judge` come first, so that no robots.txt is read for a
+   * URL they refuse; then the origin's robots.txt, as `RobotsTxts` keeps it,
+   * unless the request overrides it. Fails with `RobotsTxtUnreachable` while
+   * the file cannot be read, when RFC 9309 has a crawler load nothing of its
+   * origin: the caller asks again later.
+   */
+  readonly judge: (url: HttpUrl, depth: number) => Effect.Effect<Judgment, RobotsTxtUnreachable>
+}
+
+/**
+ * What a discovery does with a URL: `Load` it, or why not. A redirect's
+ * target is judged as a URL found at its page's depth, the start page's
+ * included, so that a page whose final URL is refused has its links left
+ * unread.
+ */
+export type Judgment =
+  /** Load it. */
+  | "Load"
+  /** Past `maxUrlLength`, as given or as its key writes it. */
+  | "TooLong"
+  /** Outside the discovery's scope. */
+  | "OutOfScope"
+  /** Further from the start URL than the discovery's depth. */
+  | "TooDeep"
+  /** It matches an exclude rule. */
+  | "Excluded"
+  /** There are include rules, and it matches none. */
+  | "NotIncluded"
+  /** Its origin's robots.txt disallows it. */
+  | "Disallowed"
+
+/**
+ * How far a discovery reaches from its start URL:
+ *
+ * - `site`: the start URL's Site (`Site.of`), every host of its registrable
+ *   domain, by either scheme. The default, since a Crawl and a Map are of a
+ *   Site.
+ * - `host`: the start URL's host, with its port, a scheme's default port
+ *   left out, by either scheme.
+ * - `path`: that host, and the start URL's path and the paths below it: a
+ *   path that is the same, or goes on past it with `/`. A start URL whose
+ *   path ends in `/` holds every path that starts with it. Paths are compared
+ *   in the form the key writes them (`keyOf`), so that two spellings of one
+ *   path are one, and two paths a site may serve apart, as `/docs*` and
+ *   `/docs%2A`, `/a|b` and `/a%7Cb`, or `/docs%` and `/docs%25`, are two.
+ *
+ * No scope is wider than a Site: a discovery that followed links to any Site
+ * would be a crawl of the web, not of a Site.
+ */
+export type Scope = "site" | "host" | "path"
+
+/** What a request asks of a discovery, each part left out taking its default. */
+export interface Options {
+  /**
+   * Path patterns, at least one of which a found URL's path and query must
+   * match: none by default, which takes every URL. A pattern is written and
+   * matched as robots.txt's are (`PathPattern`): from the path's start, so
+   * that `/blog` matches `/blog/post` and `/blogs`, with `*` for any run of
+   * characters and a final `$` for the end.
+   */
+  readonly include?: ReadonlyArray<string>
+  /** Path patterns, as `include` writes them, none of which a found URL's path and query may match: none by default. */
+  readonly exclude?: ReadonlyArray<string>
+  /**
+   * The most links from the start URL to a URL loaded, a whole number: 0
+   * loads the start URL alone. None by default, so that the discovery's
+   * limit on the pages or URLs it takes is what ends it.
+   */
+  readonly maxDepth?: number
+  /** How far the discovery reaches: `site` by default. */
+  readonly scope?: Scope
+  /** Whether to load URLs that the origin's robots.txt disallows: `false` by default, which obeys it. */
+  readonly ignoreRobotsTxt?: boolean
+}
+
+/**
+ * The greatest length of a URL a discovery loads, in UTF-16 code units, a
+ * string's `length`: 8,000, the figure RFC 9110 (section 4.1) recommends
+ * every sender and recipient support, which the RFC counts in a URI's
+ * octets. A URL is measured twice: as given, before anything else of the
+ * discovery's reads it, so that no text past the bound is parsed; then as
+ * its key writes it (`keyOf`), since parsing can lengthen it, as when it
+ * percent-encodes a character outside ASCII. A found URL past the bound on
+ * either measure is judged `TooLong` and has no key, and such a start URL is
+ * refused. So what a site's links cost a discovery, in its rules' matching
+ * and in the keys it keeps, is bounded whatever the site writes, and a key
+ * is judged as its URL is.
+ *
+ * A stated limit: a URL longer than the bound as given, whose key would be
+ * within it, as one that writes `%61` for each `a`, is `TooLong` all the
+ * same, since the first measure is what keeps a discovery from parsing it.
+ */
+export const maxUrlLength = 8_000
+
+/**
+ * The most include and exclude rules a request gives, together: 100. A found
+ * URL is matched against each rule at most once, so against at most 100, and
+ * against fewer when a check before the rules refuses it or a list stops at
+ * its first match: their number bounds what one URL costs.
+ */
+export const maxRules = 100
+
+/**
+ * The greatest length of one include or exclude rule, in UTF-16 code units,
+ * its `length`: 1,000. A match reads the rule once, and searches the URL's
+ * path and query for each run of its text once, from where the run before it
+ * was found, so that, with `maxRules` and `maxUrlLength`, what a caller's
+ * rules cost for one URL is bounded.
+ */
+export const maxRuleLength = 1_000
+
+/** A request's discovery options that cannot be followed, and why. */
+export class InvalidDiscoveryOptions extends Schema.TaggedError<InvalidDiscoveryOptions>()("InvalidDiscoveryOptions", {
+  reason: Schema.String
+}) {}
+
+/**
+ * A discovery's rules other than robots.txt, read from its start URL and its
+ * request's options.
+ */
+export interface Rules {
+  /** The start URL, which the request gives. */
+  readonly start: HttpUrl
+  /** Whether the discovery obeys robots.txt. */
+  readonly obeysRobotsTxt: boolean
+  /**
+   * Whether `url`, found `depth` links from the start URL, is within
+   * `maxUrlLength` on both its measures, and the scope, the depth, and the
+   * include and exclude rules let the discovery load it, checked in that
+   * order. Every URL found is held to each rule, one that spells the start
+   * URL among them, as where the start URL redirects to, even back to itself.
+   */
+  readonly judge: (url: HttpUrl, depth: number) => Exclude<Judgment, "Disallowed">
+}
+
+/**
+ * The rules of a discovery that starts at `start`, as `options` ask. Fails
+ * with `InvalidDiscoveryOptions` for a start URL past `maxUrlLength`,
+ * more than `maxRules` rules, a rule longer than `maxRuleLength` or that is
+ * no path pattern (`PathPattern.isPathPattern`), or a depth that is not a
+ * whole number of 0 or more. Each rule's length is checked before anything
+ * reads it, and no rule's text is in the reason, which names the rule by
+ * its place.
+ */
+export const rulesOf = Effect.fn("Discovery.rulesOf")(function*(start: HttpUrl, options: Options = {}) {
+  if (keyWithinBound(start) === undefined) {
+    return yield* new InvalidDiscoveryOptions({
+      reason: `the start URL is longer than ${maxUrlLength} UTF-16 code units, as given or as its key writes it`
+    })
+  }
+  const include = options.include ?? []
+  const exclude = options.exclude ?? []
+  if (include.length + exclude.length > maxRules) {
+    return yield* new InvalidDiscoveryOptions({ reason: `more than ${maxRules} include and exclude rules` })
+  }
+  for (const [name, rules] of [["include", include], ["exclude", exclude]] as const) {
+    const index = rules.findIndex((rule) => rule.length > maxRuleLength || !PathPattern.isPathPattern(rule))
+    if (index === -1) continue
+    const reason = (rules[index] ?? "").length > maxRuleLength
+      ? `is longer than ${maxRuleLength} UTF-16 code units`
+      : `does not start with "/" or "*", or holds a space, a control character, "#" or a lone surrogate`
+    return yield* new InvalidDiscoveryOptions({ reason: `${name} rule ${index + 1} ${reason}` })
+  }
+  const included = include.map(PathPattern.parse)
+  const excluded = exclude.map(PathPattern.parse)
+  const { maxDepth } = options
+  if (maxDepth !== undefined && !(Number.isSafeInteger(maxDepth) && maxDepth >= 0)) {
+    return yield* new InvalidDiscoveryOptions({ reason: "the depth is not a whole number of 0 or more" })
+  }
+  const inScope = scopeOf(start, options.scope ?? "site")
+  const rules: Rules = {
+    start,
+    obeysRobotsTxt: options.ignoreRobotsTxt !== true,
+    judge: (url, depth) => {
+      if (url.length > maxUrlLength) return "TooLong"
+      const parsed = new URL(url)
+      if (keyOfParsed(parsed).length > maxUrlLength) return "TooLong"
+      if (!inScope(url, parsed)) return "OutOfScope"
+      if (maxDepth !== undefined && depth > maxDepth) return "TooDeep"
+      if (included.length === 0 && excluded.length === 0) return "Load"
+      const path = PathPattern.pathOf(parsed)
+      if (excluded.some((pattern) => PathPattern.matches(pattern, path))) return "Excluded"
+      if (included.length > 0 && !included.some((pattern) => PathPattern.matches(pattern, path))) {
+        return "NotIncluded"
+      }
+      return "Load"
+    }
+  }
+  return rules
+})
+
+/** Whether a URL, given with its parsed form, is within `scope` of `start`. */
+const scopeOf = (start: HttpUrl, scope: Scope): (url: HttpUrl, parsed: URL) => boolean => {
+  const { host, pathname } = new URL(start)
+  if (scope === "site") {
+    const site = Site.of(start)
+    return (url) => Site.of(url) === site
+  }
+  if (scope === "host") return (_, parsed) => parsed.host === host
+  const path = PathPattern.canonical(pathname, "none")
+  const below = path.endsWith("/") ? path : `${path}/`
+  return (_, parsed) => {
+    if (parsed.host !== host) return false
+    const candidate = PathPattern.canonical(parsed.pathname, "none")
+    return candidate === path || candidate.startsWith(below)
+  }
+}
+
+/** A discovery that judges by `rules`, and by robots.txt as `robotsTxts` reads it unless `rules` override it. */
+export const make = (rules: Rules, robotsTxts: RobotsTxts): Discovery => {
+  const allows = (url: HttpUrl) =>
+    rules.obeysRobotsTxt
+      ? Effect.map(robotsTxts.allows(url), (allowed) => allowed ? "Load" as const : "Disallowed" as const)
+      : Effect.succeed("Load" as const)
+  return {
+    judgeStart: Effect.fn("Discovery.judgeStart")(function*() {
+      return yield* allows(rules.start)
+    }),
+    judge: Effect.fn("Discovery.judge")(function*(url: HttpUrl, depth: number) {
+      const judgment = rules.judge(url, depth)
+      return judgment === "Load" ? yield* allows(url) : judgment
+    })
+  }
+}
+
+/**
+ * The key a discovery keeps each URL once by: two spellings of one URL share
+ * it, and two URLs do not. It is the URL as a browser reads it, which
+ * lowercases its scheme and host, writes the host in punycode, removes a
+ * default port, resolves `.` and `..` segments and encodes what its parser
+ * encodes, with two more steps:
+ *
+ * - The fragment is dropped, since it only points into a page.
+ * - The path and the query are written by the function that writes the form
+ *   robots.txt and a discovery's rules compare them in, with no character
+ *   encoded beyond what the parser encoded (`PathPattern.canonical`, with
+ *   `none`): each percent-encoded octet's hexadecimal digits are uppercased,
+ *   and an encoded unreserved character, a letter, a digit, `-`, `.`, `_` or
+ *   `~`, is decoded, as RFC 3986 (section 6.2.2) makes each the same URI.
+ *   Where decoding would make an escape of a `%` that starts none, the
+ *   second hex digit after it is written encoded instead, so that
+ *   `%%41pple` is `%Apple` and `%%41%42` is `%A%42`.
+ *
+ * Nothing else is changed: the order of a query's parameters, a trailing
+ * `/`, a `www.`, an empty query, a reserved character against its escape,
+ * as `/` and `%2F`, a character RFC 3986 allows nowhere unencoded against
+ * its escape, as `|` and `%7C`, and a `%` that starts no escape against
+ * `%25` each make another URL, which a site may route apart and answer with
+ * another page.
+ *
+ * A URL past `maxUrlLength`, as given or as its key would be, has no key, as
+ * no discovery loads it: so every key is within the bound, and is its own
+ * key.
+ */
+export const keyOf = (url: HttpUrl): string | undefined => keyWithinBound(url)
+
+/** The key of `url`, unless it is past `maxUrlLength` as given, which is checked before it is read, or as its key. */
+const keyWithinBound = (url: string): string | undefined => {
+  if (url.length > maxUrlLength) return undefined
+  const key = keyOfParsed(new URL(url))
+  return key.length > maxUrlLength ? undefined : key
+}
+
+/** The key of a parsed URL, of any length. */
+const keyOfParsed = (parsed: URL): string => {
+  const { href } = parsed
+  // Neither a path nor a query holds a `#` unencoded, so the first one starts the fragment.
+  const fragment = href.indexOf("#")
+  const whole = fragment === -1 ? href : href.slice(0, fragment)
+  // An http or https URL's path starts with `/`, and the first `/` after the
+  // scheme's `//`, since neither its user info nor its host holds one.
+  const pathStart = whole.indexOf("/", parsed.protocol.length + 2)
+  return `${whole.slice(0, pathStart)}${PathPattern.canonical(whole.slice(pathStart), "none")}`
+}
