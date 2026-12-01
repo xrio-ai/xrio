@@ -178,6 +178,14 @@ const OtherPage = Schema.Struct({
   payload: Schema.Record(Schema.String, Schema.Unknown)
 })
 
+// `ReadOtherPage` and the three like it below, `ReadOtherPart`,
+// `ReadOtherJob` and `ReadOtherEvent`, are each written out, not made by one
+// helper: a helper generic over the fields it reads, tried with its wire as
+// the struct of those fields and as that struct's encoded form, could not
+// show the compiler, without a cast, that what its decode builds is the
+// encoded form of the schema it decodes to; and a part checks its pages and
+// its cursor where they are, and writes them back from what it carried, which
+// the other three need not do.
 /**
  * A page whose status this client does not know, from a newer Engine, read
  * from the page as the wire has it, and written back so: handed on with its
