@@ -11,9 +11,13 @@ on:
 permissions:
   contents: read
 
+# A pull request's runs share a group, so that a push cancels the run it
+# supersedes. Each push to main is a group of its own commit, so that every
+# commit on main is checked: a group keeps one pending run, and a newer one
+# cancels it, so with one group for main, a commit merged while main's check
+# ran was never checked when another merge followed before that check ended.
 concurrency:
-  group: ci-${{ github.ref }}
-  # Superseded pull request runs are cancelled; every commit on main is checked.
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # The check runs as four parts side by side, each on a runner of its own, and

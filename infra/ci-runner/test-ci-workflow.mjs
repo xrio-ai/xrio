@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Holds ci.yml's required check to its parts. The check runs as parts side by
-// side, the workflow's jobs but check and dcheck, and the job named check, the
+// Holds ci.yml's required check to its parts, and its runs to their
+// concurrency groups. The check runs as parts side by side, the workflow's jobs but check and dcheck, and the job named check, the
 // one the repository's rules require, must succeed only when every part
 // succeeded, and fail when any part failed, was cancelled, timed out or was
 // skipped: GitHub counts a skipped job as passing a required check, and
@@ -18,7 +18,12 @@
 //    failure through, nor continue-on-error on any step, and has a literal
 //    name that is not a required check's;
 // 4. each part and check set a time limit, and the longest part's with
-//    check's own is at most 45 minutes.
+//    check's own is at most 45 minutes;
+// 5. a pull request's runs share a group that cancels the run a push
+//    supersedes, and each push to main is a group of its own commit, so that
+//    no newer run cancels it: a group keeps one pending run and a newer one
+//    cancels it, so with one group for main, a commit merged during main's
+//    check went unchecked when another merge followed before that check ended.
 // Each edit below must fail with the problem it is written to cause.
 import { execFileSync } from "node:child_process"
 import { readFileSync } from "node:fs"
@@ -42,6 +47,16 @@ const longestCheckMinutes = 45
 // What GitHub gives a job for a part that did not succeed. A part that timed
 // out is given cancelled, since GitHub cancels it.
 const ends = ["failure", "cancelled", "skipped"]
+// The concurrency group: the pull request's ref for its runs, and the commit
+// for a push to main. GitHub's && and || give the pull request's ref on a pull
+// request, where GitHub's documentation of the events that trigger workflows
+// gives it as refs/pull/<number>/merge, never empty, and the commit otherwise.
+const concurrencyGroup = "ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}"
+// Cancelling a run in progress, for a pull request's runs alone. A push to
+// main is alone in its group, so this cancels none of main's runs today; it
+// is a second guard, which keeps main's running check if its group is ever
+// shared again.
+const cancelInProgress = "${{ github.event_name == 'pull_request' }}"
 
 // The keys the workflow, check, its step and each part may hold. A key not
 // listed, such as continue-on-error, a step's if, or defaults and env, which
@@ -81,6 +96,19 @@ const problems = (text) => {
   for (const key of unlisted(workflow, workflowKeys)) {
     found.push(`workflow setting: it sets ${key}, which the test does not list`)
   }
+
+  // 5. The concurrency group.
+  const concurrency = workflow?.concurrency
+  if (oneLine(concurrency?.group) !== concurrencyGroup) {
+    found.push(`concurrency: the group is ${JSON.stringify(concurrency?.group)}, not ${concurrencyGroup}`)
+  }
+  if (oneLine(concurrency?.["cancel-in-progress"]) !== cancelInProgress) {
+    found.push(
+      `concurrency: cancel-in-progress is ${JSON.stringify(concurrency?.["cancel-in-progress"])}, `
+        + `not ${cancelInProgress}`
+    )
+  }
+
   const jobs = workflow?.jobs ?? {}
   const check = jobs.check
   if (check === undefined) return [...found, "check: the workflow has no job check"]
@@ -268,6 +296,24 @@ const edits = [
     from: "    timeout-minutes: 5\n",
     to: "    timeout-minutes: 20\n",
     problem: "time limit"
+  },
+  {
+    name: "every push to main in one group",
+    from: "  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}\n",
+    to: "  group: ci-${{ github.ref }}\n",
+    problem: "concurrency"
+  },
+  {
+    name: "a pull request's runs in a group per commit",
+    from: "  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}\n",
+    to: "  group: ci-${{ github.sha }}\n",
+    problem: "concurrency"
+  },
+  {
+    name: "cancel-in-progress set for main's runs too",
+    from: "  cancel-in-progress: ${{ github.event_name == 'pull_request' }}\n",
+    to: "  cancel-in-progress: true\n",
+    problem: "concurrency"
   }
 ]
 
@@ -290,5 +336,6 @@ if (failures.length > 0) {
 process.stdout.write(
   "check needs every part and succeeds only when each succeeded, failing when one failed, was cancelled or "
     + `was skipped; the parts run under its condition, their running time within ${longestCheckMinutes} minutes with it; `
+    + "each push to main is a concurrency group of its own commit; "
     + `and each of the ${edits.length} edits fails with the problem it causes\n`
 )
