@@ -245,6 +245,21 @@
         }
       },
       "additionalProperties": false
+    },
+    "search": {
+      "type": "object",
+      "properties": {
+        "backend": {
+          "type": "string",
+          "enum": [
+            "bing",
+            "duckduckgo",
+            "google"
+          ],
+          "description": "The Search Backend a Search whose request names none searches on, and no other: bing, duckduckgo or google; without it, the Engine's own"
+        }
+      },
+      "additionalProperties": false
     }
   },
   "additionalProperties": false

@@ -63,7 +63,8 @@ const settings: Settings = {
   jobMaxStoredBytes: 1_000,
   allow: [],
   proxy: Option.none(),
-  pinnedModes: {}
+  pinnedModes: {},
+  searchBackend: Option.none()
 }
 
 const browser = "/opt/xrio/chrome"
@@ -333,6 +334,14 @@ describe("engineOptions", () => {
     assert.notProperty(engineOptions(settings, browser), "releaseCheck")
   })
 
+  it("gives the Engine the Search Backend the settings name, and none when they name none, so that the Engine keeps its own", () => {
+    assert.deepStrictEqual(
+      engineOptions({ ...settings, searchBackend: Option.some("duckduckgo") }, browser).search,
+      { backend: "duckduckgo" }
+    )
+    assert.notProperty(engineOptions(settings, browser), "search")
+  })
+
   it("gives the Engine the Proxy Source the settings name, and none without one", () => {
     const proxy = "http://user-session-a:secret@proxy.test:8000"
     assert.deepStrictEqual(
@@ -422,6 +431,11 @@ jobs:
     assert.isTrue(validate({ releaseCheck: true, releaseList: "https://releases.test/browsers.json" }))
     assert.isFalse(validate({ releaseCheck: "yes" }))
     assert.isFalse(validate({ releaseList: "https://user:secret@releases.test/browsers.json" }))
+    // A Search Backend by its name, and no other name.
+    for (const backend of ["bing", "duckduckgo", "google"]) assert.isTrue(validate({ search: { backend } }), backend)
+    assert.isFalse(validate({ search: { backend: "Bing" } }))
+    assert.isFalse(validate({ search: { backend: "" } }))
+    assert.isFalse(validate({ search: { engine: "bing" } }))
   })
 
   it("refuses a path holding U+FFFD or an unpaired surrogate, and takes a character past U+FFFF, with or without Unicode mode", () => {
@@ -489,7 +503,9 @@ describe("settingKinds", () => {
       "playbooks.probeShare": "relaxes",
       "jobs.leaseMs": "relaxes",
       "jobs.keepEndedForMs": "state",
-      "jobs.maxSiteWaitMs": "relaxes"
+      "jobs.maxSiteWaitMs": "relaxes",
+      // A Search's query is sent to the Search Backend it names.
+      "search.backend": "destination"
     })
   })
 })

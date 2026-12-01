@@ -334,6 +334,7 @@ Each setting is read from its flag, or else its `XRIO_*` variable, or else its k
 - `--job-keep-ended-for-ms`: How long an ended job is kept, with its results.
 - `--job-max-site-wait-ms`: How long a job's page may wait for a Site that is held.
 - `--job-max-stored-bytes`: How many bytes one job keeps at most.
+- `--search-backend`: The Search Backend a Search whose request names none searches on, and no other: bing, duckduckgo or google; without it, the Engine's own.
 
 The proxy has no flag, so that its password stays off the command line: set `XRIO_PROXY` to its URL, `http://` or `socks5://`, whose user name must hold the word session with a hyphen on each side, or name in `xrio.yaml` a variable that holds it, as `proxy: ${MY_PROXY}`; `XRIO_PROXY` wins over the file. With neither, pages are fetched from this machine's own address. Never print `XRIO_PROXY` or `XRIO_API_KEY`.
 

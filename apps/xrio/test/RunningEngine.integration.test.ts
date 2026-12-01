@@ -79,6 +79,30 @@ describe.skipIf(executablePath === undefined)("a command of the CLI and the runn
     120_000
   )
 
+  it.live(
+    "refuses a running Engine whose Search Backend setting differs from the command's, one set and the other unset among them",
+    () =>
+      Effect.gen(function*() {
+        const { note, run } = yield* placesWithEngine
+        const started = yield* run(["job", "show", noBatch, "--search-backend", "duckduckgo", "--log-level", "debug"])
+        yield* note
+        assert.strictEqual(started.code, exitCodes.not_found, started.stderr)
+        const differing: ReadonlyArray<readonly [string, ReadonlyArray<string>, Readonly<Record<string, string>>]> = [
+          ["none", [], {}],
+          ["another by its flag", ["--search-backend", "google"], {}],
+          ["another by its variable", [], { XRIO_SEARCH_BACKEND: "bing" }]
+        ]
+        for (const [given, flags, env] of differing) {
+          const ran = yield* run(["job", "show", noBatch, ...flags], env)
+          assert.strictEqual(ran.code, exitCodes.invalid_request, `${given}: ${ran.stderr}`)
+          assert.include(ran.stderr, "other settings than this command's: search.backend", given)
+        }
+        const same = yield* run(["job", "show", noBatch], { XRIO_SEARCH_BACKEND: "duckduckgo" })
+        assert.strictEqual(same.code, exitCodes.not_found, same.stderr)
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    120_000
+  )
+
   it.live("names a secret that differs without its value in what it writes", () =>
     Effect.gen(function*() {
       const { note, run } = yield* placesWithEngine

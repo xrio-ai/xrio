@@ -4,6 +4,7 @@ import {
   engineSettingsForm,
   HttpUrl,
   ResolvedMode,
+  SearchBackendName,
   type SettingValue,
   stateDirectoryVariable
 } from "@xrio/contract"
@@ -1064,7 +1065,20 @@ const flaggedSettings = {
       + "34359738368, 32 GiB, by default, at least 1. A Batch's page whose result would take it past them ends as an "
       + "invalid request, and so does each of its pages still waiting; those already being fetched end as they "
       + "would, each kept if it fits"
-  }, jobSetting("maxStoredBytes"))
+  }, jobSetting("maxStoredBytes")),
+  // No default of `xrio`'s: the Engine holds its own, so the help, `xrio config show` and the schema say only that it
+  // has one.
+  searchBackend: optional({
+    key: ["search", "backend"],
+    flag: "search-backend",
+    kind: "destination",
+    variable: "XRIO_SEARCH_BACKEND",
+    metavar: "string",
+    schema: SearchBackendName,
+    description: `The Search Backend a Search whose request names none searches on, and no other: `
+      + `${SearchBackendName.literals.slice(0, -1).join(", ")} or ${SearchBackendName.literals.at(-1)}; without it, `
+      + `the Engine's own`
+  })
 }
 
 /**
@@ -1785,6 +1799,7 @@ export const engineOptions = (settings: Settings, executablePath: string): Engin
     forgetAfterMs: settings.playbookForgetAfterMs,
     probeShare: settings.playbookProbeShare
   },
+  ...Option.match(settings.searchBackend, { onNone: () => ({}), onSome: (backend) => ({ search: { backend } }) }),
   jobs: {
     // A command that answers one Fetch leaves jobs to an Engine that serves them.
     concurrency: 0,

@@ -8,6 +8,7 @@ import { Command } from "effect/cli"
 import { createHmac } from "node:crypto"
 import { Place } from "../src/ConfigFile.ts"
 import * as Finder from "../src/Finder.ts"
+import { differingSettings } from "../src/RunningEngine.ts"
 import {
   comparable,
   engineOptions,
@@ -61,7 +62,8 @@ const textSettings = new Set([
   "releaseList",
   "allow",
   "proxy",
-  "playbooks.pinnedModes"
+  "playbooks.pinnedModes",
+  "search.backend"
 ])
 
 const isDigest = Schema.is(Schema.Struct({ digest: Schema.String }))
@@ -156,6 +158,25 @@ describe("comparable", () => {
       const other = comparable(reads, Redacted.make("B".repeat(43)), Option.none())
       assert.notDeepEqual(other.values["echoEndpoint"], settings.values["echoEndpoint"])
       assert.deepStrictEqual(other.values["maxAge"], settings.values["maxAge"])
+    }))
+})
+
+/** The settings `comparable` gives for the command line `args` and the variables `env`. */
+const backendOf = (args: ReadonlyArray<string>, env: Readonly<Record<string, string>> = {}) =>
+  Effect.map(readsFor(args, env), (reads) => comparable(reads, key, Option.none()))
+
+describe("comparable's Search Backend", () => {
+  it.effect("tells an Engine of another backend, or of none, from the command's, by a digest that names no backend", () =>
+    Effect.gen(function*() {
+      const none = yield* backendOf([])
+      const bing = yield* backendOf(["--search-backend", "bing"])
+      const duckduckgo = yield* backendOf([], { XRIO_SEARCH_BACKEND: "duckduckgo" })
+      assert.isNull(none.values["search.backend"])
+      assert.isTrue(isDigest(bing.values["search.backend"]))
+      assert.deepStrictEqual(differingSettings(none, bing), ["search.backend"])
+      assert.deepStrictEqual(differingSettings(bing, duckduckgo), ["search.backend"])
+      assert.deepStrictEqual(differingSettings(bing, yield* backendOf([], { XRIO_SEARCH_BACKEND: "bing" })), [])
+      assert.notInclude(JSON.stringify(bing), "bing")
     }))
 })
 

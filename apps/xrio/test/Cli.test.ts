@@ -374,6 +374,92 @@ const show = (args: ReadonlyArray<string>, env: Record<string, string | undefine
 const replacementCharacter = "\uFFFD"
 const unreadableRefusal = "Expected a path without a NUL character, U+FFFD or an unpaired surrogate"
 
+/**
+ * What the setting's help and schema say of it, written out, so that a test
+ * holds its words and not only how often it names each backend: it says the
+ * Engine has a backend of its own, and not which.
+ */
+const searchBackendDescription =
+  "The Search Backend a Search whose request names none searches on, and no other: bing, duckduckgo or google; "
+  + "without it, the Engine's own"
+
+/** The line of a command's help that describes `--search-backend`, without its indent and the space before the text. */
+const helpLine = (help: string) =>
+  (help.split("\n").find((line) => line.trim().startsWith("--search-backend")) ?? "").trim().replace(/ {2,}/u, " ")
+
+/** How often `text` names each Search Backend, by its name as a word. */
+const namings = (text: string) =>
+  ["bing", "duckduckgo", "google"].map((backend) =>
+    text.match(new RegExp(String.raw`\b${backend}\b`, "giu"))?.length ?? 0
+  )
+
+/**
+ * The variables and the place of a `config show` given no path of the machine
+ * running it or of the run: no browser, location database or XDG folder of the
+ * machine's, and no config file; its state and browser folders, its working
+ * folder and its home are fixed paths that name no backend, so that every path
+ * it prints is one of these or made from them.
+ */
+const ownSettings = {
+  env: {
+    XRIO_BROWSER_PATH: undefined,
+    XRIO_LOCATION_DATABASE: undefined,
+    XRIO_CONFIG: undefined,
+    XRIO_STATE_DIRECTORY: "/work/here/state",
+    XRIO_BROWSER_DIRECTORY: "/work/here/browsers",
+    XDG_CONFIG_HOME: undefined,
+    XDG_CACHE_HOME: undefined,
+    XDG_DATA_HOME: undefined
+  },
+  place: { workingDirectory: "/work/here", platform: "linux", home: "/home/someone" }
+} as const
+
+describe("the Search Backend's setting", () => {
+  it.effect("names no backend as the Engine's own: in all of config show, only one named, and the help, the schema and a refusal in their own neutral words", () =>
+    Effect.gen(function*() {
+      // The temporary folder the run makes its own folders in, at a path that names every backend: none of it is shown.
+      const fileSystem = yield* FileSystem.FileSystem
+      const temporary = `${yield* fileSystem.makeTempDirectoryScoped()}/bing-duckduckgo-google`
+      yield* fileSystem.makeDirectory(temporary)
+      const before = process.env["TMPDIR"]
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => {
+          if (before === undefined) delete process.env["TMPDIR"]
+          else process.env["TMPDIR"] = before
+        })
+      )
+      process.env["TMPDIR"] = temporary
+      const shown = yield* xrio(["config", "show"], ownSettings)
+      assert.strictEqual(shown.code, 0, shown.stderr)
+      assert.deepStrictEqual(shownRow(shown.stdout, "search.backend"), { source: "default", value: "(unset)" })
+      // Unset, no line of what config show writes names a backend.
+      assert.deepStrictEqual(namings(`${shown.stdout}${shown.stderr}`), [0, 0, 0])
+      const named = yield* xrio(["config", "show", "--search-backend", "duckduckgo"], ownSettings)
+      assert.deepStrictEqual(shownRow(named.stdout, "search.backend"), {
+        source: "--search-backend",
+        value: JSON.stringify("duckduckgo")
+      })
+      // Named, the one it names and no other.
+      assert.deepStrictEqual(namings(`${named.stdout}${named.stderr}`), [0, 1, 0])
+      const schema = JSON.parse((yield* xrio(["config", "schema"])).stdout)
+      assert.deepStrictEqual(schema.properties.search.properties.backend, {
+        type: "string",
+        enum: ["bing", "duckduckgo", "google"],
+        description: searchBackendDescription
+      })
+      const flagLine =
+        `--search-backend string ${searchBackendDescription} (or XRIO_SEARCH_BACKEND, or search.backend in xrio.yaml)`
+      assert.strictEqual(helpLine((yield* xrio(["fetch", "--help"])).stdout), flagLine)
+      assert.strictEqual(helpLine((yield* xrio(["config", "show", "--help"])).stdout), flagLine)
+      const refused = yield* xrio(["config", "show", "--search-backend", "another"])
+      assert.deepStrictEqual([refused.code, refused.stdout, refused.stderr], [
+        usageError,
+        "",
+        `xrio: --search-backend cannot be used: Expected "bing" | "duckduckgo" | "google"\n`
+      ])
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+})
+
 describe("xrio's settings", () => {
   it.effect("takes each setting from its flag, or else its variable, or else the config file, or else its default", () =>
     Effect.gen(function*() {
