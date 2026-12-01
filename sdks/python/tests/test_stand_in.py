@@ -53,7 +53,7 @@ META = {
     "cached": False,
     "attempts": 1,
     "timingsMs": {"total": 1.0},
-    "cost": {"bytes": 1, "browserMs": 0, "llmTokens": 0},
+    "cost": {"bytes": 1, "browserMs": 0},
 }
 
 

@@ -326,7 +326,7 @@ def test_each_engine_error_survives_pickle_as_a_process_pool_hands_it_back(error
             "mode": "http",
             "attempts": 1,
             "timingsMs": {"total": 1.5},
-            "cost": {"bytes": 1, "browserMs": 0, "llmTokens": 0},
+            "cost": {"bytes": 1, "browserMs": 0},
         }
     )
     error = error_from(report, status=502, meta=meta)

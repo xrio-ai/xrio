@@ -243,7 +243,7 @@ With `--json`, a fetched page is:
     "attempts": 1,
     "session": { "id": "...", "os": "windows" },
     "timingsMs": { "total": 2140 },
-    "cost": { "bytes": 61203, "browserMs": 1890, "llmTokens": 0 }
+    "cost": { "bytes": 61203, "browserMs": 1890 }
   }
 }
 ```
@@ -267,7 +267,7 @@ A failure is:
     "mode": "headless",
     "attempts": 3,
     "timingsMs": { "total": 9120 },
-    "cost": { "bytes": 210544, "browserMs": 8740, "llmTokens": 0 }
+    "cost": { "bytes": 210544, "browserMs": 8740 }
   }
 }
 ```
@@ -289,7 +289,6 @@ Given several URLs, the output is `{ "data": { "pages": [...] }, "meta": { "requ
 - **8**, `blocked`: The site refused the page on Xrio's last attempt, which may be its first, as once an action has sent input; `error.details.attempts` says how many it made. Trying later may work.
 - **9**, `navigation_failed`: The page could not be loaded, or its renderer crashed. Trying again may work.
 - **10**, `timeout`: The page did not load in time, or a wait condition or an action did not end in time. A longer `--timeout` may help.
-- **11**, `extraction_failed`: A command that reaches the Engine, when the Engine answers that it could not read a page's content, which today's Engine does not.
 - **12**, `action_failed`: An action could not be carried out: its element was not there, or a script threw. `error.details.index` says which action, from 0.
 - **13**: `xrio serve` found another Engine on the state directory, and started none.
 - **14**: `xrio status` or `xrio stop` found no Engine running on the state directory, or `xrio stop` found the Engine's process ended after its stop got no challenge, no answer, or one that was neither a stop's nor a refusal.

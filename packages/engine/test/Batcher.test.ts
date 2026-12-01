@@ -49,7 +49,7 @@ const loaded = (url: string, characters = 100_000): FetchResponse => ({
     cached: false,
     attempts: 1,
     timingsMs: { total: 100 },
-    cost: { bytes: 100_000, browserMs: 0, llmTokens: 0 }
+    cost: { bytes: 100_000, browserMs: 0 }
   }
 })
 
@@ -352,6 +352,33 @@ describe("Batcher.events, its reads", () => {
 })
 
 describe("Batcher.pages", () => {
+  it.live("reads a page kept while a cost counted language model tokens, and gives its cost without the count", () =>
+    Effect.gen(function*() {
+      const storage = yield* Layer.build(Storage.layerMemory)
+      const batcher = yield* Batcher.layer.pipe(
+        Layer.provide(JobQueue.layer({
+          handlers: [JobQueue.handle(Batcher.kind, (request) => Effect.succeed(loaded(request.url, 10)))],
+          concurrency: 1
+        })),
+        Layer.provide(Layer.succeedContext(storage)),
+        Layer.build,
+        Effect.map(Context.get(Batcher.Batcher))
+      )
+      const batch = yield* batcher.submit(Schema.decodeUnknownSync(BatchRequest)({ urls: urls(1), mode: "http" }))
+      yield* Stream.runDrain(batcher.events(batch))
+      // The page's outcome as an Engine of then kept it, its cost counting tokens.
+      const { sql } = Context.get(storage, Storage.Storage)
+      yield* sql`UPDATE job_items SET outcome = replace(outcome, '"browserMs":0', '"browserMs":0,"llmTokens":0')`
+      const kept = yield* sql<{ readonly outcome: string }>`SELECT outcome FROM job_items`
+      assert.deepStrictEqual(kept.map(({ outcome }) => outcome.includes("\"llmTokens\":0")), [true])
+      const [part] = yield* everyPart(batcher, batch)
+      const [page] = part?.pages ?? []
+      assert.deepStrictEqual(page?.status === "succeeded" ? page.meta.cost : undefined, {
+        bytes: 100_000,
+        browserMs: 0
+      })
+    }).pipe(Effect.scoped))
+
   it.live("reads a Batch's pages a part at a time, each of at most the pages one Fetch takes, in URL order", () =>
     Effect.gen(function*() {
       const batcher = yield* idleBatcher
@@ -462,7 +489,7 @@ describe("Batcher.pages", () => {
               session: { id: "session-1", os: "windows" },
               attempts: 2,
               timingsMs: { total: 100 },
-              cost: { bytes: 1_000, browserMs: 0, llmTokens: 0 }
+              cost: { bytes: 1_000, browserMs: 0 }
             }
           })
         }),
@@ -637,7 +664,7 @@ describe("A Batch's bound on what it keeps", () => {
         session: { id: "session-1", os: "windows" },
         attempts: 1,
         timingsMs: { total: 100 },
-        cost: { bytes: 100_000, browserMs: 0, llmTokens: 0 }
+        cost: { bytes: 100_000, browserMs: 0 }
       })
       assert.deepStrictEqual(third?.status === "failed" ? third.error : undefined, {
         type: "invalid_request",
@@ -720,7 +747,7 @@ describe("A Batch's bound on what it keeps", () => {
         session: { id: "session-1", os: "windows" },
         attempts: 1,
         timingsMs: { total: 100 },
-        cost: { bytes: 100_000, browserMs: 0, llmTokens: 0 }
+        cost: { bytes: 100_000, browserMs: 0 }
       })
       assert.strictEqual(second?.status, "succeeded")
     }))

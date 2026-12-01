@@ -133,12 +133,6 @@ class ActionFailedError(EngineError):
     kind = "action_failed"
 
 
-class ExtractionFailedError(EngineError):
-    """The language model could not produce output that matches the requested schema."""
-
-    kind = "extraction_failed"
-
-
 class InternalError(EngineError):
     """An unexpected failure inside the Engine."""
 
@@ -157,7 +151,6 @@ _by_type: dict[str, type[EngineError]] = {
         NavigationFailedError,
         RequestTimeoutError,
         ActionFailedError,
-        ExtractionFailedError,
         InternalError,
     )
 }

@@ -43,7 +43,7 @@ const metaOf = (requestId: string) => ({
   cached: false,
   attempts: 1,
   timingsMs: { total: 10 },
-  cost: { bytes: 100, browserMs: 0, llmTokens: 0, price: 0 }
+  cost: { bytes: 100, browserMs: 0, price: 0 }
 })
 
 /** A page that succeeded, whose rawHtml holds `characters` of U+0081, which `jsonText` writes as six each. */

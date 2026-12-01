@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: MIT
 """A client against a newer Engine: what it does not know is read, not refused, and what is malformed still fails.
 
-The newer Engine is a stand-in, httpx's ``MockTransport``, which answers in
+An older Engine's answer that this client no longer knows is read the same
+way. The Engine is a stand-in, httpx's ``MockTransport``, which answers in
 the process as a server would, with one value of each kind this client
 does not know, so that no socket is opened. Each case that reads an answer
 runs through both clients; the last checks the unions they read with. What
@@ -51,7 +52,7 @@ META = {
     "cached": False,
     "attempts": 1,
     "timingsMs": {"total": 1.0},
-    "cost": {"bytes": 1, "browserMs": 0, "llmTokens": 0},
+    "cost": {"bytes": 1, "browserMs": 0},
     "carbonGrams": 0.1,
 }
 """A result's meta from a newer Engine: a Verdict, a Mode and a system of its own, and fields this client lacks."""
@@ -192,6 +193,25 @@ async def test_reads_an_error_of_a_type_it_does_not_know_as_a_general_engine_err
             "r",
         )
         assert (raised.details, raised.status) == ({"resetsAt": "tomorrow"}, 429)
+
+
+async def test_reads_an_older_engines_cost_that_counts_language_model_tokens_and_leaves_the_count_out() -> None:
+    meta = {**META, "cost": {"bytes": 1, "browserMs": 0, "llmTokens": 0}}
+    for answer in await fetched(json_answer(200, {"data": {"url": "https://example.com/"}, "meta": meta})):
+        assert answer.meta.cost.model_dump() == {"bytes": 1, "browser_ms": 0, "price": None}
+
+
+async def test_reads_an_older_engines_extraction_failed_as_a_general_engine_error_with_the_wires_fields() -> None:
+    error = {"error": {"type": "extraction_failed", "message": "No match", "retryable": False, "requestId": "r"}}
+    for raised in await fetched(json_answer(502, error)):
+        assert type(raised) is EngineError
+        assert (raised.type, raised.message, raised.retryable, raised.request_id, raised.status) == (
+            "extraction_failed",
+            "No match",
+            False,
+            "r",
+            502,
+        )
 
 
 async def test_reads_a_failed_fetchs_mode_and_system_it_does_not_know_as_their_text() -> None:

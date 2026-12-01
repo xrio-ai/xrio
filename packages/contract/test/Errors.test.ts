@@ -25,7 +25,7 @@ const meta = Schema.decodeUnknownSync(FailureMeta)({
   session: { id: "s4", os: "windows", exitCountry: "US" },
   attempts: 4,
   timingsMs: { total: 21_000 },
-  cost: { bytes: 1_200_000, browserMs: 19_500, llmTokens: 0, price: 0.0084 }
+  cost: { bytes: 1_200_000, browserMs: 19_500, price: 0.0084 }
 })
 
 describe("toErrorBody", () => {
@@ -157,6 +157,24 @@ describe("toErrorBody", () => {
     const types = Object.values(errorInfo).map((info) => info.type)
     assert.strictEqual(new Set(types).size, types.length)
     assert.sameMembers(types, [...ErrorType.literals])
+  })
+
+  it("gives each error its wire type, HTTP status and retryability, and has no error for output a language model makes", () => {
+    assert.deepStrictEqual(errorInfo, {
+      InvalidRequest: { type: "invalid_request", status: 400, retryable: false },
+      Unauthorized: { type: "unauthorized", status: 401, retryable: false },
+      ForbiddenTarget: { type: "forbidden_target", status: 403, retryable: false },
+      NotFound: { type: "not_found", status: 404, retryable: false },
+      RateLimited: { type: "rate_limited", status: 429, retryable: true },
+      Blocked: { type: "blocked", status: 502, retryable: true },
+      NavigationFailed: { type: "navigation_failed", status: 502, retryable: true },
+      Timeout: { type: "timeout", status: 504, retryable: true },
+      ActionFailed: { type: "action_failed", status: 422, retryable: false },
+      Internal: { type: "internal", status: 500, retryable: false }
+    })
+    // An older Engine's `extraction_failed` is no type of the contract's: a client reads it as one it does not know.
+    const older = { error: { type: "extraction_failed", message: "m", retryable: false } }
+    assert.isTrue(Exit.isFailure(Schema.decodeUnknownExit(ErrorBody)(older)))
   })
 })
 

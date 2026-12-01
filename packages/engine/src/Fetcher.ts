@@ -4317,7 +4317,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
         session: metaSessionOf(began.session),
         attempts: began.attempt,
         timingsMs: { total: yield* elapsed },
-        cost: Cost.priced({ ...used, llmTokens: 0 }, rates, { direct: pool.direct })
+        cost: Cost.priced(used, rates, { direct: pool.direct })
       }
       return yield* Effect.fail(yield* withMeta(error, meta))
     }
@@ -4449,7 +4449,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
           cached: false,
           attempts,
           timingsMs: { total: yield* elapsed },
-          cost: { ...used, llmTokens: 0 }
+          cost: used
         }
         const result: FetchResponse = { data, meta }
         return result

@@ -25,7 +25,7 @@ const loadedAs = (url: string, markdown: string): FetchResponse => ({
     cached: false,
     attempts: 1,
     timingsMs: { total: 100 },
-    cost: { bytes: markdown.length, browserMs: 0, llmTokens: 0 }
+    cost: { bytes: markdown.length, browserMs: 0 }
   }
 })
 

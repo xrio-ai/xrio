@@ -46,7 +46,7 @@ const loaded = (verdict: Verdict, requestId: string): FetchResponse => ({
     cached: false,
     attempts: 1,
     timingsMs: { total: 1_200 },
-    cost: { bytes: 52_000, browserMs: 1_100, llmTokens: 0 }
+    cost: { bytes: 52_000, browserMs: 1_100 }
   }
 })
 
@@ -211,7 +211,7 @@ describe("Cache", () => {
       // This Fetch's id and time; the load's status, Verdict, Mode and Session; and no cost.
       assert.strictEqual(second.meta.requestId, "request-2")
       assert.strictEqual(second.meta.timingsMs.total, 0)
-      assert.deepStrictEqual(second.meta.cost, { bytes: 0, browserMs: 0, llmTokens: 0 })
+      assert.deepStrictEqual(second.meta.cost, { bytes: 0, browserMs: 0 })
       assert.deepStrictEqual(
         [second.meta.status, second.meta.verdict, second.meta.mode, second.meta.session],
         [first.meta.status, first.meta.verdict, first.meta.mode, first.meta.session]
@@ -1387,6 +1387,26 @@ describe("Cache", () => {
       assert.deepStrictEqual(missing.messages, [])
       assert.isTrue((yield* fetch({ maxAgeMs: minute })).meta.cached)
       assert.strictEqual(yield* loads, 3)
+    })))
+
+  it.effect("reads a result kept while a cost counted language model tokens, and gives it at no cost without the count", () =>
+    run(Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const { directory, fetch, loads } = yield* setUp()
+      yield* fetch({ maxAgeMs: minute })
+      // The file as an Engine of then wrote it, its cost counting tokens, under the row the first Fetch indexed.
+      const kept = loaded("ok", "request-earlier")
+      const earlier = { ...kept, meta: { ...kept.meta, cost: { ...kept.meta.cost, llmTokens: 0 } } }
+      yield* fileSystem.writeFileString(
+        `${directory}/cache/${Cache.keyOf(request())}.json`,
+        JSON.stringify({ storedAt: 0, response: earlier })
+      )
+      const read = yield* logging(fetch({ maxAgeMs: minute }))
+      assert.deepStrictEqual(read.messages, [])
+      assert.isTrue(read.value.meta.cached)
+      assert.deepStrictEqual(read.value.data, kept.data)
+      assert.deepStrictEqual(read.value.meta.cost, { bytes: 0, browserMs: 0 })
+      assert.strictEqual(yield* loads, 1)
     })))
 
   it.effect("leaves a result kept before results carried their attempts unread, and loads live without a warning", () =>

@@ -51,8 +51,6 @@ export const Cost = Schema.Struct({
     NonNegativeInt,
     "How long the request's Sessions held a place in the browser, in milliseconds"
   ),
-  /** Tokens of language models the request used. */
-  llmTokens: described(NonNegativeInt, "Tokens of language models the request used"),
   /**
    * An estimate of what the request cost, from the rates the Engine was
    * given: one for a gigabyte (1,000,000,000 bytes) of its Proxy Source's

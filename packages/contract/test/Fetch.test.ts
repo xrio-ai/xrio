@@ -335,7 +335,7 @@ describe("FetchUrlsResponse", () => {
         cached: false,
         attempts: 1,
         timingsMs: { total: 1_200 },
-        cost: { bytes: 2_048, browserMs: 1_150, llmTokens: 0, price: 0.000336 }
+        cost: { bytes: 2_048, browserMs: 1_150, price: 0.000336 }
       }
       const pages = [
         { url: "https://example.com/", status: "succeeded", data: { url: "https://example.com/" }, meta },
@@ -359,7 +359,7 @@ describe("FetchUrlsResponse", () => {
             session: { id: "s4", os: "macos", exitCountry: "DE" },
             attempts: 4,
             timingsMs: { total: 9_800 },
-            cost: { bytes: 310_000, browserMs: 9_400, llmTokens: 0 }
+            cost: { bytes: 310_000, browserMs: 9_400 }
           }
         }
       ]
@@ -393,18 +393,25 @@ describe("Cost", () => {
 
   it.effect("has a price only when the Engine gave one", () =>
     Effect.gen(function*() {
-      const counts = { bytes: 52_000, browserMs: 1_100, llmTokens: 0 }
+      const counts = { bytes: 52_000, browserMs: 1_100 }
       assert.deepStrictEqual(yield* decodeCost(counts), counts)
       assert.deepStrictEqual(yield* decodeCost({ ...counts, price: 0 }), { ...counts, price: 0 })
     }))
 
+  it.effect("counts traffic and browser time alone, and reads an older Engine's count of language model tokens by leaving it out", () =>
+    Effect.gen(function*() {
+      assert.deepStrictEqual(Object.keys(Cost.fields).toSorted(), ["browserMs", "bytes", "price"])
+      const counts = { bytes: 52_000, browserMs: 1_100, price: 0.0004 }
+      assert.deepStrictEqual(yield* decodeCost({ ...counts, llmTokens: 0 }), counts)
+    }))
+
   it.effect.each([
-    ["negative bytes", { bytes: -1, browserMs: 0, llmTokens: 0 }],
-    ["negative browser time", { bytes: 0, browserMs: -1, llmTokens: 0 }],
-    ["a fraction of a millisecond", { bytes: 0, browserMs: 0.5, llmTokens: 0 }],
-    ["no browser time", { bytes: 0, llmTokens: 0 }],
-    ["a negative price", { bytes: 0, browserMs: 0, llmTokens: 0, price: -0.01 }],
-    ["an infinite price", { bytes: 0, browserMs: 0, llmTokens: 0, price: Number.POSITIVE_INFINITY }]
+    ["negative bytes", { bytes: -1, browserMs: 0 }],
+    ["negative browser time", { bytes: 0, browserMs: -1 }],
+    ["a fraction of a millisecond", { bytes: 0, browserMs: 0.5 }],
+    ["no browser time", { bytes: 0 }],
+    ["a negative price", { bytes: 0, browserMs: 0, price: -0.01 }],
+    ["an infinite price", { bytes: 0, browserMs: 0, price: Number.POSITIVE_INFINITY }]
   ])("rejects %s", ([, input]) =>
     Effect.gen(function*() {
       assert.isTrue(Exit.isFailure(yield* Effect.exit(decodeCost(input))))

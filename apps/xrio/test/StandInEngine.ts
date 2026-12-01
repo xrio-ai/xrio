@@ -45,7 +45,7 @@ export const fetched = Schema.encodeSync(FetchResponse)(
       cached: false,
       attempts: 1,
       timingsMs: { total: 10 },
-      cost: { bytes: 100, browserMs: 40, llmTokens: 0, price: 0 }
+      cost: { bytes: 100, browserMs: 40, price: 0 }
     }
   })
 )

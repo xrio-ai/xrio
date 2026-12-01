@@ -29,7 +29,7 @@ const loaded = (data: FetchData): FetchResponse => ({
     cached: false,
     attempts: 1,
     timingsMs: { total: 100 },
-    cost: { bytes: 10, browserMs: 0, llmTokens: 0 }
+    cost: { bytes: 10, browserMs: 0 }
   }
 })
 
@@ -134,7 +134,7 @@ describe("A tool's result in Markdown", () => {
       mode: "headless" as const,
       attempts: 4,
       timingsMs: { total: 1_000 },
-      cost: { bytes: 0, browserMs: 900, llmTokens: 0 }
+      cost: { bytes: 0, browserMs: 900 }
     }
     const blocked = new Blocked({
       message: "The site refused the page",

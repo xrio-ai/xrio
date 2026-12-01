@@ -216,11 +216,6 @@ export class ActionFailed extends Schema.TaggedError<ActionFailed>()("ActionFail
   ...afterAttempts
 }) {}
 
-/** The LLM could not produce output that matches the requested schema. */
-export class ExtractionFailed extends Schema.TaggedError<ExtractionFailed>()("ExtractionFailed", {
-  message: Schema.String
-}) {}
-
 /** An unexpected failure inside Xrio. */
 export class Internal extends Schema.TaggedError<Internal>()("Internal", {
   message: Schema.String,
@@ -238,7 +233,6 @@ export const XrioError = Schema.Union([
   NavigationFailed,
   Timeout,
   ActionFailed,
-  ExtractionFailed,
   Internal
 ])
 export type XrioError = typeof XrioError.Type
@@ -254,7 +248,6 @@ export const ErrorType = Schema.Literals([
   "navigation_failed",
   "timeout",
   "action_failed",
-  "extraction_failed",
   "internal"
 ])
 export type ErrorType = typeof ErrorType.Type
@@ -278,7 +271,6 @@ export const errorInfo: { readonly [Tag in XrioError["_tag"]]: ErrorInfo } = {
   NavigationFailed: { type: "navigation_failed", status: 502, retryable: true },
   Timeout: { type: "timeout", status: 504, retryable: true },
   ActionFailed: { type: "action_failed", status: 422, retryable: false },
-  ExtractionFailed: { type: "extraction_failed", status: 502, retryable: false },
   Internal: { type: "internal", status: 500, retryable: false }
 }
 

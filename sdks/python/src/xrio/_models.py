@@ -73,7 +73,6 @@ ErrorType = Literal[
     "navigation_failed",
     "timeout",
     "action_failed",
-    "extraction_failed",
     "internal",
 ]
 """The type of an error the Engine answers with."""
@@ -470,8 +469,6 @@ class Cost(_Result):
     """The bytes it took over the network."""
     browser_ms: int
     """The time its browser pages were open, in milliseconds."""
-    llm_tokens: int
-    """The tokens of a language model it used."""
     price: float | None = None
     """What it cost in money, when the Engine knows."""
 

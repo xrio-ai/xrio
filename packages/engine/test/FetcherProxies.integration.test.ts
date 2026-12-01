@@ -586,7 +586,7 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           // its span less its 25 ms. That is below the bound when the time no exit had a
           // connection open is shorter than the shortest span, less the slack and 25 ms more.
           assert.isBelow(total - held, Math.min(...spans) - slack - perSession)
-          const { price, ...counts } = meta?.cost ?? { bytes: 0, browserMs: 0, llmTokens: 0 }
+          const { price, ...counts } = meta?.cost ?? { bytes: 0, browserMs: 0 }
           assert.strictEqual(price, Cost.priced(counts, rates, { direct: false }).price)
           // The error's body gives it beside the error, not in its details.
           const body = toErrorBody(error, "r1")

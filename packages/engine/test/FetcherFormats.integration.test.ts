@@ -66,17 +66,17 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
               meta.mode,
               meta.cached,
               meta.attempts,
-              meta.session.exitCountry,
-              meta.cost.llmTokens
+              meta.session.exitCountry
             ],
-            [200, "ok", "headless", false, 1, "DE", 0]
+            [200, "ok", "headless", false, 1, "DE"]
           )
+          // Its traffic and browser time, and no other count, nor a price, with no rates to give one.
+          assert.deepStrictEqual(Object.keys(meta.cost).toSorted(), ["browserMs", "bytes"])
           assert.isAbove(meta.cost.bytes, data.markdown?.length ?? 0)
           assert.isAbove(meta.timingsMs.total, 0)
-          // One Session, opened and read within the Fetch, and no rates to price it.
+          // One Session, opened and read within the Fetch.
           assert.isAbove(meta.cost.browserMs, 0)
           assert.isAtMost(meta.cost.browserMs, meta.timingsMs.total)
-          assert.notProperty(meta.cost, "price")
         }))
 
       it.effect("prices a Direct result's browser time alone under the Engine's rates, and a cached one at 0", () =>

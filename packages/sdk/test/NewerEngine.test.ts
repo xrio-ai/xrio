@@ -18,7 +18,7 @@ const meta = (changes: Record<string, unknown> = {}) => ({
   cached: false,
   attempts: 1,
   timingsMs: { total: 12 },
-  cost: { bytes: 100, browserMs: 0, llmTokens: 0, price: 0 },
+  cost: { bytes: 100, browserMs: 0, price: 0 },
   ...changes
 })
 
@@ -40,7 +40,7 @@ const failureMeta = (mode: string) => ({
   mode,
   attempts: 1,
   timingsMs: { total: 5_000 },
-  cost: { bytes: 0, browserMs: 0, llmTokens: 0, price: 0 }
+  cost: { bytes: 0, browserMs: 0, price: 0 }
 })
 
 /**
@@ -143,6 +143,12 @@ const answers: Readonly<Record<string, Answer>> = {
     }
   },
   ...Object.fromEntries(Object.entries(unknownErrors).map(([path, wire]) => [`POST /v1/fetch ${path}`, wire])),
+  // An older Engine's result, whose cost counts the tokens of language models, and its error for output one made.
+  "POST /v1/fetch older-cost": {
+    status: 200,
+    body: { data: { url: "https://example.com/" }, meta: meta({ cost: { bytes: 100, browserMs: 0, llmTokens: 0 } }) }
+  },
+  "POST /v1/fetch older-error": { status: 502, body: error("extraction_failed") },
   // Known values where the contract does not take them: the Mode `auto` where a Fetch says the Mode it ran in, a
   // Verdict no Block has, and a `meta` beside an error that never carries one, alone and on a page.
   "POST /v1/fetch auto-mode": {
@@ -1717,6 +1723,23 @@ describe("A client of a newer Engine", () => {
         assert.instanceOf(rejected, XrioApiError, path)
         if (rejected instanceof XrioApiError) assert.deepStrictEqual(reportIn(rejected), report, path)
       }
+    }).pipe(Effect.scoped))
+
+  it.effect("reads an older Engine's cost that counts language model tokens, and its extraction_failed as an error it does not know", () =>
+    Effect.gen(function*() {
+      const [client, promised] = yield* clients(yield* newerEngine)
+      const read = yield* client.fetch({ url: "https://example.com/older-cost" })
+      assert.deepStrictEqual(read.meta.cost, { bytes: 100, browserMs: 0 })
+      const promisedRead = yield* Effect.promise(() => promised.fetch({ url: "https://example.com/older-cost" }))
+      assert.deepStrictEqual(promisedRead.meta.cost, { bytes: 100, browserMs: 0 })
+
+      const report = { ...error("extraction_failed").error, status: 502 }
+      const failure = yield* Effect.flip(client.fetch({ url: "https://example.com/older-error" }))
+      assert.instanceOf(failure, UnknownError)
+      if (failure instanceof UnknownError) assert.deepStrictEqual(reportIn(failure), report)
+      const rejected = yield* rejection(() => promised.fetch({ url: "https://example.com/older-error" }))
+      assert.instanceOf(rejected, XrioApiError)
+      if (rejected instanceof XrioApiError) assert.deepStrictEqual(reportIn(rejected), report)
     }).pipe(Effect.scoped))
 
   it.effect("fails a stream with the error its failed event reports, at the stream's own status", () =>

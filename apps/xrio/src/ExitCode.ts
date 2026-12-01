@@ -4,7 +4,9 @@ import { Runtime, Schema } from "effect"
 
 /**
  * The code `xrio` exits with for each type of error, so that a
- * script can tell failures apart. Success is 0.
+ * script can tell failures apart. Success is 0. No code changes its number,
+ * since scripts test for them; 11 was the code of an error type the contract
+ * no longer has, and stays unassigned, so that no other type takes it.
  */
 export const exitCodes: { readonly [Type in ErrorType]: number } = {
   internal: 1,
@@ -16,7 +18,6 @@ export const exitCodes: { readonly [Type in ErrorType]: number } = {
   blocked: 8,
   navigation_failed: 9,
   timeout: 10,
-  extraction_failed: 11,
   action_failed: 12
 }
 

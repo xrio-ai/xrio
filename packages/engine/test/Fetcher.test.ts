@@ -775,7 +775,7 @@ const succeededWith = (path: string, length?: number): PageOutcome => ({
       cached: false,
       attempts: 1,
       timingsMs: { total: 100 },
-      cost: { bytes: 100, browserMs: 100, llmTokens: 0 }
+      cost: { bytes: 100, browserMs: 100 }
     }
   })
 })
@@ -1148,7 +1148,7 @@ describe("withinScreenshotsLength", () => {
       ...cached,
       outcome: Result.map(cached.outcome, (result) => ({
         ...result,
-        meta: { ...result.meta, cached: true, ageMs: 1_000, cost: { bytes: 0, browserMs: 0, llmTokens: 0 } }
+        meta: { ...result.meta, cached: true, ageMs: 1_000, cost: { bytes: 0, browserMs: 0 } }
       }))
     }
     const [, refused] = withinScreenshotsLength([fresh, fromCache], 100, meta).data.pages
@@ -1223,17 +1223,17 @@ describe("withinScreenshotsLength", () => {
       succeededWith("c", 4_004),
       succeededWith("d", 400)
     ] as const
-    const response = withinScreenshotsLength(pages, 8_500, meta, 9_723)
+    const response = withinScreenshotsLength(pages, 8_500, meta, 9_667)
     const ended = response.data.pages
-    // The first and the third fit at 9,723 characters exactly, the second and the fourth refused for the response.
-    assert.strictEqual(JSON.stringify(response).length, 9_723)
+    // The first and the third fit at 9,667 characters exactly, the second and the fourth refused for the response.
+    assert.strictEqual(JSON.stringify(response).length, 9_667)
     assert.deepStrictEqual(
       ended.map((page) => page.status === "failed" ? page.error.message.split(" would ")[1] : page.status),
       [
         "succeeded",
-        "take this request's response past 9,723 characters of JSON, the most one string holds",
+        "take this request's response past 9,667 characters of JSON, the most one string holds",
         "succeeded",
-        "take this request's response past 9,723 characters of JSON, the most one string holds"
+        "take this request's response past 9,667 characters of JSON, the most one string holds"
       ]
     )
   })
@@ -1270,7 +1270,7 @@ describe("withinScreenshotsLength", () => {
         session: { id: "session-1", os: "windows" },
         attempts: 1,
         timingsMs: { total: 100 },
-        cost: { bytes: 100, browserMs: 100, llmTokens: 0 }
+        cost: { bytes: 100, browserMs: 100 }
       }
     })
   })

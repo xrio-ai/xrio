@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: MIT
 import { assert, describe, it } from "@effect/vitest"
-import { NotFound, RestApi } from "@xrio/contract"
+import * as Contract from "@xrio/contract"
 import { Cause, Effect, Exit, Layer, Tracer } from "effect"
 import { FetchHttpClient, HttpClient } from "effect/http"
 import { OpenApi } from "effect/http-api"
 import { declaredErrors, exportedErrorNames } from "../src/Calls.ts"
 import { EngineUnreachable, UnexpectedResponse } from "../src/ClientError.ts"
+import * as EffectEntry from "../src/effect.ts"
 import * as XrioClient from "../src/XrioClient.ts"
 import { key } from "./StandIn.ts"
 
-const spec = OpenApi.fromApi(RestApi)
+const spec = OpenApi.fromApi(Contract.RestApi)
 
 /**
  * Each operation of the document by its id, `group.endpoint`, with the tags of
@@ -124,7 +125,7 @@ describe("The Effect client's failure", () => {
   it("takes a contract error a program makes as its failure, as the id is an optional field", () => {
     // Checked by the compiler, as `pnpm typecheck` builds the tests: a stand-in service's error is a failure of the
     // client's type.
-    const made: XrioClient.Failure<NotFound> = new NotFound({ message: "made" })
+    const made: XrioClient.Failure<Contract.NotFound> = new Contract.NotFound({ message: "made" })
     assert.notProperty(made, "requestId")
   })
 })
@@ -187,5 +188,14 @@ describe("The SDK's list of error names", () => {
     ]
     assert.includeMembers(ownErrors, ["SuppressedError", "CompileError"])
     for (const name of ownErrors) assert.isTrue(exportedErrorNames.has(name), name)
+  })
+})
+
+describe("The Effect client's module", () => {
+  it("exports of the contract the error class of each type of error and the union of them, and nothing else of the contract's", () => {
+    const fromContract = Object.keys(EffectEntry).filter((name) =>
+      Reflect.get(Contract, name) !== undefined && Reflect.get(EffectEntry, name) === Reflect.get(Contract, name)
+    )
+    assert.sameMembers(fromContract, [...Object.keys(Contract.errorInfo), "XrioError"])
   })
 })

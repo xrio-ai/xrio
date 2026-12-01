@@ -4,7 +4,7 @@ import { Schema } from "effect"
 import { priced, Rate } from "../src/Cost.ts"
 
 // 2.5 gigabytes and an hour and a half.
-const counts = { bytes: 2_500_000_000, browserMs: 5_400_000, llmTokens: 0 }
+const counts = { bytes: 2_500_000_000, browserMs: 5_400_000 }
 
 // Through a Proxy Source, and Direct.
 const proxied = { direct: false }
@@ -29,13 +29,13 @@ describe("priced", () => {
 
   it("gives a price of 0 for rates of 0, and for a result that used nothing", () => {
     assert.strictEqual(priced(counts, { perGigabyte: 0, perBrowserHour: 0 }, proxied).price, 0)
-    assert.strictEqual(priced({ bytes: 0, browserMs: 0, llmTokens: 0 }, { perGigabyte: 4 }, proxied).price, 0)
+    assert.strictEqual(priced({ bytes: 0, browserMs: 0 }, { perGigabyte: 4 }, proxied).price, 0)
   })
 
   it("keeps a small request's price, without the noise of binary arithmetic", () => {
     // A tenth of a gigabyte and a fifth of an hour at 1 each: 0.1 + 0.2.
     assert.strictEqual(
-      priced({ bytes: 100_000_000, browserMs: 720_000, llmTokens: 0 }, {
+      priced({ bytes: 100_000_000, browserMs: 720_000 }, {
         perGigabyte: 1,
         perBrowserHour: 1
       }, proxied).price,
@@ -43,7 +43,7 @@ describe("priced", () => {
     )
     // 52 kB at 8 a gigabyte and 1.1 s at 0.09 an hour.
     assert.strictEqual(
-      priced({ bytes: 52_000, browserMs: 1_100, llmTokens: 0 }, { perGigabyte: 8, perBrowserHour: 0.09 }, proxied)
+      priced({ bytes: 52_000, browserMs: 1_100 }, { perGigabyte: 8, perBrowserHour: 0.09 }, proxied)
         .price,
       0.0004435
     )
@@ -51,7 +51,7 @@ describe("priced", () => {
 
   it("keeps a finite price at the highest rates for the highest counts", () => {
     const most = Schema.decodeUnknownSync(Rate)(Number.MAX_SAFE_INTEGER)
-    const largest = { bytes: Number.MAX_SAFE_INTEGER, browserMs: Number.MAX_SAFE_INTEGER, llmTokens: 0 }
+    const largest = { bytes: Number.MAX_SAFE_INTEGER, browserMs: Number.MAX_SAFE_INTEGER }
     assert.isTrue(Number.isFinite(priced(largest, { perGigabyte: most, perBrowserHour: most }, proxied).price))
     assert.throws(() => Schema.decodeUnknownSync(Rate)(Number.MAX_SAFE_INTEGER + 2))
   })

@@ -346,7 +346,7 @@ describe("A client's reading of the contract's answers", () => {
   )
   it("refuses a `meta` beside an error that never carries one, alone or on a page, as the contract does", () => {
     const error = { type: "forbidden_target", message: "m", retryable: false, details: { url: "http://10.0.0.1/" } }
-    const meta = { mode: "http", attempts: 1, timingsMs: { total: 1 }, cost: { bytes: 0, browserMs: 0, llmTokens: 0 } }
+    const meta = { mode: "http", attempts: 1, timingsMs: { total: 1 }, cost: { bytes: 0, browserMs: 0 } }
     assert.isTrue(Exit.isFailure(Schema.decodeUnknownExit(ReadErrorBody)({ error, meta })))
     const page = { url: "https://example.com/", status: "failed", error, meta }
     const answer = { data: { pages: [page] }, meta: { requestId: "r1" } }

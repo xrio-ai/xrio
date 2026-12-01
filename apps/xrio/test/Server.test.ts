@@ -229,6 +229,50 @@ layer(idleEngine)("Server.routes", (it) => {
       }
     }))
 
+  it.effect("serves a document whose cost counts traffic and browser time alone, and that has no error for output a language model makes", () =>
+    Effect.gen(function*() {
+      const served = yield* send("/openapi.json", `Bearer ${key}`)
+      assert.strictEqual(served.status, 200)
+      // Every schema in the document that counts browser time, a result's cost and a failed Fetch's, and the types of
+      // every error report, one answered alone or a failed page's, by reference or written out.
+      const costs: Array<ReadonlyArray<string>> = []
+      const types: Array<unknown> = []
+      const visit = (node: unknown): void => {
+        if (Array.isArray(node)) return node.forEach(visit)
+        if (typeof node !== "object" || node === null) return
+        const properties: unknown = Reflect.get(node, "properties")
+        if (typeof properties === "object" && properties !== null) {
+          if ("browserMs" in properties) costs.push(Object.keys(properties).toSorted())
+          if ("retryable" in properties && "type" in properties) {
+            const type: unknown = properties.type
+            types.push(typeof type === "object" && type !== null ? Reflect.get(type, "enum") : undefined)
+          }
+        }
+        Object.values(node).forEach(visit)
+      }
+      visit(served.body)
+      assert.isNotEmpty(costs)
+      for (const cost of costs) assert.deepStrictEqual(cost, ["browserMs", "bytes", "price"])
+      const everyType = [
+        "invalid_request",
+        "unauthorized",
+        "forbidden_target",
+        "not_found",
+        "rate_limited",
+        "blocked",
+        "navigation_failed",
+        "timeout",
+        "action_failed",
+        "internal"
+      ]
+      // Each report's types are some of the ten, and the reports together give all ten.
+      for (const set of types) {
+        assert.isArray(set)
+        assert.includeMembers(everyType, Array.isArray(set) ? set : [])
+      }
+      assert.sameMembers([...new Set(types.flatMap((set) => Array.isArray(set) ? set : []))], everyType)
+    }))
+
   it.effect("answers a HEAD of a path it serves to a GET as that GET, with no body, and of any other with not_found", () =>
     Effect.gen(function*() {
       for (const path of ["/v1/health", "/openapi.json"]) {

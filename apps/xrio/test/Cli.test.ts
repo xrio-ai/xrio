@@ -12,7 +12,14 @@ import { spawnSync } from "node:child_process"
 import { dirname } from "node:path"
 import { DatabaseSync } from "node:sqlite"
 import { fileURLToPath } from "node:url"
-import { engineNotRunning, engineRunning, engineUnavailable, exitCodes, usageError } from "../src/ExitCode.ts"
+import {
+  engineNotRunning,
+  engineRunning,
+  engineUnavailable,
+  exitCodes,
+  notUpdated,
+  usageError
+} from "../src/ExitCode.ts"
 import { valueCut } from "../src/Output.ts"
 import { nameRefused } from "./HeaderReasons.ts"
 import { quietTerminal, xrio } from "./Xrio.ts"
@@ -2194,5 +2201,25 @@ describe("exit codes", () => {
       codes.length + 4
     )
     assert.strictEqual(usageError, exitCodes.invalid_request)
+  })
+
+  it("keeps each code's number, which scripts test for, and gives 11 to no error type", () => {
+    assert.deepStrictEqual(exitCodes, {
+      internal: 1,
+      invalid_request: 2,
+      unauthorized: 4,
+      forbidden_target: 5,
+      not_found: 6,
+      rate_limited: 7,
+      blocked: 8,
+      navigation_failed: 9,
+      timeout: 10,
+      action_failed: 12
+    })
+    // The codes of no error type: none takes 11 either.
+    assert.deepStrictEqual(
+      { usageError, engineUnavailable, notUpdated, engineRunning, engineNotRunning },
+      { usageError: 2, engineUnavailable: 3, notUpdated: 1, engineRunning: 13, engineNotRunning: 14 }
+    )
   })
 })

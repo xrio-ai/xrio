@@ -8,7 +8,6 @@ import {
   Blocked,
   ErrorBody,
   errorInfo,
-  ExtractionFailed,
   ForbiddenTarget,
   Internal,
   InvalidRequest,
@@ -224,7 +223,7 @@ describe("xrio fetch through an Engine's REST API", () => {
       assert.include(body.error.message, `Cannot write the Screenshot to ${file}`)
       // Under the id the Engine gave the request whose result could not be written whole.
       assert.strictEqual(body.error.requestId, "the Engine's request")
-      assert.deepStrictEqual(body.meta?.cost, { bytes: 100, browserMs: 40, llmTokens: 0, price: 0 })
+      assert.deepStrictEqual(body.meta?.cost, { bytes: 100, browserMs: 40, price: 0 })
     }).pipe(Effect.provide(NodeServices.layer)))
 
   it.effect("keeps the Fetch's meta when a newer Engine's result holds a Verdict or a Mode this xrio does not know, and none for a cached result", () =>
@@ -255,7 +254,7 @@ describe("xrio fetch through an Engine's REST API", () => {
           session: fetched.meta.session,
           attempts: 1,
           timingsMs: { total: 10 },
-          cost: { bytes: 100, browserMs: 40, llmTokens: 0, price: 0 }
+          cost: { bytes: 100, browserMs: 40, price: 0 }
         })
       }
       // A result from the cache began no attempt: its attempts and cost are the load's it came from.
@@ -278,7 +277,7 @@ describe("xrio fetch through an Engine's REST API", () => {
           mode: "turbo",
           attempts: 1,
           timingsMs: { total: 5 },
-          cost: { bytes: 0, browserMs: 0, llmTokens: 0, price: 0 }
+          cost: { bytes: 0, browserMs: 0, price: 0 }
         }
       }
       const engine = yield* standIn(answering(422, newer))
@@ -341,6 +340,28 @@ describe("xrio fetch through an Engine's REST API", () => {
       assert.deepStrictEqual(JSON.parse(json.stdout), newer)
     }))
 
+  it.effect("reads an older Engine's result whose cost counts language model tokens, and exits on its extraction_failed as on a type it does not know", () =>
+    Effect.gen(function*() {
+      const result = { ...fetched, meta: { ...fetched.meta, cost: { ...fetched.meta.cost, llmTokens: 0 } } }
+      const read = yield* standIn(answering(200, result))
+      const ran = yield* xrio(["fetch", "https://a.test/"], { engine: { url: read.url, key } })
+      assert.deepStrictEqual([ran.code, ran.stdout], [0, `${fetched.data.markdown}\n`], ran.stderr)
+      const json = yield* xrio(["fetch", "https://a.test/", "--json"], { engine: { url: read.url, key } })
+      assert.strictEqual(json.code, 0, json.stderr)
+      assert.deepStrictEqual(JSON.parse(json.stdout).meta.cost, fetched.meta.cost)
+
+      const older = {
+        error: { type: "extraction_failed", message: "No match", retryable: false, requestId: "the Engine's request" }
+      }
+      const refused = yield* standIn(answering(502, older))
+      const failed = yield* xrio(["fetch", "https://a.test/"], { engine: { url: refused.url, key } })
+      assert.strictEqual(failed.code, exitCodes.internal)
+      assert.strictEqual(failed.stderr, "xrio: extraction_failed: No match\n")
+      const failedJson = yield* xrio(["fetch", "https://a.test/", "--json"], { engine: { url: refused.url, key } })
+      assert.strictEqual(failedJson.code, exitCodes.internal)
+      assert.deepStrictEqual(JSON.parse(failedJson.stdout), older)
+    }))
+
   it.effect("ends as an internal failure when the answer is not one an Engine gives", () =>
     Effect.gen(function*() {
       const engine = yield* standIn((_request, response) => {
@@ -366,7 +387,6 @@ describe("xrio fetch through an Engine's REST API", () => {
         new NavigationFailed({ message: "no page", reason: "ERR_CONNECTION_REFUSED" }),
         new Timeout({ message: "late", timeoutMs: 1_000 }),
         new ActionFailed({ message: "no element", index: 0 }),
-        new ExtractionFailed({ message: "no match" }),
         new Internal({ message: "inside" })
       ]
       // Every type the contract has, so that a type it gains is given a case here.
