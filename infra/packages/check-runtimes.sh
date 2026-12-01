@@ -9,9 +9,11 @@
 # least a day old, as the workspace's dependencies are. Deno runs with the
 # network to 127.0.0.1 alone, and reads and writes the program's folder
 # alone; the environment and the system's information it may read whole.
-# Exits 1 if the install, the types or any runtime fails.
+# Exits 1 if the install, the types or any runtime fails. Runtimes given as
+# arguments, as pnpm names them, are run in place of the three, as
+# test-check-packed.sh runs one that pnpm cannot fetch.
 #
-# usage: check-runtimes.sh
+# usage: check-runtimes.sh [<runtime>...]
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 root="$(cd "$here/../.." && pwd)"
@@ -24,7 +26,9 @@ source "$here/pack.sh"
 source "$here/program.sh"
 
 floor="$(node_floor)"
-readonly runtimes=("node@runtime:$floor" "bun@runtime:1.4.5" "deno@runtime:2.9.6")
+runtimes=("node@runtime:$floor" "bun@runtime:1.4.5" "deno@runtime:2.9.6")
+(($# == 0)) || runtimes=("$@")
+readonly runtimes
 
 contract="$(pack_package "$root/packages/contract" "$out")"
 sdk="$(pack_package "$root/packages/sdk" "$out")"
@@ -46,9 +50,7 @@ for runtime in "${runtimes[@]}"; do
     arguments=(run --allow-net=127.0.0.1 --allow-read=. --allow-write=. --allow-env --allow-sys runtime-check.mjs)
   fi
   echo "== $runtime"
-  (cd "$out/program" && loopback_exempt pnpm --silent dlx "$runtime" "${arguments[@]}") || {
-    echo "FAIL: $runtime" >&2
-    failed=1
-  }
+  # in_runtime says why a runtime failed (program.sh).
+  (cd "$out/program" && loopback_exempt in_runtime "$runtime" "${arguments[@]}") || failed=1
 done
 exit "$failed"

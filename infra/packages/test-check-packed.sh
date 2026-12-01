@@ -11,7 +11,9 @@
 # packed, and fail against one whose `./effect` names another entry's types,
 # which publint and attw both take; and a contract that needs a later Node
 # than the SDK's floor, and an SDK that does not depend on the packed
-# contract's own version, or not at all, each fail a program's install.
+# contract's own version, or not at all, each fail a program's install. And
+# a runtime that fails, in program.sh's in_runtime and in check-runtimes.sh,
+# says why.
 set -euo pipefail
 # So that a command substitution stops at its first failing step too, as `set -e` alone does not.
 shopt -s inherit_errexit
@@ -143,4 +145,54 @@ for case in "${uninstallable[@]}"; do
   says "$name" "$fixture/$name.log" "$expected" "the install of the ${label[$which]} packed broken"
   echo "ok: $name fails the install, which says: $expected"
 done
+
+# in_runtime, with which check-runtimes.sh runs each runtime and make_program
+# runs npm, says why a runtime failed: pnpm's own error when it cannot fetch
+# the runtime or a signal ended it, and the status it ended with, which is
+# the runtime's own whenever it exits with one and the only word of a runtime
+# that ends with no output of its own.
+#
+# usage: runtime_fails <name> <runtime> <argument>...
+runtime_fails() {
+  local name=$1
+  shift
+  if (cd "$fixture" && in_runtime "$@") > "$fixture/$name.log" 2>&1; then
+    cat "$fixture/$name.log"
+    fail "the runtime case $name succeeded"
+  fi
+}
+floor="$(node_floor)"
+runtime_fails unfetchable node@runtime:0.0.1 --version
+says unfetchable "$fixture/unfetchable.log" "ERR_PNPM_NODEJS_VERSION_NOT_FOUND" "a runtime pnpm cannot fetch"
+says unfetchable "$fixture/unfetchable.log" "FAIL: node@runtime:0.0.1, exit status 1" "a runtime pnpm cannot fetch"
+runtime_fails silent "node@runtime:$floor" -e 'process.exit(3)'
+says silent "$fixture/silent.log" "FAIL: node@runtime:$floor, exit status 3" "a runtime that ends with no output"
+runtime_fails killed "node@runtime:$floor" -e 'process.kill(process.pid, "SIGKILL")'
+says killed "$fixture/killed.log" "was killed with SIGKILL" "a runtime a signal ends"
+says killed "$fixture/killed.log" "FAIL: node@runtime:$floor, exit status 1" "a runtime a signal ends"
+echo "ok: a runtime that cannot be fetched, ends with no output or is killed says why"
+
+# make_program fetches Node at the SDK's floor the same way: a floor pnpm
+# cannot fetch says so. node_floor is replaced in the case's subshell alone.
+if (
+  node_floor() { echo 0.0.1; }
+  make_program "$fixture/floor-unfetchable" "$contract" "$sdk"
+) > "$fixture/floor-unfetchable.log" 2>&1; then
+  fail "a program installs on a Node pnpm cannot fetch"
+fi
+says floor-unfetchable "$fixture/floor-unfetchable.log" "ERR_PNPM_NODEJS_VERSION_NOT_FOUND" "the install on a Node pnpm cannot fetch"
+says floor-unfetchable "$fixture/floor-unfetchable.log" "npm on Node 0.0.1 did not install the packed files" \
+  "the install on a Node pnpm cannot fetch"
+echo "ok: a program's install on a Node pnpm cannot fetch says why"
+
+# check-runtimes.sh runs each runtime with in_runtime: a runtime of its own
+# that pnpm cannot fetch fails the check, which says why.
+if bash "$here/check-runtimes.sh" deno@runtime:0.0.1 > "$fixture/check-runtimes.log" 2>&1; then
+  cat "$fixture/check-runtimes.log"
+  fail "check-runtimes.sh passes with a runtime pnpm cannot fetch"
+fi
+says check-runtimes "$fixture/check-runtimes.log" "ERR_PNPM_DENO_MISSING_ASSETS" "the check of a runtime pnpm cannot fetch"
+says check-runtimes "$fixture/check-runtimes.log" "FAIL: deno@runtime:0.0.1, exit status 1" \
+  "the check of a runtime pnpm cannot fetch"
+echo "ok: check-runtimes.sh with a runtime pnpm cannot fetch says why"
 echo "check-packed.sh: all cases passed"

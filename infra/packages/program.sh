@@ -24,7 +24,11 @@
 # typecheck_program <dir> runs TypeScript on the program, against the
 # packed files' own types, as installed.
 #
-# usage: make_program <dir> <packed contract> <packed SDK>; typecheck_program <dir>
+# in_runtime <runtime> <argument>... runs a program in a runtime that pnpm
+# fetches, as make_program and check-runtimes.sh do, and says why it failed.
+#
+# usage: make_program <dir> <packed contract> <packed SDK>; typecheck_program <dir>;
+#        in_runtime <runtime> <argument>...
 
 # The workspace's root, and the versions its catalog names, read with its own YAML reader.
 program_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -57,6 +61,24 @@ packed_manifest() {
       console.log(value ?? "")
     })
   ' "$2"
+}
+
+# Runs <argument>... in <runtime>, as pnpm names one, such as
+# node@runtime:24.15.0, which pnpm fetches at that version. pnpm's own
+# errors reach the log, as when it cannot fetch the runtime or the runtime
+# is killed by a signal, which pnpm reports and exits 1 for; its progress
+# lines do not. On a failure it says so with the status it ended with,
+# which is the runtime's own when the runtime exits with one, so that a
+# runtime that ended with no output of its own still says how.
+#
+# usage: in_runtime <runtime> <argument>...
+in_runtime() {
+  local runtime=$1
+  shift
+  pnpm --loglevel=error dlx "$runtime" "$@" || {
+    echo "FAIL: $runtime, exit status $?" >&2
+    return 1
+  }
 }
 
 make_program() {
@@ -97,9 +119,9 @@ make_program() {
   # Nothing published less than a day ago, as the workspace installs nothing so new (`minimumReleaseAge`): the
   # program has no lockfile, so a range among its dependencies' own would otherwise take the newest release.
   before="$(node -p 'new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString()')" || return 1
-  (cd "$dir" && pnpm --silent dlx "node@runtime:$floor" "$npm_cli" install --engine-strict --no-audit --no-fund \
+  (cd "$dir" && in_runtime "node@runtime:$floor" "$npm_cli" install --engine-strict --no-audit --no-fund \
     --ignore-scripts --loglevel=error --before="$before") || {
-    echo "the packed files do not install on Node $floor" >&2
+    echo "npm on Node $floor did not install the packed files" >&2
     return 1
   }
 }
