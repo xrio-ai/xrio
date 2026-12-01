@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { Content } from "@xrio/content"
 import {
   ActionFailed,
   Blocked,
@@ -26,7 +25,7 @@ import * as Cost from "./Cost.ts"
 import { Fetcher, type FetchError } from "./Fetcher.ts"
 import * as Monotonic from "./Monotonic.ts"
 import { backendByDefault, backends } from "./search/Backends.ts"
-import type { PageExtras, PageQuery, PageResult, SearchBackend } from "./SearchBackend.ts"
+import type { PageExtras, PageQuery, PageResult, SearchBackend } from "./search/SearchBackend.ts"
 import * as TimeLimit from "./TimeLimit.ts"
 
 /** The least time a page's Fetch can be given (`FetchRequest.timeoutMs`). */
@@ -322,20 +321,18 @@ export const make = Effect.fn("Searcher.make")(function*(fetch: FetchPage, setti
     const html = response.data.rawHtml
     // A page read as the server sent it is parsed as a browser with
     // scripting off shows it, and one a browser built, as that browser did.
-    const parsed = html === undefined
+    const read = html === undefined
       ? undefined
-      : Content.parseDocument(html, { scripting: response.meta.mode !== "http" })
-    const reading = parsed !== undefined && Result.isSuccess(parsed)
-      ? backend.read(parsed.success, pageUrl)
-      : undefined
+      : backend.read({ html, url: pageUrl, scripting: response.meta.mode !== "http" })
+    const reading = read !== undefined && Result.isSuccess(read) ? read.success : undefined
     if (reading?._tag === "Unanswered") return { _tag: "Unanswered" as const, response }
     // A Fetch ends a block with `Blocked`, but answers with a page that is
     // no block and not `ok` either, as one with nothing to read or a site's
     // own error page, which is no results page.
     const { attempts, mode, session, status, verdict } = response.meta
     if (verdict !== "ok") return yield* unreadablePage(`its Verdict was ${verdict}`)
-    if (parsed === undefined) return yield* unreadablePage("it held no HTML")
-    if (Result.isFailure(parsed)) return yield* unreadablePage(parsed.failure.message)
+    if (read === undefined) return yield* unreadablePage("it held no HTML")
+    if (Result.isFailure(read)) return yield* unreadablePage(read.failure.message)
     if (reading === undefined || reading._tag === "Unrecognized") {
       return yield* unreadablePage("it shows neither results nor that the search found nothing")
     }

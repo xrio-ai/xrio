@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
-import { Content } from "@xrio/content"
 import { CountryCode, SearchLanguage } from "@xrio/contract"
 import { Result, Schema } from "effect"
 import { bing } from "../src/search/Bing.ts"
@@ -11,11 +10,14 @@ const pageUrl = new URL("https://www.bing.com/search?q=the+query")
 /** The text `codePoints` make. */
 const textOfCodePoints = (codePoints: ReadonlyArray<number>) => String.fromCodePoint(...codePoints)
 
-/** `page`, written by hand, as the backend reads it once a browser has built it. */
-const reading = (page: Page) => {
-  const parsed = Content.parseDocument(bingPage(page), { scripting: true })
-  if (Result.isFailure(parsed)) throw new Error("A hand-written page always parses")
-  return bing.read(parsed.success, pageUrl)
+/**
+ * `page`, written by hand, as the backend reads it once a browser has built
+ * it, from the results page's URL `url`.
+ */
+const reading = (page: Page, url = pageUrl) => {
+  const read = bing.read({ html: bingPage(page), url, scripting: true })
+  if (Result.isFailure(read)) throw new Error("A hand-written page always parses")
+  return read.success
 }
 
 describe("The Bing backend", () => {
@@ -177,17 +179,11 @@ describe("The Bing backend", () => {
   })
 
   it("reads a page the engine reached by redirecting its first load as one that did not answer the query", () => {
-    const parsed = Content.parseDocument(bingPage({ results: [{ title: "Shortened", url: "https://example.org/" }] }), {
-      scripting: true
-    })
-    if (Result.isFailure(parsed)) throw new Error("A hand-written page always parses")
+    const page = { results: [{ title: "Shortened", url: "https://example.org/" }] }
     const redirected = new URL("https://www.bing.com/search?q=the+query&rdr=1&rdrig=5D2F0A")
-    assert.deepStrictEqual(bing.read(parsed.success, redirected), { _tag: "Unanswered" })
+    assert.deepStrictEqual(reading(page, redirected), { _tag: "Unanswered" })
     // Another value of the parameter is no such redirect.
-    assert.strictEqual(
-      bing.read(parsed.success, new URL("https://www.bing.com/search?q=the+query&rdr=0"))._tag,
-      "Results"
-    )
+    assert.strictEqual(reading(page, new URL("https://www.bing.com/search?q=the+query&rdr=0"))._tag, "Results")
   })
 
   it("tells a page that says it found nothing from a page it cannot read", () => {

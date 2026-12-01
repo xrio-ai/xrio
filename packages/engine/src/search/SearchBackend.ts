@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import type { Content } from "@xrio/content"
 import type { CountryCode, ResolvedMode, SearchBackendName, SearchLanguage } from "@xrio/contract"
+import type { Result } from "effect"
 
 /**
  * One results page a Search asks a backend for: the query as the caller
@@ -49,6 +51,22 @@ export interface PageExtras {
 }
 
 /**
+ * A results page as its Fetch answered it: its HTML, its URL after any
+ * redirect, and whether a browser built it.
+ */
+export interface FetchedPage {
+  readonly html: string
+  /** The page's URL after any redirect, which its relative links resolve against. */
+  readonly url: URL
+  /**
+   * Whether the page is read as a browser running scripts shows it, as for
+   * one a browser built, rather than as one with scripting off shows the
+   * page the server sent.
+   */
+  readonly scripting: boolean
+}
+
+/**
  * What a backend read on a results page: its organic results, at least
  * one, with the page's extras and whether another page follows; that the
  * page says the search found nothing, with what it shows beside that, as
@@ -80,10 +98,12 @@ export type PageReading =
  * with its Retry Rules, its politeness limits and its Verdict, its paging and
  * the rules every backend shares, such as leaving out a link that is not an
  * `http` or `https` URL, stay in the Searcher, once. Every backend reads a
- * results page in HTML, which `read` is given parsed; a backend of another
- * kind, such as one that reads a search engine's API, would need the body
- * itself, and so another input to `read`, since parsing an answer as HTML
- * changes what it says.
+ * results page in HTML, which `read` parses itself, so that a parsed page's
+ * types, which are a browser's, stay with the code that reads it, and the
+ * rest of the Engine, which runs where no browser's globals exist, cannot
+ * name them. A backend of another kind, such as one that reads a search
+ * engine's API, would need its answer's body rather than its HTML, and so
+ * another input to `read`.
  */
 export interface SearchBackend {
   /** The name a request or the Engine's setting gives it by. */
@@ -96,8 +116,12 @@ export interface SearchBackend {
   readonly mode: ResolvedMode
   /** The results page's URL for `query`. */
   readonly pageUrl: (query: PageQuery) => URL
-  /** Reads a results page, parsed as `document`, whose URL, after any redirect, is `pageUrl`. */
-  readonly read: (document: Document, pageUrl: URL) => PageReading
+  /**
+   * Reads a results page, at its URL after any redirect. Parsed as
+   * `parseDocument` parses a page, one nested too deep, or with too many
+   * elements, fails as that says.
+   */
+  readonly read: (page: FetchedPage) => Result.Result<PageReading, Content.PageTooDeep | Content.PageTooManyElements>
   /**
    * The destination of a link the page wrote as `href`, resolved against
    * `pageUrl`: taken out of the backend's redirect link when it holds it,

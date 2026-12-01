@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Result } from "effect"
 import { Base64Url } from "effect/encoding"
-import type { PageQuery, PageReading, PageResult, SearchBackend } from "../SearchBackend.ts"
-import { linkOf, textOf } from "./Reading.ts"
+import { linkOf, readParsed, textOf } from "./Reading.ts"
+import type { PageQuery, PageReading, PageResult, SearchBackend } from "./SearchBackend.ts"
 
 /** How many results the engine's results page holds, which its paging counts in. */
 const resultsPerPage = 10
@@ -130,7 +130,7 @@ const answerBoxOf = (document: Document): string | undefined => {
  * shortened query or none of the page's other parts, while their markup
  * showed the query asked, and no page whose URL lacked it did.
  */
-const read = (document: Document, pageUrl: URL): PageReading => {
+const readDocument = (document: Document, pageUrl: URL): PageReading => {
   if (pageUrl.searchParams.get("rdr") === "1") return { _tag: "Unanswered" }
   const results = [...document.querySelectorAll("#b_results > li.b_algo")].flatMap((item) => resultOf(item) ?? [])
   const extras = {
@@ -157,6 +157,6 @@ export const bing: SearchBackend & { readonly name: "bing" } = {
   name: "bing",
   mode: "headless",
   pageUrl: resultsPageUrl,
-  read,
+  read: readParsed(readDocument),
   unwrap
 }

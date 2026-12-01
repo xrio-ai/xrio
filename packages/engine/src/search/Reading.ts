@@ -1,4 +1,19 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { Content } from "@xrio/content"
+import { Result } from "effect"
+import type { FetchedPage, PageReading, SearchBackend } from "./SearchBackend.ts"
+
+/**
+ * A backend's `read`, out of `readDocument`, which reads a results page once
+ * it is parsed: with scripting on for a page a browser built, as that
+ * browser showed it, and off for one read as the server sent it.
+ */
+export const readParsed =
+  (readDocument: (document: Document, pageUrl: URL) => PageReading): SearchBackend["read"] => (page: FetchedPage) =>
+    Result.map(
+      Content.parseDocument(page.html, { scripting: page.scripting }),
+      (document) => readDocument(document, page.url)
+    )
 
 /**
  * The text `element` shows, its runs of white space made one space and its

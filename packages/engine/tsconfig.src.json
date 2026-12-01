@@ -4,11 +4,12 @@
     "rootDir": "src",
     "outDir": ".tsbuild/src",
     "emitDeclarationOnly": true,
-    "lib": ["es2024", "dom"],
     "types": ["node"]
   },
   "include": ["src"],
+  "exclude": ["src/search"],
   "references": [
+    { "path": "tsconfig.search.json" },
     { "path": "../content/tsconfig.src.json" },
     { "path": "../contract/tsconfig.src.json" },
     { "path": "../driver/tsconfig.src.json" }

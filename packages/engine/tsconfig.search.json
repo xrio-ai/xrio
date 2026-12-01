@@ -1,0 +1,15 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "rootDir": "src/search",
+    "outDir": ".tsbuild/src/search",
+    "emitDeclarationOnly": true,
+    "lib": ["es2024", "dom"],
+    "types": []
+  },
+  "include": ["src/search"],
+  "references": [
+    { "path": "../content/tsconfig.src.json" },
+    { "path": "../contract/tsconfig.src.json" }
+  ]
+}

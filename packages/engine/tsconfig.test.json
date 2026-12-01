@@ -8,6 +8,7 @@
   },
   "include": ["test"],
   "references": [
+    { "path": "tsconfig.search.json" },
     { "path": "tsconfig.src.json" },
     { "path": "tsconfig.scripts.json" },
     { "path": "../content/tsconfig.src.json" },
