@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-only
 # Ends every browser in its container while testing real process cleanup.
-# Run only in CI, before the job starts browsers for its other checks.
+# Run only in CI, in a part of the check that starts no browser suite.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 if [[ ${GITHUB_ACTIONS:-} != true || ! -f /.dockerenv ]]; then
@@ -10,14 +10,18 @@ if [[ ${GITHUB_ACTIONS:-} != true || ! -f /.dockerenv ]]; then
 fi
 
 # Every job must clean up before it can start a browser, even a job that
-# otherwise skips its browser checks. Keep this assertion independent of names.
+# otherwise skips its browser checks. Keep this assertion independent of names,
+# but for check, the required check, whose one step reads its parts' results:
+# it checks nothing out, as test-ci-workflow.mjs holds it, and starts no
+# browser.
 awk '
   /^jobs:$/ { jobs = 1; next }
   !jobs { next }
   /^  [[:alnum:]_-]+:$/ {
     if (job && !cleaned) exit 1
-    job = $1; step = 0; cleaned = 0
+    job = $1; step = 0; cleaned = (job == "check:")
   }
+  job == "check:" { next }
   /^      - / {
     step++
     if (step == 1 && $0 !~ /uses: actions\/checkout@/) exit 1

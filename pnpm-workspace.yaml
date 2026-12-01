@@ -65,7 +65,8 @@ catalog:
   # standard extracts a response's from, and its sniffing of a response's type.
   whatwg-mimetype: 5.0.0
   # A YAML parser: the xrio command's config file, xrio.yaml, and the CI
-  # runner's test of the workflow's job limits (infra/ci-runner/job-limits.mjs).
+  # runner's tests of the workflows (infra/ci-runner/job-limits.mjs,
+  # test-ci-workflow.mjs and test-public-text-workflow.mjs).
   yaml: 2.9.1
 
 catalogMode: strict

@@ -3,8 +3,8 @@
 # Runs deploy.sh against stand-ins for ssh, rsync, gh and docker, which record
 # what they are asked to do and keep the server's state in files. This tests
 # the deployment's steps and names, not Docker or GitHub themselves. It runs
-# after `pnpm install`, as check runs it: job-limits.mjs needs Node and the
-# workspace's yaml.
+# after `pnpm install`, as the check's static part runs it: job-limits.mjs
+# needs Node and the workspace's yaml.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../.." && pwd)
@@ -116,7 +116,7 @@ for failure in fail-removal fail-docker; do
 done
 
 deploy || fail "The deployment failed"
-for number in 1 2 3 4 5 6; do
+for number in $(seq 1 10); do
   [[ $(<"$work/state/volume-xrio-ci-runner-$number-state") == "fixture-host-$number" ]] ||
     fail "Runner $number is not registered as fixture-host-$number in a volume of its own"
   [[ $(<"$work/state/container-xrio-ci-runner-$number") == "xrio-ci-runner-$number-state" ]] ||
@@ -144,7 +144,7 @@ source "$here/limits.sh"
   fail "limits.sh gives the runners no /tmp in memory with a size"
 runs=$(grep -F "docker run --detach" "$log" || true)
 starts=$(grep -c . <<<"$runs" || true)
-(( starts == 6 )) || fail "The deployment started $starts runners, not 6"
+(( starts == 10 )) || fail "The deployment started $starts runners, not 10"
 (( $(grep -c -F -- "${runner_limits[*]} ${runner_tmp[*]}" <<<"$runs" || true) == starts )) ||
   fail "A runner was started without the limits and /tmp of limits.sh"
 ! grep -q -F -- "--cpus" <<<"$runs" || fail "A runner was started with a CPU limit"
@@ -166,8 +166,10 @@ wait_minutes=$(sed -nE 's/^readonly longest_job_minutes=([0-9]+)$/\1/p' "$repo/i
 [[ -n $wait_minutes ]] || fail "Could not read the deploy's wait"
 (( wait_minutes >= longest_minutes )) ||
   fail "The deploy waits $wait_minutes minutes for a busy runner, less than a job's $longest_minutes"
-# A runner busy with a job of 40 minutes, 80 asks, is waited for until it is
-# idle, and only then replaced.
+# A runner busy with a job of 40 minutes, 80 asks, longer than any part of
+# the check but shorter than the one job that a run started before the parts,
+# or a rerun of one, may still run, is waited for until it is idle, and only
+# then replaced.
 echo 80 >"$work/state/busy-fixture-host-1"
 : >"$log"
 deploy || fail "The deployment with a busy runner failed"
@@ -187,4 +189,4 @@ asks=$(grep -c -x -F "sleep 30" "$log" || true)
 grep -qF "removed xrio-ci-runner-1 with $((1000 - wait_minutes * 2)) busy asks left" "$log" ||
   fail "The runner busy past the deploy's wait was not replaced after it: $(grep -F "removed xrio-ci-runner-1" "$log" || true)"
 rm "$work/state/busy-fixture-host-1"
-echo "Deployment checks passed: six runners with their own names, containers, volumes, limits and /tmp; the old runner retired, and kept until it could be; a busy runner waited for until it is idle, or for as long as the longest job ci.yml allows"
+echo "Deployment checks passed: ten runners with their own names, containers, volumes, limits and /tmp; the old runner retired, and kept until it could be; a busy runner waited for until it is idle, or for as long as the longest job ci.yml allows"

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-only
-# Builds and (re)starts the CI runners' containers on a build server: six
-# runners, so that six jobs run at once, named after the host and their
-# number, such as build-server-1 to build-server-6 on the host build-server.
+# Builds and (re)starts the CI runners' containers on a build server: ten
+# runners, so that ten jobs run at once, named after the host and their
+# number, such as build-server-1 to build-server-10 on the host build-server.
 #
 #   infra/ci-runner/deploy.sh [--register] <ssh-host>
 #
@@ -27,7 +27,7 @@ fi
 readonly host="${1:?usage: deploy.sh [--register] <ssh-host>}"
 readonly repo="xrio-dev/xrio"
 readonly remote_dir="xrio/infra/ci-runner"
-readonly runners=6
+readonly runners=10
 
 remote() {
   # The arguments are ours and are meant to expand here, before ssh.
@@ -39,8 +39,11 @@ runner_busy() {
   gh api "repos/$repo/actions/runners" --jq ".runners[] | select(.name == \"$1\") | .busy" 2>/dev/null
 }
 
-# The longest a runner's job may run, in minutes: the longest timeout-minutes
-# in .github/workflows/ci.yml, which test-deploy.sh checks this covers.
+# The longest a runner's job may run, in minutes: at least the longest
+# timeout-minutes in .github/workflows/ci.yml, which test-deploy.sh checks this
+# covers. A run that started before the check ran as parts, and a rerun of
+# one, which runs its own commit's workflow, still run it as one job of up to
+# 45 minutes, which a deploy must not cut short.
 readonly longest_job_minutes=45
 
 # Waits until the runner named $1 has finished the job it is running, asking

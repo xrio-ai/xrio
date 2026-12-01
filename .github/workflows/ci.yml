@@ -16,28 +16,26 @@ concurrency:
   # Superseded pull request runs are cancelled; every commit on main is checked.
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+# The check runs as four parts side by side, each on a runner of its own, and
+# the job named check, the required one, succeeds only when all four did. The
+# parts are balanced so that the longest, the integration suite, bounds the
+# whole. Every part runs on our own runners while the repository is private,
+# so each runs under the same condition: never for a pull request from a fork,
+# whose code must not run there, and never for a draft, which would hold a
+# runner for pushes yet to come. Each part starts from its own checkout,
+# cleans what earlier jobs left in its runner, and installs the workspace.
+# test-ci-workflow.mjs holds the parts and check to these rules.
 jobs:
-  check:
-    # Every job runs on our own runner while the repository is private. It must
-    # never run code from a fork, so pull requests from forks are skipped, and
-    # drafts are too, which would hold the runner for pushes yet to come.
-    # A skipped job still reports under its name, and GitHub counts it as
-    # passing. So only a job that runs is named check. GitHub shows a skipped
-    # job's name expression unevaluated, and evaluated it would read "check
-    # (not run)": either way a draft's run, recorded after the run for the same
-    # commit marked ready, or a fork's, can never stand for the required check.
-    name: >-
-      ${{ (github.event_name != 'pull_request' ||
-      (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft))
-      && 'check' || 'check (not run)' }}
+  # Format, lint, types, unit tests and unused code; the Python SDK's and the
+  # packages' checks; and the tests of the tools under infra/ and browser/.
+  # None of them starts a browser.
+  static:
+    name: static checks and the tools' tests
     if: >-
       github.event_name != 'pull_request' ||
       (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)
     runs-on: [self-hosted, linux, x64, xrio-bench]
-    # Main's own runs took 29:11 and 29:15 of the 30 minutes they had in
-    # November 2026, so a change that adds browser tests ran out of time with
-    # nothing failed: 45 leaves room for the ones the next changes add.
-    timeout-minutes: 45
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -49,7 +47,8 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm check
       # The Python SDK's format, lint, types and package, on the oldest Python
-      # it supports; its tests need the browser, and run with the others below.
+      # it supports; its tests need the browser, and run in the integration
+      # part.
       - name: Check the Python SDK
         run: bash sdks/python/check.sh
       - run: bash sdks/python/test-check.sh
@@ -64,11 +63,13 @@ jobs:
       - run: bash infra/ci-runner/test-check-main-inputs.sh
       - run: bash infra/ci-runner/test-deploy.sh
       - run: node infra/ci-runner/test-public-text-workflow.mjs
+      - run: node infra/ci-runner/test-ci-workflow.mjs
       - run: bash infra/ci-runner/test-dockerfile.sh
       - run: bash infra/ci-runner/test-check-browser-logs.sh
+      - run: bash infra/ci-runner/test-find-browsers.sh
       - run: bash infra/ci-runner/test-cleanup-tmp.sh
-      # These regressions end every browser in the container, so they stay
-      # before any suite that starts browsers.
+      # These regressions end every browser in the container, so they stay in
+      # a part that runs no browser suite.
       - run: bash infra/ci-runner/test-cleanup-browsers.sh
       - run: bash infra/ci-runner/test-run-browser-tests.sh
       - run: bash browser/tools/test-build-targets.sh
@@ -85,35 +86,32 @@ jobs:
       - run: bash browser/tools/test-followed-upstream.sh
       - run: bash packages/engine/tools/test-fetch-chrome-for-testing.sh
       - run: bash packages/engine/tools/test-fetch-location-database.sh
-      # The build of Xrio Browser made from this commit's browser/, which the
-      # build server stages under the hash of its inputs, and the location
-      # database beside it, both mounted read-only.
-      - name: Find this commit's build of Xrio Browser
-        run: |
-          inputs=$(infra/ci-runner/browser-inputs.sh .)
-          build=/opt/xrio/builds/$inputs
-          if [[ ! -f $build/STAGED.txt ]]; then
-            echo "::error::No build of Xrio Browser is staged for this commit's browser/ (inputs $inputs). Build it on the build server, then run infra/ci-runner/stage-browser.sh."
-            exit 1
-          fi
-          cat "$build/STAGED.txt"
-          echo "XRIO_BROWSER_PATH=$build/chrome" >>"$GITHUB_ENV"
-          test -x "$build/xrio_persona_validator_fixture"
-          echo "XRIO_PERSONA_VALIDATOR_PATH=$build/xrio_persona_validator_fixture" >>"$GITHUB_ENV"
-      # Chrome for Testing of the same Chromium version, in the runner image,
-      # which the parity harness compares Xrio Browser with.
-      - name: Find the reference browser
-        run: |
-          version=$(cat browser/chromium_version.txt)
-          reference=/opt/chrome-for-testing/$version/chrome-linux64/chrome
-          if [[ ! -x $reference ]]; then
-            echo "::error::The runner image has no Chrome for Testing $version. Set NEXT_REFERENCE_VERSION and NEXT_REFERENCE_SHA256 in infra/ci-runner/Dockerfile on main and redeploy the runner; the pull request that moves to $version then puts them in REFERENCE_* and empties them."
-            exit 1
-          fi
-          "$reference" --version | grep -F " $version"
-          echo "XRIO_REFERENCE_PATH=$reference" >>"$GITHUB_ENV"
       - name: Check generated native Persona artifacts
         run: pnpm --filter @xrio/driver generate:persona --check
+      - name: Check main build retention
+        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        run: bash infra/ci-runner/check-main-inputs.sh .
+
+  # The integration suite against the browser, the longest part, and the
+  # Python SDK's tests.
+  integration:
+    name: integration and the Python SDK's tests
+    if: >-
+      github.event_name != 'pull_request' ||
+      (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)
+    runs-on: [self-hosted, linux, x64, xrio-bench]
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: End browsers left by earlier jobs
+        run: bash infra/ci-runner/cleanup-browsers.sh
+      - name: Remove what earlier jobs left in /tmp
+        run: bash infra/ci-runner/cleanup-tmp.sh
+      - run: pnpm install --frozen-lockfile
+      - name: Find this commit's build of Xrio Browser and the reference browser
+        run: bash infra/ci-runner/find-browsers.sh
       # exec makes the wrapper the runner's signal target. It stops the test
       # command's group, then its browser processes before cancellation ends.
       # Its memory is checked, as the Persona step's is: its files run six at
@@ -133,6 +131,27 @@ jobs:
         run: exec bash infra/ci-runner/run-browser-tests.sh uv run --directory sdks/python --locked --python 3.15 pytest
         env:
           XRIO_LOCATION_DATABASE: /opt/xrio/dbip-city-lite.mmdb
+
+  # Parity with Chrome: the parity tests, the harness that compares Xrio
+  # Browser with Chrome for Testing, and the leak tests.
+  parity:
+    name: parity and the leak tests
+    if: >-
+      github.event_name != 'pull_request' ||
+      (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)
+    runs-on: [self-hosted, linux, x64, xrio-bench]
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: End browsers left by earlier jobs
+        run: bash infra/ci-runner/cleanup-browsers.sh
+      - name: Remove what earlier jobs left in /tmp
+        run: bash infra/ci-runner/cleanup-tmp.sh
+      - run: pnpm install --frozen-lockfile
+      - name: Find this commit's build of Xrio Browser and the reference browser
+        run: bash infra/ci-runner/find-browsers.sh
       - run: exec bash infra/ci-runner/run-browser-tests.sh pnpm test:parity
       # The parity harness, in a network namespace with loopback alone, so
       # that no browser reaches outside the host. Its report is kept either way.
@@ -152,10 +171,30 @@ jobs:
       # that a leak outside a Session's proxy would reach.
       - name: Check that a Session leaks nothing outside its proxy
         run: exec bash infra/ci-runner/run-browser-tests.sh bash tests/leaks/network.sh pnpm exec vitest run --project leaks
-      # The browser's own traffic, in a namespace of the same kind but its
-      # own: an idle browser, and pages in a Session and in the regular
-      # profile, contact no host but their pages'. Its NetLogs are not kept:
-      # they hold the build server's DNS settings.
+
+  # The Persona suite, and the browser's own traffic.
+  persona:
+    name: Persona and the browser's own traffic
+    if: >-
+      github.event_name != 'pull_request' ||
+      (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)
+    runs-on: [self-hosted, linux, x64, xrio-bench]
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: End browsers left by earlier jobs
+        run: bash infra/ci-runner/cleanup-browsers.sh
+      - name: Remove what earlier jobs left in /tmp
+        run: bash infra/ci-runner/cleanup-tmp.sh
+      - run: pnpm install --frozen-lockfile
+      - name: Find this commit's build of Xrio Browser and the reference browser
+        run: bash infra/ci-runner/find-browsers.sh
+      # The browser's own traffic, in a network namespace of the kind the leak
+      # tests use but its own: an idle browser, and pages in a Session and in
+      # the regular profile, contact no host but their pages'. Its NetLogs are
+      # not kept: they hold the build server's DNS settings.
       - name: Check that the browser contacts no host but its pages'
         run: exec bash infra/ci-runner/run-browser-tests.sh bash tests/leaks/network.sh pnpm exec vitest run --project phone-home
       # Its memory is checked, so that a suite grown too heavy fails here,
@@ -164,12 +203,42 @@ jobs:
       - run: exec bash infra/ci-runner/run-browser-tests.sh pnpm test:persona
         env:
           XRIO_MEMORY_CHECK: persona
-      - name: Check main build retention
-        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-        run: bash infra/ci-runner/check-main-inputs.sh .
+
+  # The required check. A skipped job still reports under its name, and GitHub
+  # counts it as passing, so check runs whatever its parts' ends, always(), and
+  # fails unless every part succeeded: one that failed, was cancelled, timed
+  # out (GitHub cancels a job at its timeout-minutes) or was skipped fails it. It runs
+  # under the parts' condition, and only a check that runs is named check.
+  # GitHub shows a skipped job's name expression unevaluated, and evaluated it
+  # would read "check (not run)": either way a draft's run, recorded after the
+  # run for the same commit marked ready, or a fork's, can never stand for the
+  # required check. Its own limit, with the parts' 30 minutes, bounds the
+  # check's jobs' running time at 35 minutes; the time a job waits for a free
+  # runner is not bounded, as the one job's was not.
+  check:
+    name: >-
+      ${{ (github.event_name != 'pull_request' ||
+      (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft))
+      && 'check' || 'check (not run)' }}
+    needs: [static, integration, parity, persona]
+    if: >-
+      always() && (github.event_name != 'pull_request' ||
+      (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft))
+    runs-on: [self-hosted, linux, x64, xrio-bench]
+    timeout-minutes: 5
+    steps:
+      - name: Require every part of the check to have succeeded
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "The parts of the check ended: $RESULTS"
+          [[ -n $RESULTS ]] || exit 1
+          for result in $RESULTS; do
+            [[ $result == success ]] || exit 1
+          done
 
   # Parity and Persona against the DCHECK build of a pull request whose browser
-  # inputs change, beside the release job, so that what DCHECKs assert is
+  # inputs change, beside the release parts, so that what DCHECKs assert is
   # checked too; integration stays on release. Other pull requests pass it
   # without running a browser.
   dcheck:
@@ -240,7 +309,7 @@ jobs:
       - if: steps.inputs.outputs.changed == 'true'
         id: parity
         run: exec bash infra/ci-runner/run-browser-tests.sh pnpm test:parity
-      # Its memory is checked, as in the check job.
+      # Its memory is checked, as in the check's persona part.
       - if: steps.inputs.outputs.changed == 'true'
         id: persona
         run: exec bash infra/ci-runner/run-browser-tests.sh pnpm test:persona
