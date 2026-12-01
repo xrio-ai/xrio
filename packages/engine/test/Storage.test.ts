@@ -819,6 +819,23 @@ describe("Storage, the step that lets a job grow", () => {
     }).pipe(Effect.scoped))
 })
 
+describe("Storage, the step that keeps the most items a job holds", () => {
+  it.effect("gives every job kept before it none, and keeps a count of 0 or more", () =>
+    Effect.gen(function*() {
+      const storage = yield* Storage.connectMemory(Storage.migrations.slice(0, 14))
+      const { sql } = storage
+      yield* sql`INSERT INTO jobs (id, kind, status, submitted_at, stored_bytes) VALUES ('j', 'batch', 'running', 0, 6)`
+      yield* sql`INSERT INTO job_item_inputs (job_id, position, input) VALUES ('j', 0, '"a"')`
+      yield* sql`INSERT INTO job_items (job_id, position, status) VALUES ('j', 0, 'queued')`
+      assert.strictEqual(yield* migrateAgain(storage, Storage.migrations), Storage.migrations.length - 14)
+      const jobs = yield* sql<{ readonly max_items: number | null; readonly stored_bytes: number }>`SELECT max_items,
+        stored_bytes FROM jobs`
+      assert.deepStrictEqual(jobs.map((job) => [job.max_items, job.stored_bytes]), [[null, 6]])
+      yield* sql`UPDATE jobs SET max_items = 0 WHERE id = 'j'`
+      assert.isTrue(yield* isRefused(sql`UPDATE jobs SET max_items = -1 WHERE id = 'j'`))
+    }).pipe(Effect.scoped))
+})
+
 /** Storage in `directory` with its room, as the Engine has them. */
 const storageAndRoom = (directory: string) => Storage.roomLayer().pipe(Layer.provideMerge(Storage.layer(directory)))
 

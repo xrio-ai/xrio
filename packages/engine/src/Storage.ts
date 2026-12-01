@@ -331,9 +331,8 @@ export const migrations: ReadonlyArray<Migration> = [
     const sql = yield* SqlClient.SqlClient
     yield* sql`ALTER TABLE release_checks ADD COLUMN found_by_platform TEXT`
   }),
-  // 14. What a job that grows keeps, for the job queue (`JobQueue`) to let
-  // the handler that ends an item add items to its job; the queue writes
-  // none of it yet. `key`: an item's key, for a kind that names its items'
+  // 14. What a job that grows keeps, for the job queue (`JobQueue`), whose
+  // handler that ends an item may add items to its job. `key`: an item's key, for a kind that names its items'
   // keys, kept with its input, which is written once and deleted only with
   // its item, so that its job's removal takes the key with it. The index
   // holds each key once within its job, so that whether an item is new is
@@ -359,6 +358,16 @@ export const migrations: ReadonlyArray<Migration> = [
     yield* sql`ALTER TABLE job_events ADD COLUMN added INTEGER CHECK (added >= 0)`
     yield* sql`ALTER TABLE job_events ADD COLUMN dropped INTEGER CHECK (dropped >= 0)`
     yield* sql`ALTER TABLE jobs ADD COLUMN dropped_items INTEGER NOT NULL DEFAULT 0 CHECK (dropped_items >= 0)`
+  }),
+  // 15. The most items a job may hold, as its submit set it, so that every
+  // Engine that runs it stops adding to it at the same count. A job submitted
+  // without one, as every job before this step was, has none, and holds at
+  // most the queue's own (`JobQueue.maxItemsOfJob`). Adding the column
+  // rewrites no row: SQLite checks its check against every job, each of which
+  // holds NULL there, which passes.
+  Effect.gen(function*() {
+    const sql = yield* SqlClient.SqlClient
+    yield* sql`ALTER TABLE jobs ADD COLUMN max_items INTEGER CHECK (max_items >= 0)`
   })
 ]
 
@@ -1039,6 +1048,36 @@ export const holdsRemoval = (
  */
 export const writtenBytesOfRows = (bytes: number, items: number): number =>
   2 * bytes + 512 * items + submitPages * pageBytes
+
+// A key of this many bytes or more is counted as one whose index cell spills
+// to overflow pages. SQLite keeps at most 1,002 bytes of an index's cell on
+// its own page of 4,096 bytes, the key with its job's id, 36 bytes, its row's
+// id and the cell's header, so a key spills from somewhat under 1,002 bytes;
+// counting it from 512 leaves a margin for that header and for keys near the
+// edge, at no more than a page each for keys that would fit.
+const spilledKeyBytes = 512
+
+/**
+ * The most bytes the copy of an item's key of `bytes` takes in the index that
+ * holds each key once in its job (`job_item_inputs_key`), beside its row's
+ * own (`writtenBytesOfRows`), which holds the key too, as a submit writes it
+ * into the part of the index its new job takes: twice its bytes, as a row is
+ * counted, and 256 for its cell; or, for a key that may spill to overflow
+ * pages of its own (`spilledKeyBytes`), each written whole, a page. Of the
+ * sizes measured, from 12 bytes to 2.5 MB, none wrote more than this allows
+ * with its row's (`JobQueueGrowth.test.ts`).
+ */
+export const writtenBytesOfKey = (bytes: number): number => 2 * bytes + (bytes < spilledKeyBytes ? 256 : pageBytes)
+
+/**
+ * The most bytes the copy of an item's key of `bytes` takes in the index of
+ * keys as an add writes it (`writtenBytesOfKey`), into the part of the index
+ * its job already fills: a page more, written whole, since each key added
+ * may fall on a page of its own there that the add changes. Of 1,000 keys of
+ * 301 bytes added among those of a job of 9,000 items, none wrote more than
+ * this allows with its row's (`JobQueueGrowth.test.ts`).
+ */
+export const writtenBytesOfAddedKey = (bytes: number): number => writtenBytesOfKey(bytes) + pageBytes
 
 /**
  * The most bytes a file of `bytes` takes on a file system whose blocks are

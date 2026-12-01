@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { defaultJobRetentionMs, JobId, JobStatus } from "@xrio/contract"
+import { defaultJobRetentionMs, JobId, JobStatus, maxBatchPageRequestBytes } from "@xrio/contract"
 import {
   Cause,
   Clock,
@@ -34,6 +34,8 @@ import {
   shortOf,
   sqliteCodeOf,
   Storage,
+  writtenBytesOfAddedKey,
+  writtenBytesOfKey,
   writtenBytesOfRemoval,
   writtenBytesOfRows,
   writtenBytesOfValue
@@ -47,7 +49,7 @@ export class JobNotFound extends Schema.TaggedError<JobNotFound>()("JobNotFound"
 }) {}
 
 /**
- * A job was not queued: its items' inputs alone take more than the bytes
+ * A job was not queued: its items' inputs alone, with their keys, take more than the bytes
  * one job keeps at most (`JobQueueOptions.maxStoredBytes`).
  */
 export class JobOverBound extends Schema.TaggedError<JobOverBound>()("JobOverBound", {
@@ -56,7 +58,7 @@ export class JobOverBound extends Schema.TaggedError<JobOverBound>()("JobOverBou
 }) {}
 
 /**
- * A job was not queued: one of its items' inputs, the one at `position`,
+ * A job was not queued: one of its items' inputs, the one at `position`, with its key,
  * takes `bytes` as it is kept, more than its kind keeps of one
  * (`makeKind`'s `maxInputBytes`).
  */
@@ -99,7 +101,7 @@ export class JobNoRoom extends Schema.TaggedError<JobNoRoom>()("JobNoRoom", {
   /** What the database's free pages held. */
   databaseBytes: Schema.Number,
   floorBytes: Schema.Number,
-  /** The bytes of the job's inputs. */
+  /** The bytes of the job's inputs, with their keys. */
   bytes: Schema.Number,
   /**
    * The most the inputs take as written, with what the items running may
@@ -111,8 +113,10 @@ export class JobNoRoom extends Schema.TaggedError<JobNoRoom>()("JobNoRoom", {
 
 /**
  * The queue could not do what was asked: its storage failed, an item or
- * outcome could not be written or read as its kind's schemas say, or a range
- * of items it was asked for is not one.
+ * outcome could not be written or read as its kind's schemas say, a range
+ * of items it was asked for is not one, or a job submitted holds two items of
+ * a key, more items than it may (`SubmitOptions.maxItems`, or
+ * `maxItemsOfJob`), or a bound on its items that is not one.
  */
 export class JobQueueFailed extends Schema.TaggedError<JobQueueFailed>()("JobQueueFailed", {
   reason: Schema.String,
@@ -187,9 +191,56 @@ export interface JobKind<Item, Result, Failure> {
   readonly overBoundError: ((detail: OverBound<Result, Failure>) => Failure) | undefined
   /** @internal The most bytes one item's outcome may take as it is kept. */
   readonly maxOutcomeBytes: number | undefined
-  /** @internal The most bytes one item's input may take as it is kept. */
+  /** @internal The most bytes one item's input, with its key, may take as it is kept. */
   readonly maxInputBytes: number | undefined
+  /** @internal An item's key, well formed, which its job holds once, kept beside it. */
+  readonly keyOf: ((item: Item) => string) | undefined
 }
+
+// What an item of `input` and `key` takes as it is kept, in UTF-8: its input
+// and its key, which counts with it wherever an input counts.
+const keptBytesOf = (input: string, key: string | null) => Buffer.byteLength(input) + Buffer.byteLength(key ?? "")
+
+// What the database writes for `key` beyond its row: its copy in the index
+// that holds each key once in its job, none for an item without one.
+const keyWrittenBytesOf = (key: string | null) => key === null ? 0 : writtenBytesOfKey(Buffer.byteLength(key))
+
+// What the removal of an item of up to `inputBytes` of input and key writes
+// of them: an item of a kind with keys may be all key, which the index of
+// keys holds a copy of too.
+const inputWithKeyBytes = (inputBytes: number, keyed: boolean) =>
+  keyed ? inputBytes + writtenBytesOfKey(inputBytes) : inputBytes
+
+/**
+ * The most items a job holds by its handlers' adds, unless its submit asks
+ * for fewer (`SubmitOptions.maxItems`): as many as a Batch's URLs at most,
+ * since the free space the queue keeps on the file system alone
+ * (`Storage.fileSystemFloorBytes`) was sized by the log a cancel of a job of
+ * that many items writes, one statement over every item.
+ */
+export const maxItemsOfJob = 10_000
+
+/**
+ * The most items one start of an item adds to its job (`ItemContext.add`):
+ * those past it are dropped and counted. They are all written in the
+ * transaction that records the item's outcome, which holds the database's
+ * lock, so this bounds how long that takes, and keeps each of the two
+ * statements that write them, of at most five values an item, far below
+ * SQLite's 32,766 values a statement. A page commonly links to a few hundred
+ * pages.
+ */
+export const maxAddsPerItem = 1_000
+
+/**
+ * The most bytes the items one start adds take as they are kept, their
+ * inputs with their keys (`ItemContext.add`): those past it are dropped and
+ * counted, so that what a start holds and writes as it ends is bounded for a
+ * kind that bounds no item's input too. As much as one Batch page's request
+ * may take, so that an add's inputs and keys are bounded by the same bytes
+ * as the largest such page's input; an add also writes each key's copy in
+ * the index of keys (`Storage.writtenBytesOfAddedKey`).
+ */
+export const maxAddBytesPerItem = maxBatchPageRequestBytes
 
 // An outcome's JSON value that does not write as a string: one too long for
 // a string, as V8's `RangeError` says, or for another reason, as a value too
@@ -204,6 +255,10 @@ const outcomeCodecs = <Outcome>(jsonValue: Schema.Codec<Outcome, unknown>) => ({
   outcomeJsonValue: jsonValue,
   outcomeJson: Schema.fromJsonString(jsonValue)
 })
+
+// A kind's keys, each made well formed.
+const keptWellFormed = <Item>(keyOf: ((item: Item) => string) | undefined) =>
+  keyOf === undefined ? undefined : (item: Item) => keyOf(item).toWellFormed()
 
 /**
  * The least `maxOutcomeBytes` a kind has, since `makeKind` raises a smaller
@@ -226,7 +281,12 @@ export const minOutcomeBytes = 1024
  * input as it is kept too (`maxInputBytes`): a job with an item past it is
  * not queued. A bound that is not whole is raised to the next whole number,
  * one that is not a number, or negative, to 0, and positive infinity is no
- * bound.
+ * bound. A kind whose handlers add items to their jobs names each item's key
+ * (`keyOf`), such as a page's URL, so that a job holds an item of a key once
+ * whoever adds it: a key's bytes count with its item's input, toward the
+ * bound of one and toward what its job keeps. A key is kept well formed, a
+ * lone surrogate in it replaced as UTF-8 replaces it, so that the queue and
+ * the database, which keeps text in UTF-8, tell the same keys apart.
  */
 export const makeKind = <Item, ItemEncoded, Result, ResultEncoded, Failure, FailureEncoded>(
   name: string,
@@ -240,9 +300,11 @@ export const makeKind = <Item, ItemEncoded, Result, ResultEncoded, Failure, Fail
     readonly maxOutcomeBytes?: number
     readonly maxInputBytes?: number
     readonly overBoundError?: (detail: OverBound<Result, Failure>) => Failure
+    readonly keyOf?: (item: Item) => string
   } = {}
 ): JobKind<Item, Result, Failure> => ({
   name,
+  keyOf: keptWellFormed(options.keyOf),
   maxInputBytes: options.maxInputBytes === undefined || options.maxInputBytes === Infinity
     ? undefined
     : Math.max(0, Number.isFinite(options.maxInputBytes) ? Math.ceil(options.maxInputBytes) : 0),
@@ -298,6 +360,15 @@ export interface ItemState<Item, Result, Failure> {
   readonly attempts: number
   /** Set once it succeeded, failed or was abandoned; a cancelled item has none. */
   readonly outcome: ItemOutcome<Result, Failure> | undefined
+}
+
+/**
+ * How a job is queued: `maxItems`, the most items it holds, a whole number
+ * from 0 to `maxItemsOfJob`, kept with it, past which its handlers' adds are
+ * dropped; `maxItemsOfJob` without it.
+ */
+export interface SubmitOptions {
+  readonly maxItems?: number | undefined
 }
 
 /**
@@ -369,6 +440,23 @@ export type JobEvent<Result, Failure> =
      * part of the item a follower needs, given without the rest.
      */
     readonly inputValue?: unknown
+    /**
+     * For an item whose handler added items to its job (`ItemContext.add`):
+     * how many its end added, which follow every item the job held before.
+     */
+    readonly added?: number
+    /**
+     * For an item whose handler added items to its job: how many it dropped,
+     * past a bound. The bounds checked as the start adds, before the job's
+     * keys are read, are `maxAddsPerItem`, `maxAddBytesPerItem`, its kind's
+     * bound for one input and `maxSiteBytes`, so an item past one of them is
+     * counted here whether or not its job holds its key. Otherwise an item
+     * its job held already, by its key, or that an item before it in the
+     * same start's adds has, is neither added nor dropped, in a job that
+     * keeps no more and when the database refused the adds for good too,
+     * where each other item is dropped.
+     */
+    readonly dropped?: number
   }
   | { readonly _tag: "JobEnded"; readonly sequence: number; readonly status: Exclude<JobStatus, "running"> }
   | { readonly _tag: "JobWaiting"; readonly sequence: number; readonly reason: WaitReason }
@@ -399,11 +487,17 @@ export class JobQueue extends Context.Service<JobQueue, {
    * The job keeps the bytes this Engine's `maxStoredBytes` sets at most, and
    * one whose inputs alone take more is not queued; nor is one with an
    * item's input past its kind's bound or a Site past `maxSiteBytes`, nor
-   * one whose inputs do not fit above the Engine's floor of free space.
+   * one whose inputs do not fit above the Engine's floor of free space, nor,
+   * for a kind that names keys, one with two items of a key, nor one of more
+   * items than `options.maxItems`, which fails with `JobQueueFailed`. A job
+   * of any kind may grow, as its handlers add items to it
+   * (`ItemContext.add`), and completes once none of its items is left to
+   * start, added ones among them.
    */
   readonly submit: <Item, Result, Failure>(
     kind: JobKind<Item, Result, Failure>,
-    items: ReadonlyArray<Item>
+    items: ReadonlyArray<Item>,
+    options?: SubmitOptions
   ) => Effect.Effect<JobId, JobOverBound | JobItemOverBound | JobSiteOverBound | JobNoRoom | JobQueueFailed>
   /**
    * Queues a job as `submit` does, and gives it as it was queued, read in the
@@ -412,7 +506,8 @@ export class JobQueue extends Context.Service<JobQueue, {
    */
   readonly submitAndRead: <Item, Result, Failure>(
     kind: JobKind<Item, Result, Failure>,
-    items: ReadonlyArray<Item>
+    items: ReadonlyArray<Item>,
+    options?: SubmitOptions
   ) => Effect.Effect<JobSummary, JobOverBound | JobItemOverBound | JobSiteOverBound | JobNoRoom | JobQueueFailed>
   /** A job, of any kind. */
   readonly get: (job: JobId) => Effect.Effect<JobSummary, JobNotFound | JobQueueFailed>
@@ -500,8 +595,15 @@ export class HandBack extends Schema.TaggedError<HandBack>()("HandBack", {}) {}
 
 const isHandBack = (error: unknown): error is HandBack => error instanceof HandBack
 
-/** Which item of which job a handler is running. */
-export interface ItemContext {
+// Which item of which job a handler is running, as the queue claimed it.
+interface Started {
+  readonly job: JobId
+  readonly position: number
+  readonly attempt: number
+}
+
+/** Which item of which job a handler is running, and how it adds items to that job. */
+export interface ItemContext<Item> {
   readonly job: JobId
   readonly position: number
   /**
@@ -510,13 +612,41 @@ export interface ItemContext {
    * is not counted, so the next start has the same number.
    */
   readonly attempt: number
+  /**
+   * Adds `items` to the job, in order, after every item it holds, once this
+   * start ends with a result or its kind's error: they are written in the
+   * transaction that records its outcome, so that an Engine that stops
+   * leaves both or neither. A start that hands its item back, dies, or is
+   * stopped, as by a cancel, adds nothing. Of a kind that names keys, an
+   * item whose key the job holds already, ended or not, as the database
+   * finds it for every Engine on it, is not added again, nor one whose key
+   * an item before it in this start's adds has; of one that names none,
+   * every item is added. Each item is measured as it is given, and kept
+   * or dropped then, so that the queue holds no more of them than it keeps:
+   * once `maxAddsPerItem` are kept, the rest are dropped without being
+   * encoded; and one is dropped past `maxAddBytesPerItem` with the items
+   * kept before it, past its kind's bound for one input with its key, or
+   * with a Site past `maxSiteBytes`. As its outcome is recorded, an item is
+   * dropped past the most items its job holds
+   * (`SubmitOptions.maxItems`), the bytes it keeps
+   * (`JobQueueOptions.maxStoredBytes`), or the room above the floor of free
+   * space: each drop is counted on the item's `ItemEnded` and the job goes
+   * on. A job that keeps no more, since an outcome took it past its bytes,
+   * adds nothing, and counts as dropped each item whose key it does not
+   * hold. Should the database refuse the adds for good, as a full disk does,
+   * the outcome is recorded without them, each whose key the job does not
+   * hold counted as dropped. Once the handler has exited, however it exited,
+   * an add does nothing: it neither encodes nor keeps an item, and returns
+   * without waiting for an earlier add whose encoding has not ended.
+   */
+  readonly add: (items: ReadonlyArray<Item>) => Effect.Effect<void>
 }
 
 /** What an Engine runs for each item of one kind of job. */
 export interface JobHandler<R> {
   readonly kind: string
   /** @internal Runs a kept item and gives its outcome as it is kept, or none when its handler hands it back. */
-  readonly run: (input: string, context: ItemContext) => Effect.Effect<Option.Option<EndedItem>, never, R>
+  readonly run: (input: string, context: Started) => Effect.Effect<Option.Option<EndedItem>, never, R>
   /**
    * @internal The Site of a kept item, if its kind names one and its input
    * still reads: for an item kept before its kind named Sites.
@@ -532,8 +662,10 @@ export interface JobHandler<R> {
   readonly waiting: (maxStoredBytes: number, started: boolean) => Effect.Effect<EndedItem>
   /** @internal The most bytes one item's outcome may take as it is kept, if its kind bounds it. */
   readonly maxOutcomeBytes: number | undefined
-  /** @internal The most bytes one item's input may take as it is kept, if its kind bounds it. */
+  /** @internal The most bytes one item's input may take as it is kept, with its key, if its kind bounds it. */
   readonly maxInputBytes: number | undefined
+  /** @internal Whether its kind's items have keys, each copied in the index that holds it once in its job. */
+  readonly keyed: boolean
 }
 
 /** Why an outcome is not kept for its size, as the queue tells the item's kind. */
@@ -557,6 +689,28 @@ interface EndedItem {
    * none, abandoned.
    */
   readonly tooLong?: string
+  /** What its handler added to its job, if it added any. */
+  readonly adds?: Adds
+}
+
+/**
+ * The items one start added to its job, each as it is kept, in order, and
+ * how many it dropped already, past `maxAddsPerItem`, `maxAddBytesPerItem`,
+ * its kind's bound for one input or `maxSiteBytes`.
+ */
+interface Adds {
+  readonly items: ReadonlyArray<{ readonly input: string; readonly key: string | null; readonly site: string | null }>
+  readonly dropped: number
+}
+
+// How an item's end is recorded beside its outcome: `check`, the handler's
+// outcome of `check.bytes` checked against its job's bound, counted toward
+// it if `count`; `adds`, what its handler added; and `addsRefused`, whether
+// the database refused those adds for good, so that each is dropped.
+interface Ending {
+  readonly check?: { readonly bytes: number; readonly count: boolean } | undefined
+  readonly adds?: Adds | undefined
+  readonly addsRefused?: boolean | undefined
 }
 
 // Why an item of a kind that names no error for it ended with its outcome not
@@ -694,11 +848,80 @@ const logDied = (cause: Cause.Cause<unknown>) =>
  */
 export const handle = <Item, Result, Failure, R>(
   kind: JobKind<Item, Result, Failure>,
-  run: (item: Item, context: ItemContext) => Effect.Effect<Result, Failure | HandBack, R>
+  run: (item: Item, context: ItemContext<Item>) => Effect.Effect<Result, Failure | HandBack, R>
 ): JobHandler<R> => {
   const decodeInput = Schema.decodeEffect(kind.itemJson)
   const encodeOutcome = Schema.encodeEffect(kind.outcomeJson)
-  const { siteOf, overBoundError, maxOutcomeBytes } = kind
+  const encodeItem = Schema.encodeEffect(kind.itemJson)
+  const { siteOf, overBoundError, maxOutcomeBytes, maxInputBytes, keyOf } = kind
+  // What one start adds, kept as it adds it: each item encoded and measured
+  // as it is given, and kept within `maxAddsPerItem` items, `maxAddBytesPerItem`
+  // bytes and its kind's bounds for one, the rest dropped and counted, so
+  // that what the queue holds of a start's adds is bounded however much it
+  // gives, and an item past the count is not even encoded. A start's adds
+  // run one at a time, however many fibers of its handler add at once, so
+  // that one item at most is being encoded, and so held unmeasured, for each
+  // start. `close` closes them as the handler exits, however it exits, so
+  // that an add after, as from a fiber of the handler's that outlives it, or
+  // one given its context, does nothing: it neither encodes nor keeps an
+  // item. `taken` gives them then: none if it gave none, or why one could not
+  // be kept, as one its kind's schema does not encode.
+  const startAdds = () => {
+    const items: Array<Adds["items"][number]> = []
+    let given = 0
+    let dropped = 0
+    let bytes = 0
+    let unkept: string | undefined
+    let closed = false
+    const oneAtATime = Semaphore.makeUnsafe(1)
+    // One add, in its turn among the start's.
+    const addInTurn = (added: ReadonlyArray<Item>) =>
+      Effect.gen(function*() {
+        for (const item of added) {
+          if (closed) return
+          const index = given++
+          if (unkept !== undefined) continue
+          if (items.length >= maxAddsPerItem) {
+            dropped++
+            continue
+          }
+          const encoded = yield* Effect.result(encodeItem(item))
+          // Checked again once encoded, as the encoding may yield and the
+          // handler exit meanwhile.
+          if (closed) return
+          if (Result.isFailure(encoded)) {
+            unkept = `the item it added at ${index} is not an item of kind ${kind.name}: ${encoded.failure.message}`
+            continue
+          }
+          const input = encoded.success
+          const key = keyOf?.(item) ?? null
+          const site = siteOf?.(item) ?? null
+          const itemBytes = keptBytesOf(input, key)
+          if (
+            (maxInputBytes !== undefined && itemBytes > maxInputBytes) ||
+            Buffer.byteLength(site ?? "") > maxSiteBytes || bytes + itemBytes > maxAddBytesPerItem
+          ) {
+            dropped++
+            continue
+          }
+          bytes += itemBytes
+          items.push({ input, key, site })
+        }
+      })
+    const add = Effect.fn("JobQueue.add")(function*(added: ReadonlyArray<Item>) {
+      // An add made after the handler has exited is refused before it waits
+      // for anything, as for the turn of an earlier add whose encoding a
+      // fiber that outlives the handler holds.
+      if (closed) return
+      yield* oneAtATime.withPermits(1)(addInTurn(added))
+    })
+    const close = () => {
+      closed = true
+    }
+    const taken = (): { readonly adds: Adds } | { readonly unkept: string } | undefined =>
+      unkept !== undefined ? { unkept } : given === 0 ? undefined : { adds: { items: [...items], dropped } }
+    return { add, close, taken }
+  }
   // The kind's error in place of an outcome, as it is kept; without one, or
   // should it not encode, the item is abandoned with the reason.
   const replacement = (detail: OverBound<Result, Failure>): Effect.Effect<EndedItem> =>
@@ -760,13 +983,14 @@ export const handle = <Item, Result, Failure, R>(
     kind: kind.name,
     maxOutcomeBytes,
     maxInputBytes: kind.maxInputBytes,
+    keyed: keyOf !== undefined,
     waiting: (maxStoredBytes, started) => replacement({ bound: "job", maxStoredBytes, outcome: undefined, started }),
     namesSites: siteOf !== undefined,
     siteOf: (input) =>
       siteOf === undefined
         ? Effect.succeed(undefined)
         : decodeInput(input).pipe(Effect.map(siteOf), Effect.catch(() => Effect.succeed(undefined))),
-    run: (input, context) =>
+    run: (input, started) =>
       decodeInput(input).pipe(
         Effect.matchEffect({
           onFailure: (error) =>
@@ -778,17 +1002,36 @@ export const handle = <Item, Result, Failure, R>(
                 )
               )
             ),
-          onSuccess: (item) =>
-            run(item, context).pipe(
+          onSuccess: (item) => {
+            const { add, close, taken } = startAdds()
+            // Its outcome with its adds, for one that gave any and ended with
+            // a result or an error: one the queue abandons adds nothing, and
+            // so neither does one whose adds cannot be kept, which it
+            // abandons for that.
+            const withAdds = (outcome: Effect.Effect<Option.Option<EndedItem>>) =>
+              Effect.map(outcome, (option) => {
+                const adds = taken()
+                if (adds === undefined || Option.isNone(option) || option.value.status === "abandoned") return option
+                return "unkept" in adds
+                  ? Option.some(abandoned(`its adds cannot be kept: ${adds.unkept}`, maxOutcomeBytes))
+                  : Option.some({ ...option.value, adds: adds.adds })
+              })
+            // The adds close as the handler exits, before its outcome is
+            // encoded, which may yield, by a finalizer, which runs on every
+            // exit, interruption included. The handler is called inside it,
+            // never before: a fiber interrupted before its first step runs no
+            // finalizer, but then no handler has been given the adds either.
+            return Effect.suspend(() => run(item, { ...started, add })).pipe(
+              Effect.ensuring(Effect.sync(close)),
               Effect.exit,
               Effect.flatMap(Exit.match({
-                onSuccess: (result) => ended("succeeded", { _tag: "Succeeded", result }),
+                onSuccess: (result) => withAdds(ended("succeeded", { _tag: "Succeeded", result })),
                 onFailure: (cause) =>
                   Option.match(Cause.findErrorOption(cause), {
                     onSome: (error: Failure | HandBack) =>
                       isHandBack(error)
                         ? Effect.succeed(Option.none())
-                        : ended("failed", { _tag: "Failed", error }),
+                        : withAdds(ended("failed", { _tag: "Failed", error })),
                     onNone: () =>
                       // The reason is kept and shown to whoever reads the
                       // item, so it gives the defect's message alone; the
@@ -801,6 +1044,7 @@ export const handle = <Item, Result, Failure, R>(
                   })
               }))
             )
+          }
         })
       )
   }
@@ -857,7 +1101,7 @@ export interface JobQueueOptions<R> {
   readonly keepEndedFor?: Duration.Input
   /**
    * How many bytes one job submitted to this Engine keeps at most: its
-   * items' inputs and the outcomes its handlers gave, as SQLite keeps them,
+   * items' inputs, with their keys, and the outcomes its handlers gave, as SQLite keeps them,
    * in UTF-8. A job keeps the bound it was submitted with, whatever the
    * setting of another Engine, or of this one later. One submitted before
    * jobs had bounds is checked against the bound of each Engine that runs
@@ -947,6 +1191,8 @@ const EventRows = Schema.Array(Schema.Struct({
   sequence: Count,
   type: Schema.Literals(["ItemEnded", "JobEnded", "JobWaiting", "JobResumed"]),
   position: Schema.NullOr(Count),
+  added: Schema.NullOr(Count),
+  dropped: Schema.NullOr(Count),
   outcome: Schema.NullOr(Schema.String),
   job_status: JobStatus
 }))
@@ -970,6 +1216,16 @@ const ClaimRows = Schema.Array(Schema.Struct({
 
 const BoundRows = Schema.Array(Schema.Struct({ max_stored_bytes: Schema.NullOr(Count) }))
 
+// What an add reads of its job: whether it keeps no more, its bounds, what
+// it keeps, and the position after its last item.
+const GrowthRows = Schema.Array(Schema.Struct({
+  bounded: Schema.Literals([0, 1]),
+  max_items: Schema.NullOr(Count),
+  max_stored_bytes: Schema.NullOr(Count),
+  stored_bytes: Count,
+  next: Count
+}))
+
 const WaitingRows = Schema.Array(Schema.Struct({
   job_id: JobId,
   position: Count,
@@ -978,8 +1234,8 @@ const WaitingRows = Schema.Array(Schema.Struct({
   max_stored_bytes: Schema.NullOr(Count)
 }))
 
-// An item as `refusedEnds` knows it.
-const keyOf = (item: { readonly job_id: string; readonly position: number }) => `${item.job_id}:${item.position}`
+// The id by which `refusedEnds` knows an item.
+const refusedEndId = (item: { readonly job_id: string; readonly position: number }) => `${item.job_id}:${item.position}`
 
 const LeaseRows = Schema.Array(Schema.Struct({ lease: Schema.NullOr(Schema.String) }))
 
@@ -1023,7 +1279,9 @@ interface Waiting {
 
 const RowIds = Schema.Array(Schema.Struct({ id: Schema.Int }))
 
-const ItemSizeRows = Schema.Array(Schema.Struct({ id: Schema.Int, position: Schema.Int, bytes: Count }))
+const ItemSizeRows = Schema.Array(
+  Schema.Struct({ id: Schema.Int, position: Schema.Int, bytes: Count, key_bytes: Schema.NullOr(Count) })
+)
 
 /**
  * The first of `items`, in order, whose sizes together fit `bytes`, and
@@ -1234,10 +1492,19 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
       // own writes and the removal of one item: its input, its Site, at most
       // `maxSiteBytes`, and its outcome, of any kind, since any Engine
       // removes any job past its time: the floor's figures, or those of the
-      // kinds run here, whichever are more.
+      // kinds run here, whichever are more. An item of a kind with keys may
+      // be all key, which its index holds a copy of too: of a kind that
+      // bounds no input, as much as the floor's figure for one. The floor's
+      // figure counts that copy whatever kinds run here, since the job
+      // removed may be of a kind with keys that this Engine does not run.
       const removalWrittenBytes = floor === undefined ? 0 : writtenBytesOfRemoval(
         outcomeBytes + maxSiteBytes +
-          Math.max(floor.inputBytes, ...options.handlers.map((handler) => handler.maxInputBytes ?? 0))
+          Math.max(
+            inputWithKeyBytes(floor.inputBytes, true),
+            ...options.handlers.map((handler) =>
+              inputWithKeyBytes(handler.maxInputBytes ?? floor.inputBytes, handler.keyed)
+            )
+          )
       )
       const keptBytes = floor === undefined ? 0 : keptOnFileSystem(floor.bytes, removalWrittenBytes)
       // What a removal leaves of it: all but its own most, which it keeps
@@ -1287,15 +1554,118 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
           )
         )
 
-      // Records an event of `job`, numbered after its last.
+      // Records an event of `job`, numbered after its last, with what an
+      // item's end added and dropped, if its handler added any.
       const appendEvent = (
         job: JobId,
         type: "ItemEnded" | "JobEnded" | "JobWaiting" | "JobResumed",
-        position: number | null
+        position: number | null,
+        counts?: { readonly added: number; readonly dropped: number }
       ) =>
-        sql`INSERT INTO job_events (job_id, sequence, type, position)
+        sql`INSERT INTO job_events (job_id, sequence, type, position, added, dropped)
           VALUES (${job}, (SELECT COALESCE(MAX(sequence), 0) + 1 FROM job_events WHERE job_id = ${job}), ${type},
-            ${position})`
+            ${position}, ${counts?.added ?? null}, ${counts?.dropped ?? null})`
+
+      // Adds the items of `adds` to `job`, after every item it holds, in the
+      // transaction that records the outcome of the item whose handler added
+      // them, after that outcome, and gives how many it added and dropped.
+      // The transaction began with the database's lock (`BEGIN IMMEDIATE`),
+      // so what it reads of the job, its keys among it, is what every Engine
+      // on the database has written, until it commits. An item whose key
+      // the job holds, or an item before it in `adds` has, is passed over;
+      // one past the most items the job holds, the bytes it keeps or the room
+      // above the floor is dropped, and the job goes on. A job that keeps no
+      // more, its bytes reached, adds none, nor do adds `refused`, whose
+      // write the database refused for good: each item of theirs that is not
+      // passed over is dropped.
+      const addItems = Effect.fn("JobQueue.addItems")(function*(job: JobId, adds: Adds, refused: boolean) {
+        const [state] = yield* sql`SELECT bounded, max_items, max_stored_bytes, stored_bytes,
+            (SELECT COALESCE(MAX(position), -1) + 1 FROM job_items WHERE job_id = ${job}) AS next
+          FROM jobs WHERE id = ${job}`.pipe(Effect.flatMap(decode(GrowthRows)))
+        // Never: the item's end was recorded in this transaction, so its job is there.
+        if (state === undefined) return { added: 0, dropped: adds.dropped + adds.items.length }
+        const addsNone = refused || state.bounded === 1
+        // Each key looked up alone, through the index of keys, so that no
+        // statement builds a temporary table of keys, which SQLite may
+        // write to a file of its own, outside the room the floor reads.
+        const held = new Set<string>()
+        for (const key of new Set(adds.items.flatMap((item) => item.key === null ? [] : [item.key]))) {
+          const found = yield* sql`SELECT key FROM job_item_inputs WHERE job_id = ${job} AND key = ${key}`
+          if (found.length > 0) held.add(key)
+        }
+        const mostItems = state.max_items ?? maxItemsOfJob
+        const bound = state.max_stored_bytes ?? maxStoredBytes
+        // The room, read with the item that ended counted as running, since
+        // what it wrote may not have reached the disk before the commit; and
+        // a room that cannot be read is no reason to drop, as for a submit.
+        let room: { readonly read: Room; readonly pendingBytes: number; readonly guard: Floor } | undefined
+        if (floor !== undefined && !addsNone) {
+          const pendingBytes = yield* floor.pending.bytes
+          const read = yield* Effect.option(floor.room)
+          if (Option.isSome(read)) room = { read: read.value, pendingBytes, guard: floor }
+        }
+        // The rows of `bytes` of inputs and keys and of their Sites, as a
+        // submit's are counted, and the keys' copies in their index
+        // (`keyBytes`), as an add writes them among those the job holds.
+        const fits = (bytes: number, keyBytes: number, items: number) =>
+          room === undefined || holds(
+            room.read,
+            room.guard.bytes,
+            writtenBytesOfRows(bytes, items) + keyBytes + (room.read.running + 1) * itemWrittenBytes,
+            { kept: keptBytes, outside: room.pendingBytes }
+          )
+        const chosen: Array<{ readonly position: number } & Adds["items"][number]> = []
+        let next = state.next
+        let stored = state.stored_bytes
+        let addedBytes = 0
+        let addedKeyBytes = 0
+        let dropped = adds.dropped
+        for (const item of adds.items) {
+          if (item.key !== null) {
+            if (held.has(item.key)) continue
+            held.add(item.key)
+          }
+          const bytes = keptBytesOf(item.input, item.key)
+          const rowBytes = bytes + Buffer.byteLength(item.site ?? "")
+          const keyBytes = item.key === null ? 0 : writtenBytesOfAddedKey(Buffer.byteLength(item.key))
+          if (
+            addsNone || next >= mostItems || (bound !== undefined && stored + bytes > bound) ||
+            !fits(addedBytes + rowBytes, addedKeyBytes + keyBytes, chosen.length + 1)
+          ) {
+            dropped++
+            continue
+          }
+          chosen.push({ position: next, ...item })
+          next++
+          stored += bytes
+          addedBytes += rowBytes
+          addedKeyBytes += keyBytes
+        }
+        // Each table in one statement, as `maxAddsPerItem` keeps it within
+        // SQLite's values a statement: five values a row at most.
+        const [firstInput, ...otherInputs] = chosen.map(({ position, input, key }) => ({
+          job_id: String(job),
+          position,
+          input,
+          key
+        }))
+        const [firstItem, ...otherItems] = chosen.map(({ position, site }) => ({
+          job_id: String(job),
+          position,
+          site,
+          status: "queued",
+          started: 0
+        }))
+        if (firstInput !== undefined && firstItem !== undefined) {
+          yield* sql`INSERT INTO job_item_inputs ${sql.insert([firstInput, ...otherInputs])}`
+          yield* sql`INSERT INTO job_items ${sql.insert([firstItem, ...otherItems])}`
+        }
+        if (chosen.length > 0 || dropped > 0) {
+          yield* sql`UPDATE jobs SET stored_bytes = ${stored}, dropped_items = dropped_items + ${dropped}
+            WHERE id = ${job}`
+        }
+        return { added: chosen.length, dropped }
+      })
 
       // Completes `job` if none of its items is left to run.
       const completeIfDone = Effect.fn("JobQueue.completeIfDone")(function*(job: JobId, now: number) {
@@ -1323,7 +1693,10 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
       // in: split, another item loop, of this Engine or another, could claim
       // an item of the job, or keep a smaller outcome of it, after its job
       // was found full. No test tells the two apart, since the SQL client
-      // sees transactions, not what each one runs.
+      // sees transactions, not what each one runs. With `adds`, what the
+      // item's handler added is added to its job after the outcome, unless
+      // the queue abandons the item, before the job is checked for whether
+      // it is done, so that a job never completes with items it just added.
       const endItem = Effect.fn("JobQueue.endItem")(
         function*(
           job: JobId,
@@ -1331,7 +1704,7 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
           lease: string | null,
           kept: EndedItem,
           now: number,
-          check?: { readonly bytes: number; readonly count: boolean }
+          { adds, addsRefused, check }: Ending = {}
         ) {
           if (check !== undefined) {
             const held = yield* sql`SELECT 1 AS held FROM job_items
@@ -1356,7 +1729,10 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
               AND status IN ('queued', 'running')
             RETURNING position`
           if (updated.length === 0) return "lost" as const
-          yield* appendEvent(job, "ItemEnded", position)
+          const counts = adds === undefined || kept.status === "abandoned"
+            ? undefined
+            : yield* addItems(job, adds, addsRefused === true)
+          yield* appendEvent(job, "ItemEnded", position, counts)
           yield* completeIfDone(job, now)
           return "recorded" as const
         }
@@ -1447,8 +1823,22 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
 
       const submitAndRead = Effect.fn("JobQueue.submitAndRead")(function*<Item, Result, Failure>(
         kind: JobKind<Item, Result, Failure>,
-        items: ReadonlyArray<Item>
+        items: ReadonlyArray<Item>,
+        submitOptions: SubmitOptions = {}
       ) {
+        const { maxItems } = submitOptions
+        if (maxItems !== undefined && !(Number.isSafeInteger(maxItems) && maxItems >= 0 && maxItems <= maxItemsOfJob)) {
+          return yield* new JobQueueFailed({
+            reason: `the most items a job holds must be a whole number from 0 to ${maxItemsOfJob}, not ${maxItems}`
+          })
+        }
+        // A job holds no more items at its submit than its adds may take it to.
+        const mostItems = maxItems ?? maxItemsOfJob
+        if (items.length > mostItems) {
+          return yield* new JobQueueFailed({
+            reason: `a job of ${items.length} items cannot hold at most ${mostItems}`
+          })
+        }
         const encodeItem = Schema.encodeEffect(kind.itemJson)
         const encode = (item: Item, position: number) =>
           encodeItem(item).pipe(
@@ -1459,11 +1849,48 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
         // Their bytes as SQLite keeps them, in UTF-8, measured one at a
         // time, so that a job refused for its size is never held whole; and
         // their Sites', which are kept beside them, for the room they take.
+        // A key counts with its item's input. Each key is known once, so
+        // that a job of two items of a key is refused, not left to the
+        // database's index, which would refuse it as a failed write.
+        // The keys' copies in their index are counted for the room too.
         let bytes = 0
         let siteBytes = 0
-        const { maxInputBytes } = kind
+        let keyBytes = 0
+        const { maxInputBytes, keyOf } = kind
+        const firstOfKey = new Map<string, number>()
+        // An item's key, read after its encoding and measured with it, kept
+        // only while the job is within its bound with the item counted, and
+        // dropped with every key known once it is not. It is read here, apart
+        // from the loop, so that no variable of the loop's, which would live
+        // on through the next item's encoding, ever holds it.
+        const measureKey = (item: Item, position: number, inputBytes: number) => {
+          const key = keyOf?.(item) ?? null
+          const itemBytes = inputBytes + Buffer.byteLength(key ?? "")
+          const keyWrittenBytes = keyWrittenBytesOf(key)
+          if (maxStoredBytes !== undefined && bytes + itemBytes > maxStoredBytes) firstOfKey.clear()
+          else if (key !== null) {
+            const repeatOf = firstOfKey.get(key)
+            if (repeatOf !== undefined) return { itemBytes, keyWrittenBytes, repeatOf }
+            firstOfKey.set(key, position)
+          }
+          return { itemBytes, keyWrittenBytes, repeatOf: undefined }
+        }
+        // What the loop holds at any moment: while the job is within its
+        // bound, the keys so far, the running totals and the one item in
+        // hand; once past it, the running totals and the one item in hand,
+        // whose key lives only for its own measuring, after the item's
+        // encoding, never across an encoding or into the next item, and no
+        // other key. A job past its bound is refused, but every item is
+        // still measured, its key with it, so that the refusal gives what all
+        // the job's items take, and an item's own refusal comes first, as for
+        // a job without keys.
         for (const [position, item] of items.entries()) {
-          const itemBytes = Buffer.byteLength(yield* encode(item, position))
+          const inputBytes = Buffer.byteLength(yield* encode(item, position))
+          const { itemBytes, keyWrittenBytes, repeatOf } = measureKey(item, position, inputBytes)
+          if (repeatOf !== undefined) {
+            return yield* new JobQueueFailed({ reason: `item ${position} has the key of item ${repeatOf}` })
+          }
+          keyBytes += keyWrittenBytes
           if (maxInputBytes !== undefined && itemBytes > maxInputBytes) {
             return yield* new JobItemOverBound({ position, bytes: itemBytes, maxInputBytes })
           }
@@ -1488,12 +1915,13 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
           // read is no reason to refuse: the job is queued as without a
           // floor, and its items wait for room if need be.
           // The room read, and a refusal for `inputBytes` of inputs and
-          // `sitesBytes` of Sites, if they do not fit in it.
+          // `sitesBytes` of Sites, and `keysBytes` of the keys' copies in
+          // their index, if they do not fit in it.
           let admitted: { readonly guard: Floor; readonly room: Room; readonly pendingBytes: number } | undefined
-          const noRoomFor = (inputBytes: number, sitesBytes: number) => {
+          const noRoomFor = (inputBytes: number, sitesBytes: number, keysBytes: number) => {
             if (admitted === undefined) return undefined
             const { guard, room, pendingBytes } = admitted
-            const writtenBytes = writtenBytesOfRows(inputBytes + sitesBytes, items.length) +
+            const writtenBytes = writtenBytesOfRows(inputBytes + sitesBytes, items.length) + keysBytes +
               room.running * itemWrittenBytes
             const short = shortOf(room, guard.bytes, writtenBytes, { kept: keptBytes, outside: pendingBytes })
             return short === undefined ? undefined : new JobNoRoom({
@@ -1515,16 +1943,17 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
             const read = yield* Effect.result(floor.room)
             if (Result.isSuccess(read)) admitted = { guard: floor, room: read.success, pendingBytes }
           }
-          const refused = noRoomFor(bytes, siteBytes)
+          const refused = noRoomFor(bytes, siteBytes, keyBytes)
           if (refused !== undefined) return yield* refused
-          yield* sql`INSERT INTO jobs (id, kind, status, submitted_at, stored_bytes, max_stored_bytes)
-            VALUES (${job}, ${kind.name}, 'running', ${now}, ${bytes}, ${maxStoredBytes ?? null})`
+          yield* sql`INSERT INTO jobs (id, kind, status, submitted_at, stored_bytes, max_stored_bytes, max_items)
+            VALUES (${job}, ${kind.name}, 'running', ${now}, ${bytes}, ${maxStoredBytes ?? null}, ${maxItems ?? null})`
           // What is written is counted again, should an item encode
           // otherwise the second time, and the job refused if it is more.
           // It is checked before each item is written, so that a job known
           // to be too large is refused for that, not for a disk it filled.
           let written = 0
           let writtenSites = 0
+          let writtenKeys = 0
           // The items' own rows, written a group at a time after their
           // inputs, so that a job takes about one statement an item, as
           // before its inputs had a table of their own: a transaction yields
@@ -1533,7 +1962,9 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
           const rows: Array<{ readonly position: number; readonly site: string | null }> = []
           for (const [position, item] of items.entries()) {
             const input = yield* encode(item, position)
-            const inputBytes = Buffer.byteLength(input)
+            const key = keyOf?.(item) ?? null
+            const inputBytes = keptBytesOf(input, key)
+            writtenKeys += keyWrittenBytesOf(key)
             if (maxInputBytes !== undefined && inputBytes > maxInputBytes) {
               return yield* new JobItemOverBound({ position, bytes: inputBytes, maxInputBytes })
             }
@@ -1548,11 +1979,12 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
             writtenSites += Buffer.byteLength(site ?? "")
             // Past what the room was read for, checked again, so that the
             // job is refused before what it writes takes the floor.
-            if (written + writtenSites > bytes + siteBytes) {
-              const past = noRoomFor(written, writtenSites)
+            if (written + writtenSites + writtenKeys > bytes + siteBytes + keyBytes) {
+              const past = noRoomFor(written, writtenSites, writtenKeys)
               if (past !== undefined) return yield* past
             }
-            yield* sql`INSERT INTO job_item_inputs (job_id, position, input) VALUES (${job}, ${position}, ${input})`
+            yield* sql`INSERT INTO job_item_inputs (job_id, position, input, key)
+              VALUES (${job}, ${position}, ${input}, ${key})`
             rows.push({ position, site: site ?? null })
           }
           for (let first = 0; first < rows.length; first += itemRowsPerStatement) {
@@ -1579,9 +2011,10 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
 
       const submit = Effect.fn("JobQueue.submit")(function*<Item, Result, Failure>(
         kind: JobKind<Item, Result, Failure>,
-        items: ReadonlyArray<Item>
+        items: ReadonlyArray<Item>,
+        submitOptions?: SubmitOptions
       ) {
-        return (yield* submitAndRead(kind, items)).id
+        return (yield* submitAndRead(kind, items, submitOptions)).id
       })
 
       // Every job still kept, or the job `job`; with `evenIfRemoved`, that job as
@@ -1735,7 +2168,7 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
           const toEvent = (
             row: typeof EventRows.Type[number]
           ): Effect.Effect<JobEvent<Result, Failure>, JobNotFound | JobQueueFailed> => {
-            const { sequence, position, outcome, job_status: status } = row
+            const { sequence, position, outcome, job_status: status, added, dropped } = row
             if (row.type === "JobEnded" && status !== "running") {
               return Effect.succeed({ _tag: "JobEnded", sequence, status })
             }
@@ -1753,7 +2186,9 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
                   sequence,
                   position,
                   outcome: decoded,
-                  ...(Option.isSome(inputValue) ? { inputValue: inputValue.value } : {})
+                  ...(Option.isSome(inputValue) ? { inputValue: inputValue.value } : {}),
+                  // Both are written together, for an item whose handler added any.
+                  ...(added !== null && dropped !== null ? { added, dropped } : {})
                 }))
               )
             }
@@ -1776,7 +2211,7 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
           const maxBytes = from?.maxBytes
           const statement = (after: number) =>
             maxBytes === undefined
-              ? sql`SELECT e.sequence, e.type, e.position, i.outcome, j.status AS job_status
+              ? sql`SELECT e.sequence, e.type, e.position, e.added, e.dropped, i.outcome, j.status AS job_status
                 FROM job_events e JOIN jobs j ON j.id = e.job_id
                 LEFT JOIN job_items i ON i.job_id = e.job_id AND i.position = e.position
                 WHERE e.job_id = ${job} AND e.sequence > ${after} AND ${removalNotBegun}
@@ -1791,7 +2226,7 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
                   WHERE e.job_id = ${job} AND e.sequence > ${after} AND ${removalNotBegun}
                   ORDER BY e.sequence LIMIT ${eventPage}
                 )
-                SELECT e.sequence, e.type, e.position, i.outcome, j.status AS job_status
+                SELECT e.sequence, e.type, e.position, e.added, e.dropped, i.outcome, j.status AS job_status
                 FROM job_events e JOIN jobs j ON j.id = e.job_id
                 LEFT JOIN job_items i ON i.job_id = e.job_id AND i.position = e.position
                 WHERE e.job_id = ${job} AND e.sequence > ${after} AND e.sequence <= (
@@ -1845,7 +2280,7 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
           // A read of events like the others, so it runs inside `eachRead` too.
           const readEnd = eachRead(
             Effect.suspend(() =>
-              sql`SELECT e.sequence, e.type, e.position, NULL AS outcome, j.status AS job_status
+              sql`SELECT e.sequence, e.type, e.position, e.added, e.dropped, NULL AS outcome, j.status AS job_status
                 FROM job_events e JOIN jobs j ON j.id = e.job_id
                 WHERE e.job_id = ${job} AND ${removalNotBegun}
                 ORDER BY e.sequence DESC LIMIT 1`
@@ -2214,14 +2649,16 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
           // All of them were read, so a refused item not among them, as one
           // whose job was cancelled, waits no more.
           if (candidates.length < limit) {
-            const read = new Set(candidates.map(keyOf))
+            const read = new Set(candidates.map(refusedEndId))
             for (const key of refusedEnds.keys()) if (!read.has(key)) refusedEnds.delete(key)
           }
           const recheck = Duration.toMillis(recheckRefusedEndEvery)
-          const refusedAt = (item: typeof candidates[number]) => refusedEnds.get(keyOf(item)) ?? 0
+          const refusedAt = (item: typeof candidates[number]) => refusedEnds.get(refusedEndId(item)) ?? 0
           const waiting = [
-            ...candidates.filter((item) => !refusedEnds.has(keyOf(item))),
-            ...candidates.filter((item) => refusedEnds.has(keyOf(item)) && refusedAt(item) + recheck <= nowMonotonic)
+            ...candidates.filter((item) => !refusedEnds.has(refusedEndId(item))),
+            ...candidates.filter((item) =>
+              refusedEnds.has(refusedEndId(item)) && refusedAt(item) + recheck <= nowMonotonic
+            )
               .toSorted((a, b) => refusedAt(a) - refusedAt(b))
           ].slice(0, endsPerCall)
           let endedAny = false
@@ -2244,11 +2681,11 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
                 : yield* endItem(item.job_id, item.position, still.lease, ended, now)
             })).pipe(Effect.result)
             if (Result.isSuccess(result)) {
-              refusedEnds.delete(keyOf(item))
+              refusedEnds.delete(refusedEndId(item))
               if (result.success === "recorded") endedAny = true
               continue
             }
-            refusedEnds.set(keyOf(item), yield* Monotonic.now)
+            refusedEnds.set(refusedEndId(item), yield* Monotonic.now)
             refusedNow += 1
             refusal = result.failure
           }
@@ -2487,36 +2924,57 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
       // start again and lose its outcome each time, until its last start was
       // abandoned for a reason that is not why. Should the short outcome be
       // refused too, or the first refusal be one that may pass, the item is
-      // left to its lease.
+      // left to its lease. The item's adds go with its outcome, and not with
+      // the short one, as with any item the queue abandons.
       const endClaimed = Effect.fn("JobQueue.endClaimed")((
         claim: Claim,
         kept: EndedItem,
         now: number,
-        check?: { readonly bytes: number; readonly count: boolean }
-      ) =>
-        transaction(endItem(claim.job, claim.position, claim.lease, kept, now, check)).pipe(
-          Effect.catchIf(refusedForGood, (error) =>
-            logWarning(
-              "A job's item's outcome could not be written, so the queue tries to write why in its place",
-              error
-            ).pipe(
-              Effect.andThen(
-                transaction(
-                  endItem(
-                    claim.job,
-                    claim.position,
-                    claim.lease,
-                    abandoned(
-                      `its outcome could not be written: ${error.reason}`,
-                      handlers.get(claim.kind)?.maxOutcomeBytes
-                    ),
-                    now
-                  )
+        ending: Ending = {}
+      ) => {
+        const write = (addsRefused: boolean) =>
+          transaction(endItem(claim.job, claim.position, claim.lease, kept, now, { ...ending, addsRefused }))
+        const giveUp = (error: JobQueueFailed) =>
+          logWarning(
+            "A job's item's outcome could not be written, so the queue tries to write why in its place",
+            error
+          ).pipe(
+            Effect.andThen(
+              transaction(
+                endItem(
+                  claim.job,
+                  claim.position,
+                  claim.lease,
+                  abandoned(
+                    `its outcome could not be written: ${error.reason}`,
+                    handlers.get(claim.kind)?.maxOutcomeBytes
+                  ),
+                  now
                 )
               )
-            ))
+            )
+          )
+        const { adds } = ending
+        // Adds the database refused for good, as a full disk refuses rows
+        // the room's read missed or could not read, give way first: the
+        // outcome is written alone, each add whose key its job does not hold
+        // counted as dropped, before it gives way to why.
+        return write(false).pipe(
+          Effect.catchIf(
+            refusedForGood,
+            (error) =>
+              adds === undefined || adds.items.length === 0 || kept.status === "abandoned"
+                ? giveUp(error)
+                : logWarning(
+                  "A job's item's adds could not be written, so the queue writes its outcome without them",
+                  error
+                ).pipe(
+                  Effect.andThen(write(true)),
+                  Effect.catchIf(refusedForGood, giveUp)
+                )
+          )
         )
-      )
+      })
 
       // Runs a claimed item and records its outcome, or hands it back if its
       // handler did. Called uninterruptibly: only its handler can be
@@ -2529,7 +2987,7 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
         const outcome = yield* Effect.scoped(Effect.gen(function*() {
           // Subscribed before the handler starts, so that a cancel is seen at once.
           const cancelled = yield* PubSub.subscribe(cancellations)
-          const context: ItemContext = { job: claim.job, position: claim.position, attempt: claim.attempt }
+          const context: Started = { job: claim.job, position: claim.position, attempt: claim.attempt }
           return yield* restore(handler.run(claim.input, context).pipe(Effect.raceFirst(keepLease(claim, cancelled))))
         })).pipe(Effect.ensuring(leave(claim)), Effect.onInterrupt(() => release(claim)), Effect.option)
         if (Option.isNone(outcome)) return
@@ -2540,8 +2998,10 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
         const now = yield* Clock.currentTimeMillis
         const ended = outcome.value.value
         const { maxOutcomeBytes } = handler
-        const end = (kept: EndedItem, check?: { readonly bytes: number; readonly count: boolean }) =>
-          endClaimed(claim, kept, now, check)
+        // The handler's adds go with whatever its item ends with in place of
+        // its outcome, too, but for one the queue abandons.
+        const { adds } = ended
+        const end = (kept: EndedItem, check?: Ending["check"]) => endClaimed(claim, kept, now, { check, adds })
         // The queue's own short outcomes are never refused, and count nothing.
         // An outcome larger than one item's may is not kept, but its short
         // error is, which counts nothing, unless its job could not have held
@@ -2564,7 +3024,9 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
         // yet started.
         const record = first.pipe(
           Effect.flatMap((recorded) =>
-            recorded === "over" && refused !== undefined ? endOverBound(claim, refused, now) : Effect.succeed(recorded)
+            recorded === "over" && refused !== undefined
+              ? endOverBound(claim, refused, now, adds)
+              : Effect.succeed(recorded)
           )
         )
         // The lease is renewed while its outcome is written, as while its
@@ -2580,11 +3042,13 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
 
       // Ends a claimed item whose outcome its job has no room left for, with
       // its kind's error in its place. The job keeps no more already, so its
-      // items waiting in the queue end at the next claims, a few at a time.
+      // items waiting in the queue end at the next claims, a few at a time,
+      // and the item's adds are each counted as dropped.
       const endOverBound = Effect.fn("JobQueue.endOverBound")(function*(
         claim: Claim,
         refused: NonNullable<EndedItem["refused"]>,
-        now: number
+        now: number,
+        adds: Adds | undefined
       ) {
         const [row] = yield* sql`SELECT max_stored_bytes FROM jobs WHERE id = ${claim.job}`.pipe(
           Effect.mapError(storageFailed),
@@ -2594,7 +3058,7 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
         if (row?.max_stored_bytes === undefined || row.max_stored_bytes === null) return "lost" as const
         const bound = row.max_stored_bytes
         const kept = yield* refused({ bound: "job", maxStoredBytes: bound })
-        const recorded = yield* endClaimed(claim, kept, now)
+        const recorded = yield* endClaimed(claim, kept, now, { adds })
         if (recorded === "recorded") {
           yield* logInfo("A job reached the bytes it keeps, so its items not yet started never will").pipe(
             Effect.annotateLogs({ job: claim.job, maxStoredBytes: bound })
@@ -2715,13 +3179,21 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
             LIMIT ${removePerTransaction}`.pipe(Effect.flatMap(decode(RowIds)))
           const left = removePerTransaction - eventIds.length
           // The next items' sizes, with their Sites', which SQLite keeps
-          // beside each value, so reading them reads none of the content.
+          // beside each value, so reading them reads none of the content;
+          // and their keys', each in its row and in the index of keys, whose
+          // pages `secure_delete` overwrites too.
           const next = left === 0 ? [] : yield* sql`SELECT i.rowid AS id, i.position,
               COALESCE(octet_length(q.input), 0) + COALESCE(octet_length(i.outcome), 0)
-                + COALESCE(octet_length(i.site), 0) AS bytes
+                + COALESCE(octet_length(i.site), 0) AS bytes, octet_length(q.key) AS key_bytes
             FROM job_items i LEFT JOIN job_item_inputs q ON q.job_id = i.job_id AND q.position = i.position
             WHERE i.job_id = ${job} ORDER BY i.position LIMIT ${left}`.pipe(
-            Effect.flatMap(decode(ItemSizeRows))
+            Effect.flatMap(decode(ItemSizeRows)),
+            Effect.map((rows) =>
+              rows.map(({ bytes, key_bytes, ...row }) => ({
+                ...row,
+                bytes: bytes + (key_bytes === null ? 0 : key_bytes + writtenBytesOfKey(key_bytes))
+              }))
+            )
           )
           const chosen = itemsWithin(next, removeBytesPerTransaction)
           const chosenRows = next.filter((item) => chosen.includes(item.id))
