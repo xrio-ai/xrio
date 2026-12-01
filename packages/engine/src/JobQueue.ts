@@ -35,8 +35,10 @@ import {
   sqliteCodeOf,
   Storage,
   writtenBytesOfAddedKey,
+  writtenBytesOfApartRow,
   writtenBytesOfKey,
   writtenBytesOfRemoval,
+  writtenBytesOfRemovedKey,
   writtenBytesOfRows,
   writtenBytesOfValue
 } from "./Storage.ts"
@@ -205,11 +207,15 @@ const keptBytesOf = (input: string, key: string | null) => Buffer.byteLength(inp
 // that holds each key once in its job, none for an item without one.
 const keyWrittenBytesOf = (key: string | null) => key === null ? 0 : writtenBytesOfKey(Buffer.byteLength(key))
 
+// What a removal writes for a key of `bytes`: the key in its item's row, and
+// its copy in the index of keys as a removal writes it. Both the floor's part
+// for one removal and each removal's own count use it, so that the one holds
+// what the other counts.
+const removedKeyBytes = (bytes: number) => bytes + writtenBytesOfRemovedKey(bytes)
+
 // What the removal of an item of up to `inputBytes` of input and key writes
-// of them: an item of a kind with keys may be all key, which the index of
-// keys holds a copy of too.
-const inputWithKeyBytes = (inputBytes: number, keyed: boolean) =>
-  keyed ? inputBytes + writtenBytesOfKey(inputBytes) : inputBytes
+// of them: an item of a kind with keys may be all key.
+const inputWithKeyBytes = (inputBytes: number, keyed: boolean) => keyed ? removedKeyBytes(inputBytes) : inputBytes
 
 /**
  * The most items a job holds by its handlers' adds, unless its submit asks
@@ -1127,7 +1133,8 @@ export interface JobQueueOptions<R> {
    * this Engine is writing. Every write to the database counts twice, in
    * its pages and in its write-ahead log, and what the log holds already
    * counts as pages a checkpoint may still copy. The file system's free
-   * space alone keeps 64 MiB of the floor and one item's worst case, or all
+   * space alone keeps 64 MiB of the floor and one transaction of a removal,
+   * an item's worst case and a transaction of a job's events apart, or all
    * of a smaller floor (`Storage.keptOnFileSystem`).
    * - Short of room for the floor and one item, no item of any job starts:
    *   each job with an item left to start, its Site not held back, is
@@ -1280,8 +1287,19 @@ interface Waiting {
 const RowIds = Schema.Array(Schema.Struct({ id: Schema.Int }))
 
 const ItemSizeRows = Schema.Array(
-  Schema.Struct({ id: Schema.Int, position: Schema.Int, bytes: Count, key_bytes: Schema.NullOr(Count) })
+  Schema.Struct({
+    id: Schema.Int,
+    input_id: Schema.NullOr(Schema.Int),
+    position: Schema.Int,
+    bytes: Count,
+    key_bytes: Schema.NullOr(Count)
+  })
 )
+
+// Whether a row of `id`, if any, follows the row of `previous` in its table,
+// by their row ids: none at all lies apart from it.
+const follows = (id: number | null, previous: number | null) =>
+  id === null || (previous !== null && id === previous + 1)
 
 /**
  * The first of `items`, in order, whose sizes together fit `bytes`, and
@@ -1400,11 +1418,19 @@ export const removalBegun = 0
 // second 17 to 20 ms, a page at a time, but for one run's 233 ms at a load
 // average of 17.
 // The floor of free space relies on a removal writing no more to the log at a
-// time than one item's worst case (`Storage.keptOnFileSystem`): these stay
-// under it, and SQLite's own checkpoint, which Storage leaves on, folds the
-// log back between.
+// time than the part of it kept for one removal counts, one item's worst case
+// and one transaction's events apart (`Storage.keptOnFileSystem`): a
+// transaction of events alone, or of items within that part, stays under
+// it, and SQLite's own checkpoint, which Storage leaves on, folds the log
+// back between.
 const removePerTransaction = 20
 const removeBytesPerTransaction = 2_000_000
+
+// The most a transaction of a job's events writes beside the pages a removal
+// counts for its own: each event but the first may lie apart from the one
+// before it, among those of the jobs whose items ended between the job's own
+// (`writtenBytesOfApartRow`).
+const removedEventsApartBytes = (removePerTransaction - 1) * writtenBytesOfApartRow
 
 // Waits for `job` to be cancelled in this Engine, as `cancelled` tells.
 const cancellationOf = (cancelled: PubSub.Subscription<JobId>, job: JobId) =>
@@ -1489,23 +1515,33 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
         : Math.max(floor.itemBytes, ...options.handlers.map((handler) => handler.maxOutcomeBytes ?? 0))
       const itemWrittenBytes = floor === undefined ? 0 : writtenBytesOfValue(outcomeBytes)
       // The part of the floor the file system keeps alone, for the Engine's
-      // own writes and the removal of one item: its input, its Site, at most
-      // `maxSiteBytes`, and its outcome, of any kind, since any Engine
-      // removes any job past its time: the floor's figures, or those of the
-      // kinds run here, whichever are more. An item of a kind with keys may
+      // own writes and one transaction of a removal: of one item, its input,
+      // its Site, at most `maxSiteBytes`, and its outcome, of any kind, since
+      // any Engine removes any job past its time: the floor's figures, or
+      // those of the kinds run here, whichever are more. An item of a kind with keys may
       // be all key, which its index holds a copy of too: of a kind that
       // bounds no input, as much as the floor's figure for one. The floor's
       // figure counts that copy whatever kinds run here, since the job
       // removed may be of a kind with keys that this Engine does not run.
-      const removalWrittenBytes = floor === undefined ? 0 : writtenBytesOfRemoval(
-        outcomeBytes + maxSiteBytes +
-          Math.max(
-            inputWithKeyBytes(floor.inputBytes, true),
-            ...options.handlers.map((handler) =>
-              inputWithKeyBytes(handler.maxInputBytes ?? floor.inputBytes, handler.keyed)
-            )
+      // A removal takes a job's events in transactions of their own, of
+      // rows that may lie apart (`removedEventsApartBytes`): their sum with
+      // the item's holds a transaction of either.
+      const removalBytes = floor === undefined ? 0 : outcomeBytes + maxSiteBytes +
+        Math.max(
+          inputWithKeyBytes(floor.inputBytes, true),
+          ...options.handlers.map((handler) =>
+            inputWithKeyBytes(handler.maxInputBytes ?? floor.inputBytes, handler.keyed)
           )
-      )
+        ) + removedEventsApartBytes
+      const removalWrittenBytes = floor === undefined ? 0 : writtenBytesOfRemoval(removalBytes)
+      // The most of items' values, keys and rows apart that one transaction
+      // of a removal takes, but for its first item, which it takes however
+      // large: `removeBytesPerTransaction`, and no more than the part of the
+      // floor kept for one removal counts, so that every transaction fits
+      // that part where one item's figure is the smaller.
+      const removeBytes = floor === undefined
+        ? removeBytesPerTransaction
+        : Math.min(removeBytesPerTransaction, removalBytes)
       const keptBytes = floor === undefined ? 0 : keptOnFileSystem(floor.bytes, removalWrittenBytes)
       // What a removal leaves of it: all but its own most, which it keeps
       // for the removal, so that one can always go on at the room claims
@@ -3167,35 +3203,60 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
           ${after === undefined ? sql.literal("") : sql`AND (expires_at, id) > (${after.expiresAt}, ${after.id})`}
           ORDER BY expires_at, id LIMIT 1`.pipe(Effect.mapError(storageFailed), Effect.flatMap(decode(DueJobRows)))
 
-      // Removes, from `job`, up to `removePerTransaction` rows, and only as
-      // many of its items as fit `removeBytesPerTransaction` of inputs, Sites
-      // and outcomes, at least one when the rows leave room for one: its
-      // events, then its items, then the job itself once nothing of it is
-      // left. Gives whether it removed some of it, the last of it, or found
-      // it gone, as another Engine may have removed it, or waits for room.
+      // Removes, from `job`, up to `removePerTransaction` of its events; or,
+      // once none is left, up to as many of its items, and only as many as
+      // fit `removeBytes` of inputs, Sites, outcomes, keys in both their
+      // places and rows apart, the first however large; or, once
+      // nothing else of it is left, the job itself. Gives whether it removed
+      // some of it, the last of it, or found it gone, as another Engine may
+      // have removed it, or waits for room.
       const removeSome = Effect.fn("JobQueue.removeSome")(function*(job: JobId) {
         return yield* transaction(Effect.gen(function*() {
           const eventIds = yield* sql`SELECT rowid AS id FROM job_events WHERE job_id = ${job}
             LIMIT ${removePerTransaction}`.pipe(Effect.flatMap(decode(RowIds)))
-          const left = removePerTransaction - eventIds.length
+          // Events go in transactions of their own, never with items, so
+          // that each transaction fits the part of the floor kept for one
+          // removal, which counts an item's worst case and one transaction's
+          // events apart, not both in one (`removalWrittenBytes`).
+          const left = eventIds.length > 0 ? 0 : removePerTransaction
+          // A job's events lie in the order they were written, by their row
+          // ids, among those of the jobs whose items ended between its own:
+          // each that does not follow the one before it is a row apart.
+          const eventsApartBytes = eventIds.toSorted((a, b) => a.id - b.id).reduce(
+            (sum, { id }, index, sorted) =>
+              index > 0 && !follows(id, sorted[index - 1]?.id ?? null) ? sum + writtenBytesOfApartRow : sum,
+            0
+          )
           // The next items' sizes, with their Sites', which SQLite keeps
           // beside each value, so reading them reads none of the content;
           // and their keys', each in its row and in the index of keys, whose
-          // pages `secure_delete` overwrites too.
-          const next = left === 0 ? [] : yield* sql`SELECT i.rowid AS id, i.position,
+          // pages `secure_delete` overwrites too, as a removal writes them
+          // (`removedKeyBytes`). An item's two rows lie in the order they
+          // were written, by their row ids: a submitted job's together, but
+          // the items a handler adds among the rows of the jobs written since
+          // the item before them, so each of an item's rows that does not
+          // follow the row before it in its table is counted as a row apart
+          // (`writtenBytesOfApartRow`).
+          const next = left === 0 ? [] : yield* sql`SELECT i.rowid AS id, q.rowid AS input_id, i.position,
               COALESCE(octet_length(q.input), 0) + COALESCE(octet_length(i.outcome), 0)
                 + COALESCE(octet_length(i.site), 0) AS bytes, octet_length(q.key) AS key_bytes
             FROM job_items i LEFT JOIN job_item_inputs q ON q.job_id = i.job_id AND q.position = i.position
             WHERE i.job_id = ${job} ORDER BY i.position LIMIT ${left}`.pipe(
             Effect.flatMap(decode(ItemSizeRows)),
             Effect.map((rows) =>
-              rows.map(({ bytes, key_bytes, ...row }) => ({
-                ...row,
-                bytes: bytes + (key_bytes === null ? 0 : key_bytes + writtenBytesOfKey(key_bytes))
-              }))
+              rows.map(({ bytes, input_id, key_bytes, ...row }, index) => {
+                const before = rows[index - 1]
+                const apart = before === undefined
+                  ? 0
+                  : (follows(row.id, before.id) ? 0 : 1) + (follows(input_id, before.input_id) ? 0 : 1)
+                return {
+                  ...row,
+                  bytes: bytes + (key_bytes === null ? 0 : removedKeyBytes(key_bytes)) + apart * writtenBytesOfApartRow
+                }
+              })
             )
           )
-          const chosen = itemsWithin(next, removeBytesPerTransaction)
+          const chosen = itemsWithin(next, removeBytes)
           const chosenRows = next.filter((item) => chosen.includes(item.id))
           // `secure_delete` overwrites the pages it frees, through the log:
           // with a reader that keeps the log from being folded back, each
@@ -3203,12 +3264,13 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
           // the file system could not hold, with the room the items running
           // keep for their outcomes and the part of the floor the file
           // system keeps alone but for a removal's own (`keptBesideRemoval`),
-          // waits for the next pass, once the reader has let go. One of events alone is checked too, for the pages it
-          // changes. Room that cannot be read is no reason to wait.
+          // waits for the next pass, once the reader has let go. One of events
+          // is checked too, for the pages it changes and its events apart.
+          // Room that cannot be read is no reason to wait.
           if (floor !== undefined) {
             const pending = yield* floor.pending.bytes
             const room = yield* Effect.option(floor.room)
-            const bytes = chosenRows.reduce((sum, item) => sum + item.bytes, 0)
+            const bytes = chosenRows.reduce((sum, item) => sum + item.bytes, eventsApartBytes)
             if (
               Option.isSome(room) &&
               !holdsRemoval(room.value, pending, writtenBytesOfRemoval(bytes), itemWrittenBytes, keptBesideRemovalBytes)

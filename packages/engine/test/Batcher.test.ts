@@ -875,7 +875,7 @@ describe("A Batch under the Engine's floor of free space", () => {
       assert.strictEqual(error._tag, "Internal")
       assert.match(
         error.message,
-        /the file system's free space cannot hold the log's copy, what the free pages do not, and the 196,738,523 bytes of the floor it keeps alone for the Engine's own writes and a page's removal, so it was not queued$/
+        /the file system's free space cannot hold the log's copy, what the free pages do not, and the 196,975,643 bytes of the floor it keeps alone for the Engine's own writes and a page's removal, so it was not queued$/
       )
     }).pipe(Effect.scoped))
 
@@ -890,7 +890,7 @@ describe("A Batch under the Engine's floor of free space", () => {
       assert.strictEqual(error._tag, "Internal")
       assert.match(
         error.message,
-        /, against a floor of 1,073,741,824 bytes; .* and the file system's free space cannot hold the log's copy, what the free pages do not, and the 196,738,523 bytes of the floor it keeps alone for the Engine's own writes and a page's removal, so it was not queued$/
+        /, against a floor of 1,073,741,824 bytes; .* and the file system's free space cannot hold the log's copy, what the free pages do not, and the 196,975,643 bytes of the floor it keeps alone for the Engine's own writes and a page's removal, so it was not queued$/
       )
     }).pipe(Effect.scoped))
 })

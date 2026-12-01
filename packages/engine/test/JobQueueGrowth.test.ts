@@ -11,13 +11,13 @@ import {
   Fiber,
   FileSystem,
   Layer,
-  Path,
   Ref,
   Schema,
   SchemaTransformation,
   Stream
 } from "effect"
 import { TestClock } from "effect/testing"
+import { createHash } from "node:crypto"
 import { statSync } from "node:fs"
 import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
@@ -115,7 +115,8 @@ const storedOf = (storage: Storage.Storage["Service"], job: JobQueue.JobId) =>
  * measured: `most`, the most one of them added to the database's write-ahead
  * log since `emptyLog` last emptied it and stopped SQLite from folding it
  * back, so that the frames each transaction adds are its own, and none
- * before the first `emptyLog`; and the log's size, `logBytes`.
+ * before the first `emptyLog`; what each of them added, in order, `logged`;
+ * and the log's size, `logBytes`.
  */
 const measuredStorage = (directory: string) =>
   Effect.gen(function*() {
@@ -124,6 +125,7 @@ const measuredStorage = (directory: string) =>
     const logBytes = () => statSync(logFile, { throwIfNoEntry: false })?.size ?? 0
     let measuring = false
     let most = 0
+    const logged: Array<number> = []
     const sql = new Proxy(storage.sql, {
       get: (target, property, receiver) =>
         property === "withTransaction"
@@ -135,7 +137,11 @@ const measuredStorage = (directory: string) =>
                   Effect.sync(() => {
                     // A log SQLite began again from its start holds this transaction's frames alone.
                     const after = logBytes()
-                    if (measuring) most = Math.max(most, after >= before ? after - before : after)
+                    const added = after >= before ? after - before : after
+                    if (measuring) {
+                      most = Math.max(most, added)
+                      logged.push(added)
+                    }
                   })
                 )
               )
@@ -146,10 +152,138 @@ const measuredStorage = (directory: string) =>
       yield* storage.sql.unsafe("PRAGMA wal_autocheckpoint = 0")
       yield* storage.sql.unsafe("PRAGMA wal_checkpoint(TRUNCATE)")
       most = 0
+      logged.length = 0
       measuring = true
     }).pipe(Effect.orDie)
-    return { storage, measured: Storage.Storage.of({ sql }), emptyLog, most: () => most, logBytes }
+    return {
+      storage,
+      measured: Storage.Storage.of({ sql }),
+      emptyLog,
+      most: () => most,
+      logged: () => [...logged],
+      logBytes
+    }
   })
+
+/**
+ * Moves the clock past an ended job's time to be kept, and waits until its
+ * removal has removed every row `count`, a query of one number, counts, as
+ * another connection to the database in `directory` reads what each committed
+ * transaction left: how much each step removed, in order. The removal yields
+ * after each transaction, so that connection reads each.
+ */
+const removalSteps = (directory: string, count: string) =>
+  Effect.gen(function*() {
+    const other = new DatabaseSync(join(directory, Storage.databaseFile))
+    yield* Effect.addFinalizer(() => Effect.sync(() => other.close()))
+    const Remaining = Schema.Struct({ remaining: Schema.Number })
+    const remaining = () =>
+      Schema.decodeUnknownSync(Remaining)(other.prepare(`SELECT (${count}) AS remaining`).get()).remaining
+    const seen: Array<number> = [remaining()]
+    const watching = yield* Effect.forkChild(Effect.gen(function*() {
+      while (seen.at(-1) !== 0) {
+        const now = remaining()
+        if (now !== seen.at(-1)) seen.push(now)
+        yield* Effect.yieldNow
+      }
+    }))
+    yield* TestClock.adjust(Duration.minutes(1))
+    yield* Fiber.join(watching)
+    return seen.slice(1).map((now, index) => (seen[index] ?? 0) - now)
+  })
+
+// Whether a row of `id`, if any, follows the row of `previous` in its table,
+// by their row ids, as a removal reads it.
+const follows = (id: number | null, previous: number | null) =>
+  id === null || (previous !== null && id === previous + 1)
+
+// What the part of the floor kept for one removal counts beside an item's
+// worst case, for the transaction of a job's events, which goes on its own:
+// each of its 20 events but the first may lie apart from the one before it.
+const eventsApartBytes = 19 * Storage.writtenBytesOfApartRow
+
+const RemovedRows = Schema.Array(Schema.Struct({ id: Schema.Number }))
+
+const RemovedItems = Schema.Array(Schema.Struct({
+  id: Schema.Number,
+  input_id: Schema.NullOr(Schema.Number),
+  bytes: Schema.Number,
+  key_bytes: Schema.NullOr(Schema.Number)
+}))
+
+/**
+ * Moves the clock past `job`'s time to be kept, and waits until its removal
+ * has removed all of it, as another connection to the database in
+ * `directory` reads what each committed transaction removed: each
+ * transaction's rows, and the most its room check counts it may write. That
+ * is, as the removal counts it: each item's input, outcome and Site, its key
+ * in its row and its copy as the index of keys gives it up
+ * (`Storage.writtenBytesOfRemovedKey`), and a row apart
+ * (`Storage.writtenBytesOfApartRow`) for each of its events, and each of its
+ * items' two rows, whose row id does not follow the one removed before it in
+ * the same transaction; with how many of each it removed. The removal yields
+ * after each transaction, so that connection reads each.
+ */
+const removalCounts = (directory: string, job: JobQueue.JobId) =>
+  Effect.gen(function*() {
+    const other = new DatabaseSync(join(directory, Storage.databaseFile))
+    yield* Effect.addFinalizer(() => Effect.sync(() => other.close()))
+    const items = Schema.decodeUnknownSync(RemovedItems)(
+      other.prepare(`SELECT i.rowid AS id, q.rowid AS input_id,
+          COALESCE(octet_length(q.input), 0) + COALESCE(octet_length(i.outcome), 0)
+            + COALESCE(octet_length(i.site), 0) AS bytes, octet_length(q.key) AS key_bytes
+        FROM job_items i LEFT JOIN job_item_inputs q ON q.job_id = i.job_id AND q.position = i.position
+        WHERE i.job_id = ? ORDER BY i.position`).all(job)
+    )
+    const idsOf = (table: "job_events" | "job_items") =>
+      new Set(
+        Schema.decodeUnknownSync(RemovedRows)(
+          other.prepare(`SELECT rowid AS id FROM ${table} WHERE job_id = ?`).all(job)
+        )
+          .map(({ id }) => id)
+      )
+    const jobLeft = () => other.prepare("SELECT 1 FROM jobs WHERE id = ?").get(job) !== undefined
+    const countOf = (events: ReadonlyArray<number>, removed: ReadonlyArray<(typeof items)[number]>) => {
+      const sorted = events.toSorted((a, b) => a - b)
+      const eventsApart = sorted.filter((id, index) => index > 0 && !follows(id, sorted[index - 1] ?? null)).length
+      const itemsBytes = removed.reduce((sum, item, index) => {
+        const before = removed[index - 1]
+        const apart = before === undefined ? 0 : (follows(item.id, before.id) ? 0 : 1) +
+          (follows(item.input_id, before.input_id) ? 0 : 1)
+        const key = item.key_bytes === null ? 0 : item.key_bytes + Storage.writtenBytesOfRemovedKey(item.key_bytes)
+        return sum + item.bytes + key + apart * Storage.writtenBytesOfApartRow
+      }, 0)
+      return Storage.writtenBytesOfRemoval(itemsBytes + eventsApart * Storage.writtenBytesOfApartRow)
+    }
+    let state = { events: idsOf("job_events"), items: idsOf("job_items"), job: jobLeft() }
+    const steps: Array<
+      { readonly rows: number; readonly events: number; readonly items: number; readonly counted: number }
+    > = []
+    const watching = yield* Effect.forkChild(Effect.gen(function*() {
+      while (state.job) {
+        const now = { events: idsOf("job_events"), items: idsOf("job_items"), job: jobLeft() }
+        if (now.events.size !== state.events.size || now.items.size !== state.items.size || now.job !== state.job) {
+          const events = [...state.events].filter((id) => !now.events.has(id))
+          const removed = items.filter(({ id }) => state.items.has(id) && !now.items.has(id))
+          steps.push({
+            rows: events.length + removed.length,
+            events: events.length,
+            items: removed.length,
+            counted: countOf(events, removed)
+          })
+          state = now
+        }
+        yield* Effect.yieldNow
+      }
+    }))
+    yield* TestClock.adjust(Duration.minutes(1))
+    yield* Fiber.join(watching)
+    return steps
+  })
+
+/** A key of `bytes` made of the digest of `page`, in no order of the pages'. */
+const digestOf = (page: string, bytes: number) =>
+  createHash("sha256").update(page).digest("hex").repeat(Math.ceil(bytes / 64)).slice(0, bytes)
 
 /**
  * `storage`, whose queue tells `renewed` once it has first run the statement
@@ -1268,7 +1402,9 @@ describe("JobQueue, a job that grows", () => {
             "fileSystem",
             Storage.keptOnFileSystem(
               floorBytes,
-              Storage.writtenBytesOfRemoval(inputBytes + Storage.writtenBytesOfKey(inputBytes) + maxSiteBytes)
+              Storage.writtenBytesOfRemoval(
+                inputBytes + Storage.writtenBytesOfRemovedKey(inputBytes) + maxSiteBytes + eventsApartBytes
+              )
             )
           ],
           `an Engine that runs ${runs}`
@@ -1323,18 +1459,28 @@ describe("JobQueue, a job that grows", () => {
     }).pipe(Effect.scoped))
 
   it.effect(
-    "removes a job's items, each key counted in its row and in its index, writing no more to the log than it counts",
+    "removes a job's items, each key counted in its row and in its index as the index gives it up, writing no more to the log than it counts, its keys in the order of its items or in none",
     () =>
       Effect.gen(function*() {
-        for (const [length, count, each] of [[600_000, 4, 1], [1_100, 40, 20]] as const) {
-          const path = yield* Path.Path
+        // Keys of `length` bytes, each its item's name made long, in the
+        // order of the items, or a digest of it, in none of theirs, as a
+        // Crawl's URLs are: then each key a removal takes lies on a page of
+        // its own in the index of keys. Of the lengths measured, from 16 to
+        // 4,000 bytes, 450 wrote the most beyond what a submit writes for a
+        // key, on a job of as many items as a job holds.
+        for (
+          const [length, count, each, order] of [
+            [600_000, 4, 1, "items"],
+            [1_100, 40, 20, "items"],
+            [450, JobQueue.maxItemsOfJob, 20, "none"]
+          ] as const
+        ) {
           const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
-          // Small inputs, each with a key of `length` bytes.
           const LongKeyed = JobQueue.makeKind("long keyed", {
             item: Schema.String,
             result: Schema.Number,
             error: Schema.String
-          }, { keyOf: (page) => page.padEnd(length, "k") })
+          }, { keyOf: (page) => order === "items" ? page.padEnd(length, "k") : digestOf(page, length) })
           const { measured, emptyLog, most } = yield* measuredStorage(directory)
           const queue = yield* openQueue<never>(measured, {
             handlers: [],
@@ -1344,25 +1490,10 @@ describe("JobQueue, a job that grows", () => {
           const job = yield* queue.submit(LongKeyed, Array.from({ length: count }, (_, index) => `${index}`))
           yield* queue.cancel(job)
           yield* emptyLog
-          // Another connection reads what each committed transaction left.
-          const other = new DatabaseSync(path.join(directory, Storage.databaseFile))
-          yield* Effect.addFinalizer(() => Effect.sync(() => other.close()))
-          const Bytes = Schema.Struct({ bytes: Schema.Number })
-          const bytesLeft = () =>
-            Schema.decodeUnknownSync(Bytes)(
-              other.prepare("SELECT COALESCE(SUM(octet_length(key)), 0) AS bytes FROM job_item_inputs").get()
-            ).bytes
-          const seen: Array<number> = [bytesLeft()]
-          const watching = yield* Effect.forkChild(Effect.gen(function*() {
-            while (seen.at(-1) !== 0) {
-              const left = bytesLeft()
-              if (left !== seen.at(-1)) seen.push(left)
-              yield* Effect.yieldNow
-            }
-          }))
-          yield* TestClock.adjust(Duration.minutes(1))
-          yield* Fiber.join(watching)
-          const steps = seen.slice(1).map((left, index) => (seen[index] ?? 0) - left)
+          const steps = yield* removalSteps(
+            directory,
+            "SELECT COALESCE(SUM(octet_length(key)), 0) FROM job_item_inputs"
+          )
           // The rows a removal takes at most, a job's event among them, and
           // within its bytes: a large key alone, each counted in its row and
           // in its index.
@@ -1370,13 +1501,434 @@ describe("JobQueue, a job that grows", () => {
           if (each === 1) assert.deepStrictEqual(steps, Array.from({ length: count }, () => length))
           // An item, counted as a removal counts it: its input, its key in
           // its row, and its key's copy in the index.
-          const counted = Buffer.byteLength(JSON.stringify(`${count - 1}`)) + length + Storage.writtenBytesOfKey(length)
+          const counted = Buffer.byteLength(JSON.stringify(`${count - 1}`)) + length +
+            Storage.writtenBytesOfRemovedKey(length)
           assert.isAbove(most(), 0)
           assert.isAtMost(most(), Storage.writtenBytesOfRemoval(each * counted), `keys of ${length} bytes`)
         }
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
     60_000
   )
+
+  it.effect(
+    "removes the items a job's handlers added among other jobs' rows, with their keys, in transactions of as many rows as any items', each writing no more to the log than its room check counts",
+    () =>
+      Effect.gen(function*() {
+        // Each page but the last adds the next once a job of 100 words has
+        // ended, run by a second Engine on the same database: so that each
+        // page's rows, and its event, lie apart from those of the page before
+        // it, among the words', as the items and events of jobs that run side
+        // by side lie. Then the pages' job is removed, each removal measured:
+        // with the words' jobs still kept, as jobs kept longer are; or once
+        // they are removed, as jobs that ended sooner are, which leaves the
+        // pages that held them underfull. Pages of a kind without keys, small,
+        // whose rows each lie on a page of their own; and pages of 1,800 bytes
+        // keyed by a digest of 450 bytes, with outcomes of 2,300.
+        for (
+          const [keyBytes, pageBytes, outcomeBytes, others] of [
+            [0, 4, 1, "kept"],
+            [0, 4, 1, "removed"],
+            [450, 1_800, 2_300, "kept"]
+          ] as const
+        ) {
+          const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+          const pages = 120
+          const pageOf = (index: number) => `${index}`.padEnd(pageBytes, "p")
+          const outcome = "o".repeat(outcomeBytes)
+          const Grown = JobQueue.makeKind(
+            "grown",
+            { item: Schema.String, result: Schema.String, error: Schema.String },
+            keyBytes === 0 ? {} : { keyOf: (page) => digestOf(page, keyBytes) }
+          )
+          const Word = JobQueue.makeKind("word", { item: Schema.String, result: Schema.Number, error: Schema.String })
+          const opened = yield* Deferred.make<JobQueue.JobQueue["Service"]>()
+          const { measured, emptyLog, logged } = yield* measuredStorage(directory)
+          const queue = yield* openQueue(measured, {
+            handlers: [
+              JobQueue.handle(Grown, (page, context) => {
+                const index = Number.parseInt(page)
+                return index + 1 === pages ? Effect.succeed(outcome) : Deferred.await(opened).pipe(
+                  Effect.flatMap((words) =>
+                    words.submit(Word, Array.from({ length: 100 }, (_, word) => `${index} ${word}`)).pipe(
+                      Effect.flatMap((wordJob) => Stream.runDrain(words.events(Word, wordJob)))
+                    )
+                  ),
+                  Effect.orDie,
+                  Effect.andThen(context.add([pageOf(index + 1)])),
+                  Effect.as(outcome)
+                )
+              })
+            ],
+            concurrency: 1,
+            keepEndedFor: others === "kept" ? "30 seconds" : "90 seconds"
+          })
+          const job = yield* Effect.scoped(Effect.gen(function*() {
+            const words = yield* openQueue(yield* diskStorage(directory), {
+              handlers: [JobQueue.handle(Word, (word) => Effect.succeed(word.length))],
+              concurrency: 8,
+              keepEndedFor: others === "kept" ? "10 minutes" : "30 seconds"
+            })
+            yield* Deferred.succeed(opened, words)
+            const grown = yield* queue.submit(Grown, [pageOf(0)])
+            yield* Stream.runDrain(queue.events(Grown, grown))
+            return grown
+          }))
+          const summary = yield* queue.get(job)
+          assert.deepStrictEqual([summary.status, summary.items.total, summary.items.succeeded], [
+            "completed",
+            pages,
+            pages
+          ])
+          if (others === "removed") {
+            // The words' jobs, past their time a minute on, removed.
+            const wordsLeft = measured.sql<{ readonly items: number }>`SELECT COUNT(*) AS items FROM job_items
+              WHERE job_id != ${job}`.pipe(Effect.map(([row]) => row?.items ?? 0), Effect.orDie)
+            yield* TestClock.adjust(Duration.minutes(1))
+            while ((yield* wordsLeft) > 0) yield* Effect.yieldNow
+          }
+          yield* emptyLog
+          const steps = yield* removalCounts(directory, job)
+          // Every item gone, a few at a time: at most as many as the rows a
+          // removal takes, its job's events among them; and their inputs and
+          // keys with them.
+          assert.isTrue(steps.length >= (2 * pages + 1) / 20, JSON.stringify(steps))
+          assert.isTrue(steps.every(({ rows }) => rows <= 20), JSON.stringify(steps))
+          // A job's events in transactions of their own, never with items.
+          assert.isTrue(steps.every(({ events, items }) => events === 0 || items === 0), JSON.stringify(steps))
+          assert.deepStrictEqual(
+            yield* measured.sql`SELECT COUNT(*) AS inputs, COUNT(key) AS keys FROM job_item_inputs
+              WHERE job_id = ${job}`.pipe(Effect.orDie),
+            [{ inputs: 0, keys: 0 }]
+          )
+          assert.instanceOf(yield* Effect.flip(queue.get(job)), JobQueue.JobNotFound)
+          // Each transaction's log, against what its own room check counted.
+          const written = logged().filter((bytes) => bytes > 0)
+          assert.strictEqual(written.length, steps.length)
+          for (const [index, { counted }] of steps.entries()) {
+            assert.isAtMost(
+              written[index] ?? 0,
+              counted,
+              `keys of ${keyBytes} bytes, words ${others}, transaction ${index}`
+            )
+          }
+        }
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    120_000
+  )
+
+  it.effect("waits to remove an ended job's keyed item until the file system holds its key's copy as the index of keys gives it up, not only as a submit writes it", () =>
+    Effect.gen(function*() {
+      const storage = yield* memoryStorage
+      // A floor of a gibibyte, of which a removal leaves 64 MiB to the file
+      // system alone, and an Engine that runs no kind.
+      const floorBytes = 2 ** 30
+      const { set, room } = yield* setRoom(storage, { fileSystem: 10 * floorBytes, database: 0 })
+      const queue = yield* openQueue<never>(storage, {
+        handlers: [],
+        concurrency: 0,
+        keepEndedFor: "1 minute",
+        floor: yield* floorFor(floorBytes, room, 0, 1_000_000)
+      })
+      // A page of 450 bytes, its own key, ended without an outcome.
+      const page = "u".repeat(450)
+      const job = yield* queue.submit(Page, [page])
+      yield* queue.cancel(job)
+      const itemsLeft = storage.sql<{ readonly items: number }>`SELECT COUNT(*) AS items FROM job_items`.pipe(
+        Effect.map(([row]) => row?.items),
+        Effect.orDie
+      )
+      // What its removal writes, counted as a removal counts it, and what
+      // it leaves to the file system alone beside it.
+      const needed = (keyCopyBytes: number) =>
+        Storage.writtenBytesOfRemoval(Buffer.byteLength(JSON.stringify(page)) + page.length + keyCopyBytes) +
+        Storage.fileSystemFloorBytes
+      // Room for the key's copy as a submit writes it, but not for the pages
+      // a removal there writes beside it: the item waits.
+      assert.isBelow(
+        needed(Storage.writtenBytesOfKey(page.length)),
+        needed(Storage.writtenBytesOfRemovedKey(page.length))
+      )
+      yield* Ref.set(set, { fileSystem: needed(Storage.writtenBytesOfRemovedKey(page.length)) - 1, database: 0 })
+      yield* TestClock.adjust(Duration.minutes(2))
+      yield* Effect.yieldNow
+      assert.strictEqual(yield* itemsLeft, 1)
+      // Room for both: it goes.
+      yield* Ref.set(set, { fileSystem: needed(Storage.writtenBytesOfRemovedKey(page.length)), database: 0 })
+      yield* TestClock.adjust(Duration.minutes(1))
+      yield* Effect.yieldNow
+      assert.strictEqual(yield* itemsLeft, 0)
+    }).pipe(Effect.scoped))
+
+  it.effect("waits to remove an ended job's events, then its added item, until the file system holds their rows apart from those before them, each in transactions of their own", () =>
+    Effect.gen(function*() {
+      const storage = yield* memoryStorage
+      const floorBytes = 2 ** 30
+      const { set, room } = yield* setRoom(storage, { fileSystem: 10 * floorBytes, database: 0 })
+      const Word = JobQueue.makeKind("word", { item: Schema.String, result: Schema.Number, error: Schema.String })
+      const opened = yield* Deferred.make<JobQueue.JobQueue["Service"]>()
+      // Each page ends once a job of a word has ended, and `a` then adds
+      // `b`: the job of `a`'s word has its rows between theirs, and the job of
+      // `b`'s word its events between their events.
+      const queue = yield* openQueue(storage, {
+        handlers: [
+          JobQueue.handle(Page, (page, context) =>
+            Deferred.await(opened).pipe(
+              Effect.flatMap((running) =>
+                running.submit(Word, [page]).pipe(
+                  Effect.flatMap((wordJob) => Stream.runDrain(running.events(Word, wordJob)))
+                )
+              ),
+              Effect.orDie,
+              Effect.andThen(page === "a" ? context.add(["b"]) : Effect.void),
+              Effect.as(1)
+            )),
+          JobQueue.handle(Word, (word) => Effect.succeed(word.length))
+        ],
+        concurrency: 2,
+        keepEndedFor: "1 minute",
+        floor: yield* floorFor(floorBytes, room, 0, 1_000_000)
+      })
+      yield* Deferred.succeed(opened, queue)
+      const job = yield* queue.submit(Page, ["a"])
+      yield* eventsOf(queue, job)
+      const left = storage.sql<{ readonly items: number; readonly events: number }>`SELECT
+          (SELECT COUNT(*) FROM job_items WHERE job_id = ${job}) AS items,
+          (SELECT COUNT(*) FROM job_events WHERE job_id = ${job}) AS events`.pipe(
+        Effect.map(([row]) => ({ items: row?.items, events: row?.events })),
+        Effect.orDie
+      )
+      const { events } = yield* left
+      // What a removal writes, counted as it counts it, of `items` items
+      // with `apart` rows apart, and what it leaves to the file system
+      // alone beside it: of the job's events alone, `b`'s apart from `a`'s;
+      // then of both items, `b`'s two rows each apart from `a`'s.
+      const item = Buffer.byteLength(JSON.stringify("a")) +
+        Buffer.byteLength(JSON.stringify({ _tag: "Succeeded", result: 1 })) + 1 + Storage.writtenBytesOfRemovedKey(1)
+      const needed = (items: number, apart: number) =>
+        Storage.writtenBytesOfRemoval(items * item + apart * Storage.writtenBytesOfApartRow) +
+        Storage.fileSystemFloorBytes
+      // Room for the events, but not for the page their event apart
+      // changes: nothing goes.
+      yield* Ref.set(set, { fileSystem: needed(0, 1) - 1, database: 0 })
+      yield* TestClock.adjust(Duration.minutes(2))
+      yield* Effect.yieldNow
+      assert.deepStrictEqual(yield* left, { items: 2, events })
+      // Room for that page too: the events go, alone, and the items wait,
+      // as they would beside them.
+      yield* Ref.set(set, { fileSystem: needed(0, 1), database: 0 })
+      yield* TestClock.adjust(Duration.minutes(1))
+      yield* Effect.yieldNow
+      assert.deepStrictEqual(yield* left, { items: 2, events: 0 })
+      // Room for the two items, but not for the pages their rows apart
+      // change: they wait.
+      yield* Ref.set(set, { fileSystem: needed(2, 2) - 1, database: 0 })
+      yield* TestClock.adjust(Duration.minutes(1))
+      yield* Effect.yieldNow
+      assert.deepStrictEqual(yield* left, { items: 2, events: 0 })
+      // Room for those pages too: they go.
+      yield* Ref.set(set, { fileSystem: needed(2, 2), database: 0 })
+      yield* TestClock.adjust(Duration.minutes(1))
+      yield* Effect.yieldNow
+      assert.deepStrictEqual(yield* left, { items: 0, events: 0 })
+    }).pipe(Effect.scoped))
+
+  it.effect("removes an ended job at the part of the floor kept for one removal, though its last events and its first item, of an outcome at its kind's bound, need more together than that part held before it counted a job's events apart", () =>
+    Effect.gen(function*() {
+      const storage = yield* memoryStorage
+      const floorBytes = 2 ** 30
+      const { set, room } = yield* setRoom(storage, { fileSystem: 10 * floorBytes, database: 0 })
+      // Pages each its own key, of outcomes of up to 2 MB.
+      const outcomeBytes = 2_000_000
+      const Large = JobQueue.makeKind("large", { item: Schema.String, result: Schema.String, error: Schema.String }, {
+        keyOf: (page) => page,
+        maxOutcomeBytes: outcomeBytes
+      })
+      const Word = JobQueue.makeKind("word", { item: Schema.String, result: Schema.Number, error: Schema.String })
+      // `a`'s outcome takes all its kind's bound.
+      const result = "o".repeat(outcomeBytes - Buffer.byteLength(JSON.stringify({ _tag: "Succeeded", result: "" })))
+      const opened = yield* Deferred.make<JobQueue.JobQueue["Service"]>()
+      // Each page ends once a job of a word has ended, and `a` then adds
+      // `b`: the job of `b`'s word has its events between theirs.
+      const queue = yield* openQueue(storage, {
+        handlers: [
+          JobQueue.handle(Large, (page, context) =>
+            Deferred.await(opened).pipe(
+              Effect.flatMap((running) =>
+                running.submit(Word, [page]).pipe(
+                  Effect.flatMap((wordJob) => Stream.runDrain(running.events(Word, wordJob)))
+                )
+              ),
+              Effect.orDie,
+              Effect.andThen(page === "a" ? context.add(["b"]) : Effect.void),
+              Effect.as(page === "a" ? result : page)
+            )),
+          JobQueue.handle(Word, (word) => Effect.succeed(word.length))
+        ],
+        concurrency: 2,
+        keepEndedFor: "1 minute",
+        // The floor's figure for one input, which `a` and its key take.
+        floor: yield* floorFor(floorBytes, room, 0, 4)
+      })
+      yield* Deferred.succeed(opened, queue)
+      const job = yield* queue.submit(Large, ["a"])
+      yield* Stream.runDrain(queue.events(Large, job))
+      // The part of the floor kept for one removal, as a submit it refuses
+      // for the file system's free space says, and nothing beside it.
+      yield* Ref.set(set, { fileSystem: 1_000, database: 0 })
+      const refused = yield* Effect.flip(queue.submit(Word, ["c"]))
+      assert.instanceOf(refused, JobQueue.JobNoRoom)
+      yield* Ref.set(set, { fileSystem: refused.keptBytes, database: 0 })
+      const left = storage.sql<{ readonly rows: number }>`SELECT
+          (SELECT COUNT(*) FROM job_items WHERE job_id = ${job})
+            + (SELECT COUNT(*) FROM job_events WHERE job_id = ${job})
+            + (SELECT COUNT(*) FROM jobs WHERE id = ${job}) AS rows`.pipe(
+        Effect.map(([row]) => row?.rows),
+        Effect.orDie
+      )
+      // Past its time, all of it goes, a transaction at a time.
+      yield* TestClock.adjust(Duration.minutes(2))
+      for (let pass = 0; pass < 5 && (yield* left) !== 0; pass++) {
+        yield* TestClock.adjust(Duration.minutes(1))
+        yield* Effect.yieldNow
+      }
+      assert.strictEqual(yield* left, 0)
+    }).pipe(Effect.scoped))
+
+  it.effect("removes an ended job at the part of the floor kept for one removal, its events apart within it, when one item's figure is smaller than a transaction of events apart takes", () =>
+    Effect.gen(function*() {
+      const storage = yield* memoryStorage
+      const floorBytes = 2 ** 30
+      const { set, room } = yield* setRoom(storage, { fileSystem: 10 * floorBytes, database: 0 })
+      const Word = JobQueue.makeKind("word", { item: Schema.String, result: Schema.Number, error: Schema.String })
+      const opened = yield* Deferred.make<JobQueue.JobQueue["Service"]>()
+      // Each page ends once a job of a word has ended, `a` then adding `b`
+      // and `b` adding `c`: the jobs of the words have their events between
+      // the pages' events.
+      const queue = yield* openQueue(storage, {
+        handlers: [
+          JobQueue.handle(Page, (page, context) =>
+            Deferred.await(opened).pipe(
+              Effect.flatMap((running) =>
+                running.submit(Word, [page]).pipe(
+                  Effect.flatMap((wordJob) => Stream.runDrain(running.events(Word, wordJob)))
+                )
+              ),
+              Effect.orDie,
+              Effect.andThen(page === "a" ? context.add(["b"]) : page === "b" ? context.add(["c"]) : Effect.void),
+              Effect.as(1)
+            )),
+          JobQueue.handle(Word, (word) => Effect.succeed(word.length))
+        ],
+        concurrency: 2,
+        keepEndedFor: "1 minute",
+        // A floor whose figure for one item is a one-letter page's: no
+        // outcome, and an input of four bytes, which a page and its key take.
+        floor: yield* floorFor(floorBytes, room, 0, 4)
+      })
+      yield* Deferred.succeed(opened, queue)
+      const job = yield* queue.submit(Page, ["a"])
+      yield* eventsOf(queue, job)
+      // Its events lie apart from one another, more of them than the figure
+      // for one item holds.
+      const eventIds = (yield* storage.sql<{ readonly id: number }>`SELECT rowid AS id FROM job_events
+        WHERE job_id = ${job} ORDER BY rowid`.pipe(Effect.orDie)).map(({ id }) => id)
+      const apart = eventIds.filter((id, index) => index > 0 && !follows(id, eventIds[index - 1] ?? null)).length
+      const itemFigure = maxSiteBytes + 4 + Storage.writtenBytesOfRemovedKey(4)
+      assert.isAbove(apart * Storage.writtenBytesOfApartRow, itemFigure)
+      yield* Ref.set(set, { fileSystem: 1_000, database: 0 })
+      const refused = yield* Effect.flip(queue.submit(Word, ["z"]))
+      assert.instanceOf(refused, JobQueue.JobNoRoom)
+      yield* Ref.set(set, { fileSystem: refused.keptBytes, database: 0 })
+      const left = storage.sql<{ readonly rows: number }>`SELECT
+          (SELECT COUNT(*) FROM job_items WHERE job_id = ${job})
+            + (SELECT COUNT(*) FROM job_events WHERE job_id = ${job})
+            + (SELECT COUNT(*) FROM jobs WHERE id = ${job}) AS rows`.pipe(
+        Effect.map(([row]) => row?.rows),
+        Effect.orDie
+      )
+      // Past its time, all of it goes, its events in a transaction whose
+      // rows apart the part kept for one removal counts.
+      yield* TestClock.adjust(Duration.minutes(2))
+      for (let pass = 0; pass < 5 && (yield* left) !== 0; pass++) {
+        yield* TestClock.adjust(Duration.minutes(1))
+        yield* Effect.yieldNow
+      }
+      assert.strictEqual(yield* left, 0)
+    }).pipe(Effect.scoped))
+
+  it.effect("removes an ended job at the part of the floor kept for one removal, its items' transactions within it, when one item's figure is smaller than the bytes a transaction takes", () =>
+    Effect.gen(function*() {
+      const storage = yield* memoryStorage
+      const floorBytes = 2 ** 30
+      const { set, room } = yield* setRoom(storage, { fileSystem: 10 * floorBytes, database: 0 })
+      // A floor whose figure for one item is a small page's: no outcome, and
+      // an input of four bytes, which a page of one letter and its key take.
+      const queue = yield* openQueue<never>(storage, {
+        handlers: [],
+        concurrency: 0,
+        keepEndedFor: "1 minute",
+        floor: yield* floorFor(floorBytes, room, 0, 4)
+      })
+      // Twenty pages, as many as a transaction takes, ended without an
+      // outcome: together more than the part kept for one removal counts.
+      const pages = Array.from({ length: 20 }, (_, index) => String.fromCharCode(97 + index))
+      const job = yield* queue.submit(Page, pages)
+      yield* queue.cancel(job)
+      const page = Buffer.byteLength(JSON.stringify("a")) + 1 + Storage.writtenBytesOfRemovedKey(1)
+      const figure = maxSiteBytes + 4 + Storage.writtenBytesOfRemovedKey(4) + eventsApartBytes
+      assert.isAbove(pages.length * page, figure)
+      yield* Ref.set(set, { fileSystem: 1_000, database: 0 })
+      const refused = yield* Effect.flip(queue.submit(Page, ["z"]))
+      assert.instanceOf(refused, JobQueue.JobNoRoom)
+      assert.strictEqual(
+        refused.keptBytes,
+        Storage.keptOnFileSystem(floorBytes, Storage.writtenBytesOfRemoval(figure))
+      )
+      yield* Ref.set(set, { fileSystem: refused.keptBytes, database: 0 })
+      const left = storage.sql<{ readonly rows: number }>`SELECT
+          (SELECT COUNT(*) FROM job_items WHERE job_id = ${job})
+            + (SELECT COUNT(*) FROM jobs WHERE id = ${job}) AS rows`.pipe(
+        Effect.map(([row]) => row?.rows),
+        Effect.orDie
+      )
+      yield* TestClock.adjust(Duration.minutes(2))
+      for (let pass = 0; pass < 5 && (yield* left) !== 0; pass++) {
+        yield* TestClock.adjust(Duration.minutes(1))
+        yield* Effect.yieldNow
+      }
+      assert.strictEqual(yield* left, 0)
+    }).pipe(Effect.scoped))
+
+  it.effect("removes a submitted job's items at the room their bytes count, their rows lying together", () =>
+    Effect.gen(function*() {
+      const storage = yield* memoryStorage
+      const floorBytes = 2 ** 30
+      const { set, room } = yield* setRoom(storage, { fileSystem: 10 * floorBytes, database: 0 })
+      const queue = yield* openQueue<never>(storage, {
+        handlers: [],
+        concurrency: 0,
+        keepEndedFor: "1 minute",
+        floor: yield* floorFor(floorBytes, room, 0, 1_000_000)
+      })
+      const job = yield* queue.submit(Page, ["a", "b"])
+      yield* queue.cancel(job)
+      const itemsLeft = storage.sql<{ readonly items: number }>`SELECT COUNT(*) AS items FROM job_items`.pipe(
+        Effect.map(([row]) => row?.items),
+        Effect.orDie
+      )
+      // What removing both writes, each its input, its key and its key's
+      // copy, and no row apart; and what it leaves to the file system alone.
+      const item = Buffer.byteLength(JSON.stringify("a")) + 1 + Storage.writtenBytesOfRemovedKey(1)
+      const needed = Storage.writtenBytesOfRemoval(2 * item) + Storage.fileSystemFloorBytes
+      yield* Ref.set(set, { fileSystem: needed - 1, database: 0 })
+      yield* TestClock.adjust(Duration.minutes(2))
+      yield* Effect.yieldNow
+      assert.strictEqual(yield* itemsLeft, 2)
+      yield* Ref.set(set, { fileSystem: needed, database: 0 })
+      yield* TestClock.adjust(Duration.minutes(1))
+      yield* Effect.yieldNow
+      assert.strictEqual(yield* itemsLeft, 0)
+    }).pipe(Effect.scoped))
 })
 
 layer(NodeServices.layer, { excludeTestServices: true })("JobQueue, a job that grows on two Engines", (it) => {

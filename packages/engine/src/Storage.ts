@@ -900,36 +900,36 @@ export const neededOf = (
 
 /**
  * 64 MiB: the part of a floor the file system's free space keeps alone
- * beside one item's worst case (`keptOnFileSystem`). The floor leaves room
- * for the Engine's own writes, a claim, a cancel, a submit or its start, and
- * each passes through the write-ahead log, a file the database's free pages
- * cannot hold, which a reader that pins the log keeps from being folded
- * back. 64 MiB is about thirteen times the largest such write measured, 4.9
+ * beside one transaction of a removal (`keptOnFileSystem`). The floor
+ * leaves room for the Engine's own writes, a claim, a cancel, a submit or
+ * its start, and each passes through the write-ahead log, a file the
+ * database's free pages cannot hold, which a reader that pins the log keeps
+ * from being folded back. 64 MiB is about thirteen times the largest such write measured, 4.9
  * MB of the log for the cancel of a job of 10,000 items.
  */
 export const fileSystemFloorBytes = 64 * 2 ** 20
 
 /**
  * The part of a floor of `floorBytes` the file system's free space keeps
- * alone: `fileSystemFloorBytes`, and what removing one item may write,
- * `removalWrittenBytes`, its input, its Site and its outcome, or all of a
- * smaller floor. Removing a stored item overwrites its pages, as
- * `secure_delete` asks, and so writes about its own size to the log: the
- * room for one lets the Engine remove a job, whatever it holds, and so make
- * room come back. That holds as long as the job queue's removal writes no
- * more than one item's worst case a transaction
- * (`removeBytesPerTransaction`), and SQLite's own checkpoint, which Storage
- * leaves on, folds the log back between; a removal the file system could not
- * hold waits.
+ * alone: `fileSystemFloorBytes`, and what one transaction of a removal may
+ * write, `removalWrittenBytes`: one item's input, Site and outcome, and the
+ * pages a transaction of a job's events changes, which a removal takes
+ * apart from its items; or all of a smaller floor. Removing a stored item
+ * overwrites its pages, as `secure_delete` asks, and so writes about its own
+ * size to the log: the room for one transaction lets the Engine remove a
+ * job, whatever it holds, and so make room come back. That holds as long as
+ * the job queue's removal writes no more than `removalWrittenBytes` a
+ * transaction, and SQLite's own checkpoint, which Storage leaves on, folds
+ * the log back between; a removal the file system could not hold waits.
  */
 export const keptOnFileSystem = (floorBytes: number, removalWrittenBytes: number): number =>
   Math.min(floorBytes, fileSystemFloorBytes + removalWrittenBytes)
 
 /**
  * What a removal leaves of the part of a floor of `floorBytes` the file
- * system keeps alone (`keptOnFileSystem`): all but what removing one item
- * may write, `removalWrittenBytes`, which that part keeps for it, so that a
- * removal can always spend it and make room come back. 64 MiB of a floor
+ * system keeps alone (`keptOnFileSystem`): all but what one transaction of
+ * a removal may write, `removalWrittenBytes`, which that part keeps for it,
+ * so that a removal can always spend it and make room come back. 64 MiB of a floor
  * large enough, and none of one smaller than a removal.
  */
 export const keptBesideRemoval = (floorBytes: number, removalWrittenBytes: number): number =>
@@ -1078,6 +1078,38 @@ export const writtenBytesOfKey = (bytes: number): number => 2 * bytes + (bytes <
  * this allows with its row's (`JobQueueGrowth.test.ts`).
  */
 export const writtenBytesOfAddedKey = (bytes: number): number => writtenBytesOfKey(bytes) + pageBytes
+
+/**
+ * The most bytes a removal writes, beside a row's own, for a row that lies
+ * apart from the one it removed before it, in a table or an index that holds
+ * them in another order than it removes them by: the page the row leaves,
+ * and the two pages beside it that SQLite balances that page with once
+ * removals leave it underfull, each written whole. That is a bound, the most
+ * SQLite's balancing of a page with its two siblings writes, not a measured
+ * figure. Measured outside the test suite, removals of jobs grown among other
+ * jobs' rows, with 7 to 100 rows between items whose inputs and outcomes
+ * took 6 to 2,332 bytes, wrote at most about a page an item more than their
+ * bytes and keys count, for an item's two rows apart. The test suite holds
+ * the bound, each removal transaction's log within its count with three
+ * pages for each row apart (`JobQueueGrowth.test.ts`). Rows that lie
+ * together fill pages that their bytes count.
+ */
+export const writtenBytesOfApartRow = 3 * pageBytes
+
+/**
+ * The most bytes the removal of an item's key of `bytes` writes for its copy
+ * in the index of keys, as `secure_delete` overwrites it, beside its row's:
+ * as a submit writes it (`writtenBytesOfKey`), and as a row apart
+ * (`writtenBytesOfApartRow`), since that index holds a job's keys in their
+ * own order, not in the order of the items' positions, by which a removal
+ * takes them. Measured outside the test suite, on jobs of 2,000 and 10,000
+ * items with keys of 16 to 4,000 bytes in no order of their positions,
+ * removed as the job queue removes them, none wrote more than
+ * `writtenBytesOfKey` allows by more than 2.2 pages a key; the test suite
+ * holds a job of 10,000 items with keys of 450 bytes, the length that wrote
+ * the most (`JobQueueGrowth.test.ts`).
+ */
+export const writtenBytesOfRemovedKey = (bytes: number): number => writtenBytesOfKey(bytes) + writtenBytesOfApartRow
 
 /**
  * The most bytes a file of `bytes` takes on a file system whose blocks are

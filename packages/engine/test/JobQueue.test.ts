@@ -480,21 +480,31 @@ const removalOf = (input: string, result: string) =>
 const batchFloor = (floorBytes: number, room: Storage.Floor["room"]) =>
   floorFor(floorBytes, room, maxBatchPageResultBytes, maxBatchPageRequestBytes)
 
+// What the part of the floor kept for one removal counts beside an item's
+// worst case, for the transaction of a job's events, which goes on its own:
+// each of its 20 events but the first may lie apart from the one before it.
+const eventsApartBytes = 19 * Storage.writtenBytesOfApartRow
+
 // What the part of a Batch's floor the file system keeps alone counts for
-// the copy of a key in the index of keys: an item of the floor's bound for
-// one input may be all key, of a kind with keys, and any Engine removes a
-// job of any kind, whatever kinds it runs.
+// the copy of a key in the index of keys, and for a transaction's events
+// apart: an item of the floor's bound for one input may be all key, of a
+// kind with keys, and any Engine removes a job of any kind, whatever kinds
+// it runs.
 const batchKeyCopyBytes = Storage.writtenBytesOfRemoval(
   maxBatchPageResultBytes + maxSiteBytes + maxBatchPageRequestBytes +
-    Storage.writtenBytesOfKey(maxBatchPageRequestBytes)
+    Storage.writtenBytesOfRemovedKey(maxBatchPageRequestBytes) + eventsApartBytes
 ) - Storage.writtenBytesOfRemoval(maxBatchPageResultBytes + maxSiteBytes + maxBatchPageRequestBytes)
 
 // What a removal leaves of a floor of `floorBytes` on the file system, for a
 // queue of `Echo` items, whose outcomes and inputs have no bound: the
 // removal of an item of no input but its Site's, and of an empty key's copy
-// in the index of keys, which a job of a kind with keys may hold.
+// in the index of keys, which a job of a kind with keys may hold, beside a
+// transaction's events apart.
 const echoKept = (floorBytes: number) =>
-  Storage.keptBesideRemoval(floorBytes, Storage.writtenBytesOfRemoval(maxSiteBytes + Storage.writtenBytesOfKey(0)))
+  Storage.keptBesideRemoval(
+    floorBytes,
+    Storage.writtenBytesOfRemoval(maxSiteBytes + Storage.writtenBytesOfRemovedKey(0) + eventsApartBytes)
+  )
 
 // A job's rows left: its items, their inputs, its events and its own.
 const RowsLeft = Schema.Tuple([
@@ -2553,7 +2563,9 @@ describe("JobQueue", () => {
           "fileSystem",
           Storage.keptOnFileSystem(
             floorBytes,
-            Storage.writtenBytesOfRemoval(inputBytes + Storage.writtenBytesOfKey(inputBytes) + maxSiteBytes)
+            Storage.writtenBytesOfRemoval(
+              inputBytes + Storage.writtenBytesOfRemovedKey(inputBytes) + maxSiteBytes + eventsApartBytes
+            )
           )
         ]
       )
@@ -3856,14 +3868,15 @@ describe("JobQueue", () => {
       assert.deepStrictEqual([yield* short.count, yield* above.count], [1, 0])
       // What it had and what it asked: an item's log copy, 112,491,738
       // bytes, and the part of the floor the file system keeps alone,
-      // 230,821,403, of which 34,082,880 for a key's copy
-      // (`batchKeyCopyBytes`); the free pages hold the item's pages.
+      // 231,071,003, of which 34,332,480 for a key's copy and a
+      // transaction's events apart (`batchKeyCopyBytes`); the free pages
+      // hold the item's pages.
       const [logged] = yield* short.annotations
       assert.deepStrictEqual(
         [logged?.["fileSystemBytes"], logged?.["fileSystemNeededBytes"], logged?.["keptBytes"]],
-        [250 * megabyte, 343_313_141, 230_821_403]
+        [250 * megabyte, 343_562_741, 231_071_003]
       )
-      assert.strictEqual(batchKeyCopyBytes, 34_082_880)
+      assert.strictEqual(batchKeyCopyBytes, 34_332_480)
     }).pipe(Effect.scoped))
 
   it.live(
@@ -4517,7 +4530,9 @@ describe("JobQueue", () => {
       yield* Stream.runDrain(queue.events(Echo, job))
       yield* Ref.set(set, { fileSystem: margin - 1, database: 0 })
       yield* later("2 minutes")
-      assert.deepStrictEqual(yield* rowsLeft(storage, job), { items: 3, inputs: 3, events: 4, jobs: 1 })
+      // Its events go, in a transaction of their own, which fits there; its
+      // items wait.
+      assert.deepStrictEqual(yield* rowsLeft(storage, job), { items: 3, inputs: 3, events: 0, jobs: 1 })
       // At the margin, every row of it goes, the room it read unchanged.
       yield* Ref.set(set, { fileSystem: margin, database: 0 })
       yield* later("1 minute")
@@ -4560,7 +4575,7 @@ describe("JobQueue", () => {
       // item of `Bounded` keeps for its outcome.
       const margin = Storage.keptBesideRemoval(
         floorBytes,
-        Storage.writtenBytesOfRemoval(2_000 + maxSiteBytes + Storage.writtenBytesOfKey(0))
+        Storage.writtenBytesOfRemoval(2_000 + maxSiteBytes + Storage.writtenBytesOfRemovedKey(0) + eventsApartBytes)
       ) + removalOf(`"a"`, result)
       const { set, room } = yield* setRoom(storage, { fileSystem: margin + 100_000_000, database: 0 })
       const { handler, started, finish } = yield* gatedBounded
