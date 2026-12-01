@@ -152,6 +152,29 @@ const measuredStorage = (directory: string) =>
   })
 
 /**
+ * `storage`, whose queue tells `renewed` once it has first run the statement
+ * that renews an item's lease, whether or not it found the lease. It knows
+ * that statement by its text, `UPDATE job_items SET lease_expires_at`, as
+ * `JobQueue`'s `renew` writes it: should that text change, `renewed` never
+ * resolves, and a test that waits for it ends at its timeout.
+ */
+const renewalsSeen = (storage: Storage.Storage["Service"]) =>
+  Effect.gen(function*() {
+    const renewed = yield* Deferred.make<void>()
+    const sql = new Proxy(storage.sql, {
+      apply: (target, self, args: Parameters<typeof storage.sql>) => {
+        const statement: unknown = Reflect.apply(target, self, args)
+        const [strings] = args
+        return Effect.isEffect(statement) && Array.isArray(strings) &&
+            String(strings[0]).startsWith("UPDATE job_items SET lease_expires_at")
+          ? Effect.tap(statement, () => Deferred.succeed(renewed, undefined))
+          : statement
+      }
+    })
+    return { storage: Storage.Storage.of({ sql }), renewed }
+  })
+
+/**
  * Pages each recorded as the queue encodes it and again as it reads its key
  * (`read`), and whose results' encoding, once `waitInEncoding` has run, says
  * so and waits; with a queue on given storage whose handler gives its
@@ -1397,4 +1420,56 @@ layer(NodeServices.layer, { excludeTestServices: true })("JobQueue, a job that g
       const engines = new Set(yield* Ref.get(ran))
       assert.deepStrictEqual([...engines].toSorted(), ["first", "second"])
     }).pipe(Effect.scoped), 60_000)
+
+  it.effect(
+    "adds nothing for a start that ends after another Engine cancelled its job, before its own Engine has seen the cancel",
+    () =>
+      Effect.gen(function*() {
+        const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+        const added = yield* Deferred.make<void>()
+        const release = yield* Deferred.make<void>()
+        const returned = yield* Deferred.make<void>()
+        const { storage, renewed } = yield* renewalsSeen(yield* diskStorage(directory))
+        // A lease long enough that its Engine, which renews it as the start
+        // begins and then every third of it, does not look again before the
+        // start ends. The start goes on only once that first renewal is
+        // written, so that the cancel comes after it: one before it would
+        // stop the start at once, and the start would never end.
+        const running = yield* openQueue(storage, {
+          handlers: [
+            JobQueue.handle(Page, (page, context): Effect.Effect<number> =>
+              page === "held"
+                ? context.add(["from held"]).pipe(
+                  Effect.andThen(Deferred.await(renewed)),
+                  Effect.andThen(Deferred.succeed(added, undefined)),
+                  Effect.andThen(Deferred.await(release)),
+                  Effect.andThen(Deferred.succeed(returned, undefined)),
+                  Effect.as(page.length)
+                )
+                : Effect.succeed(page.length))
+          ],
+          concurrency: 1,
+          lease: "1 minute"
+        })
+        const cancelling = yield* openQueue<never>(yield* diskStorage(directory), { handlers: [], concurrency: 0 })
+        const job = yield* running.submit(Page, ["held"])
+        yield* Deferred.await(added)
+        yield* cancelling.cancel(job)
+        yield* Deferred.succeed(release, undefined)
+        // The start returned, so its Engine did not stop it: it had not seen
+        // the cancel. Its Engine runs one item at a time, so the next job's
+        // item starts only once that start's end has been tried.
+        yield* Deferred.await(returned)
+        const next = yield* running.submit(Page, ["next"])
+        yield* eventsOf(running, next)
+
+        assert.deepStrictEqual(
+          (yield* itemsOf(running, job)).map((item) => [item.input, item.status]),
+          [["held", "cancelled"]]
+        )
+        assert.deepStrictEqual((yield* eventsOf(running, job)).map((event) => event._tag), ["JobEnded"])
+        assert.strictEqual((yield* running.get(job)).status, "cancelled")
+      }).pipe(Effect.scoped),
+    60_000
+  )
 })
