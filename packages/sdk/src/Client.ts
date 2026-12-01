@@ -31,6 +31,7 @@ import {
   ReadFetchResponse,
   ReadFetchUrlsResponse,
   ReadHealthResponse,
+  ReadJobResponse,
   ReadPlaybookResetResponse,
   ReadPlaybookResponse,
   type SucceededPageResult
@@ -44,15 +45,21 @@ export type HealthResult = typeof ReadHealthResponse.Encoded
 export type FetchResult = typeof ReadFetchResponse.Encoded
 /** A Fetch of several URLs' result, as JSON. */
 export type FetchUrlsResult = typeof ReadFetchUrlsResponse.Encoded
-/** The answer to a request about a Batch, as JSON. */
+/** The answer to a Batch's submission, as JSON. */
 export type BatchResult = typeof ReadBatchResponse.Encoded
+/** The answer to a read of a job or to its cancel, as JSON: a Batch, or a job of a kind this client does not know. */
+export type JobResult = typeof ReadJobResponse.Encoded
 /** A Batch's event, as its stream carries it, as JSON. */
 export type BatchEvent = typeof ReadBatchEventResponse.Encoded
 /** The answer to a read of a Site's Playbook, as JSON. */
 export type PlaybookResult = typeof ReadPlaybookResponse.Encoded
 /** The answer to a reset of a Site's Playbook, as JSON. */
 export type PlaybookResetResult = typeof ReadPlaybookResetResponse.Encoded
-/** A part of a Batch's pages, and the cursor to the next, as JSON. */
+/**
+ * A part of a job's pages, and the cursor to the next, as JSON: a Batch's,
+ * or a part of a job of a kind this client does not know, from a newer
+ * Engine, as it came, its own fields and each page's among it.
+ */
 export type BatchPartResult = typeof ReadBatchPartResponse.Encoded
 /** A page of a Batch, as JSON. */
 export type BatchPageResult = typeof ReadBatchPage.Encoded
@@ -60,6 +67,9 @@ export type { FailedPageResult, SucceededPageResult } from "./Reading.ts"
 
 /** What a Promise of the client rejects with. */
 export type Rejection = XrioApiError | EngineUnreachable | UnexpectedResponse
+
+/** Whether `job`, a job as the Promise client gives it, is a Batch: with its pages' counts, typed. */
+export const isBatch = (job: JobResult["data"]): job is BatchResult["data"] => job.kind === "batch"
 
 /** Whether `page`, a page of a Batch as the Promise client gives it, succeeded: with its content, typed. */
 export const isSucceededPage = (page: BatchPageResult): page is SucceededPageResult =>
@@ -123,18 +133,24 @@ export interface Client {
   readonly batch: {
     /** Submits a Batch, and answers with it as it was queued, at once. */
     submit(request: BatchRequest, options?: CallOptions): Promise<BatchResult>
-    /** A Batch, and how many of its pages are where. */
-    get(id: string, options?: CallOptions): Promise<BatchResult>
+    /**
+     * The job of `id`, of any kind, and how many of its pages are where: a
+     * Batch, or a job of a kind this client does not know, from a newer
+     * Engine, with all it carried (`isBatch` tells them apart).
+     */
+    get(id: string, options?: CallOptions): Promise<JobResult>
     /**
      * A Batch's progress, the events recorded first and then each as it
      * happens, until the Batch ends: those after the event numbered `after`,
-     * or from the first without it. It ends with the Batch's `batchEnded`,
-     * and as it gives that event it begins to close the request's connection,
+     * or from the first without it. It ends with the job's end, a Batch's
+     * `batchEnded` or the `jobEnded` of a job of any other kind, one this
+     * client does not know among them, and as it gives that event it begins
+     * to close the request's connection,
      * which then closes with no further read, and an abort after it changes
      * nothing. An Engine that ends it sooner, as by stopping, makes it throw
      * `EngineUnreachable`, after which it can be followed again after the
-     * last event it gave. A follow at or past an ended Batch's last event,
-     * its `batchEnded`, is given that `batchEnded` again, and ends there. An
+     * last event it gave. A follow at or past an ended job's last event, its
+     * end, is given that end again, and ends there. An
      * error the Engine reports on the stream carries the stream's own status,
      * 200. Leaving the loop that reads them closes the request's connection,
      * as the signal does. An option this call does not take, beside the
@@ -153,7 +169,10 @@ export interface Client {
      * one it does not take, as another Batch's, rejecting with its own
      * `XrioApiError` of type `invalid_request`. A cursor that is empty or is
      * not well-formed text, which no URL can carry, and an option this call
-     * does not take, reject so too, before anything is sent.
+     * does not take, reject so too, before anything is sent. A part of the
+     * pages of a job of a kind this client does not know, from a newer
+     * Engine, comes as it came, its own fields and each page's among it, its
+     * pages and its cursor checked as a Batch's are.
      */
     pages(id: string, options?: CallOptions & { readonly cursor?: string }): Promise<BatchPartResult>
     /**
@@ -167,8 +186,8 @@ export interface Client {
      * refused before anything is read.
      */
     everyPage(id: string, options?: CallOptions): AsyncIterable<BatchPageResult>
-    /** Cancels a Batch, and answers with it as it then stands. */
-    cancel(id: string, options?: CallOptions): Promise<BatchResult>
+    /** Cancels the job of `id`, of any kind, and answers with it as it then stands, as `get` reads it. */
+    cancel(id: string, options?: CallOptions): Promise<JobResult>
   }
   /**
    * The Playbooks: what the Engine has learned works for each Site, from its
@@ -531,6 +550,7 @@ export const createClient = async (options: Options): Promise<Client> => {
   const fetchResult = encoded(ReadFetchResponse)
   const fetchUrlsResult = encoded(ReadFetchUrlsResponse)
   const batch = encoded(ReadBatchResponse)
+  const job = encoded(ReadJobResponse)
   const event = Schema.encodeSync(ReadBatchEventResponse)
   const playbook = encoded(ReadPlaybookResponse)
   const playbookReset = encoded(ReadPlaybookResetResponse)
@@ -542,7 +562,7 @@ export const createClient = async (options: Options): Promise<Client> => {
     fetchUrls: (request, call) => run(() => fetchUrlsResult(calls.fetchUrls(request)), call),
     batch: {
       submit: (request, call) => run(() => batch(calls.submitBatch(request)), call),
-      get: (id, call) => run(() => batch(calls.getBatch(id)), call),
+      get: (id, call) => run(() => job(calls.getBatch(id)), call),
       // Each checks its options and takes its signal in `run` or `iterate`, then reads its own options once, at the
       // call (`readNow`).
       events: (id, given) =>
@@ -560,7 +580,7 @@ export const createClient = async (options: Options): Promise<Client> => {
           ["signal", ...Calls.batchPartOptions]
         ),
       everyPage: (id, given) => iterate(() => calls.everyBatchPage(id), page, given, ["signal"]),
-      cancel: (id, call) => run(() => batch(calls.cancelBatch(id)), call)
+      cancel: (id, call) => run(() => job(calls.cancelBatch(id)), call)
     },
     playbooks: {
       show: (site, call) => run(() => playbook(calls.showPlaybook(site)), call),

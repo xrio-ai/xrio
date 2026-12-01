@@ -3,7 +3,7 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it, layer } from "@effect/vitest"
-import { BatchResponse, Health, makeEngineKey, RestApi } from "@xrio/contract"
+import { BatchResponse, Health, JobId, makeEngineKey, RequestMeta, RestApi } from "@xrio/contract"
 import { Playbook, Site, Telemetry } from "@xrio/engine"
 import { exportedAt, isolated, makeCollector } from "@xrio/engine/test/Collector"
 import { eventually, listen, unusedPort } from "@xrio/engine/test/Servers"
@@ -15,7 +15,7 @@ import {
   UnexpectedResponse,
   XrioApiError
 } from "@xrio/sdk"
-import { XrioClient } from "@xrio/sdk/effect"
+import { isBatch, ReadBatchPage, ReadBatchResponse, XrioClient } from "@xrio/sdk/effect"
 import * as SdkKeyFile from "@xrio/sdk/KeyFile"
 import {
   Array as Arr,
@@ -41,6 +41,7 @@ import {
   Stream,
   Tracer
 } from "effect"
+import { Sse } from "effect/encoding"
 import {
   FetchHttpClient,
   Headers,
@@ -1123,6 +1124,96 @@ describe("A key the Engine makes", () => {
     }))
 })
 
+/**
+ * How both TypeScript clients read a Batch's answers before jobs had kinds,
+ * at d12fb464, written out field for field, so that a later change to the
+ * clients' reading or to the contract leaves these as they were: a Batch,
+ * its status any text, as the clients read it openly; a part of its pages,
+ * each page as `ReadBatchPage` reads it, which this change leaves as it was;
+ * and an event, of a Batch's kinds. Each reads what the test's answers hold,
+ * a Batch, its pages and its `batchEnded`, at least as strictly as those
+ * clients did, which is enough to show that a Batch's answers still read;
+ * and each leaves out a field it does not know, as theirs did.
+ */
+const batchBefore = Schema.Struct({
+  data: Schema.Struct({
+    id: JobId,
+    status: Schema.String,
+    submittedAt: Schema.DateTimeUtcFromString,
+    endedAt: Schema.optionalKey(Schema.DateTimeUtcFromString),
+    expiresAt: Schema.optionalKey(Schema.DateTimeUtcFromString),
+    pages: Schema.Struct({
+      total: Schema.Natural,
+      queued: Schema.Natural,
+      running: Schema.Natural,
+      succeeded: Schema.Natural,
+      failed: Schema.Natural,
+      cancelled: Schema.Natural
+    })
+  }),
+  meta: RequestMeta
+})
+const partBefore = Schema.Struct({
+  data: Schema.Struct({ pages: Schema.NonEmptyArray(ReadBatchPage), next: Schema.optionalKey(Schema.NonEmptyString) }),
+  meta: RequestMeta
+})
+const eventBefore = Schema.Struct({
+  data: Schema.Union([
+    Schema.Struct({ type: Schema.Literal("pageEnded"), sequence: Schema.Natural, position: Schema.Natural }),
+    Schema.Struct({
+      type: Schema.Literal("batchEnded"),
+      sequence: Schema.Natural,
+      status: Schema.Literals(["completed", "cancelled"])
+    }),
+    Schema.Struct({ type: Schema.Literal("batchWaiting"), sequence: Schema.Natural, reason: Schema.String }),
+    Schema.Struct({ type: Schema.Literal("batchResumed"), sequence: Schema.Natural })
+  ]),
+  meta: RequestMeta
+})
+
+/**
+ * The events of a job's stream, `stream`, as the clients before jobs had
+ * kinds read them: read by the SDK's own reader of the format, `Sse.decode`,
+ * as the SDK reads a follow, which this change leaves as it was; each
+ * event's data then read by `eventBefore`, its id its sequence and its name
+ * its type, which they refused otherwise, as a follower that sends the id
+ * back would miss events or see them twice.
+ */
+const eventsBefore = (stream: string) =>
+  Stream.make(stream).pipe(
+    Stream.pipeThroughChannel(Sse.decode({ maxEventSize: Number.POSITIVE_INFINITY })),
+    Stream.mapEffect((event) =>
+      Effect.sync(() => {
+        const { data } = Schema.decodeUnknownSync(Schema.fromJsonString(eventBefore))(event.data)
+        assert.deepStrictEqual([event.id, event.event], [String(data.sequence), data.type])
+        return data
+      })
+    ),
+    Stream.runCollect
+  )
+
+describe("A job's stream as the clients before jobs had kinds read it", () => {
+  const data = JSON.stringify({
+    data: { type: "batchEnded", sequence: 1, status: "cancelled" },
+    meta: { requestId: "r" }
+  })
+  const frame = `id: 1\nevent: batchEnded\ndata: ${data}\n`
+
+  it.effect("reads a frame that a blank line ends, and none that no blank line ends", () =>
+    Effect.gen(function*() {
+      assert.deepStrictEqual(yield* eventsBefore(`: open\n\n${frame}\n`), [
+        { type: "batchEnded", sequence: 1, status: "cancelled" }
+      ])
+      assert.deepStrictEqual(yield* eventsBefore(`: open\n\n${frame}`), [])
+    }))
+
+  it.effect("refuses a frame with its data line twice, whose lines the reader joins into one text", () =>
+    Effect.gen(function*() {
+      const twice = yield* Effect.exit(eventsBefore(`: open\n\n${frame}data: ${data}\n\n`))
+      assert.isTrue(Exit.isFailure(twice))
+    }))
+})
+
 describe("The SDK's clients", () => {
   // Through the Engine's own listener on loopback, as a program reaches it, on an Engine that loads no page.
   layer(listening.pipe(Layer.provideMerge(idleEngine)), { excludeTestServices: true })("of an Engine", (it) => {
@@ -1341,6 +1432,51 @@ describe("The SDK's clients", () => {
         )
       }))
 
+    it.effect("give a Batch's answers, its submission's and every job route's, as the clients before jobs had kinds read them", () =>
+      Effect.gen(function*() {
+        const url = yield* listenerUrl
+        const answer = (method: string, path: string, body?: unknown) =>
+          Effect.promise(async () => {
+            const response = await fetch(`${url}${path}`, {
+              method,
+              headers: { authorization: `Bearer ${key}`, "content-type": "application/json" },
+              ...(body === undefined ? {} : { body: JSON.stringify(body) })
+            })
+            if (response.headers.get("content-type")?.startsWith("text/event-stream") === true) {
+              return await response.text()
+            }
+            const json: unknown = await response.json()
+            return json
+          })
+        // The stand-in Engine runs no page, so the Batch is running until it is cancelled.
+        const submitted = yield* answer("POST", "/v1/batch", {
+          urls: ["https://example.com/a", "https://example.com/b"]
+        })
+        const id = Schema.decodeUnknownSync(batchBefore)(submitted).data.id
+        const read = yield* answer("GET", `/v1/jobs/${id}`)
+        const cancelled = yield* answer("DELETE", `/v1/jobs/${id}`)
+        const statuses = [submitted, read, cancelled].map((each) => {
+          const job = Schema.decodeUnknownSync(batchBefore)(each).data
+          assert.strictEqual(job.id, id)
+          assert.notProperty(job, "kind")
+          // The answer itself names the kind, which only a client that knows kinds reads.
+          assert.strictEqual(Schema.decodeUnknownSync(ReadBatchResponse)(each).data.kind, "batch")
+          return job.status
+        })
+        assert.deepStrictEqual(statuses, ["running", "running", "cancelled"])
+
+        const part = Schema.decodeUnknownSync(partBefore)(yield* answer("GET", `/v1/jobs/${id}/pages`)).data
+        assert.notProperty(part, "kind")
+        assert.deepStrictEqual(part.pages.map((page) => page.status), ["cancelled", "cancelled"])
+
+        const stream = yield* answer("GET", `/v1/jobs/${id}/events`)
+        assert.deepStrictEqual(yield* eventsBefore(String(stream)), [{
+          type: "batchEnded",
+          sequence: 1,
+          status: "cancelled"
+        }])
+      }))
+
     it.effect("submit a Batch, read it, follow its events and cancel it, and find none that is not there", () =>
       Effect.gen(function*() {
         const url = yield* listenerUrl
@@ -1351,6 +1487,7 @@ describe("The SDK's clients", () => {
         const read = yield* client.batch.get(submitted.data.id)
         assert.deepStrictEqual(read.data, submitted.data)
         const cancelled = yield* client.batch.cancel(submitted.data.id)
+        assert(isBatch(cancelled.data))
         assert.deepStrictEqual([cancelled.data.status, cancelled.data.pages.cancelled], ["cancelled", 2])
         const events = yield* Stream.runCollect(client.batch.events(submitted.data.id))
         assert.deepStrictEqual(events.map((event) => event.data), [{
@@ -5552,7 +5689,7 @@ describe("The SDK's clients", () => {
         }
         if (events === undefined || id === "json") {
           const pages = { total: 1, queued: 0, running: 1, succeeded: 0, failed: 0, cancelled: 0 }
-          const data = { id, status: batch.status, submittedAt: "2026-11-27T00:00:00.000Z", pages }
+          const data = { kind: "batch", id, status: batch.status, submittedAt: "2026-11-27T00:00:00.000Z", pages }
           response.writeHead(200, { "content-type": "application/json" })
           response.end(JSON.stringify({ data, meta: { requestId: "r1" } }))
           return
@@ -5620,7 +5757,7 @@ describe("The SDK's clients", () => {
       // Every other end fails, naming where to follow again from: a stream the Engine ended or cut after an event,
       // one with no event though the caller asked from the first, and one with none after an event before the end.
       // It says what did not come, not that the Batch has not ended: `lost`'s Batch has, and its end was not given.
-      const notCome = "its events ended before a batchEnded or a failed event came"
+      const notCome = "its events ended before its end, a batchEnded or a jobEnded, or a failed event came"
       for (
         const [id, after, given, reason] of [
           ["early", undefined, [1], `${notCome}, after the event numbered 1: follow it again after it`],

@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, layer } from "@effect/vitest"
 import {
-  BatchEventResponse,
   BatchResponse,
   ErrorBody,
   FetchRequest,
   FetchResponse,
   FetchUrlsRequest,
   FetchUrlsResponse,
+  JobEventResponse,
   openApiPath,
   RestApi,
   toErrorBody
@@ -143,7 +143,7 @@ describe.skipIf(executablePath === undefined)("The REST API with a browser", () 
           const events = serverEvents((yield* sendOver({ path: `/v1/jobs/${batch.id}/events` })).text)
           assert.deepStrictEqual(events.map(({ event }) => event), ["pageEnded", "pageEnded", "batchEnded"])
           const pages = events.flatMap(({ data }) => {
-            const { data: event } = decoder(BatchEventResponse)(data)
+            const { data: event } = decoder(JobEventResponse)(data)
             return event.type === "pageEnded" ? [event] : []
           })
           const failed = pages.find((event) => event.position === 1)?.page
@@ -201,7 +201,7 @@ describe.skipIf(executablePath === undefined)("The REST API with a browser", () 
           const all = yield* events.until("batchEnded")
           const last = all.at(-1)
           assert.strictEqual(last?.event, "batchEnded")
-          assert.deepStrictEqual(decoder(BatchEventResponse)(last?.data).data, {
+          assert.deepStrictEqual(decoder(JobEventResponse)(last?.data).data, {
             type: "batchEnded",
             sequence: 2,
             status: "cancelled"

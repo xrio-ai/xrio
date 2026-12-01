@@ -2,10 +2,8 @@
 import { assert, describe, it } from "@effect/vitest"
 import {
   BatchEvent,
-  BatchEventResponse,
   BatchPage,
   BatchPart,
-  BatchPartResponse,
   BatchResponse,
   Blocked,
   BlockVerdict,
@@ -17,6 +15,12 @@ import {
   FetchResponse,
   FetchUrlsResponse,
   HealthResponse,
+  JobEnded,
+  JobEvent,
+  JobEventResponse,
+  JobKind,
+  JobPartResponse,
+  JobResponse,
   JobStatus,
   Meta,
   metaOnlyAfterAttempts,
@@ -38,7 +42,8 @@ import {
   ReadFailureMeta,
   ReadFetchResponse,
   ReadFetchUrlsResponse,
-  ReadHealthResponse
+  ReadHealthResponse,
+  ReadJobResponse
 } from "../src/Reading.ts"
 
 /** Whether every answer `strict` takes, as JSON carries it, `read` takes too: so that reading openly refuses nothing the contract gives. */
@@ -138,6 +143,7 @@ const FewPagesResponse = Schema.Struct({
 /** A part of a Batch's pages, of up to three of the contract's pages of every kind, each of a URL `PageUrl` gives. */
 const FewPagesPart = Schema.Struct({
   data: Schema.Struct({
+    kind: BatchPart.fields.kind,
     pages: Schema.NonEmptyArray(
       Schema.Union([
         Schema.Struct({ ...BatchPage.members[0].fields, url: PageUrl }),
@@ -156,9 +162,10 @@ const endedStatuses = ["succeeded", "failed"]
 const [, BatchEnded, BatchWaiting] = BatchEvent.members
 const BatchEndedResponse = Schema.Struct({ data: BatchEnded, meta: RequestMeta })
 const BatchWaitingResponse = Schema.Struct({ data: BatchWaiting, meta: RequestMeta })
+const JobEndedResponse = Schema.Struct({ data: JobEnded, meta: RequestMeta })
 
-/** Every kind of a Batch's event the contract has. */
-const eventKinds = BatchEvent.members.map((member) => member.fields.type.literal)
+/** Every kind of a job's event the contract has: a Batch's, and the end of a job of any other kind. */
+const eventKinds = JobEvent.members.map((member) => member.fields.type.literal)
 
 /** A Fetch's result with a Screenshot, of the contract's own fields. */
 const ScreenshotResponse = Schema.Struct({
@@ -253,6 +260,33 @@ describe("A client's reading of a set the contract can grow", () => {
     100
   )
   itOpens(
+    "takes the status a job of a kind other than Batch ends with outside the contract's, and refuses one no job ends with",
+    JobEndedResponse,
+    ReadBatchEventResponse,
+    ["data", "status"],
+    JobStatus.literals,
+    JobEnded.fields.status.literals,
+    100
+  )
+  itOpens(
+    "takes a job's kind outside the contract's, handed on with all it carried, in a read or a cancel",
+    JobResponse,
+    ReadJobResponse,
+    ["data", "kind"],
+    JobKind.literals,
+    JobKind.literals,
+    100
+  )
+  itOpens(
+    "takes a job's kind outside the contract's in a part of its pages, which reads its pages as ever",
+    FewPagesPart,
+    ReadBatchPartResponse,
+    ["data", "kind"],
+    JobKind.literals,
+    JobKind.literals,
+    20
+  )
+  itOpens(
     "takes an ended page's status outside the contract's, and refuses one of a page that has not ended",
     FewPagesResponse,
     ReadFetchUrlsResponse,
@@ -299,7 +333,7 @@ describe("A client's reading of a set the contract can grow", () => {
   )
   itOpens(
     "takes an event's kind outside the contract's, handed on with all it carried",
-    BatchEventResponse,
+    JobEventResponse,
     ReadBatchEventResponse,
     ["data", "type"],
     eventKinds,
@@ -333,9 +367,15 @@ describe("A client's reading of the contract's answers", () => {
     arbitrary: { runs: 100 }
   })
   it.prop(
-    "reads every event of a Batch",
-    [BatchEventResponse],
-    ([value]) => readsAll(BatchEventResponse, ReadBatchEventResponse)(value),
+    "reads every job the contract gives, read or cancelled",
+    [JobResponse],
+    ([value]) => readsAll(JobResponse, ReadJobResponse)(value),
+    { arbitrary: { runs: 100 } }
+  )
+  it.prop(
+    "reads every event of a job",
+    [JobEventResponse],
+    ([value]) => readsAll(JobEventResponse, ReadBatchEventResponse)(value),
     { arbitrary: { runs: 100 } }
   )
   it.prop(
@@ -357,9 +397,9 @@ describe("A client's reading of the contract's answers", () => {
     )
   })
   it.prop(
-    "reads every part of a Batch's pages",
+    "reads every part of a job's pages",
     [FewPagesPart],
-    ([value]) => readsAll(BatchPartResponse, ReadBatchPartResponse)(value),
+    ([value]) => readsAll(JobPartResponse, ReadBatchPartResponse)(value),
     { arbitrary: { runs: 30 } }
   )
   it.prop("reads every error's body", [ErrorBody], ([value]) => readsAll(ErrorBody, ReadErrorBody)(value), {

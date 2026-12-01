@@ -178,8 +178,9 @@ class EngineConnectionError(XrioError):
     """The Engine could not be reached, or its connection failed.
 
     The Engine could not be reached or did not answer in time, or the
-    connection ended or broke, as httpx's transport errors say. Or a Batch's
-    events ended before their ``batchEnded`` or a ``failed`` event came, which
+    connection ended or broke, as httpx's transport errors say. Or a job's
+    events ended before its end, a Batch's ``batchEnded`` or the ``jobEnded`` of
+    any other kind, or a ``failed`` event came, which
     ``batch_events`` raises with where to follow on from, once an event has
     come or when its ``after`` is given.
     """

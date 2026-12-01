@@ -36,6 +36,7 @@ from xrio._models import (
     FetchUrlsRequest,
     FetchUrlsResponse,
     HealthResponse,
+    JobResponse,
     PageOptions,
     PlaybookResetResponse,
     PlaybookResponse,
@@ -66,6 +67,9 @@ LAST_EVENT_ID = "last-event-id"
 
 FAILED_EVENT = "failed"
 """The name of the event that ends a Batch's events with an error, as the contract names it."""
+
+_ENDS = frozenset({"batchEnded", "jobEnded"})
+"""The events a job's stream ends with: a Batch's ``batchEnded``, and ``jobEnded`` for a job of any other kind."""
 
 _USER_AGENT = f"xrio-python/{version('xrio')}"
 
@@ -196,12 +200,12 @@ def _job_path(batch_id: str, rest: str = "") -> str:
     return f"/v1/jobs/{written}{rest}"
 
 
-def _get_batch(batch_id: str) -> _Call[BatchResponse]:
-    return _Call("GET", _job_path(batch_id), BatchResponse)
+def _get_batch(batch_id: str) -> _Call[JobResponse]:
+    return _Call("GET", _job_path(batch_id), JobResponse)
 
 
-def _cancel_batch(batch_id: str) -> _Call[BatchResponse]:
-    return _Call("DELETE", _job_path(batch_id), BatchResponse)
+def _cancel_batch(batch_id: str) -> _Call[JobResponse]:
+    return _Call("DELETE", _job_path(batch_id), JobResponse)
 
 
 def _get_batch_pages(batch_id: str, cursor: str | None) -> _Call[BatchPartResponse]:
@@ -437,13 +441,14 @@ def _error(status: int, content: bytes) -> XrioError:
 
 
 class _Events:
-    """A Batch's events as a client follows them, whichever client reads them.
+    """A job's events as a client follows them, whichever client reads them.
 
-    A follow ends on ``batchEnded``, or on a ``failed`` event, which raises its
-    error: a stream that closes with neither was cut, and is an error that
-    says where to follow on from. The Engine ends every read of an ended
-    Batch's events explicitly, and gives a follower at or past its
-    ``batchEnded`` that event again, under its own id.
+    A follow ends on the job's end, a Batch's ``batchEnded`` or the ``jobEnded``
+    of any other kind, or on a ``failed`` event, which raises its error: a
+    stream that closes with none of them was cut, and is an error that says
+    where to follow on from. The Engine ends every read of an ended job's
+    events explicitly, and gives a follower at or past its end that event
+    again, under its own id.
     """
 
     def __init__(self, after: int | None) -> None:
@@ -503,27 +508,29 @@ class _Events:
                 )
                 raise UnexpectedResponseError(message, status=self.status)
             self.last = step
-            if step.data.type == "batchEnded":
+            if step.data.type in _ENDS:
                 # Kept rather than given: the client closes the stream first, and gives it then.
                 self.ended = step
                 return
             yield step
 
     def end(self) -> BatchEventResponse:
-        """The follow's ``batchEnded``, once its stream has closed.
+        """The follow's end, a Batch's ``batchEnded`` or any other kind's ``jobEnded``, once its stream has closed.
 
         Raises:
-            EngineConnectionError: The stream closed with no ``batchEnded``.
+            EngineConnectionError: The stream closed with neither.
         """
         if self.ended is None:
             raise self.ended_early()
         return self.ended
 
     def ended_early(self) -> EngineConnectionError:
-        """The error of a stream that ended before a ``batchEnded`` or a ``failed`` event, saying where to follow on."""
+        """The error of a stream that ended before its end or a ``failed`` event, saying where to follow on."""
         sequence = self.cursor
         follow = "" if sequence is None else f": follow on with after={sequence}"
-        return EngineConnectionError(f"The Batch's events ended before a batchEnded or a failed event came{follow}")
+        return EngineConnectionError(
+            f"The job's events ended before its end, a batchEnded or a jobEnded, or a failed event came{follow}"
+        )
 
 
 class Xrio:
@@ -539,8 +546,8 @@ class Xrio:
     through an HTTP client that is closed. httpx's transport errors that reach
     the caller are raised as ``EngineConnectionError``, and an answer whose
     body does not decode as ``UnexpectedResponseError``. The client's own
-    close of an answer takes nothing from what came before it, a Batch's
-    ``batchEnded``, an answer or an error, whatever ``Exception`` the close
+    close of an answer takes nothing from what came before it, a job's end,
+    ``batchEnded`` or ``jobEnded``, an answer or an error, whatever ``Exception`` the close
     fails with. A ``BaseException`` that is no ``Exception`` and no exception
     group, as a cancellation or a ``KeyboardInterrupt``, goes on to the caller
     in its place. An exception group that is no ``Exception`` goes on whole
@@ -710,14 +717,16 @@ class Xrio:
         """
         return self._send(_submit_batch(urls, options))
 
-    def get_batch(self, batch_id: str) -> BatchResponse:
-        """A Batch, as it stands, with how many of its pages are where.
+    def get_batch(self, batch_id: str) -> JobResponse:
+        """The job of that id, of any kind, as it stands: a ``Batch``, with how many of its pages are where.
+
+        A job of a kind this package does not know, as from a newer Engine, is an ``UnknownJob``, with all it held.
 
         Args:
-            batch_id: The Batch's id.
+            batch_id: The job's id.
 
         Raises:
-            NotFoundError: The Engine has no Batch of that id.
+            NotFoundError: The Engine has no job of that id.
             EngineError: Another error the Engine answers with, of the class for its type, as ``UnauthorizedError``.
             EngineConnectionError: The Engine could not be reached or did not answer in time, or the connection
                 ended or broke, as httpx's transport errors say.
@@ -728,14 +737,14 @@ class Xrio:
         """
         return self._send(_get_batch(batch_id))
 
-    def cancel_batch(self, batch_id: str) -> BatchResponse:
-        """Cancels a Batch, and gives it as it then stands.
+    def cancel_batch(self, batch_id: str) -> JobResponse:
+        """Cancels the job of that id, of any kind, and gives it as it then stands, as ``get_batch`` reads it.
 
         Args:
-            batch_id: The Batch's id.
+            batch_id: The job's id.
 
         Raises:
-            NotFoundError: The Engine has no Batch of that id.
+            NotFoundError: The Engine has no job of that id.
             EngineError: Another error the Engine answers with, of the class for its type, as ``UnauthorizedError``.
             EngineConnectionError: The Engine could not be reached or did not answer in time, or the connection
                 ended or broke, as httpx's transport errors say.
@@ -754,6 +763,11 @@ class Xrio:
         that had not ended when its part was read may have ended since: a
         caller that wants every page's outcome reads the parts again once the
         Batch has ended, or follows its events.
+
+        A part of the pages of a job of a kind this package does not know, as
+        from a newer Engine, is an ``UnknownPart``: its pages and its cursor
+        read as a Batch's are, and all it held, each page's own fields among
+        it, its ``payload``.
 
         Args:
             batch_id: The Batch's id.
@@ -779,6 +793,8 @@ class Xrio:
         ``get_batch_pages`` reads it, and let go before the next is read, so
         that one part at most is held. No answer stays open between parts, so
         a caller that stops early has nothing to close, unlike ``batch_events``.
+        A job of a kind this package does not know gives each page as its
+        part's ``UnknownPart`` reads it, as a Batch's page.
 
         Args:
             batch_id: The Batch's id.
@@ -811,7 +827,7 @@ class Xrio:
         """A Batch's progress: the events recorded, then each as it happens, until the Batch ends.
 
         The request is sent as the first event is asked for. The connection
-        closes before ``batchEnded`` is given; a caller that stops reading
+        closes before the job's end is given; a caller that stops reading
         before then closes the generator, with ``close()`` or
         ``contextlib.closing``, so that the connection closes at once.
 
@@ -820,11 +836,12 @@ class Xrio:
             after: The ``sequence`` of the last event already seen, to follow on from it.
 
         Yields:
-            Each event, the last a ``batchEnded``, which ends the follow. A
+            Each event, the last the job's end, a Batch's ``batchEnded`` or
+            the ``jobEnded`` of any other kind, which ends the follow. A
             ``failed`` event raises the Engine's error, and a stream that
             closes with neither was cut, and raises ``EngineConnectionError``.
-            A follow on from an ended Batch's ``batchEnded``, or from past
-            it, gives that event alone.
+            A follow on from an ended job's end, or from past it, gives that
+            event alone.
 
         Raises:
             NotFoundError: The Engine has no Batch of that id.
@@ -832,9 +849,9 @@ class Xrio:
                 event's id.
             EngineError: The error that ended the events, or another the Engine answers with, of the class for its type.
             EngineConnectionError: The Engine could not be reached or did not answer in time, or the connection
-                ended or broke, as for the other methods; or the events ended before a ``batchEnded`` or a
-                ``failed`` event came, and then its message says where to follow on from, once an event has come or
-                when ``after`` is given.
+                ended or broke, as for the other methods; or the events ended before the job's end, a
+                ``batchEnded`` or a ``jobEnded``, or a ``failed`` event came, and then its message says where to
+                follow on from, once an event has come or when ``after`` is given.
             UnexpectedResponseError: The Engine's answer, or an event, is not in the contract's shape, or its body
                 does not decode as its encoding says.
             TypeError: ``batch_id`` is not a string, or ``after`` is neither an int nor ``None``, or is a ``bool``.
@@ -858,7 +875,7 @@ class Xrio:
             finally:
                 # The client's own close, which fails with httpx's error only through a caller's transport, and with the
                 # socket's own through any, takes nothing from what came before it, whatever Exception it fails with: a
-                # batchEnded read, an error on its way out, or a caller's own close. A stream that ran out is closed by
+                # job's end read, an error on its way out, or a caller's own close. A stream that ran out is closed by
                 # httpx as it does, in the loop: a failure there with httpx's error is a cut stream's, and one with the
                 # socket's own error reaches the caller as it is, as each client's docstring says.
                 with contextlib.suppress(Exception):
@@ -935,8 +952,8 @@ class AsyncXrio:
     through an HTTP client that is closed. httpx's transport errors that reach
     the caller are raised as ``EngineConnectionError``, and an answer whose
     body does not decode as ``UnexpectedResponseError``. The client's own
-    close of an answer takes nothing from what came before it, a Batch's
-    ``batchEnded``, an answer or an error, whatever ``Exception`` the close
+    close of an answer takes nothing from what came before it, a job's end,
+    ``batchEnded`` or ``jobEnded``, an answer or an error, whatever ``Exception`` the close
     fails with. A ``BaseException`` that is no ``Exception`` and no exception
     group, as a cancellation or a ``KeyboardInterrupt``, goes on to the caller
     in its place. An exception group that is no ``Exception`` goes on whole
@@ -1112,14 +1129,16 @@ class AsyncXrio:
         """
         return await self._send(_submit_batch(urls, options))
 
-    async def get_batch(self, batch_id: str) -> BatchResponse:
-        """A Batch, as it stands, with how many of its pages are where.
+    async def get_batch(self, batch_id: str) -> JobResponse:
+        """The job of that id, of any kind, as it stands: a ``Batch``, with how many of its pages are where.
+
+        A job of a kind this package does not know, as from a newer Engine, is an ``UnknownJob``, with all it held.
 
         Args:
-            batch_id: The Batch's id.
+            batch_id: The job's id.
 
         Raises:
-            NotFoundError: The Engine has no Batch of that id.
+            NotFoundError: The Engine has no job of that id.
             EngineError: Another error the Engine answers with, of the class for its type, as ``UnauthorizedError``.
             EngineConnectionError: The Engine could not be reached or did not answer in time, or the connection
                 ended or broke, as httpx's transport errors say.
@@ -1130,14 +1149,14 @@ class AsyncXrio:
         """
         return await self._send(_get_batch(batch_id))
 
-    async def cancel_batch(self, batch_id: str) -> BatchResponse:
-        """Cancels a Batch, and gives it as it then stands.
+    async def cancel_batch(self, batch_id: str) -> JobResponse:
+        """Cancels the job of that id, of any kind, and gives it as it then stands, as ``get_batch`` reads it.
 
         Args:
-            batch_id: The Batch's id.
+            batch_id: The job's id.
 
         Raises:
-            NotFoundError: The Engine has no Batch of that id.
+            NotFoundError: The Engine has no job of that id.
             EngineError: Another error the Engine answers with, of the class for its type, as ``UnauthorizedError``.
             EngineConnectionError: The Engine could not be reached or did not answer in time, or the connection
                 ended or broke, as httpx's transport errors say.
@@ -1156,6 +1175,11 @@ class AsyncXrio:
         that had not ended when its part was read may have ended since: a
         caller that wants every page's outcome reads the parts again once the
         Batch has ended, or follows its events.
+
+        A part of the pages of a job of a kind this package does not know, as
+        from a newer Engine, is an ``UnknownPart``: its pages and its cursor
+        read as a Batch's are, and all it held, each page's own fields among
+        it, its ``payload``.
 
         Args:
             batch_id: The Batch's id.
@@ -1183,6 +1207,8 @@ class AsyncXrio:
         ``get_batch_pages`` reads it, and let go before the next is read, so
         that one part at most is held. No answer stays open between parts, so
         a caller that stops early has nothing to close, unlike ``batch_events``.
+        A job of a kind this package does not know gives each page as its
+        part's ``UnknownPart`` reads it, as a Batch's page.
 
         Args:
             batch_id: The Batch's id.
@@ -1217,8 +1243,8 @@ class AsyncXrio:
         """A Batch's progress: the events recorded, then each as it happens, until the Batch ends.
 
         An async generator, read with ``async for``. The request is sent as
-        the first event is asked for. The connection closes before
-        ``batchEnded`` is given; a caller that stops reading before then
+        the first event is asked for. The connection closes before the
+        job's end is given; a caller that stops reading before then
         closes the generator, with ``aclose()`` or
         ``contextlib.aclosing``, so that the connection closes at once.
 
@@ -1227,11 +1253,12 @@ class AsyncXrio:
             after: The ``sequence`` of the last event already seen, to follow on from it.
 
         Yields:
-            Each event, the last a ``batchEnded``, which ends the follow. A
+            Each event, the last the job's end, a Batch's ``batchEnded`` or
+            the ``jobEnded`` of any other kind, which ends the follow. A
             ``failed`` event raises the Engine's error, and a stream that
             closes with neither was cut, and raises ``EngineConnectionError``.
-            A follow on from an ended Batch's ``batchEnded``, or from past
-            it, gives that event alone.
+            A follow on from an ended job's end, or from past it, gives that
+            event alone.
 
         Raises:
             NotFoundError: The Engine has no Batch of that id.
@@ -1239,9 +1266,9 @@ class AsyncXrio:
                 event's id.
             EngineError: The error that ended the events, or another the Engine answers with, of the class for its type.
             EngineConnectionError: The Engine could not be reached or did not answer in time, or the connection
-                ended or broke, as for the other methods; or the events ended before a ``batchEnded`` or a
-                ``failed`` event came, and then its message says where to follow on from, once an event has come or
-                when ``after`` is given.
+                ended or broke, as for the other methods; or the events ended before the job's end, a
+                ``batchEnded`` or a ``jobEnded``, or a ``failed`` event came, and then its message says where to
+                follow on from, once an event has come or when ``after`` is given.
             UnexpectedResponseError: The Engine's answer, or an event, is not in the contract's shape, or its body
                 does not decode as its encoding says.
             TypeError: ``batch_id`` is not a string, or ``after`` is neither an int nor ``None``, or is a ``bool``.
@@ -1267,7 +1294,7 @@ class AsyncXrio:
             finally:
                 # The client's own close, which fails with httpx's error only through a caller's transport, and with the
                 # socket's own through any, takes nothing from what came before it, whatever Exception it fails with: a
-                # batchEnded read, an error on its way out, or a caller's own close. A stream that ran out is closed by
+                # job's end read, an error on its way out, or a caller's own close. A stream that ran out is closed by
                 # httpx as it does, in the loop: a failure there with httpx's error is a cut stream's, and one with the
                 # socket's own error reaches the caller as it is, as each client's docstring says.
                 with contextlib.suppress(Exception):

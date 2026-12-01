@@ -7,7 +7,7 @@ import { makeArticleSite } from "@xrio/engine/test/ArticleSite"
 import { maxMindDb, temporaryFile } from "@xrio/engine/test/MaxMindDb"
 import { unusedPort } from "@xrio/engine/test/Servers"
 import { createClient, isSucceededPage as isSucceededPageResult, XrioApiError } from "@xrio/sdk"
-import { isSucceededPage, XrioClient } from "@xrio/sdk/effect"
+import { isBatch, isSucceededPage, XrioClient } from "@xrio/sdk/effect"
 import { Deferred, Duration, Effect, FileSystem, Stream } from "effect"
 import { FetchHttpClient } from "effect/http"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
@@ -151,6 +151,7 @@ describe.skipIf(executablePath === undefined)("The SDK's clients, through xrio s
         const events = yield* Stream.runCollect(client.batch.events(batch.data.id))
         assert.deepStrictEqual(events.map((event) => event.data.type), ["pageEnded", "pageEnded", "batchEnded"])
         const ended = yield* client.batch.get(batch.data.id)
+        assert(isBatch(ended.data))
         assert.deepStrictEqual([ended.data.status, ended.data.pages.succeeded], ["completed", 2])
         // The Batch's pages, each with its content, in the order of its URLs, through both clients.
         const pages = yield* Stream.runCollect(client.batch.everyPage(batch.data.id))

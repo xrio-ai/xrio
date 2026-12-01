@@ -113,6 +113,7 @@ describe("BatchResponse", () => {
     Effect.gen(function*() {
       const wire = {
         data: {
+          kind: "batch",
           id: "job-1",
           status: "running",
           submittedAt: "2026-11-27T00:00:00.000Z",
@@ -248,6 +249,7 @@ describe("BatchPartResponse", () => {
     Effect.gen(function*() {
       const wire = {
         data: {
+          kind: "batch",
           pages: [queuedPage(0), { url: "https://site1.example/", status: "cancelled" }],
           next: batchCursor(batch, 1)
         },
@@ -255,11 +257,14 @@ describe("BatchPartResponse", () => {
       }
       const decode = Schema.decodeUnknownEffect(BatchPartResponse)
       assert.deepStrictEqual<unknown>(yield* Schema.encodeEffect(BatchPartResponse)(yield* decode(wire)), wire)
-      const last = { data: { pages: [queuedPage(0)] }, meta: { requestId: "r1" } }
+      const last = { data: { kind: "batch", pages: [queuedPage(0)] }, meta: { requestId: "r1" } }
       assert.deepStrictEqual<unknown>(yield* Schema.encodeEffect(BatchPartResponse)(yield* decode(last)), last)
       const many = Array.from({ length: maxFetchUrls + 1 }, (_, index) => queuedPage(index))
       for (const pages of [[], many]) {
-        assert.isTrue(Exit.isFailure(yield* Effect.exit(decode({ ...last, data: { pages } }))), String(pages.length))
+        assert.isTrue(
+          Exit.isFailure(yield* Effect.exit(decode({ ...last, data: { ...last.data, pages } }))),
+          String(pages.length)
+        )
       }
     }))
 

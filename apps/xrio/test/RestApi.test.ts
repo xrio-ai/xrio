@@ -2,7 +2,6 @@
 import { assert, layer } from "@effect/vitest"
 import {
   batchCursor,
-  BatchEventResponse,
   BatchPartResponse,
   BatchRequest,
   BatchResponse,
@@ -10,6 +9,7 @@ import {
   type FetchResponse,
   FetchUrlsResponse,
   HealthResponse,
+  JobEventResponse,
   JobId,
   maxBatchPartBytes,
   maxBatchUrls,
@@ -391,7 +391,7 @@ layer(idleEngine)("The REST API", (it) => {
       const [ended, ...more] = serverEvents(events.text)
       assert.deepStrictEqual([ended?.id, ended?.event, more], ["1", "batchEnded", []])
       // Each event's data is a result as every other, the event in data and the following request's id in meta.
-      const { data, meta } = decoder(BatchEventResponse)(ended?.data)
+      const { data, meta } = decoder(JobEventResponse)(ended?.data)
       assert.deepStrictEqual(data, { type: "batchEnded", sequence: 1, status: "cancelled" })
       assert.notInclude([batch.meta.requestId, readBatch.meta.requestId], meta.requestId)
       // A follower that saw it, or names an event past it, gets the end again under its own id, and nothing else: a
@@ -406,7 +406,7 @@ layer(idleEngine)("The REST API", (it) => {
         const again = serverEvents(resumed.text)
         assert.deepStrictEqual(again.map(({ event, id }) => [id, event]), [["1", "batchEnded"]], lastSeen)
         assert.deepStrictEqual(
-          decoder(BatchEventResponse)(again[0]?.data).data,
+          decoder(JobEventResponse)(again[0]?.data).data,
           { type: "batchEnded", sequence: 1, status: "cancelled" },
           lastSeen
         )

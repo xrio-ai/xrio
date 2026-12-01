@@ -21,8 +21,9 @@ takes, at any depth.
 The client reads openly where the contract can grow by a value, so that a
 newer Engine's answer still reads: a result's literal that also takes any
 text is compared by its known values all the same, and may not be sent; and
-``UnknownEvent`` and ``UnknownPage``, which take an event of a kind and a
-page of a status the client does not know, are the reader's own and match
+``UnknownEvent``, ``UnknownPage``, ``UnknownJob`` and ``UnknownPart``, which
+take an event of a kind, a page of a status, and a job and a part of its
+pages of a kind the client does not know, are the reader's own and match
 none of the Engine's.
 
 So a field added to the contract, or one whose name, type, values or
@@ -55,6 +56,7 @@ from xrio._models import (
     FetchUrlsRequest,
     FetchUrlsResponse,
     HealthResponse,
+    JobResponse,
     NetworkQuietCondition,
     PageOptions,
     PersonaRequest,
@@ -117,7 +119,11 @@ def shape(schema: Schema, definitions: Schema, *, client: bool, request: bool = 
     # In a request, a model reached through a reference is one of its parts, and so is all it holds.
     part = part or (request and name is not None)
     # The reader's own fallback for what a newer Engine may add, in a result alone: in a request it would be sent.
-    if client and not request and schema.get("title", name) in {"UnknownEvent", "UnknownPage"}:
+    if (
+        client
+        and not request
+        and schema.get("title", name) in {"UnknownEvent", "UnknownPage", "UnknownJob", "UnknownPart"}
+    ):
         return {"kind": "fallback"}
     members = schema.get("anyOf", schema.get("oneOf"))
     if members is not None:
@@ -173,6 +179,13 @@ def differences(ours: Shape, theirs: Shape, *, sending: bool, at: str = "") -> l
         found.append(f"{at or '.'}: the client may send null, which the Engine does not take")
     if not sending and theirs.get("nullable") and not ours.get("nullable"):
         found.append(f"{at or '.'}: the Engine may write null, which the client does not read")
+    if ours["kind"] == "union" and theirs["kind"] != "union":
+        # A union of one member, as the job routes' unions of the kinds of job are while a Batch is the one kind,
+        # which ``shape`` reads in the Engine's document as that member alone; the client's has the reader's fallback
+        # beside it.
+        known = [member for member in ours["members"] if member["kind"] != "fallback"]
+        if len(known) == 1:
+            return [*found, *differences(known[0], theirs, sending=sending, at=at)]
     if ours["kind"] != theirs["kind"]:
         return [*found, f"{at or '.'}: the client has {ours['kind']}, the Engine {theirs['kind']}"]
     if ours["kind"] == "literal":
@@ -222,6 +235,19 @@ def test_a_fallback_is_the_readers_own_in_a_result_alone() -> None:
     schema = TypeAdapter(UnknownEvent).json_schema(by_alias=True, mode="validation")
     assert shape(schema, {}, client=True)["kind"] == "fallback"
     assert shape(schema, {}, client=True, request=True)["kind"] == "object"
+
+
+def test_a_union_of_one_member_and_the_readers_fallback_is_compared_as_that_member() -> None:
+    batch = {
+        "kind": "object",
+        "fields": {"kind": {"required": True, "shape": {"kind": "literal", "values": {"batch"}}}},
+    }
+    other = {"kind": "object", "fields": {"id": {"required": True, "shape": {"kind": "string"}}}}
+    ours = {"kind": "union", "members": [batch, {"kind": "fallback"}]}
+    assert differences(ours, batch, sending=False) == []
+    assert differences(ours, other, sending=False) != []
+    # Two members beside the fallback are no one member, and are no object.
+    assert differences({**ours, "members": [batch, other, {"kind": "fallback"}]}, batch, sending=False) != []
 
 
 def test_a_value_the_engine_opens_to_any_text_fails_a_client_that_is_closed_there() -> None:
@@ -597,13 +623,15 @@ def test_a_fetch_of_one_url_or_several_is_read_as_the_engine_answers_it(document
     assert differences(sdk(FetchUrlsResponse), engine_shape(several, document), sending=False) == []
 
 
-@pytest.mark.parametrize(
-    ("method", "path", "status"),
-    [("post", "/v1/batch", "202"), ("get", "/v1/jobs/{id}", "200"), ("delete", "/v1/jobs/{id}", "200")],
-)
-def test_a_batch_is_read_as_the_engine_answers_it(document: Schema, method: str, path: str, status: str) -> None:
-    answered = content(document["paths"][path][method]["responses"][status])
+def test_a_batchs_submission_is_read_as_the_engine_answers_it(document: Schema) -> None:
+    answered = content(document["paths"]["/v1/batch"]["post"]["responses"]["202"])
     assert differences(sdk(BatchResponse), engine_shape(answered, document), sending=False) == []
+
+
+@pytest.mark.parametrize("method", ["get", "delete"], ids=["read", "cancel"])
+def test_a_job_of_any_kind_is_read_as_the_engine_answers_it(document: Schema, method: str) -> None:
+    answered = content(document["paths"]["/v1/jobs/{id}"][method]["responses"]["200"])
+    assert differences(sdk(JobResponse), engine_shape(answered, document), sending=False) == []
 
 
 def test_a_part_of_a_batchs_pages_is_read_as_the_engine_answers_it(document: Schema) -> None:

@@ -95,6 +95,9 @@ HealthStatus = Literal["ok"]
 JobStatus = Literal["running", "completed", "cancelled"]
 """Where a job is: running until each of its pages has ended, then completed, or cancelled before that."""
 
+JobKind = Literal["batch"]
+"""What a job does, which every answer about a job names: a Batch, today."""
+
 
 _OPEN_VALUE = "open_value"
 """The kind of a failure to read a value the contract can grow by."""
@@ -675,6 +678,8 @@ class BatchPageCounts(_Result):
 class Batch(_Result):
     """A Batch, as it stands."""
 
+    kind: Literal["batch"]
+    """The job's kind: a Batch."""
     id: str
     """The Batch's id."""
     status: Annotated[JobStatus | str, _OPEN]
@@ -690,10 +695,35 @@ class Batch(_Result):
 
 
 class BatchResponse(_Result):
-    """The answer to a request about a Batch: the Batch as it then stands."""
+    """The answer to a Batch's submission: the Batch as it was queued."""
 
     data: Batch
     """The Batch."""
+    meta: RequestMeta
+    """How the request was answered."""
+
+
+class UnknownJob(_Unknown):
+    """A job of a kind this package does not know, as from a newer Engine."""
+
+    kind: str
+    """The job's kind, as the Engine names it."""
+    id: str
+    """The job's id."""
+
+
+Job = Annotated[
+    Annotated[Batch, Tag("Batch")] | Annotated[UnknownJob, Tag("UnknownJob")],
+    Discriminator(_open_kind("kind", Batch, unknown=UnknownJob)),
+]
+"""A job, of any kind: a Batch, or an ``UnknownJob`` for a kind this package does not know."""
+
+
+class JobResponse(_Result):
+    """The answer to a read of a job, or to its cancel: the job, of its kind, as it then stands."""
+
+    data: Job
+    """The job."""
     meta: RequestMeta
     """How the request was answered."""
 
@@ -721,6 +751,8 @@ BatchPage = Annotated[
 class BatchPart(_Result):
     """A part of a Batch's pages, in the order of its URLs, and the cursor to the part after it."""
 
+    kind: Literal["batch"]
+    """The job's kind: a Batch."""
     pages: Annotated[list[BatchPage], Field(min_length=1)]
     """Up to ten pages, fewer when they are large, and always at least one."""
     next: Annotated[str, Field(min_length=1)] | None = None
@@ -730,10 +762,32 @@ class BatchPart(_Result):
     """
 
 
-class BatchPartResponse(_Result):
-    """The answer to a read of a part of a Batch's pages."""
+class UnknownPart(_Unknown):
+    """A part of the pages of a job of a kind this package does not know, as from a newer Engine.
 
-    data: BatchPart
+    Its pages and its cursor are read as a Batch's are, so that a caller goes on through its parts; the whole of it,
+    each page's own fields among it, is its ``payload``.
+    """
+
+    kind: str
+    """The job's kind, as the Engine names it."""
+    pages: Annotated[list[BatchPage], Field(min_length=1)]
+    """Its pages, each read by what its status says."""
+    next: Annotated[str, Field(min_length=1)] | None = None
+    """The cursor to the part after this one, while pages follow it, to give back unchanged."""
+
+
+JobPart = Annotated[
+    Annotated[BatchPart, Tag("BatchPart")] | Annotated[UnknownPart, Tag("UnknownPart")],
+    Discriminator(_open_kind("kind", BatchPart, unknown=UnknownPart)),
+]
+"""A part of a job's pages: a Batch's, or an ``UnknownPart`` for a kind this package does not know."""
+
+
+class BatchPartResponse(_Result):
+    """The answer to a read of a part of a job's pages."""
+
+    data: JobPart
     """The part."""
     meta: RequestMeta
     """How the request was answered."""
@@ -783,6 +837,19 @@ class BatchResumedEvent(_Result):
     """The event's place among the Batch's events, from 1: the id to follow on from."""
 
 
+class JobEndedEvent(_Result):
+    """A job of any kind but a Batch has ended: the last of its events. A Batch ends with ``batchEnded``."""
+
+    type: Literal["jobEnded"]
+    """The event's kind."""
+    kind: str
+    """The job's kind, one other than ``batch``: a Batch ends with ``batchEnded``."""
+    sequence: Annotated[int, Field(ge=0, le=_LAST_SEQUENCE)]
+    """The event's place among the job's events, from 1: the id to follow on from."""
+    status: Annotated[EndedJobStatus | str, _read_open(set(get_args(JobStatus)) - set(get_args(EndedJobStatus)))]
+    """How it ended."""
+
+
 class UnknownEvent(_Unknown):
     """A step of a Batch's progress of a kind this package does not know, as from a newer Engine."""
 
@@ -797,12 +864,22 @@ BatchEvent = Annotated[
     | Annotated[BatchEndedEvent, Tag("BatchEndedEvent")]
     | Annotated[BatchWaitingEvent, Tag("BatchWaitingEvent")]
     | Annotated[BatchResumedEvent, Tag("BatchResumedEvent")]
+    | Annotated[JobEndedEvent, Tag("JobEndedEvent")]
     | Annotated[UnknownEvent, Tag("UnknownEvent")],
     Discriminator(
-        _open_kind("type", PageEndedEvent, BatchEndedEvent, BatchWaitingEvent, BatchResumedEvent, unknown=UnknownEvent)
+        _open_kind(
+            "type",
+            PageEndedEvent,
+            BatchEndedEvent,
+            BatchWaitingEvent,
+            BatchResumedEvent,
+            JobEndedEvent,
+            unknown=UnknownEvent,
+        )
     ),
 ]
-"""One step of a Batch's progress, or an ``UnknownEvent`` for a kind this package does not know."""
+"""One step of a job's progress: a Batch's, the ``jobEnded`` of a job of any other kind, or an ``UnknownEvent`` for a
+kind this package does not know."""
 
 
 class BatchEventResponse(_Result):

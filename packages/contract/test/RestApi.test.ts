@@ -8,7 +8,6 @@ import { isDeepStrictEqual } from "node:util"
 import {
   Action,
   BatchRequest,
-  BatchServerEvent,
   engineKeyForm,
   engineLocalScheme,
   engineProofLabel,
@@ -17,6 +16,7 @@ import {
   FetchRequest,
   FetchUrlsRequest,
   Internal,
+  JobServerEvent,
   LastEventId,
   maxRequestBodyBytes,
   PersonaRequest,
@@ -269,7 +269,7 @@ describe("RestApi", () => {
 
   it("takes back as Last-Event-ID the id it writes for the lowest, a middle and the highest sequence", () => {
     for (const sequence of [0, 2 ** 31, Number.MAX_SAFE_INTEGER]) {
-      const written = Schema.encodeSync(BatchServerEvent)(
+      const written = Schema.encodeSync(JobServerEvent)(
         toServerEvent({ type: "batchResumed", sequence }, { requestId: "r1" })
       )
       assert.deepStrictEqual("id" in written ? decode(written.id) : undefined, Option.some(sequence), String(sequence))
@@ -280,7 +280,7 @@ describe("RestApi", () => {
     "takes back as Last-Event-ID every id it writes",
     [Schema.Natural.check(Schema.isLessThanOrEqualTo(Number.MAX_SAFE_INTEGER))],
     ([sequence]) => {
-      const written = Schema.encodeSync(BatchServerEvent)(
+      const written = Schema.encodeSync(JobServerEvent)(
         toServerEvent({ type: "batchResumed", sequence }, { requestId: "r1" })
       )
       assert.deepStrictEqual("id" in written ? decode(written.id) : undefined, Option.some(sequence))
@@ -293,18 +293,25 @@ describe("RestApi", () => {
     }
   })
 
-  it("says in the document how a stream of a Batch's events ends, and how a client tells a cut", () => {
+  it("says in the document how a stream of a job's events ends, of any kind, and how a client tells a cut", () => {
     const description = operation("get", "/v1/jobs/{id}/events").description ?? ""
     for (
-      const words of ["ends with its batchEnded", "at it or past it", "with failed", "closes with neither was cut"]
+      const words of [
+        "a Batch's batchEnded",
+        "jobEnded for a job of any other kind",
+        "at it or past it",
+        "with failed",
+        "closes with neither its end nor failed was cut",
+        "stops on batchEnded, jobEnded or failed"
+      ]
     ) {
       assert.include(description, words)
     }
   })
 })
 
-describe("BatchServerEvent", () => {
-  const encode = Schema.encodeSync(BatchServerEvent)
+describe("JobServerEvent", () => {
+  const encode = Schema.encodeSync(JobServerEvent)
 
   it("writes a Batch's event as a result under the following request's id, its type as the event, its sequence as the id", () => {
     const event = { type: "batchEnded", sequence: 3, status: "completed" } as const
@@ -950,9 +957,12 @@ describe("RestApi's document, field by field", () => {
     const cursor = (pages.parameters ?? []).find((each) => each.name === "cursor")
     const answer = asSchema(asSchema(asSchema(pages.responses[200])?.["content"])?.["application/json"])?.["schema"]
     const data = resolved(asSchema(asSchema(resolved(asSchema(answer) ?? {})["properties"])?.["data"]) ?? {})
+    // A union of the kinds of job's parts, of a Batch's alone for now.
+    const members: unknown = data["anyOf"]
+    const part = resolved((Array.isArray(members) ? asSchema(members[0]) : undefined) ?? data)
     const described: ReadonlyArray<readonly [string, string]> = [
       ["cursor", `${cursor?.description ?? ""} ${describedAs({ schema: cursor?.schema }, "schema")}`],
-      ["next", describedAs(asSchema(data["properties"]), "next")]
+      ["next", describedAs(asSchema(part["properties"]), "next")]
     ]
     for (const [at, description] of described) {
       assert.include(description, "opaque text", at)

@@ -7,15 +7,19 @@ import re
 import time
 from collections.abc import Iterator
 from contextlib import closing
+from datetime import datetime
 from pathlib import Path
+from typing import Literal
 
 import httpx
 import pytest
-from conftest import PINNED_SITE, Engine, Site
+from conftest import PINNED_SITE, Engine, Site, batch_of
 from pydantic import ValidationError
 
 from xrio import (
     BatchEndedEvent,
+    BatchPage,
+    BatchPageCounts,
     BlockedError,
     EngineConnectionError,
     FailedPage,
@@ -36,6 +40,8 @@ from xrio import (
     error_from,
 )
 from xrio._key_file import FILE_NAME
+from xrio._models import RequestMeta, _Result
+from xrio._server_events import ServerEventReader
 
 # A port on this machine where nothing listens.
 NOWHERE = "http://127.0.0.1:2/"
@@ -241,7 +247,7 @@ def test_follows_a_batch_from_its_submission_to_its_end(client: Xrio, site: Site
     assert isinstance(events[-1], BatchEndedEvent)
     assert events[-1].status == "completed"
     assert [event.sequence for event in events] == sorted(event.sequence for event in events)
-    batch = client.get_batch(submitted.data.id).data
+    batch = batch_of(client.get_batch(submitted.data.id))
     assert (batch.status, batch.pages.succeeded, batch.pages.total) == ("completed", 2, 2)
     assert batch.ended_at is not None
 
@@ -290,7 +296,7 @@ def test_a_batchs_events_close_their_connection_before_they_give_its_end(engine:
         while not isinstance(next(events).data, BatchEndedEvent):
             pass
         # The generator has not been asked past its end, yet its connection is free.
-        assert client.get_batch(submitted.data.id).data.status == "completed"
+        assert batch_of(client.get_batch(submitted.data.id)).status == "completed"
         events.close()
 
         # Closed before its end, after the quick page's event and with the slow page still to come, as a caller that
@@ -299,19 +305,118 @@ def test_a_batchs_events_close_their_connection_before_they_give_its_end(engine:
         with closing(client.batch_events(slow.data.id)) as early:
             for _ in early:
                 break
-        assert client.cancel_batch(slow.data.id).data.status == "cancelled"
+        assert batch_of(client.cancel_batch(slow.data.id)).status == "cancelled"
 
 
 def test_cancels_a_batch_and_its_events_end_with_it(client: Xrio, site: Site) -> None:
     submitted = client.submit_batch([site.url("/slow"), site.url("/slow")], mode="http")
-    cancelled = client.cancel_batch(submitted.data.id)
-    assert cancelled.data.status == "cancelled"
+    cancelled = batch_of(client.cancel_batch(submitted.data.id))
+    assert cancelled.status == "cancelled"
     events = [event.data for event in client.batch_events(submitted.data.id)]
     assert isinstance(events[-1], BatchEndedEvent)
     assert events[-1].status == "cancelled"
     # Its pages, stopped before they ended, are read with their URLs alone.
     pages = list(client.batch_pages(submitted.data.id))
     assert [(type(page), page.status) for page in pages] == [(PendingPage, "cancelled")] * 2
+
+
+# How this client read a Batch's answers before jobs had kinds, at d12fb464, written out field for field, so that a
+# later change to its models or to the contract leaves these as they were. Each reads what the test's answers hold, a
+# Batch, its pages and its batchEnded, at least as strictly as that client did, which is enough to show that a Batch's
+# answers still read; and each ignores a field it does not know, as that client's models did.
+
+
+class _BatchBefore(_Result):
+    """A Batch, which names no kind, its status any text, as that client read it openly."""
+
+    id: str
+    status: str
+    submitted_at: datetime
+    ended_at: datetime | None = None
+    expires_at: datetime | None = None
+    pages: BatchPageCounts
+
+
+class _BatchResponseBefore(_Result):
+    data: _BatchBefore
+    meta: RequestMeta
+
+
+class _BatchPartBefore(_Result):
+    """A part of a Batch's pages, which names no kind, each page as ``BatchPage``, unchanged here, reads it."""
+
+    pages: list[BatchPage]
+    next: str | None = None
+
+
+class _BatchPartResponseBefore(_Result):
+    data: _BatchPartBefore
+    meta: RequestMeta
+
+
+class _BatchEndedBefore(_Result):
+    """A Batch's ``batchEnded``, with its status, which that client required."""
+
+    type: Literal["batchEnded"]
+    sequence: int
+    status: Literal["completed", "cancelled"]
+
+
+class _BatchEndedResponseBefore(_Result):
+    data: _BatchEndedBefore
+    meta: RequestMeta
+
+
+def _events_before(stream: bytes) -> list[_BatchEndedBefore]:
+    """The events of a job's stream as the client before jobs had kinds read it.
+
+    Read by the SDK's own reader of the format, ``ServerEventReader``, as the client reads a follow, which this change
+    leaves as it was; each event's data then read by ``_BatchEndedResponseBefore``, its own id its sequence and its
+    name its type, which that client refused otherwise, as a follower that sends the id back would miss events or see
+    them twice.
+    """
+    events = ServerEventReader().feed(stream)
+    ended = [_BatchEndedResponseBefore.model_validate_json(event.data).data for event in events]
+    assert [(event.own_id, event.event) for event in events] == [(str(each.sequence), each.type) for each in ended]
+    return ended
+
+
+_ENDED_DATA = '{"data":{"type":"batchEnded","sequence":1,"status":"cancelled"},"meta":{"requestId":"r"}}'
+_ENDED_FRAME = f"id: 1\nevent: batchEnded\ndata: {_ENDED_DATA}\n"
+
+
+def test_the_client_before_jobs_had_kinds_reads_a_frame_a_blank_line_ends_and_none_no_blank_line_ends() -> None:
+    assert [
+        (each.type, each.sequence, each.status) for each in _events_before(f": open\n\n{_ENDED_FRAME}\n".encode())
+    ] == [("batchEnded", 1, "cancelled")]
+    assert _events_before(f": open\n\n{_ENDED_FRAME}".encode()) == []
+
+
+def test_the_client_before_jobs_had_kinds_refuses_a_frame_with_its_data_line_twice() -> None:
+    # The reader joins an event's data lines into one text, which holds two JSON documents.
+    with pytest.raises(ValidationError):
+        _events_before(f": open\n\n{_ENDED_FRAME}data: {_ENDED_DATA}\n\n".encode())
+
+
+def test_gives_a_batchs_answers_on_its_submission_and_every_job_route_as_the_client_before_jobs_had_kinds_read_them(
+    engine: Engine, site: Site
+) -> None:
+    headers = {"authorization": f"Bearer {engine.key}"}
+    with httpx.Client(base_url=engine.url, headers=headers, timeout=30.0) as http:
+        submitted = http.post("/v1/batch", json={"urls": [site.url("/slow"), site.url("/slow")], "mode": "http"})
+        batch_id = _BatchResponseBefore.model_validate_json(submitted.content).data.id
+        answers = [submitted, http.get(f"/v1/jobs/{batch_id}"), http.delete(f"/v1/jobs/{batch_id}")]
+        part = http.get(f"/v1/jobs/{batch_id}/pages")
+        stream = http.get(f"/v1/jobs/{batch_id}/events")
+    read = [_BatchResponseBefore.model_validate_json(answer.content).data for answer in answers]
+    assert [each.id for each in read] == [batch_id] * 3
+    assert read[-1].status == "cancelled"
+    # The answers name the kind, which only a client that knows kinds reads.
+    assert {answer.json()["data"]["kind"] for answer in [*answers, part]} == {"batch"}
+    pages = _BatchPartResponseBefore.model_validate_json(part.content).data.pages
+    assert [page.status for page in pages] == ["cancelled", "cancelled"]
+    ended = _events_before(stream.content)
+    assert [(each.type, each.sequence, each.status) for each in ended] == [("batchEnded", 1, "cancelled")]
 
 
 def test_a_batch_the_engine_does_not_have_is_not_found(client: Xrio) -> None:

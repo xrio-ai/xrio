@@ -22,6 +22,7 @@ import type {
   ReadFetchResponse,
   ReadFetchUrlsResponse,
   ReadHealthResponse,
+  ReadJobResponse,
   ReadPlaybookResetResponse,
   ReadPlaybookResponse
 } from "./Reading.ts"
@@ -80,16 +81,21 @@ export class XrioClient extends Context.Service<XrioClient, {
     readonly submit: (
       request: BatchRequest
     ) => Effect.Effect<ReadBatchResponse, Failure<Calls.EveryRequestError>>
-    /** A Batch, and how many of its pages are where. */
-    readonly get: (id: string) => Effect.Effect<ReadBatchResponse, Failure<Calls.BatchError>>
+    /**
+     * The job of `id`, of any kind, and how many of its pages are where: a
+     * Batch, or a job of a kind this client does not know, from a newer
+     * Engine, with all it carried (`isBatch` tells them apart).
+     */
+    readonly get: (id: string) => Effect.Effect<ReadJobResponse, Failure<Calls.BatchError>>
     /**
      * A Batch's progress, the events recorded first and then each as it
      * happens, until the Batch ends: those after the event numbered `after`,
-     * or from the first without it. It ends with the Batch's `batchEnded`; an
-     * Engine that ends it sooner, as by stopping, fails it with
+     * or from the first without it. It ends with the job's end, a Batch's
+     * `batchEnded` or the `jobEnded` of a job of any other kind, one this
+     * client does not know among them; an Engine that ends it sooner, as by stopping, fails it with
      * `EngineUnreachable`, after which it can be followed again after the
-     * last event it gave. A follow at or past an ended Batch's last event, its
-     * `batchEnded`, is given that `batchEnded` again, and ends there. An
+     * last event it gave. A follow at or past an ended job's last event, its
+     * end, is given that end again, and ends there. An
      * error the Engine reports on the stream carries the stream's own status,
      * 200. An option this call does not take fails it with `InvalidRequest`
      * before anything is sent.
@@ -109,7 +115,10 @@ export class XrioClient extends Context.Service<XrioClient, {
      * one it does not take, as another Batch's, failing with its own
      * `InvalidRequest`. A cursor that is empty or is not well-formed text,
      * which no URL can carry, and an option this call does not take, fail
-     * with `InvalidRequest` before anything is sent.
+     * with `InvalidRequest` before anything is sent. A part of the pages of a
+     * job of a kind this client does not know, from a newer Engine, comes
+     * with its kind, its pages and its cursor read as a Batch's are, and
+     * `payload`, all it carried, each page's own fields among it.
      */
     readonly pages: (
       id: string,
@@ -122,8 +131,8 @@ export class XrioClient extends Context.Service<XrioClient, {
      * read, so a Batch that has not ended may give pages that have not ended.
      */
     readonly everyPage: (id: string) => Stream.Stream<ReadBatchPage, Failure<Calls.BatchError>>
-    /** Cancels a Batch, and answers with it as it then stands. */
-    readonly cancel: (id: string) => Effect.Effect<ReadBatchResponse, Failure<Calls.BatchError>>
+    /** Cancels the job of `id`, of any kind, and answers with it as it then stands, as `get` reads it. */
+    readonly cancel: (id: string) => Effect.Effect<ReadJobResponse, Failure<Calls.BatchError>>
   }
   /**
    * The Playbooks: what the Engine has learned works for each Site, from its

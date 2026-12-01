@@ -24,6 +24,7 @@ from typing import Any
 
 import pytest
 
+from xrio import Batch, JobResponse
 from xrio._key_file import read_key
 
 REPOSITORY = Path(__file__).resolve().parents[3]
@@ -41,6 +42,12 @@ KEY = "A" * 43
 
 ENGINE = "http://127.0.0.1:41231"
 """Where a stand-in answers: no socket is opened at it."""
+
+
+def batch_of(response: JobResponse) -> Batch:
+    """The Batch a read of a job or its cancel gave, which these tests make: a job of another kind fails them."""
+    assert isinstance(response.data, Batch), response.data
+    return response.data
 
 
 def frame(step: dict[str, Any], *, event_id: str | None = "own") -> str:

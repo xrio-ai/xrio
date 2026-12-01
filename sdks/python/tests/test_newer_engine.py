@@ -29,12 +29,16 @@ from xrio import (
     BatchWaitingEvent,
     EndedPage,
     EngineError,
+    Job,
+    JobPart,
     PageEndedEvent,
     PendingPage,
     SucceededPage,
     UnexpectedResponseError,
     UnknownEvent,
+    UnknownJob,
     UnknownPage,
+    UnknownPart,
     Xrio,
     XrioError,
 )
@@ -58,6 +62,7 @@ META = {
 """A result's meta from a newer Engine: a Verdict, a Mode and a system of its own, and fields this client lacks."""
 
 BATCH = {
+    "kind": "batch",
     "id": "b",
     "status": "paused",
     "submittedAt": "2026-11-27T08:00:00.000Z",
@@ -132,6 +137,13 @@ async def batch(answer: Answer) -> list[Any]:
     return await both(answer, lambda client: client.get_batch("b"), awaited)
 
 
+async def cancelled(answer: Answer) -> list[Any]:
+    async def awaited(client: AsyncXrio) -> object:
+        return await client.cancel_batch("b")
+
+    return await both(answer, lambda client: client.cancel_batch("b"), awaited)
+
+
 async def followed(answer: Answer) -> list[Any]:
     async def awaited(client: AsyncXrio) -> object:
         return [step.data async for step in client.batch_events("b")]
@@ -151,6 +163,13 @@ async def playbook_reset(answer: Answer) -> list[Any]:
         return await client.reset_playbook("example.com")
 
     return await both(answer, lambda client: client.reset_playbook("example.com"), awaited)
+
+
+async def parts_read(answer: Answer) -> list[Any]:
+    async def awaited(client: AsyncXrio) -> object:
+        return await client.get_batch_pages("b")
+
+    return await both(answer, lambda client: client.get_batch_pages("b"), awaited)
 
 
 async def pages_read(answer: Answer) -> list[Any]:
@@ -231,6 +250,39 @@ async def test_reads_a_job_status_and_a_health_it_does_not_know_as_their_text() 
         assert answer.data.status == "degraded"
 
 
+SURVEY = {"kind": "survey", "id": "s", "status": "running", "found": 12, "rules": {"depth": 2}}
+"""A job of a kind this client does not know, from a newer Engine, with fields of its own kind."""
+
+
+async def test_hands_on_a_job_of_a_kind_it_does_not_know_read_or_cancelled_with_all_it_held() -> None:
+    answer = json_answer(200, {"data": SURVEY, "meta": {"requestId": "r"}})
+    for read in [*await batch(answer), *await cancelled(answer)]:
+        assert isinstance(read.data, UnknownJob)
+        assert (read.data.kind, read.data.id, read.data.payload) == ("survey", "s", SURVEY)
+        written = read.data.model_dump(by_alias=True)
+        assert written == SURVEY
+        assert UnknownJob.model_validate(written) == read.data
+
+
+async def test_hands_on_a_part_of_a_job_of_a_kind_it_does_not_know_with_all_it_held_and_reads_its_pages() -> None:
+    part = {"kind": "survey", "found": 4, "pages": [{"url": "https://example.com/a", "status": "running", "depth": 2}]}
+    answer = json_answer(200, {"data": part, "meta": {"requestId": "r"}})
+    for read in await parts_read(answer):
+        assert isinstance(read.data, UnknownPart)
+        assert (read.data.kind, read.data.payload) == ("survey", part)
+        assert [(page.url, page.status) for page in read.data.pages] == [("https://example.com/a", "running")]
+        assert read.data.model_dump(by_alias=True) == part
+    for pages in await pages_read(answer):
+        assert [page.status for page in pages] == ["running"]
+
+
+async def test_a_batch_that_is_malformed_is_not_taken_for_a_job_of_a_kind_it_does_not_know() -> None:
+    countless = {"kind": "batch", "id": "b", "status": "running", "submittedAt": "2026-11-27T08:00:00.000Z"}
+    for raised in await batch(json_answer(200, {"data": countless, "meta": {"requestId": "r"}})):
+        assert isinstance(raised, UnexpectedResponseError)
+        assert "at data.Batch.pages" in str(raised)
+
+
 async def test_reads_a_pinned_mode_it_does_not_know_as_its_text_and_leaves_out_a_mode_it_does_not_know() -> None:
     record = {"attempts": 1, "succeeded": 1, "successRate": 1, "shownMs": 5}
     newer = {"site": "example.com", "pinnedMode": "remote", "modes": {"http": record, "remote": record}, "trust": 1}
@@ -274,7 +326,7 @@ async def test_an_event_of_a_kind_it_knows_is_read_as_that_kind() -> None:
 
 async def test_reads_a_page_in_a_status_it_does_not_know_and_the_rest_of_the_answer_stands() -> None:
     unknown = {"url": "https://example.com/b", "status": "deferred", "until": "tomorrow"}
-    answer = {"data": {"pages": [{**SUCCEEDED, "meta": META}, unknown]}, "meta": {"requestId": "r"}}
+    answer = {"data": {"kind": "batch", "pages": [{**SUCCEEDED, "meta": META}, unknown]}, "meta": {"requestId": "r"}}
     for read in await fetched_urls(json_answer(200, answer)):
         succeeded, deferred = read.data.pages
         assert type(succeeded) is SucceededPage
@@ -286,7 +338,7 @@ async def test_reads_a_part_of_a_batchs_pages_with_a_page_in_a_status_it_does_no
     known = {"url": "https://example.com/a", "status": "queued"}
     unknown = {"url": "https://example.com/b", "status": "deferred", "reason": "capacity"}
     for queued, deferred in await pages_read(
-        json_answer(200, {"data": {"pages": [known, unknown]}, "meta": {"requestId": "r"}})
+        json_answer(200, {"data": {"kind": "batch", "pages": [known, unknown]}, "meta": {"requestId": "r"}})
     ):
         assert type(queued) is PendingPage
         assert (queued.url, queued.status) == ("https://example.com/a", "queued")
@@ -312,7 +364,9 @@ async def test_hands_on_a_page_ended_event_whose_page_is_in_a_status_it_does_not
 
 async def test_an_unknown_page_written_back_reads_as_it_was() -> None:
     unknown = {"url": "https://example.com/b", "status": "deferred", "payload": "its own"}
-    for read in await fetched_urls(json_answer(200, {"data": {"pages": [unknown]}, "meta": {"requestId": "r"}})):
+    for read in await fetched_urls(
+        json_answer(200, {"data": {"kind": "batch", "pages": [unknown]}, "meta": {"requestId": "r"}})
+    ):
         (page,) = read.data.pages
         written = page.model_dump(by_alias=True)
         assert written == unknown
@@ -403,7 +457,10 @@ async def test_an_event_of_a_known_kind_that_is_malformed_still_fails_naming_whe
 
 @pytest.mark.parametrize("value", [[], {}], ids=["a list", "an object"])
 async def test_a_value_that_selects_a_shape_and_is_not_text_fails_naming_where(value: object) -> None:
-    pages = {"data": {"pages": [{"url": "https://example.com/a", "status": value}]}, "meta": {"requestId": "r"}}
+    pages = {
+        "data": {"kind": "batch", "pages": [{"url": "https://example.com/a", "status": value}]},
+        "meta": {"requestId": "r"},
+    }
     ended = {
         "type": "pageEnded",
         "sequence": 1,
@@ -411,9 +468,11 @@ async def test_a_value_that_selects_a_shape_and_is_not_text_fails_naming_where(v
         "page": {"url": "https://example.com/u", "status": value},
     }
     stepped = {"type": value, "sequence": 1}
+    job = {"data": {**SURVEY, "kind": value}, "meta": {"requestId": "r"}}
     cases = [
+        (await batch(json_answer(200, job)), "at data.UnknownJob.kind"),
         (await fetched_urls(json_answer(200, pages)), "at data.pages.0.UnknownPage.status"),
-        (await pages_read(json_answer(200, pages)), "at data.pages.0.UnknownPage.status"),
+        (await pages_read(json_answer(200, pages)), "at data.BatchPart.pages.0.UnknownPage.status"),
         (await followed(events(ended)), "at data.PageEndedEvent.page.UnknownPage.status"),
         (await followed(events(stepped)), "at data.UnknownEvent.type"),
     ]
@@ -433,7 +492,9 @@ async def test_a_known_value_the_contract_never_gives_there_is_refused() -> None
             "at meta.mode",
         ),
         (
-            await fetched_urls(json_answer(200, {"data": {"pages": [queued]}, "meta": {"requestId": "r"}})),
+            await fetched_urls(
+                json_answer(200, {"data": {"kind": "batch", "pages": [queued]}, "meta": {"requestId": "r"}})
+            ),
             "at data.pages.0: A page that has not ended, where an ended page goes",
         ),
         (
@@ -472,7 +533,7 @@ async def test_a_page_with_any_url_reads_it_as_text() -> None:
     # client reads it as text, on every page, known or not.
     for url in ["https:example.com", "https://example.com\\@example.org/", "not a URL"]:
         for page in [{"url": url, "status": "deferred"}, {**SUCCEEDED, "url": url, "meta": META}]:
-            answer = json_answer(200, {"data": {"pages": [page]}, "meta": {"requestId": "r"}})
+            answer = json_answer(200, {"data": {"kind": "batch", "pages": [page]}, "meta": {"requestId": "r"}})
             for read in [*await fetched_urls(answer), *await pages_read(answer)]:
                 assert not isinstance(read, XrioError), read
                 pages = read.data.pages if hasattr(read, "data") else read
@@ -489,7 +550,10 @@ JSON = st.recursive(
 
 def selecting(value: object) -> tuple[Answer, Answer]:
     """Pages, of several URLs or of a Batch, whose one page's status is ``value``, and events led by its type."""
-    pages = {"data": {"pages": [{"url": "https://example.com/a", "status": value}]}, "meta": {"requestId": "r"}}
+    pages = {
+        "data": {"kind": "batch", "pages": [{"url": "https://example.com/a", "status": value}]},
+        "meta": {"requestId": "r"},
+    }
     # Named by its type where a line can carry it, so that a text type reaches the reader; another name refuses it.
     name = value if isinstance(value, str) and not any(mark in value for mark in "\r\n") else "step"
     step = json.dumps({"data": {"type": value, "sequence": 1}, "meta": {"requestId": "r"}})
@@ -516,10 +580,27 @@ def test_any_value_where_a_page_or_an_event_selects_its_shape_reads_or_is_refuse
         )
 
 
+@given(JSON)
+def test_any_value_where_a_job_names_its_kind_reads_or_is_refused(value: object) -> None:
+    # A job read or cancelled, and a part of its pages: read, or refused as not in the contract's shape, never another
+    # error, through both clients.
+    job = json_answer(200, {"data": {**SURVEY, "kind": value}, "meta": {"requestId": "r"}})
+    part = {"kind": value, "pages": [{"url": "https://example.com/a", "status": "queued"}]}
+    given_by_both = [
+        *asyncio.run(batch(job)),
+        *asyncio.run(cancelled(job)),
+        *asyncio.run(pages_read(json_answer(200, {"data": part, "meta": {"requestId": "r"}}))),
+    ]
+    for given_by_one in given_by_both:
+        assert not isinstance(given_by_one, XrioError) or isinstance(given_by_one, UnexpectedResponseError), (
+            given_by_one
+        )
+
+
 @pytest.mark.parametrize(
     ("union", "field"),
-    [(EndedPage, "status"), (BatchPage, "status"), (BatchEvent, "type")],
-    ids=["ended page", "page of a Batch", "event"],
+    [(EndedPage, "status"), (BatchPage, "status"), (BatchEvent, "type"), (Job, "kind"), (JobPart, "kind")],
+    ids=["ended page", "page of a Batch", "event", "job", "part"],
 )
 def test_each_value_a_member_names_selects_that_member(union: object, field: str) -> None:
     # Each member is tagged by its class's name, and selected by the values its own Literal names, so that a member
@@ -531,7 +612,7 @@ def test_each_value_a_member_names_selects_that_member(union: object, field: str
     for member in get_args(members):
         model, tag = get_args(member)
         assert tag.tag == model.__name__
-        if model in {UnknownPage, UnknownEvent}:
+        if model in {UnknownPage, UnknownEvent, UnknownJob, UnknownPart}:
             assert select({field: "of a newer Engine"}) == model.__name__
             continue
         for value in get_args(model.model_fields[field].annotation):

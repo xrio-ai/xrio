@@ -109,13 +109,13 @@ xrio batch --urls-file urls.txt --format markdown --format links
 
 ### `xrio job show <id>`
 
-Writes a job's status and how many of its pages are where, as one line, `<id> <status>: <n> pages, <n> succeeded, <n> failed, <n> cancelled, <n> running, <n> queued`, and, once it has ended, a line saying until when its results are kept. It takes [the settings](#settings).
+Writes a job's status and how many of its pages are where, as one line, `<id> <status>: <n> pages, <n> succeeded, <n> failed, <n> cancelled, <n> running, <n> queued`, and, once it has ended, a line saying until when its results are kept. A job of a kind it does not know, from a newer Engine, is written as one line that starts `<id> <kind>:` and says that `--json` writes it whole. It takes [the settings](#settings).
 
 - `--json`: Write the job as the Engine gives it, or the error, as JSON.
 
 ### `xrio job events <id>`
 
-Follows a job's progress, writing each event to standard output as it comes, a line each that starts with the event's number: `<n> page <position> <status> <url>`, the status `failed: <type>` for a page that failed, or `<n> ended <status>`, `<n> waiting: <reason>` or `<n> resumed`. It exits with 0 once the job has ended, and with 3 when the Engine ends the follow before then: run it again with `--after` and the last number it wrote to go on. It takes [the settings](#settings).
+Follows a job's progress, writing each event to standard output as it comes, a line each that starts with the event's number: `<n> page <position> <status> <url>`, the status `failed: <type>` for a page that failed, or `<n> ended <status>`, `<n> waiting: <reason>` or `<n> resumed`, and an event of a kind it does not know as `<n> <kind>`. It exits with 0 once the job has ended, and with 3 when the Engine ends the follow before then: run it again with `--after` and the last number it wrote to go on. It takes [the settings](#settings).
 
 - `--after`: Follow from the event after this number, as an earlier run wrote it, not from the first.
 - `--json`: Write each event as JSON, a line each, as the REST API gives it.

@@ -26,11 +26,11 @@
 // It runs in a program of its own outside the workspace (check-runtimes.sh),
 // so knip, which reads the workspace's dependencies, leaves it out.
 import {
-  BatchEventResponse,
   ErrorBody,
   errorInfo,
   ForbiddenTarget,
   HealthResponse,
+  JobEventResponse,
   NotFound,
   toErrorBody,
   Unauthorized
@@ -90,7 +90,7 @@ const events = [
     page: { url: "https://example.com/", status: "failed", error: { type: "internal", message: "m", retryable: false } }
   },
   { type: "batchEnded", sequence: 2, status: "completed" }
-].map((data) => ({ ...data, event: wire(BatchEventResponse, { data, meta: { requestId: "r3" } }) }))
+].map((data) => ({ ...data, event: wire(JobEventResponse, { data, meta: { requestId: "r3" } }) }))
 
 const server = createServer((request, response) => {
   if (request.headers.authorization !== `Bearer ${key}`) {

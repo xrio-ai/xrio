@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, layer } from "@effect/vitest"
-import { BatchEventResponse, BatchPartResponse, BatchResponse, ErrorBody, maxFetchUrls } from "@xrio/contract"
+import { BatchPartResponse, BatchResponse, ErrorBody, JobEventResponse, maxFetchUrls } from "@xrio/contract"
 import { exportedAt, isolated, makeCollector } from "@xrio/engine/test/Collector"
 import { isSucceededPage, ReadBatchPartResponse } from "@xrio/sdk/effect"
 import { Effect, FileSystem, Layer, Schema } from "effect"
@@ -19,7 +19,7 @@ import { xrio } from "./Xrio.ts"
 withoutShellProxies()
 
 const readBatch = Schema.decodeUnknownEffect(Schema.fromJsonString(BatchResponse))
-const readEvent = Schema.decodeUnknownEffect(Schema.fromJsonString(BatchEventResponse))
+const readEvent = Schema.decodeUnknownEffect(Schema.fromJsonString(JobEventResponse))
 // A part as the contract has it, which today's Engine answers with.
 const readPart = Schema.decodeUnknownEffect(Schema.fromJsonString(BatchPartResponse))
 // Read as a client reads one, so that a newer Engine's cursor, the Engine's opaque text, reads as it is.
@@ -86,7 +86,7 @@ const standInAnswer = (request: IncomingMessage, response: ServerResponse) => {
   // A part of one queued page, and `next` to the part after it.
   const firstPart = (next: string) =>
     json(200, {
-      data: { pages: [{ url: "https://a.test/", status: "queued" }], next },
+      data: { kind: "batch", pages: [{ url: "https://a.test/", status: "queued" }], next },
       meta: { requestId: "the part's request" }
     })
   // Read as a server reads a request: its path, and its cursor decoded, however the client wrote it.
@@ -112,15 +112,26 @@ const standInAnswer = (request: IncomingMessage, response: ServerResponse) => {
   }
   if (request.method === "GET" && cursor !== null && nextCursors[url.pathname] === cursor) {
     return json(200, {
-      data: { pages: [{ url: "https://a.test/2", status: "queued" }] },
+      data: { kind: "batch", pages: [{ url: "https://a.test/2", status: "queued" }] },
       meta: { requestId: "the next part's request" }
     })
   }
   switch (`${request.method} ${request.url}`) {
+    case "GET /v1/jobs/j7":
+      return json(200, { data: survey, meta: { requestId: "the read's request" } })
+    case "DELETE /v1/jobs/j7":
+      return json(200, { data: { ...survey, status: "cancelled" }, meta: { requestId: "the cancel's request" } })
+    case "GET /v1/jobs/j7/events":
+      // An event of a kind this xrio does not know, then the end every kind but a Batch gives, then the stream's end.
+      response.writeHead(200, { "content-type": "text/event-stream" })
+      sendEvent({ type: "pagesFound", sequence: 1, found: 4 }, "the follow's request")
+      sendEvent({ type: "jobEnded", kind: "survey", sequence: 2, status: "completed" }, "the follow's request")
+      return response.end()
     case "GET /v1/jobs/done/pages":
       // A cursor a newer Engine may write, which reads as a path with a query: the Engine's opaque text all the same.
       return json(200, {
         data: {
+          kind: "batch",
           pages: [{ url: "https://a.test/", status: "succeeded", data: fetched.data, meta: fetched.meta }],
           next: "page?from=2"
         },
@@ -143,6 +154,9 @@ const standInAnswer = (request: IncomingMessage, response: ServerResponse) => {
       })
   }
 }
+
+/** A job of a kind this xrio does not know, as a newer Engine gives it, with fields of its own kind. */
+const survey = { kind: "survey", id: "j7", status: "running", found: 12, rules: { depth: 2 } }
 
 /** The stand-in on 127.0.0.1, closed with the scope, as the Engine `xrio` is given. */
 const batchStandIn = Effect.map(standIn(standInAnswer), ({ url }) => ({ url, key }))
@@ -431,6 +445,27 @@ describe("xrio batch and xrio job, through an Engine's REST API", () => {
         assert.strictEqual(missing.code, exitCodes.not_found, missing.stderr)
         assert.strictEqual((yield* readError(missing.stdout.trim())).error.requestId, "the Engine's request")
       }).pipe(isolated))
+
+    it.effect("writes a job of a kind it does not know as its id and kind, or whole with --json, and follows it to its end", () =>
+      Effect.gen(function*() {
+        const options = { engine: yield* batchStandIn }
+        for (
+          const [command, job, requestId] of [
+            ["show", survey, "the read's request"],
+            ["cancel", { ...survey, status: "cancelled" }, "the cancel's request"]
+          ] as const
+        ) {
+          const text = yield* xrio(["job", command, "j7"], options)
+          assert.strictEqual(text.code, 0, text.stderr)
+          assert.strictEqual(text.stdout, "j7 survey: a kind of job this xrio does not know; --json writes it whole\n")
+          const whole = yield* xrio(["job", command, "j7", "--json"], options)
+          assert.strictEqual(whole.code, 0, whole.stderr)
+          assert.deepStrictEqual(JSON.parse(whole.stdout), { data: job, meta: { requestId } })
+        }
+        const followed = yield* xrio(["job", "events", "j7"], options)
+        assert.strictEqual(followed.code, 0, followed.stderr)
+        assert.strictEqual(followed.stdout, "1 pagesFound\n2 ended completed\n")
+      }))
 
     it.effect("follows a Batch from after the event --after names, those before it left out", () =>
       Effect.gen(function*() {

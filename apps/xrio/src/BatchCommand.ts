@@ -3,10 +3,11 @@ import { BatchRequest, decodeBatchRequest, InvalidRequest, maxBatchUrls } from "
 import { CallerText } from "@xrio/driver"
 import { Fetcher } from "@xrio/engine"
 import {
+  isBatch,
   ReadBatchEventResponse,
   type ReadBatchPage,
   type ReadBatchPartResponse,
-  ReadBatchResponse,
+  ReadJobResponse,
   type XrioClient
 } from "@xrio/sdk/effect"
 import { DateTime, Effect, FileSystem, Option, Schema, Stdio, Stream } from "effect"
@@ -31,16 +32,23 @@ const checkJobId = (id: string) => (refuse: Refuse) =>
     : Effect.void
 
 /**
- * Writes a Batch as the Engine answered about it: with `--json` as the
+ * Writes a job as the Engine answered about it: with `--json` as the
  * envelope, read as a client reads it, so that a status a newer Engine
- * gives is written as it gave it; otherwise as one line, its id, its status
- * and how many of its pages are where, and a line of when it is removed,
- * once it has ended.
+ * gives is written as it gave it, and a job of a kind this command does not
+ * know is written whole, as it came; otherwise, for a Batch, as one line,
+ * its id, its status and how many of its pages are where, and a line of
+ * when it is removed, once it has ended, and for a job of another kind, as
+ * one line, its id and its kind.
  */
-const writeBatch = Effect.fn("xrio.batch.write")(function*(response: ReadBatchResponse, json: boolean) {
+const writeJob = Effect.fn("xrio.job.write")(function*(response: ReadJobResponse, json: boolean) {
   if (json) {
-    const encoded = yield* Schema.encodeEffect(ReadBatchResponse)(response).pipe(Effect.orDie)
+    const encoded = yield* Schema.encodeEffect(ReadJobResponse)(response).pipe(Effect.orDie)
     yield* writeOutput(jsonText(JSON.stringify(encoded)))
+  } else if (!isBatch(response.data)) {
+    const { id, kind } = response.data
+    yield* writeOutput(
+      `${printableLine(id)} ${printableLine(kind)}: a kind of job this xrio does not know; --json writes it whole`
+    )
   } else {
     const { expiresAt, id, pages, status } = response.data
     const counts = (["succeeded", "failed", "cancelled", "running", "queued"] as const)
@@ -135,7 +143,7 @@ export const batchCommand = Command.make(
       }), (client, request) =>
       Effect.gen(function*() {
         const queued = yield* client.batch.submit(request)
-        return yield* input.json ? writeBatch(queued, true) : writeOutput(printableLine(queued.data.id))
+        return yield* input.json ? writeJob(queued, true) : writeOutput(printableLine(queued.data.id))
       }))
 ).pipe(
   Command.withDescription(
@@ -145,7 +153,7 @@ export const batchCommand = Command.make(
 
 const jobId = Argument.String("id").pipe(Argument.withDescription("The job's id, as xrio batch writes it"))
 
-/** `xrio job show <id>`: writes a Batch and how many of its pages are where (`writeBatch`). */
+/** `xrio job show <id>`: writes a job and how many of its pages are where (`writeJob`). */
 const show = Command.make(
   "show",
   { id: jobId, ...engineFlags },
@@ -154,18 +162,18 @@ const show = Command.make(
       "xrio.job.show",
       input,
       checkJobId(input.id),
-      (client) => Effect.flatMap(client.batch.get(input.id), (batch) => writeBatch(batch, input.json))
+      (client) => Effect.flatMap(client.batch.get(input.id), (job) => writeJob(job, input.json))
     )
 )
   .pipe(Command.withDescription("Show a job: its status, and how many of its pages are where"))
 
-/** `xrio job cancel <id>`: cancels a Batch, and writes it as it then stands (`writeBatch`). */
+/** `xrio job cancel <id>`: cancels a job, and writes it as it then stands (`writeJob`). */
 const cancel = Command.make("cancel", { id: jobId, ...engineFlags }, (input) =>
   withClient(
     "xrio.job.cancel",
     input,
     checkJobId(input.id),
-    (client) => Effect.flatMap(client.batch.cancel(input.id), (batch) => writeBatch(batch, input.json))
+    (client) => Effect.flatMap(client.batch.cancel(input.id), (job) => writeJob(job, input.json))
   )).pipe(
     Command.withDescription("Cancel a job: its pages not yet fetched are not fetched, and those fetched are kept")
   )
@@ -198,8 +206,9 @@ const encodeEvent = Schema.encodeEffect(ReadBatchEventResponse)
  * Writes `id`'s events as they come, from the first or after `after`: with
  * `json` as the event the REST API gives, a line of JSON each, and
  * otherwise as a line of text (`eventLine`). The Engine ends the stream of
- * an ended Batch with its `batchEnded`, given again to a follow at or past
- * it, so that a follow always ends with the Batch's end.
+ * an ended job with its end, a Batch's `batchEnded` or the `jobEnded` of a
+ * job of any other kind, given again to a follow at or past it, so that a
+ * follow always ends with the job's end.
  */
 // Untraced: what it fails with names the URL it followed, a Batch's id in it, which a span would record. The command's
 // own span, around it, ends with the `Exit` that follows the line `xrio` writes of the failure, which holds only its code.

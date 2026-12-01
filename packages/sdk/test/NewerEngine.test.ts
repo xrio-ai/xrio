@@ -4,8 +4,9 @@ import { Effect, Schema, Stream } from "effect"
 import { getEventListeners } from "node:events"
 import type { IncomingMessage, ServerResponse } from "node:http"
 import { runInNewContext } from "node:vm"
+import { isBatch as isBatchResult } from "../src/Client.ts"
 import { EngineUnreachable, UnexpectedResponse, UnknownError, XrioApiError } from "../src/ClientError.ts"
-import { ReadBatchEventResponse } from "../src/Reading.ts"
+import { isBatch, ReadBatchEventResponse } from "../src/Reading.ts"
 import { asIf, clients, rejection, standIn } from "./StandIn.ts"
 
 /** A result's `meta` as an Engine gives it, with each value of a set the contract can grow given by `changes`. */
@@ -24,11 +25,22 @@ const meta = (changes: Record<string, unknown> = {}) => ({
 
 /** A Batch as an Engine gives it, its status `status`. */
 const batch = (status: string) => ({
+  kind: "batch",
   id: "j1",
   status,
   submittedAt: "2026-11-27T00:00:00.000Z",
   pages: { total: 1, queued: 0, running: 0, succeeded: 1, failed: 0, cancelled: 0 }
 })
+
+/** A job of a kind this client does not know, as a newer Engine gives it, with fields of its own kind. */
+const survey = { kind: "survey", id: "survey", status: "running", found: 12, rules: { depth: 2 } }
+
+/** A part of the pages of a job of a kind this client does not know, with fields of its own kind. */
+const surveyPart = {
+  kind: "survey",
+  found: 4,
+  pages: [{ url: "https://example.com/", status: "running", depth: 2 }]
+}
 
 /** An error's body, of the wire type `type`. */
 const error = (type: string, details?: Record<string, unknown>) => ({
@@ -185,12 +197,38 @@ const answers: Readonly<Record<string, Answer>> = {
     }
   },
   "GET /v1/jobs/paused": { status: 200, body: { data: batch("paused"), meta: { requestId: "r1" } } },
+  "GET /v1/jobs/survey": { status: 200, body: { data: survey, meta: { requestId: "r1" } } },
+  // A part of its pages, with a field of its own beside them, and a page with one of its own.
+  "GET /v1/jobs/survey/pages": { status: 200, body: { data: surveyPart, meta: { requestId: "r1" } } },
+  // A job of a kind this client does not know: its events, of kinds it does not know but for the end every kind but a
+  // Batch gives, and then the stream's end.
+  "GET /v1/jobs/survey/events": {
+    events: [
+      { data: { type: "pagesFound", sequence: 1, found: 4 } },
+      { data: { type: "jobEnded", kind: "survey", sequence: 2, status: "completed" } }
+    ]
+  },
+  // The same, cut before the end.
+  "GET /v1/jobs/survey-cut/events": { events: [{ data: { type: "pagesFound", sequence: 1, found: 4 } }] },
+  "DELETE /v1/jobs/survey": {
+    status: 200,
+    body: { data: { ...survey, status: "cancelled" }, meta: { requestId: "r1" } }
+  },
+  // A Batch, a kind this client knows, without the counts every Batch has: malformed, not a kind it does not know.
+  "GET /v1/jobs/countless": {
+    status: 200,
+    body: { data: { kind: "batch", id: "countless", status: "running" }, meta: { requestId: "r1" } }
+  },
   // A Batch's pages in two parts, the second after the first's cursor, with a page of a status this client does not
   // know beside one that has not ended.
   "GET /v1/jobs/paused/pages": {
     status: 200,
     body: {
-      data: { pages: [page({ status: "queued" }), page({ status: "failed", ...error("quota_exceeded") })], next: "c2" },
+      data: {
+        kind: "batch",
+        pages: [page({ status: "queued" }), page({ status: "failed", ...error("quota_exceeded") })],
+        next: "c2"
+      },
       meta: { requestId: "r1" }
     }
   },
@@ -199,7 +237,10 @@ const answers: Readonly<Record<string, Answer>> = {
   "GET /v1/jobs/malformed/pages": {
     status: 200,
     body: {
-      data: { pages: [page({ status: "failed", ...error("navigation_failed"), meta: failureMeta("future_mode") })] },
+      data: {
+        kind: "batch",
+        pages: [page({ status: "failed", ...error("navigation_failed"), meta: failureMeta("future_mode") })]
+      },
       meta: { requestId: "r1" }
     }
   },
@@ -207,20 +248,26 @@ const answers: Readonly<Record<string, Answer>> = {
   // opaque text, handed back as it came.
   "GET /v1/jobs/opaque/pages": {
     status: 200,
-    body: { data: { pages: [page({ status: "queued" })], next: opaqueCursor }, meta: { requestId: "r1" } }
+    body: {
+      data: { kind: "batch", pages: [page({ status: "queued" })], next: opaqueCursor },
+      meta: { requestId: "r1" }
+    }
   },
   [`GET /v1/jobs/opaque/pages?cursor=${encodeURIComponent(opaqueCursor)}`]: {
     status: 200,
-    body: { data: { pages: [page({ status: "cancelled" })] }, meta: { requestId: "r1" } }
+    body: { data: { kind: "batch", pages: [page({ status: "cancelled" })] }, meta: { requestId: "r1" } }
   },
   // A part whose cursor to the next holds half of a character, which no URL can carry.
   "GET /v1/jobs/surrogate/pages": {
     status: 200,
-    body: { data: { pages: [page({ status: "queued" })], next: "c\uD800" }, meta: { requestId: "r1" } }
+    body: { data: { kind: "batch", pages: [page({ status: "queued" })], next: "c\uD800" }, meta: { requestId: "r1" } }
   },
   "GET /v1/jobs/paused/pages?cursor=c2": {
     status: 200,
-    body: { data: { pages: [page({ status: "skipped", reason: "duplicate" })] }, meta: { requestId: "r1" } }
+    body: {
+      data: { kind: "batch", pages: [page({ status: "skipped", reason: "duplicate" })] },
+      meta: { requestId: "r1" }
+    }
   },
   "GET /v1/jobs/paused/events": {
     events: [
@@ -458,8 +505,10 @@ describe("A client of a newer Engine", () => {
       assert.deepStrictEqual(promisedPages.data.pages[0], page({ status: "skipped", reason: "duplicate" }))
 
       const paused = yield* client.batch.get("paused")
+      assert(isBatch(paused.data))
       assert.strictEqual(paused.data.status, "paused")
       const promisedPaused = yield* Effect.promise(() => promised.batch.get("paused"))
+      assert(isBatchResult(promisedPaused.data))
       assert.strictEqual(promisedPaused.data.status, "paused")
 
       // A Mode the Engine's settings pin a Site to.
@@ -467,6 +516,61 @@ describe("A client of a newer Engine", () => {
       assert.strictEqual(pinned.data.pinnedMode, "remote")
       const promisedPinned = yield* Effect.promise(() => promised.playbooks.show("example.org"))
       assert.strictEqual(promisedPinned.data.pinnedMode, "remote")
+    }).pipe(Effect.scoped))
+
+  it.effect("hands on a job of a kind it does not know, read or cancelled, with all it carried, through both clients", () =>
+    Effect.gen(function*() {
+      const [client, promised] = yield* clients(yield* newerEngine)
+      const read = yield* client.batch.get("survey")
+      /** A job as the Effect client hands it on: its kind, its id, and all it carried, or nothing for a Batch. */
+      const handedOn = (job: typeof read.data): Array<unknown> => isBatch(job) ? [] : [job.kind, job.id, job.payload]
+      assert.deepStrictEqual(handedOn(read.data), ["survey", "survey", survey])
+      const cancelled = yield* client.batch.cancel("survey")
+      assert.deepStrictEqual(handedOn(cancelled.data), ["survey", "survey", { ...survey, status: "cancelled" }])
+      // The Promise client hands it on as the REST API carried it.
+      const promisedRead = yield* Effect.promise(() => promised.batch.get("survey"))
+      assert.isFalse(isBatchResult(promisedRead.data))
+      assert.deepStrictEqual(promisedRead.data, survey)
+      const promisedCancelled = yield* Effect.promise(() => promised.batch.cancel("survey"))
+      assert.deepStrictEqual(promisedCancelled.data, { ...survey, status: "cancelled" })
+      // Its events, followed to the end every kind but a Batch gives, which ends the follow as a Batch's end does.
+      const events = yield* Stream.runCollect(client.batch.events("survey"))
+      assert.deepStrictEqual(events.map((event) => [event.data.type, event.data.sequence]), [
+        ["pagesFound", 1],
+        ["jobEnded", 2]
+      ])
+      const promisedEvents = yield* Effect.promise(async () => {
+        const each: Array<unknown> = []
+        for await (const event of promised.batch.events("survey")) each.push(event.data)
+        return each
+      })
+      assert.deepStrictEqual(promisedEvents, [
+        { type: "pagesFound", sequence: 1, found: 4 },
+        { type: "jobEnded", kind: "survey", sequence: 2, status: "completed" }
+      ])
+      // A stream cut before that end is still told from it.
+      const cut = yield* Effect.flip(Stream.runCollect(client.batch.events("survey-cut")))
+      assert.instanceOf(cut, EngineUnreachable)
+      assert.include(cut.message, "after the event numbered 1")
+      const promisedCut = yield* rejection(async () => {
+        for await (const event of promised.batch.events("survey-cut")) void event
+      })
+      assert.instanceOf(promisedCut, EngineUnreachable)
+      // A part of its pages: its pages read as a Batch's are, so that a read goes on through its parts, and the whole
+      // of it handed on, its own fields and its pages' among it.
+      const part = yield* client.batch.pages("survey")
+      assert.deepStrictEqual(part.data.pages.map((each) => [each.url, each.status]), [[
+        "https://example.com/",
+        "running"
+      ]])
+      assert.deepStrictEqual("payload" in part.data ? part.data.payload : {}, surveyPart)
+      const every = yield* Stream.runCollect(client.batch.everyPage("survey"))
+      assert.deepStrictEqual(every.map((each) => each.status), ["running"])
+      const promisedPart = yield* Effect.promise(() => promised.batch.pages("survey"))
+      assert.deepStrictEqual<unknown>(promisedPart.data, surveyPart)
+      // A Batch that is malformed is not taken for a job of a kind this client does not know.
+      assert.instanceOf(yield* Effect.flip(client.batch.get("countless")), UnexpectedResponse)
+      assert.instanceOf(yield* rejection(() => promised.batch.get("countless")), UnexpectedResponse)
     }).pipe(Effect.scoped))
 
   it.effect("reads a Batch's pages through every part, a page of a status it does not know among them", () =>

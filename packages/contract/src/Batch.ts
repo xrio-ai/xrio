@@ -6,7 +6,7 @@ import { requestDecoder } from "./Decoding.ts"
 import { InvalidRequest } from "./Errors.ts"
 import { EndedPage, fetchOptionFields, maxFetchUrls, maxFormatsLength, maxScriptBytes, SucceededPage } from "./Fetch.ts"
 import { described } from "./Field.ts"
-import { JobId, JobStatus } from "./Job.ts"
+import { JobId, JobKind, JobStatus } from "./Job.ts"
 
 /** The most URLs one Batch takes. */
 export const maxBatchUrls = 10_000
@@ -120,6 +120,7 @@ const sequence = described(Count, "The event's place among the Batch's events, f
 
 /** A Batch, and how many of its pages are where. */
 export const Batch = Schema.Struct({
+  kind: described(JobKind.pick(["batch"]), "The job's kind: a Batch"),
   id: described(JobId, "The Batch's id"),
   status: described(JobStatus, "Where the Batch is"),
   submittedAt: described(Schema.DateTimeUtcFromString, "When the Batch was submitted"),
@@ -289,7 +290,8 @@ export const decodeBatchPartRequest = Effect.fn("BatchPartRequest.decode")(reque
 export const maxBatchPartBytes = 128 * 2 ** 20
 
 /**
- * A part of a Batch's pages, in the order of its URLs, as they stood when
+ * A part of a Batch's pages, its job's kind named, as every answer about a
+ * job names it, in the order of its URLs, as they stood when
  * it was read: each `queued`, `running` or `cancelled`, with its URL alone,
  * or ended, with its result and its `meta`, or with its error and, when it
  * has one, its `meta` (`FailedPage`). Up to `maxFetchUrls` of them, and
@@ -300,6 +302,7 @@ export const maxBatchPartBytes = 128 * 2 ** 20
  * again once the Batch has ended, or follows its events.
  */
 export const BatchPart = Schema.Struct({
+  kind: Batch.fields.kind,
   pages: described(
     Schema.NonEmptyArray(BatchPage).check(Schema.isMaxLength(maxFetchUrls)),
     "The part's pages, in the order of the Batch's URLs, each where it is, an ended one with its result or its error"

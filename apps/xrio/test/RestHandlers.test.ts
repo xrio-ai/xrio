@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
-import { type BatchEvent, BatchServerEvent, NotFound } from "@xrio/contract"
+import { type BatchEvent, JobServerEvent, NotFound } from "@xrio/contract"
 import { Effect, Result, Schema, Stream } from "effect"
 import { Sse } from "effect/encoding"
 import { withRequestId } from "../src/RequestIds.ts"
@@ -52,7 +52,7 @@ describe("withRequestId", () => {
 const followed = (events: Stream.Stream<BatchEvent, NotFound>) =>
   logged(
     Stream.runCollect(
-      serverEventsOf(events, "r1").pipe(Stream.map((encoded) => Schema.decodeSync(BatchServerEvent)(encoded)))
+      serverEventsOf(events, "r1").pipe(Stream.map((encoded) => Schema.decodeSync(JobServerEvent)(encoded)))
     )
   )
 
@@ -102,19 +102,19 @@ describe("serverEventsOf", () => {
       ])
       assert.deepStrictEqual(lines.map(({ requestId }) => requestId), ["r1"])
       // Each event it gives is one the stream's encoder writes.
-      for (const event of events) Schema.encodeSync(BatchServerEvent)(event)
+      for (const event of events) Schema.encodeSync(JobServerEvent)(event)
     }))
 })
 
 describe("serverEventBytes", () => {
   it("writes an encoded event as Effect's own stream of server-sent events does, in one buffer of its size", () => {
-    const written = Schema.encodeSync(BatchServerEvent)({
+    const written = Schema.encodeSync(JobServerEvent)({
       id: "2",
       event: "batchEnded",
       data: { data: ended, meta: { requestId: "r1" } }
     })
     // A message of characters beyond ASCII, so that the buffer is sized by its bytes, not its characters.
-    const failed = Schema.encodeSync(BatchServerEvent)({
+    const failed = Schema.encodeSync(JobServerEvent)({
       event: "failed",
       data: { error: { type: "not_found", message: "No Batch has the id é€😀", retryable: false, requestId: "r1" } }
     })

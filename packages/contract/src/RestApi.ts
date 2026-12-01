@@ -2,16 +2,17 @@
 import { Record, Schema, SchemaTransformation } from "effect"
 import { HttpApi, HttpApiEndpoint, HttpApiGroup, HttpApiSchema, OpenApi } from "effect/http-api"
 import {
+  Batch,
   BatchEvent,
+  BatchPart,
   BatchPartRequest,
-  BatchPartResponse,
   BatchRequest,
   BatchResponse,
   maxBatchPageRequestBytes,
   maxBatchPartBytes,
   maxBatchUrls
 } from "./Batch.ts"
-import { RequestMeta } from "./Common.ts"
+import { RequestMeta, requestMetaAlone } from "./Common.ts"
 import { EngineDescriptionResponse } from "./Engine.ts"
 import { engineKeyForm } from "./EngineKey.ts"
 import {
@@ -27,6 +28,7 @@ import { carriesMeta, ErrorBody, errorInfo, ErrorReport, errorTypeDescription, t
 import { FetchRequest, FetchResponse, FetchUrlsRequest, FetchUrlsResponse, maxFetchUrls } from "./Fetch.ts"
 import { described } from "./Field.ts"
 import { HealthResponse } from "./Health.ts"
+import { JobEnded, JobId } from "./Job.ts"
 import { type Resolve, withoutUndefined, withoutUndefinedWithin } from "./JsonSchemas.ts"
 import { PlaybookResetResponse, PlaybookResponse, SiteName } from "./Playbook.ts"
 
@@ -86,7 +88,7 @@ const naturalUpToPattern = (bound: string) => {
 
 /**
  * The id of the last event a follower saw, as `Last-Event-ID` gives it: an
- * event's sequence, as `BatchServerEvent` writes it, a natural number of at
+ * event's sequence, as `JobServerEvent` writes it, a natural number of at
  * most `Number.MAX_SAFE_INTEGER` in decimal digits, decoded to that number.
  * The digits' pattern holds the bound, and is the document's too, so that a
  * client reads there exactly what the Engine takes: Effect writes a pattern
@@ -99,72 +101,118 @@ export const LastEventId = Schema.String.check(
 ).pipe(Schema.decodeTo(Schema.Natural, SchemaTransformation.numberFromString))
 
 /** A job's id, as the path names it. */
-const jobParams = { id: BatchPartRequest.fields.id }
+const jobParams = { id: described(JobId, "The job's id, as its submission gave it") }
 
 /**
- * One step of a Batch's progress as its stream of events carries it, a
- * result as every other: the `BatchEvent` in `data`, and in `meta` the id of
- * the request that follows the Batch.
+ * A job as the job routes answer about it, of any kind, its `kind` telling
+ * which: today a Batch. A kind added later joins this union, and its routes
+ * stay these.
  */
-export const BatchEventResponse = Schema.Struct({
-  data: described(BatchEvent, "The event"),
-  meta: described(RequestMeta, "The id of the request that follows the Batch")
+export const Job = Schema.Union([Batch])
+export type Job = typeof Job.Type
+
+/**
+ * The answer to a read of a job, or to its cancel: the job, of its kind, as
+ * it then stands in `data`, and in `meta` the request's id alone. A Batch's
+ * is a `BatchResponse`.
+ */
+export const JobResponse = Schema.Struct({
+  data: described(Job, "The job, of its kind, as it then stands"),
+  meta: requestMetaAlone
 })
-export type BatchEventResponse = typeof BatchEventResponse.Type
+export type JobResponse = typeof JobResponse.Type
 
 /**
- * A Batch's progress as server-sent events: each `BatchEvent` as an event
- * named by its `type`, its `sequence` as the event's id, and its
- * `BatchEventResponse`, as JSON, as its data. A follower that sends its last
- * event's id back in `Last-Event-ID`, as a browser's `EventSource` does when
- * it reconnects, gets the events after it. The stream of a Batch that has
- * ended ends with its `batchEnded`, sent again under its own id to a
- * follower whose `Last-Event-ID` is at it or past it, unless it fails, so
- * that a stream that closes with neither `batchEnded` nor `failed` was cut,
- * and is followed again. A follower stops on either, as an `EventSource`
- * page does by calling `close()`, which would otherwise reconnect and get
- * the end again; and it takes `batchEnded` as the end before it drops an
- * event whose id it has seen. A stream that fails once it has begun, as
- * when the Batch cannot be read, ends with one event named `failed`, whose
- * data is the error's `ErrorBody`, and no id: a name apart from the `error`
- * a browser's `EventSource` gives its own connection's failures.
+ * A part of a job's pages, of any kind, its `kind` telling which: today a
+ * Batch's. A kind added later joins this union.
  */
-export const BatchServerEvent = Schema.Union([
+export const JobPart = Schema.Union([BatchPart])
+export type JobPart = typeof JobPart.Type
+
+/** The answer to a read of a part of a job's pages: the part in `data`, and in `meta` the request's id alone. */
+export const JobPartResponse = Schema.Struct({
+  data: described(JobPart, "A part of the job's pages, its kind named"),
+  meta: requestMetaAlone
+})
+export type JobPartResponse = typeof JobPartResponse.Type
+
+/**
+ * A step of a job's progress, of any kind, each told by its `type`: a
+ * Batch's events, and the end of a job of any other kind, `jobEnded`, which
+ * the job routes' stream gives for a kind a follower may not know.
+ */
+export const JobEvent = Schema.Union([...BatchEvent.members, JobEnded])
+export type JobEvent = typeof JobEvent.Type
+
+/**
+ * One step of a job's progress as its stream of events carries it, a result
+ * as every other: the `JobEvent` in `data`, and in `meta` the id of the
+ * request that follows the job.
+ */
+export const JobEventResponse = Schema.Struct({
+  data: described(JobEvent, "The event"),
+  meta: described(RequestMeta, "The id of the request that follows the job")
+})
+export type JobEventResponse = typeof JobEventResponse.Type
+
+/** Whether `event` is its job's end, the last event a follow of it gives: a Batch's `batchEnded`, or `jobEnded`. */
+export const isJobEnd = (event: { readonly type: string }): boolean =>
+  event.type === "batchEnded" || event.type === JobEnded.fields.type.literal
+
+/**
+ * A job's progress as server-sent events: each `JobEvent` as an event named
+ * by its `type`, its `sequence` as the event's id, and its
+ * `JobEventResponse`, as JSON, as its data. A follower that sends its last
+ * event's id back in `Last-Event-ID`, as a browser's `EventSource` does when
+ * it reconnects, gets the events after it. The stream of a job that has
+ * ended ends with its end, a Batch's `batchEnded` or any other kind's
+ * `jobEnded` (`isJobEnd`), sent again under its own id to a follower whose
+ * `Last-Event-ID` is at it or past it, unless it fails, so that a stream
+ * that closes with neither its end nor `failed` was cut, and is followed
+ * again. A follower stops on either, as an `EventSource` page does by
+ * calling `close()`, which would otherwise reconnect and get the end again;
+ * and it takes the end as the end before it drops an event whose id it has
+ * seen. A stream that fails once it has begun, as when the job cannot be
+ * read, ends with one event named `failed`, whose data is the error's
+ * `ErrorBody`, and no id: a name apart from the `error` a browser's
+ * `EventSource` gives its own connection's failures.
+ */
+export const JobServerEvent = Schema.Union([
   Schema.Struct({
     id: described(Schema.String, "The event's sequence, which Last-Event-ID takes back to follow on after it"),
     event: described(
-      Schema.Literals(BatchEvent.members.map((member) => member.fields.type.literal)),
+      Schema.Literals(JobEvent.members.map((member) => member.fields.type.literal)),
       "The event's type"
     ),
-    data: described(Schema.fromJsonString(Schema.toCodecJson(BatchEventResponse)), "The event, as JSON")
+    data: described(Schema.fromJsonString(Schema.toCodecJson(JobEventResponse)), "The event, as JSON")
   }),
   Schema.Struct({
     event: described(Schema.Literal("failed"), "The stream failed once it had begun, and ends"),
     data: described(Schema.fromJsonString(Schema.toCodecJson(ErrorBody)), "The error, as JSON")
   })
 ])
-export type BatchServerEvent = typeof BatchServerEvent.Type
+export type JobServerEvent = typeof JobServerEvent.Type
 
-/** A Batch's progress event, followed under `meta`, as a server-sent event (`BatchServerEvent`). */
-export const toServerEvent = (event: BatchEvent, meta: RequestMeta): BatchServerEvent => ({
+/** A job's progress event, followed under `meta`, as a server-sent event (`JobServerEvent`). */
+export const toServerEvent = (event: JobEvent, meta: RequestMeta): JobServerEvent => ({
   id: String(event.sequence),
   event: event.type,
   data: { data: event, meta }
 })
 
-/** The error that ends a stream of a Batch's events as a server-sent event (`BatchServerEvent`). */
-export const toServerErrorEvent = (error: ErrorBody): BatchServerEvent => ({ event: "failed", data: error })
+/** The error that ends a stream of a job's events as a server-sent event (`JobServerEvent`). */
+export const toServerErrorEvent = (error: ErrorBody): JobServerEvent => ({ event: "failed", data: error })
 
 /**
  * How often a stream of server-sent events writes a comment, events or not,
  * which a client ignores, so that a proxy or a client that closes a quiet
- * connection keeps it while a Batch is quiet.
+ * connection keeps it while a job is quiet.
  */
 export const serverEventsKeepAliveMs = 15_000
 
-/** How a stream of a Batch's events ends, as the document says it. */
+/** How a stream of a job's events ends, as the document says it. */
 const eventsEnd =
-  "A stream of a Batch that has ended ends with its batchEnded, sent again under its own id to a follower whose Last-Event-ID is at it or past it, or with failed when the Batch cannot be read. A stream that closes with neither was cut, and is followed again with Last-Event-ID. A follower stops on batchEnded or failed, as a browser's EventSource page does by calling close(), and takes batchEnded as the end before it drops an event whose id it has seen."
+  "A stream of a job that has ended ends with its end: a Batch's batchEnded, and jobEnded for a job of any other kind, of today or added later. The end is sent again under its own id to a follower whose Last-Event-ID is at it or past it. A stream that fails once begun, as when the job cannot be read, ends with failed instead. A stream that closes with neither its end nor failed was cut, and is followed again with Last-Event-ID. A follower stops on batchEnded, jobEnded or failed, as a browser's EventSource page does by calling close(), and takes the end as the end before it drops an event whose id it has seen."
 
 /**
  * The most bytes the body of one request to the REST API takes: 64 MiB, four
@@ -329,7 +377,7 @@ const partReadDescription =
   "its next, sent back unchanged; one not in the form the Engine writes, one of another Batch, one that names the " +
   "Batch's last page or a later one, and a query parameter other than cursor, are refused with invalid_request."
 
-/** Batch, a job: submitted, then followed, read, its pages read a part at a time, and cancelled, by its id. */
+/** Batch, a job: submitted here, then read, followed and cancelled through the job routes (`JobGroup`). */
 export class BatchGroup extends HttpApiGroup.make("batch").add(
   HttpApiEndpoint.post("submit", "/v1/batch", {
     payload: BatchRequest,
@@ -338,18 +386,26 @@ export class BatchGroup extends HttpApiGroup.make("batch").add(
   }).annotate(
     OpenApi.Summary,
     `Submit a Batch of up to ${maxBatchUrls.toLocaleString("en-US")} URLs as a job, and answer with it at once`
-  ).annotate(OpenApi.Description, bodyBound),
+  ).annotate(OpenApi.Description, bodyBound)
+) {}
+
+/**
+ * The job routes, for a job of any kind: each read, followed, its pages read
+ * a part at a time, and cancelled, by its id, whatever submitted it. Each
+ * answer about a job names its kind (`Job`).
+ */
+export class JobGroup extends HttpApiGroup.make("job").add(
   HttpApiEndpoint.get("get", "/v1/jobs/:id", {
     params: jobParams,
-    success: BatchResponse,
+    success: JobResponse,
     error: aboutAJob
-  }).annotate(OpenApi.Summary, "A Batch, and how many of its pages are where"),
+  }).annotate(OpenApi.Summary, "A job, of any kind, and how many of its pages are where"),
   HttpApiEndpoint.get("pages", "/v1/jobs/:id/pages", {
     params: jobParams,
     query: { cursor: BatchPartRequest.fields.cursor },
-    success: BatchPartResponse,
+    success: JobPartResponse,
     error: aboutAJob
-  }).annotate(OpenApi.Summary, "A part of a Batch's pages, and the cursor to the part after it")
+  }).annotate(OpenApi.Summary, "A part of a job's pages, and the cursor to the part after it")
     .annotate(OpenApi.Description, partReadDescription)
     // The route's form of what `decodeBatchPartRequest` does for an interface that decodes a request whole: a
     // misspelled cursor would otherwise read the first part again and again.
@@ -360,21 +416,21 @@ export class BatchGroup extends HttpApiGroup.make("batch").add(
       "last-event-id": Schema.optionalKey(
         described(
           LastEventId,
-          "The id of the last event the follower saw: the stream gives the events after it, or, for a Batch that has ended, its batchEnded again under its own id when this is at it or past it"
+          "The id of the last event the follower saw: the stream gives the events after it, or, for a job that has ended, its end again under its own id when this is at it or past it"
         )
       )
     },
-    success: HttpApiSchema.StreamSse({ events: BatchServerEvent, keepAlive: serverEventsKeepAliveMs }),
+    success: HttpApiSchema.StreamSse({ events: JobServerEvent, keepAlive: serverEventsKeepAliveMs }),
     error: aboutAJob
   }).annotate(
     OpenApi.Summary,
-    "A Batch's progress as server-sent events, those recorded first and then each as it happens, until it ends"
+    "A job's progress as server-sent events, those recorded first and then each as it happens, until it ends"
   ).annotate(OpenApi.Description, eventsEnd),
   HttpApiEndpoint.delete("cancel", "/v1/jobs/:id", {
     params: jobParams,
-    success: BatchResponse,
+    success: JobResponse,
     error: aboutAJob
-  }).annotate(OpenApi.Summary, "Cancel a Batch, and answer with it as it then stands")
+  }).annotate(OpenApi.Summary, "Cancel a job, of any kind, and answer with it as it then stands")
 ) {}
 
 /** What the document says of the Site a route about a Playbook names. */
@@ -489,6 +545,7 @@ export class RestApi extends HttpApi.make("xrio")
   .add(EngineGroup)
   .add(FetchGroup)
   .add(BatchGroup)
+  .add(JobGroup)
   .add(PlaybookGroup)
   .annotate(OpenApi.Title, "Xrio Engine")
   .annotate(OpenApi.Version, "1")

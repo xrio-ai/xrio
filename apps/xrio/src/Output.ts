@@ -433,34 +433,49 @@ export const writeFetched = Effect.fn("Output.writeFetched")(
   }
 )
 
-/** Where the pages go in the JSON of a Fetch of several URLs, written with none. */
-const noPages = `"pages":[]`
+/**
+ * The members of an object after one already written, as JSON, each led by
+ * its comma: each name and each value written whole by `JSON.stringify` and
+ * escaped as `jsonText` escapes it, a value it leaves out, as `undefined`,
+ * left out as it leaves one out of an object.
+ */
+const laterMembersJson = (members: Readonly<Record<string, unknown>>) =>
+  Object.entries(members).flatMap(([name, value]) => {
+    const json = JSON.stringify(value)
+    return json === undefined ? [] : [`,${jsonText(JSON.stringify(name))}:${jsonText(json)}`]
+  }).join("")
 
 /**
  * The JSON of an answer that holds pages, `encoded`, a Fetch of several
- * URLs' or a part of a Batch's pages, as `jsonText` writes it,
- * in parts, each made only as it is taken: the envelope up to its pages,
- * each page, the rest of the envelope, and a line break. Joined, they are
- * the text `jsonText` gives of the whole. The envelope is written with no
- * pages and cut where they go, so that every field the contract gives it is
- * written as the encoder writes it. The first `"pages":[]` in it is
- * `data`'s, since `data` is the envelope's first field and `pages` its first.
+ * URLs' or a part of a job's pages, as `jsonText` writes it, its pages first
+ * in its `data` and `data` first in it, in parts, each made only as it is
+ * taken: the envelope up to its pages, each page, the rest of the envelope,
+ * and a line break. Every page, and every other member's name and value, is
+ * written whole by `JSON.stringify`; only the braces, the brackets, the
+ * commas and the colons between them are written here, so that no field's
+ * name or value can move the place where another goes. A part of a job of a
+ * kind this `xrio` does not know keeps its own fields, which may be named by
+ * a number, as `"0"`, a name `JSON.stringify` writes before every other.
  *
- * No part is longer than one page's JSON. A page's Formats are held to
+ * Each page is a part of its own. A page's Formats are held to
  * `maxFormatsLength`, its Screenshot to `maxScreenshotLength` and its
  * scripts' values to `maxScriptBytes`, so one page fits in a string even
- * with every character escaped; ten pages together may not.
+ * with every character escaped; ten pages together may not. The last part
+ * holds the answer's other members: for a Fetch of several URLs, the
+ * request's id; for a part of a Batch's pages, its kind, its cursor and the
+ * request's id; for a part of a job of a kind this `xrio` does not know,
+ * that kind's own fields too, each as long as the Engine sent it, in an
+ * answer this `xrio` has already read whole.
  */
 function* pagesJsonParts(
   encoded: { readonly data: { readonly pages: ReadonlyArray<unknown> } }
 ): Iterable<string> {
-  const envelope = jsonText(JSON.stringify({ ...encoded, data: { ...encoded.data, pages: [] } }))
-  const cut = envelope.indexOf(noPages) + noPages.length - 1
-  yield envelope.slice(0, cut)
-  for (const [index, page] of encoded.data.pages.entries()) {
+  const { data: { pages, ...fields }, ...rest } = encoded
+  yield `{"data":{"pages":[`
+  for (const [index, page] of pages.entries()) {
     yield `${index === 0 ? "" : ","}${jsonText(JSON.stringify(page))}`
   }
-  yield envelope.slice(cut)
+  yield `]${laterMembersJson(fields)}}${laterMembersJson(rest)}}`
   yield "\n"
 }
 
@@ -484,10 +499,12 @@ export const writePages = Effect.fn("Output.writePages")(function*(response: Rea
 })
 
 /**
- * Writes a part of a Batch's pages to standard output as JSON, as the REST
- * API gives it, `{ "data": { "pages": [...], "next": ... }, "meta": {
- * "requestId": ... } }`, each page as the Engine gave it, its content or its
- * error among it, a page at a time (`pagesJsonParts`).
+ * Writes a part of a job's pages to standard output as JSON, as the REST
+ * API gives it but for the order of its fields, its pages first:
+ * `{ "data": { "pages": [...], "kind": ..., "next": ... }, "meta": { "requestId": ... } }`.
+ * Each page is written as the Engine gave it, its content or its error
+ * among it, a page at a time (`pagesJsonParts`). A part of a job of a kind
+ * this `xrio` does not know is written whole, its own fields among it.
  */
 export const writeBatchPart = Effect.fn("Output.writeBatchPart")(function*(response: ReadBatchPartResponse) {
   const encoded = yield* Schema.encodeEffect(ReadBatchPartResponse)(response).pipe(Effect.orDie)

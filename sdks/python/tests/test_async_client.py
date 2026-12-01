@@ -6,7 +6,7 @@ from contextlib import aclosing
 
 import httpx
 import pytest
-from conftest import PINNED_SITE, Engine, Site
+from conftest import PINNED_SITE, Engine, Site, batch_of
 
 from xrio import (
     AsyncXrio,
@@ -59,10 +59,10 @@ async def test_follows_a_batch_from_its_submission_to_its_end(engine: Engine, si
     async with AsyncXrio(engine.url, state_directory=engine.state_directory) as client:
         submitted = await client.submit_batch([site.url("/article/rain"), site.url("/article/snow")], mode="http")
         events = [event.data async for event in client.batch_events(submitted.data.id)]
-        batch = await client.get_batch(submitted.data.id)
+        batch = batch_of(await client.get_batch(submitted.data.id))
     assert sorted(event.position for event in events if isinstance(event, PageEndedEvent)) == [0, 1]
     assert isinstance(events[-1], BatchEndedEvent)
-    assert batch.data.status == "completed"
+    assert batch.status == "completed"
 
 
 async def test_reads_a_batchs_pages_a_part_at_a_time(engine: Engine, site: Site) -> None:
@@ -124,7 +124,7 @@ async def test_a_batchs_events_close_their_connection_before_they_give_its_end(e
         while not isinstance((await anext(events)).data, BatchEndedEvent):
             pass
         # The generator has not been asked past its end, yet its connection is free.
-        assert (await client.get_batch(submitted.data.id)).data.status == "completed"
+        assert batch_of(await client.get_batch(submitted.data.id)).status == "completed"
         await events.aclose()
 
         # Closed before its end, after the quick page's event and with the slow page still to come.
@@ -133,7 +133,7 @@ async def test_a_batchs_events_close_their_connection_before_they_give_its_end(e
         async with aclosing(early):
             async for _ in early:
                 break
-        assert (await client.cancel_batch(slow.data.id)).data.status == "cancelled"
+        assert batch_of(await client.cancel_batch(slow.data.id)).status == "cancelled"
 
 
 async def test_reads_and_resets_a_sites_playbook(engine: Engine) -> None:

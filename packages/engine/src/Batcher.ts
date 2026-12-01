@@ -326,6 +326,7 @@ const asContractError = (error: JobQueue.JobNotFound | JobQueue.JobQueueFailed) 
 const batchFrom = (summary: JobQueue.JobSummary): Batch => {
   const { total, queued, running, succeeded, failed, abandoned, cancelled } = summary.items
   return {
+    kind: "batch",
     id: summary.id,
     status: summary.status,
     submittedAt: summary.submittedAt,
@@ -428,7 +429,10 @@ export const make = Effect.fn("Batcher.make")(function*() {
         message: "The cursor names this Batch's last page or a later one, after which no part follows"
       })
     }
-    return next === undefined ? { pages: part } : { pages: part, next: batchCursor(batch, next) }
+    const kindNamed = { kind: "batch" } as const
+    return next === undefined
+      ? { ...kindNamed, pages: part }
+      : { ...kindNamed, pages: part, next: batchCursor(batch, next) }
   })
 
   const events = (

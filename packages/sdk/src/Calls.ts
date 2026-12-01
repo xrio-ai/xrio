@@ -20,6 +20,7 @@ import {
   fromErrorBody,
   type Internal,
   InvalidRequest,
+  isJobEnd,
   JobId,
   LastEventId,
   type NavigationFailed,
@@ -63,6 +64,7 @@ import {
   ReadFetchResponse,
   ReadFetchUrlsResponse,
   ReadHealthResponse,
+  ReadJobResponse,
   ReadPlaybookResetResponse,
   ReadPlaybookResponse
 } from "./Reading.ts"
@@ -137,12 +139,12 @@ interface Calls {
   readonly submitBatch: (
     request: BatchRequest
   ) => Effect.Effect<typeof ReadBatchResponse.Type, CallFailure<EveryRequestError>>
-  readonly getBatch: (id: string) => Effect.Effect<typeof ReadBatchResponse.Type, CallFailure<BatchError>>
+  readonly getBatch: (id: string) => Effect.Effect<ReadJobResponse, CallFailure<BatchError>>
   readonly batchEvents: (
     id: string,
     options?: { readonly after?: number }
   ) => Stream.Stream<ReadBatchEventResponse, CallFailure<BatchError>>
-  readonly cancelBatch: (id: string) => Effect.Effect<typeof ReadBatchResponse.Type, CallFailure<BatchError>>
+  readonly cancelBatch: (id: string) => Effect.Effect<ReadJobResponse, CallFailure<BatchError>>
   readonly showPlaybook: (
     site: string
   ) => Effect.Effect<typeof ReadPlaybookResponse.Type, CallFailure<EveryRequestError>>
@@ -171,8 +173,8 @@ const fetchErrors = [
   "ActionFailed"
 ] as const satisfies ReadonlyArray<FetchError["_tag"]>
 
-/** The errors of a request about a Batch, by tag. */
-const batchErrors = [...everyRequest, "NotFound"] as const satisfies ReadonlyArray<BatchError["_tag"]>
+/** The errors of a request about a job, by tag. */
+const jobErrors = [...everyRequest, "NotFound"] as const satisfies ReadonlyArray<BatchError["_tag"]>
 
 /**
  * The errors each operation ends with, by its group and endpoint in
@@ -185,10 +187,10 @@ export const declaredErrors = {
   "engine.health": everyRequest,
   "fetch.fetch": fetchErrors,
   "batch.submit": everyRequest,
-  "batch.get": batchErrors,
-  "batch.events": batchErrors,
-  "batch.pages": batchErrors,
-  "batch.cancel": batchErrors,
+  "job.get": jobErrors,
+  "job.events": jobErrors,
+  "job.pages": jobErrors,
+  "job.cancel": jobErrors,
   "playbook.show": everyRequest,
   "playbook.reset": everyRequest
 } as const satisfies { readonly [Operation: string]: ReadonlyArray<XrioError["_tag"]> }
@@ -2022,8 +2024,12 @@ const toldOnFailure = <A, E extends CallFailure<XrioError>, R>(
 ): Stream.Stream<A, E, R> =>
   stream.pipe(Stream.tapError((failure) => Effect.map(OnReadFailure, (told) => told(failure))))
 
-/** Whether `event` is its Batch's end, the last event a follow of it gives. */
-export const isBatchEnd = (event: ReadBatchEventResponse): boolean => event.data.type === "batchEnded"
+/**
+ * Whether `event` is its job's end, the last event a follow of it gives: a
+ * Batch's `batchEnded`, or the `jobEnded` of a job of any other kind, one
+ * this client does not know among them (`isJobEnd`).
+ */
+export const isBatchEnd = (event: ReadBatchEventResponse): boolean => isJobEnd(event.data)
 
 /** The options of a read of a part of a Batch's pages, its own, beside any its caller's client takes. */
 export const batchPartOptions = ["cursor"] as const
@@ -2184,10 +2190,10 @@ export const make = Effect.fn("Calls.make")(function*(httpClient: HttpClient.Htt
     // to judge, its `invalid_request` passing through, and so written into the query here, not by the contract's
     // schema of today's form of one.
     const query = cursor === undefined ? "" : `?cursor=${encodeURIComponent(cursor)}`
-    const asked = HttpClientRequest.get(`${urls.batch.pages({ params, query: {} })}${query}`)
+    const asked = HttpClientRequest.get(`${urls.job.pages({ params, query: {} })}${query}`)
     const { status, value } = yield* call(
       pagesPath,
-      declaredErrors["batch.pages"],
+      declaredErrors["job.pages"],
       scoped.execute(asked),
       ReadBatchPartResponse
     )
@@ -2200,9 +2206,9 @@ export const make = Effect.fn("Calls.make")(function*(httpClient: HttpClient.Htt
     const { params, path } = yield* job(id)
     const { value } = yield* call(
       path,
-      declaredErrors["batch.get"],
-      api.batch.get({ params, responseMode: "response-only" }),
-      ReadBatchResponse
+      declaredErrors["job.get"],
+      api.job.get({ params, responseMode: "response-only" }),
+      ReadJobResponse
     )
     return value
   }, inOperation("Calls.getBatch"))
@@ -2219,13 +2225,13 @@ export const make = Effect.fn("Calls.make")(function*(httpClient: HttpClient.Htt
       const headers = yield* lastEvent(after)
       const url = `${base}${batch.path}/events`
       const response = yield* answerTo(
-        api.batch.events({ params: batch.params, headers, responseMode: "response-only" }),
+        api.job.events({ params: batch.params, headers, responseMode: "response-only" }),
         url,
         key
       )
       const { status } = response
       if (status < 200 || status > 299) {
-        return yield* errorOf(declaredErrors["batch.events"], url, status, yield* jsonOf(url, response))
+        return yield* errorOf(declaredErrors["job.events"], url, status, yield* jsonOf(url, response))
       }
       const contentType = response.headers["content-type"] ?? ""
       if (!/^text\/event-stream\s*(;|$)/i.test(contentType)) {
@@ -2252,7 +2258,7 @@ export const make = Effect.fn("Calls.make")(function*(httpClient: HttpClient.Htt
           const read = parsed(event.data)
           return read === undefined
             ? Effect.fail(new UnexpectedResponse({ url, status, reason: "its failed event is not JSON" }))
-            : errorOf(declaredErrors["batch.events"], url, status, read.json)
+            : errorOf(declaredErrors["job.events"], url, status, read.json)
         }),
         toldOnFailure,
         Stream.takeUntil(isBatchEnd)
@@ -2260,21 +2266,23 @@ export const make = Effect.fn("Calls.make")(function*(httpClient: HttpClient.Htt
     }).pipe(Stream.unwrap, inRouteStream(engine))
 
   /**
-   * The failure of a follow of a Batch's events after `after` that the
-   * Engine closed before the Batch's `batchEnded`, `last` being the last
-   * event it gave: an answer that ended before it was whole, as when the
-   * Engine stops mid-stream, since the Engine ends every follow of a Batch
-   * with that Batch's end, so that no follower takes the end of a stream for
-   * the end of its Batch, and can follow it again after the last event it
-   * gave.
+   * The failure of a follow of a job's events after `after` that the Engine
+   * closed before the job's end, a Batch's `batchEnded` or any other kind's
+   * `jobEnded`, `last` being the last event it gave: an answer that ended
+   * before it was whole, as when the Engine stops mid-stream, since the
+   * Engine ends every follow of a job with that job's end, so that no
+   * follower takes the end of a stream for the end of its job, and can
+   * follow it again after the last event it gave.
    */
   const endedEarly = (batch: Job, after: number | undefined, last: number | undefined) => {
     const point = last ?? after
     return new EngineUnreachable({
       url: `${base}${batch.path}/events`,
       reason: point === undefined
-        ? "its events ended before a batchEnded or a failed event came, and before any event: follow it again"
-        : `its events ended before a batchEnded or a failed event came, after the event numbered ${point}: ` +
+        ? "its events ended before its end, a batchEnded or a jobEnded, or a failed event came, and before any event: " +
+          "follow it again"
+        : "its events ended before its end, a batchEnded or a jobEnded, or a failed event came, after the event " +
+          `numbered ${point}: ` +
           "follow it again after it"
     })
   }
@@ -2345,9 +2353,9 @@ export const make = Effect.fn("Calls.make")(function*(httpClient: HttpClient.Htt
       const { params, path } = yield* job(id)
       const { value } = yield* call(
         path,
-        declaredErrors["batch.cancel"],
-        api.batch.cancel({ params, responseMode: "response-only" }),
-        ReadBatchResponse
+        declaredErrors["job.cancel"],
+        api.job.cancel({ params, responseMode: "response-only" }),
+        ReadJobResponse
       )
       return value
     }, inOperation("Calls.cancelBatch")),

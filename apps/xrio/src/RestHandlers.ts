@@ -4,7 +4,6 @@ import {
   type BatchEvent,
   BatchPartResponse,
   type BatchResponse,
-  BatchServerEvent,
   BrowserProduct,
   BuildVersion,
   decodeBatchRequest,
@@ -21,6 +20,8 @@ import {
   type FetchUrlsResponse,
   Internal,
   InvalidRequest,
+  type JobResponse,
+  JobServerEvent,
   type KeylessPath,
   maxEngineRequestBytes,
   maxRequestBodyBytes,
@@ -45,7 +46,7 @@ import * as SteadyClock from "./SteadyClock.ts"
 import * as StopChallenges from "./StopChallenges.ts"
 
 /** An event as its stream writes it: its data as JSON. */
-const encodeServerEvent = Schema.encodeEffect(BatchServerEvent)
+const encodeServerEvent = Schema.encodeEffect(JobServerEvent)
 
 /**
  * A Batch's `events` as the server-sent events of the request `requestId`
@@ -83,7 +84,7 @@ export const serverEventsOf = (events: Stream.Stream<BatchEvent, XrioError>, req
  * that the JSON is copied once, from its string; the buffer is then written in
  * slices of it, views and no copy (`slicesOf`).
  */
-export const serverEventBytes = (encoded: typeof BatchServerEvent.Encoded): Uint8Array => {
+export const serverEventBytes = (encoded: typeof JobServerEvent.Encoded): Uint8Array => {
   const head = `${"id" in encoded ? `id: ${encoded.id}\n` : ""}event: ${encoded.event}\ndata: `
   const headBytes = Buffer.byteLength(head, "utf8")
   const dataBytes = Buffer.byteLength(encoded.data, "utf8")
@@ -649,17 +650,34 @@ const followerPlaces = Effect.fn("RestApi.followerPlaces")(function*(
 /** A part of a Batch's pages as the JSON of its answer. */
 const encodePart = Schema.encodeEffect(Schema.fromJsonString(Schema.toCodecJson(BatchPartResponse)))
 
-/** A Batch as the answer to a request about it, under the request's id. */
+/** A Batch as the answer to its submission, under the request's id. */
 const batchResponse = (requestId: string) => (data: BatchResponse["data"]): BatchResponse => ({
   data,
   meta: { requestId }
 })
 
+/** A job, of its kind, as the answer to a read of it or its cancel, under the request's id. */
+const jobResponse = (requestId: string) => (data: JobResponse["data"]): JobResponse => ({ data, meta: { requestId } })
+
+/** Batch: a submission answers with the Batch as it was queued, at once. */
+const batchGroup = HttpApiBuilder.group(RestApi, "batch", (handlers) =>
+  Effect.gen(function*() {
+    const batcher = yield* Batcher.Batcher
+    return handlers.handleRaw("submit", ({ request }) =>
+      withRequestId("RestApi.submit", (requestId) =>
+        jsonBodyOf(request).pipe(
+          Effect.flatMap(decodeBatchRequest),
+          Effect.flatMap(batcher.submitAndRead),
+          Effect.map(batchResponse(requestId))
+        )))
+  }))
+
 /**
- * Batch: a submission, a read and a cancel each answer with the Batch as it
- * then stands, a read of its pages with a part of them, and its events follow
- * it as server-sent events, each under the following request's id. A Batch
- * the Engine does not have is `not_found` before its stream starts; a failure
+ * The job routes, which a Batch, the one kind of job, is read through: a
+ * read and a cancel each answer with the job as it then stands, its kind
+ * named, a read of its pages with a part of them, and its events follow it
+ * as server-sent events, each under the following request's id. A job the
+ * Engine does not have is `not_found` before its stream starts; a failure
  * once it has begun ends the stream with a `failed` event in the contract's
  * shape, which a defect does as `internal` (`serverEventsOf`).
  *
@@ -702,8 +720,8 @@ const batchResponse = (requestId: string) => (data: BatchResponse["data"]): Batc
  * its resident memory rose about as much as with eight, where without the bound
  * it rose with each.
  */
-const batchGroup = (sending: Sending) =>
-  HttpApiBuilder.group(RestApi, "batch", (handlers) =>
+const jobGroup = (sending: Sending) =>
+  HttpApiBuilder.group(RestApi, "job", (handlers) =>
     Effect.gen(function*() {
       // `Server.layer` refuses such a value with `SendingInvalid`; this is for the routes served otherwise.
       const refused = sendingRefused(sending)
@@ -722,18 +740,11 @@ const batchGroup = (sending: Sending) =>
         Stream.map(() => keepAliveComment)
       )
       return handlers
-        .handleRaw("submit", ({ request }) =>
-          withRequestId("RestApi.submit", (requestId) =>
-            jsonBodyOf(request).pipe(
-              Effect.flatMap(decodeBatchRequest),
-              Effect.flatMap(batcher.submitAndRead),
-              Effect.map(batchResponse(requestId))
-            )))
         .handle("get", ({ params }) =>
-          withRequestId("RestApi.get", (requestId) => Effect.map(batcher.get(params.id), batchResponse(requestId))))
+          withRequestId("RestApi.get", (requestId) => Effect.map(batcher.get(params.id), jobResponse(requestId))))
         .handle("cancel", ({ params }) =>
           withRequestId("RestApi.cancel", (requestId) =>
-            Effect.map(batcher.cancel(params.id), batchResponse(requestId))))
+            Effect.map(batcher.cancel(params.id), jobResponse(requestId))))
         .handle("pages", ({ params, query, request }) =>
           withRequestId("RestApi.pages", (requestId) =>
             Effect.gen(function*() {
@@ -860,6 +871,7 @@ export const layer = (
   Layer.mergeAll(
     engineGroup(options.describing ?? describingNothing, options.proving),
     fetchGroup,
-    batchGroup(options.sending ?? defaultSending),
+    batchGroup,
+    jobGroup(options.sending ?? defaultSending),
     playbookGroup
   )

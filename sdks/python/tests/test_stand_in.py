@@ -216,8 +216,22 @@ async def test_a_stream_that_follows_on_from_nothing_and_gives_nothing_is_an_err
     steps, error = await read(reader, _Engine([]))
     assert steps == []
     assert isinstance(error, EngineConnectionError)
-    assert "ended before a batchEnded or a failed event came" in str(error)
+    assert "ended before its end, a batchEnded or a jobEnded, or a failed event came" in str(error)
     assert "follow on with" not in str(error)
+
+
+@both
+async def test_a_follow_of_a_job_of_a_kind_it_does_not_know_ends_on_its_job_ended(reader: str) -> None:
+    unknown = {"type": "pagesFound", "sequence": 1, "found": 4}
+    ended = {"type": "jobEnded", "kind": "survey", "sequence": 2, "status": "completed"}
+    steps, error = await read(reader, _Engine([frame(unknown), frame(ended)]))
+    assert error is None
+    assert [type(step).__name__ for step in steps] == ["UnknownEvent", "JobEndedEvent"]
+    # Cut before that end, it is still told from it.
+    steps, error = await read(reader, _Engine([frame(unknown)]))
+    assert [type(step).__name__ for step in steps] == ["UnknownEvent"]
+    assert isinstance(error, EngineConnectionError)
+    assert "follow on with after=1" in str(error)
 
 
 @both
@@ -473,13 +487,14 @@ class _Parts:
 # no copy of that form.
 PARTS: list[dict[str, Any]] = [
     {
+        "kind": "batch",
         "pages": [
             {"url": "https://example.com/u0", "status": "running"},
             {"url": "https://example.com/u1", "status": "queued"},
         ],
         "next": "MS5i.x~",
     },
-    {"pages": [{"url": "https://example.com/u2", "status": "cancelled"}]},
+    {"kind": "batch", "pages": [{"url": "https://example.com/u2", "status": "cancelled"}]},
 ]
 # An HTTP client's own parameters, which it would add to every request: a saved cursor among them.
 DEFAULT_QUERY = {"cursor": "saved", "other": "x"}
@@ -570,7 +585,7 @@ class _Encoded(str):
 
 def test_a_batchs_id_is_sent_as_its_own_text_whatever_its_class_encodes() -> None:
     # The id is one segment of the path, as its own text, not what its class's encode gives.
-    engine = _Parts([{"pages": [{"url": "https://example.com/u0", "status": "queued"}]}])
+    engine = _Parts([{"kind": "batch", "pages": [{"url": "https://example.com/u0", "status": "queued"}]}])
     with (
         httpx.Client(transport=httpx.MockTransport(engine)) as http,
         Xrio(ENGINE, api_key=KEY, http_client=http) as client,
@@ -581,7 +596,7 @@ def test_a_batchs_id_is_sent_as_its_own_text_whatever_its_class_encodes() -> Non
 
 def test_a_cursor_of_any_non_empty_text_is_sent_as_given_whatever_its_class_compares_or_writes() -> None:
     # A space is text the Engine may judge; a class whose equality says it is empty does not make it so.
-    engine = _Parts([{"pages": [{"url": "https://example.com/u0", "status": "queued"}]}] * 2)
+    engine = _Parts([{"kind": "batch", "pages": [{"url": "https://example.com/u0", "status": "queued"}]}] * 2)
     with (
         httpx.Client(transport=httpx.MockTransport(engine)) as http,
         Xrio(ENGINE, api_key=KEY, http_client=http) as client,
@@ -595,8 +610,11 @@ def test_a_cursor_of_any_non_empty_text_is_sent_as_given_whatever_its_class_comp
 @pytest.mark.parametrize(
     ("part", "where"),
     [
-        ({"pages": []}, r"at data\.pages"),
-        ({"pages": [{"url": "https://example.com/u", "status": "queued"}], "next": ""}, r"at data\.next"),
+        ({"kind": "batch", "pages": []}, r"at data\.BatchPart\.pages"),
+        (
+            {"kind": "batch", "pages": [{"url": "https://example.com/u", "status": "queued"}], "next": ""},
+            r"at data\.BatchPart\.next",
+        ),
     ],
     ids=["no page", "an empty cursor"],
 )

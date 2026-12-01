@@ -6,7 +6,8 @@
  * grow by a value: a Verdict, a Mode, a system, a job's or a page's status, a
  * Batch's reason to wait, a Screenshot's media type, a health's status, an
  * error's type and an event's kind may each be one this client does not
- * know, which it reads as the wire's own text, marked `UnknownValue`. A value the
+ * know, which it reads as the wire's own text, marked `UnknownValue`; and a
+ * job of a kind it does not know is handed on with all it carried. A value the
  * contract knows stays where the contract takes it: one it takes elsewhere,
  * as a `running` Batch's status in its `batchEnded`, or a `queued` page among
  * a Fetch's pages, is malformed, as is a value of a known kind of the wrong
@@ -22,6 +23,7 @@ import {
   Batch,
   BatchEvent,
   BatchPage,
+  BatchPart,
   Blocked,
   BlockVerdict,
   carriesMeta,
@@ -32,6 +34,9 @@ import {
   FetchData,
   HealthResponse,
   HttpUrl,
+  JobEnded,
+  JobId,
+  JobKind,
   JobStatus,
   Meta,
   Mode,
@@ -244,19 +249,83 @@ export const isSucceededPage = (page: ReadBatchPage): page is ReadSucceededPage 
 /** Whether `page`, a page of a Batch as the Effect client reads it, failed: with its error, typed. */
 export const isFailedPage = (page: ReadBatchPage): page is ReadFailedPage => page.status === "failed" && "error" in page
 
+/** A part of a Batch's pages (`BatchPart`), as a client reads it: its pages, each read openly, and its cursor. */
+const ReadBatchPart = Schema.Struct({
+  kind: BatchPart.fields.kind,
+  pages: Schema.NonEmptyArray(ReadBatchPage),
+  // The cursor to the next part, to be handed back unchanged.
+  next: Schema.optionalKey(ReadBatchCursor)
+})
+
 /**
- * The answer to a read of a part of a Batch's pages (`BatchPartResponse`),
- * as a client reads it: its pages, each read openly, and the cursor to the
- * part after it while more remain. The number of pages a part holds is the
- * Engine's to bound, and is not checked here, as a newer Engine may hold
- * more in one.
+ * A part of the pages of a job of a kind this client does not know, as a
+ * client hands it on: its kind, its pages, each read by what its status
+ * says, its cursor to the next part, and the whole of what it carried, each
+ * page's own fields among it.
+ */
+const OtherPart = Schema.Struct({
+  kind: unknownBesides(JobKind.literals),
+  pages: ReadBatchPart.fields.pages,
+  next: ReadBatchPart.fields.next,
+  payload: Schema.Record(Schema.String, Schema.Unknown)
+})
+
+/** Whether a value is a part's pages as the wire carries them, as a Batch's are read, its fields left as they are. */
+const isWirePages = Schema.is(Schema.toEncoded(ReadBatchPart.fields.pages))
+
+/** Whether a value is a part's cursor as the wire carries it. */
+const isWireCursor = Schema.is(Schema.toEncoded(ReadBatchCursor))
+
+/**
+ * A part of the pages of a job of a kind this client does not know, from a
+ * newer Engine, read from the part as the wire has it, and written back so:
+ * its pages and its cursor read as a Batch's are, so that a client goes on
+ * through its parts, a part with no pages, or a cursor that is empty, being
+ * malformed whatever its kind, and the whole of it handed on. Its pages and
+ * its cursor are checked where they are, not read into new values, which
+ * would leave out each page's own fields, so that the payload keeps them.
+ */
+const ReadOtherPart = Schema.StructWithRest(
+  Schema.Struct({
+    kind: Schema.String,
+    pages: Schema.declare(isWirePages),
+    next: Schema.optionalKey(Schema.declare(isWireCursor))
+  }),
+  [Schema.Record(Schema.String, Schema.Unknown)]
+).pipe(
+  Schema.decodeTo(
+    OtherPart,
+    SchemaTransformation.transform({
+      decode: (part): typeof OtherPart.Encoded => ({
+        kind: part.kind,
+        pages: part.pages,
+        ...(part.next === undefined ? {} : { next: part.next }),
+        payload: part
+      }),
+      // Its pages as they came, their own fields among them, which reading them as a Batch's left out.
+      encode: (part) => {
+        const { next, pages } = part.payload
+        return {
+          ...part.payload,
+          kind: part.kind,
+          pages: isWirePages(pages) ? pages : part.pages,
+          ...(isWireCursor(next) ? { next } : part.next === undefined ? {} : { next: part.next })
+        }
+      }
+    })
+  )
+)
+
+/**
+ * The answer to a read of a part of a job's pages (`JobPartResponse`), as a
+ * client reads it: a Batch's, its pages, each read openly, and the cursor to
+ * the part after it while more remain; or one of a job of a kind this client
+ * does not know, handed on with all it carried, its pages and its cursor read
+ * as a Batch's are. The number of pages a part holds is the Engine's to
+ * bound, and is not checked here, as a newer Engine may hold more in one.
  */
 export const ReadBatchPartResponse = Schema.Struct({
-  data: Schema.Struct({
-    pages: Schema.NonEmptyArray(ReadBatchPage),
-    // The cursor to the next part, to be handed back unchanged.
-    next: Schema.optionalKey(ReadBatchCursor)
-  }),
+  data: Schema.Union([ReadBatchPart, ReadOtherPart]),
   meta: RequestMeta
 })
 export type ReadBatchPartResponse = typeof ReadBatchPartResponse.Type
@@ -268,25 +337,75 @@ export const ReadFetchUrlsResponse = Schema.Struct({
 })
 export type ReadFetchUrlsResponse = typeof ReadFetchUrlsResponse.Type
 
-/** The answer to a request about a Batch (`BatchResponse`), as a client reads it: its status open. */
-export const ReadBatchResponse = Schema.Struct({
-  data: Schema.Struct({ ...Batch.fields, status: openSet(JobStatus) }),
-  meta: RequestMeta
-})
+/** A Batch (`Batch`), as a client reads it: its status open. */
+const ReadBatch = Schema.Struct({ ...Batch.fields, status: openSet(JobStatus) })
+
+/** The answer to a Batch's submission (`BatchResponse`), as a client reads it: its status open. */
+export const ReadBatchResponse = Schema.Struct({ data: ReadBatch, meta: RequestMeta })
 export type ReadBatchResponse = typeof ReadBatchResponse.Type
+
+/** A job of a kind this client does not know, as a client hands it on: its kind, its id, and all it carried. */
+const OtherJob = Schema.Struct({
+  kind: unknownBesides(JobKind.literals),
+  id: JobId,
+  payload: Schema.Record(Schema.String, Schema.Unknown)
+})
+
+/**
+ * A job of a kind this client does not know, from a newer Engine, read from
+ * the job as the wire has it, and written back so: handed on with its kind,
+ * its id and the whole of what it carried, its status among it, so that it
+ * fails neither the read nor the cancel it came in.
+ */
+const ReadOtherJob = Schema.StructWithRest(Schema.Struct({ kind: Schema.String, id: Schema.String }), [
+  Schema.Record(Schema.String, Schema.Unknown)
+]).pipe(
+  Schema.decodeTo(
+    OtherJob,
+    SchemaTransformation.transform({
+      decode: (job): { kind: string; id: string; payload: Readonly<Record<string, unknown>> } => ({
+        kind: job.kind,
+        id: job.id,
+        payload: job
+      }),
+      encode: (job) => ({ ...job.payload, kind: job.kind, id: job.id })
+    })
+  )
+)
+
+/**
+ * A job, as a read of it or its cancel gives one (`Job`), as a client reads
+ * it: each kind the contract has, open where it can grow, or one of a kind
+ * this client does not know, handed on with all it carried.
+ */
+export const ReadJob = Schema.Union([ReadBatch, ReadOtherJob])
+export type ReadJob = typeof ReadJob.Type
+
+/** The answer to a read of a job or to its cancel (`JobResponse`), as a client reads it. */
+export const ReadJobResponse = Schema.Struct({ data: ReadJob, meta: RequestMeta })
+export type ReadJobResponse = typeof ReadJobResponse.Type
+
+/** A Batch, as the Effect client reads it. */
+export type ReadBatch = typeof ReadBatch.Type
+
+/** Whether `job`, a job as the Effect client reads it, is a Batch: with its pages' counts, typed. */
+export const isBatch = (job: ReadJob): job is ReadBatch => job.kind === "batch"
 
 /** The contract's kinds of a Batch's events, each as its schema, in the order the contract gives them. */
 const [PageEnded, BatchEnded, BatchWaiting, BatchResumed] = BatchEvent.members
 
-/** A Batch's event of a kind this client does not know, as a client hands it on: its kind, its sequence and all it carried. */
+/** Every kind of event the contract gives: a Batch's, and the end of a job of any other kind. */
+const eventTypes = [...BatchEvent.members.map((member) => member.fields.type.literal), JobEnded.fields.type.literal]
+
+/** A job's event of a kind this client does not know, as a client hands it on: its kind, its sequence and all it carried. */
 const OtherEvent = Schema.Struct({
-  type: unknownBesides(BatchEvent.members.map((member) => member.fields.type.literal)),
+  type: unknownBesides(eventTypes),
   sequence: Schema.Natural,
   payload: Schema.Record(Schema.String, Schema.Unknown)
 })
 
 /**
- * A Batch's event of a kind this client does not know, from a newer Engine,
+ * A job's event of a kind this client does not know, from a newer Engine,
  * read from the event as the wire has it, and written back so: so that a
  * follower can read what it knows of it, or pass it on, and the stream goes
  * on.
@@ -308,19 +427,21 @@ const ReadOtherEvent = Schema.StructWithRest(Schema.Struct({ type: Schema.String
 )
 
 /**
- * A step of a Batch's progress (`BatchEvent`), as a client reads it: each
- * kind the contract has, open where it can grow, its `batchEnded` of the
- * statuses a Batch ends with alone, and any other kind handed on.
+ * A step of a job's progress (`JobEvent`), as a client reads it: each kind
+ * the contract has, open where it can grow, a Batch's `batchEnded` and the
+ * `jobEnded` of a job of any other kind each of the statuses a job ends with
+ * alone, and any other kind handed on.
  */
 const ReadBatchEvent = Schema.Union([
   Schema.Struct({ ...PageEnded.fields, page: ReadEndedPage }),
   Schema.Struct({ ...BatchEnded.fields, status: openWithin(BatchEnded.fields.status, JobStatus.literals) }),
   Schema.Struct({ ...BatchWaiting.fields, reason: openLiteral(BatchWaiting.fields.reason) }),
   BatchResumed,
+  Schema.Struct({ ...JobEnded.fields, status: openWithin(JobEnded.fields.status, JobStatus.literals) }),
   ReadOtherEvent
 ])
 
-/** A Batch's event as its stream carries it (`BatchEventResponse`), as a client reads it. */
+/** A job's event as its stream carries it (`JobEventResponse`), as a client reads it. */
 export const ReadBatchEventResponse = Schema.Struct({ data: ReadBatchEvent, meta: RequestMeta })
 export type ReadBatchEventResponse = typeof ReadBatchEventResponse.Type
 

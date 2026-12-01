@@ -13,6 +13,7 @@ import {
   Timeout,
   toErrorBody
 } from "@xrio/contract"
+import { ReadBatchPartResponse } from "@xrio/sdk/effect"
 import { Array as Arr, Effect, Exit, Logger, PlatformError, Schema, Sink, Stdio } from "effect"
 import {
   ArgumentsCut,
@@ -27,6 +28,7 @@ import {
   screenshotNotWritten,
   valueCut,
   warn,
+  writeBatchPart,
   writeFetched,
   writeOutput,
   writePages,
@@ -324,6 +326,82 @@ const written = <A, E>(effect: Effect.Effect<A, E, Stdio.Stdio>) =>
     )
     return out
   })
+
+/**
+ * Fields of any names and JSON values, some of them named as an array's
+ * index is, as `"0"`, which JSON writes before every other name.
+ */
+const Fields = Schema.Record(
+  Schema.Union([Schema.String, Schema.String.check(Schema.isPattern(/^(?:0|[1-9][0-9]{0,8})$/))]),
+  Schema.Json
+)
+
+describe("writeBatchPart", () => {
+  it.effect("writes a part of a newer kind's pages as it came, a field of its own before its pages holding empty pages", () =>
+    Effect.gen(function*() {
+      const chunks: Array<string> = []
+      const collect = () =>
+        Sink.forEach((chunk: string | Uint8Array) =>
+          Effect.sync(() => chunks.push(typeof chunk === "string" ? chunk : new TextDecoder().decode(chunk)))
+        )
+      // Its own field comes before its pages, as the wire gives it, and holds the text an empty list of pages writes.
+      const wire = {
+        data: {
+          kind: "survey",
+          found: { pages: [] },
+          pages: [{ url: "https://a.test/", status: "running", depth: 2 }],
+          next: "c2"
+        },
+        meta: { requestId: "the part's request" }
+      }
+      const part = yield* Schema.decodeUnknownEffect(ReadBatchPartResponse)(wire)
+      yield* writeBatchPart(part).pipe(Effect.provide(Stdio.layerTest({ stdout: collect, stderr: collect })))
+      assert.deepStrictEqual(JSON.parse(chunks.join("")), wire)
+    }))
+
+  it.effect("writes a part of a newer kind's pages whose own field is named by a number, which JSON writes first", () =>
+    Effect.gen(function*() {
+      const wire = {
+        data: { kind: "survey", "0": "x", pages: [{ url: "https://a.test/", status: "running" }] },
+        meta: { requestId: "r" }
+      }
+      const part = yield* Schema.decodeUnknownEffect(ReadBatchPartResponse)(wire)
+      const out = yield* written(writeBatchPart(part))
+      assert.deepStrictEqual(JSON.parse(out.stdout), wire)
+      assert.isTrue(out.stdout.endsWith("}\n"))
+    }))
+
+  it.effect.prop(
+    "writes a part of a newer kind's pages, of fields of any names and values, as JSON that reads back as the part",
+    [
+      Schema.String.check(Schema.makeFilter((kind: string) => kind === "batch" ? "a Batch's kind" : undefined)),
+      Fields,
+      Schema.NonEmptyArray(Fields),
+      // A cursor a client takes: one that is not well-formed text, which no URL can carry, is refused before.
+      Schema.UndefinedOr(
+        Schema.NonEmptyString.check(
+          Schema.makeFilter((text: string) => text.isWellFormed() ? undefined : "text that is well formed")
+        )
+      )
+    ],
+    ([kind, fields, pageFields, next]) =>
+      Effect.gen(function*() {
+        const wire = {
+          data: {
+            ...fields,
+            kind,
+            pages: pageFields.map((own, index) => ({ ...own, url: `https://a.test/${index}`, status: "running" })),
+            ...(next === undefined ? {} : { next })
+          },
+          meta: { requestId: "r" }
+        }
+        const part = yield* Schema.decodeUnknownEffect(ReadBatchPartResponse)(wire)
+        const out = yield* written(writeBatchPart(part))
+        // As JSON reads the part back: a value it writes otherwise, as `-0`, is compared as it reads.
+        assert.deepStrictEqual(JSON.parse(out.stdout), JSON.parse(JSON.stringify(wire)))
+      })
+  )
+})
 
 describe("xrio's own text", () => {
   it.effect("writes an error's message cleaned, before its type and after it the retry hint", () =>
