@@ -55,20 +55,30 @@ export const parse = (value: string): PathPattern => {
   return { length, literals, anchored }
 }
 
-/** A URL's path and query in the form a pattern is compared with. */
-export const pathOf = (url: URL): string =>
-  canonical(`${url.pathname || "/"}${queryOf(url)}`, "excludedAndPatternMarks")
+/**
+ * A URL's path and query in the form a pattern is compared with. A caller
+ * that has cut the URL's `href` at its fragment already passes the cut as
+ * `beforeFragment` (`hrefWithoutFragment`), so that it is not cut again.
+ */
+export const pathOf = (url: URL, beforeFragment?: string): string =>
+  canonical(`${url.pathname || "/"}${queryOf(url, beforeFragment)}`, "excludedAndPatternMarks")
 
 /**
  * The URL's query with its `?`, which an empty query keeps: `/page?` is
  * another URL than `/page`, though `URL.search` reads both as empty.
  */
-const queryOf = (url: URL): string => {
+const queryOf = (url: URL, beforeFragment: string | undefined): string => {
   if (url.search !== "") return url.search
-  // Neither a path nor a query holds a `#` unencoded, so the first one starts the fragment.
-  const beforeFragment = url.href.split("#")[0] ?? ""
-  return beforeFragment.endsWith("?") ? "?" : ""
+  return (beforeFragment ?? hrefWithoutFragment(url)).endsWith("?") ? "?" : ""
 }
+
+/**
+ * A parsed URL's `href` up to its fragment, without the `#` that starts it.
+ * Nothing before the fragment holds a `#` unencoded: the parser writes user
+ * info, a path and a query with each `#` encoded, and a scheme, a host or a
+ * port cannot hold one. So the first one starts the fragment.
+ */
+export const hrefWithoutFragment = ({ href }: URL): string => href.split("#", 1)[0] ?? ""
 
 /**
  * Whether a pattern matches `path`, given as `pathOf` gives one, from its

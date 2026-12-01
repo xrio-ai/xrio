@@ -171,7 +171,7 @@ export interface Rules {
  * its place.
  */
 export const rulesOf = Effect.fn("Discovery.rulesOf")(function*(start: HttpUrl, options: Options = {}) {
-  if (keyWithinBound(start) === undefined) {
+  if (keyOf(start) === undefined) {
     return yield* new InvalidDiscoveryOptions({
       reason: `the start URL is longer than ${maxUrlLength} UTF-16 code units, as given or as its key writes it`
     })
@@ -200,13 +200,13 @@ export const rulesOf = Effect.fn("Discovery.rulesOf")(function*(start: HttpUrl, 
     start,
     obeysRobotsTxt: options.ignoreRobotsTxt !== true,
     judge: (url, depth) => {
-      if (url.length > maxUrlLength) return "TooLong"
-      const parsed = new URL(url)
-      if (keyOfParsed(parsed).length > maxUrlLength) return "TooLong"
+      const measured = measure(url)
+      if (measured === undefined) return "TooLong"
+      const { beforeFragment, parsed } = measured
       if (!inScope(url, parsed)) return "OutOfScope"
       if (maxDepth !== undefined && depth > maxDepth) return "TooDeep"
       if (included.length === 0 && excluded.length === 0) return "Load"
-      const path = PathPattern.pathOf(parsed)
+      const path = PathPattern.pathOf(parsed, beforeFragment)
       if (excluded.some((pattern) => PathPattern.matches(pattern, path))) return "Excluded"
       if (included.length > 0 && !included.some((pattern) => PathPattern.matches(pattern, path))) {
         return "NotIncluded"
@@ -278,25 +278,32 @@ export const make = (rules: Rules, robotsTxts: RobotsTxts): Discovery => {
  *
  * A URL past `maxUrlLength`, as given or as its key would be, has no key, as
  * no discovery loads it: so every key is within the bound, and is its own
- * key.
+ * key. The length as given is checked before the URL is parsed.
  */
-export const keyOf = (url: HttpUrl): string | undefined => keyWithinBound(url)
+export const keyOf = (url: HttpUrl): string | undefined => measure(url)?.key
 
-/** The key of `url`, unless it is past `maxUrlLength` as given, which is checked before it is read, or as its key. */
-const keyWithinBound = (url: string): string | undefined => {
-  if (url.length > maxUrlLength) return undefined
-  const key = keyOfParsed(new URL(url))
-  return key.length > maxUrlLength ? undefined : key
+/** A URL within `maxUrlLength`, parsed, with its `href` up to its fragment and its key. */
+interface Measured {
+  readonly parsed: URL
+  readonly beforeFragment: string
+  readonly key: string
 }
 
-/** The key of a parsed URL, of any length. */
-const keyOfParsed = (parsed: URL): string => {
-  const { href } = parsed
-  // Neither a path nor a query holds a `#` unencoded, so the first one starts the fragment.
-  const fragment = href.indexOf("#")
-  const whole = fragment === -1 ? href : href.slice(0, fragment)
+/**
+ * `url` parsed, with its `href` up to its fragment and its key, unless it is
+ * past `maxUrlLength` as given, which is checked before it is parsed, or as
+ * its key. `keyOf` and `Rules.judge` both measure a URL here alone, so that
+ * a URL has a key exactly when it is not judged `TooLong`; and `judge` reads
+ * the parsed URL and the cut at its fragment from here, so that it does
+ * neither twice.
+ */
+const measure = (url: HttpUrl): Measured | undefined => {
+  if (url.length > maxUrlLength) return undefined
+  const parsed = new URL(url)
+  const beforeFragment = PathPattern.hrefWithoutFragment(parsed)
   // An http or https URL's path starts with `/`, and the first `/` after the
   // scheme's `//`, since neither its user info nor its host holds one.
-  const pathStart = whole.indexOf("/", parsed.protocol.length + 2)
-  return `${whole.slice(0, pathStart)}${PathPattern.canonical(whole.slice(pathStart), "none")}`
+  const pathStart = beforeFragment.indexOf("/", parsed.protocol.length + 2)
+  const key = `${beforeFragment.slice(0, pathStart)}${PathPattern.canonical(beforeFragment.slice(pathStart), "none")}`
+  return key.length > maxUrlLength ? undefined : { parsed, beforeFragment, key }
 }

@@ -275,11 +275,12 @@ describe("Discovery's depth and rules", () => {
     const discovery = rulesOf("https://example.com/", { exclude: rules, scope: "host" })
     const found = urlOfLength(Discovery.maxUrlLength)
     // The work is counted, not timed: every search of the path, by any of the
-    // four ways the matcher searches, and any regular expression's steps. A
-    // search of the path is one whose string is longer than any rule, so that
-    // a check of one character against a short string of marks, as the
-    // path's compared form makes, is not counted.
-    const searches = (["indexOf", "includes", "startsWith", "endsWith"] as const).map((method) =>
+    // four ways the matcher searches or the `split` that cuts the URL at its
+    // fragment, and any regular expression's steps. A search of the path is
+    // one whose string is longer than any rule, so that a check of one
+    // character against a short string of marks, as the path's compared form
+    // makes, is not counted.
+    const searches = (["indexOf", "includes", "startsWith", "endsWith", "split"] as const).map((method) =>
       vi.spyOn(String.prototype, method)
     )
     const exec = vi.spyOn(RegExp.prototype, "exec")
