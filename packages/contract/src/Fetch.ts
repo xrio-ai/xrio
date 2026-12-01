@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 import { Effect, Schema } from "effect"
-import { CountryCode, Format, HttpUrl, httpUrlRule, Mode, PersonaOs, requestMetaAlone } from "./Common.ts"
+import { CountryCode, Format, HttpUrl, httpUrlRule, Mode, PersonaOs, requestMetaAlone, timeoutMs } from "./Common.ts"
 import { requestDecoder } from "./Decoding.ts"
 import { ErrorBody, type InvalidRequest, metaOnlyAfterAttempts } from "./Errors.ts"
 import { FetchData } from "./FetchData.ts"
@@ -11,13 +11,13 @@ import { ScreenshotRequest } from "./Screenshot.ts"
 
 // Each default, written once: the value a field a request leaves out takes,
 // when the request is decoded from its wire form and when one is constructed
-// in code, and the default the OpenAPI document gives it.
+// in code, and the default the OpenAPI document gives it. `timeoutMs`'s is
+// in `Common.ts`, which every request with a time limit shares.
 const formatsByDefault: readonly [Format, ...Array<Format>] = ["markdown"]
 const modeByDefault: Mode = "auto"
 const fullPageByDefault = false
 const humanizeByDefault = true
 const httpInAutoByDefault = false
-const timeoutMsByDefault = 60_000
 const blockedPageByDefault = false
 // Every rule left out keeps its own default.
 const retryRulesByDefault = {}
@@ -520,13 +520,8 @@ export class FetchRequest extends Schema.Class<FetchRequest>("FetchRequest")({
    * rendering it, and less the time kept for its Screenshot when the request
    * asks for one (`screenshotTimeMs`); see `waitFor` and `actions`.
    */
-  timeoutMs: described(
-    Schema.Int.check(Schema.isBetween({ minimum: 1_000, maximum: 300_000 })),
-    "How long the Fetch of a page may take, in milliseconds, counted from the start of its live load; reading and writing the cache come on top. In a Fetch of several URLs or a Batch, it is each page's own",
-    { default: timeoutMsByDefault }
-  ).pipe(
-    Schema.withDecodingDefault(Effect.succeed(timeoutMsByDefault)),
-    Schema.withConstructorDefault(Effect.succeed(timeoutMsByDefault))
+  timeoutMs: timeoutMs(
+    "How long the Fetch of a page may take, in milliseconds, counted from the start of its live load; reading and writing the cache come on top. In a Fetch of several URLs or a Batch, it is each page's own"
   ),
   /**
    * When the page is ready to read (see `WaitCondition`). Without one, it is

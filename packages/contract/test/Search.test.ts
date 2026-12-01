@@ -4,6 +4,7 @@ import { Cause, Effect, Exit, Schema, Tracer } from "effect"
 import {
   argumentsJsonSchema,
   decodeSearchRequest,
+  FetchRequest,
   maxSearchLimit,
   maxSearchQueryLength,
   SearchBackendName,
@@ -61,6 +62,12 @@ const decodeSpanText = (input: unknown) =>
 const queryInDocument = Schema.decodeUnknownSync(
   Schema.Record(Schema.String, Schema.Record(Schema.String, Schema.Unknown))
 )(argumentsJsonSchema(SearchRequest)["properties"])["query"] ?? {}
+
+/** The `timeoutMs` field in the JSON Schema of the request `schema`. */
+const timeoutOf = (schema: Schema.Top) =>
+  Schema.decodeUnknownSync(Schema.Record(Schema.String, Schema.Record(Schema.String, Schema.Unknown)))(
+    argumentsJsonSchema(schema)["properties"]
+  )["timeoutMs"] ?? {}
 
 /** What a refusal writes in place of a field's name the contract does not know. */
 const unknownField = "[a field the contract does not know]"
@@ -260,6 +267,15 @@ describe("SearchRequest", () => {
     assert.deepStrictEqual(schema["required"], ["query"])
     assert.strictEqual(properties["limit"]?.["default"], 10)
     assert.strictEqual(properties["timeoutMs"]?.["default"], 60_000)
+  })
+
+  it("gives timeoutMs in the JSON Schema a Fetch's bounds and default, with a description of its own", () => {
+    const { description: searchDescription, ...search } = timeoutOf(SearchRequest)
+    const { description: fetchDescription, ...fetch } = timeoutOf(FetchRequest)
+    assert.deepStrictEqual(search, { type: "integer", minimum: 1_000, maximum: 300_000, default: 60_000 })
+    assert.deepStrictEqual(search, fetch)
+    assert.include(searchDescription, "Search")
+    assert.notStrictEqual(searchDescription, fetchDescription)
   })
 
   it("gives the query's bounds in the JSON Schema as the decoder holds them", () => {

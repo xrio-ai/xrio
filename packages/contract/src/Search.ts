@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 import { Effect, Schema } from "effect"
-import { CountryCode, HttpUrl, httpUrlRule, RequestId, Verdict } from "./Common.ts"
+import { CountryCode, HttpUrl, httpUrlRule, RequestId, timeoutMs, Verdict } from "./Common.ts"
 import { requestDecoder } from "./Decoding.ts"
 import { Cost, Meta } from "./FetchMeta.ts"
 import { described } from "./Field.ts"
@@ -28,9 +28,9 @@ export const maxSearchQueryLength = 512
 /** The most results one Search returns. */
 export const maxSearchLimit = 50
 
-// Each default, written once, as `Fetch.ts` writes its own.
+// Each default, written once, as `Fetch.ts` writes its own; `timeoutMs`'s
+// is in `Common.ts`, shared with a Fetch.
 const limitByDefault = 10
-const timeoutMsByDefault = 60_000
 
 /**
  * A language as a Search asks for it: two lower-case letters, the form of an
@@ -160,14 +160,7 @@ export class SearchRequest extends Schema.Class<SearchRequest>("SearchRequest")(
    * 60,000 by default, every results page and attempt included. A Search
    * still running then ends with `Timeout`.
    */
-  timeoutMs: described(
-    Schema.Int.check(Schema.isBetween({ minimum: 1_000, maximum: 300_000 })),
-    "How long the Search may take, in milliseconds, every results page and attempt included",
-    { default: timeoutMsByDefault }
-  ).pipe(
-    Schema.withDecodingDefault(Effect.succeed(timeoutMsByDefault)),
-    Schema.withConstructorDefault(Effect.succeed(timeoutMsByDefault))
-  )
+  timeoutMs: timeoutMs("How long the Search may take, in milliseconds, every results page and attempt included")
 }) {}
 
 /**

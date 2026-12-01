@@ -680,6 +680,21 @@ describe("RestApi's document, field by field", () => {
     ])
   })
 
+  it("gives timeoutMs in each request of a Fetch this entry: its bounds, default and description", () => {
+    // Written out, not read from the contract, so that a change to the schema the requests share shows here.
+    const fetchTimeout = {
+      type: "integer",
+      minimum: 1_000,
+      maximum: 300_000,
+      description:
+        "How long the Fetch of a page may take, in milliseconds, counted from the start of its live load; reading and writing the cache come on top. In a Fetch of several URLs or a Batch, it is each page's own",
+      default: 60_000
+    }
+    for (const name of ["FetchRequestEncoded", "FetchUrlsRequestEncoded", "BatchRequestEncoded"]) {
+      assert.deepStrictEqual(asSchema(component(name)["properties"])?.["timeoutMs"], fetchTimeout, name)
+    }
+  })
+
   it("gives each operation's body, its wait conditions, actions, frames and referer the variants its decoder has", () => {
     // Each operation's body is its own requests', and no other's.
     const fetchBody: unknown = bodyOf("/v1/fetch")["anyOf"]

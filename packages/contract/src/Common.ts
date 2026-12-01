@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-import { Schema } from "effect"
+import { Effect, Schema } from "effect"
 import { described } from "./Field.ts"
 
 const httpUrlFilter = Schema.makeFilter((value: string) => {
@@ -28,6 +28,25 @@ export const CountryCode = Schema.String.check(
   Schema.isPattern(/^[A-Z]{2}$/u, { message: "Expected a two-letter country code in upper case, such as US" })
 ).pipe(Schema.brand("CountryCode"))
 export type CountryCode = typeof CountryCode.Type
+
+// A request's time limit when it gives none, written once for every request
+// that takes one, so that they cannot drift apart.
+const timeoutMsByDefault = 60_000
+
+/**
+ * A request's `timeoutMs`: how long, in milliseconds, from 1,000 to 300,000,
+ * 60,000 when the request leaves it out, both when a request is decoded from
+ * its wire form and when one is constructed in code. Every request that
+ * takes a time limit takes these bounds and this default; what the time
+ * covers is the request's own, so each gives the field's `description`.
+ */
+export const timeoutMs = (description: string) =>
+  described(Schema.Int.check(Schema.isBetween({ minimum: 1_000, maximum: 300_000 })), description, {
+    default: timeoutMsByDefault
+  }).pipe(
+    Schema.withDecodingDefault(Effect.succeed(timeoutMsByDefault)),
+    Schema.withConstructorDefault(Effect.succeed(timeoutMsByDefault))
+  )
 
 /** A representation of a fetched page. */
 export const Format = Schema.Literals(["markdown", "html", "rawHtml", "text", "links", "metadata"])
