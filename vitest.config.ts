@@ -1,10 +1,39 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { availableParallelism } from "node:os"
 import { defineConfig } from "vitest/config"
 import type { InlineConfig, ProjectConfig } from "vitest/node"
 
 // Every project runs tests/ErrorEquality.ts first, so that chai's deep
 // equality compares an Error's fields, not its name and message alone.
 const setupFiles = ["tests/ErrorEquality.ts"]
+
+/**
+ * How many test files Vitest runs at once in a project that sets no count of
+ * its own, given the machine's `threads` and the arguments Vitest was started
+ * with, `startedWith`. Started as `vitest run`, as every script and CI step
+ * starts it, or with `--run`, and without `--watch` or `-w`, which Vitest
+ * takes over `run`: Vitest's default for a run, one fewer than the threads,
+ * but at most 32. Otherwise nothing, which leaves Vitest's own default: half
+ * the threads in watch mode, and one fewer than the threads, unbounded, in a
+ * run started neither way, as a bare `vitest` without a terminal.
+ *
+ * At most 32, so that the unit tests' peak stays under 12 GiB, as the
+ * integration and Persona projects' counts keep theirs, well within a CI
+ * runner's 16 GiB limit. Measured on 2026-12-01 in containers of CI's runner
+ * image with a runner's limits, by the container's peak memory: on a CI
+ * runner's 96 threads, Vitest's default started 95 files at once in a `pnpm
+ * check`, and the container peaked at 16,032 MiB, within 352 MiB of the limit.
+ * In one `pnpm test --maxWorkers=<n>` each, it peaked at 11,205 MiB at 32
+ * files at once, 11,070 at 24 and 10,726 at 16. Each took 152 to 155 s, since
+ * the suite's few longest files bound its time. Below 32, most of the peak is
+ * the processes the tests start themselves, which fewer files at once barely
+ * lower.
+ */
+export const testFilesAtOnce = (threads: number, startedWith: ReadonlyArray<string>): number | undefined =>
+  (startedWith[0] === "run" || startedWith.includes("--run"))
+    && !startedWith.some((argument) => argument === "--watch" || argument === "-w")
+    ? Math.min(32, Math.max(threads - 1, 1))
+    : undefined
 
 // Vitest's project type omits passWithNoTests, but each project's runner reads
 // it for empty files and suites. Allow only that extra option on the project.
@@ -75,137 +104,149 @@ const integrationTest = {
 // scheduling and install-prompt control, the driver's crash-dump case, and the
 // Engine's timed integration cases, which give the browser three times as
 // long under ASan.
-export default defineConfig({
-  test: {
-    projects: [
-      {
-        test: {
-          name: "unit",
-          setupFiles,
-          include: [
-            "{apps,packages}/*/test/**/*.test.ts",
-            "tests/*.unit.test.ts",
-            "tests/{reference,persona,leaks}/**/*.unit.test.ts",
-            "lint/**/*.test.ts"
-          ],
-          exclude: ["**/*.integration.test.ts", "**/*.ratio.test.ts", "**/node_modules/**"]
+/**
+ * The configuration for a machine of `threads` threads and the arguments
+ * Vitest was started with, `startedWith`: what this file exports for this
+ * machine and this start, and what its test reads for others.
+ */
+export const configFor = (threads: number, startedWith: ReadonlyArray<string>) => {
+  const maxWorkers = testFilesAtOnce(threads, startedWith)
+  return defineConfig({
+    test: {
+      ...(maxWorkers === undefined ? {} : { maxWorkers }),
+      projects: [
+        {
+          test: {
+            name: "unit",
+            setupFiles,
+            include: [
+              "{apps,packages}/*/test/**/*.test.ts",
+              "*.unit.test.ts",
+              "tests/*.unit.test.ts",
+              "tests/{reference,persona,leaks}/**/*.unit.test.ts",
+              "lint/**/*.test.ts"
+            ],
+            exclude: ["**/*.integration.test.ts", "**/*.ratio.test.ts", "**/node_modules/**"]
+          }
+        },
+        {
+          test: {
+            // Tests that bound a ratio of two processor times, each guarding a
+            // fix whose code was several times slower. They run after the unit
+            // tests, in a group of their own after the parity and Persona
+            // projects' groups and before the integration project's, one file at
+            // a time, so that nothing of the suite runs beside them; Vitest still
+            // takes the reference and leak projects, whose files run one at a
+            // time, after every group. In the suite, the cache's look once took
+            // about five times its usual processor time, where alone, quiet or
+            // beside a busy machine, it never did.
+            // The group is its own, since Vitest refuses projects with different
+            // worker counts in one group.
+            name: "ratios",
+            setupFiles,
+            include: ["{apps,packages}/*/test/**/*.ratio.test.ts"],
+            sequence: { groupOrder: 3 },
+            fileParallelism: false
+          }
+        },
+        {
+          test: integrationTest
+        },
+        {
+          test: {
+            name: "parity",
+            setupFiles,
+            include: ["tests/parity/**/*.test.ts"],
+            // Twelve files at once: the tests mostly wait on their browsers'
+            // timers. Measured on 2026-10-10 in containers of CI's runner image
+            // with eight CPUs each, as CI's runners then had, and concurrent
+            // waits in six files: five consecutive passing release runs, each
+            // in a fresh repository and pnpm store with no DCHECK run beside
+            // it, took 146.91, 147.09, 147.58, 146.63 and 147.10 seconds. One run
+            // of release and DCHECK side by side, as on CI's two runners then,
+            // took 82.26 and 108.30 seconds, respectively. The release runs alone
+            // were about 65 seconds slower than that run's release side and that
+            // period's CI release runs; the cause was not investigated. Twelve is
+            // kept as measured; these runs do not prove general reliability.
+            // More workers without a CPU limit are unmeasured.
+            // Vitest runs projects with different worker counts in separate
+            // groups, so a run of several projects takes this one after the
+            // unit project, then Persona's group, the ratios project's and the
+            // integration project's, each of its own, and last the reference and
+            // leak projects, whose files run one at a time.
+            maxWorkers: 12,
+            sequence: { groupOrder: 1 },
+            testTimeout: 120_000,
+            hookTimeout: 120_000
+          }
+        },
+        {
+          test: {
+            name: "reference",
+            setupFiles,
+            include: ["tests/reference/**/*.test.ts"],
+            exclude: ["tests/reference/**/*.unit.test.ts", "**/node_modules/**"],
+            // One file at a time: the harness reads its browsers one at a time,
+            // so that no browser's work slows another's readings.
+            fileParallelism: false,
+            testTimeout: 300_000,
+            hookTimeout: 120_000
+          }
+        },
+        {
+          test: {
+            name: "leaks",
+            setupFiles,
+            include: ["tests/leaks/**/*.test.ts"],
+            exclude: ["tests/leaks/**/*.unit.test.ts", "tests/leaks/PhoneHome.test.ts", "**/node_modules/**"],
+            // One file at a time: each counts the queries and multicast groups
+            // of the whole namespace, which another file's browser would add to.
+            fileParallelism: false,
+            testTimeout: 300_000,
+            hookTimeout: 120_000
+          }
+        },
+        {
+          test: {
+            // In a namespace of its own: it counts the queries, packets and
+            // multicast groups of the whole namespace, which the leak tests'
+            // controls would add to.
+            name: "phone-home",
+            setupFiles,
+            include: ["tests/leaks/PhoneHome.test.ts"],
+            testTimeout: 300_000,
+            hookTimeout: 120_000
+          }
+        },
+        {
+          test: {
+            name: "persona",
+            setupFiles,
+            include: ["tests/persona/**/*.test.ts"],
+            exclude: ["tests/persona/**/*.unit.test.ts", "**/node_modules/**"],
+            // Four files at once, so that the suite's memory is bounded by its
+            // four heaviest files, not by how many files it has. Each file runs
+            // a browser of its own with several Sessions, and files running
+            // together hold up to the sum of what each holds alone. Measured on
+            // 2026-11-19 and 20, on a DCHECK build in containers of CI's runner
+            // image, less page cache: every file at once, Vitest's default on a
+            // CI runner's 96 threads, held 14,269 to 16,526 MiB, up to past the
+            // runner's 16,384 MiB limit, which once ended a CI job; the four
+            // heaviest files' peaks alone, each the higher of two runs, add up
+            // to 11,982 MiB; four at once held 6,879 to 9,284 MiB. The suite
+            // took 137 to 142 seconds at four and 154 at every file, since its
+            // longest file takes about 140 by itself. A worker count of its own
+            // needs a group of its own: Vitest refuses projects with different
+            // worker counts in one group.
+            maxWorkers: 4,
+            sequence: { groupOrder: 2 },
+            testTimeout: 120_000,
+            hookTimeout: 120_000
+          }
         }
-      },
-      {
-        test: {
-          // Tests that bound a ratio of two processor times, each guarding a
-          // fix whose code was several times slower. They run after the unit
-          // tests, in a group of their own after the parity and Persona
-          // projects' groups and before the integration project's, one file at
-          // a time, so that nothing of the suite runs beside them; Vitest still
-          // takes the reference and leak projects, whose files run one at a
-          // time, after every group. In the suite, the cache's look once took
-          // about five times its usual processor time, where alone, quiet or
-          // beside a busy machine, it never did.
-          // The group is its own, since Vitest refuses projects with different
-          // worker counts in one group.
-          name: "ratios",
-          setupFiles,
-          include: ["{apps,packages}/*/test/**/*.ratio.test.ts"],
-          sequence: { groupOrder: 3 },
-          fileParallelism: false
-        }
-      },
-      {
-        test: integrationTest
-      },
-      {
-        test: {
-          name: "parity",
-          setupFiles,
-          include: ["tests/parity/**/*.test.ts"],
-          // Twelve files at once: the tests mostly wait on their browsers'
-          // timers. Measured on 2026-10-10 in containers of CI's runner image
-          // with eight CPUs each, as CI's runners then had, and concurrent
-          // waits in six files: five consecutive passing release runs, each
-          // in a fresh repository and pnpm store with no DCHECK run beside
-          // it, took 146.91, 147.09, 147.58, 146.63 and 147.10 seconds. One run
-          // of release and DCHECK side by side, as on CI's two runners then,
-          // took 82.26 and 108.30 seconds, respectively. The release runs alone
-          // were about 65 seconds slower than that run's release side and that
-          // period's CI release runs; the cause was not investigated. Twelve is
-          // kept as measured; these runs do not prove general reliability.
-          // More workers without a CPU limit are unmeasured.
-          // Vitest runs projects with different worker counts in separate
-          // groups, so a run of several projects takes this one after the
-          // unit project, then Persona's group, the ratios project's and the
-          // integration project's, each of its own, and last the reference and
-          // leak projects, whose files run one at a time.
-          maxWorkers: 12,
-          sequence: { groupOrder: 1 },
-          testTimeout: 120_000,
-          hookTimeout: 120_000
-        }
-      },
-      {
-        test: {
-          name: "reference",
-          setupFiles,
-          include: ["tests/reference/**/*.test.ts"],
-          exclude: ["tests/reference/**/*.unit.test.ts", "**/node_modules/**"],
-          // One file at a time: the harness reads its browsers one at a time,
-          // so that no browser's work slows another's readings.
-          fileParallelism: false,
-          testTimeout: 300_000,
-          hookTimeout: 120_000
-        }
-      },
-      {
-        test: {
-          name: "leaks",
-          setupFiles,
-          include: ["tests/leaks/**/*.test.ts"],
-          exclude: ["tests/leaks/**/*.unit.test.ts", "tests/leaks/PhoneHome.test.ts", "**/node_modules/**"],
-          // One file at a time: each counts the queries and multicast groups
-          // of the whole namespace, which another file's browser would add to.
-          fileParallelism: false,
-          testTimeout: 300_000,
-          hookTimeout: 120_000
-        }
-      },
-      {
-        test: {
-          // In a namespace of its own: it counts the queries, packets and
-          // multicast groups of the whole namespace, which the leak tests'
-          // controls would add to.
-          name: "phone-home",
-          setupFiles,
-          include: ["tests/leaks/PhoneHome.test.ts"],
-          testTimeout: 300_000,
-          hookTimeout: 120_000
-        }
-      },
-      {
-        test: {
-          name: "persona",
-          setupFiles,
-          include: ["tests/persona/**/*.test.ts"],
-          exclude: ["tests/persona/**/*.unit.test.ts", "**/node_modules/**"],
-          // Four files at once, so that the suite's memory is bounded by its
-          // four heaviest files, not by how many files it has. Each file runs
-          // a browser of its own with several Sessions, and files running
-          // together hold up to the sum of what each holds alone. Measured on
-          // 2026-11-19 and 20, on a DCHECK build in containers of CI's runner
-          // image, less page cache: every file at once, Vitest's default on a
-          // CI runner's 96 threads, held 14,269 to 16,526 MiB, up to past the
-          // runner's 16,384 MiB limit, which once ended a CI job; the four
-          // heaviest files' peaks alone, each the higher of two runs, add up
-          // to 11,982 MiB; four at once held 6,879 to 9,284 MiB. The suite
-          // took 137 to 142 seconds at four and 154 at every file, since its
-          // longest file takes about 140 by itself. A worker count of its own
-          // needs a group of its own: Vitest refuses projects with different
-          // worker counts in one group.
-          maxWorkers: 4,
-          sequence: { groupOrder: 2 },
-          testTimeout: 120_000,
-          hookTimeout: 120_000
-        }
-      }
-    ]
-  }
-})
+      ]
+    }
+  })
+}
+
+export default configFor(availableParallelism(), process.argv.slice(2))
