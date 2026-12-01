@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { Content } from "@xrio/content"
 import {
   ActionFailed,
   Blocked,
@@ -332,7 +333,7 @@ export const make = Effect.fn("Searcher.make")(function*(fetch: FetchPage, setti
     const { attempts, mode, session, status, verdict } = response.meta
     if (verdict !== "ok") return yield* unreadablePage(`its Verdict was ${verdict}`)
     if (read === undefined) return yield* unreadablePage("it held no HTML")
-    if (Result.isFailure(read)) return yield* unreadablePage(read.failure.message)
+    if (Result.isFailure(read)) return yield* unreadablePage(Content.refusalMessage("it", read.failure))
     if (reading === undefined || reading._tag === "Unrecognized") {
       return yield* unreadablePage("it shows neither results nor that the search found nothing")
     }

@@ -6,6 +6,8 @@ import {
   type FetchRequest,
   type FetchResponse,
   HttpUrl,
+  maxPageDepth,
+  maxPageElements,
   maxSearchLimit,
   NavigationFailed,
   SearchLanguage,
@@ -92,6 +94,9 @@ const searcherAnswering = (
   }, settings)
   return { options, requests, searcher }
 }
+
+/** A Searcher whose Fetch answers every results page with `html`. */
+const searcherShowing = (html: string) => searcherOver((request) => Effect.succeed(answered(request, html)))
 
 /** A Search of "night trains" on the Bing backend, with what `fields` give. */
 const search = (fields: Partial<ConstructorParameters<typeof SearchRequest>[0]> = {}) =>
@@ -392,6 +397,27 @@ describe("Searcher", () => {
       const error = yield* searcher.search(search()).pipe(Effect.flip)
       assert.strictEqual(error._tag, "UnreadableResultsPage")
       assert.include(error.message, "its URL is not one a URL parser reads")
+    }))
+
+  it.effect("fails with UnreadableResultsPage on a page the parse refuses, saying what the page does", () =>
+    Effect.gen(function*() {
+      const deep = `<!doctype html><body>${"<div>".repeat(maxPageDepth)}`
+      const deepError = yield* searcherShowing(deep).search(search()).pipe(Effect.flip)
+      assert.deepInclude(deepError, {
+        _tag: "UnreadableResultsPage",
+        message:
+          "The results page could not be read: it holds more than 4,096 elements open inside one another, more than Xrio parses"
+      })
+      // Formatting elements left open, which the parser opens again in each paragraph after them.
+      const reopening = `<!doctype html><body><p>${"<b>".repeat(300)}</p>${"<p>x".repeat(4_000)}`
+      const manyError = yield* searcherShowing(reopening).search(search()).pipe(Effect.flip)
+      const characters = reopening.length.toLocaleString("en-US")
+      const elements = maxPageElements(reopening.length).toLocaleString("en-US")
+      assert.deepInclude(manyError, {
+        _tag: "UnreadableResultsPage",
+        message: `The results page could not be read: it makes more than ${elements} elements from its ${characters}`
+          + " characters, one for each two characters and 6, more than Xrio parses"
+      })
     }))
 
   it.effect("fetches once more a page that did not answer the query asked whatever its Verdict", () =>

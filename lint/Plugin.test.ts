@@ -4,7 +4,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { RuleTester } from "oxlint/plugins-dev"
 import { afterAll, describe, it } from "vitest"
-import { declaredImports, effectFnDefaultParameterType } from "./Plugin.ts"
+import { declaredImports, effectFnDefaultParameterType, keptModules } from "./Plugin.ts"
 
 RuleTester.describe = describe
 RuleTester.it = it
@@ -369,6 +369,174 @@ tester.run("declared-imports", declaredImports, {
       filename: "/File.ts",
       code: `import "listed"`,
       errors: [{ messageId: "noManifest" }]
+    }
+  ]
+})
+
+// Files of a fixture package, which need not exist: one beside the kept module, one in the folder it is kept to, and
+// one below that folder.
+const keeping = join(import.meta.dirname, "fixtures", "keeping")
+const outside = join(keeping, "src", "File.ts")
+const within = join(keeping, "src", "search", "File.ts")
+const below = join(keeping, "src", "search", "pages", "File.ts")
+const keptReading = [{ module: "src/search/Reading.ts", within: "src/search", reason: "it is the parsers' own." }]
+const kept = (specifier: string) => ({
+  messageId: "outside",
+  data: { specifier, within: "src/search", reason: "it is the parsers' own." }
+})
+
+tester.run("kept-modules", keptModules, {
+  valid: [
+    {
+      name: "an import from the folder it is kept to",
+      filename: within,
+      options: keptReading,
+      code: `import "./Reading.ts"`
+    },
+    {
+      name: "an import from that folder by a path through it",
+      filename: within,
+      options: keptReading,
+      code: `import "../search/Reading.ts"`
+    },
+    {
+      name: "an import from a folder below it",
+      filename: below,
+      options: keptReading,
+      code: `import { textOf } from "../Reading.ts"`
+    },
+    {
+      name: "another module of the same folder",
+      filename: outside,
+      options: keptReading,
+      code: `import "./search/Bing.ts"`
+    },
+    {
+      name: "a module of the same name in another folder",
+      filename: outside,
+      options: keptReading,
+      code: `import "./other/search/Reading.ts"`
+    },
+    { name: "a package", filename: outside, options: keptReading, code: `import "search/Reading.ts"` },
+    {
+      name: "a dynamic import of a computed specifier, typed as any module whatever it names",
+      filename: outside,
+      options: keptReading,
+      code: "const name = \"Reading\"\nawait import(`./search/${name}.ts`)"
+    },
+    { name: "no module kept", filename: outside, code: `import "./search/Reading.ts"` },
+    {
+      name: "a file no package.json holds",
+      filename: "/src/File.ts",
+      options: keptReading,
+      code: `import "./search/Reading.ts"`
+    }
+  ],
+  invalid: [
+    {
+      name: "an import from outside the folder",
+      filename: outside,
+      options: keptReading,
+      code: `import { textOf } from "./search/Reading.ts"`,
+      errors: [kept("./search/Reading.ts")]
+    },
+    {
+      name: "a type-only import",
+      filename: outside,
+      options: keptReading,
+      code: `import type { textOf } from "./search/Reading.ts"`,
+      errors: [kept("./search/Reading.ts")]
+    },
+    {
+      name: "an import by what it compiles to",
+      filename: outside,
+      options: keptReading,
+      code: `import "./search/Reading.js"`,
+      errors: [kept("./search/Reading.js")]
+    },
+    ...[".jsx", ".tsx", ".d.ts", ".mjs", ".d.mts"].map((extension) => ({
+      name: `an import by its name with ${extension}`,
+      filename: outside,
+      options: keptReading,
+      code: `import type { textOf } from "./search/Reading${extension}"`,
+      errors: [kept(`./search/Reading${extension}`)]
+    })),
+    {
+      name: "an import of a file beside it with its name and another script extension",
+      filename: outside,
+      options: keptReading,
+      code: `import "./search/Reading.mts"`,
+      errors: [kept("./search/Reading.mts")]
+    },
+    {
+      name: "an import with no extension",
+      filename: outside,
+      options: keptReading,
+      code: `import "./search/Reading"`,
+      errors: [kept("./search/Reading")]
+    },
+    {
+      name: "an import by a path through another folder",
+      filename: join(keeping, "test", "File.test.ts"),
+      options: keptReading,
+      code: `import "../src/other/../search/Reading.ts"`,
+      errors: [kept("../src/other/../search/Reading.ts")]
+    },
+    {
+      name: "an import with a backslash for a separator",
+      filename: outside,
+      options: keptReading,
+      code: String.raw`import ".\\search\\Reading.ts"`,
+      errors: [kept(String.raw`.\search\Reading.ts`)]
+    },
+    {
+      name: "a named re-export",
+      filename: outside,
+      options: keptReading,
+      code: `export { linkOf } from "./search/Reading.ts"`,
+      errors: [kept("./search/Reading.ts")]
+    },
+    {
+      name: "a re-export of everything",
+      filename: outside,
+      options: keptReading,
+      code: `export * from "./search/Reading.ts"`,
+      errors: [kept("./search/Reading.ts")]
+    },
+    {
+      name: "an import-equals declaration",
+      filename: outside,
+      options: keptReading,
+      code: `import reading = require("./search/Reading.ts")`,
+      errors: [kept("./search/Reading.ts")]
+    },
+    {
+      name: "an import type",
+      filename: outside,
+      options: keptReading,
+      code: `type TextOf = typeof import("./search/Reading.ts").textOf`,
+      errors: [kept("./search/Reading.ts")]
+    },
+    {
+      name: "a dynamic import",
+      filename: outside,
+      options: keptReading,
+      code: `await import("./search/Reading.ts")`,
+      errors: [kept("./search/Reading.ts")]
+    },
+    {
+      name: "a dynamic import of a template literal with no expressions",
+      filename: outside,
+      options: keptReading,
+      code: "await import(`./search/Reading.ts`)",
+      errors: [kept("./search/Reading.ts")]
+    },
+    {
+      name: "a reference's path",
+      filename: outside,
+      options: keptReading,
+      code: `/// <reference path="search/Reading.ts" />`,
+      errors: [kept("./search/Reading.ts")]
     }
   ]
 })

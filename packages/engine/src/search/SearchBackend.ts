@@ -121,7 +121,7 @@ export interface SearchBackend {
    * `parseDocument` parses a page, one nested too deep, or with too many
    * elements, fails as that says.
    */
-  readonly read: (page: FetchedPage) => Result.Result<PageReading, Content.PageTooDeep | Content.PageTooManyElements>
+  readonly read: (page: FetchedPage) => Result.Result<PageReading, Content.PageRefused>
   /**
    * The destination of a link the page wrote as `href`, resolved against
    * `pageUrl`: taken out of the backend's redirect link when it holds it,

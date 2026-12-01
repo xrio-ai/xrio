@@ -19,6 +19,19 @@
   },
   "overrides": [
     {
+      "files": ["packages/engine/**"],
+      "rules": {
+        "xrio/kept-modules": [
+          "error",
+          {
+            "module": "src/search/Reading.ts",
+            "within": "src/search",
+            "reason": "its functions name a parsed page's types, which are a browser's and are declared for the search backends' parsers there alone. Elsewhere those names resolve to nothing, which the compiler reads as any type, so a call would typecheck whatever it passed."
+          }
+        ]
+      }
+    },
+    {
       "files": ["packages/contract/**", "packages/sdk/**"],
       "rules": {
         "xrio/declared-imports": "error",

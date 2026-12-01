@@ -4,11 +4,11 @@ import { Result } from "effect"
 import type { FetchedPage, PageReading, SearchBackend } from "./SearchBackend.ts"
 
 /**
- * A backend's `read`, out of `readDocument`, which reads a results page once
- * it is parsed: with scripting on for a page a browser built, as that
- * browser showed it, and off for one read as the server sent it.
+ * A backend's `read`, which parses a results page's HTML and reads it with
+ * `readDocument`: parsed with scripting on for a page a browser built, as
+ * that browser showed it, and off for one read as the server sent it.
  */
-export const readParsed =
+export const readHtmlWith =
   (readDocument: (document: Document, pageUrl: URL) => PageReading): SearchBackend["read"] => (page: FetchedPage) =>
     Result.map(
       Content.parseDocument(page.html, { scripting: page.scripting }),

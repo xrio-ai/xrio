@@ -5,7 +5,15 @@
  *
  * @module
  */
-import { definePlugin, defineRule, type ESTree, type Ranged } from "@oxlint/plugins"
+import {
+  definePlugin,
+  defineRule,
+  type ESTree,
+  type Options,
+  type Ranged,
+  type SourceCode,
+  type Visitor
+} from "@oxlint/plugins"
 import { existsSync, readFileSync } from "node:fs"
 import { isBuiltin } from "node:module"
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
@@ -144,6 +152,17 @@ export const isOwnFile = (target: string, directory: string): boolean => {
 }
 
 /**
+ * The file an import of `specifier` from `file` names by its path, resolved
+ * against `file`'s folder; undefined for a specifier that names a package. A
+ * backslash is a separator to the compiler, as `lint/Compiler.test.ts`'s
+ * case "reads a backslash in an import's path as a separator" shows.
+ */
+const pathOf = (file: string, specifier: string): string | undefined => {
+  const written = specifier.replaceAll("\\", "/")
+  return isPath(written) ? resolve(dirname(file), written) : undefined
+}
+
+/**
  * How an import of `specifier` from `file`, in the package `manifest`
  * describes, stands: `declared` when it names a file of the package's own, a
  * module built into the runtime by its `node:` name, the package itself by
@@ -154,12 +173,9 @@ const standing = (
   specifier: string,
   manifest: Manifest
 ): "bareBuiltin" | "climbs" | "declared" | "outside" | "subpath" | "undeclared" => {
-  // A backslash is a separator to the compiler, as `lint/Compiler.test.ts`'s case "reads a backslash in an import's
-  // path as a separator" shows.
+  const path = pathOf(file, specifier)
+  if (path !== undefined) return isOwnFile(path, manifest.directory) ? "declared" : "outside"
   const written = specifier.replaceAll("\\", "/")
-  if (isPath(written)) {
-    return isOwnFile(resolve(dirname(file), written), manifest.directory) ? "declared" : "outside"
-  }
   if (specifier.startsWith("#")) return "subpath"
   // The compiler follows `..` out of the package's folder, in a subpath of a package with no `exports`, as the case
   // "follows .. out of the package's folder, in a subpath of a package with no exports" shows.
@@ -191,6 +207,49 @@ const referenced = (comment: string, name: "path" | "types"): ReadonlyArray<stri
     [, double, single]
   ) => double ?? single ?? "")
 }
+
+/**
+ * The paths the `/// <reference path>` directives of a file name, each with
+ * its comment, written as an import's specifier: the compiler reads a
+ * reference's path relative to the file, with no `./`, as
+ * `lint/Compiler.test.ts`'s case "reads a reference's path relative to the
+ * file, with no ./" shows.
+ */
+const referencedPaths = (
+  sourceCode: SourceCode
+): ReadonlyArray<{ readonly node: Ranged; readonly specifier: string }> =>
+  sourceCode.getAllComments().filter((comment) => comment.type === "Line").flatMap((comment) =>
+    referenced(comment.value, "path").map((path) => ({
+      node: comment,
+      specifier: isAbsolute(path.replaceAll("\\", "/")) ? path : `./${path}`
+    }))
+  )
+
+/**
+ * Visitors that hand `check` the specifier of each module a file imports by
+ * one written out: a static import or re-export, `import x = require()`, an
+ * `import()` type, and a dynamic `import()` written as a string or as a
+ * template literal with no expressions; and hand `computed` a dynamic import
+ * whose specifier is computed as the program runs. A `/// <reference path>`
+ * directive's path is `referencedPaths`'.
+ */
+const specifierVisitors = (
+  check: (node: Ranged, specifier: string) => void,
+  computed: (node: Ranged) => void
+): Visitor => ({
+  ImportDeclaration: (node) => check(node.source, node.source.value),
+  ExportNamedDeclaration: (node) => {
+    if (node.source) check(node.source, node.source.value)
+  },
+  ExportAllDeclaration: (node) => check(node.source, node.source.value),
+  TSExternalModuleReference: (node) => check(node.expression, node.expression.value),
+  TSImportType: (node) => check(node.source, node.source.value),
+  ImportExpression: (node) => {
+    const specifier = writtenText(node.source)
+    if (specifier === undefined) computed(node.source)
+    else check(node.source, specifier)
+  }
+})
 
 /**
  * Refuses an import of a package the importing file's own package does not
@@ -268,29 +327,117 @@ export const declaredImports = defineRule({
           return
         }
         for (const comment of context.sourceCode.getAllComments()) {
-          if (comment.type !== "Line") continue
-          if (referenced(comment.value, "types").length > 0) {
+          if (comment.type === "Line" && referenced(comment.value, "types").length > 0) {
             context.report({ node: comment, messageId: "typesReference" })
           }
-          // The compiler reads a reference's path relative to the file, with no `./`, as the case "reads a reference's
-          // path relative to the file, with no ./" shows.
-          for (const path of referenced(comment.value, "path")) {
-            check(comment, isAbsolute(path.replaceAll("\\", "/")) ? path : `./${path}`)
-          }
         }
+        for (const { node, specifier } of referencedPaths(context.sourceCode)) check(node, specifier)
       },
-      ImportDeclaration: (node) => check(node.source, node.source.value),
-      ExportNamedDeclaration: (node) => {
-        if (node.source) check(node.source, node.source.value)
-      },
-      ExportAllDeclaration: (node) => check(node.source, node.source.value),
-      TSExternalModuleReference: (node) => check(node.expression, node.expression.value),
-      TSImportType: (node) => check(node.source, node.source.value),
-      ImportExpression: (node) => {
-        const specifier = writtenText(node.source)
-        if (specifier === undefined) context.report({ node: node.source, messageId: "computed" })
-        else check(node.source, specifier)
+      ...specifierVisitors(check, (node) => context.report({ node, messageId: "computed" }))
+    }
+  }
+})
+
+/** A module of a package kept to the files of one of its folders, as an option of `kept-modules` names it. */
+interface KeptModule {
+  /** The module's path, from the package's folder. */
+  readonly module: string
+  /** The folder whose files may import it, from the package's folder. */
+  readonly within: string
+  /** Why it is kept there, which the rule's message gives. */
+  readonly reason: string
+}
+
+const isKeptModule = (option: Options[number]): option is KeptModule & Options[number] =>
+  typeof option === "object" && option !== null && !Array.isArray(option) &&
+  typeof option.module === "string" && typeof option.within === "string" && typeof option.reason === "string"
+
+/**
+ * The extensions of a script's source, of what it compiles to and of its
+ * declarations, longest first, so that `.d.ts` is taken whole.
+ */
+const scriptExtensions: ReadonlyArray<string> = [
+  ".d.mts",
+  ".d.cts",
+  ".d.ts",
+  ".mts",
+  ".cts",
+  ".tsx",
+  ".mjs",
+  ".cjs",
+  ".jsx",
+  ".ts",
+  ".js"
+]
+
+/** `path` without its script extension, or as it is when it has none. */
+const stemOf = (path: string): string => {
+  const extension = scriptExtensions.find((ending) => path.endsWith(ending))
+  return extension === undefined ? path : path.slice(0, -extension.length)
+}
+
+/**
+ * Whether an import that resolves to the path `target` names the module at
+ * `module`: whenever the two are the same path once each loses its script
+ * extension. The repository's TypeScript, run on probes when this rule was
+ * written, resolved an import of `Reading.jsx`, `Reading.tsx` or
+ * `Reading.d.ts`, each, to `Reading.ts`, and Vitest resolves a path with no
+ * extension, so the rule reads any script extension, or none, as naming the
+ * module, rather than hold a table of each one's substitutions. A file
+ * beside the module with its name and another script extension is read as
+ * the module too.
+ */
+const namesModule = (target: string, module: string): boolean => stemOf(target) === stemOf(module)
+
+/**
+ * Refuses an import of a module outside the folder it is kept to, each named
+ * in the rule's options from the folder of the importing file's package: an
+ * option `{ module, within, reason }` keeps the module at `module` to the
+ * files in `within`. Every form `declared-imports` reads is read, and the
+ * specifier's path is resolved against the importing file, so that each
+ * way of writing it, with any script extension or none, or by a path through
+ * another folder, names the same module. A dynamic import whose specifier is
+ * computed as the program runs is not refused: what it loads is typed as any
+ * module at all, whatever it names, and `declared-imports` refuses it where
+ * a package's imports must be read whole.
+ */
+export const keptModules = defineRule({
+  meta: {
+    type: "problem",
+    docs: { description: "Keep a module's imports to the files of one folder of its package" },
+    messages: {
+      outside: "`{{specifier}}` is kept to the files in {{within}}/ of its package: {{reason}}"
+    },
+    schema: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: { module: { type: "string" }, within: { type: "string" }, reason: { type: "string" } },
+        required: ["module", "within", "reason"],
+        additionalProperties: false
       }
+    }
+  },
+  create: (context) => {
+    const file = context.physicalFilename
+    const manifest = manifestOf(file)
+    const kept = context.options.filter(isKeptModule)
+    if (manifest === undefined || kept.length === 0) return {}
+    const check = (node: Ranged, specifier: string) => {
+      const target = pathOf(file, specifier)
+      if (target === undefined) return
+      for (const { module, within, reason } of kept) {
+        const inside = relative(resolve(manifest.directory, within), file)
+        if (!namesModule(target, resolve(manifest.directory, module))) continue
+        if (!inside.startsWith("..") && !isAbsolute(inside)) continue
+        context.report({ node, messageId: "outside", data: { specifier, within, reason } })
+      }
+    }
+    return {
+      Program: () => {
+        for (const { node, specifier } of referencedPaths(context.sourceCode)) check(node, specifier)
+      },
+      ...specifierVisitors(check, () => undefined)
     }
   }
 })
@@ -300,6 +447,7 @@ export default definePlugin({
   meta: { name: "xrio" },
   rules: {
     "declared-imports": declaredImports,
-    "effect-fn-default-parameter-type": effectFnDefaultParameterType
+    "effect-fn-default-parameter-type": effectFnDefaultParameterType,
+    "kept-modules": keptModules
   }
 })

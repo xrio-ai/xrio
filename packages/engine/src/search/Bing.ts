@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Result } from "effect"
 import { Base64Url } from "effect/encoding"
-import { linkOf, readParsed, textOf } from "./Reading.ts"
+import { linkOf, readHtmlWith, textOf } from "./Reading.ts"
 import type { PageQuery, PageReading, PageResult, SearchBackend } from "./SearchBackend.ts"
 
 /** How many results the engine's results page holds, which its paging counts in. */
@@ -157,6 +157,6 @@ export const bing: SearchBackend & { readonly name: "bing" } = {
   name: "bing",
   mode: "headless",
   pageUrl: resultsPageUrl,
-  read: readParsed(readDocument),
+  read: readHtmlWith(readDocument),
   unwrap
 }
