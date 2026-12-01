@@ -102,7 +102,9 @@ describe.skipIf(executablePath === undefined)("The REST API with a browser", () 
             const fetcher = yield* Fetcher.Fetcher
             const refused = yield* refusingSite
             const cases = [
-              { body: { url: refused, retryRules: { maxAttempts: 1 } }, type: "blocked", status: 502 },
+              // No wait on the refusal: with no attempt after it, the `blocked` rule's `wait` would last until the
+              // page's time runs out, 54 s of the default 60 s, in each of the case's two Fetches.
+              { body: { url: refused, retryRules: { maxAttempts: 1, blocked: [] } }, type: "blocked", status: 502 },
               { body: { url: nowhere }, type: "navigation_failed", status: 502 },
               { body: { url: site.url("127.0.0.1", "/stalled"), timeoutMs: 5_000 }, type: "timeout", status: 504 },
               {
