@@ -40,7 +40,7 @@ const timeoutMsByDefault = 60_000
  * takes a time limit takes these bounds and this default; what the time
  * covers is the request's own, so each gives the field's `description`.
  */
-export const timeoutMs = (description: string) =>
+export const timeoutMsField = (description: string) =>
   described(Schema.Int.check(Schema.isBetween({ minimum: 1_000, maximum: 300_000 })), description, {
     default: timeoutMsByDefault
   }).pipe(

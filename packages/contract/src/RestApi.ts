@@ -31,6 +31,7 @@ import { HealthResponse } from "./Health.ts"
 import { JobEnded, JobId } from "./Job.ts"
 import { type Resolve, withoutUndefined, withoutUndefinedWithin } from "./JsonSchemas.ts"
 import { PlaybookResetResponse, PlaybookResponse, SiteName } from "./Playbook.ts"
+import { SearchRequest, SearchResponse } from "./Search.ts"
 
 /**
  * The response for an error of the kind `tag`: `ErrorBody` with that kind's
@@ -39,7 +40,7 @@ import { PlaybookResetResponse, PlaybookResponse, SiteName } from "./Playbook.ts
  * document lists each status with the errors it carries, and so that a
  * response is written at its own error's status.
  */
-const errorResponse = (tag: XrioError["_tag"]) => {
+const makeErrorResponse = (tag: XrioError["_tag"]) => {
   const { status, type } = errorInfo[tag]
   const error = described(
     Schema.Struct({ ...ErrorReport.fields, type: described(Schema.Literal(type), errorTypeDescription) }),
@@ -48,6 +49,17 @@ const errorResponse = (tag: XrioError["_tag"]) => {
   const body = carriesMeta(type) ? Schema.Struct({ error, meta: ErrorBody.fields.meta }) : Schema.Struct({ error })
   return body.pipe(HttpApiSchema.status(status), (schema) => schema.annotate({ identifier: `${tag}Error` }))
 }
+
+/**
+ * Each kind's response (`makeErrorResponse`), made once, so that every
+ * operation that ends with a kind has the same schema for it: the document
+ * names one schema once, and a second schema of the same name would be
+ * written as another component, under that name with a number after it.
+ */
+const errorResponses = Record.map(errorInfo, (_, tag) => makeErrorResponse(tag))
+
+/** The response for an error of the kind `tag`, the one every operation that ends with it shares. */
+const errorResponse = (tag: XrioError["_tag"]) => errorResponses[tag]
 
 /**
  * The errors every request can end with, before or apart from its
@@ -367,6 +379,33 @@ export class FetchGroup extends HttpApiGroup.make("fetch").add(
   )
 ) {}
 
+/**
+ * Search: a query's results, read from a Search Backend's results pages and
+ * answered within the request. Its body is decoded by `decodeSearchRequest`,
+ * which refuses a field a Search does not take.
+ */
+export class SearchGroup extends HttpApiGroup.make("search").add(
+  HttpApiEndpoint.post("search", "/v1/search", {
+    payload: SearchRequest,
+    success: SearchResponse,
+    error: [
+      ...everyRequest,
+      errorResponse("ForbiddenTarget"),
+      errorResponse("Blocked"),
+      errorResponse("NavigationFailed"),
+      errorResponse("Timeout")
+    ]
+  }).annotate(
+    OpenApi.Summary,
+    "Search the web for a query, and answer with the results a Search Backend's results pages list"
+  ).annotate(
+    OpenApi.Description,
+    `${bodyBound} The request may name the Search Backend to search with; without one, the Engine's settings name `
+      + "it, or else the Engine takes its own. The answer's meta.backend names the backend that answered. A results "
+      + "page the site refused is never a result: the Search ends with blocked instead."
+  )
+) {}
+
 /** What the document says of a read of a part of a Batch's pages. */
 const partReadDescription =
   `The Batch's pages in the order of its URLs, each with its result or error once it ended: up to ${maxFetchUrls}, ` +
@@ -536,7 +575,7 @@ const askingForTheKey = (item: OpenApi.OpenAPISpecPathItem, path: string): OpenA
  * the three in `keylessPathList`, the Engine's proof, a challenge for its stop
  * and its stop, which carry none and are served on loopback alone. A body is
  * decoded by the contract's own decoders (`decodeFetchBody`,
- * `decodeBatchRequest`), which refuse a field the operation does not take,
+ * `decodeSearchRequest`, `decodeBatchRequest`), which refuse a field the operation does not take,
  * at any depth. The query of a read of a Batch's pages refuses a parameter
  * the operation does not take. A header the operation does not name is left
  * as it is.
@@ -544,6 +583,7 @@ const askingForTheKey = (item: OpenApi.OpenAPISpecPathItem, path: string): OpenA
 export class RestApi extends HttpApi.make("xrio")
   .add(EngineGroup)
   .add(FetchGroup)
+  .add(SearchGroup)
   .add(BatchGroup)
   .add(JobGroup)
   .add(PlaybookGroup)

@@ -34,17 +34,24 @@ import {
   ReadJobResponse,
   ReadPlaybookResetResponse,
   ReadPlaybookResponse,
+  ReadSearchResponse,
   type SucceededPageResult
 } from "./Reading.ts"
-import type { BatchRequest, FetchRequest, FetchUrlsRequest } from "./Requests.ts"
+import type { BatchRequest, FetchRequest, FetchUrlsRequest, SearchRequest } from "./Requests.ts"
 
-export type { BatchRequest, FetchRequest, FetchUrlsRequest } from "./Requests.ts"
+export type { BatchRequest, FetchRequest, FetchUrlsRequest, SearchRequest } from "./Requests.ts"
 /** The answer to a health request, as JSON. */
 export type HealthResult = typeof ReadHealthResponse.Encoded
 /** A Fetch of one URL's result, as JSON. */
 export type FetchResult = typeof ReadFetchResponse.Encoded
 /** A Fetch of several URLs' result, as JSON. */
 export type FetchUrlsResult = typeof ReadFetchUrlsResponse.Encoded
+/**
+ * A Search's whole answer, as JSON: its results, and how they were
+ * obtained. Not `SearchResult`, which is the contract's name for one of
+ * the results it holds.
+ */
+export type SearchAnswer = typeof ReadSearchResponse.Encoded
 /** The answer to a Batch's submission, as JSON. */
 export type BatchResult = typeof ReadBatchResponse.Encoded
 /** The answer to a read of a job or to its cancel, as JSON: a Batch, or a job of a kind this client does not know. */
@@ -129,6 +136,13 @@ export interface Client {
    * `InvalidRequest`.
    */
   fetchUrls(request: FetchUrlsRequest, options?: CallOptions): Promise<FetchUrlsResult>
+  /**
+   * Searches the web for a query, and answers with the results a Search
+   * Backend's results pages list, its `meta.backend` naming the backend
+   * that answered, or rejects with the error the Search ended with: a results
+   * page the site refused is never a result, but `Blocked`.
+   */
+  search(request: SearchRequest, options?: CallOptions): Promise<SearchAnswer>
   /** Batch, a job of many URLs, which the Engine runs apart from the request that submits it. */
   readonly batch: {
     /** Submits a Batch, and answers with it as it was queued, at once. */
@@ -549,6 +563,7 @@ export const createClient = async (options: Options): Promise<Client> => {
   const health = encoded(ReadHealthResponse)
   const fetchResult = encoded(ReadFetchResponse)
   const fetchUrlsResult = encoded(ReadFetchUrlsResponse)
+  const searchResult = encoded(ReadSearchResponse)
   const batch = encoded(ReadBatchResponse)
   const job = encoded(ReadJobResponse)
   const event = Schema.encodeSync(ReadBatchEventResponse)
@@ -560,6 +575,7 @@ export const createClient = async (options: Options): Promise<Client> => {
     health: (call) => run(() => health(calls.health), call),
     fetch: (request, call) => run(() => fetchResult(calls.fetch(request)), call),
     fetchUrls: (request, call) => run(() => fetchUrlsResult(calls.fetchUrls(request)), call),
+    search: (request, call) => run(() => searchResult(calls.search(request)), call),
     batch: {
       submit: (request, call) => run(() => batch(calls.submitBatch(request)), call),
       get: (id, call) => run(() => job(calls.getBatch(id)), call),

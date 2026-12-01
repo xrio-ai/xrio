@@ -112,7 +112,8 @@ describe("RestApi", () => {
         "post /v1/engine/challenge",
         "post /v1/engine/proof",
         "post /v1/engine/stop",
-        "post /v1/fetch"
+        "post /v1/fetch",
+        "post /v1/search"
       ]
     )
   })
@@ -135,6 +136,14 @@ describe("RestApi", () => {
     assert.sameMembers([...typesAt("post", "/v1/fetch", 502)], ["blocked", "navigation_failed"])
     // No error is a success: a blocked page is never a 2xx result.
     assert.deepStrictEqual(typesAt("post", "/v1/fetch", 200), [])
+    // A Search's errors are a Fetch's, but for an action's, since a Search takes none; a refused results page is
+    // never a result either.
+    for (const tag of fetchErrors.filter((each) => each !== "ActionFailed")) {
+      const { status, type } = errorInfo[tag]
+      assert.include(typesAt("post", "/v1/search", status), type, tag)
+    }
+    assert.deepStrictEqual(typesAt("post", "/v1/search", errorInfo.ActionFailed.status), [])
+    assert.deepStrictEqual(typesAt("post", "/v1/search", 200), [])
     for (
       const [method, path] of [
         ["get", "/v1/jobs/{id}"],
@@ -213,6 +222,11 @@ describe("RestApi", () => {
     assert.hasAnyKeys(operation("get", "/v1/jobs/{id}/events").responses["200"]?.content ?? {}, ["text/event-stream"])
   })
 
+  it("writes each schema as one component, though several operations end with the same error", () => {
+    // A schema written twice under one name is given a second component, named with a number after it.
+    assert.deepStrictEqual(Object.keys(spec.components.schemas).filter((name) => /_\d+$/.test(name)), [])
+  })
+
   it("gives a meta beside an error only of a kind a Fetch ends with after an attempt began", () => {
     for (const tag of ["Unauthorized", "NotFound", "ForbiddenTarget"]) {
       assert.notInclude(schemaOf(`${tag}Error`), `"meta"`, tag)
@@ -288,7 +302,7 @@ describe("RestApi", () => {
   )
 
   it("says in the document how long a body may be", () => {
-    for (const path of ["/v1/fetch", "/v1/batch"]) {
+    for (const path of ["/v1/fetch", "/v1/search", "/v1/batch"]) {
       assert.include(operation("post", path).description ?? "", maxRequestBodyBytes.toLocaleString("en-US"), path)
     }
   })

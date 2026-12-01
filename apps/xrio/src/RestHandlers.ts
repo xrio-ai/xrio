@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as NodeHttpServerRequest from "@effect/platform-node/NodeHttpServerRequest"
 import {
+  type ActionFailed,
   type BatchEvent,
   BatchPartResponse,
   type BatchResponse,
@@ -10,6 +11,7 @@ import {
   decodeEngineProofRequest,
   decodeEngineStopRequest,
   decodeFetchBody,
+  decodeSearchRequest,
   type EngineBrowser,
   engineChallengePath,
   engineProofPath,
@@ -27,6 +29,7 @@ import {
   maxRequestBodyBytes,
   type Playbook as ContractPlaybook,
   RestApi,
+  type SearchResponse,
   serverEventsKeepAliveMs,
   toErrorBody,
   toServerErrorEvent,
@@ -34,7 +37,7 @@ import {
   Unauthorized,
   type XrioError
 } from "@xrio/contract"
-import { Batcher, Fetcher, JobQueue, Playbook, ReleaseCheck, SessionPool, Site } from "@xrio/engine"
+import { Batcher, Fetcher, JobQueue, Playbook, ReleaseCheck, Searcher, SessionPool, Site } from "@xrio/engine"
 import { ByteSize, Cause, Deferred, Effect, Layer, Option, Redacted, Schema, Semaphore, Stream } from "effect"
 import { HttpIncomingMessage, type HttpServerRequest, HttpServerResponse } from "effect/http"
 import { HttpApiBuilder, OpenApi } from "effect/http-api"
@@ -340,6 +343,46 @@ const fetchGroup = HttpApiBuilder.group(RestApi, "fetch", (handlers) =>
           if (!(asked instanceof FetchUrlsRequest)) return yield* fetcher.fetch(asked, { requestId })
           yield* fetcher.refuseShared(asked)
           return yield* fetcher.fetchUrls(asked, { requestId })
+        })
+      ))
+  }))
+
+/** The errors the REST API's Search declares, as the contract's `SearchGroup` lists them. */
+type SearchRouteError = Exclude<Searcher.SearchError | InvalidRequest, Searcher.UnreadableResultsPage | ActionFailed>
+
+/**
+ * A Search's error as the REST API answers it, one of those its route
+ * declares: a results page the backend could not read is the Engine's own
+ * failure, `internal`, with its message, which names neither the query nor
+ * the page's URL; an action's failure, which a results page's Fetch takes no
+ * action to meet, would be the Engine's own too; any other is the Fetch's
+ * error it is.
+ */
+const searchError = (error: Searcher.SearchError | InvalidRequest): SearchRouteError => {
+  switch (error._tag) {
+    case "UnreadableResultsPage":
+      return new Internal({ message: error.message })
+    case "ActionFailed":
+      return new Internal({ message: error.message, ...(error.meta === undefined ? {} : { meta: error.meta }) })
+    default:
+      return error
+  }
+}
+
+/**
+ * Search, answered within its request: its body decoded by the contract's
+ * decoder, which refuses a field a Search does not take, and run by the
+ * Engine's Searcher under the request's id.
+ */
+const searchGroup = HttpApiBuilder.group(RestApi, "search", (handlers) =>
+  Effect.gen(function*() {
+    const searcher = yield* Searcher.Searcher
+    return handlers.handleRaw("search", ({ request }) =>
+      withRequestId(
+        "RestApi.search",
+        Effect.fnUntraced(function*(requestId): Effect.fn.Return<SearchResponse, XrioError> {
+          const asked = yield* decodeSearchRequest(yield* jsonBodyOf(request))
+          return yield* searcher.search(asked, { requestId }).pipe(Effect.mapError(searchError))
         })
       ))
   }))
@@ -855,7 +898,7 @@ const playbookGroup = HttpApiBuilder.group(RestApi, "playbook", (handlers) =>
 
 /**
  * The handlers of every operation of the REST API, which need the Engine's
- * Fetcher, Batcher and Playbooks and its turn to read Batches' results
+ * Fetcher, Searcher, Batcher and Playbooks and its turn to read Batches' results
  * (`ReadTurn`), sending reads of Batches' results, parts' answers and
  * followers' events, as `sending` says, `defaultSending` unless given, and
  * describing the Engine as `describing` says (`Describing`), with no
@@ -871,6 +914,7 @@ export const layer = (
   Layer.mergeAll(
     engineGroup(options.describing ?? describingNothing, options.proving),
     fetchGroup,
+    searchGroup,
     batchGroup,
     jobGroup(options.sending ?? defaultSending),
     playbookGroup

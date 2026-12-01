@@ -98,6 +98,12 @@ JobStatus = Literal["running", "completed", "cancelled"]
 JobKind = Literal["batch"]
 """What a job does, which every answer about a job names: a Batch, today."""
 
+SearchPageVerdict = Literal["ok"]
+"""The Verdict of a results page a Search answers from."""
+
+SearchBackendName = Literal["bing", "duckduckgo", "google"]
+"""A Search Backend: a search engine whose results pages a Search can read."""
+
 
 _OPEN_VALUE = "open_value"
 """The kind of a failure to read a value the contract can grow by."""
@@ -372,6 +378,30 @@ class FetchUrlsRequest(FetchOptions, total=False):
 
 
 @with_config(_REQUEST_CONFIG)
+class SearchOptions(TypedDict, total=False):
+    """The options of a Search: each left out is the Engine's default."""
+
+    limit: int
+    """How many results to return, from 1 to 50: 10 by default; fewer when the search has fewer."""
+    country: str
+    """The country to search from, as a two-letter country code: where the Exit IP is, and whose results to ask for."""
+    language: str
+    """The language to ask for results in, such as ``en`` or ``pt-BR``; without one, the backend's own."""
+    backend: SearchBackendName
+    """The Search Backend to search with, and no other; without one, the one the Engine's settings name, or its own."""
+    timeout_ms: int
+    """How long the Search may take, in milliseconds, from 1,000 to 300,000: 60,000 by default."""
+
+
+@with_config(_REQUEST_CONFIG)
+class SearchRequest(SearchOptions, total=False):
+    """A Search, as the client sends it."""
+
+    query: Required[str]
+    """What to search for, up to 512 characters, with something other than white space."""
+
+
+@with_config(_REQUEST_CONFIG)
 class BatchRequest(PageOptions, total=False):
     """A Batch of up to 10,000 URLs, each with the same options, fetched as a job, as the client sends it."""
 
@@ -547,6 +577,88 @@ class FetchResponse(_Result):
     """The page's content."""
     meta: Meta
     """How it was fetched, and what it cost."""
+
+
+class Sitelink(_Result):
+    """A link a result shows under its own: a page of the same site the search engine picked out."""
+
+    title: str
+    """The link's text."""
+    url: str
+    """Where the link leads, unwrapped from the search engine's redirect."""
+
+
+class SearchResult(_Result):
+    """One result a results page lists, as a person sees it there: an organic result, never an advertisement."""
+
+    position: int
+    """The result's place among the Search's results, from 1."""
+    url: str
+    """The page the result leads to, unwrapped from the search engine's redirect."""
+    title: str
+    """The result's title."""
+    displayed_url: str | None = None
+    """The URL or the breadcrumb the results page shows for the result, which can differ from ``url``."""
+    site_name: str | None = None
+    """The name of the site, when the results page shows one."""
+    snippet: str | None = None
+    """The text the results page shows from or about the page."""
+    date: str | None = None
+    """The date the results page shows for the result, as it shows it."""
+    sitelinks: list[Sitelink] | None = None
+    """The links of the same site the results page shows under the result."""
+
+
+class SearchData(_Result):
+    """What a Search found: its results, and what the results page showed beside them, as text."""
+
+    results: list[SearchResult]
+    """The results, in the order the results pages list them; none when the search found none."""
+    answer_box: str | None = None
+    """The answer the first results page shows above the results, when it shows one."""
+    people_also_ask: list[str]
+    """The questions the results page lists as ones people also ask."""
+    related_searches: list[str]
+    """The searches the results page lists as related."""
+
+
+class SearchPageMeta(_Result):
+    """How one results page was read."""
+
+    status: int
+    """The HTTP status of the last attempt's response."""
+    verdict: Annotated[SearchPageVerdict | str, _read_open(set(get_args(Verdict)) - set(get_args(SearchPageVerdict)))]
+    """What the Engine read the page as: ``ok``, as any page a Search answers from is."""
+    mode: Annotated[ResolvedMode | str, _ATTEMPT_MODE]
+    """The Mode of the last attempt."""
+    session: MetaSession
+    """The Session of the last attempt."""
+    attempts: int
+    """Every attempt the page took, the first included."""
+
+
+class SearchMeta(_Result):
+    """How a Search's results were obtained, and what they cost."""
+
+    request_id: str
+    """The request's id, which the Engine's logs and traces carry."""
+    backend: Annotated[SearchBackendName | str, _OPEN]
+    """The Search Backend that answered."""
+    pages: list[SearchPageMeta]
+    """How each results page was read, in the order the Search read them."""
+    timings_ms: Timings
+    """How long the Search took."""
+    cost: Cost
+    """What it cost, every attempt of every results page counted."""
+
+
+class SearchResponse(_Result):
+    """The answer to a Search."""
+
+    data: SearchData
+    """The results, and what the results page showed beside them."""
+    meta: SearchMeta
+    """How the results were obtained."""
 
 
 class SucceededPage(_Result):

@@ -29,6 +29,14 @@ import {
   RequestMeta,
   ResolvedMode,
   Screenshot,
+  SearchBackendName,
+  SearchData,
+  SearchMeta,
+  SearchPageMeta,
+  SearchPageVerdict,
+  SearchResponse,
+  SearchResult,
+  Sitelink,
   SucceededPage,
   Verdict
 } from "@xrio/contract"
@@ -43,7 +51,8 @@ import {
   ReadFetchResponse,
   ReadFetchUrlsResponse,
   ReadHealthResponse,
-  ReadJobResponse
+  ReadJobResponse,
+  ReadSearchResponse
 } from "../src/Reading.ts"
 
 /** Whether every answer `strict` takes, as JSON carries it, `read` takes too: so that reading openly refuses nothing the contract gives. */
@@ -154,6 +163,28 @@ const FewPagesPart = Schema.Struct({
     next: BatchPart.fields.next
   }),
   meta: RequestMeta
+})
+
+/**
+ * A Search's answer of up to three of the contract's results and pages,
+ * each result's and sitelink's URL one `PageUrl` gives, both in the form a
+ * URL parser writes, as the contract holds them.
+ */
+const FewResultsResponse = Schema.Struct({
+  data: Schema.Struct({
+    ...SearchData.fields,
+    results: Schema.Array(
+      Schema.Struct({
+        ...SearchResult.fields,
+        url: PageUrl,
+        sitelinks: Schema.optionalKey(Schema.NonEmptyArray(Schema.Struct({ ...Sitelink.fields, url: PageUrl })))
+      })
+    ).check(Schema.isMaxLength(3))
+  }),
+  meta: Schema.Struct({
+    ...SearchMeta.fields,
+    pages: Schema.NonEmptyArray(SearchPageMeta).check(Schema.isMaxLength(3))
+  })
 })
 
 /** The statuses of a page that has ended. */
@@ -341,6 +372,42 @@ describe("A client's reading of a set the contract can grow", () => {
     100
   )
   itOpens(
+    "takes a Search Backend's name outside the contract's",
+    FewResultsResponse,
+    ReadSearchResponse,
+    ["meta", "backend"],
+    SearchBackendName.literals,
+    SearchBackendName.literals,
+    30
+  )
+  itOpens(
+    "takes a results page's Verdict outside the contract's, and refuses one a Search never answers from",
+    FewResultsResponse,
+    ReadSearchResponse,
+    ["meta", "pages", 0, "verdict"],
+    Verdict.literals,
+    SearchPageVerdict.literals,
+    30
+  )
+  itOpens(
+    "takes a results page's Mode outside the contract's, and refuses `auto` there",
+    FewResultsResponse,
+    ReadSearchResponse,
+    ["meta", "pages", 0, "mode"],
+    Mode.literals,
+    ResolvedMode.literals,
+    30
+  )
+  itOpens(
+    "takes a results page's Session's system outside the contract's",
+    FewResultsResponse,
+    ReadSearchResponse,
+    ["meta", "pages", 0, "session", "os"],
+    PersonaOs.literals,
+    PersonaOs.literals,
+    30
+  )
+  itOpens(
     "takes a Batch's page's status outside the contract's, in a part of its pages",
     FewPagesPart,
     ReadBatchPartResponse,
@@ -404,5 +471,47 @@ describe("A client's reading of the contract's answers", () => {
   )
   it.prop("reads every error's body", [ErrorBody], ([value]) => readsAll(ErrorBody, ReadErrorBody)(value), {
     arbitrary: { runs: 100 }
+  })
+  it.prop(
+    "reads every Search's answer",
+    [FewResultsResponse],
+    ([value]) => readsAll(SearchResponse, ReadSearchResponse)(value),
+    { arbitrary: { runs: 50 } }
+  )
+  it("reads a result's and a sitelink's http URL in a form another URL parser may write, as a Fetch's", () => {
+    // Neither is written as this runtime's parser writes it, which the contract holds the Engine's own answer to: a
+    // host in upper case with no `/` after it, and a default port. An older or newer runtime's parser may write a
+    // URL so, and one result of it would otherwise lose the client the whole answer.
+    const answer = {
+      data: {
+        results: [{
+          position: 1,
+          url: "https://EXAMPLE.com",
+          title: "Example",
+          sitelinks: [{ title: "About", url: "https://example.com:443/about" }]
+        }],
+        peopleAlsoAsk: [],
+        relatedSearches: []
+      },
+      meta: {
+        requestId: "r1",
+        backend: "bing",
+        pages: [{ status: 200, verdict: "ok", mode: "headless", session: { id: "s1", os: "windows" }, attempts: 1 }],
+        timingsMs: { total: 12 },
+        cost: { bytes: 100, browserMs: 0 }
+      }
+    }
+    const read = Schema.decodeUnknownExit(ReadSearchResponse)(answer)
+    assert.isTrue(Exit.isSuccess(read), Exit.isFailure(read) ? String(read.cause) : "")
+    if (Exit.isSuccess(read)) {
+      const written: unknown = JSON.parse(JSON.stringify(Schema.encodeUnknownSync(ReadSearchResponse)(read.value)))
+      assert.deepStrictEqual(written, answer)
+    }
+    // A URL that is no http or https URL is still refused, as a Fetch's is.
+    const notHttp = {
+      ...answer,
+      data: { ...answer.data, results: [{ ...answer.data.results[0], url: "ftp://example.com/" }] }
+    }
+    assert.isTrue(Exit.isFailure(Schema.decodeUnknownExit(ReadSearchResponse)(notHttp)))
   })
 })

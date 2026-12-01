@@ -23,6 +23,9 @@ const meta = (changes: Record<string, unknown> = {}) => ({
   ...changes
 })
 
+/** How a Search's results page was read, as an Engine gives it in a Search's `meta`. */
+const pageMeta = { status: 200, verdict: "ok", mode: "headless", session: { id: "s1", os: "windows" }, attempts: 1 }
+
 /** A Batch as an Engine gives it, its status `status`. */
 const batch = (status: string) => ({
   kind: "batch",
@@ -129,6 +132,33 @@ const answers: Readonly<Record<string, Answer>> = {
         newer: "a field this client does not know"
       },
       meta: meta({ verdict: "throttled", mode: "remote", session: { id: "s1", os: "android" }, newer: 1 })
+    }
+  },
+  // A Search answered by a backend this client does not know, from a page read in a Verdict, a Mode and on a system
+  // it does not know, with a field of a result and an extra of the page it does not know.
+  "POST /v1/search": {
+    status: 200,
+    body: {
+      data: {
+        results: [{
+          position: 1,
+          url: "https://example.com/",
+          title: "Example",
+          rating: { stars: 4 },
+          sitelinks: [{ title: "About", url: "https://example.com/about", icon: "a.png" }]
+        }],
+        peopleAlsoAsk: [],
+        relatedSearches: ["more examples"],
+        knowledgePanel: { title: "Example" }
+      },
+      meta: {
+        requestId: "r1",
+        backend: "newer-engine",
+        pages: [{ ...pageMeta, verdict: "stale", mode: "remote", session: { id: "s1", os: "android" }, newer: 1 }],
+        timingsMs: { total: 12 },
+        cost: { bytes: 100, browserMs: 0, price: 0 },
+        newer: 1
+      }
     }
   },
   // A Playbook whose Site the Engine's settings pin to a Mode this client does not know.
@@ -516,6 +546,31 @@ describe("A client of a newer Engine", () => {
       assert.strictEqual(pinned.data.pinnedMode, "remote")
       const promisedPinned = yield* Effect.promise(() => promised.playbooks.show("example.org"))
       assert.strictEqual(promisedPinned.data.pinnedMode, "remote")
+    }).pipe(Effect.scoped))
+
+  it.effect("reads a Search answered by a backend it does not know as its text, leaving out a result's field and an extra it does not know, through both clients", () =>
+    Effect.gen(function*() {
+      const [client, promised] = yield* clients(yield* newerEngine)
+      for (
+        const read of [
+          yield* client.search({ query: "examples" }),
+          yield* Effect.promise(() => promised.search({ query: "examples" }))
+        ]
+      ) {
+        assert.strictEqual(read.meta.backend, "newer-engine")
+        const [pageRead] = read.meta.pages
+        assert.deepStrictEqual([pageRead.verdict, pageRead.mode, pageRead.session.os], ["stale", "remote", "android"])
+        assert.notProperty(pageRead, "newer")
+        assert.notProperty(read.meta, "newer")
+        assert.notProperty(read.data, "knowledgePanel")
+        assert.deepStrictEqual(read.data.results, [{
+          position: 1,
+          url: "https://example.com/",
+          title: "Example",
+          sitelinks: [{ title: "About", url: "https://example.com/about" }]
+        }])
+        assert.deepStrictEqual(read.data.relatedSearches, ["more examples"])
+      }
     }).pipe(Effect.scoped))
 
   it.effect("hands on a job of a kind it does not know, read or cancelled, with all it carried, through both clients", () =>

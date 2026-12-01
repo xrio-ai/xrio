@@ -8,6 +8,7 @@
   "exports": {
     ".": "./src/index.ts",
     "./test/ArticleSite": "./test/ArticleSite.ts",
+    "./test/BingPages": "./test/BingPages.ts",
     "./test/Browsers": "./test/Browsers.ts",
     "./test/Collector": "./test/Collector.ts",
     "./test/MaxMindDb": "./test/MaxMindDb.ts",

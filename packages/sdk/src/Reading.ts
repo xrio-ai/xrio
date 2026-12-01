@@ -4,8 +4,8 @@
  * not break an older client. Each schema here is made from the contract's
  * own, field for field and member for member, but where the contract can
  * grow by a value: a Verdict, a Mode, a system, a job's or a page's status, a
- * Batch's reason to wait, a Screenshot's media type, a health's status, an
- * error's type and an event's kind may each be one this client does not
+ * Batch's reason to wait, a Screenshot's media type, a health's status, a
+ * Search Backend's name, an error's type and an event's kind may each be one this client does not
  * know, which it reads as the wire's own text, marked `UnknownValue`; and a
  * job of a kind it does not know is handed on with all it carried. A value the
  * contract knows stays where the contract takes it: one it takes elsewhere,
@@ -46,6 +46,13 @@ import {
   RequestMeta,
   ResolvedMode,
   Screenshot,
+  SearchBackendName,
+  SearchData,
+  SearchMeta,
+  SearchPageMeta,
+  SearchPageVerdict,
+  SearchResult,
+  Sitelink,
   SucceededPage,
   Verdict
 } from "@xrio/contract"
@@ -468,3 +475,52 @@ export type ReadPlaybookResponse = typeof ReadPlaybookResponse.Type
 /** The answer to a reset of a Site's Playbook (`PlaybookResetResponse`), as a client reads it: as the contract has it. */
 export const ReadPlaybookResetResponse = PlaybookResetResponse
 export type ReadPlaybookResetResponse = typeof ReadPlaybookResetResponse.Type
+
+/**
+ * How a results page was read (`SearchPageMeta`), as a client reads it: its
+ * Verdict, its Mode and its Session's system open.
+ */
+const ReadSearchPageMeta = Schema.Struct({
+  ...SearchPageMeta.fields,
+  verdict: openWithin(SearchPageVerdict, Verdict.literals),
+  mode: openWithin(ResolvedMode, Mode.literals),
+  session: ReadSession
+})
+
+/**
+ * A link a result shows under its own (`Sitelink`), as a client reads it:
+ * its URL an `HttpUrl`, as a Fetch's are read (`ReadSearchResult`).
+ */
+const ReadSitelink = Schema.Struct({ ...Sitelink.fields, url: HttpUrl })
+
+/**
+ * One result of a Search (`SearchResult`), as a client reads it: its URL,
+ * and each sitelink's, an `HttpUrl`, as a Fetch's URLs are read, and not
+ * held to the form this runtime's URL parser writes, which the Engine holds
+ * it to with its own parser: two runtimes' parsers can write one URL two
+ * ways, as hosts in another script by different Unicode tables, and the
+ * client's would then refuse the whole answer for it.
+ */
+const ReadSearchResult = Schema.Struct({
+  ...SearchResult.fields,
+  url: HttpUrl,
+  sitelinks: Schema.optionalKey(Schema.NonEmptyArray(ReadSitelink))
+})
+
+/**
+ * A Search's answer (`SearchResponse`), as a client reads it: the backend
+ * that answered open, as are its pages' Verdicts, Modes and systems; each
+ * result's URL read as a Fetch's are (`ReadSearchResult`); a result's field,
+ * or an extra of the page, this client does not know left out, as every
+ * field it does not know is; and as many results and pages as the Engine
+ * gives, which are the Engine's to bound, as a newer Engine may give more.
+ */
+export const ReadSearchResponse = Schema.Struct({
+  data: Schema.Struct({ ...SearchData.fields, results: Schema.Array(ReadSearchResult) }),
+  meta: Schema.Struct({
+    ...SearchMeta.fields,
+    backend: openSet(SearchBackendName),
+    pages: Schema.NonEmptyArray(ReadSearchPageMeta)
+  })
+})
+export type ReadSearchResponse = typeof ReadSearchResponse.Type

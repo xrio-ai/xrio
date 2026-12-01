@@ -123,6 +123,13 @@ async def fetched_urls(answer: Answer) -> list[Any]:
     return await both(answer, lambda client: client.fetch_urls(urls), awaited)
 
 
+async def searched(answer: Answer) -> list[Any]:
+    async def awaited(client: AsyncXrio) -> object:
+        return await client.search("rivers")
+
+    return await both(answer, lambda client: client.search("rivers"), awaited)
+
+
 async def health(answer: Answer) -> list[Any]:
     async def awaited(client: AsyncXrio) -> object:
         return await client.health()
@@ -184,6 +191,50 @@ async def test_reads_a_verdict_a_mode_and_a_system_it_does_not_know_as_their_tex
     for answer in await fetched(json_answer(200, page)):
         assert (answer.meta.verdict, answer.meta.mode, answer.meta.session.os) == ("throttled", "remote", "android")
         assert answer.data.markdown == "m"
+
+
+async def test_reads_a_search_answered_by_a_backend_it_does_not_know_as_its_text_and_ignores_new_fields() -> None:
+    result = {
+        "position": 1,
+        "url": "https://example.com/",
+        "title": "Example",
+        "rating": {"stars": 4},
+        "sitelinks": [{"title": "About", "url": "https://example.com/about", "icon": "a.png"}],
+    }
+    page = {"status": 200, "verdict": "stale", "mode": "remote", "session": {"id": "s", "os": "android"}, "attempts": 1}
+    answered = {
+        "data": {
+            "results": [result],
+            "peopleAlsoAsk": [],
+            "relatedSearches": ["more examples"],
+            "knowledgePanel": {"title": "Example"},
+        },
+        "meta": {
+            "requestId": "r",
+            "backend": "newer-engine",
+            "pages": [{**page, "region": "eu"}],
+            "timingsMs": {"total": 1.0},
+            "cost": {"bytes": 1, "browserMs": 0},
+            "carbonGrams": 0.1,
+        },
+    }
+    sent: list[tuple[str, str]] = []
+
+    def answer_search(request: httpx.Request) -> httpx.Response:
+        # Each client sends a Search to the operation the Engine serves it at, and to no other.
+        sent.append((request.method, request.url.path))
+        return httpx.Response(200, json=answered)
+
+    given = await searched(answer_search)
+    assert sent == [("POST", "/v1/search"), ("POST", "/v1/search")]
+    for answer in given:
+        assert answer.meta.backend == "newer-engine"
+        (read,) = answer.meta.pages
+        assert (read.verdict, read.mode, read.session.os) == ("stale", "remote", "android")
+        (found,) = answer.data.results
+        assert (found.position, found.url, found.title) == (1, "https://example.com/", "Example")
+        assert [(link.title, link.url) for link in found.sitelinks or []] == [("About", "https://example.com/about")]
+        assert answer.data.related_searches == ["more examples"]
 
 
 async def test_reads_a_screenshot_of_a_media_type_it_does_not_know_as_its_text() -> None:

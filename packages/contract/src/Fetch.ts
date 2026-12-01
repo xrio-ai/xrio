@@ -1,6 +1,15 @@
 // SPDX-License-Identifier: MIT
 import { Effect, Schema } from "effect"
-import { CountryCode, Format, HttpUrl, httpUrlRule, Mode, PersonaOs, requestMetaAlone, timeoutMs } from "./Common.ts"
+import {
+  CountryCode,
+  Format,
+  HttpUrl,
+  httpUrlRule,
+  Mode,
+  PersonaOs,
+  requestMetaAlone,
+  timeoutMsField
+} from "./Common.ts"
 import { requestDecoder } from "./Decoding.ts"
 import { ErrorBody, type InvalidRequest, metaOnlyAfterAttempts } from "./Errors.ts"
 import { FetchData } from "./FetchData.ts"
@@ -520,7 +529,7 @@ export class FetchRequest extends Schema.Class<FetchRequest>("FetchRequest")({
    * rendering it, and less the time kept for its Screenshot when the request
    * asks for one (`screenshotTimeMs`); see `waitFor` and `actions`.
    */
-  timeoutMs: timeoutMs(
+  timeoutMs: timeoutMsField(
     "How long the Fetch of a page may take, in milliseconds, counted from the start of its live load; reading and writing the cache come on top. In a Fetch of several URLs or a Batch, it is each page's own"
   ),
   /**

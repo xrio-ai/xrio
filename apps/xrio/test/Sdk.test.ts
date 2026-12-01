@@ -64,6 +64,7 @@ import * as Settings from "../src/Settings.ts"
 import { idleEngine } from "./IdleEngine.ts"
 import { withoutShellProxies, withProxyEnv } from "./Proxies.ts"
 import { key, listenerPort, listening, otherKey } from "./RestClient.ts"
+import { refusedQuery, searchingEngine } from "./SearchingEngine.ts"
 
 /** The URL of the listener this test runs (`listening`). */
 const listenerUrl = Effect.map(listenerPort, (port) => `http://127.0.0.1:${port}`)
@@ -5927,5 +5928,51 @@ describe("The SDK's clients", () => {
     assert.strictEqual(SdkKeyFile.maxKeyFileBytes, KeyFile.maxKeyFileBytes)
     assert.strictEqual(SdkKeyFile.Key, KeyFile.Key)
     assert.isFalse(Schema.is(SdkKeyFile.Key)("a".repeat(43)))
+  })
+})
+
+describe("The SDK's clients' Search", () => {
+  // Through the Engine's own listener on loopback, on an Engine whose Searches read a stand-in's results pages.
+  layer(listening.pipe(Layer.provideMerge(searchingEngine)), { excludeTestServices: true })("of an Engine", (it) => {
+    it.effect("answer a Search with its results and the backend that answered, through both clients", () =>
+      Effect.gen(function*() {
+        const url = yield* listenerUrl
+        const client = yield* effectClient({ url, key })
+        const promised = yield* Effect.promise(() => createClient({ url, key }))
+        const request = { query: "rivers", limit: 2, backend: "bing" } as const
+        for (const found of [yield* client.search(request), yield* Effect.promise(() => promised.search(request))]) {
+          assert.deepStrictEqual(found.data.results.map((result) => result.url), [
+            "https://example.com/rivers/1",
+            "https://example.com/rivers/2"
+          ])
+          assert.strictEqual(found.meta.backend, "bing")
+          assert.isNotEmpty(found.meta.requestId)
+        }
+      }))
+
+    it.effect("fail with blocked for a results page the site refused, and reject with its type and status", () =>
+      Effect.gen(function*() {
+        const url = yield* listenerUrl
+        const request = { query: refusedQuery, backend: "bing" } as const
+        const refused = yield* Effect.flip((yield* effectClient({ url, key })).search(request))
+        assert.strictEqual(refused._tag, "Blocked")
+        const rejected = yield* rejection(async () => (await createClient({ url, key })).search(request))
+        assert.deepStrictEqual(
+          rejected instanceof XrioApiError ? [rejected.type, rejected.status, rejected.message] : [],
+          ["blocked", 502, refused.message]
+        )
+      }))
+
+    it.effect("refuse a Search with a field it does not take before sending it, through both clients", () =>
+      Effect.gen(function*() {
+        // A client of no Engine at all: the refusal comes before anything is sent.
+        const url = `http://127.0.0.1:${unusedPort}`
+        // As a program without types would send it.
+        const misspelled = { query: "rivers", limt: 5 }
+        const refused = yield* Effect.flip((yield* effectClient({ url, key })).search(misspelled))
+        assert.strictEqual(refused._tag, "InvalidRequest")
+        const rejected = yield* rejection(async () => (await createClient({ url, key })).search(misspelled))
+        assert.deepStrictEqual(rejected instanceof XrioApiError ? rejected.type : "", "invalid_request")
+      }))
   })
 })

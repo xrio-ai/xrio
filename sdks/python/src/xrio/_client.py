@@ -40,24 +40,27 @@ from xrio._models import (
     PageOptions,
     PlaybookResetResponse,
     PlaybookResponse,
+    SearchOptions,
+    SearchRequest,
+    SearchResponse,
     is_site_length,
 )
 from xrio._server_events import ServerEventReader
 
 DEFAULT_TIMEOUT = httpx.Timeout(30.0)
-"""How long a client waits to connect, to send, and for an answer other than a Fetch's or a Batch's events, in seconds.
+"""How long a client waits, in seconds, to connect, to send, and for each answer the paragraph below does not name.
 
-A Fetch's answer is waited for as long as the request gives its pages, or the
-longest the contract lets a Fetch take when it gives none, and 30 seconds
+A Fetch's or a Search's answer is waited for as long as the request gives it,
+or the longest the contract lets one take when it gives none, and 30 seconds
 more; a Batch's events, for as long as four of the comments the Engine writes
 while it has nothing to say, 15 seconds apart.
 """
 
 _MARGIN_SECONDS = 30.0
-"""How much longer than its pages' time a Fetch's answer is waited for: for the cache, and the answer's way back."""
+"""How much longer than its own time a Fetch's or a Search's answer is waited for: a Fetch's cache, and the way back."""
 
-_MAX_PAGE_MS = 300_000
-"""The longest a Fetch may give its pages, in milliseconds, as the contract bounds ``timeout_ms``."""
+_MAX_TIMEOUT_MS = 300_000
+"""The longest a Fetch may give its pages, or a Search take, in milliseconds, as the contract bounds ``timeout_ms``."""
 
 _EVENTS_READ_SECONDS = 60.0
 """How long a Batch's events may go without a byte before the connection is taken for lost."""
@@ -77,12 +80,13 @@ _USER_AGENT = f"xrio-python/{version('xrio')}"
 _fetch_request = TypeAdapter(FetchRequest)
 _fetch_urls_request = TypeAdapter(FetchUrlsRequest)
 _batch_request = TypeAdapter(BatchRequest)
+_search_request = TypeAdapter(SearchRequest)
 
 _Urls = list[str] | tuple[str, ...]
 """URLs, as a list or a tuple: one string, or any other iterable, is refused."""
 
 _ResultModel = TypeVar("_ResultModel", bound=BaseModel)
-_RequestBody = TypeVar("_RequestBody", FetchRequest, FetchUrlsRequest, BatchRequest)
+_RequestBody = TypeVar("_RequestBody", FetchRequest, FetchUrlsRequest, BatchRequest, SearchRequest)
 
 
 @dataclass(frozen=True)
@@ -145,14 +149,15 @@ def _text(name: str, value: str) -> str:
     return str.__str__(value)
 
 
-def _fetch_read_seconds(body: dict[str, Any]) -> float:
-    """How long a Fetch's answer is waited for, from the time its body gives its pages."""
-    # Without a time of its own, the longest any Fetch may take: the client copies no default of the Engine's, whose
-    # own may change. A time out of the contract's bounds, which the Engine refuses at once, is held to them, so that
-    # neither a negative one nor one too large for a float ends the wait, or the request, before that answer.
-    timeout_ms: int = body.get("timeoutMs", _MAX_PAGE_MS)
-    pages = min(max(timeout_ms, 0), _MAX_PAGE_MS) / 1000
-    return pages + _MARGIN_SECONDS
+def _read_seconds(body: dict[str, Any]) -> float:
+    """How long a Fetch's or a Search's answer is waited for, from the time its body gives it."""
+    # Without a time of its own, the longest any Fetch or Search may take: the client copies no default of the
+    # Engine's, whose own may change. A time out of the contract's bounds, which the Engine refuses at once, is held to
+    # them, so that neither a negative one nor one too large for a float ends the wait, or the request, before that
+    # answer.
+    timeout_ms: int = body.get("timeoutMs", _MAX_TIMEOUT_MS)
+    taken = min(max(timeout_ms, 0), _MAX_TIMEOUT_MS) / 1000
+    return taken + _MARGIN_SECONDS
 
 
 def _health() -> _Call[HealthResponse]:
@@ -161,12 +166,17 @@ def _health() -> _Call[HealthResponse]:
 
 def _fetch(url: str, options: FetchOptions) -> _Call[FetchResponse]:
     body = _body(_fetch_request, {**options, "url": url})
-    return _Call("POST", "/v1/fetch", FetchResponse, body, _fetch_read_seconds(body))
+    return _Call("POST", "/v1/fetch", FetchResponse, body, _read_seconds(body))
 
 
 def _fetch_urls(urls: _Urls, options: FetchOptions) -> _Call[FetchUrlsResponse]:
     body = _body(_fetch_urls_request, {**options, "urls": _urls(urls)})
-    return _Call("POST", "/v1/fetch", FetchUrlsResponse, body, _fetch_read_seconds(body))
+    return _Call("POST", "/v1/fetch", FetchUrlsResponse, body, _read_seconds(body))
+
+
+def _search(query: str, options: SearchOptions) -> _Call[SearchResponse]:
+    body = _body(_search_request, {**options, "query": query})
+    return _Call("POST", "/v1/search", SearchResponse, body, _read_seconds(body))
 
 
 def _submit_batch(urls: _Urls, options: PageOptions) -> _Call[BatchResponse]:
@@ -699,6 +709,27 @@ class Xrio:
         """
         return self._send(_fetch_urls(urls, options))
 
+    def search(self, query: str, **options: Unpack[SearchOptions]) -> SearchResponse:
+        """Searches the web for ``query``, and gives the results a Search Backend's results pages list.
+
+        The answer's ``meta.backend`` names the backend that answered. A results page the site refused is never a
+        result: the Search raises ``BlockedError`` instead.
+
+        Args:
+            query: What to search for, up to 512 characters, with something other than white space.
+            **options: The Search's options (``SearchOptions``); each left out is the Engine's default.
+
+        Raises:
+            EngineError: The Search's error, of the class for its type, such as ``BlockedError``.
+            EngineConnectionError: The Engine could not be reached or did not answer in time, or the connection
+                ended or broke, as httpx's transport errors say.
+            UnexpectedResponseError: The Engine's answer is not in the contract's shape, or its body does not
+                decode as its encoding says.
+            pydantic.ValidationError: ``query`` or an option is not of its type, or an option is not one the Search
+                takes.
+        """
+        return self._send(_search(query, options))
+
     def submit_batch(self, urls: list[str] | tuple[str, ...], **options: Unpack[PageOptions]) -> BatchResponse:
         """Submits a Batch of up to 10,000 pages as a job, each with the same options, and gives it at once.
 
@@ -1110,6 +1141,27 @@ class AsyncXrio:
             TypeError: ``urls`` is one string, or neither a list nor a tuple.
         """
         return await self._send(_fetch_urls(urls, options))
+
+    async def search(self, query: str, **options: Unpack[SearchOptions]) -> SearchResponse:
+        """Searches the web for ``query``, and gives the results a Search Backend's results pages list.
+
+        The answer's ``meta.backend`` names the backend that answered. A results page the site refused is never a
+        result: the Search raises ``BlockedError`` instead.
+
+        Args:
+            query: What to search for, up to 512 characters, with something other than white space.
+            **options: The Search's options (``SearchOptions``); each left out is the Engine's default.
+
+        Raises:
+            EngineError: The Search's error, of the class for its type, such as ``BlockedError``.
+            EngineConnectionError: The Engine could not be reached or did not answer in time, or the connection
+                ended or broke, as httpx's transport errors say.
+            UnexpectedResponseError: The Engine's answer is not in the contract's shape, or its body does not
+                decode as its encoding says.
+            pydantic.ValidationError: ``query`` or an option is not of its type, or an option is not one the Search
+                takes.
+        """
+        return await self._send(_search(query, options))
 
     async def submit_batch(self, urls: list[str] | tuple[str, ...], **options: Unpack[PageOptions]) -> BatchResponse:
         """Submits a Batch of up to 10,000 pages as a job, each with the same options, and gives it at once.

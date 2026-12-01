@@ -339,7 +339,7 @@ describe("The Engine's server span", () => {
     Effect.gen(function*() {
       const { collector, telemetry } = yield* collected
       yield* withHandler(async (handler) => {
-        for (const sent of [{ path: "/v1/health", method: "HEAD" }, { path: "/v1/search", method: "POST" }]) {
+        for (const sent of [{ path: "/v1/health", method: "HEAD" }, { path: "/v1/nowhere", method: "POST" }]) {
           const response = await handler(requestOf(sent))
           await response.text()
         }

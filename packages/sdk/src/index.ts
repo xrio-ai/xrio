@@ -29,6 +29,8 @@ export {
   type PlaybookResetResult,
   type PlaybookResult,
   type Rejection,
+  type SearchAnswer,
+  type SearchRequest,
   type SucceededPageResult
 } from "./Client.ts"
 export { EngineUnreachable, InvalidOptions, KeyUnavailable, UnexpectedResponse, XrioApiError } from "./ClientError.ts"

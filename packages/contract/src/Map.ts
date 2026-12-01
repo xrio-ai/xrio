@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 import { Effect, Schema } from "effect"
-import { HttpUrl, httpUrlRule, RequestId, timeoutMs } from "./Common.ts"
+import { HttpUrl, httpUrlRule, RequestId, timeoutMsField } from "./Common.ts"
 import { requestDecoder } from "./Decoding.ts"
 import { discoveryFields, maxDiscoveryUrlLength } from "./Discovery.ts"
 import { Cost } from "./FetchMeta.ts"
@@ -88,7 +88,7 @@ export class MapRequest extends Schema.Class<MapRequest>("MapRequest")({
    * 60,000 by default, every sitemap and page included. A Map still running
    * then ends, and answers with the URLs it found by then.
    */
-  timeoutMs: timeoutMs(
+  timeoutMs: timeoutMsField(
     "How long the Map may take, in milliseconds, every sitemap and page included; then it answers with the URLs found by then"
   )
 }) {}

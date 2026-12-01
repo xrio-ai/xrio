@@ -12,5 +12,7 @@ import type * as Contract from "@xrio/contract"
 export type FetchRequest = typeof Contract.FetchRequest.Encoded
 /** A Fetch of several URLs' request, as JSON. */
 export type FetchUrlsRequest = typeof Contract.FetchUrlsRequest.Encoded
+/** A Search's request, as JSON. */
+export type SearchRequest = typeof Contract.SearchRequest.Encoded
 /** A Batch's request, as JSON. */
 export type BatchRequest = typeof Contract.BatchRequest.Encoded

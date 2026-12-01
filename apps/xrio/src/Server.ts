@@ -21,7 +21,7 @@ import {
   Unauthorized,
   type XrioError
 } from "@xrio/contract"
-import type { Batcher, Fetcher, Playbook, ReleaseCheck, SessionPool } from "@xrio/engine"
+import type { Batcher, Fetcher, Playbook, ReleaseCheck, Searcher, SessionPool } from "@xrio/engine"
 import { Cause, Clock, Context, Effect, Exit, Layer, Option, Redacted, Schema, type Types } from "effect"
 import {
   HttpEffect,
@@ -45,6 +45,7 @@ import * as RestHandlers from "./RestHandlers.ts"
 /** The Engine's services the routes are run with. */
 export type EngineServices =
   | Fetcher.Fetcher
+  | Searcher.Searcher
   | Batcher.Batcher
   | Playbook.Playbooks
   | SessionPool.SessionPool
@@ -857,7 +858,7 @@ export const serveOptions = { disableLogger: true, routerConfig } as const
  * any other path or method, a path read as `routerConfig` says, one holding a
  * `;` included (`authenticate`); and `invalid_request` for a path that does not
  * decode, or a request the REST API cannot decode. Served with
- * `routerConfig`, and run with the Engine's Fetcher, Batcher, Playbooks,
+ * `routerConfig`, and run with the Engine's Fetcher, Searcher, Batcher, Playbooks,
  * Session Pool and release check's status (`EngineServices`), reads of
  * Batches' results, parts' answers and followers' events, sent as `sending`
  * says (`RestHandlers.Sending`), its default unless given, and the settings

@@ -190,7 +190,7 @@ layer(idleEngine)("Server.routes", (it) => {
     Effect.gen(function*() {
       for (
         const [path, method] of [
-          ["/v1/search", "POST"],
+          ["/v1/nowhere", "POST"],
           ["/", "GET"],
           ["/v1/health", "POST"],
           ["/v1/health", "PUT"],
@@ -287,7 +287,7 @@ layer(idleEngine)("Server.routes", (it) => {
       }
       // The contract's not_found, by its Content-Type and Content-Length, which Effect's own bare 404 has not;
       // its message names the HEAD, so its length is not its GET's.
-      for (const path of ["/v1/search", "/v1/health/", "/"]) {
+      for (const path of ["/v1/nowhere", "/v1/health/", "/"]) {
         const found = yield* Rest.send({ path, method: "HEAD" })
         assert.strictEqual(found.status, 404, path)
         assert.strictEqual(found.text, "", path)
