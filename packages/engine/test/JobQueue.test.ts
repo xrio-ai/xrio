@@ -3870,7 +3870,8 @@ describe("JobQueue", () => {
       // bytes, and the part of the floor the file system keeps alone,
       // 231,071,003, of which 34,332,480 for a key's copy and a
       // transaction's events apart (`batchKeyCopyBytes`); the free pages
-      // hold the item's pages.
+      // hold the item's pages. `EngineOptions.minFreeBytes`'s comment gives
+      // that part's figure too.
       const [logged] = yield* short.annotations
       assert.deepStrictEqual(
         [logged?.["fileSystemBytes"], logged?.["fileSystemNeededBytes"], logged?.["keptBytes"]],

@@ -415,16 +415,24 @@ export interface EngineOptions {
    * 0, it keeps none, and checks no room at all. The room counts the
    * database's free pages, which a removed job leaves, since the database
    * never shrinks, but for the part of the floor the file system's free
-   * space keeps alone, for the Engine's own writes through the database's
-   * log and for the removal of one page, its request, its Site and its
-   * result, which writes about their size there: 64 MiB and that, about
-   * 197 MB in all, or all of a smaller floor (`Storage.keptOnFileSystem`).
+   * space keeps alone (`Storage.keptOnFileSystem`), 231,071,003 bytes or
+   * all of a smaller floor: 64 MiB for the Engine's own writes through the
+   * database's log, and one transaction of a removal, which writes about
+   * the size of what it removes there. A removal takes a job's events in
+   * transactions of their own, apart from its items, and the part counts
+   * the two together, so that it holds a transaction of either: a page's
+   * request, its Site and its result, with a copy of the request in the
+   * index of keys and its row apart, since an item of a kind with keys may
+   * be all key and any Engine on the state directory removes a job of any
+   * kind past its time; and the rows of a transaction of a job's events,
+   * which may lie apart.
    * It keeps room for each page being fetched, in any Engine on the state
    * directory, for the most its result may write, and for what the
    * database's write-ahead log holds, which a checkpoint may still copy
-   * into its pages. The smallest floor that keeps these promises is that
-   * part, about 197 MB: a smaller one above 0, all of it kept on the file
-   * system, keeps less, such as no room for the cancel of a large Batch.
+   * into its pages. The smallest floor that keeps these promises is one of
+   * that part's full size: a smaller one above 0, all of it kept on the
+   * file system, keeps less, such as no room for the cancel of a large
+   * Batch.
    * The marks that tell a Batch it waits are among the Engine's own writes,
    * within that part: about 53 bytes for each Batch each time it starts to
    * wait.
