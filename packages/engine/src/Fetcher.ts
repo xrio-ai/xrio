@@ -14,6 +14,7 @@ import {
   type FetchUrlsRequest,
   type FetchUrlsResponse,
   ForbiddenTarget,
+  type HttpUrl,
   Internal,
   InvalidRequest,
   maxFormatsLength,
@@ -70,7 +71,7 @@ import * as Monotonic from "./Monotonic.ts"
 import * as NextAction from "./NextAction.ts"
 import type { PersonaUnavailable } from "./PersonaSelection.ts"
 import { autoModes, type PlaybookFailed, Playbooks } from "./Playbook.ts"
-import { type Answer, NoTurnInTime, Politeness, type Turn, turnAfter } from "./Politeness.ts"
+import { type Answer, answeredOnce, NoTurnInTime, Politeness, type Turn, turnAfter } from "./Politeness.ts"
 import { recorded, together } from "./Recorded.ts"
 import type { InvalidProxySource, RelayUnavailable } from "./Relay.ts"
 import * as Screenshot from "./Screenshot.ts"
@@ -121,6 +122,48 @@ export interface FetchOptions {
 export class SiteHeld extends Schema.TaggedError<SiteHeld>()("SiteHeld", {
   site: Schema.String,
   heldUntil: Schema.Number
+}) {}
+
+/** How to read a file (`Fetcher.fetchFile`). */
+export interface FileOptions {
+  /** The most bytes of its body to read, once the browser has undone its content encoding: the rest is never read. */
+  readonly maxBytes: Page.BodyBytes
+  /** The most redirects to follow: the one past them is the file's response, with its status and no body. */
+  readonly maxRedirects: number
+  /** How long the read may take, from the call: its Session's preparing and its turn among its Site's requests too. */
+  readonly timeoutMs: number
+}
+
+/** A file's final response, as `Fetcher.fetchFile` read it. */
+export interface FetchedFile {
+  /** Its URL, after the redirects followed. */
+  readonly url: string
+  /** Its HTTP status: a redirect's for one past `FileOptions.maxRedirects`. */
+  readonly status: number
+  /**
+   * Its body's first bytes, as many as `FileOptions.maxBytes` lets, without
+   * its content encoding, for a 2xx; none for any other status.
+   */
+  readonly body: Uint8Array
+  /**
+   * Whether `body` is known to be a 2xx's whole body: when it is shorter than
+   * `FileOptions.maxBytes`, as the read then met the body's end, or when a
+   * `Content-Length` with no content encoding gives its length. A body that
+   * fills `maxBytes` otherwise is not, since the browser tells of a body's
+   * end only on a read after its last bytes, which a site that sends them
+   * and holds its connection open never answers. False for any other status.
+   */
+  readonly whole: boolean
+}
+
+/**
+ * A file was not read: the Guard refuses its host, its Session could not be
+ * prepared, its Site gave it no turn, the network or the browser failed it,
+ * or no response came in its time. `reason` says which.
+ */
+export class FileNotRead extends Schema.TaggedError<FileNotRead>()("FileNotRead", {
+  url: Schema.String,
+  reason: Schema.String
 }) {}
 
 /**
@@ -360,6 +403,22 @@ export class Fetcher extends Context.Service<Fetcher, {
     request: FetchRequest,
     options: FetchOptions & { readonly maxSiteWaitMs: number }
   ) => Effect.Effect<FetchResponse, FetchError | SiteHeld>
+  /**
+   * Reads a file a discovery needs beside the pages it fetches, as a site's
+   * robots.txt, as a Session reads a page in `http` Mode: in a Fresh Session
+   * of its own, as one of its Site's requests under the politeness limits,
+   * its answer counted as any page's, and its navigation held at its
+   * response, so that nothing of it runs. A 2xx's body is read no further
+   * than `options.maxBytes`, whatever its length, and any other status's is
+   * not read, so that a body slow to come keeps no answer back that its
+   * status gives. It sends no referer, as a
+   * crawler asks for such a file. Unlike `fetch`, it judges no Verdict,
+   * follows no Retry Rules, teaches the Site's Playbook nothing and keeps
+   * nothing in the cache: whatever status the site gives is the file's
+   * answer, for its caller to read. Fails with `FileNotRead` when no
+   * response came, with why.
+   */
+  readonly fetchFile: (url: HttpUrl, options: FileOptions) => Effect.Effect<FetchedFile, FileNotRead>
   /**
    * Fetches each of `request.urls` side by side, each as `fetch` fetches a
    * request of that URL with the request's other fields, under a request id
@@ -1203,6 +1262,50 @@ const respondedPaused = (response: Pick<Page.HeldResponse, "status" | "headers">
   status: response.status,
   retryAfter: headerOf(joinedHeaders(response.headers), "retry-after")
 })
+
+/**
+ * The first answer of 400 or more to `page`'s document, from its headers as
+ * the network received them (`Network.responseReceivedExtraInfo`), with the
+ * URL its request last asked for, a redirect's included: the browser gives
+ * a hold at the response a text response only once it has sniffed 1,024
+ * bytes of it, or its end, so an error whose body stalls short of that is
+ * read from its headers. Subscribed as it is called, and never succeeds
+ * when no such answer comes.
+ */
+const errorAsReceived = Effect.fn("Fetcher.errorAsReceived")(function*(page: Page.Page) {
+  const reports = yield* page.listenAll(["Network.requestWillBeSent", "Network.responseReceivedExtraInfo"])
+  // The document's request, and the URL it last asked for.
+  let document: { readonly id: string; readonly url: string } | undefined
+  return Stream.runHead(reports.pipe(
+    Stream.filterMap((report) => {
+      if (report.method === "Network.requestWillBeSent") {
+        const { params } = report
+        if (params.type === "Document" && params.frameId === page.targetId) {
+          document = { id: params.requestId, url: params.request.url }
+        }
+        return Result.failVoid
+      }
+      const { params } = report
+      return document === undefined || params.requestId !== document.id || params.statusCode < 400
+        ? Result.failVoid
+        : Result.succeed({
+          url: document.url,
+          status: params.statusCode,
+          retryAfter: headerOf(params.headers, "retry-after")
+        })
+    })
+  )).pipe(Effect.flatMap(Option.match({ onNone: () => Effect.never, onSome: Effect.succeed })))
+})
+
+/**
+ * Whether a 2xx's `body`, read no further than `maxBytes`, is its whole body,
+ * as `FetchedFile.whole` says.
+ */
+const knownWhole = (headers: Page.HeldResponse["headers"], body: Uint8Array, maxBytes: number): boolean => {
+  if (body.byteLength < maxBytes) return true
+  const encoding = headerOf(joinedHeaders(headers), "content-encoding")?.trim().toLowerCase() ?? ""
+  return (encoding === "" || encoding === "identity") && Page.declaredLength(headers) === body.byteLength
+}
 
 /**
  * An attempt's page gave no answer in time: the Verdict `timeout`, which a
@@ -3897,7 +4000,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
    * until that first 103, or the end of the page's scope.
    */
   const warnOfEarlyHints = Effect.fn("Fetcher.warnOfEarlyHints")(
-    function*(session: Session, page: Page.Page, request: FetchRequest) {
+    function*(session: Session, page: Page.Page, url: string) {
       if (pool.xrioBrowser) return
       // A scope of the listener's own, closed at the first 103, so that no
       // later one is kept for a reader that has gone.
@@ -3911,7 +4014,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
           ).pipe(
             Effect.annotateLogs({
               session: session.id,
-              url: withoutQuery(request.url),
+              url: withoutQuery(url),
               reason:
                 "the browser can preload or preconnect what a 103 names before the response the hold stops, and only Xrio Browser can be told not to"
             })
@@ -3961,7 +4064,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
           // on them as Chrome does. Any other Chrome is not told, and acts on them.
           const toldInTime = yield* setEarlyHintsIgnored(session, true, deadline)
           if (!toldInTime) return yield* noTimeLeft(request)
-          yield* warnOfEarlyHints(session, page, request)
+          yield* warnOfEarlyHints(session, page, request.url)
           yield* startTurn(turn, connectionLost(session))
           let answered = false
           // The time left read now, once the page is open and the request has
@@ -4564,6 +4667,95 @@ export const make = Effect.fn("Fetcher.make")(function*(
   const fetchUnlessHeld = (request: FetchRequest, options: FetchOptions & { readonly maxSiteWaitMs: number }) =>
     runWithId(request, options, heldOrNoTurn(request, options.maxSiteWaitMs))
 
+  /**
+   * Reads a file as `Fetcher.fetchFile` says, within its time, whose end
+   * answers the caller at once and leaves its Session to close in the
+   * Fetcher's own scope, as a Fetch's does (`TimeLimit.within`). Its Session
+   * closes before its turn ends (`turnAfter`), as a page's does.
+   */
+  const fetchFile = Effect.fn("Fetcher.fetchFile")(function*(url: HttpUrl, options: FileOptions) {
+    const { hostname } = new URL(url)
+    yield* Effect.annotateCurrentSpan({ "fetch.host": hostname })
+    const notRead = (reason: string) => new FileNotRead({ url: withoutQuery(url), reason })
+    yield* guard.checkHost(hostname).pipe(
+      Effect.mapError((error) => notRead(`the Guard refuses its host: ${error.reason}`))
+    )
+    const read = Effect.scoped(Effect.gen(function*() {
+      const deadline = Monotonic.after(yield* Monotonic.now, options.timeoutMs)
+      const prepare = pool.fresh({ checkMaxWait: Duration.millis(options.timeoutMs * checkShare) })
+      const { prepared: session, turn } = yield* turnAfter(politeness, Site.of(url), deadline, prepare)
+      const page = yield* session.openPage
+      // Early Hints ignored, as for any held navigation (`holdIn`).
+      if (!(yield* setEarlyHintsIgnored(session, true, deadline))) {
+        return yield* notRead("no time was left once its Session was ready")
+      }
+      yield* warnOfEarlyHints(session, page, url)
+      // Subscribed before the navigation, so that none of its reports is missed.
+      const received = yield* errorAsReceived(page)
+      yield* startTurn(turn, connectionLost(session))
+      // The Site's limits are told of the answer once, from whichever reads it first.
+      const answer = answeredOnce(turn)
+      const held = yield* Effect.raceFirst(
+        heldOrLost(
+          Page.navigateHeld(page, url, {
+            maxWait: Duration.millis(deadline - (yield* Monotonic.now)),
+            // As its headers arrive, so that a `Retry-After` holds the Site while its body still comes.
+            onHeld: (response) => answer(respondedPaused(response)),
+            maxBodyBytes: options.maxBytes,
+            // A 2xx's first bytes alone, never refused by its length, and no other's.
+            keepRest: {
+              startBytes: (response) => response.status >= 200 && response.status <= 299 ? options.maxBytes : 0,
+              keep: () => false
+            },
+            maxRedirects: options.maxRedirects
+          }).pipe(Effect.catchTag(["NavigationError", "BodyTooLarge"], Effect.succeed)),
+          connectionLost(session),
+          () => undefined
+        ),
+        received.pipe(
+          Effect.tap(({ status, retryAfter }) => answer({ _tag: "Responded", status, retryAfter })),
+          Effect.map((error) => ({ _tag: "ErrorFromHeaders" as const, ...error }))
+        )
+      )
+      if (held instanceof Page.NavigationError) {
+        if (!failedOnItsExit(held)) yield* answer({ _tag: "NoResponse" })
+        return yield* notRead(`the browser could not load it: ${held.reason}`)
+      }
+      // Never met, as `keepRest` keeps nothing past `maxBytes`; the hold's type has it.
+      if (held instanceof Page.BodyTooLarge) return yield* notRead(`its body was past ${options.maxBytes} bytes`)
+      // An error read from its headers: the hold, which the race stopped, has nothing more to say.
+      if (held._tag === "ErrorFromHeaders") {
+        const early: FetchedFile = { url: held.url, status: held.status, body: new Uint8Array(0), whole: false }
+        return early
+      }
+      if (Option.isNone(held)) return yield* notRead("no response came in its time")
+      const { status, headers, body } = held.value
+      const file: FetchedFile = {
+        url: held.value.url,
+        status,
+        body,
+        whole: status >= 200 && status <= 299 && knownWhole(headers, body, options.maxBytes)
+      }
+      return file
+    }))
+    return yield* TimeLimit.within(
+      options.timeoutMs,
+      stoppedLoads,
+      () => read,
+      () => Effect.fail(notRead(`no response came within ${options.timeoutMs} ms`))
+    ).pipe(
+      Effect.catch((error) =>
+        Effect.fail(
+          error instanceof FileNotRead
+            ? error
+            : error instanceof NoTurnInTime
+            ? notRead(`it had no turn among ${error.site}'s requests in time: ${error.reason}`)
+            : notRead(`it failed: ${tagOf(error)}`)
+        )
+      )
+    )
+  })
+
   const fetchUrls = Effect.fn("Fetcher.fetchUrls")(
     function*(request: FetchUrlsRequest, fetchOptions: FetchOptions = {}) {
       const { urls, ...options } = request
@@ -4983,7 +5175,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
     yield* checkReferer(request, pool)
   })
 
-  return Fetcher.of({ fetch, fetchUnlessHeld, fetchUrls, refuseShared, diagnose })
+  return Fetcher.of({ fetch, fetchUnlessHeld, fetchFile, fetchUrls, refuseShared, diagnose })
 })
 
 /** The Fetcher as a Layer, for the Engine to provide. */

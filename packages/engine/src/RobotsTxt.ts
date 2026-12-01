@@ -6,7 +6,8 @@
  * product token a site could address, so the rules a site writes for every
  * crawler are the ones that apply to it. Map and Crawl obey these rules by
  * default; Fetch and Search act on URLs a person or agent chose, and do not.
- * Only `parse` makes one, since `allows` relies on the order it keeps.
+ * Only `parse` makes one with rules, since `allows` relies on the order it
+ * keeps them in; `allowsAll` has none.
  */
 export interface RobotsTxt {
   /**
@@ -31,6 +32,13 @@ interface Rule {
 }
 
 /**
+ * The robots.txt of an origin whose file is unavailable, as a 4xx answer
+ * says: it has no rules, so `allows` allows every path, as the RFC lets a
+ * crawler load any.
+ */
+export const allowsAll: RobotsTxt = { rules: [], sitemaps: [] }
+
+/**
  * The most bytes of a robots.txt read: 500 KiB, the least the RFC asks a
  * crawler to parse. The rest is ignored, so that a site's file costs a
  * bounded time to read, and to match a URL of bounded length against.
@@ -40,18 +48,21 @@ export const maxBytes = 500 * 1024
 /**
  * Reads a robots.txt's body: its first `maxBytes` as UTF-8, a line the
  * limit cuts left out, since a pattern cut short would match other paths
- * than the site wrote. Never fails: a line the RFC's grammar cannot read,
- * as a line of malformed UTF-8 or with a control character but the tab, a
- * `User-agent` line that names no product token alone or a rule whose value
- * is no path pattern, is skipped and changes no group, and the lines it can
- * read are used, as the RFC asks. A path pattern may start with `*`, as the
- * RFC's own examples write one. No regular expression reads the file, since
- * one could backtrack: each line is read by a few scans, each over it once,
- * so that the time a file costs grows with its length alone.
+ * than the site wrote. `cut` says the file may go on past the bytes given,
+ * so that a last line with no line break may be one cut short: by default,
+ * when they are more than `maxBytes`; a reader that reads no more than
+ * `maxBytes` gives it unless it knows it read the whole file. Never fails: a
+ * line the RFC's grammar cannot read, as a line of malformed UTF-8 or with a
+ * control character but the tab, a `User-agent` line that names no product
+ * token alone or a rule whose value is no path pattern, is skipped and
+ * changes no group, and the lines it can read are used, as the RFC asks. A
+ * path pattern may start with `*`, as the RFC's own examples write one. No
+ * regular expression reads the file, since one could backtrack: each line is
+ * read by a few scans, each over it once, so that the time a file costs
+ * grows with its length alone.
  */
-export const parse = (body: Uint8Array): RobotsTxt => {
-  const cut = body.byteLength > maxBytes
-  const lines = readableLines(cut ? body.subarray(0, maxBytes) : body, cut)
+export const parse = (body: Uint8Array, cut: boolean = body.byteLength > maxBytes): RobotsTxt => {
+  const lines = readableLines(body.subarray(0, maxBytes), cut)
   const rules = new Map<string, Rule>()
   const sitemaps: Array<string> = []
   // A group starts at its first `User-agent` line and takes the ones that
@@ -75,7 +86,8 @@ export const parse = (body: Uint8Array): RobotsTxt => {
       const allow = key === "allow"
       rules.set(`${allow} ${value}`, ruleOf(allow, value))
     } else if (key === "sitemap") {
-      if (value !== "") sitemaps.push(value)
+      // A string of its own, so that a short value does not keep its whole line, which a slice of it would.
+      if (value !== "") sitemaps.push(lineDecoder.decode(utf8.encode(value)))
     }
   }
   return { rules: [...rules.values()].toSorted(bySpecificity), sitemaps }
@@ -308,23 +320,26 @@ const isHexDigit = (code: number): boolean =>
  * by a `%` and an octet decoded after it, and the form of a form is itself.
  */
 const canonical = (text: string): string => {
-  let out = ""
+  // Its parts joined once, so that the form is one flat string: one built by
+  // `+=` a character at a time is kept as a tree of them, which held 16 MB
+  // for a 500 KiB pattern.
+  const parts: Array<string> = []
   for (let index = 0; index < text.length; index++) {
     const character = text[index] ?? ""
     if (character === "%" && isHexDigit(text.charCodeAt(index + 1)) && isHexDigit(text.charCodeAt(index + 2))) {
       const hex = text.slice(index + 1, index + 3)
       const octet = Number.parseInt(hex, 16)
-      out += isUnreserved(octet) ? String.fromCharCode(octet) : `%${hex.toUpperCase()}`
+      parts.push(isUnreserved(octet) ? String.fromCharCode(octet) : `%${hex.toUpperCase()}`)
       index += 2
     } else if (comparesEncoded(character)) {
       const whole = String.fromCodePoint(text.codePointAt(index) ?? 0)
-      for (const octet of utf8.encode(whole)) out += `%${octet.toString(16).toUpperCase().padStart(2, "0")}`
+      for (const octet of utf8.encode(whole)) parts.push(`%${octet.toString(16).toUpperCase().padStart(2, "0")}`)
       index += whole.length - 1
     } else {
-      out += character
+      parts.push(character)
     }
   }
-  return out
+  return parts.join("")
 }
 
 // Encodes a lone surrogate as U+FFFD, as a URL does.

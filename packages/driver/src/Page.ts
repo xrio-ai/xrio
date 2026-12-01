@@ -906,6 +906,16 @@ export type HoldOptions = Pick<NavigateOptions, "referrer" | "referrerPolicy" | 
     readonly startBytes: (response: Pick<HeldResponse, "url" | "status" | "headers">) => number
     readonly keep: (response: Pick<HeldResponse, "url" | "status" | "headers">, start: Uint8Array) => boolean
   }
+  /**
+   * The most redirects in a row of the page's document to follow, as a
+   * reader of a site's robots.txt follows five: the redirect past them is the
+   * response held, with its status and headers and none of its body, which
+   * no browser shows. The browser says of each request whether a redirect
+   * led to it, so a request it sends anew, as from the first URL again for a
+   * critical client hint, starts the count again, and no spelling of a URL
+   * does. As many as the browser follows, unless given.
+   */
+  readonly maxRedirects?: number
 }
 
 /**
@@ -961,11 +971,11 @@ const releaseHold = Effect.fn("Page.releaseHold")(function*(page: Page) {
  * request's client hints where the first request had them, where a
  * navigation moves them to the end.
  * Each redirect is followed as the browser follows it, its cookies stored,
- * and the final response's body is read as a DevTools stream, counted as it
- * comes, after the browser has undone its content encoding, up to
- * `maxBodyBytes`, as `readDocumentBodies` reads a body, or only its first
- * bytes when `keepRest` keeps none of the rest, and then failed, so the page
- * stays on the document it had.
+ * up to `maxRedirects` in a row, and the final response's body is read as a
+ * DevTools stream, counted as it comes, after the browser has undone its
+ * content encoding, up to `maxBodyBytes`, as `readDocumentBodies` reads a
+ * body, or only its first bytes when `keepRest` keeps none of the rest, and
+ * then failed, so the page stays on the document it had.
  * Its request is held at the response stage of the DevTools Fetch domain,
  * which the page has only for the navigation.
  *
@@ -1041,16 +1051,27 @@ export const navigateHeld = Effect.fn("Page.navigateHeld")(function*(page: Page,
     }
     const navigating = yield* startNavigation(page, url, options).pipe(Effect.forkScoped)
 
-    // Each response of the page's document: a redirect goes on, a failed
-    // response goes on to fail the navigation, and any other is the one held.
+    // The redirects in a row followed so far, which `maxRedirects` bounds.
+    // The browser marks a request a redirect led to (`redirectedRequestId`),
+    // so one without the mark starts the count again: the navigation's first
+    // request, or one the browser sends anew from the first URL when a
+    // redirect asks for a critical client hint, whose requests are not more
+    // redirects in a row. No URL is compared, so that no spelling of one, as
+    // with a fragment the browser does not send, starts the count again.
+    let redirects = 0
+    // Each response of the page's document: a redirect goes on, up to
+    // `maxRedirects`, a failed response goes on to fail the navigation, and
+    // any other is the one held.
     const held = paused.pipe(
       Stream.mapEffect((event) => {
         const status = event.responseStatusCode
         const headers = event.responseHeaders ?? []
-        const goesOn = event.frameId !== page.targetId || event.responseErrorReason !== undefined ||
-          status === undefined ||
-          (redirectStatuses.has(status) && isRedirectTarget(headers))
-        if (goesOn) {
+        const own = event.frameId === page.targetId && event.responseErrorReason === undefined
+        const redirect = status !== undefined && redirectStatuses.has(status) && isRedirectTarget(headers)
+        if (own && event.redirectedRequestId === undefined) redirects = 0
+        const followed = redirect && redirects < (options.maxRedirects ?? Number.POSITIVE_INFINITY)
+        if (!own || status === undefined || followed) {
+          if (own && followed) redirects++
           return page.send("Fetch.continueRequest", { requestId: event.requestId }).pipe(Effect.as(undefined))
         }
         return Effect.gen(function*() {
@@ -1058,9 +1079,10 @@ export const navigateHeld = Effect.fn("Page.navigateHeld")(function*(page: Page,
           if (options.onHeld !== undefined) yield* options.onHeld(responded)
           // Bounded by `maxWait`, as the whole body may take long to come.
           // Failed whether it was read or not, so that the domain, once
-          // disabled, has nothing to let through.
+          // disabled, has nothing to let through. A redirect's body is not
+          // read: no browser shows it.
           const body = yield* Effect.exit(
-            takeBody(
+            redirect ? Effect.succeed(new Uint8Array(0)) : takeBody(
               page,
               event.requestId,
               responded,

@@ -117,6 +117,24 @@ export interface Turn {
 }
 
 /**
+ * Tells `turn` of one response's answer once, from whichever of the readers
+ * of that response reads it first, as when its headers and its body are
+ * read apart: the others are told nothing. The claim and the telling are
+ * one step that cannot be interrupted between them, so that a reader that
+ * finds the answer claimed, and goes on to stop the one that claimed it,
+ * cannot stop its telling, and the Site's limits never miss the answer.
+ */
+export const answeredOnce = (turn: Pick<Turn, "answered">): (answer: Answer) => Effect.Effect<void> => {
+  let answered = false
+  return (answer) =>
+    Effect.uninterruptible(Effect.suspend(() => {
+      if (answered) return Effect.void
+      answered = true
+      return turn.answered(answer)
+    }))
+}
+
+/**
  * The politeness limits: each Site's requests, across all Sessions, start
  * one at a time, `intervalMs` apart, at most `maxInFlight` at once, and wait
  * while the Site's errors or its `Retry-After` hold it. Requests take their

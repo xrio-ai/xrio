@@ -201,6 +201,33 @@ describe("Politeness", () => {
       assert.strictEqual(yield* Fiber.join(next), 30_000)
     }))
 
+  it.effect("is told once of an answer two readers read, however the first is stopped once it has begun", () =>
+    Effect.gen(function*() {
+      // The first reader is stopped after each number of its steps, as its
+      // fiber yields after every one, and a second then reads the same
+      // answer, as when a response's headers and its hold are read apart and
+      // the second to end the race stops the first. An answer claimed is
+      // told, and told once: one error, a backoff of a second, not two.
+      for (let steps = 0; steps < 20; steps++) {
+        const politeness = yield* limits({ intervalMs: 0, backoffMs: 1_000, maxBackoffMs: 60_000 })
+        yield* Effect.scoped(Effect.gen(function*() {
+          const turn = yield* politeness.turn(shop, never)
+          yield* turn.start
+          const answer = Politeness.answeredOnce(turn)
+          const first = yield* Effect.forkChild(
+            answer(responded(503)).pipe(Effect.provideService(Scheduler.MaxOpsBeforeYield, 1)),
+            { startImmediately: true }
+          )
+          for (let step = 0; step < steps; step++) yield* Effect.yieldNow
+          yield* Fiber.interrupt(first)
+          yield* answer(responded(503))
+        }))
+        const now = yield* Monotonic.now
+        const heldUntil = (yield* politeness.holds(60_000)).get(shop)
+        assert.strictEqual(heldUntil === undefined ? undefined : heldUntil - now, 1_000, `stopped after ${steps} steps`)
+      }
+    }))
+
   it.effect("spaces the starts, not the places", () =>
     Effect.gen(function*() {
       const politeness = yield* limits()
