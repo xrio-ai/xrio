@@ -26,6 +26,8 @@
 #
 # in_runtime <runtime> <argument>... runs a program in a runtime that pnpm
 # fetches, as make_program and check-runtimes.sh do, and says why it failed.
+# It asks pnpm for the runtime three times at most, XRIO_RUNTIME_FETCH_PAUSE
+# seconds apart, 30 unless set, and runs the program once.
 #
 # usage: make_program <dir> <packed contract> <packed SDK>; typecheck_program <dir>;
 #        in_runtime <runtime> <argument>...
@@ -63,22 +65,69 @@ packed_manifest() {
   ' "$2"
 }
 
-# Runs <argument>... in <runtime>, as pnpm names one, such as
-# node@runtime:24.15.0, which pnpm fetches at that version. pnpm's own
-# errors reach the log, as when it cannot fetch the runtime or the runtime
-# is killed by a signal, which pnpm reports and exits 1 for; its progress
-# lines do not. On a failure it says so with the status it ended with,
-# which is the runtime's own when the runtime exits with one, so that a
-# runtime that ended with no output of its own still says how.
+# How many times runtime_executable asks pnpm for a runtime, and the seconds
+# between two asks.
+readonly runtime_fetch_attempts=3
+runtime_fetch_pause=${XRIO_RUNTIME_FETCH_PAUSE:-30}
+
+# Prints the executable of <runtime>, as pnpm names one, such as
+# node@runtime:24.15.0, which pnpm fetches at that version into its store,
+# where the executable stays. It asks the runtime itself for its path, with
+# `pnpm dlx`, and asks again when that fails or prints no executable, three
+# times at most. pnpm resolves a runtime on every `dlx`, its cache of
+# packages notwithstanding (`dlx`'s handler in pnpm 11.22.0's
+# dist/pnpm.mjs resolves each spec, then finds the cache entry by what that
+# resolved). Its resolvers, in the same file, make these requests: for Deno,
+# the release from GitHub's API, then the checksum of every platform's
+# build, which its resolution names, so a Linux runner asks for macOS's and
+# Windows's too; for Bun, one file of checksums from GitHub's releases; for
+# Node, one from nodejs.org, with its signature. pnpm retries a request on a
+# network error or a status of 5xx, 408, 409, 420 or 429, two more times,
+# 10 s then 60 s apart; any other failed answer fails the `dlx` at once. On
+# 2026-12-01 GitHub's release host failed one checksum's request, the same
+# URL answering 200 a minute later, and pnpm's message named no status. So
+# the runtime is resolved once a call here, with a bounded wait, and run by
+# its path.
+# pnpm's own errors reach the log; its progress lines do not.
+#
+# usage: runtime_executable <runtime>
+runtime_executable() {
+  local runtime=$1 attempt printed print_path=(-e 'console.log(process.execPath)')
+  [[ $runtime != deno@* ]] || print_path=(eval 'console.log(Deno.execPath())')
+  for ((attempt = 1; attempt <= runtime_fetch_attempts; attempt++)); do
+    if printed=$(pnpm --loglevel=error dlx "$runtime" "${print_path[@]}"); then
+      [[ -f $printed && -x $printed ]] && echo "$printed" && return 0
+      echo "pnpm printed \"$printed\" for $runtime, not an executable" >&2
+    fi
+    echo "pnpm could not fetch $runtime, or start it, on attempt $attempt of $runtime_fetch_attempts" >&2
+    ((attempt == runtime_fetch_attempts)) || sleep "$runtime_fetch_pause"
+  done
+  return 1
+}
+
+# Runs <argument>... in <runtime>, by the executable runtime_executable
+# prints, so that pnpm reaches the runtime's release host for it once, in
+# that fetch. On a failure it says so with the status the runtime ended
+# with, so that a runtime that ended with no output of its own still says
+# how; a status past 128 is what a signal gives, and the line names that
+# signal as a likely end.
 #
 # usage: in_runtime <runtime> <argument>...
 in_runtime() {
-  local runtime=$1
+  local runtime=$1 executable status
   shift
-  pnpm --loglevel=error dlx "$runtime" "$@" || {
-    echo "FAIL: $runtime, exit status $?" >&2
+  executable=$(runtime_executable "$runtime") || {
+    echo "FAIL: $runtime, which pnpm could not fetch" >&2
     return 1
   }
+  "$executable" "$@" && return 0
+  status=$?
+  if ((status > 128)); then
+    echo "FAIL: $runtime, exit status $status, as signal $((status - 128)) ending it gives" >&2
+  else
+    echo "FAIL: $runtime, exit status $status" >&2
+  fi
+  return 1
 }
 
 make_program() {
