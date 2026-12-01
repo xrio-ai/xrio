@@ -1265,12 +1265,12 @@ const respondedPaused = (response: Pick<Page.HeldResponse, "status" | "headers">
 
 /**
  * The first answer of 400 or more to `page`'s document, from its headers as
- * the network received them (`Network.responseReceivedExtraInfo`), with the
- * URL its request last asked for, a redirect's included: the browser gives
- * a hold at the response a text response only once it has sniffed 1,024
- * bytes of it, or its end, so an error whose body stalls short of that is
- * read from its headers. Subscribed as it is called, and never succeeds
- * when no such answer comes.
+ * the network received them (`Network.responseReceivedExtraInfo`), as the
+ * Site's limits read it, with its status and the URL its request last asked
+ * for, a redirect's included: the browser gives a hold at the response a
+ * text response only once it has sniffed 1,024 bytes of it, or its end, so
+ * an error whose body stalls short of that is read from its headers.
+ * Subscribed as it is called, and never succeeds when no such answer comes.
  */
 const errorAsReceived = Effect.fn("Fetcher.errorAsReceived")(function*(page: Page.Page) {
   const reports = yield* page.listenAll(["Network.requestWillBeSent", "Network.responseReceivedExtraInfo"])
@@ -1291,7 +1291,11 @@ const errorAsReceived = Effect.fn("Fetcher.errorAsReceived")(function*(page: Pag
         : Result.succeed({
           url: document.url,
           status: params.statusCode,
-          retryAfter: headerOf(params.headers, "retry-after")
+          answer: {
+            _tag: "Responded",
+            status: params.statusCode,
+            retryAfter: headerOf(params.headers, "retry-after")
+          } satisfies Answer
         })
     })
   )).pipe(Effect.flatMap(Option.match({ onNone: () => Effect.never, onSome: Effect.succeed })))
@@ -1308,11 +1312,16 @@ const knownWhole = (headers: Page.HeldResponse["headers"], body: Uint8Array, max
 }
 
 /**
- * An attempt's page gave no answer in time: the Verdict `timeout`, which a
- * Fetch that ends with it reports as `Timeout`.
+ * An attempt's page gave no answer, or not its whole body, in time: the
+ * Verdict `timeout`, which a Fetch that ends with it reports as `Timeout`.
+ * `headersOnly` when the site sent a held response's headers and its body
+ * did not come in time, which the Site's limits were told of as its answer,
+ * so that the Fetch's error says so rather than that the site did not
+ * answer.
  */
 export class NoAnswer extends Schema.TaggedError<NoAnswer>()("NoAnswer", {
-  url: Schema.String
+  url: Schema.String,
+  headersOnly: Schema.optional(Schema.Literal(true))
 }) {}
 
 /**
@@ -4043,13 +4052,17 @@ export const make = Effect.fn("Fetcher.make")(function*(
   /**
    * Opens the Session's page and navigates it to the request's URL held at
    * its response, in its turn among its Site's requests, by `deadline`:
-   * `None` when no response came in time, and `NoAnswer` when none came by
-   * the time `plan` gives it. It tells the Site's limits how the site
-   * answered, as `watchInTurn` does for a loaded page: the held response
-   * as its headers arrive, before its body, or no answer when the navigation
-   * failed on the network, unless it failed on the Session's exit, which no
-   * site saw. A navigation the browser could not load at all is returned,
-   * for the attempt to fail with.
+   * `None` when no response came in time, `NoAnswer` when none came by the
+   * time `plan` gives it, and `NoAnswer` with `headersOnly` when a response's
+   * headers came and its body did not by `deadline`. It tells the Site's
+   * limits how the site answered, as `watchInTurn` does for a loaded page:
+   * the response once, as the held response as its headers arrive, before
+   * its body, or as an error from its headers as the network received them
+   * (`errorAsReceived`), whichever of the two comes first, so that a short
+   * text error whose body stalls before the hold gets it is told too; and
+   * no answer when the navigation failed on the network, unless it failed
+   * on the Session's exit, which no site saw. A navigation the browser
+   * could not load at all is returned, for the attempt to fail with.
    */
   const holdIn = Effect.fn("Fetcher.holdIn")(
     function*(
@@ -4079,8 +4092,23 @@ export const make = Effect.fn("Fetcher.make")(function*(
           const toldInTime = yield* setEarlyHintsIgnored(session, true, deadline)
           if (!toldInTime) return yield* noTimeLeft(request)
           yield* warnOfEarlyHints(session, page, request.url)
+          // Subscribed before the navigation, so that none of its reports is missed.
+          const received = yield* errorAsReceived(page)
           yield* startTurn(turn, connectionLost(session))
           let answered = false
+          // The Site's limits are told of the response once, from whichever reads it first.
+          const answer = answeredOnce(turn)
+          // An error is the site's answer as its headers arrive, though the hold
+          // gets a text one only once 1,024 bytes of its body, or its end, have
+          // come, which a short body that stalls never brings: read beside the
+          // hold, which goes on for whatever body comes.
+          yield* received.pipe(
+            Effect.flatMap((error) => {
+              answered = true
+              return answer(error.answer)
+            }),
+            Effect.forkChild
+          )
           // The time left read now, once the page is open and the request has
           // started, so that the navigation ends by `deadline`.
           const navigation = Page.navigateHeld(page, request.url, {
@@ -4089,7 +4117,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
             // As its headers arrive, so that a `Retry-After` holds the Site while its body still comes.
             onHeld: (response) => {
               answered = true
-              return turn.answered(respondedPaused(response))
+              return answer(respondedPaused(response))
             },
             // Once interception is enabled, as the browser's connection takes the navigation's command.
             onNavigating: plan.pageAskedFor,
@@ -4118,6 +4146,10 @@ export const make = Effect.fn("Fetcher.make")(function*(
           const held = yield* answeredBy(page, { navigation, answered: () => answered }, request.url, answerBy)
           if (held instanceof Page.NavigationError && !failedOnItsExit(held)) {
             yield* turn.answered({ _tag: "NoResponse" })
+          }
+          // The site answered, and its body did not come in time.
+          if (Option.isOption(held) && Option.isNone(held) && answered) {
+            return new NoAnswer({ url: request.url, headersOnly: true })
           }
           return held
         }),
@@ -4599,7 +4631,14 @@ export const make = Effect.fn("Fetcher.make")(function*(
       ),
       Effect.catchTags({
         NoAnswer: (error) =>
-          Effect.fail(new Timeout({ message: `${UrlNaming.named(error.url)} did not answer in time`, timeoutMs })),
+          Effect.fail(
+            new Timeout({
+              message: error.headersOnly
+                ? `${UrlNaming.named(error.url)} answered, but its body did not come in time`
+                : `${UrlNaming.named(error.url)} did not answer in time`,
+              timeoutMs
+            })
+          ),
         // The first attempt had no time left for its page.
         NotBegun: (error) => Effect.fail(new Timeout({ message: error.message, timeoutMs })),
         // The first attempt's Session was not prepared in the page's time.
@@ -4740,7 +4779,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
           () => undefined
         ),
         received.pipe(
-          Effect.tap(({ status, retryAfter }) => answer({ _tag: "Responded", status, retryAfter })),
+          Effect.tap((error) => answer(error.answer)),
           Effect.map((error) => ({ _tag: "ErrorFromHeaders" as const, ...error }))
         )
       )
