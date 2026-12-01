@@ -9,6 +9,7 @@ import {
   type BatchPart,
   BatchRequest,
   Blocked,
+  FetchRequest,
   type FetchResponse,
   JobId,
   maxBatchPageRequestBytes,
@@ -20,8 +21,11 @@ import {
   type XrioError
 } from "@xrio/contract"
 import { Context, Deferred, Effect, Fiber, Layer, Ref, Schema, Stream } from "effect"
+import * as SqlClient from "effect/sql/SqlClient"
+import { randomUUID } from "node:crypto"
 import * as Batcher from "../src/Batcher.ts"
 import * as JobQueue from "../src/JobQueue.ts"
+import * as Site from "../src/Site.ts"
 import * as Storage from "../src/Storage.ts"
 import { floorFor, setRoom } from "./SmallDisk.ts"
 
@@ -888,5 +892,80 @@ describe("A Batch under the Engine's floor of free space", () => {
         error.message,
         /, against a floor of 1,073,741,824 bytes; .* and the file system's free space cannot hold the log's copy, what the free pages do not, and the 196,738,523 bytes of the floor it keeps alone for the Engine's own writes and a page's removal, so it was not queued$/
       )
+    }).pipe(Effect.scoped))
+})
+
+describe("A Batch queued before jobs could grow", () => {
+  it.live("runs to its end after the step that lets jobs grow, keeping what ended and starting each page left once more", () =>
+    Effect.gen(function*() {
+      // A database at the version before the step, with a Batch of four
+      // pages queued as an Engine of that version queued it: its first
+      // fetched, with its result and its event; its second taken by an
+      // Engine that stopped while it fetched it; the others queued.
+      const storage = yield* Storage.connectMemory(Storage.migrations.slice(0, 13))
+      const { sql } = storage
+      const batch = JobId.make(randomUUID())
+      const pages = urls(4)
+      const encode = Schema.encodeSync(Batcher.kind.itemJson)
+      const [first = ""] = pages
+      const earlier = Schema.encodeSync(Batcher.kind.outcomeJson)({ _tag: "Succeeded", result: loaded(first, 3) })
+      yield* sql`INSERT INTO jobs (id, kind, status, submitted_at) VALUES (${batch}, 'batch', 'running', 0)`
+      for (const [position, url] of pages.entries()) {
+        const request = Schema.decodeUnknownSync(FetchRequest)({ url, mode: "http" })
+        const input = encode(request)
+        const site = Site.of(request.url)
+        yield* sql`INSERT INTO job_item_inputs (job_id, position, input) VALUES (${batch}, ${position}, ${input})`
+        yield* position === 0
+          ? sql`INSERT INTO job_items (job_id, position, status, attempts, outcome, ended_at, site, started)
+            VALUES (${batch}, ${position}, 'succeeded', 1, ${earlier}, 0, ${site}, 1)`
+          : position === 1
+          ? sql`INSERT INTO job_items (job_id, position, status, attempts, lease, lease_expires_at, site, started)
+            VALUES (${batch}, ${position}, 'running', 1, 'stopped', 0, ${site}, 1)`
+          : sql`INSERT INTO job_items (job_id, position, status, site, started)
+            VALUES (${batch}, ${position}, 'queued', ${site}, 0)`
+        yield* sql`UPDATE jobs SET stored_bytes = stored_bytes + ${Buffer.byteLength(input)} WHERE id = ${batch}`
+      }
+      yield* sql`UPDATE jobs SET stored_bytes = stored_bytes + ${Buffer.byteLength(earlier)} WHERE id = ${batch}`
+      yield* sql`INSERT INTO job_events (job_id, sequence, type, position) VALUES (${batch}, 1, 'ItemEnded', 0)`
+      yield* Storage.migrate(Storage.migrations).pipe(Effect.provideService(SqlClient.SqlClient, sql))
+      const fetches = new Map<string, number>()
+      const batcher = yield* Batcher.layer.pipe(
+        Layer.provide(JobQueue.layer({
+          handlers: [
+            JobQueue.handle(Batcher.kind, (request) =>
+              Effect.sync(() => {
+                fetches.set(request.url, (fetches.get(request.url) ?? 0) + 1)
+                return loaded(request.url, 10)
+              }))
+          ],
+          concurrency: 1
+        })),
+        Layer.provide(Layer.succeed(Storage.Storage, storage)),
+        Layer.build,
+        Effect.map(Context.get(Batcher.Batcher))
+      )
+      const events = yield* Stream.runCollect(batcher.events(batch)).pipe(Effect.timeout("10 seconds"))
+      assert.deepStrictEqual(
+        events.map((event) =>
+          event.type === "pageEnded" ? [event.type, event.position, event.page.status] : [event.type]
+        ),
+        [
+          ["pageEnded", 0, "succeeded"],
+          ["pageEnded", 1, "succeeded"],
+          ["pageEnded", 2, "succeeded"],
+          ["pageEnded", 3, "succeeded"],
+          ["batchEnded"]
+        ]
+      )
+      // The page that had ended is not fetched again, and keeps its result.
+      assert.deepStrictEqual(Object.fromEntries(fetches), Object.fromEntries(pages.slice(1).map((url) => [url, 1])))
+      const items = yield* sql<{ readonly position: number; readonly attempts: number; readonly outcome: string }>`
+        SELECT position, attempts, outcome FROM job_items ORDER BY position`
+      assert.deepStrictEqual(items.map(({ attempts, position }) => [position, attempts]), [[0, 1], [1, 2], [2, 1], [
+        3,
+        1
+      ]])
+      assert.strictEqual(items[0]?.outcome, earlier)
+      assert.strictEqual((yield* batcher.get(batch)).status, "completed")
     }).pipe(Effect.scoped))
 })

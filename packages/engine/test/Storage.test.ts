@@ -747,6 +747,78 @@ describe("Storage, the step that keeps each item's input in a table of its own",
     }).pipe(Effect.scoped))
 })
 
+/** Whether the database refused `statement`. */
+const isRefused = (statement: Effect.Effect<unknown, unknown>) => Effect.map(Effect.exit(statement), Exit.isFailure)
+
+describe("Storage, the step that lets a job grow", () => {
+  it.effect("gives no item kept before it a key, holds each key once in a job, and adds nothing to what was kept", () =>
+    Effect.gen(function*() {
+      const storage = yield* Storage.connectMemory(Storage.migrations.slice(0, 13))
+      const { sql } = storage
+      yield* sql`INSERT INTO jobs (id, kind, status, submitted_at, stored_bytes) VALUES ('j', 'batch', 'running', 0, 6)`
+      yield* sql`INSERT INTO job_item_inputs (job_id, position, input) VALUES ('j', 0, '"a"'), ('j', 1, '"b"')`
+      yield* sql`INSERT INTO job_items (job_id, position, status, outcome)
+        VALUES ('j', 0, 'succeeded', '"x"'), ('j', 1, 'queued', NULL)`
+      yield* sql`INSERT INTO job_events (job_id, sequence, type, position) VALUES ('j', 1, 'ItemEnded', 0)`
+      assert.strictEqual(yield* migrateAgain(storage, Storage.migrations), Storage.migrations.length - 13)
+      const inputs = yield* sql<{ readonly position: number; readonly key: string | null }>`SELECT position, key
+        FROM job_item_inputs ORDER BY position`
+      assert.deepStrictEqual(inputs.map(({ key, position }) => [position, key]), [[0, null], [1, null]])
+      const events = yield* sql<{ readonly added: number | null; readonly dropped: number | null }>`SELECT added,
+        dropped FROM job_events`
+      assert.deepStrictEqual(events.map(({ added, dropped }) => [added, dropped]), [[null, null]])
+      const jobs = yield* sql<{ readonly dropped_items: number; readonly stored_bytes: number }>`SELECT dropped_items,
+        stored_bytes FROM jobs`
+      assert.deepStrictEqual(jobs.map((job) => [job.dropped_items, job.stored_bytes]), [[0, 6]])
+      // Any number of items without a key, as a Batch's, in one job.
+      yield* sql`INSERT INTO job_item_inputs (job_id, position, input) VALUES ('j', 2, '"c"')`
+      // A key once in a job, and once in another.
+      yield* sql`INSERT INTO jobs (id, kind, status, submitted_at) VALUES ('k', 'crawl', 'running', 0)`
+      yield* sql`INSERT INTO job_item_inputs (job_id, position, input, key) VALUES ('k', 0, '"a"', 'a')`
+      yield* sql`INSERT INTO job_item_inputs (job_id, position, input, key) VALUES ('j', 3, '"a"', 'a')`
+      assert.isTrue(
+        yield* isRefused(sql`INSERT INTO job_item_inputs (job_id, position, input, key) VALUES ('k', 1, '"a"', 'a')`)
+      )
+      // An item's removal takes its key with it.
+      yield* sql`DELETE FROM job_item_inputs WHERE job_id = 'k' AND position = 0`
+      yield* sql`INSERT INTO job_item_inputs (job_id, position, input, key) VALUES ('k', 1, '"a"', 'a')`
+      // No count below zero.
+      assert.isTrue(
+        yield* isRefused(sql`INSERT INTO job_events (job_id, sequence, type, position, added)
+          VALUES ('k', 1, 'ItemEnded', 1, -1)`)
+      )
+      assert.isTrue(
+        yield* isRefused(sql`INSERT INTO job_events (job_id, sequence, type, position, dropped)
+          VALUES ('k', 1, 'ItemEnded', 1, -1)`)
+      )
+      assert.isTrue(yield* isRefused(sql`UPDATE jobs SET dropped_items = -1 WHERE id = 'k'`))
+      yield* sql`INSERT INTO job_events (job_id, sequence, type, position, added, dropped)
+        VALUES ('k', 1, 'ItemEnded', 1, 3, 2)`
+      // The index holds the items that have a key alone.
+      const [index] = yield* sql<{ readonly sql: string }>`SELECT sql FROM sqlite_schema
+        WHERE type = 'index' AND name = 'job_item_inputs_key'`
+      assert.include(index?.sql, "WHERE key IS NOT NULL")
+    }).pipe(Effect.scoped))
+  it.effect("needs a few pages, and keeps the database as it was on a disk with none to spare", () =>
+    Effect.gen(function*() {
+      const storage = yield* Storage.connectMemory(Storage.migrations.slice(0, 13))
+      const { sql } = storage
+      yield* sql`INSERT INTO jobs (id, kind, status, submitted_at) VALUES ('j', 'batch', 'running', 0)`
+      yield* sql`INSERT INTO job_events (job_id, sequence, type, position) VALUES ('j', 1, 'JobEnded', NULL)`
+      // No page more than the database holds.
+      const [counted] = yield* sql<{ readonly pages: number }>`SELECT page_count AS pages FROM pragma_page_count`
+      yield* sql.unsafe(`PRAGMA max_page_count = ${counted?.pages ?? 0}`)
+      const failed = yield* Effect.flip(migrateAgain(storage, Storage.migrations))
+      assert.instanceOf(failed, Storage.MigrationFailed)
+      assert.strictEqual(yield* versionOf(storage), 13)
+      const columns = yield* sql<{ readonly name: string }>`SELECT name FROM pragma_table_info('job_item_inputs')`
+      assert.notInclude(columns.map((column) => column.name), "key")
+      // With room for it, the step goes on.
+      yield* sql.unsafe("PRAGMA max_page_count = 1073741823")
+      assert.strictEqual(yield* migrateAgain(storage, Storage.migrations), Storage.migrations.length - 13)
+    }).pipe(Effect.scoped))
+})
+
 /** Storage in `directory` with its room, as the Engine has them. */
 const storageAndRoom = (directory: string) => Storage.roomLayer().pipe(Layer.provideMerge(Storage.layer(directory)))
 

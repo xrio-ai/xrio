@@ -330,6 +330,35 @@ export const migrations: ReadonlyArray<Migration> = [
   Effect.gen(function*() {
     const sql = yield* SqlClient.SqlClient
     yield* sql`ALTER TABLE release_checks ADD COLUMN found_by_platform TEXT`
+  }),
+  // 14. What a job that grows keeps, for the job queue (`JobQueue`) to let
+  // the handler that ends an item add items to its job; the queue writes
+  // none of it yet. `key`: an item's key, for a kind that names its items'
+  // keys, kept with its input, which is written once and deleted only with
+  // its item, so that its job's removal takes the key with it. The index
+  // holds each key once within its job, so that whether an item is new is
+  // decided by the database, for every Engine on it, not by one Engine's
+  // memory. An item of a kind that names no key, as a Batch's page, and
+  // every item queued before this step, has none, and the index holds no row
+  // of it. `added` and `dropped`: on an item's `ItemEnded`, how many items its
+  // end added, and how many it found and could not add, past a bound of its
+  // job's. `dropped_items`: how many a job could not add in all, kept as a
+  // count, as `stored_bytes` is, so that reading a job reads one number
+  // rather than all of its events. An event or a job from before this step
+  // added none: its events say nothing of adds, and its count is 0. Adding
+  // the columns rewrites no row of the tables, and the index has no row yet,
+  // but the step still takes a few pages, for the index and the schema's own
+  // rows, each written to the log too, so on a disk with no page to spare it
+  // fails and the database keeps version 13. SQLite checks each new column's
+  // check against every row of its table, so the step reads every job and
+  // every event, and takes longer the more events are kept.
+  Effect.gen(function*() {
+    const sql = yield* SqlClient.SqlClient
+    yield* sql`ALTER TABLE job_item_inputs ADD COLUMN key TEXT`
+    yield* sql`CREATE UNIQUE INDEX job_item_inputs_key ON job_item_inputs (job_id, key) WHERE key IS NOT NULL`
+    yield* sql`ALTER TABLE job_events ADD COLUMN added INTEGER CHECK (added >= 0)`
+    yield* sql`ALTER TABLE job_events ADD COLUMN dropped INTEGER CHECK (dropped >= 0)`
+    yield* sql`ALTER TABLE jobs ADD COLUMN dropped_items INTEGER NOT NULL DEFAULT 0 CHECK (dropped_items >= 0)`
   })
 ]
 
