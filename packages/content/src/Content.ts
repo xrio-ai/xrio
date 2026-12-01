@@ -27,6 +27,7 @@ export {
   UnreadableContent,
   UnreadablePdf
 } from "./Errors.ts"
+export { parseDocument } from "./Parsing.ts"
 export type { FormatOptions, Rendered, RenderOptions, Source } from "./Reading.ts"
 export { bytesToTell, isDownload, isPdf, mayBePdf, readServed } from "./Served.ts"
 export type { Served, ServedResponse } from "./Served.ts"

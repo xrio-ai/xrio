@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
 import { Schema } from "effect"
-import { priced, Rate } from "../src/Cost.ts"
+import { priced, Rate, total } from "../src/Cost.ts"
 
 // 2.5 gigabytes and an hour and a half.
 const counts = { bytes: 2_500_000_000, browserMs: 5_400_000 }
@@ -60,5 +60,16 @@ describe("priced", () => {
     assert.strictEqual(priced(counts, { perGigabyte: 4 }, direct).price, 0)
     assert.strictEqual(priced(counts, { perGigabyte: 4, perBrowserHour: 0.5 }, direct).price, 0.75)
     assert.deepStrictEqual(priced(counts, {}, direct), counts)
+  })
+})
+
+describe("total", () => {
+  it("adds up the counts, and the prices when any has one, without binary arithmetic's tail", () => {
+    assert.deepStrictEqual(total([]), { bytes: 0, browserMs: 0 })
+    assert.deepStrictEqual(total([counts, counts]), { bytes: 5_000_000_000, browserMs: 10_800_000 })
+    assert.deepStrictEqual(
+      total([{ ...counts, price: 0.1 }, { ...counts, price: 0.2 }]),
+      { bytes: 5_000_000_000, browserMs: 10_800_000, price: 0.3 }
+    )
   })
 })

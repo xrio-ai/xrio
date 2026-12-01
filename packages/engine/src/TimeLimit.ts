@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Clock, Duration, Effect, Fiber, Option, type Scope } from "effect"
+import type * as Monotonic from "./Monotonic.ts"
 import * as Stopwatch from "./Stopwatch.ts"
 
 /**
@@ -19,10 +20,14 @@ export interface TimeLimit {
   readonly isOver: () => boolean
 }
 
-/** The line that says a limit of `limitMs` ran out `afterMs` into it, which no logger's failure stops. */
+/**
+ * The line that says a limit of `limitMs` ran out `afterMs` into it, which no logger's failure stops. The limit is
+ * logged in whole milliseconds and never below 0, as `afterMs` is: a deadline's limit is what was left of it as the
+ * stopwatch started, a fraction, or less than none when the thread was held past the deadline before it started.
+ */
 const logRanOut = (limitMs: number, afterMs: number) =>
   Effect.logInfo("The request's time ran out").pipe(
-    Effect.annotateLogs({ limitMs, afterMs }),
+    Effect.annotateLogs({ limitMs: Math.max(0, Math.round(limitMs)), afterMs }),
     Effect.catchCause(() => Effect.void)
   )
 
@@ -83,11 +88,47 @@ export const within = Effect.fn("TimeLimit.within")(function*<A, E, R, E2>(
   orElse: () => Effect.Effect<never, E2>,
   ranOut?: () => void
 ) {
-  return yield* Effect.uninterruptibleMask((restore) =>
+  return yield* held(() => ms, owner, operation, orElse, ranOut)
+})
+
+/**
+ * Runs `operation` as `within` does, within the limit that ends at
+ * `deadline` on the monotonic clock: what is left of it is read in the step
+ * that starts the stopwatch, and that is the limit from then on. A caller
+ * that read the clock itself before, to work out the time left, could be
+ * held between that reading and the call, and so give the operation time
+ * past `deadline`; held to `deadline`, the operation is not. The stopwatch,
+ * the line and the operation's `TimeLimit` count from that step, as
+ * `within`'s count from the call.
+ */
+export const until = Effect.fn("TimeLimit.until")(function*<A, E, R, E2>(
+  deadline: Monotonic.Moment,
+  owner: Scope.Scope,
+  operation: (limit: TimeLimit) => Effect.Effect<A, E, R>,
+  orElse: () => Effect.Effect<never, E2>,
+  ranOut?: () => void
+) {
+  return yield* held((startedAtMs) => deadline - startedAtMs, owner, operation, orElse, ranOut)
+})
+
+/**
+ * `within`'s and `until`'s one body: a limit of the milliseconds `limitMs`
+ * gives of the moment the stopwatch starts, read on the monotonic clock in
+ * milliseconds, not rounded.
+ */
+const held = <A, E, R, E2>(
+  limitMs: (startedAtMs: number) => number,
+  owner: Scope.Scope,
+  operation: (limit: TimeLimit) => Effect.Effect<A, E, R>,
+  orElse: () => Effect.Effect<never, E2>,
+  ranOut?: () => void
+) =>
+  Effect.uninterruptibleMask((restore) =>
     Effect.gen(function*() {
       // The stopwatch, on the monotonic clock, read in plain steps too, so that the timer's step can read it.
       const clock = yield* Clock.Clock
       const startedAt = clock.monotonicTimeNanosUnsafe()
+      const ms = limitMs(Number(startedAt / 1_000n) / 1_000)
       const elapsedMs = () => Number((clock.monotonicTimeNanosUnsafe() - startedAt) / 1_000_000n)
       const since: Stopwatch.Elapsed = Effect.sync(elapsedMs)
       // The stopwatch's reading in milliseconds, not rounded, and what it leaves of the limit.
@@ -185,4 +226,3 @@ export const within = Effect.fn("TimeLimit.within")(function*<A, E, R, E2>(
       return yield* raced.value
     })
   )
-})

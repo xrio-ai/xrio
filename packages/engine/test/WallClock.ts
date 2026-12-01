@@ -23,6 +23,17 @@ export const withWallTime = (base: Clock.Clock, wall: () => number): Clock.Clock
   sleep: (duration) => base.sleep(duration)
 })
 
+/** `base`, but for its monotonic time, which `nanos` gives; its wall time and its sleeps are `base`'s. */
+export const withMonotonicTime = (base: Clock.Clock, nanos: () => bigint): Clock.Clock => ({
+  currentTimeMillisUnsafe: () => base.currentTimeMillisUnsafe(),
+  currentTimeMillis: base.currentTimeMillis,
+  currentTimeNanosUnsafe: () => base.currentTimeNanosUnsafe(),
+  currentTimeNanos: base.currentTimeNanos,
+  monotonicTimeNanosUnsafe: nanos,
+  monotonicTimeNanos: Effect.sync(nanos),
+  sleep: (duration) => base.sleep(duration)
+})
+
 /**
  * `live`, but for its wall time, which steps by `stepMs`, as a time sync or a
  * wake from sleep can, once `step` has run; its monotonic time and its sleeps

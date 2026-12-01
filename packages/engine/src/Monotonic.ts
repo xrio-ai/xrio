@@ -34,6 +34,19 @@ export const now: Effect.Effect<Moment> = Effect.map(
   (nanos) => at(Number(nanos / 1_000_000n))
 )
 
+/**
+ * Now on the monotonic clock, in milliseconds and their fraction, not
+ * rounded: for a deadline that must neither come early nor late by `now`'s
+ * rounding, as one taken from a start rounded down would come up to a
+ * millisecond early. The whole milliseconds and the fraction are converted
+ * apart, so that the clock's nanoseconds reach the fraction whole however
+ * long the machine has run, as far as a number holds them.
+ */
+export const nowExact: Effect.Effect<Moment> = Effect.map(
+  Clock.monotonicTimeNanos,
+  (nanos) => at(Number(nanos / 1_000_000n) + Number(nanos % 1_000_000n) / 1_000_000)
+)
+
 /** `now`, read from `clock` in a plain step, so that it can be read in one step with what it decides. */
 export const nowOf = (clock: Clock.Clock): Moment => at(Number(clock.monotonicTimeNanosUnsafe() / 1_000_000n))
 

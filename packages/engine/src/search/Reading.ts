@@ -1,0 +1,38 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+/**
+ * The text `element` shows, its runs of white space made one space and its
+ * ends trimmed, leaving out the elements within it that `leaveOut` selects;
+ * `undefined` when there is no element or no text, so that a part of a
+ * result the page does not show is absent rather than empty.
+ */
+export const textOf = (element: Element | null | undefined, leaveOut?: string): string | undefined => {
+  if (element === null || element === undefined) return undefined
+  const text = (leaveOut === undefined ? element.textContent ?? "" : textWithout(element, leaveOut))
+    .replace(/\s+/g, " ")
+    .trim()
+  return text === "" ? undefined : text
+}
+
+// The DOM's node types, which a parsed page's nodes carry as numbers.
+const elementNode = 1
+const textNode = 3
+
+const isElement = (node: Node): node is Element => node.nodeType === elementNode
+
+/**
+ * The text of `node` and what it holds, but for the elements `leaveOut`
+ * selects: read in place, so that the page stays whole for the parts read
+ * after this one.
+ */
+const textWithout = (node: Node, leaveOut: string): string => {
+  if (isElement(node) && node.matches(leaveOut)) return ""
+  if (node.nodeType === textNode) return node.textContent ?? ""
+  return [...node.childNodes].map((child) => textWithout(child, leaveOut)).join("")
+}
+
+/** The `href` of `element`, as the page wrote it, or `undefined` when it has none. */
+export const linkOf = (element: Element | null | undefined): string | undefined => {
+  const href = element?.getAttribute("href")
+  return href === null || href === undefined || href.trim() === "" ? undefined : href.trim()
+}

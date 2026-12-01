@@ -53,8 +53,26 @@ export const priced = (cost: Cost, rates: Rates, { direct }: { readonly direct: 
   const trafficRate = direct ? 0 : perGigabyte ?? 0
   const price = (counts.bytes / bytesPerGigabyte) * trafficRate
     + (counts.browserMs / msPerHour) * (perBrowserHour ?? 0)
-  // Rates are decimal amounts, which binary arithmetic leaves with a tail of
-  // noise, as in 0.1 + 0.2 = 0.30000000000000004. Twelve significant digits
-  // are more than any rate is given with, and drop it.
-  return { ...counts, price: Number(price.toPrecision(12)) }
+  return { ...counts, price: withoutNoise(price) }
+}
+
+// Rates are decimal amounts, which binary arithmetic leaves with a tail of
+// noise, as in 0.1 + 0.2 = 0.30000000000000004. Twelve significant digits
+// are more than any rate is given with, and drop it.
+const withoutNoise = (price: number) => Number(price.toPrecision(12))
+
+/**
+ * What `costs` came to together, as for a request of several Fetches: their
+ * bytes and browser time added up, and their prices, when any has one, each
+ * having been priced by the same rates.
+ */
+export const total = (costs: ReadonlyArray<Cost>): Cost => {
+  const counts = costs.reduce((sum, cost) => ({
+    bytes: sum.bytes + cost.bytes,
+    browserMs: sum.browserMs + cost.browserMs
+  }), { bytes: 0, browserMs: 0 })
+  const prices = costs.flatMap((cost) => cost.price ?? [])
+  return prices.length === 0
+    ? counts
+    : { ...counts, price: withoutNoise(prices.reduce((sum, price) => sum + price, 0)) }
 }

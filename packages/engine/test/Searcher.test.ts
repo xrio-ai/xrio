@@ -1,0 +1,927 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import { assert, describe, it } from "@effect/vitest"
+import {
+  Blocked,
+  CountryCode,
+  type FetchRequest,
+  type FetchResponse,
+  HttpUrl,
+  maxSearchLimit,
+  NavigationFailed,
+  SearchLanguage,
+  type SearchPageMeta,
+  SearchRequest,
+  SearchResponse
+} from "@xrio/contract"
+import { Arbitrary, Clock, Effect, Fiber, Logger, References, Result, Schema, Tracer } from "effect"
+import { TestClock } from "effect/testing"
+import type { FetchError } from "../src/Fetcher.ts"
+import * as Monotonic from "../src/Monotonic.ts"
+import * as Searcher from "../src/Searcher.ts"
+import { bingPage, type Page, type ShownResult } from "./BingPages.ts"
+import { hour, steppedBy, withMonotonicTime } from "./WallClock.ts"
+
+/**
+ * A Searcher over `fetch`, made in the test's scope at each Search, where a
+ * page's Fetch stopped at the end of the Search's time finishes stopping, so
+ * that a test can hold it as a plain value.
+ */
+const searcherOver = (fetch: Searcher.FetchPage, settings?: Searcher.SearcherSettings) => ({
+  search: (request: SearchRequest, options?: Searcher.SearchOptions) =>
+    Effect.flatMap(Searcher.make(fetch, settings), (searcher) => searcher.search(request, options))
+})
+
+/** `count` results, numbered from `from`, each on a page of its own on a domain reserved for examples. */
+const results = (count: number, from = 1): Array<ShownResult> =>
+  Array.from({ length: count }, (_, index) => ({
+    title: `Result ${from + index}`,
+    url: `https://example.com/${from + index}`,
+    snippet: `About ${from + index}.`
+  }))
+
+/**
+ * A results page's Fetch answered with `html`, as the Fetcher answers one it
+ * read in a browser, at the URL asked for, or else at `url`, as after a
+ * redirect.
+ */
+const answered = (request: FetchRequest, html: string, url: string = request.url): FetchResponse => ({
+  data: { url, rawHtml: html },
+  meta: {
+    requestId: `request of ${request.url}`,
+    status: 200,
+    verdict: "ok",
+    mode: "headless",
+    session: { id: `session of ${request.url}`, os: "windows" },
+    cached: false,
+    attempts: 2,
+    timingsMs: { total: 100 },
+    cost: { bytes: 1_000, browserMs: 10, price: 0.1 }
+  }
+})
+
+/** Which page, from 0, a results page's URL asks for. */
+const pageOf = (request: FetchRequest) => {
+  const first = new URL(request.url).searchParams.get("first")
+  return first === null ? 0 : (Number(first) - 1) / 10
+}
+
+/** A results page as a stand-in engine answers it: shown, or reached by redirecting its first load. */
+type Answer = (Page & { readonly redirected?: boolean }) | FetchError
+
+/**
+ * A Searcher whose Fetch answers each results page with `answer` of its
+ * page, from 0, and of how many times it was asked for before, written as
+ * the Bing backend's pages are, and keeps the requests and options it was
+ * given.
+ */
+const searcherAnswering = (
+  answer: (page: number, asked: number) => Answer,
+  settings?: Searcher.SearcherSettings
+) => {
+  const requests: Array<FetchRequest> = []
+  const requestIds: Array<string | undefined> = []
+  const searcher = searcherOver((request, options) => {
+    const asked = requests.filter((earlier) => earlier.url === request.url).length
+    requests.push(request)
+    requestIds.push(options?.requestId)
+    const page = answer(pageOf(request), asked)
+    if ("_tag" in page) return Effect.fail(page)
+    return Effect.succeed(
+      answered(request, bingPage(page), page.redirected === true ? `${request.url}&rdr=1&rdrig=5D2F0A` : request.url)
+    )
+  }, settings)
+  return { requestIds, requests, searcher }
+}
+
+/** A Search of "night trains" on the Bing backend, with what `fields` give. */
+const search = (fields: Partial<ConstructorParameters<typeof SearchRequest>[0]> = {}) =>
+  new SearchRequest({ query: "night trains", backend: "bing", ...fields })
+
+/**
+ * A Searcher whose first Fetch of a results page answers, at a redirected
+ * URL, with a page of results whose Verdict is `empty`, and so does every
+ * later one when `always`.
+ */
+const emptyRedirecting = (always: boolean) => {
+  let asked = 0
+  return searcherOver((request) => {
+    asked++
+    const redirected = asked === 1 || always
+    const response = answered(
+      request,
+      bingPage({ results: results(10) }),
+      redirected ? `${request.url}&rdr=1&rdrig=5D2F0A` : request.url
+    )
+    return Effect.succeed(redirected ? { ...response, meta: { ...response.meta, verdict: "empty" } } : response)
+  })
+}
+
+/**
+ * `base`, but for its monotonic clock, which leaps `ms` on at each call of
+ * `leap`, as when the Engine's thread was held that long and no timer could
+ * fire meanwhile.
+ */
+const leaping = (base: Clock.Clock) => {
+  let offset = 0n
+  return {
+    clock: withMonotonicTime(base, () => base.monotonicTimeNanosUnsafe() + offset),
+    leap: (ms: number) => {
+      offset += BigInt(ms) * 1_000_000n
+    }
+  }
+}
+
+/**
+ * A results page's turn in a Search: how long its Fetch takes, how long the
+ * thread is held as it answers, when no timer can fire, and how it answers.
+ */
+const PageTurn = Schema.Struct({
+  delayMs: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 3_000 })),
+  heldMs: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 1_500 })),
+  outcome: Schema.Literals([
+    "results",
+    "last results",
+    "nothing found",
+    "unreadable",
+    "leading nowhere",
+    "refused",
+    "failed",
+    "unanswered"
+  ])
+})
+
+const blocked = new Blocked({ message: "The site refused the page", verdict: "captcha", status: 200, attempts: 3 })
+
+describe("Searcher", () => {
+  it.effect("returns 10 results by default from one page, numbered from 1, each link unwrapped", () =>
+    Effect.gen(function*() {
+      const { requests, searcher } = searcherAnswering(() => ({ results: results(12), next: true }))
+      const { data, meta } = yield* searcher.search(search())
+      assert.strictEqual(requests.length, 1)
+      assert.deepStrictEqual(data.results.map((result) => result.position), Array.from({ length: 10 }, (_, i) => i + 1))
+      assert.deepStrictEqual(data.results[0], {
+        position: 1,
+        url: Schema.decodeSync(HttpUrl)("https://example.com/1"),
+        title: "Result 1",
+        snippet: "About 1."
+      })
+      assert.strictEqual(meta.backend, "bing")
+    }))
+
+  it.effect("says in meta which backend answered, how each page was read, and what the pages cost together", () =>
+    Effect.gen(function*() {
+      const { requestIds, requests, searcher } = searcherAnswering((page) => ({
+        results: results(10, page * 10 + 1),
+        next: true
+      }))
+      const { meta } = yield* searcher.search(search({ limit: 20 }), { requestId: "search-1" })
+      assert.strictEqual(meta.requestId, "search-1")
+      // Each page's Fetch carries the Search's id, so that their log lines and spans name it.
+      assert.deepStrictEqual(requestIds, ["search-1", "search-1"])
+      assert.deepStrictEqual(
+        [...meta.pages],
+        requests.map((request): SearchPageMeta => ({
+          status: 200,
+          verdict: "ok",
+          mode: "headless",
+          session: { id: `session of ${request.url}`, os: "windows" },
+          attempts: 2
+        }))
+      )
+      assert.deepStrictEqual(meta.cost, { bytes: 2_000, browserMs: 20, price: 0.2 })
+      assert.isAtLeast(meta.timingsMs.total, 0)
+      // A new id when none is given.
+      const other = yield* searcher.search(search())
+      assert.notStrictEqual(other.meta.requestId, "search-1")
+    }))
+
+  it.effect("reads as many pages as the limit needs, and stops at the limit", () =>
+    Effect.gen(function*() {
+      const { requests, searcher } = searcherAnswering((page) => ({ results: results(10, page * 10 + 1), next: true }))
+      const { data, meta } = yield* searcher.search(search({ limit: 25 }))
+      assert.deepStrictEqual(requests.map(pageOf), [0, 1, 2])
+      assert.strictEqual(data.results.length, 25)
+      assert.deepInclude(data.results[24], { position: 25, title: "Result 25" })
+      assert.strictEqual(meta.pages.length, 3)
+    }))
+
+  it.effect("stops at the last page", () =>
+    Effect.gen(function*() {
+      const { requests, searcher } = searcherAnswering((page) => ({
+        results: results(10, page * 10 + 1),
+        next: page < 1
+      }))
+      assert.strictEqual((yield* searcher.search(search({ limit: 50 }))).data.results.length, 20)
+      assert.deepStrictEqual(requests.map(pageOf), [0, 1])
+    }))
+
+  it.effect("reads as many pages as the limit needs however few results each holds", () =>
+    Effect.gen(function*() {
+      const { requests, searcher } = searcherAnswering((page) => ({ results: results(4, page * 4 + 1), next: true }))
+      const { data } = yield* searcher.search(search({ limit: 10 }))
+      assert.deepStrictEqual(requests.map(pageOf), [0, 1, 2])
+      assert.deepStrictEqual(data.results.map((result) => result.title).slice(8), ["Result 9", "Result 10"])
+    }))
+
+  it.effect("reads past pages that add no new result, to the limit", () =>
+    Effect.gen(function*() {
+      // Pages 1 and 2 repeat page 0's five results; page 3 has five new ones.
+      const { requests, searcher } = searcherAnswering((page) => ({
+        results: results(5, page === 3 ? 6 : 1),
+        next: true
+      }))
+      const { data } = yield* searcher.search(search({ limit: 10 }))
+      assert.deepStrictEqual(requests.map(pageOf), [0, 1, 2, 3])
+      assert.deepStrictEqual(data.results.map((result) => result.position), Array.from({ length: 10 }, (_, i) => i + 1))
+      assert.strictEqual(data.results[9]?.title, "Result 10")
+    }))
+
+  it.effect("reads at most as many pages as a response may name, and answers in the contract's form", () =>
+    Effect.gen(function*() {
+      // Every other page adds one new result; the others repeat it.
+      const { requests, searcher } = searcherAnswering((page) => ({
+        results: results(1, Math.floor(page / 2) + 1),
+        next: true
+      }))
+      const response = yield* searcher.search(search({ limit: 50 }))
+      assert.strictEqual(requests.length, maxSearchLimit)
+      assert.strictEqual(response.meta.pages.length, maxSearchLimit)
+      assert.strictEqual(response.data.results.length, maxSearchLimit / 2)
+      yield* Schema.decodeUnknownEffect(SearchResponse)(response)
+    }))
+
+  it.effect("leaves out a result whose link unwraps to no http or https URL, or to one it has", () =>
+    Effect.gen(function*() {
+      const { searcher } = searcherAnswering(() => ({
+        results: [
+          { title: "Script", url: "javascript:alert(1)" },
+          { title: "File", url: "file:///etc/passwd" },
+          { title: "Credentials", url: "https://user:secret@example.com/" },
+          { title: "First", url: "https://example.org/" },
+          { title: "Again", url: "https://example.org/" },
+          {
+            title: "Second",
+            url: "https://example.net/",
+            sitelinks: [
+              { title: "Kept", url: "https://example.net/kept" },
+              { title: "Script", url: "javascript:void(0)" },
+              { title: "Kept again", url: "https://example.net/kept" },
+              { title: "Itself", url: "https://example.net/" }
+            ]
+          },
+          { title: "Third", url: "https://example.com/", sitelinks: [{ title: "None left", url: "data:," }] }
+        ]
+      }))
+      const { data } = yield* searcher.search(search())
+      assert.deepStrictEqual(data.results.map((result) => [result.position, result.title]), [
+        [1, "First"],
+        [2, "Second"],
+        [3, "Third"]
+      ])
+      assert.deepStrictEqual(data.results[1]?.sitelinks, [{
+        title: "Kept",
+        url: Schema.decodeSync(HttpUrl)("https://example.net/kept")
+      }])
+      // A result whose sitelinks all left has none.
+      assert.notProperty(data.results[2], "sitelinks")
+    }))
+
+  it.effect("fetches each page live, in the backend's Mode, from the country asked for, arriving from no page", () =>
+    Effect.gen(function*() {
+      const { requests, searcher } = searcherAnswering(() => ({ results: results(3) }))
+      const country = Schema.decodeSync(CountryCode)("FR")
+      yield* searcher.search(search({ country, language: Schema.decodeSync(SearchLanguage)("fr") }))
+      const [request] = requests
+      assert.strictEqual(request?.mode, "headless")
+      assert.strictEqual(request?.maxAgeMs, 0)
+      assert.isNull(request?.referer)
+      assert.strictEqual(request?.country, country)
+      assert.deepStrictEqual(request?.formats, ["rawHtml"])
+      const url = new URL(request?.url ?? "")
+      assert.strictEqual(url.searchParams.get("cc"), "FR")
+      assert.strictEqual(url.searchParams.get("setlang"), "fr")
+    }))
+
+  it.effect("searches on the backend the settings name when the request names none", () =>
+    Effect.gen(function*() {
+      const { requests, searcher } = searcherAnswering(() => ({ results: results(3) }), { backend: "bing" })
+      const { meta } = yield* searcher.search(new SearchRequest({ query: "night trains" }))
+      assert.strictEqual(meta.backend, "bing")
+      assert.strictEqual(new URL(requests[0]?.url ?? "").hostname, "www.bing.com")
+    }))
+
+  it.effect("refuses a backend this Engine does not have, before any page is fetched", () =>
+    Effect.gen(function*() {
+      const { requests, searcher } = searcherAnswering(() => ({ results: results(3) }))
+      const error = yield* searcher.search(search({ backend: "google" })).pipe(Effect.flip)
+      assert.strictEqual(error._tag, "InvalidRequest")
+      assert.strictEqual(requests.length, 0)
+    }))
+
+  it.effect("answers a page that says the search found nothing with no results, and what the page shows beside", () =>
+    Effect.gen(function*() {
+      const { searcher } = searcherAnswering(() => ({ nothingFound: true }))
+      const { data, meta } = yield* searcher.search(search())
+      assert.deepStrictEqual(data, { results: [], peopleAlsoAsk: [], relatedSearches: [] })
+      assert.strictEqual(meta.pages.length, 1)
+      const related = searcherAnswering(() => ({ nothingFound: true, relatedSearches: ["sleeper trains"] }))
+      assert.deepStrictEqual((yield* related.searcher.search(search())).data.relatedSearches, ["sleeper trains"])
+    }))
+
+  it.effect("fetches a page that did not answer the query asked once more, in a new Fetch, and reads that one", () =>
+    Effect.gen(function*() {
+      const { requests, searcher } = searcherAnswering((_, asked) => ({
+        results: results(10, asked * 100 + 1),
+        redirected: asked === 0
+      }))
+      const { data, meta } = yield* searcher.search(search())
+      assert.strictEqual(requests.length, 2)
+      assert.strictEqual(requests[0]?.url, requests[1]?.url)
+      // The second Fetch's results alone.
+      assert.strictEqual(data.results[0]?.title, "Result 101")
+      // Its page is the one read, and the Search's cost counts both Fetches.
+      assert.strictEqual(meta.pages.length, 1)
+      assert.deepStrictEqual(meta.cost, { bytes: 2_000, browserMs: 20, price: 0.2 })
+    }))
+
+  it.effect("ends with Blocked when the page fetched once more did not answer the query asked either", () =>
+    Effect.gen(function*() {
+      const { requests, searcher } = searcherAnswering(() => ({ results: results(10), redirected: true }))
+      const error = yield* searcher.search(search()).pipe(Effect.flip)
+      assert.strictEqual(requests.length, 2)
+      assert.deepInclude(error, { _tag: "Blocked", verdict: "blocked", status: 200, attempts: 4 })
+      assert.include(error.message, "did not answer the query asked")
+    }))
+
+  it.effect("reads a page that answered at once with a single Fetch", () =>
+    Effect.gen(function*() {
+      const { requests, searcher } = searcherAnswering(() => ({ results: results(10) }))
+      assert.strictEqual((yield* searcher.search(search())).data.results.length, 10)
+      assert.strictEqual(requests.length, 1)
+    }))
+
+  it.effect("fails with UnreadableResultsPage on a page it cannot read, never with no results", () =>
+    Effect.gen(function*() {
+      const first = yield* searcherAnswering(() => ({})).searcher.search(search()).pipe(Effect.flip)
+      assert.deepInclude(first, { _tag: "UnreadableResultsPage", backend: "bing", page: 0 })
+      // A later page too, though earlier ones were read.
+      const later = yield* searcherAnswering((page) => page === 0 ? { results: results(10), next: true } : {})
+        .searcher.search(search({ limit: 20 })).pipe(Effect.flip)
+      assert.deepInclude(later, { _tag: "UnreadableResultsPage", backend: "bing", page: 1 })
+    }))
+
+  it.effect("fails with UnreadableResultsPage on a page whose every result leads to no URL a result may have", () =>
+    Effect.gen(function*() {
+      const { searcher } = searcherAnswering(() => ({
+        results: [{ title: "Script", url: "javascript:void(0)" }, { title: "File", url: "file:///tmp/a" }]
+      }))
+      const error = yield* searcher.search(search()).pipe(Effect.flip)
+      assert.deepInclude(error, { _tag: "UnreadableResultsPage", backend: "bing", page: 0 })
+      assert.include(error.message, "none of its results leads to an http or https URL")
+    }))
+
+  it.effect("fails with UnreadableResultsPage on a page whose own URL a URL parser cannot read", () =>
+    Effect.gen(function*() {
+      const searcher = searcherOver((request) =>
+        Effect.succeed(answered(request, bingPage({ results: results(10) }), "not a URL"))
+      )
+      const error = yield* searcher.search(search()).pipe(Effect.flip)
+      assert.strictEqual(error._tag, "UnreadableResultsPage")
+      assert.include(error.message, "its URL is not one a URL parser reads")
+    }))
+
+  it.effect("fetches once more a page that did not answer the query asked whatever its Verdict", () =>
+    Effect.gen(function*() {
+      assert.strictEqual((yield* emptyRedirecting(false).search(search())).data.results.length, 10)
+      const error = yield* emptyRedirecting(true).search(search()).pipe(Effect.flip)
+      assert.deepInclude(error, { _tag: "Blocked", verdict: "blocked" })
+    }))
+
+  it.effect("reads no results from a page whose Verdict is not ok, though it shows some, and names the Verdict", () =>
+    Effect.gen(function*() {
+      for (const verdict of ["empty", "error"] as const) {
+        const searcher = searcherOver((request) => {
+          const response = answered(request, bingPage({ results: results(10) }))
+          return Effect.succeed({ ...response, meta: { ...response.meta, verdict } })
+        })
+        const error = yield* searcher.search(search()).pipe(Effect.flip)
+        assert.strictEqual(error._tag, "UnreadableResultsPage")
+        assert.include(error.message, `its Verdict was ${verdict}`)
+      }
+    }))
+
+  it.effect("ends with Blocked when a page is blocked, whatever earlier pages found: a block is never a result", () =>
+    Effect.gen(function*() {
+      const first = yield* searcherAnswering(() => blocked).searcher.search(search()).pipe(Effect.flip)
+      assert.deepStrictEqual(first, blocked)
+      const later = yield* searcherAnswering((page) => page === 0 ? { results: results(10), next: true } : blocked)
+        .searcher.search(search({ limit: 20 })).pipe(Effect.flip)
+      assert.deepStrictEqual(later, blocked)
+    }))
+
+  it.effect("ends with any other error of a page's Fetch", () =>
+    Effect.gen(function*() {
+      const failed = new NavigationFailed({ message: "The page could not be loaded", reason: "ERR_CONNECTION_RESET" })
+      assert.deepStrictEqual(yield* searcherAnswering(() => failed).searcher.search(search()).pipe(Effect.flip), failed)
+    }))
+
+  it.effect("gives each page the Search's time left, and ends with Timeout when too little is left for one", () =>
+    Effect.gen(function*() {
+      const requests: Array<FetchRequest> = []
+      const searcher = searcherOver((request) =>
+        Effect.gen(function*() {
+          requests.push(request)
+          yield* TestClock.adjust("20 seconds")
+          return answered(request, bingPage({ results: results(10, pageOf(request) * 10 + 1), next: true }))
+        })
+      )
+      const error = yield* searcher.search(search({ limit: 50, timeoutMs: 50_500 })).pipe(Effect.flip)
+      assert.deepStrictEqual(requests.map((request) => request.timeoutMs), [50_500, 30_500, 10_500])
+      assert.deepInclude(error, { _tag: "Timeout", timeoutMs: 50_500 })
+    }))
+
+  it.effect("ends with Timeout when a page fetched in time is read past the Search's time, whatever it holds", () =>
+    Effect.gen(function*() {
+      const { clock, leap } = leaping(yield* Clock.Clock)
+      // A page of results, and one the backend cannot read, which would end the Search with UnreadableResultsPage.
+      for (const html of [bingPage({ results: results(10) }), bingPage({})]) {
+        const searcher = searcherOver((request) => {
+          const { data, meta } = answered(request, html)
+          // The Search's time runs out as its page's HTML is read, once the Fetch has answered in time.
+          return Effect.succeed({
+            meta,
+            data: {
+              url: data.url,
+              get rawHtml() {
+                leap(1_200)
+                return html
+              }
+            }
+          })
+        })
+        const error = yield* searcher.search(search({ timeoutMs: 1_000 })).pipe(
+          Effect.flip,
+          Effect.provideService(Clock.Clock, clock)
+        )
+        assert.deepInclude(error, { _tag: "Timeout", timeoutMs: 1_000 })
+      }
+    }))
+
+  it.effect("ends with Timeout when a page's Fetch answers past the Search's time while no timer could fire", () =>
+    Effect.gen(function*() {
+      const { clock, leap } = leaping(yield* Clock.Clock)
+      for (const lateAnswer of [blocked, { results: results(10) }]) {
+        const searcher = searcherOver((request) =>
+          Effect.suspend(() => {
+            leap(1_200)
+            return "_tag" in lateAnswer
+              ? Effect.fail(lateAnswer)
+              : Effect.succeed(answered(request, bingPage(lateAnswer)))
+          })
+        )
+        const error = yield* searcher.search(search({ timeoutMs: 1_000 })).pipe(
+          Effect.flip,
+          Effect.provideService(Clock.Clock, clock)
+        )
+        assert.deepInclude(error, { _tag: "Timeout", timeoutMs: 1_000 })
+      }
+    }))
+
+  it.effect("holds a page's Fetch to the Search's deadline, though the thread was held after the time left was read", () =>
+    Effect.gen(function*() {
+      // The Search reads its clock as it starts, and again for its first page's time left; the clock then leaps
+      // 350 ms, as when the thread was held there, before the page's time limit starts. A stalled page, and one
+      // refused 800 ms after its Fetch starts, 1,150 ms into the Search.
+      const base = yield* Clock.Clock
+      for (const answer of ["stalls", "refuses"] as const) {
+        let readings = 0
+        const clock = withMonotonicTime(
+          base,
+          () => base.monotonicTimeNanosUnsafe() + (++readings > 2 ? 350_000_000n : 0n)
+        )
+        const requests: Array<FetchRequest> = []
+        const searcher = searcherOver((request) => {
+          requests.push(request)
+          return answer === "stalls" ? Effect.never : Effect.andThen(Effect.sleep("800 millis"), Effect.fail(blocked))
+        })
+        // Read on the test's own clock, which the Search's leap does not move, and so no reading of the Search's.
+        const started = yield* Monotonic.now
+        const searching = yield* Effect.forkChild(
+          searcher.search(search({ timeoutMs: 1_000 })).pipe(
+            Effect.flip,
+            Effect.zip(Monotonic.now),
+            Effect.provideService(Clock.Clock, clock)
+          )
+        )
+        yield* TestClock.adjust("2 seconds")
+        const [error, ended] = yield* Fiber.join(searching)
+        // Its end, read on the Search's clock, past the leap.
+        const tookMs = ended - started
+        // The page's time left was read before the leap.
+        assert.strictEqual(requests[0]?.timeoutMs, 1_000)
+        assert.deepInclude(error, { _tag: "Timeout", timeoutMs: 1_000 })
+        assert.strictEqual(tookMs, 1_000)
+      }
+    }))
+
+  it.effect("ends with Timeout when its own work after a page read in time takes it past its time", () =>
+    Effect.gen(function*() {
+      // A page read in time whose only result leads nowhere, which ends a Search in time as unreadable; a slow
+      // log line after the page is read takes the Search past its time.
+      const { clock, leap } = leaping(yield* Clock.Clock)
+      const logger = Logger.make((options) => {
+        if (String(options.message) === "A results page was read") leap(1_200)
+      })
+      const { searcher } = searcherAnswering(() => ({
+        results: [{ title: "Mail", url: "mailto:someone@example.com" }]
+      }))
+      const error = yield* searcher.search(search({ timeoutMs: 1_000 })).pipe(
+        Effect.flip,
+        Effect.provide(Logger.layer([logger])),
+        Effect.provideService(References.MinimumLogLevel, "Debug"),
+        Effect.provideService(Clock.Clock, clock)
+      )
+      assert.deepInclude(error, { _tag: "Timeout", timeoutMs: 1_000 })
+    }))
+
+  it.effect("ends with Timeout when its span's annotation of its results takes it past its time", () =>
+    Effect.gen(function*() {
+      // A page of results read in time; a tracer holds the thread 1,200 ms as the Search's results are annotated.
+      const { clock, leap } = leaping(yield* Clock.Clock)
+      const tracer = Tracer.make({
+        span(options) {
+          const span = Tracer.nativeTracer.span(options)
+          const attribute = span.attribute.bind(span)
+          span.attribute = (key, value) => {
+            attribute(key, value)
+            if (key === "search.results") leap(1_200)
+          }
+          return span
+        }
+      })
+      const { searcher } = searcherAnswering(() => ({ results: results(10) }))
+      const error = yield* searcher.search(search({ timeoutMs: 1_000 })).pipe(
+        Effect.flip,
+        Effect.provideService(Tracer.Tracer, tracer),
+        Effect.provideService(Clock.Clock, clock)
+      )
+      assert.deepInclude(error, { _tag: "Timeout", timeoutMs: 1_000 })
+    }))
+
+  it.effect("counts its time from its first step, its span's opening annotations among what it holds", () =>
+    Effect.gen(function*() {
+      // A tracer holds the thread 1,200 ms of a 1,000 ms Search as its limit is annotated, before any page.
+      const { clock, leap } = leaping(yield* Clock.Clock)
+      const tracer = Tracer.make({
+        span(options) {
+          const span = Tracer.nativeTracer.span(options)
+          const attribute = span.attribute.bind(span)
+          span.attribute = (key, value) => {
+            attribute(key, value)
+            if (key === "search.limit") leap(1_200)
+          }
+          return span
+        }
+      })
+      const { requests, searcher } = searcherAnswering(() => ({ results: results(10) }))
+      const error = yield* searcher.search(search({ timeoutMs: 1_000 })).pipe(
+        Effect.flip,
+        Effect.provideService(Tracer.Tracer, tracer),
+        Effect.provideService(Clock.Clock, clock)
+      )
+      assert.deepInclude(error, { _tag: "Timeout", timeoutMs: 1_000 })
+      assert.strictEqual(requests.length, 0)
+    }))
+
+  it.effect("keeps its time unrounded, neither shorter nor longer, from a start within a millisecond", () =>
+    Effect.gen(function*() {
+      // The Search starts 0.9 ms into a millisecond; its page's HTML is read, and its answer made, 999.9 ms after
+      // its start, then exactly 1,000 ms after it.
+      const base = yield* Clock.Clock
+      const html = bingPage({ results: results(10) })
+      const endings = []
+      for (const tookNanos of [999_900_000n, 1_000_000_000n]) {
+        let heldNanos = 0n
+        const clock = withMonotonicTime(base, () => base.monotonicTimeNanosUnsafe() + 900_000n + heldNanos)
+        const searcher = searcherOver((request) => {
+          const { data, meta } = answered(request, html)
+          return Effect.succeed({
+            meta,
+            data: {
+              url: data.url,
+              get rawHtml() {
+                heldNanos = tookNanos
+                return html
+              }
+            }
+          })
+        })
+        endings.push(
+          yield* searcher.search(search({ timeoutMs: 1_000 })).pipe(
+            Effect.result,
+            Effect.provideService(Clock.Clock, clock)
+          )
+        )
+      }
+      const [inTime, atTime] = endings
+      assert.isTrue(inTime !== undefined && Result.isSuccess(inTime))
+      assert.isTrue(atTime !== undefined && Result.isFailure(atTime))
+      if (atTime !== undefined && Result.isFailure(atTime)) {
+        assert.deepInclude(atTime.failure, { _tag: "Timeout", timeoutMs: 1_000 })
+      }
+    }))
+
+  it.effect("ends with Timeout when the lookup of a backend this Engine lacks takes it past its time", () =>
+    Effect.gen(function*() {
+      // A request that names no backend, and settings that name one this Engine lacks, read as the thread is held
+      // 1,200 ms of the Search's 1,000.
+      const { clock, leap } = leaping(yield* Clock.Clock)
+      const { requests, searcher } = searcherAnswering(() => ({ results: results(10) }), {
+        get backend() {
+          leap(1_200)
+          return "google" as const
+        }
+      })
+      const error = yield* searcher.search(new SearchRequest({ query: "night trains", timeoutMs: 1_000 })).pipe(
+        Effect.flip,
+        Effect.provideService(Clock.Clock, clock)
+      )
+      assert.deepInclude(error, { _tag: "Timeout", timeoutMs: 1_000 })
+      assert.strictEqual(requests.length, 0)
+    }))
+
+  it.effect("gives a Search answered within its time a total time below its limit", () =>
+    Effect.gen(function*() {
+      // A page of results whose HTML is read, and the answer made, 999.5 ms into a 1,000 ms Search.
+      const base = yield* Clock.Clock
+      let heldNanos = 0n
+      const clock = withMonotonicTime(base, () => base.monotonicTimeNanosUnsafe() + heldNanos)
+      const html = bingPage({ results: results(10) })
+      const searcher = searcherOver((request) => {
+        const { data, meta } = answered(request, html)
+        return Effect.succeed({
+          meta,
+          data: {
+            url: data.url,
+            get rawHtml() {
+              heldNanos = 999_500_000n
+              return html
+            }
+          }
+        })
+      })
+      const { meta } = yield* searcher.search(search({ timeoutMs: 1_000 })).pipe(
+        Effect.provideService(Clock.Clock, clock)
+      )
+      assert.strictEqual(meta.timingsMs.total, 999)
+    }))
+
+  it.effect("ends with Timeout when its answer is made past its time by less than a millisecond", () =>
+    Effect.gen(function*() {
+      // A page of results read in time, whose HTML is read, and so the answer made, at 1,000.5 ms of 1,000.
+      const base = yield* Clock.Clock
+      let heldNanos = 0n
+      const clock = withMonotonicTime(base, () => base.monotonicTimeNanosUnsafe() + heldNanos)
+      const html = bingPage({ results: results(10) })
+      const searcher = searcherOver((request) => {
+        const { data, meta } = answered(request, html)
+        return Effect.succeed({
+          meta,
+          data: {
+            url: data.url,
+            get rawHtml() {
+              heldNanos = 1_000_500_000n
+              return html
+            }
+          }
+        })
+      })
+      const error = yield* searcher.search(search({ timeoutMs: 1_000 })).pipe(
+        Effect.flip,
+        Effect.provideService(Clock.Clock, clock)
+      )
+      assert.deepInclude(error, { _tag: "Timeout", timeoutMs: 1_000 })
+    }))
+
+  it.effect("ends with Timeout whenever it ends at or past its time, however long its pages take and however they answer", () =>
+    Effect.gen(function*() {
+      // How many of the Searches drawn ended at or past their time, the case the property holds, so that a run
+      // that drew none of them fails rather than checking nothing.
+      let late = 0
+      const draws = Schema.Tuple([
+        Schema.Int.check(Schema.isBetween({ minimum: 1_000, maximum: 5_000 })),
+        Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 1_500 })),
+        Schema.Tuple([PageTurn, PageTurn, PageTurn])
+      ])
+      const checked = yield* Arbitrary.checkEffect(
+        Arbitrary.schema(draws),
+        ([timeoutMs, loggingHeldMs, turns]) =>
+          Effect.gen(function*() {
+            const { clock, leap } = leaping(yield* Clock.Clock)
+            // The Search's own work holds the thread too, as its line on each page read is logged.
+            const logger = Logger.make((options) => {
+              if (String(options.message) === "A results page was read") leap(loggingHeldMs)
+            })
+            const failed = new NavigationFailed({
+              message: "The page could not be loaded",
+              reason: "ERR_CONNECTION_RESET"
+            })
+            // How each outcome answers a page, from 0.
+            const answers: Record<typeof PageTurn.Type["outcome"], (page: number) => Answer> = {
+              "results": (page) => ({ results: results(10, page * 10 + 1), next: true }),
+              "last results": (page) => ({ results: results(10, page * 10 + 1) }),
+              "nothing found": () => ({ nothingFound: true }),
+              "unreadable": () => ({}),
+              "leading nowhere": () => ({ results: [{ title: "Mail", url: "mailto:someone@example.com" }] }),
+              "refused": () => blocked,
+              "failed": () => failed,
+              "unanswered": () => ({ results: results(10), redirected: true })
+            }
+            const searcher = searcherOver((request) => {
+              const page = pageOf(request)
+              const turn = turns[Math.min(page, turns.length - 1)] ?? turns[0]
+              return Effect.andThen(
+                Effect.sleep(`${turn.delayMs} millis`),
+                Effect.suspend(() => {
+                  leap(turn.heldMs)
+                  const answer = answers[turn.outcome](page)
+                  if ("_tag" in answer) return Effect.fail(answer)
+                  const url = answer.redirected === true ? `${request.url}&rdr=1&rdrig=5D2F0A` : request.url
+                  return Effect.succeed(answered(request, bingPage(answer), url))
+                })
+              )
+            })
+            // Read on the test's own clock, which the leaps do not move, as the Search's starts.
+            const started = yield* Monotonic.now
+            const searching = yield* Effect.forkChild(
+              searcher.search(search({ limit: 30, timeoutMs })).pipe(
+                Effect.result,
+                Effect.zip(Monotonic.now),
+                Effect.provide(Logger.layer([logger])),
+                Effect.provideService(References.MinimumLogLevel, "Debug"),
+                Effect.provideService(Clock.Clock, clock)
+              )
+            )
+            yield* TestClock.adjust("1 minute")
+            const [result, ended] = yield* Fiber.join(searching)
+            if (ended - started < timeoutMs) return true
+            late++
+            return Result.isFailure(result) && result.failure._tag === "Timeout" &&
+              result.failure.timeoutMs === timeoutMs
+          }).pipe(Effect.scoped)
+      )
+      assert.isUndefined(Arbitrary.formatCheckFailure(checked))
+      assert.isAbove(late, 0)
+    }))
+
+  it.effect("answers at its time while a page's Fetch it stopped is still closing what it opened", () =>
+    Effect.gen(function*() {
+      let closed = false
+      // The second page's Fetch hangs, and takes 2 seconds to close once stopped.
+      const searcher = searcherOver((request) =>
+        pageOf(request) === 0
+          ? Effect.as(Effect.sleep("4500 millis"), answered(request, bingPage({ results: results(10), next: true })))
+          : Effect.never.pipe(Effect.onInterrupt(() =>
+            Effect.sleep("2 seconds").pipe(Effect.andThen(Effect.sync(() => {
+              closed = true
+            })))
+          ))
+      )
+      const started = yield* Monotonic.now
+      const searching = yield* Effect.forkChild(
+        searcher.search(search({ limit: 20, timeoutMs: 5_000 })).pipe(Effect.flip, Effect.zip(Monotonic.now))
+      )
+      yield* TestClock.adjust("10 seconds")
+      const [error, ended] = yield* Fiber.join(searching)
+      assert.deepInclude(error, { _tag: "Timeout", timeoutMs: 5_000 })
+      assert.strictEqual(ended - started, 5_000)
+      // The stopped Fetch still finished closing, after the Search had answered.
+      assert.isTrue(closed)
+    }))
+
+  it.effect("ends with Timeout at its time, whatever a page's Fetch would answer after, at the first page or a later one", () =>
+    Effect.gen(function*() {
+      // The Search has 5 seconds. Each page before the slow one answers in 4.5; the slow one answers 5.25 seconds
+      // into the Search, past its time: as the first page, given 5 seconds, or as the second, given the least a
+      // Fetch takes, 1 second, though 0.5 is left, and so within its Fetch's own time.
+      for (const slowPage of [0, 1]) {
+        for (const lateAnswer of [blocked, { results: results(10, 11), next: true }]) {
+          const answeredLate: Array<number> = []
+          const searcher = searcherOver((request) =>
+            Effect.gen(function*() {
+              const page = pageOf(request)
+              if (page < slowPage) {
+                yield* Effect.sleep("4500 millis")
+                return answered(request, bingPage({ results: results(10), next: true }))
+              }
+              yield* Effect.sleep(slowPage === 0 ? "5250 millis" : "750 millis")
+              answeredLate.push(page)
+              if ("_tag" in lateAnswer) return yield* Effect.fail(lateAnswer)
+              return answered(request, bingPage(lateAnswer))
+            })
+          )
+          const searching = yield* Effect.forkChild(searcher.search(search({ limit: 20, timeoutMs: 5_000 })))
+          yield* TestClock.adjust("6 seconds")
+          const error = yield* Fiber.join(searching).pipe(Effect.flip)
+          assert.deepInclude(error, { _tag: "Timeout", timeoutMs: 5_000 })
+          // The Search ended at its time, without waiting for the slow page's answer.
+          assert.deepStrictEqual(answeredLate, [])
+        }
+      }
+    }))
+
+  it.effect("ends with a page's own error, naming no URL, which a redirect could make hold the query", () =>
+    Effect.gen(function*() {
+      const refused = new Blocked({
+        message: "The site refused https://www.bing.com/private/words/of/the/caller (HTTP 403)",
+        verdict: "blocked",
+        status: 403,
+        attempts: 3
+      })
+      const navigation = new NavigationFailed({
+        message: "Could not load https://www.bing.com/private/words?q=x: ERR_CONNECTION_RESET",
+        reason: "ERR_CONNECTION_RESET"
+      })
+      for (const failure of [refused, navigation]) {
+        const error = yield* searcherAnswering(() => failure).searcher.search(search()).pipe(Effect.flip)
+        assert.strictEqual(error._tag, failure._tag)
+        assert.notInclude(error.message, "private")
+        assert.include(error.message, "the results page")
+      }
+      const error = yield* searcherAnswering(() => refused).searcher.search(search()).pipe(Effect.flip)
+      assert.deepInclude(error, { _tag: "Blocked", verdict: "blocked", status: 403, attempts: 3 })
+    }))
+
+  it.effect("keeps its time on the monotonic clock, whatever the wall clock does during it", () =>
+    Effect.gen(function*() {
+      // The wall clock steps an hour back, or an hour on, during the page's Fetch.
+      const testClock = yield* Clock.Clock
+      for (const stepMs of [-hour, hour]) {
+        const { clock, step } = steppedBy(testClock, stepMs)
+        const searcher = searcherOver((request) =>
+          Effect.gen(function*() {
+            step()
+            yield* TestClock.adjust("1 second").pipe(Effect.provideService(Clock.Clock, testClock))
+            return answered(request, bingPage({ results: results(10) }))
+          })
+        )
+        const { meta } = yield* searcher.search(search({ timeoutMs: 5_000 })).pipe(
+          Effect.provideService(Clock.Clock, clock)
+        )
+        assert.strictEqual(meta.timingsMs.total, 1_000)
+      }
+    }))
+
+  it.effect("fetches the first page of the shortest Search, though its clock moved before the page", () =>
+    Effect.gen(function*() {
+      // A monotonic clock that moves a millisecond at each reading.
+      const base = yield* Clock.Clock
+      let readings = 0n
+      const clock = withMonotonicTime(base, () => base.monotonicTimeNanosUnsafe() + 1_000_000n * ++readings)
+      const { requests, searcher } = searcherAnswering(() => ({ results: results(10) }))
+      const { data } = yield* searcher.search(search({ timeoutMs: 1_000 })).pipe(
+        Effect.provideService(Clock.Clock, clock)
+      )
+      assert.strictEqual(data.results.length, 10)
+      assert.strictEqual(requests[0]?.timeoutMs, 1_000)
+    }))
+
+  it.effect("puts the query on no log line and no span of its own", () =>
+    Effect.gen(function*() {
+      const query = "private words of the caller"
+      const lines: Array<string> = []
+      const logger = Logger.make((options) => {
+        lines.push(JSON.stringify([options.message, options.fiber.getRef(References.CurrentLogAnnotations)]))
+      })
+      const spans: Array<Tracer.Span> = []
+      const tracer = Tracer.make({
+        span(options) {
+          const span = Tracer.nativeTracer.span(options)
+          spans.push(span)
+          return span
+        }
+      })
+      const { searcher } = searcherAnswering((page) => ({ results: results(10, page * 10 + 1), next: page < 1 }))
+      yield* searcher.search(search({ query, limit: 20 })).pipe(
+        Effect.provide(Logger.layer([logger])),
+        Effect.provideService(References.MinimumLogLevel, "Debug"),
+        Effect.provideService(Tracer.Tracer, tracer)
+      )
+      // The Search's own lines and spans were seen: a page read logs one, and each page's read, Fetch and the
+      // time limit it is held to have a span, after the span of the Searcher's making.
+      assert.strictEqual(lines.length, 2)
+      assert.deepStrictEqual(spans.map((span) => span.name), [
+        "Searcher.make",
+        "Searcher.search",
+        "Searcher.readPages",
+        "Searcher.readPage",
+        "Searcher.fetchPage",
+        "TimeLimit.until",
+        "Searcher.readPage",
+        "Searcher.fetchPage",
+        "TimeLimit.until"
+      ])
+      const recorded = JSON.stringify([lines, spans.map((span) => [span.name, [...span.attributes]])])
+      for (const word of query.split(" ")) assert.notInclude(recorded, word)
+    }))
+})

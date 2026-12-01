@@ -25,6 +25,7 @@ import * as Playbook from "./Playbook.ts"
 import * as Politeness from "./Politeness.ts"
 import * as Relay from "./Relay.ts"
 import * as ReleaseCheck from "./ReleaseCheck.ts"
+import * as Searcher from "./Searcher.ts"
 import * as SessionPool from "./SessionPool.ts"
 import * as Storage from "./Storage.ts"
 
@@ -466,6 +467,8 @@ export interface EngineOptions {
    * given: the Engine then asks nothing of any list.
    */
   readonly releaseCheck?: ReleaseCheck.ReleaseCheckOptions
+  /** How Search is set up: the backend a Search whose request names none searches on, when given. */
+  readonly search?: Searcher.SearcherSettings
 }
 
 /**
@@ -600,13 +603,15 @@ const jobQueue = (settings: typeof JobSettings.Type, floor: Storage.Floor | unde
  * The Engine: its Guard, its Relay, the location database, the Session
  * Pool, which starts the browser, the politeness limits, its Storage in the
  * state directory, the Playbooks, the cache, the Fetcher, which teaches the
- * Playbooks, and the job queue in Storage, which runs Batches through the
- * Batcher, wired together as every interface needs them. The Session Pool is
+ * Playbooks, the job queue in Storage, which runs Batches through the
+ * Batcher, and the Searcher, which fetches results pages through the
+ * Fetcher, wired together as every interface needs them. The Session Pool is
  * given too, for an interface that hands Sessions to clients outside the
  * Engine, as the raw CDP endpoint hands its Client Sessions, which share the
  * Fetcher's browsers. Closing the Layer first hands the pages of jobs it was
  * fetching back to the queue, then waits for the Fetches and diagnoses whose
- * own time ran out to finish closing their pages and Sessions, which they do
+ * own time ran out, and the results pages' Fetches a Search stopped as its
+ * time ran out, to finish closing their pages and Sessions, which they do
  * after answering, then stops the browser, and then closes the database.
  * Before the browser starts, on Linux, it lowers this process's core size
  * limit to 1 byte, so that the browser and every other process it starts
@@ -624,6 +629,7 @@ export const layer = (
   | Fetcher.Fetcher
   | Playbook.Playbooks
   | Batcher.Batcher
+  | Searcher.Searcher
   | Storage.StateDirectory
   | SessionPool.SessionPool
   | ReleaseCheck.ReleaseCheckStatus,
@@ -690,8 +696,10 @@ export const layer = (
           const room = yield* Storage.StorageRoom
           const stateDirectory = yield* Storage.StateDirectory
           const floor = yield* floorOf(minFreeBytes, room.read)
-          const engine = Batcher.layer.pipe(
-            Layer.provide(jobQueue(settings, floor)),
+          const engine = Layer.merge(
+            Batcher.layer.pipe(Layer.provide(jobQueue(settings, floor))),
+            Searcher.layer(options.search)
+          ).pipe(
             Layer.provideMerge(fetcher(stateDirectory.path, rates, maxBodyMiB, floor)),
             Layer.provideMerge(Layer.succeed(Storage.StateDirectory, stateDirectory))
           )

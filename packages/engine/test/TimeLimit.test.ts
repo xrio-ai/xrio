@@ -2,7 +2,8 @@
 import { assert, describe, it } from "@effect/vitest"
 import { Clock, Deferred, Duration, Effect, Exit, Fiber, Logger, Option, References, Scope } from "effect"
 import { TestClock } from "effect/testing"
-import { within } from "../src/TimeLimit.ts"
+import * as Monotonic from "../src/Monotonic.ts"
+import { until, within } from "../src/TimeLimit.ts"
 
 /** The thread's next turn, after its timers and callbacks then due. */
 const nextTurn = Effect.promise(() => new Promise<void>((resolve) => setImmediate(resolve)))
@@ -10,8 +11,8 @@ const nextTurn = Effect.promise(() => new Promise<void>((resolve) => setImmediat
 /** Holds the thread for `ms`, so that a timer due meanwhile has not fired as it ends, and gives "loaded". */
 const busyFor = (ms: number) =>
   Effect.sync(() => {
-    const until = performance.now() + ms
-    while (performance.now() < until) { /* busy */ }
+    const endsAt = performance.now() + ms
+    while (performance.now() < endsAt) { /* busy */ }
     return "loaded" as const
   })
 
@@ -224,6 +225,48 @@ describe("within", () => {
       // The limit ran out 200 ms after the call, the 150 ms of first steps included, and not 200 ms after them.
       assert.isAtLeast(ranOutAfterMs!, 195)
       assert.isBelow(ranOutAfterMs!, 300)
+    }))
+
+  it.effect("holds an operation to a deadline, what is left of it read as it starts, however long the caller was held", () =>
+    Effect.gen(function*() {
+      const owner = yield* Scope.make()
+      const deadline = Monotonic.after(yield* Monotonic.now, 1_000)
+      // The caller is held 350 ms between its reading of the clock and the call.
+      yield* TestClock.adjust("350 millis")
+      const calling = yield* until(deadline, owner, () => Effect.never, () => Effect.fail("timed out" as const)).pipe(
+        Effect.flip,
+        Effect.zip(Monotonic.now),
+        Effect.forkChild
+      )
+      yield* TestClock.adjust("1 second")
+      const [error, endedAt] = yield* Fiber.join(calling)
+      assert.strictEqual(error, "timed out")
+      assert.strictEqual(endedAt, deadline)
+      yield* Scope.close(owner, Exit.void)
+    }))
+
+  it.effect("logs a deadline's limit in whole milliseconds, and as none when the deadline had passed as it started", () =>
+    Effect.gen(function*() {
+      const limits: Array<unknown> = []
+      const logger = Logger.make(({ fiber }) => {
+        limits.push(fiber.getRef(References.CurrentLogAnnotations)["limitMs"])
+      })
+      const owner = yield* Scope.make()
+      // The caller is held between its reading of the clock and the call: 349.6 ms of 1,000, leaving 650.4, and then
+      // 1,200 ms, past the deadline.
+      for (const held of ["349600 micros", "1200 millis"] as const) {
+        const deadline = Monotonic.after(yield* Monotonic.now, 1_000)
+        yield* TestClock.adjust(held)
+        const calling = yield* until(deadline, owner, () => Effect.never, () => Effect.fail("timed out" as const)).pipe(
+          Effect.flip,
+          Effect.provide(Logger.layer([logger])),
+          Effect.forkChild
+        )
+        yield* TestClock.adjust("2 seconds")
+        assert.strictEqual(yield* Fiber.join(calling), "timed out")
+      }
+      assert.deepStrictEqual(limits, [650, 0])
+      yield* Scope.close(owner, Exit.void)
     }))
 
   it.effect("answers once the limit runs out, while the operation's cleanup goes on in its owner, which waits for it", () =>
