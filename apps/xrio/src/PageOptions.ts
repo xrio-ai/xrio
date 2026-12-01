@@ -3,6 +3,7 @@ import { Format, InvalidRequest, Mode, PersonaOs, type WaitCondition, type XrioE
 import { CallerText } from "@xrio/driver"
 import { Effect, Option, Schema } from "effect"
 import { type Command, Flag } from "effect/cli"
+import { timeoutFlag } from "./RequestFlags.ts"
 
 /**
  * The flags of what every page takes, the options of a Fetch's request,
@@ -40,13 +41,7 @@ export const pageFlags = {
     Flag.withDefault(false),
     Flag.withDescription("Arrive from no page, with no referer, in any browser")
   ),
-  timeout: Flag.Int("timeout").pipe(
-    Flag.withSchema(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 300 }))),
-    Flag.withDefault(60),
-    Flag.withDescription(
-      "How many seconds the fetch may take once the browser runs, from 1 to 300; 60 by default"
-    )
-  ),
+  timeout: timeoutFlag("the fetch may take once the browser runs"),
   mode: Flag.Literals("mode", Mode.literals).pipe(
     Flag.withDefault("auto"),
     Flag.withDescription(

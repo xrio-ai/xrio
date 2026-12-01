@@ -21,6 +21,7 @@ import {
 } from "./Output.ts"
 import { playbookCommand } from "./PlaybookCommand.ts"
 import * as RunningEngine from "./RunningEngine.ts"
+import { searchCommand } from "./SearchCommand.ts"
 import { serveCommand } from "./ServeCommand.ts"
 import { skillCommand } from "./SkillCommand.ts"
 import { version } from "./Version.ts"
@@ -30,6 +31,7 @@ export const xrio = Command.make("xrio").pipe(
   Command.withDescription("Xrio: fetch pages through a coherent, current browser"),
   Command.withSubcommands([
     fetchCommand,
+    searchCommand,
     batchCommand,
     jobCommand,
     playbookCommand,
@@ -213,16 +215,36 @@ export const running = <A, R>(args: ReadonlyArray<string>, program: Effect.Effec
   }).pipe(Effect.provideService(References.MinimumLogLevel, "Warn"))
 
 /**
+ * What a refusal of the parser's writes in place of a value of an `xrio
+ * search` command line, any of which can be a word of the query, as one
+ * that starts with `-` and is read as an unknown flag, or one read as a
+ * flag's value.
+ */
+const withheld = "(not shown)"
+
+/** `xrio search`, as the parser writes the path of the command it resolved, built from the commands' own names. */
+const searchPath = [xrio.name, searchCommand.name].join(" ")
+
+/**
+ * Whether the parser read `commandPath` as `xrio search`'s, whose words can
+ * be any text: the path it resolved, whatever came before the command's
+ * name, as one of Effect's own flags and its value.
+ */
+const isSearch = (commandPath: ReadonlyArray<string>) => commandPath.join(" ") === searchPath
+
+/**
  * Effect's own presenter, with each value an error of a command line that
- * cannot be read quotes cut at its source ({@link valuesCut}), before the
- * parser formats it, since it escapes some characters as it does, which a
- * cut of the text it writes could then not match.
+ * cannot be read quotes cut at its source ({@link valuesCut}), or, for the
+ * command line the parser read as `xrio search`'s ({@link isSearch}), left
+ * out ({@link withheld}), before the parser formats it, since it escapes
+ * some characters as it does, which a cut of the text it writes could then
+ * not match.
  */
 const presenterCutting = (cut: (text: string) => string): CliOutput.Presenter => ({
   present: (event) =>
     CliOutput.defaultPresenter.present(
       event._tag === "InvalidInvocation"
-        ? { ...event, errors: event.errors.map((error) => valuesCut(error, cut)) }
+        ? { ...event, errors: event.errors.map((error) => valuesCut(error, cut, isSearch(event.commandPath))) }
         : event
     )
 })
@@ -234,26 +256,42 @@ const presenterCutting = (cut: (text: string) => string): CliOutput.Presenter =>
  * value's hint, which can quote the argument whole, with `cut`, the command
  * line's arguments' cut; and a validation's message cleaned as a text, after
  * `cut`. An error that quotes no value, such as a missing flag, is left as
- * it is.
+ * it is. With `withholding`, for an `xrio search`, a refused value, an
+ * unknown flag and an argument it did not expect are written as
+ * {@link withheld}; a refused value's hint, which can quote the value in a
+ * form of its own, as JSON's, is replaced by one that quotes nothing; and an
+ * unknown flag gets no suggestion, since the parser picks one by its
+ * likeness to the text.
  */
-const valuesCut = (error: CliError.NonShowHelpErrors, cut: (text: string) => string): CliError.NonShowHelpErrors => {
+const valuesCut = (
+  error: CliError.NonShowHelpErrors,
+  cut: (text: string) => string,
+  withholding: boolean
+): CliError.NonShowHelpErrors => {
+  const shown = (value: string) => withholding ? withheld : valueCut(value)
   switch (error._tag) {
     case "InvalidValue":
       return new CliError.InvalidValue({
         option: error.option,
-        value: valueCut(error.value),
-        // Effect's hint can quote the argument whole, as for a value given to a negated flag, `--no-json=…`.
-        expected: cut(error.expected),
+        // A flag given no value says so, with nothing to leave out.
+        value: error.value === "" ? "" : shown(error.value),
+        // Effect's hint can quote the argument whole, as for a value given to a negated flag, `--no-json=…`, or the
+        // value as JSON writes it, as a number's check does; a search's gives none of the text it was given.
+        expected: withholding && error.value !== ""
+          ? `what ${searchPath} --help gives for ${
+            error.kind === "argument" ? `<${error.option}>` : `--${error.option}`
+          }`
+          : cut(error.expected),
         kind: error.kind
       })
     case "UnrecognizedOption":
       return new CliError.UnrecognizedOption({
-        option: valueCut(error.option),
+        option: shown(error.option),
         command: error.command,
-        suggestions: error.suggestions
+        suggestions: withholding ? [] : error.suggestions
       })
     case "UnexpectedArgument":
-      return new CliError.UnexpectedArgument({ arguments: error.arguments.map((argument) => valueCut(argument)) })
+      return new CliError.UnexpectedArgument({ arguments: error.arguments.map(shown) })
     case "UnknownSubcommand":
       return new CliError.UnknownSubcommand({
         subcommand: valueCut(error.subcommand),

@@ -12,6 +12,7 @@ import {
   Fiber,
   FileSystem,
   Layer,
+  Option,
   PlatformError,
   Queue,
   Runtime,
@@ -101,6 +102,47 @@ export const quietTerminal = Terminal.make({
   readLine: Effect.die("no line is read"),
   display: () => Effect.void
 })
+
+/** A key pressed at a terminal: `name`, with `input` its character, if any. */
+export const pressed = (name: string, input?: string): Terminal.UserInput => ({
+  input: Option.fromNullishOr(input),
+  key: { name, ctrl: false, meta: false, shift: false }
+})
+
+/** The keys a person presses to type `text`, one character at a time, and then the end of the line. */
+export const typed = (text: string): ReadonlyArray<Terminal.UserInput> => [
+  ...Array.from(text, (character) => pressed(character, character)),
+  pressed("enter")
+]
+
+/**
+ * A terminal that answers each of the wizard's prompts as it is first drawn
+ * with the keys `keysFor` gives for what it shows, and ends its input, as a
+ * person who quits, where it gives none.
+ */
+export const scriptedTerminal = (keysFor: (shown: string) => ReadonlyArray<Terminal.UserInput> | undefined) =>
+  Effect.sync(() => {
+    let current: Queue.Queue<Terminal.UserInput, Cause.Done> | undefined
+    let drawn = true
+    return Terminal.make({
+      columns: Effect.succeed(80),
+      rows: Effect.succeed(24),
+      size: Effect.die("the wizard reads no size"),
+      readInput: Effect.tap(Queue.unbounded<Terminal.UserInput, Cause.Done>(), (queue) =>
+        Effect.sync(() => {
+          current = queue
+          drawn = false
+        })),
+      readLine: Effect.die("the wizard reads no line"),
+      display: (shown) =>
+        Effect.suspend(() => {
+          if (drawn || current === undefined) return Effect.void
+          drawn = true
+          const keys = keysFor(shown)
+          return keys === undefined ? Queue.end(current) : Queue.offerAll(current, keys)
+        }).pipe(Effect.asVoid)
+    })
+  })
 
 /** A connection to the Engine at `url`, whose client sends `key`, as a test gives `xrio` one. */
 const connectionTo = ({ key, url }: { readonly url: string; readonly key: string }) =>

@@ -29,24 +29,31 @@ export const CountryCode = Schema.String.check(
 ).pipe(Schema.brand("CountryCode"))
 export type CountryCode = typeof CountryCode.Type
 
-// A request's time limit when it gives none, written once for every request
-// that takes one, so that they cannot drift apart.
-const timeoutMsByDefault = 60_000
+/**
+ * A request's time limit, in milliseconds: its least and its greatest, and
+ * what it is when the request gives none. Written once for every request
+ * that takes one, and for an interface that asks for it in other units, as
+ * a command line in seconds, so that they cannot drift apart.
+ */
+export const timeoutMsLimits = { minimum: 1_000, maximum: 300_000, byDefault: 60_000 } as const
 
 /**
- * A request's `timeoutMs`: how long, in milliseconds, from 1,000 to 300,000,
- * 60,000 when the request leaves it out, both when a request is decoded from
- * its wire form and when one is constructed in code. Every request that
- * takes a time limit takes these bounds and this default; what the time
- * covers is the request's own, so each gives the field's `description`.
+ * A request's `timeoutMs`: how long, in milliseconds, within
+ * `timeoutMsLimits`, its default when the request leaves it out, both when a
+ * request is decoded from its wire form and when one is constructed in code.
+ * Every request that takes a time limit takes these bounds and this default;
+ * what the time covers is the request's own, so each gives the field's
+ * `description`.
  */
-export const timeoutMsField = (description: string) =>
-  described(Schema.Int.check(Schema.isBetween({ minimum: 1_000, maximum: 300_000 })), description, {
+export const timeoutMsField = (description: string) => {
+  const { byDefault: timeoutMsByDefault, maximum, minimum } = timeoutMsLimits
+  return described(Schema.Int.check(Schema.isBetween({ minimum, maximum })), description, {
     default: timeoutMsByDefault
   }).pipe(
     Schema.withDecodingDefault(Effect.succeed(timeoutMsByDefault)),
     Schema.withConstructorDefault(Effect.succeed(timeoutMsByDefault))
   )
+}
 
 /** A representation of a fetched page. */
 export const Format = Schema.Literals(["markdown", "html", "rawHtml", "text", "links", "metadata"])

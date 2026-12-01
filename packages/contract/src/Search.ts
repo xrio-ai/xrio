@@ -29,9 +29,12 @@ export const maxSearchQueryLength = 512
 /** The most results one Search returns. */
 export const maxSearchLimit = 50
 
-// Each default, written once, as `Fetch.ts` writes its own; `timeoutMs`'s
-// is in `Common.ts`, shared with a Fetch.
-const limitByDefault = 10
+/**
+ * How many results a Search returns when its request gives no `limit`,
+ * written once, for the request and for an interface that says it;
+ * `timeoutMs`'s default is in `Common.ts`, shared with a Fetch.
+ */
+export const searchLimitByDefault = 10
 
 /**
  * A language as a Search asks for it: two lower-case letters, the form of an
@@ -106,10 +109,10 @@ export class SearchRequest extends Schema.Class<SearchRequest>("SearchRequest")(
   limit: described(
     Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: maxSearchLimit })),
     `How many results to return, from 1 to ${maxSearchLimit}; fewer when the search has fewer`,
-    { default: limitByDefault }
+    { default: searchLimitByDefault }
   ).pipe(
-    Schema.withDecodingDefault(Effect.succeed(limitByDefault)),
-    Schema.withConstructorDefault(Effect.succeed(limitByDefault))
+    Schema.withDecodingDefault(Effect.succeed(searchLimitByDefault)),
+    Schema.withConstructorDefault(Effect.succeed(searchLimitByDefault))
   ),
   /**
    * The country to search from: the Exit IP of each Session is in it, and

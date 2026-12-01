@@ -7,7 +7,7 @@ import { ErrorBody, makeEngineKey } from "@xrio/contract"
 import { Browser } from "@xrio/driver"
 import { exportedAt, makeCollector } from "@xrio/engine/test/Collector"
 import { systemPath } from "@xrio/engine/test/Paths"
-import { type Cause, Effect, FileSystem, Option, Queue, Redacted, Schema, Terminal } from "effect"
+import { Effect, FileSystem, Redacted, Schema, Terminal } from "effect"
 import { spawnSync } from "node:child_process"
 import { dirname } from "node:path"
 import { DatabaseSync } from "node:sqlite"
@@ -22,7 +22,7 @@ import {
 } from "../src/ExitCode.ts"
 import { valueCut } from "../src/Output.ts"
 import { nameRefused } from "./HeaderReasons.ts"
-import { quietTerminal, xrio } from "./Xrio.ts"
+import { pressed, quietTerminal, scriptedTerminal, typed, xrio } from "./Xrio.ts"
 
 // A browser that does not exist: nothing in these tests gets as far as starting one.
 const noBrowser = ["--browser", "/nonexistent/xrio-browser"]
@@ -1619,12 +1619,6 @@ describe("xrio's settings", () => {
     }).pipe(Effect.provide(NodeServices.layer)))
 })
 
-/** A key pressed at a terminal: `name`, with `input` its character, if any. */
-const key = (name: string, input?: string): Terminal.UserInput => ({
-  input: Option.fromNullishOr(input),
-  key: { name, ctrl: false, meta: false, shift: false }
-})
-
 /**
  * The keys a person presses at a wizard's prompt that shows `shown`, who
  * sets `--echo-endpoint` alone, to `endpoint`, typed at its prompt, and
@@ -1633,37 +1627,15 @@ const key = (name: string, input?: string): Terminal.UserInput => ({
  */
 const answers = (shown: string, endpoint: string): ReadonlyArray<Terminal.UserInput> | undefined => {
   const asked = shown.includes("(--echo-endpoint)")
-  if (shown.includes("Set ")) return [asked ? key("y", "y") : key("n", "n")]
-  if (asked) return [...Array.from(endpoint, (character) => key(character, character)), key("enter")]
+  if (shown.includes("Set ")) return [asked ? pressed("y", "y") : pressed("n", "n")]
+  if (asked) return typed(endpoint)
   // How many values a flag that takes several is given: its default, none.
-  if (shown.includes(" count ")) return [key("enter")]
+  if (shown.includes(" count ")) return [pressed("enter")]
   return undefined
 }
 
 /** A terminal that answers each of the wizard's prompts as it is first drawn, as {@link answers} says. */
-const answering = (endpoint: string) =>
-  Effect.sync(() => {
-    let current: Queue.Queue<Terminal.UserInput, Cause.Done> | undefined
-    let drawn = true
-    return Terminal.make({
-      columns: Effect.succeed(80),
-      rows: Effect.succeed(24),
-      size: Effect.die("the wizard reads no size"),
-      readInput: Effect.tap(Queue.unbounded<Terminal.UserInput, Cause.Done>(), (queue) =>
-        Effect.sync(() => {
-          current = queue
-          drawn = false
-        })),
-      readLine: Effect.die("the wizard reads no line"),
-      display: (shown) =>
-        Effect.suspend(() => {
-          if (drawn || current === undefined) return Effect.void
-          drawn = true
-          const keys = answers(shown, endpoint)
-          return keys === undefined ? Queue.end(current) : Queue.offerAll(current, keys)
-        }).pipe(Effect.asVoid)
-    })
-  })
+const answering = (endpoint: string) => scriptedTerminal((shown) => answers(shown, endpoint))
 
 describe("xrio fetch's messages of what it was given", () => {
   const named = "https://reader:PASSWORDSECRET2207@shop.example/p?token=QUERYSECRET4821"
@@ -1879,7 +1851,7 @@ describe("xrio fetch's messages of what it was given", () => {
   it.effect("writes the wizard's command blocks without a URL typed at its prompts' secrets, with --completions given too", () =>
     Effect.gen(function*() {
       // Typed at the prompt, so not on the command line: only the cleaning of standard error reaches it.
-      const typed = "https://reader:PASSWORDSECRET2207@echo.example/ip?token=QUERYSECRET4821#FRAGMENTSECRET6630"
+      const atPrompt = "https://reader:PASSWORDSECRET2207@echo.example/ip?token=QUERYSECRET4821#FRAGMENTSECRET6630"
       // `--no-wizard` starts the wizard too, and a `--help` after `--` is an operand, not a flag.
       for (
         const args of [
@@ -1889,7 +1861,7 @@ describe("xrio fetch's messages of what it was given", () => {
           ["config", "show", "--wizard", "--", "--help"]
         ]
       ) {
-        const ran = yield* xrio(args, { terminal: yield* answering(typed) })
+        const ran = yield* xrio(args, { terminal: yield* answering(atPrompt) })
         assert.include(ran.stderr, "Command ready", args.join(" "))
         assert.include(ran.stderr, "https://echo.example/ip", args.join(" "))
         assert.strictEqual(ran.stdout, "", args.join(" "))

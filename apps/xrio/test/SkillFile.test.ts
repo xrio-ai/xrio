@@ -489,6 +489,10 @@ const examples: ReadonlyArray<Example> = [
     ]],
     breaksBefore: [5]
   },
+  { commands: [["xrio", "search", "<query>..."]] },
+  { commands: [["xrio", "search", "longest", "rivers", "in", "europe"]] },
+  { commands: [["xrio", "search", "--json", "--limit", "20", "longest river"]] },
+  { commands: [["xrio", "search", "--country", "DE", "--language", "de", "rivers"]] },
   { commands: [["xrio", "batch", "<url>..."]] },
   { commands: [["xrio", "batch", "--urls-file", "urls.txt", "--format", "markdown", "--format", "links"]] },
   { commands: [["xrio", "job", "show", "<id>"]] },
