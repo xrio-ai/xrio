@@ -14,7 +14,7 @@ import {
   type FetchUrlsRequest,
   type FetchUrlsResponse,
   ForbiddenTarget,
-  type HttpUrl,
+  HttpUrl,
   Internal,
   InvalidRequest,
   maxFormatsLength,
@@ -124,6 +124,45 @@ export interface FetchOptions {
    * names a URL without its query, fragment and credentials.
    */
   readonly urlHoldsCallerText?: boolean
+}
+
+/**
+ * How a Fetch of one page follows its redirects, for a caller that loads
+ * only the URLs its own rules allow, as a discovery does: `E` is the error
+ * a refusal ends the Fetch with.
+ */
+export interface RedirectOptions<E> {
+  /**
+   * Judges each redirect of the page's document, by the URL it leads to,
+   * before the browser follows it, in every Mode, the redirects of a
+   * document a page in a browser Mode goes to by itself included: one it
+   * fails is not followed, so that its target is never requested, and the
+   * Fetch ends with its failure, whatever the Retry Rules say, teaching the
+   * Site's Playbook nothing, though the Fetch's time runs out before what the
+   * refusal stopped has unwound. A redirect judged is told to its Site's
+   * politeness limits as an unjudged one is, which is not at all, so that a
+   * judge that lets every redirect through leaves the limits as without one,
+   * the Site's errors in a row among them; a refused one still counts as
+   * the Site having answered, not as no answer. The judging counts
+   * in the page's time, but not in the wait for its first answer that the
+   * Retry Rules may cut short, which it moves back by as long. It runs while
+   * the page keeps its place among its Site's requests in flight, so a judge
+   * must not wait for a place of the page's Site, which with one place in
+   * flight would be the page's own: a read of a robots.txt through
+   * `fetchFile` takes none (`Politeness.Place`). A redirect that
+   * leads to no `HttpUrl` is not judged and not followed either, and the
+   * Fetch fails with `NavigationFailed`, `ERR_INVALID_REDIRECT` for one that
+   * leads to no URL, `ERR_UNSAFE_REDIRECT` for one to a URL of another scheme
+   * or with a user name or password, as Chrome names its own refusals of such
+   * redirects. Every redirect is followed as the browser follows it unless
+   * given.
+   *
+   * A document the page goes to by itself, as by script or a meta refresh,
+   * is not a redirect: its request goes out unjudged, and the caller judges
+   * the URL the result gives. A result from the cache loads nothing, so
+   * nothing of it is judged either.
+   */
+  readonly judgeRedirect?: (target: HttpUrl) => Effect.Effect<void, E>
 }
 
 /**
@@ -403,7 +442,10 @@ export class Fetcher extends Context.Service<Fetcher, {
    * page could not be set up or had no turn, carries none, though its
    * Session used some.
    */
-  readonly fetch: (request: FetchRequest, options?: FetchOptions) => Effect.Effect<FetchResponse, FetchError>
+  readonly fetch: <E = never>(
+    request: FetchRequest,
+    options?: FetchOptions & RedirectOptions<E>
+  ) => Effect.Effect<FetchResponse, FetchError | E>
   /**
    * Fetches as `fetch` does, for a caller that would rather have a page late
    * than not at all and can ask for it again, as the job queue can: a page
@@ -413,20 +455,21 @@ export class Fetcher extends Context.Service<Fetcher, {
    * later attempt of the Retry Rules that gets no turn leaves the attempt
    * before it as the Fetch's last, as in `fetch`.
    */
-  readonly fetchUnlessHeld: (
+  readonly fetchUnlessHeld: <E = never>(
     request: FetchRequest,
-    options: FetchOptions & { readonly maxSiteWaitMs: number }
-  ) => Effect.Effect<FetchResponse, FetchError | SiteHeld>
+    options: FetchOptions & RedirectOptions<E> & { readonly maxSiteWaitMs: number }
+  ) => Effect.Effect<FetchResponse, FetchError | SiteHeld | E>
   /**
    * Reads a file a discovery needs beside the pages it fetches, as a site's
    * robots.txt, as a Session reads a page in `http` Mode: in a Fresh Session
    * of its own, as one of its Site's requests under the politeness limits,
-   * its answer counted as any page's, and its navigation held at its
-   * response, so that nothing of it runs. A 2xx's body is read no further
-   * than `options.maxBytes`, whatever its length, and any other status's is
-   * not read, so that a body slow to come keeps no answer back that its
-   * status gives. It sends no referer, as a
-   * crawler asks for such a file. Unlike `fetch`, it judges no Verdict,
+   * its answer counted as any page's, but in no place in flight, so that a
+   * judge of a page's redirect can read it while the page holds its place
+   * (`Politeness.Place`); and its navigation held at its response, so that
+   * nothing of it runs. A 2xx's body is read no further than
+   * `options.maxBytes`, whatever its length, and any other status's is not
+   * read, so that a body slow to come keeps no answer back that its status
+   * gives. It sends no referer, as a crawler asks for such a file. Unlike `fetch`, it judges no Verdict,
    * follows no Retry Rules, teaches the Site's Playbook nothing and keeps
    * nothing in the cache: whatever status the site gives is the file's
    * answer, for its caller to read. Fails with `FileNotRead` when no
@@ -779,6 +822,82 @@ export const pdfRefused = (url: string, error: Content.UnreadablePdf) => {
   }[error.reason]
   return new InvalidRequest({ message: `${UrlNaming.named(url)} is a PDF ${why}` })
 }
+
+const isHttpUrl = Schema.is(HttpUrl)
+
+/**
+ * `target` as the contract's `HttpUrl`, which a judge of redirects is given:
+ * an http or https URL with no user name or password, which a URL in a log,
+ * an error or a response must not carry; `undefined` for any other, or for
+ * text that is no URL. Read without throwing, since a site writes it.
+ */
+const webUrlOf = (target: string): HttpUrl | undefined => {
+  const href = URL.parse(target)?.href
+  return href !== undefined && isHttpUrl(href) ? href : undefined
+}
+
+/**
+ * The error of a redirect that is not followed, unjudged, for leading to no
+ * `HttpUrl` (`webUrlOf`), named as Chrome names its own refusals:
+ * `ERR_INVALID_REDIRECT` for one that leads to no URL, and
+ * `ERR_UNSAFE_REDIRECT` for one that leads to a URL of another scheme or
+ * with a user name or password, which the message tells apart without
+ * naming the target.
+ */
+const redirectNotFollowed = (error: Page.RedirectRefused) => {
+  const parsed = URL.parse(error.target)
+  const [reason, why] = parsed === null
+    ? ["ERR_INVALID_REDIRECT", "to no URL"]
+    : parsed.protocol === "http:" || parsed.protocol === "https:"
+    ? ["ERR_UNSAFE_REDIRECT", "to a URL with a user name or password"]
+    : ["ERR_UNSAFE_REDIRECT", "to a URL other than http or https"]
+  const page = UrlNaming.named(error.url)
+  return new NavigationFailed({
+    message: `${page} could not be loaded: it redirected ${why}, which is not followed (${reason})`,
+    reason
+  })
+}
+
+/**
+ * Runs a Fetch, `run`, with the caller's `judge` of its page's redirects, if
+ * any (`RedirectOptions.judgeRedirect`), as the attempts' `mayFollow`: a
+ * redirect to an `HttpUrl` is followed when the judge succeeds, and one it
+ * fails ends the Fetch with that failure; a redirect to anything else is
+ * never followed, nor the judge asked of it, and `run` ends with it as
+ * `redirectNotFollowed` says. Each refusal is kept by the redirect it
+ * refused (`Redirect.requestId`), so that the Fetch ends with the judge's
+ * failure for the redirect that stopped it, not one the browser had given up
+ * by the time it was refused, as when a newer navigation replaced it.
+ */
+export const withRedirectJudge = <J, A, E, R>(
+  judge: ((target: HttpUrl) => Effect.Effect<void, J>) | undefined,
+  run: (mayFollow: AttemptPlan["mayFollow"]) => Effect.Effect<A, E | Page.RedirectRefused, R>
+): Effect.Effect<A, E | J | Internal, R> =>
+  Effect.suspend(() => {
+    const refusals = new Map<string, { readonly error: J }>()
+    const mayFollow = judge === undefined ? undefined : (redirect: Page.Redirect) => {
+      const url = webUrlOf(redirect.target)
+      if (url === undefined) return Effect.succeed(false)
+      return judge(url).pipe(
+        Effect.as(true),
+        Effect.catch((error) =>
+          Effect.sync(() => {
+            refusals.set(redirect.requestId, { error })
+            return false
+          })
+        )
+      )
+    }
+    return run(mayFollow).pipe(
+      Effect.catch((error): Effect.Effect<never, E | J | Internal> => {
+        if (!(error instanceof Page.RedirectRefused)) return Effect.fail(error)
+        const refused = refusals.get(error.requestId)
+        return refused === undefined
+          ? Effect.fail(new Internal({ message: "A redirect was refused that its judge did not refuse" }))
+          : Effect.fail(refused.error)
+      })
+    )
+  })
 
 /** The error for a response whose body is longer than the Fetcher reads, which says how long it may be. */
 export const bodyRefused = (error: Page.BodyTooLarge) => {
@@ -1169,23 +1288,35 @@ const browserLost = (session: Session, snapshot: Page.CurrentDocument) =>
 const connectionLost = (session: Session) => session.browserContext.connection.ended()
 
 /**
+ * What an attempt was stopped on that ends its Fetch, whatever came before
+ * it and however the attempt then ends: a body past the bound, or a redirect
+ * the attempt's `mayFollow` refused, by its judge or unjudged for where it
+ * leads, which the page did not get.
+ */
+export type Refused = Page.BodyTooLarge | Page.RedirectRefused
+
+/** The error a Fetch stopped on `refused` ends with, for its caller to map: a refused redirect is the judge's. */
+const refusedError = (refused: Refused) => refused instanceof Page.BodyTooLarge ? bodyRefused(refused) : refused
+
+/**
  * `hold`, an `http` Mode attempt's held navigation, raced with `lost`, the
  * loss of its browser's connection. A body past the bound the hold has
- * found, as `tooLarge` gives it, is the attempt's end though the connection
- * is then lost as the body is failed: the body, not the browser, ended it,
- * so that no retry takes a new Session for it.
+ * found, or a redirect it refused, as `stoppedOn` gives either, is the
+ * attempt's end though the connection is then lost as its request is
+ * failed: the response, not the browser, ended it, so that no retry takes a
+ * new Session for it.
  */
-export const heldOrLost = Effect.fn("Fetcher.heldOrLost")(function*<A, E, R, E2, R2>(
+export const heldOrLost = Effect.fn("Fetcher.heldOrLost")(function*<A, E, R, E2, R2, S extends Refused>(
   hold: Effect.Effect<A, E, R>,
   lost: Effect.Effect<never, E2, R2>,
-  tooLarge: () => Page.BodyTooLarge | undefined
+  stoppedOn: () => S | undefined
 ) {
   return yield* Effect.raceFirst(
     hold,
     lost.pipe(
       Effect.catch((error) => {
-        const found = tooLarge()
-        return found === undefined ? Effect.fail(error) : Effect.succeed<Page.BodyTooLarge>(found)
+        const found = stoppedOn()
+        return found === undefined ? Effect.fail(error) : Effect.succeed<S>(found)
       })
     )
   )
@@ -1245,6 +1376,62 @@ const navigateOptions = (
   if (request.referer !== undefined) return { referrer: request.referer }
   return pool.xrioBrowser ? defaultArrival : {}
 }
+
+/**
+ * How long an attempt's redirects have been judged, on the monotonic clock:
+ * time the Site's first answer is not waited for (`answeredBy`).
+ */
+export interface JudgingTime {
+  /** Runs `judging`, counting its time. */
+  readonly timed: <A, E, R>(judging: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>
+  /** The time spent judging by `now`, a judging still under way counted to `now`. */
+  readonly spentBy: (now: Monotonic.Moment) => number
+}
+
+/** A count of an attempt's judging time, from none. */
+export const judgingTime = (): JudgingTime => {
+  let spent = 0
+  let since: Monotonic.Moment | undefined
+  return {
+    timed: (judging) =>
+      Effect.acquireUseRelease(
+        Effect.tap(Monotonic.now, (now) =>
+          Effect.sync(() => {
+            since = now
+          })),
+        () => judging,
+        () =>
+          Effect.map(Monotonic.now, (now) => {
+            spent += now - (since ?? now)
+            since = undefined
+          })
+      ),
+    spentBy: (now) => spent + (since === undefined ? 0 : now - since)
+  }
+}
+
+/**
+ * The page's redirects judged in its turn by the attempt's `mayFollow`, if it
+ * has one. None is told to the Site's politeness limits, as a redirect the
+ * browser follows unjudged is not: a judge changes which targets are asked
+ * for, and nothing else the limits count, as the Site's errors in a row. Its
+ * judging is timed by `time`, which moves the wait for the page's first
+ * answer back by as much (`answeredBy`), while the page keeps its place in
+ * flight (`RedirectOptions.judgeRedirect`). `onRefused` hears of a refusal,
+ * since the browser then fails its request and the navigation ends with no
+ * other answer, which the limits must not read as none at all.
+ */
+export const judgingInTurn = (
+  mayFollow: AttemptPlan["mayFollow"],
+  time: JudgingTime,
+  onRefused: () => void
+): Pick<Page.HoldOptions, "mayFollow"> =>
+  mayFollow === undefined ? {} : {
+    mayFollow: (redirect) =>
+      time.timed(mayFollow(redirect)).pipe(
+        Effect.tap((follows) => follows ? Effect.void : Effect.sync(onRefused))
+      )
+  }
 
 /** A document's response, as the politeness limits read it. */
 const respondedWith = (response: Protocol.Network.Response): Answer => ({
@@ -1406,21 +1593,28 @@ interface Watched<A, E, R> {
 /**
  * `page`'s `navigation`, unless `answerBy` passes before the page has
  * `answered`: then `NoAnswer`, and the navigation is given up and the page
- * stopped. Without `answerBy`, the navigation alone, which its own `maxWait`
- * bounds.
+ * stopped. `answerBy` is moved back by the time its redirects were judged
+ * (`judging`), which is no wait for the site. Without `answerBy`, the
+ * navigation alone, which its own `maxWait` bounds.
  */
 const answeredBy = Effect.fn("Fetcher.answeredBy")(function*<A, E, R>(
   page: Page.Page,
   { answered, navigation }: Watched<A, E, R>,
   url: string,
-  answerBy: Monotonic.Moment | undefined
+  answerBy: Monotonic.Moment | undefined,
+  judging?: JudgingTime
 ) {
   if (answerBy === undefined) return yield* navigation
   const reached = yield* Effect.raceFirst(
     navigation,
     Effect.gen(function*() {
-      yield* Effect.sleep(Duration.millis(Math.max(0, answerBy - (yield* Monotonic.now))))
-      return answered() ? yield* Effect.never : new NoAnswer({ url })
+      // A judging under way moves the time on as fast as the clock, so this waits again until it has ended.
+      for (;;) {
+        const now = yield* Monotonic.now
+        const due = Monotonic.after(answerBy, judging?.spentBy(now) ?? 0)
+        if (due <= now) return answered() ? yield* Effect.never : new NoAnswer({ url })
+        yield* Effect.sleep(Duration.millis(due - now))
+      }
     })
   )
   // Stopped on a fiber of its own, so that the answer is given now, however late the browser answers the stop.
@@ -1543,11 +1737,11 @@ export const closeOnce = (closing: Effect.Effect<void>) => {
  */
 export interface AttemptEnd {
   /** Sets it, unless it is set already. */
-  readonly set: (response: Page.HeldResponse | Page.BodyTooLarge) => void
+  readonly set: (response: Page.Stop) => void
   /** What it is set to; `None` until it is. */
-  readonly get: () => Option.Option<Page.HeldResponse | Page.BodyTooLarge>
+  readonly get: () => Option.Option<Page.Stop>
   /** Waits until it is set, and gives what it was set to. */
-  readonly whenSet: Effect.Effect<Page.HeldResponse | Page.BodyTooLarge>
+  readonly whenSet: Effect.Effect<Page.Stop>
 }
 
 /**
@@ -1559,13 +1753,13 @@ export interface AttemptEnd {
  */
 export const attemptEnd = (
   bodies: Pick<Page.DocumentBodies, "whenStopped" | "firstStopped">,
-  onSet: (response: Page.HeldResponse | Page.BodyTooLarge) => void = () => {}
+  onSet: (response: Page.Stop) => void = () => {}
 ): AttemptEnd => {
-  const once = Deferred.makeUnsafe<Page.HeldResponse | Page.BodyTooLarge>()
-  let value: Page.HeldResponse | Page.BodyTooLarge | undefined
+  const once = Deferred.makeUnsafe<Page.Stop>()
+  let value: Page.Stop | undefined
   // Published, and told, before any waiter wakes, as a waiter may resume at
   // once and read it.
-  const setOnce = (response: Page.HeldResponse | Page.BodyTooLarge) => {
+  const setOnce = (response: Page.Stop) => {
     if (value !== undefined) return
     value = response
     onSet(response)
@@ -1609,7 +1803,7 @@ export const endAttempt = Effect.fn("Fetcher.endAttempt")(function*<A, E, R, B, 
   attempt: Effect.Effect<A, E, R>,
   deadline: Monotonic.Moment,
   learnOnce: (exit: Exit.Exit<A, E>) => Effect.Effect<void>,
-  notGot: (response: Page.HeldResponse | Page.BodyTooLarge) => Effect.Effect<B, E2, R2>
+  notGot: (response: Page.Stop) => Effect.Effect<B, E2, R2>
 ) {
   // The attempt's end, when it was not learned from as it ended.
   let unlearned: Exit.Exit<A, E> | undefined
@@ -1667,9 +1861,9 @@ export const endAttempt = Effect.fn("Fetcher.endAttempt")(function*<A, E, R, B, 
  */
 interface StoppedFirst {
   readonly _tag: "StoppedFirst"
-  readonly response: Page.HeldResponse | Page.BodyTooLarge
+  readonly response: Page.Stop
 }
-const stoppedWith = (response: Page.HeldResponse | Page.BodyTooLarge): StoppedFirst => ({
+const stoppedWith = (response: Page.Stop): StoppedFirst => ({
   _tag: "StoppedFirst",
   response
 })
@@ -1688,7 +1882,10 @@ const isStoppedFirst = (navigation: unknown): navigation is StoppedFirst =>
  * documents whose responses its caller has told the turn of already, as
  * ones whose bodies are read before the page gets them, are in `told`, by
  * their loaders' ids: each counts as the site's answer, and is not told
- * again when the page gets it, so that each response counts once.
+ * again when the page gets it, so that each response counts once. So the
+ * site has answered once `answeredBefore` says it has, as when it answered
+ * with a redirect its judge refused, which the limits are told nothing of
+ * (`judgingInTurn`).
  */
 const watchInTurn = Effect.fn("Fetcher.watchInTurn")(
   function*(
@@ -1696,7 +1893,8 @@ const watchInTurn = Effect.fn("Fetcher.watchInTurn")(
     page: Page.Page,
     url: string,
     options: Page.NavigateOptions,
-    told: ReadonlySet<string> = new Set()
+    told: ReadonlySet<string> = new Set(),
+    answeredBefore: () => boolean = () => false
   ) {
     let responded = false
     const responses = yield* Page.observeDocumentResponses(page)
@@ -1704,7 +1902,7 @@ const watchInTurn = Effect.fn("Fetcher.watchInTurn")(
       responded = true
       return told.has(loaderId) ? Effect.void : turn.answered(respondedWith(response))
     }))
-    const answered = () => responded || told.size > 0
+    const answered = () => responded || told.size > 0 || answeredBefore()
     const navigation = Page.navigate(page, url, options).pipe(
       Effect.tapError((error) =>
         error instanceof Page.NavigationError && !answered() && !toldNothingOfItsSite(error)
@@ -1790,15 +1988,20 @@ const asSettled = (refusal: Blocked, reason: string) =>
  * passes as it is. The load is given its time limit (`TimeLimit.within`), so
  * that an attempt the limit stops is timed to the moment it ran out, and the
  * Fetch is answered then, while the load's cleanup goes on in `owner`. Once an
- * attempt was stopped on a body past the bound, which the load gives to
- * `refuse`, the load ends with that refusal, whatever it settled on before
+ * attempt was stopped on a body past the bound, or on a redirect the
+ * attempt refused (`Refused`), which the load gives to `refuse`, the load ends with
+ * that refusal, a redirect's as `Page.RedirectRefused`, whatever it settled on before
  * and however it then ends, the end of `timeoutMs` included, as what was
  * stopped may still be unwinding (`AttemptEnd`): a body past the bound ends
  * the request, a block met before it too. The load can also name where to
  * read the `InvalidRequest` the end of `timeoutMs` ends it with when it has
  * settled on no block, as a Screenshot whose image came too long before
  * then, while it is checked (`refuseAtLimit`), read in the timer's own step,
- * so that what the attempt's cleanup does after cannot change it. What the
+ * so that what the attempt's cleanup does after cannot change it; and where
+ * to read a refusal an attempt is still being stopped on, its failing not
+ * yet answered by the browser (`stoppingAtLimit`), which the end of
+ * `timeoutMs` ends it with as if it had been stopped, as `endAttempt` counts
+ * one at the page's own deadline, read in the same step. What the
  * load settles on, refuses or names once its limit is over
  * (`TimeLimit.isOver`), as a fiber it left running can before the timer
  * stops it, is ignored, so that nothing it does then changes the result the
@@ -1811,18 +2014,22 @@ export const withinTimeLimit = <A, E, R>(
     settle: (blocked: Blocked | undefined) => Effect.Effect<void>,
     limit: TimeLimit.TimeLimit,
     refuseAtLimit: (refusal: () => InvalidRequest | undefined) => Effect.Effect<void>,
-    refuse: (refusal: Page.BodyTooLarge) => void
+    refuse: (refusal: Refused) => void,
+    stoppingAtLimit: (stopping: () => Refused | undefined) => Effect.Effect<void>
   ) => Effect.Effect<A, E, R>
-): Effect.Effect<A, E | Blocked | Timeout | InvalidRequest, R> =>
+): Effect.Effect<A, E | Blocked | Timeout | InvalidRequest | Page.RedirectRefused, R> =>
   Effect.suspend(() => {
     let settled: Blocked | undefined
-    // The size refusal an attempt was stopped on, once one is: what the
-    // Fetch ends with, though its own deadline comes while what was stopped
-    // still unwinds (`AttemptEnd`).
-    let refusedWith: Page.BodyTooLarge | undefined
+    // The refusal an attempt was stopped on, once one is: what the Fetch
+    // ends with, though its own deadline comes while what was stopped still
+    // unwinds (`AttemptEnd`).
+    let refusedWith: Refused | undefined
     let atLimit: (() => InvalidRequest | undefined) | undefined
     // The refusal as it was when the timer fired.
     let refusedAsItRanOut: InvalidRequest | undefined
+    let stoppingNow: (() => Refused | undefined) | undefined
+    // The refusal still being stopped on when the timer fired.
+    let stoppingAsItRanOut: Refused | undefined
     return TimeLimit.within(
       timeoutMs,
       owner,
@@ -1839,11 +2046,15 @@ export const withinTimeLimit = <A, E, R>(
             }),
           (refusal) => {
             if (!limit.isOver()) refusedWith ??= refusal
-          }
+          },
+          (stopping) =>
+            Effect.sync(() => {
+              if (!limit.isOver()) stoppingNow = stopping
+            })
         ),
-      (): Effect.Effect<never, Blocked | Timeout | InvalidRequest> => {
-        const refusal = refusedWith
-        if (refusal !== undefined) return Effect.fail(bodyRefused(refusal))
+      (): Effect.Effect<never, Blocked | Timeout | InvalidRequest | Page.RedirectRefused> => {
+        const refusal = refusedWith ?? stoppingAsItRanOut
+        if (refusal !== undefined) return Effect.fail(refusedError(refusal))
         if (settled !== undefined) return asSettled(settled, `the request's time of ${timeoutMs} ms ran out`)
         return refusedAsItRanOut === undefined
           ? Effect.fail(new Timeout({ message: `The fetch took longer than ${timeoutMs} ms`, timeoutMs }))
@@ -1851,15 +2062,19 @@ export const withinTimeLimit = <A, E, R>(
       },
       () => {
         refusedAsItRanOut = atLimit?.()
+        stoppingAsItRanOut = stoppingNow?.()
       }
     ).pipe(
       Effect.catchCause((cause) => {
         if (Cause.hasInterruptsOnly(cause)) return Effect.failCause(cause)
         const failure = Option.getOrUndefined(Cause.findErrorOption(cause))
-        // A body past the bound an attempt was stopped on is the end, whatever came before it.
-        const tooLarge = refusedWith
-        if (tooLarge !== undefined) {
-          return failure instanceof Page.BodyTooLarge ? Effect.failCause(cause) : Effect.fail(bodyRefused(tooLarge))
+        // A refusal an attempt was stopped on is the end, whatever came before
+        // it, and so is one still being stopped on when the time ran out.
+        const stopped = refusedWith ?? stoppingAsItRanOut
+        if (stopped !== undefined) {
+          return failure instanceof Page.BodyTooLarge || failure instanceof Page.RedirectRefused
+            ? Effect.failCause(cause)
+            : Effect.fail(refusedError(stopped))
         }
         const refusal = settled
         if (refusal === undefined) return Effect.failCause(cause)
@@ -2070,8 +2285,22 @@ interface AttemptPlan {
    * that refusal (`withinTimeLimit`).
    */
   readonly refusedAtLimit: (refusal: () => InvalidRequest | undefined) => Effect.Effect<void>
+  /**
+   * Tells the Fetch where to read a refusal the attempt's page is still being
+   * stopped on, its failing not yet answered, so that the Fetch's time running
+   * out meanwhile ends it with that refusal (`withinTimeLimit`). None unless
+   * given, as for a diagnostic attempt.
+   */
+  readonly stoppingAtLimit?: ((stopping: () => Refused | undefined) => Effect.Effect<void>) | undefined
   /** Whether the Fetch's time limit is over (`TimeLimit.isOver`), after which what the attempt finds is ignored. */
   readonly over: () => boolean
+  /**
+   * Asked of each redirect of the page's document before it is followed
+   * (`RedirectOptions.judgeRedirect`, `withRedirectJudge`): one it answers
+   * `false` for ends the attempt with `Page.RedirectRefused`. Every redirect
+   * is followed unless given.
+   */
+  readonly mayFollow?: ((redirect: Page.Redirect) => Effect.Effect<boolean>) | undefined
 }
 
 /** A page the site refused, as the Fetch's `Blocked` names it. */
@@ -2640,8 +2869,8 @@ const failedAttemptInTheBrowser = (exit: Exit.Exit<unknown, { readonly _tag: str
  * block is no failure of the attempt but a page it judged, as one the site
  * refused in `http` Mode is (`attemptHeld`). The browser's failures
  * ({@link browserFailureOf}), a file to download, a PDF that cannot be read,
- * a body longer than the Fetcher reads, a page closed because one of its
- * targets' set-up failed, a wait condition
+ * a body longer than the Fetcher reads, a redirect its judge refused, a page
+ * closed because one of its targets' set-up failed, a wait condition
  * the browser cannot read or that did not hold in the page's time, an action
  * whose element is not there or that did not end in the page's time, a
  * request with actions whose page is a PDF, a page that nests deeper than
@@ -3714,7 +3943,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
       turn: Turn,
       deadline: Monotonic.Moment,
       plan: AttemptPlan,
-      refused: (refusal: Page.BodyTooLarge) => void
+      refused: (refusal: Refused) => void
     ) {
       yield* checkTimeLeft(request, turn)
       const page = yield* session.openPage
@@ -3726,6 +3955,9 @@ export const make = Effect.fn("Fetcher.make")(function*(
           // answered as its headers arrive, before its body, which may be slow;
           // `watchInTurn` then tells them nothing more of it.
           const told = new Set<string>()
+          // Whether a redirect of the page's was refused, which was the Site's answer (`judgingInTurn`).
+          let redirectRefused = false
+          const judging = judgingTime()
           // A response held as Chrome would save it is read whole only when its
           // headers and first bytes make it a PDF, as they do for `http` Mode's
           // whole body: any other, such as a file sent as bytes of no stated kind,
@@ -3737,11 +3969,22 @@ export const make = Effect.fn("Fetcher.make")(function*(
               return turn.answered(respondedPaused(response))
             },
             keepHeld: ({ headers }, start) => Content.isPdf({ body: start, headers }),
-            maxBodyBytes
+            maxBodyBytes,
+            ...judgingInTurn(plan.mayFollow, judging, () => {
+              redirectRefused = true
+            })
           })
           // What the attempt ends with once a response stops it, set once (`AttemptEnd`).
+          if (plan.stoppingAtLimit !== undefined) {
+            yield* plan.stoppingAtLimit(() => {
+              const stopping = Option.getOrUndefined(Option.orElse(bodies.stopping(), bodies.stopped))
+              return stopping instanceof Page.BodyTooLarge || stopping instanceof Page.RedirectRefused
+                ? stopping
+                : undefined
+            })
+          }
           const end = attemptEnd(bodies, (response) => {
-            if (response instanceof Page.BodyTooLarge) refused(response)
+            if (response instanceof Page.BodyTooLarge || response instanceof Page.RedirectRefused) refused(response)
           })
           const ready = request.waitFor === undefined
             ? undefined
@@ -3761,13 +4004,20 @@ export const make = Effect.fn("Fetcher.make")(function*(
           yield* startTurn(turn, browserLost(session, snapshot))
           // The time left read now, once the page is open and the request has
           // started, so that the navigation ends by `deadline`.
-          const watched = yield* watchInTurn(turn, page, request.url, {
-            maxWait: Duration.millis(deadline - (yield* Monotonic.now)),
-            ...navigateOptions(request, pool),
-            onNavigating: plan.pageAskedFor
-          }, told)
+          const watched = yield* watchInTurn(
+            turn,
+            page,
+            request.url,
+            {
+              maxWait: Duration.millis(deadline - (yield* Monotonic.now)),
+              ...navigateOptions(request, pool),
+              onNavigating: plan.pageAskedFor
+            },
+            told,
+            () => redirectRefused
+          )
           const answerBy = yield* answerByOf(plan, deadline)
-          const navigation = yield* answeredBy(page, watched, request.url, answerBy).pipe(
+          const navigation = yield* answeredBy(page, watched, request.url, answerBy, judging).pipe(
             Effect.catchTags({
               NavigationError: (error) => Effect.succeed(error),
               PageCrashed: (error) => Effect.succeed(error)
@@ -4062,7 +4312,9 @@ export const make = Effect.fn("Fetcher.make")(function*(
    * text error whose body stalls before the hold gets it is told too; and
    * no answer when the navigation failed on the network, unless it failed
    * on the Session's exit, which no site saw. A navigation the browser
-   * could not load at all is returned, for the attempt to fail with.
+   * could not load at all is returned, for the attempt to fail with, and so
+   * is one stopped on a body past the bound or on a redirect the attempt's
+   * `mayFollow` refused.
    */
   const holdIn = Effect.fn("Fetcher.holdIn")(
     function*(
@@ -4071,13 +4323,14 @@ export const make = Effect.fn("Fetcher.make")(function*(
       turn: Turn,
       deadline: Monotonic.Moment,
       plan: AttemptPlan,
-      refused: (refusal: Page.BodyTooLarge) => void
+      refused: (refusal: Refused) => void
     ) {
       yield* checkTimeLeft(request, turn)
       const page = yield* session.openPage
-      // A body past the bound, once the hold has found one: the attempt's end,
-      // though the browser's connection closes as it is failed.
-      let tooLarge: Page.BodyTooLarge | undefined
+      // A body past the bound, or a redirect refused, once the hold has met
+      // one: the attempt's end, though the browser's connection closes as its
+      // request is failed.
+      let stoppedOn: Refused | undefined
       // All that follows, the turn included, raced with the connection's
       // closing, so that a Session whose browser is gone takes no turn and
       // waits for nothing more.
@@ -4109,6 +4362,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
             }),
             Effect.forkChild
           )
+          const judging = judgingTime()
           // The time left read now, once the page is open and the request has
           // started, so that the navigation ends by `deadline`.
           const navigation = Page.navigateHeld(page, request.url, {
@@ -4122,9 +4376,12 @@ export const make = Effect.fn("Fetcher.make")(function*(
             // Once interception is enabled, as the browser's connection takes the navigation's command.
             onNavigating: plan.pageAskedFor,
             onRefused: (refusal) => {
-              tooLarge = refusal
+              stoppedOn = refusal
               refused(refusal)
             },
+            ...judgingInTurn(plan.mayFollow, judging, () => {
+              answered = true
+            }),
             maxBodyBytes,
             // A file to download is told from its headers and as many of its first bytes as they leave it to,
             // and the rest of it never read: the Fetch refuses it from them alone (`attemptHeld`). Asked with
@@ -4138,12 +4395,12 @@ export const make = Effect.fn("Fetcher.make")(function*(
                   ? true
                   : !Content.isDownload({ body: start, headers: response.headers })
             }
-          }).pipe(Effect.catchTag(["NavigationError", "BodyTooLarge"], Effect.succeed))
+          }).pipe(Effect.catchTag(["NavigationError", "BodyTooLarge", "RedirectRefused"], Effect.succeed))
           const answerBy = yield* answerByOf(plan, deadline)
           // The setting stays on after the hold: an escalation that keeps the
           // Session clears it first (`underRetryRules`), and any other end of the
           // attempt closes the Session with it.
-          const held = yield* answeredBy(page, { navigation, answered: () => answered }, request.url, answerBy)
+          const held = yield* answeredBy(page, { navigation, answered: () => answered }, request.url, answerBy, judging)
           if (held instanceof Page.NavigationError && !failedOnItsExit(held)) {
             yield* turn.answered({ _tag: "NoResponse" })
           }
@@ -4154,7 +4411,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
           return held
         }),
         connectionLost(session),
-        () => tooLarge
+        () => stoppedOn
       )
     }
   )
@@ -4164,7 +4421,8 @@ export const make = Effect.fn("Fetcher.make")(function*(
    * sent: nothing of it ran, so a refusal cannot replace itself. A PDF is
    * read as the HTML made of its text. A navigation the browser could not
    * load fails with its error, one that got no answer with `NoAnswer`, a body
-   * longer than the Fetcher reads with `BodyTooLarge`, a response that is no
+   * longer than the Fetcher reads with `BodyTooLarge`, a redirect the
+   * attempt's `mayFollow` refused with `Page.RedirectRefused`, a response that is no
    * page `NotAPage` unless it is a refusal, judged as a page that shows
    * nothing and returned as one, as any block is, and a file to download
    * `InvalidRequest`, as is text whose `<pre>` document, as a browser shows
@@ -4177,7 +4435,12 @@ export const make = Effect.fn("Fetcher.make")(function*(
   const attemptHeld = Effect.fn("Fetcher.attemptHeld")(
     function*(
       request: FetchRequest,
-      held: Option.Option<Page.HeldResponse> | Page.NavigationError | Page.BodyTooLarge | NoAnswer,
+      held:
+        | Option.Option<Page.HeldResponse>
+        | Page.NavigationError
+        | Page.BodyTooLarge
+        | Page.RedirectRefused
+        | NoAnswer,
       keep: KeepRead,
       refused: AttemptPlan["refused"]
     ) {
@@ -4237,8 +4500,9 @@ export const make = Effect.fn("Fetcher.make")(function*(
    * document, a PDF Chrome would save as a file, or a file to download; and
    * wherever the page met it, on its first document or one it went on to, as
    * by a click, a body read that could not be handed back, whose result's
-   * `meta.mode` is then `http`, since no script of it ran. That, and a body
-   * longer than the Fetcher reads, ends the attempt at once, its waits and
+   * `meta.mode` is then `http`, since no script of it ran. That, a body
+   * longer than the Fetcher reads, and a redirect the attempt's `mayFollow`
+   * refused, wherever the page met it, end the attempt at once, its waits and
    * actions with it. Its Site's Playbook and the Engine's metrics learn how
    * the page ended before the request's input, when it sent any, as the Retry
    * Rules act on it: what the page did after is the caller's input's doing,
@@ -4249,7 +4513,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
     deadline: Monotonic.Moment,
     keep: KeepRead,
     mode: "headless" | "headed",
-    refused: (refusal: Page.BodyTooLarge) => void
+    refused: (refusal: Refused) => void
   ) =>
     Effect.fn("Fetcher.loadedPage")(function*(session: Session, turn: Turn, plan: AttemptPlan) {
       const loaded = yield* whileSetUp(session, navigateIn(request, session, turn, deadline, plan, refused))
@@ -4276,8 +4540,8 @@ export const make = Effect.fn("Fetcher.make")(function*(
        * holds on as on a PDF shown. One read to be handed back was read as
        * `http` Mode reads a body, which its result says.
        */
-      const notGot = Effect.fn("Fetcher.notGot")(function*(response: Page.HeldResponse | Page.BodyTooLarge) {
-        if (response instanceof Page.BodyTooLarge) {
+      const notGot = Effect.fn("Fetcher.notGot")(function*(response: Page.Stop) {
+        if (response instanceof Page.BodyTooLarge || response instanceof Page.RedirectRefused) {
           if (beforeInput !== undefined) yield* learnOnce(Exit.succeed<Learned>(beforeInput))
           return yield* response
         }
@@ -4393,7 +4657,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
     request: FetchRequest,
     deadline: Monotonic.Moment,
     keep: KeepRead,
-    refused: (refusal: Page.BodyTooLarge) => void
+    refused: (refusal: Refused) => void
   ) =>
     Effect.fn("Fetcher.heldPage")(function*(session: Session, turn: Turn, plan: AttemptPlan) {
       const held = yield* whileSetUp(session, holdIn(request, session, turn, deadline, plan, refused))
@@ -4476,10 +4740,15 @@ export const make = Effect.fn("Fetcher.make")(function*(
 
   // The Fetch, whose first attempt's lack of a turn in time fails as
   // `whenNoTurn` says: `fetch` and `fetchUnlessHeld` each give their own error.
+  // A redirect `mayFollow` refuses that leads to an http or https URL ends it
+  // with `Page.RedirectRefused`, for its caller to give its judge's error
+  // (`withRedirectJudge`); one that leads elsewhere, which its judge is never
+  // asked of, with `NavigationFailed`.
   const run = Effect.fn("Fetcher.fetch")(function*<E>(
     request: FetchRequest,
     requestId: string,
-    whenNoTurn: (error: NoTurnInTime) => Effect.Effect<never, E>
+    whenNoTurn: (error: NoTurnInTime) => Effect.Effect<never, E>,
+    mayFollow: AttemptPlan["mayFollow"]
   ) {
     const elapsed = yield* Stopwatch.start
     const { timeoutMs, url } = request
@@ -4500,7 +4769,8 @@ export const make = Effect.fn("Fetcher.make")(function*(
       settle: (blocked: Blocked | undefined) => Effect.Effect<void>,
       limit: TimeLimit.TimeLimit,
       refuseAtLimit: (refusal: () => InvalidRequest | undefined) => Effect.Effect<void>,
-      refuse: (refusal: Page.BodyTooLarge) => void
+      refuse: (refusal: Refused) => void,
+      stoppingAtLimit: (stopping: () => Refused | undefined) => Effect.Effect<void>
     ) =>
       Effect.scoped(Effect.gen(function*() {
         // A load that finds none of its time left as it starts, in the step
@@ -4549,11 +4819,26 @@ export const make = Effect.fn("Fetcher.make")(function*(
             start: Effect.andThen(
               turn.start,
               Effect.suspend(() =>
-                limit.isOver() ? Effect.never : Effect.andThen(settle(undefined), refuseAtLimit(() => undefined))
+                limit.isOver()
+                  ? Effect.never
+                  : Effect.asVoid(Effect.all([settle(undefined), refuseAtLimit(() => undefined)]))
               )
             )
           }
-          return each(session, started, { ...plan, refused, refusedAtLimit: refuseAtLimit, over: limit.isOver })
+          // An earlier attempt's refusal still being stopped on is forgotten as
+          // this one is planned, before it names its own, which its turn's
+          // start then leaves in place.
+          return Effect.andThen(
+            stoppingAtLimit(() => undefined),
+            each(session, started, {
+              ...plan,
+              refused,
+              refusedAtLimit: refuseAtLimit,
+              stoppingAtLimit,
+              over: limit.isOver,
+              mayFollow
+            })
+          )
         }
         const { outcome, session, mode, attempts } = yield* underRetryRules(
           request,
@@ -4691,6 +4976,11 @@ export const make = Effect.fn("Fetcher.make")(function*(
       Effect.catchTag("PageTooLarge", () => Effect.fail(new InvalidRequest({ message: pageTooLargeMessage }))),
       Effect.catchTag("UnreadablePdf", (error) => Effect.fail(pdfRefused(url, error))),
       Effect.catchTag("BodyTooLarge", (error) => Effect.fail(bodyRefused(error))),
+      Effect.catchTag(
+        "RedirectRefused",
+        (error): Effect.Effect<never, Page.RedirectRefused | NavigationFailed> =>
+          webUrlOf(error.target) === undefined ? Effect.fail(redirectNotFollowed(error)) : Effect.fail(error)
+      ),
       Effect.catchTag("ScreenshotTooLong", () => Effect.fail(screenshotTooLong(url))),
       Effect.catchTag(
         "HtmlTooLarge",
@@ -4698,8 +4988,10 @@ export const make = Effect.fn("Fetcher.make")(function*(
       ),
       Effect.catchTags(failures()),
       // A page with no turn ends its Fetch only when no attempt began, so it has nothing to report.
-      Effect.catch((error): Effect.Effect<never, FetchError | NoTurnInTime> =>
-        error._tag === "NoTurnInTime" ? Effect.fail(error) : failedAfter(error, progress, elapsed)
+      Effect.catch((error): Effect.Effect<never, FetchError | NoTurnInTime | Page.RedirectRefused> =>
+        error._tag === "NoTurnInTime" || error._tag === "RedirectRefused"
+          ? Effect.fail(error)
+          : failedAfter(error, progress, elapsed)
       ),
       Effect.catchTag("NoTurnInTime", whenNoTurn)
     )
@@ -4708,11 +5000,12 @@ export const make = Effect.fn("Fetcher.make")(function*(
   const runWithId = <E extends { readonly _tag: string }>(
     request: FetchRequest,
     options: FetchOptions,
-    whenNoTurn: (error: NoTurnInTime) => Effect.Effect<never, E>
+    whenNoTurn: (error: NoTurnInTime) => Effect.Effect<never, E>,
+    mayFollow: AttemptPlan["mayFollow"]
   ) =>
     Effect.suspend(() => {
       const requestId = options.requestId ?? randomUUID()
-      const fetched = run(request, requestId, whenNoTurn).pipe(
+      const fetched = run(request, requestId, whenNoTurn, mayFollow).pipe(
         Telemetry.timeFetch(request.url),
         Effect.annotateLogs({ requestId })
       )
@@ -4727,11 +5020,20 @@ export const make = Effect.fn("Fetcher.make")(function*(
       )
     })
 
-  const fetch = (request: FetchRequest, options: FetchOptions = {}) =>
-    runWithId(request, options, (error) => Effect.fail(noTurn(request)(error)))
+  const fetch = <E = never>(request: FetchRequest, options: FetchOptions & RedirectOptions<E> = {}) =>
+    withRedirectJudge(
+      options.judgeRedirect,
+      (mayFollow) => runWithId(request, options, (error) => Effect.fail(noTurn(request)(error)), mayFollow)
+    )
 
-  const fetchUnlessHeld = (request: FetchRequest, options: FetchOptions & { readonly maxSiteWaitMs: number }) =>
-    runWithId(request, options, heldOrNoTurn(request, options.maxSiteWaitMs))
+  const fetchUnlessHeld = <E = never>(
+    request: FetchRequest,
+    options: FetchOptions & RedirectOptions<E> & { readonly maxSiteWaitMs: number }
+  ) =>
+    withRedirectJudge(
+      options.judgeRedirect,
+      (mayFollow) => runWithId(request, options, heldOrNoTurn(request, options.maxSiteWaitMs), mayFollow)
+    )
 
   /**
    * Reads a file as `Fetcher.fetchFile` says, within its time, whose end
@@ -4749,7 +5051,9 @@ export const make = Effect.fn("Fetcher.make")(function*(
     const read = Effect.scoped(Effect.gen(function*() {
       const deadline = Monotonic.after(yield* Monotonic.now, options.timeoutMs)
       const prepare = pool.fresh({ checkMaxWait: Duration.millis(options.timeoutMs * checkShare) })
-      const { prepared: session, turn } = yield* turnAfter(politeness, Site.of(url), deadline, prepare)
+      // Beside the Site's places in flight, so that a judge of a page's redirect, which reads it while the page holds
+      // its place, never waits for that place.
+      const { prepared: session, turn } = yield* turnAfter(politeness, Site.of(url), deadline, prepare, "Beside")
       const page = yield* session.openPage
       // Early Hints ignored, as for any held navigation (`holdIn`).
       if (!(yield* setEarlyHintsIgnored(session, true, deadline))) {
@@ -4776,7 +5080,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
             maxRedirects: options.maxRedirects
           }).pipe(Effect.catchTag(["NavigationError", "BodyTooLarge"], Effect.succeed)),
           connectionLost(session),
-          () => undefined
+          (): Page.BodyTooLarge | undefined => undefined
         ),
         received.pipe(
           Effect.tap((error) => answer(error.answer)),

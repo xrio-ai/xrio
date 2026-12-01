@@ -21,16 +21,22 @@ const limits = (settings: Politeness.SiteLimitsSettings = {}) => Politeness.make
 const relative = (starts: ReadonlyArray<number>) => starts.map((start) => start - (starts[0] ?? 0))
 
 /**
- * One of `site`'s requests: when its turn came, after which it stays in
- * flight for `loadMs` and the site answers with `answer`, if any.
+ * One of `site`'s requests, in a place in flight unless `place` says it is
+ * beside them: when its turn came, after which it stays in flight for
+ * `loadMs` and the site answers with `answer`, if any.
  */
 const request = (
   politeness: Politeness.Politeness["Service"],
   site: Site,
-  options: { readonly loadMs?: number; readonly answer?: Politeness.Answer; readonly deadline?: Monotonic.Moment } = {}
+  options: {
+    readonly loadMs?: number
+    readonly answer?: Politeness.Answer
+    readonly deadline?: Monotonic.Moment
+    readonly place?: Politeness.Place
+  } = {}
 ) =>
   Effect.scoped(Effect.gen(function*() {
-    const turn = yield* politeness.turn(site, options.deadline ?? never)
+    const turn = yield* politeness.turn(site, options.deadline ?? never, options.place)
     yield* turn.start
     const startedAt = yield* Clock.currentTimeMillis
     if (options.loadMs !== undefined) yield* Effect.sleep(Duration.millis(options.loadMs))
@@ -185,6 +191,27 @@ describe("Politeness", () => {
       )
       assert.deepStrictEqual(new Set(starts), new Set([0]))
       assert.strictEqual(yield* request(politeness, shop, { deadline: Monotonic.at(1) }), 0)
+    }))
+
+  it.effect("takes no place in flight for a turn beside the places, which still keeps to the interval and the holds", () =>
+    Effect.gen(function*() {
+      const politeness = yield* limits({ maxInFlight: 1, intervalMs: 1_000, backoffMs: 5_000 })
+      const fiber = yield* Effect.forkChild(Effect.all([
+        // A page, which holds the Site's one place for 10 seconds.
+        request(politeness, shop, { loadMs: 10_000 }),
+        // Beside it, once the interval has passed; its 503 holds the Site for 5 seconds from 1,500 ms.
+        Effect.andThen(
+          Effect.sleep("100 millis"),
+          request(politeness, shop, { place: "Beside", loadMs: 500, answer: responded(503) })
+        ),
+        // Beside it too, once that hold has ended.
+        Effect.andThen(Effect.sleep("2 seconds"), request(politeness, shop, { place: "Beside" })),
+        // In the one place, one after the other from the page's end: neither read beside gave back a place.
+        Effect.andThen(Effect.sleep("200 millis"), request(politeness, shop, { loadMs: 5_000 })),
+        Effect.andThen(Effect.sleep("300 millis"), request(politeness, shop, { loadMs: 5_000 }))
+      ], { concurrency: "unbounded" }))
+      yield* TestClock.adjust("1 minute")
+      assert.deepStrictEqual(yield* Fiber.join(fiber), [0, 1_000, 6_500, 10_000, 15_000])
     }))
 
   it.effect("counts every answer a turn is told, as when its page replaces itself", () =>

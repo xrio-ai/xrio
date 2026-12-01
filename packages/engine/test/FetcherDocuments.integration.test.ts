@@ -3,17 +3,22 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, layer } from "@effect/vitest"
-import { Blocked, FetchUrlsRequest } from "@xrio/contract"
-import { Clock, Context, Effect, Layer, Schema } from "effect"
+import { Blocked, FetchUrlsRequest, HttpUrl } from "@xrio/contract"
+import { Clock, Context, Duration, Effect, Fiber, FileSystem, Layer, Schema } from "effect"
+import { existsSync } from "node:fs"
 import { createServer } from "node:http"
+import { createServer as createNetServer } from "node:net"
 import { gzipSync } from "node:zlib"
+import * as Discovery from "../src/Discovery.ts"
 import * as Fetcher from "../src/Fetcher.ts"
 import { Playbooks } from "../src/Playbook.ts"
+import * as RobotsTxts from "../src/RobotsTxts.ts"
 import * as Site from "../src/Site.ts"
 import { makeBlockSite, page } from "./BlockSite.ts"
 import { countingBodyReads, isXrioBrowserAt } from "./Browsers.ts"
 import {
   assertSameHops,
+  browserReadingThrough,
   engineLayer,
   executablePath,
   fetcherDiagnose,
@@ -28,6 +33,7 @@ import {
   savedTypes,
   shapeOf,
   site,
+  unlimited,
   waitsOf,
   zipStart
 } from "./Fetchers.ts"
@@ -90,6 +96,19 @@ const reportText = [
   "Where they end",
   "The Danube reaches the Black Sea.\nThe Rhine reaches the North Sea.\n1. Find the river.\n2. Read its length."
 ].join("\n\n")
+
+/** A port of 127.0.0.1 that nothing listens on: one taken, and given back. */
+const closedPort = Effect.callback<number>((resume) => {
+  const server = createNetServer()
+  server.listen(0, "127.0.0.1", () => {
+    const address = server.address()
+    const port = typeof address === "object" && address !== null ? address.port : 0
+    server.close(() => resume(Effect.succeed(port)))
+  })
+})
+
+/** A judge's refusal of a redirect, as a caller's own error. */
+class OutOfRules extends Schema.TaggedError<OutOfRules>()("OutOfRules", { target: Schema.String }) {}
 
 // The page of `/held-article`, as the server sends it: its stylesheet, image
 // and script, and the browser's own favicon, are asked for only if it renders.
@@ -686,6 +705,146 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           assert.isEmpty(refused.received)
         }))
 
+      it.effect("judges each redirect before the browser follows it, and a refused one's target gets no request", () =>
+        Effect.gen(function*() {
+          const target = yield* makeTextSite({ "/out": html(200, page("<p>Out of the rules</p>")) })
+          const redirecting = yield* makeTextSite({
+            "/first": { status: 301, body: "", headers: { location: "/second?step=2" } },
+            "/second?step=2": { status: 302, body: "", headers: { location: `${target.origin}/out` } },
+            // Gone to by the page itself, as it loads, whose redirect is judged as a navigation's is.
+            "/goes-on": html(200, page("<p>Going on</p><script>location.assign('/first')</script>"))
+          })
+          const fetcher = yield* Fetcher.Fetcher
+          for (const [mode, path] of [["http", "/first"], ["headless", "/first"], ["headless", "/goes-on"]] as const) {
+            const judged: Array<string> = []
+            const error = yield* Effect.flip(
+              fetcher.fetch(yield* request({ url: `${redirecting.origin}${path}`, mode }), {
+                judgeRedirect: (url) =>
+                  Effect.suspend(() => {
+                    judged.push(url)
+                    return url.endsWith("/out") ? Effect.fail(new OutOfRules({ target: url })) : Effect.void
+                  })
+              })
+            )
+            assert.deepInclude(error, { _tag: "OutOfRules", target: `${target.origin}/out` }, `${mode} ${path}`)
+            assert.deepStrictEqual(
+              judged,
+              [`${redirecting.origin}/second?step=2`, `${target.origin}/out`],
+              `${mode} ${path}`
+            )
+          }
+          // The job queue's Fetch judges the same.
+          const held = yield* Effect.flip(
+            fetcher.fetchUnlessHeld(yield* request({ url: `${redirecting.origin}/first`, mode: "http" }), {
+              maxSiteWaitMs: 1_000,
+              judgeRedirect: (url) => url.endsWith("/out") ? Effect.fail(new OutOfRules({ target: url })) : Effect.void
+            })
+          )
+          assert.deepInclude(held, { _tag: "OutOfRules", target: `${target.origin}/out` })
+          // Long enough for a request the browser would have sent to arrive.
+          yield* Effect.sleep("1 second")
+          assert.isEmpty(target.received)
+          // The same redirects, judged to be followed, reach the page they lead to.
+          for (const mode of ["http", "headless"] as const) {
+            const fetched = yield* fetcher.fetch(yield* request({ url: `${redirecting.origin}/first`, mode }), {
+              judgeRedirect: () => Effect.void
+            })
+            assert.deepStrictEqual([fetched.data.url, fetched.meta.status], [`${target.origin}/out`, 200], mode)
+          }
+          // One request for the page in each Mode; a page that renders also asks for what it shows, as its icon.
+          assert.lengthOf(target.received.filter(({ line }) => line === "GET /out HTTP/1.1"), 2)
+        }))
+
+      it.effect("follows no redirect to a URL other than http or https, or with a user name, when it judges redirects", () =>
+        Effect.gen(function*() {
+          const target = yield* makeTextSite({ "/out": html(200, page("<p>Out</p>")) })
+          const redirecting = yield* makeTextSite({
+            "/mail": { status: 302, body: "", headers: { location: "mailto:rivers@example.com" } },
+            "/broken": { status: 302, body: "", headers: { location: "http://[broken" } },
+            "/credentials": {
+              status: 302,
+              body: "",
+              headers: { location: target.origin.replace("http://", "http://reader:secret@") + "/out" }
+            }
+          })
+          const fetcher = yield* Fetcher.Fetcher
+          const cases = [
+            ["/mail", "ERR_UNSAFE_REDIRECT"],
+            ["/broken", "ERR_INVALID_REDIRECT"],
+            ["/credentials", "ERR_UNSAFE_REDIRECT"]
+          ] as const
+          for (const mode of ["http", "headless"] as const) {
+            for (const [path, reason] of cases) {
+              const judged: Array<string> = []
+              const error = yield* Effect.flip(
+                fetcher.fetch(yield* request({ url: `${redirecting.origin}${path}`, mode }), {
+                  judgeRedirect: (url) => Effect.sync(() => void judged.push(url))
+                })
+              )
+              assert.deepInclude(error, { _tag: "NavigationFailed", reason }, `${mode} ${path}`)
+              assert.isEmpty(judged, `${mode} ${path}`)
+            }
+          }
+          // Long enough for a request the browser would have sent to arrive.
+          yield* Effect.sleep("1 second")
+          assert.isEmpty(target.received)
+        }))
+
+      it.effect("still cuts short a page whose redirect its judge let through, when the target gives no first answer", () =>
+        Effect.gen(function*() {
+          // Takes each request and never answers it.
+          const silent = `http://127.0.0.1:${yield* listen(createServer(() => {}), new Set())}`
+          const { origin } = yield* makeTextSite({
+            "/to-silence": { status: 302, body: "", headers: { location: `${silent}/silent` } }
+          })
+          const fetcher = yield* Fetcher.Fetcher
+          for (const mode of ["http", "headless"] as const) {
+            let judged = 0
+            const error = yield* Effect.flip(fetcher.fetch(
+              yield* request({
+                url: `${origin}/to-silence`,
+                mode,
+                timeoutMs: 12_000 * timeScale,
+                retryRules: { timeout: ["new-session"] }
+              }),
+              { judgeRedirect: () => Effect.sync(() => void judged++) }
+            ))
+            // The first attempt was cut short at half its time and another followed, which met the redirect again.
+            assert.strictEqual(error._tag, "Timeout", mode)
+            assert.isAtLeast(judged, 2, mode)
+          }
+        }))
+
+      it.effect("waits for a judge past the share of its time a page waits for a first answer, the Site having answered", () =>
+        Effect.gen(function*() {
+          const { origin } = yield* makeTextSite({
+            "/judged-slowly": { status: 302, body: "", headers: { location: "/judged" } },
+            "/judged": html(200, page("<p>Judged</p>"))
+          })
+          const fetcher = yield* Fetcher.Fetcher
+          for (const mode of ["http", "headless"] as const) {
+            let judged = 0
+            // A timeout the rules act on, so that the page waits for its first answer for half its time alone.
+            const fetched = yield* fetcher.fetch(
+              yield* request({
+                url: `${origin}/judged-slowly`,
+                mode,
+                timeoutMs: 12_000 * timeScale,
+                retryRules: { timeout: ["new-session"] }
+              }),
+              {
+                judgeRedirect: () =>
+                  Effect.andThen(Effect.sync(() => judged++), Effect.sleep(Duration.millis(7_000 * timeScale)))
+              }
+            )
+            assert.deepStrictEqual(
+              [fetched.data.url, fetched.meta.attempts, judged],
+              [`${origin}/judged`, 1, 1],
+              mode
+            )
+          }
+        }))
+
       it.effect(
         "refuses a private address, a file to download, a wait condition or actions in http Mode, a country the route cannot choose and an operating system no Session can present",
         () =>
@@ -715,6 +874,237 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
       )
     }
   )
+
+  layer(
+    fetcherLayer((origin) => Effect.succeed(`${origin}/trace`), { siteLimits: { ...unlimited, maxInFlight: 1 } }),
+    { excludeTestServices: true }
+  )("and one request of a Site in flight at a time", (it) => {
+    it.effect("judges a redirect by a robots.txt of its Site, read while the page keeps the Site's one place", () =>
+      Effect.gen(function*() {
+        // Two origins of one Site, 127.0.0.1: the redirect's target's robots.txt is one of the Site's requests.
+        const target = yield* makeTextSite({
+          "/robots.txt": { status: 200, body: "User-agent: *\nDisallow: /private\n" },
+          "/out": html(200, page("<p>Allowed</p>")),
+          "/private": html(200, page("<p>Disallowed</p>"))
+        })
+        const redirecting = yield* makeTextSite({
+          "/to-out": { status: 302, body: "", headers: { location: `${target.origin}/out` } },
+          "/to-private": { status: 302, body: "", headers: { location: `${target.origin}/private` } }
+        })
+        const fetcher = yield* Fetcher.Fetcher
+        const robots = yield* RobotsTxts.make(fetcher)
+        const start = HttpUrl.make(`${redirecting.origin}/to-out`)
+        const discovery = Discovery.make(yield* Discovery.rulesOf(start), robots)
+        const judgeRedirect = (url: HttpUrl) =>
+          Effect.flatMap(
+            discovery.judge(url, 1),
+            (judgment) => judgment === "Load" ? Effect.void : Effect.fail(new OutOfRules({ target: url }))
+          )
+        for (const mode of ["http", "headless"] as const) {
+          const fetched = yield* fetcher.fetch(yield* request({ url: start, mode, timeoutMs: 20_000 * timeScale }), {
+            judgeRedirect
+          })
+          assert.strictEqual(fetched.data.url, `${target.origin}/out`, mode)
+          const error = yield* Effect.flip(
+            fetcher.fetch(
+              yield* request({ url: `${redirecting.origin}/to-private`, mode, timeoutMs: 20_000 * timeScale }),
+              {
+                judgeRedirect
+              }
+            )
+          )
+          assert.deepInclude(error, { _tag: "OutOfRules", target: `${target.origin}/private` }, mode)
+        }
+        yield* Effect.sleep("1 second")
+        const lines = target.received.map(({ line }) => line)
+        assert.notInclude(lines, "GET /private HTTP/1.1")
+        assert.deepStrictEqual(lines.filter((line) => line.startsWith("GET /robots.txt ")).length, 1)
+      }))
+
+    it.effect("keeps its place while a redirect that a newer navigation replaced is judged and refused", () =>
+      Effect.gen(function*() {
+        // How many of the Site's requests that the test follows are in flight at the server, and the most at once.
+        let inFlight = 0
+        let most = 0
+        let nextAsked = false
+        const followed = new Set(["/next", "/after"])
+        const server = createServer((incoming, response) => {
+          const path = incoming.url ?? ""
+          if (followed.has(path)) {
+            inFlight++
+            most = Math.max(most, inFlight)
+            response.on("close", () => void inFlight--)
+          }
+          const send = (status: number, body: string, headers: Record<string, string> = {}) =>
+            response.writeHead(status, { "content-type": "text/html; charset=utf-8", ...headers }).end(body)
+          if (path === "/start") {
+            // Goes to a redirect, which its judge holds, and then, while it is still judged, on to `/next`.
+            return send(
+              200,
+              page(
+                `<p>Start</p><script>addEventListener('load', () => { location.assign('/away'); setTimeout(() => location.assign('/next'), ${
+                  3_000 * timeScale
+                }) })</script>`
+              )
+            )
+          }
+          if (path === "/away") return send(302, "", { location: "/out" })
+          if (path === "/next") {
+            nextAsked = true
+            // Long enough for a request of the Site asked meanwhile to arrive, had it the place.
+            return void setTimeout(() => send(200, page("<p>Next</p>")), 1_500 * timeScale)
+          }
+          if (path === "/after") {
+            // Answered only once `/next` has been asked for, and then after as long, so that the two overlap had
+            // `/after` come while the page was judged; or after 20 s should `/next` never come, as when the test
+            // fails otherwise. Its pending timer goes with its connection, so that none outlives the test.
+            const givesUpAt = Date.now() + 20_000 * timeScale
+            let pending: ReturnType<typeof setTimeout> | undefined
+            const answer = (): void => {
+              pending = nextAsked || Date.now() >= givesUpAt
+                ? setTimeout(() => send(200, page("<p>After</p>")), 1_500 * timeScale)
+                : setTimeout(answer, 50)
+            }
+            response.on("close", () => clearTimeout(pending))
+            return answer()
+          }
+          return send(404, "")
+        })
+        const origin = `http://127.0.0.1:${yield* listen(server, new Set())}`
+        const fetcher = yield* Fetcher.Fetcher
+        const scope = yield* Effect.scope
+        const timeoutMs = 30_000 * timeScale
+        const fetchOf = (path: string) =>
+          Effect.flatMap(request({ url: `${origin}${path}`, mode: "http", timeoutMs }), (asked) => fetcher.fetch(asked))
+        let after: Fiber.Fiber<unknown, unknown> | undefined
+        const fetched = yield* fetcher.fetch(yield* request({ url: `${origin}/start`, mode: "headless", timeoutMs }), {
+          judgeRedirect: (url) =>
+            Effect.gen(function*() {
+              // A request of the Site asked while the redirect is judged.
+              after = yield* Effect.forkIn(fetchOf("/after"), scope)
+              // The page goes on to `/next` meanwhile, which replaces the redirect's navigation.
+              yield* Effect.orDie(eventually(() => nextAsked, Duration.seconds(20 * timeScale)))
+              return yield* new OutOfRules({ target: url })
+            })
+        })
+        assert.strictEqual(fetched.data.url, `${origin}/next`)
+        assert.isDefined(after)
+        if (after !== undefined) yield* Fiber.join(after)
+        // `/after` waited for the page's end, which kept the Site's one place while its redirect was judged.
+        assert.strictEqual(most, 1)
+      }))
+  })
+
+  layer(
+    fetcherLayer((origin) => Effect.succeed(`${origin}/trace`), {
+      siteLimits: { ...unlimited, backoffMs: 60_000, maxBackoffMs: 60_000 }
+    }),
+    { excludeTestServices: true }
+  )("and Sites that one error holds for a minute", (it) => {
+    it.effect("takes a redirect it refuses as its Site's answer, not as no answer, which would hold the Site", () =>
+      Effect.gen(function*() {
+        const { origin } = yield* makeTextSite({
+          "/away": { status: 302, body: "", headers: { location: "/out" } },
+          "/stay": html(200, page("<p>Stayed</p>"))
+        })
+        const fetcher = yield* Fetcher.Fetcher
+        // In a browser Mode, the browser may end the navigation for the failed redirect before the page's
+        // reader stops on it: a few rounds, so that either order is met.
+        for (const mode of ["http", "headless", "headless", "headless", "headless"] as const) {
+          const error = yield* Effect.flip(fetcher.fetch(yield* request({ url: `${origin}/away`, mode }), {
+            judgeRedirect: (target) => Effect.fail(new OutOfRules({ target }))
+          }))
+          assert.strictEqual(error._tag, "OutOfRules", mode)
+          // A hold would keep this page past its time.
+          const fetched = yield* fetcher.fetch(yield* request({ url: `${origin}/stay`, mode, timeoutMs: 10_000 }))
+          assert.strictEqual(fetched.meta.status, 200, mode)
+        }
+      }))
+
+    // Last in this Engine, whose Site it leaves held.
+    it.effect("counts a network failure in headless Mode after a redirect its judge let through as no answer, as without a judge", () =>
+      Effect.gen(function*() {
+        const closed = yield* closedPort
+        const { origin } = yield* makeTextSite({
+          "/to-closed": { status: 302, body: "", headers: { location: `http://127.0.0.1:${closed}/gone` } },
+          "/stay": html(200, page("<p>Stayed</p>"))
+        })
+        const fetcher = yield* Fetcher.Fetcher
+        yield* Effect.flip(fetcher.fetch(
+          yield* request({ url: `${origin}/to-closed`, mode: "headless", retryRules: { maxAttempts: 1 } }),
+          { judgeRedirect: () => Effect.void }
+        ))
+        // The failure holds the Site for a minute: a page of it now has no turn in its time.
+        const held = yield* Effect.flip(
+          fetcher.fetch(yield* request({ url: `${origin}/stay`, mode: "headless", timeoutMs: 5_000 }))
+        )
+        assert.strictEqual(held._tag, "Timeout")
+      }))
+  })
+
+  layer(NodeServices.layer, { excludeTestServices: true })("and a browser slow to answer a failing", (it) => {
+    it.effect(
+      "ends with the judge's refusal of a redirect whose failing the browser has not answered when the time runs out",
+      () =>
+        Effect.gen(function*() {
+          const { origin } = yield* site
+          const pages = yield* makeTextSite({
+            // Goes to a redirect once loaded, whose judging the attempt waits on past the page's time for loading.
+            "/goes-away": html(
+              200,
+              page("<p>Going away</p><script>addEventListener('load', () => location.assign('/away'))</script>")
+            ),
+            "/away": { status: 302, body: "", headers: { location: "/out" } },
+            "/out": html(200, page("<p>Out</p>"))
+          })
+          const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+          const marker = `${directory}/marker`
+          const timeoutMs = 16_000 * timeScale
+          // The failing of the refused redirect, and every command after it, are passed to the browser only once the
+          // Fetch's time has run out, so that none is answered by then.
+          const wrapper = yield* browserReadingThrough(directory, [
+            "my $held = 0;",
+            "while (my $message = <STDIN>) {",
+            String.raw`  if (!$held && $message =~ /"method":"Fetch\.failRequest"/) {`,
+            "    $held = 1;",
+            "    mark(\"$ARGV[0].failing\");",
+            `    sleep ${14 * timeScale};`,
+            "  }",
+            "  print $message;",
+            "}"
+          ], marker)
+          const fetcher = Context.get(
+            yield* Layer.build(engineLayer({ browser: wrapper, echoEndpoint: `${origin}/trace` })),
+            Fetcher.Fetcher
+          )
+          const startedAt = yield* Clock.currentTimeMillis
+          const error = yield* Effect.flip(fetcher.fetch(
+            yield* request({
+              url: `${pages.origin}/goes-away`,
+              mode: "headless",
+              timeoutMs,
+              // Its time kept for drawing ends the page's time for loading 6.4 s after the Fetch's start.
+              screenshot: { area: "page" },
+              retryRules: { maxAttempts: 1 }
+            }),
+            {
+              // Refused once the page's time for loading has ended, which reads a refusal still being failed as
+              // stopped, so that the refusal is still being failed when the Fetch's own time runs out.
+              judgeRedirect: (url) =>
+                Effect.gen(function*() {
+                  const loadingEnded = startedAt + 8_000 * timeScale
+                  yield* Effect.sleep(Duration.millis(Math.max(0, loadingEnded - (yield* Clock.currentTimeMillis))))
+                  return yield* new OutOfRules({ target: url })
+                })
+            }
+          ))
+          assert.deepInclude(error, { _tag: "OutOfRules", target: `${pages.origin}/out` })
+          assert.isTrue(existsSync(`${marker}.failing`))
+          assert.isEmpty(pages.received.filter(({ line }) => line.startsWith("GET /out ")))
+        }),
+      { timeout: 120_000 }
+    )
+  })
 
   layer(NodeServices.layer, { excludeTestServices: true })("and a page longer than one result holds", (it) => {
     it.effect("fails it in auto on a Site that starts in http, with no other attempt, and caches nothing of it", () =>

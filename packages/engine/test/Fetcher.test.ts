@@ -67,6 +67,8 @@ import {
   heldOrLost,
   heldOrNoTurn,
   InvalidMaxBodyBytes,
+  judgingInTurn,
+  judgingTime,
   keptForAnswerMs,
   lateRecordingMs,
   madeBy,
@@ -81,6 +83,7 @@ import {
   pdfRefused,
   type Recordings,
   recordWithin,
+  type Refused,
   refusedPageOf,
   rendererCrashed,
   retryVerdictOf,
@@ -90,7 +93,8 @@ import {
   unreadRefusal,
   verdictOf,
   withinScreenshotsLength,
-  withinTimeLimit
+  withinTimeLimit,
+  withRedirectJudge
 } from "../src/Fetcher.ts"
 import * as Guard from "../src/Guard.ts"
 import * as Monotonic from "../src/Monotonic.ts"
@@ -503,6 +507,303 @@ describe("recordWithin", () => {
       yield* TestClock.adjust(Storage.longestLockRetrySleep)
       assert.deepStrictEqual((yield* playbooks.show(site)).modes, {})
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+})
+
+class OutOfRules extends Schema.TaggedError<OutOfRules>()("OutOfRules", { target: Schema.String }) {}
+
+// A Fetch that asks `mayFollow` of each target in turn, and ends refused at the first it refuses.
+const fetchThrough =
+  (targets: ReadonlyArray<string>) => (mayFollow: ((redirect: Page.Redirect) => Effect.Effect<boolean>) | undefined) =>
+    Effect.gen(function*() {
+      for (const [index, target] of targets.entries()) {
+        const redirect = redirectTo(target, `R${index}`)
+        if (mayFollow !== undefined && !(yield* mayFollow(redirect))) {
+          return yield* new Page.RedirectRefused({ url: redirect.url, target, requestId: redirect.requestId })
+        }
+      }
+      return "fetched"
+    })
+
+/** A redirect of `https://a.test/` to `target`, paused by `requestId`. */
+const redirectTo = (target: string, requestId: string): Page.Redirect => ({
+  url: "https://a.test/",
+  status: 302,
+  headers: [{ name: "location", value: target }],
+  target,
+  requestId,
+  loaderId: undefined
+})
+
+const redirecting = Site.make("a.test")
+
+// Far past any test's end, for requests that may wait as long as they need.
+const noDeadline = Monotonic.at(Number.MAX_SAFE_INTEGER)
+
+/** Limits whose first error holds a Site 100 ms, doubled for each error in a row after it. */
+const backingOff = Politeness.make({ maxInFlight: 1, intervalMs: 0, backoffMs: 100, maxBackoffMs: 60_000 })
+
+/** How many pages of `a.test` are in flight, from their start to their end, and the most at once. */
+interface InFlight {
+  now: number
+  most: number
+}
+
+/**
+ * A page of `a.test` in its turn of `politeness`, as an attempt runs it:
+ * its `redirects`, each asked of `judge` through `judgingInTurn` when one is
+ * given, as the browser pauses them; then, unless one was refused, loading
+ * for `loadMs`, and the Site's last answer, if any, told as `watchInTurn`
+ * tells it. A page `replaced` goes on past a refused redirect, as when a
+ * newer navigation had replaced it. Counted in `inFlight`, if given, from
+ * its start to its end. What it ended with, when it started and ended, and
+ * what `politeness` holds `a.test` for then, in milliseconds, if anything.
+ */
+const pageInTurn = (
+  politeness: Politeness.Politeness["Service"],
+  page: {
+    readonly redirects: number
+    readonly answer?: Politeness.Answer
+    readonly loadMs?: number
+    readonly judge?: ((redirect: Page.Redirect) => Effect.Effect<boolean>) | undefined
+    readonly replaced?: boolean
+    readonly inFlight?: InFlight
+  }
+) =>
+  Effect.scoped(Effect.gen(function*() {
+    const turn = yield* politeness.turn(redirecting, noDeadline)
+    yield* turn.start
+    const startedAt = yield* Clock.currentTimeMillis
+    const { inFlight } = page
+    if (inFlight !== undefined) {
+      inFlight.now++
+      inFlight.most = Math.max(inFlight.most, inFlight.now)
+      yield* Effect.addFinalizer(() => Effect.sync(() => void inFlight.now--))
+    }
+    const { mayFollow } = judgingInTurn(page.judge, judgingTime(), () => {})
+    let ended: "refused" | "answered" = "answered"
+    for (let index = 0; index < page.redirects; index++) {
+      if (mayFollow !== undefined && !(yield* mayFollow(redirectTo(`https://a.test/${index + 1}`, `R${index}`)))) {
+        if (page.replaced === true) continue
+        ended = "refused"
+        break
+      }
+    }
+    if (ended === "answered") {
+      if (page.loadMs !== undefined) yield* Effect.sleep(Duration.millis(page.loadMs))
+      if (page.answer !== undefined) yield* turn.answered(page.answer)
+    }
+    const now = yield* Monotonic.now
+    const until = (yield* politeness.holds(Number.MAX_SAFE_INTEGER)).get(redirecting)
+    return {
+      ended,
+      startedAt,
+      endedAt: yield* Clock.currentTimeMillis,
+      heldMs: until === undefined ? undefined : until - now
+    }
+  }))
+
+/**
+ * A read of `a.test`'s robots.txt, as `Fetcher.fetchFile` takes its turn, beside the Site's places in flight: in
+ * flight for a second, then answered `answer`.
+ */
+const robotsTxtRead = (politeness: Politeness.Politeness["Service"], answer: Politeness.Answer) =>
+  Effect.scoped(Effect.gen(function*() {
+    const turn = yield* politeness.turn(redirecting, noDeadline, "Beside")
+    yield* turn.start
+    yield* Effect.sleep("1 second")
+    yield* turn.answered(answer)
+  })).pipe(Effect.orDie)
+
+const unavailable: Politeness.Answer = { _tag: "Responded", status: 503, retryAfter: undefined }
+
+const ok: Politeness.Answer = { _tag: "Responded", status: 200, retryAfter: undefined }
+
+const letThrough = () => Effect.succeed(true)
+
+/**
+ * What `backingOff` holds of `a.test` after each of a few pages with redirects, judged by `judge` when it is
+ * given, and when a request asked while each loads starts, from the page's start.
+ */
+const limitsAfterPages = (judge: ((redirect: Page.Redirect) => Effect.Effect<boolean>) | undefined) =>
+  Effect.gen(function*() {
+    const politeness = yield* backingOff
+    const pages: ReadonlyArray<{ readonly redirects: number; readonly answer: Politeness.Answer }> = [
+      { redirects: 1, answer: unavailable },
+      { redirects: 2, answer: unavailable },
+      { redirects: 1, answer: { _tag: "NoResponse" } },
+      { redirects: 3, answer: ok },
+      { redirects: 1, answer: unavailable }
+    ]
+    const fiber = yield* Effect.forkChild(Effect.forEach(pages, (page) =>
+      Effect.gen(function*() {
+        const startedAt = yield* Clock.currentTimeMillis
+        // Asked once the page's redirects are behind it, while it loads for a second.
+        const asked = yield* Effect.forkChild(
+          Effect.andThen(Effect.sleep("500 millis"), pageInTurn(politeness, { redirects: 0 })).pipe(
+            Effect.andThen(Clock.currentTimeMillis)
+          )
+        )
+        const { heldMs } = yield* pageInTurn(politeness, { ...page, loadMs: 1_000, judge })
+        return { heldMs, askedStartedAfter: (yield* Fiber.join(asked)) - startedAt }
+      })))
+    yield* TestClock.adjust("1 minute")
+    return yield* Fiber.join(fiber)
+  })
+
+describe("judgingInTurn", () => {
+  it.effect("tells the Site's limits nothing of a redirect a judge let through, which leaves its errors in a row counting", () =>
+    Effect.gen(function*() {
+      const politeness = yield* backingOff
+      const fiber = yield* Effect.forkChild(Effect.forEach([1, 2], () =>
+        Effect.map(
+          pageInTurn(politeness, { redirects: 1, answer: unavailable, judge: letThrough }),
+          ({ heldMs }) => heldMs
+        )))
+      yield* TestClock.adjust("1 minute")
+      // The second 503 is the second error in a row, as without a judge.
+      assert.deepStrictEqual(yield* Fiber.join(fiber), [100, 200])
+    }))
+
+  it.effect("counts a 503 that the Site's robots.txt gives while a redirect is judged among the errors in a row", () =>
+    Effect.gen(function*() {
+      const politeness = yield* backingOff
+      // The page's redirect is judged by the Site's robots.txt, answered 503, and refused.
+      const judged = yield* Effect.forkChild(pageInTurn(politeness, {
+        redirects: 1,
+        judge: () => Effect.as(robotsTxtRead(politeness, unavailable), false)
+      }))
+      yield* TestClock.adjust("1 second")
+      assert.strictEqual((yield* Fiber.join(judged)).ended, "refused")
+      const after = yield* Effect.forkChild(pageInTurn(politeness, { redirects: 0, answer: unavailable }))
+      yield* TestClock.adjust("1 minute")
+      // The second error in a row: the refused redirect, told after the first, did not end the row.
+      assert.strictEqual((yield* Fiber.join(after)).heldMs, 200)
+    }))
+
+  it.effect("keeps a page's one place while reads of its Site's robots.txt judge two redirects, the first refused", () =>
+    Effect.gen(function*() {
+      const politeness = yield* backingOff
+      const inFlight: InFlight = { now: 0, most: 0 }
+      // Each redirect judged by a read of the Site's robots.txt, which takes a second: the first refused, though a
+      // newer navigation replaced it, so that the page goes on to its second.
+      let judged = 0
+      const judge = () => Effect.as(robotsTxtRead(politeness, ok), judged++ > 0)
+      const page = yield* Effect.forkChild(
+        pageInTurn(politeness, { redirects: 2, replaced: true, loadMs: 1_000, judge, inFlight })
+      )
+      // Asked while the page's first redirect is judged.
+      const asked = yield* Effect.forkChild(
+        Effect.andThen(Effect.sleep("500 millis"), pageInTurn(politeness, { redirects: 0, loadMs: 1_000, inFlight }))
+      )
+      yield* TestClock.adjust("1 minute")
+      // The page ended, after its two judgings and its load; the other started at its end; never two in flight.
+      const ended = page.pollUnsafe()
+      assert.isTrue(ended !== undefined && Exit.isSuccess(ended))
+      const { endedAt } = yield* Fiber.join(page)
+      const { startedAt } = yield* Fiber.join(asked)
+      assert.deepStrictEqual([judged, endedAt, startedAt, inFlight.most], [2, 3_000, 3_000, 1])
+    }))
+
+  it.effect("leaves the Site's limits, with a judge that lets every redirect through, as they are without one", () =>
+    Effect.gen(function*() {
+      const unjudged = yield* limitsAfterPages(undefined)
+      assert.deepStrictEqual(yield* limitsAfterPages(letThrough), unjudged)
+      // The errors in a row, ended by the 200 alone; and the page's place kept while it loads.
+      assert.deepStrictEqual(unjudged.map(({ heldMs }) => heldMs), [100, 200, 400, undefined, 100])
+      assert.isTrue(unjudged.every(({ askedStartedAfter }) => askedStartedAfter >= 1_000))
+    }))
+
+  it.effect("times each judging, a judging under way counted to the moment asked", () =>
+    Effect.gen(function*() {
+      const time = judgingTime()
+      const during = yield* Effect.forkChild(time.timed(Effect.sleep("3 seconds")))
+      yield* TestClock.adjust("1 second")
+      const midway = time.spentBy(yield* Monotonic.now)
+      yield* TestClock.adjust("2 seconds")
+      yield* Fiber.join(during)
+      yield* TestClock.adjust("5 seconds")
+      assert.deepStrictEqual([midway, time.spentBy(yield* Monotonic.now)], [1_000, 3_000])
+    }))
+})
+
+describe("withRedirectJudge", () => {
+  it.effect("asks the judge of each http or https target, and ends the Fetch with its first refusal", () =>
+    Effect.gen(function*() {
+      const judged: Array<string> = []
+      const judge = (target: HttpUrl) =>
+        Effect.suspend(() => {
+          judged.push(target)
+          return target.includes("/out") ? Effect.fail(new OutOfRules({ target })) : Effect.void
+        })
+      const error = yield* Effect.flip(
+        withRedirectJudge(judge, fetchThrough(["https://a.test/in", "http://a.test/out-1", "https://a.test/out-2"]))
+      )
+      assert.deepInclude(error, { _tag: "OutOfRules", target: "http://a.test/out-1" })
+      assert.deepStrictEqual(judged, ["https://a.test/in", "http://a.test/out-1"])
+      assert.strictEqual(yield* withRedirectJudge(judge, fetchThrough(["https://a.test/in"])), "fetched")
+    }))
+
+  it.effect("does not follow a target that is no http or https URL, nor ask the judge of it", () =>
+    Effect.gen(function*() {
+      const targets = [
+        "mailto:rivers@example.com",
+        "http://[broken",
+        "data:text/html,hi",
+        "ftp://a.test/",
+        "https://reader:secret@a.test/",
+        "http://reader@a.test/"
+      ]
+      const judged: Array<string> = []
+      const follows = yield* withRedirectJudge(
+        (url: HttpUrl) => Effect.sync(() => void judged.push(url)),
+        (mayFollow) =>
+          mayFollow === undefined
+            ? Effect.succeed([])
+            : Effect.forEach(targets, (target, index) => mayFollow(redirectTo(target, `R${index}`)))
+      )
+      assert.deepStrictEqual([follows, judged], [targets.map(() => false), []])
+    }))
+
+  it.effect("ends with the refusal of the redirect that stopped the Fetch, not one refused before it", () =>
+    Effect.gen(function*() {
+      // The first refused redirect is given up by the browser, as when a newer navigation replaced it: only the
+      // second stops the Fetch.
+      const error = yield* Effect.flip(withRedirectJudge(
+        (target: HttpUrl) => Effect.fail(new OutOfRules({ target })),
+        (mayFollow) =>
+          Effect.gen(function*() {
+            if (mayFollow === undefined) return "fetched"
+            yield* mayFollow(redirectTo("https://b.test/first", "R1"))
+            yield* mayFollow(redirectTo("https://b.test/second", "R2"))
+            return yield* new Page.RedirectRefused({
+              url: "https://a.test/",
+              target: "https://b.test/second",
+              requestId: "R2"
+            })
+          })
+      ))
+      assert.deepInclude(error, { _tag: "OutOfRules", target: "https://b.test/second" })
+    }))
+
+  it.effect("fails with Internal for a refusal no judge made", () =>
+    Effect.gen(function*() {
+      const refused = new Page.RedirectRefused({
+        url: "https://a.test/",
+        target: "https://a.test/next",
+        requestId: "R1"
+      })
+      const error = yield* Effect.flip(
+        withRedirectJudge<never, never, never, never>(undefined, () => Effect.fail(refused))
+      )
+      assert.strictEqual(error._tag, "Internal")
+    }))
+
+  it.effect("follows every redirect with no judge, and passes the Fetch's own errors on", () =>
+    Effect.gen(function*() {
+      assert.strictEqual(yield* withRedirectJudge(undefined, fetchThrough(["mailto:rivers@example.com"])), "fetched")
+      const timeout = new Timeout({ message: "slow", timeoutMs: 1 })
+      assert.strictEqual(yield* Effect.flip(withRedirectJudge(undefined, () => Effect.fail(timeout))), timeout)
+    }))
 })
 
 describe("failedOnItsExit", () => {
@@ -2003,7 +2304,7 @@ const endOf = (ms: number, ...settled: ReadonlyArray<Blocked | undefined>) =>
  * What a load that never ends, settling on `settled` first if given, fails
  * with within one second, an attempt having been stopped on `refusedWith`.
  */
-const endedWith = (refusedWith: Page.BodyTooLarge | undefined, settled?: Blocked) =>
+const endedWith = (refusedWith: Refused | undefined, settled?: Blocked) =>
   Effect.gen(function*() {
     // The clock moves once the load has started, which it does a turn after the call.
     const started = yield* Deferred.make<void>()
@@ -2116,6 +2417,42 @@ describe("withinTimeLimit", () => {
       // A body past the bound ends the request, a block met before it too.
       assert.deepStrictEqual(yield* endedWith(tooLarge, refused), refusedBody)
       assert.deepStrictEqual(yield* endedWith(undefined, refused), refused)
+    }))
+
+  it.effect("fails with the redirect a judge refused, which an attempt was stopped on, when the time runs out, settled or not", () =>
+    Effect.gen(function*() {
+      const refusedRedirect = new Page.RedirectRefused({
+        url: "https://a.test/away",
+        target: "https://b.test/out",
+        requestId: "R1"
+      })
+      assert.strictEqual(yield* endedWith(refusedRedirect), refusedRedirect)
+      assert.strictEqual(yield* endedWith(refusedRedirect, refused), refusedRedirect)
+    }))
+
+  it.effect("fails with a refusal an attempt was still being stopped on when the time runs out, settled on a block or not", () =>
+    Effect.gen(function*() {
+      const refusedRedirect = new Page.RedirectRefused({
+        url: "https://a.test/away",
+        target: "https://b.test/out",
+        requestId: "R1"
+      })
+      for (const settled of [undefined, refused]) {
+        const started = yield* Deferred.make<void>()
+        const fiber = yield* withinTimeLimit(
+          1_000,
+          yield* Effect.scope,
+          (settle, _limit, _refuseAtLimit, _refuse, stoppingAtLimit) =>
+            settle(settled).pipe(
+              Effect.andThen(stoppingAtLimit(() => refusedRedirect)),
+              Effect.andThen(Deferred.succeed(started, undefined)),
+              Effect.andThen(Effect.never)
+            )
+        ).pipe(Effect.flip, Effect.forkChild)
+        yield* Deferred.await(started)
+        yield* TestClock.adjust(2_000)
+        assert.strictEqual(yield* Fiber.join(fiber), refusedRedirect, settled?._tag ?? "unsettled")
+      }
     }))
 
   it.effect("fails with the size refusal an attempt was stopped on, though it settled on a block before", () =>

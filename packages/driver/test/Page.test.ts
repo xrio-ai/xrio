@@ -2315,6 +2315,25 @@ const pausedDocument = (browser: FakeBrowser, requestId: string, networkId: stri
     networkId
   }, "S1")
 
+/** The browser pausing a redirect, `status`, of the frame `frameId`'s document at `url`, to `location`. */
+const pausedRedirect = (
+  browser: FakeBrowser,
+  requestId: string,
+  url: string,
+  location: string,
+  options: { readonly frameId?: string; readonly status?: number; readonly redirectedRequestId?: string } = {}
+) =>
+  browser.emit("Fetch.requestPaused", {
+    requestId,
+    request: { url, method: "GET", headers: {} },
+    frameId: options.frameId ?? "F1",
+    resourceType: "Document",
+    responseStatusCode: options.status ?? 302,
+    responseHeaders: [{ name: "location", value: location }],
+    networkId: "L1",
+    ...(options.redirectedRequestId === undefined ? {} : { redirectedRequestId: options.redirectedRequestId })
+  }, "S1")
+
 /** The browser committing the document `loaderId` in the frame `frameId`, the main frame unless `parentId` is given. */
 const commits = (browser: FakeBrowser, loaderId: string, frameId = "F1", parentId?: string) =>
   browser.emit("Page.frameNavigated", {
@@ -2825,6 +2844,100 @@ describe("Page.navigateHeld, reading its body", () => {
       yield* browser.reply({ id: fail.id, result: {}, sessionId: "S1" })
       assert.strictEqual((yield* Effect.flip(Fiber.join(holding)))._tag, "BodyTooLarge")
     }).pipe(Effect.scoped))
+
+  it.effect("asks mayFollow of each redirect, and fails one it refuses before following it, though the navigation ends first", () =>
+    Effect.gen(function*() {
+      const browser = yield* makeFakeBrowser(answers({ unanswered: ["Page.navigate", "Fetch.failRequest"] }))
+      const connection = yield* Connection.make(browser.transport)
+      const page = yield* Page.open(yield* BrowserContext.make(connection))
+      const asked: Array<string> = []
+      const holding = yield* Effect.forkChild(
+        Page.navigateHeld(page, "https://a.test/", {
+          maxWait: "30 seconds",
+          maxBodyBytes: Page.BodyBytes.make(1024),
+          mayFollow: ({ status, target, url }) =>
+            Effect.sync(() => {
+              asked.push(`${status} ${url} ${target}`)
+              return !target.startsWith("https://b.test/")
+            })
+        })
+      )
+      const navigate = yield* browser.waitFor("Page.navigate")
+      yield* pausedRedirect(browser, "R1", "https://a.test/", "/next?step=2")
+      const goOn = yield* browser.waitFor("Fetch.continueRequest")
+      yield* pausedRedirect(browser, "R2", "https://a.test/next?step=2", "https://b.test/out", {
+        status: 301,
+        redirectedRequestId: "R1"
+      })
+      const fail = yield* browser.waitFor("Fetch.failRequest")
+      // The navigation the failure ends, answered before the failure is.
+      yield* browser.reply({
+        id: navigate.id,
+        result: { frameId: "F1", loaderId: "L1", errorText: "net::ERR_ABORTED" },
+        sessionId: "S1"
+      })
+      yield* browser.reply({ id: fail.id, result: {}, sessionId: "S1" })
+      const error = yield* Effect.flip(Fiber.join(holding))
+      assert.deepStrictEqual([goOn.params, fail.params, asked], [
+        { requestId: "R1" },
+        { requestId: "R2", errorReason: "Aborted" },
+        ["302 https://a.test/ https://a.test/next?step=2", "301 https://a.test/next?step=2 https://b.test/out"]
+      ])
+      assert.deepInclude(error, {
+        _tag: "RedirectRefused",
+        url: "https://a.test/next?step=2",
+        target: "https://b.test/out"
+      })
+    }).pipe(Effect.scoped))
+
+  it.effect("holds a redirect past maxRedirects without asking mayFollow of it", () =>
+    Effect.gen(function*() {
+      const browser = yield* makeFakeBrowser(answers({ unanswered: ["Page.navigate"] }))
+      const connection = yield* Connection.make(browser.transport)
+      const page = yield* Page.open(yield* BrowserContext.make(connection))
+      const asked: Array<string> = []
+      const holding = yield* Effect.forkChild(
+        Page.navigateHeld(page, "https://a.test/", {
+          maxWait: "30 seconds",
+          maxBodyBytes: Page.BodyBytes.make(1024),
+          maxRedirects: 1,
+          mayFollow: ({ target }) => Effect.sync(() => asked.push(target) > 0)
+        })
+      )
+      yield* browser.waitFor("Page.navigate")
+      yield* pausedRedirect(browser, "R1", "https://a.test/", "/next")
+      yield* browser.waitFor("Fetch.continueRequest")
+      yield* pausedRedirect(browser, "R2", "https://a.test/next", "/last", { redirectedRequestId: "R1" })
+      yield* browser.waitFor("Fetch.failRequest")
+      // The navigation the failed request ends is never answered here: the hold waits a command's time for it.
+      yield* TestClock.adjust("30 seconds")
+      const held = yield* Fiber.join(holding)
+      assert.deepStrictEqual([Option.getOrUndefined(held)?.url, Option.getOrUndefined(held)?.status, asked], [
+        "https://a.test/next",
+        302,
+        ["https://a.test/next"]
+      ])
+    }).pipe(Effect.scoped))
+})
+
+describe("Page.redirectTarget", () => {
+  it("resolves the first Location that is not empty against the response's URL, or gives the header as sent", () => {
+    const cases: ReadonlyArray<readonly [ReadonlyArray<string>, string]> = [
+      [["/next?step=2"], "https://a.test/next?step=2"],
+      [["other"], "https://a.test/dir/other"],
+      [["//b.test/x"], "https://b.test/x"],
+      [["", "HTTPS://B.TEST:443/./y"], "https://b.test/y"],
+      [["mailto:rivers@example.com"], "mailto:rivers@example.com"],
+      [["http://[broken"], "http://[broken"]
+    ]
+    for (const [locations, target] of cases) {
+      const headers = [
+        { name: "content-type", value: "text/html" },
+        ...locations.map((value) => ({ name: "Location", value }))
+      ]
+      assert.strictEqual(Page.redirectTarget("https://a.test/dir/page", headers), target, locations.join(" "))
+    }
+  })
 })
 
 describe("Page.readDocumentBodies", () => {
@@ -3373,6 +3486,38 @@ describe("Page.readDocumentBodies", () => {
       yield* Effect.yieldNow
       assert.isTrue(Option.isSome(bodies.tooLarge()))
       assert.isTrue(Option.isNone(bodies.stopped()))
+    }).pipe(Effect.scoped))
+
+  it.effect("asks mayFollow of the page's own redirects alone, and stops on one it refuses, failed before it is followed", () =>
+    Effect.gen(function*() {
+      const browser = yield* makeFakeBrowser(answers({ navigate: { frameId: "F1", loaderId: "L1" } }))
+      const connection = yield* Connection.make(browser.transport)
+      const page = yield* Page.open(yield* BrowserContext.make(connection))
+      const asked: Array<string> = []
+      const bodies = yield* Page.readDocumentBodies(page, {
+        decide: () => "unread",
+        maxBodyBytes: Page.BodyBytes.make(1024),
+        mayFollow: ({ target }) =>
+          Effect.sync(() => {
+            asked.push(target)
+            return !target.startsWith("https://b.test/")
+          })
+      })
+      yield* pausedRedirect(browser, "R1", "https://a.test/", "/next")
+      const goOn = yield* browser.waitFor("Fetch.continueRequest")
+      // A frame's redirect goes on unasked, as a frame's document is not the page's.
+      yield* pausedRedirect(browser, "R2", "https://a.test/frame", "https://b.test/frame", { frameId: "F2" })
+      const frameGoesOn = yield* browser.waitFor("Fetch.continueRequest")
+      yield* pausedRedirect(browser, "R3", "https://a.test/next", "https://b.test/out", { redirectedRequestId: "R1" })
+      const fail = yield* browser.waitFor("Fetch.failRequest")
+      const stopped = yield* bodies.whenStopped
+      assert.deepStrictEqual([goOn.params, frameGoesOn.params, fail.params, asked], [
+        { requestId: "R1" },
+        { requestId: "R2" },
+        { requestId: "R3", errorReason: "Aborted" },
+        ["https://a.test/next", "https://b.test/out"]
+      ])
+      assert.deepInclude(stopped, { _tag: "RedirectRefused", url: "https://a.test/next", target: "https://b.test/out" })
     }).pipe(Effect.scoped))
 })
 

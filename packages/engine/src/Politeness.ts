@@ -17,7 +17,14 @@ const defaultMaxBackoffMs = Effect.succeed(60_000)
  * Mode, is a new request.
  */
 export const SiteLimits = Schema.Struct({
-  /** How many of a Site's requests may be in flight at once: 2 by default. */
+  /**
+   * How many of a Site's requests may be in flight at once: 2 by default. A
+   * read of a file to judge a URL, as an origin's robots.txt, takes no place
+   * among them (`Place`), though it waits for the interval and the Site's
+   * holds as any request does: while one is in flight, the Site can have one
+   * request more in flight than this, for each such read. A discovery reads
+   * each origin's robots.txt once while it keeps what it read.
+   */
   maxInFlight: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)).pipe(Schema.withDecodingDefault(defaultMaxInFlight)),
   /**
    * The least time between the starts of two of a Site's requests: 1,000 ms
@@ -79,7 +86,8 @@ export type Answer =
 
 /**
  * One request's turn among its Site's requests: a place in flight, held
- * until the scope it was taken in closes, and then the request's start.
+ * until the scope it was taken in closes, unless the turn is beside the
+ * places (`Place`), and then the request's start.
  */
 export interface Turn {
   /**
@@ -117,6 +125,18 @@ export interface Turn {
 }
 
 /**
+ * Whether a request's turn takes one of its Site's places in flight
+ * (`Politeness.turn`): `"InFlight"`, as a page's does, or `"Beside"`, for a
+ * file read to judge a URL, as an origin's robots.txt (`Fetcher.fetchFile`).
+ * Such a read keeps to the interval and the Site's holds, and its answer
+ * counts as any request's, but it takes no place: the judge of a page's
+ * redirect runs while the page holds its place, and so must never wait for
+ * one of its Site's places, which with `maxInFlight` 1 would be the page's
+ * own (`SiteLimits.maxInFlight`).
+ */
+export type Place = "InFlight" | "Beside"
+
+/**
  * Tells `turn` of one response's answer once, from whichever of the readers
  * of that response reads it first, as when its headers and its body are
  * read apart: the others are told nothing. The claim and the telling are
@@ -136,8 +156,9 @@ export const answeredOnce = (turn: Pick<Turn, "answered">): (answer: Answer) => 
 
 /**
  * The politeness limits: each Site's requests, across all Sessions, start
- * one at a time, `intervalMs` apart, at most `maxInFlight` at once, and wait
- * while the Site's errors or its `Retry-After` hold it. Requests take their
+ * one at a time, `intervalMs` apart, at most `maxInFlight` at once beside the
+ * reads that take no place (`Place`), and wait while the Site's errors or its
+ * `Retry-After` hold it. Requests take their
  * places in flight in the order they ask, and each starts as soon as the
  * interval and the Site's holds allow. The interval and the holds are counted
  * on the monotonic clock, so that a step of the wall clock, as from a time
@@ -153,9 +174,14 @@ export class Politeness extends Context.Service<Politeness, {
    * milliseconds on the monotonic clock (`Monotonic`), after which the turn's
    * `start` waits for the request's start. Fails at once when the Site is held
    * until `deadline` or later, and as the Site's hold when no place came in
-   * time and a hold that came meanwhile lasts that long.
+   * time and a hold that came meanwhile lasts that long. A turn `"Beside"`
+   * the places (`Place`) takes none, and so waits for none.
    */
-  readonly turn: (site: Site, deadline: Monotonic.Moment) => Effect.Effect<Turn, NoTurnInTime, Scope.Scope>
+  readonly turn: (
+    site: Site,
+    deadline: Monotonic.Moment,
+    place?: Place
+  ) => Effect.Effect<Turn, NoTurnInTime, Scope.Scope>
   /**
    * Fails as `turn` would at once, so that a request that can have no turn
    * need not prepare one: as the Site's hold when an active hold lasts until
@@ -461,15 +487,13 @@ export const make = Effect.fn("Politeness.make")(function*(settings: SiteLimitsS
     return holding
   })
 
-  const turn = Effect.fn("Politeness.turn")(function*(site: Site, deadline: Monotonic.Moment) {
+  // A place in flight, in the order asked for, kept until the scope closes.
+  const takePlace = Effect.fn("Politeness.takePlace")(function*(
+    site: Site,
+    state: SiteState,
+    deadline: Monotonic.Moment
+  ) {
     const scope = yield* Scope.Scope
-    const state = yield* Effect.acquireRelease(
-      Effect.flatMap(Monotonic.now, (now) => Effect.sync(() => enter(site, now))),
-      (entered) => Effect.sync(() => leave(entered))
-    )
-    yield* checkHold(site, deadline)
-
-    // A place in flight, in the order asked for, kept until the scope closes.
     const waitMs = deadline - (yield* Monotonic.now)
     // A place that came at the deadline, after a hold that came meanwhile,
     // fails the turn as at its start, with the hold or for no time left, and
@@ -488,34 +512,43 @@ export const make = Effect.fn("Politeness.make")(function*(settings: SiteLimitsS
         )
       )
     )
-    if (Option.isNone(placed)) {
-      // A hold that came while the request waited, and has not ended, would
-      // keep it from its start anyway, and says how long the Site stays closed.
-      // The hold and the clock read in one step, so that a hold extended
-      // meanwhile is the one reported.
-      const holding = yield* Clock.clockWith((clock) =>
-        Effect.sync(() => {
-          const read = Monotonic.bothOf(clock)
-          const until = holdPast(state.heldUntil, read.now, deadline)
-          return until === undefined ? undefined : held(site, until, read)
-        })
-      )
-      if (holding !== undefined) return yield* holding
-      return yield* new NoTurnInTime({
-        site,
-        reason: limits.maxInFlight === 1
-          ? "its request in flight did not end in time"
-          : `none of its ${limits.maxInFlight} requests in flight ended in time`
+    if (Option.isSome(placed)) return placed.value
+    // A hold that came while the request waited, and has not ended, would
+    // keep it from its start anyway, and says how long the Site stays closed.
+    // The hold and the clock read in one step, so that a hold extended
+    // meanwhile is the one reported.
+    const holding = yield* Clock.clockWith((clock) =>
+      Effect.sync(() => {
+        const read = Monotonic.bothOf(clock)
+        const until = holdPast(state.heldUntil, read.now, deadline)
+        return until === undefined ? undefined : held(site, until, read)
       })
-    }
-
-    return {
-      start: start(site, state, deadline),
-      checkHold: checkHold(site, deadline),
-      // One step, so that an interruption cannot count an error without its hold.
-      answered: (answer) => Effect.uninterruptible(answered(site, state, answer))
-    } satisfies Turn
+    )
+    return yield* holding ?? new NoTurnInTime({
+      site,
+      reason: limits.maxInFlight === 1
+        ? "its request in flight did not end in time"
+        : `none of its ${limits.maxInFlight} requests in flight ended in time`
+    })
   })
+
+  const turn = Effect.fn("Politeness.turn")(
+    function*(site: Site, deadline: Monotonic.Moment, place: Place = "InFlight") {
+      const state = yield* Effect.acquireRelease(
+        Effect.flatMap(Monotonic.now, (now) => Effect.sync(() => enter(site, now))),
+        (entered) => Effect.sync(() => leave(entered))
+      )
+      yield* checkHold(site, deadline)
+      if (place === "InFlight") yield* takePlace(site, state, deadline)
+
+      return {
+        start: start(site, state, deadline),
+        checkHold: checkHold(site, deadline),
+        // One step, so that an interruption cannot count an error without its hold.
+        answered: (answer) => Effect.uninterruptible(answered(site, state, answer))
+      } satisfies Turn
+    }
+  )
 
   return Politeness.of({ turn, checkHold, holds, limits })
 })
@@ -528,18 +561,20 @@ export const make = Effect.fn("Politeness.make")(function*(settings: SiteLimitsS
  * acquires in a scope of its own orders that release itself. A request whose
  * Site is held until `deadline` or later, or one at or past its `deadline`,
  * fails before anything is prepared, the first with the hold, so that no
- * Session is made for a request that can have no turn.
+ * Session is made for a request that can have no turn. `place` says whether
+ * the turn takes a place in flight, as `Politeness.turn`'s does.
  */
 export const turnAfter = Effect.fn("Politeness.turnAfter")(function*<A, E, R>(
   politeness: Politeness["Service"],
   site: Site,
   deadline: Monotonic.Moment,
-  prepare: Effect.Effect<A, E, R>
+  prepare: Effect.Effect<A, E, R>,
+  place: Place = "InFlight"
 ) {
-  const place = yield* Scope.fork(yield* Scope.Scope)
+  const turnScope = yield* Scope.fork(yield* Scope.Scope)
   yield* politeness.checkHold(site, deadline)
   const prepared = yield* prepare
-  const turn = yield* politeness.turn(site, deadline).pipe(Scope.provide(place))
+  const turn = yield* politeness.turn(site, deadline, place).pipe(Scope.provide(turnScope))
   return { prepared, turn }
 })
 

@@ -85,6 +85,27 @@ export class BodyTooLarge extends Schema.TaggedError<BodyTooLarge>()("BodyTooLar
 }) {}
 
 /**
+ * A redirect of the page's own document that its caller would not follow
+ * (`HoldOptions.mayFollow`, `DocumentBodiesOptions.mayFollow`): the browser
+ * was asked to fail it at its response, before following it, so that its
+ * target was never requested. `url` is the redirect's own URL, `target`
+ * where it led (`redirectTarget`), and `requestId` the id the browser paused
+ * it by (`Redirect.requestId`).
+ */
+export class RedirectRefused extends Schema.TaggedError<RedirectRefused>()("RedirectRefused", {
+  url: Schema.String,
+  target: Schema.String,
+  requestId: Schema.String
+}) {}
+
+/**
+ * What a page met in the stead of a document it would have loaded, which it
+ * then did not get (`DocumentBodies.stopped`): a response held, a body past
+ * its reader's bound, or a redirect its caller would not follow.
+ */
+export type Stop = HeldResponse | BodyTooLarge | RedirectRefused
+
+/**
  * The browser sent an event the document snapshot could not take, from
  * before its first read of the frame: a message of the protocol it was not
  * built for.
@@ -880,10 +901,11 @@ export type HoldOptions = Pick<NavigateOptions, "referrer" | "referrerPolicy" | 
   readonly onHeld?: (response: Pick<HeldResponse, "url" | "status" | "headers">) => Effect.Effect<void>
   /**
    * Told, in the same step, as soon as a body past `maxBodyBytes` is found,
-   * before its failing goes to the browser: the refusal the navigation ends
-   * with, however its failing goes. It must neither wait nor fail.
+   * or a redirect `mayFollow` refused, before its failing goes to the
+   * browser: the refusal the navigation ends with, however its failing goes.
+   * It must neither wait nor fail.
    */
-  readonly onRefused?: (refusal: BodyTooLarge) => void
+  readonly onRefused?: (refusal: BodyTooLarge | RedirectRefused) => void
   /**
    * The longest body to read, in bytes, once the browser has undone its
    * content encoding: a response with a longer one fails the navigation with
@@ -916,6 +938,31 @@ export type HoldOptions = Pick<NavigateOptions, "referrer" | "referrerPolicy" | 
    * does. As many as the browser follows, unless given.
    */
   readonly maxRedirects?: number
+  /**
+   * Asked of each redirect of the page's document that the hold would
+   * follow, as its response arrives: one it answers `false` for is failed
+   * there, before the browser follows it, so that its target is never
+   * requested, and the hold fails with `RedirectRefused`. A redirect past
+   * `maxRedirects` is held, not asked. Every redirect is followed unless
+   * given.
+   */
+  readonly mayFollow?: (redirect: Redirect) => Effect.Effect<boolean>
+}
+
+/** A redirect of the page's own document, as its response arrived, before the browser follows it. */
+export interface Redirect extends Pick<HeldResponse, "url" | "status" | "headers"> {
+  /** Where it leads (`redirectTarget`). */
+  readonly target: string
+  /**
+   * The id the browser paused it by, which no other response it pauses
+   * shares: what a refusal of it carries (`RedirectRefused.requestId`).
+   */
+  readonly requestId: string
+  /**
+   * Its request's network id, which for a navigation's document is the
+   * loader's id; `undefined` when the browser gave none.
+   */
+  readonly loaderId: Network.LoaderId | undefined
 }
 
 /**
@@ -927,6 +974,31 @@ const redirectStatuses: ReadonlySet<number> = new Set([301, 302, 303, 307, 308])
 /** Whether a response names where it redirects to: a `Location` header that is not empty, as Chrome reads one. */
 const isRedirectTarget = (headers: ReadonlyArray<Fetch.HeaderEntry>) =>
   headers.some((header) => header.name.toLowerCase() === "location" && header.value !== "")
+
+/**
+ * Where a redirect response at `url` leads: its first `Location` header that
+ * is not empty, resolved against `url` as a browser resolves it; the header
+ * as sent when it does not resolve to a URL, which Chrome then refuses to
+ * follow.
+ */
+export const redirectTarget = (url: string, headers: ReadonlyArray<Fetch.HeaderEntry>): string => {
+  const location = headers.find((header) => header.name.toLowerCase() === "location" && header.value !== "")
+  const value = location?.value ?? ""
+  return URL.parse(value, url)?.href ?? value
+}
+
+/** `event`, a paused response of the page's own document that redirects, as `mayFollow` is asked of it. */
+const redirectOf = (event: Fetch.RequestPausedEvent, status: number, headers: ReadonlyArray<Fetch.HeaderEntry>) => {
+  const redirect: Redirect = {
+    url: event.request.url,
+    status,
+    headers,
+    target: redirectTarget(event.request.url, headers),
+    requestId: event.requestId,
+    loaderId: event.networkId
+  }
+  return redirect
+}
 
 // The releases of `navigateHeld`'s holds still going on, by the page's
 // channel, each until the browser has answered it or the page has gone.
@@ -986,7 +1058,8 @@ const releaseHold = Effect.fn("Page.releaseHold")(function*(page: Page) {
  * page at all, a redirect the network refuses included; with `PageCrashed`
  * at once when the page's renderer crashes; with `BodyTooLarge` for a body
  * longer than `maxBodyBytes`, once that is found, whatever the browser then
- * answers or when; and with `NotHeld` should the browser load the page
+ * answers or when; with `RedirectRefused` for a redirect `mayFollow`
+ * refused, the same way; and with `NotHeld` should the browser load the page
  * without holding it. Likewise, once a held response's body is read, whole
  * or as far as `keepRest` keeps it, that response is the answer whatever
  * the browser then answers or when, `maxWait` and a failed navigation
@@ -1008,12 +1081,13 @@ export const navigateHeld = Effect.fn("Page.navigateHeld")(function*(page: Page,
     const paused = yield* page.listen("Fetch.requestPaused")
     const sentRequests = yield* watchSentRequests(page)
     const keepRest = options.keepRest
-    // A held body past the bound, as soon as it is found.
-    let refused: BodyTooLarge | undefined
+    // A held body past the bound, as soon as it is found, or a redirect
+    // `mayFollow` refused, as soon as it is: what the hold ends with.
+    let refused: BodyTooLarge | RedirectRefused | undefined
     // The response held, once its body is read, before its request is failed.
     let heldBefore: HeldResponse | undefined
     // Kept, and told, once: as the body's reader finds it, before what it closes after.
-    const refuse = (refusal: BodyTooLarge) => {
+    const refuse = (refusal: BodyTooLarge | RedirectRefused) => {
       if (refused !== undefined) return
       refused = refusal
       options.onRefused?.(refusal)
@@ -1070,9 +1144,26 @@ export const navigateHeld = Effect.fn("Page.navigateHeld")(function*(page: Page,
         const redirect = status !== undefined && redirectStatuses.has(status) && isRedirectTarget(headers)
         if (own && event.redirectedRequestId === undefined) redirects = 0
         const followed = redirect && redirects < (options.maxRedirects ?? Number.POSITIVE_INFINITY)
-        if (!own || status === undefined || followed) {
-          if (own && followed) redirects++
-          return page.send("Fetch.continueRequest", { requestId: event.requestId }).pipe(Effect.as(undefined))
+        const goOn = page.send("Fetch.continueRequest", { requestId: event.requestId }).pipe(Effect.as(undefined))
+        if (!own || status === undefined) return goOn
+        if (followed) {
+          redirects++
+          const { mayFollow } = options
+          if (mayFollow === undefined) return goOn
+          const asked = redirectOf(event, status, headers)
+          return Effect.flatMap(mayFollow(asked), (follows): Effect.Effect<undefined, CdpError | RedirectRefused> => {
+            if (follows) return goOn
+            // Kept before its request is failed, so that a navigation the
+            // browser ends for that failure, answered first, is this refusal
+            // and not a navigation's failure; and the refusal whatever ends
+            // the page after it, as a body past the bound is.
+            const refusal = new RedirectRefused({ url: asked.url, target: asked.target, requestId: asked.requestId })
+            refuse(refusal)
+            return page.send("Fetch.failRequest", { requestId: event.requestId, errorReason: "Aborted" }).pipe(
+              Effect.ignore,
+              Effect.andThen(Effect.fail(refusal))
+            )
+          })
         }
         return Effect.gen(function*() {
           const responded = { url: event.request.url, status, headers }
@@ -1375,7 +1466,8 @@ export interface DocumentBodies {
   /**
    * The last response the page did not get that a caller reading the page
    * meets in its stead: one read to be handed back and held, too long to hand
-   * back, or one past the bound, read or held; each once the browser has
+   * back, one past the bound, read or held, or a redirect `mayFollow`
+   * refused, as `RedirectRefused`; each once the browser has
    * failed its request, or has not answered the failing within its command's
    * time, which counts as failed; none the browser said it no longer had,
    * as one a newer navigation replaced. `None` while there is
@@ -1384,14 +1476,14 @@ export interface DocumentBodies {
    * decided, as one Chrome would save, within the bound, is not one: Chrome
    * too leaves the page where it was.
    */
-  readonly stopped: () => Option.Option<HeldResponse | BodyTooLarge>
+  readonly stopped: () => Option.Option<Stop>
   /**
    * Waits until there is one, and gives the first, as it was when it
    * stopped: `stopped` gives the last, which a later stop may replace.
    */
-  readonly whenStopped: Effect.Effect<HeldResponse | BodyTooLarge>
+  readonly whenStopped: Effect.Effect<Stop>
   /** The first response stopped, which `whenStopped` gives, at once; `None` until one is. */
-  readonly firstStopped: () => Option.Option<HeldResponse | BodyTooLarge>
+  readonly firstStopped: () => Option.Option<Stop>
   /**
    * Waits until no response the page did not get is still being failed:
    * once one is, `stopped` says whether the browser still had it. A caller
@@ -1400,7 +1492,7 @@ export interface DocumentBodies {
    */
   readonly settled: Effect.Effect<void>
   /** The response being failed that `stopped` would then give, while one is; `None` once none is. */
-  readonly stopping: () => Option.Option<HeldResponse | BodyTooLarge>
+  readonly stopping: () => Option.Option<Stop>
 }
 
 /**
@@ -1431,6 +1523,15 @@ export interface DocumentBodiesOptions {
   readonly maxBodyBytes: BodyBytes
   /** The longest body to hand back to the page, in bytes: `maxHandBackBytes` unless given, and never more. */
   readonly maxHandBackBytes?: BodyBytes
+  /**
+   * Asked of each redirect of the page's own document as its response
+   * arrives, the redirects of a document the page goes to by itself
+   * included: one it answers `false` for is failed there, before the browser
+   * follows it, so that its target is never requested, and is then
+   * `stopped`, as `RedirectRefused`, if the browser still had it. Every
+   * redirect is followed unless given.
+   */
+  readonly mayFollow?: (redirect: Redirect) => Effect.Effect<boolean>
 }
 
 // The statuses of a response the page does not load in place of its
@@ -1450,7 +1551,8 @@ const notHandedBack: ReadonlySet<string> = new Set(["set-cookie", "content-encod
  * until the calling scope closes, as `options.decide` says from its headers,
  * as it arrives and before the page gets it: the navigation's, and every
  * document the page goes on to. Redirects, frames' documents and failed
- * responses go through unread. Each body is read as a DevTools stream,
+ * responses go through unread, a redirect once `options.mayFollow`, if
+ * given, has let it. Each body is read as a DevTools stream,
  * counted as it comes, after the browser has undone its content encoding,
  * up to `options.maxBodyBytes`: a response whose `Content-Length` is longer
  * is not read at all, but for a held one whose first five bytes `keepHeld`
@@ -1502,15 +1604,15 @@ export const readDocumentBodies = Effect.fn("Page.readDocumentBodies")(function*
   // The loader whose response `held` is.
   let heldBy: string | undefined
   let tooLarge: BodyTooLarge | undefined
-  let stopped: HeldResponse | BodyTooLarge | undefined
+  let stopped: Stop | undefined
   // The first response stopped, which `whenStopped` and `firstStopped` give.
-  const firstStopped = yield* Deferred.make<HeldResponse | BodyTooLarge>()
-  let first: HeldResponse | BodyTooLarge | undefined
+  const firstStopped = yield* Deferred.make<Stop>()
+  let first: Stop | undefined
   // The responses being failed that would then be stopped, and whether none is.
-  const stopping = new Set<HeldResponse | BodyTooLarge>()
-  let lastStopping: HeldResponse | BodyTooLarge | undefined
+  const stopping = new Set<Stop>()
+  let lastStopping: Stop | undefined
   const noneStopping = yield* Latch.make(true)
-  const stop = (response: HeldResponse | BodyTooLarge) =>
+  const stop = (response: Stop) =>
     Effect.andThen(
       Effect.sync(() => {
         stopped = response
@@ -1572,16 +1674,12 @@ export const readDocumentBodies = Effect.fn("Page.readDocumentBodies")(function*
       const status = event.responseStatusCode
       const headers = event.responseHeaders ?? []
       const url = event.request.url
-      const reading = event.frameId === page.targetId && event.responseErrorReason === undefined &&
-          status !== undefined && networkId !== undefined &&
-          !(redirectStatuses.has(status) && isRedirectTarget(headers))
+      const own = event.frameId === page.targetId && event.responseErrorReason === undefined
+      const redirect = status !== undefined && redirectStatuses.has(status) && isRedirectTarget(headers)
+      const reading = own && status !== undefined && networkId !== undefined && !redirect
         ? options.decide({ url, status, headers })
         : "unread"
       const goOn = page.send("Fetch.continueRequest", { requestId })
-      // A response the page has gone from cannot go on, and needs not.
-      if (reading === "unread" || status === undefined || networkId === undefined) return Effect.ignore(goOn)
-      const response = { url, status, headers }
-      const keepHeld = options.keepHeld
       // Whether the browser failed it: it refuses a request it no longer has, as when a newer navigation replaced it.
       // Refused only when the browser says so: one it does not answer, as
       // one the command's own time runs out on, still had the request.
@@ -1593,7 +1691,7 @@ export const readDocumentBodies = Effect.fn("Page.readDocumentBodies")(function*
       const fail = Effect.asVoid(failed)
       // Failed, and then stopped, if the browser still had it; `settled` waits
       // for it meanwhile, and `stopping` gives it.
-      const failAndStop = Effect.fn("Page.failAndStop")(function*(stops: HeldResponse | BodyTooLarge) {
+      const failAndStop = Effect.fn("Page.failAndStop")(function*(stops: Stop) {
         stopping.add(stops)
         lastStopping = stops
         yield* Effect.gen(function*() {
@@ -1608,6 +1706,21 @@ export const readDocumentBodies = Effect.fn("Page.readDocumentBodies")(function*
           }))
         )
       })
+      const { mayFollow } = options
+      if (own && redirect && status !== undefined && mayFollow !== undefined) {
+        const asked = redirectOf(event, status, headers)
+        return Effect.flatMap(
+          mayFollow(asked),
+          (follows) =>
+            follows
+              ? Effect.ignore(goOn)
+              : failAndStop(new RedirectRefused({ url: asked.url, target: asked.target, requestId: asked.requestId }))
+        )
+      }
+      // A response the page has gone from cannot go on, and needs not.
+      if (reading === "unread" || status === undefined || networkId === undefined) return Effect.ignore(goOn)
+      const response = { url, status, headers }
+      const keepHeld = options.keepHeld
       // Held, and failed; then, when `stops`, stopped, so that a caller that
       // ends with it finds the request failed already.
       const hold = (body: Uint8Array, stops: boolean) =>
