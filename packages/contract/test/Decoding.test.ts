@@ -4,6 +4,7 @@ import { Effect, Schema } from "effect"
 import { maxQuotedKeyLength } from "../src/Decoding.ts"
 import {
   decodeBatchRequest,
+  decodeCrawlRequest,
   decodeFetchRequest,
   decodeFetchUrlsRequest,
   type FetchRequest,
@@ -15,7 +16,8 @@ const url = "https://example.com/"
 
 /**
  * A case of the tests below: an interface's decoder of a request, a builder
- * of its requests, and whether its request takes a Screenshot.
+ * of its requests, whether its request takes a Screenshot, and whether a
+ * refusal quotes a key its request's schema does not declare.
  */
 interface DecoderCase {
   readonly name: string
@@ -24,33 +26,58 @@ interface DecoderCase {
   readonly requestOf: (fields: object) => object
   /** Whether its request takes a Screenshot, whose fields it then refuses as any other's. */
   readonly screenshot: boolean
+  /**
+   * Whether a refusal quotes a key the schema does not declare, cut, or,
+   * for a request that holds text no refusal may quote, as a Crawl's rules,
+   * says only that the request holds a field the contract does not know.
+   */
+  readonly quotesUnknownKeys: boolean
 }
 
-/** The three requests that name pages: a Fetch of one URL, a Fetch of several, and a Batch. */
+/** What a refusal writes in place of a key the request's schema does not declare, when it quotes none. */
+const unknownField = "[a field the contract does not know]"
+
+/** The four requests that take a Fetch's options: a Fetch of one URL, a Fetch of several, a Batch and a Crawl. */
 const decoders: ReadonlyArray<DecoderCase> = [
   {
     name: "decodeFetchRequest",
     decode: decodeFetchRequest,
     requestOf: (fields) => ({ url, ...fields }),
-    screenshot: true
+    screenshot: true,
+    quotesUnknownKeys: true
   },
   {
     name: "decodeFetchUrlsRequest",
     decode: decodeFetchUrlsRequest,
     requestOf: (fields) => ({ urls: [url, "https://example.org/"], ...fields }),
-    screenshot: true
+    screenshot: true,
+    quotesUnknownKeys: true
   },
   {
     name: "decodeBatchRequest",
     decode: decodeBatchRequest,
     requestOf: (fields) => ({ urls: [url], ...fields }),
-    screenshot: false
+    screenshot: false,
+    quotesUnknownKeys: true
+  },
+  {
+    name: "decodeCrawlRequest",
+    decode: decodeCrawlRequest,
+    requestOf: (fields) => ({ url, ...fields }),
+    screenshot: false,
+    quotesUnknownKeys: false
   }
 ]
 
-describe.each(decoders)("$name", ({ decode, requestOf, screenshot }) => {
+describe.each(decoders)("$name", ({ decode, quotesUnknownKeys, requestOf, screenshot }) => {
   /** The error report a request the decoder refuses ends with. */
   const refusal = (input: unknown) => Effect.flip(decode(input)).pipe(Effect.map(toErrorReport))
+
+  /** A path as a refusal names it, its last step a key the schema does not declare. */
+  const pathToUnknown = (path: ReadonlyArray<string | number>) =>
+    path.map((step, index) =>
+      index === path.length - 1 && !quotesUnknownKeys ? unknownField : `[${JSON.stringify(step)}]`
+    ).join("")
 
   it.effect("decodes a request that names only fields it takes, with a Fetch's defaults", () =>
     Effect.gen(function*() {
@@ -67,29 +94,29 @@ describe.each(decoders)("$name", ({ decode, requestOf, screenshot }) => {
       assert.strictEqual(request.timeoutMs, 60_000)
     }))
 
-  it.effect.each<{ readonly what: string; readonly fields: object; readonly field: string }>([
-    { what: "a field no Fetch takes", fields: { timeout: 30_000 }, field: `["timeout"]` },
+  it.effect.each<{ readonly what: string; readonly fields: object; readonly path: ReadonlyArray<string | number> }>([
+    { what: "a field no Fetch takes", fields: { delay: 30_000 }, path: ["delay"] },
     {
       what: "a field within a wait condition",
       fields: { waitFor: { type: "selector", selector: "main", visibel: true } },
-      field: `["waitFor"]["visibel"]`
+      path: ["waitFor", "visibel"]
     },
     {
       what: "a field within an action",
       fields: { actions: [{ type: "click", selector: "#more", button: "right" }] },
-      field: `["actions"][0]["button"]`
+      path: ["actions", 0, "button"]
     },
-    { what: "a field within the Retry Rules", fields: { retryRules: { tries: 2 } }, field: `["retryRules"]["tries"]` },
+    { what: "a field within the Retry Rules", fields: { retryRules: { tries: 2 } }, path: ["retryRules", "tries"] },
     {
       what: "a field within the Persona",
       fields: { persona: { os: "windows", browser: "edge" } },
-      field: `["persona"]["browser"]`
+      path: ["persona", "browser"]
     }
-  ])("refuses $what with invalid_request, naming it", ({ fields, field }) =>
+  ])("refuses $what with invalid_request, naming where it is", ({ fields, path }) =>
     Effect.gen(function*() {
       const report = yield* refusal(requestOf(fields))
       assert.strictEqual(report.type, "invalid_request")
-      assert.include(report.message, field)
+      assert.include(report.message, pathToUnknown(path))
     }))
 
   it.effect("refuses what the schema refuses, as decoding it does", () =>
@@ -99,18 +126,27 @@ describe.each(decoders)("$name", ({ decode, requestOf, screenshot }) => {
       assert.include(report.message, `["timeoutMs"]`)
     }))
 
-  it.effect("quotes a long unknown key cut, and no value at all, still naming where each is", () =>
+  it.effect("quotes a long unknown key cut, or not at all, and no value at all, still naming where each is", () =>
     Effect.gen(function*() {
       const long = "k".repeat(10_000)
       const cut = `"${"k".repeat(maxQuotedKeyLength)}" [cut: 9,744 more characters left out]`
+      // A decoder that quotes no undeclared key writes the mark in its place, cut or not.
       const cases = [
-        { fields: { [long]: true }, problem: "Expected no excess property", at: `[${cut}]` },
+        {
+          fields: { [long]: true },
+          problem: "Expected no excess property",
+          at: quotesUnknownKeys ? `[${cut}]` : unknownField
+        },
         {
           fields: { waitFor: { type: "selector", selector: "main", [long]: true } },
           problem: "Expected no excess property",
-          at: `["waitFor"][${cut}]`
+          at: `["waitFor"]${quotesUnknownKeys ? `[${cut}]` : unknownField}`
         },
-        { fields: { k: "v".repeat(10_000) }, problem: "Expected no excess property", at: `["k"]` },
+        {
+          fields: { k: "v".repeat(10_000) },
+          problem: "Expected no excess property",
+          at: quotesUnknownKeys ? `["k"]` : unknownField
+        },
         { fields: { timeoutMs: "v".repeat(10_000) }, problem: "Expected number | undefined", at: `["timeoutMs"]` },
         // A long value that fails one of the request's own checks, whose message is a fixed text.
         {
@@ -126,7 +162,7 @@ describe.each(decoders)("$name", ({ decode, requestOf, screenshot }) => {
       }
     }))
 
-  it.effect("quotes an unknown key without a URL's query, fragment or user info, in any form", () =>
+  it.effect("quotes an unknown key, if at all, without a URL's query, fragment or user info, in any form", () =>
     Effect.gen(function*() {
       const cut = " [cut: what may hold a URL's secrets left out]"
       const cases = [
@@ -138,28 +174,32 @@ describe.each(decoders)("$name", ({ decode, requestOf, screenshot }) => {
       ] as const
       for (const [key, quoted] of cases) {
         const report = yield* refusal(requestOf({ actions: [{ type: "click", selector: "a", [key]: true }] }))
-        assert.isTrue(report.message.endsWith(`at ["actions"][0]${quoted}`), report.message)
+        const at = quotesUnknownKeys ? quoted : unknownField
+        assert.isTrue(report.message.endsWith(`at ["actions"][0]${at}`), report.message)
         for (const secret of ["QUERYSECRET1", "FRAGMENTSECRET2", "PASSWORDSECRET3", "reader"]) {
           assert.notInclude(report.message, secret)
         }
       }
     }))
 
-  it.effect.prop(
-    "quotes an unknown key whole within its bound, and cut past it",
-    [Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 2 * maxQuotedKeyLength }))],
-    ([length]) =>
-      Effect.gen(function*() {
-        const key = "x".repeat(length)
-        const report = yield* refusal(requestOf({ [key]: true }))
-        const quoted = length <= maxQuotedKeyLength
-          ? `["${key}"]`
-          : `["${"x".repeat(maxQuotedKeyLength)}" [cut: ${length - maxQuotedKeyLength} more ${
-            length - maxQuotedKeyLength === 1 ? "character" : "characters"
-          } left out]]`
-        assert.isTrue(report.message.endsWith(`at ${quoted}`), report.message)
-      })
-  )
+  // How a quoted key is cut needs a decoder that quotes one; the cases above hold the others.
+  if (quotesUnknownKeys) {
+    it.effect.prop(
+      "quotes an unknown key whole within its bound, and cut past it",
+      [Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 2 * maxQuotedKeyLength }))],
+      ([length]) =>
+        Effect.gen(function*() {
+          const key = "x".repeat(length)
+          const report = yield* refusal(requestOf({ [key]: true }))
+          const quoted = length <= maxQuotedKeyLength
+            ? `["${key}"]`
+            : `["${"x".repeat(maxQuotedKeyLength)}" [cut: ${length - maxQuotedKeyLength} more ${
+              length - maxQuotedKeyLength === 1 ? "character" : "characters"
+            } left out]]`
+          assert.isTrue(report.message.endsWith(`at ${quoted}`), report.message)
+        })
+    )
+  }
 
   it.effect.prop(
     "refuses a field it does not know within every object of the request",
@@ -200,7 +240,7 @@ describe.each(decoders)("$name", ({ decode, requestOf, screenshot }) => {
         for (const { fields, path } of variants) {
           const report = yield* refusal(requestOf(fields))
           assert.strictEqual(report.type, "invalid_request")
-          assert.include(report.message, path.map((step) => `[${JSON.stringify(step)}]`).join(""))
+          assert.include(report.message, pathToUnknown(path))
         }
       })
   )

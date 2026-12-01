@@ -47,6 +47,61 @@ export const withoutUndefinedWithin = (node: unknown, resolve: Resolve): unknown
 /** Where a JSON Schema document of Effect's puts the schemas it names. */
 const definitionsPrefix = "#/$defs/"
 
+/** The keywords of a JSON Schema whose value lists schemas a value may match, each of which may declare its keys. */
+const memberKeywords = ["anyOf", "oneOf", "allOf"]
+
+/**
+ * Whether `document`, a JSON Schema of a request, as `argumentsJsonSchema`
+ * writes one, declares `key` in the object at `path`: the steps from the
+ * request's top, `[]` for the top itself, each a property's name or an
+ * array's place. It follows each `$ref` to the document's `$defs`, and each
+ * member of `anyOf`, `oneOf` and `allOf`. A key is taken as declared at a
+ * place if any member of the union there declares it, whichever member the
+ * value is: so a refusal names `selector` beside a wait condition of
+ * `time`, which only another condition declares, as a key the request
+ * should not hold there. What it names is then a word of the contract, read
+ * from the contract and never from the request, and naming it tells the
+ * caller which field to take out. A key a schema matches by pattern, or
+ * takes as a record's, is the caller's text, and not declared. A decoder
+ * given it (`requestDecoder`) names a key a refusal meets only where the
+ * request's schema declares it.
+ */
+export const declaredAt = (document: JsonSchema.JsonSchema) => {
+  const definitions = isSchema(document["$defs"]) ? document["$defs"] : {}
+  /** `node`, with the schema its `$ref` names and every member of its unions, each once. */
+  const expand = (node: unknown, seen: Set<unknown> = new Set()): Array<JsonSchema.JsonSchema> => {
+    if (!isSchema(node) || seen.has(node)) return []
+    seen.add(node)
+    const ref = node["$ref"]
+    const target = typeof ref === "string" && ref.startsWith(definitionsPrefix)
+      ? definitions[ref.slice(definitionsPrefix.length)]
+      : undefined
+    const members = memberKeywords.flatMap((keyword) => {
+      const list = node[keyword]
+      return Array.isArray(list) ? list : []
+    })
+    return [node, ...expand(target, seen), ...members.flatMap((member) => expand(member, seen))]
+  }
+  /** The schemas of what `nodes` hold at `step`: a property by its name, or an array's item by its place. */
+  const within = (nodes: ReadonlyArray<JsonSchema.JsonSchema>, step: PropertyKey) =>
+    nodes.flatMap((node) => {
+      if (typeof step === "number") {
+        const prefix = node["prefixItems"]
+        const item = Array.isArray(prefix) && step < prefix.length ? prefix[step] : node["items"]
+        return expand(item)
+      }
+      const properties = node["properties"]
+      return typeof step === "string" && isSchema(properties) && Object.hasOwn(properties, step)
+        ? expand(properties[step])
+        : []
+    })
+  return (path: ReadonlyArray<PropertyKey>, key: string): boolean =>
+    path.reduce(within, expand(document)).some((node) => {
+      const properties = node["properties"]
+      return isSchema(properties) && Object.hasOwn(properties, key)
+    })
+}
+
 /**
  * The JSON Schema of what `schema` takes, as a tool of an agent-facing
  * interface gives its arguments: a field it does not declare refused

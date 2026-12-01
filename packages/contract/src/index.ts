@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 export * from "./Batch.ts"
 export * from "./Common.ts"
+export * from "./Crawl.ts"
 export { urlSecretsLeftOut } from "./Cut.ts"
 export { maxQuotedKeyLength, requestDecoder } from "./Decoding.ts"
 export * from "./Discovery.ts"

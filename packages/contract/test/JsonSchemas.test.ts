@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 import { assert, describe, it } from "@effect/vitest"
 import { Schema } from "effect"
-import { BatchRequest, FetchRequest } from "../src/index.ts"
-import { argumentsJsonSchema } from "../src/JsonSchemas.ts"
+import { BatchRequest, CrawlRequest, FetchRequest } from "../src/index.ts"
+import { argumentsJsonSchema, declaredAt } from "../src/JsonSchemas.ts"
 
 describe("argumentsJsonSchema", () => {
   it("writes a request's root in place, as an object that takes no other field", () => {
@@ -30,5 +30,39 @@ describe("argumentsJsonSchema", () => {
     // The Retry Rules are a named schema of their own, defaulted, written as one property is.
     assert.isDefined(schema.$defs["RetryRulesEncoded"])
     assert.isUndefined(schema.$defs["RetryRulesEncoded"]?.["anyOf"])
+  })
+})
+
+describe("declaredAt", () => {
+  const declares = declaredAt(argumentsJsonSchema(CrawlRequest))
+
+  it("takes a key where its object's schema declares it, through each $ref, union member and array's items", () => {
+    const cases: ReadonlyArray<readonly [ReadonlyArray<string | number>, string]> = [
+      [[], "url"],
+      [[], "retryRules"],
+      [["retryRules"], "maxAttempts"],
+      [["waitFor"], "selector"],
+      [["waitFor"], "ms"],
+      [["actions", 0], "selector"],
+      [["actions", 3], "code"],
+      [["actions", 0, "for"], "text"],
+      [["persona"], "os"]
+    ]
+    for (const [path, key] of cases) assert.isTrue(declares(path, key), `${JSON.stringify(path)} ${key}`)
+  })
+
+  it("refuses a key its object's schema does not declare, though another object's does", () => {
+    const cases: ReadonlyArray<readonly [ReadonlyArray<string | number>, string]> = [
+      [[], "selector"],
+      [[], "maxAttempts"],
+      [["waitFor"], "maxAttempts"],
+      [["retryRules"], "selector"],
+      [["actions"], "selector"],
+      [["url"], "url"],
+      [["nowhere"], "url"],
+      [[], "toString"],
+      [[], "__proto__"]
+    ]
+    for (const [path, key] of cases) assert.isFalse(declares(path, key), `${JSON.stringify(path)} ${key}`)
   })
 })
