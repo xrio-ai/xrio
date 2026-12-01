@@ -4,6 +4,7 @@ import { CountryCode, HttpUrl, httpUrlRule, RequestId, timeoutMs, Verdict } from
 import { requestDecoder } from "./Decoding.ts"
 import { Cost, Meta } from "./FetchMeta.ts"
 import { described } from "./Field.ts"
+import { isAtMostCodePoints } from "./Text.ts"
 
 /**
  * The search engines whose results pages a Search can read, each a Search
@@ -46,25 +47,6 @@ export const SearchLanguage = Schema.String.check(
 ).pipe(Schema.brand("SearchLanguage"))
 export type SearchLanguage = typeof SearchLanguage.Type
 
-const queryTooLong = `Expected a query of at most ${maxSearchQueryLength} characters`
-
-/**
- * A query held to `maxSearchQueryLength` characters. A code point takes one
- * or two of JavaScript's UTF-16 code units, so a string of more than twice
- * the bound is refused by its `length` alone, before its code points are
- * counted, and no check reads more than that many code units of it.
- */
-const isQueryLength = Schema.makeFilter(
-  (query: string) => {
-    if (query.length > 2 * maxSearchQueryLength) return queryTooLong
-    let codePoints = 0
-    // A code point past U+FFFF takes two code units; a lone half of one, one.
-    for (let at = 0; at < query.length; at += (query.codePointAt(at) ?? 0) > 0xffff ? 2 : 1) codePoints += 1
-    return codePoints > maxSearchQueryLength ? queryTooLong : undefined
-  },
-  { toJsonSchema: () => ({ maxLength: maxSearchQueryLength }) }
-)
-
 /**
  * The query's two checks of its characters as one pattern, which the
  * document gives, since JSON Schema has no check of a string's being well
@@ -85,7 +67,7 @@ const queryCharacters = String.raw`^(?=[\s\S]*\S)(?:[^\uD800-\uDFFF]|[\uD800-\uD
  */
 const SearchQuery = Schema.String.check(
   Schema.isMinLength(1, { message: "Expected a query" }),
-  isQueryLength,
+  isAtMostCodePoints(maxSearchQueryLength, `Expected a query of at most ${maxSearchQueryLength} characters`),
   Schema.makeFilter(
     (query: string) => query.isWellFormed() ? undefined : "Expected a query with no half of a character",
     { toJsonSchema: () => ({ pattern: queryCharacters }) }

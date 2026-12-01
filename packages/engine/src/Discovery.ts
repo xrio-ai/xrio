@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import type { HttpUrl } from "@xrio/contract"
+import { type DiscoveryScope, type HttpUrl, maxDiscoveryUrlLength } from "@xrio/contract"
 import { Effect, Schema } from "effect"
 import * as PathPattern from "./PathPattern.ts"
 import type { RobotsTxts, RobotsTxtUnreachable } from "./RobotsTxts.ts"
@@ -58,7 +58,8 @@ export type Judgment =
   | "Disallowed"
 
 /**
- * How far a discovery reaches from its start URL:
+ * How far a discovery reaches from its start URL, as a request names it in
+ * the contract (`DiscoveryScope`):
  *
  * - `site`: the start URL's Site (`Site.of`), every host of its registrable
  *   domain, by either scheme. The default, since a Crawl and a Map are of a
@@ -75,7 +76,7 @@ export type Judgment =
  * No scope is wider than a Site: a discovery that followed links to any Site
  * would be a crawl of the web, not of a Site.
  */
-export type Scope = "site" | "host" | "path"
+export type Scope = DiscoveryScope
 
 /** What a request asks of a discovery, each part left out taking its default. */
 export interface Options {
@@ -103,7 +104,8 @@ export interface Options {
 
 /**
  * The greatest length of a URL a discovery loads, in UTF-16 code units, a
- * string's `length`: 8,000, the figure RFC 9110 (section 4.1) recommends
+ * string's `length`, as the contract names it (`maxDiscoveryUrlLength`):
+ * 8,000, the figure RFC 9110 (section 4.1) recommends
  * every sender and recipient support, which the RFC counts in a URI's
  * octets. A URL is measured twice: as given, before anything else of the
  * discovery's reads it, so that no text past the bound is parsed; then as
@@ -118,7 +120,7 @@ export interface Options {
  * within it, as one that writes `%61` for each `a`, is `TooLong` all the
  * same, since the first measure is what keeps a discovery from parsing it.
  */
-export const maxUrlLength = 8_000
+export const maxUrlLength = maxDiscoveryUrlLength
 
 /**
  * The most include and exclude rules a request gives, together: 100. A found

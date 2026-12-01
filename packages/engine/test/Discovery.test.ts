@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
-import { HttpUrl } from "@xrio/contract"
+import { decodeMapRequest, HttpUrl, MapUrl, maxDiscoveryRuleLength, maxDiscoveryRules } from "@xrio/contract"
 import { Arbitrary, Effect, Schema } from "effect"
 import { vi } from "vitest"
 import * as Discovery from "../src/Discovery.ts"
 
 const url = Schema.decodeSync(HttpUrl)
+
+/** Whether a Map's answer takes `each` as a URL it lists. */
+const isMapUrl = Schema.is(MapUrl.fields.url)
 
 /** The key of `each`, a URL these tests expect to have one. */
 const keyOf = (each: string) => {
@@ -575,6 +578,8 @@ describe("Discovery.keyOf properties", () => {
     ([path]) => {
       const key = keyOf(`https://example.com${path}`)
       assert.strictEqual(keyOf(key), key, path)
+      // The form a Map's answer holds its URLs to is the key's.
+      assert.isTrue(isMapUrl(key), `${path} ${key}`)
       // So two paths that share a key are read as one: none of a `%` added,
       // removed or made the start of an escape, and no character but an
       // unreserved one decoded or encoded.
@@ -597,6 +602,19 @@ describe("Discovery.keyOf properties", () => {
     // Of 1,000 draws in five seeds sampled, 40 to 56 draw a `%` that starts no escape, an escape of a hex
     // digit and a character that is no hex digit, so that the escape is decoded; and 15 to 28 such a `%`,
     // an escape of a hex digit and another hex digit, so that the second is written encoded.
+    { arbitrary: { runs: 1_000 } }
+  )
+
+  it.prop(
+    "takes in a Map's answer only a URL that is its own key",
+    [PiecesPath],
+    ([path]) => {
+      // So two URLs an answer takes never share a key: each is its own, so they would be one URL.
+      const given = `https://example.com${path}`
+      if (isMapUrl(given)) assert.strictEqual(keyOf(given), given, path)
+    },
+    // Of 1,000 draws in five seeds sampled, 565 to 581 are URLs an answer takes; of those, 52 to 76 hold an
+    // escape, and 4 to 8 an escape right after a `%` that starts none and one hex digit.
     { arbitrary: { runs: 1_000 } }
   )
 
@@ -666,5 +684,70 @@ describe("Discovery.keyOf properties", () => {
     // Of 1,000 draws in five seeds sampled, 689 to 733 have a key within the bound and 267 to 311 one past
     // it, though every URL drawn is within it as given.
     { arbitrary: { runs: 1_000 } }
+  )
+})
+
+describe("Discovery and the contract's discovery fields", () => {
+  it.effect("follows a request of the most rules the contract takes, each of the greatest length, in each scope", () =>
+    Effect.gen(function*() {
+      const globe = String.fromCodePoint(0x1f30d)
+      // The longest rules the contract takes, in code points of one code unit and of two.
+      const longest = [
+        `/${"a".repeat(maxDiscoveryRuleLength - 1)}`,
+        `/${globe.repeat(maxDiscoveryRuleLength - 1)}`,
+        `*${globe.repeat(maxDiscoveryRuleLength - 2)}$`
+      ]
+      const many = Array.from({ length: maxDiscoveryRules }, (_, index) => longest[index % longest.length] ?? "/")
+      const start = "https://example.com/docs/"
+      for (const scope of ["site", "host", "path"] as const) {
+        const request = yield* decodeMapRequest({
+          url: start,
+          include: many,
+          exclude: many,
+          maxDepth: Number.MAX_SAFE_INTEGER,
+          scope,
+          ignoreRobotsTxt: true
+        })
+        const rules = yield* Discovery.rulesOf(request.url, request)
+        assert.strictEqual(rules.obeysRobotsTxt, false)
+        assert.strictEqual(rules.judge(url(start), 0), "NotIncluded")
+      }
+      const plain = yield* decodeMapRequest({ url: start, maxDepth: 0 })
+      const rules = yield* Discovery.rulesOf(plain.url, plain)
+      assert.isTrue(rules.obeysRobotsTxt)
+      assert.strictEqual(rules.judge(url(start), 0), "Load")
+      assert.strictEqual(rules.judge(url(`${start}a`), 1), "TooDeep")
+    }))
+
+  it.effect.prop(
+    "follows every rule the contract takes",
+    [
+      Schema.Array(
+        Schema.Literals([
+          "/",
+          "*",
+          "$",
+          "a",
+          "%",
+          "#",
+          " ",
+          "\t",
+          "\u0000",
+          "\u007f",
+          "\u00e9",
+          "\ud83c\udf0d",
+          "\ud83c",
+          "\udf0d"
+        ])
+      )
+    ],
+    ([characters]) =>
+      Effect.gen(function*() {
+        const rule = characters.join("")
+        const decoded = yield* Effect.exit(decodeMapRequest({ url: "https://example.com/", exclude: [rule] }))
+        if (decoded._tag === "Failure") return
+        const followed = yield* Effect.exit(Discovery.rulesOf(decoded.value.url, decoded.value))
+        assert.strictEqual(followed._tag, "Success", JSON.stringify(rule))
+      })
   )
 })
