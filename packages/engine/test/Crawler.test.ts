@@ -267,6 +267,10 @@ const answerBytesOf = (page: CrawlPage) =>
 const brief = (pages: ReadonlyArray<CrawlPage>) =>
   pages.map((page) => [page.url, page.depth, page.status === "skipped" ? `skipped ${page.reason}` : page.status])
 
+/** Each page as its URL, with its reason and where it led when skipped, else its status. */
+const skippedAs = (pages: ReadonlyArray<CrawlPage>): Array<unknown> =>
+  pages.map((page) => [page.url, page.status === "skipped" ? [page.reason, page.redirectedTo] : page.status])
+
 describe("Crawler", () => {
   it.effect("fetches the start page, then each page its links lead to that the rules take, each once, at its depth", () =>
     Effect.gen(function*() {
@@ -441,6 +445,46 @@ describe("Crawler", () => {
       assert.deepStrictEqual(brief(left.pages), [[at("/leaves"), 0, "skipped outOfScope"]])
       assert.notInclude(pagesAsked, "https://other.example/more")
       assert.notInclude(pagesAsked, "https://other.example/")
+    }).pipe(Effect.scoped))
+
+  it.effect("ends at the page whose redirect leaves the start URL's Site, with where it led unless past the bound or unsafe", () =>
+    Effect.gen(function*() {
+      const long = `https://example.org/${"a".repeat(8_000)}`
+      const { fetcher, pagesAsked, filesAsked } = standIn({
+        ["http://example.com/"]: { to: at("/leaves") },
+        [at("/leaves")]: { to: "https://other.example/" },
+        [at("/long")]: { to: long },
+        [at("/credentials")]: notFollowed(unsafeRedirect)
+      })
+      const crawler = yield* crawlerWith(fetcher)
+
+      // Straight to another Site: the one page, where it led given, never asked.
+      const direct = yield* crawled(crawler, crawlOf({ url: HttpUrl.make(at("/leaves")) }))
+      assert.deepStrictEqual(skippedAs(direct.pages), [[at("/leaves"), ["outOfScope", "https://other.example/"]]])
+
+      // First within its Site: that page is crawled from as the start, and is the one that ends the Crawl.
+      const chain = yield* crawled(crawler, crawlOf({ url: HttpUrl.make("http://example.com/") }))
+      assert.deepStrictEqual(brief(chain.pages), [
+        ["http://example.com/", 0, "skipped redirected"],
+        [at("/leaves"), 0, "skipped outOfScope"]
+      ])
+      assert.deepStrictEqual(skippedAs(chain.pages.slice(1)), [[at("/leaves"), [
+        "outOfScope",
+        "https://other.example/"
+      ]]])
+
+      // Past the longest URL taken, the length is judged before the Site: tooLong, with no redirectedTo.
+      const tooLong = yield* crawled(crawler, crawlOf({ url: HttpUrl.make(at("/long")) }))
+      assert.deepStrictEqual(skippedAs(tooLong.pages), [[at("/long"), ["tooLong", undefined]]])
+
+      // A target with credentials, refused before any judge: outOfScope, with no redirectedTo, which cannot hold it.
+      const unsafe = yield* crawled(crawler, crawlOf({ url: HttpUrl.make(at("/credentials")) }))
+      assert.deepStrictEqual(skippedAs(unsafe.pages), [[at("/credentials"), ["outOfScope", undefined]]])
+
+      // Nothing of the other Sites asked, neither a page nor a robots.txt.
+      for (const asked of [pagesAsked, filesAsked]) {
+        assert.isFalse(asked.some((url) => !url.startsWith("http://example.com/") && !url.startsWith(origin)))
+      }
     }).pipe(Effect.scoped))
 
   it.effect("skips a start URL robots.txt disallows, fails one whose robots.txt cannot be read, and reads none when told to ignore it", () =>
