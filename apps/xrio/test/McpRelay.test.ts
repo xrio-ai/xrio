@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
-import { Batcher } from "@xrio/engine"
+import { Jobs } from "@xrio/engine"
 import { Deferred, Effect, Fiber, Option, Schema } from "effect"
 import * as Mcp from "../src/Mcp.ts"
 import * as McpRelay from "../src/McpRelay.ts"
@@ -175,7 +175,7 @@ describe("xrio mcp's relay, against the Engine's /mcp", () => {
       )(
         listed.result
       )
-      assert.deepStrictEqual(tools.tools.map((tool) => tool.name), ["search", "fetch", "map", "batch", "job"])
+      assert.deepStrictEqual(tools.tools.map((tool) => tool.name), ["search", "fetch", "map", "batch", "crawl", "job"])
       const result = Schema.decodeUnknownSync(Schema.Struct({
         isError: Schema.Boolean,
         content: Schema.Array(Schema.Struct({ text: Schema.optionalKey(Schema.String) }))
@@ -334,7 +334,7 @@ describe("xrio mcp's relay, against the Engine's /mcp", () => {
             return { refused: answer, engineSaid: atCapacity === undefined ? undefined : decodeAnswer(atCapacity.body) }
           }).pipe(Effect.scoped)
         )
-      ).pipe(Effect.provideService(Batcher.Batcher, held))
+      ).pipe(Effect.provideService(Jobs.Jobs, held))
       // The Engine's own refusal, given whole: its words, the wait it gives among them, under the request's id.
       assert.isDefined(engineSaid?.error)
       assert.include(engineSaid?.error?.message ?? "", `The MCP server holds ${McpSessions.maxSessions} sessions`)
@@ -962,16 +962,24 @@ const endedOnce = () => {
 }
 
 describe("xrio mcp's relay, when the MCP session is gone", () => {
-  it.live("does not send again a call that starts work, which may have run, and answers it saying so", () =>
+  it.live("does not send again a call that starts a job, a Batch or a Crawl, which may have run, and answers it saying so", () =>
     Effect.gen(function*() {
-      const { exchange, posted } = endedOnce()
-      const { asked } = yield* relayOf(exchange)
-      yield* asked(initializeLine, 1)
-      const call = requestLine(4, "tools/call", { name: "batch", arguments: { urls: ["https://shop.example/"] } })
-      const answer = yield* asked(call, 4)
-      assert.strictEqual(answer.error?.code, McpRelay.relayErrorCode)
-      assert.include(answer.error?.message ?? "", "may have run")
-      assert.strictEqual(posted.filter((each) => each.body === call).length, 1)
+      for (
+        const [tool, args] of [
+          ["batch", { urls: ["https://shop.example/"] }],
+          ["crawl", { url: "https://shop.example/" }]
+        ] as const
+      ) {
+        const { exchange, posted } = endedOnce()
+        const { asked } = yield* relayOf(exchange)
+        yield* asked(initializeLine, 1)
+        const call = requestLine(4, "tools/call", { name: tool, arguments: args })
+        const answer = yield* asked(call, 4)
+        assert.strictEqual(answer.error?.code, McpRelay.relayErrorCode, tool)
+        assert.include(answer.error?.message ?? "", `this ${tool} call was sent, so it may have run`)
+        assert.include(answer.error?.message ?? "", "look for its job, or call it again")
+        assert.strictEqual(posted.filter((each) => each.body === call).length, 1, tool)
+      }
     }))
 
   it.live("says a call that starts work may have run though the new session could not be opened", () =>

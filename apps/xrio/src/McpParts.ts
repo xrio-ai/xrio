@@ -48,18 +48,18 @@ export type ToolName = (typeof TelemetryExport.mcpToolNames)[number]
 
 /**
  * Where a tool goes on, as a cursor it gave names it: within a result the
- * Engine holds (`held`), at the character `at`; or at the part of a Batch's
- * pages that the contract's cursor `cursor` names, which the `job` tool reads
- * anew.
+ * Engine holds (`held`), at the character `at`; or at the part of a job's
+ * pages, a Batch's or a Crawl's, that the contract's cursor `cursor` names,
+ * which the `job` tool reads anew.
  */
 export type CursorTarget =
   | { readonly _tag: "Held"; readonly id: string; readonly at: number }
-  | { readonly _tag: "BatchPart"; readonly batch: JobId; readonly cursor: BatchCursor }
+  | { readonly _tag: "JobPart"; readonly job: JobId; readonly cursor: BatchCursor }
 
 /**
  * The most characters a tool takes of a cursor: 256. One a tool gives is far
  * shorter: base64url of a held result's place and its UUID takes 59 to 64,
- * and of a Batch's part, the contract's cursor and a Batch's id, a UUID too,
+ * and of a job's part, the contract's cursor and a job's id, a UUID too,
  * 120 to 126. A longer one is refused before anything reads it, with a
  * message that quotes nothing of it, so that no error's cut reads it.
  */
@@ -82,21 +82,22 @@ export const ToolCursor = Schema.String.check(
 
 /**
  * The cursor of `target`: base64url of `h.<at>.<id>` for a held result, and
- * of `b.<cursor>.<batch>` for a part of a Batch's pages, the contract's
- * cursor holding no `.`.
+ * of `b.<cursor>.<job>` for a part of a job's pages, the contract's cursor
+ * holding no `.`. The `b` is from when a Batch was the one kind of job, kept
+ * so that a cursor an Engine gave then still reads on.
  */
 export const cursorOf = (target: CursorTarget): string =>
-  Base64Url.encode(target._tag === "Held" ? `h.${target.at}.${target.id}` : `b.${target.cursor}.${target.batch}`)
+  Base64Url.encode(target._tag === "Held" ? `h.${target.at}.${target.id}` : `b.${target.cursor}.${target.job}`)
 
 const isBatchCursor = Schema.is(BatchCursor)
 
 /**
  * A cursor's text, as `cursorOf` writes it: a held result's by its id, which
- * is a version 4 UUID in lowercase, as `randomUUID` writes it, or a Batch's
+ * is a version 4 UUID in lowercase, as `randomUUID` writes it, or a job's
  * part.
  */
 const cursorText =
-  /^(?:h\.(?<at>[0-9]+)\.(?<id>[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})|b\.(?<cursor>[^.]+)\.(?<batch>.+))$/su
+  /^(?:h\.(?<at>[0-9]+)\.(?<id>[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})|b\.(?<cursor>[^.]+)\.(?<job>.+))$/su
 
 /**
  * Whether `at` is a place a held result's cursor can name: a whole number
@@ -114,15 +115,15 @@ export const isPlace = (at: number): boolean => Number.isSafeInteger(at) && at >
  * result's start or at or past the longest text there can be, or is written
  * otherwise, is refused with `invalid_request`. Whether what it names is
  * still there, of the tool that reads it, and the place within it, is for the
- * held results, or the Batch, to say.
+ * held results, or the job, to say.
  */
 export const readCursor = Effect.fn("McpParts.readCursor")(function*(cursor: string) {
   const decoded = Result.getOrUndefined(Base64Url.decodeString(cursor))
   const read = decoded === undefined ? undefined : cursorText.exec(decoded)?.groups
   const target: CursorTarget | undefined = read?.["id"] !== undefined && isPlace(Number(read["at"]))
     ? { _tag: "Held", id: read["id"], at: Number(read["at"]) }
-    : read?.["batch"] !== undefined && isBatchCursor(read["cursor"])
-    ? { _tag: "BatchPart", batch: JobId.make(read["batch"]), cursor: read["cursor"] }
+    : read?.["job"] !== undefined && isBatchCursor(read["cursor"])
+    ? { _tag: "JobPart", job: JobId.make(read["job"]), cursor: read["cursor"] }
     : undefined
   // Written again from what it reads, so that each cursor has one form: base64url can write the same bytes in more
   // than one, a decoder takes bytes that are not UTF-8, and a position can be written with leading zeros.
@@ -134,7 +135,7 @@ export const readCursor = Effect.fn("McpParts.readCursor")(function*(cursor: str
  * A part of a tool's result: its text, where it starts and ends among the
  * result's `length` characters, whether the result is an error's, and, while
  * more follows, the cursor that reads on: the rest of the result, or, after a
- * held read of a Batch's pages, the Batch's next part.
+ * held read of a job's pages, the job's next part.
  */
 export interface Part {
   readonly text: string
@@ -150,7 +151,7 @@ export interface Part {
  * be read: 64 Mi, about 128 MiB as JavaScript keeps text. Past it, the result
  * read least recently is let go, until the rest fit, but the one just held,
  * which is kept alone when it is longer, whatever makes it so: a Fetch of
- * several large pages, a part of a Batch's pages, or one page whose rendering,
+ * several large pages, a part of a job's pages, or one page whose rendering,
  * its heading, header and content, is that long.
  */
 export const maxHeldLength = 64 * 2 ** 20
@@ -194,8 +195,8 @@ export class HeldResults extends Context.Service<HeldResults, {
    * The first part of `text`, the result of a call of `tool`, holding the
    * rest, when there is more, for the cursor the part gives; with
    * `options.after`, the cursor to give once the result has been read to its
-   * end, when it has one, as a read of a Batch's pages has for the Batch's
-   * next part; and `options.isError`, whether every part is an error's.
+   * end, when it has one, as a read of a job's pages has for the job's next
+   * part; and `options.isError`, whether every part is an error's.
    */
   readonly first: (tool: ToolName, text: string, options?: HeldOptions) => Effect.Effect<Part>
   /**

@@ -51,7 +51,7 @@ layer(searchingEngine)("The MCP server's search tool", (it) => {
     Effect.gen(function*() {
       const listed = yield* inSession((session) => session.request("tools/list", {}))
       const { tools } = Schema.decodeUnknownSync(ListedTools)("result" in listed ? listed.result : undefined)
-      assert.deepStrictEqual(tools.map((tool) => tool.name), ["search", "fetch", "map", "batch", "job"])
+      assert.deepStrictEqual(tools.map((tool) => tool.name), ["search", "fetch", "map", "batch", "crawl", "job"])
       const search = tools[0]
       assert.match(
         search?.description ?? "",
@@ -175,8 +175,8 @@ layer(searchingEngine)("The MCP server's search tool", (it) => {
         Promise.all([
           session.callTool("search", {
             cursor: cursorOf({
-              _tag: "BatchPart",
-              batch: JobId.make("a-batch"),
+              _tag: "JobPart",
+              job: JobId.make("a-batch"),
               cursor: BatchCursor.make("MC5hLWJhdGNo")
             })
           }),

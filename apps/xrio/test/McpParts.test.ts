@@ -2,6 +2,7 @@
 import { assert, describe, it } from "@effect/vitest"
 import { BatchCursor, batchCursor, JobId, readBatchCursor } from "@xrio/contract"
 import { Effect, Schema } from "effect"
+import { Base64Url } from "effect/encoding"
 import { TestClock } from "effect/testing"
 import { constants } from "node:buffer"
 import {
@@ -100,7 +101,7 @@ const PartDraw = Schema.Tuple([
   Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 9_998 }))
 ])
 const partTarget = ([batch, position]: readonly [string, number]) =>
-  ({ _tag: "BatchPart", batch: JobId.make(batch), cursor: batchCursor(JobId.make(batch), position) }) as const
+  ({ _tag: "JobPart", job: JobId.make(batch), cursor: batchCursor(JobId.make(batch), position) }) as const
 
 /** Reads `cursor`, as a tool does: what it names, or the refusal's tag. */
 const read = (cursor: string) =>
@@ -114,10 +115,15 @@ describe("A tool's cursor", () => {
   it.effect("reads back what it names", () =>
     Effect.gen(function*() {
       const held = { _tag: "Held", id: anId, at: 20_000 } as const
-      const part = { _tag: "BatchPart", batch: JobId.make("a.batch"), cursor: aBatchCursor } as const
+      const part = { _tag: "JobPart", job: JobId.make("a.batch"), cursor: aBatchCursor } as const
       assert.deepStrictEqual(yield* readCursor(cursorOf(held)), held)
       assert.deepStrictEqual(yield* readCursor(cursorOf(part)), part)
     }))
+
+  it("writes a job's part's cursor in the form an Engine wrote it when a Batch was the one kind, so that one reads on", () => {
+    const part = { _tag: "JobPart", job: JobId.make("a.batch"), cursor: aBatchCursor } as const
+    assert.strictEqual(cursorOf(part), Base64Url.encode(`b.${aBatchCursor}.a.batch`))
+  })
 
   it.prop(
     "gives back what any held result's cursor it wrote names, every draw a held one",
@@ -135,7 +141,7 @@ describe("A tool's cursor", () => {
       const target = partTarget(draw)
       assert.deepStrictEqual(read(cursorOf(target)), target)
       // The contract's own reader takes its cursor for the Batch it names, as `Batcher.pages` reads it.
-      assert.strictEqual(Effect.runSync(readBatchCursor(target.cursor, target.batch)), draw[1])
+      assert.strictEqual(Effect.runSync(readBatchCursor(target.cursor, target.job)), draw[1])
     }
   )
 

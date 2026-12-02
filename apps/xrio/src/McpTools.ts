@@ -2,9 +2,10 @@
 import {
   argumentsJsonSchema,
   type BatchCursor,
-  type BatchPart,
   BatchRequest,
+  CrawlRequest,
   decodeBatchRequest,
+  decodeCrawlRequest,
   decodeFetchBody,
   decodeMapRequest,
   decodeSearchRequest,
@@ -13,6 +14,7 @@ import {
   FetchUrlsRequest,
   InvalidRequest,
   JobId,
+  type JobPart,
   MapRequest,
   maxBatchUrls,
   maxFetchUrls,
@@ -22,7 +24,7 @@ import {
   toErrorBody,
   type XrioError
 } from "@xrio/contract"
-import { Batcher, Fetcher, Mapper, Searcher } from "@xrio/engine"
+import { Batcher, Crawler, Fetcher, Jobs, Mapper, Searcher } from "@xrio/engine"
 import { Context, Effect, Layer, Schema } from "effect"
 import { McpSchema, McpServer } from "effect/ai"
 import { declaredMapError } from "./MapErrors.ts"
@@ -86,12 +88,19 @@ const batchDescription = `Start a Batch: fetch up to ${maxBatchUrls.toLocaleStri
   + "in the background, each as fetch would fetch it, and answer at once with the Batch's id and status. Read its "
   + `pages with the job tool. ${untrusted}`
 
+/** The crawl tool's description. */
+const crawlDescription = "Start a Crawl: fetch a Site's pages found by following links from a URL, as a job in the "
+  + "background, each page as fetch would fetch it, within the rules, depth and limit given and the Site's "
+  + "robots.txt, and answer at once with the Crawl's id and status. Give url, with any of the other options. Read its "
+  + `pages with the job tool. ${untrusted}`
+
 /** The job tool's description. */
-const jobDescription = "Follow a job by the id the tool that started it gave, as batch gives one. It answers with "
-  + "where the job is and how many of its pages are where, then its pages from the first. An ended page comes with its "
-  + "content as Markdown after a short header, as fetch gives it, or with its error; any other page with its status. "
-  + "Give id to read the job, id and cancel: true to cancel it, or a cursor alone to read on. "
-  + `${parts("job")} ${untrusted}`
+const jobDescription = "Follow a job by the id the tool that started it gave, as batch and crawl give one. It answers "
+  + "with where the job is and how many of its pages are where, then its pages from the first. An ended page comes "
+  + "with its content as Markdown after a short header, as fetch gives it, or with its error, or, for a Crawl's, with "
+  + "why it was skipped; any other page with its status. Give id to read the job, id and cancel: true to cancel it, "
+  + `or a cursor alone to read on. ${parts("job")} A Crawl's pages but its start URL's were found as a site's links or `
+  + `redirects, so their URLs are a site's text too. ${untrusted}`
 
 /** A field the search, fetch, map and job tools take to read on, which their descriptions name. */
 const cursorField = Schema.optionalKey(ToolCursor)
@@ -138,6 +147,13 @@ const SearchArguments = Schema.Struct({
 export const httpUrlStart = /^[\u0000-\u0020]*[Hh][\t\n\r]*[Tt][\t\n\r]*[Tt][\t\n\r]*[Pp][\t\n\r]*(?:[Ss][\t\n\r]*)?:/u
 
 /**
+ * The check of a start URL's start, which the map and crawl tools' input
+ * schemas state as a pattern, each on its request's own `url` field, which
+ * keeps that field's description.
+ */
+const startsAsHttp = Schema.isPattern(httpUrlStart, { message: "Expected a URL that starts with http: or https:" })
+
+/**
  * The map tool's arguments as its input schema gives them: a Map, as the
  * REST API takes it, or a cursor alone. They are decoded by the contract's
  * own decoder, not by this, so that a field a Map does not take is refused
@@ -145,11 +161,7 @@ export const httpUrlStart = /^[\u0000-\u0020]*[Hh][\t\n\r]*[Tt][\t\n\r]*[Tt][\t\
  */
 const MapArguments = Schema.Struct({
   ...MapRequest.fields,
-  url: Schema.optionalKey(
-    MapRequest.fields.url.check(
-      Schema.isPattern(httpUrlStart, { message: "Expected a URL that starts with http: or https:" })
-    )
-  ),
+  url: Schema.optionalKey(MapRequest.fields.url.check(startsAsHttp)),
   cursor: cursorField
 })
 
@@ -195,6 +207,18 @@ const { screenshot: _screenshot, ...batchFields } = BatchRequest.fields
 /** The batch tool's arguments as its input schema gives them: a Batch, as the REST API takes it. */
 const BatchArguments = Schema.Struct(batchFields)
 
+// A Crawl takes no Screenshot either.
+const { screenshot: _crawlScreenshot, ...crawlFields } = CrawlRequest.fields
+
+/**
+ * The crawl tool's arguments as its input schema gives them: a Crawl, as the
+ * REST API takes it, its start URL with the pattern of its start
+ * (`startsAsHttp`), as the map tool's has. They are decoded by the
+ * contract's own decoder, not by this, so that a field a Crawl does not take
+ * is refused (`crawlTool`).
+ */
+const CrawlArguments = Schema.Struct({ ...crawlFields, url: CrawlRequest.fields.url.check(startsAsHttp) })
+
 /**
  * The most characters the job tool takes of a job's id: 64. A job's id is a
  * UUID, 36 characters, as the Engine makes one; a longer text names no job,
@@ -232,8 +256,8 @@ const decodeJobRequest = requestDecoder(JobRequest)
 const cursorDecoder = (fields: Schema.Struct.Fields) =>
   requestDecoder(Schema.Struct({ cursor: ToolCursor }), new Set(Object.keys(fields)))
 
-/** The tools that take a cursor to read on; the batch tool answers at once, whole, and takes none. */
-type ReadingTool = Exclude<ToolName, "batch">
+/** The tools that take a cursor to read on; the batch and crawl tools answer at once, whole, and take none. */
+type ReadingTool = Exclude<ToolName, "batch" | "crawl">
 
 const decodeCursorOf: Record<ReadingTool, ReturnType<typeof cursorDecoder>> = {
   search: cursorDecoder(SearchArguments.fields),
@@ -288,8 +312,8 @@ const { counted } = Markdown
 /**
  * What a result's text says after a part of it: where the part lies in the
  * result, for one given in parts; and what reads on, when anything does: the
- * rest of the result, or, at the end of a read of a Batch's pages, the
- * Batch's next part. Nothing for a result given whole with nothing after it.
+ * rest of the result, or, at the end of a read of a job's pages, the job's
+ * next part. Nothing for a result given whole with nothing after it.
  */
 const notice = (tool: ToolName, part: Part): string | undefined => {
   const whole = part.start === 0 && part.end === part.length
@@ -301,7 +325,7 @@ const notice = (tool: ToolName, part: Part): string | undefined => {
     ? whole ? [] : ["This is the result's end."]
     : part.end < part.length
     ? [`To read on, call ${tool} with ${cursor}.`]
-    : [`The Batch has more pages: call ${tool} with ${cursor} to read them.`]
+    : [`The job has more pages: call ${tool} with ${cursor} to read them.`]
   const said = [...where, ...readOn]
   return said.length === 0 ? undefined : said.join(" ")
 }
@@ -325,18 +349,19 @@ const resultOf = (tool: ToolName, answer: Answer): McpSchema.CallToolResult => {
 
 /**
  * The tools of the Engine's MCP server, each an operation of the contract's
- * run as the REST API runs it, by the Engine's Searcher, Fetcher, Mapper
- * and Batcher, its arguments decoded by the contract's own decoders, which
- * refuse a field the operation does not take at any depth: `search`, which
- * searches the web; `fetch`, one URL or several; `map`, which lists a
- * Site's URLs; `batch`, which submits a Batch; and `job`, which reads a
- * Batch and its pages, or cancels it. Each answers in Markdown
- * (`McpMarkdown`), a result longer than a part given a part at a time by its
- * cursor (`HeldResults`), and an error as a result that is one, so that the
- * agent sees it. A Search's and a Map's errors are those the REST API
- * answers them with (`declaredSearchError`, `declaredMapError`). A read of a
- * Batch's pages takes the Engine's one turn to read Batches' results
- * (`ReadTurn`).
+ * run as the REST API runs it, by the Engine's Searcher, Fetcher, Mapper,
+ * Batcher, Crawler and reader of jobs (`Jobs`), its arguments decoded by the
+ * contract's own decoders, which refuse a field the operation does not take
+ * at any depth: `search`, which searches the web; `fetch`, one URL or
+ * several; `map`, which lists a Site's URLs; `batch`, which submits a Batch;
+ * `crawl`, which submits a Crawl; and `job`, which reads a job of either
+ * kind and its pages, or cancels it, as the REST API's job routes do. Each
+ * answers in Markdown (`McpMarkdown`), a result longer than a part given a
+ * part at a time by its cursor (`HeldResults`), and an error as a result
+ * that is one, so that the agent sees it. A Search's and a Map's errors are
+ * those the REST API answers them with (`declaredSearchError`,
+ * `declaredMapError`). A read of a job's pages takes the Engine's one turn
+ * to read jobs' results (`ReadTurn`).
  */
 export const layer: Layer.Layer<
   never,
@@ -346,6 +371,8 @@ export const layer: Layer.Layer<
   | Fetcher.Fetcher
   | Mapper.Mapper
   | Batcher.Batcher
+  | Crawler.Crawler
+  | Jobs.Jobs
   | HeldResults
   | ReadTurn
 > = Layer.effectDiscard(Effect.gen(function*() {
@@ -354,6 +381,8 @@ export const layer: Layer.Layer<
   const fetcher = yield* Fetcher.Fetcher
   const mapper = yield* Mapper.Mapper
   const batcher = yield* Batcher.Batcher
+  const crawler = yield* Crawler.Crawler
+  const jobs = yield* Jobs.Jobs
   const held = yield* HeldResults
   const turn = yield* ReadTurn
 
@@ -362,20 +391,21 @@ export const layer: Layer.Layer<
     Effect.map(held.first(tool, rendered.text, options), (part): Answer => ({ part, images: rendered.images }))
 
   /**
-   * A part of the Batch `batch`'s pages, after the one `cursor` names or
-   * from the first, made into a result by `render` and held, all in the
-   * Engine's one turn to read Batches' results, as the REST API reads one,
-   * so that reads through both are one at a time; its last part gives the
-   * cursor to the Batch's next part, while one follows.
+   * A part of the job `job`'s pages, of either kind, after the one `cursor`
+   * names or from the first, read as the REST API's job routes read it
+   * (`Jobs.pages`), made into a result by `render` and held, all in the
+   * Engine's one turn to read jobs' results, as the REST API reads one, so
+   * that reads through both are one at a time; its last part gives the
+   * cursor to the job's next part, while one follows.
    */
-  const batchPart = (batch: JobId, cursor: BatchCursor | undefined, render: (part: BatchPart) => Markdown.Rendered) =>
+  const jobPart = (job: JobId, cursor: BatchCursor | undefined, render: (part: JobPart) => Markdown.Rendered) =>
     turn.withPermit(Effect.gen(function*() {
-      const part = yield* batcher.pages(batch, cursor === undefined ? {} : { cursor })
-      const after = part.next === undefined ? undefined : cursorOf({ _tag: "BatchPart", batch, cursor: part.next })
+      const part = yield* jobs.pages(job, cursor === undefined ? {} : { cursor })
+      const after = part.next === undefined ? undefined : cursorOf({ _tag: "JobPart", job, cursor: part.next })
       return yield* firstOf("job", render(part), { after })
     }))
 
-  /** The part a cursor `tool` gave reads, a held result's or a Batch's next part's. */
+  /** The part a cursor `tool` gave reads, a held result's or a job's next part's. */
   const readOn = (tool: ReadingTool, input: unknown, token: string) =>
     Effect.gen(function*() {
       const { cursor } = yield* decodeCursorOf[tool](input)
@@ -384,7 +414,7 @@ export const layer: Layer.Layer<
       if (tool !== "job") {
         return yield* new InvalidRequest({ message: "The cursor is one the job tool gave: call it with it" })
       }
-      return yield* batchPart(target.batch, target.cursor, (part) => Markdown.laterPages(target.batch, part, token))
+      return yield* jobPart(target.job, target.cursor, (part) => Markdown.laterPages(target.job, part, token))
     })
 
   /**
@@ -451,14 +481,21 @@ export const layer: Layer.Layer<
         Effect.flatMap((batch) => firstOf("batch", Markdown.submitted(batch)))
       ))
 
+  const crawlTool = (input: unknown) =>
+    call("crawl", () =>
+      decodeCrawlRequest(input).pipe(
+        Effect.flatMap(crawler.submitAndRead),
+        Effect.flatMap((crawl) => firstOf("crawl", Markdown.submitted(crawl)))
+      ))
+
   const jobTool = (input: unknown) =>
     call("job", (_requestId, token) =>
       Effect.gen(function*() {
         if (namesCursor(input)) return yield* readOn("job", input, token)
         const { cancel, id } = yield* decodeJobRequest(input)
-        if (cancel === true) return yield* firstOf("job", Markdown.batchAlone(yield* batcher.cancel(id)))
-        const batch = yield* batcher.get(id)
-        return yield* batchPart(id, undefined, (part) => Markdown.batchWithPages(batch, part, token))
+        if (cancel === true) return yield* firstOf("job", Markdown.jobAlone(yield* jobs.cancel(id)))
+        const job = yield* jobs.get(id)
+        return yield* jobPart(id, undefined, (part) => Markdown.jobWithPages(job, part, token))
       }))
 
   const tools = [
@@ -510,6 +547,17 @@ export const layer: Layer.Layer<
         destructive: false
       }),
       handle: batchTool
+    },
+    {
+      tool: toolOf({
+        name: "crawl",
+        title: "Start a Crawl of a Site",
+        description: crawlDescription,
+        schema: CrawlArguments,
+        readOnly: false,
+        destructive: false
+      }),
+      handle: crawlTool
     },
     {
       tool: toolOf({

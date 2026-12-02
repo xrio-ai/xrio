@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it, layer } from "@effect/vitest"
-import { BatchCursor, decodeMapRequest, JobId } from "@xrio/contract"
+import { BatchCursor, decodeCrawlRequest, decodeMapRequest, JobId } from "@xrio/contract"
 import { Telemetry } from "@xrio/engine"
 import { isolated, makeCollector } from "@xrio/engine/test/Collector"
 import { Effect, Exit, Layer, Schema } from "effect"
@@ -181,8 +181,8 @@ layer(mappingEngine)("The MCP server's map tool", (it) => {
       assert.include(unreachableText, `- Message: The robots.txt of ${unreachableSite} could not be read`)
       assert.include(unreachableText, "- Reason: ROBOTS_TXT_UNREACHABLE")
       assert.include(unreachableText, "- Retryable: yes")
-      // The start URL a refusal names in its details is the caller's own, as given, as the REST API gives it.
-      assert.include(textsOf(forbidden ?? { content: [] })[0], "\n- URL: http://10.0.0.1/rivers?token=secret\n")
+      // The start URL a refusal names in its details is the caller's own, written as given, in a code span.
+      assert.include(textsOf(forbidden ?? { content: [] })[0], "\n- URL: `http://10.0.0.1/rivers?token=secret`\n")
       for (const result of [forbidden, unreachable, blocked, acting]) {
         assert.isTrue(result?.isError)
         const message = /^- Message: .*$/mu.exec(textsOf(result ?? { content: [] })[0] ?? "")?.[0]
@@ -199,8 +199,8 @@ layer(mappingEngine)("The MCP server's map tool", (it) => {
         Promise.all([
           session.callTool("map", {
             cursor: cursorOf({
-              _tag: "BatchPart",
-              batch: JobId.make("a-batch"),
+              _tag: "JobPart",
+              job: JobId.make("a-batch"),
               cursor: BatchCursor.make("MC5hLWJhdGNo")
             })
           }),
@@ -219,6 +219,9 @@ layer(mappingEngine)("The MCP server's map tool", (it) => {
 
 /** Whether the contract's decoder takes a Map of `url`. */
 const decoderTakes = (url: string) => Exit.isSuccess(Effect.runSyncExit(decodeMapRequest({ url })))
+
+/** Whether the contract's decoder takes a Crawl of `url`, whose start URL the crawl tool's schema states as the map tool's does. */
+const crawlDecoderTakes = (url: string) => Exit.isSuccess(Effect.runSyncExit(decodeCrawlRequest({ url })))
 
 /** A character the URL parser passes over at a URL's start, or drops anywhere in it, or none. */
 const Passed = Schema.Literals(["", "\u0000", "\u0001", "\u001f", " ", "\t", "\n", "\r"])
@@ -246,24 +249,26 @@ const startOf = ([lead, letters, secure, rest]: typeof StartDraw.Type) => {
   return `${lead.join("")}${scheme.join("")}:${rest}`
 }
 
-describe("The MCP server's map tool's input schema", () => {
+describe("The MCP server's map and crawl tools' input schemas", () => {
   it.prop(
-    "takes in its start URL's pattern every start URL the decoder takes, on every draw",
+    "take in their start URL's pattern every start URL either decoder takes, on every draw",
     [StartDraw],
     ([draw]) => {
       const url = startOf(draw)
-      if (decoderTakes(url)) assert.match(url, httpUrlStart)
+      if (decoderTakes(url) || crawlDecoderTakes(url)) assert.match(url, httpUrlStart)
     }
   )
 
-  it("refuses in its pattern a relative URL and another scheme, which the decoder refuses", () => {
+  it("refuse in their pattern a relative URL and another scheme, which the decoder refuses", () => {
     for (const url of ["relative/path", "/rivers", "//example.com/", "ftp://example.com/", "httpx://example.com/"]) {
       assert.isFalse(decoderTakes(url), url)
+      assert.isFalse(crawlDecoderTakes(url), url)
       assert.notMatch(url, httpUrlStart)
     }
     // What the parser passes over and drops, which the decoder takes.
     for (const url of ["\u0001https://example.com/", "h\tTtp\n://example.com/", "HTTPS:example.com"]) {
       assert.isTrue(decoderTakes(url), url)
+      assert.isTrue(crawlDecoderTakes(url), url)
       assert.match(url, httpUrlStart)
     }
   })

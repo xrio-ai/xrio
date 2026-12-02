@@ -627,6 +627,15 @@ export const jsonLogger = (write: (line: string) => void, clean: (line: string) 
 /** `text` with each character `notOnOneLine` finds escaped, for `printableLine`. */
 const onOneLine = (text: string) => escaped(text, notOnOneLine)
 
+/**
+ * Whether `text` holds none of what `printableLine` escapes but a backslash:
+ * no control character, the line break and the tab included, no line or
+ * paragraph separator and no format character, so that written as given it
+ * stays one line and shows what it holds, as a URL a header of the MCP
+ * server's shows whole must.
+ */
+export const needsNoEscape = (text: string) => text.search(notOnOneLine) === -1
+
 /** Unicode's format characters alone, for `withFormatCharactersEscaped`. */
 const formatCharacters = /\p{Cf}/gu
 

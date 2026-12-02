@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it, layer } from "@effect/vitest"
 import { maxRequestBodyBytes } from "@xrio/contract"
-import { Batcher, Telemetry } from "@xrio/engine"
+import { Jobs, Telemetry } from "@xrio/engine"
 import { isolated, makeCollector } from "@xrio/engine/test/Collector"
 import { Clock, Deferred, Effect, Fiber, Layer, Schema, Stream, Tracer } from "effect"
 import { HttpEffect, HttpRouter, HttpServerResponse } from "effect/http"
@@ -191,7 +191,7 @@ layer(idleEngine)("The MCP server's sessions", (it) => {
         const busyAfter = await pinged(send, busy)
         await advance(sessionIdleMs + sweepEveryMs)
         return [idleAfter, result.isError === true ? "error" : "answered", busyAfter, await pinged(send, busy)]
-      }).pipe(Effect.provideService(Batcher.Batcher, held))
+      }).pipe(Effect.provideService(Jobs.Jobs, held))
       assert.deepStrictEqual(statuses, [404, "answered", 200, 404])
     }))
 
@@ -224,7 +224,7 @@ layer(idleEngine)("The MCP server's sessions", (it) => {
         release()
         await call
         return answered
-      }).pipe(Effect.provideService(Batcher.Batcher, held))
+      }).pipe(Effect.provideService(Jobs.Jobs, held))
       assert.strictEqual(opened, "opened")
     }))
 
@@ -315,7 +315,7 @@ layer(idleEngine)("The MCP server's sessions", (it) => {
         release()
         await call
         return [...after, await pinged(send, busy)]
-      }).pipe(Effect.provideService(Batcher.Batcher, held))
+      }).pipe(Effect.provideService(Jobs.Jobs, held))
       assert.deepStrictEqual(statuses, [404, 200, 200, 200])
     }))
 
@@ -339,7 +339,7 @@ layer(idleEngine)("The MCP server's sessions", (it) => {
         await Promise.all(calls)
         const later = await openSession(send)
         return { refused, kept, later: await pinged(send, later) }
-      }).pipe(Effect.provideService(Batcher.Batcher, held))
+      }).pipe(Effect.provideService(Jobs.Jobs, held))
       const error = Schema.decodeUnknownSync(Schema.Struct({
         id: Schema.Number,
         error: Schema.Struct({ code: Schema.Number, message: Schema.String })
