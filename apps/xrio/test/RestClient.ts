@@ -168,6 +168,9 @@ export const listenerPort = Effect.map(
   ({ address }) => address._tag === "UnixPathAddress" ? 0 : address.port
 )
 
+/** The Engine the listener this test runs (`listening`) serves, as `xrio` is given one: its URL on loopback and `key`. */
+export const listenerEngine = Effect.map(listenerPort, (port) => ({ engine: { url: `http://127.0.0.1:${port}`, key } }))
+
 /**
  * Sends `sent` to the listener this test runs (`listening`), over a
  * connection of its own, and reads the answer's body whole, so that a

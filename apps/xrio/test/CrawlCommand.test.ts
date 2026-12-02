@@ -19,7 +19,7 @@ import { webhookSecretUnset } from "../src/Settings.ts"
 import { namings } from "./BackendNames.ts"
 import { idleEngine } from "./IdleEngine.ts"
 import { withoutShellProxies } from "./Proxies.ts"
-import { key, listenerPort, listening } from "./RestClient.ts"
+import { key, listenerEngine, listening } from "./RestClient.ts"
 import { standIn } from "./StandInEngine.ts"
 import { pressed, scriptedTerminal, typed, xrio } from "./Xrio.ts"
 
@@ -448,7 +448,7 @@ describe("xrio crawl", () => {
   layer(listening.pipe(Layer.provideMerge(idleEngine)), { excludeTestServices: true })("of an Engine", (it) => {
     it.effect("submits a Crawl through the Engine's REST API, which xrio job then shows and cancels", () =>
       Effect.gen(function*() {
-        const options = { engine: { url: `http://127.0.0.1:${yield* listenerPort}`, key } }
+        const options = yield* listenerEngine
         const submitted = yield* xrio(["crawl", "https://a.test/", "--limit", "3", "--json"], options)
         assert.strictEqual(submitted.code, 0, submitted.stderr)
         const crawl = (yield* readCrawl(submitted.stdout.trim())).data

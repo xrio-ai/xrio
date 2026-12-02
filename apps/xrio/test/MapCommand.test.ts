@@ -23,7 +23,7 @@ import { exitCodes, usageError } from "../src/ExitCode.ts"
 import { namings } from "./BackendNames.ts"
 import { mappedSite, mappingEngine, refusedSite, unreachableSite } from "./MappingEngine.ts"
 import { withoutShellProxies } from "./Proxies.ts"
-import { key, listenerPort, listening } from "./RestClient.ts"
+import { key, listenerEngine, listening } from "./RestClient.ts"
 import { standIn } from "./StandInEngine.ts"
 import { pressed, scriptedTerminal, typed, xrio } from "./Xrio.ts"
 
@@ -517,8 +517,8 @@ describe("xrio map", () => {
   layer(listening.pipe(Layer.provideMerge(mappingEngine)), { excludeTestServices: true })("of an Engine", (it) => {
     it.effect("maps through the Engine's REST API, and exits with the error's code when the Map fails", () =>
       Effect.gen(function*() {
-        const engine = { url: `http://127.0.0.1:${yield* listenerPort}`, key }
-        const ran = yield* xrio(["map", `${mappedSite}/`], { engine })
+        const options = yield* listenerEngine
+        const ran = yield* xrio(["map", `${mappedSite}/`], options)
         assert.strictEqual(ran.code, 0, ran.stderr)
         // Each once, in the order of their text, none that robots.txt disallows.
         assert.strictEqual(
@@ -526,15 +526,15 @@ describe("xrio map", () => {
           [`${mappedSite}/`, `${mappedSite}/a`, `${mappedSite}/b`, `${mappedSite}/d`, ""].join("\n")
         )
         assert.strictEqual(ran.stderr, "")
-        const limited = yield* xrio(["map", `${mappedSite}/`, "--limit", "2"], { engine })
+        const limited = yield* xrio(["map", `${mappedSite}/`, "--limit", "2"], options)
         assert.strictEqual(limited.code, 0, limited.stderr)
         assert.lengthOf(limited.stdout.trimEnd().split("\n"), 2)
         assert.match(limited.stderr, /^xrio: The Map ended at its limit of 2 URLs/u)
-        const refused = yield* xrio(["map", `${refusedSite}/`], { engine })
+        const refused = yield* xrio(["map", `${refusedSite}/`], options)
         assert.strictEqual(refused.code, exitCodes.blocked, refused.stderr)
         assert.strictEqual(refused.stdout, "")
         assert.match(refused.stderr, /^xrio: blocked: /u)
-        const unreachable = yield* xrio(["map", `${unreachableSite}/`], { engine })
+        const unreachable = yield* xrio(["map", `${unreachableSite}/`], options)
         assert.strictEqual(unreachable.code, exitCodes.navigation_failed, unreachable.stderr)
         assert.match(unreachable.stderr, /^xrio: navigation_failed: The robots\.txt of /u)
       }))

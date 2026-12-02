@@ -28,7 +28,7 @@ import type { IncomingMessage, ServerResponse } from "node:http"
 import { engineUnavailable, exitCodes } from "../src/ExitCode.ts"
 import { idleEngine } from "./IdleEngine.ts"
 import { withoutShellProxies } from "./Proxies.ts"
-import { key, listenerPort, listening } from "./RestClient.ts"
+import { key, listenerEngine, listenerPort, listening } from "./RestClient.ts"
 import { fetched, standIn } from "./StandInEngine.ts"
 import { xrio } from "./Xrio.ts"
 
@@ -45,13 +45,13 @@ describe("xrio fetch through an Engine's REST API", () => {
   layer(listening.pipe(Layer.provideMerge(idleEngine)), { excludeTestServices: true })("of an Engine", (it) => {
     it.effect("exits with the code of the Engine's refusal, and writes it as the Engine gave it with --json", () =>
       Effect.gen(function*() {
-        const engine = { url: `http://127.0.0.1:${yield* listenerPort}`, key }
+        const options = yield* listenerEngine
         // A private address, which the Engine's Guard refuses before any attempt.
-        const refused = yield* xrio(["fetch", "http://10.0.0.1/"], { engine })
+        const refused = yield* xrio(["fetch", "http://10.0.0.1/"], options)
         assert.strictEqual(refused.code, exitCodes.forbidden_target, refused.stderr)
         assert.strictEqual(refused.stdout, "")
         assert.match(refused.stderr, /^xrio: forbidden_target: /)
-        const json = yield* xrio(["fetch", "http://10.0.0.1/", "--json"], { engine })
+        const json = yield* xrio(["fetch", "http://10.0.0.1/", "--json"], options)
         assert.strictEqual(json.code, exitCodes.forbidden_target)
         const body = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(ErrorBody))(json.stdout.trim())
         assert.strictEqual(body.error.type, "forbidden_target")
@@ -59,15 +59,15 @@ describe("xrio fetch through an Engine's REST API", () => {
         assert.notProperty(body, "meta")
         assert.isString(body.error.requestId)
         // A country with no proxy to choose it is the Engine's to refuse, as an invalid request.
-        const country = yield* xrio(["fetch", "https://a.test/", "--country", "US"], { engine })
+        const country = yield* xrio(["fetch", "https://a.test/", "--country", "US"], options)
         assert.strictEqual(country.code, exitCodes.invalid_request, country.stderr)
         assert.match(country.stderr, /^xrio: invalid_request: /)
       }))
 
     it.effect("writes the pages of several URLs as the Engine gave them, and exits with the first failed page's code", () =>
       Effect.gen(function*() {
-        const engine = { url: `http://127.0.0.1:${yield* listenerPort}`, key }
-        const ran = yield* xrio(["fetch", "http://10.0.0.1/", "http://10.0.0.2/", "--json"], { engine })
+        const options = yield* listenerEngine
+        const ran = yield* xrio(["fetch", "http://10.0.0.1/", "http://10.0.0.2/", "--json"], options)
         assert.strictEqual(ran.code, exitCodes.forbidden_target, ran.stderr)
         const { data, meta } = JSON.parse(ran.stdout)
         assert.deepStrictEqual(
@@ -91,8 +91,8 @@ describe("xrio fetch through an Engine's REST API", () => {
 
     it.effect("refuses what the command line alone shows is wrong before sending anything", () =>
       Effect.gen(function*() {
-        const engine = { url: `http://127.0.0.1:${yield* listenerPort}`, key }
-        const ran = yield* xrio(["fetch", "https://a.test/", "-f", "text", "-f", "html"], { engine })
+        const options = yield* listenerEngine
+        const ran = yield* xrio(["fetch", "https://a.test/", "-f", "text", "-f", "html"], options)
         assert.strictEqual(ran.code, exitCodes.invalid_request)
         assert.include(ran.stderr, "Several Formats are written only as JSON")
       }))

@@ -22,7 +22,7 @@ import { exitCodes, usageError } from "../src/ExitCode.ts"
 import { queryOf } from "../src/SearchCommand.ts"
 import { namings } from "./BackendNames.ts"
 import { withoutShellProxies } from "./Proxies.ts"
-import { key, listenerPort, listening } from "./RestClient.ts"
+import { key, listenerEngine, listening } from "./RestClient.ts"
 import { refusedQuery, searchingEngine } from "./SearchingEngine.ts"
 import { standIn } from "./StandInEngine.ts"
 import { pressed, scriptedTerminal, typed, xrio } from "./Xrio.ts"
@@ -394,8 +394,8 @@ describe("xrio search", () => {
   layer(listening.pipe(Layer.provideMerge(searchingEngine)), { excludeTestServices: true })("of an Engine", (it) => {
     it.effect("searches through the Engine's REST API, and exits as blocked when the site refuses the results page", () =>
       Effect.gen(function*() {
-        const engine = { url: `http://127.0.0.1:${yield* listenerPort}`, key }
-        const ran = yield* xrio(["search", "long", "rivers", "--backend", "bing", "--limit", "2"], { engine })
+        const options = yield* listenerEngine
+        const ran = yield* xrio(["search", "long", "rivers", "--backend", "bing", "--limit", "2"], options)
         assert.strictEqual(ran.code, 0, ran.stderr)
         assert.strictEqual(
           ran.stdout,
@@ -413,7 +413,7 @@ describe("xrio search", () => {
             ""
           ].join("\n")
         )
-        const refused = yield* xrio(["search", refusedQuery, "--backend", "bing"], { engine })
+        const refused = yield* xrio(["search", refusedQuery, "--backend", "bing"], options)
         assert.strictEqual(refused.code, exitCodes.blocked, refused.stderr)
         assert.strictEqual(refused.stdout, "")
         assert.match(refused.stderr, /^xrio: blocked: /u)

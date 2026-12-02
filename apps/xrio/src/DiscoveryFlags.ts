@@ -8,7 +8,7 @@ import {
 } from "@xrio/contract"
 import { Redacted } from "effect"
 import { type Command, Flag } from "effect/cli"
-import { fieldWhenGiven } from "./RequestFlags.ts"
+import { fieldWhenGiven, withSentence } from "./RequestFlags.ts"
 
 // The flags of a discovery's rules, which `xrio map` and `xrio crawl` take alike, as their requests take the
 // contract's one definition of them: which found URLs are taken, and how far from the start URL.
@@ -32,10 +32,6 @@ export const ruleFlagNames: ReadonlySet<string> = new Set(Object.values(flagOfRu
  */
 const ruleFlag = (name: string, description: string) =>
   Flag.Redacted(name).pipe(Flag.atLeast(0), Flag.withDescription(description))
-
-/** `description` with `sentence` added after a period, or `description` alone when there is no sentence. */
-const withSentence = (description: string, sentence: string | undefined) =>
-  sentence === undefined ? description : `${description}. ${sentence}`
 
 /**
  * The flags of a discovery's rules, with the descriptions of `--max-depth`

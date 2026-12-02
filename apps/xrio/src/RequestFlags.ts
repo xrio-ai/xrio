@@ -22,6 +22,10 @@ export const timeoutFlag = (what: string) => {
   )
 }
 
+/** `description` with `sentence` added after a period, or `description` alone when there is no sentence. */
+export const withSentence = (description: string, sentence: string | undefined) =>
+  sentence === undefined ? description : `${description}. ${sentence}`
+
 /**
  * `country` with its ASCII letters alone in upper case, so that a letter
  * whose upper case is two, as `ß`'s `SS`, cannot make a code the caller did

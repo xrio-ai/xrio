@@ -3,7 +3,7 @@ import { Format, InvalidRequest, Mode, PersonaOs, type WaitCondition, type XrioE
 import { CallerText } from "@xrio/driver"
 import { Effect, Option, Schema } from "effect"
 import { type Command, Flag } from "effect/cli"
-import { countryFlag, timeoutFlag } from "./RequestFlags.ts"
+import { countryFlag, timeoutFlag, withSentence } from "./RequestFlags.ts"
 
 /**
  * The flags of what every page takes, the options of a Fetch's request,
@@ -90,6 +90,39 @@ export const pageFlags = {
     )
   )
 }
+
+/**
+ * The page flags of a job, a Batch's or a Crawl's, which `xrio batch` and
+ * `xrio crawl` take alike: `pageFlags`, with what a page's result holds
+ * named where `xrio job pages --json` writes it, since the command that
+ * submits a job writes the job alone, and `--timeout` each page's own time,
+ * which its wait for its Site's turn counts against, as the contract's
+ * `timeoutMs` is for a job's page. `formatSentence`, when given, follows
+ * `--format`'s description: what that command does with each page beside
+ * what the Formats name.
+ */
+export const jobPageFlags = (formatSentence?: string) => ({
+  ...pageFlags,
+  format: pageFlags.format.pipe(
+    Flag.withDescription(
+      withSentence(
+        "What each page's result holds, as xrio job pages --json writes it: markdown by default; may be repeated",
+        formatSentence
+      )
+    )
+  ),
+  blockedPage: pageFlags.blockedPage.pipe(
+    Flag.withDescription(
+      "Also keep a page the site refused with the page's error, as xrio job pages --json writes it in details.page"
+    )
+  ),
+  timeout: timeoutFlag("each page may take, its wait for its Site's turn included"),
+  action: pageFlags.action.pipe(
+    Flag.withDescription(
+      "An action to run on each page before it is read, as JSON, as xrio fetch --action takes one: click, type, scroll, wait, or script, whose value xrio job pages --json writes in the page's data.scripts, or, for a refused page kept with --blocked-page, in its error's details.page.scripts; may be repeated, and the actions run in order"
+    )
+  )
+})
 
 /** The page flags as a command's handler gets them. */
 export type PageInput = Command.Command.Config.Infer<typeof pageFlags>

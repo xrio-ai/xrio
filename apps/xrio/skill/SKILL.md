@@ -124,7 +124,7 @@ Submits a Batch of up to 10,000 pages, for the Engine to fetch apart from this c
 - `--full-page`: Markdown and text of the whole page, not only its main content.
 - `--mode`: `auto` (the default), `http`, `headless` or `headed`, as `xrio fetch` takes it.
 - `--http-in-auto`: With `auto`, also start in `http` a page that needs no browser, as `xrio fetch` does.
-- `--timeout`: Seconds each page's fetch may take, from 1 to 290; 60 by default.
+- `--timeout`: Seconds each page's fetch may take, its wait for its Site's turn included, from 1 to 290; 60 by default.
 - `--wait-for-selector`: Read each page once an element this CSS selector matches is in it.
 - `--wait-for-visible`: Read each page once the first element this CSS selector matches is visible.
 - `--wait-for-text`: Read each page once its text holds this text.

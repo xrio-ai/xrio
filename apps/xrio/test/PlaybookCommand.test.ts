@@ -8,7 +8,7 @@ import { EngineConnection, EngineNotReached } from "../src/EngineConnection.ts"
 import { engineUnavailable, exitCodes } from "../src/ExitCode.ts"
 import { idleEngineWith } from "./IdleEngine.ts"
 import { withoutShellProxies } from "./Proxies.ts"
-import { key, listenerPort, listening } from "./RestClient.ts"
+import { key, listenerEngine, listening } from "./RestClient.ts"
 import { standIn } from "./StandInEngine.ts"
 import { xrio } from "./Xrio.ts"
 
@@ -51,12 +51,9 @@ describe("xrio playbook, through an Engine's REST API", () => {
     listening.pipe(Layer.provideMerge(idleEngineWith({ playbooks: { pinnedModes: { "pinned.example": "headed" } } }))),
     { excludeTestServices: true }
   )("of an Engine", (it) => {
-    /** The Engine this test runs, as `xrio` is given it. */
-    const engine = Effect.map(listenerPort, (port) => ({ engine: { url: `http://127.0.0.1:${port}`, key } }))
-
     it.effect("shows a Site's Playbook, resets it with a count of its attempts, and shows it again with none", () =>
       Effect.gen(function*() {
-        const options = yield* engine
+        const options = yield* listenerEngine
         const playbooks = yield* Playbook.Playbooks
         const site = keptAs("rivers.example")
         // Three attempts: two in headless that succeeded, one after a check that cleared in 1.5 s; one in http, blocked.
@@ -107,7 +104,7 @@ describe("xrio playbook, through an Engine's REST API", () => {
 
     it.effect("shows the Mode the settings pin a Site to, which a reset keeps", () =>
       Effect.gen(function*() {
-        const options = yield* engine
+        const options = yield* listenerEngine
         const pinned = yield* xrio(["playbook", "show", "pinned.example"], options)
         assert.strictEqual(pinned.code, 0, pinned.stderr)
         assert.strictEqual(pinned.stdout, "pinned.example: no attempts kept\nPinned to start in headed\n")
@@ -124,7 +121,7 @@ describe("xrio playbook, through an Engine's REST API", () => {
 
     it.effect("exits as an invalid request for a host inside a Site, as the Engine refuses it, under the Engine's id", () =>
       Effect.gen(function*() {
-        const options = yield* engine
+        const options = yield* listenerEngine
         for (const command of ["show", "reset"]) {
           const ran = yield* xrio(["playbook", command, "shop.rivers.example"], options)
           assert.strictEqual(ran.code, exitCodes.invalid_request, `${command}: ${ran.stderr}`)

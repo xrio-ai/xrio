@@ -11,11 +11,9 @@ import {
 import { Fetcher } from "@xrio/engine"
 import { Effect, Option, Redacted } from "effect"
 import { Argument, Command, Flag } from "effect/cli"
-import { writeJob } from "./BatchCommand.ts"
 import { discoveryFieldsOf, discoveryFlags } from "./DiscoveryFlags.ts"
-import { printableLine, writeOutput } from "./Output.ts"
-import { pageFlags, pageOptionsOf } from "./PageOptions.ts"
-import { timeoutFlag } from "./RequestFlags.ts"
+import { writeSubmitted } from "./JobCommand.ts"
+import { jobPageFlags, pageOptionsOf } from "./PageOptions.ts"
 import { type Settings, webhookSecretUnset } from "./Settings.ts"
 import { encodedRequest, engineFlags, type Refuse, withClient } from "./ThroughEngine.ts"
 
@@ -52,25 +50,7 @@ const crawlFlags = {
       `The most pages to fetch, the start URL's among them, from 1 to ${maxCrawlLimit}, ${defaultCrawlLimit} by default; once it has that many, the Crawl adds no page it finds after`
     )
   ),
-  ...pageFlags,
-  // What a Crawl's pages hold is read with `xrio job pages --json`: `xrio crawl` writes the Crawl alone.
-  format: pageFlags.format.pipe(
-    Flag.withDescription(
-      "What each page's result holds, as xrio job pages --json writes it: markdown by default; may be repeated. Each page's links are read to find more pages whether or not links is named"
-    )
-  ),
-  blockedPage: pageFlags.blockedPage.pipe(
-    Flag.withDescription(
-      "Also keep a page the site refused with the page's error, as xrio job pages --json writes it in details.page"
-    )
-  ),
-  // A page's time counts its wait for its Site's turn, which a Crawl's pages, of one Site, each take.
-  timeout: timeoutFlag("each page may take, its wait for its Site's turn included"),
-  action: pageFlags.action.pipe(
-    Flag.withDescription(
-      "An action to run on each page before it is read, as JSON, as xrio fetch --action takes one: click, type, scroll, wait, or script, whose value xrio job pages --json writes in the page's data.scripts, or, for a refused page kept with --blocked-page, in its error's details.page.scripts; may be repeated, and the actions run in order"
-    )
-  ),
+  ...jobPageFlags("Each page's links are read to find more pages whether or not links is named"),
   // Redacted, as the URL is, since a webhook's URL can hold a token in its query. No flag takes its secret, which a
   // process list or a shell's history would keep: it is the settings' own (`webhookOf`).
   webhook: Flag.Redacted("webhook").pipe(
@@ -150,7 +130,7 @@ export const crawlCommand = Command.make(
       }), (client, request) =>
       Effect.gen(function*() {
         const queued = yield* client.crawl.submit(request)
-        return yield* input.json ? writeJob(queued, true) : writeOutput(printableLine(queued.data.id))
+        return yield* writeSubmitted(queued, input.json)
       }))
 ).pipe(
   Command.withDescription(
