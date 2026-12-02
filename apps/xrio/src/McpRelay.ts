@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { maxRequestBodyBytes } from "@xrio/contract"
+import { TelemetryExport } from "@xrio/engine"
 import { Deferred, Effect, Fiber, FiberSet, Option, Result, Schema, Semaphore } from "effect"
 
 /**
@@ -223,17 +224,26 @@ const actsOn = (envelope: typeof Envelope.Type) =>
 /**
  * Whether a tool's call is safe to run twice, so that the relay sends it
  * again after the transport's `404` for an MCP session it no longer has,
- * which can come after the call reached the tool: `job`, whose reads and
- * cancelling come to the same when run twice, and `fetch` with no
- * `actions`, which reads pages and does nothing on them. Any other, `batch`,
- * whose call starts a Batch, `fetch` with actions, which can click and type
- * on a page, and a tool the relay does not know, may have run, and is not
- * sent again.
+ * when that `404` came from the Engine that opened the session, which may
+ * have given it after the call reached the tool; a call whose `404` came from
+ * another Engine, which cannot have had it, is sent again whatever its tool.
+ * Safe to run twice: `search`, which reads results pages, `map`, which reads
+ * sitemaps and pages for their links, `job`, whose reads and cancelling come
+ * to the same when run twice, and `fetch` with no `actions`, which reads
+ * pages and does nothing on them. Any other, `batch`, whose call starts a
+ * Batch, `fetch` with actions, which can click and type on a page, and a tool
+ * the relay does not know, may have run, and is not sent again.
  */
 const safeToRepeat = (envelope: typeof Envelope.Type) => {
   const tool = toolOf(envelope)
-  return tool === "job" || (tool === "fetch" && !actsOn(envelope))
+  return tool === "search" || tool === "map" || tool === "job" || (tool === "fetch" && !actsOn(envelope))
 }
+
+/**
+ * A tool's name as the relay's own words give it: the name when it is one of
+ * the server's tools, and "tool" for any other, which is a caller's text.
+ */
+const toolNamed = (tool: string | undefined) => TelemetryExport.mcpToolNames.find((name) => name === tool) ?? "tool"
 const decodeEnvelope = Schema.decodeUnknownOption(Schema.fromJsonString(Envelope))
 
 /** Text as JSON, of any value. */
@@ -587,8 +597,7 @@ export const make = Effect.fn("McpRelay.make")(function*(options: RelayOptions) 
       // A call not safe to run twice may have run, unless the 404 came from another Engine than the one that opened
       // the session, which cannot have had it.
       const tool = toolOf(envelope)
-      // A tool's name in the relay's own words only when it is one of the server's, never a caller's text.
-      const named = tool === "batch" || tool === "fetch" || tool === "job" ? tool : "tool"
+      const named = toolNamed(tool)
       const mayHaveRun = sameEngine(sent.by, sentOn.openedOn) && envelope?.method === "tools/call" &&
         !safeToRepeat(envelope)
       const reopened = yield* reopen(sentOn)

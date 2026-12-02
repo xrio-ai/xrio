@@ -1251,7 +1251,7 @@ describe("xrio mcp's relay, when the MCP session is gone", () => {
       assert.strictEqual(onTheNew.length, 1)
     }))
 
-  it.live("sends again, after the session is gone, only a call safe to run twice: a fetch with no actions or a job's", () =>
+  it.live("sends again, after the Engine that had the session says it is gone, only a call safe to run twice: a search's, a map's, a job's or a fetch with no actions", () =>
     Effect.gen(function*() {
       const calls = [
         { id: 11, name: "fetch", arguments: { url: "https://shop.example/" } },
@@ -1261,7 +1261,9 @@ describe("xrio mcp's relay, when the MCP session is gone", () => {
           name: "fetch",
           arguments: { url: "https://shop.example/", actions: [{ type: "click", selector: "#buy" }] }
         },
-        { id: 14, name: "crawl", arguments: { url: "https://shop.example/" } }
+        { id: 14, name: "crawl", arguments: { url: "https://shop.example/" } },
+        { id: 15, name: "search", arguments: { query: "running shoes" } },
+        { id: 16, name: "map", arguments: { url: "https://shop.example/" } }
       ]
       const outcomes: Array<readonly [string, boolean, number]> = []
       for (const call of calls) {
@@ -1272,7 +1274,14 @@ describe("xrio mcp's relay, when the MCP session is gone", () => {
         const answer = yield* asked(line, call.id)
         outcomes.push([call.name, answer.result !== undefined, posted.filter((each) => each.body === line).length])
       }
-      assert.deepStrictEqual(outcomes, [["fetch", true, 2], ["job", true, 2], ["fetch", false, 1], ["crawl", false, 1]])
+      assert.deepStrictEqual(outcomes, [
+        ["fetch", true, 2],
+        ["job", true, 2],
+        ["fetch", false, 1],
+        ["crawl", false, 1],
+        ["search", true, 2],
+        ["map", true, 2]
+      ])
     }))
 
   it.live("answers under its id a call whose params are not what a tool takes, when the relay answers it itself", () =>
