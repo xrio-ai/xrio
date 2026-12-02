@@ -23,6 +23,16 @@ export const actingQuery = "acting rivers"
 /** The start of a query whose results page shows neither results nor that the search found nothing. */
 export const unreadableQuery = "unreadable rivers"
 
+/** The start of a query whose results page gives `tickedUrl` as its second result's URL. */
+export const tickedQuery = "ticked rivers"
+
+/**
+ * A URL whose query holds 150,000 runs of a backtick, which the URL parser
+ * leaves as they are in a query: the contract bounds no result's URL by
+ * length, so a results page may give one as long.
+ */
+export const tickedUrl = `https://example.com/rivers/2?q=${"`a".repeat(150_000)}`
+
 /** The request id each results page's Fetch was given, in order. */
 export const pageRequestIds: Array<string | undefined> = []
 
@@ -30,7 +40,8 @@ export const pageRequestIds: Array<string | undefined> = []
  * A results page's Fetch as a search engine would answer it, by the query
  * its URL asks for: the site's refusal, naming the page's URL as a Fetch's
  * refusal does; a page that shows neither results nor that the search found
- * nothing; or a page of three results on domains reserved for examples.
+ * nothing; or a page of three results on domains reserved for examples, the
+ * second at `tickedUrl` for `tickedQuery`.
  */
 const fetchPage: Searcher.FetchPage = (request: FetchRequest, options) => {
   pageRequestIds.push(options?.requestId)
@@ -44,7 +55,10 @@ const fetchPage: Searcher.FetchPage = (request: FetchRequest, options) => {
   const html = query.startsWith(unreadableQuery)
     ? "<html><body><p>Something else</p></body></html>"
     : bingPage({
-      results: [1, 2, 3].map((place) => ({ title: `River ${place}`, url: `https://example.com/rivers/${place}` })),
+      results: [1, 2, 3].map((place) => ({
+        title: `River ${place}`,
+        url: place === 2 && query.startsWith(tickedQuery) ? tickedUrl : `https://example.com/rivers/${place}`
+      })),
       relatedSearches: ["long rivers"]
     })
   const response: FetchResponse = {

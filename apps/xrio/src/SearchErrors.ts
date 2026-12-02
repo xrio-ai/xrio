@@ -1,0 +1,31 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import { type ActionFailed, Internal, type InvalidRequest } from "@xrio/contract"
+import type { Searcher } from "@xrio/engine"
+
+/**
+ * The errors a Search answers with on every interface, as the contract's
+ * `SearchGroup` lists them for the REST API.
+ */
+export type DeclaredSearchError = Exclude<
+  Searcher.SearchError | InvalidRequest,
+  Searcher.UnreadableResultsPage | ActionFailed
+>
+
+/**
+ * A Search's error as an interface answers it, one of those the REST API's
+ * route declares: a results page the backend could not read is the Engine's
+ * own failure, `internal`, with its message, which names neither the query
+ * nor the page's URL; an action's failure, which a results page's Fetch
+ * takes no action to meet, would be the Engine's own too; any other is the
+ * Fetch's error it is.
+ */
+export const declaredSearchError = (error: Searcher.SearchError | InvalidRequest): DeclaredSearchError => {
+  switch (error._tag) {
+    case "UnreadableResultsPage":
+      return new Internal({ message: error.message })
+    case "ActionFailed":
+      return new Internal({ message: error.message, ...(error.meta === undefined ? {} : { meta: error.meta }) })
+    default:
+      return error
+  }
+}

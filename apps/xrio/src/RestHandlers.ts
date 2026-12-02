@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as NodeHttpServerRequest from "@effect/platform-node/NodeHttpServerRequest"
 import {
-  type ActionFailed,
   type BatchEvent,
   BatchPartResponse,
   type BatchResponse,
@@ -45,6 +44,7 @@ import { IncomingMessage, ServerResponse } from "node:http"
 import { asksStop, proofDigest } from "./EngineProof.ts"
 import { ReadTurn } from "./ReadTurn.ts"
 import { withRequestId } from "./RequestIds.ts"
+import { declaredSearchError } from "./SearchErrors.ts"
 import * as SteadyClock from "./SteadyClock.ts"
 import * as StopChallenges from "./StopChallenges.ts"
 
@@ -347,28 +347,6 @@ const fetchGroup = HttpApiBuilder.group(RestApi, "fetch", (handlers) =>
       ))
   }))
 
-/** The errors the REST API's Search declares, as the contract's `SearchGroup` lists them. */
-type SearchRouteError = Exclude<Searcher.SearchError | InvalidRequest, Searcher.UnreadableResultsPage | ActionFailed>
-
-/**
- * A Search's error as the REST API answers it, one of those its route
- * declares: a results page the backend could not read is the Engine's own
- * failure, `internal`, with its message, which names neither the query nor
- * the page's URL; an action's failure, which a results page's Fetch takes no
- * action to meet, would be the Engine's own too; any other is the Fetch's
- * error it is.
- */
-const searchError = (error: Searcher.SearchError | InvalidRequest): SearchRouteError => {
-  switch (error._tag) {
-    case "UnreadableResultsPage":
-      return new Internal({ message: error.message })
-    case "ActionFailed":
-      return new Internal({ message: error.message, ...(error.meta === undefined ? {} : { meta: error.meta }) })
-    default:
-      return error
-  }
-}
-
 /**
  * Search, answered within its request: its body decoded by the contract's
  * decoder, which refuses a field a Search does not take, and run by the
@@ -382,7 +360,7 @@ const searchGroup = HttpApiBuilder.group(RestApi, "search", (handlers) =>
         "RestApi.search",
         Effect.fnUntraced(function*(requestId): Effect.fn.Return<SearchResponse, XrioError> {
           const asked = yield* decodeSearchRequest(yield* jsonBodyOf(request))
-          return yield* searcher.search(asked, { requestId }).pipe(Effect.mapError(searchError))
+          return yield* searcher.search(asked, { requestId }).pipe(Effect.mapError(declaredSearchError))
         })
       ))
   }))
