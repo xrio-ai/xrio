@@ -10,6 +10,7 @@ import * as CoreSizeLimit from "../src/CoreSizeLimit.ts"
 import * as Engine from "../src/Engine.ts"
 import { ownLimit, prlimit, run, shown } from "./CoreSizeLimitProcess.ts"
 import { maxMindDb, temporaryFile } from "./MaxMindDb.ts"
+import { logLines, pathOnly } from "./TestProcess.ts"
 
 // The Engine lowers its limit only on Linux, with `prlimit`, and these cases
 // read it in `/proc`.
@@ -21,21 +22,6 @@ const hardZero = ownLimit?.hard === "0"
 const root = process.getuid?.() === 0
 
 const kept = "The Engine keeps the core size limit it inherits, so a crash can leave its memory on disk"
-
-const LogLine = Schema.Struct({
-  message: Schema.String,
-  level: Schema.String,
-  annotations: Schema.Record(Schema.String, Schema.Unknown)
-})
-
-const decodeLogLine = Schema.decodeUnknownEffect(Schema.fromJsonString(LogLine))
-
-/** The log lines in a process's stderr, written as JSON. */
-const logLines = (stderr: string) =>
-  Effect.forEach(stderr.split("\n").filter((line) => line !== ""), (line) => decodeLogLine(line))
-
-/** This process's `PATH`, all that a process `run` starts needs of its environment. */
-const pathOnly = { PATH: process.env["PATH"] ?? "" }
 
 /** One line of a `/proc/<pid>/limits` file, padded as Linux pads it (`proc_pid_limits`). */
 const limitLine = (name: string, soft: string, hard: string, units: string) =>

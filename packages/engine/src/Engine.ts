@@ -28,6 +28,7 @@ import * as Playbook from "./Playbook.ts"
 import * as Politeness from "./Politeness.ts"
 import * as Relay from "./Relay.ts"
 import * as ReleaseCheck from "./ReleaseCheck.ts"
+import * as RequestTracing from "./RequestTracing.ts"
 import * as Searcher from "./Searcher.ts"
 import * as SessionPool from "./SessionPool.ts"
 import * as Storage from "./Storage.ts"
@@ -677,7 +678,9 @@ const webhookSender = WebhookSender.sending.pipe(Layer.provideMerge(WebhookSende
  * also gives as `Storage.StateDirectory`. With `releaseCheck`, the release
  * check runs beside it, from once the browser has started, and stops before
  * the browser does; the Layer gives what it has found
- * (`ReleaseCheck.ReleaseCheckStatus`), `off` without it.
+ * (`ReleaseCheck.ReleaseCheckStatus`), `off` without it. As it starts,
+ * before anything else, it warns when Node's own tracing or debugging of
+ * requests is on, which records the requests it makes (`RequestTracing`).
  */
 export const layer = (
   options: EngineOptions
@@ -781,5 +784,5 @@ export const layer = (
         })).pipe(Layer.provide(storage))
       )
     )
-  )
+  ).pipe(Layer.provide(RequestTracing.layer))
 }

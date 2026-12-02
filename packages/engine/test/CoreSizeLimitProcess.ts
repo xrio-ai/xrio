@@ -3,12 +3,12 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime"
 import * as NodeServices from "@effect/platform-node/NodeServices"
-import { Console, Effect, FileSystem, Layer, Logger, Stream } from "effect"
-import { ChildProcess, ChildProcessSpawner } from "effect/process"
+import { Console, Effect, FileSystem, Layer, Logger } from "effect"
 import { existsSync, readFileSync } from "node:fs"
 import { delimiter, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import * as CoreSizeLimit from "../src/CoreSizeLimit.ts"
+import { runToEnd } from "./TestProcess.ts"
 
 /** A core size limit as `soft hard`, such as `1 1` or `0 unlimited`. */
 export const shown = (limit: CoreSizeLimit.Limit | undefined) =>
@@ -33,8 +33,6 @@ const main = Effect.gen(function*() {
   yield* Console.log(shown(CoreSizeLimit.limitIn(limits)))
 })
 
-const text = (stream: Stream.Stream<Uint8Array, unknown>) => stream.pipe(Stream.decodeText(), Stream.mkString)
-
 /**
  * Starts that process with its core size limit first set to `start`,
  * `soft:hard` as `prlimit --core` takes it, by the `prlimit` this process
@@ -45,17 +43,13 @@ export const run = Effect.fn("CoreSizeLimitProcess.run")(function*(
   start: string,
   environment: Readonly<Record<string, string>>
 ) {
-  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
-  const handle = yield* spawner.spawn(
-    ChildProcess.make(
-      prlimit ?? "prlimit",
-      [`--core=${start}`, "--", process.execPath, fileURLToPath(import.meta.url)],
-      { env: environment, extendEnv: false }
-    )
+  const { stdout, stderr } = yield* runToEnd(
+    prlimit ?? "prlimit",
+    [`--core=${start}`, "--", process.execPath, fileURLToPath(import.meta.url)],
+    environment
   )
-  const [stdout, stderr] = yield* Effect.all([text(handle.stdout), text(handle.stderr)], { concurrency: 2 })
-  return { limit: stdout.trim(), stderr }
-}, Effect.scoped)
+  return { limit: stdout, stderr }
+})
 
 if (import.meta.main) {
   NodeRuntime.runMain(
