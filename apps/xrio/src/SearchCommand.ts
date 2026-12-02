@@ -10,7 +10,7 @@ import {
 import { ReadSearchResponse } from "@xrio/sdk/effect"
 import { Effect, Redacted, Schema } from "effect"
 import { Argument, Command, Flag } from "effect/cli"
-import { jsonText, printableLine, writeOutput } from "./Output.ts"
+import { jsonText, printableLine, urlText, writeOutput } from "./Output.ts"
 import { countryFlag, fieldWhenGiven, timeoutFlag } from "./RequestFlags.ts"
 import { engineFlags, type Refuse, withClient } from "./ThroughEngine.ts"
 
@@ -95,19 +95,6 @@ const requestOf = (input: SearchInput) =>
     // Sent as JSON, its defaults filled in: the contract's own, which the Engine would apply.
     return yield* Effect.orDie(Schema.encodeEffect(SearchRequest)(request))
   })
-
-/**
- * A result's or a sitelink's URL as a line's text: as the URL parser writes
- * it, which is what a browser follows, whose characters are all printable
- * ASCII, a control or any other character percent-encoded or, in a host,
- * encoded as the host's ASCII form, so that the text can be followed as it
- * is written. A backslash a URL's query holds stays one, where escaping it
- * as other text is escaped would make another URL. A text the parser cannot
- * read is written as other text is (`printableLine`): the client reads each
- * URL as an `HttpUrl`, which the parser reads, so no answer it gives holds
- * one; the branch keeps this from throwing should that reading change.
- */
-const urlText = (url: string) => URL.canParse(url) ? new URL(url).href : printableLine(url)
 
 /** `count` of `what`, a noun that takes an `s` for any number but one. */
 const counted = (count: number, what: string) => `${count} ${what}${count === 1 ? "" : "s"}`

@@ -194,8 +194,8 @@ describe("xrio search", () => {
           { args: ["search", "--limit", "QUERYSECRET8812", "rivers"] },
           { args: ["search", "--no-json=QUERYSECRET8812", "rivers"] },
           { args: ["--log-level", "debug", "search", "--QUERYSECRET8812"] },
-          // One of Effect's own flags and a value it reads as that flag's, before the command's name.
-          { args: ["--no-wizard", "true", "search", "--private QUERYSECRET8812 phrase"] },
+          // A word of the query before the command's name, which the parser takes for an unknown subcommand.
+          { args: ["QUERYSECRET8812", "search", "rivers"] },
           { args: ["search", "--limit", phrase, "maps"] },
           { args: ["search", `--no-json=${phrase}`, "maps"] },
           // A value of a letter, which the hint's own words hold: the hint says where to read what the flag takes,
@@ -213,6 +213,12 @@ describe("xrio search", () => {
         assert.notInclude(ran.stderr, "QUERYSECRET8812", args.join(" "))
         if (hint !== undefined) assert.include(ran.stderr, hint, args.join(" "))
       }
+      // One of Effect's own flags that starts the wizard and a value it reads as that flag's, before the command's
+      // name: refused before the parser reads it, as the wizard's previews would repeat the words before the name.
+      const wizard = yield* xrio(["--no-wizard", "true", "search", "--private QUERYSECRET8812 phrase"], { engine })
+      assert.strictEqual(wizard.code, usageError, wizard.stderr)
+      assert.include(wizard.stderr, "takes no other word than the command's name")
+      assert.notInclude(wizard.stderr, "QUERYSECRET8812")
       // Another command's refusal still names what it refused, cut of a URL's secrets alone.
       const fetched = yield* xrio(["fetch", "--private-flag", "https://example.com/"], { engine })
       assert.strictEqual(fetched.code, usageError, fetched.stderr)

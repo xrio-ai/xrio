@@ -10,6 +10,7 @@ import { EngineConnection } from "./EngineConnection.ts"
 import { Exit, exitCodes, usageError } from "./ExitCode.ts"
 import { fetchCommand } from "./FetchCommand.ts"
 import { keyCommand } from "./KeyCommand.ts"
+import { mapCommand } from "./MapCommand.ts"
 import { mcpCommand } from "./McpCommand.ts"
 import {
   ArgumentsCut,
@@ -26,24 +27,31 @@ import { serveCommand } from "./ServeCommand.ts"
 import { skillCommand } from "./SkillCommand.ts"
 import { version } from "./Version.ts"
 
+/** `xrio`'s subcommands, in the order its help lists them. */
+const subcommands = [
+  fetchCommand,
+  searchCommand,
+  mapCommand,
+  batchCommand,
+  jobCommand,
+  playbookCommand,
+  serveCommand,
+  statusCommand,
+  stopCommand,
+  mcpCommand,
+  configCommand,
+  browserCommand,
+  keyCommand,
+  skillCommand
+] as const
+
+/** The names of `xrio`'s subcommands. */
+const subcommandNames: ReadonlySet<string> = new Set(subcommands.map((command) => command.name))
+
 /** The `xrio` command and its subcommands, which the skill file describes. */
 export const xrio = Command.make("xrio").pipe(
   Command.withDescription("Xrio: fetch pages through a coherent, current browser"),
-  Command.withSubcommands([
-    fetchCommand,
-    searchCommand,
-    batchCommand,
-    jobCommand,
-    playbookCommand,
-    serveCommand,
-    statusCommand,
-    stopCommand,
-    mcpCommand,
-    configCommand,
-    browserCommand,
-    keyCommand,
-    skillCommand
-  ])
+  Command.withSubcommands(subcommands)
 )
 
 /**
@@ -95,9 +103,14 @@ const flagNames = (args: ReadonlyArray<string>) =>
  * this says ({@link running}).
  */
 const asksForOutput = (args: ReadonlyArray<string>) => {
+  const first = firstAction(args)
+  return first !== undefined && first !== "wizard"
+}
+
+/** Which of Effect's own flags that act in place of a command `args` give acts, the first of them in its order. */
+const firstAction = (args: ReadonlyArray<string>) => {
   const given = new Set(flagNames(args))
-  const first = actions.find(({ names }) => names.some((name) => given.has(name)))
-  return first !== undefined && first.action !== "wizard"
+  return actions.find(({ names }) => names.some((name) => given.has(name)))?.action
 }
 
 /**
@@ -106,6 +119,65 @@ const asksForOutput = (args: ReadonlyArray<string>) => {
  * it marks internal and leaves out of its type declarations.
  */
 const booleanWords: ReadonlySet<string> = new Set(["true", "yes", "on", "1", "y", "false", "no", "off", "0", "n"])
+
+/**
+ * The names of Effect's own Boolean flags, help, the version and the wizard,
+ * and their negations, which take the next argument as their value only when
+ * it is a Boolean word ({@link booleanWords}).
+ */
+const booleanFlagNames: ReadonlySet<string> = new Set(
+  actions.flatMap(({ action, names }) => action === "completions" ? [] : names)
+)
+
+/**
+ * The names of Effect's own flags that take the next argument as their
+ * value, whatever word it is: `--completions` and `--log-level`.
+ */
+const wordFlagNames: ReadonlySet<string> = new Set(["completions", "log-level"])
+
+/**
+ * Whether Effect's lexer reads `arg` as a word rather than a flag: one that
+ * does not start with `-`; a lone `-`; a negative number, as `-3`; or one
+ * that starts with `--=`, which names no flag.
+ */
+const isWord = (arg: string) =>
+  !arg.startsWith("-") || arg === "-" || /^-(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/u.test(arg) || arg.startsWith("--=")
+
+/**
+ * The name of the flag of `arg` that could take the next argument as its
+ * value, as Effect's lexer reads it: a long flag's name, `--name`, or a
+ * short cluster's last letter, `-hv`'s `v`; none when `arg` gives its value
+ * after `=`.
+ */
+const flagTakingNext = (arg: string) =>
+  arg.includes("=") ? undefined : arg.startsWith("--") ? arg.slice(2) : Array.from(arg.slice(1)).at(-1)
+
+/**
+ * The name of the subcommand Effect 4.1.4's parser selects for `args`, or
+ * none: the first word before `--` that is no value of Effect's own flags,
+ * when it names one of `xrio`'s subcommands. `xrio` itself takes no flag of
+ * its own, so the parser reads each other flag before that word as unknown
+ * and takes no value for it; and it reads the next word as the value of
+ * `--completions` and `--log-level` ({@link wordFlagNames}), and of a
+ * Boolean of its own when that word is a Boolean's ({@link booleanFlagNames}),
+ * so that `xrio --log-level fetch map` selects `xrio map`.
+ */
+const selectedSubcommand = (args: ReadonlyArray<string>) => {
+  const flags = beforeOperands(args)
+  for (let index = 0; index < flags.length; index++) {
+    const arg = flags[index] ?? ""
+    if (isWord(arg)) return subcommandNames.has(arg) ? arg : undefined
+    const name = flagTakingNext(arg)
+    const next = flags[index + 1]
+    if (
+      name !== undefined && next !== undefined && isWord(next)
+      && (wordFlagNames.has(name) || (booleanFlagNames.has(name) && booleanWords.has(next)))
+    ) {
+      index++
+    }
+  }
+  return undefined
+}
 
 /**
  * Whether `args` give `--wizard` a value, as Effect's parser reads one:
@@ -124,14 +196,13 @@ export const givesWizardValue = (args: ReadonlyArray<string>) => {
   )
 }
 
-/** Refuses a command line that gives `--wizard` a value ({@link givesWizardValue}), as the parser refuses one. */
-const refuseWizardValue = Effect.fn("xrio.refuseWizardValue")(function*() {
+/**
+ * Refuses a command line before the parser reads it, with `message`, which
+ * quotes none of it, as the parser refuses one.
+ */
+const refuseUnread = Effect.fn("xrio.refuseUnread")(function*(message: string) {
   const formatter = yield* CliOutput.Formatter
-  yield* Console.error(
-    formatter.formatErrors([
-      new CliError.ValidationError({ message: "--wizard takes no value: give --wizard by itself" })
-    ])
-  )
+  yield* Console.error(formatter.formatErrors([new CliError.ValidationError({ message })]))
   return yield* new Exit({ code: usageError })
 })
 
@@ -153,8 +224,11 @@ const writingWith =
  * the help shown for a command line that cannot be read, goes to standard
  * error too, unless the command line asks for help, the version or shell
  * completions. A command line that cannot be read exits with the code of an
- * invalid request, and so does one that gives `--wizard` a value, refused
- * before the parser reads it ({@link givesWizardValue}). What the console
+ * invalid request, and so does one that gives `--wizard` a value
+ * ({@link givesWizardValue}), or that starts the wizard for `xrio map` or
+ * `xrio search` with any other word than the command's name
+ * ({@link wizardWithOtherWords}), each refused before the parser reads it,
+ * quoting none of it. What the console
  * writes, such as the parser's help and its errors, has Unicode's format
  * characters escaped, so that the parser's colors and line breaks stay and a
  * shell completion script keeps its backslashes
@@ -184,8 +258,10 @@ const writingWith =
  * console's `log` and `info` go to standard error, cleaned, whatever the
  * command line asked, so that what is typed there never reaches standard
  * output. What a person types at a prompt is drawn as typed, on that
- * person's own terminal, and the prompts draw nothing when standard output
- * is not a terminal ({@link StdoutIsTerminal}).
+ * person's own terminal, but at the prompt of a redacted value, as `xrio
+ * map`'s URL and rules and `xrio search`'s query, where each character is
+ * drawn masked; and the prompts draw nothing when standard output is not a
+ * terminal ({@link StdoutIsTerminal}).
  *
  * A failure of no command's own, such as a defect, is logged, cleaned, and
  * exits with the code of an internal failure.
@@ -237,7 +313,15 @@ export const running = <A, R>(args: ReadonlyArray<string>, program: Effect.Effec
     // back the same.
     const logger = jsonLogger((line) => console.error(line), cleaned)
     // Refused before the parser reads it, under the same console and log as the parser's own refusals.
-    const read: Effect.Effect<A, Exit | CliError.CliError, R> = givesWizardValue(args) ? refuseWizardValue() : program
+    const read: Effect.Effect<A, Exit | CliError.CliError, R> = givesWizardValue(args)
+      ? refuseUnread("--wizard takes no value: give --wizard by itself")
+      : wizardWithOtherWords(args)
+      ? refuseUnread(
+        `--wizard with ${
+          [...withholdingNames].map((name) => `${xrio.name} ${name}`).join(" or ")
+        } takes no other word than the command's name, since its previews could show one as given: give each value at its prompts`
+      )
+      : program
     return yield* read.pipe(
       Effect.catchTag(
         "ShowHelp",
@@ -253,42 +337,89 @@ export const running = <A, R>(args: ReadonlyArray<string>, program: Effect.Effec
       Effect.provideService(Console.Console, cleaningConsole),
       Option.isSome(prompting) ? Effect.provideService(Terminal.Terminal, prompting.value) : (effect) => effect,
       Effect.provideService(ArgumentsCut, cut),
-      Effect.provideService(CliOutput.Presenter, presenterCutting(cut)),
+      Effect.provideService(CliOutput.Presenter, presenterCutting(cut, withholds(args))),
       Effect.provide(Logger.layer([logger]))
     )
   }).pipe(Effect.provideService(References.MinimumLogLevel, "Warn"))
 
 /**
- * What a refusal of the parser's writes in place of a value of an `xrio
- * search` command line, any of which can be a word of the query, as one
- * that starts with `-` and is read as an unknown flag, or one read as a
- * flag's value.
+ * What a refusal of the parser's writes in place of a value of a command
+ * line that withholds its values ({@link withholds}).
  */
 const withheld = "(not shown)"
 
-/** `xrio search`, as the parser writes the path of the command it resolved, built from the commands' own names. */
-const searchPath = [xrio.name, searchCommand.name].join(" ")
+/**
+ * The commands whose values the parser's refusals withhold, by their own
+ * names: `xrio search`, any of whose words can be a word of the query, as
+ * one that starts with `-` and is read as an unknown flag, or one read as a
+ * flag's value; and `xrio map`, whose include and exclude rules and URL are
+ * the caller's own, and which a rule given where the parser takes no value,
+ * as a second operand, would quote.
+ */
+const withholdingNames: ReadonlySet<string> = new Set([searchCommand.name, mapCommand.name])
+
+/** The names of `xrio map`'s flags whose values are the caller's rules. */
+const ruleFlagNames: ReadonlySet<string> = new Set(["include", "exclude"])
 
 /**
- * Whether the parser read `commandPath` as `xrio search`'s, whose words can
- * be any text: the path it resolved, whatever came before the command's
- * name, as one of Effect's own flags and its value.
+ * Whether the parser's refusals of `args` withhold its values: whenever any
+ * word of it is the name of a command whose values are withheld, after a
+ * `--` too, whatever command the parser resolved, so that a word it cannot
+ * place before that name, as a rule given before `map`, with or without a
+ * `--` between them, or a query's word before `search`, which it takes for
+ * an unknown subcommand of `xrio`, is not quoted either. A command line of
+ * another command that holds such a word, as a page named `map`, has its
+ * refusals withheld too, which quotes less and loses nothing else. The
+ * refusals of a command line that names one of `xrio map`'s rule flags
+ * ({@link ruleFlagNames}), which no other command takes, are withheld too,
+ * so that a rule given with a mistyped command's name, as `xrio --include
+ * <rule> mapp`, which the parser takes for an unknown subcommand of
+ * `xrio`'s, is not quoted either.
  */
-const isSearch = (commandPath: ReadonlyArray<string>) => commandPath.join(" ") === searchPath
+const withholds = (args: ReadonlyArray<string>) =>
+  args.some((arg) =>
+    withholdingNames.has(arg) || (arg.startsWith("--") && ruleFlagNames.has(arg.slice(2).split("=")[0] ?? ""))
+  )
+
+/**
+ * Whether `args` start the wizard for a command whose values are withheld,
+ * the wizard being the first of Effect's own actions they give
+ * ({@link firstAction}), so that help and the version still come first, and
+ * the command being the one the parser selects ({@link selectedSubcommand}),
+ * so that `map` given to another command, as `xrio fetch --wizard map`, or
+ * as a value of Effect's own flags, as `xrio --log-level map fetch --wizard`,
+ * leaves that command's wizard as it was; with any word other than that
+ * name and the wizard's own flag, before the name or after it. The wizard's
+ * previews of the command line repeat the words before the command's name
+ * as given, and the values of Effect's own flags after it, as
+ * `--log-level`'s, before they are checked, so a rule or a query's word
+ * given in any of those places would be shown; every value the command
+ * takes, the wizard asks for at its prompts.
+ */
+const wizardWithOtherWords = (args: ReadonlyArray<string>) => {
+  const command = selectedSubcommand(args)
+  return firstAction(args) === "wizard" && command !== undefined && withholdingNames.has(command)
+    && args.some((arg) => arg !== command && arg !== "--wizard" && arg !== "--no-wizard")
+}
 
 /**
  * Effect's own presenter, with each value an error of a command line that
- * cannot be read quotes cut at its source ({@link valuesCut}), or, for the
- * command line the parser read as `xrio search`'s ({@link isSearch}), left
- * out ({@link withheld}), before the parser formats it, since it escapes
- * some characters as it does, which a cut of the text it writes could then
- * not match.
+ * cannot be read quotes cut at its source ({@link valuesCut}), or, for a
+ * command line whose values are withheld ({@link withholds}), left out
+ * ({@link withheld}), before the parser formats it, since it escapes some
+ * characters as it does, which a cut of the text it writes could then not
+ * match.
  */
-const presenterCutting = (cut: (text: string) => string): CliOutput.Presenter => ({
+const presenterCutting = (cut: (text: string) => string, withholding: boolean): CliOutput.Presenter => ({
   present: (event) =>
     CliOutput.defaultPresenter.present(
       event._tag === "InvalidInvocation"
-        ? { ...event, errors: event.errors.map((error) => valuesCut(error, cut, isSearch(event.commandPath))) }
+        ? {
+          ...event,
+          errors: event.errors.map((error) =>
+            valuesCut(error, cut, withholding ? event.commandPath.join(" ") : undefined)
+          )
+        }
         : event
     )
 })
@@ -300,19 +431,20 @@ const presenterCutting = (cut: (text: string) => string): CliOutput.Presenter =>
  * value's hint, which can quote the argument whole, with `cut`, the command
  * line's arguments' cut; and a validation's message cleaned as a text, after
  * `cut`. An error that quotes no value, such as a missing flag, is left as
- * it is. With `withholding`, for an `xrio search`, a refused value, an
- * unknown flag and an argument it did not expect are written as
+ * it is. With `withholding`, the path of the command the parser resolved,
+ * for a command line whose values are withheld, a refused value, an unknown
+ * flag or subcommand and an argument it did not expect are written as
  * {@link withheld}; a refused value's hint, which can quote the value in a
- * form of its own, as JSON's, is replaced by one that quotes nothing; and an
- * unknown flag gets no suggestion, since the parser picks one by its
- * likeness to the text.
+ * form of its own, as JSON's, is replaced by one that quotes nothing and
+ * names that command's help; and an unknown flag or subcommand gets no
+ * suggestion, since the parser picks one by its likeness to the text.
  */
 const valuesCut = (
   error: CliError.NonShowHelpErrors,
   cut: (text: string) => string,
-  withholding: boolean
+  withholding: string | undefined
 ): CliError.NonShowHelpErrors => {
-  const shown = (value: string) => withholding ? withheld : valueCut(value)
+  const shown = (value: string) => withholding === undefined ? valueCut(value) : withheld
   switch (error._tag) {
     case "InvalidValue":
       return new CliError.InvalidValue({
@@ -320,9 +452,9 @@ const valuesCut = (
         // A flag given no value says so, with nothing to leave out.
         value: error.value === "" ? "" : shown(error.value),
         // Effect's hint can quote the argument whole, as for a value given to a negated flag, `--no-json=…`, or the
-        // value as JSON writes it, as a number's check does; a search's gives none of the text it was given.
-        expected: withholding && error.value !== ""
-          ? `what ${searchPath} --help gives for ${
+        // value as JSON writes it, as a number's check does; a withholding command's gives none of the text it was given.
+        expected: withholding !== undefined && error.value !== ""
+          ? `what ${withholding} --help gives for ${
             error.kind === "argument" ? `<${error.option}>` : `--${error.option}`
           }`
           : cut(error.expected),
@@ -332,15 +464,15 @@ const valuesCut = (
       return new CliError.UnrecognizedOption({
         option: shown(error.option),
         command: error.command,
-        suggestions: withholding ? [] : error.suggestions
+        suggestions: withholding === undefined ? error.suggestions : []
       })
     case "UnexpectedArgument":
       return new CliError.UnexpectedArgument({ arguments: error.arguments.map(shown) })
     case "UnknownSubcommand":
       return new CliError.UnknownSubcommand({
-        subcommand: valueCut(error.subcommand),
+        subcommand: shown(error.subcommand),
         parent: error.parent,
-        suggestions: error.suggestions
+        suggestions: withholding === undefined ? error.suggestions : []
       })
     case "ValidationError":
       return new CliError.ValidationError({ message: cleanedJsonLine(error.message, cut) })

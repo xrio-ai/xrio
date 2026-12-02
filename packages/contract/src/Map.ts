@@ -17,9 +17,14 @@ import { described } from "./Field.ts"
  */
 export const maxMapLimit = 10_000
 
-// Each default, written once, as `Search.ts` writes its own; `timeoutMs`'s
-// is in `Common.ts`, shared with every request that takes a time limit.
-const limitByDefault = 1_000
+/**
+ * The most URLs a Map returns when its request leaves `limit` out: 1,000.
+ * Written once, as `Search.ts` writes its own, so that an interface that
+ * states it, as the command line's `--limit`, cannot part from it;
+ * `timeoutMs`'s is in `Common.ts`, shared with every request that takes a
+ * time limit.
+ */
+export const mapLimitByDefault = 1_000
 
 /**
  * Where a Map looks for a Site's URLs: `sitemapsAndLinks`, the default, both;
@@ -29,7 +34,8 @@ const limitByDefault = 1_000
 export const MapSources = Schema.Literals(["sitemapsAndLinks", "sitemaps", "links"])
 export type MapSources = typeof MapSources.Type
 
-const sourcesByDefault: MapSources = "sitemapsAndLinks"
+/** Where a Map looks for URLs when its request leaves `sources` out: both, `sitemapsAndLinks`. */
+export const mapSourcesByDefault: MapSources = "sitemapsAndLinks"
 
 /**
  * Map a Site: find the URLs of the start URL's Site that the request's rules
@@ -69,10 +75,10 @@ export class MapRequest extends Schema.Class<MapRequest>("MapRequest")({
   sources: described(
     MapSources,
     "Where to look for URLs: sitemapsAndLinks, both; sitemaps, the Site's sitemaps alone, loading no page; links, the links of the pages loaded, from the start URL's on. A URL a sitemap lists counts as one link from the start URL, for maxDepth",
-    { default: sourcesByDefault }
+    { default: mapSourcesByDefault }
   ).pipe(
-    Schema.withDecodingDefault(Effect.succeed(sourcesByDefault)),
-    Schema.withConstructorDefault(Effect.succeed(sourcesByDefault))
+    Schema.withDecodingDefault(Effect.succeed(mapSourcesByDefault)),
+    Schema.withConstructorDefault(Effect.succeed(mapSourcesByDefault))
   ),
   /**
    * The most URLs to return, from 1 to `maxMapLimit`, 1,000 by default. The
@@ -81,10 +87,10 @@ export class MapRequest extends Schema.Class<MapRequest>("MapRequest")({
   limit: described(
     Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: maxMapLimit })),
     `The most URLs to return, from 1 to ${maxMapLimit}; the Map ends once it has listed that many, as ended says`,
-    { default: limitByDefault }
+    { default: mapLimitByDefault }
   ).pipe(
-    Schema.withDecodingDefault(Effect.succeed(limitByDefault)),
-    Schema.withConstructorDefault(Effect.succeed(limitByDefault))
+    Schema.withDecodingDefault(Effect.succeed(mapLimitByDefault)),
+    Schema.withConstructorDefault(Effect.succeed(mapLimitByDefault))
   ),
   /**
    * How long the Map may take, in milliseconds, from 1,000 to 300,000,

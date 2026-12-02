@@ -644,6 +644,20 @@ const printable = (text: string) => escaped(text.replaceAll("\\", "\\\\"), notPr
 export const printableLine = (text: string) => onOneLine(text.replaceAll("\\", "\\\\"))
 
 /**
+ * A URL an answer gives, as a Search's result or a URL a Map found, as a
+ * line's text: as the URL parser writes it, which is what a browser
+ * follows, whose characters are all printable ASCII, a control or any other
+ * character percent-encoded or, in a host, encoded as the host's ASCII
+ * form, so that the text can be followed as it is written. A backslash a
+ * URL's query holds stays one, where escaping it as other text is escaped
+ * would make another URL. A text the parser cannot read is written as other
+ * text is (`printableLine`): the client reads each such URL as an
+ * `HttpUrl`, which the parser reads, so no answer it gives holds one; the
+ * branch keeps this from throwing should that reading change.
+ */
+export const urlText = (url: string) => URL.canParse(url) ? new URL(url).href : printableLine(url)
+
+/**
  * A message of `xrio`'s as it reaches the terminal: on one line, as
  * `printableLine` writes it, so that no line break a value holds starts a
  * line of its own; or, for a refusal whose lines are its own (`keepLines`),

@@ -85,8 +85,14 @@ const ruleListField = (description: string) =>
     )
   )
 
-// Each default, written once.
-const scopeByDefault: DiscoveryScope = "site"
+/**
+ * How far a discovery reaches when its request leaves `scope` out: `site`.
+ * Written once, so that an interface that states it, as the command line's
+ * `--scope`, cannot part from it.
+ */
+export const discoveryScopeByDefault: DiscoveryScope = "site"
+
+// Written once, as the default above.
 const ignoreRobotsTxtByDefault = false
 
 /**
@@ -125,10 +131,10 @@ export const discoveryFields = {
   scope: described(
     DiscoveryScope,
     "How far from the start URL: site, every host of its registrable domain; host, its host and port; path, that host and the start URL's path and the paths below it",
-    { default: scopeByDefault }
+    { default: discoveryScopeByDefault }
   ).pipe(
-    Schema.withDecodingDefault(Effect.succeed(scopeByDefault)),
-    Schema.withConstructorDefault(Effect.succeed(scopeByDefault))
+    Schema.withDecodingDefault(Effect.succeed(discoveryScopeByDefault)),
+    Schema.withConstructorDefault(Effect.succeed(discoveryScopeByDefault))
   ),
   /**
    * Whether to take URLs that their origin's robots.txt disallows: `false`

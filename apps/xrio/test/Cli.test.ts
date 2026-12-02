@@ -2335,19 +2335,22 @@ describe("the wizard's flag", () => {
         assert.notInclude(ran.stderr, "Command wizard", args.join(" "))
         assert.notInclude(ran.stderr, "QUERYSECRET5521", args.join(" "))
       }
-      // A word that is no Boolean's is the command's own, and the wizard starts.
-      for (const args of [["fetch", "--wizard", "https://a.test/"], ["search", "--wizard", "rivers"]]) {
-        const ran = yield* xrio(args, { engine, terminal: quietTerminal })
-        assert.include(ran.stderr, "Command wizard", args.join(" "))
-        assert.notInclude(ran.stderr, "--wizard takes no value", args.join(" "))
-      }
+      // A word that is no Boolean's is the command's own, and the wizard starts; but for a command whose values are
+      // withheld, whose wizard takes no other word than the command's name, which refuses it instead.
+      const fetching = yield* xrio(["fetch", "--wizard", "https://a.test/"], { engine, terminal: quietTerminal })
+      assert.include(fetching.stderr, "Command wizard")
+      assert.notInclude(fetching.stderr, "--wizard takes no value")
+      const searching = yield* xrio(["search", "--wizard", "rivers"], { engine, terminal: quietTerminal })
+      assert.strictEqual(searching.code, usageError, searching.stderr)
+      assert.include(searching.stderr, "takes no other word than the command's name")
+      assert.notInclude(searching.stderr, "--wizard takes no value")
       // After `--`, which ends the flags, an argument is the command's own: `--wizard=x` a word of the query, the case
       // that holds the reading to the arguments before `--`; and a Boolean's word no value of a `--wizard` before it,
       // which starts the wizard.
       const operand = yield* xrio(["search", "--", "--wizard=x"], { engine, terminal: quietTerminal })
       assert.strictEqual(operand.code, engineUnavailable, operand.stderr)
       assert.notInclude(operand.stderr, "--wizard takes no value")
-      const after = yield* xrio(["search", "--wizard", "--", "yes"], { engine, terminal: quietTerminal })
+      const after = yield* xrio(["fetch", "--wizard", "--", "yes"], { engine, terminal: quietTerminal })
       assert.include(after.stderr, "Command wizard", after.stderr)
       assert.notInclude(after.stderr, "--wizard takes no value")
     }))
