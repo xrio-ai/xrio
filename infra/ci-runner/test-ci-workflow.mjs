@@ -23,7 +23,14 @@
 //    supersedes, and each push to main is a group of its own commit, so that
 //    no newer run cancels it: a group keeps one pending run and a newer one
 //    cancels it, so with one group for main, a commit merged during main's
-//    check went unchecked when another merge followed before that check ended.
+//    check went unchecked when another merge followed before that check ended;
+// 6. the static part runs pnpm check in one step, under the wrapper that
+//    records its memory, with XRIO_MEMORY_CHECK naming the step and
+//    XRIO_MEMORY_CEILING none, so that a process the kernel ends there fails
+//    the step as a kill; and that step holds no if, which could skip it for
+//    some runs, and no other variable. Its run is compared with its line
+//    breaks kept, since bash ends a command at one, and every step that runs
+//    pnpm check or pnpm run check counts as one of the static part's checks.
 // Each edit below must fail with the problem it is written to cause.
 import { execFileSync } from "node:child_process"
 import { readFileSync } from "node:fs"
@@ -57,6 +64,17 @@ const concurrencyGroup = "ci-${{ github.event_name == 'pull_request' && github.r
 // is a second guard, which keeps main's running check if its group is ever
 // shared again.
 const cancelInProgress = "${{ github.event_name == 'pull_request' }}"
+// The static part's pnpm check: under the wrapper that records its memory,
+// with the step's name for the record and no ceiling, so that an oom or an
+// oom_kill alone fails it (check-memory.py).
+const recordedCheck = "exec bash infra/ci-runner/run-browser-tests.sh pnpm check"
+// A step that runs the check script, in either of pnpm's spellings; not
+// check:packages or another script whose name begins with check.
+const runsCheck = /\bpnpm\s+(?:run\s+)?check(?![\w:-])/
+const memoryCheck = "XRIO_MEMORY_CHECK"
+const memoryCeiling = "XRIO_MEMORY_CEILING"
+const recordedStepKeys = new Set(["name", "run", "env"])
+const recordedEnvKeys = new Set([memoryCheck, memoryCeiling])
 
 // The keys the workflow, check, its step and each part may hold. A key not
 // listed, such as continue-on-error, a step's if, or defaults and env, which
@@ -185,6 +203,30 @@ const problems = (text) => {
         + `come to more than ${longestCheckMinutes}`
     )
   }
+
+  // 6. The static part's pnpm check, under the memory record.
+  const checkSteps = (Array.isArray(jobs.static?.steps) ? jobs.static.steps : [])
+    .filter((each) => typeof each?.run === "string" && runsCheck.test(each.run))
+  const recorded = checkSteps[0]
+  const recordName = recorded?.env?.[memoryCheck]
+  if (
+    checkSteps.length !== 1 || recorded.run.replace(/\n$/, "") !== recordedCheck
+    || typeof recordName !== "string" || recordName.trim() === "" || /[\t\n]/.test(recordName)
+    || recorded.env?.[memoryCeiling] !== "none"
+  ) {
+    found.push(
+      `memory record: the static part's pnpm check steps are ${JSON.stringify(checkSteps)}, not one step `
+        + `that runs ${recordedCheck} with a step name in ${memoryCheck} and ${memoryCeiling}: none`
+    )
+  }
+  // Nothing else on that step: an if could skip it for some runs, and another
+  // variable, such as BASH_ENV, could change what its shell runs.
+  for (const key of unlisted(recorded, recordedStepKeys)) {
+    found.push(`memory record: the static part's pnpm check step sets ${key}, which the test does not list`)
+  }
+  for (const key of unlisted(recorded?.env, recordedEnvKeys)) {
+    found.push(`memory record: the static part's pnpm check step sets ${key} in env, which the test does not list`)
+  }
   return found
 }
 
@@ -269,8 +311,8 @@ const edits = [
   },
   {
     name: "a step of a part whose failure is let through",
-    from: "      - run: pnpm check\n",
-    to: "      - run: pnpm check\n        continue-on-error: true\n",
+    from: "      - run: exec bash infra/ci-runner/run-browser-tests.sh pnpm check\n",
+    to: "      - run: exec bash infra/ci-runner/run-browser-tests.sh pnpm check\n        continue-on-error: true\n",
     problem: "part step setting"
   },
   {
@@ -310,6 +352,55 @@ const edits = [
     problem: "concurrency"
   },
   {
+    name: "the static part's pnpm check outside the memory record",
+    from: "      - run: exec bash infra/ci-runner/run-browser-tests.sh pnpm check\n",
+    to: "      - run: pnpm check\n",
+    problem: "memory record"
+  },
+  {
+    name: "the static part's pnpm check recorded under no step's name",
+    from: "          XRIO_MEMORY_CHECK: pnpm check\n",
+    to: "",
+    problem: "memory record"
+  },
+  {
+    name: "the static part's pnpm check held to the ceiling",
+    from: "          XRIO_MEMORY_CEILING: none\n",
+    to: "",
+    problem: "memory record"
+  },
+  {
+    name: "the static part's pnpm check run twice, once unrecorded",
+    from: "      - run: exec bash infra/ci-runner/run-browser-tests.sh pnpm check\n",
+    to: "      - run: pnpm check\n      - run: exec bash infra/ci-runner/run-browser-tests.sh pnpm check\n",
+    problem: "memory record"
+  },
+  {
+    name: "the static part's pnpm check run twice, once unrecorded as pnpm run check",
+    from: "      - run: exec bash infra/ci-runner/run-browser-tests.sh pnpm check\n",
+    to: "      - run: pnpm run check\n      - run: exec bash infra/ci-runner/run-browser-tests.sh pnpm check\n",
+    problem: "memory record"
+  },
+  {
+    name: "the static part's pnpm check split by a line break, so that bash runs neither half",
+    from: "      - run: exec bash infra/ci-runner/run-browser-tests.sh pnpm check\n",
+    to: "      - run: |\n          exec bash\n          infra/ci-runner/run-browser-tests.sh pnpm check\n",
+    problem: "memory record"
+  },
+  {
+    name: "the static part's pnpm check skipped for pull requests",
+    from: "      - run: exec bash infra/ci-runner/run-browser-tests.sh pnpm check\n",
+    to:
+      "      - if: github.event_name == 'push'\n        run: exec bash infra/ci-runner/run-browser-tests.sh pnpm check\n",
+    problem: "memory record"
+  },
+  {
+    name: "the static part's pnpm check with a start-up file for its shell",
+    from: "          XRIO_MEMORY_CEILING: none\n",
+    to: "          XRIO_MEMORY_CEILING: none\n          BASH_ENV: /tmp/t\n",
+    problem: "memory record"
+  },
+  {
     name: "cancel-in-progress set for main's runs too",
     from: "  cancel-in-progress: ${{ github.event_name == 'pull_request' }}\n",
     to: "  cancel-in-progress: true\n",
@@ -337,5 +428,6 @@ process.stdout.write(
   "check needs every part and succeeds only when each succeeded, failing when one failed, was cancelled or "
     + `was skipped; the parts run under its condition, their running time within ${longestCheckMinutes} minutes with it; `
     + "each push to main is a concurrency group of its own commit; "
+    + "the static part's pnpm check runs under the memory record with no ceiling; "
     + `and each of the ${edits.length} edits fails with the problem it causes\n`
 )

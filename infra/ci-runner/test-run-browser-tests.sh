@@ -4,7 +4,7 @@
 # it must run before any browser suite starts.
 set -euo pipefail
 if [[ ${GITHUB_ACTIONS:-} != true || ! -f /.dockerenv ]]; then
-  echo 'Browser command tests require GitHub Actions in a dedicated Docker runner container.' >&2
+  echo 'CI test command tests require GitHub Actions in a dedicated Docker runner container.' >&2
   exit 1
 fi
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -151,4 +151,22 @@ XRIO_MEMORY_CHECK=$'fixture\nsplit' bash "$here/run-browser-tests.sh" true > "$f
 grep -q 'must hold a header and one row' "$fixture/memory.log" || fail 'the failed memory check did not say why'
 bash "$here/run-browser-tests.sh" true > "$fixture/memory.log" 2>&1
 ! grep -q 'Memory of' "$fixture/memory.log" || fail 'a step without XRIO_MEMORY_CHECK printed its memory'
-echo 'Browser command cancellation tests passed.'
+# XRIO_MEMORY_CEILING=none reaches the check, which then fails on an oom or
+# an oom_kill alone and says so; any other value, or one with no step to
+# check, is refused before the command runs.
+XRIO_MEMORY_CHECK=fixture XRIO_MEMORY_CEILING=none bash "$here/run-browser-tests.sh" true > "$fixture/memory.log" 2>&1 ||
+  { cat "$fixture/memory.log"; fail 'a step with no memory ceiling failed'; }
+grep -Eq '^Memory of the fixture step: .*, oom 0, oom_kill 0 \(no ceiling: an oom or an oom_kill alone fails it\)$' \
+  "$fixture/memory.log" || { cat "$fixture/memory.log"; fail 'the step with no ceiling did not say so'; }
+# Runs the wrapper with the settings given as arguments, which it must refuse.
+refused() {
+  local status=0
+  env "$@" bash "$here/run-browser-tests.sh" touch "$fixture/ran" > "$fixture/memory.log" 2>&1 || status=$?
+  [[ $status == 2 ]] || fail "$* was not refused, got $status"
+  grep -q '^XRIO_MEMORY_CEILING ' "$fixture/memory.log" || fail "$* was refused without saying why"
+  [[ ! -e $fixture/ran ]] || fail "the command ran with $*"
+}
+refused XRIO_MEMORY_CHECK=fixture XRIO_MEMORY_CEILING=12288
+refused XRIO_MEMORY_CHECK=fixture XRIO_MEMORY_CEILING=
+refused XRIO_MEMORY_CEILING=none
+echo 'CI test command wrapper tests passed.'

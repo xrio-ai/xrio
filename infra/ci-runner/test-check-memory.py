@@ -18,10 +18,10 @@ class CheckMemoryTest(unittest.TestCase):
         self.addCleanup(self.directory.cleanup)
         self.table = Path(self.directory.name) / "resources.tsv"
 
-    def run_check(self, peak, uncached, max_events=0, oom=0, oom_kill=0, rows=1):
+    def run_check(self, peak, uncached, max_events=0, oom=0, oom_kill=0, rows=1, options=()):
         row = ["persona", str(peak), str(uncached), str(max_events), str(oom), str(oom_kill), "0.0", "0.0", "0.0", "-"]
         self.table.write_text("\t".join(HEADER) + "\n" + ("\t".join(row) + "\n") * rows)
-        return subprocess.run([sys.executable, str(SCRIPT), str(self.table)], capture_output=True, text=True)
+        return subprocess.run([sys.executable, str(SCRIPT), *options, str(self.table)], capture_output=True, text=True)
 
     def test_prints_the_peaks_and_events_and_passes_well_under_the_ceiling(self):
         result = self.run_check(peak=8_452, uncached=8_446)
@@ -54,6 +54,29 @@ class CheckMemoryTest(unittest.TestCase):
         result = self.run_check(peak=16_384, uncached=16_367, max_events=3_510, oom=37, oom_kill=2)
         self.assertEqual(result.returncode, 1)
         self.assertIn("(oom 37, oom_kill 2); it held 16,367 MiB less page cache", result.stdout)
+
+    def test_without_a_ceiling_any_peak_passes_and_says_so(self):
+        result = self.run_check(peak=16_384, uncached=16_367, max_events=3_510, options=["--no-ceiling"])
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(result.stdout.strip(), "Memory of the persona step: peak 16,384 MiB, "
+                         "16,367 MiB less page cache; max 3510, oom 0, oom_kill 0 "
+                         "(no ceiling: an oom or an oom_kill alone fails it)")
+
+    def test_without_a_ceiling_an_oom_or_an_oom_kill_still_fails(self):
+        for oom, oom_kill in ((1, 0), (0, 1), (37, 2)):
+            with self.subTest(oom=oom, oom_kill=oom_kill):
+                result = self.run_check(peak=16_384, uncached=16_367, max_events=1, oom=oom, oom_kill=oom_kill,
+                                        options=["--no-ceiling"])
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(f"the kernel ran out of memory in it (oom {oom}, oom_kill {oom_kill}).", result.stdout)
+                self.assertNotIn("less page cache, more than", result.stdout)
+
+    def test_arguments_other_than_the_option_and_a_table_are_refused(self):
+        for arguments in ([], ["--ceiling", "t"], ["--no-ceiling"], ["--no-ceiling", "--no-ceiling"], ["a", "b"]):
+            with self.subTest(arguments=arguments):
+                result = subprocess.run([sys.executable, str(SCRIPT), *arguments], capture_output=True, text=True)
+                self.assertEqual(result.returncode, 2)
+                self.assertIn("usage: check-memory.py [--no-ceiling] TABLE", result.stderr)
 
     def test_a_record_without_exactly_one_row_fails(self):
         for rows in (0, 2):
