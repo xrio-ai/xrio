@@ -3,7 +3,7 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, layer } from "@effect/vitest"
-import { CountryCode, FetchRequest, HttpUrl, type SearchBackendName, SearchRequest } from "@xrio/contract"
+import { CountryCode, FetchRequest, HttpUrl, maxPageDepth, type SearchBackendName, SearchRequest } from "@xrio/contract"
 import { Cause, Context, Effect, Exit, Layer, Logger, References, Schema, Tracer } from "effect"
 import { Fetcher } from "../src/Fetcher.ts"
 import { backends, backendsByDefault } from "../src/search/Backends.ts"
@@ -101,6 +101,27 @@ const clearedResults = "canals that run dry"
 
 /** A query whose results page hides a related search's link for a moment as it loads more results. */
 const flickeringResults = "trams that blink between stops"
+
+/** A query whose results page a script nests deeper than Xrio parses. */
+const nestedResults = "ferries inside ferries"
+
+/** A query whose results page makes more elements than Xrio parses, from what its `<noscript>` holds. */
+const reopenedResults = "ferries that open again"
+
+/** A query whose results page a script makes longer than the HTML Xrio parses. */
+const builtResults = "ferries built too long"
+
+/** A query whose results page is longer, written as JSON, than one result holds. */
+const escapedResults = "ferries with long timetables"
+
+/** A query whose results page, sent with no media type, is longer than the Engine reads of one response. */
+const heavyResults = "ferries too heavy to carry"
+
+/** A query whose results page is a file to download. */
+const handedResults = "ferries handed over as a file"
+
+/** A query whose results page is a PDF too damaged to read. */
+const damagedResults = "ferries in a damaged ledger"
 
 /** A query whose results page keeps its results when its button is pressed, but takes every link off them. */
 const unlinkedAfterPress = "trams that lead nowhere"
@@ -328,6 +349,52 @@ const searchLayer = Layer.unwrap(Effect.gen(function*() {
     [duckDuckGoPathOf(clearedResults)]: html(pressedForMore(25, { cleared: true })),
     [duckDuckGoPathOf(flickeringResults)]: html(pressedForMore(25, { flicker: true, laterMs: 400 })),
     [duckDuckGoPathOf(unlinkedAfterPress)]: html(pressedForMore(25, { unlinked: true })),
+    // A script nests one element more than Xrio parses, as only a script can: the browser's own parser places
+    // elements past 512 levels beside their parent. In an element not shown, so that the browser lays none of
+    // them out, which that deep would end its renderer.
+    [pathOf(0, nestedResults)]: html(
+      bingPage({ results: results(10) }).replace(
+        "</body>",
+        `<div id=nest hidden></div><script>let at = nest; for (let n = 0; n <= ${maxPageDepth}; n++) {`
+          + " const div = document.createElement(\"div\"); at.append(div); at = div }</script></body>"
+      )
+    ),
+    // A `<noscript>`, which a browser running scripts keeps as text and Xrio parses as elements, leaving 38 `<b>`s
+    // open, which each of the 200 paragraphs after them opens again.
+    [pathOf(0, reopenedResults)]: html(
+      bingPage({ results: results(10) }).replace(
+        "</body>",
+        `<noscript><p>${Array.from({ length: 38 }, (_, n) => `<b class=${n}>`).join("")}</p>${
+          "<p>x".repeat(200)
+        }</noscript></body>`
+      )
+    ),
+    // A script writes 34 Mi characters into an element not shown, past the HTML Xrio parses once the browser
+    // writes the page out.
+    [pathOf(0, builtResults)]: html(
+      bingPage({ results: results(10) }).replace(
+        "</body>",
+        `<p id=built hidden></p><script>built.textContent = '\\u4e2d'.repeat(${34 * 1024 * 1024})</script></body>`
+      )
+    ),
+    // 17 Mi backslashes in a comment, which Xrio parses, and each of which JSON writes as two, past the
+    // 33,554,432 characters one result holds.
+    [pathOf(0, escapedResults)]: html(
+      bingPage({ results: results(10) }).replace("</body>", `<!--${"\\".repeat(17 * 1024 * 1024)}--></body>`)
+    ),
+    // With no media type, a browser Mode reads the body itself, and holds it to the Engine's 1 MiB here.
+    [pathOf(0, heavyResults)]: {
+      status: 200,
+      type: null,
+      body: bingPage({ results: results(10) }).replace("</body>", `<!--${"x".repeat(1536 * 1024)}--></body>`)
+    },
+    [pathOf(0, handedResults)]: {
+      status: 200,
+      type: "application/zip",
+      body: "a file",
+      headers: { "content-disposition": "attachment" }
+    },
+    [pathOf(0, damagedResults)]: { status: 200, type: "application/pdf", body: "%PDF-1.7\nnot a PDF at all\n" },
     // A page the site refuses, as a search engine refuses a client it does not trust.
     "/search?q=refused": refusal,
     // A results page that sends the browser on to a path holding its query, which the site refuses.
@@ -359,7 +426,8 @@ const searchLayer = Layer.unwrap(Effect.gen(function*() {
     }
   })
   return Layer.mergeAll(
-    engineLayer({ echoEndpoint: `${origin}/trace` }),
+    // Bodies of at most 1 MiB, far past every results page but the one served to be heavier.
+    engineLayer({ echoEndpoint: `${origin}/trace`, maxBodyMiB: 1 }),
     Layer.succeed(SearchSite)(SearchSite.of({ origin }))
   )
 })).pipe(Layer.provideMerge(NodeServices.layer))
@@ -570,6 +638,49 @@ describe.skipIf(executablePath === undefined)("Searcher with a browser", () => {
           if (error._tag === "Blocked") assert.isAbove(error.attempts, 1)
         }),
       { timeout: 120_000 }
+    )
+
+    it.effect(
+      "ends with UnreadableResultsPage, not InvalidRequest, on a results page the Fetch was served and refuses to read",
+      () =>
+        Effect.gen(function*() {
+          const searcher = yield* localSearcher
+          const { origin } = yield* SearchSite
+          const refusals = [
+            [nestedResults, "it holds more than 4,096 elements open inside one another, more than Xrio parses"],
+            [
+              reopenedResults,
+              /^it makes more than [\d,]+ elements from its [\d,]+ characters, one for each two characters and 6, more than Xrio parses$/u
+            ],
+            [builtResults, "its HTML, as the browser built it, is longer than Xrio parses (33,554,432 characters)"],
+            [escapedResults, "its HTML is longer than one result holds (33,554,432 characters of JSON)"],
+            [heavyResults, "it sent a body larger than 1 MiB, the most the Engine reads of one response"],
+            [handedResults, "it is a file to download"],
+            [damagedResults, "it is a PDF too damaged to read"]
+          ] as const
+          // Every page searched before any is judged, so that a failure names each that ends otherwise.
+          const ended: Array<ReadonlyArray<unknown>> = []
+          for (const [searched, refusedFor] of refusals) {
+            const error = yield* searcher.search(
+              new SearchRequest({ query: searched, backend: "bing", timeoutMs: 120_000 })
+            ).pipe(Effect.flip)
+            ended.push([
+              searched,
+              error._tag,
+              ...(error._tag === "UnreadableResultsPage" ? [error.backend, error.page, error.meta?.attempts] : []),
+              typeof refusedFor === "string"
+                ? error.message === `The results page could not be read: ${refusedFor}`
+                : refusedFor.test(error.message.replace("The results page could not be read: ", "")),
+              // Neither the page's origin nor what its query is.
+              error.message.includes(origin) || error.message.includes("ferries")
+            ])
+          }
+          assert.deepStrictEqual(
+            ended,
+            refusals.map(([searched]) => [searched, "UnreadableResultsPage", "bing", 0, 1, true, false])
+          )
+        }),
+      { timeout: 600_000 }
     )
 
     it.effect(

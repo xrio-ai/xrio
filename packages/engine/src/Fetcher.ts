@@ -210,6 +210,36 @@ export interface PageRedirectOptions<E> extends RedirectOptions<E> {
 }
 
 /**
+ * How a Fetch of one page ends for a page it was served and refuses to read
+ * (`PageRefusalCause`), for a caller to which such a page is no mistake of
+ * its request, as a search engine's results page is none of a Search's
+ * caller: `P` is the error it ends with then.
+ */
+export interface RefusedPageOptions<P> {
+  /**
+   * The error a Fetch ends with for such a page, in place of the
+   * `InvalidRequest` it would end with otherwise, whatever the Retry Rules
+   * say, as that error would.
+   */
+  readonly pageRefused?: (refusal: PageRefusal) => P
+}
+
+/** A page a Fetch was served and refuses to read, as `RefusedPageOptions.pageRefused` is given it. */
+export interface PageRefusal {
+  /**
+   * The `InvalidRequest` the Fetch ends with when its caller gives no error
+   * of its own, `meta` included once an attempt began.
+   */
+  readonly error: InvalidRequest
+  /**
+   * What the page does, said of it as "it", naming no page and no Format:
+   * "it sent a body larger than 10 MiB, the most the Engine reads of one
+   * response".
+   */
+  readonly reason: string
+}
+
+/**
  * The page's Site is held, by its errors or its `Retry-After`, past the time
  * the page has, until `heldUntil`, in milliseconds since the epoch, so the
  * page was not loaded: the error of `Fetcher.fetchUnlessHeld`, whose caller
@@ -466,6 +496,14 @@ export class Fetcher extends Context.Service<Fetcher, {
    * longer than Xrio parses is, once the answer has ended, and none of it
    * is kept past that bound.
    *
+   * A caller that gives `pageRefused` has its own error, in place of
+   * `InvalidRequest`, for each page the Fetch was served and refuses to read,
+   * as the paragraphs above give them: a file to download, a PDF that cannot
+   * be read, a page that nests deeper or makes more elements than Xrio parses,
+   * or one longer than it parses or than one result holds, a body longer than
+   * the Fetcher reads, and a response that is no page (`RefusedPageOptions`).
+   * Every other `InvalidRequest` is the request's own, and stays one.
+   *
    * Each attempt is one of its Site's requests, under the politeness limits
    * (`Politeness`): it waits for its turn, though one the browser fails
    * before its page is asked for sends nothing. A Fetch whose first attempt gets
@@ -502,10 +540,10 @@ export class Fetcher extends Context.Service<Fetcher, {
    * page could not be set up or had no turn, carries none, though its
    * Session used some.
    */
-  readonly fetch: <E = never>(
+  readonly fetch: <E = never, P extends { readonly _tag: string } = never>(
     request: FetchRequest,
-    options?: FetchOptions & PageRedirectOptions<E>
-  ) => Effect.Effect<FetchResponse, FetchError | E>
+    options?: FetchOptions & PageRedirectOptions<E> & RefusedPageOptions<P>
+  ) => Effect.Effect<FetchResponse, FetchError | E | P>
   /**
    * Fetches as `fetch` does, for a caller that would rather have a page late
    * than not at all and can ask for it again, as the job queue can: a page
@@ -855,33 +893,50 @@ const formatsRefusedMessage = (error: Content.FormatsTooLong): string => {
   }
 }
 
+/**
+ * The reason a page whose Formats would be longer than one result holds is
+ * refused, as `PageRefusal.reason` gives it: the bound, and what passed it,
+ * the page, its HTML or its text, never a Format, since such a caller may
+ * ask for none.
+ */
+const formatsRefusedReason = (error: Content.FormatsTooLong): string => {
+  const most = error.maxLength.toLocaleString("en-US")
+  switch (error.passed) {
+    case "page":
+      return `its HTML is longer than one result holds (${most} characters)`
+    case "absoluteUrls":
+      return `it is longer than one result holds (${most} characters of JSON) once its URLs are made absolute`
+    case "verdictText":
+      return "its text, as its Verdict reads it, is longer than one string holds once normalized"
+    case "rawHtml":
+      return `its HTML is longer than one result holds (${most} characters of JSON)`
+    default:
+      return `it is longer than one result holds (${most} characters of JSON)`
+  }
+}
+
+/** What a page that alone takes more memory to read than a Content worker has does. */
+const pageTooLarge = "takes more memory to read than a Content worker has"
+
 /** What a page that alone takes more memory to read than a Content worker has reports. */
-const pageTooLargeMessage =
-  "The page takes more memory to read than a Content worker has, so no Format of it can be made"
+const pageTooLargeMessage = `The page ${pageTooLarge}, so no Format of it can be made`
 
 /**
- * What a text response, such as `text/plain` or JSON, reports when the
- * document a browser shows it in is longer than the HTML Content parses: in
- * it `&` takes five characters, and `<` and `>` four.
+ * What a text response, such as `text/plain` or JSON, is when the document a
+ * browser shows it in is longer than the HTML Content parses: in it `&`
+ * takes five characters, and `<` and `>` four.
  */
-const textTooLongMessage = (page: string) =>
-  `${page} is text whose document, as a browser shows it, is longer than the HTML Xrio parses (${
-    maxFormatsLength.toLocaleString("en-US")
-  } characters, in which & takes five and < and > four), so no Format of it can be made`
+const textTooLong = `is text whose document, as a browser shows it, is longer than the HTML Xrio parses (${
+  maxFormatsLength.toLocaleString("en-US")
+} characters, in which & takes five and < and > four)`
 
-/** The error for a page refused with `FormatsTooLong`, as `formatsRefusedMessage` says it. */
-export const formatsRefused = (error: Content.FormatsTooLong) =>
-  new InvalidRequest({ message: formatsRefusedMessage(error) })
-
-/** The error for a PDF whose text cannot be read, which says why. */
-export const pdfRefused = (url: string, error: Content.UnreadablePdf) => {
-  const why = {
+/** Why a PDF's text cannot be read. */
+const pdfUnreadable = (error: Content.UnreadablePdf) =>
+  ({
     needsPassword: "that needs a password to open; Xrio reads PDFs anyone can open",
     tooLarge: "too large to read",
     damaged: `too damaged to read${UrlNaming.siteText(`: ${error.detail}`)}`
-  }[error.reason]
-  return new InvalidRequest({ message: `${UrlNaming.named(url)} is a PDF ${why}` })
-}
+  })[error.reason]
 
 const isHttpUrl = Schema.is(HttpUrl)
 
@@ -995,13 +1050,11 @@ export const withRedirectJudge = <J, A, E, R>(
     )
   })
 
-/** The error for a response whose body is longer than the Fetcher reads, which says how long it may be. */
-export const bodyRefused = (error: Page.BodyTooLarge) => {
+/** What a response whose body is longer than the Fetcher reads did, which says how long it may be. */
+const bodyTooLong = (error: Page.BodyTooLarge) => {
   const mebibytes = error.maxBodyBytes / mebibyte
   const most = Number.isInteger(mebibytes) ? `${mebibytes} MiB` : `${error.maxBodyBytes} bytes`
-  return new InvalidRequest({
-    message: `${UrlNaming.named(error.url)} sent a body larger than ${most}, the most the Engine reads of one response`
-  })
+  return `sent a body larger than ${most}, the most the Engine reads of one response`
 }
 
 /** What `captureWhileShown` is told, and tells, of the page as the capture goes. */
@@ -1296,10 +1349,13 @@ export const maxHtmlAnswerBytes: Page.BodyBytes = Page.BodyBytes.make(6 * maxFor
  * built it, is longer than its answer may be (`maxHtmlAnswerBytes`), which
  * `html` names: longer than Content parses, as Content refuses a page.
  */
-const htmlRefusal = (html: string) =>
+const htmlRefusal = (html: string) => `${htmlTooLong(html)}, so no Format of it can be made`
+
+/** What `html`, a page's HTML as the browser built it, longer than its answer may be, is. */
+const htmlTooLong = (html: string) =>
   `${html}, as the browser built it, is longer than Xrio parses (${
     maxFormatsLength.toLocaleString("en-US")
-  } characters), so no Format of it can be made`
+  } characters)`
 
 /**
  * The error for a page that went on to another document during each of its
@@ -1390,9 +1446,6 @@ const connectionLost = (session: Session) => session.browserContext.connection.e
  * leads, which the page did not get.
  */
 export type Refused = Page.BodyTooLarge | Page.RedirectRefused
-
-/** The error a Fetch stopped on `refused` ends with, for its caller to map: a refused redirect is the judge's. */
-const refusedError = (refused: Refused) => refused instanceof Page.BodyTooLarge ? bodyRefused(refused) : refused
 
 /**
  * `hold`, an `http` Mode attempt's held navigation, raced with `lost`, the
@@ -1598,10 +1651,120 @@ export class NoAnswer extends Schema.TaggedError<NoAnswer>()("NoAnswer", {
  * Chrome shows in a viewer of its own: a Fetch that ends with it reports it
  * as `InvalidRequest`, which names its type.
  */
-class NotAPage extends Schema.TaggedError<NotAPage>()("NotAPage", {
+export class NotAPage extends Schema.TaggedError<NotAPage>()("NotAPage", {
   url: Schema.String,
   mediaType: Schema.String
 }) {}
+
+/**
+ * A response that is a file to download, told by its headers as the browser
+ * loads it, with no type, or by the first bytes of a body held as in `http`
+ * Mode, with the type they give: a Fetch that ends with it reports it as
+ * `InvalidRequest`, which names it.
+ */
+export class FileToDownload extends Schema.TaggedError<FileToDownload>()("FileToDownload", {
+  url: Schema.String,
+  mediaType: Schema.optional(Schema.String)
+}) {}
+
+/**
+ * A text response held as in `http` Mode whose document, as a browser shows
+ * it, is longer than the HTML Content parses: a Fetch that ends with it
+ * reports it as `InvalidRequest`.
+ */
+export class TextTooLong extends Schema.TaggedError<TextTooLong>()("TextTooLong", {
+  url: Schema.String
+}) {}
+
+/**
+ * A page the Fetcher was served and refuses to read, as the attempt that met
+ * it ends: it nests deeper, or makes more elements, than Xrio parses; its
+ * HTML or its Formats are longer than Xrio parses or one result holds, or it
+ * takes more memory to read than a Content worker has; its body is longer
+ * than the Fetcher reads; or it is no page, a file to download or a PDF that
+ * cannot be read.
+ */
+export type PageRefusalCause =
+  | Content.PageTooDeep
+  | Content.PageTooManyElements
+  | Content.FormatsTooLong
+  | Content.PageTooLarge
+  | Content.UnreadablePdf
+  | Page.HtmlTooLarge
+  | Page.BodyTooLarge
+  | NotAPage
+  | FileToDownload
+  | TextTooLong
+
+/** A refusal said of the page `page` names, `clause` after it, and `after` past that in the message alone. */
+const refusalSaying = (page: string, clause: string, after = "") => ({
+  message: `${UrlNaming.named(page)} ${clause}${after}`,
+  reason: `it ${clause}`
+})
+
+/** What a message of a page no Format can be made of ends with. */
+const noFormat = ", so no Format of it can be made"
+
+/** What a message of a response that is no page ends with. */
+const fetchesPages = "; Xrio fetches pages"
+
+/** A page's refusal: what the `InvalidRequest` a Fetch ends with says, and what its caller is told (`PageRefusal`). */
+interface RefusalWords {
+  readonly message: string
+  readonly reason: string
+}
+
+/**
+ * For each kind of page a Fetch of `url` refuses, the `message` of the
+ * `InvalidRequest` it ends with, which names the page, and the `reason` a
+ * caller that gives its own error is told (`PageRefusal`). A kind added to
+ * `PageRefusalCause` does not compile until it has one here, and the Fetch
+ * gives a caller's error for every kind this holds.
+ */
+const pageRefusalsOf = (url: string) =>
+  ({
+    PageTooDeep: (error) => refusalSaying(url, `${Content.refusalOf(error)}, more than Xrio parses`, noFormat),
+    PageTooManyElements: (error) => refusalSaying(url, `${Content.refusalOf(error)}, more than Xrio parses`, noFormat),
+    FormatsTooLong: (error) => ({ message: formatsRefusedMessage(error), reason: formatsRefusedReason(error) }),
+    PageTooLarge: () => ({ message: pageTooLargeMessage, reason: `it ${pageTooLarge}` }),
+    UnreadablePdf: (error) => refusalSaying(url, `is a PDF ${pdfUnreadable(error)}`),
+    HtmlTooLarge: () => ({
+      message: htmlRefusal(`The HTML of ${UrlNaming.named(url)}`),
+      reason: htmlTooLong("its HTML")
+    }),
+    BodyTooLarge: (error) => refusalSaying(error.url, bodyTooLong(error)),
+    NotAPage: (error) =>
+      refusalSaying(
+        error.url,
+        `is ${UrlNaming.siteText(error.mediaType, "of another type")}, not a page`,
+        fetchesPages
+      ),
+    FileToDownload: (error) =>
+      refusalSaying(
+        error.url,
+        `is a file to download${error.mediaType === undefined ? "" : UrlNaming.siteText(`, ${error.mediaType}`)}`,
+        fetchesPages
+      ),
+    TextTooLong: (error) => refusalSaying(error.url, textTooLong, noFormat)
+  }) satisfies {
+    readonly [Tag in PageRefusalCause["_tag"]]: (
+      error: Extract<PageRefusalCause, { readonly _tag: Tag }>
+    ) => RefusalWords
+  }
+
+/** The tags of the pages a Fetch was served and refuses to read, which `pageRefusalsOf` holds. */
+const pageRefusalTags: ReadonlySet<string> = new Set(Object.keys(pageRefusalsOf("")))
+
+/** Whether `error` is a page a Fetch was served and refuses to read. */
+const isPageRefusal = (error: { readonly _tag: string }): error is PageRefusalCause => pageRefusalTags.has(error._tag)
+
+/**
+ * The `message` of the `InvalidRequest` a Fetch of `url` ends with for
+ * `error`, and the `reason` a caller that gives its own error is told
+ * (`PageRefusal`).
+ */
+export const pageRefusalOf = (error: PageRefusalCause, url: string): RefusalWords =>
+  Match.valueTags(error, pageRefusalsOf(url))
 
 /**
  * The request's wait condition did not hold by the time the request gives
@@ -2077,7 +2240,7 @@ const asSettled = (refusal: Blocked, reason: string) =>
  * Fetch is answered then, while the load's cleanup goes on in `owner`. Once an
  * attempt was stopped on a body past the bound, or on a redirect the
  * attempt refused (`Refused`), which the load gives to `refuse`, the load ends with
- * that refusal, a redirect's as `Page.RedirectRefused`, whatever it settled on before
+ * that refusal itself, whatever it settled on before
  * and however it then ends, the end of `timeoutMs` included, as what was
  * stopped may still be unwinding (`AttemptEnd`): a body past the bound ends
  * the request, a block met before it too. The load can also name where to
@@ -2104,7 +2267,7 @@ export const withinTimeLimit = <A, E, R>(
     refuse: (refusal: Refused) => void,
     stoppingAtLimit: (stopping: () => Refused | undefined) => Effect.Effect<void>
   ) => Effect.Effect<A, E, R>
-): Effect.Effect<A, E | Blocked | Timeout | InvalidRequest | Page.RedirectRefused, R> =>
+): Effect.Effect<A, E | Blocked | Timeout | InvalidRequest | Refused, R> =>
   Effect.suspend(() => {
     let settled: Blocked | undefined
     // The refusal an attempt was stopped on, once one is: what the Fetch
@@ -2139,9 +2302,9 @@ export const withinTimeLimit = <A, E, R>(
               if (!limit.isOver()) stoppingNow = stopping
             })
         ),
-      (): Effect.Effect<never, Blocked | Timeout | InvalidRequest | Page.RedirectRefused> => {
+      (): Effect.Effect<never, Blocked | Timeout | InvalidRequest | Refused> => {
         const refusal = refusedWith ?? stoppingAsItRanOut
-        if (refusal !== undefined) return Effect.fail(refusedError(refusal))
+        if (refusal !== undefined) return Effect.fail(refusal)
         if (settled !== undefined) return asSettled(settled, `the request's time of ${timeoutMs} ms ran out`)
         return refusedAsItRanOut === undefined
           ? Effect.fail(new Timeout({ message: `The fetch took longer than ${timeoutMs} ms`, timeoutMs }))
@@ -2161,7 +2324,7 @@ export const withinTimeLimit = <A, E, R>(
         if (stopped !== undefined) {
           return failure instanceof Page.BodyTooLarge || failure instanceof Page.RedirectRefused
             ? Effect.failCause(cause)
-            : Effect.fail(refusedError(stopped))
+            : Effect.fail(stopped)
         }
         const refusal = settled
         if (refusal === undefined) return Effect.failCause(cause)
@@ -4506,15 +4669,16 @@ export const make = Effect.fn("Fetcher.make")(function*(
    * read as the HTML made of its text. A navigation the browser could not
    * load fails with its error, one that got no answer with `NoAnswer`, a body
    * longer than the Fetcher reads with `BodyTooLarge`, a redirect the
-   * attempt's `mayFollow` refused with `Page.RedirectRefused`, a response that is no
-   * page `NotAPage` unless it is a refusal, judged as a page that shows
-   * nothing and returned as one, as any block is, and a file to download
-   * `InvalidRequest`, as is text whose `<pre>` document, as a browser shows
-   * it, would be longer than the HTML Content parses, before its Verdict is
-   * read. A refusal settles the Fetch through
-   * `refused` as soon as it is judged, so that a time limit reached as the
-   * Playbook learns of it, or as its Session closes, still says what the
-   * site did.
+   * attempt's `mayFollow` refused with `Page.RedirectRefused`, a file to
+   * download with `FileToDownload`, and text whose `<pre>` document, as a
+   * browser shows it, would be longer than the HTML Content parses with
+   * `TextTooLong`, before its Verdict is read; the Fetch's last step words
+   * those two for its caller. A response that is no page fails with
+   * `NotAPage` unless it is a refusal, judged as a page that shows nothing
+   * and returned as one, as any block is. A refusal settles the Fetch
+   * through `refused` as soon as it is judged, so that a time limit reached
+   * as the Playbook learns of it, or as its Session closes, still says what
+   * the site did.
    */
   const attemptHeld = Effect.fn("Fetcher.attemptHeld")(
     function*(
@@ -4535,13 +4699,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
       const served = Content.readServed({ body, headers: held.value.headers })
       // Named by the type its first bytes give, or, for an attachment its headers alone tell, none of whose
       // bytes were read, by the type it was sent as (`Content.bytesToTell`).
-      if (served._tag === "Download") {
-        return yield* new InvalidRequest({
-          message: `${UrlNaming.named(url)} is a file to download${
-            UrlNaming.siteText(`, ${served.mediaType}`)
-          }; Xrio fetches pages`
-        })
-      }
+      if (served._tag === "Download") return yield* new FileToDownload({ url, mediaType: served.mediaType })
       // A response that is no page is judged as a page that shows nothing,
       // so that a refusal a site serves as an image, say, is a block as any
       // thin refusal is, which the Retry Rules meet with a new Session.
@@ -4550,7 +4708,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
         : served._tag === "NotAPage"
         ? ""
         : served.html
-      if (html === undefined) return yield* new InvalidRequest({ message: textTooLongMessage(UrlNaming.named(url)) })
+      if (html === undefined) return yield* new TextTooLong({ url })
       // A page shown in a `<pre>` is counted for `rawHtml` as the text the
       // result holds, not as the document made of it.
       const source = served._tag === "Page" && served.text !== html
@@ -4852,11 +5010,15 @@ export const make = Effect.fn("Fetcher.make")(function*(
   // with `RedirectStopped`, with the Fetch's `meta`, for its caller to give
   // its judge's error with it (`withRedirectJudge`); one that leads
   // elsewhere, which its judge is never asked of, with `NavigationFailed`.
-  const run = Effect.fn("Fetcher.fetch")(function*<E>(
+  // A page it was served and refuses to read ends it with the error
+  // `pageRefused` makes of it, and with `InvalidRequest` when none is given
+  // (`RefusedPageOptions`).
+  const run = Effect.fn("Fetcher.fetch")(function*<E, P>(
     request: FetchRequest,
     requestId: string,
     whenNoTurn: (error: NoTurnInTime) => Effect.Effect<never, E>,
-    mayFollow: AttemptPlan["mayFollow"]
+    mayFollow: AttemptPlan["mayFollow"],
+    pageRefused: RefusedPageOptions<P>["pageRefused"]
   ) {
     const elapsed = yield* Stopwatch.start
     const { timeoutMs, url } = request
@@ -5012,7 +5174,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
       Effect.catchTag("NavigationError", (error) =>
         Effect.fail(
           error.download
-            ? new InvalidRequest({ message: `${UrlNaming.named(url)} is a file to download; Xrio fetches pages` })
+            ? new FileToDownload({ url })
             : new NavigationFailed({
               message: `${UrlNaming.named(url)} could not be loaded: ${errorName(error.reason)}`,
               reason: errorName(error.reason)
@@ -5043,14 +5205,6 @@ export const make = Effect.fn("Fetcher.make")(function*(
               timeoutMs
             })
           ),
-        NotAPage: (error) =>
-          Effect.fail(
-            new InvalidRequest({
-              message: `${UrlNaming.named(error.url)} is ${
-                UrlNaming.siteText(error.mediaType, "of another type")
-              }, not a page; Xrio fetches pages`
-            })
-          ),
         NotReady: (error) =>
           Effect.fail(
             new Timeout({
@@ -5077,45 +5231,45 @@ export const make = Effect.fn("Fetcher.make")(function*(
       ),
       Effect.catchTag("UnreadableContent", internal),
       Effect.catchTag(
-        ["PageTooDeep", "PageTooManyElements"],
-        (error) => Effect.fail(new InvalidRequest({ message: parseRefusal(UrlNaming.named(url), error) }))
-      ),
-      Effect.catchTag("FormatsTooLong", (error) => Effect.fail(formatsRefused(error))),
-      Effect.catchTag("PageTooLarge", () => Effect.fail(new InvalidRequest({ message: pageTooLargeMessage }))),
-      Effect.catchTag("UnreadablePdf", (error) => Effect.fail(pdfRefused(url, error))),
-      Effect.catchTag("BodyTooLarge", (error) => Effect.fail(bodyRefused(error))),
-      Effect.catchTag(
         "RedirectRefused",
         (error): Effect.Effect<never, Page.RedirectRefused | NavigationFailed> =>
           webUrlOf(error.target) === undefined ? Effect.fail(redirectNotFollowed(error)) : Effect.fail(error)
       ),
       Effect.catchTag("ScreenshotTooLong", () => Effect.fail(screenshotTooLong(url))),
-      Effect.catchTag(
-        "HtmlTooLarge",
-        () => Effect.fail(new InvalidRequest({ message: htmlRefusal(`The HTML of ${UrlNaming.named(url)}`) }))
-      ),
       Effect.catchTags(failures()),
-      // A page with no turn ends its Fetch only when no attempt began, so it has nothing to report.
-      Effect.catch((error): Effect.Effect<never, FetchError | NoTurnInTime | RedirectStopped> =>
-        error._tag === "NoTurnInTime"
-          ? Effect.fail(error)
-          : error._tag === "RedirectRefused"
-          ? refusedAfter(error, progress, elapsed)
-          : failedAfter(error, progress, elapsed)
-      ),
-      Effect.catchTag("NoTurnInTime", whenNoTurn)
+      Effect.catch((error): Effect.Effect<never, FetchError | E | RedirectStopped | P> => {
+        switch (error._tag) {
+          // A page with no turn ends its Fetch only when no attempt began, so it has nothing to report.
+          case "NoTurnInTime":
+            return whenNoTurn(error)
+          case "RedirectRefused":
+            return refusedAfter(error, progress, elapsed)
+          default: {
+            if (!isPageRefusal(error)) return failedAfter(error, progress, elapsed)
+            const { message, reason } = pageRefusalOf(error, url)
+            const failed = failedAfter(new InvalidRequest({ message }), progress, elapsed)
+            if (pageRefused === undefined) return failed
+            // With the `meta` `failedAfter` gives it, which keeps it an `InvalidRequest`.
+            return Effect.catch(
+              failed,
+              (refused) =>
+                Effect.fail(refused._tag === "InvalidRequest" ? pageRefused({ error: refused, reason }) : refused)
+            )
+          }
+        }
+      })
     )
   })
 
-  const runWithId = <E extends { readonly _tag: string }>(
+  const runWithId = <E extends { readonly _tag: string }, P extends { readonly _tag: string } = never>(
     request: FetchRequest,
-    options: FetchOptions,
+    options: FetchOptions & RefusedPageOptions<P>,
     whenNoTurn: (error: NoTurnInTime) => Effect.Effect<never, E>,
     mayFollow: AttemptPlan["mayFollow"]
   ) =>
     Effect.suspend(() => {
       const requestId = options.requestId ?? randomUUID()
-      const fetched = run(request, requestId, whenNoTurn, mayFollow).pipe(
+      const fetched = run(request, requestId, whenNoTurn, mayFollow, options.pageRefused).pipe(
         Telemetry.timeFetch(request.url),
         Effect.annotateLogs({ requestId })
       )
@@ -5136,9 +5290,9 @@ export const make = Effect.fn("Fetcher.make")(function*(
         ))
     })
 
-  const fetch = <E = never>(
+  const fetch = <E = never, P extends { readonly _tag: string } = never>(
     request: FetchRequest,
-    options: FetchOptions & PageRedirectOptions<E> = {}
+    options: FetchOptions & PageRedirectOptions<E> & RefusedPageOptions<P> = {}
   ) =>
     withRedirectJudge(
       options.judgeRedirect,

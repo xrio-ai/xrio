@@ -198,6 +198,21 @@ export const site = makeTextSite({
   // Text whose document, as a browser shows it, passes that bound, though
   // the text is a fifth of it: `&` takes five characters there.
   "/long-text": { status: 200, type: "text/plain", body: "&".repeat(7_000_000) },
+  // An article of about 4 MiB of short sections, on which a Content worker with 64 MB of heap runs out, as Content's
+  // own tests of its workers measure.
+  "/tides": html(
+    200,
+    page(
+      `<article><h1>Tides</h1>${
+        Array.from(
+          { length: 18_000 },
+          (_, index) =>
+            `<h2>Section ${index}</h2><p>The tide rose over the flats at the turn of the hour, and the gulls followed`
+            + ` it inland, crying over the reeds. <a href="/notes/${index}">Notes</a> on section ${index}.</p>`
+        ).join("\n")
+      }</article>`
+    )
+  ),
   // 38 distinct `<b>`s left open in a closed `<p>`, then 200 blocks, inside
   // each of which the parser opens all of them again: far more elements than
   // the page's 1,300 or so characters, which a browser writes out as it built

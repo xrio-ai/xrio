@@ -3,17 +3,22 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, layer } from "@effect/vitest"
-import { Blocked, FailureMeta, FetchUrlsRequest, HttpUrl } from "@xrio/contract"
+import { Content } from "@xrio/content"
+import { Blocked, FailureMeta, FetchUrlsRequest, HttpUrl, InvalidRequest } from "@xrio/contract"
 import { Clock, Context, Duration, Effect, Fiber, FileSystem, Layer, Schema } from "effect"
 import { existsSync } from "node:fs"
 import { createServer } from "node:http"
 import { createServer as createNetServer } from "node:net"
 import { gzipSync } from "node:zlib"
+import * as Cache from "../src/Cache.ts"
 import * as Discovery from "../src/Discovery.ts"
 import * as Fetcher from "../src/Fetcher.ts"
+import * as Guard from "../src/Guard.ts"
 import { Playbooks } from "../src/Playbook.ts"
+import * as Politeness from "../src/Politeness.ts"
 import * as RobotsTxts from "../src/RobotsTxts.ts"
 import * as Site from "../src/Site.ts"
+import * as Storage from "../src/Storage.ts"
 import { makeBlockSite, page } from "./BlockSite.ts"
 import { countingBodyReads, isXrioBrowserAt } from "./Browsers.ts"
 import {
@@ -119,6 +124,17 @@ class OutOfRules extends Schema.TaggedError<OutOfRules>()("OutOfRules", {
 
 /** The `meta` a refusal carries, for a Fetch that a refused redirect ended. */
 const metaOfRefusal = (error: { readonly _tag: string }) => error instanceof OutOfRules ? error.meta : undefined
+
+// A caller's own error for a page the Fetch was served and refuses to read, with what its `InvalidRequest` says.
+class Unparsed extends Schema.TaggedError<Unparsed>()("Unparsed", {
+  message: Schema.String,
+  reason: Schema.String,
+  meta: Schema.optionalKey(InvalidRequest.fields.meta)
+}) {}
+
+// The caller's own error made of a page's refusal, as `RefusedPageOptions.pageRefused` makes it.
+const unparsed = ({ error, reason }: Fetcher.PageRefusal) =>
+  new Unparsed({ message: error.message, reason, ...(error.meta === undefined ? {} : { meta: error.meta }) })
 
 // The page of `/held-article`, as the server sends it: its stylesheet, image
 // and script, and the browser's own favicon, are asked for only if it renders.
@@ -1190,6 +1206,75 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
         assert.strictEqual((yield* fetchIn("headless")).data.text, "Bottom")
       }))
 
+    it.effect(
+      "ends each page it was served and refuses to read with its caller's own error, and keeps InvalidRequest for a request at fault",
+      () =>
+        Effect.gen(function*() {
+          const { origin, received } = yield* site
+          const fetcher = Context.get(
+            yield* Layer.build(engineLayer({ echoEndpoint: `${origin}/trace` })),
+            Fetcher.Fetcher
+          )
+          const loads = () => received.filter(({ line }) => line.startsWith("GET /deep ")).length
+          const before = loads()
+          // The page nested too deep, and the refusals met where a page is held and read from its body, as in http
+          // Mode: text whose document is longer than the HTML Xrio parses, a response that is no page, and a file to
+          // download told by its body. Each is made from the `InvalidRequest` the Fetch ends with without the
+          // caller's error, its `meta` included, and all are fetched before any is judged.
+          const refused: Array<ReadonlyArray<unknown>> = []
+          for (
+            const [path, format] of [
+              ["/deep", "rawHtml"],
+              ["/long", "text"],
+              ["/long-text", "rawHtml"],
+              ["/held-image", "rawHtml"],
+              ["/data.csv", "rawHtml"]
+            ] as const
+          ) {
+            const asked = yield* request({ url: `${origin}${path}`, mode: "http", formats: [format] })
+            const error = yield* Effect.flip(fetcher.fetch(asked, { pageRefused: unparsed }))
+            refused.push([
+              path,
+              error._tag,
+              ...(error._tag === "Unparsed" ? [error.reason, error.meta?.attempts] : [error.message])
+            ])
+          }
+          const most = (33_554_432).toLocaleString("en-US")
+          assert.deepStrictEqual(refused, [
+            [
+              "/deep",
+              "Unparsed",
+              "it holds more than 4,096 elements open inside one another, more than Xrio parses",
+              1
+            ],
+            ["/long", "Unparsed", `its HTML is longer than one result holds (${most} characters)`, 1],
+            [
+              "/long-text",
+              "Unparsed",
+              `it is text whose document, as a browser shows it, is longer than the HTML Xrio parses (${most} characters,`
+              + " in which & takes five and < and > four)",
+              1
+            ],
+            ["/held-image", "Unparsed", "it is image/png, not a page", 1],
+            ["/data.csv", "Unparsed", "it is a file to download, text/csv", 1]
+          ])
+          assert.strictEqual(loads(), before + 1)
+          // Without the caller's error, `InvalidRequest`, with the `meta` of its one attempt.
+          const deep = yield* request({ url: `${origin}/deep`, mode: "http", formats: ["rawHtml"] })
+          const invalid = yield* Effect.flip(fetcher.fetch(deep))
+          assert.strictEqual(invalid._tag, "InvalidRequest")
+          if (invalid._tag === "InvalidRequest") assert.strictEqual(invalid.meta?.attempts, 1)
+          assert.strictEqual(loads(), before + 2)
+          // A request at fault keeps its `InvalidRequest`, though the caller gives its own error for a page.
+          const atFault = yield* request({ url: `${origin}/deep`, mode: "http", httpInAuto: true })
+          assert.strictEqual(
+            (yield* Effect.flip(fetcher.fetch(atFault, { pageRefused: unparsed })))._tag,
+            "InvalidRequest"
+          )
+          assert.strictEqual(loads(), before + 2)
+        })
+    )
+
     it.effect("fails it in auto on a Site that starts in http, with no other attempt, and caches nothing of it", () =>
       Effect.gen(function*() {
         const { origin, received } = yield* site
@@ -1219,6 +1304,48 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
         }
       }))
   })
+
+  layer(NodeServices.layer, { excludeTestServices: true })(
+    "and a page that takes more memory to read than a Content worker has",
+    (it) => {
+      it.effect("ends it with its caller's own error when the caller gives one, and with InvalidRequest otherwise", () =>
+        Effect.gen(function*() {
+          const { origin } = yield* site
+          const engine = yield* Layer.build(engineLayer({ echoEndpoint: `${origin}/trace` }))
+          const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+          // The Engine's own Fetcher, built over the Engine's Session Pool and Playbooks, but for a Content of one
+          // worker with 64 MB of heap, which the Engine does not let its settings make: the page runs it out.
+          const fetcher = Context.get(
+            yield* Layer.build(
+              Fetcher.layer().pipe(
+                Layer.provide(Layer.mergeAll(
+                  Content.layerWorkers({ size: 1, heapMb: 64, smallPage: 0 }),
+                  Guard.layer({ allow: ["127.0.0.1", "localhost"] }),
+                  Cache.layer(directory).pipe(Layer.provide(Storage.layer(directory))),
+                  Politeness.layer(unlimited),
+                  Layer.succeedContext(engine)
+                ))
+              )
+            ),
+            Fetcher.Fetcher
+          )
+          const tides = yield* request({ url: `${origin}/tides`, mode: "http", formats: ["markdown"], maxAgeMs: 0 })
+          const own = yield* Effect.flip(fetcher.fetch(tides, { pageRefused: unparsed }))
+          assert.strictEqual(own._tag, "Unparsed")
+          if (own._tag === "Unparsed") {
+            assert.deepStrictEqual([own.reason, own.meta?.attempts], [
+              "it takes more memory to read than a Content worker has",
+              1
+            ])
+          }
+          const invalid = yield* Effect.flip(fetcher.fetch(tides))
+          assert.deepStrictEqual([invalid._tag, invalid.message], [
+            "InvalidRequest",
+            "The page takes more memory to read than a Content worker has, so no Format of it can be made"
+          ])
+        }))
+    }
+  )
 
   layer(NodeServices.layer, { excludeTestServices: true })(
     "and a page that makes more elements than Xrio parses",

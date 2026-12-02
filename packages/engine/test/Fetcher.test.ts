@@ -65,6 +65,7 @@ import {
   endAttempt,
   failedOnItsExit,
   failedOrRefused,
+  FileToDownload,
   heldOrLost,
   heldOrNoTurn,
   InvalidMaxBodyBytes,
@@ -77,11 +78,12 @@ import {
   makeRecordings,
   mebibyte,
   NoAnswer,
+  NotAPage,
   notSetUp,
   type PageOutcome,
+  pageRefusalOf,
   pauseBeforeJudging,
   pauseCreditedTo,
-  pdfRefused,
   type Recordings,
   recordWithin,
   RedirectStopped,
@@ -92,6 +94,7 @@ import {
   screenshotRefusal,
   screenshotRefused,
   screenshotTooLong,
+  TextTooLong,
   unreadRefusal,
   verdictOf,
   withinScreenshotsLength,
@@ -1027,30 +1030,118 @@ describe("browserFailureOf", () => {
   })
 })
 
-describe("pdfRefused", () => {
+describe("pageRefusalOf", () => {
   it("names why a PDF cannot be read, without the URL's query", () => {
     const url = "https://a.test/report.pdf?token=secret"
     const message = (reason: Content.UnreadablePdf["reason"]) =>
-      pdfRefused(url, new Content.UnreadablePdf({ reason, detail: "Invalid PDF structure." })).message
+      pageRefusalOf(new Content.UnreadablePdf({ reason, detail: "Invalid PDF structure." }), url).message
     assert.deepStrictEqual([message("needsPassword"), message("damaged"), message("tooLarge")], [
       "https://a.test/report.pdf is a PDF that needs a password to open; Xrio reads PDFs anyone can open",
       "https://a.test/report.pdf is a PDF too damaged to read: Invalid PDF structure.",
       "https://a.test/report.pdf is a PDF too large to read"
     ])
-    assert.strictEqual(
-      pdfRefused(url, new Content.UnreadablePdf({ reason: "damaged", detail: "" }))._tag,
-      "InvalidRequest"
-    )
   })
 
   it.effect("leaves the reader's account out, and names the origin alone, in a Fetch whose URL is its caller's text", () =>
     Effect.gen(function*() {
       // A reader's account of a PDF the site wrote, which can hold what the site was given.
       const error = new Content.UnreadablePdf({ reason: "damaged", detail: "Unknown font night-trains." })
-      const { message } = yield* Effect.sync(() => pdfRefused("https://a.test/night-trains.pdf", error)).pipe(
+      const refusal = yield* Effect.sync(() => pageRefusalOf(error, "https://a.test/night-trains.pdf")).pipe(
         Effect.provideService(UrlNaming.Current, UrlNaming.callerText("https://a.test"))
       )
-      assert.strictEqual(message, "https://a.test is a PDF too damaged to read")
+      assert.deepStrictEqual(refusal, {
+        message: "https://a.test is a PDF too damaged to read",
+        reason: "it is a PDF too damaged to read"
+      })
+    }))
+
+  it("gives each page a Fetch refuses the message it names it by, and a reason that names no page and no Format", () => {
+    const url = "https://a.test/rivers?token=secret"
+    const page = "https://a.test/rivers"
+    const most = (33_554_432).toLocaleString("en-US")
+    const textTooLong = `is text whose document, as a browser shows it, is longer than the HTML Xrio parses (${most}`
+      + " characters, in which & takes five and < and > four)"
+    const refusals = [
+      new Content.PageTooDeep({ maxDepth: 4096 }),
+      new Content.PageTooManyElements({ characters: 1022, maxElements: 517 }),
+      new Content.FormatsTooLong({ passed: "page", maxLength: 33_554_432 }),
+      new Content.FormatsTooLong({ passed: "rawHtml", maxLength: 33_554_432 }),
+      new Content.FormatsTooLong({ passed: "markdown", maxLength: 33_554_432 }),
+      new Content.PageTooLarge(),
+      new Content.UnreadablePdf({ reason: "tooLarge", detail: "" }),
+      new Page.HtmlTooLarge({ maxBytes: 201_327_616 }),
+      new Page.BodyTooLarge({ url, maxBodyBytes: 10 * mebibyte }),
+      new NotAPage({ url, mediaType: "image/png" }),
+      new FileToDownload({ url, mediaType: "text/csv" }),
+      new FileToDownload({ url }),
+      new TextTooLong({ url })
+    ]
+    assert.deepStrictEqual(refusals.map((refusal) => pageRefusalOf(refusal, url)), [
+      {
+        message: `${page} holds more than 4,096 elements open inside one another, more than Xrio parses, so no Format`
+          + " of it can be made",
+        reason: "it holds more than 4,096 elements open inside one another, more than Xrio parses"
+      },
+      {
+        message: `${page} makes more than 517 elements from its 1,022 characters, one for each two characters and 6,`
+          + " more than Xrio parses, so no Format of it can be made",
+        reason:
+          "it makes more than 517 elements from its 1,022 characters, one for each two characters and 6, more than Xrio parses"
+      },
+      {
+        message: `The page's HTML is longer than one result holds (${most} characters), so no Format of it can be made`,
+        reason: `its HTML is longer than one result holds (${most} characters)`
+      },
+      {
+        message:
+          `The page's Formats are longer than one result holds (${most} characters of JSON): rawHtml passed it; ask for fewer Formats`,
+        reason: `its HTML is longer than one result holds (${most} characters of JSON)`
+      },
+      {
+        message:
+          `The page's Formats are longer than one result holds (${most} characters of JSON): markdown passed it; ask for fewer Formats`,
+        reason: `it is longer than one result holds (${most} characters of JSON)`
+      },
+      {
+        message: "The page takes more memory to read than a Content worker has, so no Format of it can be made",
+        reason: "it takes more memory to read than a Content worker has"
+      },
+      { message: `${page} is a PDF too large to read`, reason: "it is a PDF too large to read" },
+      {
+        message: `The HTML of ${page}, as the browser built it, is longer than Xrio parses (${most} characters), so no`
+          + " Format of it can be made",
+        reason: `its HTML, as the browser built it, is longer than Xrio parses (${most} characters)`
+      },
+      {
+        message: `${page} sent a body larger than 10 MiB, the most the Engine reads of one response`,
+        reason: "it sent a body larger than 10 MiB, the most the Engine reads of one response"
+      },
+      {
+        message: `${page} is image/png, not a page; Xrio fetches pages`,
+        reason: "it is image/png, not a page"
+      },
+      {
+        message: `${page} is a file to download, text/csv; Xrio fetches pages`,
+        reason: "it is a file to download, text/csv"
+      },
+      { message: `${page} is a file to download; Xrio fetches pages`, reason: "it is a file to download" },
+      {
+        message: `${page} ${textTooLong}, so no Format of it can be made`,
+        reason: `it ${textTooLong}`
+      }
+    ])
+  })
+
+  it.effect("names what a site chose in no reason of a Fetch whose URL is its caller's text", () =>
+    Effect.gen(function*() {
+      const url = "https://a.test/night-trains"
+      const reasons = yield* Effect.sync(() =>
+        [
+          new NotAPage({ url, mediaType: "image/night-trains" }),
+          new FileToDownload({ url, mediaType: "application/night-trains" })
+        ].map((refusal) => pageRefusalOf(refusal, url).reason)
+      ).pipe(Effect.provideService(UrlNaming.Current, UrlNaming.callerText("https://a.test")))
+      assert.deepStrictEqual(reasons, ["it is of another type, not a page", "it is a file to download"])
     }))
 })
 
@@ -2420,14 +2511,11 @@ describe("withinTimeLimit", () => {
   it.effect("fails with the size refusal an attempt was stopped on when the time runs out, settled or not", () =>
     Effect.gen(function*() {
       const tooLarge = new Page.BodyTooLarge({ url: "https://a.test/big?k=v", maxBodyBytes: 100 * 1024 * 1024 })
-      const refusedBody = yield* endedWith(tooLarge)
-      assert.deepStrictEqual([refusedBody._tag, refusedBody.message], [
-        "InvalidRequest",
-        "https://a.test/big sent a body larger than 100 MiB, the most the Engine reads of one response"
-      ])
+      // The refusal itself, which the Fetch's last step words as a refused page (`pageRefusalOf`).
+      assert.strictEqual(yield* endedWith(tooLarge), tooLarge)
       assert.strictEqual((yield* endedWith(undefined))._tag, "Timeout")
       // A body past the bound ends the request, a block met before it too.
-      assert.deepStrictEqual(yield* endedWith(tooLarge, refused), refusedBody)
+      assert.strictEqual(yield* endedWith(tooLarge, refused), tooLarge)
       assert.deepStrictEqual(yield* endedWith(undefined, refused), refused)
     }))
 
@@ -2480,10 +2568,7 @@ describe("withinTimeLimit", () => {
         ).pipe(Effect.flip)
       // The load's own refusal, or any other failure once the attempt was stopped on it.
       assert.deepStrictEqual(yield* ended(Effect.fail(tooLarge)), tooLarge)
-      assert.deepStrictEqual(
-        (yield* ended(Effect.fail(new Internal({ message: "after" }))))._tag,
-        "InvalidRequest"
-      )
+      assert.strictEqual(yield* ended(Effect.fail(new Internal({ message: "after" }))), tooLarge)
     }))
 
   it.effect("fails with the block it settled on whatever the load then fails with, a defect included", () =>

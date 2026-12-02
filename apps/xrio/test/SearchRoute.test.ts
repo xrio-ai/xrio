@@ -6,7 +6,15 @@ import { isolated, makeCollector } from "@xrio/engine/test/Collector"
 import { Effect, Layer, Schema } from "effect"
 import { backendNames } from "./BackendNames.ts"
 import { decoder, jsonOf, requestOf, send, withHandler } from "./RestClient.ts"
-import { actingQuery, pageRequestIds, refusedQuery, searchingEngine, unreadableQuery } from "./SearchingEngine.ts"
+import {
+  actingQuery,
+  oversizedMeta,
+  oversizedQuery,
+  pageRequestIds,
+  refusedQuery,
+  searchingEngine,
+  unreadableQuery
+} from "./SearchingEngine.ts"
 
 const decodeError = decoder(ErrorBody)
 const decodeSearch = decoder(SearchResponse)
@@ -138,6 +146,19 @@ layer(searchingEngine)("The REST API's Search", (it) => {
       const acting = yield* searchOf(actingQuery)
       assert.deepStrictEqual([acting.status, decodeError(jsonOf(acting)).error.type], [500, "internal"])
       for (const answered of [refused, unreadable, acting]) assert.notInclude(answered.text, "rivers")
+    }))
+
+  it.effect("answers a results page the Fetch refused to read with internal, saying what its Fetch cost", () =>
+    Effect.gen(function*() {
+      const oversized = yield* searchOf(oversizedQuery)
+      const { error, meta } = decodeError(jsonOf(oversized))
+      assert.deepStrictEqual([oversized.status, error.type, error.retryable], [500, "internal", false])
+      assert.strictEqual(
+        error.message,
+        "The results page could not be read: it sent a body larger than 10 MiB, the most the Engine reads of one response"
+      )
+      assert.deepStrictEqual(meta, oversizedMeta)
+      assert.notInclude(oversized.text, "rivers")
     }))
 
   it.effect("refuses a Search on google as on any name the contract does not list, in the same words", () =>

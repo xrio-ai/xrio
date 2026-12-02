@@ -3,9 +3,11 @@ import { assert, describe, it } from "@effect/vitest"
 import {
   Blocked,
   CountryCode,
+  type FailureMeta,
   type FetchRequest,
   type FetchResponse,
   HttpUrl,
+  InvalidRequest,
   maxPageDepth,
   maxPageElements,
   maxSearchLimit,
@@ -18,7 +20,7 @@ import {
 } from "@xrio/contract"
 import { Arbitrary, Clock, Effect, Fiber, Logger, References, Result, Schema, Tracer } from "effect"
 import { TestClock } from "effect/testing"
-import type { FetchError, FetchOptions } from "../src/Fetcher.ts"
+import type { FetchError, FetchOptions, RefusedPageOptions } from "../src/Fetcher.ts"
 import * as Monotonic from "../src/Monotonic.ts"
 import { backends, backendsByDefault } from "../src/search/Backends.ts"
 import * as Searcher from "../src/Searcher.ts"
@@ -84,7 +86,7 @@ const searcherAnswering = (
   settings?: Searcher.SearcherSettings
 ) => {
   const requests: Array<FetchRequest> = []
-  const options: Array<FetchOptions | undefined> = []
+  const options: Array<(FetchOptions & RefusedPageOptions<{ readonly _tag: string }>) | undefined> = []
   const searcher = searcherOver((request, fetchOptions) => {
     const asked = requests.filter((earlier) => earlier.url === request.url).length
     requests.push(request)
@@ -100,6 +102,30 @@ const searcherAnswering = (
 
 /** A Searcher whose Fetch answers every results page with `html`. */
 const searcherShowing = (html: string) => searcherOver((request) => Effect.succeed(answered(request, html)))
+
+/**
+ * A Searcher whose Fetch answers the first results page with results and a
+ * next page, and ends every later one as the Fetcher ends one for a page it
+ * was served and refuses to read, which does what `refusal` says: with the
+ * error its caller makes of the refusal, or else with its `InvalidRequest`,
+ * which names the page by its origin, as a Fetch told that its URL is the
+ * caller's text names it.
+ */
+const searcherRefusingAfterFirst = (refusal: string) =>
+  searcherOver((request, options) => {
+    if (pageOf(request) === 0) return Effect.succeed(answered(request, bingPage({ results: results(10), next: true })))
+    const error = new InvalidRequest({ message: `${new URL(request.url).origin} ${refusal}`, meta: refusedPageMeta })
+    return Effect.fail(options?.pageRefused?.({ error, reason: `it ${refusal}` }) ?? error)
+  })
+
+/** How the Fetch of a results page the Fetcher refused ran, and what it cost. */
+const refusedPageMeta: FailureMeta = {
+  mode: "headless",
+  session: { id: "refused session", os: "windows" },
+  attempts: 1,
+  timingsMs: { total: 250 },
+  cost: { bytes: 10_485_760, browserMs: 40, price: 0.2 }
+}
 
 /** A Search of "night trains" on the Bing backend, with what `fields` give. */
 const search = (fields: Partial<ConstructorParameters<typeof SearchRequest>[0]> = {}) =>
@@ -184,12 +210,14 @@ describe("Searcher", () => {
       }))
       const { meta } = yield* searcher.search(search({ limit: 20 }), { requestId: "search-1" })
       assert.strictEqual(meta.requestId, "search-1")
-      // Each page's Fetch carries the Search's id, so that their log lines and spans name it, and is told that its
-      // URL holds the caller's text, so that they name its origin alone.
-      assert.deepStrictEqual(options, [
-        { requestId: "search-1", urlHoldsCallerText: true },
-        { requestId: "search-1", urlHoldsCallerText: true }
-      ])
+      // Each page's Fetch carries the Search's id, so that their log lines and spans name it, is told that its URL
+      // holds the caller's text, so that they name its origin alone, and is given the Search's own error for a page
+      // Xrio does not parse.
+      const given = { requestId: "search-1", urlHoldsCallerText: true, pageRefused: "function" } as const
+      assert.deepStrictEqual(
+        options.map((fetchOptions) => ({ ...fetchOptions, pageRefused: typeof fetchOptions?.pageRefused })),
+        [given, given]
+      )
       assert.deepStrictEqual(
         [...meta.pages],
         requests.map((request): SearchPageMeta => ({
@@ -450,6 +478,20 @@ describe("Searcher", () => {
         _tag: "UnreadableResultsPage",
         message: `The results page could not be read: it makes more than ${elements} elements from its ${characters}`
           + " characters, one for each two characters and 6, more than Xrio parses"
+      })
+    }))
+
+  it.effect("fails with UnreadableResultsPage, not InvalidRequest, when a page's Fetch refuses the page it was served", () =>
+    Effect.gen(function*() {
+      const refusal = "sent a body larger than 10 MiB, the most the Engine reads of one response"
+      const error = yield* searcherRefusingAfterFirst(refusal).search(search({ limit: 20 })).pipe(Effect.flip)
+      assert.deepInclude(error, {
+        _tag: "UnreadableResultsPage",
+        message: `The results page could not be read: it ${refusal}`,
+        backend: "bing",
+        page: 1,
+        // How the refused page's Fetch ran, and what it cost.
+        meta: refusedPageMeta
       })
     }))
 

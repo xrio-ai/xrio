@@ -5,6 +5,7 @@ import {
   ActionFailed,
   Blocked,
   type Cost as FetchCost,
+  FailureMeta,
   FetchRequest,
   type FetchResponse,
   ForbiddenTarget,
@@ -69,18 +70,24 @@ export interface SearchOptions {
 
 /**
  * A results page that is no block and that gives no results to read: its
- * Verdict is not `ok`, as a page with nothing to read; it holds no HTML, or
- * HTML Xrio does not parse; its own URL is not one a URL parser reads; it
- * shows neither results nor that the search found nothing, as a page whose
- * markup the search engine changed does; or its every result leads to no
- * URL a result may have. Never an empty result, so that such a backend
- * fails visibly rather than finding nothing.
+ * Verdict is not `ok`, as a page with nothing to read; its Fetch refused to
+ * read it, as one longer than Xrio reads or a file to download; it holds no
+ * HTML, or HTML Xrio does not parse; its own URL is not one a URL parser
+ * reads; it shows neither results nor that the search found nothing, as a
+ * page whose markup the search engine changed does; or its every result
+ * leads to no URL a result may have. Never an empty result, so that such a
+ * backend fails visibly rather than finding nothing.
  */
 export class UnreadableResultsPage extends Schema.TaggedError<UnreadableResultsPage>()("UnreadableResultsPage", {
   message: Schema.String,
   backend: SearchBackendName,
   /** The page, from 0. */
-  page: Schema.Int
+  page: Schema.Int,
+  /**
+   * For a page its Fetch refused to read, how that Fetch ran and what it
+   * cost, as the `InvalidRequest` it would have ended with gives it.
+   */
+  meta: Schema.optionalKey(FailureMeta)
 }) {}
 
 /** The errors a Search can end with. */
@@ -130,10 +137,13 @@ export class Searcher extends Context.Service<Searcher, {
    * last is not: the opening and closing of its span, and what is done with
    * the request before it is called and with its answer once it has
    * returned, such as encoding it for a response. A page whose Verdict is
-   * not `ok`, one the backend can read neither as results nor as a search
-   * that found nothing, and one whose every result leads to no URL a result
-   * may have end it with {@link UnreadableResultsPage}, never with no
-   * results.
+   * not `ok`, one its Fetch was served and refused to read, as one that nests
+   * deeper than Xrio parses, one longer than it reads or a file to download
+   * (`RefusedPageOptions`), one the backend can read neither as results nor
+   * as a search that found nothing, and one whose every result leads to no
+   * URL a result may have end it with {@link UnreadableResultsPage}, never
+   * with no results, and the refused one never with the Fetch's
+   * `InvalidRequest`, which would say the caller's request was at fault.
    *
    * Each result's link, and each sitelink's, is unwrapped by the backend and
    * given as the URL parser writes it; a result whose link unwraps to no
@@ -212,9 +222,14 @@ const dataWith = (
   { answerBox, peopleAlsoAsk, relatedSearches }: PageExtras
 ): SearchData => ({ results, peopleAlsoAsk, relatedSearches, ...(answerBox === undefined ? {} : { answerBox }) })
 
-/** The error of a Search whose page `backend` could not read, for `reason`. */
-const unreadable = (backend: SearchBackendName, page: number, reason: string) =>
-  new UnreadableResultsPage({ message: `The results page could not be read: ${reason}`, backend, page })
+/** The error of a Search whose page `backend` could not read, for `reason`, with its Fetch's `meta` if given. */
+const unreadable = (backend: SearchBackendName, page: number, reason: string, meta?: FailureMeta) =>
+  new UnreadableResultsPage({
+    message: `The results page could not be read: ${reason}`,
+    backend,
+    page,
+    ...(meta === undefined ? {} : { meta })
+  })
 
 /**
  * `error`, of a results page's Fetch, without the page's URL: a refused page
@@ -277,9 +292,12 @@ const endingOf = (exit: Exit.Exit<FetchResponse, SearchError>): string =>
 
 /**
  * What `error`, of a results page's Fetch, says the Fetch cost: nothing for
- * one refused before an attempt began, which spent nothing.
+ * one refused before an attempt began, which spent nothing; for a page the
+ * Fetch refused to read, the cost its `meta` gives. That cost reaches a
+ * caller only through the error's own `meta`, since the run's total is
+ * reported with a Search's results alone.
  */
-const costOf = (error: FetchError): ReadonlyArray<FetchCost> =>
+const costOf = (error: FetchError | UnreadableResultsPage): ReadonlyArray<FetchCost> =>
   error._tag === "ForbiddenTarget" || error.meta === undefined ? [] : [error.meta.cost]
 
 /** Whether a Search's try on a backend ended with `Blocked`, the site having refused it. */
@@ -320,6 +338,7 @@ export const make = Effect.fn("Searcher.make")(function*(fetch: FetchPage, setti
     const asked = yield* Monotonic.nowExact
     const left = time.deadline - asked
     if (left <= 0) return yield* timedOut(time)
+    const unreadablePage = (reason: string, meta?: FailureMeta) => unreadable(backend.name, query.page, reason, meta)
     // Held to the Search's deadline, though the Fetch may be given more, so
     // that the Search answers as its time runs out, not once the stopped
     // Fetch has closed what it opened, and what the Fetch answers past that
@@ -341,13 +360,18 @@ export const make = Effect.fn("Searcher.make")(function*(fetch: FetchPage, setti
             ...(actions.length === 0 ? {} : { actions }),
             ...(query.country === undefined ? {} : { country: query.country })
           }),
-          // A results page's URL holds the query, and a page it redirects to
-          // can hold it in its path or its host.
-          { requestId, urlHoldsCallerText: true }
+          {
+            requestId,
+            // A results page's URL holds the query, and a page it redirects
+            // to can hold it in its path or its host.
+            urlHoldsCallerText: true,
+            // The search engine's page, which the caller's request did not make.
+            pageRefused: ({ error, reason }) => unreadablePage(reason, error.meta)
+          }
         ).pipe(
           Effect.tap((answer) => Effect.sync(() => spent.push(answer.meta.cost))),
           Effect.tapError((error) => Effect.sync(() => spent.push(...costOf(error)))),
-          Effect.mapError(withoutPageUrl)
+          Effect.mapError((error) => error._tag === "UnreadableResultsPage" ? error : withoutPageUrl(error))
         ),
       () => Effect.fail(timedOut(time))
     ).pipe(
@@ -362,7 +386,6 @@ export const make = Effect.fn("Searcher.make")(function*(fetch: FetchPage, setti
           }))
       )
     )
-    const unreadablePage = (reason: string) => unreadable(backend.name, query.page, reason)
     // The page's own URL, after any redirect: what its relative links
     // resolve against, and what can tell the backend how it answered.
     const pageUrl = URL.parse(response.data.url)

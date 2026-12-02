@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { ActionFailed, Blocked, type FetchRequest, type FetchResponse } from "@xrio/contract"
+import { ActionFailed, Blocked, type FetchRequest, type FetchResponse, InvalidRequest } from "@xrio/contract"
 import { Searcher } from "@xrio/engine"
 import { bingPage } from "@xrio/engine/test/BingPages"
 import { Effect, Layer } from "effect"
@@ -22,6 +22,18 @@ export const actingQuery = "acting rivers"
 /** The start of a query whose results page shows neither results nor that the search found nothing. */
 export const unreadableQuery = "unreadable rivers"
 
+/** The start of a query whose results page's Fetch is refused for a body longer than the Engine reads. */
+export const oversizedQuery = "oversized rivers"
+
+/** How the Fetch of `oversizedQuery`'s results page ran, and what it cost. */
+export const oversizedMeta = {
+  mode: "headless",
+  session: { id: "session-2", os: "windows" },
+  attempts: 1,
+  timingsMs: { total: 250 },
+  cost: { bytes: 10_485_760, browserMs: 40 }
+} as const
+
 /** The start of a query whose results page gives `tickedUrl` as its second result's URL. */
 export const tickedQuery = "ticked rivers"
 
@@ -38,9 +50,10 @@ export const pageRequestIds: Array<string | undefined> = []
 /**
  * A results page's Fetch as a search engine would answer it, by the query
  * its URL asks for: the site's refusal, naming the page's URL as a Fetch's
- * refusal does; a page that shows neither results nor that the search found
- * nothing; or a page of three results on domains reserved for examples, the
- * second at `tickedUrl` for `tickedQuery`.
+ * refusal does; the Fetcher's refusal of a page too long to read; a page
+ * that shows neither results nor that the search found nothing; or a page of
+ * three results on domains reserved for examples, the second at `tickedUrl`
+ * for `tickedQuery`.
  */
 const fetchPage: Searcher.FetchPage = (request: FetchRequest, options) => {
   pageRequestIds.push(options?.requestId)
@@ -51,6 +64,12 @@ const fetchPage: Searcher.FetchPage = (request: FetchRequest, options) => {
     )
   }
   if (query.startsWith(actingQuery)) return Effect.fail(new ActionFailed({ message: "The action failed", index: 0 }))
+  if (query.startsWith(oversizedQuery)) {
+    // As the Fetcher ends such a Fetch: with the error its caller makes of the refusal, or else its `InvalidRequest`.
+    const reason = "sent a body larger than 10 MiB, the most the Engine reads of one response"
+    const error = new InvalidRequest({ message: `${new URL(request.url).origin} ${reason}`, meta: oversizedMeta })
+    return Effect.fail(options?.pageRefused?.({ error, reason: `it ${reason}` }) ?? error)
+  }
   const html = query.startsWith(unreadableQuery)
     ? "<html><body><p>Something else</p></body></html>"
     : bingPage({
