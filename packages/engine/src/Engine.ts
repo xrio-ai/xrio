@@ -20,6 +20,7 @@ import type { NameResolverUrl } from "./DnsOverHttps.ts"
 import * as Fetcher from "./Fetcher.ts"
 import * as Guard from "./Guard.ts"
 import * as JobQueue from "./JobQueue.ts"
+import * as Jobs from "./Jobs.ts"
 import * as LocationDatabase from "./LocationDatabase.ts"
 import * as Mapper from "./Mapper.ts"
 import type * as PersonaLibrary from "./PersonaLibrary.ts"
@@ -617,7 +618,8 @@ const jobQueue = (settings: typeof JobSettings.Type, floor: Storage.Floor | unde
  * Pool, which starts the browser, the politeness limits, its Storage in the
  * state directory, the Playbooks, the cache, the Fetcher, which teaches the
  * Playbooks, the job queue in Storage, which runs Batches through the
- * Batcher and Crawls through the Crawler, the Searcher, which fetches
+ * Batcher and Crawls through the Crawler, and is read for a job of either
+ * kind through `Jobs`, the Searcher, which fetches
  * results pages through the Fetcher, and the Mapper, which reads sitemaps
  * and pages through it, wired together as every interface needs them. The
  * Session Pool is given too, for an interface that hands Sessions to clients
@@ -644,6 +646,7 @@ export const layer = (
   | Playbook.Playbooks
   | Batcher.Batcher
   | Crawler.Crawler
+  | Jobs.Jobs
   | Searcher.Searcher
   | Mapper.Mapper
   | Storage.StateDirectory
@@ -713,7 +716,9 @@ export const layer = (
           const stateDirectory = yield* Storage.StateDirectory
           const floor = yield* floorOf(minFreeBytes, room.read)
           const engine = Layer.mergeAll(
-            Layer.merge(Batcher.layer, Crawler.layer).pipe(
+            // The job routes' reader of any kind on the same queue as the Batcher and the Crawler it asks.
+            Jobs.layer.pipe(
+              Layer.provideMerge(Layer.merge(Batcher.layer, Crawler.layer)),
               Layer.provide(jobQueue(settings, floor).pipe(Layer.provide(guard)))
             ),
             Searcher.layer(options.search),

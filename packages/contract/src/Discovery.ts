@@ -116,15 +116,15 @@ export const discoveryFields = {
     `Path patterns, as include writes them, none of which a found URL's path and query may match; at most ${maxDiscoveryRules}, each of at most ${maxDiscoveryRuleLength} characters`
   ),
   /**
-   * The most links from the start URL to a URL taken, from 0, which takes
-   * the start URL and where it redirects alone: a URL a page redirects to
-   * counts as many links from the start URL as the page. None by default,
+   * The most links from the start URL to a URL taken, from 0: with 0, none
+   * but the start URL and where it redirects, since a URL a page redirects
+   * to counts as many links from the start URL as the page. None by default,
    * so that the request's limit or time is what ends it.
    */
   maxDepth: Schema.optionalKey(
     described(
       Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
-      "The most links from the start URL to a URL taken; 0 takes the start URL and where it redirects alone, since a URL a page redirects to counts as many links as the page. Without it, no limit of depth"
+      "The most links from the start URL to a URL taken; with 0, none but the start URL and where it redirects, since a URL a page redirects to counts as many links as the page. Without it, no limit of depth"
     )
   ),
   /** How far the discovery reaches from its start URL: `site` by default. */

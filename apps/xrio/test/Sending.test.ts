@@ -2,7 +2,7 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it, layer } from "@effect/vitest"
 import { BatchRequest, type FetchResponse } from "@xrio/contract"
-import { Batcher, JobQueue, Storage } from "@xrio/engine"
+import { Batcher, Crawler, JobQueue, Jobs, Storage } from "@xrio/engine"
 import { Effect, Fiber, Layer, Redacted, Schema, Stream } from "effect"
 import { HttpServer } from "effect/http"
 import { createConnection, type Socket } from "node:net"
@@ -32,9 +32,11 @@ const loadedAs = (url: string, markdown: string): FetchResponse => ({
 /**
  * Pages whose URL names a size in bytes, `https://large.example/<bytes>`, of
  * Markdown of that many characters; or, `https://slow.example/<ms>`, a short
- * page that ends after that many milliseconds.
+ * page that ends after that many milliseconds. With the Batcher, the Crawler
+ * and the reader of jobs the job routes read through, all on that one queue.
  */
-const sizedPages = Batcher.layer.pipe(
+const sizedPages = Jobs.layer.pipe(
+  Layer.provideMerge(Layer.merge(Batcher.layer, Crawler.layer)),
   Layer.provide(JobQueue.layer({
     handlers: [
       JobQueue.handle(Batcher.kind, (request) => {
@@ -372,22 +374,22 @@ const slowFollower = (port: number, batch: string, everyMs: number) =>
     })
   )
 
-/** How many reads of a part the Engine's Batcher made, as `countedPages` counts them. */
+/** How many reads of a part the job routes made, as `countedPages` counts them. */
 let partsRead = 0
 
-/** `sizedPages`, with each read of a part counted in `partsRead`. */
+/** `sizedPages`, with each read of a part through the job routes' reader counted in `partsRead`. */
 const countedPages = Layer.effect(
-  Batcher.Batcher,
-  Effect.map(Batcher.Batcher, (batcher) =>
-    Batcher.Batcher.of({
-      ...batcher,
-      pages: (batch, options) =>
+  Jobs.Jobs,
+  Effect.map(Jobs.Jobs, (jobs) =>
+    Jobs.Jobs.of({
+      ...jobs,
+      pages: (job, options) =>
         Effect.suspend(() => {
           partsRead++
-          return batcher.pages(batch, options)
+          return jobs.pages(job, options)
         })
     }))
-).pipe(Layer.provide(sizedPages))
+).pipe(Layer.provideMerge(sizedPages))
 
 /**
  * The listener on loopback, sending as `sending` says, on an Engine with no

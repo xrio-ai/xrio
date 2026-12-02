@@ -3,9 +3,10 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, layer } from "@effect/vitest"
-import { type CrawlPage, CrawlRequest, type HttpUrl, JobId } from "@xrio/contract"
-import { Effect, FileSystem, Stream } from "effect"
+import { type CrawlPage, CrawlRequest, FetchRequest, type HttpUrl, JobId } from "@xrio/contract"
+import { Effect, Fiber, FileSystem, Schema, Stream } from "effect"
 import { Crawler } from "../src/Crawler.ts"
+import { Fetcher } from "../src/Fetcher.ts"
 import { ArticleSite, engineLayer, makeArticleSite, unlimited } from "./ArticleSite.ts"
 import { start } from "./CrawlProcess.ts"
 import { eventually } from "./Servers.ts"
@@ -106,6 +107,50 @@ describe.skipIf(executablePath === undefined)("Crawler with a browser", () => {
           assert.isAtLeast(visit.arrivedAt, previous.answeredAt ?? Infinity)
           assert.isAtLeast(visit.arrivedAt - previous.arrivedAt, intervalMs - 50)
         }
+      }))
+  })
+
+  // One page of a Site in flight at a time, with Retry-After honored in full, as a Batch's case of a held Site has it.
+  const honoringRetryAfter = { maxInFlight: 1, intervalMs: 0, backoffMs: 0, maxBackoffMs: 0 }
+  layer(engineLayer({ concurrency: 4, siteLimits: honoringRetryAfter }), {
+    excludeTestServices: true,
+    timeout: 120_000
+  })("and a Site held after a page of it was claimed", (it) => {
+    it.effect("hands the page back to the queue, and fetches it once the hold ends, and the pages it links to after", () =>
+      Effect.gen(function*() {
+        const fetcher = yield* Fetcher
+        const site = yield* ArticleSite
+        const retryAfterMs = 10_000 * timeScale
+        // A Fetch beside the Crawl holds the Site's one place, and draws a 429 a second after it asks.
+        const limited = site.url("127.0.0.1", `/limited?s=${retryAfterMs / 1_000}&ms=${1_000 * timeScale}`)
+        const limiting = yield* Effect.forkChild(
+          Effect.exit(
+            fetcher.fetch(Schema.decodeUnknownSync(FetchRequest)({ url: limited, timeoutMs: 4_000 * timeScale }))
+          )
+        )
+        yield* eventually(() => site.visits.some((visit) => visit.path === "/limited"), "20 seconds")
+        // The Crawl's start page is claimed before the 429 comes, as no page of the Crawl holds the Site, and then
+        // finds it held past its time once the Fetch's place is free. It reads no robots.txt, whose read beside the
+        // hold is not what this case is about.
+        const { pages, summary } = yield* crawled(
+          crawlFrom(site.url("127.0.0.1", "/links?to=/article/near"), {
+            ignoreRobotsTxt: true,
+            timeoutMs: 5_000 * timeScale
+          })
+        )
+        yield* Fiber.join(limiting)
+
+        assert.deepStrictEqual(brief(pages), [["/links", 0, "succeeded"], ["/article/near", 1, "succeeded"]])
+        assert.deepStrictEqual([summary.status, summary.pages.succeeded, summary.pages.failed], ["completed", 2, 0])
+        const refused = site.visits.find((visit) => visit.path === "/limited")
+        const startPage = site.visits.filter((visit) => visit.path === "/links")
+        // Asked for once, after the hold, and the page it links to after it.
+        assert.strictEqual(startPage.length, 1)
+        assert.isAtLeast((startPage[0]?.arrivedAt ?? 0) - (refused?.answeredAt ?? Infinity), retryAfterMs - 50)
+        assert.deepStrictEqual(
+          site.visits.map((visit) => visit.path).filter((path) => path !== "/limited"),
+          ["/links", "/article/near"]
+        )
       }))
   })
 

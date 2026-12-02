@@ -33,6 +33,7 @@ export {
 } from "./ClientError.ts"
 export {
   isBatch,
+  isCrawl,
   isFailedPage,
   isSucceededPage,
   type ReadBatch,
@@ -40,12 +41,16 @@ export {
   ReadBatchPage,
   ReadBatchPartResponse,
   ReadBatchResponse,
+  type ReadCrawl,
+  ReadCrawlPage,
+  ReadCrawlResponse,
   ReadErrorBody,
   type ReadFailedPage,
   ReadFetchResponse,
   ReadFetchUrlsResponse,
   ReadHealthResponse,
   type ReadJob,
+  ReadJobPage,
   ReadJobResponse,
   ReadMapResponse,
   ReadPlaybookResetResponse,
@@ -54,5 +59,12 @@ export {
   type ReadSucceededPage,
   type UnknownValue
 } from "./Reading.ts"
-export type { BatchRequest, FetchRequest, FetchUrlsRequest, MapRequest, SearchRequest } from "./Requests.ts"
+export type {
+  BatchRequest,
+  CrawlRequest,
+  FetchRequest,
+  FetchUrlsRequest,
+  MapRequest,
+  SearchRequest
+} from "./Requests.ts"
 export * as XrioClient from "./XrioClient.ts"

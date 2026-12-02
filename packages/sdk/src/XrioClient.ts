@@ -16,19 +16,27 @@ import type { EngineUnreachable, UnexpectedResponse, UnknownError } from "./Clie
 import type { Options } from "./Options.ts"
 import type {
   ReadBatchEventResponse,
-  ReadBatchPage,
   ReadBatchPartResponse,
   ReadBatchResponse,
+  ReadCrawlResponse,
   ReadFetchResponse,
   ReadFetchUrlsResponse,
   ReadHealthResponse,
+  ReadJobPage,
   ReadJobResponse,
   ReadMapResponse,
   ReadPlaybookResetResponse,
   ReadPlaybookResponse,
   ReadSearchResponse
 } from "./Reading.ts"
-import type { BatchRequest, FetchRequest, FetchUrlsRequest, MapRequest, SearchRequest } from "./Requests.ts"
+import type {
+  BatchRequest,
+  CrawlRequest,
+  FetchRequest,
+  FetchUrlsRequest,
+  MapRequest,
+  SearchRequest
+} from "./Requests.ts"
 
 export type { Answered, BatchError, EveryRequestError, FetchError, MapError, SearchError } from "./Calls.ts"
 export type { Options } from "./Options.ts"
@@ -100,7 +108,11 @@ export class XrioClient extends Context.Service<XrioClient, {
    * `"timeout"`.
    */
   readonly map: (request: MapRequest) => Effect.Effect<ReadMapResponse, Failure<Calls.MapError>>
-  /** Batch, a job of many URLs, which the Engine runs apart from the request that submits it. */
+  /**
+   * Batch, a job of many URLs, which the Engine runs apart from the request
+   * that submits it; and the reads of a job of any kind, a Crawl's among
+   * them, by its id.
+   */
   readonly batch: {
     /** Submits a Batch, and answers with it as it was queued, at once. */
     readonly submit: (
@@ -108,13 +120,14 @@ export class XrioClient extends Context.Service<XrioClient, {
     ) => Effect.Effect<ReadBatchResponse, Failure<Calls.EveryRequestError>>
     /**
      * The job of `id`, of any kind, and how many of its pages are where: a
-     * Batch, or a job of a kind this client does not know, from a newer
-     * Engine, with all it carried (`isBatch` tells them apart).
+     * Batch, a Crawl, or a job of a kind this client does not know, from a
+     * newer Engine, with all it carried (`isBatch` and `isCrawl` tell them
+     * apart).
      */
     readonly get: (id: string) => Effect.Effect<ReadJobResponse, Failure<Calls.BatchError>>
     /**
-     * A Batch's progress, the events recorded first and then each as it
-     * happens, until the Batch ends: those after the event numbered `after`,
+     * A job's progress, of any kind, a Batch's or a Crawl's, the events
+     * recorded first and then each as it happens, until the job ends: those after the event numbered `after`,
      * or from the first without it. It ends with the job's end, a Batch's
      * `batchEnded` or the `jobEnded` of a job of any other kind, one this
      * client does not know among them; an Engine that ends it sooner, as by stopping, fails it with
@@ -130,14 +143,16 @@ export class XrioClient extends Context.Service<XrioClient, {
       options?: { readonly after?: number }
     ) => Stream.Stream<ReadBatchEventResponse, Failure<Calls.BatchError>>
     /**
-     * A part of a Batch's pages, in the order of its URLs: those after the
+     * A part of a job's pages, of any kind: a Batch's in the order of its
+     * URLs, a Crawl's in the order it added them, with each page's depth and
+     * what the Crawl did with its links; those after the
      * page `cursor` names, or from the first without it, as many as the
      * Engine bounds a part to, and the cursor to the next part while more
      * remain. A page that has not ended is read as it then stands; one that
      * failed carries its error (`isSucceededPage` and `isFailedPage` type
      * either). A cursor is the Engine's opaque text: `next` is handed back
      * as it came, and a `cursor` is sent as given, for the Engine to judge,
-     * one it does not take, as another Batch's, failing with its own
+     * one it does not take, as another job's, failing with its own
      * `InvalidRequest`. A cursor that is empty or is not well-formed text,
      * which no URL can carry, and an option this call does not take, fail
      * with `InvalidRequest` before anything is sent. A part of the pages of a
@@ -150,14 +165,34 @@ export class XrioClient extends Context.Service<XrioClient, {
       options?: { readonly cursor?: string }
     ) => Effect.Effect<ReadBatchPartResponse, Failure<Calls.BatchError>>
     /**
-     * Every page of a Batch, in the order of its URLs, read a part at a time
-     * (`pages`), each part after the one before it, so that no more than one
-     * part is held at once. A page is read as it stands when its part is
-     * read, so a Batch that has not ended may give pages that have not ended.
+     * Every page of a job, of any kind, in the order `pages` gives them,
+     * read a part at a time (`pages`), each part after the one before it, so
+     * that no more than one part is held at once. A page is read as it
+     * stands when its part is read, so a job that has not ended may give
+     * pages that have not ended, and a Crawl that has not ended may add pages
+     * after the last part read.
      */
-    readonly everyPage: (id: string) => Stream.Stream<ReadBatchPage, Failure<Calls.BatchError>>
+    readonly everyPage: (id: string) => Stream.Stream<ReadJobPage, Failure<Calls.BatchError>>
     /** Cancels the job of `id`, of any kind, and answers with it as it then stands, as `get` reads it. */
     readonly cancel: (id: string) => Effect.Effect<ReadJobResponse, Failure<Calls.BatchError>>
+  }
+  /**
+   * Crawl, a job that fetches the pages of a Site found by following links
+   * from its start URL, which the Engine runs apart from the request that
+   * submits it. It is read, followed and cancelled by its id through the
+   * reads of a job of any kind (`batch.get`, `batch.events`, `batch.pages`,
+   * `batch.everyPage`, `batch.cancel`), which give it as a Crawl.
+   */
+  readonly crawl: {
+    /**
+     * Submits a Crawl, and answers with it as it was queued, its start URL's
+     * page alone, at once. A request whose rules cannot be followed, or whose
+     * options every page would refuse, fails with `InvalidRequest` and is not
+     * queued.
+     */
+    readonly submit: (
+      request: CrawlRequest
+    ) => Effect.Effect<ReadCrawlResponse, Failure<Calls.EveryRequestError>>
   }
   /**
    * The Playbooks: what the Engine has learned works for each Site, from its
@@ -334,6 +369,9 @@ export const make = Effect.fn("XrioClient.make")(function*(options: Options) {
       pages: (id, reading) => Effect.mapError(calls.batchPart(id, reading), engineError),
       everyPage: (id) => Stream.mapError(calls.everyBatchPage(id), engineError),
       cancel: (id) => Effect.mapError(calls.cancelBatch(id), engineError)
+    },
+    crawl: {
+      submit: (request) => Effect.mapError(calls.submitCrawl(request), engineError)
     },
     playbooks: {
       show: (site) => Effect.mapError(calls.showPlaybook(site), engineError),

@@ -9,7 +9,7 @@ import {
   JobId,
   maxRequestBodyBytes
 } from "@xrio/contract"
-import { Batcher, JobQueue, Storage, Telemetry } from "@xrio/engine"
+import { Batcher, JobQueue, Jobs, Storage, Telemetry } from "@xrio/engine"
 import { isolated, makeCollector } from "@xrio/engine/test/Collector"
 import { Ajv2020 } from "ajv/dist/2020.js"
 import { Ajv } from "ajv/dist/ajv.js"
@@ -340,22 +340,23 @@ layer(idleEngine)("The MCP server's tools", (it) => {
       const batch = yield* real.submit(
         Schema.decodeUnknownSync(BatchRequest)({ urls: ["https://one.example/", "https://two.example/"] })
       )
-      // The Engine's own Batcher, but that its first read of a part waits for `release`, and reads in flight are
-      // counted.
+      // The Engine's own Batcher, which the MCP server reads through, and its reader of jobs, which the REST API's job
+      // routes read through, but that the first read of a part of either waits for `release`, and reads in flight
+      // through both are counted together.
+      const realJobs = yield* Jobs.Jobs
       let inFlight = 0
       let most = 0
       let reads = 0
       const { promise: released, resolve: release } = Promise.withResolvers<void>()
-      const counting = Batcher.Batcher.of({
-        ...real,
-        pages: (id, options) =>
-          Effect.gen(function*() {
-            inFlight++
-            most = Math.max(most, inFlight)
-            if (reads++ === 0) yield* Effect.promise(() => released)
-            return yield* real.pages(id, options)
-          }).pipe(Effect.ensuring(Effect.sync(() => inFlight--)))
-      })
+      const counted = <A, E>(read: Effect.Effect<A, E>) =>
+        Effect.gen(function*() {
+          inFlight++
+          most = Math.max(most, inFlight)
+          if (reads++ === 0) yield* Effect.promise(() => released)
+          return yield* read
+        }).pipe(Effect.ensuring(Effect.sync(() => inFlight--)))
+      const counting = Batcher.Batcher.of({ ...real, pages: (id, options) => counted(real.pages(id, options)) })
+      const countingJobs = Jobs.Jobs.of({ ...realJobs, pages: (id, options) => counted(realJobs.pages(id, options)) })
       const answered = yield* inSession(async (session, send) => {
         const answers = Promise.all([
           session.callTool("job", { id: batch }),
@@ -366,7 +367,7 @@ layer(idleEngine)("The MCP server's tools", (it) => {
         await new Promise((resolve) => setTimeout(resolve, 200))
         release()
         return answers
-      }).pipe(Effect.provideService(Batcher.Batcher, counting))
+      }).pipe(Effect.provideService(Batcher.Batcher, counting), Effect.provideService(Jobs.Jobs, countingJobs))
       assert.deepStrictEqual([answered[1], reads, most], [200, 3, 1])
       assert.isUndefined(answered[0].isError)
       assert.isUndefined(answered[2].isError)

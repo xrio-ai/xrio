@@ -13,6 +13,7 @@ import {
   maxBatchUrls
 } from "./Batch.ts"
 import { RequestMeta, requestMetaAlone } from "./Common.ts"
+import { Crawl, CrawlEvent, CrawlPart, CrawlRequest, CrawlResponse, maxCrawlLimit } from "./Crawl.ts"
 import { EngineDescriptionResponse } from "./Engine.ts"
 import { engineKeyForm } from "./EngineKey.ts"
 import {
@@ -113,21 +114,27 @@ export const LastEventId = Schema.String.check(
   })
 ).pipe(Schema.decodeTo(Schema.Natural, SchemaTransformation.numberFromString))
 
+/**
+ * A Crawl's events but its end, which is a `jobEnded` (`JobEnded`), as every
+ * kind's but a Batch's is, in the order the contract gives them.
+ */
+const [CrawlPageEnded, CrawlWaiting, CrawlResumed] = CrawlEvent.members
+
 /** A job's id, as the path names it. */
 const jobParams = { id: described(JobId, "The job's id, as its submission gave it") }
 
 /**
  * A job as the job routes answer about it, of any kind, its `kind` telling
- * which: today a Batch. A kind added later joins this union, and its routes
- * stay these.
+ * which: a Batch or a Crawl. A kind added later joins this union, and its
+ * routes stay these.
  */
-export const Job = Schema.Union([Batch])
+export const Job = Schema.Union([Batch, Crawl])
 export type Job = typeof Job.Type
 
 /**
  * The answer to a read of a job, or to its cancel: the job, of its kind, as
  * it then stands in `data`, and in `meta` the request's id alone. A Batch's
- * is a `BatchResponse`.
+ * is a `BatchResponse`, and a Crawl's a `CrawlResponse`.
  */
 export const JobResponse = Schema.Struct({
   data: described(Job, "The job, of its kind, as it then stands"),
@@ -136,10 +143,10 @@ export const JobResponse = Schema.Struct({
 export type JobResponse = typeof JobResponse.Type
 
 /**
- * A part of a job's pages, of any kind, its `kind` telling which: today a
- * Batch's. A kind added later joins this union.
+ * A part of a job's pages, of any kind, its `kind` telling which: a Batch's
+ * or a Crawl's. A kind added later joins this union.
  */
-export const JobPart = Schema.Union([BatchPart])
+export const JobPart = Schema.Union([BatchPart, CrawlPart])
 export type JobPart = typeof JobPart.Type
 
 /** The answer to a read of a part of a job's pages: the part in `data`, and in `meta` the request's id alone. */
@@ -151,10 +158,11 @@ export type JobPartResponse = typeof JobPartResponse.Type
 
 /**
  * A step of a job's progress, of any kind, each told by its `type`: a
- * Batch's events, and the end of a job of any other kind, `jobEnded`, which
- * the job routes' stream gives for a kind a follower may not know.
+ * Batch's events, a Crawl's, and the end of a job of any kind but a Batch,
+ * `jobEnded`, which a Crawl ends with too and the job routes' stream gives
+ * for a kind a follower may not know.
  */
-export const JobEvent = Schema.Union([...BatchEvent.members, JobEnded])
+export const JobEvent = Schema.Union([...BatchEvent.members, CrawlPageEnded, CrawlWaiting, CrawlResumed, JobEnded])
 export type JobEvent = typeof JobEvent.Type
 
 /**
@@ -443,15 +451,17 @@ export class MapGroup extends HttpApiGroup.make("map").add(
   )
 ) {}
 
-/** What the document says of a read of a part of a Batch's pages. */
+/** What the document says of a read of a part of a job's pages. */
 const partReadDescription =
-  `The Batch's pages in the order of its URLs, each with its result or error once it ended: up to ${maxFetchUrls}, ` +
-  "from the first, or after the page the cursor names, and the cursor to the next part while more remain. " +
+  "The job's pages, each with its result or error once it ended: a Batch's in the order of its URLs, a Crawl's in " +
+  `the order it added them, from its start URL's. Up to ${maxFetchUrls}, from the first, or after the page the ` +
+  "cursor names, and the cursor to the next part while more remain. " +
   `A part holds only as many pages as keep its body within ${maxBatchPartBytes.toLocaleString("en-US")} bytes ` +
   "of JSON, and always one, so a part of large pages holds fewer; a page kept before Batches bounded one page's " +
-  "request or result may pass the bound alone, in a part of its own. A cursor is one a part of this Batch gave as " +
-  "its next, sent back unchanged; one not in the form the Engine writes, one of another Batch, one that names the " +
-  "Batch's last page or a later one, and a query parameter other than cursor, are refused with invalid_request."
+  "request or result may pass the bound alone, in a part of its own. A Crawl that is still running may add pages " +
+  "after its last part's, which a later read gives. A cursor is one a part of this job gave as its next, sent back " +
+  "unchanged; one not in the form the Engine writes, one of another job, one that names the job's last page or a " +
+  "later one, and a query parameter other than cursor, are refused with invalid_request."
 
 /** Batch, a job: submitted here, then read, followed and cancelled through the job routes (`JobGroup`). */
 export class BatchGroup extends HttpApiGroup.make("batch").add(
@@ -463,6 +473,40 @@ export class BatchGroup extends HttpApiGroup.make("batch").add(
     OpenApi.Summary,
     `Submit a Batch of up to ${maxBatchUrls.toLocaleString("en-US")} URLs as a job, and answer with it at once`
   ).annotate(OpenApi.Description, bodyBound)
+) {}
+
+/** What the document says of a Crawl's submission. */
+const crawlDescription = `${bodyBound} A Crawl is a job: the answer is the Crawl as it was queued, its start URL's ` +
+  "page alone, and the Crawl is read, followed and cancelled through the job routes, whose answers name its kind. " +
+  "Its pages are fetched each as a Fetch of its URL with the request's other fields, in a Fresh Session of its own, " +
+  "under its Site's politeness limits, and the links of each page fetched that the rules take are added as pages " +
+  "of their own, each URL once, until the Crawl has limit pages. A request whose options every page would refuse, " +
+  "as a Fetch's, or whose rules cannot be followed is refused with invalid_request, as is one that takes more than " +
+  "one page's request or the bytes a job keeps; one the Engine's disk has too little room for is refused with " +
+  "internal; none of them is queued. A page found, and the target of each HTTP redirect, is judged by the rules and " +
+  "its origin's robots.txt before it is requested; a redirect is never followed within its page, which is skipped, " +
+  "and its target is added as a page of its own where the rules take it, but for a redirect to no URL, as a " +
+  "Location that does not read as one, which fails its page with navigation_failed as a Fetch of it fails, and " +
+  "for a redirect whose target's origin's robots.txt cannot be read, which fails its page as below. A navigation a page starts itself, by a " +
+  "script or a refresh, is judged once it has loaded, at the URL it ended on, and a page refused there is skipped " +
+  "with no page added from its links. While a page's origin's robots.txt cannot be read, unless the request ignores " +
+  "robots.txt, the page fails with navigation_failed, its reason ROBOTS_TXT_UNREACHABLE, as does a page that redirects " +
+  "to an origin whose robots.txt cannot be read, and its links whose " +
+  "origin's robots.txt cannot be read are left out. A Crawl survives the Engine stopping: a page that had ended " +
+  "keeps its result, and a page whose request was in flight when the Engine stopped is fetched again from the " +
+  "start, so its Site may see that request twice."
+
+/** Crawl, a job: submitted here, then read, followed and cancelled through the job routes (`JobGroup`). */
+export class CrawlGroup extends HttpApiGroup.make("crawl").add(
+  HttpApiEndpoint.post("submit", "/v1/crawl", {
+    payload: CrawlRequest,
+    success: CrawlResponse.pipe(HttpApiSchema.status(202)),
+    error: everyRequest
+  }).annotate(
+    OpenApi.Summary,
+    `Submit a Crawl of a Site, of up to ${maxCrawlLimit.toLocaleString("en-US")} pages found by following links, ` +
+      "as a job, and answer with it at once"
+  ).annotate(OpenApi.Description, crawlDescription)
 ) {}
 
 /**
@@ -612,8 +656,9 @@ const askingForTheKey = (item: OpenApi.OpenAPISpecPathItem, path: string): OpenA
  * the three in `keylessPathList`, the Engine's proof, a challenge for its stop
  * and its stop, which carry none and are served on loopback alone. A body is
  * decoded by the contract's own decoders (`decodeFetchBody`,
- * `decodeSearchRequest`, `decodeMapRequest`, `decodeBatchRequest`), which refuse a field the operation does not take,
- * at any depth. The query of a read of a Batch's pages refuses a parameter
+ * `decodeSearchRequest`, `decodeMapRequest`, `decodeBatchRequest`,
+ * `decodeCrawlRequest`), which refuse a field the operation does not take, at
+ * any depth. The query of a read of a job's pages refuses a parameter
  * the operation does not take. A header the operation does not name is left
  * as it is.
  */
@@ -623,6 +668,7 @@ export class RestApi extends HttpApi.make("xrio")
   .add(SearchGroup)
   .add(MapGroup)
   .add(BatchGroup)
+  .add(CrawlGroup)
   .add(JobGroup)
   .add(PlaybookGroup)
   .annotate(OpenApi.Title, "Xrio Engine")

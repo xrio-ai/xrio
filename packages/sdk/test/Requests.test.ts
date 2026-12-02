@@ -2,7 +2,9 @@
 import { assert, describe, it } from "@effect/vitest"
 import {
   BatchRequest as BatchRequestSchema,
+  CrawlRequest as CrawlRequestSchema,
   decodeBatchRequest,
+  decodeCrawlRequest,
   decodeFetchRequest,
   decodeFetchUrlsRequest,
   FetchRequest as FetchRequestSchema,
@@ -15,6 +17,7 @@ import { parse } from "node:querystring"
 import { runInNewContext } from "node:vm"
 import {
   type BatchRequest,
+  type CrawlRequest,
   type FetchRequest,
   type FetchUrlsRequest,
   type SearchRequest,
@@ -141,24 +144,27 @@ class NotANumber extends Number {
 }
 
 /**
- * Sends `fetch`, `fetchUrls` and `batch` through both clients, to a stand-in
- * that records them, and checks that each arrived as it was written.
+ * Sends `fetch`, `fetchUrls`, `batch` and `crawl` through both clients, to a
+ * stand-in that records them, and checks that each arrived as it was written.
  */
-const sentAsWritten = (fetch: FetchRequest, fetchUrls: FetchUrlsRequest, batch: BatchRequest) =>
+const sentAsWritten = (fetch: FetchRequest, fetchUrls: FetchUrlsRequest, batch: BatchRequest, crawl: CrawlRequest) =>
   Effect.gen(function*() {
     const { client, promised, received } = yield* recording
     // What each should arrive as, copied before either client has it, so that a client that changed it is seen.
     const each = [
       { method: "POST", path: "/v1/fetch", body: structuredClone(fetch) },
       { method: "POST", path: "/v1/fetch", body: structuredClone(fetchUrls) },
-      { method: "POST", path: "/v1/batch", body: structuredClone(batch) }
+      { method: "POST", path: "/v1/batch", body: structuredClone(batch) },
+      { method: "POST", path: "/v1/crawl", body: structuredClone(crawl) }
     ]
     yield* Effect.flip(client.fetch(fetch))
     yield* Effect.flip(client.fetchUrls(fetchUrls))
     yield* Effect.flip(client.batch.submit(batch))
+    yield* Effect.flip(client.crawl.submit(crawl))
     yield* rejection(() => promised.fetch(fetch))
     yield* rejection(() => promised.fetchUrls(fetchUrls))
     yield* rejection(() => promised.batch.submit(batch))
+    yield* rejection(() => promised.crawl.submit(crawl))
     assert.deepStrictEqual(received, [...each, ...each])
   }).pipe(Effect.scoped)
 
@@ -311,6 +317,12 @@ const topLevelNulls = (): ReadonlyArray<string> => {
       fields: Object.keys(BatchRequestSchema.fields),
       decode: decodeBatchRequest,
       valid: { urls: ["https://example.com/"] }
+    },
+    {
+      name: "CrawlRequest",
+      fields: Object.keys(CrawlRequestSchema.fields),
+      decode: decodeCrawlRequest,
+      valid: { url: "https://example.com/" }
     }
   ]
   const found: Array<string> = []
@@ -329,7 +341,26 @@ describe("A client's request", () => {
       { url: "https://example.com/" },
       { urls: ["https://example.com/a", "https://example.com/b"] },
       // A value the caller set to what happens to be the default is sent, since they wrote it.
-      { urls: ["https://example.com/a"], formats: ["markdown"] }
+      { urls: ["https://example.com/a"], formats: ["markdown"] },
+      // A Crawl's limit, scope and rules left to the Engine's defaults, which it applies, and the same set as written.
+      { url: "https://example.com/", formats: ["markdown"], include: ["/docs/*"] }
+    ))
+
+  it.effect("sends a Crawl's fields as written, each that has a default among them, through both clients", () =>
+    sentAsWritten(
+      { url: "https://example.com/" },
+      { urls: ["https://example.com/a"] },
+      { urls: ["https://example.com/a"] },
+      {
+        url: "https://example.com/",
+        limit: 100,
+        scope: "site",
+        ignoreRobotsTxt: false,
+        maxDepth: 0,
+        exclude: ["/private/*"],
+        mode: "http",
+        timeoutMs: 30_000
+      }
     ))
 
   it.effect("is checked as it is written, so that what is sent is what was checked, whatever object it is", () =>
@@ -380,6 +411,31 @@ describe("A client's request", () => {
         assert.instanceOf(rejected, XrioApiError)
         assert.strictEqual(rejected instanceof XrioApiError ? rejected.type : "", "invalid_request")
       }
+      // A Crawl with a Screenshot, which no Crawl takes, whose results are kept where images are not; with a field it
+      // does not have, at its top or in a part; past the most pages it takes; and with rules it cannot follow. No
+      // caller waits on a Crawl, so an option it went without would show only in its results.
+      const crawls: ReadonlyArray<readonly [string, unknown]> = [
+        ["screenshot", { url: "https://example.com/", screenshot: {} }],
+        ["a field it does not have", { url: "https://example.com/", limt: 5 }],
+        ["a field of a part it does not have", {
+          url: "https://example.com/",
+          waitFor: { type: "text", text: "a", txt: "b" }
+        }],
+        ["a limit past the most", { url: "https://example.com/", limit: 10_001 }],
+        ["no limit", { url: "https://example.com/", limit: 0 }],
+        ["a scope it does not know", { url: "https://example.com/", scope: "planet" }],
+        ["no URL", { limit: 5 }]
+      ]
+      for (const [name, crawl] of crawls) {
+        const refusedCrawl = yield* Effect.flip(client.crawl.submit(asIf(crawl)))
+        assert.strictEqual(refusedCrawl._tag, "InvalidRequest", name)
+        const rejected = yield* rejection(() => promised.crawl.submit(asIf(crawl)))
+        assert.instanceOf(rejected, XrioApiError, name)
+        assert.strictEqual(rejected instanceof XrioApiError ? rejected.type : "", "invalid_request", name)
+      }
+      // The refusal of a misspelled field does not quote it, which is the caller's text.
+      const misspelled = yield* Effect.flip(client.crawl.submit(asIf({ url: "https://example.com/", limt: 5 })))
+      assert.notInclude(misspelled.message, "limt")
       assert.deepStrictEqual(received, [])
     }).pipe(Effect.scoped))
 
@@ -610,6 +666,10 @@ describe("A client's request", () => {
       const batches: ReadonlyArray<readonly [unknown, string]> = [
         [{ urls: [url], referer: Number.NaN }, `["referer"] is NaN, which JSON has no form of`]
       ]
+      const crawls: ReadonlyArray<readonly [unknown, string]> = [
+        [{ url, limit: Number.POSITIVE_INFINITY }, `["limit"] is Infinity, which JSON has no form of`],
+        [{ url, include: new Set(["/docs/*"]) }, `["include"] is an instance of Set, which is not plain data`]
+      ]
       // Each where it is, with its refusal through the Effect client, and its call through the Promise client.
       const calls: ReadonlyArray<
         readonly [
@@ -626,6 +686,9 @@ describe("A client's request", () => {
         ),
         ...batches.map(([request, where]) =>
           [where, Effect.flip(client.batch.submit(asIf(request))), () => promised.batch.submit(asIf(request))] as const
+        ),
+        ...crawls.map(([request, where]) =>
+          [where, Effect.flip(client.crawl.submit(asIf(request))), () => promised.crawl.submit(asIf(request))] as const
         )
       ]
       for (const [where, refusal, promise] of calls) {
@@ -801,17 +864,20 @@ describe("A client's request", () => {
       // The contract's one null in a request: `referer`, a Fetch that arrives from no page, at each body's top.
       assert.deepStrictEqual(nullableFields(), [
         "POST /v1/batch referer",
+        "POST /v1/crawl referer",
         "POST /v1/fetch referer"
       ])
       assert.deepStrictEqual(topLevelNulls(), [
         "BatchRequest referer",
+        "CrawlRequest referer",
         "FetchRequest referer",
         "FetchUrlsRequest referer"
       ])
       yield* sentAsWritten(
         { url: "https://example.com/", referer: null },
         { urls: ["https://example.com/a", "https://example.com/b"], referer: null },
-        { urls: ["https://example.com/a"], referer: null }
+        { urls: ["https://example.com/a"], referer: null },
+        { url: "https://example.com/", referer: null }
       )
       // A null anywhere else has no meaning in the contract: refused before sending, naming its field, as a program
       // without types may give one, at a body's top or inside a part of it.
@@ -846,6 +912,14 @@ describe("A client's request", () => {
       const rejectedBatch = yield* rejection(() => promised.batch.submit(batch))
       assert.strictEqual(rejectedBatch instanceof XrioApiError ? rejectedBatch.type : "", "invalid_request")
       assert.include(rejectedBatch instanceof XrioApiError ? rejectedBatch.message : "", `"country"`)
+      // @ts-expect-error A Crawl's `limit` takes no null.
+      const crawl: CrawlRequest = { url: "https://example.com/", limit: null }
+      const refusedCrawl = yield* Effect.flip(client.crawl.submit(crawl))
+      assert.strictEqual(refusedCrawl._tag, "InvalidRequest")
+      assert.include(refusedCrawl.message, `"limit"`)
+      const rejectedCrawl = yield* rejection(() => promised.crawl.submit(crawl))
+      assert.strictEqual(rejectedCrawl instanceof XrioApiError ? rejectedCrawl.type : "", "invalid_request")
+      assert.include(rejectedCrawl instanceof XrioApiError ? rejectedCrawl.message : "", `"limit"`)
       assert.deepStrictEqual(received, [])
     }).pipe(Effect.scoped))
 })

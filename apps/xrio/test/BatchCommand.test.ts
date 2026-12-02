@@ -127,6 +127,26 @@ const standInAnswer = (request: IncomingMessage, response: ServerResponse) => {
       sendEvent({ type: "pagesFound", sequence: 1, found: 4 }, "the follow's request")
       sendEvent({ type: "jobEnded", kind: "survey", sequence: 2, status: "completed" }, "the follow's request")
       return response.end()
+    case "GET /v1/jobs/c4":
+      return json(200, { data: crawl, meta: { requestId: "the read's request" } })
+    case "GET /v1/jobs/c4/events":
+      // A Crawl's page skipped as it redirected, then the jobEnded a Crawl ends with.
+      response.writeHead(200, { "content-type": "text/event-stream" })
+      sendEvent({
+        type: "crawlPageEnded",
+        sequence: 1,
+        position: 0,
+        page: {
+          url: "https://a.test/",
+          status: "skipped",
+          depth: 0,
+          reason: "redirected",
+          redirectedTo: "https://a.test/home",
+          links: { found: 1, added: 1, dropped: 0 }
+        }
+      }, "the follow's request")
+      sendEvent({ type: "jobEnded", kind: "crawl", sequence: 2, status: "completed" }, "the follow's request")
+      return response.end()
     case "GET /v1/jobs/done/pages":
       // A cursor a newer Engine may write, which reads as a path with a query: the Engine's opaque text all the same.
       return json(200, {
@@ -153,6 +173,19 @@ const standInAnswer = (request: IncomingMessage, response: ServerResponse) => {
         error: { type: "not_found", message: "No such job", retryable: false, requestId: "the Engine's request" }
       })
   }
+}
+
+/** A Crawl that has ended, as the Engine gives it. */
+const crawl = {
+  kind: "crawl",
+  id: "c4",
+  status: "completed",
+  submittedAt: "2026-12-02T06:00:00.000Z",
+  endedAt: "2026-12-02T06:01:00.000Z",
+  expiresAt: "2026-12-09T06:01:00.000Z",
+  limit: 100,
+  pages: { total: 3, queued: 0, running: 0, succeeded: 1, failed: 1, skipped: 1, cancelled: 0 },
+  dropped: 0
 }
 
 /** A job of a kind this xrio does not know, as a newer Engine gives it, with fields of its own kind. */
@@ -465,6 +498,21 @@ describe("xrio batch and xrio job, through an Engine's REST API", () => {
         const followed = yield* xrio(["job", "events", "j7"], options)
         assert.strictEqual(followed.code, 0, followed.stderr)
         assert.strictEqual(followed.stdout, "1 pagesFound\n2 ended completed\n")
+      }))
+
+    it.effect("writes a Crawl as its id, its status and how many of its pages are where, and follows it to its end", () =>
+      Effect.gen(function*() {
+        const options = { engine: yield* batchStandIn }
+        const shown = yield* xrio(["job", "show", "c4"], options)
+        assert.strictEqual(shown.code, 0, shown.stderr)
+        assert.strictEqual(
+          shown.stdout,
+          "c4 completed: 3 pages, 1 succeeded, 1 failed, 1 skipped, 0 cancelled, 0 running, 0 queued\n"
+            + "Its results are kept until 2026-12-09T06:01:00.000Z\n"
+        )
+        const followed = yield* xrio(["job", "events", "c4"], options)
+        assert.strictEqual(followed.code, 0, followed.stderr)
+        assert.strictEqual(followed.stdout, "1 page 0 skipped https://a.test/\n2 ended completed\n")
       }))
 
     it.effect("follows a Batch from after the event --after names, those before it left out", () =>

@@ -4,9 +4,12 @@ import { CallerText } from "@xrio/driver"
 import { Fetcher } from "@xrio/engine"
 import {
   isBatch,
+  isCrawl,
+  type ReadBatch,
   ReadBatchEventResponse,
-  type ReadBatchPage,
   type ReadBatchPartResponse,
+  type ReadCrawl,
+  type ReadJobPage,
   ReadJobResponse,
   type XrioClient
 } from "@xrio/sdk/effect"
@@ -32,31 +35,47 @@ const checkJobId = (id: string) => (refuse: Refuse) =>
     : Effect.void
 
 /**
+ * A Batch or a Crawl as the lines `xrio job` writes of it: its id, its
+ * status and how many of its pages are where, a Crawl's skipped ones among
+ * them, and when it is removed, once it has ended.
+ */
+const linesOf = (job: ReadBatch | ReadCrawl): ReadonlyArray<string> => {
+  const { pages } = job
+  const skipped = "skipped" in pages ? [`${pages.skipped} skipped`] : []
+  const counts = [
+    `${pages.succeeded} succeeded`,
+    `${pages.failed} failed`,
+    ...skipped,
+    `${pages.cancelled} cancelled`,
+    `${pages.running} running`,
+    `${pages.queued} queued`
+  ]
+  return [
+    `${printableLine(job.id)} ${printableLine(job.status)}: ${pages.total} pages, ${counts.join(", ")}`,
+    ...(job.expiresAt === undefined ? [] : [`Its results are kept until ${DateTime.formatIso(job.expiresAt)}`])
+  ]
+}
+
+/**
  * Writes a job as the Engine answered about it: with `--json` as the
  * envelope, read as a client reads it, so that a status a newer Engine
  * gives is written as it gave it, and a job of a kind this command does not
- * know is written whole, as it came; otherwise, for a Batch, as one line,
- * its id, its status and how many of its pages are where, and a line of
- * when it is removed, once it has ended, and for a job of another kind, as
- * one line, its id and its kind.
+ * know is written whole, as it came; otherwise, for a Batch or a Crawl, as
+ * one line, its id, its status and how many of its pages are where, a
+ * Crawl's skipped ones among them, and a line of when it is removed, once it
+ * has ended, and for a job of another kind, as one line, its id and its kind.
  */
 const writeJob = Effect.fn("xrio.job.write")(function*(response: ReadJobResponse, json: boolean) {
   if (json) {
     const encoded = yield* Schema.encodeEffect(ReadJobResponse)(response).pipe(Effect.orDie)
     yield* writeOutput(jsonText(JSON.stringify(encoded)))
-  } else if (!isBatch(response.data)) {
-    const { id, kind } = response.data
-    yield* writeOutput(
-      `${printableLine(id)} ${printableLine(kind)}: a kind of job this xrio does not know; --json writes it whole`
-    )
-  } else {
-    const { expiresAt, id, pages, status } = response.data
-    const counts = (["succeeded", "failed", "cancelled", "running", "queued"] as const)
-      .map((where) => `${pages[where]} ${where}`)
-      .join(", ")
-    yield* writeOutput(`${printableLine(id)} ${printableLine(status)}: ${pages.total} pages, ${counts}`)
-    if (expiresAt !== undefined) yield* writeOutput(`Its results are kept until ${DateTime.formatIso(expiresAt)}`)
+    return
   }
+  const job = response.data
+  const lines = isBatch(job) || isCrawl(job) ? linesOf(job) : [
+    `${printableLine(job.id)} ${printableLine(job.kind)}: a kind of job this xrio does not know; --json writes it whole`
+  ]
+  for (const line of lines) yield* writeOutput(line)
 })
 
 /**
@@ -178,8 +197,8 @@ const cancel = Command.make("cancel", { id: jobId, ...engineFlags }, (input) =>
     Command.withDescription("Cancel a job: its pages not yet fetched are not fetched, and those fetched are kept")
   )
 
-/** A page of a Batch in words: how it stands, with its error's type for one that failed, and its URL. */
-const pageWords = (page: ReadBatchPage) => {
+/** A page of a job in words: how it stands, with its error's type for one that failed, and its URL. */
+const pageWords = (page: ReadJobPage) => {
   const how = "error" in page ? `failed: ${page.error.type}` : page.status
   return `${printableLine(how)} ${printableLine(page.url)}`
 }

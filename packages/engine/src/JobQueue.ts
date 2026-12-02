@@ -563,6 +563,12 @@ export class JobQueue extends Context.Service<JobQueue, {
   ) => Effect.Effect<JobSummary, JobOverBound | JobItemOverBound | JobSiteOverBound | JobNoRoom | JobQueueFailed>
   /** A job, of any kind. */
   readonly get: (job: JobId) => Effect.Effect<JobSummary, JobNotFound | JobQueueFailed>
+  /**
+   * The kind of a job still kept, read alone, without counting its items as
+   * `get` does: so that a reader of a job of any kind learns which kind's
+   * reader to ask before it reads anything else of the job.
+   */
+  readonly kindOf: (job: JobId) => Effect.Effect<string, JobNotFound | JobQueueFailed>
   /** Every job, of any kind, oldest first. */
   readonly list: Effect.Effect<ReadonlyArray<JobSummary>, JobQueueFailed>
   /**
@@ -2210,6 +2216,10 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
         return summary ?? (yield* new JobNotFound({ job }))
       })
 
+      const kindOf = Effect.fn("JobQueue.kindOf")(function*(job: JobId) {
+        return (yield* findJob(job)).kind
+      })
+
       const list = summaries().pipe(Effect.withSpan("JobQueue.list"))
 
       const items = Effect.fn("JobQueue.items")(function*<Item, Result, Failure>(
@@ -3479,6 +3489,6 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
         ))
       }
 
-      return JobQueue.of({ submit, submitAndRead, get, list, items, events, cancel })
+      return JobQueue.of({ submit, submitAndRead, get, kindOf, list, items, events, cancel })
     })
   )

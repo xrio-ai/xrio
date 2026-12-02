@@ -1,12 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as NodeHttpServerRequest from "@effect/platform-node/NodeHttpServerRequest"
 import {
-  type BatchEvent,
-  BatchPartResponse,
-  type BatchResponse,
   BrowserProduct,
   BuildVersion,
   decodeBatchRequest,
+  decodeCrawlRequest,
   decodeEngineProofRequest,
   decodeEngineStopRequest,
   decodeFetchBody,
@@ -22,7 +20,8 @@ import {
   type FetchUrlsResponse,
   Internal,
   InvalidRequest,
-  type JobResponse,
+  type JobEvent,
+  JobPartResponse,
   JobServerEvent,
   type KeylessPath,
   type MapResponse,
@@ -38,7 +37,19 @@ import {
   Unauthorized,
   type XrioError
 } from "@xrio/contract"
-import { Batcher, Fetcher, JobQueue, Mapper, Playbook, ReleaseCheck, Searcher, SessionPool, Site } from "@xrio/engine"
+import {
+  Batcher,
+  Crawler,
+  Fetcher,
+  JobQueue,
+  Jobs,
+  Mapper,
+  Playbook,
+  ReleaseCheck,
+  Searcher,
+  SessionPool,
+  Site
+} from "@xrio/engine"
 import { ByteSize, Cause, Deferred, Effect, Layer, Option, Redacted, Schema, Semaphore, Stream } from "effect"
 import { HttpIncomingMessage, type HttpServerRequest, HttpServerResponse } from "effect/http"
 import { HttpApiBuilder, OpenApi } from "effect/http-api"
@@ -55,7 +66,7 @@ import * as StopChallenges from "./StopChallenges.ts"
 const encodeServerEvent = Schema.encodeEffect(JobServerEvent)
 
 /**
- * A Batch's `events` as the server-sent events of the request `requestId`
+ * A job's `events`, of any kind, as the server-sent events of the request `requestId`
  * that follows it, each encoded once, its data as JSON, in a span of their
  * own that records the id, as their log line does: each event a result
  * under that id, and, should they fail once begun, a last event named
@@ -64,16 +75,16 @@ const encodeServerEvent = Schema.encodeEffect(JobServerEvent)
  * schema refuses, a defect of the Engine's, ends the stream as `internal`
  * too.
  */
-export const serverEventsOf = (events: Stream.Stream<BatchEvent, XrioError>, requestId: string) =>
+export const serverEventsOf = (events: Stream.Stream<JobEvent, XrioError>, requestId: string) =>
   events.pipe(
     Stream.mapEffect((event) => encodeServerEvent(toServerEvent(event, { requestId })).pipe(Effect.orDie)),
     Stream.catchCause((cause) => {
       const error = Option.getOrElse(
         Cause.findErrorOption(cause),
-        () => new Internal({ message: "The Batch's events could not be read" })
+        () => new Internal({ message: "The job's events could not be read" })
       )
       return Stream.fromEffect(
-        Effect.logError("A Batch's events ended with a failure", cause).pipe(
+        Effect.logError("A job's events ended with a failure", cause).pipe(
           Effect.annotateLogs({ requestId }),
           Effect.andThen(encodeServerEvent(toServerErrorEvent(toErrorBody(error, requestId)))),
           Effect.orDie
@@ -387,10 +398,10 @@ const mapGroup = HttpApiBuilder.group(RestApi, "map", (handlers) =>
       ))
   }))
 
-/** How the REST API sends what it reads of Batches' results: the answers of parts and the events of followers. */
+/** How the REST API sends what it reads of jobs' results: the answers of parts and the events of followers. */
 export interface Sending {
   /**
-   * How many reads of Batches' results are sent at once at most, each a
+   * How many reads of jobs' results are sent at once at most, each a
    * read of a part or a follower's read of up to ten events; a read waits
    * for a place before it reads. At least 1.
    */
@@ -519,7 +530,7 @@ export const eventChunks = <E, R, R2>(
  * look before, and destroys the socket when it has not moved while Node held
  * bytes for it at both looks: so a stalled send is ended between `stallMs`
  * and twice it, and a socket with nothing to send, as a follower's waiting
- * for its Batch's next event, or a read's waiting for its turn, is never
+ * for its job's next event, or a read's waiting for its turn, is never
  * stalled. It looks at what is sent alone, not at what the client sends,
  * which Node's own timeout counts as activity, so that no byte a client sends
  * keeps a stalled send alive, and it leaves the socket's timeout as Node sets
@@ -593,7 +604,7 @@ const holdPlaceForSend = Effect.fn("RestApi.holdPlaceForSend")(function*(
 })
 
 /**
- * The places a follower of a Batch's events, the request `request`, takes to
+ * The places a follower of a job's events, the request `request`, takes to
  * read them, as a read of a part does: before each read of its events, ten at
  * most, it waits until its place for the read before has been given back, then
  * takes one, then waits for the turn to read, which it gives back once read. It
@@ -602,7 +613,7 @@ const holdPlaceForSend = Effect.fn("RestApi.holdPlaceForSend")(function*(
  * closed, out of the request's scope, which Node's writer may close first; and
  * says so to the job queue as the read's `delivered`, so that its Batch is held
  * until then. So a follower holds one place at most, for one read at a time,
- * none while it waits for the Batch's next event, and the events it has read
+ * none while it waits for the job's next event, and the events it has read
  * count among the reads being sent. Its stall watch is held from its start
  * until its response has finished or closed. `given` counts an event of a
  * read once the stream has handed Node its last slice, and `eachRead` is the
@@ -690,17 +701,15 @@ const followerPlaces = Effect.fn("RestApi.followerPlaces")(function*(
   return { eachRead, given }
 })
 
-/** A part of a Batch's pages as the JSON of its answer. */
-const encodePart = Schema.encodeEffect(Schema.fromJsonString(Schema.toCodecJson(BatchPartResponse)))
+/** A part of a job's pages, of any kind, as the JSON of its answer. */
+const encodePart = Schema.encodeEffect(Schema.fromJsonString(Schema.toCodecJson(JobPartResponse)))
 
-/** A Batch as the answer to its submission, under the request's id. */
-const batchResponse = (requestId: string) => (data: BatchResponse["data"]): BatchResponse => ({
-  data,
-  meta: { requestId }
-})
-
-/** A job, of its kind, as the answer to a read of it or its cancel, under the request's id. */
-const jobResponse = (requestId: string) => (data: JobResponse["data"]): JobResponse => ({ data, meta: { requestId } })
+/**
+ * A job as the answer to its submission, a read of it or its cancel, under
+ * the request's id alone: a Batch's or a Crawl's submission, or a job of
+ * either kind on the job routes.
+ */
+const answeredAs = (requestId: string) => <Data>(data: Data) => ({ data, meta: { requestId } })
 
 /** Batch: a submission answers with the Batch as it was queued, at once. */
 const batchGroup = HttpApiBuilder.group(RestApi, "batch", (handlers) =>
@@ -711,21 +720,37 @@ const batchGroup = HttpApiBuilder.group(RestApi, "batch", (handlers) =>
         jsonBodyOf(request).pipe(
           Effect.flatMap(decodeBatchRequest),
           Effect.flatMap(batcher.submitAndRead),
-          Effect.map(batchResponse(requestId))
+          Effect.map(answeredAs(requestId))
         )))
   }))
 
 /**
- * The job routes, which a Batch, the one kind of job, is read through: a
- * read and a cancel each answer with the job as it then stands, its kind
- * named, a read of its pages with a part of them, and its events follow it
+ * Crawl: a submission answers with the Crawl as it was queued, its start
+ * URL's page alone, at once.
+ */
+const crawlGroup = HttpApiBuilder.group(RestApi, "crawl", (handlers) =>
+  Effect.gen(function*() {
+    const crawler = yield* Crawler.Crawler
+    return handlers.handleRaw("submit", ({ request }) =>
+      withRequestId("RestApi.crawl.submit", (requestId) =>
+        jsonBodyOf(request).pipe(
+          Effect.flatMap(decodeCrawlRequest),
+          Effect.flatMap(crawler.submitAndRead),
+          Effect.map(answeredAs(requestId))
+        )))
+  }))
+
+/**
+ * The job routes, which a job of any kind, a Batch or a Crawl, is read
+ * through (`Jobs`): a read and a cancel each answer with the job as it then
+ * stands, its kind named, a read of its pages with a part of them, and its events follow it
  * as server-sent events, each under the following request's id. A job the
  * Engine does not have is `not_found` before its stream starts; a failure
  * once it has begun ends the stream with a `failed` event in the contract's
  * shape, which a defect does as `internal` (`serverEventsOf`).
  *
  * Parts are read, decoded and encoded as JSON one at a time, in the Engine's
- * one turn to read Batches' results, which the MCP server's reads take too
+ * one turn to read jobs' results, which the MCP server's reads take too
  * (`ReadTurn`): one read of a part of large pages held 2.8 to 5.0 times its
  * answer's bytes while it did, in the cases measured, so that reads side by
  * side would hold as many times that. A follower's reads of its events, ten at
@@ -737,7 +762,7 @@ const batchGroup = HttpApiBuilder.group(RestApi, "batch", (handlers) =>
  * closed, so that the Engine holds no more of them than that on their way to
  * clients, and a read waits for a place before it reads anything, so that
  * nothing is read with nowhere to go. A follower holds a place for one read at
- * a time, and none while it waits for the Batch's next event. A place is apart
+ * a time, and none while it waits for the job's next event. A place is apart
  * from the turn to read, which a read gives back once read, so that a slow
  * client's send holds a place and never the turn: another client's read waits
  * only while every place is held. A send for which the Engine held bytes at
@@ -747,7 +772,7 @@ const batchGroup = HttpApiBuilder.group(RestApi, "batch", (handlers) =>
  * with its last event's id. So a follower waiting for a slow page, whose client
  * takes what it is sent, holds no bytes and is not ended for the wait.
  *
- * So, whatever the number of clients, the Engine holds for Batches' results
+ * So, whatever the number of clients, the Engine holds for jobs' results
  * `sending.atOnce` reads at most for the REST API's clients, one more of the
  * MCP server's while it has the turn to read, and the MCP server's held
  * results, within their own bound (`McpParts.maxHeldLength`), or the one just
@@ -775,7 +800,7 @@ const jobGroup = (sending: Sending) =>
           )
         )
       }
-      const batcher = yield* Batcher.Batcher
+      const jobs = yield* Jobs.Jobs
       const reading = yield* ReadTurn
       const sendingPlaces = yield* Semaphore.make(sending.atOnce)
       const keepAlive = Stream.tick(serverEventsKeepAliveMs).pipe(
@@ -784,17 +809,17 @@ const jobGroup = (sending: Sending) =>
       )
       return handlers
         .handle("get", ({ params }) =>
-          withRequestId("RestApi.get", (requestId) => Effect.map(batcher.get(params.id), jobResponse(requestId))))
+          withRequestId("RestApi.get", (requestId) => Effect.map(jobs.get(params.id), answeredAs(requestId))))
         .handle("cancel", ({ params }) =>
           withRequestId("RestApi.cancel", (requestId) =>
-            Effect.map(batcher.cancel(params.id), jobResponse(requestId))))
+            Effect.map(jobs.cancel(params.id), answeredAs(requestId))))
         .handle("pages", ({ params, query, request }) =>
           withRequestId("RestApi.pages", (requestId) =>
             Effect.gen(function*() {
               // Held until its answer has been handed whole to the system, or its connection closed.
               yield* holdPlaceForSend(request, sendingPlaces, sending.stallMs)
               const body = yield* reading.withPermit(Effect.gen(function*() {
-                const data = yield* batcher.pages(params.id, query.cursor === undefined ? {} : { cursor: query.cursor })
+                const data = yield* jobs.pages(params.id, query.cursor === undefined ? {} : { cursor: query.cursor })
                 // Its bytes, made under the turn, so that the send holds them once: a string body would be held
                 // beside Node's copy of it, made to write it.
                 return Buffer.from(yield* encodePart({ data, meta: { requestId } }).pipe(Effect.orDie), "utf8")
@@ -808,10 +833,10 @@ const jobGroup = (sending: Sending) =>
         .handle("events", ({ headers, params, request }) =>
           withRequestId("RestApi.events", (requestId) =>
             Effect.gen(function*() {
-              yield* batcher.get(params.id)
+              yield* jobs.get(params.id)
               const lastSeen = headers["last-event-id"]
               const { eachRead, given } = yield* followerPlaces(request, sendingPlaces, reading, sending.stallMs)
-              const events = batcher.events(params.id, {
+              const events = jobs.events(params.id, {
                 ...(lastSeen === undefined ? {} : { after: lastSeen }),
                 eachRead
               })
@@ -898,8 +923,8 @@ const playbookGroup = HttpApiBuilder.group(RestApi, "playbook", (handlers) =>
 
 /**
  * The handlers of every operation of the REST API, which need the Engine's
- * Fetcher, Searcher, Mapper, Batcher and Playbooks and its turn to read Batches' results
- * (`ReadTurn`), sending reads of Batches' results, parts' answers and
+ * Fetcher, Searcher, Mapper, Batcher, Crawler, reader of jobs (`Jobs`) and Playbooks and its turn to read jobs' results
+ * (`ReadTurn`), sending reads of jobs' results, parts' answers and
  * followers' events, as `sending` says, `defaultSending` unless given, and
  * describing the Engine as `describing` says (`Describing`), with no
  * settings unless given.
@@ -917,6 +942,7 @@ export const layer = (
     searchGroup,
     mapGroup,
     batchGroup,
+    crawlGroup,
     jobGroup(options.sending ?? defaultSending),
     playbookGroup
   )

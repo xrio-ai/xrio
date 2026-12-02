@@ -4,7 +4,8 @@
  * not break an older client. Each schema here is made from the contract's
  * own, field for field and member for member, but where the contract can
  * grow by a value: a Verdict, a Mode, a system, a job's or a page's status, a
- * Batch's reason to wait, a Screenshot's media type, a health's status, a
+ * Batch's or a Crawl's reason to wait, why a Crawl skipped a page, a
+ * Screenshot's media type, a health's status, a
  * Search Backend's name, how a Map found a URL and what ended it, an error's
  * type and an event's kind may each be one this client does not
  * know, which it reads as the wire's own text, marked `UnknownValue`; and a
@@ -28,11 +29,21 @@ import {
   Blocked,
   BlockVerdict,
   carriesMeta,
+  Crawl,
+  CrawlEvent,
+  CrawlFailedPage,
+  CrawlLinks,
+  CrawlPage,
+  CrawlPart,
+  CrawlSkippedPage,
+  CrawlSkipReason,
+  CrawlSucceededPage,
   ErrorReport,
   ErrorType,
   FailedPage,
   FailureMeta,
   FetchData,
+  foundWithoutFragment,
   HealthResponse,
   HttpUrl,
   JobEnded,
@@ -59,8 +70,10 @@ import {
   SearchPageVerdict,
   SearchResult,
   Sitelink,
+  skippedPageProblem,
   SucceededPage,
-  Verdict
+  Verdict,
+  withoutFragment
 } from "@xrio/contract"
 import { type Brand, Schema, SchemaTransformation } from "effect"
 
@@ -184,14 +197,7 @@ const ReadSucceededPage = Schema.Struct({ ...SucceededPage.fields, data: ReadFet
 const ReadFailedPage = Schema.Struct({ url: HttpUrl, status: FailedPage.fields.status, ...ReadErrorBody.fields })
   .check(metaOnlyWhereCarried())
 
-/** A page whose status this client does not know, as a client hands it on: its URL, that status, and all it carried. */
-const OtherPage = Schema.Struct({
-  url: HttpUrl,
-  status: unknownBesides(pageStatuses),
-  payload: Schema.Record(Schema.String, Schema.Unknown)
-})
-
-// `ReadOtherPage` and the three like it below, `ReadOtherPart`,
+// `otherPage` and the three like it below, `ReadOtherPart`,
 // `ReadOtherJob` and `ReadOtherEvent`, are each written out, not made by one
 // helper: a helper generic over the fields it reads, tried with its wire as
 // the struct of those fields and as that struct's encoded form, could not
@@ -200,26 +206,35 @@ const OtherPage = Schema.Struct({
 // its cursor where they are, and writes them back from what it carried, which
 // the other three need not do.
 /**
- * A page whose status this client does not know, from a newer Engine, read
- * from the page as the wire has it, and written back so: handed on with its
- * URL, its status and the whole of what it carried, so that it fails neither
- * the answer nor the event it came in.
+ * A page whose status this client does not know, of none of `known`, the
+ * statuses of a kind's pages, from a newer Engine, read from the page as the
+ * wire has it, and written back so: handed on with its URL, its status and
+ * the whole of what it carried, so that it fails neither the answer nor the
+ * event it came in.
  */
-const ReadOtherPage = Schema.StructWithRest(Schema.Struct({ url: Schema.String, status: Schema.String }), [
-  Schema.Record(Schema.String, Schema.Unknown)
-]).pipe(
-  Schema.decodeTo(
-    OtherPage,
-    SchemaTransformation.transform({
-      decode: (page): { url: string; status: string; payload: Readonly<Record<string, unknown>> } => ({
-        url: page.url,
-        status: page.status,
-        payload: page
+const otherPage = (known: ReadonlyArray<string>) =>
+  Schema.StructWithRest(Schema.Struct({ url: Schema.String, status: Schema.String }), [
+    Schema.Record(Schema.String, Schema.Unknown)
+  ]).pipe(
+    Schema.decodeTo(
+      Schema.Struct({
+        url: HttpUrl,
+        status: unknownBesides(known),
+        payload: Schema.Record(Schema.String, Schema.Unknown)
       }),
-      encode: (page) => ({ ...page.payload, url: page.url, status: page.status })
-    })
+      SchemaTransformation.transform({
+        decode: (page): { url: string; status: string; payload: Readonly<Record<string, unknown>> } => ({
+          url: page.url,
+          status: page.status,
+          payload: page
+        }),
+        encode: (page) => ({ ...page.payload, url: page.url, status: page.status })
+      })
+    )
   )
-)
+
+/** A page of a Batch, or of a Fetch of several URLs, whose status this client does not know (`otherPage`). */
+const ReadOtherPage = otherPage(pageStatuses)
 
 /**
  * A page that ended (`EndedPage`), of a Fetch of several URLs or of a
@@ -263,12 +278,18 @@ export type SucceededPageResult = typeof ReadSucceededPage.Encoded
 /** A page that failed, as JSON carries it, as the Promise client gives it. */
 export type FailedPageResult = typeof ReadFailedPage.Encoded
 
-/** Whether `page`, a page of a Batch as the Effect client reads it, succeeded: with its content, typed. */
-export const isSucceededPage = (page: ReadBatchPage): page is ReadSucceededPage =>
+/**
+ * Whether `page`, a page of a job as the Effect client reads it, a Batch's or
+ * a Crawl's, succeeded: with its content, typed.
+ */
+export const isSucceededPage = (page: ReadJobPage): page is ReadSucceededPage =>
   page.status === "succeeded" && "data" in page
 
-/** Whether `page`, a page of a Batch as the Effect client reads it, failed: with its error, typed. */
-export const isFailedPage = (page: ReadBatchPage): page is ReadFailedPage => page.status === "failed" && "error" in page
+/**
+ * Whether `page`, a page of a job as the Effect client reads it, a Batch's or
+ * a Crawl's, failed: with its error, typed.
+ */
+export const isFailedPage = (page: ReadJobPage): page is ReadFailedPage => page.status === "failed" && "error" in page
 
 /** A part of a Batch's pages (`BatchPart`), as a client reads it: its pages, each read openly, and its cursor. */
 const ReadBatchPart = Schema.Struct({
@@ -277,6 +298,99 @@ const ReadBatchPart = Schema.Struct({
   // The cursor to the next part, to be handed back unchanged.
   next: Schema.optionalKey(ReadBatchCursor)
 })
+
+/** Every status the contract gives a page of a Crawl. */
+const crawlPageStatuses = CrawlPage.members.flatMap((member) => {
+  const { status } = member.fields
+  return "literals" in status ? [...status.literals] : [status.literal]
+})
+
+/** A page of a Crawl whose status this client does not know (`otherPage`), its depth in what it carried. */
+const ReadOtherCrawlPage = otherPage(crawlPageStatuses)
+
+/**
+ * A page's URL in a Crawl, as a client reads it: an `HttpUrl`, as a Fetch's
+ * URLs are read, and not held to the longest URL today's Engine takes, which
+ * is the Engine's to bound.
+ */
+const crawlPageUrl = { url: HttpUrl }
+
+/** A page of a Crawl that has not ended, as a client reads it: queued, running, or cancelled before it ended. */
+const ReadNotEndedCrawlPage = Schema.Struct({ ...CrawlPage.members[0].fields, ...crawlPageUrl }).check(
+  foundWithoutFragment
+)
+
+/** A page of a Crawl that was fetched (`CrawlSucceededPage`), as a client reads it: its content and its `meta` open. */
+const ReadCrawlSucceededPage = Schema.Struct({
+  ...CrawlSucceededPage.fields,
+  ...crawlPageUrl,
+  data: ReadFetchData,
+  meta: ReadMeta
+}).check(foundWithoutFragment)
+
+/** A page of a Crawl that failed (`CrawlFailedPage`), with its error as a client reads it. */
+const ReadCrawlFailedPage = Schema.Struct({
+  ...CrawlFailedPage.fields,
+  ...crawlPageUrl,
+  ...ReadErrorBody.fields
+}).check(metaOnlyWhereCarried(), foundWithoutFragment)
+
+const isCrawlSkipReason = Schema.is(CrawlSkipReason)
+
+/**
+ * A page of a Crawl it did not keep (`CrawlSkippedPage`), as a client reads
+ * it: why open, its `meta` open, and where it led an `HttpUrl` without its
+ * fragment. A reason the contract knows keeps the contract's rule of which
+ * fields come with it (`skippedPageProblem`); one it does not know, as a
+ * newer Engine may skip a page for, is read with or without them.
+ */
+const ReadCrawlSkippedPage = Schema.Struct({
+  ...CrawlSkippedPage.fields,
+  ...crawlPageUrl,
+  reason: openSet(CrawlSkipReason),
+  redirectedTo: Schema.optionalKey(HttpUrl.check(withoutFragment)),
+  links: Schema.optionalKey(CrawlLinks),
+  meta: Schema.optionalKey(ReadFailureMeta)
+}).check(
+  foundWithoutFragment,
+  Schema.makeFilter((page) => isCrawlSkipReason(page.reason) ? skippedPageProblem(page) : undefined)
+)
+
+/**
+ * A page of a Crawl that ended (`CrawlEndedPage`), of a `crawlPageEnded`
+ * event, as a client reads one: fetched, failed or skipped, or of a status
+ * this client does not know, handed on with all it carried.
+ */
+const ReadCrawlEndedPage = Schema.Union([
+  ReadCrawlSucceededPage,
+  ReadCrawlFailedPage,
+  ReadCrawlSkippedPage,
+  ReadOtherCrawlPage
+])
+
+/**
+ * A page of a Crawl, as a read of its pages gives one (`CrawlPage`), as a
+ * client reads it: one that has not ended, one that ended, or one of a status
+ * this client does not know, handed on with all it carried.
+ */
+export const ReadCrawlPage = Schema.Union([ReadNotEndedCrawlPage, ...ReadCrawlEndedPage.members])
+export type ReadCrawlPage = typeof ReadCrawlPage.Type
+
+/** A part of a Crawl's pages (`CrawlPart`), as a client reads it: its pages, each read openly, and its cursor. */
+const ReadCrawlPart = Schema.Struct({
+  kind: CrawlPart.fields.kind,
+  pages: Schema.NonEmptyArray(ReadCrawlPage),
+  next: Schema.optionalKey(ReadBatchCursor)
+})
+
+/**
+ * A page of a job of either kind this client knows, as a read of a job's
+ * pages gives one: a Crawl's, which carries its depth, or a Batch's. As JSON
+ * carries it, a Crawl's is tried first, so that its depth and its links are
+ * written back with it.
+ */
+export const ReadJobPage = Schema.Union([ReadCrawlPage, ReadBatchPage])
+export type ReadJobPage = typeof ReadJobPage.Type
 
 /**
  * A part of the pages of a job of a kind this client does not know, as a
@@ -339,14 +453,14 @@ const ReadOtherPart = Schema.StructWithRest(
 
 /**
  * The answer to a read of a part of a job's pages (`JobPartResponse`), as a
- * client reads it: a Batch's, its pages, each read openly, and the cursor to
- * the part after it while more remain; or one of a job of a kind this client
+ * client reads it: a Batch's or a Crawl's, its pages, each read openly, and
+ * the cursor to the part after it while more remain; or one of a job of a kind this client
  * does not know, handed on with all it carried, its pages and its cursor read
  * as a Batch's are. The number of pages a part holds is the Engine's to
  * bound, and is not checked here, as a newer Engine may hold more in one.
  */
 export const ReadBatchPartResponse = Schema.Struct({
-  data: Schema.Union([ReadBatchPart, ReadOtherPart]),
+  data: Schema.Union([ReadBatchPart, ReadCrawlPart, ReadOtherPart]),
   meta: RequestMeta
 })
 export type ReadBatchPartResponse = typeof ReadBatchPartResponse.Type
@@ -364,6 +478,18 @@ const ReadBatch = Schema.Struct({ ...Batch.fields, status: openSet(JobStatus) })
 /** The answer to a Batch's submission (`BatchResponse`), as a client reads it: its status open. */
 export const ReadBatchResponse = Schema.Struct({ data: ReadBatch, meta: RequestMeta })
 export type ReadBatchResponse = typeof ReadBatchResponse.Type
+
+/** A Crawl (`Crawl`), as a client reads it: its status open. */
+const ReadCrawl = Schema.Struct({
+  ...Crawl.fields,
+  status: openSet(JobStatus),
+  // The most pages a Crawl takes is the Engine's to bound, as a newer Engine may take more.
+  limit: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))
+})
+
+/** The answer to a Crawl's submission (`CrawlResponse`), as a client reads it: its status open. */
+export const ReadCrawlResponse = Schema.Struct({ data: ReadCrawl, meta: RequestMeta })
+export type ReadCrawlResponse = typeof ReadCrawlResponse.Type
 
 /** A job of a kind this client does not know, as a client hands it on: its kind, its id, and all it carried. */
 const OtherJob = Schema.Struct({
@@ -399,7 +525,7 @@ const ReadOtherJob = Schema.StructWithRest(Schema.Struct({ kind: Schema.String, 
  * it: each kind the contract has, open where it can grow, or one of a kind
  * this client does not know, handed on with all it carried.
  */
-export const ReadJob = Schema.Union([ReadBatch, ReadOtherJob])
+export const ReadJob = Schema.Union([ReadBatch, ReadCrawl, ReadOtherJob])
 export type ReadJob = typeof ReadJob.Type
 
 /** The answer to a read of a job or to its cancel (`JobResponse`), as a client reads it. */
@@ -412,11 +538,24 @@ export type ReadBatch = typeof ReadBatch.Type
 /** Whether `job`, a job as the Effect client reads it, is a Batch: with its pages' counts, typed. */
 export const isBatch = (job: ReadJob): job is ReadBatch => job.kind === "batch"
 
+/** A Crawl, as the Effect client reads it. */
+export type ReadCrawl = typeof ReadCrawl.Type
+
+/** Whether `job`, a job as the Effect client reads it, is a Crawl: with its pages' counts and its limit, typed. */
+export const isCrawl = (job: ReadJob): job is ReadCrawl => job.kind === "crawl"
+
 /** The contract's kinds of a Batch's events, each as its schema, in the order the contract gives them. */
 const [PageEnded, BatchEnded, BatchWaiting, BatchResumed] = BatchEvent.members
 
-/** Every kind of event the contract gives: a Batch's, and the end of a job of any other kind. */
-const eventTypes = [...BatchEvent.members.map((member) => member.fields.type.literal), JobEnded.fields.type.literal]
+/** The contract's kinds of a Crawl's events but its end, a `jobEnded`, in the order the contract gives them. */
+const [CrawlPageEnded, CrawlWaiting, CrawlResumed] = CrawlEvent.members
+
+/** Every kind of event the contract gives: a Batch's, a Crawl's, and the end of a job of any kind but a Batch. */
+const eventTypes = [
+  ...BatchEvent.members.map((member) => member.fields.type.literal),
+  ...CrawlEvent.members.map((member) => member.fields.type.literal),
+  JobEnded.fields.type.literal
+]
 
 /** A job's event of a kind this client does not know, as a client hands it on: its kind, its sequence and all it carried. */
 const OtherEvent = Schema.Struct({
@@ -449,7 +588,8 @@ const ReadOtherEvent = Schema.StructWithRest(Schema.Struct({ type: Schema.String
 
 /**
  * A step of a job's progress (`JobEvent`), as a client reads it: each kind
- * the contract has, open where it can grow, a Batch's `batchEnded` and the
+ * the contract has, a Batch's and a Crawl's, open where it can grow, a
+ * Batch's `batchEnded` and the
  * `jobEnded` of a job of any other kind each of the statuses a job ends with
  * alone, and any other kind handed on.
  */
@@ -458,6 +598,9 @@ const ReadBatchEvent = Schema.Union([
   Schema.Struct({ ...BatchEnded.fields, status: openWithin(BatchEnded.fields.status, JobStatus.literals) }),
   Schema.Struct({ ...BatchWaiting.fields, reason: openLiteral(BatchWaiting.fields.reason) }),
   BatchResumed,
+  Schema.Struct({ ...CrawlPageEnded.fields, page: ReadCrawlEndedPage }),
+  Schema.Struct({ ...CrawlWaiting.fields, reason: openLiteral(CrawlWaiting.fields.reason) }),
+  CrawlResumed,
   Schema.Struct({ ...JobEnded.fields, status: openWithin(JobEnded.fields.status, JobStatus.literals) }),
   ReadOtherEvent
 ])

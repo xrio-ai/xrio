@@ -2,7 +2,7 @@
 import { Context, Layer, Semaphore } from "effect"
 
 /**
- * The Engine's one turn to read Batches' results, which every read of them
+ * The Engine's one turn to read jobs' results, which every read of them
  * takes, through each interface, for as long as it reads them and makes its
  * answer of them: the REST API's reads of a part and a follower's reads of
  * its events (`RestHandlers`), and the MCP server's reads of a part of a

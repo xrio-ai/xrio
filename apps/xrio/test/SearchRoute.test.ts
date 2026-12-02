@@ -55,9 +55,8 @@ const listPlaces = [
  * on the results page a Fetch arrives from without a referer, which names
  * where a Fetch comes from and no Search Backend.
  */
-const refererPlaces = ["FetchRequestEncoded", "FetchUrlsRequestEncoded", "BatchRequestEncoded"].map((request) =>
-  placeOf(["components", "schemas", request, "properties", "referer", "description"])
-)
+const refererPlaces = ["FetchRequestEncoded", "FetchUrlsRequestEncoded", "BatchRequestEncoded", "CrawlRequestEncoded"]
+  .map((request) => placeOf(["components", "schemas", request, "properties", "referer", "description"]))
 
 /**
  * A Fetch's `referer` description, word for word as the contract writes it,

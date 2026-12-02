@@ -7,6 +7,14 @@ import {
   BatchResponse,
   Blocked,
   BlockVerdict,
+  CrawlEvent,
+  CrawlFailedPage,
+  CrawlPage,
+  CrawlPart,
+  CrawlResponse,
+  CrawlSkippedPage,
+  CrawlSkipReason,
+  CrawlSucceededPage,
   ErrorBody,
   ErrorType,
   FailedPage,
@@ -25,6 +33,8 @@ import {
   MapEnd,
   MapFoundBy,
   MapMeta,
+  maxCrawlLimit,
+  maxDiscoveryUrlLength,
   Meta,
   metaOnlyAfterAttempts,
   Mode,
@@ -40,6 +50,7 @@ import {
   SearchResponse,
   SearchResult,
   Sitelink,
+  skippedPageProblem,
   SucceededPage,
   Verdict
 } from "@xrio/contract"
@@ -49,11 +60,13 @@ import {
   ReadBatchPartResponse,
   ReadBatchResponse,
   ReadBlockedDetails,
+  ReadCrawlResponse,
   ReadErrorBody,
   ReadFailureMeta,
   ReadFetchResponse,
   ReadFetchUrlsResponse,
   ReadHealthResponse,
+  ReadJobPage,
   ReadJobResponse,
   ReadMapResponse,
   ReadSearchResponse
@@ -202,6 +215,153 @@ const FewPagesPart = Schema.Struct({
     next: BatchPart.fields.next
   }),
   meta: RequestMeta
+})
+
+/**
+ * A page a Crawl skipped, of a URL `PageUrl` gives, and where it led one too,
+ * for any of the contract's reasons, with the fields the contract gives that
+ * reason (`skippedPageProblem`), so that a reason added to the contract is
+ * drawn with no change here.
+ */
+const FewSkippedPage = Schema.Struct({
+  ...CrawlSkippedPage.fields,
+  url: PageUrl,
+  redirectedTo: Schema.optionalKey(PageUrl)
+})
+  .check(Schema.makeFilter(skippedPageProblem))
+
+/** A page of a Crawl that ended, of each kind the contract has, each of a URL `PageUrl` gives. */
+const FewCrawlEndedPage = Schema.Union([
+  Schema.Struct({ ...CrawlSucceededPage.fields, url: PageUrl }),
+  Schema.Struct({ ...CrawlFailedPage.fields, url: PageUrl }).check(metaOnlyAfterAttempts()),
+  FewSkippedPage
+])
+
+/** A page of a Crawl, of every kind the contract has, each of a URL `PageUrl` gives. */
+const FewCrawlPage = Schema.Union([
+  Schema.Struct({ ...CrawlPage.members[0].fields, url: PageUrl }),
+  ...FewCrawlEndedPage.members
+])
+
+/** A part of a Crawl's pages, of up to three of the contract's pages of every kind, each of a URL `PageUrl` gives. */
+const FewCrawlPagesPart = Schema.Struct({
+  data: Schema.Struct({
+    kind: CrawlPart.fields.kind,
+    pages: Schema.NonEmptyArray(FewCrawlPage).check(Schema.isMaxLength(3)),
+    next: CrawlPart.fields.next
+  }),
+  meta: RequestMeta
+})
+
+/** A part of a Crawl's pages of one page it skipped. */
+const SkippedPart = Schema.Struct({
+  data: Schema.Struct({ kind: CrawlPart.fields.kind, pages: Schema.Tuple([FewSkippedPage]) }),
+  meta: RequestMeta
+})
+
+const [CrawlPageEnded, CrawlWaiting, CrawlResumed, CrawlJobEnded] = CrawlEvent.members
+
+/** A Crawl's event of each kind the contract has, a page's of a URL `PageUrl` gives. */
+const FewCrawlEvent = Schema.Struct({
+  data: Schema.Union([
+    Schema.Struct({ ...CrawlPageEnded.fields, page: FewCrawlEndedPage }),
+    CrawlWaiting,
+    CrawlResumed,
+    CrawlJobEnded
+  ]),
+  meta: RequestMeta
+})
+const CrawlPageEndedResponse = Schema.Struct({
+  data: Schema.Struct({ ...CrawlPageEnded.fields, page: FewCrawlEndedPage }),
+  meta: RequestMeta
+})
+const CrawlWaitingResponse = Schema.Struct({ data: CrawlWaiting, meta: RequestMeta })
+
+/** Every reason the contract gives a Crawl to wait. */
+const waitReasons = [CrawlWaiting.fields.reason.literal]
+
+/** Whether a client reads a Crawl's reason to wait openly (`opensAt`). */
+const opensWait = opensAt(CrawlWaitingResponse, ReadBatchEventResponse, ["data", "reason"], waitReasons, waitReasons)
+
+/** Every status the contract gives a page of a Crawl. */
+const crawlPageStatuses = CrawlPage.members.flatMap((member) => {
+  const { status } = member.fields
+  return "literals" in status ? status.literals : [status.literal]
+})
+
+/** The statuses of a Crawl's page that has ended. */
+const crawlEndedStatuses = FewCrawlEndedPage.members.map((member) => member.fields.status.literal)
+
+/**
+ * Whether every answer `strict` takes, as JSON carries it, `read` takes as
+ * one of a kind it knows, not one it hands on as a newer Engine's, and
+ * writes back field for field (`readsAll`).
+ */
+const readsAsKnown = <S extends Schema.Top & { readonly EncodingServices: never }>(
+  strict: S,
+  read: Schema.Top & { readonly DecodingServices: never; readonly EncodingServices: never }
+) => {
+  const encode = Schema.encodeSync(strict)
+  const decode = Schema.decodeUnknownExit(read)
+  const all = readsAll(strict, read)
+  return (value: S["Type"]) => {
+    all(value)
+    const exit = decode(JSON.parse(JSON.stringify(encode(value))))
+    const data = Exit.isSuccess(exit) && isRecord(exit.value) ? exit.value["data"] : undefined
+    assert.isTrue(isRecord(data) && !("payload" in data), "Expected it read as a kind the client knows")
+  }
+}
+
+/** What `read` makes of `json`, written back as JSON, or the reason it refused it. */
+const readBack = (
+  read: Schema.Top & { readonly DecodingServices: never; readonly EncodingServices: never },
+  json: unknown
+): { readonly read: unknown } | { readonly refused: string } => {
+  const exit = Schema.decodeUnknownExit(read)(json)
+  return Exit.isSuccess(exit)
+    ? { read: JSON.parse(JSON.stringify(Schema.encodeUnknownSync(read)(exit.value))) }
+    : { refused: String(exit.cause) }
+}
+
+/** A part of a Crawl's pages, as JSON carries it, of `pages`. */
+const crawlPart = (...pages: ReadonlyArray<Readonly<Record<string, unknown>>>) => ({
+  data: { kind: "crawl", pages },
+  meta: { requestId: "r1" }
+})
+
+/** A Crawl's `crawlPageEnded`, as JSON carries it, of `page`. */
+const crawlPageEnded = (page: Readonly<Record<string, unknown>>) => ({
+  data: { type: "crawlPageEnded", sequence: 2, position: 1, page },
+  meta: { requestId: "r1" }
+})
+
+/** A page a Crawl skipped, found a link from its start URL, as JSON carries it, for `reason`, with `fields`. */
+const skipped = (reason: string, fields: Readonly<Record<string, unknown>> = {}) => ({
+  url: "https://example.com/a",
+  status: "skipped",
+  depth: 1,
+  reason,
+  ...fields
+})
+
+/** What the Crawl did with a target or a page's links, as JSON carries it. */
+const links = { found: 1, added: 1, dropped: 0 }
+
+/**
+ * A Crawl, as JSON carries it, its `limit` `limit`: one past the most today's
+ * contract takes is a newer Engine's to give.
+ */
+const crawl = (limit: unknown) => ({
+  data: {
+    kind: "crawl",
+    id: "j1",
+    status: "running",
+    submittedAt: "2026-12-02T00:00:00.000Z",
+    limit,
+    pages: { total: 1, queued: 1, running: 0, succeeded: 0, failed: 0, skipped: 0, cancelled: 0 },
+    dropped: 0
+  },
+  meta: { requestId: "r1" }
 })
 
 /**
@@ -455,6 +615,65 @@ describe("A client's reading of a set the contract can grow", () => {
     pageStatuses,
     20
   )
+  itOpens(
+    "takes a Crawl's status outside the contract's, as a Crawl submitted or as a job read",
+    CrawlResponse,
+    ReadCrawlResponse,
+    ["data", "status"],
+    JobStatus.literals,
+    JobStatus.literals,
+    50
+  )
+  itOpens(
+    "takes a Crawl's status outside the contract's, read as a job of a kind it knows",
+    CrawlResponse,
+    ReadJobResponse,
+    ["data", "status"],
+    JobStatus.literals,
+    JobStatus.literals,
+    50
+  )
+  itOpens(
+    "takes a Crawl's page's status outside the contract's, in a part of its pages, `skipped` among those it knows",
+    FewCrawlPagesPart,
+    ReadBatchPartResponse,
+    ["data", "pages", 0, "status"],
+    crawlPageStatuses,
+    crawlPageStatuses,
+    20
+  )
+  itOpens(
+    "takes an ended Crawl page's status outside the contract's, and refuses one of a page that has not ended",
+    CrawlPageEndedResponse,
+    ReadBatchEventResponse,
+    ["data", "page", "status"],
+    crawlPageStatuses,
+    crawlEndedStatuses,
+    20
+  )
+  itOpens(
+    "takes why a Crawl skipped a page outside the contract's, with or without where it led",
+    SkippedPart,
+    ReadBatchPartResponse,
+    ["data", "pages", 0, "reason"],
+    CrawlSkipReason.literals,
+    CrawlSkipReason.literals,
+    50
+  )
+  it.prop(
+    "takes a Crawl's reason to wait outside the contract's, in an event it reads as a Crawl's, not hands on",
+    [CrawlWaitingResponse, textsAt(waitReasons, waitReasons)],
+    ([value, text]) => {
+      opensWait(value, text)
+      const json = withAt(JSON.parse(JSON.stringify(Schema.encodeSync(CrawlWaitingResponse)(value))), [
+        "data",
+        "reason"
+      ], text)
+      const read = Schema.decodeUnknownSync(ReadBatchEventResponse)(json)
+      assert.notProperty(read.data, "payload")
+    },
+    { arbitrary: { runs: 100 } }
+  )
 })
 
 describe("A client's reading of the contract's answers", () => {
@@ -508,6 +727,168 @@ describe("A client's reading of the contract's answers", () => {
     ([value]) => readsAll(JobPartResponse, ReadBatchPartResponse)(value),
     { arbitrary: { runs: 30 } }
   )
+  it.prop(
+    "reads every Crawl, submitted or as a job read or cancelled, as a Crawl",
+    [CrawlResponse],
+    ([value]) => {
+      readsAll(CrawlResponse, ReadCrawlResponse)(value)
+      readsAsKnown(JobResponse, ReadJobResponse)(value)
+    },
+    { arbitrary: { runs: 100 } }
+  )
+  it.prop(
+    "reads every part of a Crawl's pages as a Crawl's, each page with its depth and links",
+    [FewCrawlPagesPart],
+    ([value]) => readsAsKnown(JobPartResponse, ReadBatchPartResponse)(value),
+    { arbitrary: { runs: 30 } }
+  )
+  it.prop(
+    "reads every event of a Crawl as a Crawl's, not as a kind it hands on",
+    [FewCrawlEvent],
+    ([value]) => readsAsKnown(JobEventResponse, ReadBatchEventResponse)(value),
+    { arbitrary: { runs: 50 } }
+  )
+  it.prop(
+    "reads every page of a job, a Crawl's with its depth and links and a Batch's without, as `everyPage` gives them",
+    [FewCrawlPage, FewPagesPart],
+    ([crawlPage, batchPart]) => {
+      readsAll(CrawlPage, ReadJobPage)(crawlPage)
+      for (const batchPage of batchPart.data.pages) readsAll(BatchPage, ReadJobPage)(batchPage)
+    },
+    { arbitrary: { runs: 30 } }
+  )
+  it("holds a reason it knows to the fields the contract gives it, and reads one it does not know with or without them", () => {
+    const to = { redirectedTo: "https://example.com/b" }
+    // Each reason the contract has, with the fields it gives that reason, read and written back as they came; and
+    // with one too many or one too few, refused, as the contract refuses it, in a part and in the page's event.
+    const cases: ReadonlyArray<readonly [Readonly<Record<string, unknown>>, boolean]> = [
+      [skipped("redirected", { ...to, links }), true],
+      [skipped("redirected", to), false],
+      [skipped("redirected", { links }), false],
+      [skipped("excluded", to), true],
+      [skipped("excluded"), false],
+      [skipped("notIncluded", { ...to, links }), false],
+      [skipped("tooLong"), true],
+      [skipped("tooLong", to), false],
+      [skipped("disallowed"), true],
+      [skipped("disallowed", to), true],
+      [skipped("disallowed", { links }), false],
+      [skipped("outOfScope"), true],
+      [skipped("outOfScope", to), true],
+      // Where it led, with its fragment, which a Crawl never keeps.
+      [skipped("excluded", { redirectedTo: "https://example.com/b#top" }), false],
+      [skipped("excluded", { redirectedTo: "ftp://example.com/b" }), false],
+      // A reason a newer Engine may skip a page for, with any of them or none: its rule is the newer Engine's.
+      [skipped("quarantined"), true],
+      [skipped("quarantined", to), true],
+      [skipped("quarantined", { links }), true],
+      [skipped("quarantined", { ...to, links }), true],
+      // Though where it led is still held to be an http URL without its fragment.
+      [skipped("quarantined", { redirectedTo: "https://example.com/b#top" }), false]
+    ]
+    for (const [page, taken] of cases) {
+      for (
+        const [read, json] of [[ReadBatchPartResponse, crawlPart(page)], [
+          ReadBatchEventResponse,
+          crawlPageEnded(page)
+        ]] as const
+      ) {
+        const outcome = readBack(read, json)
+        if (taken) assert.deepStrictEqual(outcome, { read: json }, JSON.stringify(page))
+        else assert.property(outcome, "refused", JSON.stringify(page))
+      }
+    }
+    // Every reason the contract has is among those above, so that one added to it is judged here too.
+    assert.sameMembers(
+      [...new Set(cases.map(([page]) => page["reason"]))].filter((reason) => reason !== "quarantined"),
+      [...CrawlSkipReason.literals]
+    )
+  })
+  it("refuses a page found with its URL's fragment, of any status it knows, and reads the start URL's page with one", () => {
+    const succeeded = {
+      status: "succeeded",
+      data: { url: "https://example.com/a" },
+      meta: {
+        requestId: "r1",
+        status: 200,
+        verdict: "ok",
+        mode: "http",
+        session: { id: "s1", os: "windows" },
+        cached: false,
+        attempts: 1,
+        timingsMs: { total: 12 },
+        cost: { bytes: 100, browserMs: 0 }
+      },
+      links: { found: 2, added: 1, dropped: 0 }
+    }
+    const failed = {
+      status: "failed",
+      error: { type: "timeout", message: "m", retryable: true, details: { timeoutMs: 5_000 } }
+    }
+    for (
+      const fields of [{ status: "queued" }, succeeded, failed, { status: "skipped", reason: "tooLong" }] as const
+    ) {
+      // The start URL's page has its URL as the request gave it, a fragment and all.
+      const start = crawlPart({ ...fields, url: "https://example.com/#top", depth: 0 })
+      assert.deepStrictEqual(readBack(ReadBatchPartResponse, start), { read: start }, fields.status)
+      const found = crawlPart({ ...fields, url: "https://example.com/a#top", depth: 1 })
+      assert.property(readBack(ReadBatchPartResponse, found), "refused", fields.status)
+      if (fields.status !== "queued") {
+        assert.property(
+          readBack(ReadBatchEventResponse, crawlPageEnded({ ...fields, url: "https://example.com/a#top", depth: 1 })),
+          "refused",
+          fields.status
+        )
+      }
+    }
+  })
+  it("reads a page's URL past the longest today's Engine takes, as a Fetch's are, which the contract refuses", () => {
+    const url = `https://example.com/${"a".repeat(maxDiscoveryUrlLength)}`
+    const part = crawlPart(
+      { url, status: "queued", depth: 1 },
+      skipped("excluded", { url, redirectedTo: url })
+    )
+    assert.deepStrictEqual(readBack(ReadBatchPartResponse, part), { read: part })
+    assert.deepStrictEqual(
+      readBack(ReadBatchEventResponse, crawlPageEnded(skipped("excluded", { url, redirectedTo: url }))),
+      {
+        read: crawlPageEnded(skipped("excluded", { url, redirectedTo: url }))
+      }
+    )
+    // The bound is the Engine's: the contract, which today's Engine answers by, holds it.
+    assert.isTrue(Exit.isFailure(Schema.decodeUnknownExit(JobPartResponse)(part)))
+  })
+  it("reads a Crawl's limit past the most today's contract takes, as a newer Engine may take more, and refuses one that is no count of pages", () => {
+    for (const limit of [1, maxCrawlLimit, maxCrawlLimit + 1, 1_000_000]) {
+      assert.deepStrictEqual(readBack(ReadCrawlResponse, crawl(limit)), { read: crawl(limit) }, String(limit))
+      assert.deepStrictEqual(readBack(ReadJobResponse, crawl(limit)), { read: crawl(limit) }, String(limit))
+    }
+    assert.isTrue(Exit.isFailure(Schema.decodeUnknownExit(CrawlResponse)(crawl(maxCrawlLimit + 1))))
+    for (const limit of [0, -1, 1.5, "100"]) {
+      assert.property(readBack(ReadCrawlResponse, crawl(limit)), "refused", String(limit))
+      assert.property(readBack(ReadJobResponse, crawl(limit)), "refused", String(limit))
+    }
+  })
+  it("reads `skipped` as a status of a Crawl's page it knows, and still as one it does not know on a Batch's page", () => {
+    const page = skipped("excluded", { redirectedTo: "https://example.com/b" })
+    const read = Schema.decodeUnknownSync(ReadBatchPartResponse)(crawlPart(page))
+    assert.notProperty(read.data.pages[0], "payload")
+    const batchPage = { url: "https://example.com/a", status: "skipped", reason: "duplicate" }
+    const batchPart = { data: { kind: "batch", pages: [batchPage] }, meta: { requestId: "r1" } }
+    const batchRead = Schema.decodeUnknownSync(ReadBatchPartResponse)(batchPart)
+    const [handedOn] = batchRead.data.pages
+    assert.deepStrictEqual("payload" in handedOn ? handedOn.payload : undefined, batchPage)
+    assert.deepStrictEqual(readBack(ReadBatchPartResponse, batchPart), { read: batchPart })
+    // The same in an event of each: a Batch's `pageEnded` hands it on, a Crawl's `crawlPageEnded` reads it.
+    const pageEnded = {
+      data: { type: "pageEnded", sequence: 1, position: 0, page: batchPage },
+      meta: { requestId: "r1" }
+    }
+    const event = Schema.decodeUnknownSync(ReadBatchEventResponse)(pageEnded)
+    assert.isTrue("page" in event.data && "payload" in event.data.page)
+    const crawlEvent = Schema.decodeUnknownSync(ReadBatchEventResponse)(crawlPageEnded(page))
+    assert.isTrue("page" in crawlEvent.data && !("payload" in crawlEvent.data.page))
+  })
   it.prop("reads every error's body", [ErrorBody], ([value]) => readsAll(ErrorBody, ReadErrorBody)(value), {
     arbitrary: { runs: 100 }
   })

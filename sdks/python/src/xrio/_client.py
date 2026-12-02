@@ -29,6 +29,10 @@ from xrio._models import (
     BatchPartResponse,
     BatchRequest,
     BatchResponse,
+    CrawlOptions,
+    CrawlPage,
+    CrawlRequest,
+    CrawlResponse,
     ErrorBody,
     FetchOptions,
     FetchRequest,
@@ -83,6 +87,7 @@ _USER_AGENT = f"xrio-python/{version('xrio')}"
 _fetch_request = TypeAdapter(FetchRequest)
 _fetch_urls_request = TypeAdapter(FetchUrlsRequest)
 _batch_request = TypeAdapter(BatchRequest)
+_crawl_request = TypeAdapter(CrawlRequest)
 _search_request = TypeAdapter(SearchRequest)
 _map_request = TypeAdapter(MapRequest)
 
@@ -90,7 +95,9 @@ _Urls = list[str] | tuple[str, ...]
 """URLs, as a list or a tuple: one string, or any other iterable, is refused."""
 
 _ResultModel = TypeVar("_ResultModel", bound=BaseModel)
-_RequestBody = TypeVar("_RequestBody", FetchRequest, FetchUrlsRequest, BatchRequest, SearchRequest, MapRequest)
+_RequestBody = TypeVar(
+    "_RequestBody", FetchRequest, FetchUrlsRequest, BatchRequest, CrawlRequest, SearchRequest, MapRequest
+)
 
 
 @dataclass(frozen=True)
@@ -190,6 +197,10 @@ def _map(url: str, options: MapOptions) -> _Call[MapResponse]:
 
 def _submit_batch(urls: _Urls, options: PageOptions) -> _Call[BatchResponse]:
     return _Call("POST", "/v1/batch", BatchResponse, _body(_batch_request, {**options, "urls": _urls(urls)}))
+
+
+def _submit_crawl(url: str, options: CrawlOptions) -> _Call[CrawlResponse]:
+    return _Call("POST", "/v1/crawl", CrawlResponse, _body(_crawl_request, {**options, "url": url}))
 
 
 def _segment(name: str, value: str, what: str) -> str:
@@ -783,8 +794,32 @@ class Xrio:
         """
         return self._send(_submit_batch(urls, options))
 
+    def submit_crawl(self, url: str, **options: Unpack[CrawlOptions]) -> CrawlResponse:
+        """Submits a Crawl of the Site of ``url`` as a job, and gives it at once, its start URL's page alone.
+
+        The Crawl fetches the start URL's page, then the pages it links to that its rules take, and theirs in turn,
+        each page once, until it has ``limit`` pages. It is read, followed and cancelled by its id as a Batch is:
+        ``get_batch``, ``get_batch_pages``, ``batch_pages``, ``batch_events`` and ``cancel_batch`` take a job of any
+        kind, and give a Crawl as one.
+
+        Args:
+            url: The URL to start from, ``http`` or ``https``, which sets the Site the Crawl keeps to.
+            **options: The Crawl's options (``CrawlOptions``): its rules, its limit, and each page's options; each
+                left out is the Engine's default.
+
+        Raises:
+            EngineError: The submission's error, of the class for its type, as ``InvalidRequestError`` for rules
+                that cannot be followed.
+            EngineConnectionError: The Engine could not be reached or did not answer in time, or the connection
+                ended or broke, as httpx's transport errors say.
+            UnexpectedResponseError: The Engine's answer is not in the contract's shape, or its body does not
+                decode as its encoding says.
+            pydantic.ValidationError: ``url`` or an option is not of its type, or an option is not one a Crawl takes.
+        """
+        return self._send(_submit_crawl(url, options))
+
     def get_batch(self, batch_id: str) -> JobResponse:
-        """The job of that id, of any kind, as it stands: a ``Batch``, with how many of its pages are where.
+        """The job of that id, of any kind, as it stands: a ``Batch`` or a ``Crawl``, with how many pages are where.
 
         A job of a kind this package does not know, as from a newer Engine, is an ``UnknownJob``, with all it held.
 
@@ -822,7 +857,10 @@ class Xrio:
         return self._send(_cancel_batch(batch_id))
 
     def get_batch_pages(self, batch_id: str, *, cursor: str | None = None) -> BatchPartResponse:
-        """A part of a Batch's pages, in the order of its URLs, each with its result or error once it has ended.
+        """A part of a job's pages, each with its result or error once it has ended: a ``BatchPart`` or a ``CrawlPart``.
+
+        A Batch's pages come in the order of its URLs, and a Crawl's in the order it added them, each with its depth
+        and what the Crawl did with its links; a Crawl that is still running may add pages after the last part's.
 
         A part holds up to ten pages, fewer when they are large, and while
         pages follow it, ``next``, the cursor to the part after it. A page
@@ -852,8 +890,8 @@ class Xrio:
         """
         return self._send(_get_batch_pages(batch_id, cursor))
 
-    def batch_pages(self, batch_id: str) -> Generator[BatchPage, None, None]:
-        """Each of a Batch's pages, in the order of its URLs, read a part at a time as they are asked for.
+    def batch_pages(self, batch_id: str) -> Generator[BatchPage | CrawlPage, None, None]:
+        """Each of a job's pages, of any kind, in the order its parts give them, read a part at a time as asked for.
 
         Each part is read whole as its first page is asked for, as
         ``get_batch_pages`` reads it, and let go before the next is read, so
@@ -890,7 +928,7 @@ class Xrio:
                 return
 
     def batch_events(self, batch_id: str, *, after: int | None = None) -> Generator[BatchEventResponse, None, None]:
-        """A Batch's progress: the events recorded, then each as it happens, until the Batch ends.
+        """A job's progress, a Batch's or a Crawl's: the events recorded, then each as it happens, until it ends.
 
         The request is sent as the first event is asked for. The connection
         closes before the job's end is given; a caller that stops reading
@@ -1242,8 +1280,32 @@ class AsyncXrio:
         """
         return await self._send(_submit_batch(urls, options))
 
+    async def submit_crawl(self, url: str, **options: Unpack[CrawlOptions]) -> CrawlResponse:
+        """Submits a Crawl of the Site of ``url`` as a job, and gives it at once, its start URL's page alone.
+
+        The Crawl fetches the start URL's page, then the pages it links to that its rules take, and theirs in turn,
+        each page once, until it has ``limit`` pages. It is read, followed and cancelled by its id as a Batch is:
+        ``get_batch``, ``get_batch_pages``, ``batch_pages``, ``batch_events`` and ``cancel_batch`` take a job of any
+        kind, and give a Crawl as one.
+
+        Args:
+            url: The URL to start from, ``http`` or ``https``, which sets the Site the Crawl keeps to.
+            **options: The Crawl's options (``CrawlOptions``): its rules, its limit, and each page's options; each
+                left out is the Engine's default.
+
+        Raises:
+            EngineError: The submission's error, of the class for its type, as ``InvalidRequestError`` for rules
+                that cannot be followed.
+            EngineConnectionError: The Engine could not be reached or did not answer in time, or the connection
+                ended or broke, as httpx's transport errors say.
+            UnexpectedResponseError: The Engine's answer is not in the contract's shape, or its body does not
+                decode as its encoding says.
+            pydantic.ValidationError: ``url`` or an option is not of its type, or an option is not one a Crawl takes.
+        """
+        return await self._send(_submit_crawl(url, options))
+
     async def get_batch(self, batch_id: str) -> JobResponse:
-        """The job of that id, of any kind, as it stands: a ``Batch``, with how many of its pages are where.
+        """The job of that id, of any kind, as it stands: a ``Batch`` or a ``Crawl``, with how many pages are where.
 
         A job of a kind this package does not know, as from a newer Engine, is an ``UnknownJob``, with all it held.
 
@@ -1281,7 +1343,10 @@ class AsyncXrio:
         return await self._send(_cancel_batch(batch_id))
 
     async def get_batch_pages(self, batch_id: str, *, cursor: str | None = None) -> BatchPartResponse:
-        """A part of a Batch's pages, in the order of its URLs, each with its result or error once it has ended.
+        """A part of a job's pages, each with its result or error once it has ended: a ``BatchPart`` or a ``CrawlPart``.
+
+        A Batch's pages come in the order of its URLs, and a Crawl's in the order it added them, each with its depth
+        and what the Crawl did with its links; a Crawl that is still running may add pages after the last part's.
 
         A part holds up to ten pages, fewer when they are large, and while
         pages follow it, ``next``, the cursor to the part after it. A page
@@ -1311,8 +1376,8 @@ class AsyncXrio:
         """
         return await self._send(_get_batch_pages(batch_id, cursor))
 
-    async def batch_pages(self, batch_id: str) -> AsyncGenerator[BatchPage, None]:
-        """Each of a Batch's pages, in the order of its URLs, read a part at a time as they are asked for.
+    async def batch_pages(self, batch_id: str) -> AsyncGenerator[BatchPage | CrawlPage, None]:
+        """Each of a job's pages, of any kind, in the order its parts give them, read a part at a time as asked for.
 
         An async generator, read with ``async for``.
 
@@ -1353,7 +1418,7 @@ class AsyncXrio:
     async def batch_events(
         self, batch_id: str, *, after: int | None = None
     ) -> AsyncGenerator[BatchEventResponse, None]:
-        """A Batch's progress: the events recorded, then each as it happens, until the Batch ends.
+        """A job's progress, a Batch's or a Crawl's: the events recorded, then each as it happens, until it ends.
 
         An async generator, read with ``async for``. The request is sent as
         the first event is asked for. The connection closes before the

@@ -8,11 +8,13 @@ export type JobId = typeof JobId.Type
 
 /**
  * What a job does, which selects the shape of what the job routes answer
- * about it: today a Batch, which fetches the URLs it was given. Every answer
- * about a job names its kind, so that a client tells one kind from another
- * on the same routes, and a kind added later is told from those it knows.
+ * about it: a Batch, which fetches the URLs it was given, or a Crawl, which
+ * fetches the pages it finds by following links from its start URL. Every
+ * answer about a job names its kind, so that a client tells one kind from
+ * another on the same routes, and a kind added later is told from those it
+ * knows.
  */
-export const JobKind = Schema.Literals(["batch"])
+export const JobKind = Schema.Literals(["batch", "crawl"])
 export type JobKind = typeof JobKind.Type
 
 /** Where a job is: running until each of its items has ended, then completed, or cancelled before that. */

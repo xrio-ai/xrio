@@ -18,3 +18,5 @@ export type SearchRequest = typeof Contract.SearchRequest.Encoded
 export type MapRequest = typeof Contract.MapRequest.Encoded
 /** A Batch's request, as JSON. */
 export type BatchRequest = typeof Contract.BatchRequest.Encoded
+/** A Crawl's request, as JSON. */
+export type CrawlRequest = typeof Contract.CrawlRequest.Encoded

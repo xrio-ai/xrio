@@ -4,9 +4,9 @@ import { Effect, Schema, Stream } from "effect"
 import { getEventListeners } from "node:events"
 import type { IncomingMessage, ServerResponse } from "node:http"
 import { runInNewContext } from "node:vm"
-import { isBatch as isBatchResult } from "../src/Client.ts"
+import { isBatch as isBatchResult, isCrawl as isCrawlResult } from "../src/Client.ts"
 import { EngineUnreachable, UnexpectedResponse, UnknownError, XrioApiError } from "../src/ClientError.ts"
-import { isBatch, ReadBatchEventResponse } from "../src/Reading.ts"
+import { isBatch, isCrawl, ReadBatchEventResponse } from "../src/Reading.ts"
 import { asIf, clients, rejection, standIn } from "./StandIn.ts"
 
 /** A result's `meta` as an Engine gives it, with each value of a set the contract can grow given by `changes`. */
@@ -44,6 +44,53 @@ const surveyPart = {
   found: 4,
   pages: [{ url: "https://example.com/", status: "running", depth: 2 }]
 }
+
+/**
+ * A Crawl as a newer Engine gives it: of a status this client does not know,
+ * a `limit` past the most today's Engine takes, and a field it does not know.
+ */
+const newerCrawl = (status: string) => ({
+  kind: "crawl",
+  id: "crawl",
+  status,
+  submittedAt: "2026-12-02T00:00:00.000Z",
+  limit: 20_000,
+  pages: { total: 5, queued: 1, running: 0, succeeded: 1, failed: 0, skipped: 2, cancelled: 0 },
+  dropped: 3,
+  budget: { pages: 20_000 }
+})
+
+/** `newerCrawl`, without the field this client does not know, as it reads it. */
+const readCrawl = (status: string) => {
+  const { budget: _, ...known } = newerCrawl(status)
+  return known
+}
+
+/** A page of a Crawl, as an Engine gives one, found `depth` links from its start URL, with `changes`. */
+const crawlPage = (depth: number, changes: Record<string, unknown>) => ({
+  url: depth === 0 ? "https://example.com/" : `https://example.com/${depth}`,
+  depth,
+  ...changes
+})
+
+/** What a Crawl did with a page's links, or with where a page redirected to. */
+const crawlLinks = { found: 3, added: 2, dropped: 1 }
+
+/** The start URL's page of a Crawl, fetched, as an Engine gives it, but for its depth and URL. */
+const startFields = { status: "succeeded", data: { url: "https://example.com/" }, meta: meta(), links: crawlLinks }
+
+/**
+ * A Crawl's page of a status this client does not know, with its depth and a
+ * field of its own, as a newer Engine may give one, handed on as it came.
+ */
+const deferredPage = crawlPage(2, { status: "deferred", until: "2026-12-03T00:00:00.000Z" })
+
+/** A page a newer Engine's Crawl skipped for a reason this client does not know, with where it led. */
+const quarantinedPage = crawlPage(1, {
+  status: "skipped",
+  reason: "quarantined",
+  redirectedTo: "https://example.com/q"
+})
 
 /** An error's body, of the wire type `type`. */
 const error = (type: string, details?: Record<string, unknown>) => ({
@@ -272,6 +319,82 @@ const answers: Readonly<Record<string, Answer>> = {
   "DELETE /v1/jobs/survey": {
     status: 200,
     body: { data: { ...survey, status: "cancelled" }, meta: { requestId: "r1" } }
+  },
+  // A newer Engine's Crawl, submitted and read: of a status, a limit and a field this client does not know.
+  "POST /v1/crawl": { status: 202, body: { data: newerCrawl("throttled"), meta: { requestId: "r1" } } },
+  "GET /v1/jobs/crawl": { status: 200, body: { data: newerCrawl("paused"), meta: { requestId: "r1" } } },
+  // Its pages in two parts: in the first, its start URL's page, with a field this client does not know, one skipped
+  // for a reason it does not know, and one of a status it does not know, beside a field of the part's own.
+  "GET /v1/jobs/crawl/pages": {
+    status: 200,
+    body: {
+      data: {
+        kind: "crawl",
+        pages: [
+          crawlPage(0, { ...startFields, rank: 1 }),
+          quarantinedPage,
+          deferredPage
+        ],
+        next: "c2",
+        found: 4
+      },
+      meta: { requestId: "r1" }
+    }
+  },
+  "GET /v1/jobs/crawl/pages?cursor=c2": {
+    status: 200,
+    body: {
+      data: {
+        kind: "crawl",
+        pages: [
+          crawlPage(1, {
+            status: "skipped",
+            reason: "redirected",
+            redirectedTo: "https://example.com/3",
+            links: crawlLinks
+          }),
+          crawlPage(3, { status: "queued" })
+        ]
+      },
+      meta: { requestId: "r1" }
+    }
+  },
+  // Its events: a page that ended, with a field this client does not know, one skipped for a reason it does not
+  // know, a wait for a reason it does not know, its resumption, an event of a kind it does not know, and its end.
+  "GET /v1/jobs/crawl/events": {
+    events: [
+      {
+        data: {
+          type: "crawlPageEnded",
+          sequence: 1,
+          position: 0,
+          page: crawlPage(0, { status: "failed", ...error("quota_exceeded") }),
+          newer: 1
+        }
+      },
+      { data: { type: "crawlPageEnded", sequence: 2, position: 1, page: quarantinedPage } },
+      { data: { type: "crawlPageEnded", sequence: 3, position: 2, page: deferredPage } },
+      { data: { type: "crawlWaiting", sequence: 4, reason: "quota" } },
+      { data: { type: "crawlResumed", sequence: 5 } },
+      { data: { type: "crawlPruned", sequence: 6, pages: 2 } },
+      { data: { type: "jobEnded", kind: "crawl", sequence: 7, status: "completed" } }
+    ]
+  },
+  // A Crawl's page found with its URL's fragment, which a Crawl never keeps: malformed, though of a status it knows.
+  "GET /v1/jobs/crawl-fragment/pages": {
+    status: 200,
+    body: {
+      data: { kind: "crawl", pages: [{ url: "https://example.com/a#top", status: "queued", depth: 1 }] },
+      meta: { requestId: "r1" }
+    }
+  },
+  // A page skipped for a reason this client knows, without the field the contract gives that reason.
+  "GET /v1/jobs/crawl-reasonless/pages": {
+    status: 200,
+    body: {
+      data: { kind: "crawl", pages: [crawlPage(1, { status: "skipped", reason: "excluded" })] },
+      meta: { requestId: "r1" }
+    }
   },
   // A Batch, a kind this client knows, without the counts every Batch has: malformed, not a kind it does not know.
   "GET /v1/jobs/countless": {
@@ -628,7 +751,8 @@ describe("A client of a newer Engine", () => {
       const [client, promised] = yield* clients(yield* newerEngine)
       const read = yield* client.batch.get("survey")
       /** A job as the Effect client hands it on: its kind, its id, and all it carried, or nothing for a Batch. */
-      const handedOn = (job: typeof read.data): Array<unknown> => isBatch(job) ? [] : [job.kind, job.id, job.payload]
+      const handedOn = (job: typeof read.data): Array<unknown> =>
+        isBatch(job) || isCrawl(job) ? [] : [job.kind, job.id, job.payload]
       assert.deepStrictEqual(handedOn(read.data), ["survey", "survey", survey])
       const cancelled = yield* client.batch.cancel("survey")
       assert.deepStrictEqual(handedOn(cancelled.data), ["survey", "survey", { ...survey, status: "cancelled" }])
@@ -703,6 +827,139 @@ describe("A client of a newer Engine", () => {
         page({ status: "failed", ...error("quota_exceeded") }),
         page({ status: "skipped", reason: "duplicate" })
       ])
+    }).pipe(Effect.scoped))
+
+  it.effect("reads a newer Engine's Crawl as a Crawl, submitted, read, its pages and its events, each value it does not know as its text and each page of a status it does not know handed on with its depth, through both clients", () =>
+    Effect.gen(function*() {
+      const [client, promised] = yield* clients(yield* newerEngine)
+      requested.length = 0
+      // Submitted and read: its status and its limit as they came, the field this client does not know left out.
+      const submitted = yield* client.crawl.submit({ url: "https://example.com/" })
+      assert.deepStrictEqual(
+        [submitted.data.kind, submitted.data.status, submitted.data.limit],
+        ["crawl", "throttled", 20_000]
+      )
+      assert.notProperty(submitted.data, "budget")
+      const promisedSubmitted = yield* Effect.promise(() => promised.crawl.submit({ url: "https://example.com/" }))
+      assert.deepStrictEqual<unknown>(promisedSubmitted.data, readCrawl("throttled"))
+      assert.deepStrictEqual(requested, ["POST /v1/crawl", "POST /v1/crawl"])
+      const read = yield* client.batch.get("crawl")
+      // Read as a Crawl, not handed on as a job of a kind this client does not know.
+      assert(isCrawl(read.data))
+      assert.deepStrictEqual([read.data.status, read.data.limit, read.data.dropped], ["paused", 20_000, 3])
+      assert.notProperty(read.data, "budget")
+      assert.notProperty(read.data, "payload")
+      const promisedRead = yield* Effect.promise(() => promised.batch.get("crawl"))
+      assert(isCrawlResult(promisedRead.data))
+      assert.isFalse(isBatchResult(promisedRead.data))
+      assert.deepStrictEqual<unknown>(promisedRead.data, readCrawl("paused"))
+
+      // A part of its pages: a Crawl's, its own field and its start page's left out, a reason this client does not
+      // know as its text, and a page of a status it does not know handed on whole, its depth among what it carried.
+      const part = yield* client.batch.pages("crawl")
+      assert.deepStrictEqual([part.data.kind, part.data.next], ["crawl", "c2"])
+      assert.notProperty(part.data, "found")
+      assert.notProperty(part.data, "payload")
+      const [start, quarantined, deferred] = part.data.pages
+      assert.deepStrictEqual("links" in start ? [start.depth, start.links] : [], [0, crawlLinks])
+      assert.notProperty(start, "rank")
+      assert.deepStrictEqual(
+        quarantined !== undefined && "reason" in quarantined ? [quarantined.reason, quarantined.redirectedTo] : [],
+        ["quarantined", "https://example.com/q"]
+      )
+      assert.deepStrictEqual(
+        deferred !== undefined && "payload" in deferred ? [deferred.status, deferred.payload] : [],
+        ["deferred", deferredPage]
+      )
+      const startRead = crawlPage(0, startFields)
+      // The Promise client hands each page on as the REST API carried it, but for what this client does not know of a
+      // status it knows.
+      const promisedPart = yield* Effect.promise(() => promised.batch.pages("crawl"))
+      assert.deepStrictEqual<unknown>(promisedPart.data, {
+        kind: "crawl",
+        pages: [startRead, quarantinedPage, deferredPage],
+        next: "c2"
+      })
+
+      // Every page, through both parts, each with its depth, a page of a status it does not know with what it carried.
+      const second = [
+        crawlPage(1, {
+          status: "skipped",
+          reason: "redirected",
+          redirectedTo: "https://example.com/3",
+          links: crawlLinks
+        }),
+        crawlPage(3, { status: "queued" })
+      ]
+      const every = yield* Stream.runCollect(client.batch.everyPage("crawl"))
+      assert.deepStrictEqual(
+        every.map((
+          each
+        ) => [each.status, "depth" in each ? each.depth : "payload" in each ? each.payload["depth"] : -1]),
+        [["succeeded", 0], ["skipped", 1], ["deferred", 2], ["skipped", 1], ["queued", 3]]
+      )
+      const promisedEvery = yield* Effect.promise(async () => {
+        const each: Array<unknown> = []
+        for await (const pageRead of promised.batch.everyPage("crawl")) each.push(pageRead)
+        return each
+      })
+      assert.deepStrictEqual(promisedEvery, [startRead, quarantinedPage, deferredPage, ...second])
+
+      // Its events, each of a Crawl's kinds read as such, to the Crawl's end, which ends the follow.
+      const events = yield* Stream.runCollect(client.batch.events("crawl"))
+      assert.deepStrictEqual(events.map((event) => event.data.type), [
+        "crawlPageEnded",
+        "crawlPageEnded",
+        "crawlPageEnded",
+        "crawlWaiting",
+        "crawlResumed",
+        "crawlPruned",
+        "jobEnded"
+      ])
+      const [ended, skippedEnded, deferredEnded, waiting, resumed, pruned] = events.map((event) => event.data)
+      assert.notProperty(ended, "newer")
+      assert.notProperty(ended, "payload")
+      assert.deepStrictEqual(
+        skippedEnded !== undefined && "page" in skippedEnded && "reason" in skippedEnded.page
+          ? skippedEnded.page.reason
+          : "",
+        "quarantined"
+      )
+      assert.deepStrictEqual(
+        deferredEnded !== undefined && "page" in deferredEnded && "payload" in deferredEnded.page
+          ? deferredEnded.page.payload
+          : {},
+        deferredPage
+      )
+      assert.deepStrictEqual(waiting !== undefined && "reason" in waiting ? waiting.reason : "", "quota")
+      assert.notProperty(resumed, "payload")
+      assert.deepStrictEqual(pruned !== undefined && "payload" in pruned ? pruned.payload : {}, {
+        type: "crawlPruned",
+        sequence: 6,
+        pages: 2
+      })
+      const followed = yield* Effect.promise(async () => {
+        const each: Array<unknown> = []
+        for await (const event of promised.batch.events("crawl")) each.push(event.data)
+        return each
+      })
+      // The Promise client hands on each event as the REST API carried it, but for the field it does not know of a kind
+      // it knows.
+      const wire = answers["GET /v1/jobs/crawl/events"]
+      const { newer: __, ...firstRead } = wire !== undefined && "events" in wire && wire.events[0] !== undefined
+        ? wire.events[0].data
+        : { newer: 0 }
+      assert.deepStrictEqual(followed, [
+        firstRead,
+        ...(wire !== undefined && "events" in wire ? wire.events.slice(1).map(({ data }) => data) : [])
+      ])
+
+      // A page found with its URL's fragment, and one skipped for a reason this client knows without the URL it led
+      // to, are malformed, not a newer Engine's.
+      for (const id of ["crawl-fragment", "crawl-reasonless"]) {
+        assert.instanceOf(yield* Effect.flip(client.batch.pages(id)), UnexpectedResponse, id)
+        assert.instanceOf(yield* rejection(() => promised.batch.pages(id)), UnexpectedResponse, id)
+      }
     }).pipe(Effect.scoped))
 
   it.effect("hands a part's cursor back as it came, one outside today's form among them, through both clients", () =>

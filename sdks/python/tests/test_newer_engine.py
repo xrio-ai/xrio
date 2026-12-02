@@ -27,9 +27,18 @@ from xrio import (
     BatchEvent,
     BatchPage,
     BatchWaitingEvent,
+    Crawl,
+    CrawlEndedPage,
+    CrawlPage,
+    CrawlPageEndedEvent,
+    CrawlPendingPage,
+    CrawlResumedEvent,
+    CrawlSkippedPage,
+    CrawlWaitingEvent,
     EndedPage,
     EngineError,
     Job,
+    JobEndedEvent,
     JobPart,
     MapFoundBy,
     MapUrl,
@@ -393,6 +402,192 @@ async def test_hands_on_a_part_of_a_job_of_a_kind_it_does_not_know_with_all_it_h
         assert [page.status for page in pages] == ["running"]
 
 
+CRAWL = {
+    "kind": "crawl",
+    "id": "c",
+    "status": "running",
+    "submittedAt": "2026-12-02T08:00:00.000Z",
+    "limit": 50000,
+    "pages": {
+        "total": 1,
+        "queued": 1,
+        "running": 0,
+        "succeeded": 0,
+        "failed": 0,
+        "skipped": 0,
+        "cancelled": 0,
+        "deferred": 0,
+    },
+    "dropped": 0,
+    "rules": {"sitemaps": True},
+}
+"""A Crawl from a newer Engine: a limit past today's most, and fields of its own."""
+
+
+async def test_reads_a_newer_engines_crawl_with_a_limit_past_todays_and_leaves_out_fields_it_does_not_know() -> None:
+    # The most a Crawl takes is the Engine's to raise: the limit it was given is read as it stands, and a count or a
+    # field the client does not know is left out, not refused.
+    for read in await batch(json_answer(200, {"data": CRAWL, "meta": {"requestId": "r"}})):
+        assert isinstance(read.data, Crawl)
+        assert read.data.limit == 50000
+        assert read.data.model_extra is None
+        assert "rules" not in read.data.model_dump(by_alias=True)
+        assert "deferred" not in read.data.pages.model_dump(by_alias=True)
+
+
+async def test_a_crawl_whose_limit_is_no_count_of_pages_fails() -> None:
+    # A Crawl takes at least one page, its start URL's, whatever the most a newer Engine takes; the TypeScript clients
+    # refuse the same.
+    for limit in (0, -1):
+        for read in await batch(json_answer(200, {"data": {**CRAWL, "limit": limit}, "meta": {"requestId": "r"}})):
+            assert isinstance(read, UnexpectedResponseError), read
+
+
+def crawl_skipped(reason: str, **fields: object) -> dict[str, Any]:
+    """A page of a Crawl it skipped for ``reason``, at depth 1, with ``fields``."""
+    return {"url": "https://example.com/a", "status": "skipped", "depth": 1, "reason": reason, **fields}
+
+
+TARGET = {"redirectedTo": "https://example.com/b"}
+"""Where a skipped page led."""
+
+TARGET_LINKS = {"links": {"found": 1, "added": 0, "dropped": 1}}
+"""What a Crawl did with where a skipped page led."""
+
+
+def crawl_pages(*pages: dict[str, Any]) -> Answer:
+    return json_answer(200, {"data": {"kind": "crawl", "pages": list(pages)}, "meta": {"requestId": "r"}})
+
+
+async def test_reads_a_crawl_page_skipped_for_a_reason_it_does_not_know_with_or_without_where_it_led() -> None:
+    # A newer Engine's reason comes with the fields its own rule gives, which this client cannot know: it reads the
+    # reason as its text with any of them, in a part of the Crawl's pages and in its events alike.
+    shapes: list[dict[str, Any]] = [{}, TARGET, TARGET_LINKS, {**TARGET, **TARGET_LINKS}]
+    pages = [crawl_skipped("tooDeep", **fields) for fields in shapes]
+    stream = events(
+        *[
+            {"type": "crawlPageEnded", "sequence": at + 1, "position": at, "page": page}
+            for at, page in enumerate(pages)
+        ],
+        {"type": "jobEnded", "kind": "crawl", "sequence": len(pages) + 1, "status": "completed"},
+    )
+    ended_pages = [[step.page for step in steps[:-1]] for steps in await followed(stream)]
+    for read in [*await pages_read(crawl_pages(*pages)), *ended_pages]:
+        assert all(isinstance(page, CrawlSkippedPage) for page in read), read
+        assert [(page.reason, page.redirected_to, page.links is not None) for page in read] == [
+            ("tooDeep", None, False),
+            ("tooDeep", "https://example.com/b", False),
+            ("tooDeep", None, True),
+            ("tooDeep", "https://example.com/b", True),
+        ]
+
+
+async def test_hands_on_a_crawl_page_in_a_status_it_does_not_know_with_all_it_held() -> None:
+    # Its depth stays in its payload, and its URL is read as it stands, a fragment included: the rule that a found
+    # page has none is a known page's, and a status of a newer Engine is that Engine's to shape.
+    unknown = {"url": "https://example.com/b#part", "status": "deferred", "depth": 2, "until": "tomorrow"}
+    known = {"url": "https://example.com/a", "status": "queued", "depth": 1}
+    stream = events(
+        {"type": "crawlPageEnded", "sequence": 1, "position": 1, "page": unknown},
+        {"type": "jobEnded", "kind": "crawl", "sequence": 2, "status": "completed"},
+    )
+    for queued, deferred in await pages_read(crawl_pages(known, unknown)):
+        assert type(queued) is CrawlPendingPage
+        assert isinstance(deferred, UnknownPage)
+        assert (deferred.url, deferred.status, deferred.payload) == ("https://example.com/b#part", "deferred", unknown)
+        assert deferred.payload["depth"] == 2
+        assert deferred.model_dump(by_alias=True) == unknown
+    for ended, _ in await followed(stream):
+        assert isinstance(ended, CrawlPageEndedEvent)
+        assert isinstance(ended.page, UnknownPage)
+        assert ended.page.payload == unknown
+
+
+async def test_reads_why_a_crawl_waits_as_its_text_when_it_does_not_know_the_reason() -> None:
+    stream = events(
+        {"type": "crawlWaiting", "sequence": 1, "reason": "network"},
+        {"type": "crawlResumed", "sequence": 2},
+        {"type": "jobEnded", "kind": "crawl", "sequence": 3, "status": "completed"},
+    )
+    for waiting, resumed, ended in await followed(stream):
+        assert isinstance(waiting, CrawlWaitingEvent)
+        assert waiting.reason == "network"
+        assert isinstance(resumed, CrawlResumedEvent)
+        assert isinstance(ended, JobEndedEvent)
+        assert ended.kind == "crawl"
+
+
+@pytest.mark.parametrize(
+    ("page", "said"),
+    [
+        (crawl_skipped("redirected", **TARGET), "Expected what the Crawl did with the target"),
+        (crawl_skipped("excluded", **TARGET, **TARGET_LINKS), "Expected what the Crawl did with the target"),
+        (crawl_skipped("disallowed", **TARGET_LINKS), "Expected what the Crawl did with the target"),
+        (crawl_skipped("tooLong", **TARGET), "Expected no URL where it led past the longest URL taken"),
+        (crawl_skipped("excluded"), "Expected the URL the page led to"),
+        (crawl_skipped("notIncluded"), "Expected the URL the page led to"),
+        (crawl_skipped("redirected", **TARGET_LINKS), "Expected the URL the page led to"),
+        (
+            crawl_skipped("excluded", redirectedTo="https://example.com/b#part"),
+            "Expected where the page led without its fragment",
+        ),
+        (
+            crawl_skipped("tooDeep", redirectedTo="https://example.com/b#part"),
+            "Expected where the page led without its fragment",
+        ),
+        (
+            {"url": "https://example.com/a#part", "status": "queued", "depth": 1},
+            "Expected a page found without its URL's fragment",
+        ),
+        (
+            {**crawl_skipped("excluded", **TARGET), "url": "https://example.com/a#part"},
+            "Expected a page found without its URL's fragment",
+        ),
+        # Null is no field left out: the contract writes neither field as null, and a client that read it so would
+        # take a page its rule refuses.
+        (crawl_skipped("disallowed", links=None), "Expected a value, or the field left out, not null"),
+        (crawl_skipped("outOfScope", redirectedTo=None), "Expected a value, or the field left out, not null"),
+    ],
+    ids=[
+        "redirected without links",
+        "excluded with links",
+        "disallowed with links",
+        "tooLong with where it led",
+        "excluded without where it led",
+        "notIncluded without where it led",
+        "redirected without where it led",
+        "where it led with a fragment",
+        "where it led with a fragment for a reason it does not know",
+        "a found page with a fragment",
+        "a found skipped page with a fragment",
+        "disallowed with links as null",
+        "outOfScope with where it led as null",
+    ],
+)
+async def test_a_crawl_page_whose_fields_break_the_contracts_rule_fails(page: dict[str, Any], said: str) -> None:
+    # A reason the client knows keeps the contract's rule of which fields come with it, and a URL found or led to
+    # never holds a fragment, so a page that breaks either is no page the contract gives, read as a part or as an
+    # event. A pending page goes in no event, so it is read as a part alone.
+    stream = events(
+        {"type": "crawlPageEnded", "sequence": 1, "position": 1, "page": page},
+        {"type": "jobEnded", "kind": "crawl", "sequence": 2, "status": "completed"},
+    )
+    read = await parts_read(crawl_pages(page))
+    if page["status"] != "queued":
+        read += await followed(stream)
+    for one in read:
+        assert isinstance(one, UnexpectedResponseError), one
+        assert said in str(one)
+
+
+async def test_the_start_urls_page_of_a_crawl_keeps_its_fragment() -> None:
+    # At depth 0 the URL is the request's own, as the caller wrote it, which may hold a fragment.
+    page = {"url": "https://example.com/#top", "status": "queued", "depth": 0}
+    for (read,) in await pages_read(crawl_pages(page)):
+        assert type(read) is CrawlPendingPage
+        assert read.url == "https://example.com/#top"
+
+
 async def test_a_batch_that_is_malformed_is_not_taken_for_a_job_of_a_kind_it_does_not_know() -> None:
     countless = {"kind": "batch", "id": "b", "status": "running", "submittedAt": "2026-11-27T08:00:00.000Z"}
     for raised in await batch(json_answer(200, {"data": countless, "meta": {"requestId": "r"}})):
@@ -716,8 +911,16 @@ def test_any_value_where_a_job_names_its_kind_reads_or_is_refused(value: object)
 
 @pytest.mark.parametrize(
     ("union", "field"),
-    [(EndedPage, "status"), (BatchPage, "status"), (BatchEvent, "type"), (Job, "kind"), (JobPart, "kind")],
-    ids=["ended page", "page of a Batch", "event", "job", "part"],
+    [
+        (EndedPage, "status"),
+        (BatchPage, "status"),
+        (CrawlEndedPage, "status"),
+        (CrawlPage, "status"),
+        (BatchEvent, "type"),
+        (Job, "kind"),
+        (JobPart, "kind"),
+    ],
+    ids=["ended page", "page of a Batch", "ended page of a Crawl", "page of a Crawl", "event", "job", "part"],
 )
 def test_each_value_a_member_names_selects_that_member(union: object, field: str) -> None:
     # Each member is tagged by its class's name, and selected by the values its own Literal names, so that a member

@@ -28,9 +28,12 @@ import {
   ReadBatchPage,
   ReadBatchPartResponse,
   ReadBatchResponse,
+  ReadCrawlPage,
+  ReadCrawlResponse,
   ReadFetchResponse,
   ReadFetchUrlsResponse,
   ReadHealthResponse,
+  ReadJobPage,
   ReadJobResponse,
   ReadMapResponse,
   ReadPlaybookResetResponse,
@@ -38,9 +41,23 @@ import {
   ReadSearchResponse,
   type SucceededPageResult
 } from "./Reading.ts"
-import type { BatchRequest, FetchRequest, FetchUrlsRequest, MapRequest, SearchRequest } from "./Requests.ts"
+import type {
+  BatchRequest,
+  CrawlRequest,
+  FetchRequest,
+  FetchUrlsRequest,
+  MapRequest,
+  SearchRequest
+} from "./Requests.ts"
 
-export type { BatchRequest, FetchRequest, FetchUrlsRequest, MapRequest, SearchRequest } from "./Requests.ts"
+export type {
+  BatchRequest,
+  CrawlRequest,
+  FetchRequest,
+  FetchUrlsRequest,
+  MapRequest,
+  SearchRequest
+} from "./Requests.ts"
 /** The answer to a health request, as JSON. */
 export type HealthResult = typeof ReadHealthResponse.Encoded
 /** A Fetch of one URL's result, as JSON. */
@@ -58,9 +75,14 @@ export type SearchAnswer = typeof ReadSearchResponse.Encoded
 export type MapAnswer = typeof ReadMapResponse.Encoded
 /** The answer to a Batch's submission, as JSON. */
 export type BatchResult = typeof ReadBatchResponse.Encoded
-/** The answer to a read of a job or to its cancel, as JSON: a Batch, or a job of a kind this client does not know. */
+/** The answer to a Crawl's submission, as JSON. */
+export type CrawlResult = typeof ReadCrawlResponse.Encoded
+/**
+ * The answer to a read of a job or to its cancel, as JSON: a Batch, a Crawl,
+ * or a job of a kind this client does not know.
+ */
 export type JobResult = typeof ReadJobResponse.Encoded
-/** A Batch's event, as its stream carries it, as JSON. */
+/** A job's event, of any kind, a Batch's or a Crawl's, as its stream carries it, as JSON. */
 export type BatchEvent = typeof ReadBatchEventResponse.Encoded
 /** The answer to a read of a Site's Playbook, as JSON. */
 export type PlaybookResult = typeof ReadPlaybookResponse.Encoded
@@ -68,12 +90,16 @@ export type PlaybookResult = typeof ReadPlaybookResponse.Encoded
 export type PlaybookResetResult = typeof ReadPlaybookResetResponse.Encoded
 /**
  * A part of a job's pages, and the cursor to the next, as JSON: a Batch's,
- * or a part of a job of a kind this client does not know, from a newer
- * Engine, as it came, its own fields and each page's among it.
+ * a Crawl's, or a part of a job of a kind this client does not know, from a
+ * newer Engine, as it came, its own fields and each page's among it.
  */
 export type BatchPartResult = typeof ReadBatchPartResponse.Encoded
 /** A page of a Batch, as JSON. */
 export type BatchPageResult = typeof ReadBatchPage.Encoded
+/** A page of a Crawl, as JSON, with its depth, and for one that ended, what the Crawl did with its links. */
+export type CrawlPageResult = typeof ReadCrawlPage.Encoded
+/** A page of a job of either kind, a Batch's or a Crawl's, as JSON. */
+export type JobPageResult = typeof ReadJobPage.Encoded
 export type { FailedPageResult, SucceededPageResult } from "./Reading.ts"
 
 /** What a Promise of the client rejects with. */
@@ -82,12 +108,15 @@ export type Rejection = XrioApiError | EngineUnreachable | UnexpectedResponse
 /** Whether `job`, a job as the Promise client gives it, is a Batch: with its pages' counts, typed. */
 export const isBatch = (job: JobResult["data"]): job is BatchResult["data"] => job.kind === "batch"
 
-/** Whether `page`, a page of a Batch as the Promise client gives it, succeeded: with its content, typed. */
-export const isSucceededPage = (page: BatchPageResult): page is SucceededPageResult =>
+/** Whether `job`, a job as the Promise client gives it, is a Crawl: with its pages' counts and its limit, typed. */
+export const isCrawl = (job: JobResult["data"]): job is CrawlResult["data"] => job.kind === "crawl"
+
+/** Whether `page`, a page of a job as the Promise client gives it, a Batch's or a Crawl's, succeeded: with its content, typed. */
+export const isSucceededPage = (page: JobPageResult): page is SucceededPageResult =>
   page.status === "succeeded" && "data" in page
 
-/** Whether `page`, a page of a Batch as the Promise client gives it, failed: with its error, typed. */
-export const isFailedPage = (page: BatchPageResult): page is FailedPageResult =>
+/** Whether `page`, a page of a job as the Promise client gives it, a Batch's or a Crawl's, failed: with its error, typed. */
+export const isFailedPage = (page: JobPageResult): page is FailedPageResult =>
   page.status === "failed" && "error" in page
 
 /**
@@ -163,19 +192,24 @@ export interface Client {
    * `"timeout"`.
    */
   map(request: MapRequest, options?: CallOptions): Promise<MapAnswer>
-  /** Batch, a job of many URLs, which the Engine runs apart from the request that submits it. */
+  /**
+   * Batch, a job of many URLs, which the Engine runs apart from the request
+   * that submits it; and the reads of a job of any kind, a Crawl's among
+   * them, by its id.
+   */
   readonly batch: {
     /** Submits a Batch, and answers with it as it was queued, at once. */
     submit(request: BatchRequest, options?: CallOptions): Promise<BatchResult>
     /**
      * The job of `id`, of any kind, and how many of its pages are where: a
-     * Batch, or a job of a kind this client does not know, from a newer
-     * Engine, with all it carried (`isBatch` tells them apart).
+     * Batch, a Crawl, or a job of a kind this client does not know, from a
+     * newer Engine, with all it carried (`isBatch` and `isCrawl` tell them
+     * apart).
      */
     get(id: string, options?: CallOptions): Promise<JobResult>
     /**
-     * A Batch's progress, the events recorded first and then each as it
-     * happens, until the Batch ends: those after the event numbered `after`,
+     * A job's progress, of any kind, a Batch's or a Crawl's, the events
+     * recorded first and then each as it happens, until the job ends: those after the event numbered `after`,
      * or from the first without it. It ends with the job's end, a Batch's
      * `batchEnded` or the `jobEnded` of a job of any other kind, one this
      * client does not know among them, and as it gives that event it begins
@@ -193,14 +227,16 @@ export interface Client {
      */
     events(id: string, options?: CallOptions & { readonly after?: number }): AsyncIterable<BatchEvent>
     /**
-     * A part of a Batch's pages, in the order of its URLs: those after the
+     * A part of a job's pages, of any kind: a Batch's in the order of its
+     * URLs, a Crawl's in the order it added them, with each page's depth and
+     * what the Crawl did with its links; those after the
      * page `cursor` names, or from the first without it, as many as the
      * Engine bounds a part to, and the cursor to the next part while more
      * remain. A page that has not ended is read as it then stands; one that
      * failed carries its error (`isSucceededPage` and `isFailedPage` type
      * either). A cursor is the Engine's opaque text: `next` is handed back
      * as it came, and a `cursor` is sent as given, for the Engine to judge,
-     * one it does not take, as another Batch's, rejecting with its own
+     * one it does not take, as another job's, rejecting with its own
      * `XrioApiError` of type `invalid_request`. A cursor that is empty or is
      * not well-formed text, which no URL can carry, and an option this call
      * does not take, reject so too, before anything is sent. A part of the
@@ -210,18 +246,35 @@ export interface Client {
      */
     pages(id: string, options?: CallOptions & { readonly cursor?: string }): Promise<BatchPartResult>
     /**
-     * Every page of a Batch, in the order of its URLs, read a part at a time
-     * (`pages`), each part after the one before it, so that no more than one
-     * part is held at once. A page is read as it stands when its part is
-     * read. Leaving the loop that reads them stops the reading, as the
+     * Every page of a job, of any kind, in the order `pages` gives them,
+     * read a part at a time (`pages`), each part after the one before it, so
+     * that no more than one part is held at once. A page is read as it
+     * stands when its part is read, and a Crawl that has not ended may add
+     * pages after the last part read. Leaving the loop that reads them stops the reading, as the
      * signal does; once the signal has aborted, no page is given and no
      * request started. Calls of `next` that overlap take the pages in
      * order, each its own. It takes no option beside the signal: another is
      * refused before anything is read.
      */
-    everyPage(id: string, options?: CallOptions): AsyncIterable<BatchPageResult>
+    everyPage(id: string, options?: CallOptions): AsyncIterable<JobPageResult>
     /** Cancels the job of `id`, of any kind, and answers with it as it then stands, as `get` reads it. */
     cancel(id: string, options?: CallOptions): Promise<JobResult>
+  }
+  /**
+   * Crawl, a job that fetches the pages of a Site found by following links
+   * from its start URL, which the Engine runs apart from the request that
+   * submits it. It is read, followed and cancelled by its id through the
+   * reads of a job of any kind (`batch.get`, `batch.events`, `batch.pages`,
+   * `batch.everyPage`, `batch.cancel`), which give it as a Crawl.
+   */
+  readonly crawl: {
+    /**
+     * Submits a Crawl, and answers with it as it was queued, its start URL's
+     * page alone, at once. A request whose rules cannot be followed, or whose
+     * options every page would refuse, rejects with an `XrioApiError` of type
+     * `invalid_request` and is not queued.
+     */
+    submit(request: CrawlRequest, options?: CallOptions): Promise<CrawlResult>
   }
   /**
    * The Playbooks: what the Engine has learned works for each Site, from its
@@ -586,12 +639,13 @@ export const createClient = async (options: Options): Promise<Client> => {
   const searchResult = encoded(ReadSearchResponse)
   const mapResult = encoded(ReadMapResponse)
   const batch = encoded(ReadBatchResponse)
+  const crawl = encoded(ReadCrawlResponse)
   const job = encoded(ReadJobResponse)
   const event = Schema.encodeSync(ReadBatchEventResponse)
   const playbook = encoded(ReadPlaybookResponse)
   const playbookReset = encoded(ReadPlaybookResetResponse)
   const part = encoded(ReadBatchPartResponse)
-  const page = Schema.encodeSync(ReadBatchPage)
+  const page = Schema.encodeSync(ReadJobPage)
   return {
     health: (call) => run(() => health(calls.health), call),
     fetch: (request, call) => run(() => fetchResult(calls.fetch(request)), call),
@@ -619,6 +673,9 @@ export const createClient = async (options: Options): Promise<Client> => {
         ),
       everyPage: (id, given) => iterate(() => calls.everyBatchPage(id), page, given, ["signal"]),
       cancel: (id, call) => run(() => job(calls.cancelBatch(id)), call)
+    },
+    crawl: {
+      submit: (request, call) => run(() => crawl(calls.submitCrawl(request)), call)
     },
     playbooks: {
       show: (site, call) => run(() => playbook(calls.showPlaybook(site)), call),

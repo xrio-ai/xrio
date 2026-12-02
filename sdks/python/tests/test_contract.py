@@ -50,6 +50,7 @@ from xrio._client import (
     _map,
     _search,
     _submit_batch,
+    _submit_crawl,
 )
 from xrio._key_file import KEY_FORM
 from xrio._models import (
@@ -58,6 +59,9 @@ from xrio._models import (
     BatchPartResponse,
     BatchRequest,
     BatchResponse,
+    CrawlOptions,
+    CrawlRequest,
+    CrawlResponse,
     ErrorBody,
     FetchOptions,
     FetchRequest,
@@ -105,6 +109,7 @@ OPERATIONS = {
     ("post", "/v1/search"): ({}, {"200"}),
     ("post", "/v1/map"): ({}, {"200"}),
     ("post", "/v1/batch"): ({}, {"202"}),
+    ("post", "/v1/crawl"): ({}, {"202"}),
     ("get", "/v1/jobs/{id}"): ({("path", "id"): (True, TEXT)}, {"200"}),
     ("delete", "/v1/jobs/{id}"): ({("path", "id"): (True, TEXT)}, {"200"}),
     ("get", "/v1/jobs/{id}/pages"): ({("path", "id"): (True, TEXT), ("query", "cursor"): (False, TEXT)}, {"200"}),
@@ -197,7 +202,7 @@ def differences(ours: Shape, theirs: Shape, *, sending: bool, at: str = "") -> l
     if not sending and theirs.get("nullable") and not ours.get("nullable"):
         found.append(f"{at or '.'}: the Engine may write null, which the client does not read")
     if ours["kind"] == "union" and theirs["kind"] != "union":
-        # A union of one member, as the job routes' unions of the kinds of job are while a Batch is the one kind,
+        # A union of one member, as the job routes' unions of the kinds of job were while a Batch was the one kind,
         # which ``shape`` reads in the Engine's document as that member alone; the client's has the reader's fallback
         # beside it.
         known = [member for member in ours["members"] if member["kind"] != "fallback"]
@@ -573,6 +578,7 @@ BUILDERS: list[tuple[str, Callable[[Any], Any], type[Any]]] = [
     ("a Fetch", lambda options: _fetch("https://example.com/", options), FetchOptions),
     ("a Fetch of several URLs", lambda options: _fetch_urls(["https://example.com/"], options), FetchOptions),
     ("a Batch", lambda options: _submit_batch(["https://example.com/"], options), PageOptions),
+    ("a Crawl", lambda options: _submit_crawl("https://example.com/", options), CrawlOptions),
 ]
 
 
@@ -606,7 +612,7 @@ def test_the_parts_are_every_model_a_request_holds() -> None:
     # So that a model a request comes to hold that is no part, whose None pydantic would write as null, fails here.
     held = {
         name
-        for request in (FetchRequest, FetchUrlsRequest, BatchRequest)
+        for request in (FetchRequest, FetchUrlsRequest, BatchRequest, CrawlRequest)
         for name in TypeAdapter(request).json_schema(by_alias=True, mode="validation").get("$defs", {})
     }
     assert held == {part.__name__ for part in request_parts()}
@@ -621,11 +627,13 @@ def test_a_client_sends_null_for_the_fields_whose_null_the_contract_takes_alone(
     # are not written for, at any depth, references followed, fails here before it is read wrongly.
     fetch = content(document["paths"]["/v1/fetch"]["post"]["requestBody"])
     batch = content(document["paths"]["/v1/batch"]["post"]["requestBody"])
-    for taken in (fetch, batch):
+    crawl = content(document["paths"]["/v1/crawl"]["post"]["requestBody"])
+    for taken in (fetch, batch, crawl):
         used = keywords(taken, document)
         assert used <= READ, sorted(used - READ)
     one, several = alternatives(fetch, document)
-    for (request, build, takes_options), taken in zip(BUILDERS, [one, several, resolved(batch, document)], strict=True):
+    bodies = [one, several, resolved(batch, document), resolved(crawl, document)]
+    for (request, build, takes_options), taken in zip(BUILDERS, bodies, strict=True):
         assert sent_as_null(build, takes_options) == takes_null(taken, document), request
 
 
@@ -666,6 +674,16 @@ def test_a_batch_is_sent_as_the_engine_takes_it(document: Schema) -> None:
     assert differences(sdk(BatchRequest, request=True), engine_shape(taken, document), sending=True) == []
 
 
+def test_a_crawl_is_sent_as_the_engine_takes_it(document: Schema) -> None:
+    taken = content(document["paths"]["/v1/crawl"]["post"]["requestBody"])
+    assert differences(sdk(CrawlRequest, request=True), engine_shape(taken, document), sending=True) == []
+
+
+def test_a_crawls_submission_is_read_as_the_engine_answers_it(document: Schema) -> None:
+    answered = content(document["paths"]["/v1/crawl"]["post"]["responses"]["202"])
+    assert differences(sdk(CrawlResponse), engine_shape(answered, document), sending=False) == []
+
+
 def test_a_fetch_of_one_url_or_several_is_read_as_the_engine_answers_it(document: Schema) -> None:
     answered = content(document["paths"]["/v1/fetch"]["post"]["responses"]["200"])
     one, several = alternatives(answered, document)
@@ -684,7 +702,7 @@ def test_a_job_of_any_kind_is_read_as_the_engine_answers_it(document: Schema, me
     assert differences(sdk(JobResponse), engine_shape(answered, document), sending=False) == []
 
 
-def test_a_part_of_a_batchs_pages_is_read_as_the_engine_answers_it(document: Schema) -> None:
+def test_a_part_of_a_jobs_pages_of_any_kind_is_read_as_the_engine_answers_it(document: Schema) -> None:
     answered = content(document["paths"]["/v1/jobs/{id}/pages"]["get"]["responses"]["200"])
     assert differences(sdk(BatchPartResponse), engine_shape(answered, document), sending=False) == []
 
@@ -738,7 +756,7 @@ def test_the_health_is_read_as_the_engine_answers_it(document: Schema) -> None:
     assert differences(sdk(HealthResponse), engine_shape(answered, document), sending=False) == []
 
 
-def test_a_batchs_events_are_read_as_the_engine_writes_them(document: Schema) -> None:
+def test_a_jobs_events_of_any_kind_are_read_as_the_engine_writes_them(document: Schema) -> None:
     written = content(document["paths"]["/v1/jobs/{id}/events"]["get"]["responses"]["200"], "text/event-stream")
     step, failure = alternatives(written, document)
     # The envelope the client reads: a step's id, name and data, and the failure's name and data, nothing else.

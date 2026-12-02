@@ -21,7 +21,17 @@ import {
   Unauthorized,
   type XrioError
 } from "@xrio/contract"
-import type { Batcher, Fetcher, Mapper, Playbook, ReleaseCheck, Searcher, SessionPool } from "@xrio/engine"
+import type {
+  Batcher,
+  Crawler,
+  Fetcher,
+  Jobs,
+  Mapper,
+  Playbook,
+  ReleaseCheck,
+  Searcher,
+  SessionPool
+} from "@xrio/engine"
 import { Cause, Clock, Context, Effect, Exit, Layer, Option, Redacted, Schema, type Types } from "effect"
 import {
   HttpEffect,
@@ -48,6 +58,8 @@ export type EngineServices =
   | Searcher.Searcher
   | Mapper.Mapper
   | Batcher.Batcher
+  | Crawler.Crawler
+  | Jobs.Jobs
   | Playbook.Playbooks
   | SessionPool.SessionPool
   | ReleaseCheck.ReleaseCheckStatus
@@ -79,7 +91,7 @@ class OffLoopback extends Schema.TaggedError<OffLoopback>()("OffLoopback", {
 }) {}
 
 /**
- * The Engine was given a way to send Batches' results it cannot use
+ * The Engine was given a way to send jobs' results it cannot use
  * (`RestHandlers.Sending`): a number of reads at once, or a stall time, that
  * is not a whole number of at least `atLeast`, and for a stall time of at
  * most `atMost`: 1 read or more, or 1,000 to 2,147,483,647 ms, the most
@@ -859,9 +871,9 @@ export const serveOptions = { disableLogger: true, routerConfig } as const
  * any other path or method, a path read as `routerConfig` says, one holding a
  * `;` included (`authenticate`); and `invalid_request` for a path that does not
  * decode, or a request the REST API cannot decode. Served with
- * `routerConfig`, and run with the Engine's Fetcher, Searcher, Mapper, Batcher, Playbooks,
+ * `routerConfig`, and run with the Engine's Fetcher, Searcher, Mapper, Batcher, Crawler, Jobs, Playbooks,
  * Session Pool and release check's status (`EngineServices`), reads of
- * Batches' results, parts' answers and followers' events, sent as `sending`
+ * jobs' results, parts' answers and followers' events, sent as `sending`
  * says (`RestHandlers.Sending`), its default unless given, and the settings
  * it runs with, `options.settings`, in `GET /v1/engine`'s answer to a
  * request `fromThisMachine` admits; its proof that it holds the key file's
@@ -879,7 +891,7 @@ export const routes = (
 ): Layer.Layer<never, never, HttpRouter.HttpRouter | EngineServices> =>
   Layer.mergeAll(
     // Every route records itself for its span and log line (`recordRoute`), a route added here among them.
-    // One turn to read Batches' results for both, so that the MCP server's reads wait for the REST API's.
+    // One turn to read jobs' results for both, so that the MCP server's reads wait for the REST API's.
     Layer.mergeAll(
       HttpApiBuilder.layer(RestApi).pipe(
         Layer.provide([
@@ -1095,7 +1107,7 @@ export type ServerOptions = Access & {
   readonly host: string
   /** The TCP port, or 0 for one the system picks. */
   readonly port: number
-  /** How reads of Batches' results, parts' answers and followers' events, are sent, `RestHandlers.layer`'s default unless given. */
+  /** How reads of jobs' results, parts' answers and followers' events, are sent, `RestHandlers.layer`'s default unless given. */
   readonly sending?: RestHandlers.Sending
   /** The settings the Engine runs with (`Settings.comparable`), for `GET /v1/engine`; none unless given. */
   readonly settings?: EngineSettings
@@ -1218,7 +1230,7 @@ const oneRequestAConnection = <E, R>(
  * one that keeps it is closed after Node's idle time, about six seconds.
  * Before it listens, it refuses what `listenProblem` refuses
  * (`ListenProblem`), so that nothing it starts serves another machine
- * without a key or looks up a name; then a way to send Batches' results it
+ * without a key or looks up a name; then a way to send jobs' results it
  * cannot use (`SendingInvalid`). As it starts, it logs `startWarnings` as
  * warnings. The address it listens on is the `HttpServer`'s.
  */

@@ -84,10 +84,10 @@ EndedJobStatus = Literal["completed", "cancelled"]
 """How a job ended."""
 
 WaitReason = Literal["storage"]
-"""Why a Batch's pages wait: for room in the Engine's storage."""
+"""Why a Batch's or a Crawl's pages wait: for room in the Engine's storage."""
 
 PendingStatus = Literal["queued", "running", "cancelled"]
-"""Where a page of a Batch that has not ended is."""
+"""Where a page of a Batch or of a Crawl that has not ended is."""
 
 HealthStatus = Literal["ok"]
 """The Engine's health: running and taking requests."""
@@ -95,8 +95,16 @@ HealthStatus = Literal["ok"]
 JobStatus = Literal["running", "completed", "cancelled"]
 """Where a job is: running until each of its pages has ended, then completed, or cancelled before that."""
 
-JobKind = Literal["batch"]
-"""What a job does, which every answer about a job names: a Batch, today."""
+JobKind = Literal["batch", "crawl"]
+"""What a job does, which every answer about a job names: a Batch, or a Crawl."""
+
+CrawlSkipReason = Literal["disallowed", "outOfScope", "excluded", "notIncluded", "tooLong", "redirected"]
+"""Why a Crawl did not keep a page, or did not follow it where it led.
+
+``disallowed``, by its origin's robots.txt; ``outOfScope``; ``excluded``, by an ``exclude`` rule; ``notIncluded``, by
+no ``include`` rule; ``tooLong``, past the longest URL taken; ``redirected``, to a URL the Crawl takes, which is a page
+of its own.
+"""
 
 SearchPageVerdict = Literal["ok"]
 """The Verdict of a results page a Search answers from."""
@@ -123,6 +131,9 @@ _OPEN_VALUE = "open_value"
 _FOUND_IN = "map_url_found_in"
 """The kind of a failure to read a Map's URL whose way of being found disagrees with where."""
 
+_CRAWL_PAGE = "crawl_page"
+"""The kind of a failure to read a Crawl's page whose fields disagree with its depth or with why it was skipped."""
+
 
 def _read_open(refused: Iterable[str] = ()) -> BeforeValidator:
     """How a value the contract can grow by is read: as any text, but for one the contract gives elsewhere alone.
@@ -145,6 +156,20 @@ def _read_open(refused: Iterable[str] = ()) -> BeforeValidator:
 
 
 _OPEN = _read_open()
+
+
+def _given_not_null(value: object) -> object:
+    """A field the contract may leave out but never writes as null: null given is refused, not read as left out.
+
+    It runs only on a value the wire gives, so a field left out keeps its default.
+    """
+    if value is None:
+        raise PydanticCustomError(_CRAWL_PAGE, "Expected a value, or the field left out, not null")
+    return value
+
+
+_NOT_NULL = BeforeValidator(_given_not_null)
+"""For a field whose presence the contract's rule reads, so that null is not taken for its absence."""
 _ATTEMPT_MODE = _read_open(set(get_args(Mode)) - set(get_args(ResolvedMode)))
 """A Mode an attempt ran or starts in: never ``auto``, which picks one of the others."""
 
@@ -421,19 +446,29 @@ class SearchRequest(SearchOptions, total=False):
 
 
 @with_config(_REQUEST_CONFIG)
-class MapOptions(TypedDict, total=False):
-    """The options of a Map: each left out is the Engine's default."""
+class DiscoveryOptions(TypedDict, total=False):
+    """The rules a Map and a Crawl each find a Site's URLs by, the contract's one definition of them.
+
+    Each left out is the Engine's default.
+    """
 
     include: list[str]
     """Path patterns, as robots.txt writes them, at least one of which a URL's path and query must match; up to 50."""
     exclude: list[str]
     """Path patterns, as ``include`` writes them, none of which a URL's path and query may match; up to 50."""
     max_depth: int
-    """The most links from the start URL to a URL taken, from 0; without it, no limit of depth."""
+    """The most links from the start URL to a URL taken, from 0: with 0, none but the start URL and where it
+    redirects. Without it, no limit of depth."""
     scope: DiscoveryScope
     """How far from the start URL: ``site`` by default, every host of its registrable domain; ``host``; or ``path``."""
     ignore_robots_txt: bool
     """Whether to take URLs their origin's robots.txt disallows: ``False`` by default; politeness holds either way."""
+
+
+@with_config(_REQUEST_CONFIG)
+class MapOptions(DiscoveryOptions, total=False):
+    """The options of a Map: its discovery's rules and its own; each left out is the Engine's default."""
+
     sources: MapSources
     """Where to look for URLs: ``sitemapsAndLinks`` by default, both; ``sitemaps``, loading no page; or ``links``."""
     limit: int
@@ -448,6 +483,22 @@ class MapRequest(MapOptions, total=False):
 
     url: Required[str]
     """The URL to start from, ``http`` or ``https``, which sets the Site the Map keeps to."""
+
+
+@with_config(_REQUEST_CONFIG)
+class CrawlOptions(PageOptions, DiscoveryOptions, total=False):
+    """The options of a Crawl: its rules, its limit, and each page's options; each left out is the Engine's default."""
+
+    limit: int
+    """The most pages to take, the start URL's among them, from 1 to 10,000: 100 by default."""
+
+
+@with_config(_REQUEST_CONFIG)
+class CrawlRequest(CrawlOptions, total=False):
+    """A Crawl of a Site, fetched as a job, as the client sends it."""
+
+    url: Required[str]
+    """The URL to start from, ``http`` or ``https``, which sets the Site the Crawl keeps to and is its first page."""
 
 
 @with_config(_REQUEST_CONFIG)
@@ -815,7 +866,7 @@ class _Unknown(_Result):
 
 
 class UnknownPage(_Unknown):
-    """A page in a status this package does not know, as from a newer Engine: of several, or of a Batch."""
+    """A page in a status this package does not know, as from a newer Engine: of several, of a Batch, or of a Crawl."""
 
     url: str
     """The URL the request named."""
@@ -931,11 +982,63 @@ class UnknownJob(_Unknown):
     """The job's id."""
 
 
+class CrawlPageCounts(_Result):
+    """How many of a Crawl's pages are where."""
+
+    total: int
+    """Every page: its start URL's, and each it added."""
+    queued: int
+    """The pages waiting to start."""
+    running: int
+    """The pages being fetched."""
+    succeeded: int
+    """The pages fetched."""
+    failed: int
+    """The pages that ended with an error."""
+    skipped: int
+    """The pages it did not keep: those that redirected, and those robots.txt or its rules refused where they led."""
+    cancelled: int
+    """The pages cancelled before they ended."""
+
+
+class Crawl(_Result):
+    """A Crawl, as it stands."""
+
+    kind: Literal["crawl"]
+    """The job's kind: a Crawl."""
+    id: str
+    """The Crawl's id."""
+    status: Annotated[JobStatus | str, _OPEN]
+    """Where it is."""
+    submitted_at: datetime
+    """When it was submitted."""
+    ended_at: datetime | None = None
+    """When it ended, once it has."""
+    expires_at: datetime | None = None
+    """When the Engine removes it, with its results, once it has ended."""
+    limit: Annotated[int, Field(ge=1)]
+    """The most pages it takes, as its request gave it: at least 1, and at most what the Engine takes, which is its to
+    bound."""
+    pages: CrawlPageCounts
+    """How many of its pages are where."""
+    dropped: int
+    """How many URLs its pages link to that its rules took and it did not add, as past its limit."""
+
+
+class CrawlResponse(_Result):
+    """The answer to a Crawl's submission: the Crawl as it was queued, its start URL's page alone."""
+
+    data: Crawl
+    """The Crawl."""
+    meta: RequestMeta
+    """How the request was answered."""
+
+
 Job = Annotated[
-    Annotated[Batch, Tag("Batch")] | Annotated[UnknownJob, Tag("UnknownJob")],
-    Discriminator(_open_kind("kind", Batch, unknown=UnknownJob)),
+    Annotated[Batch, Tag("Batch")] | Annotated[Crawl, Tag("Crawl")] | Annotated[UnknownJob, Tag("UnknownJob")],
+    Discriminator(_open_kind("kind", Batch, Crawl, unknown=UnknownJob)),
 ]
-"""A job, of any kind: a Batch, or an ``UnknownJob`` for a kind this package does not know."""
+"""A job, of any kind: a Batch, a Crawl, or an ``UnknownJob`` for a kind this package does not know."""
 
 
 class JobResponse(_Result):
@@ -945,6 +1048,140 @@ class JobResponse(_Result):
     """The job."""
     meta: RequestMeta
     """How the request was answered."""
+
+
+class CrawlLinks(_Result):
+    """What a Crawl did with the links of a page it fetched, or with the URL a page redirected to."""
+
+    found: int
+    """How many URLs the page links to, each once."""
+    added: int
+    """How many of them the Crawl added as pages of its own."""
+    dropped: int
+    """How many of them the rules took that the Crawl did not add, as past its limit."""
+
+
+class _CrawlPage(_Result):
+    """What every page of a Crawl has: its URL, as a page found, at a depth past 0, holds it without its fragment."""
+
+    url: str
+    """The page's URL: the start URL as the request gave it, at depth 0, or the URL found, without its fragment."""
+    depth: Annotated[int, Field(ge=0)]
+    """How many links from the start URL the page was found, 0 for the start URL."""
+
+    @model_validator(mode="after")
+    def _found_without_fragment(self) -> Self:
+        if self.depth > 0 and "#" in self.url:
+            raise PydanticCustomError(_CRAWL_PAGE, "Expected a page found without its URL's fragment")
+        return self
+
+
+class CrawlPendingPage(_CrawlPage):
+    """A page of a Crawl that has not ended: waiting for its turn, being fetched, or cancelled before it ended."""
+
+    status: PendingStatus
+    """Where the page is."""
+
+
+class CrawlSucceededPage(_CrawlPage):
+    """A page of a Crawl that was fetched, with what the Crawl did with its links."""
+
+    status: Literal["succeeded"]
+    """The page's outcome."""
+    data: FetchData
+    """The page's content."""
+    meta: Meta
+    """How it was fetched, and what it cost."""
+    links: CrawlLinks
+    """What the Crawl did with the page's links."""
+
+
+class CrawlFailedPage(_CrawlPage):
+    """A page of a Crawl that ended with an error."""
+
+    status: Literal["failed"]
+    """The page's outcome."""
+    error: ErrorReport
+    """The error it ended with."""
+    meta: FailureMeta | None = None
+    """How its Fetch ran, and what it cost, when one of its attempts began."""
+    links: CrawlLinks | None = None
+    """What the Crawl did with its links, when it read them before the page failed."""
+
+
+class CrawlSkippedPage(_CrawlPage):
+    """A page of a Crawl it did not keep, and why: its content is not kept, and no page is added from its links.
+
+    A reason this package knows keeps the contract's rule of which fields come with it: ``links`` exactly for
+    ``redirected``; no ``redirected_to`` for ``tooLong``; and one for every reason but ``tooLong``, ``disallowed`` and
+    ``outOfScope``. One it does not know, as from a newer Engine, is read with them given or left out. Neither field is
+    ever null, whatever the reason.
+    """
+
+    status: Literal["skipped"]
+    """The page's outcome."""
+    reason: Annotated[CrawlSkipReason | str, _OPEN]
+    """Why the Crawl did not keep it."""
+    redirected_to: Annotated[str | None, _NOT_NULL] = None
+    """Where the page led, without its fragment: a redirect's target, never requested from this page, or where a
+    navigation the page started itself ended."""
+    links: Annotated[CrawlLinks | None, _NOT_NULL] = None
+    """For a page that redirected alone: what the Crawl did with the URL it redirected to."""
+    meta: FailureMeta | None = None
+    """How the page's Fetch ran until the Crawl stopped it, and what it cost, once one of its attempts began."""
+
+    @model_validator(mode="after")
+    def _fields_for_reason(self) -> Self:
+        if self.redirected_to is not None and "#" in self.redirected_to:
+            raise PydanticCustomError(_CRAWL_PAGE, "Expected where the page led without its fragment")
+        if self.reason not in get_args(CrawlSkipReason):
+            return self
+        if (self.links is not None) != (self.reason == "redirected"):
+            message = "Expected what the Crawl did with the target for a page that redirected, and for no other"
+            raise PydanticCustomError(_CRAWL_PAGE, message)
+        given = self.redirected_to is not None
+        if self.reason == "tooLong" and given:
+            raise PydanticCustomError(_CRAWL_PAGE, "Expected no URL where it led past the longest URL taken")
+        if self.reason not in {"tooLong", "disallowed", "outOfScope"} and not given:
+            raise PydanticCustomError(_CRAWL_PAGE, "Expected the URL the page led to")
+        return self
+
+
+CrawlEndedPage = Annotated[
+    Annotated[CrawlSucceededPage, Tag("CrawlSucceededPage")]
+    | Annotated[CrawlFailedPage, Tag("CrawlFailedPage")]
+    | Annotated[CrawlSkippedPage, Tag("CrawlSkippedPage")]
+    | Annotated[UnknownPage, Tag("UnknownPage")],
+    Discriminator(
+        _open_kind(
+            "status",
+            CrawlSucceededPage,
+            CrawlFailedPage,
+            CrawlSkippedPage,
+            unknown=UnknownPage,
+            refused=get_args(PendingStatus),
+        ),
+        custom_error_type="ended_page",
+        custom_error_message="A page that has not ended, where an ended page goes",
+    ),
+]
+"""A page of a Crawl, once it has ended: fetched, failed or skipped, or an ``UnknownPage`` for a status this package
+does not know."""
+
+CrawlPage = Annotated[
+    Annotated[CrawlPendingPage, Tag("CrawlPendingPage")]
+    | Annotated[CrawlSucceededPage, Tag("CrawlSucceededPage")]
+    | Annotated[CrawlFailedPage, Tag("CrawlFailedPage")]
+    | Annotated[CrawlSkippedPage, Tag("CrawlSkippedPage")]
+    | Annotated[UnknownPage, Tag("UnknownPage")],
+    Discriminator(
+        _open_kind(
+            "status", CrawlPendingPage, CrawlSucceededPage, CrawlFailedPage, CrawlSkippedPage, unknown=UnknownPage
+        )
+    ),
+]
+"""One page of a Crawl, as it stood when it was read: not ended, fetched, failed or skipped, or an ``UnknownPage``
+for a status this package does not know."""
 
 
 class PendingPage(_Result):
@@ -996,11 +1233,27 @@ class UnknownPart(_Unknown):
     """The cursor to the part after this one, while pages follow it, to give back unchanged."""
 
 
+class CrawlPart(_Result):
+    """A part of a Crawl's pages, in the order it added them, from its start URL's, and the cursor to the next part.
+
+    A Crawl that is still running may add pages after its last part's, which a later read gives.
+    """
+
+    kind: Literal["crawl"]
+    """The job's kind: a Crawl."""
+    pages: Annotated[list[CrawlPage], Field(min_length=1)]
+    """Up to ten pages, fewer when they are large, and always at least one."""
+    next: Annotated[str, Field(min_length=1)] | None = None
+    """The cursor to the part after this one, while pages follow it, to give back unchanged."""
+
+
 JobPart = Annotated[
-    Annotated[BatchPart, Tag("BatchPart")] | Annotated[UnknownPart, Tag("UnknownPart")],
-    Discriminator(_open_kind("kind", BatchPart, unknown=UnknownPart)),
+    Annotated[BatchPart, Tag("BatchPart")]
+    | Annotated[CrawlPart, Tag("CrawlPart")]
+    | Annotated[UnknownPart, Tag("UnknownPart")],
+    Discriminator(_open_kind("kind", BatchPart, CrawlPart, unknown=UnknownPart)),
 ]
-"""A part of a job's pages: a Batch's, or an ``UnknownPart`` for a kind this package does not know."""
+"""A part of a job's pages: a Batch's, a Crawl's, or an ``UnknownPart`` for a kind this package does not know."""
 
 
 class BatchPartResponse(_Result):
@@ -1069,6 +1322,40 @@ class JobEndedEvent(_Result):
     """How it ended."""
 
 
+class CrawlPageEndedEvent(_Result):
+    """One of a Crawl's pages has ended: fetched, failed or skipped."""
+
+    type: Literal["crawlPageEnded"]
+    """The event's kind."""
+    sequence: Annotated[int, Field(ge=0, le=_LAST_SEQUENCE)]
+    """The event's place among the Crawl's events, from 1: the id to follow on from."""
+    position: int
+    """The page's place among the Crawl's pages, from 0 for its start URL's."""
+    page: CrawlEndedPage
+    """The page, with its result, its error or why it was skipped, or an ``UnknownPage`` for a status this package
+    does not know."""
+
+
+class CrawlWaitingEvent(_Result):
+    """The Crawl's pages wait, as for room in the Engine's storage."""
+
+    type: Literal["crawlWaiting"]
+    """The event's kind."""
+    sequence: Annotated[int, Field(ge=0, le=_LAST_SEQUENCE)]
+    """The event's place among the Crawl's events, from 1: the id to follow on from."""
+    reason: Annotated[WaitReason | str, _OPEN]
+    """Why they wait."""
+
+
+class CrawlResumedEvent(_Result):
+    """The Crawl's pages go on after a wait."""
+
+    type: Literal["crawlResumed"]
+    """The event's kind."""
+    sequence: Annotated[int, Field(ge=0, le=_LAST_SEQUENCE)]
+    """The event's place among the Crawl's events, from 1: the id to follow on from."""
+
+
 class UnknownEvent(_Unknown):
     """A step of a Batch's progress of a kind this package does not know, as from a newer Engine."""
 
@@ -1083,6 +1370,9 @@ BatchEvent = Annotated[
     | Annotated[BatchEndedEvent, Tag("BatchEndedEvent")]
     | Annotated[BatchWaitingEvent, Tag("BatchWaitingEvent")]
     | Annotated[BatchResumedEvent, Tag("BatchResumedEvent")]
+    | Annotated[CrawlPageEndedEvent, Tag("CrawlPageEndedEvent")]
+    | Annotated[CrawlWaitingEvent, Tag("CrawlWaitingEvent")]
+    | Annotated[CrawlResumedEvent, Tag("CrawlResumedEvent")]
     | Annotated[JobEndedEvent, Tag("JobEndedEvent")]
     | Annotated[UnknownEvent, Tag("UnknownEvent")],
     Discriminator(
@@ -1092,17 +1382,20 @@ BatchEvent = Annotated[
             BatchEndedEvent,
             BatchWaitingEvent,
             BatchResumedEvent,
+            CrawlPageEndedEvent,
+            CrawlWaitingEvent,
+            CrawlResumedEvent,
             JobEndedEvent,
             unknown=UnknownEvent,
         )
     ),
 ]
-"""One step of a job's progress: a Batch's, the ``jobEnded`` of a job of any other kind, or an ``UnknownEvent`` for a
-kind this package does not know."""
+"""One step of a job's progress: a Batch's, a Crawl's, the ``jobEnded`` of a job of any kind but a Batch, or an
+``UnknownEvent`` for a kind this package does not know."""
 
 
 class BatchEventResponse(_Result):
-    """One step of a Batch's progress, as its events carry it."""
+    """One step of a job's progress, of any kind, as its events carry it."""
 
     data: BatchEvent
     """The event."""

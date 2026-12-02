@@ -3,8 +3,18 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it, layer } from "@effect/vitest"
-import { BatchResponse, Health, JobId, makeEngineKey, RequestMeta, RestApi } from "@xrio/contract"
-import { Playbook, Site, Telemetry } from "@xrio/engine"
+import {
+  BatchResponse,
+  CrawlResponse,
+  type FetchResponse,
+  Health,
+  HttpUrl,
+  JobId,
+  makeEngineKey,
+  RequestMeta,
+  RestApi
+} from "@xrio/contract"
+import { Batcher, Crawler, JobQueue, Jobs, Playbook, Site, Storage, Telemetry } from "@xrio/engine"
 import { exportedAt, isolated, makeCollector } from "@xrio/engine/test/Collector"
 import { eventually, listen, unusedPort } from "@xrio/engine/test/Servers"
 import {
@@ -15,7 +25,7 @@ import {
   UnexpectedResponse,
   XrioApiError
 } from "@xrio/sdk"
-import { isBatch, ReadBatchPage, ReadBatchResponse, XrioClient } from "@xrio/sdk/effect"
+import { isBatch, isCrawl, ReadBatchPage, ReadBatchResponse, XrioClient } from "@xrio/sdk/effect"
 import * as SdkKeyFile from "@xrio/sdk/KeyFile"
 import {
   Array as Arr,
@@ -1132,8 +1142,9 @@ describe("A key the Engine makes", () => {
  * clients' reading or to the contract leaves these as they were: a Batch,
  * its status any text, as the clients read it openly; a part of its pages,
  * each page as `ReadBatchPage` reads it, which this change leaves as it was;
- * and an event, of a Batch's kinds. Each reads what the test's answers hold,
- * a Batch, its pages and its `batchEnded`, at least as strictly as those
+ * and an event, of a Batch's kinds, a `pageEnded`'s page read so too. Each
+ * reads what the test's answers hold, a Batch, its pages, a `pageEnded` with
+ * a page's result and its `batchEnded`, at least as strictly as those
  * clients did, which is enough to show that a Batch's answers still read;
  * and each leaves out a field it does not know, as theirs did.
  */
@@ -1161,7 +1172,12 @@ const partBefore = Schema.Struct({
 })
 const eventBefore = Schema.Struct({
   data: Schema.Union([
-    Schema.Struct({ type: Schema.Literal("pageEnded"), sequence: Schema.Natural, position: Schema.Natural }),
+    Schema.Struct({
+      type: Schema.Literal("pageEnded"),
+      sequence: Schema.Natural,
+      position: Schema.Natural,
+      page: ReadBatchPage
+    }),
     Schema.Struct({
       type: Schema.Literal("batchEnded"),
       sequence: Schema.Natural,
@@ -1174,25 +1190,55 @@ const eventBefore = Schema.Struct({
 })
 
 /**
- * The events of a job's stream, `stream`, as the clients before jobs had
- * kinds read them: read by the SDK's own reader of the format, `Sse.decode`,
- * as the SDK reads a follow, which this change leaves as it was; each
- * event's data then read by `eventBefore`, its id its sequence and its name
- * its type, which they refused otherwise, as a follower that sends the id
- * back would miss events or see them twice.
+ * An answer of the Engine at `url` to `method` on `path`, with `body` sent
+ * as JSON: its content type and its text, each read by the case as the
+ * clients before jobs had kinds read that route's answer.
  */
-const eventsBefore = (stream: string) =>
-  Stream.make(stream).pipe(
-    Stream.pipeThroughChannel(Sse.decode({ maxEventSize: Number.POSITIVE_INFINITY })),
-    Stream.mapEffect((event) =>
-      Effect.sync(() => {
-        const { data } = Schema.decodeUnknownSync(Schema.fromJsonString(eventBefore))(event.data)
-        assert.deepStrictEqual([event.id, event.event], [String(data.sequence), data.type])
-        return data
-      })
-    ),
-    Stream.runCollect
+const answerOf = (url: string, method: string, path: string, body?: unknown) =>
+  Effect.promise(async () => {
+    const response = await fetch(`${url}${path}`, {
+      method,
+      headers: { authorization: `Bearer ${key}`, "content-type": "application/json" },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) })
+    })
+    return { contentType: response.headers.get("content-type") ?? "", text: await response.text() }
+  })
+
+/** `answer`'s JSON, read by `schema`. */
+const readAs = <S extends Schema.Top & { readonly DecodingServices: never }>(
+  schema: S,
+  answer: { readonly text: string }
+) => Schema.decodeUnknownSync(Schema.fromJsonString(schema))(answer.text)
+
+/**
+ * The events of a job's stream, as the clients before jobs had kinds read
+ * them, by the SDK's own read path, which this change leaves as it was:
+ * its content type `text/event-stream`, with parameters or none, as the
+ * SDK's follow checks it, and none that only begins so; its text read by
+ * the SDK's reader of the format, `Sse.decode`; each event's data then read
+ * by `eventBefore`, its id its sequence and its name its type, which they
+ * refused otherwise, as a follower that sends the id back would miss events
+ * or see them twice.
+ */
+const eventsBefore = ({ contentType, text }: { readonly contentType: string; readonly text: string }) =>
+  Effect.sync(() => assert.match(contentType, /^text\/event-stream\s*(;|$)/i, "not server-sent events")).pipe(
+    Effect.andThen(
+      Stream.make(text).pipe(
+        Stream.pipeThroughChannel(Sse.decode({ maxEventSize: Number.POSITIVE_INFINITY })),
+        Stream.mapEffect((event) =>
+          Effect.sync(() => {
+            const { data } = Schema.decodeUnknownSync(Schema.fromJsonString(eventBefore))(event.data)
+            assert.deepStrictEqual([event.id, event.event], [String(data.sequence), data.type])
+            return data
+          })
+        ),
+        Stream.runCollect
+      )
+    )
   )
+
+/** `text` as an answer of the event stream's content type. */
+const eventStream = (text: string) => ({ contentType: "text/event-stream", text })
 
 describe("A job's stream as the clients before jobs had kinds read it", () => {
   const data = JSON.stringify({
@@ -1203,18 +1249,110 @@ describe("A job's stream as the clients before jobs had kinds read it", () => {
 
   it.effect("reads a frame that a blank line ends, and none that no blank line ends", () =>
     Effect.gen(function*() {
-      assert.deepStrictEqual(yield* eventsBefore(`: open\n\n${frame}\n`), [
+      assert.deepStrictEqual(yield* eventsBefore(eventStream(`: open\n\n${frame}\n`)), [
         { type: "batchEnded", sequence: 1, status: "cancelled" }
       ])
-      assert.deepStrictEqual(yield* eventsBefore(`: open\n\n${frame}`), [])
+      assert.deepStrictEqual(yield* eventsBefore(eventStream(`: open\n\n${frame}`)), [])
+    }))
+
+  it.effect("reads a stream whose content type has parameters, and refuses one that only begins as an event stream's", () =>
+    Effect.gen(function*() {
+      const ended = [{ type: "batchEnded" as const, sequence: 1, status: "cancelled" as const }]
+      for (const contentType of ["text/event-stream; charset=utf-8", "Text/Event-Stream"]) {
+        assert.deepStrictEqual(yield* eventsBefore({ contentType, text: `${frame}\n` }), ended, contentType)
+      }
+      for (const contentType of ["text/event-stream-invalid", "text/event-streams", "application/json", ""]) {
+        const refused = yield* Effect.exit(eventsBefore({ contentType, text: `${frame}\n` }))
+        assert.isTrue(Exit.isFailure(refused), contentType)
+      }
     }))
 
   it.effect("refuses a frame with its data line twice, whose lines the reader joins into one text", () =>
     Effect.gen(function*() {
-      const twice = yield* Effect.exit(eventsBefore(`: open\n\n${frame}data: ${data}\n\n`))
+      const twice = yield* Effect.exit(eventsBefore(eventStream(`: open\n\n${frame}data: ${data}\n\n`)))
       assert.isTrue(Exit.isFailure(twice))
     }))
+
+  it.effect("refuses a pageEnded with no page, which those clients required", () =>
+    Effect.gen(function*() {
+      const pageless = JSON.stringify({
+        data: { type: "pageEnded", sequence: 1, position: 0 },
+        meta: { requestId: "r" }
+      })
+      const refused = yield* Effect.exit(eventsBefore(eventStream(`id: 1\nevent: pageEnded\ndata: ${pageless}\n\n`)))
+      assert.isTrue(Exit.isFailure(refused))
+    }))
+
+  it.effect("refuses an event whose sequence and id are below 0, as the SDK's models do", () =>
+    Effect.gen(function*() {
+      const below = JSON.stringify({
+        data: { type: "batchEnded", sequence: -1, status: "cancelled" },
+        meta: { requestId: "r" }
+      })
+      const refused = yield* Effect.exit(eventsBefore(eventStream(`id: -1\nevent: batchEnded\ndata: ${below}\n\n`)))
+      assert.isTrue(Exit.isFailure(refused))
+    }))
 })
+
+/** A page's result, as a Fetch that loaded `url` returns it, with a short page's Markdown that names its path. */
+const loadedAs = (url: string): FetchResponse => ({
+  data: { url, markdown: `# ${new URL(url).pathname}` },
+  meta: {
+    requestId: `request of ${url}`,
+    status: 200,
+    verdict: "ok",
+    mode: "http",
+    session: { id: "session-1", os: "windows" },
+    cached: false,
+    attempts: 1,
+    timingsMs: { total: 100 },
+    cost: { bytes: 10, browserMs: 0 }
+  }
+})
+
+/**
+ * The job routes' reader, its Batcher and Crawler, on a queue of their own
+ * in memory, whose Batches' pages each end as a Fetch that loaded them with
+ * a short page's Markdown: so that a Batch's stream gives each page's result
+ * before its end, which the idle Engine's queue, running no page, never does.
+ */
+const pagesLoaded = Jobs.layer.pipe(
+  Layer.provideMerge(Layer.merge(Batcher.layer, Crawler.layer)),
+  Layer.provide(JobQueue.layer({
+    handlers: [
+      JobQueue.handle(Batcher.kind, (request) => Effect.sync(() => loadedAs(request.url)))
+    ],
+    concurrency: 1
+  })),
+  Layer.provide(Storage.layerMemory),
+  Layer.fresh
+)
+
+// Through the Engine's own listener on loopback, on an Engine whose Batches' pages end with a result.
+layer(listening.pipe(Layer.provideMerge(Layer.merge(idleEngine, pagesLoaded))), { excludeTestServices: true })(
+  "The clients before jobs had kinds, of an Engine that ends a Batch's pages",
+  (it) => {
+    it.effect("read a Batch's pages that ended with their results, in its part and in its stream", () =>
+      Effect.gen(function*() {
+        const url = yield* listenerUrl
+        const urls = ["https://example.com/a", "https://example.com/b"]
+        const { id } = readAs(batchBefore, yield* answerOf(url, "POST", "/v1/batch", { urls })).data
+        // Followed to its end, which a stream of a Batch that ends gives last: each page's result comes before it.
+        const events = yield* eventsBefore(yield* answerOf(url, "GET", `/v1/jobs/${id}/events`))
+        assert.deepStrictEqual(events.map((event) => event.type), ["pageEnded", "pageEnded", "batchEnded"])
+        const ended = events.flatMap((event) => event.type === "pageEnded" ? [event.page] : [])
+        assert.sameMembers(ended.map((page) => page.url), urls)
+        for (const page of ended) {
+          assert.include(page.status === "succeeded" && "data" in page ? page.data.markdown ?? "" : "", "# /")
+        }
+        const part = readAs(partBefore, yield* answerOf(url, "GET", `/v1/jobs/${id}/pages`)).data
+        assert.deepStrictEqual(
+          part.pages.map((page) => [page.url, page.status]),
+          urls.map((sent) => [sent, "succeeded"])
+        )
+      }))
+  }
+)
 
 describe("The SDK's clients", () => {
   // Through the Engine's own listener on loopback, as a program reaches it, on an Engine that loads no page.
@@ -1437,42 +1575,28 @@ describe("The SDK's clients", () => {
     it.effect("give a Batch's answers, its submission's and every job route's, as the clients before jobs had kinds read them", () =>
       Effect.gen(function*() {
         const url = yield* listenerUrl
-        const answer = (method: string, path: string, body?: unknown) =>
-          Effect.promise(async () => {
-            const response = await fetch(`${url}${path}`, {
-              method,
-              headers: { authorization: `Bearer ${key}`, "content-type": "application/json" },
-              ...(body === undefined ? {} : { body: JSON.stringify(body) })
-            })
-            if (response.headers.get("content-type")?.startsWith("text/event-stream") === true) {
-              return await response.text()
-            }
-            const json: unknown = await response.json()
-            return json
-          })
         // The stand-in Engine runs no page, so the Batch is running until it is cancelled.
-        const submitted = yield* answer("POST", "/v1/batch", {
+        const submitted = yield* answerOf(url, "POST", "/v1/batch", {
           urls: ["https://example.com/a", "https://example.com/b"]
         })
-        const id = Schema.decodeUnknownSync(batchBefore)(submitted).data.id
-        const read = yield* answer("GET", `/v1/jobs/${id}`)
-        const cancelled = yield* answer("DELETE", `/v1/jobs/${id}`)
+        const id = readAs(batchBefore, submitted).data.id
+        const read = yield* answerOf(url, "GET", `/v1/jobs/${id}`)
+        const cancelled = yield* answerOf(url, "DELETE", `/v1/jobs/${id}`)
         const statuses = [submitted, read, cancelled].map((each) => {
-          const job = Schema.decodeUnknownSync(batchBefore)(each).data
+          const job = readAs(batchBefore, each).data
           assert.strictEqual(job.id, id)
           assert.notProperty(job, "kind")
           // The answer itself names the kind, which only a client that knows kinds reads.
-          assert.strictEqual(Schema.decodeUnknownSync(ReadBatchResponse)(each).data.kind, "batch")
+          assert.strictEqual(readAs(ReadBatchResponse, each).data.kind, "batch")
           return job.status
         })
         assert.deepStrictEqual(statuses, ["running", "running", "cancelled"])
 
-        const part = Schema.decodeUnknownSync(partBefore)(yield* answer("GET", `/v1/jobs/${id}/pages`)).data
+        const part = readAs(partBefore, yield* answerOf(url, "GET", `/v1/jobs/${id}/pages`)).data
         assert.notProperty(part, "kind")
         assert.deepStrictEqual(part.pages.map((page) => page.status), ["cancelled", "cancelled"])
 
-        const stream = yield* answer("GET", `/v1/jobs/${id}/events`)
-        assert.deepStrictEqual(yield* eventsBefore(String(stream)), [{
+        assert.deepStrictEqual(yield* eventsBefore(yield* answerOf(url, "GET", `/v1/jobs/${id}/events`)), [{
           type: "batchEnded",
           sequence: 1,
           status: "cancelled"
@@ -1550,6 +1674,66 @@ describe("The SDK's clients", () => {
         )
       }))
 
+    it.effect("submit a Crawl, read it and its pages, follow its events and cancel it, through both clients", () =>
+      Effect.gen(function*() {
+        const url = yield* listenerUrl
+        const client = yield* effectClient({ url, key })
+        // The stand-in Engine runs no page, so a Crawl stays queued, as its start URL's page alone, until cancelled.
+        const submitted = yield* client.crawl.submit({ url: "https://example.com/start", maxDepth: 1 })
+        assert.deepStrictEqual(
+          [submitted.data.kind, submitted.data.status, submitted.data.limit, submitted.data.pages.queued],
+          ["crawl", "running", 100, 1]
+        )
+        const read = yield* client.batch.get(submitted.data.id)
+        assert(isCrawl(read.data))
+        assert.deepStrictEqual(read.data, submitted.data)
+        const part = yield* client.batch.pages(submitted.data.id)
+        assert.deepStrictEqual(part.data, {
+          kind: "crawl",
+          pages: [{ url: HttpUrl.make("https://example.com/start"), status: "queued", depth: 0 }]
+        })
+        const cancelled = yield* client.batch.cancel(submitted.data.id)
+        assert(isCrawl(cancelled.data))
+        assert.deepStrictEqual([cancelled.data.status, cancelled.data.pages.cancelled], ["cancelled", 1])
+        const events = yield* Stream.runCollect(client.batch.events(submitted.data.id))
+        assert.deepStrictEqual(events.map((event) => event.data), [
+          { type: "jobEnded", kind: "crawl", sequence: 1, status: "cancelled" }
+        ])
+        const pages = yield* Stream.runCollect(client.batch.everyPage(submitted.data.id))
+        assert.deepStrictEqual(pages.map((page) => [page.url, page.status]), [[
+          "https://example.com/start",
+          "cancelled"
+        ]])
+
+        const promised = yield* Effect.promise(() => createClient({ url, key }))
+        const other = yield* Effect.promise(() => promised.crawl.submit({ url: "https://example.org/", limit: 3 }))
+        // Dates as JSON carries them, as the contract's types encode them.
+        assert.strictEqual(typeof other.data.submittedAt, "string")
+        assert.deepStrictEqual(Schema.decodeUnknownSync(CrawlResponse)(other).data.limit, 3)
+        const promisedRead = yield* Effect.promise(() => promised.batch.get(other.data.id))
+        assert.deepStrictEqual(promisedRead.data, other.data)
+        const promisedPart = yield* Effect.promise(() => promised.batch.pages(other.data.id))
+        assert.deepStrictEqual(promisedPart.data, {
+          kind: "crawl",
+          pages: [{ url: "https://example.org/", status: "queued", depth: 0 }]
+        })
+        const otherCancelled = yield* Effect.promise(() => promised.batch.cancel(other.data.id))
+        assert.strictEqual(otherCancelled.data.status, "cancelled")
+        const followed = yield* Effect.promise(() => collected(promised.batch.events(other.data.id)))
+        assert.deepStrictEqual(followed.map((event) => event.data.type), ["jobEnded"])
+        const promisedPages = yield* Effect.promise(() => collected(promised.batch.everyPage(other.data.id)))
+        // A Crawl's page as JSON carries it, its depth with it.
+        assert.deepStrictEqual(promisedPages, [{ url: "https://example.org/", status: "cancelled", depth: 0 }])
+
+        // A request the Engine would refuse is refused before it is sent, by both clients, as a program without types
+        // would send it.
+        const misspelled = { url: "https://example.com/", limt: 3 }
+        const refused = yield* Effect.flip(client.crawl.submit(misspelled))
+        assert.strictEqual(refused._tag, "InvalidRequest")
+        const rejected = yield* rejection(() => promised.crawl.submit(misspelled))
+        assert.deepStrictEqual(rejected instanceof XrioApiError ? [rejected.type] : [], ["invalid_request"])
+      }))
+
     it.effect("send each request in a span of its route, and each call in a span of its own, which name none of the request's parameters", () =>
       Effect.gen(function*() {
         const collector = yield* makeCollector()
@@ -1565,6 +1749,8 @@ describe("The SDK's clients", () => {
             yield* client.fetchUrls({ urls: ["http://10.0.0.1/", "http://10.0.0.2/"] })
             const submitted = yield* client.batch.submit({ urls: ["https://example.com/"] })
             yield* client.batch.cancel(submitted.data.id)
+            const crawl = yield* client.crawl.submit({ url: "https://example.com/" })
+            yield* client.batch.cancel(crawl.data.id)
             yield* client.batch.pages(submitted.data.id)
             yield* Stream.runCollect(client.batch.everyPage(submitted.data.id))
             // A follow whose consumer fails at its event: the follow's own span records the follow, which ended well.
@@ -1600,6 +1786,7 @@ describe("The SDK's clients", () => {
             "GET /v1/health",
             "POST /v1/fetch",
             "POST /v1/batch",
+            "POST /v1/crawl",
             "GET /v1/jobs/{id}",
             "DELETE /v1/jobs/{id}",
             "GET /v1/jobs/{id}/events",
@@ -1610,6 +1797,7 @@ describe("The SDK's clients", () => {
             "Calls.fetch",
             "Calls.fetchUrls",
             "Calls.submitBatch",
+            "Calls.submitCrawl",
             "Calls.getBatch",
             "Calls.cancelBatch",
             "Calls.batchEvents",

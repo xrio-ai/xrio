@@ -18,6 +18,7 @@ from typing import Any
 import httpx
 import pytest
 from conftest import ENGINE, KEY, frame
+from pydantic import ValidationError
 
 from xrio import (
     AsyncXrio,
@@ -26,8 +27,20 @@ from xrio import (
     BatchPart,
     BlockedError,
     ClickAction,
+    Crawl,
+    CrawlFailedPage,
+    CrawlLinks,
+    CrawlPage,
+    CrawlPageEndedEvent,
+    CrawlPart,
+    CrawlPendingPage,
+    CrawlResumedEvent,
+    CrawlSkippedPage,
+    CrawlSucceededPage,
+    CrawlWaitingEvent,
     EngineConnectionError,
     InternalError,
+    JobEndedEvent,
     PageEndedEvent,
     PersonaRequest,
     PlaybookChecks,
@@ -478,7 +491,7 @@ class _Parts:
     def __init__(self, parts: list[dict[str, Any]]) -> None:
         self._parts = iter(parts)
         self.queries: list[str] = []
-        self.given_pages: list[weakref.ref[BatchPage]] = []
+        self.given_pages: list[weakref.ref[BatchPage | CrawlPage]] = []
         self.kept: list[object] = []
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
@@ -635,6 +648,265 @@ def test_a_part_with_no_page_or_an_empty_cursor_is_refused(part: dict[str, Any],
         pytest.raises(UnexpectedResponseError, match=where),
     ):
         client.get_batch_pages("b")
+
+
+CRAWL: dict[str, Any] = {
+    "kind": "crawl",
+    "id": "c",
+    "status": "running",
+    "submittedAt": "2026-12-02T08:00:00.000Z",
+    "limit": 5,
+    "pages": {"total": 1, "queued": 1, "running": 0, "succeeded": 0, "failed": 0, "skipped": 0, "cancelled": 0},
+    "dropped": 0,
+}
+"""A Crawl as its submission answers it: its start URL's page alone."""
+
+
+async def test_submits_a_crawl_as_its_caller_wrote_it_and_reads_its_answer_as_a_crawl() -> None:
+    # Only what the caller wrote is sent, its options under the Engine's names, so that the Engine applies every
+    # default; the 202 a submission is answered with reads as the Crawl, through each client.
+    sent: list[tuple[str, str, object]] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        sent.append((request.method, request.url.path, json.loads(request.content)))
+        return httpx.Response(202, json={"data": CRAWL, "meta": {"requestId": "r"}})
+
+    with (
+        httpx.Client(transport=httpx.MockTransport(answer)) as http,
+        Xrio(ENGINE, api_key=KEY, http_client=http) as client,
+    ):
+        answers = [
+            client.submit_crawl("https://example.com/"),
+            client.submit_crawl("https://example.com/", limit=5, max_depth=2, include=["/docs/*"]),
+        ]
+    async with (
+        httpx.AsyncClient(transport=httpx.MockTransport(answer)) as async_http,
+        AsyncXrio(ENGINE, api_key=KEY, http_client=async_http) as async_client,
+    ):
+        answers += [
+            await async_client.submit_crawl("https://example.com/"),
+            await async_client.submit_crawl("https://example.com/", limit=5, max_depth=2, include=["/docs/*"]),
+        ]
+    with_options = {"url": "https://example.com/", "limit": 5, "maxDepth": 2, "include": ["/docs/*"]}
+    assert sent == [("POST", "/v1/crawl", {"url": "https://example.com/"}), ("POST", "/v1/crawl", with_options)] * 2
+    for submitted in answers:
+        assert isinstance(submitted.data, Crawl)
+        crawl = submitted.data
+        assert (crawl.id, crawl.status, crawl.limit, crawl.dropped, crawl.ended_at) == ("c", "running", 5, 0, None)
+        assert (crawl.pages.total, crawl.pages.queued, crawl.pages.skipped) == (1, 1, 0)
+        assert submitted.meta.request_id == "r"
+
+
+def _nothing_sent(request: httpx.Request) -> httpx.Response:
+    message = f"nothing should be sent, but {request.method} {request.url} was"
+    raise AssertionError(message)
+
+
+@pytest.mark.parametrize(
+    ("options", "named"),
+    [
+        ({"screenshot": ScreenshotRequest()}, "screenshot"),
+        ({"max_dept": 2}, "max_dept"),
+        ({"urls": ["https://example.com/a"]}, "urls"),
+    ],
+    ids=["a Screenshot", "a misspelled option", "a Batch's URLs"],
+)
+async def test_refuses_an_option_a_crawl_does_not_take_before_sending(options: dict[str, Any], named: str) -> None:
+    # A Crawl's results are kept in the Engine's database, which takes no Screenshot, and no one waits on a Crawl to
+    # see an option it went without: each is refused by name, through each client, and nothing reaches the stand-in.
+    with (
+        httpx.Client(transport=httpx.MockTransport(_nothing_sent)) as http,
+        Xrio(ENGINE, api_key=KEY, http_client=http) as client,
+        pytest.raises(ValidationError, match=f"\n{named}\n"),
+    ):
+        client.submit_crawl("https://example.com/", **options)
+    async with (
+        httpx.AsyncClient(transport=httpx.MockTransport(_nothing_sent)) as async_http,
+        AsyncXrio(ENGINE, api_key=KEY, http_client=async_http) as async_client,
+    ):
+        with pytest.raises(ValidationError, match=f"\n{named}\n"):
+            await async_client.submit_crawl("https://example.com/", **options)
+
+
+async def test_reads_a_crawl_read_or_cancelled_by_its_id_as_a_crawl() -> None:
+    # The job routes take a job of any kind: a Crawl's id gives the Crawl, not a job of a kind the client does not
+    # know.
+    ended = {
+        **CRAWL,
+        "status": "cancelled",
+        "endedAt": "2026-12-02T08:01:00.000Z",
+        "expiresAt": "2026-12-09T08:01:00.000Z",
+        "pages": {**CRAWL["pages"], "total": 4, "queued": 0, "succeeded": 1, "skipped": 1, "cancelled": 2},
+        "dropped": 7,
+    }
+    sent: list[tuple[str, str]] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        sent.append((request.method, request.url.path))
+        return httpx.Response(200, json={"data": ended, "meta": {"requestId": "r"}})
+
+    with (
+        httpx.Client(transport=httpx.MockTransport(answer)) as http,
+        Xrio(ENGINE, api_key=KEY, http_client=http) as client,
+    ):
+        answers = [client.get_batch("c"), client.cancel_batch("c")]
+    async with (
+        httpx.AsyncClient(transport=httpx.MockTransport(answer)) as async_http,
+        AsyncXrio(ENGINE, api_key=KEY, http_client=async_http) as async_client,
+    ):
+        answers += [await async_client.get_batch("c"), await async_client.cancel_batch("c")]
+    assert sent == [("GET", "/v1/jobs/c"), ("DELETE", "/v1/jobs/c")] * 2
+    for read in answers:
+        assert isinstance(read.data, Crawl)
+        assert (read.data.status, read.data.dropped, read.data.pages.skipped, read.data.pages.cancelled) == (
+            "cancelled",
+            7,
+            1,
+            2,
+        )
+        assert read.data.ended_at is not None
+        assert read.data.expires_at is not None
+
+
+LINKS = {"found": 3, "added": 2, "dropped": 1}
+"""What a Crawl did with a page's links: one of them past its limit."""
+
+CRAWL_PAGES: list[dict[str, Any]] = [
+    # The start URL's page, at depth 0, keeps the URL as the request gave it, its fragment included.
+    {
+        "url": "https://example.com/#top",
+        "status": "succeeded",
+        "depth": 0,
+        "data": {"url": "https://example.com/"},
+        "meta": META,
+        "links": LINKS,
+    },
+    {"url": "https://example.com/a", "status": "running", "depth": 1},
+    {
+        "url": "https://example.com/b",
+        "status": "failed",
+        "depth": 1,
+        "error": {"type": "navigation_failed", "message": "m", "retryable": True},
+    },
+    {
+        "url": "https://example.com/c",
+        "status": "skipped",
+        "depth": 1,
+        "reason": "redirected",
+        "redirectedTo": "https://example.com/d",
+        "links": {"found": 1, "added": 1, "dropped": 0},
+    },
+    # robots.txt refused it at its own URL: there is nowhere it led to give.
+    {"url": "https://example.com/private", "status": "skipped", "depth": 2, "reason": "disallowed"},
+]
+"""A part of a Crawl's pages, one of each kind."""
+
+
+async def test_reads_a_part_of_a_crawls_pages_each_as_its_kind() -> None:
+    # A part names its job's kind, so a Crawl's pages are read as a Crawl's, each with its depth and what the Crawl
+    # did with its links, and a Crawl's pages are given one at a time as a Batch's are, through each client.
+    def answer(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/v1/jobs/c/pages", request.url.path
+        first = request.url.query == b""
+        part = (
+            {"kind": "crawl", "pages": CRAWL_PAGES[:3], "next": "two"}
+            if first
+            else {"kind": "crawl", "pages": CRAWL_PAGES[3:]}
+        )
+        return httpx.Response(200, json={"data": part, "meta": {"requestId": "r"}})
+
+    with (
+        httpx.Client(transport=httpx.MockTransport(answer)) as http,
+        Xrio(ENGINE, api_key=KEY, http_client=http) as client,
+    ):
+        parts = [client.get_batch_pages("c")]
+        each: list[list[BatchPage | CrawlPage]] = [list(client.batch_pages("c"))]
+    async with (
+        httpx.AsyncClient(transport=httpx.MockTransport(answer)) as async_http,
+        AsyncXrio(ENGINE, api_key=KEY, http_client=async_http) as async_client,
+    ):
+        parts.append(await async_client.get_batch_pages("c"))
+        each.append([page async for page in async_client.batch_pages("c")])
+    for read in parts:
+        assert isinstance(read.data, CrawlPart)
+        assert (len(read.data.pages), read.data.next) == (3, "two")
+    for pages in each:
+        succeeded, running, failed, redirected, disallowed = pages
+        assert isinstance(succeeded, CrawlSucceededPage)
+        assert (succeeded.url, succeeded.depth, succeeded.data.url) == (
+            "https://example.com/#top",
+            0,
+            "https://example.com/",
+        )
+        assert succeeded.links == CrawlLinks(found=3, added=2, dropped=1)
+        assert isinstance(running, CrawlPendingPage)
+        assert (running.status, running.depth) == ("running", 1)
+        assert isinstance(failed, CrawlFailedPage)
+        assert (failed.error.type, failed.links, failed.meta) == ("navigation_failed", None, None)
+        assert isinstance(redirected, CrawlSkippedPage)
+        assert (redirected.reason, redirected.redirected_to) == ("redirected", "https://example.com/d")
+        assert redirected.links == CrawlLinks(found=1, added=1, dropped=0)
+        assert isinstance(disallowed, CrawlSkippedPage)
+        assert (disallowed.reason, disallowed.depth, disallowed.redirected_to, disallowed.links) == (
+            "disallowed",
+            2,
+            None,
+            None,
+        )
+
+
+CRAWL_STEPS: list[dict[str, Any]] = [
+    {"type": "crawlPageEnded", "sequence": 1, "position": 0, "page": CRAWL_PAGES[0]},
+    {"type": "crawlWaiting", "sequence": 2, "reason": "storage"},
+    {"type": "crawlResumed", "sequence": 3},
+    {
+        "type": "crawlPageEnded",
+        "sequence": 4,
+        "position": 1,
+        "page": {
+            "url": "https://example.com/old",
+            "status": "skipped",
+            "depth": 1,
+            "reason": "excluded",
+            "redirectedTo": "https://example.com/admin/",
+        },
+    },
+    {"type": "jobEnded", "kind": "crawl", "sequence": 5, "status": "completed"},
+]
+"""A Crawl's events, from its first page to its end."""
+
+
+@both
+async def test_reads_a_crawls_events_each_as_its_kind_and_ends_on_its_job_ended(reader: str) -> None:
+    steps, error = await read(reader, _Engine([frame(step) for step in CRAWL_STEPS]))
+    assert error is None
+    assert [type(step) for step in steps] == [
+        CrawlPageEndedEvent,
+        CrawlWaitingEvent,
+        CrawlResumedEvent,
+        CrawlPageEndedEvent,
+        JobEndedEvent,
+    ]
+    fetched, waiting, _, skipped, ended = steps
+    assert isinstance(fetched, CrawlPageEndedEvent)
+    assert isinstance(fetched.page, CrawlSucceededPage)
+    assert fetched.page.links == CrawlLinks(found=3, added=2, dropped=1)
+    assert isinstance(waiting, CrawlWaitingEvent)
+    assert waiting.reason == "storage"
+    assert isinstance(skipped, CrawlPageEndedEvent)
+    assert isinstance(skipped.page, CrawlSkippedPage)
+    assert (skipped.position, skipped.page.reason, skipped.page.redirected_to) == (
+        1,
+        "excluded",
+        "https://example.com/admin/",
+    )
+    assert isinstance(ended, JobEndedEvent)
+    assert (ended.kind, ended.status) == ("crawl", "completed")
+    # Cut before that end, the Crawl's own events still tell where to follow on.
+    steps, error = await read(reader, _Engine([frame(step) for step in CRAWL_STEPS[:4]]))
+    assert [type(step) for step in steps][-1] is CrawlPageEndedEvent
+    assert isinstance(error, EngineConnectionError)
+    assert "follow on with after=4" in str(error)
 
 
 async def test_an_error_keeps_the_request_id_its_answer_carried() -> None:

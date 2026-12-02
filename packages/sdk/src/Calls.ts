@@ -11,6 +11,7 @@ import {
   type ActionFailed,
   type Blocked,
   decodeBatchRequest,
+  decodeCrawlRequest,
   decodeFetchRequest,
   decodeFetchUrlsRequest,
   decodeMapRequest,
@@ -58,21 +59,29 @@ import { checked, type Options } from "./Options.ts"
 import {
   ReadBatchCursor,
   ReadBatchEventResponse,
-  type ReadBatchPage,
   ReadBatchPartResponse,
   ReadBatchResponse,
   ReadBlockedDetails,
+  ReadCrawlResponse,
   ReadErrorBody,
   ReadFetchResponse,
   ReadFetchUrlsResponse,
   ReadHealthResponse,
+  type ReadJobPage,
   ReadJobResponse,
   ReadMapResponse,
   ReadPlaybookResetResponse,
   ReadPlaybookResponse,
   ReadSearchResponse
 } from "./Reading.ts"
-import type { BatchRequest, FetchRequest, FetchUrlsRequest, MapRequest, SearchRequest } from "./Requests.ts"
+import type {
+  BatchRequest,
+  CrawlRequest,
+  FetchRequest,
+  FetchUrlsRequest,
+  MapRequest,
+  SearchRequest
+} from "./Requests.ts"
 
 /** The errors every request can end with, before or apart from its operation. */
 export type EveryRequestError = Unauthorized | InvalidRequest | Internal
@@ -155,6 +164,9 @@ interface Calls {
   readonly submitBatch: (
     request: BatchRequest
   ) => Effect.Effect<typeof ReadBatchResponse.Type, CallFailure<EveryRequestError>>
+  readonly submitCrawl: (
+    request: CrawlRequest
+  ) => Effect.Effect<typeof ReadCrawlResponse.Type, CallFailure<EveryRequestError>>
   readonly getBatch: (id: string) => Effect.Effect<ReadJobResponse, CallFailure<BatchError>>
   readonly batchEvents: (
     id: string,
@@ -171,7 +183,7 @@ interface Calls {
     id: string,
     options?: { readonly cursor?: string }
   ) => Effect.Effect<ReadBatchPartResponse, CallFailure<BatchError>>
-  readonly everyBatchPage: (id: string) => Stream.Stream<ReadBatchPage, CallFailure<BatchError>>
+  readonly everyBatchPage: (id: string) => Stream.Stream<ReadJobPage, CallFailure<BatchError>>
 }
 
 /** The errors of every request, by tag, as the contract's `RestApi` declares them. */
@@ -223,6 +235,7 @@ export const declaredErrors = {
   "search.search": searchErrors,
   "map.map": mapErrors,
   "batch.submit": everyRequest,
+  "crawl.submit": everyRequest,
   "job.get": jobErrors,
   "job.events": jobErrors,
   "job.pages": jobErrors,
@@ -319,7 +332,7 @@ const errorOf = <Tag extends XrioError["_tag"]>(
  * naming the page, as the whole answer's would; one this client does not
  * know is the page's, as the wire has it.
  */
-const checkedPage = (url: string, status: number, where: string, page: ReadBatchPage) =>
+const checkedPage = (url: string, status: number, where: string, page: ReadJobPage) =>
   !("error" in page)
     ? Effect.void
     : errorOf(everyErrorTag, url, status, {
@@ -336,9 +349,9 @@ const checkedPage = (url: string, status: number, where: string, page: ReadBatch
 
 /**
  * Each page of an answer of `status` from `url`, a Fetch of several URLs' or
- * a part of a Batch's, checked by its place (`checkedPage`).
+ * a part of a job's, checked by its place (`checkedPage`).
  */
-const checkedPages = (url: string, status: number, pages: ReadonlyArray<ReadBatchPage>) =>
+const checkedPages = (url: string, status: number, pages: ReadonlyArray<ReadJobPage>) =>
   Effect.forEach(pages, (page, position) => checkedPage(url, status, `pages[${position}]`, page), { discard: true })
 
 /** Every error's tag, as a page's error may be any. */
@@ -523,6 +536,7 @@ const routes: ReadonlyArray<Route> = [
   routeOf("POST", "/v1/search"),
   routeOf("POST", "/v1/map"),
   routeOf("POST", "/v1/batch"),
+  routeOf("POST", "/v1/crawl"),
   routeOf("GET", "/v1/jobs/{id}"),
   routeOf("DELETE", "/v1/jobs/{id}"),
   routeOf("GET", "/v1/jobs/{id}/events"),
@@ -2354,6 +2368,11 @@ export const make = Effect.fn("Calls.make")(function*(httpClient: HttpClient.Htt
       const { value } = yield* call("/v1/batch", declaredErrors["batch.submit"], send, ReadBatchResponse)
       return value
     }, inOperation("Calls.submitBatch")),
+    submitCrawl: Effect.fnUntraced(function*(request) {
+      const send = yield* checkedAndSent(request, decodeCrawlRequest, urls.crawl.submit())
+      const { value } = yield* call("/v1/crawl", declaredErrors["crawl.submit"], send, ReadCrawlResponse)
+      return value
+    }, inOperation("Calls.submitCrawl")),
     getBatch,
     batchEvents: (id, following = {}) =>
       inStreamOperation(
@@ -2392,7 +2411,11 @@ export const make = Effect.fn("Calls.make")(function*(httpClient: HttpClient.Htt
             (cursor) =>
               Effect.map(
                 batchPart(id, cursor === undefined ? {} : { cursor }),
-                ({ data }) => [data.pages, Option.fromUndefinedOr(data.next)] as const
+                ({ data }) => {
+                  // A part's pages, of whichever kind it is.
+                  const pages: ReadonlyArray<ReadJobPage> = data.pages
+                  return [pages, Option.fromUndefinedOr(data.next)] as const
+                }
               )
           )
         )

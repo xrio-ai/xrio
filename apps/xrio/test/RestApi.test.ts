@@ -5,12 +5,16 @@ import {
   BatchPartResponse,
   BatchRequest,
   BatchResponse,
+  CrawlResponse,
   ErrorBody,
   type FetchResponse,
   FetchUrlsResponse,
   HealthResponse,
+  HttpUrl,
   JobEventResponse,
   JobId,
+  JobPartResponse,
+  JobResponse,
   maxBatchPartBytes,
   maxBatchUrls,
   maxFetchUrls,
@@ -19,7 +23,7 @@ import {
   openApiPath,
   RestApi
 } from "@xrio/contract"
-import { Batcher, type Fetcher, JobQueue, Storage, Telemetry } from "@xrio/engine"
+import { Batcher, Crawler, type Fetcher, JobQueue, Jobs, Storage, Telemetry } from "@xrio/engine"
 import { isolated, makeCollector } from "@xrio/engine/test/Collector"
 import { Context, Effect, Layer, Redacted, Schema, Stream } from "effect"
 import { Base64Url } from "effect/encoding"
@@ -32,6 +36,8 @@ import { decoder, jsonOf, key, partsOf, requestOf, send, sendAndCut, serverEvent
 
 const decodeError = decoder(ErrorBody)
 const decodeBatch = decoder(BatchResponse)
+const decodeCrawl = decoder(CrawlResponse)
+const decodeJob = decoder(JobResponse)
 
 /** The error an answer gives, with its status. */
 const refusalOf = (path: string, body: unknown, headers?: Readonly<Record<string, string>>) =>
@@ -183,6 +189,36 @@ layer(idleEngine)("The REST API", (it) => {
       for (const secret of ["QUERYSECRET7310", "FRAGMENTSECRET9046", "PASSWORDSECRET5521", "?token"]) {
         assert.notInclude(everything, secret)
         assert.notInclude(JSON.stringify(answered.body), secret)
+      }
+    }).pipe(Effect.scoped, isolated))
+
+  it.effect("exports the spans and log lines of a Crawl submitted and of one refused, with nothing of its URL's query or its rules", () =>
+    Effect.gen(function*() {
+      const collector = yield* makeCollector()
+      const telemetry = Telemetry.layer({
+        collector: Schema.decodeUnknownSync(Telemetry.CollectorUrl)(collector.endpoint)
+      }).pipe(Layer.orDie)
+      const url = "https://shop.example/rivers?token=QUERYSECRET7310#FRAGMENTSECRET9046"
+      const rules = { include: ["/INCLUDESECRET4482/*"], exclude: ["/EXCLUDESECRET6175"] }
+      // Disposing of the handler closes the telemetry it ran with, which sends what it holds.
+      const answered = yield* withHandler(async (handler) => {
+        const submit = async (body: unknown) => {
+          const response = await handler(requestOf({ path: "/v1/crawl", body }))
+          return { status: response.status, body: await response.json() }
+        }
+        // One queued, which the job queue here runs no page of, and one its limit refuses, after its rules are read.
+        return [await submit({ url, ...rules }), await submit({ url, ...rules, limit: 10_001 })]
+      }, telemetry)
+      assert.deepStrictEqual(answered.map(({ status }) => status), [202, 400])
+      const spans = exportedSpans(collector.received).map((exported) => exported.name)
+      assert.include(spans, "RestApi.crawl.submit")
+      assert.include(spans, "Crawler.submitAndRead")
+      const everything = collector.received.map((sent) => sent.body).join("\n")
+      for (
+        const secret of ["QUERYSECRET7310", "FRAGMENTSECRET9046", "?token", "INCLUDESECRET4482", "EXCLUDESECRET6175"]
+      ) {
+        assert.notInclude(everything, secret)
+        assert.notInclude(JSON.stringify(answered[1]?.body), secret)
       }
     }).pipe(Effect.scoped, isolated))
 
@@ -413,6 +449,67 @@ layer(idleEngine)("The REST API", (it) => {
       }
     }))
 
+  it.effect("submits a Crawl, reads it and its pages, cancels it and follows its events to its jobEnded, on the job routes", () =>
+    Effect.gen(function*() {
+      const submitted = yield* send({ path: "/v1/crawl", body: { url: "https://example.com/start", limit: 20 } })
+      assert.strictEqual(submitted.status, 202)
+      const crawl = decodeCrawl(jsonOf(submitted))
+      // Queued as its start URL's page alone, which the job queue here runs no page of.
+      assert.deepStrictEqual(
+        [crawl.data.kind, crawl.data.status, crawl.data.limit, crawl.data.pages.total, crawl.data.pages.queued],
+        ["crawl", "running", 20, 1, 1]
+      )
+      assert.deepStrictEqual(Object.keys(crawl.meta), ["requestId"])
+      const path = `/v1/jobs/${crawl.data.id}`
+
+      // The routes a Batch is read through give it as a Crawl, its kind named.
+      const read = decodeJob(jsonOf(yield* send({ path })))
+      assert.deepStrictEqual([read.data.kind, read.data.id], ["crawl", crawl.data.id])
+      const part = decoder(JobPartResponse)(jsonOf(yield* send({ path: `${path}/pages` })))
+      assert.deepStrictEqual(part.data, {
+        kind: "crawl",
+        pages: [{ url: HttpUrl.make("https://example.com/start"), status: "queued", depth: 0 }]
+      })
+
+      const cancelled = yield* send({ path, method: "DELETE" })
+      assert.strictEqual(cancelled.status, 200)
+      const ended = decodeJob(jsonOf(cancelled)).data
+      assert.deepStrictEqual(
+        [ended.kind, ended.status, ended.kind === "crawl" ? ended.pages.cancelled : undefined],
+        ["crawl", "cancelled", 1]
+      )
+
+      // A Crawl ends with jobEnded, which names its kind, and a follow at or past it is given that end again.
+      for (const headers of [{}, { "last-event-id": "1" }, { "last-event-id": "5" }]) {
+        const events = serverEvents((yield* send({ path: `${path}/events`, headers })).text)
+        assert.deepStrictEqual(events.map(({ event, id }) => [id, event]), [["1", "jobEnded"]])
+        assert.deepStrictEqual(decoder(JobEventResponse)(events[0]?.data).data, {
+          type: "jobEnded",
+          kind: "crawl",
+          sequence: 1,
+          status: "cancelled"
+        })
+      }
+    }))
+
+  it.effect("refuses a Crawl with a field it does not take, a Screenshot or rules it cannot follow, quoting none of its text", () =>
+    Effect.gen(function*() {
+      const url = "https://example.com/start?q=secret"
+      for (
+        const [body, words] of [
+          [{ url, limt: 5 }, "a field the contract does not know"],
+          [{ url, screenshot: {} }, "Screenshot"],
+          [{ url, limit: 10_001 }, "10000"],
+          [{ url: `https://example.com/${"a".repeat(8_000)}?q=secret` }, "longer than 8000"]
+        ] as const
+      ) {
+        const { error, status } = yield* refusalOf("/v1/crawl", body)
+        assert.deepStrictEqual([status, error.type], [400, "invalid_request"], JSON.stringify(body).slice(0, 80))
+        assert.include(error.message, words)
+        assert.notInclude(error.message, "secret")
+      }
+    }))
+
   it.effect("cuts a stream of a Batch that has not ended with no batchEnded, and gives the end to a follow after it", () =>
     Effect.gen(function*() {
       // The stand-in Engine runs no page, so the Batch stays queued until it is cancelled.
@@ -508,15 +605,15 @@ layer(idleEngine)("The REST API", (it) => {
 
   it.effect("reads one part at a time, so that reads side by side do not each hold a part's pages at once", () =>
     Effect.gen(function*() {
-      const real = yield* Batcher.Batcher
+      const real = yield* Jobs.Jobs
       const batch = yield* submitOf(3)
-      // The Engine's own Batcher, but that its first read of a part waits for `release`, and reads in flight are
-      // counted.
+      // The Engine's own reader of jobs, which the job routes read through, but that its first read of a part waits
+      // for `release`, and reads in flight are counted.
       let inFlight = 0
       let most = 0
       let reads = 0
       const { promise: released, resolve: release } = Promise.withResolvers<void>()
-      const counting = Batcher.Batcher.of({
+      const counting = Jobs.Jobs.of({
         ...real,
         pages: (id, options) =>
           Effect.gen(function*() {
@@ -532,8 +629,18 @@ layer(idleEngine)("The REST API", (it) => {
         await new Promise((resolve) => setTimeout(resolve, 200))
         release()
         return (await Promise.all(answers)).map((answered) => answered.status)
-      }).pipe(Effect.provideService(Batcher.Batcher, counting))
+      }).pipe(Effect.provideService(Jobs.Jobs, counting))
       assert.deepStrictEqual([statuses, reads, most], [[200, 200, 200], 3, 1])
+    }))
+
+  it.effect("refuses with invalid_request a cursor not in the Engine's form, for a job there is not as for one there is", () =>
+    Effect.gen(function*() {
+      // A cursor is checked before the job is looked for, so a job that has expired, or never was, refuses it too.
+      const batch = yield* submitOf(2)
+      for (const job of [batch, "expired-or-never-submitted"]) {
+        const { error, status } = yield* refusalOfPart(job, "a")
+        assert.deepStrictEqual([status, error.type], [400, "invalid_request"], job)
+      }
     }))
 
   it.effect("answers not_found for a job there is not, on each of its routes", () =>
@@ -555,7 +662,7 @@ layer(idleEngine)("The REST API", (it) => {
 
   it.effect("serves no route its OpenAPI document leaves out, and leaves out none it serves, but the MCP server's", () =>
     Effect.gen(function*() {
-      const services = yield* Effect.context<Fetcher.Fetcher | Batcher.Batcher>()
+      const services = yield* Effect.context<Fetcher.Fetcher | Batcher.Batcher | Crawler.Crawler | Jobs.Jobs>()
       const added: Array<string> = []
       const recording = Effect.map(HttpRouter.make, (router): HttpRouter.HttpRouter => ({
         ...router,
@@ -663,8 +770,9 @@ layer(idleEngineWith({ keepEndedForMs: 0 }))("The REST API keeping no ended job"
 /**
  * A Batch of `urls` with every page ended, on a Batcher of its own over
  * `storage`, whose pages each load the Markdown `markdownOf` gives for their
- * URL. The Batcher is built fresh: without that, building `Batcher.layer`
- * would give back the Engine's own, whose queue runs no page.
+ * URL, and the reader of jobs the job routes read it through, on the same
+ * queue. Both are built fresh: without that, building their layers would give
+ * back the Engine's own, whose queue runs no page.
  */
 const endedBatchOf = (
   storage: Storage.Storage["Service"],
@@ -672,7 +780,8 @@ const endedBatchOf = (
   markdownOf: (url: string) => string
 ) =>
   Effect.gen(function*() {
-    const batcher = yield* Batcher.layer.pipe(
+    const { batcher, jobs } = yield* Jobs.layer.pipe(
+      Layer.provideMerge(Layer.merge(Batcher.layer, Crawler.layer)),
       Layer.provide(JobQueue.layer({
         handlers: [
           JobQueue.handle(Batcher.kind, (request) => Effect.sync(() => loadedAs(request.url, markdownOf(request.url))))
@@ -682,11 +791,14 @@ const endedBatchOf = (
       Layer.provide(Layer.succeed(Storage.Storage, storage)),
       Layer.fresh,
       Layer.build,
-      Effect.map(Context.get(Batcher.Batcher))
+      Effect.map((context) => ({
+        batcher: Context.get(context, Batcher.Batcher),
+        jobs: Context.get(context, Jobs.Jobs)
+      }))
     )
     const batch = yield* batcher.submit(Schema.decodeUnknownSync(BatchRequest)({ urls, mode: "http" }))
     yield* Stream.runDrain(batcher.events(batch)).pipe(Effect.timeout("60 seconds"))
-    return { batcher, batch }
+    return { jobs, batch }
   })
 
 // On the live clock, on which a job queue runs its pages as an Engine's does: the test services' clock never moves.
@@ -697,13 +809,13 @@ layer(idleEngine, { excludeTestServices: true })("The REST API reading a Batch o
       Effect.gen(function*() {
         const storage = yield* Storage.layerMemory.pipe(Layer.build, Effect.map(Context.get(Storage.Storage)))
         const urls = ["https://site0.example/", "https://site1.example/"]
-        const { batcher, batch } = yield* endedBatchOf(storage, urls, () => "x")
+        const { jobs, batch } = yield* endedBatchOf(storage, urls, () => "x")
         // The first page's result as one kept before the bound would be: 135,000,000 characters of Markdown, past
         // what any part may take, written by SQLite so that the test holds no copy of it.
         yield* storage.sql`UPDATE job_items
         SET outcome = json_set(outcome, '$.result.data.markdown', printf('%.*c', 135000000, 'x'))
         WHERE job_id = ${batch} AND position = 0`
-        const parts = yield* partsOf(send, batch).pipe(Effect.provideService(Batcher.Batcher, batcher))
+        const parts = yield* partsOf(send, batch).pipe(Effect.provideService(Jobs.Jobs, jobs))
         assert.deepStrictEqual(parts.map(({ data }) => data.pages.map((page) => page.url)), [[urls[0]], [urls[1]]])
         assert.isAbove(parts[0]?.bytes ?? 0, maxBatchPartBytes)
       }).pipe(Effect.scoped),
@@ -719,8 +831,8 @@ layer(idleEngine, { excludeTestServices: true })("The REST API reading a Batch o
         const markdownOf = (url: string) =>
           url === urls[0] ? "€".repeat(33_554_432) : url === urls[1] || url === urls[2] ? "é".repeat(30_000_000) : "x"
         const storage = yield* Storage.layerMemory.pipe(Layer.build, Effect.map(Context.get(Storage.Storage)))
-        const { batcher, batch } = yield* endedBatchOf(storage, urls, markdownOf)
-        const parts = yield* partsOf(send, batch).pipe(Effect.provideService(Batcher.Batcher, batcher))
+        const { jobs, batch } = yield* endedBatchOf(storage, urls, markdownOf)
+        const parts = yield* partsOf(send, batch).pipe(Effect.provideService(Jobs.Jobs, jobs))
         for (const part of parts) {
           assert.deepStrictEqual(
             part.data.pages.map((page) => page.status),

@@ -9,18 +9,19 @@ from collections.abc import Iterator
 from contextlib import closing
 from datetime import datetime
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 
 import httpx
 import pytest
 from conftest import PINNED_SITE, Engine, Site, batch_of
-from pydantic import ValidationError
+from pydantic import Field, ValidationError
 
 from xrio import (
     BatchEndedEvent,
     BatchPage,
     BatchPageCounts,
     BlockedError,
+    EndedPage,
     EngineConnectionError,
     FailedPage,
     ForbiddenTargetError,
@@ -40,7 +41,7 @@ from xrio import (
     error_from,
 )
 from xrio._key_file import FILE_NAME
-from xrio._models import RequestMeta, _Result
+from xrio._models import _LAST_SEQUENCE, RequestMeta, _Result
 from xrio._server_events import ServerEventReader
 
 # A port on this machine where nothing listens.
@@ -322,8 +323,9 @@ def test_cancels_a_batch_and_its_events_end_with_it(client: Xrio, site: Site) ->
 
 # How this client read a Batch's answers before jobs had kinds, at d12fb464, written out field for field, so that a
 # later change to its models or to the contract leaves these as they were. Each reads what the test's answers hold, a
-# Batch, its pages and its batchEnded, at least as strictly as that client did, which is enough to show that a Batch's
-# answers still read; and each ignores a field it does not know, as that client's models did.
+# Batch, its pages, its pageEnded with a page's result and its batchEnded, at least as strictly as that client did,
+# which is enough to show that a Batch's answers still read; and each ignores a field it does not know, as that
+# client's models did.
 
 
 class _BatchBefore(_Result):
@@ -354,29 +356,43 @@ class _BatchPartResponseBefore(_Result):
     meta: RequestMeta
 
 
+# An event's sequence, with the bounds this package's models give it, as that client's did.
+_Sequence = Annotated[int, Field(ge=0, le=_LAST_SEQUENCE)]
+
+
 class _BatchEndedBefore(_Result):
     """A Batch's ``batchEnded``, with its status, which that client required."""
 
     type: Literal["batchEnded"]
-    sequence: int
+    sequence: _Sequence
     status: Literal["completed", "cancelled"]
 
 
-class _BatchEndedResponseBefore(_Result):
-    data: _BatchEndedBefore
+class _PageEndedBefore(_Result):
+    """A Batch's ``pageEnded``, its page as ``EndedPage``, unchanged here, reads it, which that client required."""
+
+    type: Literal["pageEnded"]
+    sequence: _Sequence
+    position: int
+    page: EndedPage
+
+
+class _EventResponseBefore(_Result):
+    data: Annotated[_PageEndedBefore | _BatchEndedBefore, Field(discriminator="type")]
     meta: RequestMeta
 
 
-def _events_before(stream: bytes) -> list[_BatchEndedBefore]:
+def _events_before(stream: bytes) -> list[_PageEndedBefore | _BatchEndedBefore]:
     """The events of a job's stream as the client before jobs had kinds read it.
 
-    Read by the SDK's own reader of the format, ``ServerEventReader``, as the client reads a follow, which this change
-    leaves as it was; each event's data then read by ``_BatchEndedResponseBefore``, its own id its sequence and its
-    name its type, which that client refused otherwise, as a follower that sends the id back would miss events or see
-    them twice.
+    Read by the SDK's own read path, which this change leaves as it was: its reader of the format,
+    ``ServerEventReader``, as the client reads a follow; each event's data then read by ``_EventResponseBefore``, with
+    the bounds the SDK's models give its fields, its own id its sequence and its name its type, which that client
+    refused otherwise, as a follower that sends the id back would miss events or see them twice. The client reads a
+    follow's body whatever its content type, then as now, so this does too.
     """
     events = ServerEventReader().feed(stream)
-    ended = [_BatchEndedResponseBefore.model_validate_json(event.data).data for event in events]
+    ended = [_EventResponseBefore.model_validate_json(event.data).data for event in events]
     assert [(event.own_id, event.event) for event in events] == [(str(each.sequence), each.type) for each in ended]
     return ended
 
@@ -386,9 +402,10 @@ _ENDED_FRAME = f"id: 1\nevent: batchEnded\ndata: {_ENDED_DATA}\n"
 
 
 def test_the_client_before_jobs_had_kinds_reads_a_frame_a_blank_line_ends_and_none_no_blank_line_ends() -> None:
-    assert [
-        (each.type, each.sequence, each.status) for each in _events_before(f": open\n\n{_ENDED_FRAME}\n".encode())
-    ] == [("batchEnded", 1, "cancelled")]
+    read = _events_before(f": open\n\n{_ENDED_FRAME}\n".encode())
+    assert [(each.type, each.sequence, isinstance(each, _BatchEndedBefore) and each.status) for each in read] == [
+        ("batchEnded", 1, "cancelled")
+    ]
     assert _events_before(f": open\n\n{_ENDED_FRAME}".encode()) == []
 
 
@@ -396,6 +413,12 @@ def test_the_client_before_jobs_had_kinds_refuses_a_frame_with_its_data_line_twi
     # The reader joins an event's data lines into one text, which holds two JSON documents.
     with pytest.raises(ValidationError):
         _events_before(f": open\n\n{_ENDED_FRAME}data: {_ENDED_DATA}\n\n".encode())
+
+
+def test_the_client_before_jobs_had_kinds_refuses_an_event_whose_sequence_and_id_are_below_0() -> None:
+    data = '{"data":{"type":"batchEnded","sequence":-1,"status":"cancelled"},"meta":{"requestId":"r"}}'
+    with pytest.raises(ValidationError):
+        _events_before(f"id: -1\nevent: batchEnded\ndata: {data}\n\n".encode())
 
 
 def test_gives_a_batchs_answers_on_its_submission_and_every_job_route_as_the_client_before_jobs_had_kinds_read_them(
@@ -416,7 +439,35 @@ def test_gives_a_batchs_answers_on_its_submission_and_every_job_route_as_the_cli
     pages = _BatchPartResponseBefore.model_validate_json(part.content).data.pages
     assert [page.status for page in pages] == ["cancelled", "cancelled"]
     ended = _events_before(stream.content)
-    assert [(each.type, each.sequence, each.status) for each in ended] == [("batchEnded", 1, "cancelled")]
+    assert [(each.type, each.sequence, isinstance(each, _BatchEndedBefore) and each.status) for each in ended] == [
+        ("batchEnded", 1, "cancelled")
+    ]
+
+
+def test_the_client_before_jobs_had_kinds_refuses_a_page_ended_with_no_page() -> None:
+    data = '{"data":{"type":"pageEnded","sequence":1,"position":0},"meta":{"requestId":"r"}}'
+    with pytest.raises(ValidationError):
+        _events_before(f"id: 1\nevent: pageEnded\ndata: {data}\n\n".encode())
+
+
+def test_gives_a_batchs_ended_pages_in_its_part_and_its_stream_as_the_client_before_jobs_had_kinds_read_them(
+    engine: Engine, site: Site
+) -> None:
+    urls = [site.url("/article/rivers"), site.url("/article/lakes")]
+    headers = {"authorization": f"Bearer {engine.key}"}
+    with httpx.Client(base_url=engine.url, headers=headers, timeout=60.0) as http:
+        submitted = http.post("/v1/batch", json={"urls": urls, "mode": "http"})
+        batch_id = _BatchResponseBefore.model_validate_json(submitted.content).data.id
+        # Followed to its end, which a stream of a Batch that ends gives last: each page's result comes before it.
+        stream = http.get(f"/v1/jobs/{batch_id}/events")
+        part = http.get(f"/v1/jobs/{batch_id}/pages")
+    events = _events_before(stream.content)
+    assert [each.type for each in events] == ["pageEnded", "pageEnded", "batchEnded"]
+    results = {each.position: each.page for each in events if isinstance(each, _PageEndedBefore)}
+    assert [(type(results[at]), results[at].url) for at in (0, 1)] == [(SucceededPage, url) for url in urls]
+    assert all(isinstance(page, SucceededPage) and page.data.markdown for page in results.values())
+    pages = _BatchPartResponseBefore.model_validate_json(part.content).data.pages
+    assert [(type(page), page.url) for page in pages] == [(SucceededPage, url) for url in urls]
 
 
 def test_a_batch_the_engine_does_not_have_is_not_found(client: Xrio) -> None:

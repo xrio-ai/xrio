@@ -8,6 +8,7 @@ import { isDeepStrictEqual } from "node:util"
 import {
   Action,
   BatchRequest,
+  CrawlRequest,
   engineKeyForm,
   engineLocalScheme,
   engineProofLabel,
@@ -109,6 +110,7 @@ describe("RestApi", () => {
         "get /v1/jobs/{id}/pages",
         "get /v1/playbooks/{site}",
         "post /v1/batch",
+        "post /v1/crawl",
         "post /v1/engine/challenge",
         "post /v1/engine/proof",
         "post /v1/engine/stop",
@@ -220,9 +222,43 @@ describe("RestApi", () => {
     )
   })
 
-  it("answers a Batch's submission with 202 and its events as a stream of server-sent events", () => {
-    assert.hasAllKeys(operation("post", "/v1/batch").responses, ["202", "400", "401", "500"])
+  it("answers a Batch's and a Crawl's submission with 202 and its events as a stream of server-sent events", () => {
+    for (const path of ["/v1/batch", "/v1/crawl"]) {
+      assert.hasAllKeys(operation("post", path).responses, ["202", "400", "401", "500"], path)
+    }
     assert.hasAnyKeys(operation("get", "/v1/jobs/{id}/events").responses["200"]?.content ?? {}, ["text/event-stream"])
+  })
+
+  it("answers on the job routes about a job of either kind, a Batch or a Crawl, its kind named", () => {
+    /** The kinds the answer of `method` at `path` gives in `data`, each member's `kind`. */
+    const kindsOf = (method: "get" | "delete", path: string) => {
+      const answer = asSchema(
+        asSchema(asSchema(operation(method, path).responses[200])?.["content"])?.[
+          "application/json"
+        ]
+      )?.["schema"]
+      const data = resolved(asSchema(asSchema(resolved(asSchema(answer) ?? {})["properties"])?.["data"]) ?? {})
+      const members: unknown = data["anyOf"]
+      // Each member's kind, the one value its schema gives, within its union of one.
+      return (Array.isArray(members) ? members : []).map((member) =>
+        JSON.stringify(asSchema(asSchema(resolved(asSchema(member) ?? {})["properties"])?.["kind"]) ?? {}).match(
+          /"enum":(\[[^\]]*\])/
+        )?.[1]
+      )
+    }
+    for (
+      const [method, path] of [["get", "/v1/jobs/{id}"], ["delete", "/v1/jobs/{id}"], [
+        "get",
+        "/v1/jobs/{id}/pages"
+      ]] as const
+    ) {
+      assert.sameMembers(kindsOf(method, path), [`["batch"]`, `["crawl"]`], `${method} ${path}`)
+    }
+    // A stream's events are named by their types, a Crawl's among them, and a Crawl ends with jobEnded.
+    const stream = JSON.stringify(operation("get", "/v1/jobs/{id}/events").responses[200] ?? {})
+    for (const type of ["pageEnded", "batchEnded", "crawlPageEnded", "crawlWaiting", "crawlResumed", "jobEnded"]) {
+      assert.include(stream, `"${type}"`, type)
+    }
   })
 
   it("writes each schema as one component, though several operations end with the same error", () => {
@@ -305,8 +341,28 @@ describe("RestApi", () => {
   )
 
   it("says in the document how long a body may be", () => {
-    for (const path of ["/v1/fetch", "/v1/search", "/v1/map", "/v1/batch"]) {
+    for (const path of ["/v1/fetch", "/v1/search", "/v1/map", "/v1/batch", "/v1/crawl"]) {
       assert.include(operation("post", path).description ?? "", maxRequestBodyBytes.toLocaleString("en-US"), path)
+    }
+  })
+
+  it("says in the document what a Crawl's submission refuses, which requests its rules judge before they go out, and what a restart does", () => {
+    const description = operation("post", "/v1/crawl").description ?? ""
+    for (
+      const words of [
+        "answer is the Crawl as it was queued",
+        "read, followed and cancelled through the job routes",
+        "refused with invalid_request",
+        "refused with internal",
+        "the target of each HTTP redirect, is judged by the rules and its origin's robots.txt before it is requested",
+        "judged once it has loaded",
+        "a page that redirects to an origin whose robots.txt cannot be read",
+        "a redirect to no URL, as a Location that does not read as one, which fails its page with navigation_failed",
+        "ROBOTS_TXT_UNREACHABLE",
+        "fetched again from the start, so its Site may see that request twice"
+      ]
+    ) {
+      assert.include(description, words)
     }
   })
 
@@ -641,7 +697,9 @@ const requestObjects = (): ReadonlyArray<Record<string, unknown>> => {
     if (properties !== undefined) found.set(key, schema)
     Object.values(schema).forEach(walk)
   }
-  for (const name of ["FetchRequestEncoded", "FetchUrlsRequestEncoded", "BatchRequestEncoded"]) walk(component(name))
+  for (const name of ["FetchRequestEncoded", "FetchUrlsRequestEncoded", "BatchRequestEncoded", "CrawlRequestEncoded"]) {
+    walk(component(name))
+  }
   return [...found.values()]
 }
 
@@ -673,6 +731,7 @@ describe("RestApi's document, field by field", () => {
       ...compare(component("FetchRequestEncoded"), FetchRequest, { url }, "FetchRequest"),
       ...compare(component("FetchUrlsRequestEncoded"), FetchUrlsRequest, { urls: [url] }, "FetchUrls"),
       ...compare(component("BatchRequestEncoded"), BatchRequest, { urls: [url] }, "BatchRequest"),
+      ...compare(component("CrawlRequestEncoded"), CrawlRequest, { url }, "CrawlRequest"),
       ...compare(component("RetryRulesEncoded"), RetryRules, {}, "RetryRules"),
       ...compare(fetchProperty("screenshot"), ScreenshotRequest, {}, "screenshot"),
       ...compare(
@@ -723,6 +782,10 @@ describe("RestApi's document, field by field", () => {
       "FetchUrls.formats",
       "FetchRequest.retryRules",
       "BatchRequest.retryRules",
+      "CrawlRequest.limit",
+      "CrawlRequest.scope",
+      "CrawlRequest.ignoreRobotsTxt",
+      "CrawlRequest.retryRules",
       "RetryRules.maxAttempts",
       "RetryRules.timeout",
       "screenshot.area",
@@ -742,7 +805,9 @@ describe("RestApi's document, field by field", () => {
         "How long the Fetch of a page may take, in milliseconds, counted from the start of its live load; reading and writing the cache come on top. In a Fetch of several URLs or a Batch, it is each page's own. At most 290 seconds, under the five minutes that an HTTP client, as Node's, may wait for an answer's headers, so that an answer made at the deadline still arrives",
       default: 60_000
     }
-    for (const name of ["FetchRequestEncoded", "FetchUrlsRequestEncoded", "BatchRequestEncoded"]) {
+    for (
+      const name of ["FetchRequestEncoded", "FetchUrlsRequestEncoded", "BatchRequestEncoded", "CrawlRequestEncoded"]
+    ) {
       assert.deepStrictEqual(asSchema(component(name)["properties"])?.["timeoutMs"], fetchTimeout, name)
     }
   })
@@ -755,6 +820,7 @@ describe("RestApi's document, field by field", () => {
       ["#/components/schemas/FetchRequestEncoded", "#/components/schemas/FetchUrlsRequestEncoded"]
     )
     assert.strictEqual(bodyOf("/v1/batch")["$ref"], "#/components/schemas/BatchRequestEncoded")
+    assert.strictEqual(bodyOf("/v1/crawl")["$ref"], "#/components/schemas/CrawlRequestEncoded")
     const waits = WaitCondition.members.map((member) => member.fields.type.literal)
     const actions = Action.members.map((member) => member.fields.type.literal)
     // A frame is a selector or a list of them, and a referer a URL or none, as the decoder takes each.
@@ -765,7 +831,9 @@ describe("RestApi's document, field by field", () => {
     for (const referer of [url, null]) {
       assert.isTrue(Option.isSome(Schema.decodeUnknownOption(FetchRequest)({ url, referer })))
     }
-    for (const name of ["FetchRequestEncoded", "FetchUrlsRequestEncoded", "BatchRequestEncoded"]) {
+    for (
+      const name of ["FetchRequestEncoded", "FetchUrlsRequestEncoded", "BatchRequestEncoded", "CrawlRequestEncoded"]
+    ) {
       const properties = asSchema(component(name)["properties"]) ?? {}
       const actionsOf = asSchema(asSchema(properties["actions"])?.["items"]) ?? {}
       const waitAction = memberOfType(actionsOf, "wait")
@@ -885,6 +953,31 @@ describe("RestApi's document, field by field", () => {
         given: (option: object) => ({ urls: [url], ...option }),
         taken: [],
         refusedToo: screenshots.taken
+      },
+      {
+        name: "CrawlRequestEncoded",
+        schema: CrawlRequest,
+        given: (option: object) => ({ url, ...option }),
+        // Its discovery's rules and its limit, at their bounds, which the document holds as the decoder does.
+        taken: [
+          { limit: 1 },
+          { limit: 10_000 },
+          { maxDepth: 0 },
+          { scope: "path", ignoreRobotsTxt: true },
+          { include: ["/docs/*"], exclude: Array.from({ length: 50 }, (_, index) => `/old/${index}`) },
+          { include: [`/${"a".repeat(499)}`] }
+        ],
+        refusedToo: [
+          ...screenshots.taken,
+          { limit: 0 },
+          { limit: 10_001 },
+          { limit: 1.5 },
+          { limit: null },
+          { maxDepth: -1 },
+          { scope: "page" },
+          { include: Array.from({ length: 51 }, (_, index) => `/new/${index}`) },
+          { exclude: [`/${"a".repeat(500)}`] }
+        ]
       }
     ] as const
     for (const { given, name, refusedToo, schema, taken } of requests) {
@@ -1002,12 +1095,15 @@ describe("RestApi's document, field by field", () => {
     const cursor = (pages.parameters ?? []).find((each) => each.name === "cursor")
     const answer = asSchema(asSchema(asSchema(pages.responses[200])?.["content"])?.["application/json"])?.["schema"]
     const data = resolved(asSchema(asSchema(resolved(asSchema(answer) ?? {})["properties"])?.["data"]) ?? {})
-    // A union of the kinds of job's parts, of a Batch's alone for now.
+    // A union of the kinds of job's parts, a Batch's and a Crawl's, each with its own next.
     const members: unknown = data["anyOf"]
-    const part = resolved((Array.isArray(members) ? asSchema(members[0]) : undefined) ?? data)
+    const parts = (Array.isArray(members) ? members : []).map((member) => resolved(asSchema(member) ?? {}))
+    assert.lengthOf(parts, 2)
     const described: ReadonlyArray<readonly [string, string]> = [
       ["cursor", `${cursor?.description ?? ""} ${describedAs({ schema: cursor?.schema }, "schema")}`],
-      ["next", describedAs(asSchema(part["properties"]), "next")]
+      ...parts.map((part, index) =>
+        [`next of part ${index}`, describedAs(asSchema(part["properties"]), "next")] as const
+      )
     ]
     for (const [at, description] of described) {
       assert.include(description, "opaque text", at)

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 import { Effect, Schema } from "effect"
-import { BatchCursor, maxBatchUrls } from "./Batch.ts"
+import { BatchPart, maxBatchUrls } from "./Batch.ts"
 import { HttpUrl, httpUrlRule, requestMetaAlone } from "./Common.ts"
 import { requestDecoder } from "./Decoding.ts"
 import { discoveryFields, maxDiscoveryUrlLength } from "./Discovery.ts"
@@ -8,7 +8,7 @@ import { metaOnlyAfterAttempts } from "./Errors.ts"
 import { FailedPage, fetchOptionFields, maxFetchUrls, SucceededPage } from "./Fetch.ts"
 import { FailureMeta } from "./FetchMeta.ts"
 import { described } from "./Field.ts"
-import { JobEnded, JobId, JobStatus } from "./Job.ts"
+import { JobEnded, JobId, JobKind, JobStatus } from "./Job.ts"
 import { argumentsJsonSchema, declaredAt } from "./JsonSchemas.ts"
 
 /**
@@ -152,8 +152,14 @@ const CrawlUrl = HttpUrl.check(
   )
 )
 
-/** Whether `url` has no fragment, as each URL a Crawl found is kept without one. */
-const withoutFragment = (url: string) => !url.includes("#")
+/**
+ * Holds a URL to having no fragment, as each URL a Crawl found or a page led
+ * to is kept without one: a check a client that reads a Crawl openly makes
+ * too.
+ */
+export const withoutFragment = Schema.makeFilter((url: string) =>
+  url.includes("#") ? "Expected a URL without its fragment" : undefined
+)
 
 /** A page's URL in a Crawl, beside each field that holds one. */
 const crawlPageUrl = {
@@ -166,9 +172,11 @@ const crawlPageUrl = {
 /**
  * Holds a page's URL to its depth: a page found, at a depth past 0, has its
  * URL without a fragment; the start URL's page has it as the request gave it.
+ * A check of every page of a Crawl, which a client that reads one openly
+ * makes too.
  */
-const foundWithoutFragment = Schema.makeFilter((page: { readonly url: string; readonly depth: number }) =>
-  page.depth === 0 || withoutFragment(page.url) ? undefined : "Expected a page found without its URL's fragment"
+export const foundWithoutFragment = Schema.makeFilter((page: { readonly url: string; readonly depth: number }) =>
+  page.depth === 0 || !page.url.includes("#") ? undefined : "Expected a page found without its URL's fragment"
 )
 
 /** How far a page is from the start URL, beside each page of a Crawl. */
@@ -252,6 +260,30 @@ export const CrawlSkipReason = Schema.Literals([
 export type CrawlSkipReason = typeof CrawlSkipReason.Type
 
 /**
+ * What is wrong with a skipped page's fields for its `reason`, or nothing:
+ * `links` exactly for `redirected`; no `redirectedTo` for `tooLong`; and one
+ * for every reason but `tooLong`, `disallowed` and `outOfScope`. A client
+ * that reads a reason it does not know, from a newer Engine, holds a page of
+ * a reason it knows to the same.
+ */
+export const skippedPageProblem = (page: {
+  readonly reason: string
+  readonly redirectedTo?: string | undefined
+  readonly links?: unknown
+}): string | undefined => {
+  const given = page.redirectedTo !== undefined
+  if ((page.links !== undefined) !== (page.reason === "redirected")) {
+    return "Expected what the Crawl did with the target for a page that redirected, and for no other"
+  }
+  if (page.reason === "tooLong") return given ? "Expected no URL where it led past the longest URL taken" : undefined
+  // Robots.txt may disallow a page at its own URL, and a page may lead to a URL that is no http URL. Nothing in a
+  // page tells that case of `outOfScope` from the others, so every one may go without its URL here: the Engine is
+  // what gives it for every other.
+  if (page.reason === "disallowed" || page.reason === "outOfScope") return undefined
+  return given ? undefined : "Expected the URL the page led to"
+}
+
+/**
  * A page of a Crawl it did not keep: one robots.txt disallows at its own
  * URL, as a start URL; one that redirected, which the Crawl never follows
  * within the page, its target never requested from it, and adds as a page of
@@ -281,9 +313,7 @@ export const CrawlSkippedPage = Schema.Struct({
   ),
   redirectedTo: Schema.optionalKey(
     described(
-      CrawlUrl.check(
-        Schema.makeFilter((url: string) => withoutFragment(url) ? undefined : "Expected a URL without its fragment")
-      ),
+      CrawlUrl.check(withoutFragment),
       `Where the page led, without its fragment, at most ${maxDiscoveryUrlLength} UTF-16 code units: a redirect's target, never requested from this page, or where a navigation the page started itself ended, which the browser loaded. Present but when the reason is tooLong, when it is disallowed at the page's own URL, and when it is outOfScope for a page that redirected, or went by itself, to a URL that is no http or https URL without credentials`
     )
   ),
@@ -299,21 +329,7 @@ export const CrawlSkippedPage = Schema.Struct({
       "How the page's Fetch ran until the Crawl stopped it, and what it cost, once one of its attempts began"
     )
   )
-}).check(
-  foundWithoutFragment,
-  Schema.makeFilter((page) => {
-    const given = page.redirectedTo !== undefined
-    if ((page.links !== undefined) !== (page.reason === "redirected")) {
-      return "Expected what the Crawl did with the target for a page that redirected, and for no other"
-    }
-    if (page.reason === "tooLong") return given ? "Expected no URL where it led past the longest URL taken" : undefined
-    // Robots.txt may disallow a page at its own URL, and a page may lead to a URL that is no http URL. Nothing in a
-    // page tells that case of `outOfScope` from the others, so every one may go without its URL here: the Engine is
-    // what gives it for every other.
-    if (page.reason === "disallowed" || page.reason === "outOfScope") return undefined
-    return given ? undefined : "Expected the URL the page led to"
-  })
-)
+}).check(foundWithoutFragment, Schema.makeFilter(skippedPageProblem))
 export type CrawlSkippedPage = typeof CrawlSkippedPage.Type
 
 /** A page of a Crawl that has ended: fetched, failed, or skipped. */
@@ -339,7 +355,7 @@ export type CrawlPage = typeof CrawlPage.Type
 
 /** A Crawl, and how many of its pages are where. */
 export const Crawl = Schema.Struct({
-  kind: described(Schema.Literal("crawl"), "The job's kind: a Crawl"),
+  kind: described(JobKind.pick(["crawl"]), "The job's kind: a Crawl"),
   id: described(JobId, "The Crawl's id"),
   status: described(JobStatus, "Where the Crawl is"),
   submittedAt: described(Schema.DateTimeUtcFromString, "When the Crawl was submitted"),
@@ -406,12 +422,8 @@ export const CrawlPart = Schema.Struct({
     Schema.NonEmptyArray(CrawlPage).check(Schema.isMaxLength(maxFetchUrls)),
     "The part's pages, in the order the Crawl added them, each where it is, an ended one with its result, its error or why it was skipped"
   ),
-  next: Schema.optionalKey(
-    described(
-      BatchCursor,
-      "The cursor to the next part, while pages remain after this one. A client treats a cursor as opaque text, sent back as it came"
-    )
-  )
+  // A Batch's own, read by the same route, so that a client is told of a Crawl's cursor what it is told of a Batch's.
+  next: BatchPart.fields.next
 })
 export type CrawlPart = typeof CrawlPart.Type
 
