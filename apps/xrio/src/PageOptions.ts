@@ -7,7 +7,7 @@ import { countryFlag, timeoutFlag } from "./RequestFlags.ts"
 
 /**
  * The flags of what every page takes, the options of a Fetch's request,
- * whether it is of one URL or several, and of a Batch's: the Formats, the
+ * whether it is of one URL or several, and of a Batch's and a Crawl's: the Formats, the
  * Mode, the Session, the waits and the actions.
  */
 export const pageFlags = {

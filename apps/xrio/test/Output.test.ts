@@ -28,8 +28,8 @@ import {
   screenshotNotWritten,
   valueCut,
   warn,
-  writeBatchPart,
   writeFetched,
+  writeJobPart,
   writeOutput,
   writePages,
   writeScreenshotOf
@@ -336,7 +336,7 @@ const Fields = Schema.Record(
   Schema.Json
 )
 
-describe("writeBatchPart", () => {
+describe("writeJobPart", () => {
   it.effect("writes a part of a newer kind's pages as it came, a field of its own before its pages holding empty pages", () =>
     Effect.gen(function*() {
       const chunks: Array<string> = []
@@ -355,7 +355,7 @@ describe("writeBatchPart", () => {
         meta: { requestId: "the part's request" }
       }
       const part = yield* Schema.decodeUnknownEffect(ReadJobPartResponse)(wire)
-      yield* writeBatchPart(part).pipe(Effect.provide(Stdio.layerTest({ stdout: collect, stderr: collect })))
+      yield* writeJobPart(part).pipe(Effect.provide(Stdio.layerTest({ stdout: collect, stderr: collect })))
       assert.deepStrictEqual(JSON.parse(chunks.join("")), wire)
     }))
 
@@ -366,7 +366,7 @@ describe("writeBatchPart", () => {
         meta: { requestId: "r" }
       }
       const part = yield* Schema.decodeUnknownEffect(ReadJobPartResponse)(wire)
-      const out = yield* written(writeBatchPart(part))
+      const out = yield* written(writeJobPart(part))
       assert.deepStrictEqual(JSON.parse(out.stdout), wire)
       assert.isTrue(out.stdout.endsWith("}\n"))
     }))
@@ -396,7 +396,7 @@ describe("writeBatchPart", () => {
           meta: { requestId: "r" }
         }
         const part = yield* Schema.decodeUnknownEffect(ReadJobPartResponse)(wire)
-        const out = yield* written(writeBatchPart(part))
+        const out = yield* written(writeJobPart(part))
         // As JSON reads the part back: a value it writes otherwise, as `-0`, is compared as it reads.
         assert.deepStrictEqual(JSON.parse(out.stdout), JSON.parse(JSON.stringify(wire)))
       })

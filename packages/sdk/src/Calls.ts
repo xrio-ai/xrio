@@ -1881,11 +1881,11 @@ interface Job {
  */
 const job = (id: string): Effect.Effect<Job, RefusedWith<InvalidRequest>> =>
   typeof (id as unknown) !== "string"
-    ? Effect.fail(invalid("A Batch's id is text"))
+    ? Effect.fail(invalid("A job's id is text"))
     : id === ""
-    ? Effect.fail(invalid("A Batch's id is text that is not empty"))
+    ? Effect.fail(invalid("A job's id is text that is not empty"))
     : Effect.map(
-      segment(id, "Batch's id"),
+      segment(id, "job's id"),
       (written) => ({ params: { id: JobId.make(id) }, path: `/v1/jobs/${written}` })
     )
 

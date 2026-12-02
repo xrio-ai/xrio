@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Internal, InvalidRequest, type XrioError } from "@xrio/contract"
 import type { UnknownError, XrioClient } from "@xrio/sdk/effect"
-import { Effect, Option, type Stdio } from "effect"
+import { Effect, Option, Schema, type Stdio } from "effect"
 import { type Command, Flag } from "effect/cli"
 import { randomUUID } from "node:crypto"
 import { configFlag } from "./ConfigFile.ts"
@@ -162,6 +162,28 @@ type EngineInput = Command.Command.Config.Infer<typeof engineFlags>
 
 /** How a command refuses what it cannot send, before any Engine is reached: the error, under the command's id. */
 export type Refuse = (error: XrioError, keepLines?: boolean) => Effect.Effect<never, Exit, Stdio.Stdio>
+
+/**
+ * The request `fields` give, as the Engine reads it: decoded by `decode`,
+ * the contract's decoder of the request, as every interface decodes one, so
+ * that a value or a field the request does not take is refused (`Refuse`)
+ * before any Engine is reached, its message naming the field, quoting none
+ * of the request's values, and its lines kept; then refused where `check`
+ * refuses it, as what no Engine could run; and sent as JSON, as `schema`
+ * encodes it, its defaults filled in: the contract's own, which the Engine
+ * would apply.
+ */
+export const encodedRequest = Effect.fn("ThroughEngine.encodedRequest")(function*<A, I>(
+  decode: (fields: unknown) => Effect.Effect<A, InvalidRequest>,
+  schema: Schema.Codec<A, I>,
+  fields: object,
+  refuse: Refuse,
+  check: (request: A) => Effect.Effect<void, XrioError> = () => Effect.void
+) {
+  const request = yield* decode(fields).pipe(Effect.catch((error) => refuse(error, true)))
+  yield* check(request).pipe(Effect.catch((error) => refuse(error)))
+  return yield* Effect.orDie(Schema.encodeEffect(schema)(request))
+})
 
 /**
  * Runs a command that reaches the Engine, in a span named `name`, under

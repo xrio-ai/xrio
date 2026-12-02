@@ -501,6 +501,11 @@ const examples: ReadonlyArray<Example> = [
   { commands: [["xrio", "map", "--json", "--sources", "sitemaps", "--limit", "5000", "https://example.com/"]] },
   { commands: [["xrio", "batch", "<url>..."]] },
   { commands: [["xrio", "batch", "--urls-file", "urls.txt", "--format", "markdown", "--format", "links"]] },
+  { commands: [["xrio", "crawl", "<url>"]] },
+  { commands: [["xrio", "crawl", "https://example.com/"]] },
+  {
+    commands: [["xrio", "crawl", "--include", "/docs/", "--max-depth", "2", "--limit", "500", "https://example.com/"]]
+  },
   { commands: [["xrio", "job", "show", "<id>"]] },
   { commands: [["xrio", "job", "events", "<id>"]] },
   { commands: [["xrio", "job", "pages", "<id>"]] },

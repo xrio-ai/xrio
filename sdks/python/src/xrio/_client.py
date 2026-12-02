@@ -226,7 +226,7 @@ def _segment(name: str, value: str, what: str) -> str:
 
 
 def _job_path(job_id: str, rest: str = "") -> str:
-    written = _segment("job_id", job_id, "Batch's id")
+    written = _segment("job_id", job_id, "job's id")
     return f"/v1/jobs/{written}{rest}"
 
 
@@ -514,26 +514,26 @@ class _Events:
                 try:
                     body = _read(ErrorBody, event.data)
                 except ValidationError as error:
-                    message = f"A Batch's events ended with a failure not in the contract's shape{_named(error)}"
+                    message = f"A job's events ended with a failure not in the contract's shape{_named(error)}"
                     raise UnexpectedResponseError(message, status=self.status) from error
                 raise error_from(body.error, meta=body.meta)
             try:
                 step = _read(JobEventResponse, event.data)
             except ValidationError as error:
                 message = (
-                    f"A Batch's events held an event named {event.event!r} that is not in the contract's shape"
+                    f"A job's events held an event named {event.event!r} that is not in the contract's shape"
                     f"{_named(error)}"
                 )
                 raise UnexpectedResponseError(message, status=self.status) from error
             if step.data.type != event.event:
-                message = f"A Batch's events held an event named {event.event!r} that holds a {step.data.type!r}"
+                message = f"A job's events held an event named {event.event!r} that holds a {step.data.type!r}"
                 raise UnexpectedResponseError(message, status=self.status)
             # The id each step carries, in its own lines, is its sequence, which a follower sends back: one with
             # another, or with none, which takes the stream's last, would make a follower miss events or see them
             # twice.
             if event.own_id != str(step.data.sequence):
                 message = (
-                    f"A Batch's events held a {step.data.type!r} event of sequence {step.data.sequence} "
+                    f"A job's events held a {step.data.type!r} event of sequence {step.data.sequence} "
                     f"whose own id is {event.own_id!r}"
                 )
                 raise UnexpectedResponseError(message, status=self.status)

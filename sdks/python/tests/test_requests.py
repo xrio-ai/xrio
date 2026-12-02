@@ -259,9 +259,9 @@ def test_refuses_a_site_no_request_can_name_before_sending_it(site: str, refusal
     ("job_id", "refusal"),
     [
         ("", r"^job_id is empty: no path can name it$"),
-        (".", r"^\. is no Batch's id: no path can name it$"),
-        ("..", r"^\.\. is no Batch's id: no path can name it$"),
-        ("b\udc00", f"^A Batch's id {HALF}$"),
+        (".", r"^\. is no job's id: no path can name it$"),
+        ("..", r"^\.\. is no job's id: no path can name it$"),
+        ("b\udc00", f"^A job's id {HALF}$"),
     ],
 )
 def test_refuses_a_job_id_no_path_can_name_before_sending_it(job_id: str, refusal: str) -> None:

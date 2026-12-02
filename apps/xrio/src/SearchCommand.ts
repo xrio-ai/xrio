@@ -8,11 +8,11 @@ import {
   SearchRequest
 } from "@xrio/contract"
 import { ReadSearchResponse } from "@xrio/sdk/effect"
-import { Effect, Redacted, Schema } from "effect"
+import { Effect, Redacted } from "effect"
 import { Argument, Command, Flag } from "effect/cli"
-import { jsonText, printableLine, urlText, writeOutput } from "./Output.ts"
+import { printableLine, urlText, writeJsonAnswer, writeOutput } from "./Output.ts"
 import { countryFlag, fieldWhenGiven, timeoutFlag } from "./RequestFlags.ts"
-import { engineFlags, type Refuse, withClient } from "./ThroughEngine.ts"
+import { encodedRequest, engineFlags, type Refuse, withClient } from "./ThroughEngine.ts"
 
 const searchFlags = {
   // Redacted, so that the wizard's previews of the command line show `<redacted>` for each word it prompts for,
@@ -24,7 +24,7 @@ const searchFlags = {
     )
   ),
   limit: Flag.Int("limit").pipe(
-    Flag.withSchema(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: maxSearchLimit }))),
+    Flag.withSchema(SearchRequest.fields.limit),
     Flag.withDefault(searchLimitByDefault),
     Flag.withDescription(
       `How many results to write, from 1 to ${maxSearchLimit}, ${searchLimitByDefault} by default; fewer when the search has fewer`
@@ -82,19 +82,15 @@ export const queryOf = (words: ReadonlyArray<string>) => {
  * field and quotes no part of the query, and its lines are kept. The query
  * is read only as far as `queryOf` reads it.
  */
-const requestOf = (input: SearchInput) =>
-  Effect.fn("xrio.search.request")(function*(refuse: Refuse) {
-    const request = yield* decodeSearchRequest({
-      query: queryOf(input.query.map(Redacted.value)),
-      limit: input.limit,
-      timeoutMs: input.timeout * 1000,
-      ...fieldWhenGiven("country", input.country),
-      ...fieldWhenGiven("language", input.language),
-      ...fieldWhenGiven("backend", input.backend)
-    }).pipe(Effect.catch((error) => refuse(error, true)))
-    // Sent as JSON, its defaults filled in: the contract's own, which the Engine would apply.
-    return yield* Effect.orDie(Schema.encodeEffect(SearchRequest)(request))
-  })
+const requestOf = (input: SearchInput) => (refuse: Refuse) =>
+  encodedRequest(decodeSearchRequest, SearchRequest, {
+    query: queryOf(input.query.map(Redacted.value)),
+    limit: input.limit,
+    timeoutMs: input.timeout * 1000,
+    ...fieldWhenGiven("country", input.country),
+    ...fieldWhenGiven("language", input.language),
+    ...fieldWhenGiven("backend", input.backend)
+  }, refuse)
 
 /** `count` of `what`, a noun that takes an `s` for any number but one. */
 const counted = (count: number, what: string) => `${count} ${what}${count === 1 ? "" : "s"}`
@@ -142,10 +138,7 @@ function* answerLines(response: ReadSearchResponse): Iterable<string> {
  * gave it; otherwise its lines (`answerLines`).
  */
 const writeAnswer = Effect.fn("xrio.search.write")(function*(response: ReadSearchResponse, json: boolean) {
-  if (json) {
-    const encoded = yield* Schema.encodeEffect(ReadSearchResponse)(response).pipe(Effect.orDie)
-    return yield* writeOutput(jsonText(JSON.stringify(encoded)))
-  }
+  if (json) return yield* writeJsonAnswer(ReadSearchResponse, response)
   return yield* writeOutput([...answerLines(response)].join("\n"))
 })
 

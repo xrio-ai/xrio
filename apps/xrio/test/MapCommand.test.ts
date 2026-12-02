@@ -355,6 +355,14 @@ describe("xrio map", () => {
       assert.deepStrictEqual(namings(help.stdout), [1, 1, 0])
     }))
 
+  it.effect("says nothing in its help of a start URL's redirect, which only a Crawl's flags describe", () =>
+    Effect.gen(function*() {
+      const help = yield* xrio(["map", "--help"])
+      assert.strictEqual(help.code, 0, help.stderr)
+      assert.notInclude(help.stdout, "The start URL, and where it redirects")
+      assert.notInclude(help.stdout, "Where the start URL redirects")
+    }))
+
   it.effect("writes each URL as the URL parser writes it, a backslash in its query kept one, on a line of its own", () =>
     Effect.gen(function*() {
       const written = {

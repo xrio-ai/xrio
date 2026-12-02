@@ -15,9 +15,9 @@ import {
 } from "@xrio/sdk/effect"
 import { DateTime, Effect, FileSystem, Option, Schema, Stdio, Stream } from "effect"
 import { Argument, Command, Flag } from "effect/cli"
-import { jsonText, printableLine, warnWithArgument, writeBatchPart, writeOutput } from "./Output.ts"
+import { jsonText, printableLine, warnWithArgument, writeJobPart, writeJsonAnswer, writeOutput } from "./Output.ts"
 import { pageFlags, pageOptionsOf } from "./PageOptions.ts"
-import { engineFlags, type Refuse, withClient } from "./ThroughEngine.ts"
+import { encodedRequest, engineFlags, type Refuse, withClient } from "./ThroughEngine.ts"
 
 /**
  * A job's id as the command line gives it, `id`, refused (`Refuse`) as the
@@ -29,9 +29,9 @@ import { engineFlags, type Refuse, withClient } from "./ThroughEngine.ts"
  */
 const checkJobId = (id: string) => (refuse: Refuse) =>
   id === ""
-    ? refuse(new InvalidRequest({ message: "A Batch's id is text that is not empty" }))
+    ? refuse(new InvalidRequest({ message: "A job's id is text that is not empty" }))
     : id === "." || id === ".."
-    ? refuse(new InvalidRequest({ message: `${id} is no Batch's id: no path can name it` }))
+    ? refuse(new InvalidRequest({ message: `${id} is no job's id: no path can name it` }))
     : Effect.void
 
 /**
@@ -65,10 +65,9 @@ const linesOf = (job: ReadBatch | ReadCrawl): ReadonlyArray<string> => {
  * Crawl's skipped ones among them, and a line of when it is removed, once it
  * has ended, and for a job of another kind, as one line, its id and its kind.
  */
-const writeJob = Effect.fn("xrio.job.write")(function*(response: ReadJobResponse, json: boolean) {
+export const writeJob = Effect.fn("xrio.job.write")(function*(response: ReadJobResponse, json: boolean) {
   if (json) {
-    const encoded = yield* Schema.encodeEffect(ReadJobResponse)(response).pipe(Effect.orDie)
-    yield* writeOutput(jsonText(JSON.stringify(encoded)))
+    yield* writeJsonAnswer(ReadJobResponse, response)
     return
   }
   const job = response.data
@@ -150,15 +149,15 @@ export const batchCommand = Command.make(
           onSome: (path) => urlsIn(path).pipe(Effect.catch((error) => refuse(error)))
         })
         const options = yield* pageOptionsOf(input, refuse)
-        // Decoded as every interface decodes a request, so that a field the Batch does not take is refused, its
-        // lines kept, as the contract puts each field on its own; and sent as JSON, its defaults the contract's.
-        const request = yield* decodeBatchRequest({ urls: [...input.urls, ...fromFile], ...options }).pipe(
-          Effect.catch((error) => refuse(error, true))
+        // What every page shares and no page could be fetched with, refused as `xrio fetch` refuses it, before any
+        // Engine is reached, whichever Engine would run the Batch.
+        return yield* encodedRequest(
+          decodeBatchRequest,
+          BatchRequest,
+          { urls: [...input.urls, ...fromFile], ...options },
+          refuse,
+          Fetcher.checkPageOptions
         )
-        // What every page shares and no page could be fetched with, refused here as `xrio fetch` refuses it, before
-        // any Engine is reached, whichever Engine would run the Batch.
-        yield* Fetcher.checkPageOptions(request).pipe(Effect.catch((error) => refuse(error)))
-        return yield* Effect.orDie(Schema.encodeEffect(BatchRequest)(request))
       }), (client, request) =>
       Effect.gen(function*() {
         const queued = yield* client.batch.submit(request)
@@ -170,7 +169,9 @@ export const batchCommand = Command.make(
   )
 )
 
-const jobId = Argument.String("id").pipe(Argument.withDescription("The job's id, as xrio batch writes it"))
+const jobId = Argument.String("id").pipe(
+  Argument.withDescription("The job's id, as xrio batch or xrio crawl writes it")
+)
 
 /** `xrio job show <id>`: writes a job and how many of its pages are where (`writeJob`). */
 const show = Command.make(
@@ -204,8 +205,9 @@ const pageWords = (page: ReadJobPage) => {
 }
 
 /**
- * An event of a Batch as a line of text: its number, and what happened, the
- * page's place among the request's URLs, how it ended, with the error's type
+ * An event of a job as a line of text: its number, and what happened, the
+ * page's place among the job's pages, a Batch's among its request's URLs and
+ * a Crawl's in the order it added them, how it ended, with the error's type
  * for a page that failed, and its URL (`pageWords`).
  */
 const eventLine = ({ data }: ReadJobEventResponse): string => {
@@ -229,7 +231,7 @@ const encodeEvent = Schema.encodeEffect(ReadJobEventResponse)
  * job of any other kind, given again to a follow at or past it, so that a
  * follow always ends with the job's end.
  */
-// Untraced: what it fails with names the URL it followed, a Batch's id in it, which a span would record. The command's
+// Untraced: what it fails with names the URL it followed, a job's id in it, which a span would record. The command's
 // own span, around it, ends with the `Exit` that follows the line `xrio` writes of the failure, which holds only its code.
 const follow = Effect.fnUntraced(
   function*(client: XrioClient.XrioClient["Service"], id: string, after: Option.Option<number>, json: boolean) {
@@ -248,9 +250,9 @@ const follow = Effect.fnUntraced(
 )
 
 /**
- * `xrio job events <id>`: follows a Batch, writing each event to standard
- * output as it comes, until the Batch ends (`follow`), and ends with 0 once
- * it has. An Engine that ends the stream before a running Batch's end ends
+ * `xrio job events <id>`: follows a job, writing each event to standard
+ * output as it comes, until the job ends (`follow`), and ends with 0 once
+ * it has. An Engine that ends the stream before a running job's end ends
  * `xrio` with `engineUnavailable`; the last event's number, written with
  * each, is where to follow again from, with `--after`.
  */
@@ -277,9 +279,9 @@ const events = Command.make(
 )
 
 /**
- * Writes `part`, a part of a Batch's pages: with `json` as the REST API
+ * Writes `part`, a part of a job's pages: with `json` as the REST API
  * gives it, each page with its content or its error, and the cursor to the
- * part after it (`writeBatchPart`); otherwise a line for each page
+ * part after it (`writeJobPart`); otherwise a line for each page
  * (`pageWords`), and, while more remain, a line on standard error that says
  * how to read the next part: the same command, with that cursor in place of
  * any it has and before any `--`; or, for a cursor no line can write back,
@@ -287,7 +289,7 @@ const events = Command.make(
  */
 const writePart = Effect.fn("xrio.job.writePart")(function*(part: ReadJobPartResponse, json: boolean) {
   if (json) {
-    yield* writeBatchPart(part)
+    yield* writeJobPart(part)
   } else {
     for (const page of part.data.pages) yield* writeOutput(pageWords(page))
     const { next } = part.data
@@ -307,10 +309,10 @@ const writePart = Effect.fn("xrio.job.writePart")(function*(part: ReadJobPartRes
 })
 
 /**
- * `xrio job pages <id>`: reads a part of a Batch's pages, the first or the
+ * `xrio job pages <id>`: reads a part of a job's pages, the first or the
  * one after `--cursor`, as the Engine bounds a part, and writes it
  * (`writePart`). It ends with 0 once the part is read, whatever its pages'
- * statuses: they are a Batch's record, which `xrio job show` sums up, not a
+ * statuses: they are a job's record, which `xrio job show` sums up, not a
  * Fetch of this command's own.
  */
 const pages = Command.make("pages", {
@@ -342,8 +344,8 @@ const pages = Command.make("pages", {
     )
   )
 
-/** `xrio job ...`: what `xrio batch` submitted, read and cancelled through the Engine. */
+/** `xrio job ...`: what `xrio batch` and `xrio crawl` submitted, read and cancelled through the Engine. */
 export const jobCommand = Command.make("job").pipe(
-  Command.withDescription("Show, follow, read or cancel a job, such as a Batch, that the Engine runs"),
+  Command.withDescription("Show, follow, read or cancel a job, a Batch or a Crawl, that the Engine runs"),
   Command.withSubcommands([show, events, pages, cancel])
 )

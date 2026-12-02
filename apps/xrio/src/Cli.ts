@@ -5,6 +5,8 @@ import { format } from "node:util"
 import { batchCommand, jobCommand } from "./BatchCommand.ts"
 import { browserCommand } from "./BrowserCommand.ts"
 import { configCommand } from "./ConfigCommand.ts"
+import { crawlCommand } from "./CrawlCommand.ts"
+import { ruleFlagNames } from "./DiscoveryFlags.ts"
 import { statusCommand, stopCommand } from "./EngineCommands.ts"
 import { EngineConnection } from "./EngineConnection.ts"
 import { Exit, exitCodes, usageError } from "./ExitCode.ts"
@@ -33,6 +35,7 @@ const subcommands = [
   searchCommand,
   mapCommand,
   batchCommand,
+  crawlCommand,
   jobCommand,
   playbookCommand,
   serveCommand,
@@ -225,8 +228,8 @@ const writingWith =
  * error too, unless the command line asks for help, the version or shell
  * completions. A command line that cannot be read exits with the code of an
  * invalid request, and so does one that gives `--wizard` a value
- * ({@link givesWizardValue}), or that starts the wizard for `xrio map` or
- * `xrio search` with any other word than the command's name
+ * ({@link givesWizardValue}), or that starts the wizard for `xrio search`,
+ * `xrio map` or `xrio crawl` with any other word than the command's name
  * ({@link wizardWithOtherWords}), each refused before the parser reads it,
  * quoting none of it. What the console
  * writes, such as the parser's help and its errors, has Unicode's format
@@ -259,7 +262,7 @@ const writingWith =
  * command line asked, so that what is typed there never reaches standard
  * output. What a person types at a prompt is drawn as typed, on that
  * person's own terminal, but at the prompt of a redacted value, as `xrio
- * map`'s URL and rules and `xrio search`'s query, where each character is
+ * map`'s and `xrio crawl`'s URL and rules and `xrio search`'s query, where each character is
  * drawn masked; and the prompts draw nothing when standard output is not a
  * terminal ({@link StdoutIsTerminal}).
  *
@@ -352,14 +355,11 @@ const withheld = "(not shown)"
  * The commands whose values the parser's refusals withhold, by their own
  * names: `xrio search`, any of whose words can be a word of the query, as
  * one that starts with `-` and is read as an unknown flag, or one read as a
- * flag's value; and `xrio map`, whose include and exclude rules and URL are
- * the caller's own, and which a rule given where the parser takes no value,
- * as a second operand, would quote.
+ * flag's value; and `xrio map` and `xrio crawl`, whose include and exclude
+ * rules and URL are the caller's own, and which a rule given where the
+ * parser takes no value, as a second operand, would quote.
  */
-const withholdingNames: ReadonlySet<string> = new Set([searchCommand.name, mapCommand.name])
-
-/** The names of `xrio map`'s flags whose values are the caller's rules. */
-const ruleFlagNames: ReadonlySet<string> = new Set(["include", "exclude"])
+const withholdingNames: ReadonlySet<string> = new Set([searchCommand.name, mapCommand.name, crawlCommand.name])
 
 /**
  * Whether the parser's refusals of `args` withhold its values: whenever any
@@ -370,11 +370,11 @@ const ruleFlagNames: ReadonlySet<string> = new Set(["include", "exclude"])
  * an unknown subcommand of `xrio`, is not quoted either. A command line of
  * another command that holds such a word, as a page named `map`, has its
  * refusals withheld too, which quotes less and loses nothing else. The
- * refusals of a command line that names one of `xrio map`'s rule flags
- * ({@link ruleFlagNames}), which no other command takes, are withheld too,
- * so that a rule given with a mistyped command's name, as `xrio --include
- * <rule> mapp`, which the parser takes for an unknown subcommand of
- * `xrio`'s, is not quoted either.
+ * refusals of a command line that names one of the rule flags of `xrio map`
+ * and `xrio crawl` (`ruleFlagNames`), which no other command takes, are
+ * withheld too, so that a rule given with a mistyped command's name, as
+ * `xrio --include <rule> mapp`, which the parser takes for an unknown
+ * subcommand of `xrio`'s, is not quoted either.
  */
 const withholds = (args: ReadonlyArray<string>) =>
   args.some((arg) =>

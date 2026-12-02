@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 import { assert, describe, it } from "@effect/vitest"
 import * as Contract from "@xrio/contract"
-import { Cause, Effect, Exit, Layer, Tracer } from "effect"
+import { Cause, Effect, Exit, Layer, Stream, Tracer } from "effect"
 import { FetchHttpClient, HttpClient } from "effect/http"
 import { OpenApi } from "effect/http-api"
 import { declaredErrors, exportedErrorNames } from "../src/Calls.ts"
@@ -9,7 +9,7 @@ import { createClient } from "../src/Client.ts"
 import { EngineUnreachable, UnexpectedResponse } from "../src/ClientError.ts"
 import * as EffectEntry from "../src/effect.ts"
 import * as XrioClient from "../src/XrioClient.ts"
-import { key } from "./StandIn.ts"
+import { asIf, key } from "./StandIn.ts"
 
 const spec = OpenApi.fromApi(Contract.RestApi)
 
@@ -137,6 +137,35 @@ describe("The Effect client's failure", () => {
       const unsent = yield* Effect.flip(client.jobs.get("."))
       assert.strictEqual(unsent._tag, "InvalidRequest")
       assert.notProperty(unsent, "requestId")
+    }))
+
+  it.effect("refuses a job's id no path can name, naming it a job's of any kind, in each read of a job", () =>
+    Effect.gen(function*() {
+      const client = yield* XrioClient.make({ url: "http://127.0.0.1:1", key }).pipe(
+        Effect.provide(FetchHttpClient.layer)
+      )
+      const reads = (id: string) => [
+        client.jobs.get(id),
+        client.jobs.cancel(id),
+        Effect.asVoid(client.jobs.pages(id)),
+        Stream.runDrain(client.jobs.events(id)),
+        Stream.runDrain(client.jobs.everyPage(id))
+      ]
+      for (
+        const [id, message] of [
+          // Not text, as a program without types may give one.
+          [asIf<string>(7), "A job's id is text"],
+          ["", "A job's id is text that is not empty"],
+          [".", ". is no job's id: no path can name it"],
+          ["..", ".. is no job's id: no path can name it"],
+          ["j\uD800", "A job's id is text that is well formed: this one holds half of a character"]
+        ] as const
+      ) {
+        for (const read of reads(id)) {
+          const refused = yield* Effect.flip(read)
+          assert.deepStrictEqual([refused._tag, refused.message], ["InvalidRequest", message], message)
+        }
+      }
     }))
 
   it("takes a contract error a program makes as its failure, as the id is an optional field", () => {

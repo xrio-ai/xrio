@@ -295,8 +295,8 @@ RENAMED = page_ended(0).replace("event: pageEnded", "event: batchResumed")
 @pytest.mark.parametrize(
     ("chunks", "said"),
     [
-        ([RENAMED], "'batchResumed' that holds a 'pageEnded'"),
-        ([page_ended(4, event_id="99")], "sequence 4 whose own id is '99'"),
+        ([RENAMED], "A job's events held an event named 'batchResumed' that holds a 'pageEnded'"),
+        ([page_ended(4, event_id="99")], "A job's events held a 'pageEnded' event of sequence 4 whose own id is '99'"),
         ([page_ended(0, event_id=None)], "sequence 0 whose own id is None"),
         ([page_ended(0), page_ended(1, event_id=None)], "sequence 1 whose own id is None"),
         (["id: 1\n\n", page_ended(1, event_id=None)], "sequence 1 whose own id is None"),
@@ -315,10 +315,10 @@ async def test_an_event_whose_name_or_id_is_not_its_own_is_refused(reader: str, 
 @pytest.mark.parametrize(
     ("chunks", "said"),
     [
-        (["event: failed\ndata: {}\n\n"], "a failure not in the contract's shape"),
+        (["event: failed\ndata: {}\n\n"], "A job's events ended with a failure not in the contract's shape"),
         (
             [frame({"type": "pageEnded", "sequence": 1, "position": "first", "page": {}})],
-            "held an event named 'pageEnded' that is not in the contract's shape",
+            "A job's events held an event named 'pageEnded' that is not in the contract's shape",
         ),
     ],
     ids=["a failure that is no error", "an event not in its shape"],

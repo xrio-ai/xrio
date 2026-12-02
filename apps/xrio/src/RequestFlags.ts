@@ -4,7 +4,7 @@ import { Option, Schema } from "effect"
 import { Flag } from "effect/cli"
 
 // What the commands that send the Engine a request read from their flags
-// alike, whatever the request: a Fetch's, a Batch's or a Search's.
+// alike, whatever the request: a Fetch's, a Search's, a Map's, a Batch's or a Crawl's.
 
 /**
  * `--timeout`: how many seconds `what` may take, the request's `timeoutMs`

@@ -462,7 +462,7 @@ const laterMembersJson = (members: Readonly<Record<string, unknown>>) =>
  * scripts' values to `maxScriptBytes`, so one page fits in a string even
  * with every character escaped; ten pages together may not. The last part
  * holds the answer's other members: for a Fetch of several URLs, the
- * request's id; for a part of a Batch's pages, its kind, its cursor and the
+ * request's id; for a part of a job's pages, its kind, its cursor and the
  * request's id; for a part of a job of a kind this `xrio` does not know,
  * that kind's own fields too, each as long as the Engine sent it, in an
  * answer this `xrio` has already read whole.
@@ -506,13 +506,29 @@ export const writePages = Effect.fn("Output.writePages")(function*(response: Rea
  * among it, a page at a time (`pagesJsonParts`). A part of a job of a kind
  * this `xrio` does not know is written whole, its own fields among it.
  */
-export const writeBatchPart = Effect.fn("Output.writeBatchPart")(function*(response: ReadJobPartResponse) {
+export const writeJobPart = Effect.fn("Output.writeJobPart")(function*(response: ReadJobPartResponse) {
   const encoded = yield* Schema.encodeEffect(ReadJobPartResponse)(response).pipe(Effect.orDie)
   yield* writeParts("stdout", pagesJsonParts(encoded))
 })
 
 /** Writes `text` as a line to standard output, as `writeLine` does. */
 export const writeOutput = (text: string) => writeLine("stdout", text)
+
+/**
+ * Writes `answer`, the Engine's answer as a client reads it, to standard
+ * output as a line of JSON, as `schema`, the client's, encodes it: so that a
+ * value a newer Engine gives that this `xrio` does not know, as a status or
+ * a kind, is written as the Engine gave it, and a field the client does not
+ * know is left out, but where the client keeps a value whole, as a job of a
+ * kind it does not know.
+ */
+export const writeJsonAnswer = Effect.fn("Output.writeJsonAnswer")(function*<A, I>(
+  schema: Schema.Codec<A, I>,
+  answer: A
+) {
+  const encoded = yield* Schema.encodeEffect(schema)(answer).pipe(Effect.orDie)
+  yield* writeOutput(jsonText(JSON.stringify(encoded)))
+})
 
 /**
  * Writes `text`, a line of `xrio`'s own about a command, such as what an

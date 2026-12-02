@@ -292,6 +292,18 @@ describe("xrio batch and xrio job, through an Engine's REST API", () => {
           assert.strictEqual(ran.code, exitCodes.invalid_request, `${args.join(" ")}: ${ran.stderr}`)
           assert.isString((yield* readError(ran.stdout.trim())).error.requestId, args.join(" "))
         }
+        // An id is named a job's, of whichever kind the job would be.
+        for (
+          const [id, message] of [
+            ["", "A job's id is text that is not empty"],
+            [".", ". is no job's id: no path can name it"],
+            ["..", ".. is no job's id: no path can name it"]
+          ] as const
+        ) {
+          const ran = yield* xrio(["job", "show", id], options)
+          assert.strictEqual(ran.code, exitCodes.invalid_request, ran.stderr)
+          assert.match(ran.stderr, new RegExp(`^xrio: invalid_request: ${message.replaceAll(".", "\\.")}\n`, "u"))
+        }
       }))
 
     it.effect("exits as not found for a job there is not, whichever it is asked of", () =>
