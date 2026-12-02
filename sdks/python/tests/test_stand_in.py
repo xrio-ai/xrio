@@ -9,15 +9,21 @@ Engine gives on demand is tested against the real Engine instead.
 
 import gc
 import json
+import re
+import subprocess
+import sys
 import weakref
 from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import closing
 from enum import Enum, IntEnum
+from pathlib import Path
 from typing import Any
 
 import httpx
 import pytest
 from conftest import ENGINE, KEY, frame
+from hypothesis import given
+from hypothesis import strategies as st
 from pydantic import ValidationError
 
 from xrio import (
@@ -330,6 +336,210 @@ async def test_an_event_not_in_the_contracts_shape_carries_its_answers_status(
     assert isinstance(error, UnexpectedResponseError), error
     assert said in str(error)
     assert error.status == 200
+
+
+BATCH_ENDED = frame({"type": "batchEnded", "sequence": 1, "status": "completed"})
+"""The end of a Batch's events, after one page."""
+
+
+CONTENT_TYPE = b"content-type"
+
+
+@both
+@pytest.mark.parametrize(
+    "content_type",
+    [
+        b"text/event-stream",
+        b"text/event-stream; charset=utf-8",
+        b"text/event-stream ;charset=utf-8",
+        b"Text/Event-Stream",
+        # A quoted value may hold a comma, a semicolon and an escaped quote; a parameter may be empty.
+        b'text/event-stream; charset="utf-8"; note="a, b; \\"c\\""',
+        b"text/event-stream;",
+        # A quoted value may hold any byte from 0x80, which httpx reads as UTF-8 here and as Latin-1 there.
+        'text/event-stream; note="\u2603"'.encode(),
+        b'text/event-stream; note="\xe9"',
+    ],
+)
+async def test_reads_a_follow_of_server_sent_events_content_type_with_parameters_or_none(
+    reader: str, content_type: bytes
+) -> None:
+    def answer(_: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, headers=[(CONTENT_TYPE, content_type)], stream=_Chunks([BATCH_ENDED]))
+
+    steps, error = await read(reader, answer)
+    assert error is None
+    assert [type(step) for step in steps] == [BatchEndedEvent]
+
+
+EVENTS = page_ended(0) + BATCH_ENDED
+"""A stream of events the client would read whole, so that it is the type alone that refuses an answer that holds it."""
+
+
+@both
+@pytest.mark.parametrize(
+    ("fields", "body", "typed"),
+    [
+        (
+            [b"application/json"],
+            json.dumps({"data": {"status": "ok"}, "meta": {"requestId": "r"}}),
+            "'application/json'",
+        ),
+        ([b"text/html"], "<html>A proxy's page</html>", "'text/html'"),
+        ([b"text/event-streams"], EVENTS, "'text/event-streams'"),
+        ([b"text/event-stream-invalid"], EVENTS, "'text/event-stream-invalid'"),
+        # A long s, which Python's Unicode rules fold to an s, sent as UTF-8, which httpx reads as such.
+        (["text/event-\u017ftream".encode()], EVENTS, "'text/event-\u017ftream'"),
+        # A control character and a no-break space after the type, which Python's Unicode white space holds.
+        ([b"text/event-stream\x1c"], EVENTS, "'text/event-stream\\x1c'"),
+        ([b"text/event-stream\xa0; charset=utf-8"], EVENTS, "'text/event-stream\\xa0; charset=utf-8'"),
+        # Two fields, which httpx joins with a comma, the first of server-sent events.
+        ([b"text/event-stream; charset=utf-8", b"text/html"], EVENTS, "'text/event-stream; charset=utf-8, text/html'"),
+        ([b"text/event-stream", b"text/event-stream"], EVENTS, "'text/event-stream, text/event-stream'"),
+        # One field of two types, as an intermediary that joins two fields writes them.
+        ([b"text/event-stream; charset=utf-8, text/html"], EVENTS, "'text/event-stream; charset=utf-8, text/html'"),
+        ([b"text/event-stream; charset"], EVENTS, "'text/event-stream; charset'"),
+        ([b""], EVENTS, None),
+        ([], EVENTS, None),
+    ],
+    ids=[
+        "JSON",
+        "a proxy's page",
+        "a longer word",
+        "a type that only begins so",
+        "a long s",
+        "a control character after it",
+        "a no-break space before its parameter",
+        "two fields of two types",
+        "two fields of one type",
+        "one field of two types",
+        "a parameter with no value",
+        "an empty type",
+        "no type",
+    ],
+)
+async def test_refuses_a_follow_whose_answer_is_not_server_sent_events_and_closes_it(
+    reader: str, fields: list[bytes], body: str, typed: str | None
+) -> None:
+    stream = _Recorded([body])
+
+    def answer(_: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, headers=[(CONTENT_TYPE, field) for field in fields], stream=stream)
+
+    steps, error = await read(reader, answer)
+    assert steps == []
+    assert isinstance(error, UnexpectedResponseError), error
+    said = "no type" if typed is None else f"type {typed}"
+    assert f"The Engine answered a job's events with HTTP 200 and a body of {said}, not server-sent events" in str(
+        error
+    )
+    assert error.status == 200
+    assert stream.closed
+
+
+EVENT_STREAM = "text/event-stream"
+_header_characters = st.characters(blacklist_categories=["Cs"], blacklist_characters="\r\n\0")
+_look_alikes = st.sampled_from(["\u017f", "\u212a", "\u0130", "\u0131"])
+"""The letters Unicode's case rules fold to an ASCII one: a long s, the Kelvin sign, and the dotted and dotless i."""
+_spaces = st.sampled_from([" ", "\t", "\x0b", "\x0c", "\x1c", "\x1f", "\x85", "\xa0", "\u2028", "\u3000"])
+"""HTTP's white space, a space and a tab, and others that Unicode's rules or JavaScript's take as white space."""
+
+
+_parameter_characters = st.sampled_from([" ", "\t", ";", "=", '"', "\\", ",", "a", "-", "\x7f", "\xe9", "\u2603"])
+"""The characters a media type's parameters are written with, and some that HTTP's grammar puts nowhere in them."""
+
+
+@st.composite
+def _parameters(draw: st.DrawFn) -> str:
+    """Parameters as a server writes them, ``; charset=utf-8`` or ``;note="a, b"``, or any text of their characters."""
+    if draw(st.booleans()):
+        return draw(st.text(alphabet=_parameter_characters | _spaces | _header_characters, max_size=12))
+    written = ""
+    for _ in range(draw(st.integers(min_value=0, max_value=3))):
+        space = draw(st.sampled_from(["", " ", "\t "]))
+        value = draw(st.sampled_from(["utf-8", '"utf-8"', '"a, b"', '"a; b"', '"\\""', '"\\', '"\u2603"', "a,b", ""]))
+        written += f"{space};{space}charset={value}"
+    return written
+
+
+@st.composite
+def _content_types(draw: st.DrawFn) -> str:
+    """The type of server-sent events in any case, one character of it replaced by another or none, then parameters."""
+    spelled = "".join(each.upper() if draw(st.booleans()) else each for each in EVENT_STREAM)
+    if draw(st.booleans()):
+        at = draw(st.integers(min_value=0, max_value=len(spelled) - 1))
+        spelled = spelled[:at] + draw(_look_alikes | _header_characters) + spelled[at + 1 :]
+    return spelled + draw(_parameters())
+
+
+_TCHARS = rb"[!#$%&'*+.^_`|~0-9A-Za-z-]+"
+_QUOTED = rb'"(?:[\t \x21\x23-\x5b\x5d-\x7e\x80-\xff]|\\[\t \x20-\x7e\x80-\xff])*"'
+_GRAMMAR = re.compile(
+    rb"text/event-stream[ \t]*(?:;[ \t]*(?:" + _TCHARS + rb"=(?:" + _TCHARS + rb"|" + _QUOTED + rb")[ \t]*)?)*",
+    re.IGNORECASE,
+)
+"""A media type of server-sent events, as RFC 9110's grammar writes it, over bytes, whose case rules are ASCII's: the
+type, then parameters, each a ``;`` and nothing or a token, ``=`` and a token or a quoted string, with spaces and tabs
+around the ``;``. The test's reading, apart from the client's: a pattern, where the client scans by hand."""
+
+
+@given(content_type=_content_types())
+def test_reads_a_follow_exactly_when_its_one_content_type_is_server_sent_events(content_type: str) -> None:
+    def answer(_: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, headers=[(CONTENT_TYPE, content_type.encode())], stream=_Chunks([BATCH_ENDED]))
+
+    steps, error = read_sync(answer, None)
+    if _GRAMMAR.fullmatch(content_type.encode()):
+        assert error is None
+        assert [type(step) for step in steps] == [BatchEndedEvent]
+    else:
+        assert steps == []
+        assert isinstance(error, UnexpectedResponseError), error
+
+
+@both
+@pytest.mark.parametrize(
+    "parameters",
+    [b"; " * 20_000, b" " * 20_000, b"\t" * 20_000, b";" * 20_000, b";a=b" * 20_000, b'; a="' + b'\\"' * 20_000],
+    ids=["a semicolon and a space", "a space", "a tab", "an empty parameter", "a parameter", "a quoted pair"],
+)
+def test_refuses_a_long_field_that_is_not_server_sent_events_in_time_of_its_length(
+    reader: str, parameters: bytes
+) -> None:
+    # Each part the grammar lets repeat, 20,000 times, the quoted pairs in one value with no end, then a comma, which
+    # no parameter holds, so that the whole field is read before it is refused. A reading that backtracks takes time
+    # that grows without bound with such a field, read before any byte of the body, and a pattern's match holds the
+    # interpreter's lock all through, so that no thread of this process could end the case: the read runs in a
+    # process of its own, given the field once it has started, and killed once its time is up.
+    field = b"text/event-stream" + parameters + b","
+    command = [sys.executable, "-c", _READ_IN_A_PROCESS, str(Path(__file__).parent), reader]
+    with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
+        assert child.stdout is not None
+        assert child.stdout.readline() == b"started\n"
+        try:
+            read, _ = child.communicate(field, timeout=2)
+        except subprocess.TimeoutExpired:
+            child.kill()
+            pytest.fail("the field was not read within 2 s")
+    # No step given, and the refusal.
+    assert read == b"0 UnexpectedResponseError\n"
+
+
+_READ_IN_A_PROCESS = """
+import asyncio, sys
+sys.path.insert(0, sys.argv[1])
+from test_stand_in import read, with_content_type
+print("started", flush=True)
+steps, error = asyncio.run(read(sys.argv[2], with_content_type(sys.stdin.buffer.read())))
+print(len(steps), type(error).__name__)
+"""
+"""Reads a follow through the client its second argument names, of an answer whose ``Content-Type`` is the bytes it is
+given, once it says it has started, and writes how many steps it gave and its error's class."""
+
+
+def with_content_type(field: bytes) -> Answer:
+    """An answer of a ``batchEnded`` whose one ``Content-Type`` field is ``field``, as its bytes."""
+    return lambda _: httpx.Response(200, headers=[(CONTENT_TYPE, field)], stream=_Chunks([BATCH_ENDED]))
 
 
 def answering(status: int, body: object) -> httpx.Client:
@@ -1040,10 +1250,6 @@ async def test_a_site_is_sent_as_one_segment_of_its_path_and_its_answer_read(sit
         assert playbook.data.checks == PlaybookChecks(cleared=1, median_ms=1500, longest_ms=1500.5)
     for forgotten in reset:
         assert (forgotten.data.site, forgotten.data.forgotten) == ("example.com", 3)
-
-
-BATCH_ENDED = frame({"type": "batchEnded", "sequence": 1, "status": "completed"})
-"""The end of a Batch's events, after one page."""
 
 
 @both

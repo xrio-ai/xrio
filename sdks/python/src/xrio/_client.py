@@ -81,6 +81,83 @@ FAILED_EVENT = "failed"
 _ENDS = frozenset({"batchEnded", "jobEnded"})
 """The events a job's stream ends with: a Batch's ``batchEnded``, and ``jobEnded`` for a job of any other kind."""
 
+_EVENT_STREAM = b"text/event-stream"
+"""The content type of a job's events, server-sent events, as the Engine writes it."""
+
+_TCHAR = frozenset(b"!#$%&'*+-.^_`|~0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz")
+"""The bytes of HTTP's token, which a parameter's name, and a value not quoted, are written with."""
+
+_SPACE = frozenset(b" \t")
+"""HTTP's white space: a space and a tab."""
+
+_QUOTABLE = frozenset([0x09, *range(0x20, 0x7F), *range(0x80, 0x100)])
+"""The bytes a quoted string holds, as its own or after a backslash: a tab, a space, ASCII's visible characters, and
+every byte from 0x80, which HTTP takes as ``obs-text``."""
+
+
+def _skipped(field: bytes, at: int, taken: frozenset[int]) -> int:
+    """Where the run of ``taken`` bytes that starts at ``at`` ends: ``at`` itself when there is none."""
+    while at < len(field) and field[at] in taken:
+        at += 1
+    return at
+
+
+def _quoted_end(field: bytes, at: int) -> int | None:
+    """Where the quoted string that starts at ``at``, its opening quote, ends, or ``None`` when it does not."""
+    at += 1
+    while at < len(field):
+        byte = field[at]
+        if byte == ord('"'):
+            return at + 1
+        if byte == ord("\\"):
+            at += 1
+            if at == len(field):
+                return None
+            byte = field[at]
+        if byte not in _QUOTABLE:
+            return None
+        at += 1
+    return None
+
+
+def _is_event_stream(field: bytes) -> bool:
+    """Whether a ``Content-Type`` field, as its bytes came, is server-sent events', read whole by HTTP's grammar.
+
+    The type ``text/event-stream``, its letters in any case by ASCII's rules, then parameters or none: each a ``;``,
+    then nothing or a token, ``=`` and a token or a quoted string, with spaces and tabs around the ``;``, as RFC 9110
+    writes a media type. So a type that only begins so is refused, and so is one field that holds two types, as an
+    intermediary that joins several fields writes them, ``text/event-stream; charset=utf-8, text/html``, since a comma
+    outside a quoted value is no part of a parameter. The bytes are read, not httpx's text, so that a byte from 0x80 in
+    a quoted value is read as the grammar has it, and no letter outside ASCII is folded to one of the type's.
+
+    One pass: each step reads the byte at ``at`` and moves it forward, and none moves it back, so the time is the
+    field's length.
+    """
+    if field[: len(_EVENT_STREAM)].lower() != _EVENT_STREAM:
+        return False
+    at = _skipped(field, len(_EVENT_STREAM), _SPACE)
+    while at < len(field):
+        if field[at] != ord(";"):
+            return False
+        at = _skipped(field, at + 1, _SPACE)
+        name_end = _skipped(field, at, _TCHAR)
+        if name_end == at:
+            # An empty parameter: a ``;`` or the end comes next, which the loop reads.
+            continue
+        if name_end == len(field) or field[name_end] != ord("="):
+            return False
+        at = name_end + 1
+        if at < len(field) and field[at] == ord('"'):
+            value_end = _quoted_end(field, at)
+        else:
+            value_end = _skipped(field, at, _TCHAR)
+            value_end = None if value_end == at else value_end
+        if value_end is None:
+            return False
+        at = _skipped(field, value_end, _SPACE)
+    return True
+
+
 _USER_AGENT = f"xrio-python/{version('xrio')}"
 
 
@@ -468,6 +545,28 @@ def _error(status: int, content: bytes) -> XrioError:
         unexpected.__cause__ = error
         return unexpected
     return error_from(body.error, status=status, meta=body.meta)
+
+
+def _check_events(response: httpx.Response) -> None:
+    """Refuses a follow's answer of another content type than server-sent events, as the TypeScript SDK does.
+
+    Read as events, such a body, a JSON answer or a proxy's page, would give none and end as a cut stream, whose error
+    tells the caller to follow again, as if the Engine had stopped mid-stream.
+
+    Raises:
+        UnexpectedResponseError: The answer is of another content type, of none, or of several.
+    """
+    # Each field apart, as its bytes came, since httpx joins several with a comma, so that one of server-sent events
+    # would pass for all. An answer with several is not the Engine's, which gives one.
+    fields = [value for name, value in response.headers.raw if name.lower() == b"content-type"]
+    if len(fields) != 1 or not _is_event_stream(fields[0]):
+        content_type = ", ".join(response.headers.get_list("content-type"))
+        typed = f"of type {content_type!r}" if content_type else "of no type"
+        message = (
+            f"The Engine answered a job's events with HTTP {response.status_code} and a body {typed}, "
+            "not server-sent events"
+        )
+        raise UnexpectedResponseError(message, status=response.status_code)
 
 
 class _Events:
@@ -956,8 +1055,8 @@ class Xrio:
                 ended or broke, as for the other methods; or the events ended before the job's end, a
                 ``batchEnded`` or a ``jobEnded``, or a ``failed`` event came, and then its message says where to
                 follow on from, once an event has come or when ``after`` is given.
-            UnexpectedResponseError: The Engine's answer, or an event, is not in the contract's shape, or its body
-                does not decode as its encoding says.
+            UnexpectedResponseError: The Engine's answer is not of server-sent events' content type, or it, or an
+                event, is not in the contract's shape, or its body does not decode as its encoding says.
             TypeError: ``job_id`` is not a string, or ``after`` is neither an int nor ``None``, or is a ``bool``.
             ValueError: ``job_id`` is empty, ``.`` or ``..``, or holds half of a character.
         """
@@ -968,6 +1067,7 @@ class Xrio:
             try:
                 if not response.is_success:
                     raise _error(response.status_code, response.read())
+                _check_events(response)
                 answered = True
                 events.status = response.status_code
                 for chunk in response.iter_bytes():
@@ -1445,8 +1545,8 @@ class AsyncXrio:
                 ended or broke, as for the other methods; or the events ended before the job's end, a
                 ``batchEnded`` or a ``jobEnded``, or a ``failed`` event came, and then its message says where to
                 follow on from, once an event has come or when ``after`` is given.
-            UnexpectedResponseError: The Engine's answer, or an event, is not in the contract's shape, or its body
-                does not decode as its encoding says.
+            UnexpectedResponseError: The Engine's answer is not of server-sent events' content type, or it, or an
+                event, is not in the contract's shape, or its body does not decode as its encoding says.
             TypeError: ``job_id`` is not a string, or ``after`` is neither an int nor ``None``, or is a ``bool``.
             ValueError: ``job_id`` is empty, ``.`` or ``..``, or holds half of a character.
         """
@@ -1458,6 +1558,7 @@ class AsyncXrio:
             try:
                 if not response.is_success:
                     raise _error(response.status_code, await response.aread())
+                _check_events(response)
                 answered = True
                 events.status = response.status_code
                 async for chunk in response.aiter_bytes():

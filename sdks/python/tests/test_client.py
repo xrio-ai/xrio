@@ -385,11 +385,11 @@ class _EventResponseBefore(_Result):
 def _events_before(stream: bytes) -> list[_PageEndedBefore | _BatchEndedBefore]:
     """The events of a job's stream as the client before jobs had kinds read it.
 
-    Read by the SDK's own read path, which this change leaves as it was: its reader of the format,
+    Read by the SDK's own read path, as the change that gave jobs kinds left it: its reader of the format,
     ``ServerEventReader``, as the client reads a follow; each event's data then read by ``_EventResponseBefore``, with
     the bounds the SDK's models give its fields, its own id its sequence and its name its type, which that client
-    refused otherwise, as a follower that sends the id back would miss events or see them twice. The client reads a
-    follow's body whatever its content type, then as now, so this does too.
+    refused otherwise, as a follower that sends the id back would miss events or see them twice. That client read a
+    follow's body whatever its content type, so this does too.
     """
     events = ServerEventReader().feed(stream)
     ended = [_EventResponseBefore.model_validate_json(event.data).data for event in events]
