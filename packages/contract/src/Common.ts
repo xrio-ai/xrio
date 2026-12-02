@@ -34,8 +34,21 @@ export type CountryCode = typeof CountryCode.Type
  * what it is when the request gives none. Written once for every request
  * that takes one, and for an interface that asks for it in other units, as
  * a command line in seconds, so that they cannot drift apart.
+ *
+ * The greatest is under five minutes, the time Node's HTTP client waits by
+ * default for an answer's headers before it gives up: a request given the
+ * whole five minutes would answer at its deadline just as that client had
+ * stopped waiting, and its answer would be lost though the request ran.
+ * The ten seconds left are for the answer to be made and to arrive.
  */
-export const timeoutMsLimits = { minimum: 1_000, maximum: 300_000, byDefault: 60_000 } as const
+export const timeoutMsLimits = { minimum: 1_000, maximum: 290_000, byDefault: 60_000 } as const
+
+/**
+ * What every request's `timeoutMs` says of its greatest value and why,
+ * after the request's own `description` of the time.
+ */
+const timeoutMsBound = `At most ${timeoutMsLimits.maximum / 1000} seconds, under the five minutes that an HTTP client, `
+  + "as Node's, may wait for an answer's headers, so that an answer made at the deadline still arrives"
 
 /**
  * A request's `timeoutMs`: how long, in milliseconds, within
@@ -43,11 +56,11 @@ export const timeoutMsLimits = { minimum: 1_000, maximum: 300_000, byDefault: 60
  * request is decoded from its wire form and when one is constructed in code.
  * Every request that takes a time limit takes these bounds and this default;
  * what the time covers is the request's own, so each gives the field's
- * `description`.
+ * `description`, which the bound's sentence follows.
  */
 export const timeoutMsField = (description: string) => {
   const { byDefault: timeoutMsByDefault, maximum, minimum } = timeoutMsLimits
-  return described(Schema.Int.check(Schema.isBetween({ minimum, maximum })), description, {
+  return described(Schema.Int.check(Schema.isBetween({ minimum, maximum })), `${description}. ${timeoutMsBound}`, {
     default: timeoutMsByDefault
   }).pipe(
     Schema.withDecodingDefault(Effect.succeed(timeoutMsByDefault)),

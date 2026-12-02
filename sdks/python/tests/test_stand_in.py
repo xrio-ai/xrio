@@ -433,7 +433,7 @@ def test_sends_a_request_as_its_caller_wrote_it_and_fills_in_no_default() -> Non
 
 
 def test_waits_for_a_fetchs_a_searchs_or_a_maps_answer_as_long_as_it_may_take_and_thirty_seconds_more() -> None:
-    # With no time of its own, as long as the contract lets any Fetch, Search or Map take, 300 seconds: no default of
+    # With no time of its own, as long as the contract lets any Fetch, Search or Map take, 290 seconds: no default of
     # the Engine's.
     engine = _Receiving()
     with (
@@ -452,7 +452,7 @@ def test_waits_for_a_fetchs_a_searchs_or_a_maps_answer_as_long_as_it_may_take_an
         for call in fetches:
             with pytest.raises(InternalError):
                 call()
-    assert engine.reads == [330.0, 330.0, 35.0, 330.0, 35.0, 330.0, 35.0]
+    assert engine.reads == [320.0, 320.0, 35.0, 320.0, 35.0, 320.0, 35.0]
 
 
 def test_reads_a_null_where_the_contract_has_an_optional_field_as_absent() -> None:

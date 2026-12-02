@@ -104,7 +104,7 @@ describe("MapRequest", () => {
         ignoreRobotsTxt: true,
         sources: "links",
         limit: maxMapLimit,
-        timeoutMs: 300_000
+        timeoutMs: 290_000
       })
       assert.lengthOf(request.include ?? [], maxDiscoveryRules)
       assert.strictEqual(request.exclude?.[0], longest)
@@ -232,6 +232,12 @@ describe("MapRequest", () => {
     assert.deepStrictEqual(map, fetch)
     assert.include(mapDescription, "Map")
     assert.notStrictEqual(mapDescription, fetchDescription)
+    // The bound and why it is under five minutes, after the Map's own words, as every request's field says.
+    assert.isTrue(
+      String(mapDescription).endsWith(
+        ". At most 290 seconds, under the five minutes that an HTTP client, as Node's, may wait for an answer's headers, so that an answer made at the deadline still arrives"
+      )
+    )
   })
 
   it.effect.each([

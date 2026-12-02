@@ -512,7 +512,7 @@ export class FetchRequest extends Schema.Class<FetchRequest>("FetchRequest")({
     described(ScreenshotRequest, "A Screenshot of the page as rendered, as PNG; http Mode refuses it")
   ),
   /**
-   * How long the request may take, in milliseconds, from 1,000 to 300,000,
+   * How long the request may take, in milliseconds, from 1,000 to 290,000,
    * 60,000 by default, counted from the start of its live load, after any
    * look into the cache, whose reads and writes come on top. The Fetch
    * answers as it ends, if not before: with its result, or with an error,

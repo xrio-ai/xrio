@@ -154,7 +154,7 @@ describe("SearchRequest", () => {
     ["a limit past the most", { query: "q", limit: maxSearchLimit + 1 }],
     ["a fractional limit", { query: "q", limit: 1.5 }],
     ["a timeout too short", { query: "q", timeoutMs: 999 }],
-    ["a timeout too long", { query: "q", timeoutMs: 300_001 }],
+    ["a timeout too long", { query: "q", timeoutMs: 290_001 }],
     ["a backend the Engine has not", { query: "q", backend: "altavista" }],
     ["a backend's name in another case", { query: "q", backend: "Bing" }],
     ["a country in lower case", { query: "q", country: "us" }],
@@ -284,10 +284,16 @@ describe("SearchRequest", () => {
   it("gives timeoutMs in the JSON Schema a Fetch's bounds and default, with a description of its own", () => {
     const { description: searchDescription, ...search } = timeoutOf(SearchRequest)
     const { description: fetchDescription, ...fetch } = timeoutOf(FetchRequest)
-    assert.deepStrictEqual(search, { type: "integer", minimum: 1_000, maximum: 300_000, default: 60_000 })
+    assert.deepStrictEqual(search, { type: "integer", minimum: 1_000, maximum: 290_000, default: 60_000 })
     assert.deepStrictEqual(search, fetch)
     assert.include(searchDescription, "Search")
     assert.notStrictEqual(searchDescription, fetchDescription)
+    // The bound and why it is under five minutes, after the Search's own words, as every request's field says.
+    assert.isTrue(
+      String(searchDescription).endsWith(
+        ". At most 290 seconds, under the five minutes that an HTTP client, as Node's, may wait for an answer's headers, so that an answer made at the deadline still arrives"
+      )
+    )
   })
 
   it("gives the query's bounds in the JSON Schema as the decoder holds them", () => {

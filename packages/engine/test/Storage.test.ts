@@ -3,6 +3,7 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it, layer } from "@effect/vitest"
+import { FetchRequest, HttpUrl } from "@xrio/contract"
 import {
   Clock,
   Context,
@@ -876,6 +877,72 @@ describe("Storage, the step that keeps what an item's end added and dropped in i
       assert.strictEqual(before.length, 1)
       assert.strictEqual(yield* migrateAgain(storage, Storage.migrations), Storage.migrations.length - 15)
       assert.deepStrictEqual(yield* indexes, before)
+    }).pipe(Effect.scoped))
+})
+
+const InputRows = Schema.Array(Schema.Struct({ input: Schema.String }))
+
+// As the queue stores a Batch page's request, with `timeoutMs` at `ms`, which
+// an Engine before the step took up to 300,000.
+const pageAt = (url: string, ms: number) =>
+  Schema.encodeSync(kind.itemJson)(new FetchRequest({ url: Schema.decodeSync(HttpUrl)(url), timeoutMs: 60_000 }))
+    .replace(
+      "\"timeoutMs\":60000",
+      `"timeoutMs":${ms}`
+    )
+
+describe("Storage, the step that gives a Batch page queued with more than 290,000 ms the most it can have now", () => {
+  it.effect("gives it 290,000, whatever its status, so that every page of the Batch decodes, and keeps its job's bytes", () =>
+    Effect.gen(function*() {
+      const storage = yield* Storage.connectMemory(Storage.migrations.slice(0, 16))
+      const { sql } = storage
+      const inputs = [
+        pageAt("https://a.test/", 300_000),
+        // A URL whose bytes are more than its characters, and a page that ended before the step.
+        pageAt("https://b.test/\u72d0", 295_000),
+        pageAt("https://c.test/", 60_000)
+      ]
+      const statuses = ["queued", "succeeded", "queued"]
+      const bytes = inputs.reduce((sum, input) => sum + Buffer.byteLength(input), 0)
+      yield* sql`INSERT INTO jobs (id, kind, status, submitted_at, stored_bytes) VALUES ('b1', 'batch', 'running', 0, ${bytes})`
+      // A job of another kind, whose items are not Fetches: left as it was.
+      yield* sql`INSERT INTO jobs (id, kind, status, submitted_at) VALUES ('o1', 'other', 'running', 0)`
+      for (const [position, input] of inputs.entries()) {
+        yield* sql`INSERT INTO job_items (job_id, position, status) VALUES ('b1', ${position}, ${
+          statuses[position] ?? ""
+        })`
+        yield* sql`INSERT INTO job_item_inputs (job_id, position, input) VALUES ('b1', ${position}, ${input})`
+      }
+      const other = "{\"timeoutMs\":300000}"
+      yield* sql`INSERT INTO job_items (job_id, position, status) VALUES ('o1', 0, 'queued')`
+      yield* sql`INSERT INTO job_item_inputs (job_id, position, input) VALUES ('o1', 0, ${other})`
+      const read = (job: string) =>
+        sql`SELECT input FROM job_item_inputs WHERE job_id = ${job} ORDER BY position`.pipe(
+          Effect.flatMap(Schema.decodeUnknownEffect(InputRows)),
+          Effect.map((rows) => rows.map((row) => row.input))
+        )
+      const decode = Schema.decodeUnknownEffect(kind.itemJson)
+      // Before the step, a page with more than the contract's most does not decode.
+      const [unread] = yield* read("b1")
+      assert.isTrue(Exit.isFailure(yield* Effect.exit(decode(unread))))
+
+      assert.strictEqual(yield* migrateAgain(storage, Storage.migrations), Storage.migrations.length - 16)
+      const read1 = yield* read("b1")
+      const pages = yield* Effect.forEach(read1, (input) => decode(input))
+      assert.deepStrictEqual(pages.map((page) => [page.url, page.timeoutMs]), [
+        ["https://a.test/", 290_000],
+        ["https://b.test/\u72d0", 290_000],
+        ["https://c.test/", 60_000]
+      ])
+      // Each input the same text but for its figure, and so the job's bytes still its inputs'.
+      assert.deepStrictEqual(read1, [
+        pageAt("https://a.test/", 290_000),
+        pageAt("https://b.test/\u72d0", 290_000),
+        inputs[2]
+      ])
+      const [job] = yield* sql<{ readonly stored_bytes: number }>`SELECT stored_bytes FROM jobs WHERE id = 'b1'`
+      assert.strictEqual(job?.stored_bytes, bytes)
+      assert.deepStrictEqual(yield* read("o1"), [other])
     }).pipe(Effect.scoped))
 })
 

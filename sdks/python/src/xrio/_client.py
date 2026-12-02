@@ -62,7 +62,7 @@ while it has nothing to say, 15 seconds apart.
 _MARGIN_SECONDS = 30.0
 """How much longer than its own time an answer that takes one is waited for: a Fetch's cache, and the way back."""
 
-_MAX_TIMEOUT_MS = 300_000
+_MAX_TIMEOUT_MS = 290_000
 """The longest a Fetch may give its pages, or a Search or a Map take, in milliseconds, as the contract bounds it."""
 
 _EVENTS_READ_SECONDS = 60.0

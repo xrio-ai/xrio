@@ -175,7 +175,7 @@ describe("xrio map", () => {
       for (
         const flag of [["--limit", "0"], ["--limit", "10001"], ["--max-depth", "-1"], ["--timeout", "0"], [
           "--timeout",
-          "301"
+          "291"
         ]]
       ) {
         const ran = yield* xrio(["map", "https://example.com/", ...flag], { engine })
@@ -185,7 +185,7 @@ describe("xrio map", () => {
       for (
         const accepted of [["--limit", "1"], ["--limit", "10000"], ["--max-depth", "0"], ["--timeout", "1"], [
           "--timeout",
-          "300"
+          "290"
         ]]
       ) {
         // Read and sent: the Engine's absence, not the flag, ends it.

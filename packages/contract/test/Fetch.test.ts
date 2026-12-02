@@ -137,7 +137,7 @@ describe("FetchRequest", () => {
   it.effect("accepts the timeout bounds", () =>
     Effect.gen(function*() {
       assert.strictEqual((yield* decode({ url: "https://example.com/", timeoutMs: 1_000 })).timeoutMs, 1_000)
-      assert.strictEqual((yield* decode({ url: "https://example.com/", timeoutMs: 300_000 })).timeoutMs, 300_000)
+      assert.strictEqual((yield* decode({ url: "https://example.com/", timeoutMs: 290_000 })).timeoutMs, 290_000)
     }))
 
   it.effect.each([
@@ -160,7 +160,7 @@ describe("FetchRequest", () => {
       referer: "https://user:secret@a.test/"
     }],
     ["a timeout below one second", { url: "https://example.com/", timeoutMs: 10 }],
-    ["a timeout above five minutes", { url: "https://example.com/", timeoutMs: 300_001 }],
+    ["a timeout above 290 seconds", { url: "https://example.com/", timeoutMs: 290_001 }],
     ["a fractional timeout", { url: "https://example.com/", timeoutMs: 1_500.5 }],
     ["a Screenshot asked for by a word", { url: "https://example.com/", screenshot: "page" }],
     ["a Screenshot of an unknown area", { url: "https://example.com/", screenshot: { area: "element" } }],

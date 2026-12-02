@@ -353,7 +353,7 @@ class PageOptions(TypedDict, total=False):
     full_page: bool
     """Markdown and text of the whole page instead of its main content; not by default."""
     timeout_ms: int
-    """How long the request may take, in milliseconds, from 1,000 to 300,000: 60,000 by default."""
+    """How long the request may take, in milliseconds, from 1,000 to 290,000: 60,000 by default."""
     wait_for: WaitCondition
     """When the page is ready to read, beyond the default wait."""
     actions: list[Action]
@@ -409,7 +409,7 @@ class SearchOptions(TypedDict, total=False):
     site refuses is tried once more on another backend.
     """
     timeout_ms: int
-    """How long the Search may take, in milliseconds, from 1,000 to 300,000: 60,000 by default."""
+    """How long the Search may take, in milliseconds, from 1,000 to 290,000: 60,000 by default."""
 
 
 @with_config(_REQUEST_CONFIG)
@@ -439,7 +439,7 @@ class MapOptions(TypedDict, total=False):
     limit: int
     """The most URLs to return, from 1 to 10,000: 1,000 by default; the Map ends once it has listed that many."""
     timeout_ms: int
-    """How long the Map may take, in milliseconds, from 1,000 to 300,000: 60,000 by default."""
+    """How long the Map may take, in milliseconds, from 1,000 to 290,000: 60,000 by default."""
 
 
 @with_config(_REQUEST_CONFIG)

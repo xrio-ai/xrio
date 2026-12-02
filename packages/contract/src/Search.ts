@@ -139,7 +139,7 @@ export class SearchRequest extends Schema.Class<SearchRequest>("SearchRequest")(
     )
   ),
   /**
-   * How long the Search may take, in milliseconds, from 1,000 to 300,000,
+   * How long the Search may take, in milliseconds, from 1,000 to 290,000,
    * 60,000 by default, every results page and attempt included. A Search
    * still running then ends with `Timeout`.
    */

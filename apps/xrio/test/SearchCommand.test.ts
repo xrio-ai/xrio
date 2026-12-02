@@ -161,7 +161,7 @@ describe("xrio search", () => {
         assert.notInclude(ran.stderr, "QUERYSECRET4417")
       }
       // Out of the contract's bounds, as the parser reads them: a limit, and a timeout in seconds.
-      for (const flag of [["--limit", "0"], ["--limit", "51"], ["--timeout", "0"], ["--timeout", "301"]]) {
+      for (const flag of [["--limit", "0"], ["--limit", "51"], ["--timeout", "0"], ["--timeout", "291"]]) {
         const ran = yield* xrio(["search", "rivers", ...flag], { engine })
         assert.strictEqual(ran.code, usageError, `${flag.join(" ")}: ${ran.stderr}`)
         assert.strictEqual(ran.stdout, "")
@@ -173,7 +173,7 @@ describe("xrio search", () => {
       ]
       assert.deepStrictEqual([google.code, google.stdout], [usageError, ""], google.stderr)
       assert.strictEqual(google.stderr.replace("google", "altavista"), another.stderr)
-      for (const accepted of [["--limit", "1"], ["--limit", "50"], ["--timeout", "1"], ["--timeout", "300"]]) {
+      for (const accepted of [["--limit", "1"], ["--limit", "50"], ["--timeout", "1"], ["--timeout", "290"]]) {
         // Read and sent: the Engine's absence, not the flag, ends it.
         const ran = yield* xrio(["search", "rivers", ...accepted], { engine })
         assert.strictEqual(ran.code, 3, `${accepted.join(" ")}: ${ran.stderr}`)

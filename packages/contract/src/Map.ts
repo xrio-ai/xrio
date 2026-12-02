@@ -93,7 +93,7 @@ export class MapRequest extends Schema.Class<MapRequest>("MapRequest")({
     Schema.withConstructorDefault(Effect.succeed(mapLimitByDefault))
   ),
   /**
-   * How long the Map may take, in milliseconds, from 1,000 to 300,000,
+   * How long the Map may take, in milliseconds, from 1,000 to 290,000,
    * 60,000 by default, every sitemap and page included. A Map still running
    * then ends, and answers with the URLs it found by then.
    */

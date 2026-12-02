@@ -737,9 +737,9 @@ describe("RestApi's document, field by field", () => {
     const fetchTimeout = {
       type: "integer",
       minimum: 1_000,
-      maximum: 300_000,
+      maximum: 290_000,
       description:
-        "How long the Fetch of a page may take, in milliseconds, counted from the start of its live load; reading and writing the cache come on top. In a Fetch of several URLs or a Batch, it is each page's own",
+        "How long the Fetch of a page may take, in milliseconds, counted from the start of its live load; reading and writing the cache come on top. In a Fetch of several URLs or a Batch, it is each page's own. At most 290 seconds, under the five minutes that an HTTP client, as Node's, may wait for an answer's headers, so that an answer made at the deadline still arrives",
       default: 60_000
     }
     for (const name of ["FetchRequestEncoded", "FetchUrlsRequestEncoded", "BatchRequestEncoded"]) {

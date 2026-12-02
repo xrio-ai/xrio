@@ -33,7 +33,7 @@ Fetches one page, or up to 10 side by side, and writes their content to standard
 - `--json`: Write the response, or the error, as JSON ([The JSON envelope](#the-json-envelope)).
 - `--mode`: `auto` (the default) loads the page in a headless browser and moves to a headed one on Linux with Xvfb when that falls short; `http` reads the page as the server sent it, without running it, fastest but with no JavaScript; `headless`; `headed`. In `auto`, a Site pinned under `playbooks.pinnedModes`, as `example.com: http`, in the user's own `xrio.yaml` or a file named with `--config` or `XRIO_CONFIG`, not in a `./xrio.yaml` found in the working directory, which may not set it unless it is named so, starts in its pin instead and is never probed. A pin to `http` starts headless a request with a wait, an action or a Screenshot, and, with `--http-in-auto`, one whose Site's Playbook cannot be read. A pin to `headed` holds in either case; it is refused with 2 on Linux without Xvfb, and on macOS and Windows opens its windows on the user's screen.
 - `--http-in-auto`: With `auto`, also start a request that needs no browser, one with no wait, no action and no Screenshot, in `http` where earlier fetches of the Site showed it works, and on a share of its other such requests, 1 in 20 by default, to learn whether it does. Faster, but an `http` page can be judged ok and still miss content that scripts build.
-- `--timeout`: Seconds the fetch may take, from 1 to 300; 60 by default.
+- `--timeout`: Seconds the fetch may take, from 1 to 290; 60 by default.
 - `--wait-for-selector`: Read the page once an element this CSS selector matches is in it.
 - `--wait-for-visible`: Read the page once the first element this CSS selector matches is visible.
 - `--wait-for-text`: Read the page once its text holds this text.
@@ -85,7 +85,7 @@ Searches the web and writes the results a search engine's results pages list, ne
 - `--country`: The country to search from, such as `US`: where the Exit IP is, and whose results to ask for; needs a proxy that can choose countries.
 - `--language`: The language to ask for results in, two lowercase letters with a region in upper case after a hyphen when needed, such as `en` or `pt-BR`; without it, the Search Backend's own choice.
 - `--backend`: The Search Backend to search with, and no other: `bing` or `duckduckgo`. Without it, the one `--search-backend` names, and no other, or else the Engine's own, in which case a Search its site refuses is tried once more on another backend; `meta.backend` says which answered. A backend the Engine does not have ends with 2.
-- `--timeout`: Seconds the Search may take, every results page and attempt included, from 1 to 300; 60 by default.
+- `--timeout`: Seconds the Search may take, every results page and attempt included, from 1 to 290; 60 by default.
 - `--json`: Write the answer, or the error, as JSON ([The JSON envelope](#the-json-envelope)).
 
 ```sh
@@ -105,7 +105,7 @@ Lists the URLs of a Site that its sitemaps list, its pages link to and its redir
 - `--sources`: Where to look for URLs: `sitemapsAndLinks` (the default), both; `sitemaps`, the sitemaps alone, loading no page; or `links`, the links of the pages loaded alone.
 - `--ignore-robots-txt`: Also list URLs their origin's robots.txt disallows; each Site's politeness limits hold either way.
 - `--limit`: The most URLs to list, from 1 to 10000, 1000 by default.
-- `--timeout`: Seconds the Map may take, every sitemap and page included, from 1 to 300; 60 by default. It then writes the URLs found by then.
+- `--timeout`: Seconds the Map may take, every sitemap and page included, from 1 to 290; 60 by default. It then writes the URLs found by then.
 - `--json`: Write the answer, or the error, as JSON ([The JSON envelope](#the-json-envelope)).
 
 ```sh
@@ -124,7 +124,7 @@ Submits a Batch of up to 10,000 pages, for the Engine to fetch apart from this c
 - `--full-page`: Markdown and text of the whole page, not only its main content.
 - `--mode`: `auto` (the default), `http`, `headless` or `headed`, as `xrio fetch` takes it.
 - `--http-in-auto`: With `auto`, also start in `http` a page that needs no browser, as `xrio fetch` does.
-- `--timeout`: Seconds each page's fetch may take, from 1 to 300; 60 by default.
+- `--timeout`: Seconds each page's fetch may take, from 1 to 290; 60 by default.
 - `--wait-for-selector`: Read each page once an element this CSS selector matches is in it.
 - `--wait-for-visible`: Read each page once the first element this CSS selector matches is visible.
 - `--wait-for-text`: Read each page once its text holds this text.

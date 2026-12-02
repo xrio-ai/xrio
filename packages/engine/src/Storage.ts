@@ -386,6 +386,31 @@ export const migrations: ReadonlyArray<Migration> = [
     yield* sql`ALTER TABLE job_items ADD COLUMN added INTEGER CHECK (added >= 0)`
     yield* sql`ALTER TABLE job_items ADD COLUMN dropped INTEGER CHECK (dropped >= 0)`
     yield* sql`ALTER TABLE job_events ADD COLUMN label TEXT CHECK (octet_length(label) BETWEEN 1 AND 32)`
+  }),
+  // 17. The longest time a request may give, `timeoutMs`, went from 300,000
+  // ms to 290,000, under the five minutes an HTTP client may wait for an
+  // answer's headers. A Batch page queued before this step with more no
+  // longer reads as a Fetch, so it would never be fetched and its Batch's
+  // pages could not be read; it is given 290,000, the most it can have now,
+  // whatever its status. Its figure is written here, not read from the
+  // contract, as a step never changes: a later bound needs a step of its own.
+  // Its job's bytes (step 9) follow its input's, which keeps its length as
+  // SQLite writes JSON without spaces, as the queue does, and a six-digit
+  // figure for another. As every step, it brings the rows there are when it
+  // runs: a page that an older Engine, kept running on the same state
+  // directory, queues with more after it is not brought, and so is not read.
+  Effect.gen(function*() {
+    const sql = yield* SqlClient.SqlClient
+    const over = (input: Statement.Fragment) =>
+      sql`json_valid(${input}) AND json_type(${input}, '$.timeoutMs') = 'integer'
+        AND json_extract(${input}, '$.timeoutMs') > 290000`
+    yield* sql`UPDATE jobs SET stored_bytes = stored_bytes + (
+      SELECT COALESCE(SUM(octet_length(json_set(q.input, '$.timeoutMs', 290000)) - octet_length(q.input)), 0)
+      FROM job_item_inputs q WHERE q.job_id = jobs.id AND ${over(sql`q.input`)}
+    )
+    WHERE kind = 'batch'`
+    yield* sql`UPDATE job_item_inputs SET input = json_set(input, '$.timeoutMs', 290000)
+      WHERE job_id IN (SELECT id FROM jobs WHERE kind = 'batch') AND ${over(sql`input`)}`
   })
 ]
 
