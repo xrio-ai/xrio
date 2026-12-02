@@ -1,5 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { CrawlRequest, decodeCrawlRequest, defaultCrawlLimit, maxCrawlLimit } from "@xrio/contract"
+import {
+  CrawlRequest,
+  decodeCrawlRequest,
+  defaultCrawlLimit,
+  maxCrawlLimit,
+  maxDiscoveryUrlLength
+} from "@xrio/contract"
 import { Fetcher } from "@xrio/engine"
 import { Effect, Redacted } from "effect"
 import { Argument, Command, Flag } from "effect/cli"
@@ -10,12 +16,18 @@ import { pageFlags, pageOptionsOf } from "./PageOptions.ts"
 import { timeoutFlag } from "./RequestFlags.ts"
 import { encodedRequest, engineFlags, withClient } from "./ThroughEngine.ts"
 
+/** What a redirect to another Site at a Crawl's start does, as the url argument's help says it. */
+const startRedirectHelp =
+  "A redirect to another Site, of this URL or of the page a redirect within its Site led to, ends the Crawl at that page, skipped, its target never requested, or, as any page, failed when its result would pass the bytes the job keeps; " +
+  `xrio job pages --json gives the target of the skipped page in its redirectedTo, unless the target is no http or https URL, has a user name or password, or is longer than ${maxDiscoveryUrlLength} UTF-16 code units. ` +
+  "To crawl that other Site, start a Crawl at the page's redirectedTo when it gives one"
+
 const crawlFlags = {
   // Redacted, as the rules are, so that the wizard's previews of the command line show `<redacted>` for the URL typed
   // at its prompt, which they would otherwise write before the URL is checked, its user info among it.
   url: Argument.Redacted("url").pipe(
     Argument.withDescription(
-      "The URL to start from, an http or https URL, which sets the Site the Crawl keeps to and is its first page"
+      `The URL to start from, an http or https URL, which sets the Site the Crawl keeps to and is its first page. ${startRedirectHelp}`
     )
   ),
   ...discoveryFlags({
@@ -27,7 +39,7 @@ const crawlFlags = {
       rules:
         "The start URL, and where it redirects within its Site, are not judged by the rules, only by their Site and, unless --ignore-robots-txt is given, robots.txt",
       scope:
-        "Where the start URL redirects within its Site, the Crawl goes on from the page it leads to, which sets the host and the path the Crawl keeps to"
+        "Where the start URL redirects within its Site, the Crawl goes on from the page it leads to, which sets the host and the path the Crawl keeps to; where it, or the page it so leads to, redirects to another Site, the Crawl ends at that page"
     }
   }),
   limit: Flag.Int("limit").pipe(

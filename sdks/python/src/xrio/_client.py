@@ -922,7 +922,12 @@ class Xrio:
         kind, and give a Crawl as one.
 
         Args:
-            url: The URL to start from, ``http`` or ``https``, which sets the Site the Crawl keeps to.
+            url: The URL to start from, ``http`` or ``https``, which sets the Site the Crawl keeps to. A redirect to
+                another Site, of this URL or of the page a redirect within its Site led to, ends the Crawl at that
+                page, its target never requested: the page is skipped, ``outOfScope``, or ``tooLong`` for a target
+                past the longest URL taken that is an ``http`` or ``https`` URL with no user name or password, or, as
+                any page, ``failed`` when its result would pass the bytes the job keeps. To crawl that other Site,
+                start a Crawl at the page's ``redirected_to`` when it gives one.
             **options: The Crawl's options (``CrawlOptions``): its rules, its limit, and each page's options; each
                 left out is the Engine's default.
 
@@ -1409,7 +1414,12 @@ class AsyncXrio:
         kind, and give a Crawl as one.
 
         Args:
-            url: The URL to start from, ``http`` or ``https``, which sets the Site the Crawl keeps to.
+            url: The URL to start from, ``http`` or ``https``, which sets the Site the Crawl keeps to. A redirect to
+                another Site, of this URL or of the page a redirect within its Site led to, ends the Crawl at that
+                page, its target never requested: the page is skipped, ``outOfScope``, or ``tooLong`` for a target
+                past the longest URL taken that is an ``http`` or ``https`` URL with no user name or password, or, as
+                any page, ``failed`` when its result would pass the bytes the job keeps. To crawl that other Site,
+                start a Crawl at the page's ``redirected_to`` when it gives one.
             **options: The Crawl's options (``CrawlOptions``): its rules, its limit, and each page's options; each
                 left out is the Engine's default.
 

@@ -61,11 +61,14 @@ const CrawlLimit = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: maxC
  * led to, ends the Crawl at that page, since a Crawl never leaves the Site
  * its request named: the page is skipped, `outOfScope`, its target never
  * requested and given in `redirectedTo`, and no other page is taken. A
- * target past `maxDiscoveryUrlLength`, whose length is judged before its
- * Site, skips the page `tooLong` instead, and a URL of another scheme or with
- * a user name or password skips it `outOfScope`, each with no
- * `redirectedTo`. A caller who wants that other Site starts a Crawl at its
- * `redirectedTo` when the page gives one. A navigation a page starts itself,
+ * target of a scheme other than `http` or `https` or with a user name or
+ * password, which the Fetcher refuses before any rule is asked, skips the
+ * page `outOfScope` with no `redirectedTo`; any other target past
+ * `maxDiscoveryUrlLength`, whose length is judged before its Site, skips it
+ * `tooLong`, with no `redirectedTo` either. As any page, it ends `failed`
+ * instead when its result would pass the bytes the job keeps. A caller who
+ * wants that other Site starts a Crawl at its `redirectedTo` when the page
+ * gives one. A navigation a page starts itself,
  * by a script or a refresh, is judged once it has loaded, at the URL it ended
  * on, and a page refused there is `skipped` too, its content not kept and no
  * page added from its links, which the Engine may have read as it loaded the
@@ -96,15 +99,17 @@ export class CrawlRequest extends Schema.Class<CrawlRequest>("CrawlRequest")({
    * given or in the one form it keeps each URL by. A redirect to another
    * Site, of this URL or of the page a redirect within its Site led to, ends
    * the Crawl at that page: skipped, `outOfScope`, its target never
-   * requested and given in `redirectedTo`; but skipped `tooLong`, with no
-   * `redirectedTo`, for a target past the longest URL taken, and
-   * `outOfScope` with no `redirectedTo` for a URL of another scheme or with
-   * a user name or password. A caller who wants that other Site starts a
-   * Crawl at its `redirectedTo` when the page gives one.
+   * requested and given in `redirectedTo`; but `outOfScope` with no
+   * `redirectedTo` for a target of a scheme other than `http` or `https` or
+   * with a user name or password, and otherwise skipped `tooLong`, with no
+   * `redirectedTo`, for a target past the longest URL taken. As any page, it
+   * ends `failed` instead when its result would pass the bytes the job
+   * keeps. A caller who wants that other Site starts a Crawl at its
+   * `redirectedTo` when the page gives one.
    */
   url: described(
     HttpUrl,
-    `The URL to start from, which sets the Site the Crawl keeps to and is its first page: ${httpUrlRule}; the Engine refuses one longer than ${maxDiscoveryUrlLength} UTF-16 code units, as given or as the Crawl keeps it. A redirect to another Site, of this URL or of the page a redirect within its Site led to, ends the Crawl at that page: skipped, outOfScope, its target never requested and given in redirectedTo; but skipped tooLong, with no redirectedTo, for a target past the longest URL taken, and outOfScope with no redirectedTo for a URL of another scheme or with a user name or password. To crawl that other Site, start a Crawl at the page's redirectedTo when it gives one`
+    `The URL to start from, which sets the Site the Crawl keeps to and is its first page: ${httpUrlRule}; the Engine refuses one longer than ${maxDiscoveryUrlLength} UTF-16 code units, as given or as the Crawl keeps it. A redirect to another Site, of this URL or of the page a redirect within its Site led to, ends the Crawl at that page: skipped, outOfScope, its target never requested and given in redirectedTo; but outOfScope with no redirectedTo for a target of a scheme other than http or https or with a user name or password, and otherwise skipped tooLong, with no redirectedTo, for a target past the longest URL taken. As any page, it ends failed instead when its result would pass the bytes the job keeps. To crawl that other Site, start a Crawl at the page's redirectedTo when it gives one`
   ),
   ...discoveryFields,
   /**

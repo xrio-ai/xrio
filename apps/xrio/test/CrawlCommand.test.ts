@@ -200,7 +200,7 @@ describe("xrio crawl", () => {
       assert.deepStrictEqual(namings(help.stdout), [1, 1, 1])
     }))
 
-  it.effect("says in its help how the rules and --scope take the start URL, in each of their lines", () =>
+  it.effect("says in its help how the rules and --scope take the start URL, in each of their lines, and that a redirect to another Site ends the Crawl", () =>
     Effect.gen(function*() {
       const help = yield* xrio(["crawl", "--help"])
       assert.strictEqual(help.code, 0, help.stderr)
@@ -214,7 +214,12 @@ describe("xrio crawl", () => {
       }
       assert.include(
         lineOf("--scope"),
-        "Where the start URL redirects within its Site, the Crawl goes on from the page it leads to, which sets the host and the path the Crawl keeps to"
+        "Where the start URL redirects within its Site, the Crawl goes on from the page it leads to, which sets the host and the path the Crawl keeps to; where it, or the page it so leads to, redirects to another Site, the Crawl ends at that page"
+      )
+      const urlLine = lineOf("url string")
+      assert.include(
+        urlLine,
+        "A redirect to another Site, of this URL or of the page a redirect within its Site led to, ends the Crawl at that page, skipped, its target never requested, or, as any page, failed when its result would pass the bytes the job keeps; xrio job pages --json gives the target of the skipped page in its redirectedTo, unless the target is no http or https URL, has a user name or password, or is longer than 8000 UTF-16 code units. To crawl that other Site, start a Crawl at the page's redirectedTo when it gives one"
       )
     }))
 

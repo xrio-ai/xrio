@@ -101,9 +101,10 @@ JobKind = Literal["batch", "crawl"]
 CrawlSkipReason = Literal["disallowed", "outOfScope", "excluded", "notIncluded", "tooLong", "redirected"]
 """Why a Crawl did not keep a page, or did not follow it where it led.
 
-``disallowed``, by its origin's robots.txt; ``outOfScope``; ``excluded``, by an ``exclude`` rule; ``notIncluded``, by
-no ``include`` rule; ``tooLong``, past the longest URL taken; ``redirected``, to a URL the Crawl takes, which is a page
-of its own.
+``disallowed``, by its origin's robots.txt; ``outOfScope``, it led outside the Crawl's ``scope``, as a redirect to
+another Site of the page the Crawl starts from does, which ends the Crawl, and to crawl that Site, start a Crawl at the
+page's ``redirected_to`` when it gives one; ``excluded``, by an ``exclude`` rule; ``notIncluded``, by no ``include``
+rule; ``tooLong``, past the longest URL taken; ``redirected``, to a URL the Crawl takes, which is a page of its own.
 """
 
 SearchPageVerdict = Literal["ok"]
@@ -525,7 +526,15 @@ class CrawlRequest(CrawlOptions, total=False):
     """A Crawl of a Site, fetched as a job, as the client sends it."""
 
     url: Required[str]
-    """The URL to start from, ``http`` or ``https``, which sets the Site the Crawl keeps to and is its first page."""
+    """The URL to start from, ``http`` or ``https``, which sets the Site the Crawl keeps to and is its first page.
+
+    A redirect to another Site, of this URL or of the page a redirect within its Site led to, ends the Crawl at that
+    page: skipped, ``outOfScope``, its target never requested and given in ``redirected_to``; but ``outOfScope`` with no
+    ``redirected_to`` for a target of a scheme other than ``http`` or ``https`` or with a user name or password, and
+    otherwise skipped ``tooLong``, with no ``redirected_to``, for a target past the longest URL taken. As any page, it
+    ends ``failed`` instead when its result would pass the bytes the job keeps. To crawl that other Site, start a Crawl
+    at the page's ``redirected_to`` when it gives one.
+    """
 
 
 @with_config(_REQUEST_CONFIG)
