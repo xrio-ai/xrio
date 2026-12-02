@@ -756,7 +756,7 @@ class MapMeta(_Result):
     timings_ms: Timings
     """How long the Map took."""
     cost: Cost
-    """What it cost: every read that ended before the Map answered, but for a page's Fetch a refused redirect ended."""
+    """What it cost: every read that ended before the Map answered, a Fetch a refused redirect ended among them."""
 
 
 class MapResponse(_Result):

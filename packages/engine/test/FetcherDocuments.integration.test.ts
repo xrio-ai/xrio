@@ -3,7 +3,7 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, layer } from "@effect/vitest"
-import { Blocked, FetchUrlsRequest, HttpUrl } from "@xrio/contract"
+import { Blocked, FailureMeta, FetchUrlsRequest, HttpUrl } from "@xrio/contract"
 import { Clock, Context, Duration, Effect, Fiber, FileSystem, Layer, Schema } from "effect"
 import { existsSync } from "node:fs"
 import { createServer } from "node:http"
@@ -108,7 +108,17 @@ const closedPort = Effect.callback<number>((resume) => {
 })
 
 /** A judge's refusal of a redirect, as a caller's own error. */
-class OutOfRules extends Schema.TaggedError<OutOfRules>()("OutOfRules", { target: Schema.String }) {}
+class OutOfRules extends Schema.TaggedError<OutOfRules>()("OutOfRules", {
+  target: Schema.String,
+  meta: Schema.optionalKey(FailureMeta)
+}) {
+  withMeta(meta: FailureMeta) {
+    return new OutOfRules({ target: this.target, meta })
+  }
+}
+
+/** The `meta` a refusal carries, for a Fetch that a refused redirect ended. */
+const metaOfRefusal = (error: { readonly _tag: string }) => error instanceof OutOfRules ? error.meta : undefined
 
 // The page of `/held-article`, as the server sends it: its stylesheet, image
 // and script, and the browser's own favicon, are asked for only if it renders.
@@ -727,6 +737,10 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
               })
             )
             assert.deepInclude(error, { _tag: "OutOfRules", target: `${target.origin}/out` }, `${mode} ${path}`)
+            // How the Fetch ran until the refusal: its one attempt, in its Mode, and what its Session used.
+            const meta = metaOfRefusal(error)
+            assert.deepStrictEqual([meta?.mode, meta?.attempts], [mode, 1], `${mode} ${path}`)
+            assert.isAbove(meta?.cost.bytes ?? 0, 0, `${mode} ${path}`)
             assert.deepStrictEqual(
               judged,
               [`${redirecting.origin}/second?step=2`, `${target.origin}/out`],
@@ -741,6 +755,7 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
             })
           )
           assert.deepInclude(held, { _tag: "OutOfRules", target: `${target.origin}/out` })
+          assert.deepStrictEqual([metaOfRefusal(held)?.mode, metaOfRefusal(held)?.attempts], ["http", 1])
           // Long enough for a request the browser would have sent to arrive.
           yield* Effect.sleep("1 second")
           assert.isEmpty(target.received)
@@ -895,9 +910,10 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
         const robots = yield* RobotsTxts.make(fetcher)
         const start = HttpUrl.make(`${redirecting.origin}/to-out`)
         const discovery = Discovery.make(yield* Discovery.rulesOf(start), robots)
+        // A robots.txt that cannot be read fails the test, so that it is never taken for one that disallows.
         const judgeRedirect = (url: HttpUrl) =>
           Effect.flatMap(
-            discovery.judge(url, 1),
+            Effect.orDie(discovery.judge(url, 1)),
             (judgment) => judgment === "Load" ? Effect.void : Effect.fail(new OutOfRules({ target: url }))
           )
         for (const mode of ["http", "headless"] as const) {

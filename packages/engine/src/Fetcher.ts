@@ -7,7 +7,7 @@ import {
   type Cost as FetchCost,
   cutScriptError,
   type EndedPage,
-  type FailureMeta,
+  FailureMeta,
   failureMetaOf,
   type FetchData,
   FetchRequest,
@@ -138,6 +138,18 @@ export interface FetchOptions {
 }
 
 /**
+ * What a redirect's judge fails with to refuse it in a Fetch of a page
+ * (`PageRedirectOptions`): an error that can be made again with the `meta`
+ * of how the Fetch ran until the refusal ended it, which the Fetch then ends
+ * with, so that what its attempts used is counted, as it is for the Fetch's
+ * other errors (`FailureMeta`).
+ */
+export interface RedirectRefusal<Self> {
+  /** This refusal, carrying `meta`. */
+  readonly withMeta: (meta: FailureMeta) => Self
+}
+
+/**
  * How a Fetch of one page follows its redirects, for a caller that loads
  * only the URLs its own rules allow, as a discovery does: `E` is the error
  * a refusal ends the Fetch with.
@@ -148,8 +160,10 @@ export interface RedirectOptions<E> {
    * before the browser follows it, in every Mode, the redirects of a
    * document a page in a browser Mode goes to by itself included: one it
    * fails is not followed, so that its target is never requested, and the
-   * Fetch ends with its failure, whatever the Retry Rules say, teaching the
-   * Site's Playbook nothing, though the Fetch's time runs out before what the
+   * Fetch ends with its failure (in a Fetch of a page, that failure made
+   * again with the Fetch's `meta` once one of its attempts began,
+   * `PageRedirectOptions`), whatever the Retry Rules say, teaching the Site's
+   * Playbook nothing, though the Fetch's time runs out before what the
    * refusal stopped has unwound. A redirect judged is told to its Site's
    * politeness limits as an unjudged one is, which is not at all, so that a
    * judge that lets every redirect through leaves the limits as without one,
@@ -178,6 +192,17 @@ export interface RedirectOptions<E> {
    * redirected from, whatever the page went to by itself before.
    */
   readonly judgeRedirect?: (target: HttpUrl, from: string) => Effect.Effect<void, E>
+}
+
+/**
+ * How a Fetch of a page follows its redirects (`RedirectOptions`): its
+ * judge's failure, `E`, can be made again with the Fetch's `meta`
+ * (`RedirectRefusal`), and the Fetch ends with it so made once one of its
+ * attempts began.
+ */
+export interface PageRedirectOptions<E> extends RedirectOptions<E> {
+  /** As `RedirectOptions.judgeRedirect`, its failure a `RedirectRefusal`, which the Fetch gives with its `meta`. */
+  readonly judgeRedirect?: (target: HttpUrl, from: string) => Effect.Effect<void, E & RedirectRefusal<E>>
 }
 
 /**
@@ -475,7 +500,7 @@ export class Fetcher extends Context.Service<Fetcher, {
    */
   readonly fetch: <E = never>(
     request: FetchRequest,
-    options?: FetchOptions & RedirectOptions<E>
+    options?: FetchOptions & PageRedirectOptions<E>
   ) => Effect.Effect<FetchResponse, FetchError | E>
   /**
    * Fetches as `fetch` does, for a caller that would rather have a page late
@@ -488,7 +513,7 @@ export class Fetcher extends Context.Service<Fetcher, {
    */
   readonly fetchUnlessHeld: <E = never>(
     request: FetchRequest,
-    options: FetchOptions & RedirectOptions<E> & { readonly maxSiteWaitMs: number }
+    options: FetchOptions & PageRedirectOptions<E> & { readonly maxSiteWaitMs: number }
   ) => Effect.Effect<FetchResponse, FetchError | SiteHeld | E>
   /**
    * Reads a file a discovery needs beside the pages it fetches, as a site's
@@ -922,24 +947,37 @@ const redirectJudging = <J>(judge: RedirectOptions<J>["judgeRedirect"]) => {
 }
 
 /**
+ * A Fetch's run ended at a redirect its `mayFollow` refused, the one the
+ * browser paused by `requestId`, with the `meta` of how the Fetch ran until
+ * then once one of its attempts began, as the Fetch's other errors carry it,
+ * for `withRedirectJudge` to give its judge's failure with.
+ */
+export class RedirectStopped extends Schema.TaggedError<RedirectStopped>()("RedirectStopped", {
+  requestId: Schema.String,
+  meta: Schema.optionalKey(FailureMeta)
+}) {}
+
+/**
  * Runs a Fetch, `run`, with the caller's `judge` of its page's redirects, if
  * any, as the attempts' `mayFollow` (`redirectJudging`): one the judge fails
- * ends the Fetch with that failure, and one to anything but an `HttpUrl`
- * ends `run` as `redirectNotFollowed` says.
+ * ends the Fetch with that failure, given again with the `meta` the run
+ * ended with, when it has one (`RedirectRefusal.withMeta`), and one to
+ * anything but an `HttpUrl` ends `run` as `redirectNotFollowed` says.
  */
 export const withRedirectJudge = <J, A, E, R>(
-  judge: RedirectOptions<J>["judgeRedirect"],
-  run: (mayFollow: AttemptPlan["mayFollow"]) => Effect.Effect<A, E | Page.RedirectRefused, R>
+  judge: PageRedirectOptions<J>["judgeRedirect"],
+  run: (mayFollow: AttemptPlan["mayFollow"]) => Effect.Effect<A, E | RedirectStopped, R>
 ): Effect.Effect<A, E | J | Internal, R> =>
   Effect.suspend(() => {
     const judging = redirectJudging(judge)
     return run(judging.mayFollow).pipe(
       Effect.catch((error): Effect.Effect<never, E | J | Internal> => {
-        if (!(error instanceof Page.RedirectRefused)) return Effect.fail(error)
+        if (!(error instanceof RedirectStopped)) return Effect.fail(error)
         const refused = judging.refusalOf(error)
-        return refused === undefined
-          ? Effect.fail(new Internal({ message: "A redirect was refused that its judge did not refuse" }))
-          : Effect.fail(refused.error)
+        if (refused === undefined) {
+          return Effect.fail(new Internal({ message: "A redirect was refused that its judge did not refuse" }))
+        }
+        return Effect.fail(error.meta === undefined ? refused.error : refused.error.withMeta(error.meta))
       })
     )
   })
@@ -4746,18 +4784,17 @@ export const make = Effect.fn("Fetcher.make")(function*(
   })
 
   /**
-   * Fails with `error`, which ends a Fetch whose attempts reached `progress`,
-   * and, once one of them began, with the `meta` that says how the Fetch ran:
-   * what every Session it prepared has used, read as the Fetch ends: each
-   * that has closed by then as it closed, and each still open or closing,
-   * as one whose preparation was given up or one of a Fetch whose own time
-   * ran out, which closes after the Fetch, as it is then; and its time
-   * until then.
+   * The `meta` that says how a Fetch whose attempts reached `progress` ran,
+   * once one of them began, none before: what every Session it prepared has
+   * used, read as the Fetch ends: each that has closed by then as it closed,
+   * and each still open or closing, as one whose preparation was given up or
+   * one of a Fetch whose own time ran out, which closes after the Fetch, as
+   * it is then; and its time until then.
    */
-  const failedAfter = Effect.fn("Fetcher.failedAfter")(
-    function*(error: ErrorAfterAttempts, progress: Progress, elapsed: Effect.Effect<number>) {
+  const metaAfter = Effect.fn("Fetcher.metaAfter")(
+    function*(progress: Progress, elapsed: Effect.Effect<number>) {
       const began = progress.began
-      if (began === undefined) return yield* Effect.fail(error)
+      if (began === undefined) return undefined
       // Read before the total, as a result's are.
       const used = yield* usedIn(progress)
       const meta: FailureMeta = {
@@ -4767,16 +4804,41 @@ export const make = Effect.fn("Fetcher.make")(function*(
         timingsMs: { total: yield* elapsed },
         cost: Cost.priced(used, rates, { direct: pool.direct })
       }
-      return yield* Effect.fail(yield* withMeta(error, meta))
+      return meta
+    }
+  )
+
+  /**
+   * Fails with `error`, which ends a Fetch whose attempts reached `progress`,
+   * and, once one of them began, with the `meta` that says how the Fetch ran
+   * (`metaAfter`).
+   */
+  const failedAfter = Effect.fn("Fetcher.failedAfter")(
+    function*(error: ErrorAfterAttempts, progress: Progress, elapsed: Effect.Effect<number>) {
+      const meta = yield* metaAfter(progress, elapsed)
+      return yield* Effect.fail(meta === undefined ? error : yield* withMeta(error, meta))
+    }
+  )
+
+  /**
+   * Fails with `RedirectStopped` for `refused`, a redirect that `mayFollow`
+   * refused, which ended a Fetch whose attempts reached `progress`, with the
+   * `meta` that says how the Fetch ran (`metaAfter`), so that its caller
+   * gives its judge's failure with it (`withRedirectJudge`).
+   */
+  const refusedAfter = Effect.fn("Fetcher.refusedAfter")(
+    function*(refused: Page.RedirectRefused, progress: Progress, elapsed: Effect.Effect<number>) {
+      const meta = yield* metaAfter(progress, elapsed)
+      return yield* new RedirectStopped({ requestId: refused.requestId, ...(meta === undefined ? {} : { meta }) })
     }
   )
 
   // The Fetch, whose first attempt's lack of a turn in time fails as
   // `whenNoTurn` says: `fetch` and `fetchUnlessHeld` each give their own error.
   // A redirect `mayFollow` refuses that leads to an http or https URL ends it
-  // with `Page.RedirectRefused`, for its caller to give its judge's error
-  // (`withRedirectJudge`); one that leads elsewhere, which its judge is never
-  // asked of, with `NavigationFailed`.
+  // with `RedirectStopped`, with the Fetch's `meta`, for its caller to give
+  // its judge's error with it (`withRedirectJudge`); one that leads
+  // elsewhere, which its judge is never asked of, with `NavigationFailed`.
   const run = Effect.fn("Fetcher.fetch")(function*<E>(
     request: FetchRequest,
     requestId: string,
@@ -5021,9 +5083,11 @@ export const make = Effect.fn("Fetcher.make")(function*(
       ),
       Effect.catchTags(failures()),
       // A page with no turn ends its Fetch only when no attempt began, so it has nothing to report.
-      Effect.catch((error): Effect.Effect<never, FetchError | NoTurnInTime | Page.RedirectRefused> =>
-        error._tag === "NoTurnInTime" || error._tag === "RedirectRefused"
+      Effect.catch((error): Effect.Effect<never, FetchError | NoTurnInTime | RedirectStopped> =>
+        error._tag === "NoTurnInTime"
           ? Effect.fail(error)
+          : error._tag === "RedirectRefused"
+          ? refusedAfter(error, progress, elapsed)
           : failedAfter(error, progress, elapsed)
       ),
       Effect.catchTag("NoTurnInTime", whenNoTurn)
@@ -5053,7 +5117,10 @@ export const make = Effect.fn("Fetcher.make")(function*(
       )
     })
 
-  const fetch = <E = never>(request: FetchRequest, options: FetchOptions & RedirectOptions<E> = {}) =>
+  const fetch = <E = never>(
+    request: FetchRequest,
+    options: FetchOptions & PageRedirectOptions<E> = {}
+  ) =>
     withRedirectJudge(
       options.judgeRedirect,
       (mayFollow) => runWithId(request, options, (error) => Effect.fail(noTurn(request)(error)), mayFollow)
@@ -5061,7 +5128,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
 
   const fetchUnlessHeld = <E = never>(
     request: FetchRequest,
-    options: FetchOptions & RedirectOptions<E> & { readonly maxSiteWaitMs: number }
+    options: FetchOptions & PageRedirectOptions<E> & { readonly maxSiteWaitMs: number }
   ) =>
     withRedirectJudge(
       options.judgeRedirect,

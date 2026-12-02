@@ -14,7 +14,14 @@ import { Deferred, Effect, Logger, References, Schema, Tracer } from "effect"
 import { gzipSync } from "node:zlib"
 import { vi } from "vitest"
 import * as Discovery from "../src/Discovery.ts"
-import type { FetchedFile, FetchError, FileNotRead, FileOptions, RedirectOptions } from "../src/Fetcher.ts"
+import type {
+  FetchedFile,
+  FetchError,
+  FileNotRead,
+  FileOptions,
+  PageRedirectOptions,
+  RedirectOptions
+} from "../src/Fetcher.ts"
 import * as Guard from "../src/Guard.ts"
 import * as Mapper from "../src/Mapper.ts"
 import * as RobotsTxt from "../src/RobotsTxt.ts"
@@ -63,6 +70,15 @@ const answered = (url: string, links: ReadonlyArray<string>): FetchResponse => (
   }
 })
 
+/** The `meta` a page's Fetch that a refused redirect ended carries, as the Fetcher gives it with the refusal. */
+const refusedPageMeta = {
+  mode: "headless",
+  session: { id: "session", os: "windows" },
+  attempts: 1,
+  timingsMs: { total: 50 },
+  cost: { bytes: 400, browserMs: 4 }
+} as const
+
 /** What each file read costs, as the stand-in tells it. */
 const fileCost = { bytes: 100, browserMs: 1 }
 
@@ -71,7 +87,9 @@ const fileCost = { bytes: 100, browserMs: 1 }
  * other. It records each URL a page's Fetch or a file's read asks for, each
  * redirect's target only once its judge allows it, as the Fetcher sends the
  * request then, the requests each Fetch was given and the options of each
- * file's read; and tells each read's cost, whatever it ends with.
+ * file's read; and tells each read's cost, whatever it ends with. A page's
+ * Fetch that a refused redirect ends fails with the judge's refusal made
+ * again with `refusedPageMeta`, as the Fetcher's does.
  */
 const standIn = (site: Readonly<Record<string, Answer>>) => {
   const pagesAsked: Array<string> = []
@@ -106,10 +124,13 @@ const standIn = (site: Readonly<Record<string, Answer>>) => {
       return yield* follow(target, asked, judge)
     })
   const fetcher: Mapper.MapFetcher = {
-    fetch: <E = never>(request: FetchRequest, options?: RedirectOptions<E>) =>
+    fetch: <E = never>(request: FetchRequest, options?: PageRedirectOptions<E>) =>
       Effect.gen(function*() {
         fetchRequests.push(request)
-        const attempt = () => follow(request.url, pagesAsked, options?.judgeRedirect)
+        const attempt = () =>
+          follow(request.url, pagesAsked, options?.judgeRedirect).pipe(
+            Effect.mapError((refusal) => refusal.withMeta(refusedPageMeta))
+          )
         const first = yield* attempt()
         const { answer, url } = first.answer === "attemptFails" ? yield* attempt() : first
         if (answer === "hangs" || answer === "attemptFails") return yield* Effect.never
@@ -762,7 +783,7 @@ describe("Mapper", () => {
         const { fetcher, filesAsked } = standIn(site)
         const readAgain = yield* Deferred.make<void>()
         const gated: Mapper.MapFetcher = {
-          fetch: <E = never>(request: FetchRequest, options?: RedirectOptions<E>) =>
+          fetch: <E = never>(request: FetchRequest, options?: PageRedirectOptions<E>) =>
             request.url === at("/private")
               ? Effect.andThen(Deferred.await(readAgain), fetcher.fetch(request, options))
               : fetcher.fetch(request, options),
@@ -934,6 +955,18 @@ describe("Mapper", () => {
       assert.deepStrictEqual(filesAsked, [at("/robots.txt"), at("/sitemap.xml"), at("/old.xml"), at("/sitemap.xml")])
     }))
 
+  it.effect("counts the cost of a page's Fetch whose redirect it refused", () =>
+    Effect.gen(function*() {
+      const { fetcher, pagesAsked } = standIn({
+        [at("/")]: { links: [at("/moved")] },
+        [at("/moved")]: { to: "https://other.example/page" }
+      })
+      const response = yield* mapWith(fetcher, { sources: "links" })
+      assert.deepStrictEqual(pagesAsked, [at("/"), at("/moved")])
+      // The robots.txt, the start page, and the page whose redirect was refused, by the meta its refusal carries.
+      assert.deepStrictEqual(response.meta.cost, { bytes: 1_500, browserMs: 15 })
+    }))
+
   it.effect("counts the cost of a sitemap's read whose redirect it refused", () =>
     Effect.gen(function*() {
       const { fetcher } = standIn({ [at("/sitemap.xml")]: { to: "https://other.example/sitemap.xml" } })
@@ -1004,7 +1037,7 @@ describe("Mapper", () => {
       Effect.gen(function*() {
         // A page whose Fetch, stopped, takes past the Map's time to finish stopping.
         const slowToStop = {
-          fetch: <E = never>(request: FetchRequest, options?: RedirectOptions<E>) =>
+          fetch: <E = never>(request: FetchRequest, options?: PageRedirectOptions<E>) =>
             request.url === at("/slow")
               ? Effect.never.pipe(Effect.onInterrupt(() => Effect.sleep("1500 millis")))
               : standIn({ [at("/")]: { links: [at("/slow"), at("/a")] }, [at("/a")]: { links: [at("/b"), at("/c")] } })
@@ -1042,7 +1075,7 @@ describe("Mapper", () => {
         const askedAgain = yield* Deferred.make<void>()
         const letGo = yield* Deferred.make<void>()
         const held: Mapper.MapFetcher = {
-          fetch: <E = never>(request: FetchRequest, options?: RedirectOptions<E>) =>
+          fetch: <E = never>(request: FetchRequest, options?: PageRedirectOptions<E>) =>
             request.url === at("/slow")
               ? Effect.never.pipe(
                 Effect.onInterrupt(() => Effect.andThen(Deferred.succeed(letGo, undefined), Effect.sleep("500 millis")))

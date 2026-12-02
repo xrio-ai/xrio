@@ -329,13 +329,13 @@ export const MapMeta = Schema.Struct({
   /**
    * What the Map cost, as a Fetch's `cost` counts it, over every read of a
    * sitemap, a robots.txt or a page that ended before it answered, every
-   * attempt included. A read its time or its limit stopped, which ends after
-   * it answers, is not counted, nor is a page's Fetch that a redirect its
-   * rules refused ended.
+   * attempt included, a page's Fetch that a redirect its rules refused ended
+   * among them. A read its time or its limit stopped, which ends after it
+   * answers, is not counted.
    */
   cost: described(
     Cost,
-    "What the Map cost, every read of a sitemap, robots.txt or page that ended before it answered counted; a read its time or its limit stopped, and a page's Fetch that a redirect its rules refused ended, are not"
+    "What the Map cost, every read of a sitemap, robots.txt or page that ended before it answered counted, a page's Fetch that a redirect its rules refused ended among them; a read its time or its limit stopped is not"
   )
 })
 export type MapMeta = typeof MapMeta.Type

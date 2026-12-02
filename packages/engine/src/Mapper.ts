@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import {
   type Cost,
+  FailureMeta,
   FetchRequest,
   HttpUrl,
   InvalidRequest,
@@ -193,10 +194,9 @@ export class Mapper extends Context.Service<Mapper, {
    *
    * Its `meta.cost` counts every page's Fetch and every read of a sitemap or
    * a robots.txt that ended before the Map answered, one that failed or was
-   * refused a redirect included, but for a page's Fetch that a refused
-   * redirect ended, whose cost the Fetcher does not give. A read or a Fetch
-   * its time or its limit stopped, which finishes stopping after the Map has
-   * answered, is not counted.
+   * refused a redirect included. A read or a Fetch its time or its limit
+   * stopped, which finishes stopping after the Map has answered, is not
+   * counted.
    */
   readonly map: (request: MapRequest, options?: MapOptions) => Effect.Effect<MapResponse, MapError>
 }>()("xrio/engine/Mapper") {}
@@ -219,10 +219,19 @@ const NotTaken = Schema.Literals([
 ])
 type NotTaken = typeof NotTaken.Type
 
-/** A redirect the Map's rules refuse, and why. */
+/**
+ * A redirect the Map's rules refuse, and why, with the `meta` of the page's
+ * Fetch it ended, once one of its attempts began, for the Map's cost.
+ */
 class RedirectNotTaken extends Schema.TaggedError<RedirectNotTaken>()("RedirectNotTaken", {
-  judgment: NotTaken
-}) {}
+  judgment: NotTaken,
+  meta: Schema.optionalKey(FailureMeta)
+}) {
+  /** This refusal with the `meta` of the Fetch it ended (`Fetcher.RedirectRefusal`). */
+  withMeta(meta: FailureMeta) {
+    return new RedirectNotTaken({ judgment: this.judgment, meta })
+  }
+}
 
 /** A Map has found its `limit` URLs. */
 class LimitReached extends Schema.TaggedError<LimitReached>()("LimitReached", {}) {}
@@ -543,8 +552,8 @@ export const make = Effect.fn("Mapper.make")(function*(fetcher: MapFetcher, guar
       )
       if (fetched._tag === "Failed") {
         const { error } = fetched
-        if (error instanceof RedirectNotTaken) return { _tag: "Refused" as const, judgment: error.judgment }
         if ("meta" in error && error.meta !== undefined) countCost(error.meta.cost)
+        if (error instanceof RedirectNotTaken) return { _tag: "Refused" as const, judgment: error.judgment }
         return { _tag: "Failed" as const, error }
       }
       mapRun.pages++

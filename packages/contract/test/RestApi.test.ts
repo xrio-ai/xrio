@@ -330,7 +330,7 @@ describe("RestApi", () => {
     assert.include(descriptionOf(["data", "ended"]), "so a Map that limit ended can give fewer URLs")
     assert.include(
       descriptionOf(["meta", "cost"]),
-      "a read its time or its limit stopped, and a page's Fetch that a redirect its rules refused ended, are not"
+      "a page's Fetch that a redirect its rules refused ended among them; a read its time or its limit stopped is not"
     )
     const description = operation("post", "/v1/map").description ?? ""
     for (const words of ["data.ended says which", "forbidden_target", "ROBOTS_TXT_UNREACHABLE", "keeps nothing"]) {

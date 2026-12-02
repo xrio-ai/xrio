@@ -4,6 +4,7 @@ import { assert, describe, it } from "@effect/vitest"
 import { Content } from "@xrio/content"
 import {
   Blocked,
+  FailureMeta,
   FetchRequest,
   ForbiddenTarget,
   HttpUrl,
@@ -83,6 +84,7 @@ import {
   pdfRefused,
   type Recordings,
   recordWithin,
+  RedirectStopped,
   type Refused,
   refusedPageOf,
   rendererCrashed,
@@ -509,7 +511,23 @@ describe("recordWithin", () => {
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 })
 
-class OutOfRules extends Schema.TaggedError<OutOfRules>()("OutOfRules", { target: Schema.String }) {}
+class OutOfRules extends Schema.TaggedError<OutOfRules>()("OutOfRules", {
+  target: Schema.String,
+  meta: Schema.optionalKey(FailureMeta)
+}) {
+  withMeta(meta: FailureMeta) {
+    return new OutOfRules({ target: this.target, meta })
+  }
+}
+
+/** The `meta` of a Fetch that a refused redirect ended, as the Fetcher gives it with the refusal. */
+const refusedMeta: FailureMeta = {
+  mode: "http",
+  session: { id: "S1", os: "windows" },
+  attempts: 1,
+  timingsMs: { total: 20 },
+  cost: { bytes: 300, browserMs: 3 }
+}
 
 // A Fetch that asks `mayFollow` of each target in turn, and ends refused at the first it refuses.
 const fetchThrough =
@@ -518,7 +536,7 @@ const fetchThrough =
       for (const [index, target] of targets.entries()) {
         const redirect = redirectTo(target, `R${index}`)
         if (mayFollow !== undefined && !(yield* mayFollow(redirect))) {
-          return yield* new Page.RedirectRefused({ url: redirect.url, target, requestId: redirect.requestId })
+          return yield* new RedirectStopped({ requestId: redirect.requestId, meta: refusedMeta })
         }
       }
       return "fetched"
@@ -738,7 +756,7 @@ describe("withRedirectJudge", () => {
       const error = yield* Effect.flip(
         withRedirectJudge(judge, fetchThrough(["https://a.test/in", "http://a.test/out-1", "https://a.test/out-2"]))
       )
-      assert.deepInclude(error, { _tag: "OutOfRules", target: "http://a.test/out-1" })
+      assert.deepInclude(error, { _tag: "OutOfRules", target: "http://a.test/out-1", meta: refusedMeta })
       assert.deepStrictEqual(judged, ["https://a.test/in", "http://a.test/out-1"])
       assert.strictEqual(yield* withRedirectJudge(judge, fetchThrough(["https://a.test/in"])), "fetched")
     }))
@@ -775,23 +793,17 @@ describe("withRedirectJudge", () => {
             if (mayFollow === undefined) return "fetched"
             yield* mayFollow(redirectTo("https://b.test/first", "R1"))
             yield* mayFollow(redirectTo("https://b.test/second", "R2"))
-            return yield* new Page.RedirectRefused({
-              url: "https://a.test/",
-              target: "https://b.test/second",
-              requestId: "R2"
-            })
+            return yield* new RedirectStopped({ requestId: "R2" })
           })
       ))
       assert.deepInclude(error, { _tag: "OutOfRules", target: "https://b.test/second" })
+      // A run that ended before any attempt began has no meta to give.
+      assert.notProperty(error, "meta")
     }))
 
   it.effect("fails with Internal for a refusal no judge made", () =>
     Effect.gen(function*() {
-      const refused = new Page.RedirectRefused({
-        url: "https://a.test/",
-        target: "https://a.test/next",
-        requestId: "R1"
-      })
+      const refused = new RedirectStopped({ requestId: "R1" })
       const error = yield* Effect.flip(
         withRedirectJudge<never, never, never, never>(undefined, () => Effect.fail(refused))
       )
