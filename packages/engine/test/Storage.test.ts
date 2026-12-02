@@ -30,6 +30,7 @@ import { realpath } from "node:fs/promises"
 import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
 import { kind } from "../src/Batcher.ts"
+import * as JobQueue from "../src/JobQueue.ts"
 import * as Monotonic from "../src/Monotonic.ts"
 import { maxSiteBytes } from "../src/Site.ts"
 import * as Storage from "../src/Storage.ts"
@@ -833,6 +834,48 @@ describe("Storage, the step that keeps the most items a job holds", () => {
       assert.deepStrictEqual(jobs.map((job) => [job.max_items, job.stored_bytes]), [[null, 6]])
       yield* sql`UPDATE jobs SET max_items = 0 WHERE id = 'j'`
       assert.isTrue(yield* isRefused(sql`UPDATE jobs SET max_items = -1 WHERE id = 'j'`))
+    }).pipe(Effect.scoped))
+})
+
+describe("Storage, the step that keeps what an item's end added and dropped in its row, and its label on its event", () => {
+  it.effect("gives no item or event kept before it any, and keeps counts of 0 or more and a label of 1 to 32 bytes", () =>
+    Effect.gen(function*() {
+      const storage = yield* Storage.connectMemory(Storage.migrations.slice(0, 15))
+      const { sql } = storage
+      yield* sql`INSERT INTO jobs (id, kind, status, submitted_at) VALUES ('j', 'batch', 'running', 0)`
+      yield* sql`INSERT INTO job_items (job_id, position, status, outcome) VALUES ('j', 0, 'succeeded', '"x"')`
+      yield* sql`INSERT INTO job_events (job_id, sequence, type, position) VALUES ('j', 1, 'ItemEnded', 0)`
+      assert.strictEqual(yield* migrateAgain(storage, Storage.migrations), Storage.migrations.length - 15)
+      const items = yield* sql<
+        { readonly added: number | null; readonly dropped: number | null }
+      >`SELECT added, dropped FROM job_items`
+      assert.deepStrictEqual(items.map((item) => [item.added, item.dropped]), [[null, null]])
+      const events = yield* sql<{ readonly label: string | null }>`SELECT label FROM job_events`
+      assert.deepStrictEqual(events.map((event) => event.label), [null])
+      const added = (value: number) => sql`UPDATE job_items SET added = ${value} WHERE job_id = 'j'`
+      const dropped = (value: number) => sql`UPDATE job_items SET dropped = ${value} WHERE job_id = 'j'`
+      const label = (value: string) => sql`UPDATE job_events SET label = ${value} WHERE job_id = 'j'`
+      yield* added(0)
+      yield* dropped(0)
+      yield* label("l".repeat(JobQueue.maxLabelBytes))
+      assert.isTrue(yield* isRefused(added(-1)))
+      assert.isTrue(yield* isRefused(dropped(-1)))
+      assert.isTrue(yield* isRefused(label("l".repeat(JobQueue.maxLabelBytes + 1))))
+      assert.isTrue(yield* isRefused(label("")))
+    }).pipe(Effect.scoped))
+
+  it.effect("leaves the events' table with the one index it had, its key's, so that a removal of 20 events changes no index's pages it does not count", () =>
+    Effect.gen(function*() {
+      const storage = yield* Storage.connectMemory(Storage.migrations.slice(0, 15))
+      const { sql } = storage
+      const indexes = sql<{ readonly name: string }>`SELECT name FROM sqlite_schema
+        WHERE type = 'index' AND tbl_name = 'job_events' ORDER BY name`.pipe(
+        Effect.map((rows) => rows.map(({ name }) => name))
+      )
+      const before = yield* indexes
+      assert.strictEqual(before.length, 1)
+      assert.strictEqual(yield* migrateAgain(storage, Storage.migrations), Storage.migrations.length - 15)
+      assert.deepStrictEqual(yield* indexes, before)
     }).pipe(Effect.scoped))
 })
 

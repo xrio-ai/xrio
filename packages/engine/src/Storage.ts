@@ -368,6 +368,24 @@ export const migrations: ReadonlyArray<Migration> = [
   Effect.gen(function*() {
     const sql = yield* SqlClient.SqlClient
     yield* sql`ALTER TABLE jobs ADD COLUMN max_items INTEGER CHECK (max_items >= 0)`
+  }),
+  // 16. What an item's end added to its job and dropped, kept in the item's
+  // own row, written in the one statement that records its outcome, so that a
+  // part of a job's items reads them in its own statement; and the label its
+  // kind gave its result (`JobQueue.makeKind`'s `labelOf`), as a Crawl labels
+  // a page it skipped, kept on its `ItemEnded` event, written in the same
+  // transaction, so that a job's summary counts its items by label from its
+  // events, read by their key's prefix, its job, and reads no item's row past
+  // its status, where an outcome of several MiB would lie on the way. Its 32
+  // bytes are `JobQueue.maxLabelBytes` as this step wrote them: a greater
+  // bound needs a step of its own. An item or an event from before this step
+  // has none of them. Adding the columns rewrites no row: SQLite checks their
+  // checks against every row, each NULL there.
+  Effect.gen(function*() {
+    const sql = yield* SqlClient.SqlClient
+    yield* sql`ALTER TABLE job_items ADD COLUMN added INTEGER CHECK (added >= 0)`
+    yield* sql`ALTER TABLE job_items ADD COLUMN dropped INTEGER CHECK (dropped >= 0)`
+    yield* sql`ALTER TABLE job_events ADD COLUMN label TEXT CHECK (octet_length(label) BETWEEN 1 AND 32)`
   })
 ]
 

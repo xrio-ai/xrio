@@ -197,7 +197,22 @@ export interface JobKind<Item, Result, Failure> {
   readonly maxInputBytes: number | undefined
   /** @internal An item's key, well formed, which its job holds once, kept beside it. */
   readonly keyOf: ((item: Item) => string) | undefined
+  /** @internal The label of an item that ended with `result`, kept on its `ItemEnded` event. */
+  readonly labelOf: ((result: Result) => string | undefined) | undefined
 }
+
+/**
+ * The most characters of a label a kind gives an item that ended with a
+ * result (`makeKind`'s `labelOf`), each an ASCII letter, digit, `-` or `_`,
+ * so each one byte: a short word, as `skipped`. Schema step 16 holds the
+ * labels kept on the items' `ItemEnded` events to it.
+ */
+export const maxLabelBytes = 32
+
+// A label as the queue keeps it: a word of 1 to `maxLabelBytes` ASCII
+// letters, digits, `-` and `_`, which SQLite's JSON and its grouping read as
+// one and the same text, as they would not one holding a NUL.
+const labelForm = new RegExp(`^[A-Za-z0-9_-]{1,${maxLabelBytes}}$`)
 
 // What an item of `input` and `key` takes as it is kept, in UTF-8: its input
 // and its key, which counts with it wherever an input counts.
@@ -292,7 +307,13 @@ export const minOutcomeBytes = 1024
  * whoever adds it: a key's bytes count with its item's input, toward the
  * bound of one and toward what its job keeps. A key is kept well formed, a
  * lone surrogate in it replaced as UTF-8 replaces it, so that the queue and
- * the database, which keeps text in UTF-8, tell the same keys apart.
+ * the database, which keeps text in UTF-8, tell the same keys apart. A kind
+ * may label an item that ends with a result (`labelOf`), as a Crawl labels a
+ * page it skipped, with a word of 1 to `maxLabelBytes` ASCII letters,
+ * digits, `-` and `_`, so that a job's summary counts its items by label
+ * (`JobSummary.labels`); a result whose label is of any other form is kept
+ * without one. An item whose result is not kept for its size ends with its
+ * kind's error, which has none.
  */
 export const makeKind = <Item, ItemEncoded, Result, ResultEncoded, Failure, FailureEncoded>(
   name: string,
@@ -307,10 +328,12 @@ export const makeKind = <Item, ItemEncoded, Result, ResultEncoded, Failure, Fail
     readonly maxInputBytes?: number
     readonly overBoundError?: (detail: OverBound<Result, Failure>) => Failure
     readonly keyOf?: (item: Item) => string
+    readonly labelOf?: (result: Result) => string | undefined
   } = {}
 ): JobKind<Item, Result, Failure> => ({
   name,
   keyOf: keptWellFormed(options.keyOf),
+  labelOf: options.labelOf,
   maxInputBytes: options.maxInputBytes === undefined || options.maxInputBytes === Infinity
     ? undefined
     : Math.max(0, Number.isFinite(options.maxInputBytes) ? Math.ceil(options.maxInputBytes) : 0),
@@ -352,6 +375,19 @@ export interface JobSummary {
    */
   readonly expiresAt: DateTime.Utc | undefined
   readonly items: { readonly total: number } & { readonly [Status in ItemStatus]: number }
+  /**
+   * How many of its items that ended with a result have each label their
+   * kind gave them (`makeKind`'s `labelOf`): none for a kind that gives none.
+   */
+  readonly labels: { readonly [label: string]: number }
+  /** The most items it holds, as its submit set it (`SubmitOptions.maxItems`), if it did. */
+  readonly maxItems: number | undefined
+  /**
+   * How many items its handlers gave that it did not add, in all: those past
+   * a bound, and those of adds its database refused for good, as a full disk
+   * refuses a write; the sum of its `ItemEnded` events' `dropped`.
+   */
+  readonly droppedItems: number
 }
 
 /** One item of a job: its position in the job, from 0, its input, and, once it ended, its outcome. */
@@ -366,6 +402,16 @@ export interface ItemState<Item, Result, Failure> {
   readonly attempts: number
   /** Set once it succeeded, failed or was abandoned; a cancelled item has none. */
   readonly outcome: ItemOutcome<Result, Failure> | undefined
+  /**
+   * For an item that ended with a result or its kind's error, and whose
+   * handler gave `ItemContext.add` at least one item: how many its end added
+   * and dropped, as its row keeps them and its `ItemEnded` gives them, both
+   * 0 when the job held every one already. None for any other item, an
+   * abandoned one among them, which adds nothing; and none for an item that
+   * ended before the database's schema step 16, whose row was not given its
+   * counts, though its `ItemEnded` holds them.
+   */
+  readonly adds?: { readonly added: number; readonly dropped: number }
 }
 
 /**
@@ -697,6 +743,8 @@ interface EndedItem {
   readonly tooLong?: string
   /** What its handler added to its job, if it added any. */
   readonly adds?: Adds
+  /** Its kind's label for its result, kept on its `ItemEnded` event, if it has one. */
+  readonly label?: string
 }
 
 /**
@@ -859,7 +907,12 @@ export const handle = <Item, Result, Failure, R>(
   const decodeInput = Schema.decodeEffect(kind.itemJson)
   const encodeOutcome = Schema.encodeEffect(kind.outcomeJson)
   const encodeItem = Schema.encodeEffect(kind.itemJson)
-  const { siteOf, overBoundError, maxOutcomeBytes, maxInputBytes, keyOf } = kind
+  const { siteOf, overBoundError, maxOutcomeBytes, maxInputBytes, keyOf, labelOf } = kind
+  // A result's label, when its kind gives one of the form the queue keeps.
+  const labelled = (result: Result): { readonly label?: string } => {
+    const label = labelOf?.(result)
+    return label === undefined || !labelForm.test(label) ? {} : { label }
+  }
   // What one start adds, kept as it adds it: each item encoded and measured
   // as it is given, and kept within `maxAddsPerItem` items, `maxAddBytesPerItem`
   // bytes and its kind's bounds for one, the rest dropped and counted, so
@@ -1031,7 +1084,13 @@ export const handle = <Item, Result, Failure, R>(
               Effect.ensuring(Effect.sync(close)),
               Effect.exit,
               Effect.flatMap(Exit.match({
-                onSuccess: (result) => withAdds(ended("succeeded", { _tag: "Succeeded", result })),
+                onSuccess: (result) =>
+                  withAdds(ended("succeeded", { _tag: "Succeeded", result })).pipe(
+                    // Never on the queue's own outcome, as one that could not be kept.
+                    Effect.map(
+                      Option.map((kept) => kept.status === "succeeded" ? { ...kept, ...labelled(result) } : kept)
+                    )
+                  ),
                 onFailure: (cause) =>
                   Option.match(Cause.findErrorOption(cause), {
                     onSome: (error: Failure | HandBack) =>
@@ -1181,7 +1240,11 @@ const SummaryRows = Schema.Array(Schema.Struct({
   succeeded: Count,
   failed: Count,
   abandoned: Count,
-  cancelled: Count
+  cancelled: Count,
+  dropped_items: Count,
+  max_items: Schema.NullOr(Count),
+  // `json_group_object` gives `{}` for no rows.
+  labels: Schema.fromJsonString(Schema.Record(Schema.String, Count))
 }))
 
 const ItemRows = Schema.Array(Schema.Struct({
@@ -1191,7 +1254,10 @@ const ItemRows = Schema.Array(Schema.Struct({
   input: Schema.String,
   status: ItemStatusSchema,
   attempts: Count,
-  outcome: Schema.NullOr(Schema.String)
+  outcome: Schema.NullOr(Schema.String),
+  // What its end added and dropped, NULL for an item whose end added none.
+  added: Schema.NullOr(Count),
+  dropped: Schema.NullOr(Count)
 }))
 
 const EventRows = Schema.Array(Schema.Struct({
@@ -1591,20 +1657,25 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
         )
 
       // Records an event of `job`, numbered after its last, with what an
-      // item's end added and dropped, if its handler added any.
+      // item's end added and dropped, if its handler added any, and its
+      // kind's label for its result, if it has one.
       const appendEvent = (
         job: JobId,
         type: "ItemEnded" | "JobEnded" | "JobWaiting" | "JobResumed",
         position: number | null,
-        counts?: { readonly added: number; readonly dropped: number }
+        { counts, label }: {
+          readonly counts?: { readonly added: number; readonly dropped: number } | undefined
+          readonly label?: string | undefined
+        } = {}
       ) =>
-        sql`INSERT INTO job_events (job_id, sequence, type, position, added, dropped)
+        sql`INSERT INTO job_events (job_id, sequence, type, position, added, dropped, label)
           VALUES (${job}, (SELECT COALESCE(MAX(sequence), 0) + 1 FROM job_events WHERE job_id = ${job}), ${type},
-            ${position}, ${counts?.added ?? null}, ${counts?.dropped ?? null})`
+            ${position}, ${counts?.added ?? null}, ${counts?.dropped ?? null}, ${label ?? null})`
 
       // Adds the items of `adds` to `job`, after every item it holds, in the
       // transaction that records the outcome of the item whose handler added
-      // them, after that outcome, and gives how many it added and dropped.
+      // them, before that outcome, which is then written with how many it
+      // added and dropped, as it gives them.
       // The transaction began with the database's lock (`BEGIN IMMEDIATE`),
       // so what it reads of the job, its keys among it, is what every Engine
       // on the database has written, until it commits. An item whose key
@@ -1618,7 +1689,8 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
         const [state] = yield* sql`SELECT bounded, max_items, max_stored_bytes, stored_bytes,
             (SELECT COALESCE(MAX(position), -1) + 1 FROM job_items WHERE job_id = ${job}) AS next
           FROM jobs WHERE id = ${job}`.pipe(Effect.flatMap(decode(GrowthRows)))
-        // Never: the item's end was recorded in this transaction, so its job is there.
+        // Never: `endItem` found the item by its lease in this transaction,
+        // which holds the database's lock, so its job is there.
         if (state === undefined) return { added: 0, dropped: adds.dropped + adds.items.length }
         const addsNone = refused || state.bounded === 1
         // Each key looked up alone, through the index of keys, so that no
@@ -1631,9 +1703,10 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
         }
         const mostItems = state.max_items ?? maxItemsOfJob
         const bound = state.max_stored_bytes ?? maxStoredBytes
-        // The room, read with the item that ended counted as running, since
-        // what it wrote may not have reached the disk before the commit; and
-        // a room that cannot be read is no reason to drop, as for a submit.
+        // The room, read with the item that ends counted as running, as it
+        // still is until its outcome is written after its adds, since what
+        // it wrote may not have reached the disk before the commit; and a
+        // room that cannot be read is no reason to drop, as for a submit.
         let room: { readonly read: Room; readonly pendingBytes: number; readonly guard: Floor } | undefined
         if (floor !== undefined && !addsNone) {
           const pendingBytes = yield* floor.pending.bytes
@@ -1647,7 +1720,7 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
           room === undefined || holds(
             room.read,
             room.guard.bytes,
-            writtenBytesOfRows(bytes, items) + keyBytes + (room.read.running + 1) * itemWrittenBytes,
+            writtenBytesOfRows(bytes, items) + keyBytes + room.read.running * itemWrittenBytes,
             { kept: keptBytes, outside: room.pendingBytes }
           )
         const chosen: Array<{ readonly position: number } & Adds["items"][number]> = []
@@ -1730,9 +1803,13 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
       // an item of the job, or keep a smaller outcome of it, after its job
       // was found full. No test tells the two apart, since the SQL client
       // sees transactions, not what each one runs. With `adds`, what the
-      // item's handler added is added to its job after the outcome, unless
-      // the queue abandons the item, before the job is checked for whether
-      // it is done, so that a job never completes with items it just added.
+      // item's handler added is added to its job, unless the queue abandons
+      // the item, once its lease is known to hold, and before its outcome,
+      // which is written with how many it added and dropped in one
+      // statement, so that its row is written once; its label goes on its
+      // `ItemEnded` event, so that a job's summary reads none of its row
+      // past its status; and before the job is checked for whether it is
+      // done, so that a job never completes with items it just added.
       const endItem = Effect.fn("JobQueue.endItem")(
         function*(
           job: JobId,
@@ -1742,11 +1819,14 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
           now: number,
           { adds, addsRefused, check }: Ending = {}
         ) {
-          if (check !== undefined) {
+          const adding = adds !== undefined && kept.status !== "abandoned"
+          if (check !== undefined || adding) {
             const held = yield* sql`SELECT 1 AS held FROM job_items
               WHERE job_id = ${job} AND position = ${position} AND lease IS ${lease}
                 AND status IN ('queued', 'running')`
             if (held.length === 0) return "lost" as const
+          }
+          if (check !== undefined) {
             const bound = boundOf(sql`max_stored_bytes`)
             const within = sql`(${bound} IS NULL OR stored_bytes + ${check.bytes} <= ${bound})`
             const fits = check.count
@@ -1758,17 +1838,25 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
               return "over" as const
             }
           }
+          // Within this transaction, which holds the database's lock, nothing
+          // else changes the item between the check of its lease and here.
+          const counts = adding ? yield* addItems(job, adds, addsRefused === true) : undefined
           const updated = yield* sql`UPDATE job_items
             SET status = ${kept.status}, outcome = ${kept.outcome}, lease = NULL, lease_expires_at = NULL,
-              ended_at = ${now}
+              ended_at = ${now}, added = ${counts?.added ?? null}, dropped = ${counts?.dropped ?? null}
             WHERE job_id = ${job} AND position = ${position} AND lease IS ${lease}
               AND status IN ('queued', 'running')
             RETURNING position`
-          if (updated.length === 0) return "lost" as const
-          const counts = adds === undefined || kept.status === "abandoned"
-            ? undefined
-            : yield* addItems(job, adds, addsRefused === true)
-          yield* appendEvent(job, "ItemEnded", position, counts)
+          if (updated.length === 0) {
+            // Never once its adds are written, its lease having held under the
+            // lock: failing rolls them back, so that no add outlives an outcome
+            // not recorded.
+            if (adding) {
+              return yield* new JobQueueFailed({ reason: `the item ${position} of ${job} changed as it ended` })
+            }
+            return "lost" as const
+          }
+          yield* appendEvent(job, "ItemEnded", position, { counts, label: kept.label })
           yield* completeIfDone(job, now)
           return "recorded" as const
         }
@@ -2066,7 +2154,18 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
             COUNT(CASE WHEN i.status = 'succeeded' THEN 1 END) AS succeeded,
             COUNT(CASE WHEN i.status = 'failed' THEN 1 END) AS failed,
             COUNT(CASE WHEN i.status = 'abandoned' THEN 1 END) AS abandoned,
-            COUNT(CASE WHEN i.status = 'cancelled' THEN 1 END) AS cancelled
+            COUNT(CASE WHEN i.status = 'cancelled' THEN 1 END) AS cancelled,
+            j.dropped_items, j.max_items,
+            -- Its items' labels, counted from their ItemEnded events, read
+            -- through the events' key by its prefix, the job, and not from
+            -- the items' rows, where each ended item's outcome, of up to
+            -- several MiB, lies before any column added after it; as a JSON
+            -- object of each label's count.
+            (SELECT json_group_object(label, labelled) FROM (
+              SELECT e.label, COUNT(*) AS labelled FROM job_events e
+              WHERE e.job_id = j.id AND e.type = 'ItemEnded' AND e.label IS NOT NULL
+              GROUP BY e.label
+            )) AS labels
           FROM jobs j LEFT JOIN job_items i ON i.job_id = j.id
           WHERE ${evenIfRemoved ? sql`1` : jobStillKept(now)} ${job === undefined ? sql`` : sql`AND j.id = ${job}`}
           GROUP BY j.sequence ORDER BY j.sequence`
@@ -2074,14 +2173,19 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
           Effect.mapError(storageFailed),
           Effect.flatMap(decode(SummaryRows)),
           Effect.map((rows) =>
-            rows.map(({ id, kind, status, submitted_at, ended_at, expires_at, ...items }): JobSummary => ({
+            rows.map((
+              { id, kind, status, submitted_at, ended_at, expires_at, dropped_items, max_items, labels, ...items }
+            ): JobSummary => ({
               id,
               kind,
               status,
               submittedAt: submitted_at,
               endedAt: ended_at ?? undefined,
               expiresAt: expires_at ?? undefined,
-              items
+              items,
+              labels,
+              maxItems: max_items ?? undefined,
+              droppedItems: dropped_items
             }))
           )
         )
@@ -2113,8 +2217,9 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
           job,
           kind.name,
           // Whether an item follows each, by the job's key, without reading it,
-          // in the same statement, so that it agrees with the part read.
-          sql`i.position, q.input, i.status, i.attempts, i.outcome,
+          // in the same statement, so that it agrees with the part read; and
+          // what each ended item's end added and dropped, kept in its row.
+          sql`i.position, q.input, i.status, i.attempts, i.outcome, i.added, i.dropped,
             EXISTS (SELECT 1 FROM job_items n WHERE n.job_id = i.job_id AND n.position > i.position) AS more`,
           ItemRows,
           range
@@ -2131,7 +2236,8 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
             input,
             status: row.status,
             attempts: row.attempts,
-            outcome
+            outcome,
+            ...(row.added === null ? {} : { adds: { added: row.added, dropped: row.dropped ?? 0 } })
           }))))
         return last !== undefined && last.more === 1 ? { items: decoded, next: last.position } : { items: decoded }
       })
