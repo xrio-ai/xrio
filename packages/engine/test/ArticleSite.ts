@@ -60,9 +60,11 @@ const answer = (res: ServerResponse, status: number, body: string) => {
  * `/gone` a 404 page; `/stalled` a page that never answers; `/held` a
  * page that never answers the first time it is asked for; `/limited` a
  * 429 whose `Retry-After` asks for `?s=` seconds, answered after `?ms=`
- * milliseconds; and `/acts` a page whose button `#reveal`, clicked, shows
- * `#revealed` a second later. Every request but the echo endpoint's and the
- * favicon's is recorded in `visits`.
+ * milliseconds; `/acts` a page whose button `#reveal`, clicked, shows
+ * `#revealed` a second later; `/links?to=` a page that links to each path
+ * of its comma-separated list; `/moved/<path>` a redirect to `/<path>`; and
+ * `/robots.txt` a file that disallows `/private`. Every request but the
+ * echo endpoint's and the favicon's is recorded in `visits`.
  */
 export const makeArticleSite = Effect.gen(function*() {
   const visits: Array<Visit> = []
@@ -104,6 +106,22 @@ export const makeArticleSite = Effect.gen(function*() {
     }
     if (url.pathname === "/long") return end(200, longArticle)
     if (url.pathname === "/acts") return end(200, actsPage)
+    if (url.pathname === "/links") {
+      const paths = (url.searchParams.get("to") ?? "").split(",").filter((path) => path !== "")
+      return end(200, html(`<ul>${paths.map((path) => `<li><a href="${path}">${path}</a></li>`).join("")}</ul>`))
+    }
+    if (url.pathname.startsWith("/moved/")) {
+      visit.answeredAt = Date.now()
+      res.writeHead(302, { location: url.pathname.replace(/^\/moved/, "") })
+      res.end()
+      return
+    }
+    if (url.pathname === "/robots.txt") {
+      visit.answeredAt = Date.now()
+      res.writeHead(200, { "content-type": "text/plain" })
+      res.end("User-agent: *\nDisallow: /private\n")
+      return
+    }
     const name = url.pathname.replace(/^\/article\//, "")
     const respond = () => end(200, html(`<article><h1>About ${name}</h1><p>${paragraph}</p></article>`))
     const ms = Number(url.searchParams.get("ms") ?? "0")

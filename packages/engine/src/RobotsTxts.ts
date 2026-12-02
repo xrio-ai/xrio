@@ -9,10 +9,13 @@ import * as RobotsTxt from "./RobotsTxt.ts"
 import * as UrlNaming from "./UrlNaming.ts"
 
 /**
- * The robots.txt files one discovery, a Crawl or a Map, has read: one for
- * each origin it meets, a scheme, host and port, which RFC 9309 makes the
- * reach of a file. Each discovery keeps its own, for its life, so that a
- * file is read again by the next one, as a site may have changed it.
+ * The robots.txt files a discovery has read: one for each origin it meets, a
+ * scheme, host and port, which RFC 9309 makes the reach of a file. A Map
+ * keeps its own, for its life, so that a file is read again by the next one,
+ * as a site may have changed it. The Crawls an Engine runs share one set,
+ * made with the job queue, since a Crawl's pages run as the queue's items,
+ * on any Engine and after a restart: each file is kept for as long as
+ * `Options.keptForMs` says, a day by default, as the RFC allows.
  */
 export interface RobotsTxts {
   /**
@@ -254,7 +257,8 @@ type Source =
   | { readonly _tag: "Begun"; readonly done: Deferred.Deferred<Reading> }
 
 /**
- * The robots.txt files of a discovery that has just started, read through
+ * No robots.txt file read yet, for a discovery that has just started or for
+ * the Crawls of an Engine, read through
  * `fetcher` (`Fetcher.fetchFile`): each file's first `RobotsTxt.maxBytes`
  * bytes, and no more, so that a site that sends that many and then holds
  * its connection open is answered all the same, within `readTimeoutMs`,

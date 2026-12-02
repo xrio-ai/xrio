@@ -131,8 +131,12 @@ export interface FetchOptions {
    * chose, such as a host it sends the Fetch to, a media type or a reader's
    * account of a page, since a site can write that text into any of it. Such
    * a Fetch, and what it opens, is not traced: a span that fails holds its
-   * error with every field, whatever its message says. A Fetch not told so
-   * names a URL without its query, fragment and credentials.
+   * error with every field, whatever its message says. One run under a
+   * naming that already names nothing sites chose (`UrlNaming.Current`)
+   * keeps it, and names that naming's origin in place of its own: so that a
+   * caller whose Fetch's URL a site wrote the caller's text into, as into
+   * its host by a redirect, names the origin the caller asked for. A Fetch
+   * not told so names a URL without its query, fragment and credentials.
    */
   readonly urlHoldsCallerText?: boolean
 }
@@ -892,6 +896,15 @@ const webUrlOf = (target: string): HttpUrl | undefined => {
   return href !== undefined && isHttpUrl(href) ? href : undefined
 }
 
+/** The `NavigationFailed` reason of a redirect not followed for leading to no URL, as Chrome names it. */
+export const invalidRedirect = "ERR_INVALID_REDIRECT"
+
+/**
+ * The `NavigationFailed` reason of a redirect not followed for leading to a
+ * URL of another scheme or with a user name or password, as Chrome names it.
+ */
+export const unsafeRedirect = "ERR_UNSAFE_REDIRECT"
+
 /**
  * The error of a redirect that is not followed, unjudged, for leading to no
  * `HttpUrl` (`webUrlOf`), named as Chrome names its own refusals:
@@ -903,10 +916,10 @@ const webUrlOf = (target: string): HttpUrl | undefined => {
 const redirectNotFollowed = (error: Page.RedirectRefused) => {
   const parsed = URL.parse(error.target)
   const [reason, why] = parsed === null
-    ? ["ERR_INVALID_REDIRECT", "to no URL"]
+    ? [invalidRedirect, "to no URL"]
     : parsed.protocol === "http:" || parsed.protocol === "https:"
-    ? ["ERR_UNSAFE_REDIRECT", "to a URL with a user name or password"]
-    : ["ERR_UNSAFE_REDIRECT", "to a URL other than http or https"]
+    ? [unsafeRedirect, "to a URL with a user name or password"]
+    : [unsafeRedirect, "to a URL other than http or https"]
   const page = UrlNaming.named(error.url)
   return new NavigationFailed({
     message: `${page} could not be loaded: it redirected ${why}, which is not followed (${reason})`,
@@ -5107,14 +5120,20 @@ export const make = Effect.fn("Fetcher.make")(function*(
         Effect.annotateLogs({ requestId })
       )
       if (options.urlHoldsCallerText !== true) return fetched
-      const { origin } = new URL(request.url)
       // Not traced: a span that fails holds its error with every field, such
       // as a page's final URL or its media type, whatever its message says.
       // What the Fetch opens, its Session's connections among them, keeps it.
-      return fetched.pipe(
-        Effect.withTracerEnabled(false),
-        Effect.provideService(UrlNaming.Current, UrlNaming.callerText(origin))
-      )
+      // A caller that runs it under a naming that names nothing sites chose,
+      // as a Crawl's page in its start's place, whose URL a site may have
+      // written its caller's text into, keeps that naming's origin.
+      return Effect.flatMap(UrlNaming.Current, (naming) =>
+        fetched.pipe(
+          Effect.withTracerEnabled(false),
+          Effect.provideService(
+            UrlNaming.Current,
+            naming.namesSiteText ? UrlNaming.callerText(new URL(request.url).origin) : naming
+          )
+        ))
     })
 
   const fetch = <E = never>(

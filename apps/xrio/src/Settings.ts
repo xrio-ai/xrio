@@ -964,10 +964,11 @@ const flaggedSettings = {
     schema: Schema.toType(Politeness.SiteLimits.fields.maxInFlight),
     description:
       "How many of a Site's requests may be in flight at once, across all Sessions: 2 by default, at least 1. "
-      + "A Map's read of an origin's robots.txt, made before it loads a page or reads a sitemap there, takes no place, so "
-      + "a Site can have one request more in flight for each such read under way, for as long as it takes: one Map "
-      + "reads several of the Site's origins' files at once, and several Maps the same one, each Map reading each "
-      + "origin's file once while it keeps the read"
+      + "A Map's or a Crawl's read of an origin's robots.txt, made before it loads a page, reads a sitemap or adds a "
+      + "page there, takes no place, so a Site can have one request more in flight for each such read under way, for "
+      + "as long as it takes: one Map reads several of the Site's origins' files at once, and several Maps the same "
+      + "one, each Map reading each origin's file once while it keeps the read; the Crawls an Engine runs share "
+      + "their files, and read each origin's once while they keep it, beside the Maps' reads"
   }, siteLimit("maxInFlight")),
   siteIntervalMs: withDefault({
     key: ["siteLimits", "intervalMs"],

@@ -239,6 +239,15 @@ const meta = {
   cost: { bytes: 2_048, browserMs: 1_150, price: 0.000336 }
 }
 
+/** How a page's Fetch ran until the Crawl stopped it, as a skipped page gives it. */
+const stoppedMeta = {
+  mode: "headless",
+  session: { id: "s1", os: "windows" },
+  attempts: 1,
+  timingsMs: { total: 300 },
+  cost: { bytes: 512, browserMs: 280 }
+}
+
 const succeeded = {
   url: start,
   status: "succeeded",
@@ -329,7 +338,7 @@ describe("CrawlPart", () => {
       assert.deepStrictEqual<unknown>(yield* encode(yield* decode(wire)), wire)
     }))
 
-  it.effect("gives the start URL's page as the request gave it, every URL of up to 8,000 UTF-16 code units, and a page robots.txt disallows at its own URL", () =>
+  it.effect("gives the start URL's page as the request gave it, every URL of up to 8,000 UTF-16 code units, a page robots.txt disallows at its own URL, and one that redirected with its cost", () =>
     Effect.gen(function*() {
       const longest = `https://example.com/${"a".repeat(maxDiscoveryUrlLength - "https://example.com/".length)}`
       assert.lengthOf(longest, maxDiscoveryUrlLength)
@@ -338,7 +347,19 @@ describe("CrawlPart", () => {
         { ...queued(1), url: longest },
         { url: start, status: "skipped", depth: 0, reason: "outOfScope", redirectedTo: longest },
         // robots.txt read again may disallow a page found before at its own URL.
-        { url: "https://example.com/gone", status: "skipped", depth: 3, reason: "disallowed" }
+        { url: "https://example.com/gone", status: "skipped", depth: 3, reason: "disallowed" },
+        // A page that redirected, or went by itself, to a URL that is no http URL, which no redirectedTo holds.
+        { url: "https://example.com/data", status: "skipped", depth: 2, reason: "outOfScope", meta: stoppedMeta },
+        // A redirect is a page of its own; the page that redirected gives what its Fetch cost until then.
+        {
+          url: "https://example.com/a",
+          status: "skipped",
+          depth: 1,
+          reason: "redirected",
+          redirectedTo: "https://example.com/a/",
+          links: { found: 1, added: 1, dropped: 0 },
+          meta: stoppedMeta
+        }
       ]
       for (const page of pages) {
         const wire = { kind: "crawl", pages: [page] }
@@ -362,8 +383,25 @@ describe("CrawlPart", () => {
           [{ ...queued(0), depth: -1 }],
           [{ ...succeeded, links: { found: 1, added: 1 } }],
           [{ url: start, status: "skipped", depth: 0, reason: "tooDeep" }],
-          [{ url: start, status: "skipped", depth: 1, reason: "outOfScope" }],
-          [{ url: start, status: "skipped", depth: 0, reason: "alreadyFound" }],
+          [{ url: start, status: "skipped", depth: 1, reason: "excluded" }],
+          [{ url: start, status: "skipped", depth: 0, reason: "alreadyFound", redirectedTo: "https://example.com/a" }],
+          [{
+            url: start,
+            status: "skipped",
+            depth: 0,
+            reason: "redirected",
+            links: { found: 1, added: 1, dropped: 0 }
+          }],
+          // What the Crawl did with a target, for a page that redirected alone.
+          [{ url: start, status: "skipped", depth: 0, reason: "redirected", redirectedTo: "https://example.com/a" }],
+          [{
+            url: start,
+            status: "skipped",
+            depth: 0,
+            reason: "outOfScope",
+            redirectedTo: "https://other.example/",
+            links: { found: 1, added: 0, dropped: 0 }
+          }],
           [{ url: start, status: "skipped", depth: 0, reason: "tooLong", redirectedTo: "https://example.com/" }],
           [{ url: start, status: "skipped", depth: 0, reason: "outOfScope", redirectedTo: "/relative" }],
           [{
@@ -427,8 +465,10 @@ describe("CrawlEvent", () => {
             url: "https://example.com/a",
             status: "skipped",
             depth: 1,
-            reason: "alreadyFound",
-            redirectedTo: "https://example.com/a/"
+            reason: "redirected",
+            redirectedTo: "https://example.com/a/",
+            links: { found: 1, added: 0, dropped: 0 },
+            meta: stoppedMeta
           }
         },
         { type: "jobEnded", kind: "crawl", sequence: 5, status: "completed" }

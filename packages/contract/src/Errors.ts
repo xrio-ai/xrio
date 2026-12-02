@@ -168,14 +168,24 @@ export class NavigationFailed extends Schema.TaggedError<NavigationFailed>()("Na
    * `PAGE_CRASHED` when the page's renderer crashed; or `TARGET_NOT_SET_UP`
    * when the browser failed to set up the page, one of its frames or one of
    * its workers, or took too long, as when it stops answering, and the page
-   * is closed rather than run without its set-up; or, for a Map,
-   * `ROBOTS_TXT_UNREACHABLE` when the robots.txt of its start URL's origin
-   * could not be read, as when its server answers with a 5xx status, and the
-   * Map loaded nothing.
+   * is closed rather than run without its set-up; or
+   * `ROBOTS_TXT_UNREACHABLE` (`robotsTxtUnreachable`) when a robots.txt the
+   * request had to read could not be, as when its server answers with a 5xx
+   * status: for a Map, its start URL's origin's, and the Map loaded nothing;
+   * for a Crawl's page, that of the page's origin, or of where the page led,
+   * and the page was not kept.
    */
   reason: Schema.String,
   ...afterAttempts
 }) {}
+
+/**
+ * The reason of the `NavigationFailed` a request ends with while a
+ * robots.txt it had to read cannot be, as RFC 9309 has a crawler load
+ * nothing of the origin until it can: retryable, since a later request may
+ * read it.
+ */
+export const robotsTxtUnreachable = "ROBOTS_TXT_UNREACHABLE"
 
 /** The request did not finish within its time limit. */
 export class Timeout extends Schema.TaggedError<Timeout>()("Timeout", {

@@ -6,6 +6,7 @@ import { requestDecoder } from "./Decoding.ts"
 import { discoveryFields, maxDiscoveryUrlLength } from "./Discovery.ts"
 import { metaOnlyAfterAttempts } from "./Errors.ts"
 import { FailedPage, fetchOptionFields, maxFetchUrls, SucceededPage } from "./Fetch.ts"
+import { FailureMeta } from "./FetchMeta.ts"
 import { described } from "./Field.ts"
 import { JobEnded, JobId, JobStatus } from "./Job.ts"
 import { argumentsJsonSchema, declaredAt } from "./JsonSchemas.ts"
@@ -47,12 +48,18 @@ const CrawlLimit = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: maxC
  * of its `exclude` rules, allowed by their origin's robots.txt unless the
  * request ignores it, and each URL once, however a Site spells it. The start
  * URL is judged by robots.txt alone, since it sets the scope. A redirect is
- * judged before it is followed, as a URL found at its page's depth: one the
- * rules refuse is not requested, and its page ends `skipped`
- * (`CrawlSkippedPage`). A navigation a page starts itself, by a script or a
- * refresh, is judged once it has loaded, at the URL it ended on, and a page
- * refused there is `skipped` too, its content not kept and its links not
- * read.
+ * never followed within its page: its page ends `skipped`
+ * (`CrawlSkippedPage`), and its target, never requested from that page, is
+ * judged as a URL found at the page's depth, and added as a page of its own
+ * when the rules take it, so that each URL is requested once, however many
+ * pages lead to it. A redirect of the start URL's page is judged as the start
+ * URL is, by its Site and robots.txt alone, so that a start URL that leads to
+ * its Site's page, as from `http` to `https` or from the bare host to `www`,
+ * is crawled from there, as if the request had named it. A navigation a page
+ * starts itself, by a script or a refresh, is judged once it has loaded, at
+ * the URL it ended on, and a page refused there is `skipped` too, its content
+ * not kept and no page added from its links, which the Engine may have read
+ * as it loaded the page.
  *
  * Besides its `url`, its discovery's rules and its `limit`, a Crawl takes
  * these fields of a `FetchRequest`, with their defaults, for each of its
@@ -86,7 +93,8 @@ export class CrawlRequest extends Schema.Class<CrawlRequest>("CrawlRequest")({
   /**
    * The most pages to take, the start URL's among them, from 1 to
    * `maxCrawlLimit`, `defaultCrawlLimit` by default. Once it has that many,
-   * the Crawl adds no page it finds after, and ends when they have.
+   * the Crawl adds no page it finds after, and ends when they have. A
+   * redirect's target is a page of its own, so each redirect takes one.
    */
   limit: described(
     CrawlLimit,
@@ -228,8 +236,10 @@ export type CrawlFailedPage = typeof CrawlFailedPage.Type
  * its origin's robots.txt disallows it; `outOfScope`, it is outside the
  * Crawl's `scope`; `excluded`, it matches an `exclude` rule; `notIncluded`,
  * there are `include` rules and it matches none; `tooLong`, it is longer
- * than `maxDiscoveryUrlLength`; `alreadyFound`, it is a page of the Crawl
- * already, which is fetched as one of its own. A reason may be added.
+ * than `maxDiscoveryUrlLength`; `redirected`, it redirected to a URL the
+ * Crawl takes, which is a page of its own, added unless the Crawl had it
+ * already or had no room for it, as the Crawl's `dropped` counts. A reason
+ * may be added.
  */
 export const CrawlSkipReason = Schema.Literals([
   "disallowed",
@@ -237,21 +247,29 @@ export const CrawlSkipReason = Schema.Literals([
   "excluded",
   "notIncluded",
   "tooLong",
-  "alreadyFound"
+  "redirected"
 ])
 export type CrawlSkipReason = typeof CrawlSkipReason.Type
 
 /**
  * A page of a Crawl it did not keep: one robots.txt disallows at its own
- * URL, as a start URL; or one that led to a URL the Crawl does not take, by
- * a redirect, which the Crawl refuses before its target is requested, or by
- * a navigation the page started itself, by a script or a refresh, which the
- * browser has loaded by the time the Crawl judges it. Its content is not
- * kept and its links are not read.
+ * URL, as a start URL; one that redirected, which the Crawl never follows
+ * within the page, its target never requested from it, and adds as a page of
+ * its own where its rules take it (`redirected`); or one that led to a URL
+ * the Crawl does not take by a navigation the page started itself, by a
+ * script or a refresh, which the browser has loaded by the time the Crawl
+ * judges it. Its content is not kept, and no page is added from its links.
  *
- * `redirectedTo` gives the URL refused, where the page led: present for
+ * `redirectedTo` gives where the page led, without its fragment: present for
  * every reason but `tooLong`, whose URL is not given, and `disallowed`,
- * which robots.txt may give at the page's own URL.
+ * which robots.txt may give at the page's own URL; and absent for
+ * `outOfScope` when the page redirected, or went by itself, to a URL that is
+ * no http or https URL without credentials, which it cannot hold. `links`,
+ * for a page that `redirected` alone, gives what the Crawl did with its
+ * target, as with a fetched page's links: found once, and added, or dropped
+ * as `dropped` says, or neither, when the Crawl had it already. `meta` gives
+ * how the page's Fetch ran until the Crawl stopped it, and what it cost, as
+ * a failed page's does, once one of its attempts began.
  */
 export const CrawlSkippedPage = Schema.Struct({
   ...crawlPageUrl,
@@ -259,22 +277,40 @@ export const CrawlSkippedPage = Schema.Struct({
   ...depth,
   reason: described(
     CrawlSkipReason,
-    "Why: disallowed, by its origin's robots.txt; outOfScope; excluded, by an exclude rule; notIncluded, by no include rule; tooLong, past the longest URL taken; alreadyFound, a page of the Crawl already, fetched as one of its own"
+    "Why: disallowed, by its origin's robots.txt; outOfScope; excluded, by an exclude rule; notIncluded, by no include rule; tooLong, past the longest URL taken; redirected, to a URL the Crawl takes, which is a page of its own unless the Crawl had no room for it"
   ),
   redirectedTo: Schema.optionalKey(
     described(
       CrawlUrl.check(
         Schema.makeFilter((url: string) => withoutFragment(url) ? undefined : "Expected a URL without its fragment")
       ),
-      `The URL the page led to that the Crawl did not keep, without its fragment, at most ${maxDiscoveryUrlLength} UTF-16 code units: a redirect's target, never requested, or where a navigation the page started itself ended, which the browser loaded. Present but when the reason is tooLong, and when it is disallowed at the page's own URL`
+      `Where the page led, without its fragment, at most ${maxDiscoveryUrlLength} UTF-16 code units: a redirect's target, never requested from this page, or where a navigation the page started itself ended, which the browser loaded. Present but when the reason is tooLong, when it is disallowed at the page's own URL, and when it is outOfScope for a page that redirected, or went by itself, to a URL that is no http or https URL without credentials`
+    )
+  ),
+  links: Schema.optionalKey(
+    described(
+      CrawlLinks,
+      "For a page that redirected alone: what the Crawl did with the URL it redirected to, found once, and added, or dropped, or neither when the Crawl had it already"
+    )
+  ),
+  meta: Schema.optionalKey(
+    described(
+      FailureMeta,
+      "How the page's Fetch ran until the Crawl stopped it, and what it cost, once one of its attempts began"
     )
   )
 }).check(
   foundWithoutFragment,
   Schema.makeFilter((page) => {
     const given = page.redirectedTo !== undefined
+    if ((page.links !== undefined) !== (page.reason === "redirected")) {
+      return "Expected what the Crawl did with the target for a page that redirected, and for no other"
+    }
     if (page.reason === "tooLong") return given ? "Expected no URL where it led past the longest URL taken" : undefined
-    if (page.reason === "disallowed") return undefined
+    // Robots.txt may disallow a page at its own URL, and a page may lead to a URL that is no http URL. Nothing in a
+    // page tells that case of `outOfScope` from the others, so every one may go without its URL here: the Engine is
+    // what gives it for every other.
+    if (page.reason === "disallowed" || page.reason === "outOfScope") return undefined
     return given ? undefined : "Expected the URL the page led to"
   })
 )
@@ -325,7 +361,10 @@ export const Crawl = Schema.Struct({
       running: described(Count, "How many are being fetched"),
       succeeded: described(Count, "How many ended with a result"),
       failed: described(Count, "How many ended with an error"),
-      skipped: described(Count, "How many the Crawl did not keep, as robots.txt or its rules refused where they led"),
+      skipped: described(
+        Count,
+        "How many the Crawl did not keep: those that redirected, and those robots.txt or its rules refused where they led"
+      ),
       cancelled: described(Count, "How many were cancelled before they ended")
     }),
     "How many of the Crawl's pages are where"

@@ -1,5 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { type ActionFailed, Internal, type InvalidRequest, NavigationFailed } from "@xrio/contract"
+import {
+  type ActionFailed,
+  Internal,
+  type InvalidRequest,
+  NavigationFailed,
+  robotsTxtUnreachable
+} from "@xrio/contract"
 import type { Mapper } from "@xrio/engine"
 
 /**
@@ -9,13 +15,6 @@ import type { Mapper } from "@xrio/engine"
 export type DeclaredMapError =
   | Exclude<Mapper.MapError | InvalidRequest, { readonly _tag: "RobotsTxtUnreachable" } | ActionFailed>
   | NavigationFailed
-
-/**
- * The reason of the `navigation_failed` a Map ends with while the robots.txt
- * of its start URL's origin cannot be read, as the contract's
- * `NavigationFailed.reason` names it.
- */
-const robotsTxtUnreachable = "ROBOTS_TXT_UNREACHABLE"
 
 /**
  * A Map's error as an interface answers it, one of those the REST API's

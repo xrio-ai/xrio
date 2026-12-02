@@ -12,6 +12,7 @@ import { duckDuckGo } from "../src/search/DuckDuckGo.ts"
 import * as Searcher from "../src/Searcher.ts"
 import * as Telemetry from "../src/Telemetry.ts"
 import { withoutUrlSecrets } from "../src/TelemetryExport.ts"
+import * as UrlNaming from "../src/UrlNaming.ts"
 import { bingPage, type ShownResult } from "./BingPages.ts"
 import { failedPage, page } from "./BlockSite.ts"
 import { browserWith } from "./Browsers.ts"
@@ -733,6 +734,29 @@ describe.skipIf(executablePath === undefined)("Searcher with a browser", () => {
           assert.strictEqual(error.message, `${origin} is of another type, not a page; Xrio fetches pages`)
           assertHoldsNoWordOf([...written(), error.message], downloadText)
           // Not traced: the Fetcher's own error on its way, `NotAPage`, holds the page's URL and media type.
+          assert.isEmpty(spans)
+        }),
+      { timeout: 120_000 }
+    )
+
+    it.effect(
+      "keeps the naming it runs under, and its origin, in a Fetch told that its URL is the caller's text",
+      () =>
+        Effect.gen(function*() {
+          const fetcher = yield* Fetcher
+          const { origin } = yield* SearchSite
+          const { recorded, spans, written } = recorder()
+          // A caller's own origin, as a Crawl's start URL's, for a Fetch of a URL a site may have written its text into.
+          const caller = "https://caller.example"
+          const error = yield* recorded(
+            fetcher.fetch(
+              new FetchRequest({ url: Schema.decodeSync(HttpUrl)(`${origin}/to-a-video`), mode: "http" }),
+              { urlHoldsCallerText: true }
+            ).pipe(Effect.provideService(UrlNaming.Current, UrlNaming.callerText(caller)))
+          ).pipe(Effect.flip)
+          assert.strictEqual(error.message, `${caller} is of another type, not a page; Xrio fetches pages`)
+          assertHoldsNoWordOf([...written(), error.message], downloadText)
+          for (const line of written()) assert.notInclude(line, origin)
           assert.isEmpty(spans)
         }),
       { timeout: 120_000 }

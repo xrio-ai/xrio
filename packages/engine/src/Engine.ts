@@ -15,6 +15,7 @@ import type * as BrowserHealth from "./BrowserHealth.ts"
 import * as Cache from "./Cache.ts"
 import * as CoreSizeLimit from "./CoreSizeLimit.ts"
 import * as Cost from "./Cost.ts"
+import * as Crawler from "./Crawler.ts"
 import type { NameResolverUrl } from "./DnsOverHttps.ts"
 import * as Fetcher from "./Fetcher.ts"
 import * as Guard from "./Guard.ts"
@@ -585,17 +586,20 @@ export type EngineUnavailable =
   | PersonaLibrary.PersonaLibraryError
 
 /**
- * The job queue, which runs Batches with the Fetcher under the politeness
- * limits that the Fetcher keeps to, with the job settings. A page of a Site
- * held for longer than it may wait is not kept back, so that it fails at
- * once, as a Fetch would, instead of waiting in the queue for the hold.
+ * The job queue, which runs Batches and Crawls with the Fetcher under the
+ * politeness limits that the Fetcher keeps to, with the job settings. A page
+ * of a Site held for longer than it may wait is not kept back, so that it
+ * fails at once, as a Fetch would, instead of waiting in the queue for the
+ * hold. The Crawls' robots.txt files are read in the queue's scope, so that
+ * its close stops the reads still going on, before the Fetcher closes.
  */
 const jobQueue = (settings: typeof JobSettings.Type, floor: Storage.Floor | undefined) =>
   Layer.unwrap(Effect.gen(function*() {
     const politeness = yield* Politeness.Politeness
+    const pages = { maxSiteWaitMs: settings.maxSiteWaitMs }
     return JobQueue.layer({
       ...(floor === undefined ? {} : { floor }),
-      handlers: [Batcher.handler({ maxSiteWaitMs: settings.maxSiteWaitMs })],
+      handlers: [Batcher.handler(pages), yield* Crawler.handler(pages)],
       concurrency: settings.concurrency,
       lease: Duration.millis(settings.leaseMs),
       keepEndedFor: Duration.millis(settings.keepEndedForMs),
@@ -613,25 +617,25 @@ const jobQueue = (settings: typeof JobSettings.Type, floor: Storage.Floor | unde
  * Pool, which starts the browser, the politeness limits, its Storage in the
  * state directory, the Playbooks, the cache, the Fetcher, which teaches the
  * Playbooks, the job queue in Storage, which runs Batches through the
- * Batcher, the Searcher, which fetches results pages through the Fetcher,
- * and the Mapper, which reads sitemaps and pages through it, wired together
- * as every interface needs them. The Session Pool is given too, for an
- * interface that hands Sessions to clients outside the Engine, as the raw
- * CDP endpoint hands its Client Sessions, which share the Fetcher's
- * browsers. Closing the Layer first hands the pages of jobs it was fetching
- * back to the queue, then waits for the Fetches and diagnoses whose own time
- * ran out, and what a Search or a Map stopped as its time ran out, to finish
- * closing their pages and Sessions, which they do after answering, then
- * stops the browser, and then closes the database. Before the browser
- * starts, on Linux, it lowers this process's core size limit to 1 byte, so
- * that the browser and every other process it starts inherit it
- * (`CoreSizeLimit`). Storage opens the state directory once, after
- * the settings are read and before anything else, and every part of the
- * Engine takes the path it resolved to, which the Layer also gives as
- * `Storage.StateDirectory`. With `releaseCheck`, the release check runs
- * beside it, from once the browser has started, and stops before the browser
- * does; the Layer gives what it has found (`ReleaseCheck.ReleaseCheckStatus`),
- * `off` without it.
+ * Batcher and Crawls through the Crawler, the Searcher, which fetches
+ * results pages through the Fetcher, and the Mapper, which reads sitemaps
+ * and pages through it, wired together as every interface needs them. The
+ * Session Pool is given too, for an interface that hands Sessions to clients
+ * outside the Engine, as the raw CDP endpoint hands its Client Sessions,
+ * which share the Fetcher's browsers. Closing the Layer first hands the
+ * pages of jobs it was fetching back to the queue, then waits for the
+ * Fetches and diagnoses whose own time ran out, and what a Search or a Map
+ * stopped as its time ran out, to finish closing their pages and Sessions,
+ * which they do after answering, then stops the browser, and then closes
+ * the database. Before the browser starts, on Linux, it lowers this
+ * process's core size limit to 1 byte, so that the browser and every other
+ * process it starts inherit it (`CoreSizeLimit`). Storage opens the state
+ * directory once, after the settings are read and before anything else, and
+ * every part of the Engine takes the path it resolved to, which the Layer
+ * also gives as `Storage.StateDirectory`. With `releaseCheck`, the release
+ * check runs beside it, from once the browser has started, and stops before
+ * the browser does; the Layer gives what it has found
+ * (`ReleaseCheck.ReleaseCheckStatus`), `off` without it.
  */
 export const layer = (
   options: EngineOptions
@@ -639,6 +643,7 @@ export const layer = (
   | Fetcher.Fetcher
   | Playbook.Playbooks
   | Batcher.Batcher
+  | Crawler.Crawler
   | Searcher.Searcher
   | Mapper.Mapper
   | Storage.StateDirectory
@@ -708,7 +713,9 @@ export const layer = (
           const stateDirectory = yield* Storage.StateDirectory
           const floor = yield* floorOf(minFreeBytes, room.read)
           const engine = Layer.mergeAll(
-            Batcher.layer.pipe(Layer.provide(jobQueue(settings, floor))),
+            Layer.merge(Batcher.layer, Crawler.layer).pipe(
+              Layer.provide(jobQueue(settings, floor).pipe(Layer.provide(guard)))
+            ),
             Searcher.layer(options.search),
             Mapper.layer.pipe(Layer.provide(guard))
           ).pipe(
