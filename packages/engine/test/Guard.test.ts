@@ -317,3 +317,27 @@ describe("Guard allow-list", () => {
       }
     }))
 })
+
+describe("Guard.opens", () => {
+  it.effect("opens a name on the list, an address in one of its ranges, and nothing else", () =>
+    Effect.gen(function*() {
+      const guard = yield* Guard.make({ allow: ["receiver.example", "10.1.0.0/16", "[fd12::1]"] })
+      for (const host of ["receiver.example", "Receiver.Example.", "10.1.2.3", "0x0a.1.0.9", "[fd12::1]", "fd12::1"]) {
+        assert.isTrue(guard.opens(host), host)
+      }
+      // An address outside the range, a neighbor of the name, a public host
+      // the list does not name though the Guard lets it through, and no host.
+      for (const host of ["10.2.0.1", "other.receiver.example", "example.com", "93.184.215.14", "fd12::2", "a b"]) {
+        assert.isFalse(guard.opens(host), host)
+      }
+      assert.isTrue(yield* isAllowed(guard.checkHost("example.com")))
+    }))
+
+  it.effect("opens nothing with an empty list", () =>
+    Effect.gen(function*() {
+      const guard = yield* Guard.make({ allow: [] })
+      for (const host of ["127.0.0.1", "localhost", "example.com", "93.184.215.14", "[::1]"]) {
+        assert.isFalse(guard.opens(host), host)
+      }
+    }))
+})

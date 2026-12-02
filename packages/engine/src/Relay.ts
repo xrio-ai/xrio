@@ -533,15 +533,17 @@ const splice = (a: Duplex, b: Duplex) => {
  * connecting does not resolve the name a second time, when it could answer
  * differently (DNS rebinding).
  */
-const checkedLookup = (addresses: Arr.NonEmptyReadonlyArray<string>): LookupFunction => (_host, options, callback) => {
-  if (options.all === true) {
-    callback(null, addresses.map((address) => ({ address, family: isIP(address) })))
-  } else {
-    callback(null, addresses[0], isIP(addresses[0]))
+export const checkedLookup =
+  (addresses: Arr.NonEmptyReadonlyArray<string>): LookupFunction => (_host, options, callback) => {
+    if (options.all === true) {
+      callback(null, addresses.map((address) => ({ address, family: isIP(address) })))
+    } else {
+      callback(null, addresses[0], isIP(addresses[0]))
+    }
   }
-}
 
-const systemResolve = (host: string) =>
+/** The addresses the machine's resolver gives `host`, in its order, or none when it fails. */
+export const systemResolve = (host: string) =>
   Effect.tryPromise(() => lookup(host, { all: true, verbatim: true })).pipe(
     Effect.map((addresses) => addresses.map((entry) => entry.address)),
     Effect.orElseSucceed((): ReadonlyArray<string> => [])

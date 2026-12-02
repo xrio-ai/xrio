@@ -119,7 +119,7 @@ describe("CrawlWebhook", () => {
       assert.deepStrictEqual(made.events, allCrawlWebhookEvents)
     }))
 
-  it.effect("refuses no secret, no kind of event, a kind twice, a kind it does not know, and a URL it cannot send to", () =>
+  it.effect("refuses no secret, no kind of event, a kind twice, a kind it does not know, and a URL it cannot send to, port 0 among them", () =>
     Effect.gen(function*() {
       const url = "https://receiver.example/"
       for (
@@ -131,13 +131,28 @@ describe("CrawlWebhook", () => {
           { url: "ftp://receiver.example/", secret },
           { url: "https://user:password@receiver.example/", secret },
           { url: "/hook", secret },
-          { url: `https://receiver.example/${"a".repeat(maxWebhookUrlLength)}`, secret }
+          { url: `https://receiver.example/${"a".repeat(maxWebhookUrlLength)}`, secret },
+          { url: "https://receiver.example:0/", secret },
+          { url: "http://127.0.0.1:0/hook", secret }
         ]
       ) {
         assert.isTrue(Exit.isFailure(yield* Effect.exit(decodeWebhook(input))), JSON.stringify(input.url))
       }
       const longest = `https://receiver.example/${"a".repeat(maxWebhookUrlLength - "https://receiver.example/".length)}`
       assert.isTrue(Exit.isSuccess(yield* Effect.exit(decodeWebhook({ url: longest, secret }))))
+      for (const port of ["https://receiver.example:1/", "https://receiver.example:65535/"]) {
+        assert.isTrue(Exit.isSuccess(yield* Effect.exit(decodeWebhook({ url: port, secret }))), port)
+      }
+    }))
+
+  it.effect("refuses a URL it cannot parse as an issue when every issue is collected, not as a defect", () =>
+    Effect.gen(function*() {
+      for (const url of ["/hook", "not a url", "https://"]) {
+        const error = yield* Effect.flip(
+          Schema.decodeUnknownEffect(CrawlWebhook)({ url, secret }, { errors: "all" })
+        )
+        assert.strictEqual(error._tag, "SchemaError", url)
+      }
     }))
 
   // Held before this change too, by the decoder's refusal of any field a Batch does not declare: kept here since a

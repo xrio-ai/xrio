@@ -51,6 +51,13 @@ export class Guard extends Context.Service<Guard, {
     host: string,
     addresses: ReadonlyArray<string>
   ) => Effect.Effect<void, ForbiddenDestination>
+  /**
+   * Whether the allow-list itself opens `host`, read as `checkHost` reads it:
+   * a name on the list, or an address in one of its ranges. A public host
+   * the list does not name passes the Guard without being opened; a name on
+   * the list is opened whatever it resolves to.
+   */
+  readonly opens: (host: string) => boolean
 }>()("xrio/engine/Guard") {}
 
 // The special-purpose ranges of IANA's IPv4 and IPv6 registries that are not
@@ -253,7 +260,16 @@ export const make = Effect.fn("Guard.make")(function*(options: GuardOptions) {
     return yield* refuse(host, resolvedRefusal(host, addresses))
   })
 
-  return Guard.of({ checkAddress, checkHost, checkResolved })
+  const opens = (host: string): boolean => {
+    const canonical = canonicalHost(host)
+    if (canonical === undefined) return false
+    const family = familyOf(canonical)
+    return family === undefined
+      ? allowedNames.has(withoutRootDot(canonical))
+      : allowedAddresses.check(canonical, family)
+  }
+
+  return Guard.of({ checkAddress, checkHost, checkResolved, opens })
 })
 
 /** The Guard as a Layer, for the Engine to provide. */

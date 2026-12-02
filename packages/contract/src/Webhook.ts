@@ -104,13 +104,16 @@ const eachOnce = Schema.makeFilter((events: ReadonlyArray<string>) =>
 export const CrawlWebhook = Schema.Struct({
   url: described(
     HttpUrl.check(
-      Schema.makeFilter((url: string) =>
-        url.length <= maxWebhookUrlLength
-          ? undefined
-          : `Expected a URL of at most ${maxWebhookUrlLength} UTF-16 code units`
-      )
+      Schema.makeFilter((url: string) => {
+        if (url.length > maxWebhookUrlLength) {
+          return `Expected a URL of at most ${maxWebhookUrlLength} UTF-16 code units`
+        }
+        // A URL takes port 0, which no connection reaches; Node would take it for no port and send to 80 or 443.
+        // Read without throwing, since a decode that collects every issue runs this after `HttpUrl` refused the URL.
+        return URL.canParse(url) && new URL(url).port === "0" ? "Expected a port from 1 to 65535" : undefined
+      })
     ),
-    `Where each delivery is posted: ${httpUrlRule}, of at most ${maxWebhookUrlLength} UTF-16 code units; plain http only to a destination the Engine's own list of webhook destinations opens. Its fragment is not sent`
+    `Where each delivery is posted: ${httpUrlRule}, of at most ${maxWebhookUrlLength} UTF-16 code units, with a port from 1 to 65535 when it names one; plain http only to a destination the Engine's own list of webhook destinations opens. Its fragment is not sent`
   ),
   events: described(
     Schema.NonEmptyArray(CrawlWebhookEventType).check(eachOnce),

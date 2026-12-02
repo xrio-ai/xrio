@@ -248,7 +248,7 @@ class ServerSetupError extends Schema.TaggedError<ServerSetupError>()("ServerSet
  * A certificate for `host`, a name or an address, made for this run alone
  * with `openssl` and valid for a day, with its key.
  */
-const makeCertificate = Effect.fn("Servers.makeCertificate")(
+export const makeCertificate = Effect.fn("Servers.makeCertificate")(
   function*(host: string) {
     const fileSystem = yield* FileSystem.FileSystem
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
