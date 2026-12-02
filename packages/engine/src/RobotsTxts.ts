@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { type Cost, HttpUrl } from "@xrio/contract"
 import { Page } from "@xrio/driver"
-import { Clock, Deferred, Effect, Schema } from "effect"
+import { Clock, type Context, Deferred, Effect, References, Schema } from "effect"
 import * as Costs from "./Cost.ts"
 import type { FetchedFile, Fetcher } from "./Fetcher.ts"
 import * as Monotonic from "./Monotonic.ts"
@@ -214,6 +214,39 @@ export const keptFiles = (maxBytes: number): KeptFiles => {
   }
 }
 
+/**
+ * `effect`, not traced when the naming it runs under names no text a site
+ * chose, as the Relay holds back the spans of such a naming's connections: a
+ * span that fails holds its error with every field, as a read's error names
+ * the host it could not read from.
+ */
+const untracedUnlessNamed = <A, E>(effect: Effect.Effect<A, E>): Effect.Effect<A, E> =>
+  Effect.gen(function*() {
+    const { namesSiteText } = yield* UrlNaming.Current
+    return yield* namesSiteText ? effect : Effect.withTracerEnabled(effect, false)
+  })
+
+/**
+ * `effect` run in `own`, a discovery's context, but holding back what the
+ * fiber that runs it holds back: the texts sites chose, when its naming names
+ * none (`UrlNaming.Current`), and its spans, when it is not traced. A read of
+ * a file serves every lookup that waits for it, so its log lines and spans
+ * are its discovery's, not those of the lookup that happened to begin it;
+ * but a lookup that holds texts back judges where a Fetch whose URL holds its
+ * caller's text is sent, as a Map's start page's redirect, and the origin it
+ * reads can be one a site wrote that text into. Whichever context's naming
+ * names no site text, the read is not traced either (`untracedUnlessNamed`).
+ */
+const inOwnContext = <A, E>(effect: Effect.Effect<A, E>, own: Context.Context<never>): Effect.Effect<A, E> =>
+  Effect.gen(function*() {
+    const naming = yield* UrlNaming.Current
+    const traced = yield* References.TracerEnabled
+    const checked = untracedUnlessNamed(effect)
+    const named = naming.namesSiteText ? checked : Effect.provideService(checked, UrlNaming.Current, naming)
+    const held = traced ? named : Effect.withTracerEnabled(named, false)
+    return yield* Effect.updateContext<A, E, never, never>(held, () => own)
+  })
+
 /** Where an origin's reading comes from: kept, a read another caller began, or one this caller begins. */
 type Source =
   | { readonly _tag: "Kept"; readonly reading: Reading }
@@ -228,13 +261,19 @@ type Source =
  * following at most `maxRedirects` redirects in a row. A file is
  * read in a fiber of the scope's, so that a caller that stops waiting stops
  * no read another waits for, and the scope's close stops the reads still
- * going on.
+ * going on; and in the context the files were made in, its logger, log
+ * annotations and spans, holding back what the caller that begins the read
+ * holds back (`inOwnContext`). How long a file is kept is told by that
+ * context's clock alone, whatever clock a caller runs under.
  */
 export const make = Effect.fn("RobotsTxts.make")(function*(
   fetcher: Pick<Fetcher["Service"], "fetchFile">,
   options: Options = {}
 ) {
   const scope = yield* Effect.scope
+  const own = yield* Effect.context()
+  // The files' clock, by which a file kept is kept until a time and looked up against it.
+  const clock = yield* Clock.Clock
   const keptForMs = options.keptForMs ?? defaultKeptForMs
   const unreachableKeptMs = options.unreachableKeptMs ?? defaultUnreachableKeptMs
   const kept = keptFiles(options.maxKeptBytes ?? maxKeptBytes)
@@ -243,8 +282,10 @@ export const make = Effect.fn("RobotsTxts.make")(function*(
   // What the reads cost together.
   let cost: Cost = Costs.total([])
 
-  const read = (origin: string): Effect.Effect<Reading> =>
-    fetcher.fetchFile(HttpUrl.make(`${origin}/robots.txt`), {
+  // A span of its own for each read, so that a trace counts the reads and shows none under a lookup, since one read
+  // serves each lookup that waits for it.
+  const read = Effect.fn("RobotsTxts.read")(function*(origin: string) {
+    const reading = yield* fetcher.fetchFile(HttpUrl.make(`${origin}/robots.txt`), {
       maxBytes: Page.BodyBytes.make(RobotsTxt.maxBytes),
       maxRedirects,
       timeoutMs: readTimeoutMs,
@@ -253,60 +294,57 @@ export const make = Effect.fn("RobotsTxts.make")(function*(
       }
     }).pipe(
       Effect.map(readingOf),
-      Effect.catchTag("FileNotRead", (error) => Effect.succeed<Reading>({ _tag: "Unreachable", reason: error.reason })),
-      Effect.tap((reading) => {
-        // The origin and why it could not be read, which a site chose, are named only where the read's naming names
-        // what sites wrote: a read begun to judge where a Fetch whose URL holds its caller's text is sent, as a Map's
-        // start page, names neither, since a site can write the caller's text into the host it sends the Fetch to.
-        const named = UrlNaming.siteText(origin) === "" ? {} : { origin }
-        return reading._tag === "Read"
-          ? Effect.logDebug("Read the origin's robots.txt").pipe(
-            Effect.annotateLogs({ ...named, rules: reading.robots.rules.length })
-          )
-          : Effect.logInfo("The origin's robots.txt could not be read, so none of its pages is loaded yet").pipe(
-            Effect.annotateLogs({
-              ...named,
-              ...(UrlNaming.siteText(reading.reason) === "" ? {} : { reason: reading.reason })
-            })
-          )
-      })
+      Effect.catchTag("FileNotRead", (error) => Effect.succeed<Reading>({ _tag: "Unreachable", reason: error.reason }))
     )
+    // The origin and why it could not be read, which a site chose, are named only where the read's naming names
+    // what sites wrote: a read begun to judge where a Fetch whose URL holds its caller's text is sent, as a Map's
+    // start page, names neither, since a site can write the caller's text into the host it sends the Fetch to.
+    if (reading._tag === "Read") {
+      const { namesSiteText } = yield* UrlNaming.Current
+      yield* Effect.logDebug("Read the origin's robots.txt").pipe(
+        Effect.annotateLogs({ ...(namesSiteText ? { origin } : {}), rules: reading.robots.rules.length })
+      )
+    } else {
+      yield* Effect.logInfo("The origin's robots.txt could not be read, so none of its pages is loaded yet").pipe(
+        UrlNaming.annotateConnection("origin", origin, reading.reason)
+      )
+    }
+    return reading
+  })
 
   /**
    * The origin's reading as kept, or the read of it going on, which this
-   * call begins when there is none. The clock, the lookups and a new read's
-   * entry are read and made in one synchronous step, so that no other caller
+   * call begins when there is none. The files' clock, the lookups and a new
+   * read's entry are read and made in one synchronous step, so that no other caller
    * can look between them and begin a read of its own; and the whole is
    * uninterruptible, so that a caller stopped after it made the entry still
    * begins the read that the entry's other callers wait for. A read that
-   * ends is kept and leaves the reads going on in one step too.
+   * ends is kept and leaves the reads going on in one step too. The read runs
+   * in the files' own context (`inOwnContext`), since it serves each caller
+   * that waits for it.
    */
   const sourceOf = Effect.fn("RobotsTxts.sourceOf")(function*(origin: string) {
-    const source = yield* Clock.clockWith((clock) =>
-      Effect.sync((): Source => {
-        const reading = kept.get(origin, Monotonic.nowOf(clock))
-        if (reading !== undefined) return { _tag: "Kept", reading }
-        const going = reads.get(origin)
-        if (going !== undefined) return { _tag: "Reading", done: going }
-        const done = Deferred.makeUnsafe<Reading>()
-        reads.set(origin, done)
-        return { _tag: "Begun", done }
-      })
-    )
+    const source = yield* Effect.sync((): Source => {
+      const reading = kept.get(origin, Monotonic.nowOf(clock))
+      if (reading !== undefined) return { _tag: "Kept", reading }
+      const going = reads.get(origin)
+      if (going !== undefined) return { _tag: "Reading", done: going }
+      const done = Deferred.makeUnsafe<Reading>()
+      reads.set(origin, done)
+      return { _tag: "Begun", done }
+    })
     if (source._tag !== "Begun") return source
-    yield* read(origin).pipe(
+    const readAndKeep = read(origin).pipe(
       Effect.tap((reading) =>
-        Clock.clockWith((clock) =>
-          Effect.sync(() => {
-            const until = Monotonic.after(
-              Monotonic.nowOf(clock),
-              reading._tag === "Read" ? keptForMs : unreachableKeptMs
-            )
-            kept.keep(origin, reading, until)
-            reads.delete(origin)
-            if (reading._tag === "Read") options.onRead?.(origin, reading.robots)
-          })
-        )
+        Effect.sync(() => {
+          const until = Monotonic.after(
+            Monotonic.nowOf(clock),
+            reading._tag === "Read" ? keptForMs : unreachableKeptMs
+          )
+          kept.keep(origin, reading, until)
+          reads.delete(origin)
+          if (reading._tag === "Read") options.onRead?.(origin, reading.robots)
+        })
       ),
       Effect.onExit((exit) =>
         Effect.andThen(
@@ -315,9 +353,9 @@ export const make = Effect.fn("RobotsTxts.make")(function*(
           }),
           Deferred.done(source.done, exit)
         )
-      ),
-      Effect.forkIn(scope, { startImmediately: true })
+      )
     )
+    yield* inOwnContext(readAndKeep, own).pipe(Effect.forkIn(scope, { startImmediately: true }))
     return source
   }, Effect.uninterruptible)
 

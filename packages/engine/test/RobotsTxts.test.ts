@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
 import { HttpUrl } from "@xrio/contract"
-import { Arbitrary, Effect, Logger, References, Schema } from "effect"
+import { Arbitrary, Clock, Deferred, Effect, Fiber, Logger, Option, References, Schema, Tracer } from "effect"
 import { setFlagsFromString } from "node:v8"
 import { runInNewContext } from "node:vm"
 import { type Fetcher, FileNotRead } from "../src/Fetcher.ts"
@@ -237,34 +237,188 @@ describe("RobotsTxts.keptBytesOf", () => {
   })
 })
 
-describe("RobotsTxts' log lines", () => {
-  it.effect("name an origin a site chose, and why its file could not be read, only where the read may name site text", () =>
+/** A Tracer that keeps each span it makes, so that a test can read which spans each has above it. */
+const recordingTracer = () => {
+  const spans: Array<Tracer.Span> = []
+  const tracer = Tracer.make({
+    span(options) {
+      const span = Tracer.nativeTracer.span(options)
+      spans.push(span)
+      return span
+    }
+  })
+  return { spans, tracer }
+}
+
+/** The names of the spans above `span`, the nearest first. */
+const spansAbove = (span: Tracer.Span) => {
+  const names: Array<string> = []
+  let parent = span.parent
+  while (Option.isSome(parent) && parent.value._tag === "Span") {
+    names.push(parent.value.name)
+    parent = parent.value.parent
+  }
+  return names
+}
+
+/** The stand-in read's own span, which a read under a tracer makes once. */
+const readSpan = "stand-in fetchFile"
+
+/**
+ * Runs `effect` as a Fetch whose URL holds its caller's text runs, as a Map's
+ * start page judging its redirect: naming nothing sites chose, and not traced.
+ */
+const told = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+  effect.pipe(
+    Effect.withTracerEnabled(false),
+    Effect.provideService(UrlNaming.Current, UrlNaming.callerText("https://example.com"))
+  )
+
+/** Runs `effect` naming nothing sites chose, but traced, as no caller of the Engine's sets it. */
+const namedOnly = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+  effect.pipe(Effect.provideService(UrlNaming.Current, UrlNaming.callerText("https://example.com")))
+
+/** Runs `effect` as any other caller runs: naming what sites chose, and traced. */
+const plain = <A, E, R>(effect: Effect.Effect<A, E, R>) => effect
+
+describe("RobotsTxts' context", () => {
+  it.effect("reads a file in the context the files were made in, when one of two lookups in two contexts begins it and the other waits for it", () => {
+    const { spans, tracer } = recordingTracer()
+    return Effect.gen(function*() {
+      const lines: Array<{ readonly logger: string; readonly message: string; readonly context: unknown }> = []
+      // Runs `effect` with a logger, a log annotation and a span of `name`'s, the logger taking debug lines.
+      const inContext = (name: string) => <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+        effect.pipe(
+          Effect.withSpan(name),
+          Effect.annotateLogs({ context: name }),
+          Effect.provideService(References.MinimumLogLevel, "Debug"),
+          Effect.provide(Logger.layer([
+            Logger.make((options) => {
+              lines.push({
+                logger: name,
+                message: JSON.stringify(options.message),
+                context: options.fiber.getRef(References.CurrentLogAnnotations)["context"]
+              })
+            })
+          ]))
+        )
+      const release = yield* Deferred.make<void>()
+      let reads = 0
+      const held: Pick<Fetcher["Service"], "fetchFile"> = {
+        fetchFile: (url) =>
+          Effect.gen(function*() {
+            reads++
+            yield* Deferred.await(release)
+            return { url, status: 200, body, whole: true }
+          }).pipe(Effect.withSpan(readSpan))
+      }
+      const robots = yield* inContext("discovery")(RobotsTxts.make(held))
+      const lookup = (name: string) =>
+        robots.allows(HttpUrl.make(privatePage.href)).pipe(
+          inContext(name),
+          Effect.forkChild({ startImmediately: true })
+        )
+      // The first begins the read, and the second waits for it.
+      const first = yield* lookup("lookup a")
+      const second = yield* lookup("lookup b")
+      yield* Deferred.succeed(release, undefined)
+      assert.deepStrictEqual([yield* Fiber.join(first), yield* Fiber.join(second)], [false, false])
+      assert.strictEqual(reads, 1)
+      const readLines = lines.filter((line) => line.message.includes("Read the origin's robots.txt"))
+      assert.deepStrictEqual(readLines.map(({ logger, context }) => [logger, context]), [["discovery", "discovery"]])
+      const readSpans = spans.filter((span) => span.name === readSpan)
+      assert.strictEqual(readSpans.length, 1)
+      const above = readSpans.flatMap(spansAbove)
+      // The read's own span, under the discovery's, and no lookup's above it.
+      assert.strictEqual(above[0], "RobotsTxts.read")
+      assert.include(above, "discovery")
+      for (const spanName of ["lookup a", "lookup b", "RobotsTxts.sourceOf", "RobotsTxts.allows"]) {
+        assert.notInclude(above, spanName)
+      }
+    }).pipe(Effect.scoped, Effect.provideService(Tracer.Tracer, tracer))
+  })
+
+  it.effect("names an origin a site chose, and why its file could not be read, only where the files' context and the lookup that begins the read both name site text, and traces the read only where both also trace", () =>
     Effect.gen(function*() {
       // A host a site chose to send a Fetch to, which could hold its caller's text.
       const origin = "https://secrethost.example.com"
       const unreachable: Pick<Fetcher["Service"], "fetchFile"> = {
-        fetchFile: (url) => Effect.fail(new FileNotRead({ url, reason: "the Guard refuses its host: secrethost" }))
-      }
-      const readWith = (naming: UrlNaming.UrlNaming) =>
-        Effect.gen(function*() {
-          const lines: Array<string> = []
-          const logger = Logger.make((options) => {
-            lines.push(JSON.stringify([options.message, options.fiber.getRef(References.CurrentLogAnnotations)]))
-          })
-          const robots = yield* RobotsTxts.make(unreachable)
-          yield* Effect.flip(robots.allows(HttpUrl.make(`${origin}/page`))).pipe(
-            Effect.provideService(UrlNaming.Current, naming),
-            Effect.provide(Logger.layer([logger]))
+        fetchFile: (url) =>
+          Effect.fail(new FileNotRead({ url, reason: "the Guard refuses its host: secrethost" })).pipe(
+            Effect.withSpan(readSpan)
           )
-          return lines.join("\n")
-        }).pipe(Effect.scoped)
-      // A read begun by a Fetch whose URL holds its caller's text, as a Map's start page judging its redirect.
-      const callers = yield* readWith(UrlNaming.callerText("https://example.com"))
-      assert.include(callers, "could not be read")
-      assert.notInclude(callers, "secrethost")
-      // Any other read names both.
-      const others = yield* readWith(UrlNaming.byDefault)
-      assert.include(others, origin)
-      assert.include(others, "the Guard refuses its host: secrethost")
+      }
+      const readable: Pick<Fetcher["Service"], "fetchFile"> = {
+        fetchFile: (url) => Effect.succeed({ url, status: 200, body, whole: true }).pipe(Effect.withSpan(readSpan))
+      }
+      // The log lines, debug ones among them, and whether the read was traced, of the files made in `made`'s context
+      // and read through `fetcher`, and a lookup in `lookup`'s.
+      const readWith = (fetcher: typeof readable, made: typeof told, lookup: typeof told) => {
+        const lines: Array<string> = []
+        const logger = Logger.make((options) => {
+          lines.push(JSON.stringify([options.message, options.fiber.getRef(References.CurrentLogAnnotations)]))
+        })
+        const { spans, tracer } = recordingTracer()
+        return Effect.gen(function*() {
+          const robots = yield* made(RobotsTxts.make(fetcher))
+          yield* Effect.result(lookup(robots.allows(HttpUrl.make(`${origin}/page`))))
+          return { text: lines.join("\n"), traced: spans.some((span) => span.name === readSpan) }
+        }).pipe(
+          Effect.scoped,
+          Effect.provide(Logger.layer([logger])),
+          Effect.provideService(References.MinimumLogLevel, "Debug"),
+          Effect.provideService(Tracer.Tracer, tracer)
+        )
+      }
+      const withheld = [[plain, told], [told, plain], [told, told], [plain, namedOnly], [namedOnly, plain]] as const
+      for (const [made, lookup] of withheld) {
+        const unread = yield* readWith(unreachable, made, lookup)
+        assert.include(unread.text, "could not be read")
+        assert.notInclude(unread.text, "secrethost")
+        assert.isFalse(unread.traced)
+        const readOnce = yield* readWith(readable, made, lookup)
+        assert.include(readOnce.text, "Read the origin's robots.txt")
+        assert.notInclude(readOnce.text, "secrethost")
+        assert.isFalse(readOnce.traced)
+      }
+      // Any other read names both, and is traced.
+      const unread = yield* readWith(unreachable, plain, plain)
+      assert.include(unread.text, origin)
+      assert.include(unread.text, "the Guard refuses its host: secrethost")
+      assert.isTrue(unread.traced)
+      const readOnce = yield* readWith(readable, plain, plain)
+      assert.include(readOnce.text, origin)
+      assert.isTrue(readOnce.traced)
     }))
+
+  it.effect("keeps a file by the files' own clock, whatever clock a lookup runs under", () =>
+    Effect.gen(function*() {
+      let reads = 0
+      const counting: Pick<Fetcher["Service"], "fetchFile"> = {
+        fetchFile: (url) =>
+          Effect.sync(() => {
+            reads++
+            return { url, status: 200, body, whole: true }
+          })
+      }
+      // Files kept a second.
+      const robots = yield* RobotsTxts.make(counting, { keptForMs: 1_000 })
+      // A clock two seconds ahead of the files', as a caller with a clock of its own would run under.
+      const base = yield* Clock.Clock
+      const monotonic = () => base.monotonicTimeNanosUnsafe() + 2_000_000_000n
+      const ahead: Clock.Clock = {
+        currentTimeMillisUnsafe: () => base.currentTimeMillisUnsafe(),
+        currentTimeMillis: base.currentTimeMillis,
+        currentTimeNanosUnsafe: () => base.currentTimeNanosUnsafe(),
+        currentTimeNanos: base.currentTimeNanos,
+        monotonicTimeNanosUnsafe: monotonic,
+        monotonicTimeNanos: Effect.sync(monotonic),
+        sleep: (duration) => base.sleep(duration)
+      }
+      // Two lookups one after the other, with no time passing on either clock: the file read for the first is kept.
+      const lookup = robots.allows(HttpUrl.make(privatePage.href)).pipe(Effect.provideService(Clock.Clock, ahead))
+      yield* lookup
+      yield* lookup
+      assert.strictEqual(reads, 1)
+    }).pipe(Effect.scoped))
 })

@@ -80,11 +80,12 @@ export const named = (url: string) => current().url(url)
 export const siteText = (text: string, instead = "") => current().namesSiteText ? text : instead
 
 /**
- * Annotates `line`, about a connection to `host` that failed for `reason`,
- * with the host under `key` and the reason under `reason`; when the Fetch
- * running names nothing sites chose, with neither, the line's message saying
- * what failed: the host is the one a page sent the Fetch to, and a reason can
- * name it or the addresses it resolves to.
+ * Annotates `line`, about a connection to `host`, which is a host or an
+ * origin, or about a read from it, that failed for `reason`, with the host
+ * under `key` and the reason under `reason`; when the Fetch running names
+ * nothing sites chose, with neither, the line's message saying what failed:
+ * the host can be one a page sent the Fetch to, and a reason can name it or
+ * the addresses it resolves to.
  */
 export const annotateConnection =
   (key: string, host: string, reason: string) => <A, E, R>(line: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> =>
