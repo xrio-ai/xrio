@@ -27,6 +27,7 @@ import * as Batcher from "../src/Batcher.ts"
 import * as JobQueue from "../src/JobQueue.ts"
 import * as Site from "../src/Site.ts"
 import * as Storage from "../src/Storage.ts"
+import { hidingEvents } from "./HiddenEvents.ts"
 import { floorFor, setRoom } from "./SmallDisk.ts"
 
 /** A Batcher on a job queue on `storage` that fetches no page, so that each stays queued. */
@@ -967,5 +968,43 @@ describe("A Batch queued before jobs could grow", () => {
       ]])
       assert.strictEqual(items[0]?.outcome, earlier)
       assert.strictEqual((yield* batcher.get(batch)).status, "completed")
+    }).pipe(Effect.scoped))
+})
+
+describe("A Batch's summary", () => {
+  it.effect("reads none of the Batch's events, since a Batch's pages are never labelled, on a get, a list and a cancel", () =>
+    Effect.gen(function*() {
+      const storage = yield* memoryStorage
+      const queue = yield* JobQueue.layer({
+        handlers: [JobQueue.handle(Batcher.kind, (request) => Effect.succeed(loaded(request.url, 10)))],
+        concurrency: 1
+      }).pipe(
+        Layer.provide(Layer.succeed(Storage.Storage, storage)),
+        Layer.build,
+        Effect.map(Context.get(JobQueue.JobQueue))
+      )
+      const batcher = yield* Batcher.layer.pipe(
+        Layer.provide(Layer.succeed(JobQueue.JobQueue, queue)),
+        Layer.build,
+        Effect.map(Context.get(Batcher.Batcher))
+      )
+      const batches = [
+        yield* batcher.submit(Schema.decodeUnknownSync(BatchRequest)({ urls: urls(20) })),
+        yield* batcher.submit(Schema.decodeUnknownSync(BatchRequest)({ urls: urls(5) }))
+      ]
+      for (const batch of batches) yield* Stream.runDrain(queue.events(Batcher.kind, batch))
+      const [first, second] = batches
+      assert.isDefined(first)
+      assert.isDefined(second)
+      // Any read of an event's row by the table's name alone, as the queue's, fails from here.
+      yield* hidingEvents(storage).hide
+      const summary = yield* queue.get(first)
+      assert.deepStrictEqual([summary.kind, summary.items.succeeded, summary.labels], ["batch", 20, {}])
+      const listed = yield* queue.list
+      assert.deepStrictEqual(listed.map((job) => [job.id, job.labels]), [[first, {}], [second, {}]])
+      assert.deepStrictEqual((yield* queue.cancel(second)).labels, {})
+      assert.strictEqual((yield* batcher.get(first)).status, "completed")
+      // The Engine's own handler of Batches, of the same kind, gives none either.
+      assert.isFalse(Batcher.handler({ maxSiteWaitMs: 0 }).givesLabels)
     }).pipe(Effect.scoped))
 })

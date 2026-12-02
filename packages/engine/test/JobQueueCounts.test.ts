@@ -5,6 +5,7 @@ import { assert, describe, it } from "@effect/vitest"
 import { Context, Effect, Layer, Schema, Stream } from "effect"
 import * as JobQueue from "../src/JobQueue.ts"
 import * as Storage from "../src/Storage.ts"
+import { hidingEvents } from "./HiddenEvents.ts"
 
 /** A job queue on `storage` that runs `handlers`, one item at a time, open until the scope closes. */
 const openQueueOn = (
@@ -38,12 +39,19 @@ const Page = JobQueue.makeKind("page", { item: Schema.String, result: Schema.Str
     result.startsWith("skip") ? "skipped" : result.startsWith("label ") ? result.slice("label ".length) : undefined
 })
 
+// Pages that are never labelled, as a Batch's.
+const Plain = JobQueue.makeKind("plain", { item: Schema.String, result: Schema.String, error: Schema.String })
+
 /** A handler of pages that adds the pages `links` names for each, then ends as its name says. */
 const linking = (links: Readonly<Record<string, ReadonlyArray<string>>>) =>
   JobQueue.handle(Page, (page, context) =>
     context.add(links[page] ?? []).pipe(
       Effect.andThen(page.includes("fail") ? Effect.fail(page) : Effect.succeed(page))
     ))
+
+/** Why a read of the queue failed: the storage's reason, or the error's tag. */
+const whyFailed = (read: Effect.Effect<unknown, JobQueue.JobQueueFailed | JobQueue.JobNotFound>) =>
+  Effect.map(Effect.flip(read), (failed) => failed._tag === "JobQueueFailed" ? failed.reason : failed._tag)
 
 /** Waits for a job to end, by its events. */
 const ended = (queue: JobQueue.JobQueue["Service"], job: JobQueue.JobId) =>
@@ -139,6 +147,58 @@ describe("JobQueue's summary and items, read for a job's own counts", () => {
         [second, {}],
         [third, { skipped: 2, most: 1 }]
       ])
+    }).pipe(Effect.scoped))
+
+  it.effect("fail, with the events hidden, any statement that reads one of their rows by the table's name alone, as a summary that counts labels", () =>
+    Effect.gen(function*() {
+      const storage = yield* memoryStorage
+      const queue = yield* openQueueOn(storage, [linking({})])
+      const job = yield* queue.submit(Page, ["skip 1", "a"])
+      yield* ended(queue, job)
+      const events = hidingEvents(storage)
+      yield* events.hide
+      // Whichever columns a statement reads, none included, and its
+      // conditions in any order.
+      for (
+        const read of [
+          storage.sql`SELECT COUNT(*) FROM job_events`,
+          storage.sql`SELECT sequence, label FROM job_events`,
+          storage.sql`SELECT 1 FROM job_events WHERE type = 'ItemEnded' AND label IS NOT NULL AND job_id = ${job}`
+        ]
+      ) {
+        assert.include(Storage.reasonOf(yield* Effect.flip(read)), "malformed JSON")
+      }
+      // A statement that names the table with its schema reads the table.
+      const [counted] = yield* storage.sql<{ readonly rows: number }>`SELECT COUNT(*) AS rows FROM main.job_events`
+      assert.isAbove(counted?.rows ?? 0, 0)
+      assert.include(yield* whyFailed(queue.get(job)), "malformed JSON")
+      assert.include(yield* whyFailed(queue.list), "malformed JSON")
+      yield* events.restore
+      assert.deepStrictEqual((yield* queue.get(job)).labels, { skipped: 1 })
+    }).pipe(Effect.scoped))
+
+  it.effect("count the labels of a kind whose handler here gives them, when one that gives none was given for it before", () =>
+    Effect.gen(function*() {
+      // The queue runs a kind by the last handler given for it.
+      const Unlabelled = JobQueue.makeKind(Page.name, {
+        item: Schema.String,
+        result: Schema.String,
+        error: Schema.String
+      })
+      const queue = yield* openQueue([JobQueue.handle(Unlabelled, Effect.succeed), linking({})])
+      const job = yield* queue.submit(Page, ["skip 1", "a"])
+      yield* ended(queue, job)
+      assert.deepStrictEqual((yield* queue.get(job)).labels, { skipped: 1 })
+    }).pipe(Effect.scoped))
+
+  it.effect("count the labels of a job whose kind is not run here, which a newer Engine on the same database may run", () =>
+    Effect.gen(function*() {
+      const storage = yield* memoryStorage
+      const runner = yield* openQueueOn(storage, [linking({})])
+      const job = yield* runner.submit(Page, ["skip 1", "skip 2", "a"])
+      yield* ended(runner, job)
+      const reader = yield* openQueueOn(storage, [JobQueue.handle(Plain, Effect.succeed)])
+      assert.deepStrictEqual((yield* reader.get(job)).labels, { skipped: 2 })
     }).pipe(Effect.scoped))
 
   it.live("read no column of an item's row past its status for a job's summary, so that no outcome is read on the way to a label", () =>

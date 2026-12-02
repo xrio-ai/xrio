@@ -718,6 +718,8 @@ export interface JobHandler<R> {
   readonly maxInputBytes: number | undefined
   /** @internal Whether its kind's items have keys, each copied in the index that holds it once in its job. */
   readonly keyed: boolean
+  /** @internal Whether its kind may label an item that ended with a result (`makeKind`'s `labelOf`). */
+  readonly givesLabels: boolean
 }
 
 /** Why an outcome is not kept for its size, as the queue tells the item's kind. */
@@ -1043,6 +1045,7 @@ export const handle = <Item, Result, Failure, R>(
     maxOutcomeBytes,
     maxInputBytes: kind.maxInputBytes,
     keyed: keyOf !== undefined,
+    givesLabels: labelOf !== undefined,
     waiting: (maxStoredBytes, started) => replacement({ bound: "job", maxStoredBytes, outcome: undefined, started }),
     namesSites: siteOf !== undefined,
     siteOf: (input) =>
@@ -1557,6 +1560,13 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
       const kinds = [...handlers.keys()]
       // The kinds run here whose items name Sites.
       const sitedKinds = options.handlers.filter((handler) => handler.namesSites).map((handler) => handler.kind)
+      // The kinds run here that give no labels, as a Batch's, by the handler
+      // that runs each: a summary of one of their jobs counts none. A kind
+      // not run here may give them, as one of a newer Engine on the same
+      // database can. A kind is taken to give labels or not by its name
+      // alone: should a newer Engine give labels to a kind run here without
+      // them, its summaries would count them and this Engine's would not.
+      const unlabelledKinds = [...handlers.values()].filter((handler) => !handler.givesLabels).map(({ kind }) => kind)
       const sites = options.sites
       // How many of each Site's items run in this Engine, and when it last
       // claimed one, counted as they are claimed, one claim at a time, so
@@ -2160,12 +2170,17 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
             -- through the events' key by its prefix, the job, and not from
             -- the items' rows, where each ended item's outcome, of up to
             -- several MiB, lies before any column added after it; as a JSON
-            -- object of each label's count.
-            (SELECT json_group_object(label, labelled) FROM (
-              SELECT e.label, COUNT(*) AS labelled FROM job_events e
-              WHERE e.job_id = j.id AND e.type = 'ItemEnded' AND e.label IS NOT NULL
-              GROUP BY e.label
-            )) AS labels
+            -- object of each label's count. A job of a kind run here that
+            -- gives none has none, and its events, which the subquery would
+            -- read every one of, are not read, since SQLite runs a branch of
+            -- CASE only when it is taken.
+            CASE WHEN ${sql.in("j.kind", unlabelledKinds)} THEN '{}' ELSE (
+              SELECT json_group_object(label, counted) FROM (
+                SELECT e.label, COUNT(*) AS counted FROM job_events e
+                WHERE e.job_id = j.id AND e.type = 'ItemEnded' AND e.label IS NOT NULL
+                GROUP BY e.label
+              )
+            ) END AS labels
           FROM jobs j LEFT JOIN job_items i ON i.job_id = j.id
           WHERE ${evenIfRemoved ? sql`1` : jobStillKept(now)} ${job === undefined ? sql`` : sql`AND j.id = ${job}`}
           GROUP BY j.sequence ORDER BY j.sequence`
