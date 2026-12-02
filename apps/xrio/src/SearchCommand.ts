@@ -11,18 +11,8 @@ import { ReadSearchResponse } from "@xrio/sdk/effect"
 import { Effect, Redacted, Schema } from "effect"
 import { Argument, Command, Flag } from "effect/cli"
 import { jsonText, printableLine, writeOutput } from "./Output.ts"
-import { fieldWhenGiven, timeoutFlag } from "./RequestFlags.ts"
+import { countryFlag, fieldWhenGiven, timeoutFlag } from "./RequestFlags.ts"
 import { engineFlags, type Refuse, withClient } from "./ThroughEngine.ts"
-
-/**
- * `country` with its ASCII letters alone in upper case, so that a letter
- * whose upper case is two, as `ß`'s `SS`, cannot make a code the caller did
- * not type; and only when it is two code units long, as a code is, so that
- * a longer value, which the decoder refuses whatever its case, is not read
- * through before it is refused.
- */
-export const countryCased = (country: string) =>
-  country.length === 2 ? country.replace(/[a-z]/gu, (letter) => letter.toUpperCase()) : country
 
 const searchFlags = {
   // Redacted, so that the wizard's previews of the command line show `<redacted>` for each word it prompts for,
@@ -40,12 +30,8 @@ const searchFlags = {
       `How many results to write, from 1 to ${maxSearchLimit}, ${searchLimitByDefault} by default; fewer when the search has fewer`
     )
   ),
-  country: Flag.String("country").pipe(
-    Flag.map(countryCased),
-    Flag.optional,
-    Flag.withDescription(
-      "The country to search from, such as US: where the Exit IP is, and whose results to ask for; needs a Proxy Source that can choose"
-    )
+  country: countryFlag(
+    "The country to search from, such as US: where the Exit IP is, and whose results to ask for; needs a Proxy Source that can choose"
   ),
   language: Flag.String("language").pipe(
     Flag.optional,

@@ -63,25 +63,30 @@ const actions = [
   { action: "completions", names: ["completions"] }
 ] as const
 
+/** The arguments Effect's lexer reads as flags and their values: those before `--`, which ends the flags. */
+const beforeOperands = (args: ReadonlyArray<string>) => {
+  const end = args.indexOf("--")
+  return end === -1 ? args : args.slice(0, end)
+}
+
 /**
  * The names of the flags `args` gives, as Effect's lexer reads them: none
- * after `--`, which ends the flags; `--name` or `--name=value` as `name`;
- * and each letter of a short cluster such as `-hv`, to its `=`.
+ * after `--` ({@link beforeOperands}); `--name` or `--name=value` as
+ * `name`; and each letter of a short cluster such as `-hv`, to its `=`.
  */
-const flagNames = (args: ReadonlyArray<string>) => {
-  const end = args.indexOf("--")
-  return (end === -1 ? args : args.slice(0, end)).flatMap((arg) => {
+const flagNames = (args: ReadonlyArray<string>) =>
+  beforeOperands(args).flatMap((arg) => {
     if (arg.startsWith("--")) return [arg.slice(2).split("=")[0] ?? ""]
     if (arg.startsWith("-") && arg.length > 1) return Array.from(arg.slice(1).split("=")[0] ?? "")
     return []
   })
-}
 
 /**
  * Whether the command line asks for an output that goes to standard output:
  * help, the version, or a completion script. Effect runs the first of its
- * own flags given, whatever its value, so that `--no-wizard` starts the
- * wizard too, in the order help, version, wizard, completions: with the
+ * own flags given, whatever value it reads for it, `false` included, so that
+ * `--no-wizard` starts the wizard too, and refuses a value it cannot read as
+ * that flag's; in the order help, version, wizard, completions: with the
  * wizard given, `--completions` writes no script, and the wizard's command
  * blocks go where they go without such a flag, to standard error, cleaned.
  * Effect 4.1.4's parser reads no flag's name as another flag's value, so
@@ -94,6 +99,41 @@ const asksForOutput = (args: ReadonlyArray<string>) => {
   const first = actions.find(({ names }) => names.some((name) => given.has(name)))
   return first !== undefined && first.action !== "wizard"
 }
+
+/**
+ * The words Effect 4.1.4's parser takes as a Boolean flag's value when one
+ * follows the flag: its schemas `TrueLiterals` and `FalseLiterals`, which
+ * it marks internal and leaves out of its type declarations.
+ */
+const booleanWords: ReadonlySet<string> = new Set(["true", "yes", "on", "1", "y", "false", "no", "off", "0", "n"])
+
+/**
+ * Whether `args` give `--wizard` a value, as Effect's parser reads one:
+ * after `=`, or as the next argument when that is a word it takes as a
+ * Boolean's ({@link booleanWords}); none after `--` ({@link beforeOperands}).
+ * Effect starts the wizard for any Boolean word, `false` included, and the
+ * wizard replays one given as an argument of its own as one of the
+ * command's operands, as a URL to fetch or a word of a query; any other
+ * value after `=` it refuses itself, quoting it. `xrio` refuses each with
+ * one message, which quotes nothing.
+ */
+export const givesWizardValue = (args: ReadonlyArray<string>) => {
+  const flags = beforeOperands(args)
+  return flags.some((arg, index) =>
+    arg.startsWith("--wizard=") || (arg === "--wizard" && booleanWords.has(flags[index + 1] ?? ""))
+  )
+}
+
+/** Refuses a command line that gives `--wizard` a value ({@link givesWizardValue}), as the parser refuses one. */
+const refuseWizardValue = Effect.fn("xrio.refuseWizardValue")(function*() {
+  const formatter = yield* CliOutput.Formatter
+  yield* Console.error(
+    formatter.formatErrors([
+      new CliError.ValidationError({ message: "--wizard takes no value: give --wizard by itself" })
+    ])
+  )
+  return yield* new Exit({ code: usageError })
+})
 
 /**
  * `write` given, for what it is given, the text the console would write,
@@ -113,12 +153,14 @@ const writingWith =
  * the help shown for a command line that cannot be read, goes to standard
  * error too, unless the command line asks for help, the version or shell
  * completions. A command line that cannot be read exits with the code of an
- * invalid request. What the console writes, such as the parser's help and
- * its errors, has Unicode's format characters escaped, so that the parser's
- * colors and line breaks stay and a shell completion script keeps its
- * backslashes (`withFormatCharactersEscaped`). The parser renders an argument
- * before `xrio` sees it, so a character and the text of its escape can show
- * alike there. The log's lines are written as JSON that reads back the same
+ * invalid request, and so does one that gives `--wizard` a value, refused
+ * before the parser reads it ({@link givesWizardValue}). What the console
+ * writes, such as the parser's help and its errors, has Unicode's format
+ * characters escaped, so that the parser's colors and line breaks stay and a
+ * shell completion script keeps its backslashes
+ * (`withFormatCharactersEscaped`). The parser renders an argument before
+ * `xrio` sees it, so a character and the text of its escape can show alike
+ * there. The log's lines are written as JSON that reads back the same
  * (`jsonLogger`).
  *
  * What is written to standard error, and the log, is cut of a URL's query,
@@ -194,7 +236,9 @@ export const running = <A, R>(args: ReadonlyArray<string>, program: Effect.Effec
     // The log's lines, JSON, go to the console cleaned, and with what JSON leaves raw escaped, so that they read
     // back the same.
     const logger = jsonLogger((line) => console.error(line), cleaned)
-    return yield* program.pipe(
+    // Refused before the parser reads it, under the same console and log as the parser's own refusals.
+    const read: Effect.Effect<A, Exit | CliError.CliError, R> = givesWizardValue(args) ? refuseWizardValue() : program
+    return yield* read.pipe(
       Effect.catchTag(
         "ShowHelp",
         (help) => help.errors.length === 0 ? Effect.void : Effect.fail(new Exit({ code: usageError }))

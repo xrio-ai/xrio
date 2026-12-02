@@ -7,11 +7,13 @@ import { ErrorBody, makeEngineKey } from "@xrio/contract"
 import { Browser } from "@xrio/driver"
 import { exportedAt, makeCollector } from "@xrio/engine/test/Collector"
 import { systemPath } from "@xrio/engine/test/Paths"
+import { unusedPort } from "@xrio/engine/test/Servers"
 import { Effect, FileSystem, Redacted, Schema, Terminal } from "effect"
 import { spawnSync } from "node:child_process"
 import { dirname } from "node:path"
 import { DatabaseSync } from "node:sqlite"
 import { fileURLToPath } from "node:url"
+import { givesWizardValue } from "../src/Cli.ts"
 import {
   engineNotRunning,
   engineRunning,
@@ -2280,4 +2282,64 @@ describe("exit codes", () => {
       { usageError: 2, engineUnavailable: 3, notUpdated: 1, engineRunning: 13, engineNotRunning: 14 }
     )
   })
+})
+
+describe("the wizard's flag", () => {
+  it.effect("refuses a value given to --wizard, for every command, before the wizard replays it as an operand", () =>
+    Effect.gen(function*() {
+      // Nothing answers at the URL, so nothing is sent: a refusal with code 2 came first.
+      const engine = { url: `http://127.0.0.1:${unusedPort}`, key: Redacted.value(makeEngineKey()) }
+      for (
+        const args of [
+          // Effect takes a Boolean's word after the flag as its value, and the wizard replays it as a URL to fetch,
+          // or as a word of a query.
+          ["fetch", "--wizard", "true", "https://a.test/"],
+          ["fetch", "https://a.test/", "--wizard", "no"],
+          ["search", "--wizard", "yes", "rivers"],
+          ["--wizard", "1", "search", "rivers"],
+          // After `=`, Effect starts the wizard for a Boolean's word, `false` included, and refuses any other value
+          // itself, quoting it: refused here first, with nothing quoted.
+          ["fetch", "https://a.test/", "--wizard=false"],
+          ["search", "rivers", "--wizard=QUERYSECRET5521"]
+        ]
+      ) {
+        const ran = yield* xrio(args, { engine, terminal: quietTerminal })
+        assert.strictEqual(ran.code, usageError, args.join(" "))
+        assert.strictEqual(ran.stdout, "", args.join(" "))
+        assert.include(ran.stderr, "--wizard takes no value", args.join(" "))
+        assert.notInclude(ran.stderr, "Command wizard", args.join(" "))
+        assert.notInclude(ran.stderr, "QUERYSECRET5521", args.join(" "))
+      }
+      // A word that is no Boolean's is the command's own, and the wizard starts.
+      for (const args of [["fetch", "--wizard", "https://a.test/"], ["search", "--wizard", "rivers"]]) {
+        const ran = yield* xrio(args, { engine, terminal: quietTerminal })
+        assert.include(ran.stderr, "Command wizard", args.join(" "))
+        assert.notInclude(ran.stderr, "--wizard takes no value", args.join(" "))
+      }
+      // After `--`, which ends the flags, an argument is the command's own: `--wizard=x` a word of the query, the case
+      // that holds the reading to the arguments before `--`; and a Boolean's word no value of a `--wizard` before it,
+      // which starts the wizard.
+      const operand = yield* xrio(["search", "--", "--wizard=x"], { engine, terminal: quietTerminal })
+      assert.strictEqual(operand.code, engineUnavailable, operand.stderr)
+      assert.notInclude(operand.stderr, "--wizard takes no value")
+      const after = yield* xrio(["search", "--wizard", "--", "yes"], { engine, terminal: quietTerminal })
+      assert.include(after.stderr, "Command wizard", after.stderr)
+      assert.notInclude(after.stderr, "--wizard takes no value")
+    }))
+
+  it.effect("takes as --wizard's value, of fifteen words, those Effect's parser takes as a Boolean flag's", () =>
+    Effect.gen(function*() {
+      // Effect refuses a value given to `--no-wizard`, as an argument of its own only when it takes the word as a
+      // Boolean's: so its refusal says which words it takes, should a later version take others.
+      for (
+        const word of ["true", "yes", "on", "1", "y", "false", "no", "off", "0", "n", "TRUE", "Yes", "t", "2", "maybe"]
+      ) {
+        const ran = yield* xrio(["--no-wizard", word, "config", "show"], { terminal: quietTerminal })
+        assert.strictEqual(
+          givesWizardValue(["--wizard", word]),
+          ran.stderr.includes("Invalid value for flag --wizard"),
+          `${word}: ${ran.stderr}`
+        )
+      }
+    }))
 })

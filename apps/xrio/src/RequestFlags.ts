@@ -23,6 +23,24 @@ export const timeoutFlag = (what: string) => {
 }
 
 /**
+ * `country` with its ASCII letters alone in upper case, so that a letter
+ * whose upper case is two, as `ß`'s `SS`, cannot make a code the caller did
+ * not type; and only when it is two code units long, as a code is, so that
+ * a longer value, which the decoder refuses whatever its case, is not read
+ * through before it is refused.
+ */
+export const countryCased = (country: string) =>
+  country.length === 2 ? country.replace(/[a-z]/gu, (letter) => letter.toUpperCase()) : country
+
+/**
+ * `--country`, described by `description`: a country code in either case,
+ * sent in upper case (`countryCased`), for the request's decoder to refuse
+ * anything that is not a code.
+ */
+export const countryFlag = (description: string) =>
+  Flag.String("country").pipe(Flag.map(countryCased), Flag.optional, Flag.withDescription(description))
+
+/**
  * A request's optional field `name`, for a request's object to spread: with
  * `given`'s value when its flag was given, and no field at all otherwise, so
  * that the request leaves it out rather than holding an empty one.

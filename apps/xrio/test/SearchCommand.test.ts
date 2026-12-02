@@ -20,7 +20,7 @@ import { unusedPort } from "@xrio/engine/test/Servers"
 import { Effect, Layer, Schema } from "effect"
 import type { IncomingMessage, ServerResponse } from "node:http"
 import { exitCodes, usageError } from "../src/ExitCode.ts"
-import { countryCased, queryOf } from "../src/SearchCommand.ts"
+import { queryOf } from "../src/SearchCommand.ts"
 import { withoutShellProxies } from "./Proxies.ts"
 import { key, listenerPort, listening } from "./RestClient.ts"
 import { refusedQuery, searchingEngine } from "./SearchingEngine.ts"
@@ -412,16 +412,6 @@ describe("xrio search", () => {
 })
 
 describe("xrio search's reading of its command line", () => {
-  it("puts a country code's ASCII letters in upper case, and leaves a value of any other length as it is, unread", () => {
-    assert.strictEqual(countryCased("us"), "US")
-    assert.strictEqual(countryCased("ß"), "ß")
-    assert.strictEqual(countryCased("sß"), "Sß")
-    // Far longer than a code: the decoder refuses it whatever its case, so it is not read through first.
-    const long = "a".repeat(131_000)
-    assert.strictEqual(countryCased(long), long)
-    assert.strictEqual(countryCased("usa"), "usa")
-  })
-
   it("reads a query's words no further than its bound, the space between two words counted", () => {
     const bound = 2 * maxSearchQueryLength + 1
     // A first word one short of the bound less a space: the space and one letter of the next word fill it.

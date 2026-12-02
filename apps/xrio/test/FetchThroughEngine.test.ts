@@ -124,6 +124,23 @@ describe("xrio fetch through an Engine's REST API", () => {
       assert.include(http.stderr, "A wait condition needs a Mode that renders the page")
     }))
 
+  it.effect("sends a country code in upper case, and refuses a value that is none, for xrio fetch and xrio batch alike", () =>
+    Effect.gen(function*() {
+      const engine = yield* standIn(answering(200, fetched))
+      const ran = yield* xrio(["fetch", "https://a.test/", "--country", "us"], { engine: { url: engine.url, key } })
+      assert.strictEqual(ran.code, 0, ran.stderr)
+      assert.deepInclude(engine.taken[0]?.body, { country: "US" })
+      // A letter whose upper case is two letters, as German's sharp s, is no country, and is not made one: `SS`.
+      for (const command of [["fetch", "https://a.test/"], ["batch", "https://a.test/"]]) {
+        for (const country of ["ß", "usa"]) {
+          const refused = yield* xrio([...command, "--country", country], { engine: { url: engine.url, key } })
+          assert.strictEqual(refused.code, exitCodes.invalid_request, `${command[0]} ${country}: ${refused.stderr}`)
+          assert.match(refused.stderr, /^xrio: invalid_request: .*country/su, `${command[0]} ${country}`)
+        }
+      }
+      assert.lengthOf(engine.taken, 1)
+    }))
+
   it.effect("exits with engineUnavailable when the Engine cannot be reached with the key it is given", () =>
     Effect.gen(function*() {
       const engine = yield* standIn(answering(200, fetched))

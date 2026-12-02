@@ -3,7 +3,7 @@ import { Format, InvalidRequest, Mode, PersonaOs, type WaitCondition, type XrioE
 import { CallerText } from "@xrio/driver"
 import { Effect, Option, Schema } from "effect"
 import { type Command, Flag } from "effect/cli"
-import { timeoutFlag } from "./RequestFlags.ts"
+import { countryFlag, timeoutFlag } from "./RequestFlags.ts"
 
 /**
  * The flags of what every page takes, the options of a Fetch's request,
@@ -20,11 +20,7 @@ export const pageFlags = {
     Flag.withDefault(false),
     Flag.withDescription("Markdown and text of the whole page, not only its main content")
   ),
-  country: Flag.String("country").pipe(
-    Flag.map((country) => country.toUpperCase()),
-    Flag.optional,
-    Flag.withDescription("Where the Exit IP should be, such as US; needs a Proxy Source that can choose")
-  ),
+  country: countryFlag("Where the Exit IP should be, such as US; needs a Proxy Source that can choose"),
   os: Flag.Literals("os", PersonaOs.literals).pipe(
     Flag.optional,
     Flag.withDescription(
