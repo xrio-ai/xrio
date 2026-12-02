@@ -2529,8 +2529,8 @@ const pdfReading = (response: Pick<Page.HeldResponse, "headers">): Page.BodyRead
  */
 const readJudged = (page: Page.Page, snapshot: Page.CurrentDocument, maxHtmlBytes: Page.BodyBytes) =>
   Page.readDocument(page, snapshot, {
-    drawnSelector: Verdict.drawnCaptchaSelector,
-    drawnAtLeast: Verdict.drawnCaptchaAtLeast,
+    drawnSelector: Content.drawnCaptchaSelector,
+    drawnAtLeast: Content.drawnCaptchaAtLeast,
     maxHtmlBytes
   })
 

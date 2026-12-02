@@ -31,7 +31,7 @@ export { parseDocument } from "./Parsing.ts"
 export type { FormatOptions, Rendered, RenderOptions, Source } from "./Reading.ts"
 export { bytesToTell, isDownload, isPdf, mayBePdf, readServed } from "./Served.ts"
 export type { Served, ServedResponse } from "./Served.ts"
-export { captchaSelector, refreshDelayOf } from "./Signals.ts"
+export { captchaSelector, drawnCaptchaAtLeast, drawnCaptchaSelector, fewLinks, refreshDelayOf } from "./Signals.ts"
 export type { PageSignals } from "./Signals.ts"
 
 /**

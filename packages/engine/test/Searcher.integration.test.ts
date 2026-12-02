@@ -7,6 +7,7 @@ import { CountryCode, FetchRequest, HttpUrl, SearchRequest } from "@xrio/contrac
 import { Cause, Context, Effect, Exit, Layer, Logger, References, Schema, Tracer } from "effect"
 import { Fetcher } from "../src/Fetcher.ts"
 import { bing } from "../src/search/Bing.ts"
+import { duckDuckGo } from "../src/search/DuckDuckGo.ts"
 import * as Searcher from "../src/Searcher.ts"
 import * as Telemetry from "../src/Telemetry.ts"
 import { withoutUrlSecrets } from "../src/TelemetryExport.ts"
@@ -14,6 +15,7 @@ import { bingPage, type ShownResult } from "./BingPages.ts"
 import { page } from "./BlockSite.ts"
 import { browserWith } from "./Browsers.ts"
 import { exportedAt, isolated, makeCollector } from "./Collector.ts"
+import { duckDuckGoPage, resultHtml } from "./DuckDuckGoPages.ts"
 import { engineLayer, executablePath } from "./Fetchers.ts"
 import { makeFakeProxy, makeTextSite, makeTlsTextSite } from "./Servers.ts"
 
@@ -53,6 +55,149 @@ const downloadText = "wagon lits eastward"
 
 /** `text`'s words, joined by hyphens, as a path or a host name can hold them. */
 const hyphenated = (text: string) => text.split(" ").join("-")
+
+/** A query whose results page shows 70 results, 15 more each time its button is pressed. */
+const manyResults = "night buses across the plains"
+
+/** A query whose results page shows 25 results, its button gone once it has shown them. */
+const fewResults = "funiculars of the old towns"
+
+/** A query whose results page shows 25 results, its first 10 holding 8 a Search can give. */
+const repeatedResults = "ferries that call twice"
+
+/** A query whose results page shows 25 results, its later ones 11 seconds after its button is pressed. */
+const slowResults = "tramways through the hills"
+
+/** A query whose results page shows 25 results, its first 10 holding 9, one through the engine's redirect link. */
+const wrappedResults = "ferries that call by another name"
+
+/** `url` in the engine's redirect link, as its pages without scripts write a result's link. */
+const throughEngine = (url: string) => `//duckduckgo.com/l/?uddg=${encodeURIComponent(url)}&rut=2f40`
+
+/** A query whose results page shows 25 results, its first 10 holding 9 and a block whose title shows nothing. */
+const untitledResults = "ferries without a name"
+
+/** A query whose results page shows 25 results, its first 10 holding 9 and a block whose link is empty. */
+const unlinkedResults = "ferries that lead nowhere"
+
+/**
+ * A query whose results page shows 25 results, its first 10 holding 9 and a
+ * block whose title link has no `href`; since those 10 also show their titles
+ * alone, with no link to search the site, it shows 9 links before any press,
+ * fewer than the Verdict reads a page as leading somewhere by.
+ */
+const hreflessResults = "ferries without a harbor"
+
+/** A query whose results page draws a CAPTCHA over itself when its button is pressed. */
+const challengedResults = "canals behind the locks"
+
+/** A query whose results page puts a check with a CAPTCHA in a form in place of its results when its button is pressed. */
+const replacedResults = "canals behind the gates"
+
+/** A query whose results page takes its results away when its button is pressed, and shows no refusal. */
+const clearedResults = "canals that run dry"
+
+/** A query whose results page hides a related search's link for a moment as it loads more results. */
+const flickeringResults = "trams that blink between stops"
+
+/** A query whose results page keeps its results when its button is pressed, but takes every link off them. */
+const unlinkedAfterPress = "trams that lead nowhere"
+
+/** The path and query of the DuckDuckGo backend's results page for `searched`. */
+const duckDuckGoPathOf = (searched: string) => {
+  const url = duckDuckGo.pageUrl({ query: searched, page: 0 })
+  return url.pathname + url.search
+}
+
+/**
+ * A results page in the DuckDuckGo backend's markup that shows `count`
+ * results, 10 at first and 15 more each time its button is pressed, `laterMs`
+ * later, as the engine's scripts load them; the button goes once all show.
+ * With `repeated`, the first 10 show two results twice, as two blocks that
+ * lead to one destination, so that they hold 8 results a Search can give;
+ * with `wrapped`, they show the first result again, through the engine's
+ * redirect link, in the tenth block, so that they hold 9; with `dropped`,
+ * their tenth block's title shows nothing, its link's `href` is empty, or its
+ * link has no `href`, which the reader drops, so that they hold 9; with
+ * `dropped: "href"`, the first 10 show only their titles, and with no site
+ * name no link to search the site, so that the page shows 9 links in all.
+ * With `captcha`, a press draws a CAPTCHA over the page and shows no more
+ * results; with `replaced`, a press puts a check in place of the results, in
+ * the same document: a heading that names it and a CAPTCHA in a form, which
+ * the Verdict reads by the page's words and the element named for it, not by
+ * where it is drawn; with `cleared`, a press takes the results away and puts
+ * a line of text in their place, which is no refusal; with `unlinked`, a
+ * press keeps the results and takes every link off them. With `flicker`, the
+ * page lists related searches, and a press hides the first one's link from
+ * 100 ms to 500 ms after it, as a page that draws a part again while it loads
+ * more.
+ */
+const pressedForMore = (
+  count: number,
+  options: {
+    readonly laterMs?: number
+    readonly repeated?: boolean
+    readonly wrapped?: boolean
+    readonly dropped?: "title" | "link" | "href"
+    readonly captcha?: boolean
+    readonly replaced?: boolean
+    readonly cleared?: boolean
+    readonly unlinked?: boolean
+    readonly flicker?: boolean
+  } = {}
+) => {
+  const later = Array.from(
+    { length: Math.ceil((count - 10) / 15) },
+    (_, batch) =>
+      results(Math.min(15, count - 10 - batch * 15), 11 + batch * 15).map((result) => resultHtml(result)).join("")
+  )
+  const script = "<script>const batches = " + JSON.stringify(later).replaceAll("<", "\\u003c") + ";"
+    + "const button = document.getElementById('more-results');"
+    + "button.addEventListener('click', () => setTimeout(() => {"
+    + (options.captcha === true
+      ? "const layer = document.createElement('div'); layer.style.cssText = 'position: fixed; inset: 0';"
+        + "layer.innerHTML = '<div id=\"captcha-box\" style=\"width: 320px; height: 160px\"></div>';"
+        + "document.body.append(layer)"
+      : options.replaced === true
+      ? "document.querySelector('section[data-testid=mainline] ol').innerHTML = '<li><h2>Human verification</h2>"
+        + "<form><div class=\"captcha-box\" style=\"width: 320px; height: 160px\"></div>"
+        + "<button type=\"submit\">Verify</button></form></li>'; button.remove()"
+      : options.cleared === true
+      ? "document.querySelector('section[data-testid=mainline] ol').innerHTML = "
+        + "'<li><p>The results of this search are no longer shown here, as the page was asked.</p></li>'"
+      : options.unlinked === true
+      ? "document.querySelectorAll('section[data-testid=mainline] a').forEach((link) => link.removeAttribute('href'))"
+      : "document.querySelector('section[data-testid=mainline] ol').insertAdjacentHTML('beforeend', batches.shift());"
+        + "if (batches.length === 0) button.remove()")
+    + ` }, ${options.laterMs ?? 200}));`
+    + (options.flicker === true
+      ? "button.addEventListener('click', () => setTimeout(() => {"
+        + "const link = document.querySelector('li[data-layout=related_searches] a'); link.style.display = 'none';"
+        + "setTimeout(() => { link.style.display = '' }, 400) }, 100));"
+      : "")
+    + "</script>"
+  const first = options.repeated === true
+    ? [...results(8), ...results(2)]
+    : options.wrapped === true
+    ? [...results(9), ...results(1).map((result) => ({ ...result, url: throughEngine(result.url) }))]
+    : options.dropped === "title"
+    ? [...results(9), ...results(1, 10).map((result) => ({ ...result, title: " " }))]
+    : options.dropped === "link"
+    ? [...results(9), ...results(1, 10).map((result) => ({ ...result, url: "" }))]
+    : options.dropped === "href"
+    ? [...results(9), ...results(1, 10).map((result) => ({ ...result, url: "" }))].map(({ title, url }) => ({
+      title,
+      url
+    }))
+    : results(10)
+  const shown = duckDuckGoPage({
+    results: first,
+    more: true,
+    ...(options.flicker === true ? { relatedSearches: ["trams at night"] } : {})
+  })
+  return (options.dropped === "href" ? shown.replace("<a href=\"\" ", "<a ") : shown)
+    .replace("</body>", `${script}</body>`)
+}
 
 /** The local site, standing in for the search engine, and the Engine beside it. */
 class SearchSite extends Context.Service<SearchSite, { readonly origin: string }>()("test/SearchSite") {}
@@ -146,6 +291,19 @@ const searchLayer = Layer.unwrap(Effect.gen(function*() {
     [pathOf(0)]: html(bingPage({ results: results(10), next: true, relatedSearches: ["night ferries"] })),
     [pathOf(1)]: html(bingPage({ results: results(10, 11) })),
     [pathOf(0, relaunched)]: html(bingPage({ results: results(10) })),
+    [duckDuckGoPathOf(manyResults)]: html(pressedForMore(70)),
+    [duckDuckGoPathOf(fewResults)]: html(pressedForMore(25)),
+    [duckDuckGoPathOf(repeatedResults)]: html(pressedForMore(25, { repeated: true })),
+    [duckDuckGoPathOf(wrappedResults)]: html(pressedForMore(25, { wrapped: true })),
+    [duckDuckGoPathOf(untitledResults)]: html(pressedForMore(25, { dropped: "title" })),
+    [duckDuckGoPathOf(unlinkedResults)]: html(pressedForMore(25, { dropped: "link" })),
+    [duckDuckGoPathOf(hreflessResults)]: html(pressedForMore(25, { dropped: "href" })),
+    [duckDuckGoPathOf(slowResults)]: html(pressedForMore(25, { laterMs: 11_000 })),
+    [duckDuckGoPathOf(challengedResults)]: html(pressedForMore(25, { captcha: true })),
+    [duckDuckGoPathOf(replacedResults)]: html(pressedForMore(25, { replaced: true })),
+    [duckDuckGoPathOf(clearedResults)]: html(pressedForMore(25, { cleared: true })),
+    [duckDuckGoPathOf(flickeringResults)]: html(pressedForMore(25, { flicker: true, laterMs: 400 })),
+    [duckDuckGoPathOf(unlinkedAfterPress)]: html(pressedForMore(25, { unlinked: true })),
     // A page the site refuses, as a search engine refuses a client it does not trust.
     "/search?q=refused": refusal,
     // A results page that sends the browser on to a path holding its query, which the site refuses.
@@ -241,6 +399,137 @@ describe.skipIf(executablePath === undefined)("Searcher with a browser", () => {
             [200, "ok", "headless"]
           ])
           assert.isAbove(meta.cost.bytes, 0)
+        }),
+      { timeout: 120_000 }
+    )
+
+    it.effect(
+      "shows more results on a page that shows them as its button is pressed, as many as the Search wants",
+      () =>
+        Effect.gen(function*() {
+          const searcher = yield* localSearcher
+          const many = yield* searcher.search(
+            new SearchRequest({ query: manyResults, limit: 30, backend: "duckduckgo" })
+          )
+          assert.deepStrictEqual(
+            many.data.results.map((result) => result.url),
+            results(30).map((result) => Schema.decodeSync(HttpUrl)(result.url))
+          )
+          assert.strictEqual(many.meta.pages.length, 1)
+          // A page whose results end before the Search's limit gives what it has, its button gone.
+          const few = yield* searcher.search(new SearchRequest({ query: fewResults, limit: 50, backend: "duckduckgo" }))
+          assert.strictEqual(few.data.results.length, 25)
+        }),
+      { timeout: 120_000 }
+    )
+
+    it.effect(
+      "shows more results until the page holds as many as the Search can give, counting each destination once",
+      () =>
+        Effect.gen(function*() {
+          const searcher = yield* localSearcher
+          const { data } = yield* searcher.search(
+            new SearchRequest({ query: repeatedResults, limit: 10, backend: "duckduckgo" })
+          )
+          // The first 10 blocks hold 8 destinations, so the button is pressed, and results 11 and 12 follow them.
+          assert.deepStrictEqual(
+            data.results.map((result) => result.url),
+            [...results(8), ...results(2, 11)].map((result) => Schema.decodeSync(HttpUrl)(result.url))
+          )
+          // A destination shown again through the engine's redirect link counts once too: 9, and result 11.
+          const wrapped = yield* searcher.search(
+            new SearchRequest({ query: wrappedResults, limit: 10, backend: "duckduckgo" })
+          )
+          assert.deepStrictEqual(
+            wrapped.data.results.map((result) => result.url),
+            [...results(9), ...results(1, 11)].map((result) => Schema.decodeSync(HttpUrl)(result.url))
+          )
+          // A block the reader drops, its title showing nothing or its link empty, is not counted either: 9, and 11.
+          // A page that shows 9 links before the press, its tenth title link without `href`, has lost none, and is
+          // waited on.
+          for (const dropped of [untitledResults, unlinkedResults, hreflessResults]) {
+            const kept = yield* searcher.search(new SearchRequest({ query: dropped, limit: 10, backend: "duckduckgo" }))
+            assert.deepStrictEqual(
+              kept.data.results.map((result) => result.url),
+              [...results(9), ...results(1, 11)].map((result) => Schema.decodeSync(HttpUrl)(result.url)),
+              dropped
+            )
+          }
+        }),
+      { timeout: 120_000 }
+    )
+
+    it.effect(
+      "ends with the CAPTCHA's Verdict when the page draws one after its button is pressed",
+      () =>
+        Effect.gen(function*() {
+          const searcher = yield* localSearcher
+          const error = yield* searcher.search(
+            new SearchRequest({ query: challengedResults, limit: 20, backend: "duckduckgo" })
+          ).pipe(Effect.flip)
+          assert.strictEqual(error._tag, "Blocked")
+          if (error._tag === "Blocked") assert.strictEqual(error.verdict, "captcha")
+          // In a Search shorter than the page is given to show more results, which stops waiting once it is drawn.
+          const shorter = yield* searcher.search(
+            new SearchRequest({ query: challengedResults, limit: 20, backend: "duckduckgo", timeoutMs: 10_000 })
+          ).pipe(Effect.flip)
+          assert.strictEqual(shorter._tag, "Blocked")
+          if (shorter._tag === "Blocked") assert.strictEqual(shorter.verdict, "captcha")
+          // And when the page puts a check in a form in place of its results, which shows fewer blocks and links.
+          const replaced = yield* searcher.search(
+            new SearchRequest({ query: replacedResults, limit: 20, backend: "duckduckgo", timeoutMs: 10_000 })
+          ).pipe(Effect.flip)
+          assert.strictEqual(replaced._tag, "Blocked")
+          if (replaced._tag === "Blocked") assert.strictEqual(replaced.verdict, "captcha")
+        }),
+      { timeout: 120_000 }
+    )
+
+    it.effect(
+      "ends with UnreadableResultsPage, never with fewer results, when the page takes its results away as its button is pressed",
+      () =>
+        Effect.gen(function*() {
+          const searcher = yield* localSearcher
+          const error = yield* searcher.search(
+            new SearchRequest({ query: clearedResults, limit: 20, backend: "duckduckgo", timeoutMs: 10_000 })
+          ).pipe(Effect.flip)
+          assert.strictEqual(error._tag, "UnreadableResultsPage")
+          assert.include(error.message, "it showed fewer results after its button was pressed")
+          // And when it keeps its results but takes every link off them, so that it leads nowhere.
+          const nowhere = yield* searcher.search(
+            new SearchRequest({ query: unlinkedAfterPress, limit: 20, backend: "duckduckgo", timeoutMs: 10_000 })
+          ).pipe(Effect.flip)
+          assert.strictEqual(nowhere._tag, "UnreadableResultsPage")
+          assert.include(nowhere.message, "it showed fewer links, and fewer than 10, after its button was pressed")
+        }),
+      { timeout: 120_000 }
+    )
+
+    it.effect(
+      "waits on a page that hides a link of its own for a moment as it shows more results",
+      () =>
+        Effect.gen(function*() {
+          const searcher = yield* localSearcher
+          const { data } = yield* searcher.search(
+            new SearchRequest({ query: flickeringResults, limit: 20, backend: "duckduckgo" })
+          )
+          assert.deepStrictEqual(
+            data.results.map((result) => result.url),
+            results(20).map((result) => Schema.decodeSync(HttpUrl)(result.url))
+          )
+        }),
+      { timeout: 120_000 }
+    )
+
+    it.effect(
+      "waits for results the page shows slowly after its button is pressed, within the Search's time",
+      () =>
+        Effect.gen(function*() {
+          const searcher = yield* localSearcher
+          const { data } = yield* searcher.search(
+            new SearchRequest({ query: slowResults, limit: 20, backend: "duckduckgo", timeoutMs: 60_000 })
+          )
+          assert.strictEqual(data.results.length, 20)
         }),
       { timeout: 120_000 }
     )

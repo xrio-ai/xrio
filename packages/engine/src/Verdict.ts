@@ -19,11 +19,11 @@ export type Attempt =
     /** Whether the response asks for HTTP authentication, with a `WWW-Authenticate` header. */
     readonly asksForAuthentication: boolean
     /**
-     * How much of the viewport each element `drawnCaptchaSelector` matches
-     * is drawn over, in CSS pixels; those drawn smaller than
-     * `drawnCaptchaAtLeast` may be left out, since the Verdict does not read
-     * them. None, or absent, when no browser laid the page out, as in `http`
-     * Mode.
+     * How much of the viewport each element `Content.drawnCaptchaSelector`
+     * matches is drawn over, in CSS pixels; those drawn smaller than
+     * `Content.drawnCaptchaAtLeast` may be left out, since the Verdict does
+     * not read them. None, or absent, when no browser laid the page out, as
+     * in `http` Mode.
      */
     readonly captchasDrawn?: ReadonlyArray<Page.DrawnSize>
   }
@@ -40,35 +40,9 @@ const refusals = new Set([202, 401, 403, 405, 429])
 // the refusal.
 const thinPage = 100
 
-// A page with fewer links than this leads nowhere in the site. A site's own
-// page leads on into the site through its menus; a page served in its place
-// offers a link or two, to the home page or to the service that served it.
-const fewLinks = 10
-
 // A block that sends itself elsewhere within this many seconds is a check that
 // may pass, not a final refusal.
 const challengeRefresh = 30
-
-/**
- * The elements named for a CAPTCHA whose drawn sizes the Verdict reads, as a
- * CSS selector: those outside the page's forms. A CAPTCHA in a form is the
- * form's own, a checkbox or a picture to read, and the element named for it
- * is often a wrapper as wide as the form, so its size tells nothing. None
- * laid over a page was seen inside one of its forms. A form built without a
- * `<form>` element is not left out, nor is a large element outside any form
- * whose class merely contains the word, such as a page's wrapper.
- */
-export const drawnCaptchaSelector = `${Content.captchaSelector}:not(form, form *)`
-
-/**
- * A CAPTCHA drawn over at least this much of the viewport, in CSS pixels,
- * stands between a person and the page. The CAPTCHAs an ordinary page shows
- * are smaller in one of the two: a checkbox at most 304 by 78, its compact
- * form at most 164 by 144, and the badge of one that runs unseen 256 by 60.
- * One laid over the page, or served in its place, is drawn larger in both:
- * none seen narrower than 302 or lower than 95.
- */
-export const drawnCaptchaAtLeast: Page.DrawnSize = { width: 200, height: 90 }
 
 type Loaded = Extract<Attempt, { readonly _tag: "Loaded" }>
 
@@ -76,11 +50,13 @@ type Loaded = Extract<Attempt, { readonly _tag: "Loaded" }>
 const isThin = (signals: Content.PageSignals): boolean => signals.words < thinPage
 
 /** Whether the page leads nowhere in its site: a page served in place of a site's offers a link or two. */
-const leadsNowhereIn = (signals: Content.PageSignals): boolean => signals.links < fewLinks
+const leadsNowhereIn = (signals: Content.PageSignals): boolean => signals.links < Content.fewLinks
 
 /** Whether the page draws a CAPTCHA a person must solve before using it. */
 export const drawsACaptcha = (captchasDrawn: ReadonlyArray<Page.DrawnSize>): boolean =>
-  captchasDrawn.some(({ height, width }) => width >= drawnCaptchaAtLeast.width && height >= drawnCaptchaAtLeast.height)
+  captchasDrawn.some(({ height, width }) =>
+    width >= Content.drawnCaptchaAtLeast.width && height >= Content.drawnCaptchaAtLeast.height
+  )
 
 // A 401 asks for credentials, and two kinds of 401 page do only that: one
 // that asks for HTTP authentication, and a sign-in page. Neither is a block,

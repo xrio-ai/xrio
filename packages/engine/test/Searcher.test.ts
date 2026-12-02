@@ -21,6 +21,7 @@ import type { FetchError, FetchOptions } from "../src/Fetcher.ts"
 import * as Monotonic from "../src/Monotonic.ts"
 import * as Searcher from "../src/Searcher.ts"
 import { bingPage, type Page, type ShownResult } from "./BingPages.ts"
+import { duckDuckGoPage } from "./DuckDuckGoPages.ts"
 import { hour, steppedBy, withMonotonicTime } from "./WallClock.ts"
 
 /**
@@ -311,20 +312,50 @@ describe("Searcher", () => {
       assert.strictEqual(url.searchParams.get("setlang"), "fr")
     }))
 
+  it.effect("gives a page's Fetch the actions its backend asks for, for the results the Search still wants", () =>
+    Effect.gen(function*() {
+      const requests: Array<FetchRequest> = []
+      const searcher = searcherOver((request) => {
+        requests.push(request)
+        return Effect.succeed(answered(request, duckDuckGoPage({ results: results(25) })))
+      })
+      const { data, meta } = yield* searcher.search(search({ backend: "duckduckgo", limit: 25 }))
+      assert.strictEqual(meta.backend, "duckduckgo")
+      assert.deepStrictEqual(data.results.map((result) => result.url), results(25).map((result) => result.url))
+      // One page, which shows every result its actions asked for.
+      assert.strictEqual(requests.length, 1)
+      const [action, ...others] = requests[0]?.actions ?? []
+      assert.strictEqual(others.length, 0)
+      assert.isTrue(action?.type === "script" && action.code.includes("while (kept() < 25 &&"))
+      // A backend that asks for none gets none.
+      const bing = searcherAnswering((page) => ({ results: results(10, page * 10 + 1), next: true }))
+      yield* bing.searcher.search(search({ limit: 20 }))
+      assert.deepStrictEqual(bing.requests.map((request) => request.actions), [undefined, undefined])
+    }))
+
+  it.effect("fails with UnreadableResultsPage, saying why, on a page that stopped showing results its actions pressed for", () =>
+    Effect.gen(function*() {
+      const searcher = searcherOver((request) => {
+        const response = answered(request, duckDuckGoPage({ results: results(10), more: true }))
+        return Effect.succeed({
+          ...response,
+          data: { ...response.data, scripts: [{ index: 0, value: { kept: 10, stopped: "stalled" } }] }
+        })
+      })
+      const error = yield* searcher.search(search({ backend: "duckduckgo", limit: 20 })).pipe(Effect.flip)
+      assert.strictEqual(error._tag, "UnreadableResultsPage")
+      assert.strictEqual(
+        error.message,
+        "The results page could not be read: it showed no more results within 20 seconds of its button being pressed"
+      )
+    }))
+
   it.effect("searches on the backend the settings name when the request names none", () =>
     Effect.gen(function*() {
       const { requests, searcher } = searcherAnswering(() => ({ results: results(3) }), { backend: "bing" })
       const { meta } = yield* searcher.search(new SearchRequest({ query: "night trains" }))
       assert.strictEqual(meta.backend, "bing")
       assert.strictEqual(new URL(requests[0]?.url ?? "").hostname, "www.bing.com")
-    }))
-
-  it.effect("refuses a backend this Engine does not have, before any page is fetched", () =>
-    Effect.gen(function*() {
-      const { requests, searcher } = searcherAnswering(() => ({ results: results(3) }))
-      const error = yield* searcher.search(search({ backend: "duckduckgo" })).pipe(Effect.flip)
-      assert.strictEqual(error._tag, "InvalidRequest")
-      assert.strictEqual(requests.length, 0)
     }))
 
   it.effect("answers a page that says the search found nothing with no results, and what the page shows beside", () =>
@@ -659,25 +690,6 @@ describe("Searcher", () => {
       if (atTime !== undefined && Result.isFailure(atTime)) {
         assert.deepInclude(atTime.failure, { _tag: "Timeout", timeoutMs: 1_000 })
       }
-    }))
-
-  it.effect("ends with Timeout when the lookup of a backend this Engine lacks takes it past its time", () =>
-    Effect.gen(function*() {
-      // A request that names no backend, and settings that name one this Engine lacks, read as the thread is held
-      // 1,200 ms of the Search's 1,000.
-      const { clock, leap } = leaping(yield* Clock.Clock)
-      const { requests, searcher } = searcherAnswering(() => ({ results: results(10) }), {
-        get backend() {
-          leap(1_200)
-          return "duckduckgo" as const
-        }
-      })
-      const error = yield* searcher.search(new SearchRequest({ query: "night trains", timeoutMs: 1_000 })).pipe(
-        Effect.flip,
-        Effect.provideService(Clock.Clock, clock)
-      )
-      assert.deepInclude(error, { _tag: "Timeout", timeoutMs: 1_000 })
-      assert.strictEqual(requests.length, 0)
     }))
 
   it.effect("gives a Search answered within its time a total time below its limit", () =>

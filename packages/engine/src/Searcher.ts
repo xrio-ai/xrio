@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Content } from "@xrio/content"
 import {
+  type Action,
   ActionFailed,
   Blocked,
   FetchRequest,
@@ -80,7 +81,9 @@ export class Searcher extends Context.Service<Searcher, {
    * `meta` may name. Each page's Fetch has the Retry Rules, the politeness
    * limits of the backend's Site and the Verdict of any Fetch, in a Fresh
    * Session from `request.country`, read live, never from the cache,
-   * arriving from no page, and within the Search's time left, on the
+   * arriving from no page, with the actions its backend asks for, given how
+   * many results the Search still wants, as a page that shows more results
+   * as a button is pressed needs, and within the Search's time left, on the
    * monotonic clock: it is given the least a Fetch takes when less is left,
    * and the Search's time ends it all the same, the Search answering then
    * while the stopped Fetch finishes closing what it opened. A page the
@@ -260,17 +263,18 @@ export const make = Effect.fn("Searcher.make")(function*(fetch: FetchPage, setti
   const stoppedPages = yield* Effect.scope
 
   /**
-   * The page of `query` on `backend`, fetched once within the time left
-   * before `deadline` and read, with its Fetch's response, or the error its
-   * Fetch or its reading ended with. A page the backend reads as one that did
-   * not answer the query asked is given as such whatever its Verdict, so
-   * that it is asked for once more; any other page whose Verdict is not
-   * `ok` is no results page.
+   * The page of `query` on `backend`, fetched once, with `actions`, within
+   * the time left before `deadline` and read, with its Fetch's response, or
+   * the error its Fetch or its reading ended with. A page the backend reads
+   * as one that did not answer the query asked is given as such whatever its
+   * Verdict, so that it is asked for once more; any other page whose Verdict
+   * is not `ok` is no results page.
    */
   const fetchPage = Effect.fn("Searcher.fetchPage")(function*(
     backend: SearchBackend,
     query: PageQuery,
     url: HttpUrl,
+    actions: ReadonlyArray<Action>,
     time: SearchTime,
     requestId: string
   ) {
@@ -295,6 +299,7 @@ export const make = Effect.fn("Searcher.make")(function*(fetch: FetchPage, setti
             timeoutMs: Math.max(Math.ceil(left), minPageTimeMs),
             maxAgeMs: 0,
             referer: null,
+            ...(actions.length === 0 ? {} : { actions }),
             ...(query.country === undefined ? {} : { country: query.country })
           }),
           // A results page's URL holds the query, and a page it redirects to
@@ -324,7 +329,12 @@ export const make = Effect.fn("Searcher.make")(function*(fetch: FetchPage, setti
     // scripting off shows it, and one a browser built, as that browser did.
     const read = html === undefined
       ? undefined
-      : backend.read({ html, url: pageUrl, scripting: response.meta.mode !== "http" })
+      : backend.read({
+        html,
+        url: pageUrl,
+        scripting: response.meta.mode !== "http",
+        scripts: (response.data.scripts ?? []).map((script) => script.value)
+      })
     const reading = read !== undefined && Result.isSuccess(read) ? read.success : undefined
     if (reading?._tag === "Unanswered") return { _tag: "Unanswered" as const, response }
     // A Fetch ends a block with `Blocked`, but answers with a page that is
@@ -335,7 +345,7 @@ export const make = Effect.fn("Searcher.make")(function*(fetch: FetchPage, setti
     if (read === undefined) return yield* unreadablePage("it held no HTML")
     if (Result.isFailure(read)) return yield* unreadablePage(Content.refusalMessage("it", read.failure))
     if (reading === undefined || reading._tag === "Unrecognized") {
-      return yield* unreadablePage("it shows neither results nor that the search found nothing")
+      return yield* unreadablePage(reading?.reason ?? "it shows neither results nor that the search found nothing")
     }
     yield* Effect.logDebug("A results page was read").pipe(
       Effect.annotateLogs({
@@ -350,23 +360,27 @@ export const make = Effect.fn("Searcher.make")(function*(fetch: FetchPage, setti
   })
 
   /**
-   * The page of `query` on `backend`, fetched and read as `fetchPage` does,
-   * with the response of each Fetch it took: a page that did not answer the
-   * query asked is fetched once more, in a new Fetch and so a new Session,
-   * and one that does not again ends the Search with `Blocked`.
+   * The page of `query` on `backend`, fetched with the actions the backend
+   * asks for when the Search still wants `wanted` results and read as
+   * `fetchPage` does, with the response of each Fetch it took: a page that
+   * did not answer the query asked is fetched once more, in a new Fetch and
+   * so a new Session, and one that does not again ends the Search with
+   * `Blocked`.
    */
   const readPage = Effect.fn("Searcher.readPage")(function*(
     backend: SearchBackend,
     query: PageQuery,
+    wanted: number,
     time: SearchTime,
     requestId: string
   ) {
     const url = yield* Schema.decodeEffect(HttpUrl)(backend.pageUrl(query).href).pipe(
       Effect.mapError(() => new Internal({ message: "The backend built a results page URL that is not http or https" }))
     )
-    const first = yield* fetchPage(backend, query, url, time, requestId)
+    const actions = backend.pageActions?.(wanted) ?? []
+    const first = yield* fetchPage(backend, query, url, actions, time, requestId)
     if (first._tag === "Read") return { ...first, fetched: [first.response] }
-    const second = yield* fetchPage(backend, query, url, time, requestId)
+    const second = yield* fetchPage(backend, query, url, actions, time, requestId)
     if (second._tag === "Read") return { ...second, fetched: [first.response, second.response] }
     return yield* new Blocked({
       message:
@@ -404,6 +418,7 @@ export const make = Effect.fn("Searcher.make")(function*(fetch: FetchPage, setti
       const { fetched: pageFetches, page: pageRead, pageUrl, reading } = yield* readPage(
         backend,
         { query: request.query, page, country: request.country, language: request.language },
+        request.limit - results.length,
         time,
         requestId
       )
@@ -458,13 +473,7 @@ export const make = Effect.fn("Searcher.make")(function*(fetch: FetchPage, setti
       "search.backend": name,
       "search.limit": request.limit
     })
-    const backend = backends[name]
-    // A backend this Engine lacks ends the Search as its pages' errors do,
-    // through its last step, so that past its time it ends with `Timeout`
-    // all the same.
-    const ended = backend === undefined
-      ? Exit.fail(new InvalidRequest({ message: `The ${name} Search Backend is not available in this Engine` }))
-      : yield* Effect.exit(readPages(name, backend, request, requestId, started, time))
+    const ended = yield* Effect.exit(readPages(name, backends[name], request, requestId, started, time))
     if (Exit.isSuccess(ended)) {
       yield* Effect.annotateCurrentSpan({
         "search.pages": ended.value.meta.pages.length,

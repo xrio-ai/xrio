@@ -5,14 +5,16 @@ import type { FetchedPage, PageReading, SearchBackend } from "./SearchBackend.ts
 
 /**
  * A backend's `read`, which parses a results page's HTML and reads it with
- * `readDocument`: parsed with scripting on for a page a browser built, as
- * that browser showed it, and off for one read as the server sent it.
+ * `readDocument`, given the page: parsed with scripting on for a page a
+ * browser built, as that browser showed it, and off for one read as the
+ * server sent it.
  */
 export const readHtmlWith =
-  (readDocument: (document: Document, pageUrl: URL) => PageReading): SearchBackend["read"] => (page: FetchedPage) =>
+  (readDocument: (document: Document, page: FetchedPage) => PageReading): SearchBackend["read"] =>
+  (page: FetchedPage) =>
     Result.map(
       Content.parseDocument(page.html, { scripting: page.scripting }),
-      (document) => readDocument(document, page.url)
+      (document) => readDocument(document, page)
     )
 
 /**
@@ -45,6 +47,11 @@ const textWithout = (node: Node, leaveOut: string): string => {
   if (node.nodeType === textNode) return node.textContent ?? ""
   return [...node.childNodes].map((child) => textWithout(child, leaveOut)).join("")
 }
+
+/** The texts of the elements `selector` selects in `document`, each once, in the page's order. */
+export const textsOf = (document: Document, selector: string) => [
+  ...new Set([...document.querySelectorAll(selector)].flatMap((element) => textOf(element) ?? []))
+]
 
 /** The `href` of `element`, as the page wrote it, or `undefined` when it has none. */
 export const linkOf = (element: Element | null | undefined): string | undefined => {

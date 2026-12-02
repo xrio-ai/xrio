@@ -4,18 +4,16 @@ import { CountryCode, SearchLanguage } from "@xrio/contract"
 import { Result, Schema } from "effect"
 import { bing } from "../src/search/Bing.ts"
 import { type Answer, bingPage, type Page, wrapped } from "./BingPages.ts"
+import { Destination, writtenDestination } from "./Destinations.ts"
 
 const pageUrl = new URL("https://www.bing.com/search?q=the+query")
-
-/** The text `codePoints` make. */
-const textOfCodePoints = (codePoints: ReadonlyArray<number>) => String.fromCodePoint(...codePoints)
 
 /**
  * `page`, written by hand, as the backend reads it once a browser has built
  * it, from the results page's URL `url`.
  */
 const reading = (page: Page, url = pageUrl) => {
-  const read = bing.read({ html: bingPage(page), url, scripting: true })
+  const read = bing.read({ html: bingPage(page), url, scripting: true, scripts: [] })
   if (Result.isFailure(read)) throw new Error("A hand-written page always parses")
   return read.success
 }
@@ -210,38 +208,10 @@ describe("The Bing backend", () => {
     assert.isUndefined(bing.unwrap("http://[bad", pageUrl))
   })
 
-  // A character of text a page may hold, as a code point: printable ASCII
-  // but the space, one of the Basic Multilingual Plane past ASCII but the
-  // surrogates, or one past that plane. The fuzzer takes each of the three
-  // in about a third of its draws, so about two characters in three are
-  // outside ASCII, and a text of two or more holds one nearly every time.
-  const CodePoint = Schema.Union([
-    Schema.Int.check(Schema.isBetween({ minimum: 0x21, maximum: 0x7e })),
-    Schema.Int.check(Schema.isBetween({ minimum: 0xa0, maximum: 0xd7ff })),
-    Schema.Int.check(Schema.isBetween({ minimum: 0x10000, maximum: 0x10ffff }))
-  ])
-  const Text = Schema.Array(CodePoint).check(Schema.isMaxLength(12))
-
-  // A destination as a page can write it, its characters outside ASCII
-  // written as they are, not escaped: the scheme, a port, a query and a
-  // fragment each come in about half of the draws.
-  const Destination = Schema.Struct({
-    https: Schema.Boolean,
-    host: Schema.Literals(["example.com", "www.example.org", "sub.example.net", "xn--bcher-kva.example", "127.0.0.1"]),
-    port: Schema.UndefinedOr(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 65_535 }))),
-    path: Text,
-    query: Schema.UndefinedOr(Text),
-    fragment: Schema.UndefinedOr(Text)
-  })
-
   it.prop("unwraps any http or https destination wrapped in its redirect link to that destination", [Destination], ([
     parts
   ]) => {
-    const written = `${parts.https ? "https" : "http"}://${parts.host}${
-      parts.port === undefined ? "" : `:${parts.port}`
-    }/${textOfCodePoints(parts.path)}${parts.query === undefined ? "" : `?${textOfCodePoints(parts.query)}`}${
-      parts.fragment === undefined ? "" : `#${textOfCodePoints(parts.fragment)}`
-    }`
+    const written = writtenDestination(parts)
     // The destination as the URL parser writes it, which the Searcher gives.
     assert.strictEqual(bing.unwrap(wrapped(written), pageUrl)?.href, new URL(written).href)
   })

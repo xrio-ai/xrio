@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Result } from "effect"
 import { Base64Url } from "effect/encoding"
-import { linkOf, readHtmlWith, textOf } from "./Reading.ts"
-import type { PageQuery, PageReading, PageResult, SearchBackend } from "./SearchBackend.ts"
+import { linkOf, readHtmlWith, textOf, textsOf } from "./Reading.ts"
+import type { FetchedPage, PageQuery, PageReading, PageResult, SearchBackend } from "./SearchBackend.ts"
 
 /** How many results the engine's results page holds, which its paging counts in. */
 const resultsPerPage = 10
@@ -86,11 +86,6 @@ const resultOf = (item: Element): PageResult | undefined => {
   }
 }
 
-/** The texts of the elements `selector` selects, each once, in the page's order. */
-const textsOf = (document: Document, selector: string) => [
-  ...new Set([...document.querySelectorAll(selector)].flatMap((element) => textOf(element) ?? []))
-]
-
 /**
  * The answer the page shows above its results, as text: a fact card, as a
  * height or a date, its subject and each of its values; a currency's
@@ -130,8 +125,8 @@ const answerBoxOf = (document: Document): string | undefined => {
  * shortened query or none of the page's other parts, while their markup
  * showed the query asked, and no page whose URL lacked it did.
  */
-const readDocument = (document: Document, pageUrl: URL): PageReading => {
-  if (pageUrl.searchParams.get("rdr") === "1") return { _tag: "Unanswered" }
+const readDocument = (document: Document, { url }: FetchedPage): PageReading => {
+  if (url.searchParams.get("rdr") === "1") return { _tag: "Unanswered" }
   const results = [...document.querySelectorAll("#b_results > li.b_algo")].flatMap((item) => resultOf(item) ?? [])
   const extras = {
     answerBox: answerBoxOf(document),

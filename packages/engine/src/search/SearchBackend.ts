@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import type { Content } from "@xrio/content"
-import type { CountryCode, ResolvedMode, SearchBackendName, SearchLanguage } from "@xrio/contract"
+import type { Action, CountryCode, ResolvedMode, SearchBackendName, SearchLanguage } from "@xrio/contract"
 import type { Result } from "effect"
 
 /**
@@ -52,7 +52,8 @@ export interface PageExtras {
 
 /**
  * A results page as its Fetch answered it: its HTML, its URL after any
- * redirect, and whether a browser built it.
+ * redirect, whether a browser built it, and what its actions' scripts
+ * returned.
  */
 export interface FetchedPage {
   readonly html: string
@@ -64,6 +65,8 @@ export interface FetchedPage {
    * page the server sent.
    */
   readonly scripting: boolean
+  /** The values the scripts among its actions returned, in their order: none for a page without them. */
+  readonly scripts: ReadonlyArray<unknown>
 }
 
 /**
@@ -86,7 +89,8 @@ export type PageReading =
   }
   | { readonly _tag: "NoResults"; readonly extras: PageExtras }
   | { readonly _tag: "Unanswered" }
-  | { readonly _tag: "Unrecognized" }
+  /** `reason`, when given, says why, as a page that stopped showing more results when its actions asked. */
+  | { readonly _tag: "Unrecognized"; readonly reason?: string }
 
 /**
  * A search engine that Search can query: how its results page's URL is
@@ -116,6 +120,16 @@ export interface SearchBackend {
   readonly mode: ResolvedMode
   /** The results page's URL for `query`. */
   readonly pageUrl: (query: PageQuery) => URL
+  /**
+   * The actions the page's Fetch runs before the page is read, given how
+   * many results the Search still wants, at least 1, as a page that shows
+   * more results when a button is pressed needs, rather than another URL;
+   * none if not given. They run once the page's Verdict is no block, so the
+   * Retry Rules act on the page as it loaded, and, once the first that sends
+   * input has begun, a script among them, on nothing after, as for any Fetch
+   * with actions.
+   */
+  readonly pageActions?: (wanted: number) => ReadonlyArray<Action>
   /**
    * Reads a results page, at its URL after any redirect. Parsed as
    * `parseDocument` parses a page, one nested too deep, or with too many

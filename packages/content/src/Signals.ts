@@ -358,6 +358,38 @@ export const captchaSelector =
   ":is([id*=captcha i], [class*=captcha i], [name*=captcha i], iframe[src*=captcha i], :is([id], [class], [name])[src*=captcha i])" +
   ":not(input[type=hidden i])"
 
+/**
+ * The elements named for a CAPTCHA whose drawn sizes a page's Verdict reads,
+ * as a CSS selector: those outside the page's forms. A CAPTCHA in a form is
+ * the form's own, a checkbox or a picture to read, and the element named for
+ * it is often a wrapper as wide as the form, so its size tells nothing. None
+ * laid over a page was seen inside one of its forms. A form built without a
+ * `<form>` element is not left out, nor is a large element outside any form
+ * whose class merely contains the word, such as a page's wrapper. Here, beside
+ * `captchaSelector`, so that the Verdict and a script that waits on a page
+ * read the one selector.
+ */
+export const drawnCaptchaSelector = `${captchaSelector}:not(form, form *)`
+
+/**
+ * A CAPTCHA drawn over at least this much of the viewport, in CSS pixels,
+ * stands between a person and the page. The CAPTCHAs an ordinary page shows
+ * are smaller in one of the two: a checkbox at most 304 by 78, its compact
+ * form at most 164 by 144, and the badge of one that runs unseen 256 by 60.
+ * One laid over the page, or served in its place, is drawn larger in both:
+ * none seen narrower than 302 or lower than 95.
+ */
+export const drawnCaptchaAtLeast: { readonly width: number; readonly height: number } = { width: 200, height: 90 }
+
+/**
+ * A page with fewer links than this, as `PageSignals.links` counts them,
+ * leads nowhere in its site. A site's own page leads on into the site
+ * through its menus; a page served in its place offers a link or two, to the
+ * home page or to the service that served it. Here, beside the CAPTCHA's,
+ * so that the Verdict and a script that waits on a page read the one number.
+ */
+export const fewLinks = 10
+
 // What a page served in place of a site's says of itself, in the words such
 // pages use. Each phrase is general: none names a site or a vendor, and each
 // is the plain way to say what the page does. English only, for now: a page in

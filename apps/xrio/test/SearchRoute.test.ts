@@ -134,19 +134,10 @@ layer(searchingEngine)("The REST API's Search", (it) => {
       const internal = decodeError(jsonOf(unreadable)).error
       assert.deepStrictEqual([unreadable.status, internal.type], [500, "internal"])
       assert.match(internal.message, /^The results page could not be read: /u)
-      // An error the route does not declare, as an action's, which a results page's Fetch never takes, is internal too.
+      // An error the route does not declare, as one of an action the backend asked for, is internal too.
       const acting = yield* searchOf(actingQuery)
       assert.deepStrictEqual([acting.status, decodeError(jsonOf(acting)).error.type], [500, "internal"])
       for (const answered of [refused, unreadable, acting]) assert.notInclude(answered.text, "rivers")
-    }))
-
-  it.effect("refuses a Search on a backend this Engine lacks with invalid_request", () =>
-    Effect.gen(function*() {
-      const missing = SearchBackendName.literals.filter((name) => name !== "bing")
-      for (const backend of missing) {
-        const answered = yield* searchOf("rivers", { backend })
-        assert.deepStrictEqual([answered.status, decodeError(jsonOf(answered)).error.type], [400, "invalid_request"])
-      }
     }))
 
   it.effect("refuses a Search on google as on any name the contract does not list, in the same words", () =>

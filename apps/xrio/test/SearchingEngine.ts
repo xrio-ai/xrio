@@ -14,9 +14,8 @@ export const refusedQuery = "refused rivers"
 
 /**
  * The start of a query whose results page's Fetch fails with an action's
- * error, which a results page's Fetch, taking no action, never gives: so
- * that a test can show what the route answers for an error it does not
- * declare.
+ * error, as one of the actions a backend asks for could: so that a test can
+ * show what the route answers for an error it does not declare.
  */
 export const actingQuery = "acting rivers"
 
