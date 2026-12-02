@@ -24,6 +24,7 @@ import { Context, Deferred, Effect, Fiber, Layer, Ref, Schema, Stream } from "ef
 import * as SqlClient from "effect/sql/SqlClient"
 import { randomUUID } from "node:crypto"
 import * as Batcher from "../src/Batcher.ts"
+import * as JobPages from "../src/JobPages.ts"
 import * as JobQueue from "../src/JobQueue.ts"
 import * as Site from "../src/Site.ts"
 import * as Storage from "../src/Storage.ts"
@@ -102,8 +103,15 @@ describe("The Batcher's errors", () => {
       yield* storage.sql`DROP TABLE job_items`
       yield* storage.sql`DROP TABLE jobs`
       const failed = yield* Effect.flip(batcher.get(id))
-      assert.deepStrictEqual(missing.map((error) => error._tag), ["NotFound", "NotFound", "NotFound", "NotFound"])
+      assert.deepStrictEqual(
+        missing.map((error) => [error._tag, error.message]),
+        Array.from({ length: 4 }, () => [
+          "NotFound",
+          "The Engine has no Batch of that id: it may have expired, or never existed"
+        ])
+      )
       assert.strictEqual(failed._tag, "Internal")
+      assert.match(failed.message, /^The Batch could not be read or changed: /u)
       for (const error of [...missing, failed]) {
         assert.notInclude(error.message, "secret-")
         assert.notInclude(error.message, "rest-2f9e")
@@ -464,7 +472,7 @@ describe("Batcher.pages", () => {
         assert.deepStrictEqual(parts.flatMap((part) => part.pages.map((page) => page.url)), urls(12))
         for (const part of parts) {
           const pages = part.pages.reduce((total, page) => total + answerBytesOf(page), 0)
-          assert.isAtMost(pages + part.pages.length + Batcher.partFramingBytes, maxBatchPartBytes)
+          assert.isAtMost(pages + part.pages.length + JobPages.partFramingBytes, maxBatchPartBytes)
         }
       }),
     { timeout: 120_000 }
@@ -540,12 +548,12 @@ describe("Batcher.pages", () => {
       ])
       for (const page of written) {
         assert.isAtMost(page?.framing ?? Infinity, 200, page?.outcome)
-        assert.isAtMost(page?.framing ?? Infinity, Batcher.pageFramingBytes)
+        assert.isAtMost(page?.framing ?? Infinity, JobPages.pageFramingBytes)
       }
     }).pipe(Effect.scoped))
 
   it("leaves room in a part for the largest page a Batch keeps, its request and result, with their framing", () => {
-    assert.isAtMost(maxBatchPageResultBytes + maxBatchPageRequestBytes, Batcher.maxPartKeptBytes)
+    assert.isAtMost(maxBatchPageResultBytes + maxBatchPageRequestBytes, JobPages.maxPartKeptBytes)
   })
 })
 

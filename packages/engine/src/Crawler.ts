@@ -32,12 +32,12 @@ import {
 } from "@xrio/contract"
 import { Array as Arr, Context, Effect, Layer, Option, Schema, Stream } from "effect"
 import { randomUUID } from "node:crypto"
-import { maxPartKeptBytes } from "./Batcher.ts"
 import * as Discovery from "./Discovery.ts"
 import { checkPageOptions, Fetcher, type FetchError, type SiteHeld, unsafeRedirect } from "./Fetcher.ts"
 import { checkTarget, Guard } from "./Guard.ts"
 import * as JobPages from "./JobPages.ts"
 import * as JobQueue from "./JobQueue.ts"
+import { remade } from "./Remade.ts"
 import * as RobotsTxts from "./RobotsTxts.ts"
 import * as Site from "./Site.ts"
 import * as UrlNaming from "./UrlNaming.ts"
@@ -172,7 +172,7 @@ const reasons: { readonly [Judgment in Exclude<Discovery.Judgment, "Load">]: Cra
  */
 class Redirected extends Schema.TaggedError<Redirected>()("Redirected", {
   target: Schema.optionalKey(HttpUrl),
-  judgment: Schema.Literals(["Load", "TooLong", "OutOfScope", "TooDeep", "Excluded", "NotIncluded", "Disallowed"]),
+  judgment: Discovery.Judgment,
   ofStart: Schema.Boolean,
   meta: Schema.optionalKey(FailureMeta)
 }) {
@@ -256,12 +256,15 @@ const fetchRequestOf = (request: CrawlRequest, url: HttpUrl, maxAgeMs = request.
   return new FetchRequest({ ...options, url, formats, ...(maxAgeMs === undefined ? {} : { maxAgeMs }) })
 }
 
-/** `data` with no links, unless the Crawl's request asked for them. */
-const dataAsAsked = (request: CrawlRequest, data: FetchData): FetchData => {
-  if (request.formats.includes("links")) return data
-  const { links: _links, ...asked } = data
-  return asked
+/** `data`, a page's data or its encoding, with no links. */
+const withoutLinks = <Data extends { readonly links?: unknown }>(data: Data): Omit<Data, "links"> => {
+  const { links: _links, ...rest } = data
+  return rest
 }
+
+/** `data` with no links, unless the Crawl's request asked for them. */
+const dataAsAsked = (request: CrawlRequest, data: FetchData): FetchData =>
+  request.formats.includes("links") ? data : withoutLinks(data)
 
 /** `response` with no links, unless the Crawl's request asked for them. */
 const asAsked = (request: CrawlRequest, response: FetchResponse): FetchResponse => ({
@@ -269,18 +272,20 @@ const asAsked = (request: CrawlRequest, response: FetchResponse): FetchResponse 
   data: dataAsAsked(request, response.data)
 })
 
-/** `error`'s page, when it gives one, with no links, unless the Crawl's request asked for them. */
-const blockedAsAsked = (request: CrawlRequest, error: Blocked): Blocked =>
+const remadeBlocked = remade(Blocked)
+
+/**
+ * `error`'s page, when it gives one, with no links, unless the Crawl's
+ * request asked for them; every other field as `error` has it, a field
+ * `Blocked` gains later included (`remade`).
+ */
+const blockedAsAsked = (request: CrawlRequest, error: Blocked): Effect.Effect<Blocked> =>
   error.page === undefined || request.formats.includes("links")
-    ? error
-    : new Blocked({
-      message: error.message,
-      verdict: error.verdict,
-      status: error.status,
-      attempts: error.attempts,
-      page: dataAsAsked(request, error.page),
-      ...(error.meta === undefined ? {} : { meta: error.meta })
-    })
+    ? Effect.succeed(error)
+    : remadeBlocked(
+      error,
+      (fields) => fields.page === undefined ? fields : { ...fields, page: withoutLinks(fields.page) }
+    )
 
 /** The two calls of the Fetcher a Crawl's pages make: to load a page, and to read a robots.txt. */
 export type CrawlFetcher = Pick<Fetcher["Service"], "fetchUnlessHeld" | "fetchFile">
@@ -504,7 +509,7 @@ export const makeHandler = (
           // A block where the page went by itself is the page's only where the rules take it.
           const moved = yield* judgeMoved(error.page.url, error.meta)
           if (moved !== undefined) return moved
-          return yield* fail(blockedAsAsked(request, error))
+          return yield* fail(yield* blockedAsAsked(request, error))
         }
         return yield* fail(error)
       }
@@ -651,15 +656,8 @@ const endedPage = (
   }
 }
 
-/** The error for a Crawl the Engine does not have, naming no id, the caller's text, as a Batch's does. */
-const notFound = () =>
-  new NotFound({ message: "The Engine has no Crawl of that id: it may have expired, or never existed" })
-
-/** The contract's errors for the queue's, which name no Crawl's id the caller sent. */
-const asContractError = (error: JobQueue.JobNotFound | JobQueue.JobQueueFailed) =>
-  error._tag === "JobNotFound"
-    ? notFound()
-    : new Internal({ message: `The Crawl could not be read or changed: ${error.reason}` })
+/** The contract's errors for the queue's on a read of a Crawl or a change to it. */
+const asContractError = JobPages.readError("Crawl", "read or changed")
 
 /**
  * A Crawl's job's summary as the Crawl, with where its webhook's deliveries
@@ -733,7 +731,9 @@ export const make = Effect.fn("Crawler.make")(function*() {
         Effect.mapError((error) => new Internal({ message: `The Crawl's webhook could not be read: ${error.reason}` }))
       )
       const summary = yield* read
-      return summary.kind === kind.name ? crawlFrom(summary, deliveries) : yield* Effect.fail(notFound())
+      return summary.kind === kind.name
+        ? crawlFrom(summary, deliveries)
+        : yield* Effect.fail(JobPages.notFound("Crawl"))
     })
 
   const submitAndRead = Effect.fn("Crawler.submitAndRead")(function*(request: CrawlRequest) {
@@ -768,29 +768,7 @@ export const make = Effect.fn("Crawler.make")(function*() {
         )
       )
     const summary = yield* queue.submitAndRead(kind, [start], { maxItems: request.limit, alsoKeep }).pipe(
-      Effect.mapError((error) =>
-        error._tag === "JobOverBound"
-          ? new InvalidRequest({
-            message: `The Crawl's request takes ${JobPages.byteCount(error.bytes)}, more than ${
-              JobPages.boundPhrase(error.maxStoredBytes, "Crawl")
-            }`
-          })
-          : error._tag === "JobItemOverBound"
-          ? new InvalidRequest({
-            message: `The Crawl's request takes ${JobPages.byteCount(error.bytes)} as kept, more than the ` +
-              `${JobPages.byteCount(error.maxInputBytes)} a Crawl keeps of one page's request, so it was not queued`
-          })
-          : error._tag === "JobSiteOverBound"
-          ? new InvalidRequest({
-            message:
-              `The Crawl's Site, its start URL's registrable domain, takes ${JobPages.byteCount(error.bytes)}, ` +
-              `more than the ${JobPages.byteCount(error.maxSiteBytes)} a DNS name takes at most, so no such host can ` +
-              "be fetched and it was not queued"
-          })
-          : error._tag === "JobNoRoom"
-          ? new Internal({ message: JobPages.noRoomMessage(error, "this Crawl's request") })
-          : new Internal({ message: `The Crawl could not be queued: ${error.reason}` })
-      )
+      Effect.mapError(JobPages.submitError("Crawl"))
     )
     yield* Effect.annotateCurrentSpan({ crawl: summary.id, limit: request.limit })
     return crawlFrom(summary, kept)
@@ -806,7 +784,11 @@ export const make = Effect.fn("Crawler.make")(function*() {
 
   const pages = Effect.fn("Crawler.pages")(function*(crawl: JobId, options: { readonly cursor?: BatchCursor } = {}) {
     const after = options.cursor === undefined ? undefined : yield* readBatchCursor(options.cursor, crawl)
-    const { items, next } = yield* queue.items(kind, crawl, { after, limit: maxFetchUrls, maxBytes: maxPartKeptBytes })
+    const { items, next } = yield* queue.items(kind, crawl, {
+      after,
+      limit: maxFetchUrls,
+      maxBytes: JobPages.maxPartKeptBytes
+    })
       .pipe(Effect.mapError(asContractError))
     const part = items.map(({ input, status, outcome, adds }): CrawlPage => {
       if (outcome !== undefined) return endedPage(input.page, outcome, adds)
@@ -832,7 +814,7 @@ export const make = Effect.fn("Crawler.make")(function*() {
   ): Stream.Stream<CrawlEvent, NotFound | Internal> =>
     // A page's event gives its URL and depth, the one part of its item a
     // follower needs, and nothing of the Crawl's request it carries.
-    queue.events(kind, crawl, { ...options, inputPath: "$.page", maxBytes: maxPartKeptBytes }).pipe(
+    queue.events(kind, crawl, { ...options, inputPath: "$.page", maxBytes: JobPages.maxPartKeptBytes }).pipe(
       Stream.mapEffect(toEvent),
       Stream.mapError(asContractError),
       Stream.withSpan("Crawler.events")
@@ -861,7 +843,7 @@ export const make = Effect.fn("Crawler.make")(function*() {
   const cancel = Effect.fn("Crawler.cancel")(function*(crawl: JobId) {
     // Another kind's job is not cancelled as a Crawl.
     const found = yield* queue.get(crawl).pipe(Effect.mapError(asContractError))
-    if (found.kind !== kind.name) return yield* Effect.fail(notFound())
+    if (found.kind !== kind.name) return yield* Effect.fail(JobPages.notFound("Crawl"))
     return yield* crawlRead(crawl, queue.cancel(crawl).pipe(Effect.mapError(asContractError)))
   })
 

@@ -1,18 +1,19 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import {
   type BatchCursor,
-  Internal,
+  type Internal,
   type InvalidRequest,
   type Job,
   type JobEvent,
   type JobId,
   type JobPart,
-  NotFound,
+  type NotFound,
   readBatchCursor
 } from "@xrio/contract"
 import { Context, Effect, Layer, Stream } from "effect"
 import * as Batcher from "./Batcher.ts"
 import * as Crawler from "./Crawler.ts"
+import * as JobPages from "./JobPages.ts"
 import * as JobQueue from "./JobQueue.ts"
 
 /**
@@ -38,13 +39,6 @@ export class Jobs extends Context.Service<Jobs, {
   readonly cancel: (job: JobId) => Effect.Effect<Job, NotFound | Internal>
 }>()("xrio/engine/Jobs") {}
 
-/**
- * The error for a job the Engine does not have. It names no id, the caller's
- * text, as a Batch's and a Crawl's do.
- */
-const notFound = () =>
-  new NotFound({ message: "The Engine has no job of that id: it may have expired, or never existed" })
-
 /** Builds the job routes' reader on the job queue, the Batcher and the Crawler. */
 export const make = Effect.fn("Jobs.make")(function*() {
   const queue = yield* JobQueue.JobQueue
@@ -61,14 +55,10 @@ export const make = Effect.fn("Jobs.make")(function*() {
   // find a job of another kind.
   const readerOf = (job: JobId) =>
     queue.kindOf(job).pipe(
-      Effect.mapError((error) =>
-        error._tag === "JobNotFound"
-          ? notFound()
-          : new Internal({ message: `The job could not be read: ${error.reason}` })
-      ),
+      Effect.mapError(JobPages.readError("job", "read")),
       Effect.flatMap((kind) => {
         const reader = readers.get(kind)
-        return reader === undefined ? Effect.fail(notFound()) : Effect.succeed(reader)
+        return reader === undefined ? Effect.fail(JobPages.notFound("job")) : Effect.succeed(reader)
       })
     )
 

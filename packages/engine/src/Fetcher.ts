@@ -85,6 +85,7 @@ import {
 } from "./Politeness.ts"
 import { recorded, together } from "./Recorded.ts"
 import type { InvalidProxySource, RelayUnavailable } from "./Relay.ts"
+import { remade } from "./Remade.ts"
 import * as Screenshot from "./Screenshot.ts"
 import {
   type CountryUnavailable,
@@ -2630,20 +2631,12 @@ const metaSessionOf = (session: Session) => ({
   ...(session.exitCountry === undefined ? {} : { exitCountry: session.exitCountry })
 })
 
-const encodeErrorAfterAttempts = Schema.encodeEffect(ErrorAfterAttempts)
-const decodeErrorAfterAttempts = Schema.decodeEffect(ErrorAfterAttempts)
+const remadeErrorAfterAttempts = remade(ErrorAfterAttempts)
 
-/**
- * `error` with `meta`, made again from its encoding, which holds exactly its
- * declared fields: an error itself is iterable and has a message of its own
- * that is not enumerable, so spreading it would not copy them.
- */
+/** `error` with `meta`, every other field as `error` has it (`remade`). */
 const withMeta = (error: ErrorAfterAttempts, meta: FailureMeta): Effect.Effect<ErrorAfterAttempts> =>
-  encodeErrorAfterAttempts(error).pipe(
-    Effect.flatMap((fields) => decodeErrorAfterAttempts({ ...fields, meta })),
-    // Neither step can fail: the error and its meta are each a value of their schemas.
-    Effect.orDie
-  )
+  // `meta` is a value of its schema, whose encoding is the value itself.
+  remadeErrorAfterAttempts(error, (fields) => ({ ...fields, meta }))
 
 /**
  * What every Session of `progress` has used, each up to now: all it used,

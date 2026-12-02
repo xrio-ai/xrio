@@ -70,24 +70,29 @@ export interface Discovery {
 /**
  * What a discovery does with a URL: `Load` it, or why not. A redirect's
  * target is judged as a URL found at its page's depth, so that a page whose
- * final URL is refused has its links left unread; but for the start page's,
- * which is judged as the start URL is (`Discovery.judgeStartRedirect`).
+ * final URL is refused adds none of its links; but for the start page's,
+ * which is judged as the start URL is (`Discovery.judgeStartRedirect`). A
+ * schema, so that an error that carries a judgment, as a Crawl's redirect
+ * does, declares its field by the words the rules give and no others.
+ *
+ * - `Load`: load it.
+ * - `TooLong`: past `maxUrlLength`, as given or as its key writes it.
+ * - `OutOfScope`: outside the discovery's scope.
+ * - `TooDeep`: further from the start URL than the discovery's depth.
+ * - `Excluded`: it matches an exclude rule.
+ * - `NotIncluded`: there are include rules, and it matches none.
+ * - `Disallowed`: its origin's robots.txt disallows it.
  */
-export type Judgment =
-  /** Load it. */
-  | "Load"
-  /** Past `maxUrlLength`, as given or as its key writes it. */
-  | "TooLong"
-  /** Outside the discovery's scope. */
-  | "OutOfScope"
-  /** Further from the start URL than the discovery's depth. */
-  | "TooDeep"
-  /** It matches an exclude rule. */
-  | "Excluded"
-  /** There are include rules, and it matches none. */
-  | "NotIncluded"
-  /** Its origin's robots.txt disallows it. */
-  | "Disallowed"
+export const Judgment = Schema.Literals([
+  "Load",
+  "TooLong",
+  "OutOfScope",
+  "TooDeep",
+  "Excluded",
+  "NotIncluded",
+  "Disallowed"
+])
+export type Judgment = typeof Judgment.Type
 
 /** What a discovery does with a redirect of its start page (`Discovery.judgeStartRedirect`). */
 export type StartRedirectJudgment = Extract<Judgment, "Load" | "TooLong" | "OutOfScope" | "Disallowed">

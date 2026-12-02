@@ -16,9 +16,8 @@ import {
   type JobId,
   maxBatchPageRequestBytes,
   maxBatchPageResultBytes,
-  maxBatchPartBytes,
   maxFetchUrls,
-  NotFound,
+  type NotFound,
   readBatchCursor,
   toErrorBody,
   toErrorReport
@@ -31,25 +30,6 @@ import * as JobQueue from "./JobQueue.ts"
 import * as Site from "./Site.ts"
 
 type PageOutcome = JobQueue.ItemOutcome<FetchResponse, JobPages.PageFailure>
-
-/**
- * The most bytes a part's answer writes for one of its pages beyond what
- * the page keeps, its request and its outcome, as JSON: the keys of its
- * URL and status; an error's type, `retryable` and request id beside the
- * error kept; or the opening of an error's message for a page Xrio gave up
- * on. Each is less than 200 bytes; a test measures them.
- */
-export const pageFramingBytes = 1_024
-
-/** The most bytes a part's answer writes beside its pages: its envelope, its `next` cursor and its `meta`. */
-export const partFramingBytes = 1_024
-
-/**
- * The most bytes one part's pages keep, their requests and outcomes
- * together, as the job queue counts them: what keeps the part's answer
- * within `maxBatchPartBytes`, beside what the answer writes around them.
- */
-export const maxPartKeptBytes = maxBatchPartBytes - maxFetchUrls * pageFramingBytes - partFramingBytes
 
 /**
  * Batch as a kind of job: each item is one page's Fetch, of its URL's Site,
@@ -115,7 +95,7 @@ export class Batcher extends Context.Service<Batcher, {
    * `after` is at it or past it, unless the stream fails: so a stream that
    * ends with neither was cut.
    * They are read at most ten at a time, and only as many as keep their
-   * pages' requests and results within `maxPartKeptBytes`, as a part's pages
+   * pages' requests and results within `JobPages.maxPartKeptBytes`, as a part's pages
    * are, but always one, so that one read holds no more of the Batch than a
    * read of a part does, the URL each event gives within it. With `eachRead`, each read
    * runs inside it, and a wait for the Batch's next event does not, so that
@@ -189,24 +169,8 @@ const endedPage = (url: HttpUrl, outcome: PageOutcome): EndedPage => {
 
 const decodeUrl = Schema.decodeUnknownEffect(HttpUrl)
 
-/**
- * The error for a Batch the Engine does not have. It names no id: the caller
- * has the one it sent, and an id is the caller's text, which a message, and so
- * a span's status and a log line, would carry as given, a line break and a
- * URL's query in it included.
- */
-const notFound = () =>
-  new NotFound({ message: "The Engine has no Batch of that id: it may have expired, or never existed" })
-
-/**
- * The contract's errors for the queue's, which name no Batch's id the caller
- * sent, as `notFound` says why: a queue's reason that names a job names the
- * Engine's own id of one it found, never the caller's text.
- */
-const asContractError = (error: JobQueue.JobNotFound | JobQueue.JobQueueFailed) =>
-  error._tag === "JobNotFound"
-    ? notFound()
-    : new Internal({ message: `The Batch could not be read or changed: ${error.reason}` })
+/** The contract's errors for the queue's on a read of a Batch or a change to it. */
+const asContractError = JobPages.readError("Batch", "read or changed")
 
 /** A Batch's job's summary as the Batch. */
 const batchFrom = (summary: JobQueue.JobSummary): Batch => {
@@ -225,7 +189,7 @@ const batchFrom = (summary: JobQueue.JobSummary): Batch => {
 
 /** A job's summary as a Batch: another kind's job is no Batch. */
 const batchOf = (summary: JobQueue.JobSummary) =>
-  summary.kind === kind.name ? Effect.succeed(batchFrom(summary)) : Effect.fail(notFound())
+  summary.kind === kind.name ? Effect.succeed(batchFrom(summary)) : Effect.fail(JobPages.notFound("Batch"))
 
 /** Each event of a Batch's job as the Batch's: a page's with the URL its event read. */
 const toEvent = (
@@ -261,31 +225,7 @@ export const make = Effect.fn("Batcher.make")(function*() {
     // no caller waits on a Batch, so its pages' errors would be the first it heard.
     yield* checkPageOptions(options)
     const summary = yield* queue.submitAndRead(kind, urls.map((url) => new FetchRequest({ ...options, url }))).pipe(
-      Effect.mapError((error) =>
-        error._tag === "JobOverBound"
-          ? new InvalidRequest({
-            message: `The Batch's pages' requests alone take ${JobPages.byteCount(error.bytes)}, more than ${
-              JobPages.boundPhrase(error.maxStoredBytes, "Batch")
-            }`
-          })
-          : error._tag === "JobItemOverBound"
-          ? new InvalidRequest({
-            message: `The Batch's page ${error.position + 1}'s request takes ${JobPages.byteCount(error.bytes)} as ` +
-              `kept, more than the ${
-                JobPages.byteCount(error.maxInputBytes)
-              } a Batch keeps of one page's request, so it was not queued`
-          })
-          : error._tag === "JobSiteOverBound"
-          ? new InvalidRequest({
-            message: `The Batch's page ${error.position + 1}'s Site, its host's registrable domain, takes ` +
-              `${JobPages.byteCount(error.bytes)}, more than the ${JobPages.byteCount(error.maxSiteBytes)} a DNS ` +
-              "name takes at most, " +
-              `so no such host can be fetched and it was not queued`
-          })
-          : error._tag === "JobNoRoom"
-          ? new Internal({ message: JobPages.noRoomMessage(error, "this Batch's requests") })
-          : new Internal({ message: `The Batch could not be queued: ${error.reason}` })
-      )
+      Effect.mapError(JobPages.submitError("Batch"))
     )
     yield* Effect.annotateCurrentSpan({ batch: summary.id, pages: urls.length })
     return batchFrom(summary)
@@ -301,7 +241,11 @@ export const make = Effect.fn("Batcher.make")(function*() {
 
   const pages = Effect.fn("Batcher.pages")(function*(batch: JobId, options: { readonly cursor?: BatchCursor } = {}) {
     const after = options.cursor === undefined ? undefined : yield* readBatchCursor(options.cursor, batch)
-    const { items, next } = yield* queue.items(kind, batch, { after, limit: maxFetchUrls, maxBytes: maxPartKeptBytes })
+    const { items, next } = yield* queue.items(kind, batch, {
+      after,
+      limit: maxFetchUrls,
+      maxBytes: JobPages.maxPartKeptBytes
+    })
       .pipe(Effect.mapError(asContractError))
     const part = items.map(({ input, status, outcome }): BatchPage => {
       if (outcome !== undefined) return endedPage(input.url, outcome)
@@ -338,7 +282,7 @@ export const make = Effect.fn("Batcher.make")(function*() {
     // while it does, and the URL it gives once more: at most about 48 MiB
     // for a request at `maxBatchPageRequestBytes` whose URL is nearly all of
     // it, and about 32 MiB for one whose URL is short.
-    queue.events(kind, batch, { ...options, inputPath: "$.url", maxBytes: maxPartKeptBytes }).pipe(
+    queue.events(kind, batch, { ...options, inputPath: "$.url", maxBytes: JobPages.maxPartKeptBytes }).pipe(
       Stream.mapEffect(toEvent),
       Stream.mapError(asContractError),
       Stream.withSpan("Batcher.events")

@@ -33,11 +33,13 @@ import {
   unsafeRedirect
 } from "../src/Fetcher.ts"
 import * as Guard from "../src/Guard.ts"
+import * as JobPages from "../src/JobPages.ts"
 import * as JobQueue from "../src/JobQueue.ts"
 import * as RobotsTxts from "../src/RobotsTxts.ts"
 import * as Storage from "../src/Storage.ts"
 import * as WebhookOutbox from "../src/WebhookOutbox.ts"
 import { crawlWebhooks } from "./CrawlWebhooks.ts"
+import { floorFor, setRoom } from "./SmallDisk.ts"
 
 // A Crawl over a stand-in for the Fetcher, which answers from a Site written
 // out in each test, as the Fetcher answers: a page with its links, a redirect
@@ -200,7 +202,8 @@ const standIn = (site: Readonly<Record<string, Answer>>) => {
  * A Crawler on a job queue in memory whose handler fetches through
  * `fetcher`, `concurrency` pages at once, its jobs keeping `maxStoredBytes`
  * at most if given, its Guard opening the hosts `allow` names, on
- * `storage` if given, else on a database of its own.
+ * `storage` if given, else on a database of its own, keeping `floor` free if
+ * given.
  */
 const crawlerWith = (
   fetcher: Crawler.CrawlFetcher,
@@ -209,6 +212,7 @@ const crawlerWith = (
     readonly maxStoredBytes?: number
     readonly allow?: ReadonlyArray<string>
     readonly storage?: Storage.Storage["Service"]
+    readonly floor?: Storage.Floor
   } = {}
 ) =>
   Effect.gen(function*() {
@@ -220,7 +224,8 @@ const crawlerWith = (
       Layer.provide(JobQueue.layer({
         handlers: [handler],
         concurrency: options.concurrency ?? 1,
-        ...(options.maxStoredBytes === undefined ? {} : { maxStoredBytes: options.maxStoredBytes })
+        ...(options.maxStoredBytes === undefined ? {} : { maxStoredBytes: options.maxStoredBytes }),
+        ...(options.floor === undefined ? {} : { floor: options.floor })
       })),
       Layer.provide(
         options.storage === undefined ? Storage.layerMemory : Layer.succeed(Storage.Storage, options.storage)
@@ -250,6 +255,10 @@ const allPages = (crawler: Crawler.Crawler["Service"], crawl: JobId) =>
     }
     return pages
   })
+
+/** How a submit of `request` was refused: its error's tag and message. */
+const submitRefused = (crawler: Crawler.Crawler["Service"], request: CrawlRequest) =>
+  Effect.map(Effect.flip(crawler.submit(request)), (error) => [error._tag, error.message])
 
 /** Runs a Crawl of `request` to its end: its events, then its pages and its summary. */
 const crawled = (crawler: Crawler.Crawler["Service"], request: CrawlRequest) =>
@@ -681,6 +690,13 @@ describe("Crawler", () => {
       assert.strictEqual(wall?.status === "failed" ? wall.error.type : undefined, "blocked")
       const page = wall?.status === "failed" ? wall.error.details?.["page"] : undefined
       assert.deepStrictEqual(page, { url: at("/wall"), markdown: `# ${at("/wall")}` })
+      // Every other field of the error is kept as the Fetch gave it.
+      if (wall?.status !== "failed") return
+      const { page: _page, ...details } = wall.error.details ?? {}
+      assert.deepStrictEqual<unknown>(
+        [wall.error.message, details, wall.meta],
+        ["The page is a challenge", { verdict: "challenge", status: 403, attempts: 1 }, refusedPageMeta]
+      )
     }).pipe(Effect.scoped))
 
   it.effect("takes no result from the cache at another URL than its page's, and fetches the page again live", () =>
@@ -944,7 +960,10 @@ describe("Crawler", () => {
       ) {
         assert.include(written.map((page) => page.outcome), outcome)
       }
-      for (const page of written) assert.isAtMost(page.framing, Batcher.pageFramingBytes, page.outcome)
+      for (const page of written) {
+        assert.isAtMost(page.framing, 200, page.outcome)
+        assert.isAtMost(page.framing, JobPages.pageFramingBytes, page.outcome)
+      }
     }).pipe(Effect.scoped))
 
   it("keeps one page's result within a Batch page's bound, and an error past it keeps the count of its links", () => {
@@ -977,6 +996,60 @@ describe("Crawler", () => {
       assert.include(errors[1]?.message ?? "", "the start URL is longer than 8000")
     }).pipe(Effect.scoped))
 
+  it.effect("refuses a request past one of the queue's bounds, saying which, and queues nothing", () =>
+    Effect.gen(function*() {
+      const { fetcher } = standIn({})
+      const storage = yield* Storage.layerMemory.pipe(Layer.build, Effect.map(Context.get(Storage.Storage)))
+      const errors = [
+        yield* submitRefused(yield* crawlerWith(fetcher, { storage, maxStoredBytes: 100 }), crawlOf()),
+        // A text to type of 17 MiB, a request past the 16 MiB a Crawl keeps of one page's.
+        yield* submitRefused(
+          yield* crawlerWith(fetcher, { storage }),
+          crawlOf({ actions: [{ type: "type", selector: "#q", text: "a".repeat(17 * 1_024 * 1_024) }] })
+        ),
+        // A host whose registrable domain, a label of 300 characters and its suffix, takes 304 bytes, which the URL
+        // standard reads but no DNS name can be.
+        yield* submitRefused(
+          yield* crawlerWith(fetcher, { storage }),
+          crawlOf({ url: HttpUrl.make(`https://${"a".repeat(300)}.com/`) })
+        )
+      ]
+      assert.deepStrictEqual(errors.map(([tag]) => tag), ["InvalidRequest", "InvalidRequest", "InvalidRequest"])
+      const [overBound, itemOverBound, siteOverBound] = errors.map(([, message]) => message ?? "")
+      assert.match(
+        overBound ?? "",
+        /^The Crawl's request takes [\d,]+ bytes, more than the 100 bytes a Crawl keeps at most of its pages' requests and results, as the Engine's job setting maxStoredBytes sets$/
+      )
+      assert.match(
+        itemOverBound ?? "",
+        /^The Crawl's request takes [\d,]+ bytes as kept, more than the 16,777,216 bytes a Crawl keeps of one page's request, so it was not queued$/
+      )
+      assert.strictEqual(
+        siteOverBound,
+        "The Crawl's Site, its start URL's registrable domain, takes 304 bytes, more than the 253 bytes a DNS name " +
+          "takes at most, so no such host can be fetched and it was not queued"
+      )
+      assert.deepStrictEqual(yield* storage.sql`SELECT COUNT(*) AS jobs FROM jobs`, [{ jobs: 0 }])
+    }).pipe(Effect.scoped))
+
+  it.effect("refuses a request the Engine's disk has too little room for above its floor with Internal, naming it, and queues nothing", () =>
+    Effect.gen(function*() {
+      const storage = yield* Storage.layerMemory.pipe(Layer.build, Effect.map(Context.get(Storage.Storage)))
+      // A floor of 256 MiB, of which the file system keeps about 197 MB alone: its free space holds that and the
+      // request, and the room left would not hold the rest.
+      const floorBytes = 256 * 1_024 * 1_024
+      const { room } = yield* setRoom(storage, { fileSystem: floorBytes, database: 4_096 })
+      const floor = yield* floorFor(floorBytes, room, maxBatchPageResultBytes)
+      const crawler = yield* crawlerWith(standIn({}).fetcher, { storage, floor })
+      const error = yield* Effect.flip(crawler.submit(crawlOf()))
+      assert.strictEqual(error._tag, "Internal")
+      assert.deepStrictEqual(yield* storage.sql`SELECT COUNT(*) AS jobs FROM jobs`, [{ jobs: 0 }])
+      assert.match(
+        error.message,
+        /^The Engine's disk has 268,435,456 bytes free on its file system and 4,096 bytes in its database's free pages, against a floor of 268,435,456 bytes; this Crawl's request, of [\d,]+ bytes, with what the pages being fetched may still write, may take [\d,]+ bytes as written, which pass through the database's log, on the file system, before they reach its pages, and the room left would be less than the floor, so it was not queued$/
+      )
+    }).pipe(Effect.scoped))
+
   it.effect("finds no Crawl by a Batch's id, nor a Batch by a Crawl's", () =>
     Effect.gen(function*() {
       const { batcher, crawler } = yield* Layer.merge(Batcher.layer, Crawler.layer).pipe(
@@ -999,7 +1072,10 @@ describe("Crawler", () => {
       ]
       for (const read of reads) {
         const error = yield* Effect.flip(read)
-        assert.deepStrictEqual([error._tag, error.message.includes("Crawl")], ["NotFound", true])
+        assert.deepStrictEqual([error._tag, error.message], [
+          "NotFound",
+          "The Engine has no Crawl of that id: it may have expired, or never existed"
+        ])
       }
       assert.strictEqual((yield* Effect.flip(Stream.runCollect(crawler.events(batch))))._tag, "NotFound")
       assert.strictEqual((yield* Effect.flip(batcher.get(crawl)))._tag, "NotFound")

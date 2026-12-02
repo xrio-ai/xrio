@@ -114,7 +114,10 @@ describe("Jobs", () => {
         yield* Effect.flip(Stream.runCollect(jobs.events(missing)))
       ]
       for (const error of errors) {
-        assert.strictEqual(error._tag, "NotFound")
+        assert.deepStrictEqual([error._tag, error.message], [
+          "NotFound",
+          "The Engine has no job of that id: it may have expired, or never existed"
+        ])
         assert.notInclude(error.message, "never-submitted")
         assert.notInclude(error.message, "secret")
       }
