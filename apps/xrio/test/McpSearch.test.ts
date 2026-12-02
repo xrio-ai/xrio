@@ -3,7 +3,6 @@ import { assert, describe, it, layer } from "@effect/vitest"
 import { BatchCursor, JobId, SearchBackendName } from "@xrio/contract"
 import { Telemetry } from "@xrio/engine"
 import { isolated, makeCollector } from "@xrio/engine/test/Collector"
-import { Ajv2020 } from "ajv/dist/2020.js"
 import { Effect, Layer, Schema } from "effect"
 import { cursorOf } from "../src/McpParts.ts"
 import { backendNames } from "./BackendNames.ts"
@@ -71,30 +70,6 @@ layer(searchingEngine)("The MCP server's search tool", (it) => {
         Object.keys(search?.inputSchema.properties ?? {}),
         ["query", "limit", "country", "language", "backend", "timeoutMs", "cursor"]
       )
-    }))
-
-  it.effect("states in its input schema the two forms it takes, a Search with no cursor or a cursor alone", () =>
-    Effect.gen(function*() {
-      const listed = yield* inSession((session) => session.request("tools/list", {}))
-      const { tools } = Schema.decodeUnknownSync(Schema.Struct({
-        tools: Schema.Array(
-          Schema.Struct({ name: Schema.String, inputSchema: Schema.Record(Schema.String, Schema.Unknown) })
-        )
-      }))("result" in listed ? listed.result : undefined)
-      const schema = tools.find((tool) => tool.name === "search")?.inputSchema ?? {}
-      // No combinator at the schema's top, where some model interfaces an agent's client passes it to may not take one.
-      for (const combinator of ["oneOf", "anyOf", "allOf"]) assert.notProperty(schema, combinator)
-      const validate = new Ajv2020({ strict: true, strictRequired: false }).compile(schema)
-      const cursor = cursorOf({ _tag: "Held", id: "00000000-0000-4000-8000-000000000000", at: 20_000 })
-      const taken = [{ query: "rivers" }, { query: "rivers", limit: 5, country: "US", backend: "bing" }, { cursor }]
-      const refused = [{}, { limit: 5 }, { query: "rivers", cursor }, { cursor, limit: 5 }]
-      assert.deepStrictEqual(taken.map((args) => validate(args)), [true, true, true])
-      assert.deepStrictEqual(refused.map((args) => validate(args)), [false, false, false, false])
-      // The tool takes what the schema takes, and refuses what it refuses.
-      const answered = yield* inSession((session) =>
-        Promise.all(refused.map((args) => session.callTool("search", args)))
-      )
-      assert.deepStrictEqual(answered.map(errorTypeOf), refused.map(() => "invalid_request"))
     }))
 
   it.effect("names no Search Backend as the Engine's own: its description names none, and its schema lists them alike", () =>

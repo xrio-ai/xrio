@@ -107,27 +107,37 @@ const SearchArguments = Schema.Struct({
 })
 
 /**
- * The two forms of the search tool's arguments, a Search with its query or
- * a cursor alone, as its input schema states them beside its fields, so
- * that a client that checks a call against the schema sends neither form
- * the tool refuses, no query and no cursor, or a cursor with anything
- * beside it: at least one field; a cursor with no other; and any field of a
- * Search with its query. Stated with no `oneOf`, `anyOf` or `allOf` at the
- * schema's top, which some agents' clients pass on to model interfaces
- * that may not take one there.
+ * The forms a reading tool's arguments take, as its input schema states them
+ * beside its fields, so that a client that checks a call against the schema
+ * sends no combination of fields the tool refuses: a cursor with no other
+ * field, or, with no cursor, the tool's request, whose form `request`
+ * states. Stated with `if`, `then` and `else`, which JSON Schema's draft 7
+ * and draft 2020-12 both read, so that a client that reads the schema as
+ * draft 7, as one of the protocol's 2025-06-18 revision may, holds a call to
+ * them too; and with no `oneOf`, `anyOf` or `allOf` at the schema's top,
+ * which some agents' clients pass on to model interfaces that may not take
+ * one there.
  */
-const searchForms = {
-  minProperties: 1,
-  dependentSchemas: {
-    cursor: { maxProperties: 1 },
-    ...Object.fromEntries(
-      Object.keys(SearchRequest.fields).filter((field) => field !== "query").map((field) => [
-        field,
-        { required: ["query"] }
-      ])
-    )
-  }
-}
+const formsOf = (request: Readonly<Record<string, unknown>>) => ({
+  if: { required: ["cursor"] },
+  // oxlint-disable-next-line unicorn/no-thenable -- JSON Schema's keyword, whose value is a schema, not a function.
+  then: { maxProperties: 1 },
+  else: request
+})
+
+/** The search tool's forms: a Search, which takes its query, or a cursor alone. */
+const searchForms = formsOf({ required: ["query"] })
+
+/** The fetch tool's forms: a Fetch of several URLs, with `urls` and no `url`; of one, with `url`; or a cursor alone. */
+const fetchForms = formsOf({
+  if: { required: ["urls"] },
+  // oxlint-disable-next-line unicorn/no-thenable -- JSON Schema's keyword, whose value is a schema, not a function.
+  then: { not: { required: ["url"] } },
+  else: { required: ["url"] }
+})
+
+/** The job tool's forms: a job's id, with or without `cancel`, or a cursor alone. */
+const jobForms = formsOf({ required: ["id"] })
 
 // A Batch takes no Screenshot: its schema declares one only to refuse it by name.
 const { screenshot: _screenshot, ...batchFields } = BatchRequest.fields
@@ -402,6 +412,7 @@ export const layer: Layer.Layer<
         title: "Fetch web pages",
         description: fetchDescription,
         schema: FetchArguments,
+        forms: fetchForms,
         readOnly: false,
         destructive: false
       }),
@@ -424,6 +435,7 @@ export const layer: Layer.Layer<
         title: "Follow or cancel a job",
         description: jobDescription,
         schema: JobArguments,
+        forms: jobForms,
         readOnly: false,
         destructive: true
       }),

@@ -11,6 +11,8 @@ import {
 } from "@xrio/contract"
 import { Batcher, JobQueue, Storage, Telemetry } from "@xrio/engine"
 import { isolated, makeCollector } from "@xrio/engine/test/Collector"
+import { Ajv2020 } from "ajv/dist/2020.js"
+import { Ajv } from "ajv/dist/ajv.js"
 import { Context, Effect, Layer, Redacted, Schema, Stream } from "effect"
 import * as Mcp from "../src/Mcp.ts"
 import { cursorOf, maxCursorLength, maxPartLength } from "../src/McpParts.ts"
@@ -108,6 +110,66 @@ layer(idleEngine)("The MCP server's tools", (it) => {
         assert.strictEqual(errorTypeOf(result), "invalid_request")
       }
       assert.include(textsOf(refused[4] ?? { content: [] })[0], `["url"]`)
+    }))
+
+  it.effect("state in their input schemas, read as draft 2020-12 or draft 7, the combinations of fields search, fetch and job take", () =>
+    Effect.gen(function*() {
+      const listed = yield* inSession((session) => session.request("tools/list", {}))
+      const { tools } = Schema.decodeUnknownSync(Schema.Struct({
+        tools: Schema.Array(
+          Schema.Struct({ name: Schema.String, inputSchema: Schema.Record(Schema.String, Schema.Unknown) })
+        )
+      }))("result" in listed ? listed.result : undefined)
+      const cursor = cursorOf({ _tag: "Held", id: "00000000-0000-4000-8000-000000000000", at: 20_000 })
+      const url = "https://example.com/"
+      const forms = [
+        {
+          tool: "search",
+          draft7: "strict",
+          taken: [{ query: "rivers" }, { query: "rivers", limit: 5, country: "US" }, { cursor }],
+          refused: [{}, { limit: 5 }, { query: "rivers", cursor }, { cursor, limit: 5 }]
+        },
+        {
+          tool: "fetch",
+          // Its `urls` is written in draft 2020-12's `prefixItems`, which a strict reader of draft 7 refuses
+          // as a keyword it does not know, and a lenient one passes over, reading the rest and the forms.
+          draft7: "lenient",
+          taken: [
+            { url },
+            { url, formats: ["markdown"], timeoutMs: 30_000 },
+            { urls: [url] },
+            { urls: [url, url], mode: "http" },
+            { cursor }
+          ],
+          refused: [{}, { formats: ["markdown"] }, { url, urls: [url] }, { cursor, url }, { cursor, mode: "http" }]
+        },
+        {
+          tool: "job",
+          draft7: "strict",
+          taken: [{ id: "a-batch" }, { id: "a-batch", cancel: true }, { cursor }],
+          refused: [{}, { cancel: true }, { cursor, id: "a-batch" }, { cursor, cancel: false }]
+        }
+      ]
+      for (const { draft7, refused, taken, tool } of forms) {
+        const schema = tools.find((each) => each.name === tool)?.inputSchema ?? {}
+        // No combinator at the schema's top, where some model interfaces an agent's client passes it to may not take one.
+        for (const combinator of ["oneOf", "anyOf", "allOf"]) assert.notProperty(schema, combinator)
+        // A non-empty list, as `urls`, is its first item in `prefixItems` and the rest in `items`, which Ajv's
+        // strict tuples take for a tuple left open; the forms' `required` names fields their own schema does not.
+        const options = { strict: true, strictRequired: false, strictTuples: false } as const
+        for (
+          const [draft, validate] of [
+            ["2020-12", new Ajv2020(options).compile(schema)],
+            ["7", new Ajv(draft7 === "strict" ? options : { strict: false }).compile(schema)]
+          ] as const
+        ) {
+          assert.deepStrictEqual(taken.map((args) => validate(args)), taken.map(() => true), `${tool}, ${draft}`)
+          assert.deepStrictEqual(refused.map((args) => validate(args)), refused.map(() => false), `${tool}, ${draft}`)
+        }
+        // The tool refuses what the schema refuses.
+        const answered = yield* inSession((session) => Promise.all(refused.map((args) => session.callTool(tool, args))))
+        assert.deepStrictEqual(answered.map(errorTypeOf), refused.map(() => "invalid_request"), tool)
+      }
     }))
 
   it.effect("say a cursor of a result no longer held is not_found, and one of another tool's is invalid_request", () =>
