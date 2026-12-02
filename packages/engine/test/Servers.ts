@@ -718,41 +718,81 @@ export const makeTlsTextSite = (answers: Readonly<Record<string, TextAnswer>>) =
     return { origin: `https://127.0.0.1:${port}`, port, pin, received }
   })
 
+/** The client hint the critical-hint sites ask for. */
+const criticalHint = "Sec-CH-UA-Full-Version-List"
+
+/** The headers that ask for the client hint `criticalHint` as critical. */
+const askingForTheHint = { "accept-ch": criticalHint, "critical-ch": criticalHint }
+
 /**
  * A site over HTTPS, at 127.0.0.1, with a certificate made for this run, which
- * a browser trusts by its `pin`, that asks for a critical client hint on a
- * later redirect. `/start` redirects to `/middle`, which redirects to `/final`
- * with `Accept-CH` and `Critical-CH` for `Sec-CH-UA-Full-Version-List`;
- * `/final` answers with a page. `received` holds each request's path, and
- * whether it sent the hint.
+ * a browser trusts by its `pin`, that answers each request with `answer`,
+ * given whether it sent the client hint `Sec-CH-UA-Full-Version-List`.
+ * `received` holds each request's path, and whether it sent the hint.
  */
-export const makeCriticalHintSite = Effect.gen(function*() {
-  const { key, cert, pin } = yield* makeCertificate("127.0.0.1")
-  const received: Array<{ readonly path: string; readonly hinted: boolean }> = []
-  const connections = new Set<Socket>()
-  const server = createHttpsServer({ key, cert }, (req, res) => {
-    received.push({ path: req.url ?? "", hinted: req.headers["sec-ch-ua-full-version-list"] !== undefined })
-    if (req.url === "/start") {
-      res.writeHead(302, { location: "/middle" })
-      res.end()
-    } else if (req.url === "/middle") {
-      res.writeHead(302, {
-        location: "/final",
-        "accept-ch": "Sec-CH-UA-Full-Version-List",
-        "critical-ch": "Sec-CH-UA-Full-Version-List"
+const makeHintSite = (answer: (req: IncomingMessage, res: ServerResponse, hinted: boolean) => void) =>
+  Effect.gen(function*() {
+    const { key, cert, pin } = yield* makeCertificate("127.0.0.1")
+    const received: Array<{ readonly path: string; readonly hinted: boolean }> = []
+    const connections = new Set<Socket>()
+    const server = createHttpsServer({ key, cert }, (req, res) => {
+      const hinted = req.headers[criticalHint.toLowerCase()] !== undefined
+      received.push({ path: req.url ?? "", hinted })
+      answer(req, res, hinted)
+    })
+    const port = yield* listen(server, connections)
+    return { origin: `https://127.0.0.1:${port}`, port, pin, received }
+  })
+
+/**
+ * A site over HTTPS, as `makeHintSite` makes, that asks for a critical client
+ * hint on a later redirect. `/start` redirects to `/middle`, which redirects
+ * to `/final` with `Accept-CH` and `Critical-CH` for
+ * `Sec-CH-UA-Full-Version-List`; `/final` answers with a page.
+ */
+export const makeCriticalHintSite = makeHintSite((req, res) => {
+  if (req.url === "/start") {
+    res.writeHead(302, { location: "/middle" })
+    res.end()
+  } else if (req.url === "/middle") {
+    res.writeHead(302, { location: "/final", ...askingForTheHint })
+    res.end()
+  } else if (req.url === "/final") {
+    res.writeHead(200, { "content-type": "text/html; charset=utf-8" })
+    res.end("<!DOCTYPE html><html><head><title>Final</title></head><body><p>Rivers</p></body></html>")
+  } else {
+    res.writeHead(404, { "content-type": "text/plain" })
+    res.end("not found")
+  }
+})
+
+/**
+ * A site over HTTPS, as `makeHintSite` makes, that answers a request without
+ * the client hint `Sec-CH-UA-Full-Version-List` with a short text answer of
+ * `firstStatus`, with no `Retry-After`, that asks for the hint as critical
+ * (`Accept-CH` and `Critical-CH`), so that the browser sends the request again
+ * with it; and a request with it with a 429 whose `Retry-After` is 600
+ * seconds: short text, or, when `asFile`, a short PDF sent as an attachment,
+ * which a Fetch holds as a file Chrome would save, so that its page never
+ * gets it.
+ */
+export const makeCriticalHintLimitSite = (firstStatus: number, options: { readonly asFile?: boolean } = {}) =>
+  makeHintSite((_req, res, hinted) => {
+    if (!hinted) {
+      res.writeHead(firstStatus, { "content-type": "text/plain", ...askingForTheHint })
+      res.end("Not yet")
+    } else if (options.asFile === true) {
+      res.writeHead(429, {
+        "content-type": "application/pdf",
+        "content-disposition": "attachment; filename=\"limited.pdf\"",
+        "retry-after": "600"
       })
-      res.end()
-    } else if (req.url === "/final") {
-      res.writeHead(200, { "content-type": "text/html; charset=utf-8" })
-      res.end("<!DOCTYPE html><html><head><title>Final</title></head><body><p>Rivers</p></body></html>")
+      res.end("%PDF-1.7\n%%EOF\n")
     } else {
-      res.writeHead(404, { "content-type": "text/plain" })
-      res.end("not found")
+      res.writeHead(429, { "content-type": "text/plain", "retry-after": "600" })
+      res.end("Too many requests")
     }
   })
-  const port = yield* listen(server, connections)
-  return { origin: `https://127.0.0.1:${port}`, port, pin, received }
-})
 
 /**
  * A site over HTTPS, at 127.0.0.1, with a certificate made for this run, which

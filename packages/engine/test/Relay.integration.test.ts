@@ -107,7 +107,8 @@ layer(NodeServices.layer, { excludeTestServices: true })("Relay with a browser",
         // so a Relay that held the head until the body came would leave the
         // navigation waiting until it gave up.
         const responses = yield* Page.observeDocumentResponses(page)
-        yield* Effect.forkScoped(Stream.runForEach(Stream.take(responses, 1), () => Effect.sync(site.release)))
+        const got = Stream.filter(responses, (response) => response._tag === "Page")
+        yield* Effect.forkScoped(Stream.runForEach(Stream.take(got, 1), () => Effect.sync(site.release)))
         const navigation = yield* Page.navigate(page, `http://127.0.0.1:${site.port}/`, { maxWait })
         assert.strictEqual(navigation.response?.status, 200)
         assert.include(yield* Page.content(page), "at last")

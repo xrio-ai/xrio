@@ -1467,6 +1467,48 @@ describe("Page.observeNetwork", () => {
     }))
 })
 
+/**
+ * Reports that the page sent `request`, a document's in the main frame unless
+ * `options` says otherwise, again after a response of `redirectedFrom` when it
+ * names one, whose headers the network has reported or will report unless
+ * `headersReported` is false.
+ */
+const requestSent = (
+  browser: FakeBrowser,
+  request: { readonly id: string; readonly loaderId: string; readonly url: string },
+  options: {
+    readonly type?: string
+    readonly frameId?: string
+    readonly redirectedFrom?: number
+    readonly headersReported?: boolean
+  } = {}
+) =>
+  browser.emit("Network.requestWillBeSent", {
+    requestId: request.id,
+    loaderId: request.loaderId,
+    documentURL: request.url,
+    request: { url: request.url, method: "GET", headers: {} },
+    timestamp: 1,
+    wallTime: 1,
+    initiator: { type: "other" },
+    type: options.type ?? "Document",
+    frameId: options.frameId ?? "F1",
+    redirectHasExtraInfo: options.headersReported ?? true,
+    ...(options.redirectedFrom === undefined
+      ? {}
+      : { redirectResponse: { url: request.url, status: options.redirectedFrom, headers: {} } })
+  }, "S1")
+
+/** Reports the headers of a response to the request `requestId` as the network received them. */
+const headersReceived = (browser: FakeBrowser, requestId: string, statusCode: number, headers: object = {}) =>
+  browser.emit("Network.responseReceivedExtraInfo", { requestId, statusCode, headers, blockedCookies: [] }, "S1")
+
+/** A document response's report, as a tuple that reads in an assertion. */
+const reportOf = (response: Page.DocumentResponse) =>
+  response._tag === "Page"
+    ? ["Page", response.loaderId, response.sentBefore, response.response.status]
+    : ["Network", response.loaderId, response.sentBefore, response.url, response.status, response.headers]
+
 describe("Page.observeDocumentResponses", () => {
   it.effect("gives each response to the page's documents as it arrives, with its loader, before the page loads, and no frame's", () =>
     Effect.gen(function*() {
@@ -1480,13 +1522,102 @@ describe("Page.observeDocumentResponses", () => {
       // A document the page goes on to by itself.
       yield* responded("https://a.test/limited", 429, "L2")
       assert.deepStrictEqual(
-        (yield* Fiber.join(statuses)).map(({ loaderId, response }) => [loaderId, response.status]),
+        (yield* Fiber.join(statuses)).map((response) =>
+          response._tag === "Page" ? [response.loaderId, response.response.status] : response._tag
+        ),
         [
           ["L1", 200],
           ["L2", 429]
         ]
       )
       assert.isUndefined(navigation.pollUnsafe())
+    }))
+
+  it.effect(
+    "gives what the network reports of a document's request in order, each response by its loader and the times its request was sent before it, and nothing of a frame's or a subresource's",
+    () =>
+      Effect.gen(function*() {
+        const { browser, page, responded } = yield* openPage()
+        const responses = yield* Page.observeDocumentResponses(page)
+        const read = yield* Effect.forkChild(Stream.runCollect(Stream.take(responses, 4)))
+        // A response before its request was seen is no document's that the reader knows of.
+        yield* headersReceived(browser, "R0", 500)
+        yield* requestSent(browser, { id: "L1", loaderId: "L1", url: "https://a.test/hop" })
+        yield* requestSent(browser, { id: "S1", loaderId: "L1", url: "https://a.test/app.js" }, { type: "Script" })
+        yield* requestSent(browser, { id: "L9", loaderId: "L9", url: "https://ads.test/frame" }, { frameId: "F2" })
+        yield* headersReceived(browser, "S1", 503)
+        yield* headersReceived(browser, "L9", 503)
+        yield* requestSent(browser, { id: "L9", loaderId: "L9", url: "https://ads.test/next" }, {
+          frameId: "F2",
+          redirectedFrom: 302
+        })
+        // As Chrome reported them in a probe: a redirect; a 403 that asks for a
+        // critical client hint, and the request sent again for it, as a redirect
+        // of its own; and the response to that request, of which only the page's
+        // report comes.
+        yield* headersReceived(browser, "L1", 302, { location: "/page" })
+        yield* requestSent(browser, { id: "L1", loaderId: "L1", url: "https://a.test/page" }, { redirectedFrom: 302 })
+        yield* headersReceived(browser, "L1", 403, { "critical-ch": "Sec-CH-UA-Full-Version-List" })
+        yield* requestSent(browser, { id: "L1", loaderId: "L1", url: "https://a.test/page" }, { redirectedFrom: 307 })
+        yield* responded("https://a.test/page", 429)
+        // The page's next document, whose request the page's own script started.
+        yield* requestSent(browser, { id: "L2", loaderId: "L2", url: "https://a.test/next" })
+        yield* headersReceived(browser, "L2", 200)
+        assert.deepStrictEqual((yield* Fiber.join(read)).map(reportOf), [
+          ["Network", "L1", 0, "https://a.test/hop", 302, { location: "/page" }],
+          ["Network", "L1", 1, "https://a.test/page", 403, { "critical-ch": "Sec-CH-UA-Full-Version-List" }],
+          ["Page", "L1", 2, 429],
+          ["Network", "L2", 0, "https://a.test/next", 200, {}]
+        ])
+      })
+  )
+
+  it.effect(
+    "gives the headers of a response that come after the report that its request was sent again as that response's",
+    () =>
+      Effect.gen(function*() {
+        const { browser, page, responded } = yield* openPage()
+        const responses = yield* Page.observeDocumentResponses(page)
+        const read = yield* Effect.forkChild(Stream.runCollect(Stream.take(responses, 4)))
+        // The request sent again after a 302 whose headers come only after it, then a 503's.
+        yield* requestSent(browser, { id: "L1", loaderId: "L1", url: "https://a.test/hop" })
+        yield* requestSent(browser, { id: "L1", loaderId: "L1", url: "https://a.test/page" }, { redirectedFrom: 302 })
+        yield* headersReceived(browser, "L1", 302, { location: "/page" })
+        yield* headersReceived(browser, "L1", 503)
+        yield* responded("https://a.test/page", 503)
+        // A request sent again whose redirected response's headers the browser says it reports none of.
+        yield* requestSent(browser, { id: "L2", loaderId: "L2", url: "https://a.test/one" })
+        yield* requestSent(browser, { id: "L2", loaderId: "L2", url: "https://a.test/two" }, {
+          redirectedFrom: 302,
+          headersReported: false
+        })
+        yield* headersReceived(browser, "L2", 200)
+        assert.deepStrictEqual((yield* Fiber.join(read)).map(reportOf), [
+          ["Network", "L1", 0, "https://a.test/hop", 302, { location: "/page" }],
+          ["Network", "L1", 1, "https://a.test/page", 503, {}],
+          ["Page", "L1", 1, 503],
+          ["Network", "L2", 1, "https://a.test/two", 200, {}]
+        ])
+      })
+  )
+
+  it.effect("gives the headers of a response thrown away that come after the page's response as that response's", () =>
+    Effect.gen(function*() {
+      const { browser, page, responded } = yield* openPage()
+      const responses = yield* Page.observeDocumentResponses(page)
+      const read = yield* Effect.forkChild(Stream.runCollect(Stream.take(responses, 3)))
+      // A critical-hint resend reported before the headers of the 429 it threw away, which come only after the
+      // page's response; then a header report of no response owed, the page's own.
+      yield* requestSent(browser, { id: "L1", loaderId: "L1", url: "https://a.test/page" })
+      yield* requestSent(browser, { id: "L1", loaderId: "L1", url: "https://a.test/page" }, { redirectedFrom: 307 })
+      yield* responded("https://a.test/page", 200)
+      yield* headersReceived(browser, "L1", 429, { "retry-after": "600" })
+      yield* headersReceived(browser, "L1", 200)
+      assert.deepStrictEqual((yield* Fiber.join(read)).map(reportOf), [
+        ["Page", "L1", 1, 200],
+        ["Network", "L1", 0, "https://a.test/page", 429, { "retry-after": "600" }],
+        ["Network", "L1", 1, "https://a.test/page", 200, {}]
+      ])
     }))
 })
 
@@ -2941,6 +3072,30 @@ describe("Page.redirectTarget", () => {
 })
 
 describe("Page.readDocumentBodies", () => {
+  it.effect("names each response it reads by the times its document's request was sent before it", () =>
+    Effect.gen(function*() {
+      const { browser, page } = yield* pageHolding("%PDF-1.4", false)
+      const read: Array<readonly [string, number, number]> = []
+      yield* Page.readDocumentBodies(page, {
+        decide: () => "read",
+        onRead: ({ loaderId, sentBefore, status }) => Effect.sync(() => void read.push([loaderId, sentBefore, status])),
+        maxBodyBytes: Page.BodyBytes.make(1024)
+      })
+      // A 302, then a 503 sent as a PDF; then another document's 200, and a
+      // frame's request, which is no document of the page's.
+      yield* requestSent(browser, { id: "L1", loaderId: "L1", url: "https://a.test/hop" })
+      yield* requestSent(browser, { id: "L1", loaderId: "L1", url: "https://a.test/page" }, { redirectedFrom: 302 })
+      yield* pausedDocument(browser, "R1", "L1", 503)
+      yield* requestSent(browser, { id: "L2", loaderId: "L2", url: "https://a.test/next" })
+      yield* requestSent(browser, { id: "L2", loaderId: "L2", url: "https://a.test/next" }, {
+        frameId: "F2",
+        redirectedFrom: 302
+      })
+      yield* pausedDocument(browser, "R2", "L2")
+      yield* settle(() => read.length === 2)
+      assert.deepStrictEqual(read, [["L1", 1, 503], ["L2", 0, 200]])
+    }).pipe(Effect.scoped))
+
   it.effect("gives a body read past its bound as too large before its stream's close reaches the browser", () =>
     Effect.gen(function*() {
       const script = answers({ unanswered: ["Page.navigate", "IO.close", "Fetch.failRequest"] })

@@ -3,11 +3,12 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, layer } from "@effect/vitest"
-import { Clock, Duration, Effect, Fiber, FileSystem, Layer, Logger, Result } from "effect"
+import { Clock, Context, Duration, Effect, Fiber, FileSystem, Layer, Logger, Result } from "effect"
 import { createServer } from "node:http"
 import { basename, dirname } from "node:path"
 import * as Fetcher from "../src/Fetcher.ts"
 import { page } from "./BlockSite.ts"
+import { browserWith } from "./Browsers.ts"
 import {
   engineLayer,
   executablePath,
@@ -22,7 +23,7 @@ import {
   unlimited,
   waitsOf
 } from "./Fetchers.ts"
-import { eventually, listen, makeStalledSite, makeTextSite, unusedPort } from "./Servers.ts"
+import { eventually, listen, makeCriticalHintLimitSite, makeStalledSite, makeTextSite, unusedPort } from "./Servers.ts"
 import { timeScale } from "./TimeScale.ts"
 import { hour, steppingBy } from "./WallClock.ts"
 
@@ -126,26 +127,86 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
   // its own, since each holds the Site 127.0.0.1.
   const honoringRetryAfter = { maxInFlight: 1_000, intervalMs: 0, backoffMs: 0, maxBackoffMs: 0 }
 
-  layer(fetcherLayer((origin) => Effect.succeed(`${origin}/trace`), { siteLimits: honoringRetryAfter }), {
-    excludeTestServices: true
-  })("and a Site that answers 429 with a page that never ends", (it) => {
-    it.effect("holds the Site from the moment a 429's Retry-After arrives, while its page still loads", () =>
-      Effect.gen(function*() {
-        const fetcher = yield* Fetcher.Fetcher
-        const { origin } = yield* LocalSite
-        const stalled = yield* makeStalledSite("x".repeat(4_096), { status: 429, headers: { "retry-after": "600" } })
-        const loading = yield* Effect.forkChild(
-          fetcher.fetch(yield* request({ url: stalled.origin, timeoutMs: 60_000 }))
+  // The first bytes of a text 429 whose body never ends: past the 1,024
+  // bytes the browser sniffs before the page, or a hold, gets the response,
+  // and short of them.
+  const stalledTexts = [
+    { kind: "past the bytes the browser sniffs", start: "x".repeat(4_096) },
+    { kind: "short of the bytes the browser sniffs", start: "Too many requests" }
+  ]
+
+  for (const { kind, start } of stalledTexts) {
+    layer(fetcherLayer((origin) => Effect.succeed(`${origin}/trace`), { siteLimits: honoringRetryAfter }), {
+      excludeTestServices: true
+    })(`and a Site that answers 429 with a page that never ends, its text ${kind}`, (it) => {
+      it.effect("holds the Site from the moment a 429's Retry-After arrives, while its page still loads", () =>
+        Effect.gen(function*() {
+          const fetcher = yield* Fetcher.Fetcher
+          const { origin } = yield* LocalSite
+          const stalled = yield* makeStalledSite(start, { status: 429, headers: { "retry-after": "600" } })
+          const loading = yield* Effect.forkChild(
+            fetcher.fetch(yield* request({ url: stalled.origin, timeoutMs: 60_000 }))
+          )
+          const error = yield* firstHold(`${origin}/article`)
+          assert.include(
+            error.message,
+            "had no turn among 127.0.0.1's requests in time: its errors or its Retry-After hold it"
+          )
+          assert.isUndefined(loading.pollUnsafe())
+          yield* Fiber.interrupt(loading)
+        }))
+    })
+  }
+
+  // The first answer of a Site that asks for a critical client hint, before
+  // its 429 to the request sent again: a 403, and a 429 with no Retry-After,
+  // which with no backoff holds nothing; and that 429 as text, or as a PDF
+  // file, which the page never gets, and which only the reader of its body
+  // reports.
+  const critical = [
+    { firstStatus: 403, asFile: false, kind: "text" },
+    { firstStatus: 429, asFile: false, kind: "text" },
+    { firstStatus: 429, asFile: true, kind: "a file held" }
+  ]
+  for (const { asFile, firstStatus, kind } of critical) {
+    layer(fetcherLayer((origin) => Effect.succeed(`${origin}/trace`)), { excludeTestServices: true })(
+      `and a Site whose ${firstStatus} asks for a critical client hint, and whose answer to the request sent again is a 429, ${kind}`,
+      (it) => {
+        it.effect.skipIf(process.platform === "win32")(
+          `holds the Site for the 429's Retry-After, though the ${firstStatus} the browser threw away came first`,
+          () =>
+            Effect.gen(function*() {
+              const { origin } = yield* LocalSite
+              const hinting = yield* makeCriticalHintLimitSite(firstStatus, { asFile })
+              // An Engine of its own, whose browser trusts the site's certificate,
+              // and whose hold of the Site 127.0.0.1 no other case meets.
+              const engine = yield* Layer.build(engineLayer({
+                browser: yield* browserWith(executablePath ?? "", [
+                  `--ignore-certificate-errors-spki-list=${hinting.pin}`
+                ]),
+                echoEndpoint: `${origin}/trace`,
+                siteLimits: honoringRetryAfter
+              }))
+              const fetcher = Context.get(engine, Fetcher.Fetcher)
+              // No action after the refusal, whose wait would outlast nothing here.
+              yield* Effect.result(
+                fetcher.fetch(yield* request({ url: `${hinting.origin}/page`, retryRules: { blocked: [] } }))
+              )
+              // The first answer was thrown away for the hint, and the request sent again with it got the 429; the
+              // page's own requests, not its icon's.
+              assert.deepStrictEqual(hinting.received.filter(({ path }) => path === "/page"), [
+                { path: "/page", hinted: false },
+                { path: "/page", hinted: true }
+              ])
+              // The first answer was told as the network received it; the 429 is still told, as the page got it, or
+              // as its body was read.
+              const held = yield* Effect.flip(fetcher.fetch(yield* request({ url: `${origin}/article` })))
+              assert.include(held.message, "its errors or its Retry-After hold it")
+            })
         )
-        const error = yield* firstHold(`${origin}/article`)
-        assert.include(
-          error.message,
-          "had no turn among 127.0.0.1's requests in time: its errors or its Retry-After hold it"
-        )
-        assert.isUndefined(loading.pollUnsafe())
-        yield* Fiber.interrupt(loading)
-      }))
-  })
+      }
+    )
+  }
 
   layer(fetcherLayer((origin) => Effect.succeed(`${origin}/trace`), { siteLimits: honoringRetryAfter }), {
     excludeTestServices: true
@@ -223,13 +284,6 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
       }))
   })
 
-  // The first bytes of a held text 429 whose body never ends: past the 1,024
-  // bytes the browser sniffs before the hold gets the response, and short of them.
-  const stalledTexts = [
-    { kind: "past the bytes the browser sniffs", start: "x".repeat(4_096) },
-    { kind: "short of the bytes the browser sniffs", start: "Too many requests" }
-  ]
-
   for (const { kind, start } of stalledTexts) {
     layer(fetcherLayer((origin) => Effect.succeed(`${origin}/trace`), { siteLimits: honoringRetryAfter }), {
       excludeTestServices: true
@@ -274,55 +328,59 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
     )
   }
 
-  layer(fetcherLayer((origin) => Effect.succeed(`${origin}/trace`)), { excludeTestServices: true })(
-    "and a Site whose short text error is slow to end",
-    (it) => {
-      it.effect("counts a short text error's headers in http Mode as the site's answer, however slow its body", () =>
-        Effect.gen(function*() {
-          const timeoutMs = 10_000 * timeScale
-          let requests = 0
-          // The headers and a few bytes at once, short of what the browser sniffs, the rest past half the page's time.
-          const server = createServer((_incoming, response) => {
-            requests++
-            response.writeHead(404, { "content-type": "text/plain" })
-            response.write("This page")
-            setTimeout(() => response.end(" is not here any more."), timeoutMs * 0.55)
-          })
-          const origin = `http://127.0.0.1:${yield* listen(server, new Set())}`
-          const fetcher = yield* Fetcher.Fetcher
-          // A rule that can act on a `timeout`, so that the page must answer within half its time.
-          const fetched = yield* fetcher.fetch(
-            yield* request({ url: `${origin}/gone`, mode: "http", timeoutMs, retryRules: { timeout: ["new-session"] } })
-          )
-          assert.deepStrictEqual([fetched.meta.status, fetched.meta.attempts, requests], [404, 1, 1])
-        }))
-    }
-  )
+  // Each of a Fetch's Modes that reads the site's answer from its headers as the network received them.
+  for (const mode of ["http", "headless"] as const) {
+    layer(fetcherLayer((origin) => Effect.succeed(`${origin}/trace`)), { excludeTestServices: true })(
+      `and a Site whose short text error is slow to end, in ${mode} Mode`,
+      (it) => {
+        it.effect("counts a short text error's headers as the site's answer, however slow its body", () =>
+          Effect.gen(function*() {
+            const timeoutMs = 10_000 * timeScale
+            // The requests for the page, not for anything a loaded page asks for after it, such as its icon.
+            let requests = 0
+            // The headers and a few bytes at once, short of what the browser sniffs, the rest past half the page's time.
+            const server = createServer((incoming, response) => {
+              if (incoming.url === "/gone") requests++
+              response.writeHead(404, { "content-type": "text/plain" })
+              response.write("This page")
+              setTimeout(() => response.end(" is not here any more."), timeoutMs * 0.55)
+            })
+            const origin = `http://127.0.0.1:${yield* listen(server, new Set())}`
+            const fetcher = yield* Fetcher.Fetcher
+            // A rule that can act on a `timeout`, so that the page must answer within half its time.
+            const fetched = yield* fetcher.fetch(
+              yield* request({ url: `${origin}/gone`, mode, timeoutMs, retryRules: { timeout: ["new-session"] } })
+            )
+            assert.deepStrictEqual([fetched.meta.status, fetched.meta.attempts, requests], [404, 1, 1])
+          }))
+      }
+    )
 
-  layer(
-    fetcherLayer((origin) => Effect.succeed(`${origin}/trace`), {
-      siteLimits: { ...unlimited, backoffMs: 2_000 * timeScale, maxBackoffMs: 600_000 }
-    }),
-    { excludeTestServices: true }
-  )("and a backoff that doubles, and a short text 503 that ends after its headers", (it) => {
-    it.effect("counts a held short text error that both its readers see as one error of its Site", () =>
-      Effect.gen(function*() {
-        const fetcher = yield* Fetcher.Fetcher
-        const { origin } = yield* LocalSite
-        // Read from its headers as they arrive, and held once its body ends, a second later.
-        const server = createServer((_incoming, response) => {
-          response.writeHead(503, { "content-type": "text/plain" })
-          response.write("Down for a moment")
-          setTimeout(() => response.end(), 1_000 * timeScale)
-        })
-        const down = `http://127.0.0.1:${yield* listen(server, new Set())}/`
-        yield* Effect.result(fetcher.fetch(yield* request({ url: down, mode: "http", retryRules: { maxAttempts: 1 } })))
-        // One error holds the Site for one backoff, which this page's time outlasts; counted twice, it would hold
-        // the Site for two from the second telling, past the page's time, and the page would get no turn.
-        const next = yield* fetcher.fetch(yield* request({ url: `${origin}/article`, timeoutMs: 3_000 * timeScale }))
-        assert.strictEqual(next.meta.status, 200)
-      }))
-  })
+    layer(
+      fetcherLayer((origin) => Effect.succeed(`${origin}/trace`), {
+        siteLimits: { ...unlimited, backoffMs: 2_000 * timeScale, maxBackoffMs: 600_000 }
+      }),
+      { excludeTestServices: true }
+    )(`and a backoff that doubles, and a short text 503 that ends after its headers, in ${mode} Mode`, (it) => {
+      it.effect("counts a short text error that both its readers see as one error of its Site", () =>
+        Effect.gen(function*() {
+          const fetcher = yield* Fetcher.Fetcher
+          const { origin } = yield* LocalSite
+          // Read from its headers as they arrive, and by the page, or the hold, once its body ends, a second later.
+          const server = createServer((_incoming, response) => {
+            response.writeHead(503, { "content-type": "text/plain" })
+            response.write("Down for a moment")
+            setTimeout(() => response.end(), 1_000 * timeScale)
+          })
+          const down = `http://127.0.0.1:${yield* listen(server, new Set())}/`
+          yield* Effect.result(fetcher.fetch(yield* request({ url: down, mode, retryRules: { maxAttempts: 1 } })))
+          // One error holds the Site for one backoff, which this page's time outlasts; counted twice, it would hold
+          // the Site for two from the second telling, past the page's time, and the page would get no turn.
+          const next = yield* fetcher.fetch(yield* request({ url: `${origin}/article`, timeoutMs: 3_000 * timeScale }))
+          assert.strictEqual(next.meta.status, 200)
+        }))
+    })
+  }
 
   layer(fetcherLayer((origin) => Effect.succeed(`${origin}/trace`), { siteLimits: honoringRetryAfter }), {
     excludeTestServices: true

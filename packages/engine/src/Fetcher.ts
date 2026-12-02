@@ -72,7 +72,17 @@ import * as Monotonic from "./Monotonic.ts"
 import * as NextAction from "./NextAction.ts"
 import type { PersonaUnavailable } from "./PersonaSelection.ts"
 import { autoModes, type PlaybookFailed, Playbooks } from "./Playbook.ts"
-import { type Answer, answeredOnce, NoTurnInTime, type Place, Politeness, type Turn, turnAfter } from "./Politeness.ts"
+import {
+  answeredOnce,
+  type DocumentAnswers,
+  documentAnswers,
+  NoTurnInTime,
+  type Place,
+  Politeness,
+  type Responded,
+  type Turn,
+  turnAfter
+} from "./Politeness.ts"
 import { recorded, together } from "./Recorded.ts"
 import type { InvalidProxySource, RelayUnavailable } from "./Relay.ts"
 import * as Screenshot from "./Screenshot.ts"
@@ -1476,58 +1486,44 @@ export const judgingInTurn = (
       )
   }
 
-/** A document's response, as the politeness limits read it. */
-const respondedWith = (response: Protocol.Network.Response): Answer => ({
+/** A response, by its status and headers, as the politeness limits read it. */
+const respondedAs = (status: number, headers: Protocol.Network.Headers): Responded => ({
   _tag: "Responded",
-  status: response.status,
-  retryAfter: headerOf(response.headers, "retry-after")
+  status,
+  retryAfter: headerOf(headers, "retry-after")
 })
+
+/** A document's response, as the politeness limits read it. */
+const respondedWith = (response: Protocol.Network.Response): Responded => respondedAs(response.status, response.headers)
 
 /**
  * A response paused at the DevTools Fetch domain, to be read or held, as the
  * politeness limits read it: by its status and headers.
  */
-const respondedPaused = (response: Pick<Page.HeldResponse, "status" | "headers">): Answer => ({
-  _tag: "Responded",
-  status: response.status,
-  retryAfter: headerOf(joinedHeaders(response.headers), "retry-after")
-})
+const respondedPaused = (response: Pick<Page.HeldResponse, "status" | "headers">): Responded =>
+  respondedAs(response.status, joinedHeaders(response.headers))
 
 /**
- * The first answer of 400 or more to `page`'s document, from its headers as
- * the network received them (`Network.responseReceivedExtraInfo`), as the
- * Site's limits read it, with its status and the URL its request last asked
- * for, a redirect's included: the browser gives a hold at the response a
- * text response only once it has sniffed 1,024 bytes of it, or its end, so
- * an error whose body stalls short of that is read from its headers.
- * Subscribed as it is called, and never succeeds when no such answer comes.
+ * The first answer of 400 or more to `page`'s documents, from its headers as
+ * the network received them (`Page.observeDocumentResponses`), as the Site's
+ * limits read it, with its status and the URL it answered, a redirect's
+ * included: the browser gives a hold at the response a text
+ * response only once it has sniffed 1,024 bytes of it, or its end, so an
+ * error whose body stalls short of that is read from its headers. Subscribed
+ * as it is called, and never succeeds when no such answer comes.
  */
 const errorAsReceived = Effect.fn("Fetcher.errorAsReceived")(function*(page: Page.Page) {
-  const reports = yield* page.listenAll(["Network.requestWillBeSent", "Network.responseReceivedExtraInfo"])
-  // The document's request, and the URL it last asked for.
-  let document: { readonly id: string; readonly url: string } | undefined
-  return Stream.runHead(reports.pipe(
-    Stream.filterMap((report) => {
-      if (report.method === "Network.requestWillBeSent") {
-        const { params } = report
-        if (params.type === "Document" && params.frameId === page.targetId) {
-          document = { id: params.requestId, url: params.request.url }
-        }
-        return Result.failVoid
-      }
-      const { params } = report
-      return document === undefined || params.requestId !== document.id || params.statusCode < 400
-        ? Result.failVoid
-        : Result.succeed({
-          url: document.url,
-          status: params.statusCode,
-          answer: {
-            _tag: "Responded",
-            status: params.statusCode,
-            retryAfter: headerOf(params.headers, "retry-after")
-          } satisfies Answer
+  const responses = yield* Page.observeDocumentResponses(page)
+  return Stream.runHead(responses.pipe(
+    Stream.filterMap((response) =>
+      response._tag === "Network" && response.status >= 400
+        ? Result.succeed({
+          url: response.url,
+          status: response.status,
+          answer: respondedAs(response.status, response.headers)
         })
-    })
+        : Result.failVoid
+    )
   )).pipe(Effect.flatMap(Option.match({ onNone: () => Effect.never, onSome: Effect.succeed })))
 })
 
@@ -1916,19 +1912,21 @@ const isStoppedFirst = (navigation: unknown): navigation is StoppedFirst =>
 /**
  * Starts watching a navigation in a turn among the Site's requests, once it
  * has started, and gives the navigation, with whether the site has answered
- * it yet. It tells the Site's limits how the site answered: every response to
- * the page's documents as it arrives, for as long as the calling scope, the
- * Session's, lasts, so that a `Retry-After` holds the Site while a page still
- * loads, or once it has replaced itself; and that it gave no answer when the
- * navigation failed on the network before any response, unless it failed on
- * the Session's exit, which no site saw, or found a file to download. The
- * documents whose responses its caller has told the turn of already, as
- * ones whose bodies are read before the page gets them, are in `told`, by
- * their loaders' ids: each counts as the site's answer, and is not told
- * again when the page gets it, so that each response counts once. So the
- * site has answered once `answeredBefore` says it has, as when it answered
- * with a redirect its judge refused, which the limits are told nothing of
- * (`judgingInTurn`).
+ * it yet. It tells the Site's limits how the site answered, through
+ * `answers`, for as long as the calling scope, the Session's, lasts: each
+ * answer to the page's documents at most once, from what the browser
+ * reports of it, so that a `Retry-After` holds the Site while a page still
+ * loads, or once it has replaced itself (`documentAnswers`). An error is
+ * told as its headers arrive, since the page gets a text response only once
+ * the browser has sniffed 1,024 bytes of its body, or its end, which a short
+ * body that stalls never brings; any other answer once its body is read or
+ * the page gets it; and a redirect never. Its caller tells `answers` of the
+ * responses whose bodies are read before the page gets them. And it tells
+ * that the site gave no answer when the navigation failed on the network
+ * before any response, unless it failed on the Session's exit, which no
+ * site saw, or found a file to download. The site has also answered once
+ * `answeredBefore` says it has, as when it answered with a redirect its
+ * judge refused, which the limits are told nothing of (`judgingInTurn`).
  */
 const watchInTurn = Effect.fn("Fetcher.watchInTurn")(
   function*(
@@ -1936,16 +1934,19 @@ const watchInTurn = Effect.fn("Fetcher.watchInTurn")(
     page: Page.Page,
     url: string,
     options: Page.NavigateOptions,
-    told: ReadonlySet<string> = new Set(),
+    answers: DocumentAnswers = documentAnswers(turn),
     answeredBefore: () => boolean = () => false
   ) {
-    let responded = false
     const responses = yield* Page.observeDocumentResponses(page)
-    yield* Effect.forkScoped(Stream.runForEach(responses, ({ loaderId, response }) => {
-      responded = true
-      return told.has(loaderId) ? Effect.void : turn.answered(respondedWith(response))
-    }))
-    const answered = () => responded || told.size > 0 || answeredBefore()
+    yield* Effect.forkScoped(Stream.runForEach(responses, (response) =>
+      response._tag === "Network"
+        ? answers.fromNetwork(
+          response.loaderId,
+          response.sentBefore,
+          respondedAs(response.status, response.headers)
+        )
+        : answers.fromPage(response.loaderId, response.sentBefore, respondedWith(response.response))))
+    const answered = () => answers.answered() || answeredBefore()
     const navigation = Page.navigate(page, url, options).pipe(
       Effect.tapError((error) =>
         error instanceof Page.NavigationError && !answered() && !toldNothingOfItsSite(error)
@@ -3994,10 +3995,10 @@ export const make = Effect.fn("Fetcher.make")(function*(
       // All that follows, raced with the browser's failure of the page.
       return yield* Effect.raceFirst(
         Effect.gen(function*() {
-          // A response whose body is read tells the Site's limits how the site
-          // answered as its headers arrive, before its body, which may be slow;
-          // `watchInTurn` then tells them nothing more of it.
-          const told = new Set<string>()
+          // A response whose body is read is the site's answer as its headers
+          // arrive, before its body, which may be slow; each response is told
+          // once, whichever of `watchInTurn`'s readers reads it too.
+          const answers = documentAnswers(turn)
           // Whether a redirect of the page's was refused, which was the Site's answer (`judgingInTurn`).
           let redirectRefused = false
           const judging = judgingTime()
@@ -4007,10 +4008,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
           // fails from its first bytes. One read to be handed back is read whole.
           const bodies = yield* Page.readDocumentBodies(page, {
             decide: pdfReading,
-            onRead: (response) => {
-              told.add(response.loaderId)
-              return turn.answered(respondedPaused(response))
-            },
+            onRead: (response) => answers.fromBody(response.loaderId, response.sentBefore, respondedPaused(response)),
             keepHeld: ({ headers }, start) => Content.isPdf({ body: start, headers }),
             maxBodyBytes,
             ...judgingInTurn(plan.mayFollow, judging, () => {
@@ -4056,7 +4054,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
               ...navigateOptions(request, pool),
               onNavigating: plan.pageAskedFor
             },
-            told,
+            answers,
             () => redirectRefused
           )
           const answerBy = yield* answerByOf(plan, deadline)

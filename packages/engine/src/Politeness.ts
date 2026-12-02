@@ -80,9 +80,10 @@ export class NoTurnInTime extends Schema.TaggedError<NoTurnInTime>()("NoTurnInTi
  * all, the request having failed on the network, as when the site refused or
  * reset the connection.
  */
-export type Answer =
-  | { readonly _tag: "Responded"; readonly status: number; readonly retryAfter: string | undefined }
-  | { readonly _tag: "NoResponse" }
+export type Answer = Responded | { readonly _tag: "NoResponse" }
+
+/** An answer with an HTTP status, and the `Retry-After` it gave, if any. */
+export type Responded = { readonly _tag: "Responded"; readonly status: number; readonly retryAfter: string | undefined }
 
 /**
  * One request's turn among its Site's requests: a place in flight, held
@@ -152,6 +153,69 @@ export const answeredOnce = (turn: Pick<Turn, "answered">): (answer: Answer) => 
       answered = true
       return turn.answered(answer)
     }))
+}
+
+/**
+ * The responses to a page's documents, each told to a turn once, from what
+ * three readers report of them: the network, as a response's headers arrive;
+ * a reader of a body read before the page gets it; and the page, as it gets
+ * its response. Each response is named by its document, the loader's id of
+ * the page's document, and by how many times the document's request was sent
+ * before the one it answers (`sentBefore`), as after a redirect, which each
+ * reader counts from the browser's own reports.
+ */
+export interface DocumentAnswers {
+  /** A response as the network received it. */
+  readonly fromNetwork: (document: string, sentBefore: number, answer: Responded) => Effect.Effect<void>
+  /** A response whose body is read before the page gets it, as its headers arrive. */
+  readonly fromBody: (document: string, sentBefore: number, answer: Responded) => Effect.Effect<void>
+  /** The response the page got. */
+  readonly fromPage: (document: string, sentBefore: number, answer: Responded) => Effect.Effect<void>
+  /** Whether the site has answered: a response was told, read or got. */
+  readonly answered: () => boolean
+}
+
+/**
+ * Whether a response is told as its headers arrive: an error page, whose
+ * `Retry-After` holds its Site at once, though the page may get its body,
+ * and so the response, much later, or never.
+ */
+const toldFromHeaders = (answer: Responded) => answer.status >= 400
+
+/**
+ * Tells `turn` of each response to a page's documents once, from whichever
+ * reader reports it first, whatever the order the readers' reports come in.
+ * An error page, an answer of 400 or more, is told as the network received
+ * it, or as its body is read or the page gets it, when either comes first;
+ * any other answer is told as its body is read or as the page gets it, since
+ * a body read may be held so that the page never gets it.
+ *
+ * No response of a request is taken for another: a 403 the browser threw
+ * away to send the request again with a client hint it asked for as
+ * critical, and the 429 that follows it, are told apart whatever their
+ * statuses, as the responses before and after a redirect are. Each claim and
+ * its telling are one step that cannot be interrupted between them, as in
+ * `answeredOnce`.
+ */
+export const documentAnswers = (turn: Pick<Turn, "answered">): DocumentAnswers => {
+  // The responses told, each by how many times its document's request was sent before it, and its document.
+  const told = new Set<string>()
+  let answered = false
+  const tellOnce = (document: string, sentBefore: number, answer: Responded) =>
+    Effect.uninterruptible(Effect.suspend(() => {
+      answered = true
+      const response = `${sentBefore} ${document}`
+      if (told.has(response)) return Effect.void
+      told.add(response)
+      return turn.answered(answer)
+    }))
+  return {
+    fromNetwork: (document, sentBefore, answer) =>
+      toldFromHeaders(answer) ? tellOnce(document, sentBefore, answer) : Effect.void,
+    fromBody: tellOnce,
+    fromPage: tellOnce,
+    answered: () => answered
+  }
 }
 
 /**

@@ -1510,12 +1510,17 @@ export interface DocumentBodiesOptions {
   /** What to do with a response, by its status and headers, as they arrive. */
   readonly decide: (response: Pick<HeldResponse, "url" | "status" | "headers">) => BodyReading
   /**
-   * Runs with each response to be read or held, its status and headers, and
-   * the loader's id of the document it is the response to, before its body:
-   * a body that is slow to come, or never comes, delays nothing it does.
+   * Runs with each response to be read or held, its status and headers, the
+   * loader's id of the document it is the response to, and how many times
+   * the document's request was sent before the one it answers
+   * (`sentBefore`), before its body: a body that is slow to come, or never
+   * comes, delays nothing it does.
    */
   readonly onRead?: (
-    response: Pick<HeldResponse, "url" | "status" | "headers"> & { readonly loaderId: Network.LoaderId }
+    response: Pick<HeldResponse, "url" | "status" | "headers"> & {
+      readonly loaderId: Network.LoaderId
+      readonly sentBefore: number
+    }
   ) => Effect.Effect<void>
   /** Whether to read the rest of a held body, from its headers and its first five bytes; all of it unless given. */
   readonly keepHeld?: (response: Pick<HeldResponse, "url" | "status" | "headers">, start: Uint8Array) => boolean
@@ -1621,7 +1626,11 @@ export const readDocumentBodies = Effect.fn("Page.readDocumentBodies")(function*
       Effect.asVoid(Deferred.succeed(firstStopped, response))
     )
   const maxHandBack = Math.min(options.maxHandBackBytes ?? maxHandBackBytes, maxHandBackBytes)
-  const paused = yield* page.listen("Fetch.requestPaused")
+  // The paused responses, with the browser's reports that a document's request
+  // is sent, on one subscription, so that each response is counted in its
+  // place among its request's sendings (`countSent`).
+  const paused = yield* page.listenAll(["Network.requestWillBeSent", "Fetch.requestPaused"])
+  const sentBefore = new Map<string, number>()
   // Only the page's current document is read, and the bodies of those it has
   // left would add up, document by document: each the main frame commits lets
   // go of every other's, a newer navigation having ended theirs. One handed
@@ -1669,7 +1678,12 @@ export const readDocumentBodies = Effect.fn("Page.readDocumentBodies")(function*
     () => releaseHold(page)
   )
   yield* paused.pipe(
-    Stream.runForEach((event) => {
+    Stream.runForEach((report) => {
+      if (report.method === "Network.requestWillBeSent") {
+        countSent(sentBefore, page, report.params)
+        return Effect.void
+      }
+      const event = report.params
       const { networkId, requestId } = event
       const status = event.responseStatusCode
       const headers = event.responseHeaders ?? []
@@ -1773,7 +1787,8 @@ export const readDocumentBodies = Effect.fn("Page.readDocumentBodies")(function*
           handedBackAt.delete(loaderId)
         }
       })
-      return (options.onRead?.({ ...response, loaderId: networkId }) ?? Effect.void).pipe(
+      const onRead = options.onRead?.({ ...response, loaderId: networkId, sentBefore: sentBefore.get(networkId) ?? 0 })
+      return (onRead ?? Effect.void).pipe(
         Effect.andThen(
           takeBody(
             page,
@@ -2210,21 +2225,133 @@ export const readDocument = Effect.fn("Page.readDocument")(
 )
 
 /**
- * The responses to the page's documents, from now until the calling scope
- * closes; start watching before navigating. Each comes once, as its headers
- * arrive, before its page has loaded, or, for one whose body
- * `readDocumentBodies` reads, once that body has been read; one it holds
- * never comes: the response a document's request gets after its redirects,
- * for the navigation and for every document the page goes on to, scripted
- * ones included. Frames' documents are left out. Each comes with the
- * loader's id of the document it is the response to.
+ * Counts in `sent`, by request id, how many times the request of each of
+ * `page`'s documents was sent before its latest sending, from the browser's
+ * report that it sends one: each redirect sends it again, and so does a
+ * response that asks for a client hint as critical, which the browser throws
+ * away. Frames' documents are left out.
+ */
+const countSent = (sent: Map<string, number>, page: Page, params: Network.RequestWillBeSentEvent) => {
+  // A page target's main frame has the target's id.
+  if (params.type !== "Document" || params.frameId !== page.targetId) return
+  sent.set(params.requestId, params.redirectResponse === undefined ? 0 : (sent.get(params.requestId) ?? 0) + 1)
+}
+
+/**
+ * What the browser reports of a response to one of the page's documents, each
+ * with the loader's id of the document, and how many times the document's
+ * request was sent before the one the response answers (`sentBefore`), which
+ * names the response among its request's: a response as the network received
+ * it, by its status, headers and the URL it answered (`Network`); or the
+ * response the page got (`Page`).
+ */
+export type DocumentResponse =
+  | {
+    readonly _tag: "Network"
+    readonly loaderId: Network.LoaderId
+    readonly sentBefore: number
+    readonly url: string
+    readonly status: number
+    readonly headers: Network.Headers
+  }
+  | {
+    readonly _tag: "Page"
+    readonly loaderId: Network.LoaderId
+    readonly sentBefore: number
+    readonly response: Network.Response
+  }
+
+/**
+ * What the browser reports of the responses to the page's documents, from now
+ * until the calling scope closes, in the order it reports them; start
+ * watching before navigating: for the navigation and for every document the
+ * page goes on to, scripted ones included. Frames' documents are left out.
+ *
+ * Each response the network receives for a document's request comes as
+ * `Network`, as its headers arrive, a redirect's included. The browser sends
+ * the request again after a redirect, and to send a client hint a response
+ * asked for as critical. It may report the headers of the response before
+ * that only after it reports the request sent again, and says when it will
+ * (`redirectHasExtraInfo`): those come as they arrive, named as that
+ * response, before or after the page's response. Chrome 156 reports no
+ * headers of the response to a request it sent again for a client hint.
+ *
+ * The response the page gets comes as `Page`: a text one only once the
+ * browser has sniffed its first 1,024 bytes, or its end, so that one whose
+ * body stalls short of them never comes; one whose body `readDocumentBodies`
+ * reads, once that body has been read; and one it holds never.
  */
 export const observeDocumentResponses = Effect.fn("Page.observeDocumentResponses")(function*(page: Page) {
-  const responses = yield* page.listen("Network.responseReceived")
-  return responses.pipe(
-    // A page target's main frame has the target's id.
-    Stream.filter((event) => event.type === "Document" && event.frameId === page.targetId),
-    Stream.map((event) => ({ loaderId: event.loaderId, response: event.response }))
+  const reports = yield* page.listenAll([
+    "Network.requestWillBeSent",
+    "Network.responseReceivedExtraInfo",
+    "Network.responseReceived"
+  ])
+  // How many times each document's request was sent before its latest sending, by the request's id.
+  const sentBefore = new Map<string, number>()
+  // Each document's request, by its id, since the network's reports of a
+  // response name only the request: the loader's id of its document; the URL
+  // it last asked for; whether the network has reported the response to it
+  // since then; and, oldest first, the responses before it whose headers the
+  // network has yet to report, by the URL each answered and its sending.
+  const documents = new Map<
+    Network.RequestId,
+    {
+      readonly loaderId: Network.LoaderId
+      url: string
+      reported: boolean
+      readonly owed: Array<{ readonly url: string; readonly sentBefore: number }>
+    }
+  >()
+  return reports.pipe(
+    Stream.filterMap((report): Result.Result<DocumentResponse, void> => {
+      if (report.method === "Network.requestWillBeSent") {
+        const { params } = report
+        const before = sentBefore.get(params.requestId)
+        countSent(sentBefore, page, params)
+        if (params.type !== "Document" || params.frameId !== page.targetId) return Result.failVoid
+        const request = documents.get(params.requestId)
+        if (request === undefined || params.redirectResponse === undefined) {
+          documents.set(params.requestId, {
+            loaderId: params.loaderId,
+            url: params.request.url,
+            reported: false,
+            owed: []
+          })
+          return Result.failVoid
+        }
+        if (params.redirectHasExtraInfo && !request.reported) {
+          request.owed.push({ url: request.url, sentBefore: before ?? 0 })
+        }
+        request.url = params.request.url
+        request.reported = false
+        return Result.failVoid
+      }
+      if (report.method === "Network.responseReceivedExtraInfo") {
+        const { params } = report
+        const request = documents.get(params.requestId)
+        if (request === undefined) return Result.failVoid
+        // The headers the network owes the oldest response before the request was sent again, or else the last one's.
+        const earlier = request.owed.shift()
+        if (earlier === undefined) request.reported = true
+        return Result.succeed({
+          _tag: "Network",
+          loaderId: request.loaderId,
+          url: earlier?.url ?? request.url,
+          sentBefore: earlier?.sentBefore ?? sentBefore.get(params.requestId) ?? 0,
+          status: params.statusCode,
+          headers: params.headers
+        })
+      }
+      const { params } = report
+      if (params.type !== "Document" || params.frameId !== page.targetId) return Result.failVoid
+      return Result.succeed({
+        _tag: "Page",
+        loaderId: params.loaderId,
+        sentBefore: sentBefore.get(params.requestId) ?? 0,
+        response: params.response
+      })
+    })
   )
 })
 

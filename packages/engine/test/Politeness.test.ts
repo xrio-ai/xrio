@@ -44,7 +44,7 @@ const request = (
     return startedAt
   }))
 
-const responded = (status: number, retryAfter?: string): Politeness.Answer => ({
+const responded = (status: number, retryAfter?: string): Politeness.Responded => ({
   _tag: "Responded",
   status,
   retryAfter
@@ -1014,4 +1014,248 @@ describe("retryAfterOf", () => {
       assert.isUndefined(Politeness.retryAfterOf(value, 0), value)
     }
   })
+})
+
+/** The text a test keeps of `answer`: `<status>`, or `<status> after <Retry-After>`. */
+const toldAs = (answer: Politeness.Responded) =>
+  `${answer.status}${answer.retryAfter === undefined ? "" : ` after ${answer.retryAfter}`}`
+
+/** The tracker of a turn that records what it is told, as `toldAs` writes it, or `none`. */
+const recording = () => {
+  const told: Array<string> = []
+  const answers = Politeness.documentAnswers({
+    answered: (answer) =>
+      Effect.sync(() =>
+        void told.push(
+          answer._tag === "NoResponse" ? "none" : toldAs(answer)
+        )
+      )
+  })
+  return { answers, told }
+}
+
+/**
+ * Each way to interleave `lists`, keeping each list's own order: the orders
+ * in which the readers' reports of one document can come.
+ */
+const interleavings = <A>(lists: ReadonlyArray<ReadonlyArray<A>>): ReadonlyArray<ReadonlyArray<A>> =>
+  lists.every((list) => list.length === 0)
+    ? [[]]
+    // Each list's first item first, then each way to interleave what is left.
+    : lists.flatMap((list, index) =>
+      list.slice(0, 1).flatMap((first) =>
+        interleavings(lists.map((other, at) => at === index ? other.slice(1) : other)).map((order) =>
+          [first].concat(order)
+        )
+      )
+    )
+
+/** The hold of `shop` in `politeness`, from now, in milliseconds, if any that ends within an hour. */
+const holdOfShop = (politeness: Politeness.Politeness["Service"]) =>
+  Effect.gen(function*() {
+    const now = yield* Monotonic.now
+    const heldUntil = (yield* politeness.holds(3_600_000)).get(shop)
+    return heldUntil === undefined ? undefined : heldUntil - now
+  })
+
+/**
+ * One reader's report of a response of the document `L1` to a tracker: by a
+ * name that reads in an assertion, and whether the report tells the response.
+ */
+interface Report {
+  readonly name: string
+  readonly tells: boolean
+  readonly report: (answers: Politeness.DocumentAnswers) => Effect.Effect<void>
+}
+
+/** The network's report of a response, by its `sentBefore`, which tells an error alone. */
+const networkOf = (sentBefore: number, answer: Politeness.Responded): Report => ({
+  name: `network ${sentBefore} ${answer.status}`,
+  tells: answer.status >= 400,
+  report: (a) => a.fromNetwork("L1", sentBefore, answer)
+})
+/** A body read of a response. */
+const bodyOf = (sentBefore: number, answer: Politeness.Responded): Report => ({
+  name: `body ${sentBefore} ${answer.status}`,
+  tells: true,
+  report: (a) => a.fromBody("L1", sentBefore, answer)
+})
+/** The page's report of its response. */
+const pageOf = (sentBefore: number, answer: Politeness.Responded): Report => ({
+  name: `page ${sentBefore} ${answer.status}`,
+  tells: true,
+  report: (a) => a.fromPage("L1", sentBefore, answer)
+})
+
+/** Each subset of `reports`, the empty one included. */
+const subsets = <A>(reports: ReadonlyArray<A>): ReadonlyArray<ReadonlyArray<A>> =>
+  reports.reduce<ReadonlyArray<ReadonlyArray<A>>>(
+    (sets, report) => sets.concat(sets.map((set) => set.concat([report]))),
+    [[]]
+  )
+
+describe("documentAnswers", () => {
+  it.effect("tells each response once, from whichever of its readers reports it first, in any order", () =>
+    Effect.gen(function*() {
+      // A document's responses, in the order its request was sent for them,
+      // each with the reports that come of it and those that may, and what is
+      // told of it once, if a report that tells it comes.
+      const documents: ReadonlyArray<
+        readonly [string, ReadonlyArray<readonly [ReadonlyArray<Report>, ReadonlyArray<Report>, string]>]
+      > = [
+        ...[responded(503), responded(429, "600"), responded(200)].map((answer) =>
+          [
+            `a redirect, then a ${answer.status}`,
+            [
+              [[networkOf(0, responded(302))], [], "302"],
+              [[networkOf(1, answer)], [bodyOf(1, answer), pageOf(1, answer)], toldAs(answer)]
+            ]
+          ] as const
+        ),
+        [
+          // Chrome reports no headers of the response to a request it sent again for a client hint.
+          "a 429 that asks for a critical hint, read as a PDF too, then a 429 with a Retry-After",
+          [
+            [[networkOf(0, responded(429))], [bodyOf(0, responded(429))], "429"],
+            [[], [bodyOf(1, responded(429, "600")), pageOf(1, responded(429, "600"))], "429 after 600"]
+          ]
+        ],
+        [
+          "two 503s of one request",
+          [
+            [[networkOf(0, responded(503))], [bodyOf(0, responded(503))], "503"],
+            [[networkOf(1, responded(503))], [pageOf(1, responded(503))], "503"]
+          ]
+        ]
+      ]
+      for (const [document, responses] of documents) {
+        // Each response's reports that come, those it must have and each subset
+        // of the others, with what is told of it.
+        const cases = responses.reduce<ReadonlyArray<readonly [ReadonlyArray<Report>, ReadonlyArray<string>]>>(
+          (sofar, [must, may, told]) =>
+            sofar.flatMap(([reports, expected]) =>
+              subsets(may).map((some) => {
+                const comes = must.concat(some)
+                return [reports.concat(comes), comes.some(({ tells }) => tells) ? expected.concat([told]) : expected]
+              })
+            ),
+          [[[], []]]
+        )
+        for (const [reports, expected] of cases) {
+          for (const order of interleavings(reports.map((report) => [report]))) {
+            const { answers, told } = recording()
+            for (const { report } of order) yield* report(answers)
+            assert.deepStrictEqual(
+              told.toSorted(),
+              expected.toSorted(),
+              `${document}: ${order.map(({ name }) => name).join(", ")}`
+            )
+          }
+        }
+      }
+    }))
+
+  it.effect("tells each document's responses apart from another's", () =>
+    Effect.gen(function*() {
+      const { answers, told } = recording()
+      yield* answers.fromNetwork("L1", 0, responded(429))
+      yield* answers.fromNetwork("L2", 0, responded(503))
+      yield* answers.fromPage("L2", 0, responded(503))
+      yield* answers.fromPage("L1", 0, responded(429))
+      yield* answers.fromBody("L2", 0, responded(503))
+      assert.deepStrictEqual(told, ["429", "503"])
+    }))
+
+  it.effect("says the site answered once a response is told, or its body read, or the page got it", () =>
+    Effect.gen(function*() {
+      const network = recording()
+      yield* network.answers.fromNetwork("L1", 0, responded(302))
+      assert.isFalse(network.answers.answered())
+      yield* network.answers.fromNetwork("L1", 1, responded(503))
+      assert.isTrue(network.answers.answered())
+      const read = recording()
+      yield* read.answers.fromBody("L1", 0, responded(200))
+      assert.isTrue(read.answers.answered())
+      const page = recording()
+      yield* page.answers.fromPage("L1", 0, responded(200))
+      assert.isTrue(page.answers.answered())
+    }))
+
+  it.effect("holds the Site once for one 503 three readers read, and twice for two 503s of one request", () =>
+    Effect.gen(function*() {
+      const once = yield* limits({ intervalMs: 0, backoffMs: 1_000, maxBackoffMs: 60_000 })
+      yield* Effect.scoped(Effect.gen(function*() {
+        const turn = yield* once.turn(shop, never)
+        yield* turn.start
+        const answers = Politeness.documentAnswers(turn)
+        yield* answers.fromNetwork("L1", 0, responded(503))
+        yield* answers.fromBody("L1", 0, responded(503))
+        yield* answers.fromPage("L1", 0, responded(503))
+      }))
+      assert.strictEqual(yield* holdOfShop(once), 1_000)
+      // Two errors in a row: a backoff that doubles, from the second.
+      const twice = yield* limits({ intervalMs: 0, backoffMs: 1_000, maxBackoffMs: 60_000 })
+      yield* Effect.scoped(Effect.gen(function*() {
+        const turn = yield* twice.turn(shop, never)
+        yield* turn.start
+        const answers = Politeness.documentAnswers(turn)
+        yield* answers.fromNetwork("L1", 0, responded(503))
+        yield* answers.fromPage("L1", 1, responded(503))
+      }))
+      assert.strictEqual(yield* holdOfShop(twice), 2_000)
+    }))
+
+  it.effect("holds the Site by the Retry-After of a response thrown away whose headers come after the page's response", () =>
+    Effect.gen(function*() {
+      // A 429 that asks for a critical client hint, whose headers come after
+      // the page's 200 to the request sent again for it.
+      const politeness = yield* limits({ intervalMs: 0 })
+      yield* Effect.scoped(Effect.gen(function*() {
+        const turn = yield* politeness.turn(shop, never)
+        yield* turn.start
+        const answers = Politeness.documentAnswers(turn)
+        yield* answers.fromPage("L1", 1, responded(200))
+        yield* answers.fromNetwork("L1", 0, responded(429, "600"))
+      }))
+      assert.strictEqual(yield* holdOfShop(politeness), 600_000)
+    }))
+
+  it.effect("holds the Site once for one 503 whose body is read before the network's reports of the redirect before it", () =>
+    Effect.gen(function*() {
+      // A 302, then a 503 held as a PDF, whose body read comes before the
+      // network's report of the 302, and before its own.
+      const politeness = yield* limits({ intervalMs: 0, backoffMs: 1_000, maxBackoffMs: 60_000 })
+      yield* Effect.scoped(Effect.gen(function*() {
+        const turn = yield* politeness.turn(shop, never)
+        yield* turn.start
+        const answers = Politeness.documentAnswers(turn)
+        yield* answers.fromBody("L1", 1, responded(503))
+        yield* answers.fromNetwork("L1", 0, responded(302))
+        yield* answers.fromNetwork("L1", 1, responded(503))
+      }))
+      assert.strictEqual(yield* holdOfShop(politeness), 1_000)
+    }))
+
+  it.effect("is told once of an error the network and the page read, however the first is stopped once it has begun", () =>
+    Effect.gen(function*() {
+      // As in `answeredOnce`'s test: the network's reader is stopped after each
+      // number of its steps, and the page then reads the same answer. An answer
+      // claimed is told, and told once: one error, a backoff of a second.
+      for (let steps = 0; steps < 20; steps++) {
+        const politeness = yield* limits({ intervalMs: 0, backoffMs: 1_000, maxBackoffMs: 60_000 })
+        yield* Effect.scoped(Effect.gen(function*() {
+          const turn = yield* politeness.turn(shop, never)
+          yield* turn.start
+          const answers = Politeness.documentAnswers(turn)
+          const first = yield* Effect.forkChild(
+            answers.fromNetwork("L1", 0, responded(503)).pipe(Effect.provideService(Scheduler.MaxOpsBeforeYield, 1)),
+            { startImmediately: true }
+          )
+          for (let step = 0; step < steps; step++) yield* Effect.yieldNow
+          yield* Fiber.interrupt(first)
+          yield* answers.fromPage("L1", 0, responded(503))
+        }))
+        assert.strictEqual(yield* holdOfShop(politeness), 1_000, `stopped after ${steps} steps`)
+      }
+    }))
 })
