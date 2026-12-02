@@ -51,7 +51,7 @@ jobs:
       - run: pnpm install --frozen-lockfile
       # Its memory is recorded, and a process the kernel ends for want of
       # memory fails it, named as such, rather than as a test that failed by
-      # itself. The unit tests hold its peak, 10.6 to 11.6 GiB at the 32
+      # itself. The unit tests hold its peak, 10.1 to 11.2 GiB at the 32
       # files at once vitest.config.ts sets, too near the 12 GiB ceiling for
       # the ceiling to tell a heavier change from the spread between runs; so
       # the ceiling is not checked here, and the 12 GiB that count aims at is

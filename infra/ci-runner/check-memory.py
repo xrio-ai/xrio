@@ -20,7 +20,7 @@ Memory less page cache cannot be freed that way.
 
 --no-ceiling is for a step whose ordinary peak sits too close to the ceiling
 for it to tell a heavier change from the spread between runs: pnpm check,
-whose unit tests peaked at 10.6 to 11.6 GiB with 32 files at once. The
+whose unit tests peaked at 10.1 to 11.2 GiB with 32 files at once. The
 ceiling's room, for the binaries' pages and for peaks shorter than the
 record's sampling, is then not checked, and the 12 GiB the unit tests'
 worker count aims at is an aim. An oom or an oom_kill still fails it, so
