@@ -23,23 +23,55 @@ export interface Discovery {
    */
   readonly judgeStart: () => Effect.Effect<"Load" | "Disallowed", RobotsTxtUnreachable>
   /**
+   * Whether the discovery follows a redirect of its start page to `target`,
+   * and why not when it does not: as the start URL is judged, whatever the
+   * scope, the depth, and the include and exclude rules say, so that a start
+   * URL that only leads to the Site's page, as from `http` to `https`, from
+   * the bare host to `www`, or from `/` to `/en/`, is still read. The target
+   * is within `maxUrlLength` on both its measures (`TooLong` otherwise), on
+   * the start URL's Site (`OutOfScope` otherwise), since no discovery reaches
+   * past its Site, and allowed by its origin's robots.txt, unless the request
+   * overrides it (`Disallowed` otherwise), the checks of
+   * `Rules.judgeStartRedirect` first, so that no robots.txt is read for a
+   * target they refuse. The Guard judges it too, as it judges every request a
+   * Session makes. A redirect is the start page's when it answers a request
+   * for the start URL, or for a target of its chain this took, however the
+   * request was made, as by a retry or a reload, since it is that URL's own
+   * redirect; each is judged against the start URL's Site. A redirect of any
+   * other URL, as of a document the start page goes to by itself, is a found
+   * URL's, judged at depth 0 by the rules from where the chain led.
+   *
+   * Where the start page's Fetch ended decides. Ended at a URL of its chain,
+   * the start URL itself among them, that URL stands in the start's place:
+   * judged again by this function, which judges the start URL as
+   * `judgeStart` does, it is the page at depth 0, read for its links whatever
+   * the include and exclude rules say, its links found at depth 1, and the
+   * discovery goes on as one that starts there, by the rules
+   * `Rules.startingAt` gives, so that its scope is read from there. Ended
+   * elsewhere, by a navigation of the page's own, the discovery goes on by
+   * the rules from where the chain last led, and judges the page's final URL
+   * as a URL found at depth 0 by them. Fails as `judge` does.
+   */
+  readonly judgeStartRedirect: (target: HttpUrl) => Effect.Effect<StartRedirectJudgment, RobotsTxtUnreachable>
+  /**
    * Whether the discovery loads `url`, found `depth` links from its start
    * URL, and why not when it does not: a URL a page links to, or one a
-   * redirect leads to, at its page's depth, even back to the start URL. The
-   * checks of `Rules.judge` come first, so that no robots.txt is read for a
-   * URL they refuse; then the origin's robots.txt, as `RobotsTxts` keeps it,
-   * unless the request overrides it. Fails with `RobotsTxtUnreachable` while
-   * the file cannot be read, when RFC 9309 has a crawler load nothing of its
-   * origin: the caller asks again later.
+   * redirect of a page leads to, at its page's depth, even back to the start
+   * URL, but for the start page's redirects, which `judgeStartRedirect`
+   * judges. The checks of `Rules.judge` come first, so that no robots.txt is
+   * read for a URL they refuse; then the origin's robots.txt, as
+   * `RobotsTxts` keeps it, unless the request overrides it. Fails with
+   * `RobotsTxtUnreachable` while the file cannot be read, when RFC 9309 has
+   * a crawler load nothing of its origin: the caller asks again later.
    */
   readonly judge: (url: HttpUrl, depth: number) => Effect.Effect<Judgment, RobotsTxtUnreachable>
 }
 
 /**
  * What a discovery does with a URL: `Load` it, or why not. A redirect's
- * target is judged as a URL found at its page's depth, the start page's
- * included, so that a page whose final URL is refused has its links left
- * unread.
+ * target is judged as a URL found at its page's depth, so that a page whose
+ * final URL is refused has its links left unread; but for the start page's,
+ * which is judged as the start URL is (`Discovery.judgeStartRedirect`).
  */
 export type Judgment =
   /** Load it. */
@@ -56,6 +88,9 @@ export type Judgment =
   | "NotIncluded"
   /** Its origin's robots.txt disallows it. */
   | "Disallowed"
+
+/** What a discovery does with a redirect of its start page (`Discovery.judgeStartRedirect`). */
+export type StartRedirectJudgment = Extract<Judgment, "Load" | "TooLong" | "OutOfScope" | "Disallowed">
 
 /**
  * How far a discovery reaches from its start URL, as a request names it in
@@ -158,9 +193,24 @@ export interface Rules {
    * `maxUrlLength` on both its measures, and the scope, the depth, and the
    * include and exclude rules let the discovery load it, checked in that
    * order. Every URL found is held to each rule, one that spells the start
-   * URL among them, as where the start URL redirects to, even back to itself.
+   * URL among them, as where a page past the start page redirects to.
    */
   readonly judge: (url: HttpUrl, depth: number) => Exclude<Judgment, "Disallowed">
+  /**
+   * Whether a redirect of the start page to `target` is within
+   * `maxUrlLength` on both its measures, and on the start URL's Site, checked
+   * in that order: the checks of `Discovery.judgeStartRedirect` other than
+   * robots.txt, whatever the scope, the depth, and the include and exclude
+   * rules say.
+   */
+  readonly judgeStartRedirect: (target: HttpUrl) => Exclude<StartRedirectJudgment, "Disallowed">
+  /**
+   * These rules, from `target` as their start URL, a redirect of the start
+   * page that `judgeStartRedirect` takes: the same options, the scope read
+   * from `target`, so that a discovery whose start page's redirects led
+   * there goes on as one that starts there, as a request of `target` would.
+   */
+  readonly startingAt: (target: HttpUrl) => Rules
 }
 
 /**
@@ -191,16 +241,36 @@ export const rulesOf = Effect.fn("Discovery.rulesOf")(function*(start: HttpUrl, 
       : `does not start with "/" or "*", or holds a space, a control character, "#" or a lone surrogate`
     return yield* new InvalidDiscoveryOptions({ reason: `${name} rule ${index + 1} ${reason}` })
   }
-  const included = include.map(PathPattern.parse)
-  const excluded = exclude.map(PathPattern.parse)
   const { maxDepth } = options
   if (maxDepth !== undefined && !(Number.isSafeInteger(maxDepth) && maxDepth >= 0)) {
     return yield* new InvalidDiscoveryOptions({ reason: "the depth is not a whole number of 0 or more" })
   }
-  const inScope = scopeOf(start, options.scope ?? "site")
-  const rules: Rules = {
+  return rulesFrom(start, {
+    included: include.map(PathPattern.parse),
+    excluded: exclude.map(PathPattern.parse),
+    maxDepth,
+    scope: options.scope ?? "site",
+    obeysRobotsTxt: options.ignoreRobotsTxt !== true
+  })
+})
+
+/** A request's options, once `rulesOf` has found that they can be followed. */
+interface Followed {
+  readonly included: ReadonlyArray<PathPattern.PathPattern>
+  readonly excluded: ReadonlyArray<PathPattern.PathPattern>
+  readonly maxDepth: number | undefined
+  readonly scope: Scope
+  readonly obeysRobotsTxt: boolean
+}
+
+/** The rules of a discovery that starts at `start`, as `followed` asks. */
+const rulesFrom = (start: HttpUrl, followed: Followed): Rules => {
+  const { excluded, included, maxDepth } = followed
+  const inScope = scopeOf(start, followed.scope)
+  const inSite = scopeOf(start, "site")
+  return {
     start,
-    obeysRobotsTxt: options.ignoreRobotsTxt !== true,
+    obeysRobotsTxt: followed.obeysRobotsTxt,
     judge: (url, depth) => {
       const measured = measure(url)
       if (measured === undefined) return "TooLong"
@@ -214,10 +284,15 @@ export const rulesOf = Effect.fn("Discovery.rulesOf")(function*(start: HttpUrl, 
         return "NotIncluded"
       }
       return "Load"
-    }
+    },
+    judgeStartRedirect: (target) => {
+      const measured = measure(target)
+      if (measured === undefined) return "TooLong"
+      return inSite(target, measured.parsed) ? "Load" : "OutOfScope"
+    },
+    startingAt: (target) => rulesFrom(target, followed)
   }
-  return rules
-})
+}
 
 /** Whether a URL, given with its parsed form, is within `scope` of `start`. */
 const scopeOf = (start: HttpUrl, scope: Scope): (url: HttpUrl, parsed: URL) => boolean => {
@@ -245,6 +320,10 @@ export const make = (rules: Rules, robotsTxts: RobotsTxts): Discovery => {
   return {
     judgeStart: Effect.fn("Discovery.judgeStart")(function*() {
       return yield* allows(rules.start)
+    }),
+    judgeStartRedirect: Effect.fn("Discovery.judgeStartRedirect")(function*(target: HttpUrl) {
+      const judgment = rules.judgeStartRedirect(target)
+      return judgment === "Load" ? yield* allows(target) : judgment
     }),
     judge: Effect.fn("Discovery.judge")(function*(url: HttpUrl, depth: number) {
       const judgment = rules.judge(url, depth)
@@ -294,10 +373,10 @@ interface Measured {
 /**
  * `url` parsed, with its `href` up to its fragment and its key, unless it is
  * past `maxUrlLength` as given, which is checked before it is parsed, or as
- * its key. `keyOf` and `Rules.judge` both measure a URL here alone, so that
- * a URL has a key exactly when it is not judged `TooLong`; and `judge` reads
- * the parsed URL and the cut at its fragment from here, so that it does
- * neither twice.
+ * its key. `keyOf`, `Rules.judge` and `Rules.judgeStartRedirect` all
+ * measure a URL here alone, so that a URL has a key exactly when it is not
+ * judged `TooLong`; and the two judges read the parsed URL from here, and
+ * `judge` the cut at its fragment, so that neither does either twice.
  */
 const measure = (url: HttpUrl): Measured | undefined => {
   if (url.length > maxUrlLength) return undefined

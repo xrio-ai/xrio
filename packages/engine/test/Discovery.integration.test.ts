@@ -60,6 +60,24 @@ describe.skipIf(executablePath === undefined)("Discovery with a browser", () => 
         assert.strictEqual(yield* disallowed.judgeStart(), "Disallowed")
       })))
 
+    it.effect("holds the start page's redirects to its Site and robots.txt alone, whatever the other rules say", () =>
+      Effect.scoped(Effect.gen(function*() {
+        const site = yield* makeTextSite({ "/robots.txt": disallowsPrivate })
+        const other = yield* makeTextSite({ "/robots.txt": disallowsPrivate })
+        const options: Discovery.Options = { scope: "host", include: ["/blog/"], exclude: ["/"], maxDepth: 0 }
+        const discovery = yield* discoveryFrom(site.origin, options)
+        // Another origin of the Site, which the other rules refuse; then another Site, `localhost`, on the same port.
+        assert.strictEqual(yield* discovery.judge(url(`${other.origin}/en/`), 0), "OutOfScope")
+        const judgments: Array<Discovery.StartRedirectJudgment> = []
+        const otherSite = `http://localhost:${new URL(other.origin).port}`
+        for (const target of [`${other.origin}/en/`, `${other.origin}/private/en/`, `${otherSite}/en/`]) {
+          judgments.push(yield* discovery.judgeStartRedirect(url(target)))
+        }
+        assert.deepStrictEqual(judgments, ["Load", "Disallowed", "OutOfScope"])
+        assert.strictEqual(askedForRobotsTxt(other.received), 1)
+        assert.strictEqual(askedForRobotsTxt(site.received), 0)
+      })))
+
     it.effect("loads what robots.txt disallows when the request overrides it, and reads no robots.txt", () =>
       Effect.scoped(Effect.gen(function*() {
         const site = yield* makeTextSite({ "/robots.txt": { status: 200, body: "User-agent: *\nDisallow: /\n" } })

@@ -100,28 +100,48 @@ export class Mapper extends Context.Service<Mapper, {
    * 9309 has a crawler load nothing of the origin then. A start page whose
    * Fetch fails, but for a redirect the rules refuse, fails the Map with its
    * error once its sitemaps are read, unless they gave a URL; any other
-   * page's failure leaves its links unread. A stated limit: the start page's
-   * own redirects are judged by every rule, as any page's are, include and
-   * exclude among them, so a start page that redirects to a path the include
-   * rules do not take has its links left unread.
+   * page's failure leaves its links unread. The start page's own redirects,
+   * those that answer a request for the start URL or for a URL they led to,
+   * however it was made, are judged as the start URL is
+   * (`Discovery.judgeStartRedirect`), by their Site and robots.txt alone, so
+   * that a start URL that leads to its Site's page, as from `/` to `/en/` or
+   * from the bare host to `www`, is read whatever the scope and the include
+   * and exclude rules say. Where the start page's Fetch ended decides the
+   * rest. Ended at a URL of that chain, the start URL itself among them, that
+   * URL stands in the start's place: it is judged again as the start URL is,
+   * since its origin's robots.txt may have been read again since its
+   * redirects were judged, and the Map goes on as one that starts there
+   * (`Discovery.Rules.startingAt`), its scope and sitemaps read from there;
+   * the page is listed there where the rules take it, found by `redirect`,
+   * and read for its links whatever they say. Ended elsewhere, by a
+   * navigation of the page's own, as by script, the Map goes on by the rules
+   * from where the chain last led, by which each redirect after that
+   * navigation is judged, and the page is judged at its final URL as a URL
+   * found at depth 0. Two stated limits: a Fetch whose failed attempt's chain
+   * led somewhere, and whose retry then went elsewhere by itself with no
+   * redirect, goes on by the rules from where the failed attempt led, since a
+   * redirect's judge is not told which attempt it is of; and a start page
+   * whose Fetch is refused a redirect or fails was not read, so nothing
+   * stands in its place, and the sitemaps are read from the request's start
+   * URL, wherever its chain had led.
    *
    * Then the sitemaps, unless the request reads links alone: `/sitemap.xml`
-   * of the start URL's origin and the sitemaps it names, then those its
-   * robots.txt names, so that a robots.txt slow to come keeps none of the
-   * first from being read, one at a time, each queued once by its key, a
-   * name in robots.txt measured as written, and read once by where its
-   * redirects led, though a redirect may lead to one asked for already; at
-   * most `maxSitemaps`, through `maxIndexesInRow` indexes in a row. A stated
-   * limit: a sitemap is read once, so an index first reached at that bound,
-   * whose sitemaps are left unread, is not read again when a shorter way to
-   * it is found later. A sitemap is read only on the start URL's Site, and,
-   * unless the request ignores it, where its origin's robots.txt allows it,
-   * and each of its redirects is judged so before it is followed. It is read
-   * as one of its Site's requests in flight, under its politeness limits, as
-   * `Sitemap.read` reads one, of at most `Sitemap.maxBytes`, its parsing
-   * stopped once the Map's time is over, within a step the parser cannot
-   * interrupt, as its stated limit says, and each URL it lists is judged as
-   * a link from the start URL.
+   * of the origin of the start the Map goes on from, as above, and the
+   * sitemaps it names, then those its robots.txt names, so that a robots.txt
+   * slow to come keeps none of the first from being read, one at a time, each
+   * queued once by its key, a name in robots.txt measured as written, and
+   * read once by where its redirects led, though a redirect may lead to one
+   * asked for already; at most `maxSitemaps`, through `maxIndexesInRow`
+   * indexes in a row. A stated limit: a sitemap is read once, so an index
+   * first reached at that bound, whose sitemaps are left unread, is not read
+   * again when a shorter way to it is found later. A sitemap is read only on
+   * the start URL's Site, and, unless the request ignores it, where its
+   * origin's robots.txt allows it, and each of its redirects is judged so
+   * before it is followed. It is read as one of its Site's requests in
+   * flight, under its politeness limits, as `Sitemap.read` reads one, of at
+   * most `Sitemap.maxBytes`, its parsing stopped once the Map's time is over,
+   * within a step the parser cannot interrupt, as its stated limit says, and
+   * each URL it lists is judged as a link from the start URL.
    *
    * Then the pages, a depth at a time, at most `pagesAtOnce` at once, each
    * loaded live, in a Fetch of its `links` Format alone that the cache
@@ -218,6 +238,15 @@ const httpUrlOf = (text: string): HttpUrl | undefined => {
   return href !== undefined && isHttpUrl(href) ? href : undefined
 }
 
+/**
+ * `text`, a URL as a site wrote it, as `httpUrlOf` reads it, or none when it
+ * is past `Discovery.maxUrlLength` as written: measured before it is parsed,
+ * since parsing could shorten it, and parsing one past the bound costs the
+ * time the bound is there to spare.
+ */
+const boundedHttpUrlOf = (text: string): HttpUrl | undefined =>
+  text.length > Discovery.maxUrlLength ? undefined : httpUrlOf(text)
+
 /** `url`'s key, as an `HttpUrl`, or none past `Discovery.maxUrlLength`. */
 const keyUrlOf = (url: HttpUrl): HttpUrl | undefined => {
   const key = Discovery.keyOf(url)
@@ -231,6 +260,15 @@ const keyUrlOf = (url: HttpUrl): HttpUrl | undefined => {
  * `URL.origin` writes it.
  */
 export const originOf = (key: HttpUrl): string => key.slice(0, key.indexOf("/", key.indexOf("//") + 2))
+
+/**
+ * The rules and discovery from where a Map's start page's redirects last led
+ * (`Discovery.Rules.startingAt`).
+ */
+interface Landed {
+  readonly rules: Discovery.Rules
+  readonly discovery: Discovery.Discovery
+}
 
 /** A URL a Map has listed, by its key, at the depth it was found. */
 interface Listed {
@@ -292,13 +330,20 @@ export const make = Effect.fn("Mapper.make")(function*(fetcher: MapFetcher, guar
     robotsTxts: RobotsTxts.RobotsTxts,
     limit: TimeLimit.TimeLimit
   ) {
-    const { request, rules, entries } = mapRun
-    const discovery = Discovery.make(rules, robotsTxts)
-    const start = rules.start
+    const { request, entries } = mapRun
+    // The rules and their discovery: the start URL's, then, once the start page has loaded, those from the URL that
+    // stands in its place, or, when its Fetch ended elsewhere, from where its redirects last led
+    // (`Discovery.Rules.startingAt`), so that the Map goes on as one that starts there. They change at most once, as
+    // the start page's load ends, before the sitemaps and the other pages, and keep `obeysRobotsTxt` and the Site:
+    // every judgment after that load is by the rules from there.
+    let rules = mapRun.rules
+    let discovery = Discovery.make(rules, robotsTxts)
+    // The start URL the request gives, which the rules' `start` is until the start page moves.
+    const requestStart = rules.start
     // Its key, which `Discovery.rulesOf` has found to exist.
-    const startKey = keyUrlOf(start) ?? start
+    const startKey = keyUrlOf(requestStart) ?? requestStart
     // A start URL's query is the caller's text, which a site can write into where it sends the page, as its path.
-    const startHoldsCallerText = new URL(start).search !== ""
+    const startHoldsCallerText = new URL(requestStart).search !== ""
     const readsLinks = request.sources !== "sitemaps"
     // The keys of the URLs asked for as pages, and of the pages whose links were read.
     const asked = new Set<string>()
@@ -316,16 +361,17 @@ export const make = Effect.fn("Mapper.make")(function*(fetcher: MapFetcher, guar
 
     /**
      * The rules' judgment of `url`, found `depth` links from the start URL,
-     * with a robots.txt that cannot be read as `Unreachable`.
+     * by the Map's discovery unless `by` is given, with a robots.txt that
+     * cannot be read as `Unreachable`.
      */
-    const judged = (url: HttpUrl, depth: number) =>
-      discovery.judge(url, depth).pipe(
+    const judged = (url: HttpUrl, depth: number, by: Discovery.Discovery = discovery) =>
+      by.judge(url, depth).pipe(
         Effect.catchTag("RobotsTxtUnreachable", () => Effect.succeed<NotTaken>("Unreachable"))
       )
 
-    /** The rules' judgment of the start URL as a start (`Discovery.judgeStart`), as `judged` gives one. */
-    const judgedStart = () =>
-      discovery.judgeStart().pipe(
+    /** The rules' judgment of a redirect of the start page to `target` (`Discovery.judgeStartRedirect`), as `judged` gives one. */
+    const judgedStartRedirect = (target: HttpUrl) =>
+      discovery.judgeStartRedirect(target).pipe(
         Effect.catchTag("RobotsTxtUnreachable", () => Effect.succeed<NotTaken>("Unreachable"))
       )
 
@@ -448,12 +494,22 @@ export const make = Effect.fn("Mapper.make")(function*(fetcher: MapFetcher, guar
     /**
      * The listed page `url`, `depth` links from the start URL, fetched live
      * for its links, each redirect of its document judged by the rules at its
-     * depth, with the last redirect taken, the URL it came from and where it
-     * led; or how it failed: a redirect the rules refused, or the Fetch's
-     * error. A defect of the Fetch is the Map's.
+     * depth, but for the start page's, which are judged as the start URL is,
+     * with the last redirect taken, the URL it came from and where it led,
+     * and, for the start page, the keys of its chain, `startChain`, and the
+     * rules from where its redirects last led, `landed`, by which any other
+     * redirect of its Fetch is judged; or how it failed: a redirect the rules
+     * refused, or the Fetch's error. A redirect is the start page's when it
+     * answers a request for the start URL, or for a target of its chain
+     * taken, however the request was made, as by a retry or a reload: it is
+     * that URL's own redirect. Any other, as of a document the page went to
+     * by itself, is a found URL's. A defect of the Fetch is the Map's.
      */
     const fetchPage = Effect.fn("Mapper.fetchPage")(function*(url: HttpUrl, depth: number) {
       let redirect: { readonly from: string; readonly target: HttpUrl } | undefined
+      // The keys of the start page's chain: its URL and the targets of its redirects taken.
+      const startChain = new Set<string>(depth === 0 ? [url] : [])
+      let landed: Landed | undefined
       const fetched = yield* fetcher.fetch(
         // At least the least time a Fetch takes, which the Map's own time cuts short.
         new FetchRequest({ url, formats: ["links"], maxAgeMs: 0, timeoutMs: yield* timeLeftMs(minPageTimeMs) }),
@@ -461,12 +517,24 @@ export const make = Effect.fn("Mapper.make")(function*(fetcher: MapFetcher, guar
           requestId: mapRun.requestId,
           // The start page's Fetch names its origin alone and is not traced, as a Search's results page's is.
           ...(url === startKey && startHoldsCallerText ? { urlHoldsCallerText: true } : {}),
-          judgeRedirect: (target: HttpUrl, from: string) =>
-            Effect.flatMap(judged(target, depth), (judgment) => {
+          judgeRedirect: (target: HttpUrl, from: string) => {
+            // One past the bound is of no chain.
+            const fromUrl = boundedHttpUrlOf(from)
+            const fromKey = fromUrl === undefined ? undefined : keyUrlOf(fromUrl)
+            const ofStart = fromKey !== undefined && startChain.has(fromKey)
+            const judging = ofStart ? judgedStartRedirect(target) : judged(target, depth, landed?.discovery)
+            return Effect.flatMap(judging, (judgment) => {
               if (judgment !== "Load") return Effect.fail(new RedirectNotTaken({ judgment }))
               redirect = { from, target }
+              const key = keyUrlOf(target)
+              if (ofStart && key !== undefined) {
+                startChain.add(key)
+                const moved = rules.startingAt(target)
+                landed = { rules: moved, discovery: Discovery.make(moved, robotsTxts) }
+              }
               return Effect.void
             })
+          }
         }
       ).pipe(
         Effect.map((response) => ({ _tag: "Fetched" as const, response })),
@@ -481,7 +549,7 @@ export const make = Effect.fn("Mapper.make")(function*(fetcher: MapFetcher, guar
       }
       mapRun.pages++
       countCost(fetched.response.meta.cost)
-      return { ...fetched, redirect }
+      return { ...fetched, redirect, startChain, landed }
     })
 
     /**
@@ -527,25 +595,46 @@ export const make = Effect.fn("Mapper.make")(function*(fetcher: MapFetcher, guar
         )
         return depth === 0 ? page.error : undefined
       }
-      const { redirect, response } = page
+      const { landed, redirect, response, startChain } = page
       // The page's own URL, after its redirects and any page it went to by itself.
       const final = httpUrlOf(response.data.url)
       const finalKey = final === undefined ? undefined : keyUrlOf(final)
       if (final === undefined || finalKey === undefined) return undefined
+      // Where the start page's Fetch ended decides. Ended at a URL of its chain, the start URL among them, that URL
+      // stands in the start's place, judged again as the start URL is, against the start URL's Site, since its
+      // origin's robots.txt may have been read again since its redirects were judged, and the Map goes on as one that
+      // starts there. Ended elsewhere, by a navigation of the page's own, the Map goes on by the rules from where its
+      // redirects last led, and the page is judged below as a URL found at its depth.
+      const standsInStart = startChain.has(finalKey)
+      if (standsInStart) {
+        const judgment = yield* judgedStartRedirect(final)
+        if (judgment !== "Load") {
+          if (judgment !== "Unreachable") unlist(finalKey)
+          return undefined
+        }
+        if (finalKey !== url) {
+          rules = rules.startingAt(final)
+          discovery = Discovery.make(rules, robotsTxts)
+        }
+      } else if (landed !== undefined) {
+        rules = landed.rules
+        discovery = landed.discovery
+      }
       if (finalKey !== url) {
         // The URL that redirected to it, or, when no redirect led there, the last one the page asked for.
         const byRedirect = redirect !== undefined && keyUrlOf(redirect.target) === finalKey
-        const from = byRedirect ? httpUrlOf(redirect.from) : redirect?.target ?? url
+        const from = byRedirect ? boundedHttpUrlOf(redirect.from) : redirect?.target ?? url
         yield* list(final, depth, "redirect", (from === undefined ? undefined : keyUrlOf(from)) ?? url)
       }
       // Judged again whatever its final URL, though judged before its Fetch or listed before, since its origin's
-      // robots.txt may have been read again since: the start page that stayed where it was as its start URL is.
-      const judgment = depth === 0 && finalKey === url ? yield* judgedStart() : yield* judged(final, depth)
+      // robots.txt may have been read again since; the start page where it stands in the start's place, above.
+      const judgment = standsInStart ? "Load" : yield* judged(final, depth)
       if (judgment !== "Load") {
         if (judgment !== "Unreachable") unlist(finalKey)
         return undefined
       }
-      if (finalKey !== url && !entries.has(finalKey)) return undefined
+      // A page that moved is read for its links where the rules list it; the start page wherever it stands.
+      if (finalKey !== url && !standsInStart && !entries.has(finalKey)) return undefined
       if (linksRead.has(finalKey)) return undefined
       linksRead.add(finalKey)
       for (const link of response.data.links ?? []) {
@@ -581,7 +670,7 @@ export const make = Effect.fn("Mapper.make")(function*(fetcher: MapFetcher, guar
      * Whether a sitemap at `url` may be read for its length and its Site:
      * within `Discovery.maxUrlLength`, on the start URL's Site.
      */
-    const mayRead = (url: HttpUrl) => Discovery.keyOf(url) !== undefined && Site.of(url) === Site.of(start)
+    const mayRead = (url: HttpUrl) => Discovery.keyOf(url) !== undefined && Site.of(url) === Site.of(requestStart)
 
     /**
      * Reads `sitemap` and lists the URLs it lists, adding those worth loading
@@ -668,20 +757,20 @@ export const make = Effect.fn("Mapper.make")(function*(fetcher: MapFetcher, guar
           yield* readSitemap(sitemap, queue, read, next)
         }
       })
-      queue(HttpUrl.make(`${new URL(start).origin}/sitemap.xml`), 0)
+      queue(HttpUrl.make(`${new URL(rules.start).origin}/sitemap.xml`), 0)
       yield* readQueued()
-      const named = yield* robotsTxts.sitemaps(start).pipe(
+      const named = yield* robotsTxts.sitemaps(rules.start).pipe(
         Effect.catchTag("RobotsTxtUnreachable", () => Effect.succeed([]))
       )
       for (const text of named) {
-        const url = text.length > Discovery.maxUrlLength ? undefined : httpUrlOf(text)
+        const url = boundedHttpUrlOf(text)
         if (url !== undefined) queue(url, 0)
       }
       yield* readQueued()
     })
 
     const startLoaded = (yield* discovery.judgeStart()) === "Load"
-    if (startLoaded && rules.judge(start, 0) === "Load") yield* add({ url: startKey, foundBy: "start" })
+    if (startLoaded && rules.judge(requestStart, 0) === "Load") yield* add({ url: startKey, foundBy: "start" })
     // The pages to load, a depth at a time: the start page, then those 1 link from it, and so on.
     let level: Array<Listed> = []
     const startFailure = startLoaded && readsLinks ? yield* loadPage(startKey, 0, level) : undefined

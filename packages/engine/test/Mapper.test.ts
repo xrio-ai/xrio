@@ -12,6 +12,7 @@ import {
 } from "@xrio/contract"
 import { Deferred, Effect, Logger, References, Schema, Tracer } from "effect"
 import { gzipSync } from "node:zlib"
+import { vi } from "vitest"
 import * as Discovery from "../src/Discovery.ts"
 import type { FetchedFile, FetchError, FileNotRead, FileOptions, RedirectOptions } from "../src/Fetcher.ts"
 import * as Guard from "../src/Guard.ts"
@@ -41,6 +42,8 @@ type Answer =
   | { readonly first: Answer; readonly later: Answer }
   /** A Fetch that never answers. */
   | "hangs"
+  /** An attempt that fails, after which the Fetch asks for its URL once more, as a retry does; failed again, it never answers. */
+  | "attemptFails"
 
 const encode = (text: string) => new TextEncoder().encode(text)
 
@@ -81,7 +84,7 @@ const standIn = (site: Readonly<Record<string, Answer>>) => {
     const count = times.get(url) ?? 0
     times.set(url, count + 1)
     const answer = site[url]
-    return answer !== undefined && answer !== "hangs" && "first" in answer
+    return answer !== undefined && typeof answer !== "string" && "first" in answer
       ? count === 0 ? answer.first : answer.later
       : answer
   }
@@ -94,10 +97,10 @@ const standIn = (site: Readonly<Record<string, Answer>>) => {
     Effect.gen(function*() {
       asked.push(url)
       const answer = answerOf(url)
-      if (answer !== undefined && answer !== "hangs" && "goes" in answer) {
+      if (answer !== undefined && typeof answer !== "string" && "goes" in answer) {
         return yield* follow(new URL(answer.goes, url).href, asked, judge)
       }
-      if (answer === undefined || answer === "hangs" || !("to" in answer)) return { url, answer }
+      if (answer === undefined || typeof answer === "string" || !("to" in answer)) return { url, answer }
       const target = new URL(answer.to, url).href
       if (judge !== undefined) yield* judge(HttpUrl.make(target), url)
       return yield* follow(target, asked, judge)
@@ -106,8 +109,10 @@ const standIn = (site: Readonly<Record<string, Answer>>) => {
     fetch: <E = never>(request: FetchRequest, options?: RedirectOptions<E>) =>
       Effect.gen(function*() {
         fetchRequests.push(request)
-        const { answer, url } = yield* follow(request.url, pagesAsked, options?.judgeRedirect)
-        if (answer === "hangs") return yield* Effect.never
+        const attempt = () => follow(request.url, pagesAsked, options?.judgeRedirect)
+        const first = yield* attempt()
+        const { answer, url } = first.answer === "attemptFails" ? yield* attempt() : first
+        if (answer === "hangs" || answer === "attemptFails") return yield* Effect.never
         if (answer !== undefined && "error" in answer) return yield* answer.error
         if (answer === undefined || !("links" in answer)) return answered(url, [])
         return answered(answer.at ?? url, answer.links)
@@ -118,7 +123,7 @@ const standIn = (site: Readonly<Record<string, Answer>>) => {
         const followed = yield* follow(url, filesAsked, options.judgeRedirect)
         const { answer } = followed
         if (answer === "hangs") return yield* Effect.never
-        if (answer === undefined || !("status" in answer)) {
+        if (answer === undefined || typeof answer === "string" || !("status" in answer)) {
           const missing: FetchedFile = { url: followed.url, status: 404, body: new Uint8Array(0), whole: true }
           return missing
         }
@@ -168,6 +173,29 @@ const entry = (loc: string, lastmod?: string) =>
 /** The URLs a Map listed, each with how it was found. */
 const listed = (response: MapResponse): Array<readonly [string, string, string | null]> =>
   response.data.urls.map(({ foundBy, foundIn, url }) => [url, foundBy, foundIn ?? null])
+
+/**
+ * A Site whose start page redirects to /en/, then goes elsewhere by itself, through a redirect to each of three other
+ * origins of the Site whose files let go of the start URL's once kept, as in the tests of a file read again below,
+ * so that its origin's file is let go of during the Fetch, and read again, as `later`, when the page where the Fetch
+ * ended is judged: the last of them goes back to `back` by itself, which answers then with a link to /found.
+ */
+const readAgainDuringStart = (later: string, back: string) => {
+  const others = ["b", "c", "d"].map((name) => `https://${name}.example.com`)
+  const rules = Array.from({ length: 36_000 }, (_, rule) => `Allow:/${rule}*`).join("\n")
+  const returned: Answer = { links: [at("/found")] }
+  const site: Record<string, Answer> = {
+    [at("/robots.txt")]: { first: robots("User-agent: *\nAllow: /\n"), later: robots(`User-agent: *\n${later}\n`) },
+    [at("/")]: { first: { to: at("/en/") }, later: returned },
+    [at("/en/")]: { first: { goes: at("/away") }, later: returned },
+    [at("/away")]: { to: `${others[0]}/x` },
+    [`${others[0]}/x`]: { to: `${others[1]}/x` },
+    [`${others[1]}/x`]: { to: `${others[2]}/x` },
+    [`${others[2]}/x`]: { goes: at(back) }
+  }
+  for (const other of others) site[`${other}/robots.txt`] = robots(`User-agent: *\n${rules}\n`)
+  return standIn(site)
+}
 
 describe("Mapper", () => {
   it("reads a key's origin from its text, as the URL parser writes the origin", () => {
@@ -395,6 +423,171 @@ describe("Mapper", () => {
         [at("/leaves"), "link", at("/")],
         [at("/script"), "link", at("/")]
       ])
+    }))
+
+  it.effect("follows its start page's redirects on its Site whatever the include rules say, and reads its links there", () =>
+    Effect.gen(function*() {
+      const { fetcher, pagesAsked } = standIn({
+        [at("/")]: { to: at("/en/") },
+        [at("/en/")]: { links: [at("/blog/post"), at("/about")] },
+        [at("/blog/post")]: { links: [] }
+      })
+      const response = yield* mapWith(fetcher, { include: ["/blog"], sources: "links" })
+      // Neither the start URL nor where it led is listed, as the include rules take neither; the page there is read.
+      assert.deepStrictEqual(listed(response), [[at("/blog/post"), "link", at("/en/")]])
+      assert.deepStrictEqual(pagesAsked, [at("/"), at("/en/"), at("/blog/post")])
+    }))
+
+  it.effect("goes on as a Map that starts where its start page's redirects led, its scope and sitemaps read there", () =>
+    Effect.gen(function*() {
+      const www = "https://www.example.com"
+      const { fetcher, filesAsked } = standIn({
+        [at("/")]: { to: `${www}/` },
+        [`${www}/`]: { links: [`${www}/docs`, at("/bare")] },
+        [`${www}/sitemap.xml`]: urlset(entry(`${www}/listed`), entry(at("/bare-listed"))),
+        [`${www}/docs`]: { links: [] },
+        [`${www}/listed`]: { links: [] }
+      })
+      const response = yield* mapWith(fetcher, { scope: "host" })
+      assert.deepStrictEqual(listed(response), [
+        [at("/"), "start", null],
+        [`${www}/`, "redirect", at("/")],
+        [`${www}/docs`, "link", `${www}/`],
+        [`${www}/listed`, "sitemap", `${www}/sitemap.xml`]
+      ])
+      assert.include(filesAsked, `${www}/sitemap.xml`)
+      assert.notInclude(filesAsked, at("/sitemap.xml"))
+    }))
+
+  it.effect("judges the redirects of a page its start page went to by itself as a found URL's", () =>
+    Effect.gen(function*() {
+      const { fetcher, pagesAsked } = standIn({
+        [at("/")]: { goes: at("/landing") },
+        [at("/landing")]: { to: at("/en/") },
+        [at("/en/")]: { links: [at("/blog/post")] }
+      })
+      const response = yield* mapWith(fetcher, { include: ["/blog"], sources: "links" })
+      assert.deepStrictEqual(listed(response), [])
+      assert.notInclude(pagesAsked, at("/en/"))
+    }))
+
+  it.effect("takes a reload's redirect of the start URL as the start URL's own", () =>
+    Effect.gen(function*() {
+      const { fetcher, pagesAsked } = standIn({
+        // The start URL's page reloads itself, and its second answer redirects, as its first could have.
+        [at("/")]: { first: { goes: at("/") }, later: { to: at("/en/") } },
+        [at("/en/")]: { links: [at("/blog/post")] },
+        [at("/blog/post")]: { links: [] }
+      })
+      const response = yield* mapWith(fetcher, { include: ["/blog"], sources: "links" })
+      assert.deepStrictEqual(listed(response), [[at("/blog/post"), "link", at("/en/")]])
+      assert.include(pagesAsked, at("/en/"))
+    }))
+
+  it.effect("judges its start page that went elsewhere by itself by the rules from where its redirects led", () =>
+    Effect.gen(function*() {
+      const www = "https://www.example.com"
+      const { fetcher } = standIn({
+        [at("/")]: { to: `${www}/en/` },
+        // The page there goes elsewhere by itself, and that page redirects on `www`.
+        [`${www}/en/`]: { goes: `${www}/landing` },
+        [`${www}/landing`]: { to: `${www}/blog` },
+        [`${www}/blog`]: { links: [`${www}/found`] }
+      })
+      const response = yield* mapWith(fetcher, { scope: "host", sources: "links" })
+      assert.deepStrictEqual(listed(response), [
+        [at("/"), "start", null],
+        [`${www}/blog`, "redirect", `${www}/landing`],
+        [`${www}/found`, "link", `${www}/blog`]
+      ])
+    }))
+
+  it.effect("parses no URL a redirect comes from that is past the discovery's length, its redirect refused or taken", () =>
+    Effect.gen(function*() {
+      const long = at(`/${"a".repeat(Discovery.maxUrlLength + 1 - at("/").length)}`)
+      const site = () =>
+        standIn({
+          [at("/")]: { goes: long },
+          [long]: { to: at("/en/") },
+          [at("/en/")]: { links: [at("/blog/post")] }
+        })
+      const refusing = site()
+      const taking = site()
+      const parse = vi.spyOn(URL, "parse")
+      // Counted before the spy is restored, which clears what it recorded.
+      let parsedLong = 0
+      const [refused, taken] = yield* Effect.all([
+        mapWith(refusing.fetcher, { include: ["/blog"], sources: "links" }),
+        mapWith(taking.fetcher, { maxDepth: 0, sources: "links" })
+      ]).pipe(
+        Effect.ensuring(Effect.sync(() => {
+          parsedLong = parse.mock.calls.filter(([text]) => text.length > Discovery.maxUrlLength).length
+          parse.mockRestore()
+        }))
+      )
+      assert.strictEqual(parsedLong, 0)
+      // Of no chain, its redirect is a found URL's, which the include rules refuse.
+      assert.deepStrictEqual(listed(refused), [])
+      assert.notInclude(refusing.pagesAsked, at("/en/"))
+      // With no include rules it is taken, and where it led is listed as found in the start URL, its source having no key.
+      assert.deepStrictEqual(listed(taken), [[at("/"), "start", null], [at("/en/"), "redirect", at("/")]])
+      assert.include(taking.pagesAsked, at("/en/"))
+    }))
+
+  it.effect(
+    "reads no links where its start page's Fetch ended in its chain once robots.txt, let go of and read again, disallows it",
+    () =>
+      Effect.gen(function*() {
+        const { fetcher, filesAsked } = readAgainDuringStart("Disallow: /en/", "/en/")
+        const response = yield* mapWith(fetcher, { sources: "links" })
+        assert.strictEqual(filesAsked.filter((asked) => asked === at("/robots.txt")).length, 2)
+        assert.deepStrictEqual(listed(response), [[at("/"), "start", null]])
+      }),
+    { timeout: 30_000 }
+  )
+
+  it.effect(
+    "judges its start page's Fetch that ended back at the start URL by that URL's robots.txt, let go of and read again",
+    () =>
+      Effect.gen(function*() {
+        // Where its redirects led, /en/, is still allowed; the start URL, where its Fetch ended, no longer is.
+        const { fetcher, filesAsked } = readAgainDuringStart("Disallow: /$", "/")
+        const response = yield* mapWith(fetcher, { sources: "links" })
+        assert.strictEqual(filesAsked.filter((asked) => asked === at("/robots.txt")).length, 2)
+        assert.deepStrictEqual(listed(response), [])
+      }),
+    { timeout: 30_000 }
+  )
+
+  it.effect("goes on from its start URL, by the request's scope, when its start page's Fetch ends back there", () =>
+    Effect.gen(function*() {
+      const www = "https://www.example.com"
+      const { fetcher, filesAsked } = standIn({
+        // Its redirect leads to `www`, whose page goes back to the start URL by itself.
+        [at("/")]: { first: { to: `${www}/en/` }, later: { links: [at("/bare"), `${www}/docs`] } },
+        [`${www}/en/`]: { goes: at("/") },
+        [at("/bare")]: { links: [] }
+      })
+      const response = yield* mapWith(fetcher, { scope: "host" })
+      assert.deepStrictEqual(listed(response), [[at("/"), "start", null], [at("/bare"), "link", at("/")]])
+      assert.include(filesAsked, at("/sitemap.xml"))
+      assert.notInclude(filesAsked, `${www}/sitemap.xml`)
+    }))
+
+  it.effect("goes on from its start URL when a retry's answer there follows a failed attempt that was redirected", () =>
+    Effect.gen(function*() {
+      const www = "https://www.example.com"
+      const { fetcher, filesAsked, pagesAsked } = standIn({
+        // The first attempt is redirected to `www` and fails there; the retry's answer comes from the start URL.
+        [at("/")]: { first: { to: `${www}/en/` }, later: { links: [at("/bare"), `${www}/docs`] } },
+        [`${www}/en/`]: "attemptFails",
+        [at("/bare")]: { links: [] }
+      })
+      const response = yield* mapWith(fetcher, { scope: "host" })
+      assert.deepStrictEqual(pagesAsked.slice(0, 3), [at("/"), `${www}/en/`, at("/")])
+      assert.deepStrictEqual(listed(response), [[at("/"), "start", null], [at("/bare"), "link", at("/")]])
+      assert.include(filesAsked, at("/sitemap.xml"))
+      assert.notInclude(filesAsked, `${www}/sitemap.xml`)
     }))
 
   it.effect("follows sitemap indexes two in a row, reads only sitemaps of its Site, and each once", () =>

@@ -4,6 +4,8 @@ import { decodeMapRequest, HttpUrl, MapUrl, maxDiscoveryRuleLength, maxDiscovery
 import { Arbitrary, Effect, Schema } from "effect"
 import { vi } from "vitest"
 import * as Discovery from "../src/Discovery.ts"
+import type { FetchedFile, FileOptions, RedirectOptions } from "../src/Fetcher.ts"
+import * as RobotsTxts from "../src/RobotsTxts.ts"
 
 const url = Schema.decodeSync(HttpUrl)
 
@@ -180,7 +182,7 @@ describe("Discovery's scope", () => {
     )
   })
 
-  it("judges every URL found by every rule, where the start URL redirects to among them, even back to itself", () => {
+  it("judges every URL found by every rule, one that spells the start URL among them", () => {
     const rules = rulesOf("https://example.com/start", { scope: "host", exclude: ["/start$", "/private"] })
     assert.deepStrictEqual(
       ["/start", "/st%61rt#top", "/private", "/home"].map((path) => rules.judge(url(`https://example.com${path}`), 0)),
@@ -193,6 +195,190 @@ describe("Discovery's scope", () => {
       ["NotIncluded", "Load"]
     )
     assert.strictEqual(rules.start, url("https://example.com/start"))
+  })
+})
+
+/** Each host's robots.txt in the tests of a start page's redirects, by its status and body; any other host's is a 404. */
+const robotsTxtByHost: Readonly<Record<string, { readonly status: number; readonly body: string }>> = {
+  "example.com": { status: 200, body: "User-agent: *\nDisallow: /private\n" },
+  "www.example.com": { status: 200, body: "User-agent: *\nDisallow: /\n" },
+  "shop.example.com:8443": { status: 503, body: "" }
+}
+
+/**
+ * A discovery from `start`, as `options` ask, with each origin's robots.txt
+ * read by the Engine's own reader from `robotsTxtByHost`, through a Fetcher
+ * that stands in for the browser's and records in `asked` each file asked for.
+ */
+const discoveryWithRobotsTxts = (start: string, options: Discovery.Options, asked: Array<string>) =>
+  Effect.gen(function*() {
+    const robotsTxts = yield* RobotsTxts.make({
+      fetchFile: <E = never>(file: HttpUrl, _options: FileOptions & RedirectOptions<E>) =>
+        Effect.sync((): FetchedFile => {
+          asked.push(file)
+          const { status, body } = robotsTxtByHost[new URL(file).host] ?? { status: 404, body: "" }
+          const read = status >= 200 && status <= 299 ? body : ""
+          return { url: file, status, body: new TextEncoder().encode(read), whole: true }
+        })
+    })
+    return Discovery.make(rulesOf(start, options), robotsTxts)
+  })
+
+/** A judgment of a start page's redirect, with a robots.txt that cannot be read as `Unreachable`. */
+const judgedStartRedirect = (discovery: Discovery.Discovery, target: string) =>
+  discovery.judgeStartRedirect(url(target)).pipe(
+    Effect.catchTag("RobotsTxtUnreachable", () => Effect.succeed("Unreachable" as const))
+  )
+
+describe("Discovery.judgeStartRedirect", () => {
+  it.effect("follows the start page to its Site's page whatever the scope, the depth and the rules say", () =>
+    Effect.scoped(Effect.gen(function*() {
+      const asked: Array<string> = []
+      // The start URL `/` that redirects to `/en/`, with include rules that take neither.
+      const blog = yield* discoveryWithRobotsTxts("https://example.com/", { include: ["/blog"] }, asked)
+      assert.strictEqual(yield* judgedStartRedirect(blog, "https://example.com/en/"), "Load")
+      const pages = rulesOf("https://example.com/", { include: ["/blog"] })
+      assert.strictEqual(pages.judge(url("https://example.com/en/"), 0), "NotIncluded")
+      // From `http` to `https`, and from the bare host to `www`, in a scope of the host and the path, at depth 0.
+      const narrow = yield* discoveryWithRobotsTxts(
+        "http://example.com/docs",
+        { scope: "path", maxDepth: 0, exclude: ["*"] },
+        asked
+      )
+      assert.deepStrictEqual(
+        [
+          yield* judgedStartRedirect(narrow, "https://example.com/docs/"),
+          yield* judgedStartRedirect(narrow, "https://example.com/private/docs"),
+          yield* judgedStartRedirect(narrow, "https://www.example.com/docs"),
+          yield* judgedStartRedirect(narrow, "https://shop.example.com:8443/docs")
+        ],
+        ["Load", "Disallowed", "Disallowed", "Unreachable"]
+      )
+      // Each origin's file read once for each discovery, as `RobotsTxts` keeps it.
+      assert.deepStrictEqual(asked, [
+        "https://example.com/robots.txt",
+        "https://example.com/robots.txt",
+        "https://www.example.com/robots.txt",
+        "https://shop.example.com:8443/robots.txt"
+      ])
+    })))
+
+  it.effect("takes no redirect past the start URL's Site, or past the greatest length, and reads no robots.txt then", () =>
+    Effect.scoped(Effect.gen(function*() {
+      const asked: Array<string> = []
+      // Robots.txt obeyed, and the target taken on an origin of its own, so that a read for a target refused shows.
+      const discovery = yield* discoveryWithRobotsTxts("https://www.example.com/", {}, asked)
+      const origin = "https://docs.example.com/"
+      const atBound = `${origin}${"a".repeat(Discovery.maxUrlLength - origin.length)}`
+      assert.deepStrictEqual(
+        [
+          yield* judgedStartRedirect(discovery, "https://example.org/"),
+          yield* judgedStartRedirect(discovery, "https://example.com.evil.net/"),
+          yield* judgedStartRedirect(discovery, urlOfLength(Discovery.maxUrlLength + 1)),
+          yield* judgedStartRedirect(discovery, accentedOfKeyLength(Discovery.maxUrlLength + 1)),
+          yield* judgedStartRedirect(discovery, atBound)
+        ],
+        ["OutOfScope", "OutOfScope", "TooLong", "TooLong", "Load"]
+      )
+      assert.deepStrictEqual(asked, ["https://docs.example.com/robots.txt"])
+    })))
+})
+
+/** The hosts a start page's redirect is drawn to: three of the start URL's Site, as `robotsTxtByHost` answers, and two of others. */
+const RedirectHost = Schema.Literals([
+  "example.com",
+  "www.example.com",
+  "shop.example.com:8443",
+  "example.org",
+  "example.com.evil.net"
+])
+
+/** A start page's redirect, drawn with a request's options. */
+const StartRedirect = Schema.Struct({
+  start: Schema.Literals(["https://example.com/", "http://example.com/docs", "https://www.example.com/a/b"]),
+  scheme: Schema.Literals(["http", "https"]),
+  host: RedirectHost,
+  path: Schema.Literals(["/", "/en/", "/blog/post", "/docs/a", "/private/page", "/st%61rt#top"]),
+  // A target as drawn, of exactly the greatest length, or one longer.
+  length: Schema.Literals(["drawn", "atBound", "pastBound"]),
+  include: Schema.Array(Schema.Literals(["/blog/", "/nothing", "/docs"])).check(Schema.isMaxLength(2)),
+  exclude: Schema.Array(Schema.Literals(["/", "/en/", "*"])).check(Schema.isMaxLength(2)),
+  scope: Schema.Literals(["site", "host", "path"]),
+  maxDepth: Schema.optional(Schema.Literals([0, 1])),
+  ignoreRobotsTxt: Schema.Boolean
+})
+
+/** The target of `draw`: its URL as drawn, or lengthened to the greatest length, or past it. */
+const targetOf = (draw: typeof StartRedirect.Type) => {
+  const drawn = `${draw.scheme}://${draw.host}${draw.path}`
+  if (draw.length === "drawn") return drawn
+  const length = draw.length === "atBound" ? Discovery.maxUrlLength : Discovery.maxUrlLength + 1
+  const origin = `${draw.scheme}://${draw.host}/`
+  return `${origin}${"a".repeat(length - origin.length)}`
+}
+
+/** What `judgeStartRedirect` gives for `draw`, read from the rules it is held to alone. */
+const expectedOf = (draw: typeof StartRedirect.Type, target: string) => {
+  if (draw.length === "pastBound") return "TooLong"
+  const robotsTxt = robotsTxtByHost[draw.host]
+  if (robotsTxt === undefined) return "OutOfScope"
+  if (draw.ignoreRobotsTxt) return "Load"
+  if (robotsTxt.status === 503) return "Unreachable"
+  return robotsTxt.body.includes("Disallow: /\n") || new URL(target).pathname.startsWith("/private")
+    ? "Disallowed"
+    : "Load"
+}
+
+describe("Discovery.judgeStartRedirect properties", () => {
+  it.effect.prop(
+    "judges a start page's redirect by its length, the start URL's Site and robots.txt alone, as the start URL",
+    [StartRedirect],
+    ([draw]) =>
+      Effect.scoped(Effect.gen(function*() {
+        const { exclude, ignoreRobotsTxt, include, maxDepth, scope, start } = draw
+        const options = { include, exclude, scope, ignoreRobotsTxt, ...(maxDepth === undefined ? {} : { maxDepth }) }
+        const target = targetOf(draw)
+        const asked: Array<string> = []
+        const discovery = yield* discoveryWithRobotsTxts(start, options, asked)
+        const expected = expectedOf(draw, target)
+        assert.strictEqual(yield* judgedStartRedirect(discovery, target), expected, JSON.stringify(draw))
+        // A target refused for its length or its Site has no robots.txt read for it.
+        const read = !ignoreRobotsTxt && expected !== "TooLong" && expected !== "OutOfScope"
+        assert.deepStrictEqual(asked, read ? [`${new URL(target).origin}/robots.txt`] : [], JSON.stringify(draw))
+        // The start URL itself is judged as the start, whatever the rules say of it.
+        assert.strictEqual(
+          yield* judgedStartRedirect(discovery, start),
+          yield* discovery.judgeStart().pipe(
+            Effect.catchTag("RobotsTxtUnreachable", () => Effect.succeed("Unreachable"))
+          ),
+          JSON.stringify(draw)
+        )
+      })),
+    // Of 1,000 draws in five seeds sampled, 256 to 275 are taken, 217 to 240 of them a target the rules of a
+    // found URL refuse at depth 0; 68 to 76 are disallowed, 61 to 68 meet a robots.txt that cannot be read, 250 to
+    // 275 are of another Site, and 320 to 355 past the greatest length.
+    { arbitrary: { runs: 1_000 } }
+  )
+})
+
+describe("Discovery.Rules.startingAt", () => {
+  it("makes the rules again from a start redirect's target, with the same options, the scope read there", () => {
+    const options: Discovery.Options = { scope: "path", exclude: ["*private"], maxDepth: 1, ignoreRobotsTxt: true }
+    const rules = rulesOf("https://example.com/docs", options)
+    const moved = rules.startingAt(url("https://www.example.com/en/docs"))
+    assert.strictEqual(moved.start, url("https://www.example.com/en/docs"))
+    assert.isFalse(moved.obeysRobotsTxt)
+    const found = [
+      "https://www.example.com/en/docs/a",
+      "https://example.com/docs/a",
+      "https://www.example.com/en/docs/private"
+    ]
+    assert.deepStrictEqual(found.map((each) => moved.judge(url(each), 1)), ["Load", "OutOfScope", "Excluded"])
+    assert.strictEqual(moved.judge(url("https://www.example.com/en/docs/a"), 2), "TooDeep")
+    assert.deepStrictEqual(found.map((each) => rules.judge(url(each), 1)), ["OutOfScope", "Load", "OutOfScope"])
+    // Its start page's redirects are judged against the target's Site, which is the start URL's.
+    assert.strictEqual(moved.judgeStartRedirect(url("https://example.com/")), "Load")
+    assert.strictEqual(moved.judgeStartRedirect(url("https://example.org/")), "OutOfScope")
   })
 })
 
