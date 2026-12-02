@@ -579,10 +579,14 @@ describe("Content.layerWorkers", () => {
         })
         yield* Effect.scoped(Effect.gen(function*() {
           const content = yield* Content.Content
-          // 64 MB of heap holds the parse of this page, and reads either
-          // page alone, but not the second beside the first's parse.
-          yield* content.inspect({ html: largeArticle(0.6), url: pageUrl }, { mode: "headless" })
-          const rendered = yield* content.render({ html: largeArticle(0.5), url: pageUrl }, {
+          // 128 MB of heap holds the parse of this page, and reads either
+          // page alone, but not the second beside the first's parse. A fresh
+          // worker takes about 45 MB before it reads anything, and a held
+          // parse far less than a render, so the pair's edge and a render's
+          // alone are close: on Node 26.13.1, under load, the pair ran such a
+          // worker out from pages of 1.5 MB, and a render alone from 2 MB.
+          yield* content.inspect({ html: largeArticle(1.6), url: pageUrl }, { mode: "headless" })
+          const rendered = yield* content.render({ html: largeArticle(1.6), url: pageUrl }, {
             formats: ["markdown"],
             fullPage: false,
             mode: "headless"
@@ -594,7 +598,7 @@ describe("Content.layerWorkers", () => {
           assert.strictEqual(ends.length, 1)
         })).pipe(
           Effect.provide(
-            Content.layerWorkers({ size: 1, heapMb: 64, smallPage: 0 }).pipe(Layer.provide(Logger.layer([counted])))
+            Content.layerWorkers({ size: 1, heapMb: 128, smallPage: 0 }).pipe(Layer.provide(Logger.layer([counted])))
           )
         )
       }),
@@ -631,7 +635,7 @@ describe("Content.layerWorkers", () => {
           assert.strictEqual(ends.length, 2)
         })).pipe(
           Effect.provide(
-            Content.layerWorkers({ size: 1, heapMb: 64, smallPage: 0 }).pipe(Layer.provide(Logger.layer([counted])))
+            Content.layerWorkers({ size: 1, heapMb: 128, smallPage: 0 }).pipe(Layer.provide(Logger.layer([counted])))
           )
         )
       }),
