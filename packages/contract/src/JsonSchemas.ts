@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-import { type JsonSchema, Record, Schema } from "effect"
+import { Equal, JsonPointer, type JsonSchema, Record, Schema } from "effect"
 
 /** Whether `node` is a JSON Schema, an object of the document's. */
 const isSchema = (node: unknown): node is JsonSchema.JsonSchema =>
@@ -33,19 +33,88 @@ export const withoutUndefined = (property: unknown, resolve: Resolve): unknown =
   return { ...field, ...rest }
 }
 
-/** `node` and every schema within it, each property `withoutUndefined`. */
-export const withoutUndefinedWithin = (node: unknown, resolve: Resolve): unknown => {
-  if (Array.isArray(node)) return node.map((each) => withoutUndefinedWithin(each, resolve))
+/** The keywords whose value is a schema. */
+const schemaKeywords = new Set([
+  "additionalItems",
+  "additionalProperties",
+  "contains",
+  "contentSchema",
+  "else",
+  "if",
+  "items",
+  "not",
+  "propertyNames",
+  "then",
+  "unevaluatedItems",
+  "unevaluatedProperties"
+])
+
+/** The keywords whose value is a list of schemas: `items` too, as draft 7 writes a tuple. */
+const schemaListKeywords = new Set(["allOf", "anyOf", "items", "oneOf", "prefixItems"])
+
+/** The keywords whose value maps names to schemas. */
+const schemaMapKeywords = new Set(["$defs", "definitions", "dependentSchemas", "patternProperties", "properties"])
+
+/**
+ * `node`, a schema, with `step` applied to it and to every schema within it,
+ * innermost first. It reaches a schema only where a keyword takes one, so a
+ * value a keyword holds as it is, as `const`'s, `default`'s or `enum`'s, is
+ * never read as a schema, whatever keys it has.
+ */
+const everySchema = (node: unknown, step: (schema: JsonSchema.JsonSchema) => unknown): unknown => {
   if (!isSchema(node)) return node
-  const out = Record.map(node, (each) => withoutUndefinedWithin(each, resolve))
-  const properties = out["properties"]
-  return isSchema(properties)
-    ? { ...out, properties: Record.map(properties, (property) => withoutUndefined(property, resolve)) }
-    : out
+  const within = (value: unknown) => everySchema(value, step)
+  const out = Record.map(node, (value, keyword) =>
+    Array.isArray(value)
+      ? schemaListKeywords.has(keyword) ? value.map(within) : value
+      : schemaKeywords.has(keyword)
+      ? within(value)
+      : schemaMapKeywords.has(keyword) && isSchema(value)
+      ? Record.map(value, within)
+      : value)
+  return step(out)
 }
 
-/** Where a JSON Schema document of Effect's puts the schemas it names. */
-const definitionsPrefix = "#/$defs/"
+/** `node` and every schema within it, each property `withoutUndefined`. */
+export const withoutUndefinedWithin = (node: unknown, resolve: Resolve): unknown =>
+  everySchema(node, (schema) => {
+    const properties = schema["properties"]
+    return isSchema(properties)
+      ? { ...schema, properties: Record.map(properties, (property) => withoutUndefined(property, resolve)) }
+      : schema
+  })
+
+/**
+ * `node` and every schema within it, each list's `prefixItems` left out
+ * where every member of it is the list's `items`: Effect 4.1.4 writes a list
+ * that may not be empty as its first item in `prefixItems`, the rest in
+ * `items`, and `minItems: 1`. Draft 7 of JSON Schema has no `prefixItems`,
+ * and reads `items` as every item's schema, so a strict reader of draft 7
+ * refuses the whole schema, and a lenient one passes the keyword over. Where
+ * every item has the same schema, `items` alone says what both keywords said,
+ * in draft 7 as in draft 2020-12, and `minItems` keeps the list from being
+ * empty in both. A tuple whose members differ keeps its `prefixItems`.
+ */
+const withoutRepeatedPrefixItems = (node: unknown): unknown =>
+  everySchema(node, (schema) => {
+    const { prefixItems, ...rest } = schema
+    return Array.isArray(prefixItems) && "items" in rest &&
+        prefixItems.every((member) => Equal.equals(member, rest["items"]))
+      ? rest
+      : schema
+  })
+
+/**
+ * The name of the schema `ref`, a `$ref`, names among a document's `$defs`,
+ * where Effect puts the schemas a document names; none for another reference.
+ * Effect writes the name as a JSON Pointer's token in a URI fragment, so a
+ * name that holds `/`, `~`, `#`, a space or a letter outside ASCII is escaped
+ * in the reference, and is read back here as the key it has in `$defs`.
+ */
+const definitionName = (ref: unknown): string | undefined => {
+  const tokens = typeof ref === "string" ? JsonPointer.parseUriFragment(ref) : undefined
+  return tokens?.length === 2 && tokens[0] === "$defs" ? tokens[1] : undefined
+}
 
 /** The keywords of a JSON Schema whose value lists schemas a value may match, each of which may declare its keys. */
 const memberKeywords = ["anyOf", "oneOf", "allOf"]
@@ -72,10 +141,8 @@ export const declaredAt = (document: JsonSchema.JsonSchema) => {
   const expand = (node: unknown, seen: Set<unknown> = new Set()): Array<JsonSchema.JsonSchema> => {
     if (!isSchema(node) || seen.has(node)) return []
     seen.add(node)
-    const ref = node["$ref"]
-    const target = typeof ref === "string" && ref.startsWith(definitionsPrefix)
-      ? definitions[ref.slice(definitionsPrefix.length)]
-      : undefined
+    const name = definitionName(node["$ref"])
+    const target = name === undefined ? undefined : definitions[name]
     const members = memberKeywords.flatMap((keyword) => {
       const list = node[keyword]
       return Array.isArray(list) ? list : []
@@ -103,27 +170,75 @@ export const declaredAt = (document: JsonSchema.JsonSchema) => {
 }
 
 /**
+ * `node`, a schema, with each `$ref` to one of `definitions`, the schemas a
+ * document names, written in its place, beside the keywords the reference
+ * has. Draft 7 of JSON Schema reads no keyword beside a `$ref`, and has no
+ * `$defs` to hold what one names, so a schema that names none reads alike in
+ * draft 7 and draft 2020-12, and in a reader that follows no reference. A
+ * reference within the schema it names, as a recursive schema has, cannot be
+ * written in place: it stays, and its name is added to `kept`, so that the
+ * document keeps what it names. No request of the contract has one.
+ *
+ * It reads the references Effect writes for the contract's schemas: each to
+ * a whole schema the document names, with at most annotations beside it, as
+ * `description`, since Effect 4.1.4 writes a named schema with a check of its
+ * own in place, with no reference, and not a check beside a reference.
+ * A schema of another shape, which only a `toJsonSchema` annotation of its
+ * own could write, is not read rightly: a reference to a place within a
+ * named schema stays as it is, while the document's `$defs` is left out, and
+ * a check beside a reference replaces the named schema's own check of that
+ * keyword, where both should hold. A test in the MCP server's tests holds
+ * every tool's schema to the shape read here.
+ */
+const inlined = (
+  node: unknown,
+  definitions: Readonly<Record<string, unknown>>,
+  kept: Set<string>,
+  within: ReadonlySet<string> = new Set()
+): unknown =>
+  everySchema(node, (schema) => {
+    const { $ref: ref, ...beside } = schema
+    const name = definitionName(ref)
+    if (name === undefined || !Object.hasOwn(definitions, name)) return schema
+    if (within.has(name)) {
+      kept.add(name)
+      return schema
+    }
+    const written = inlined(definitions[name], definitions, kept, new Set([...within, name]))
+    return { ...(isSchema(written) ? written : {}), ...beside }
+  })
+
+/**
  * The JSON Schema of what `schema` takes, as a tool of an agent-facing
  * interface gives its arguments: a field it does not declare refused
- * (`additionalProperties: false`), as the contract's decoders refuse one; its
- * root written in place, as the Model Context Protocol asks of a tool's
- * input, and every schema it names under `$defs`; and each field with a
- * decoding default given as optional, not nullable (`withoutUndefined`).
+ * (`additionalProperties: false`), as the contract's decoders refuse one;
+ * every schema it names written in place, its root as the Model Context
+ * Protocol asks of a tool's input, and the rest so that it names none
+ * (`inlined`); each field with a decoding default given as optional, not
+ * nullable (`withoutUndefined`); and each list that may not be empty written
+ * with `items` and `minItems` (`withoutRepeatedPrefixItems`). So it reads
+ * alike in draft 7 and draft 2020-12 of JSON Schema, since a client of the
+ * protocol may read a tool's input schema as either.
  */
 export const argumentsJsonSchema = (schema: Schema.Top): JsonSchema.JsonSchema => {
   const document = Schema.toJsonSchemaDocument(schema, { onExcessProperty: "error" })
-  const resolve: Resolve = (ref) =>
-    ref.startsWith(definitionsPrefix) ? document.definitions[ref.slice(definitionsPrefix.length)] : undefined
-  const ref = document.schema["$ref"]
-  const root = typeof ref === "string" ? resolve(ref) ?? document.schema : document.schema
+  const resolve: Resolve = (ref) => {
+    const name = definitionName(ref)
+    return name === undefined ? undefined : document.definitions[name]
+  }
   // A schema named alone, as the Retry Rules' are, can be a defaulted field's whole schema, written as one property is.
   const definitions = Record.map(
     document.definitions,
-    (each) => withoutUndefined(withoutUndefinedWithin(each, resolve), resolve)
+    (each) => withoutRepeatedPrefixItems(withoutUndefined(withoutUndefinedWithin(each, resolve), resolve))
   )
-  const written = withoutUndefinedWithin(root, resolve)
+  const kept = new Set<string>()
+  const written = inlined(
+    withoutRepeatedPrefixItems(withoutUndefinedWithin(document.schema, resolve)),
+    definitions,
+    kept
+  )
   return {
     ...(isSchema(written) ? written : {}),
-    ...(Object.keys(definitions).length === 0 ? {} : { $defs: definitions })
+    ...(kept.size === 0 ? {} : { $defs: definitions })
   }
 }

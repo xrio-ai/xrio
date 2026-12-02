@@ -13,7 +13,8 @@ import { Batcher, JobQueue, Storage, Telemetry } from "@xrio/engine"
 import { isolated, makeCollector } from "@xrio/engine/test/Collector"
 import { Ajv2020 } from "ajv/dist/2020.js"
 import { Ajv } from "ajv/dist/ajv.js"
-import { Context, Effect, Layer, Redacted, Schema, Stream } from "effect"
+import { Context, Effect, JsonPointer, type JsonSchema, Layer, Redacted, Schema, Stream } from "effect"
+import { vi } from "vitest"
 import * as Mcp from "../src/Mcp.ts"
 import { cursorOf, maxCursorLength, maxPartLength } from "../src/McpParts.ts"
 import { maxJobIdLength } from "../src/McpTools.ts"
@@ -22,6 +23,67 @@ import { openSession, post, readToEnd, type Send, stateless, textsOf, type ToolR
 import { decoder, key, otherKey, requestOf, withHandler } from "./RestClient.ts"
 
 const decodeError = decoder(ErrorBody)
+
+/** Each schema the MCP server's tools give `argumentsJsonSchema`, as this file records them. */
+const toolSchemas = vi.hoisted(() => new Set<Schema.Top>())
+
+// The contract as it is, but that `argumentsJsonSchema` records each schema a tool's input schema is written from.
+vi.mock("@xrio/contract", async (original) => {
+  const contract = await original<typeof import("@xrio/contract")>()
+  return {
+    ...contract,
+    argumentsJsonSchema: (schema: Schema.Top) => {
+      toolSchemas.add(schema)
+      return contract.argumentsJsonSchema(schema)
+    }
+  }
+})
+
+/** The keywords of JSON Schema that only annotate a schema, and which a reference may have beside it. */
+const annotations = new Set([
+  "$comment",
+  "default",
+  "deprecated",
+  "description",
+  "examples",
+  "readOnly",
+  "title",
+  "writeOnly"
+])
+
+/** Whether `node` is an object of JSON's, not a list. */
+const isObject = (node: unknown): node is Readonly<Record<string, unknown>> =>
+  typeof node === "object" && node !== null && !Array.isArray(node)
+
+/** Every object within `node`, `node` too, whatever keyword holds it. */
+const objectsWithin = (node: unknown): Array<Readonly<Record<string, unknown>>> =>
+  Array.isArray(node)
+    ? node.flatMap(objectsWithin)
+    : isObject(node)
+    ? [node, ...Object.values(node).flatMap(objectsWithin)]
+    : []
+
+/**
+ * What is wrong with each `$ref` in `document`, a JSON Schema document as
+ * Effect writes one, for the inlining of `argumentsJsonSchema`, which reads
+ * a reference to a whole schema the document names, with at most annotations
+ * beside it: a reference to a place within a named schema, or to none, and a
+ * keyword beside one that is not an annotation. None, for a document whose
+ * every reference the inlining writes in place as it is.
+ */
+const unreadReferences = (document: JsonSchema.Document<"draft-2020-12">): Array<string> =>
+  objectsWithin([document.schema, document.definitions]).flatMap((node) => {
+    const ref = node["$ref"]
+    if (ref === undefined) return []
+    const tokens = typeof ref === "string" ? JsonPointer.parseUriFragment(ref) : undefined
+    const whole = tokens?.length === 2 && tokens[0] === "$defs" && Object.hasOwn(document.definitions, tokens[1] ?? "")
+    const beside = Object.keys(node).filter((keyword) => keyword !== "$ref" && !annotations.has(keyword))
+    const named = JSON.stringify(ref)
+    return [
+      ...(whole ? [] : [`${named}: not a whole schema the document names`]),
+      ...beside.map((keyword) => `${named}: ${keyword} beside it`)
+    ]
+  })
 
 /** The error a tool's result that is one gives, as its header names its type. */
 const errorTypeOf = (result: ToolResult) => /^- Error: (\S+)$/mu.exec(textsOf(result)[0] ?? "")?.[1]
@@ -112,7 +174,7 @@ layer(idleEngine)("The MCP server's tools", (it) => {
       assert.include(textsOf(refused[4] ?? { content: [] })[0], `["url"]`)
     }))
 
-  it.effect("state in their input schemas, read as draft 2020-12 or draft 7, the combinations of fields search, fetch and job take", () =>
+  it.effect("state in their input schemas, read alike as draft 2020-12 or draft 7, the combinations of fields each takes", () =>
     Effect.gen(function*() {
       const listed = yield* inSession((session) => session.request("tools/list", {}))
       const { tools } = Schema.decodeUnknownSync(Schema.Struct({
@@ -125,15 +187,11 @@ layer(idleEngine)("The MCP server's tools", (it) => {
       const forms = [
         {
           tool: "search",
-          draft7: "strict",
           taken: [{ query: "rivers" }, { query: "rivers", limit: 5, country: "US" }, { cursor }],
           refused: [{}, { limit: 5 }, { query: "rivers", cursor }, { cursor, limit: 5 }]
         },
         {
           tool: "fetch",
-          // Its `urls` is written in draft 2020-12's `prefixItems`, which a strict reader of draft 7 refuses
-          // as a keyword it does not know, and a lenient one passes over, reading the rest and the forms.
-          draft7: "lenient",
           taken: [
             { url },
             { url, formats: ["markdown"], timeoutMs: 30_000 },
@@ -141,26 +199,39 @@ layer(idleEngine)("The MCP server's tools", (it) => {
             { urls: [url, url], mode: "http" },
             { cursor }
           ],
-          refused: [{}, { formats: ["markdown"] }, { url, urls: [url] }, { cursor, url }, { cursor, mode: "http" }]
+          refused: [
+            {},
+            { formats: ["markdown"] },
+            { url, urls: [url] },
+            { urls: [] },
+            { url, formats: [] },
+            { cursor, url },
+            { cursor, mode: "http" }
+          ]
+        },
+        {
+          tool: "batch",
+          taken: [{ urls: [url] }, { urls: [url, url], mode: "http", formats: ["markdown", "links"] }],
+          refused: [{}, { url }, { urls: [] }, { urls: [url], formats: [] }, { urls: [url], cursor }]
         },
         {
           tool: "job",
-          draft7: "strict",
           taken: [{ id: "a-batch" }, { id: "a-batch", cancel: true }, { cursor }],
           refused: [{}, { cancel: true }, { cursor, id: "a-batch" }, { cursor, cancel: false }]
         }
       ]
-      for (const { draft7, refused, taken, tool } of forms) {
+      for (const { refused, taken, tool } of forms) {
         const schema = tools.find((each) => each.name === tool)?.inputSchema ?? {}
         // No combinator at the schema's top, where some model interfaces an agent's client passes it to may not take one.
         for (const combinator of ["oneOf", "anyOf", "allOf"]) assert.notProperty(schema, combinator)
-        // A non-empty list, as `urls`, is its first item in `prefixItems` and the rest in `items`, which Ajv's
-        // strict tuples take for a tuple left open; the forms' `required` names fields their own schema does not.
-        const options = { strict: true, strictRequired: false, strictTuples: false } as const
+        // Strict, so that a keyword one draft does not know, as draft 2020-12's `prefixItems` or `$defs` in draft 7,
+        // which Ajv takes in draft 7 too, fails the compile; the forms' `required` names fields their own schema does
+        // not, which strict mode would refuse.
+        const options = { strict: true, strictRequired: false } as const
         for (
           const [draft, validate] of [
-            ["2020-12", new Ajv2020(options).compile(schema)],
-            ["7", new Ajv(draft7 === "strict" ? options : { strict: false }).compile(schema)]
+            ["7", new Ajv(options).removeKeyword("$defs").compile(schema)],
+            ["2020-12", new Ajv2020(options).compile(schema)]
           ] as const
         ) {
           assert.deepStrictEqual(taken.map((args) => validate(args)), taken.map(() => true), `${tool}, ${draft}`)
@@ -169,6 +240,33 @@ layer(idleEngine)("The MCP server's tools", (it) => {
         // The tool refuses what the schema refuses.
         const answered = yield* inSession((session) => Promise.all(refused.map((args) => session.callTool(tool, args))))
         assert.deepStrictEqual(answered.map(errorTypeOf), refused.map(() => "invalid_request"), tool)
+      }
+    }))
+
+  it.effect("name no other schema in their input schemas, since every reference Effect writes for them is written in place", () =>
+    Effect.gen(function*() {
+      const listed = yield* inSession((session) => session.request("tools/list", {}))
+      const { tools } = Schema.decodeUnknownSync(Schema.Struct({
+        tools: Schema.Array(
+          Schema.Struct({ name: Schema.String, inputSchema: Schema.Record(Schema.String, Schema.Unknown) })
+        )
+      }))("result" in listed ? listed.result : undefined)
+      // The inlining reads a reference to a whole schema the document names, with at most annotations beside it,
+      // which is all Effect writes for the tools' schemas; a schema that has another shape fails here first.
+      const definitions = { Named: { type: "object", properties: { size: { type: "number" } } } }
+      const unreadIn = (schema: JsonSchema.JsonSchema) =>
+        unreadReferences({ dialect: "draft-2020-12", schema, definitions })
+      assert.lengthOf(unreadIn({ $ref: "#/$defs/Named/properties/size" }), 1)
+      assert.lengthOf(unreadIn({ $ref: "#/$defs/Named", minProperties: 1 }), 1)
+      assert.deepStrictEqual(unreadIn({ $ref: "#/$defs/Named", description: "A field" }), [])
+      assert.lengthOf([...toolSchemas], tools.length)
+      for (const schema of toolSchemas) {
+        assert.deepStrictEqual(unreadReferences(Schema.toJsonSchemaDocument(schema, { onExcessProperty: "error" })), [])
+      }
+      for (const { inputSchema, name } of tools) {
+        const text = JSON.stringify(inputSchema)
+        assert.notInclude(text, `"$ref"`, name)
+        assert.notInclude(text, `"$defs"`, name)
       }
     }))
 
