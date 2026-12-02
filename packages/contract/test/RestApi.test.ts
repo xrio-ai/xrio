@@ -113,6 +113,7 @@ describe("RestApi", () => {
         "post /v1/engine/proof",
         "post /v1/engine/stop",
         "post /v1/fetch",
+        "post /v1/map",
         "post /v1/search"
       ]
     )
@@ -136,14 +137,16 @@ describe("RestApi", () => {
     assert.sameMembers([...typesAt("post", "/v1/fetch", 502)], ["blocked", "navigation_failed"])
     // No error is a success: a blocked page is never a 2xx result.
     assert.deepStrictEqual(typesAt("post", "/v1/fetch", 200), [])
-    // A Search's errors are a Fetch's, but for an action's, since a Search takes none; a refused results page is
-    // never a result either.
-    for (const tag of fetchErrors.filter((each) => each !== "ActionFailed")) {
-      const { status, type } = errorInfo[tag]
-      assert.include(typesAt("post", "/v1/search", status), type, tag)
+    // A Search's and a Map's errors are a Fetch's, but for an action's, since neither takes one; a refused results
+    // page or start page is never a result either.
+    for (const path of ["/v1/search", "/v1/map"]) {
+      for (const tag of fetchErrors.filter((each) => each !== "ActionFailed")) {
+        const { status, type } = errorInfo[tag]
+        assert.include(typesAt("post", path, status), type, `${path} ${tag}`)
+      }
+      assert.deepStrictEqual(typesAt("post", path, errorInfo.ActionFailed.status), [], path)
+      assert.deepStrictEqual(typesAt("post", path, 200), [], path)
     }
-    assert.deepStrictEqual(typesAt("post", "/v1/search", errorInfo.ActionFailed.status), [])
-    assert.deepStrictEqual(typesAt("post", "/v1/search", 200), [])
     for (
       const [method, path] of [
         ["get", "/v1/jobs/{id}"],
@@ -302,8 +305,36 @@ describe("RestApi", () => {
   )
 
   it("says in the document how long a body may be", () => {
-    for (const path of ["/v1/fetch", "/v1/search", "/v1/batch"]) {
+    for (const path of ["/v1/fetch", "/v1/search", "/v1/map", "/v1/batch"]) {
       assert.include(operation("post", path).description ?? "", maxRequestBodyBytes.toLocaleString("en-US"), path)
+    }
+  })
+
+  it("says in the document what ended a Map, that its limit can leave fewer URLs, and what its cost leaves out", () => {
+    const answer = operation("post", "/v1/map").responses?.["200"]
+    const answered = answer !== undefined && "content" in answer
+      ? answer.content?.["application/json"]?.schema
+      : undefined
+    // The description of the answer's property at `path`, as the document writes the answer inline.
+    const withProperties = Schema.decodeUnknownOption(
+      Schema.Struct({ properties: Schema.Record(Schema.String, Schema.Unknown) })
+    )
+    const described = Schema.decodeUnknownOption(Schema.Struct({ description: Schema.String }))
+    const descriptionOf = (path: ReadonlyArray<string>) => {
+      const found = path.reduce<unknown>(
+        (within, name) => Option.getOrUndefined(withProperties(within))?.properties[name],
+        answered
+      )
+      return Option.getOrUndefined(described(found))?.description ?? ""
+    }
+    assert.include(descriptionOf(["data", "ended"]), "so a Map that limit ended can give fewer URLs")
+    assert.include(
+      descriptionOf(["meta", "cost"]),
+      "a read its time or its limit stopped, and a page's Fetch that a redirect its rules refused ended, are not"
+    )
+    const description = operation("post", "/v1/map").description ?? ""
+    for (const words of ["data.ended says which", "forbidden_target", "ROBOTS_TXT_UNREACHABLE", "keeps nothing"]) {
+      assert.include(description, words)
     }
   })
 

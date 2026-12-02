@@ -154,7 +154,8 @@ export class Blocked extends Schema.TaggedError<Blocked>()("Blocked", {
 
 /**
  * The page could not be loaded: DNS, TLS, connection or proxy failure, its
- * renderer crashed, or the browser stopped answering while it set the page up.
+ * renderer crashed, or the browser stopped answering while it set the page up;
+ * or, for a Map, the robots.txt of its start URL's origin could not be read.
  * A renderer that crashes after the page has loaded, as during an action,
  * fails the Fetch this way too, with `PAGE_CRASHED`, but while a refused page
  * asked for with `blockedPage` is drawn: the Fetch then ends `Blocked`, its
@@ -167,7 +168,10 @@ export class NavigationFailed extends Schema.TaggedError<NavigationFailed>()("Na
    * `PAGE_CRASHED` when the page's renderer crashed; or `TARGET_NOT_SET_UP`
    * when the browser failed to set up the page, one of its frames or one of
    * its workers, or took too long, as when it stops answering, and the page
-   * is closed rather than run without its set-up.
+   * is closed rather than run without its set-up; or, for a Map,
+   * `ROBOTS_TXT_UNREACHABLE` when the robots.txt of its start URL's origin
+   * could not be read, as when its server answers with a 5xx status, and the
+   * Map loaded nothing.
    */
   reason: Schema.String,
   ...afterAttempts

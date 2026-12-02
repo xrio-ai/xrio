@@ -66,7 +66,7 @@ import * as Action from "./Action.ts"
 import { Cache } from "./Cache.ts"
 import * as Cost from "./Cost.ts"
 import type { DiagnosticOptions, DiagnosticResult } from "./Diagnostic.ts"
-import { Guard } from "./Guard.ts"
+import { checkTarget, Guard } from "./Guard.ts"
 import * as HeldRead from "./HeldRead.ts"
 import * as Monotonic from "./Monotonic.ts"
 import * as NextAction from "./NextAction.ts"
@@ -784,21 +784,13 @@ export const checkPageOptions = Effect.fn("Fetcher.checkPageOptions")(
 
 /**
  * Refuses a request the Fetcher cannot carry out, before anything starts for
- * it: what `checkPageOptions` refuses, or a URL the Guard refuses. The Relay
- * refuses such a URL too, but only as a network error; this says why.
+ * it: what `checkPageOptions` refuses, or a URL the Guard refuses
+ * (`checkTarget`).
  */
 export const checkRequest = Effect.fn("Fetcher.checkRequest")(
   function*(request: FetchRequest, guard: Guard["Service"]) {
     yield* checkPageOptions(request)
-    return yield* guard.checkHost(new URL(request.url).hostname).pipe(
-      Effect.asVoid,
-      Effect.mapError((error) =>
-        new ForbiddenTarget({
-          message: `The Guard refuses ${UrlNaming.named(request.url)}: ${error.reason}`,
-          url: request.url
-        })
-      )
-    )
+    return yield* checkTarget(request.url, guard)
   }
 )
 

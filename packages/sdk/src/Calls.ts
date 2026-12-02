@@ -13,6 +13,7 @@ import {
   decodeBatchRequest,
   decodeFetchRequest,
   decodeFetchUrlsRequest,
+  decodeMapRequest,
   decodeSearchRequest,
   ErrorBody,
   errorInfo,
@@ -66,11 +67,12 @@ import {
   ReadFetchUrlsResponse,
   ReadHealthResponse,
   ReadJobResponse,
+  ReadMapResponse,
   ReadPlaybookResetResponse,
   ReadPlaybookResponse,
   ReadSearchResponse
 } from "./Reading.ts"
-import type { BatchRequest, FetchRequest, FetchUrlsRequest, SearchRequest } from "./Requests.ts"
+import type { BatchRequest, FetchRequest, FetchUrlsRequest, MapRequest, SearchRequest } from "./Requests.ts"
 
 /** The errors every request can end with, before or apart from its operation. */
 export type EveryRequestError = Unauthorized | InvalidRequest | Internal
@@ -80,6 +82,9 @@ export type FetchError = EveryRequestError | ForbiddenTarget | Blocked | Navigat
 
 /** The errors a Search can end with. */
 export type SearchError = EveryRequestError | ForbiddenTarget | Blocked | NavigationFailed | Timeout
+
+/** The errors a Map can end with. */
+export type MapError = EveryRequestError | ForbiddenTarget | Blocked | NavigationFailed | Timeout
 
 /** The errors a request about a Batch can end with: those of every request, and `NotFound` for a Batch there is not. */
 export type BatchError = EveryRequestError | NotFound
@@ -144,6 +149,9 @@ interface Calls {
   readonly search: (
     request: SearchRequest
   ) => Effect.Effect<typeof ReadSearchResponse.Type, CallFailure<SearchError>>
+  readonly map: (
+    request: MapRequest
+  ) => Effect.Effect<typeof ReadMapResponse.Type, CallFailure<MapError>>
   readonly submitBatch: (
     request: BatchRequest
   ) => Effect.Effect<typeof ReadBatchResponse.Type, CallFailure<EveryRequestError>>
@@ -190,6 +198,15 @@ const searchErrors = [
   "Timeout"
 ] as const satisfies ReadonlyArray<SearchError["_tag"]>
 
+/** The errors of a Map, by tag. */
+const mapErrors = [
+  ...everyRequest,
+  "ForbiddenTarget",
+  "Blocked",
+  "NavigationFailed",
+  "Timeout"
+] as const satisfies ReadonlyArray<MapError["_tag"]>
+
 /** The errors of a request about a job, by tag. */
 const jobErrors = [...everyRequest, "NotFound"] as const satisfies ReadonlyArray<BatchError["_tag"]>
 
@@ -204,6 +221,7 @@ export const declaredErrors = {
   "engine.health": everyRequest,
   "fetch.fetch": fetchErrors,
   "search.search": searchErrors,
+  "map.map": mapErrors,
   "batch.submit": everyRequest,
   "job.get": jobErrors,
   "job.events": jobErrors,
@@ -503,6 +521,7 @@ const routes: ReadonlyArray<Route> = [
   routeOf("GET", "/v1/health"),
   routeOf("POST", "/v1/fetch"),
   routeOf("POST", "/v1/search"),
+  routeOf("POST", "/v1/map"),
   routeOf("POST", "/v1/batch"),
   routeOf("GET", "/v1/jobs/{id}"),
   routeOf("DELETE", "/v1/jobs/{id}"),
@@ -2325,6 +2344,11 @@ export const make = Effect.fn("Calls.make")(function*(httpClient: HttpClient.Htt
       const { value } = yield* call("/v1/search", declaredErrors["search.search"], send, ReadSearchResponse)
       return value
     }, inOperation("Calls.search")),
+    map: Effect.fnUntraced(function*(request) {
+      const send = yield* checkedAndSent(request, decodeMapRequest, urls.map.map())
+      const { value } = yield* call("/v1/map", declaredErrors["map.map"], send, ReadMapResponse)
+      return value
+    }, inOperation("Calls.map")),
     submitBatch: Effect.fnUntraced(function*(request) {
       const send = yield* checkedAndSent(request, decodeBatchRequest, urls.batch.submit())
       const { value } = yield* call("/v1/batch", declaredErrors["batch.submit"], send, ReadBatchResponse)

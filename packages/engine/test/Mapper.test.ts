@@ -4,6 +4,7 @@ import {
   Blocked,
   type FetchRequest,
   type FetchResponse,
+  ForbiddenTarget,
   HttpUrl,
   MapRequest,
   MapResponse,
@@ -13,6 +14,7 @@ import { Deferred, Effect, Logger, References, Schema, Tracer } from "effect"
 import { gzipSync } from "node:zlib"
 import * as Discovery from "../src/Discovery.ts"
 import type { FetchedFile, FetchError, FileNotRead, FileOptions, RedirectOptions } from "../src/Fetcher.ts"
+import * as Guard from "../src/Guard.ts"
 import * as Mapper from "../src/Mapper.ts"
 import * as RobotsTxt from "../src/RobotsTxt.ts"
 import * as RobotsTxts from "../src/RobotsTxts.ts"
@@ -143,7 +145,7 @@ const mapWith = (
   options?: Mapper.MapOptions
 ) =>
   Effect.flatMap(
-    Mapper.make(fetcher),
+    Effect.flatMap(Guard.make({ allow: [] }), (guard) => Mapper.make(fetcher, guard)),
     (mapper) => mapper.map(new MapRequest({ url: HttpUrl.make(`${origin}/`), ...fields }), options)
   )
 
@@ -467,6 +469,18 @@ describe("Mapper", () => {
       const { fetcher } = standIn({ [at("/")]: { links: [at("/a"), at("/b")] }, [at("/a")]: failing })
       const response = yield* mapWith(fetcher, {})
       assert.deepStrictEqual(response.data.urls.map(({ url }) => url), [at("/"), at("/a"), at("/b")])
+    }))
+
+  it.effect("refuses a start URL whose host the Guard refuses with ForbiddenTarget, reading nothing, robots.txt ignored or not", () =>
+    Effect.gen(function*() {
+      for (const ignoreRobotsTxt of [false, true]) {
+        const { fetcher, filesAsked, pagesAsked } = standIn({})
+        const url = HttpUrl.make("http://10.0.0.1/private?token=secret")
+        const error = yield* Effect.flip(mapWith(fetcher, { url, ignoreRobotsTxt }))
+        assert.instanceOf(error, ForbiddenTarget)
+        assert.notInclude(error.message, "secret")
+        assert.deepStrictEqual([filesAsked, pagesAsked], [[], []])
+      }
     }))
 
   it.effect("refuses a start URL past the discovery's length with InvalidRequest, which does not quote it", () =>

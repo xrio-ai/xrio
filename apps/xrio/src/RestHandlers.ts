@@ -10,6 +10,7 @@ import {
   decodeEngineProofRequest,
   decodeEngineStopRequest,
   decodeFetchBody,
+  decodeMapRequest,
   decodeSearchRequest,
   type EngineBrowser,
   engineChallengePath,
@@ -24,6 +25,7 @@ import {
   type JobResponse,
   JobServerEvent,
   type KeylessPath,
+  type MapResponse,
   maxEngineRequestBytes,
   maxRequestBodyBytes,
   type Playbook as ContractPlaybook,
@@ -36,12 +38,13 @@ import {
   Unauthorized,
   type XrioError
 } from "@xrio/contract"
-import { Batcher, Fetcher, JobQueue, Playbook, ReleaseCheck, Searcher, SessionPool, Site } from "@xrio/engine"
+import { Batcher, Fetcher, JobQueue, Mapper, Playbook, ReleaseCheck, Searcher, SessionPool, Site } from "@xrio/engine"
 import { ByteSize, Cause, Deferred, Effect, Layer, Option, Redacted, Schema, Semaphore, Stream } from "effect"
 import { HttpIncomingMessage, type HttpServerRequest, HttpServerResponse } from "effect/http"
 import { HttpApiBuilder, OpenApi } from "effect/http-api"
 import { IncomingMessage, ServerResponse } from "node:http"
 import { asksStop, proofDigest } from "./EngineProof.ts"
+import { declaredMapError } from "./MapErrors.ts"
 import { ReadTurn } from "./ReadTurn.ts"
 import { withRequestId } from "./RequestIds.ts"
 import { declaredSearchError } from "./SearchErrors.ts"
@@ -361,6 +364,25 @@ const searchGroup = HttpApiBuilder.group(RestApi, "search", (handlers) =>
         Effect.fnUntraced(function*(requestId): Effect.fn.Return<SearchResponse, XrioError> {
           const asked = yield* decodeSearchRequest(yield* jsonBodyOf(request))
           return yield* searcher.search(asked, { requestId }).pipe(Effect.mapError(declaredSearchError))
+        })
+      ))
+  }))
+
+/**
+ * Map, answered within its request: its body decoded by the contract's
+ * decoder, which refuses a field a Map does not take, and run by the
+ * Engine's Mapper under the request's id, its error as every interface
+ * answers it (`declaredMapError`).
+ */
+const mapGroup = HttpApiBuilder.group(RestApi, "map", (handlers) =>
+  Effect.gen(function*() {
+    const mapper = yield* Mapper.Mapper
+    return handlers.handleRaw("map", ({ request }) =>
+      withRequestId(
+        "RestApi.map",
+        Effect.fnUntraced(function*(requestId): Effect.fn.Return<MapResponse, XrioError> {
+          const asked = yield* decodeMapRequest(yield* jsonBodyOf(request))
+          return yield* mapper.map(asked, { requestId }).pipe(Effect.mapError(declaredMapError))
         })
       ))
   }))
@@ -876,7 +898,7 @@ const playbookGroup = HttpApiBuilder.group(RestApi, "playbook", (handlers) =>
 
 /**
  * The handlers of every operation of the REST API, which need the Engine's
- * Fetcher, Searcher, Batcher and Playbooks and its turn to read Batches' results
+ * Fetcher, Searcher, Mapper, Batcher and Playbooks and its turn to read Batches' results
  * (`ReadTurn`), sending reads of Batches' results, parts' answers and
  * followers' events, as `sending` says, `defaultSending` unless given, and
  * describing the Engine as `describing` says (`Describing`), with no
@@ -893,6 +915,7 @@ export const layer = (
     engineGroup(options.describing ?? describingNothing, options.proving),
     fetchGroup,
     searchGroup,
+    mapGroup,
     batchGroup,
     jobGroup(options.sending ?? defaultSending),
     playbookGroup

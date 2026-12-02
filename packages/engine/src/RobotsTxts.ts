@@ -6,6 +6,7 @@ import * as Costs from "./Cost.ts"
 import type { FetchedFile, Fetcher } from "./Fetcher.ts"
 import * as Monotonic from "./Monotonic.ts"
 import * as RobotsTxt from "./RobotsTxt.ts"
+import * as UrlNaming from "./UrlNaming.ts"
 
 /**
  * The robots.txt files one discovery, a Crawl or a Map, has read: one for
@@ -253,15 +254,22 @@ export const make = Effect.fn("RobotsTxts.make")(function*(
     }).pipe(
       Effect.map(readingOf),
       Effect.catchTag("FileNotRead", (error) => Effect.succeed<Reading>({ _tag: "Unreachable", reason: error.reason })),
-      Effect.tap((reading) =>
-        reading._tag === "Read"
+      Effect.tap((reading) => {
+        // The origin and why it could not be read, which a site chose, are named only where the read's naming names
+        // what sites wrote: a read begun to judge where a Fetch whose URL holds its caller's text is sent, as a Map's
+        // start page, names neither, since a site can write the caller's text into the host it sends the Fetch to.
+        const named = UrlNaming.siteText(origin) === "" ? {} : { origin }
+        return reading._tag === "Read"
           ? Effect.logDebug("Read the origin's robots.txt").pipe(
-            Effect.annotateLogs({ origin, rules: reading.robots.rules.length })
+            Effect.annotateLogs({ ...named, rules: reading.robots.rules.length })
           )
           : Effect.logInfo("The origin's robots.txt could not be read, so none of its pages is loaded yet").pipe(
-            Effect.annotateLogs({ origin, reason: reading.reason })
+            Effect.annotateLogs({
+              ...named,
+              ...(UrlNaming.siteText(reading.reason) === "" ? {} : { reason: reading.reason })
+            })
           )
-      )
+      })
     )
 
   /**

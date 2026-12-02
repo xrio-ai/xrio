@@ -962,7 +962,12 @@ const flaggedSettings = {
     variable: "XRIO_SITE_MAX_IN_FLIGHT",
     metavar: "integer",
     schema: Schema.toType(Politeness.SiteLimits.fields.maxInFlight),
-    description: "How many of a Site's requests may be in flight at once, across all Sessions: 2 by default, at least 1"
+    description:
+      "How many of a Site's requests may be in flight at once, across all Sessions: 2 by default, at least 1. "
+      + "A Map's read of an origin's robots.txt, made before it loads a page or reads a sitemap there, takes no place, so "
+      + "a Site can have one request more in flight for each such read under way, for as long as it takes: one Map "
+      + "reads several of the Site's origins' files at once, and several Maps the same one, each Map reading each "
+      + "origin's file once while it keeps the read"
   }, siteLimit("maxInFlight")),
   siteIntervalMs: withDefault({
     key: ["siteLimits", "intervalMs"],

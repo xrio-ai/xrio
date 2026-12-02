@@ -22,6 +22,9 @@ import {
   JobPartResponse,
   JobResponse,
   JobStatus,
+  MapEnd,
+  MapFoundBy,
+  MapMeta,
   Meta,
   metaOnlyAfterAttempts,
   Mode,
@@ -52,6 +55,7 @@ import {
   ReadFetchUrlsResponse,
   ReadHealthResponse,
   ReadJobResponse,
+  ReadMapResponse,
   ReadSearchResponse
 } from "../src/Reading.ts"
 
@@ -135,6 +139,41 @@ const pageStatuses = BatchPage.members.flatMap((member) => {
 
 /** A page's URL, one of a few: text made at random is almost never a URL, and its page would be discarded. */
 const PageUrl = Schema.Literals(["https://example.com/", "http://127.0.0.1:8080/a?b=c"]).pipe(Schema.brand("HttpUrl"))
+
+/** A sitemap's date in one of two of the forms it writes, so that the property draws valid ones without searching. */
+const FewDates = Schema.optionalKey(Schema.Literals(["2026", "2026-11-30T09:15:00.5+00:00"]))
+
+/**
+ * A Map's answer of one to three of the contract's URLs, each and where it
+ * was found one `PageUrl` gives, where it was found given exactly when it was
+ * not the start URL, as the contract holds it.
+ */
+const FewUrlsResponse = Schema.Struct({
+  data: Schema.Struct({
+    urls: Schema.NonEmptyArray(
+      Schema.Union([
+        Schema.Struct({ url: PageUrl, foundBy: Schema.Literal("start"), lastModified: FewDates }),
+        Schema.Struct({
+          url: PageUrl,
+          foundBy: Schema.Literals(MapFoundBy.literals.filter((foundBy) => foundBy !== "start")),
+          foundIn: PageUrl,
+          lastModified: FewDates
+        })
+      ])
+    ).check(Schema.isMaxLength(3)),
+    ended: MapEnd
+  }),
+  meta: MapMeta
+})
+
+/** Whether a client reads a Map's answer whose one URL, `https://example.com/a`, has the fields `entry` adds. */
+const readsMapEntry = (entry: Readonly<Record<string, string>>) =>
+  Exit.isSuccess(
+    Schema.decodeUnknownExit(ReadMapResponse)({
+      data: { urls: [{ url: "https://example.com/a", ...entry }], ended: "complete" },
+      meta: { requestId: "r1", sitemaps: 0, pages: 1, timingsMs: { total: 12 }, cost: { bytes: 100, browserMs: 0 } }
+    })
+  )
 
 /** A Fetch of several URLs' result, of up to three of the contract's pages, each of a URL `PageUrl` gives. */
 const FewPagesResponse = Schema.Struct({
@@ -471,6 +510,56 @@ describe("A client's reading of the contract's answers", () => {
   )
   it.prop("reads every error's body", [ErrorBody], ([value]) => readsAll(ErrorBody, ReadErrorBody)(value), {
     arbitrary: { runs: 100 }
+  })
+  itOpens(
+    "takes how a Map found a URL outside the contract's",
+    FewUrlsResponse,
+    ReadMapResponse,
+    ["data", "urls", 0, "foundBy"],
+    MapFoundBy.literals,
+    MapFoundBy.literals,
+    30
+  )
+  itOpens(
+    "takes what ended a Map outside the contract's",
+    FewUrlsResponse,
+    ReadMapResponse,
+    ["data", "ended"],
+    MapEnd.literals,
+    MapEnd.literals,
+    30
+  )
+  it.prop(
+    "reads a Map's answer, field for field",
+    [FewUrlsResponse],
+    ([value]) => readsAll(FewUrlsResponse, ReadMapResponse)(value),
+    { arbitrary: { runs: 50 } }
+  )
+  it("reads a Map's http URLs in a form another URL parser may write, as a Fetch's", () => {
+    // Neither is written as this runtime's parser writes it, which the contract holds the Engine's own answer to.
+    const answer = {
+      data: {
+        urls: [{ url: "https://EXAMPLE.com", foundBy: "link", foundIn: "https://example.com:443/about" }],
+        ended: "complete"
+      },
+      meta: { requestId: "r1", sitemaps: 0, pages: 1, timingsMs: { total: 12 }, cost: { bytes: 100, browserMs: 0 } }
+    }
+    const read = Schema.decodeUnknownExit(ReadMapResponse)(answer)
+    assert.isTrue(Exit.isSuccess(read), Exit.isFailure(read) ? String(read.cause) : "")
+    if (Exit.isSuccess(read)) {
+      assert.deepStrictEqual(JSON.parse(JSON.stringify(Schema.encodeUnknownSync(ReadMapResponse)(read.value))), answer)
+    }
+    const notHttp = { ...answer, data: { ...answer.data, urls: [{ url: "ftp://example.com/", foundBy: "start" }] } }
+    assert.isTrue(Exit.isFailure(Schema.decodeUnknownExit(ReadMapResponse)(notHttp)))
+  })
+  it("holds a way of finding a URL it knows to where it was found, as the contract does, and reads another either way", () => {
+    const where = { foundIn: "https://example.com/s.xml" }
+    for (const foundBy of MapFoundBy.literals) {
+      assert.strictEqual(readsMapEntry({ foundBy }), foundBy === "start", foundBy)
+      assert.strictEqual(readsMapEntry({ foundBy, ...where }), foundBy !== "start", foundBy)
+    }
+    assert.isTrue(readsMapEntry({ foundBy: "feed" }))
+    assert.isTrue(readsMapEntry({ foundBy: "feed", ...where }))
   })
   it.prop(
     "reads every Search's answer",

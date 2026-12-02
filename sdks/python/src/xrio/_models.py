@@ -37,7 +37,7 @@ from pydantic import (
 )
 from pydantic.alias_generators import to_camel
 from pydantic_core import PydanticCustomError
-from typing_extensions import Required, TypedDict
+from typing_extensions import Required, Self, TypedDict
 
 Format = Literal["markdown", "html", "rawHtml", "text", "links", "metadata"]
 """A form of a page's content that a result can hold."""
@@ -104,9 +104,24 @@ SearchPageVerdict = Literal["ok"]
 SearchBackendName = Literal["bing", "duckduckgo"]
 """A Search Backend: a search engine whose results pages a Search can read."""
 
+DiscoveryScope = Literal["site", "host", "path"]
+"""How far a Map reaches from its start URL: every host of its registrable domain, its host and port, or its path."""
+
+MapSources = Literal["sitemapsAndLinks", "sitemaps", "links"]
+"""Where a Map looks for a Site's URLs: its sitemaps and its pages' links, its sitemaps alone, or the links alone."""
+
+MapFoundBy = Literal["start", "redirect", "sitemap", "link"]
+"""How a Map found a URL first: the start URL, where a page redirected, listed in a sitemap, or linked from a page."""
+
+MapEnd = Literal["complete", "limit", "timeout"]
+"""What ended a Map: nothing left to read that the rules take, its limit of URLs listed, or its time."""
+
 
 _OPEN_VALUE = "open_value"
 """The kind of a failure to read a value the contract can grow by."""
+
+_FOUND_IN = "map_url_found_in"
+"""The kind of a failure to read a Map's URL whose way of being found disagrees with where."""
 
 
 def _read_open(refused: Iterable[str] = ()) -> BeforeValidator:
@@ -402,6 +417,36 @@ class SearchRequest(SearchOptions, total=False):
 
 
 @with_config(_REQUEST_CONFIG)
+class MapOptions(TypedDict, total=False):
+    """The options of a Map: each left out is the Engine's default."""
+
+    include: list[str]
+    """Path patterns, as robots.txt writes them, at least one of which a URL's path and query must match; up to 50."""
+    exclude: list[str]
+    """Path patterns, as ``include`` writes them, none of which a URL's path and query may match; up to 50."""
+    max_depth: int
+    """The most links from the start URL to a URL taken, from 0; without it, no limit of depth."""
+    scope: DiscoveryScope
+    """How far from the start URL: ``site`` by default, every host of its registrable domain; ``host``; or ``path``."""
+    ignore_robots_txt: bool
+    """Whether to take URLs their origin's robots.txt disallows: ``False`` by default; politeness holds either way."""
+    sources: MapSources
+    """Where to look for URLs: ``sitemapsAndLinks`` by default, both; ``sitemaps``, loading no page; or ``links``."""
+    limit: int
+    """The most URLs to return, from 1 to 10,000: 1,000 by default; the Map ends once it has listed that many."""
+    timeout_ms: int
+    """How long the Map may take, in milliseconds, from 1,000 to 300,000: 60,000 by default."""
+
+
+@with_config(_REQUEST_CONFIG)
+class MapRequest(MapOptions, total=False):
+    """A Map, as the client sends it."""
+
+    url: Required[str]
+    """The URL to start from, ``http`` or ``https``, which sets the Site the Map keeps to."""
+
+
+@with_config(_REQUEST_CONFIG)
 class BatchRequest(PageOptions, total=False):
     """A Batch of up to 10,000 URLs, each with the same options, fetched as a job, as the client sends it."""
 
@@ -659,6 +704,64 @@ class SearchResponse(_Result):
     """The results, and what the results page showed beside them."""
     meta: SearchMeta
     """How the results were obtained."""
+
+
+class MapUrl(_Result):
+    """One URL a Map found, with what it knows of it without loading it.
+
+    Found a way the contract knows, it gives where exactly when it is not the start URL, as the contract holds it;
+    found a way a newer Engine has, it is read with or without where.
+    """
+
+    url: str
+    """The URL, once however the Site spells it."""
+    found_by: Annotated[MapFoundBy | str, _OPEN]
+    """How the Map found it first."""
+    found_in: str | None = None
+    """Where the Map found it first: the URL that redirected to it, or the sitemap or page that lists it."""
+    last_modified: str | None = None
+    """When the page last changed, as a sitemap that lists it says, in the W3C Datetime form it writes."""
+
+    @model_validator(mode="after")
+    def _found_in_when_not_the_start(self) -> Self:
+        known = self.found_by in get_args(MapFoundBy)
+        if known and (self.found_by == "start") != (self.found_in is None):
+            message = "A URL found as {found_by} gives where it was found exactly when it is not the start URL"
+            raise PydanticCustomError(_FOUND_IN, message, {"found_by": self.found_by})
+        return self
+
+
+class MapData(_Result):
+    """What a Map found: the URLs, and what ended it."""
+
+    urls: list[MapUrl]
+    """The URLs, each once, in the order the Engine gives them; none when the Map found none."""
+    ended: Annotated[MapEnd | str, _OPEN]
+    """What ended the Map; one its limit ended can give fewer URLs, as when a robots.txt read again unlisted some."""
+
+
+class MapMeta(_Result):
+    """How a Map's URLs were obtained, and what they cost."""
+
+    request_id: str
+    """The request's id, which the Engine's logs and traces carry."""
+    sitemaps: int
+    """How many sitemaps the Map read, sitemap indexes among them."""
+    pages: int
+    """How many pages the Map loaded to read their links."""
+    timings_ms: Timings
+    """How long the Map took."""
+    cost: Cost
+    """What it cost: every read that ended before the Map answered, but for a page's Fetch a refused redirect ended."""
+
+
+class MapResponse(_Result):
+    """The answer to a Map."""
+
+    data: MapData
+    """The URLs, and what ended the Map."""
+    meta: MapMeta
+    """How the URLs were obtained."""
 
 
 class SucceededPage(_Result):

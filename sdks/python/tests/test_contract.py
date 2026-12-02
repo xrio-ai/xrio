@@ -41,7 +41,16 @@ from conftest import Engine
 from pydantic import TypeAdapter, ValidationError
 
 from xrio import BatchEvent, ErrorReport, ErrorType, error_from
-from xrio._client import _MAX_TIMEOUT_MS, FAILED_EVENT, LAST_EVENT_ID, _fetch, _fetch_urls, _search, _submit_batch
+from xrio._client import (
+    _MAX_TIMEOUT_MS,
+    FAILED_EVENT,
+    LAST_EVENT_ID,
+    _fetch,
+    _fetch_urls,
+    _map,
+    _search,
+    _submit_batch,
+)
 from xrio._key_file import KEY_FORM
 from xrio._models import (
     SITE_BYTES,
@@ -57,6 +66,9 @@ from xrio._models import (
     FetchUrlsResponse,
     HealthResponse,
     JobResponse,
+    MapOptions,
+    MapRequest,
+    MapResponse,
     NetworkQuietCondition,
     PageOptions,
     PersonaRequest,
@@ -91,6 +103,7 @@ OPERATIONS = {
     ("get", "/v1/health"): ({}, {"200"}),
     ("post", "/v1/fetch"): ({}, {"200"}),
     ("post", "/v1/search"): ({}, {"200"}),
+    ("post", "/v1/map"): ({}, {"200"}),
     ("post", "/v1/batch"): ({}, {"202"}),
     ("get", "/v1/jobs/{id}"): ({("path", "id"): (True, TEXT)}, {"200"}),
     ("delete", "/v1/jobs/{id}"): ({("path", "id"): (True, TEXT)}, {"200"}),
@@ -631,6 +644,23 @@ def test_a_search_is_read_as_the_engine_answers_it(document: Schema) -> None:
     assert differences(sdk(SearchResponse), engine_shape(answered, document), sending=False) == []
 
 
+def test_a_map_is_sent_as_the_engine_takes_it_and_never_with_null(document: Schema) -> None:
+    taken = content(document["paths"]["/v1/map"]["post"]["requestBody"])
+    used = keywords(taken, document)
+    assert used <= READ, sorted(used - READ)
+    assert differences(sdk(MapRequest, request=True), engine_shape(taken, document), sending=True) == []
+    # No field of a Map takes null, and the client sends none.
+    assert sent_as_null(lambda options: _map("https://example.com/", options), MapOptions) == takes_null(
+        taken, document
+    )
+    assert takes_null(taken, document) == set()
+
+
+def test_a_map_is_read_as_the_engine_answers_it(document: Schema) -> None:
+    answered = content(document["paths"]["/v1/map"]["post"]["responses"]["200"])
+    assert differences(sdk(MapResponse), engine_shape(answered, document), sending=False) == []
+
+
 def test_a_batch_is_sent_as_the_engine_takes_it(document: Schema) -> None:
     taken = content(document["paths"]["/v1/batch"]["post"]["requestBody"])
     assert differences(sdk(BatchRequest, request=True), engine_shape(taken, document), sending=True) == []
@@ -775,11 +805,12 @@ def test_a_key_is_held_to_the_form_the_engine_names(document: Schema) -> None:
     assert bearer["description"].endswith(f", which is {KEY_FORM}")
 
 
-def test_the_client_waits_for_a_fetch_or_a_search_as_long_as_the_engine_may_take(document: Schema) -> None:
-    # The client's own wait for a Fetch or a Search is held to the longest time the contract gives either.
+def test_the_client_waits_for_a_fetch_a_search_or_a_map_as_long_as_the_engine_may_take(document: Schema) -> None:
+    # The client's own wait for a Fetch, a Search or a Map is held to the longest time the contract gives any.
     fetch = resolved(content(document["paths"]["/v1/fetch"]["post"]["requestBody"])["anyOf"][0], document)
     search = resolved(content(document["paths"]["/v1/search"]["post"]["requestBody"]), document)
-    for taken in (fetch, search):
+    map_ = resolved(content(document["paths"]["/v1/map"]["post"]["requestBody"]), document)
+    for taken in (fetch, search, map_):
         (bounded,) = (
             each for each in alternatives(taken["properties"]["timeoutMs"], document) if each.get("type") == "integer"
         )

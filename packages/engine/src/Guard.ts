@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { ForbiddenTarget } from "@xrio/contract"
 import { Context, Effect, Layer, Schema } from "effect"
 import { BlockList, isIP } from "node:net"
+import * as UrlNaming from "./UrlNaming.ts"
 
 /** The Guard refused a destination. */
 export class ForbiddenDestination extends Schema.TaggedError<ForbiddenDestination>()("ForbiddenDestination", {
@@ -256,3 +258,20 @@ export const make = Effect.fn("Guard.make")(function*(options: GuardOptions) {
 
 /** The Guard as a Layer, for the Engine to provide. */
 export const layer = (options: GuardOptions) => Layer.effect(Guard, make(options))
+
+/**
+ * Refuses `url` with `ForbiddenTarget` when `guard` refuses its host, read
+ * without resolving it, before anything is asked of it: a Fetch's URL, and
+ * a Map's start URL. The Relay refuses such a URL too, but only as a network
+ * error; this says why.
+ */
+export const checkTarget = Effect.fn("Guard.checkTarget")(
+  function*(url: string, guard: Pick<Guard["Service"], "checkHost">) {
+    return yield* guard.checkHost(new URL(url).hostname).pipe(
+      Effect.asVoid,
+      Effect.mapError((error) =>
+        new ForbiddenTarget({ message: `The Guard refuses ${UrlNaming.named(url)}: ${error.reason}`, url })
+      )
+    )
+  }
+)

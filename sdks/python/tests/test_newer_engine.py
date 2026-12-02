@@ -19,7 +19,7 @@ import pytest
 from conftest import ENGINE, KEY, frame
 from hypothesis import given
 from hypothesis import strategies as st
-from pydantic import Discriminator
+from pydantic import Discriminator, ValidationError
 
 from xrio import (
     AsyncXrio,
@@ -31,6 +31,8 @@ from xrio import (
     EngineError,
     Job,
     JobPart,
+    MapFoundBy,
+    MapUrl,
     PageEndedEvent,
     PendingPage,
     SucceededPage,
@@ -128,6 +130,13 @@ async def searched(answer: Answer) -> list[Any]:
         return await client.search("rivers")
 
     return await both(answer, lambda client: client.search("rivers"), awaited)
+
+
+async def mapped(answer: Answer) -> list[Any]:
+    async def awaited(client: AsyncXrio) -> object:
+        return await client.map("https://example.com/")
+
+    return await both(answer, lambda client: client.map("https://example.com/"), awaited)
 
 
 async def health(answer: Answer) -> list[Any]:
@@ -235,6 +244,63 @@ async def test_reads_a_search_answered_by_a_backend_it_does_not_know_as_its_text
         assert (found.position, found.url, found.title) == (1, "https://example.com/", "Example")
         assert [(link.title, link.url) for link in found.sitelinks or []] == [("About", "https://example.com/about")]
         assert answer.data.related_searches == ["more examples"]
+
+
+async def test_reads_a_map_that_found_a_url_a_way_it_does_not_know_and_ended_so_as_their_text() -> None:
+    answered = {
+        "data": {
+            "urls": [
+                {"url": "https://example.com/b", "foundBy": "feed", "foundIn": "https://example.com/f", "priority": 1},
+                {"url": "https://example.com/", "foundBy": "start"},
+                {"url": "https://example.com/a", "foundBy": "sitemap", "foundIn": "https://example.com/s.xml"},
+            ],
+            "ended": "cancelled",
+            "skipped": 3,
+        },
+        "meta": {
+            "requestId": "r",
+            "sitemaps": 1,
+            "pages": 0,
+            "timingsMs": {"total": 1.0},
+            "cost": {"bytes": 1, "browserMs": 0},
+            "carbonGrams": 0.1,
+        },
+    }
+    sent: list[tuple[str, str]] = []
+
+    def answer_map(request: httpx.Request) -> httpx.Response:
+        # Each client sends a Map to the operation the Engine serves it at, and to no other.
+        sent.append((request.method, request.url.path))
+        return httpx.Response(200, json=answered)
+
+    given = await mapped(answer_map)
+    assert sent == [("POST", "/v1/map"), ("POST", "/v1/map")]
+    for answer in given:
+        assert answer.data.ended == "cancelled"
+        assert [(each.url, each.found_by, each.found_in) for each in answer.data.urls] == [
+            ("https://example.com/b", "feed", "https://example.com/f"),
+            ("https://example.com/", "start", None),
+            ("https://example.com/a", "sitemap", "https://example.com/s.xml"),
+        ]
+        assert answer.meta.sitemaps == 1
+        # A field of an entry, of the answer's data or of its meta that the client does not know is left out.
+        for read in (answer.data.urls[0], answer.data, answer.meta):
+            assert read.model_extra is None
+            assert {"priority", "skipped", "carbonGrams"}.isdisjoint(read.model_dump(by_alias=True))
+
+
+async def test_holds_a_way_of_finding_a_url_it_knows_to_where_it_was_found_and_reads_another_either_way() -> None:
+    where = {"foundIn": "https://example.com/s.xml"}
+    for found_by in get_args(MapFoundBy):
+        for entry, taken in (({}, found_by == "start"), (where, found_by != "start")):
+            read = {"url": "https://example.com/a", "foundBy": found_by, **entry}
+            if taken:
+                MapUrl.model_validate(read)
+            else:
+                with pytest.raises(ValidationError):
+                    MapUrl.model_validate(read)
+    for entry in ({}, where):
+        assert MapUrl.model_validate({"url": "https://example.com/a", "foundBy": "feed", **entry}).found_by == "feed"
 
 
 async def test_reads_a_screenshot_of_a_media_type_it_does_not_know_as_its_text() -> None:

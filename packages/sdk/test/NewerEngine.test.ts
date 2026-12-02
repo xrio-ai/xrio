@@ -161,6 +161,35 @@ const answers: Readonly<Record<string, Answer>> = {
       }
     }
   },
+  // A Map that found a URL a way this client does not know, ended for a reason it does not know, with a field of a
+  // URL's entry and of the answer it does not know, and its URLs in another order than their text's.
+  "POST /v1/map": {
+    status: 200,
+    body: {
+      data: {
+        urls: [
+          { url: "https://example.com/b", foundBy: "feed", foundIn: "https://example.com/feed.xml", priority: 0.5 },
+          { url: "https://example.com/", foundBy: "start" },
+          {
+            url: "https://example.com/a",
+            foundBy: "sitemap",
+            foundIn: "https://example.com/s.xml",
+            lastModified: "2026"
+          }
+        ],
+        ended: "cancelled",
+        skipped: 3
+      },
+      meta: {
+        requestId: "r1",
+        sitemaps: 1,
+        pages: 0,
+        timingsMs: { total: 12 },
+        cost: { bytes: 100, browserMs: 0 },
+        newer: 1
+      }
+    }
+  },
   // A Playbook whose Site the Engine's settings pin to a Mode this client does not know.
   "GET /v1/playbooks/example.org": {
     status: 200,
@@ -546,6 +575,27 @@ describe("A client of a newer Engine", () => {
       assert.strictEqual(pinned.data.pinnedMode, "remote")
       const promisedPinned = yield* Effect.promise(() => promised.playbooks.show("example.org"))
       assert.strictEqual(promisedPinned.data.pinnedMode, "remote")
+    }).pipe(Effect.scoped))
+
+  it.effect("reads a Map that found a URL a way it does not know and ended for a reason it does not know as their text, leaving out a field it does not know, through both clients", () =>
+    Effect.gen(function*() {
+      const [client, promised] = yield* clients(yield* newerEngine)
+      const request = { url: "https://example.com/" }
+      for (const read of [yield* client.map(request), yield* Effect.promise(() => promised.map(request))]) {
+        assert.strictEqual(read.data.ended, "cancelled")
+        assert.notProperty(read.data, "skipped")
+        assert.notProperty(read.meta, "newer")
+        assert.deepStrictEqual(read.data.urls, [
+          { url: "https://example.com/b", foundBy: "feed", foundIn: "https://example.com/feed.xml" },
+          { url: "https://example.com/", foundBy: "start" },
+          {
+            url: "https://example.com/a",
+            foundBy: "sitemap",
+            foundIn: "https://example.com/s.xml",
+            lastModified: "2026"
+          }
+        ])
+      }
     }).pipe(Effect.scoped))
 
   it.effect("reads a Search answered by a backend it does not know as its text, leaving out a result's field and an extra it does not know, through both clients", () =>

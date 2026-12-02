@@ -23,13 +23,14 @@ import type {
   ReadFetchUrlsResponse,
   ReadHealthResponse,
   ReadJobResponse,
+  ReadMapResponse,
   ReadPlaybookResetResponse,
   ReadPlaybookResponse,
   ReadSearchResponse
 } from "./Reading.ts"
-import type { BatchRequest, FetchRequest, FetchUrlsRequest, SearchRequest } from "./Requests.ts"
+import type { BatchRequest, FetchRequest, FetchUrlsRequest, MapRequest, SearchRequest } from "./Requests.ts"
 
-export type { Answered, BatchError, EveryRequestError, FetchError, SearchError } from "./Calls.ts"
+export type { Answered, BatchError, EveryRequestError, FetchError, MapError, SearchError } from "./Calls.ts"
 export type { Options } from "./Options.ts"
 
 /**
@@ -83,6 +84,20 @@ export class XrioClient extends Context.Service<XrioClient, {
    * page the site refused is never a result, but `Blocked`.
    */
   readonly search: (request: SearchRequest) => Effect.Effect<ReadSearchResponse, Failure<Calls.SearchError>>
+  /**
+   * Maps a Site: answers with the URLs of the start URL's Site that the
+   * request's rules take, found from its sitemaps and its pages' links,
+   * without their content, each once, with how and where it was found first;
+   * when its time or its limit ends it, with the URLs found by then, its
+   * `data.ended` saying which. Fails with the error the Map ended
+   * with: a start page the site refused, unless its sitemaps gave a URL, is
+   * `Blocked`, and, unless the request ignores robots.txt, a robots.txt of
+   * the start URL's origin that cannot be read is `NavigationFailed`, its
+   * reason `ROBOTS_TXT_UNREACHABLE`; a Map whose time ends while that
+   * robots.txt is still being read answers with no URLs, `data.ended`
+   * `"timeout"`.
+   */
+  readonly map: (request: MapRequest) => Effect.Effect<ReadMapResponse, Failure<Calls.MapError>>
   /** Batch, a job of many URLs, which the Engine runs apart from the request that submits it. */
   readonly batch: {
     /** Submits a Batch, and answers with it as it was queued, at once. */
@@ -309,6 +324,7 @@ export const make = Effect.fn("XrioClient.make")(function*(options: Options) {
     fetch: (request) => Effect.mapError(calls.fetch(request), engineError),
     fetchUrls: (request) => Effect.mapError(calls.fetchUrls(request), engineError),
     search: (request) => Effect.mapError(calls.search(request), engineError),
+    map: (request) => Effect.mapError(calls.map(request), engineError),
     batch: {
       submit: (request) => Effect.mapError(calls.submitBatch(request), engineError),
       get: (id) => Effect.mapError(calls.getBatch(id), engineError),

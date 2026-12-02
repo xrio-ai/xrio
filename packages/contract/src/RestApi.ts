@@ -30,6 +30,7 @@ import { described } from "./Field.ts"
 import { HealthResponse } from "./Health.ts"
 import { JobEnded, JobId } from "./Job.ts"
 import { type Resolve, withoutUndefined, withoutUndefinedWithin } from "./JsonSchemas.ts"
+import { MapRequest, MapResponse } from "./Map.ts"
 import { PlaybookResetResponse, PlaybookResponse, SiteName } from "./Playbook.ts"
 import { SearchRequest, SearchResponse } from "./Search.ts"
 
@@ -406,6 +407,40 @@ export class SearchGroup extends HttpApiGroup.make("search").add(
   )
 ) {}
 
+/**
+ * Map: the URLs of a Site that a request's rules take, found from its
+ * sitemaps and its pages' links, without the pages' content, answered within
+ * the request. Its body is decoded by `decodeMapRequest`, which refuses a
+ * field a Map does not take.
+ */
+export class MapGroup extends HttpApiGroup.make("map").add(
+  HttpApiEndpoint.post("map", "/v1/map", {
+    payload: MapRequest,
+    success: MapResponse,
+    error: [
+      ...everyRequest,
+      errorResponse("ForbiddenTarget"),
+      errorResponse("Blocked"),
+      errorResponse("NavigationFailed"),
+      errorResponse("Timeout")
+    ]
+  }).annotate(
+    OpenApi.Summary,
+    "Map a Site: answer with the URLs its sitemaps list and its pages link to that the request's rules take, "
+      + "without their content"
+  ).annotate(
+    OpenApi.Description,
+    `${bodyBound} A Map answers within its request, and keeps nothing once it has answered. When its time or its `
+      + "limit ends it, it answers with the URLs found by then, and data.ended says which. A start URL whose host the "
+      + "Engine does not reach, as one on a private network, is refused with forbidden_target. While the robots.txt "
+      + "of the start URL's origin cannot be read, unless the request ignores robots.txt, the Map loads nothing and "
+      + "ends with navigation_failed, its reason ROBOTS_TXT_UNREACHABLE, which a later request may not meet; a Map "
+      + "whose time ends while that robots.txt is still being read answers with no URLs, data.ended timeout. A start "
+      + "page that fails ends the Map with its error, unless the Site's sitemaps gave a URL or the failure was a "
+      + "redirect the request's rules refuse, which leaves its links unread as another page's failure does."
+  )
+) {}
+
 /** What the document says of a read of a part of a Batch's pages. */
 const partReadDescription =
   `The Batch's pages in the order of its URLs, each with its result or error once it ended: up to ${maxFetchUrls}, ` +
@@ -575,7 +610,7 @@ const askingForTheKey = (item: OpenApi.OpenAPISpecPathItem, path: string): OpenA
  * the three in `keylessPathList`, the Engine's proof, a challenge for its stop
  * and its stop, which carry none and are served on loopback alone. A body is
  * decoded by the contract's own decoders (`decodeFetchBody`,
- * `decodeSearchRequest`, `decodeBatchRequest`), which refuse a field the operation does not take,
+ * `decodeSearchRequest`, `decodeMapRequest`, `decodeBatchRequest`), which refuse a field the operation does not take,
  * at any depth. The query of a read of a Batch's pages refuses a parameter
  * the operation does not take. A header the operation does not name is left
  * as it is.
@@ -584,6 +619,7 @@ export class RestApi extends HttpApi.make("xrio")
   .add(EngineGroup)
   .add(FetchGroup)
   .add(SearchGroup)
+  .add(MapGroup)
   .add(BatchGroup)
   .add(JobGroup)
   .add(PlaybookGroup)

@@ -76,11 +76,11 @@ export class MapRequest extends Schema.Class<MapRequest>("MapRequest")({
   ),
   /**
    * The most URLs to return, from 1 to `maxMapLimit`, 1,000 by default. The
-   * Map ends once it has found that many.
+   * Map ends once it has listed that many, as `MapData.ended` says.
    */
   limit: described(
     Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: maxMapLimit })),
-    `The most URLs to return, from 1 to ${maxMapLimit}; the Map ends once it has found that many`,
+    `The most URLs to return, from 1 to ${maxMapLimit}; the Map ends once it has listed that many, as ended says`,
     { default: limitByDefault }
   ).pipe(
     Schema.withDecodingDefault(Effect.succeed(limitByDefault)),
@@ -276,7 +276,10 @@ export type MapUrl = typeof MapUrl.Type
 
 /**
  * What ended a Map: `complete`, nothing left to read that the rules take;
- * `limit`, it found `limit` URLs; `timeout`, its time ended first.
+ * `limit`, it listed `limit` URLs; `timeout`, its time ended first. A URL
+ * listed and then unlisted, as when its origin's robots.txt read again
+ * disallows it, counts toward the limit, so a Map that `limit` ended can
+ * give fewer URLs.
  */
 export const MapEnd = Schema.Literals(["complete", "limit", "timeout"])
 export type MapEnd = typeof MapEnd.Type
@@ -303,7 +306,7 @@ export const MapData = Schema.Struct({
   ),
   ended: described(
     MapEnd,
-    "What ended the Map: complete, nothing left to read that the rules take; limit, it found limit URLs; timeout, its time ended first"
+    "What ended the Map: complete, nothing left to read that the rules take; limit, it listed limit URLs; timeout, its time ended first. A URL listed and then unlisted, as when its origin's robots.txt read again disallows it, counts toward the limit, so a Map that limit ended can give fewer URLs"
   )
 })
 export type MapData = typeof MapData.Type

@@ -32,14 +32,15 @@ import {
   ReadFetchUrlsResponse,
   ReadHealthResponse,
   ReadJobResponse,
+  ReadMapResponse,
   ReadPlaybookResetResponse,
   ReadPlaybookResponse,
   ReadSearchResponse,
   type SucceededPageResult
 } from "./Reading.ts"
-import type { BatchRequest, FetchRequest, FetchUrlsRequest, SearchRequest } from "./Requests.ts"
+import type { BatchRequest, FetchRequest, FetchUrlsRequest, MapRequest, SearchRequest } from "./Requests.ts"
 
-export type { BatchRequest, FetchRequest, FetchUrlsRequest, SearchRequest } from "./Requests.ts"
+export type { BatchRequest, FetchRequest, FetchUrlsRequest, MapRequest, SearchRequest } from "./Requests.ts"
 /** The answer to a health request, as JSON. */
 export type HealthResult = typeof ReadHealthResponse.Encoded
 /** A Fetch of one URL's result, as JSON. */
@@ -52,6 +53,9 @@ export type FetchUrlsResult = typeof ReadFetchUrlsResponse.Encoded
  * the results it holds.
  */
 export type SearchAnswer = typeof ReadSearchResponse.Encoded
+
+/** A Map's whole answer, as JSON: the URLs it found, what ended it, and how they were obtained. */
+export type MapAnswer = typeof ReadMapResponse.Encoded
 /** The answer to a Batch's submission, as JSON. */
 export type BatchResult = typeof ReadBatchResponse.Encoded
 /** The answer to a read of a job or to its cancel, as JSON: a Batch, or a job of a kind this client does not know. */
@@ -143,6 +147,20 @@ export interface Client {
    * page the site refused is never a result, but `Blocked`.
    */
   search(request: SearchRequest, options?: CallOptions): Promise<SearchAnswer>
+  /**
+   * Maps a Site: answers with the URLs of the start URL's Site that the
+   * request's rules take, found from its sitemaps and its pages' links,
+   * without their content, each once, with how and where it was found first;
+   * when its time or its limit ends it, with the URLs found by then, its
+   * `data.ended` saying which. Rejects with the error the Map ended
+   * with: a start page the site refused, unless its sitemaps gave a URL, is
+   * `Blocked`, and, unless the request ignores robots.txt, a robots.txt of
+   * the start URL's origin that cannot be read is `NavigationFailed`, its
+   * reason `ROBOTS_TXT_UNREACHABLE`; a Map whose time ends while that
+   * robots.txt is still being read answers with no URLs, `data.ended`
+   * `"timeout"`.
+   */
+  map(request: MapRequest, options?: CallOptions): Promise<MapAnswer>
   /** Batch, a job of many URLs, which the Engine runs apart from the request that submits it. */
   readonly batch: {
     /** Submits a Batch, and answers with it as it was queued, at once. */
@@ -564,6 +582,7 @@ export const createClient = async (options: Options): Promise<Client> => {
   const fetchResult = encoded(ReadFetchResponse)
   const fetchUrlsResult = encoded(ReadFetchUrlsResponse)
   const searchResult = encoded(ReadSearchResponse)
+  const mapResult = encoded(ReadMapResponse)
   const batch = encoded(ReadBatchResponse)
   const job = encoded(ReadJobResponse)
   const event = Schema.encodeSync(ReadBatchEventResponse)
@@ -576,6 +595,7 @@ export const createClient = async (options: Options): Promise<Client> => {
     fetch: (request, call) => run(() => fetchResult(calls.fetch(request)), call),
     fetchUrls: (request, call) => run(() => fetchUrlsResult(calls.fetchUrls(request)), call),
     search: (request, call) => run(() => searchResult(calls.search(request)), call),
+    map: (request, call) => run(() => mapResult(calls.map(request)), call),
     batch: {
       submit: (request, call) => run(() => batch(calls.submitBatch(request)), call),
       get: (id, call) => run(() => job(calls.getBatch(id)), call),

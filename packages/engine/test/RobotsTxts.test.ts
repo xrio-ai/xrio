@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
-import { Arbitrary, Schema } from "effect"
+import { HttpUrl } from "@xrio/contract"
+import { Arbitrary, Effect, Logger, References, Schema } from "effect"
 import { setFlagsFromString } from "node:v8"
 import { runInNewContext } from "node:vm"
+import { type Fetcher, FileNotRead } from "../src/Fetcher.ts"
 import * as Monotonic from "../src/Monotonic.ts"
 import * as RobotsTxt from "../src/RobotsTxt.ts"
 import * as RobotsTxts from "../src/RobotsTxts.ts"
+import * as UrlNaming from "../src/UrlNaming.ts"
 
 const body = new TextEncoder().encode("User-agent: *\nDisallow: /private\n")
 const privatePage = new URL("https://example.com/private/page")
@@ -232,4 +235,36 @@ describe("RobotsTxts.keptBytesOf", () => {
       assert.isAtMost(bytes, RobotsTxts.keptBytesOf("https://a.example", reading), name)
     }
   })
+})
+
+describe("RobotsTxts' log lines", () => {
+  it.effect("name an origin a site chose, and why its file could not be read, only where the read may name site text", () =>
+    Effect.gen(function*() {
+      // A host a site chose to send a Fetch to, which could hold its caller's text.
+      const origin = "https://secrethost.example.com"
+      const unreachable: Pick<Fetcher["Service"], "fetchFile"> = {
+        fetchFile: (url) => Effect.fail(new FileNotRead({ url, reason: "the Guard refuses its host: secrethost" }))
+      }
+      const readWith = (naming: UrlNaming.UrlNaming) =>
+        Effect.gen(function*() {
+          const lines: Array<string> = []
+          const logger = Logger.make((options) => {
+            lines.push(JSON.stringify([options.message, options.fiber.getRef(References.CurrentLogAnnotations)]))
+          })
+          const robots = yield* RobotsTxts.make(unreachable)
+          yield* Effect.flip(robots.allows(HttpUrl.make(`${origin}/page`))).pipe(
+            Effect.provideService(UrlNaming.Current, naming),
+            Effect.provide(Logger.layer([logger]))
+          )
+          return lines.join("\n")
+        }).pipe(Effect.scoped)
+      // A read begun by a Fetch whose URL holds its caller's text, as a Map's start page judging its redirect.
+      const callers = yield* readWith(UrlNaming.callerText("https://example.com"))
+      assert.include(callers, "could not be read")
+      assert.notInclude(callers, "secrethost")
+      // Any other read names both.
+      const others = yield* readWith(UrlNaming.byDefault)
+      assert.include(others, origin)
+      assert.include(others, "the Guard refuses its host: secrethost")
+    }))
 })

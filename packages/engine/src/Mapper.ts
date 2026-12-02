@@ -16,6 +16,7 @@ import { randomUUID } from "node:crypto"
 import * as Costs from "./Cost.ts"
 import * as Discovery from "./Discovery.ts"
 import { Fetcher, type FetchError } from "./Fetcher.ts"
+import { checkTarget, Guard } from "./Guard.ts"
 import * as Monotonic from "./Monotonic.ts"
 import * as RobotsTxt from "./RobotsTxt.ts"
 import * as RobotsTxts from "./RobotsTxts.ts"
@@ -80,6 +81,16 @@ export class Mapper extends Context.Service<Mapper, {
    * which `data.ended` says. Its time counts from its first step, a reading
    * of the monotonic clock, and the work its time stops finishes closing
    * what it opened once the Map has answered, with the URLs found by then.
+   *
+   * A start URL whose host the Guard refuses fails the Map with
+   * `ForbiddenTarget` before anything is read, as a Fetch of it fails, and
+   * not as a robots.txt that cannot be read, which a caller would ask again.
+   * A start URL's query is the caller's text: when it has one, its page's
+   * Fetch names its origin alone and is not traced
+   * (`FetchOptions.urlHoldsCallerText`), so that a site that writes the query
+   * into where it sends the page, as into a path, puts none of it in a log
+   * line or a span. Any other page's URL is the site's text, named as a
+   * Fetch names one, without its query.
    *
    * The start URL is listed when the rules take it, and, unless the request
    * reads sitemaps alone, its page is loaded first, whether or not the
@@ -173,6 +184,9 @@ export class Mapper extends Context.Service<Mapper, {
 /** What a Map's reading of a page or a sitemap needs of the Fetcher. */
 export type MapFetcher = Pick<Fetcher["Service"], "fetch" | "fetchFile">
 
+/** What a Map needs of the Guard: its check of the start URL's host. */
+export type MapGuard = Pick<Guard["Service"], "checkHost">
+
 /** Why a Map takes no URL: the rules' judgment, or `Unreachable` when its origin's robots.txt cannot be read. */
 const NotTaken = Schema.Literals([
   "TooLong",
@@ -260,11 +274,12 @@ interface MapRun {
 }
 
 /**
- * The Mapper over `fetcher`. A Map's work that its time stops finishes
- * closing what it opened in the scope it is made in, once the Map has
- * answered, so that the scope's close waits for it.
+ * The Mapper over `fetcher`, its start URLs' hosts checked by `guard`. A
+ * Map's work that its time stops finishes closing what it opened in the
+ * scope it is made in, once the Map has answered, so that the scope's close
+ * waits for it.
  */
-export const make = Effect.fn("Mapper.make")(function*(fetcher: MapFetcher) {
+export const make = Effect.fn("Mapper.make")(function*(fetcher: MapFetcher, guard: MapGuard) {
   const stopped = yield* Effect.scope
 
   /**
@@ -280,6 +295,10 @@ export const make = Effect.fn("Mapper.make")(function*(fetcher: MapFetcher) {
     const { request, rules, entries } = mapRun
     const discovery = Discovery.make(rules, robotsTxts)
     const start = rules.start
+    // Its key, which `Discovery.rulesOf` has found to exist.
+    const startKey = keyUrlOf(start) ?? start
+    // A start URL's query is the caller's text, which a site can write into where it sends the page, as its path.
+    const startHoldsCallerText = new URL(start).search !== ""
     const readsLinks = request.sources !== "sitemaps"
     // The keys of the URLs asked for as pages, and of the pages whose links were read.
     const asked = new Set<string>()
@@ -440,6 +459,8 @@ export const make = Effect.fn("Mapper.make")(function*(fetcher: MapFetcher) {
         new FetchRequest({ url, formats: ["links"], maxAgeMs: 0, timeoutMs: yield* timeLeftMs(minPageTimeMs) }),
         {
           requestId: mapRun.requestId,
+          // The start page's Fetch names its origin alone and is not traced, as a Search's results page's is.
+          ...(url === startKey && startHoldsCallerText ? { urlHoldsCallerText: true } : {}),
           judgeRedirect: (target: HttpUrl, from: string) =>
             Effect.flatMap(judged(target, depth), (judgment) => {
               if (judgment !== "Load") return Effect.fail(new RedirectNotTaken({ judgment }))
@@ -659,8 +680,6 @@ export const make = Effect.fn("Mapper.make")(function*(fetcher: MapFetcher) {
       yield* readQueued()
     })
 
-    // Its key, which `Discovery.rulesOf` has found to exist.
-    const startKey = keyUrlOf(start) ?? start
     const startLoaded = (yield* discovery.judgeStart()) === "Load"
     if (startLoaded && rules.judge(start, 0) === "Load") yield* add({ url: startKey, foundBy: "start" })
     // The pages to load, a depth at a time: the start page, then those 1 link from it, and so on.
@@ -700,6 +719,8 @@ export const make = Effect.fn("Mapper.make")(function*(fetcher: MapFetcher) {
         new InvalidRequest({ message: `The Map's request cannot be followed: ${error.reason}` })
       )
     )
+    // Before its origin's robots.txt is read, whose read the Guard would refuse too, as a file that cannot be read.
+    yield* checkTarget(request.url, guard)
     // The Map's robots.txt files, read in a scope of their own, which is
     // closed once the Map has answered, without waiting for it, as its
     // stopped work's is.
@@ -760,10 +781,10 @@ export const make = Effect.fn("Mapper.make")(function*(fetcher: MapFetcher) {
   return Mapper.of({ map })
 })
 
-/** The Mapper, reading through the Engine's Fetcher. */
+/** The Mapper, reading through the Engine's Fetcher, its start URLs checked by the Engine's Guard. */
 export const layer = Layer.effect(
   Mapper,
   Effect.gen(function*() {
-    return yield* make(yield* Fetcher)
+    return yield* make(yield* Fetcher, yield* Guard)
   })
 )

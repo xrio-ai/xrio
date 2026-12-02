@@ -387,6 +387,7 @@ def test_sends_a_request_as_its_caller_wrote_it_and_fills_in_no_default() -> Non
             lambda: client.fetch_urls(["https://example.com/a", "https://example.com/b"]),
             lambda: client.submit_batch(["https://example.com/a"]),
             lambda: client.search("rivers"),
+            lambda: client.map("https://example.com/"),
             # What the caller wrote is sent, values equal to the Engine's defaults and a null referer included.
             lambda: client.fetch(
                 "https://example.com/",
@@ -412,6 +413,7 @@ def test_sends_a_request_as_its_caller_wrote_it_and_fills_in_no_default() -> Non
         {"urls": ["https://example.com/a", "https://example.com/b"]},
         {"urls": ["https://example.com/a"]},
         {"query": "rivers"},
+        {"url": "https://example.com/"},
         {
             "url": "https://example.com/",
             "mode": "auto",
@@ -430,9 +432,9 @@ def test_sends_a_request_as_its_caller_wrote_it_and_fills_in_no_default() -> Non
     ]
 
 
-def test_waits_for_a_fetchs_or_a_searchs_answer_as_long_as_it_may_take_and_thirty_seconds_more() -> None:
-    # With no time of its own, as long as the contract lets any Fetch or Search take, 300 seconds: no default of the
-    # Engine's.
+def test_waits_for_a_fetchs_a_searchs_or_a_maps_answer_as_long_as_it_may_take_and_thirty_seconds_more() -> None:
+    # With no time of its own, as long as the contract lets any Fetch, Search or Map take, 300 seconds: no default of
+    # the Engine's.
     engine = _Receiving()
     with (
         httpx.Client(transport=httpx.MockTransport(engine)) as http,
@@ -444,11 +446,13 @@ def test_waits_for_a_fetchs_or_a_searchs_answer_as_long_as_it_may_take_and_thirt
             lambda: client.fetch("https://example.com/", timeout_ms=5000),
             lambda: client.search("rivers"),
             lambda: client.search("rivers", timeout_ms=5000),
+            lambda: client.map("https://example.com/"),
+            lambda: client.map("https://example.com/", timeout_ms=5000),
         ]
         for call in fetches:
             with pytest.raises(InternalError):
                 call()
-    assert engine.reads == [330.0, 330.0, 35.0, 330.0, 35.0]
+    assert engine.reads == [330.0, 330.0, 35.0, 330.0, 35.0, 330.0, 35.0]
 
 
 def test_reads_a_null_where_the_contract_has_an_optional_field_as_absent() -> None:

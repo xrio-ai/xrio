@@ -47,11 +47,12 @@ export {
   ReadHealthResponse,
   type ReadJob,
   ReadJobResponse,
+  ReadMapResponse,
   ReadPlaybookResetResponse,
   ReadPlaybookResponse,
   ReadSearchResponse,
   type ReadSucceededPage,
   type UnknownValue
 } from "./Reading.ts"
-export type { BatchRequest, FetchRequest, FetchUrlsRequest, SearchRequest } from "./Requests.ts"
+export type { BatchRequest, FetchRequest, FetchUrlsRequest, MapRequest, SearchRequest } from "./Requests.ts"
 export * as XrioClient from "./XrioClient.ts"

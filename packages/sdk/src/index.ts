@@ -26,6 +26,8 @@ export {
   isFailedPage,
   isSucceededPage,
   type JobResult,
+  type MapAnswer,
+  type MapRequest,
   type PlaybookResetResult,
   type PlaybookResult,
   type Rejection,

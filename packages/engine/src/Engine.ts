@@ -710,7 +710,7 @@ export const layer = (
           const engine = Layer.mergeAll(
             Batcher.layer.pipe(Layer.provide(jobQueue(settings, floor))),
             Searcher.layer(options.search),
-            Mapper.layer
+            Mapper.layer.pipe(Layer.provide(guard))
           ).pipe(
             Layer.provideMerge(fetcher(stateDirectory.path, rates, maxBodyMiB, floor)),
             Layer.provideMerge(Layer.succeed(Storage.StateDirectory, stateDirectory))

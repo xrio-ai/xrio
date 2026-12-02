@@ -5,7 +5,8 @@
  * own, field for field and member for member, but where the contract can
  * grow by a value: a Verdict, a Mode, a system, a job's or a page's status, a
  * Batch's reason to wait, a Screenshot's media type, a health's status, a
- * Search Backend's name, an error's type and an event's kind may each be one this client does not
+ * Search Backend's name, how a Map found a URL and what ended it, an error's
+ * type and an event's kind may each be one this client does not
  * know, which it reads as the wire's own text, marked `UnknownValue`; and a
  * job of a kind it does not know is handed on with all it carried. A value the
  * contract knows stays where the contract takes it: one it takes elsewhere,
@@ -38,6 +39,11 @@ import {
   JobId,
   JobKind,
   JobStatus,
+  MapData,
+  MapEnd,
+  MapFoundBy,
+  MapMeta,
+  MapUrl,
   Meta,
   Mode,
   PersonaOs,
@@ -524,3 +530,41 @@ export const ReadSearchResponse = Schema.Struct({
   })
 })
 export type ReadSearchResponse = typeof ReadSearchResponse.Type
+
+/**
+ * One URL a Map found (`MapUrl`), as a client reads it: its URL, and where
+ * it was found, each an `HttpUrl`, as a Fetch's URLs are read, and not held
+ * to the one form the Engine keeps a URL by, which its own URL parser
+ * writes: two runtimes' parsers can write one URL two ways, and the
+ * client's would then refuse the whole answer for it. How it was found is
+ * open. A way the contract knows keeps its rule, where it was found given
+ * exactly when it is not `start`, as the contract's `MapUrl` holds it; a
+ * way it does not know, as a newer Engine may find a URL, is read with or
+ * without where.
+ */
+const ReadMapUrl = Schema.Struct({
+  ...MapUrl.fields,
+  url: HttpUrl,
+  foundBy: openSet(MapFoundBy),
+  foundIn: Schema.optionalKey(HttpUrl)
+}).check(
+  Schema.makeFilter((entry) =>
+    !MapFoundBy.literals.some((known) => known === entry.foundBy)
+      || (entry.foundBy === "start") === (entry.foundIn === undefined)
+      ? undefined
+      : "Expected where the URL was found exactly when it was not the start URL"
+  )
+)
+
+/**
+ * A Map's answer (`MapResponse`), as a client reads it: each URL as
+ * `ReadMapUrl` reads it; what ended the Map open; a field of a URL's entry,
+ * or of the answer, this client does not know left out, as every field it
+ * does not know is; and as many URLs, in the order the Engine gives them,
+ * which are the Engine's to bound and order, as a newer Engine may give more.
+ */
+export const ReadMapResponse = Schema.Struct({
+  data: Schema.Struct({ ...MapData.fields, urls: Schema.Array(ReadMapUrl), ended: openSet(MapEnd) }),
+  meta: MapMeta
+})
+export type ReadMapResponse = typeof ReadMapResponse.Type

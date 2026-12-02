@@ -62,6 +62,7 @@ import * as KeyFile from "../src/KeyFile.ts"
 import * as EngineServer from "../src/Server.ts"
 import * as Settings from "../src/Settings.ts"
 import { idleEngine } from "./IdleEngine.ts"
+import { mappedSite, mappingEngine, refusedSite } from "./MappingEngine.ts"
 import { withoutShellProxies, withProxyEnv } from "./Proxies.ts"
 import { key, listenerPort, listening, otherKey } from "./RestClient.ts"
 import { refusedQuery, searchingEngine } from "./SearchingEngine.ts"
@@ -5972,6 +5973,53 @@ describe("The SDK's clients' Search", () => {
         const refused = yield* Effect.flip((yield* effectClient({ url, key })).search(misspelled))
         assert.strictEqual(refused._tag, "InvalidRequest")
         const rejected = yield* rejection(async () => (await createClient({ url, key })).search(misspelled))
+        assert.deepStrictEqual(rejected instanceof XrioApiError ? rejected.type : "", "invalid_request")
+      }))
+  })
+})
+
+describe("The SDK's clients' Map", () => {
+  // Through the Engine's own listener on loopback, on an Engine whose Maps read a stand-in's Sites.
+  layer(listening.pipe(Layer.provideMerge(mappingEngine)), { excludeTestServices: true })("of an Engine", (it) => {
+    it.effect("answer a Map with the URLs it found and what ended it, through both clients", () =>
+      Effect.gen(function*() {
+        const url = yield* listenerUrl
+        const client = yield* effectClient({ url, key })
+        const promised = yield* Effect.promise(() => createClient({ url, key }))
+        const request = { url: `${mappedSite}/`, sources: "sitemaps" } as const
+        for (const found of [yield* client.map(request), yield* Effect.promise(() => promised.map(request))]) {
+          assert.deepStrictEqual(found.data.urls.map((entry) => [entry.url, entry.foundBy]), [
+            [`${mappedSite}/`, "start"],
+            [`${mappedSite}/a`, "sitemap"],
+            [`${mappedSite}/b`, "sitemap"]
+          ])
+          assert.strictEqual(found.data.ended, "complete")
+          assert.isNotEmpty(found.meta.requestId)
+        }
+      }))
+
+    it.effect("fail with blocked for a start page the site refused, and reject with its type and status", () =>
+      Effect.gen(function*() {
+        const url = yield* listenerUrl
+        const request = { url: `${refusedSite}/` }
+        const refused = yield* Effect.flip((yield* effectClient({ url, key })).map(request))
+        assert.strictEqual(refused._tag, "Blocked")
+        const rejected = yield* rejection(async () => (await createClient({ url, key })).map(request))
+        assert.deepStrictEqual(
+          rejected instanceof XrioApiError ? [rejected.type, rejected.status, rejected.message] : [],
+          ["blocked", 502, refused.message]
+        )
+      }))
+
+    it.effect("refuse a Map with a field it does not take before sending it, through both clients", () =>
+      Effect.gen(function*() {
+        // A client of no Engine at all: the refusal comes before anything is sent.
+        const url = `http://127.0.0.1:${unusedPort}`
+        // As a program without types would send it.
+        const misspelled = { url: `${mappedSite}/`, limt: 5 }
+        const refused = yield* Effect.flip((yield* effectClient({ url, key })).map(misspelled))
+        assert.strictEqual(refused._tag, "InvalidRequest")
+        const rejected = yield* rejection(async () => (await createClient({ url, key })).map(misspelled))
         assert.deepStrictEqual(rejected instanceof XrioApiError ? rejected.type : "", "invalid_request")
       }))
   })
