@@ -9,10 +9,13 @@
     "@effect/platform-node": "catalog:",
     "@effect/vitest": "catalog:",
     "@types/node": "catalog:",
+    "@types/semver": "catalog:",
     "@xrio/contract": "workspace:*",
     "@xrio/driver": "workspace:*",
     "@xrio/engine": "workspace:*",
     "effect": "catalog:",
-    "vitest": "catalog:"
+    "semver": "catalog:",
+    "vitest": "catalog:",
+    "yaml": "catalog:"
   }
 }

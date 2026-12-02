@@ -125,8 +125,10 @@ echo "ok: effect-types-elsewhere fails a program's types, which say: $expected"
 # Node installs and Node at that floor with engine checks does not; and an
 # SDK that does not depend on the packed contract's own version, or not at
 # all, which the program's override of the contract would otherwise hide.
+floor="$(node_floor)"
+IFS=. read -r floor_major floor_minor floor_patch <<< "$floor"
 uninstallable=(
-  "engines-past-floor|contract|const [major, minor] = manifest.engines.node.slice(2).split('.').map(Number); manifest.engines.node = '>=' + major + '.' + (minor + 1)|EBADENGINE"
+  "engines-past-floor|contract|manifest.engines.node = '>=$floor_major.$floor_minor.$((floor_patch + 1))'|EBADENGINE"
   "contract-elsewhere|sdk|manifest.dependencies['@xrio/contract'] = '99.0.0'|the packed SDK depends on @xrio/contract 99.0.0, not the packed contract's"
   "contract-missing|sdk|delete manifest.dependencies['@xrio/contract']|the packed SDK depends on @xrio/contract not at all"
 )
@@ -164,7 +166,6 @@ runtime_fails() {
     fail "the runtime case $name succeeded"
   fi
 }
-floor="$(node_floor)"
 [[ $runtime_fetch_pause == 30 ]] || fail "a real fetch pauses $runtime_fetch_pause s between asks, not 30"
 runtime_fails silent "node@runtime:$floor" -e 'process.exit(3)'
 says silent "$fixture/silent.log" "FAIL: node@runtime:$floor, exit status 3" "a runtime that ends with no output"

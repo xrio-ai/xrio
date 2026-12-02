@@ -42,13 +42,20 @@ catalog_version() {
   ' "$program_root" "$1"
 }
 
-# The SDK's floor of Node, as `engines` in its package.json names it: `>=<major>.<minor>`, as <major>.<minor>.0.
+# The SDK's floor of Node: the oldest release the range `engines` in its package.json names takes, read as npm
+# reads a range, as <major>.<minor>.<patch>.
 node_floor() {
-  local floor
-  floor="$(node -e 'console.log(require(process.argv[1]).engines.node.replace(/^>=/, ""))' \
-    "$program_root/packages/sdk/package.json")" || return 1
-  [[ $floor =~ ^[0-9]+\.[0-9]+$ ]] || { echo "the SDK's floor of Node, $floor, is not >=<major>.<minor>" >&2; return 1; }
-  echo "$floor.0"
+  # shellcheck disable=SC2016 # the `${...}` is JavaScript's template literal, not the shell's.
+  node -e '
+    const semver = require(require.resolve("semver", { paths: [process.argv[1]] }))
+    const range = require(process.argv[1] + "/packages/sdk/package.json").engines.node
+    const floor = semver.validRange(range) === null ? null : semver.minVersion(range)
+    if (floor === null) {
+      console.error(`the SDK names no Node range a release can satisfy: ${range}`)
+      process.exit(1)
+    }
+    console.log(floor.version)
+  ' "$program_root"
 }
 
 # The value at <keys>, a JSON array of keys, of the manifest the packed file
@@ -71,7 +78,7 @@ readonly runtime_fetch_attempts=3
 runtime_fetch_pause=${XRIO_RUNTIME_FETCH_PAUSE:-30}
 
 # Prints the executable of <runtime>, as pnpm names one, such as
-# node@runtime:24.15.0, which pnpm fetches at that version into its store,
+# node@runtime:24.22.1, which pnpm fetches at that version into its store,
 # where the executable stays. It asks the runtime itself for its path, with
 # `pnpm dlx`, and asks again when that fails or prints no executable, three
 # times at most. pnpm resolves a runtime on every `dlx`, its cache of

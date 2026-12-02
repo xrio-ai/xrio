@@ -33,8 +33,9 @@ catalog:
   # Validates an OpenAPI document against the OpenAPI Initiative's own JSON
   # schemas, 3.1's among them: for the test of the REST API's document.
   "@seriousme/openapi-schema-validator": 2.12.0
-  # The oldest Node line we support (engines: >=24.15), so code cannot use newer APIs.
+  # The oldest Node line the manifests' `engines` range takes, so code cannot use newer APIs.
   "@types/node": 24.19.1
+  "@types/semver": 7.8.0
   "@types/whatwg-mimetype": 5.0.0
   ajv: 8.20.0
   dprint: 0.59.0
@@ -57,6 +58,12 @@ catalog:
   # registry and its installers read them: for the contract and the SDK. Run
   # by infra/packages/check-packed.sh, as attw (above) is.
   publint: 0.3.25
+  # Reads a range of versions as npm and pnpm do: the Node range the
+  # manifests declare, in its test (tests/NodeRange.unit.test.ts) and in
+  # infra/packages/program.sh, which finds the runtime check's floor of Node.
+  # Its types are the tests package's alone: an @types package at the root
+  # would sit above the MIT packages, which do not declare it.
+  semver: 7.8.5
   # The Public Suffix List, to find a host's registrable domain, its Site.
   tldts: 7.5.4
   typescript: 7.0.2

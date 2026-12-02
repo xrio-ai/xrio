@@ -457,8 +457,8 @@ export interface FindOptions {
 /**
  * The Node options of this process that an Engine a client starts keeps,
  * each with its reason: none. `xrio`'s code is TypeScript, which Node runs as
- * it is from 24.15 on, the oldest Node the package takes, so nothing more is
- * needed to load it; `pnpm xrio`'s `--env-file-if-exists` gives variables,
+ * it is on every release the workspace takes, so nothing more is needed to
+ * load it; `pnpm xrio`'s `--env-file-if-exists` gives variables,
  * which the Engine already has from this process's environment. Any other
  * option is left out, among them an inspector's, which would make an Engine
  * that outlives this process wait for a debugger, or leave an inspector on

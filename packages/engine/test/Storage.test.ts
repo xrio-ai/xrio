@@ -136,7 +136,7 @@ describe("Storage, in memory", () => {
 
 describe("Storage, in a process of its own", () => {
   // Node 24.14 and earlier warn, as SQLite loads, that it is experimental;
-  // 24.15, the oldest Node the packages accept, and later do not.
+  // 24.15 and later, every Node the packages accept among them, do not.
   it.effect("opens a database without writing anything to standard error, on this Node", () =>
     Effect.gen(function*() {
       const script = `

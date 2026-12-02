@@ -33,13 +33,14 @@
     "oxlint": "catalog:",
     "oxlint-tsgolint": "catalog:",
     "publint": "catalog:",
+    "semver": "catalog:",
     "typescript": "catalog:",
     "vitest": "catalog:",
     "yaml": "catalog:"
   },
   "packageManager": "pnpm@11.22.0",
   "engines": {
-    "node": ">=24.15"
+    "node": "^24.22.1 || >=26.12.1"
   },
   "knip": {
     "workspaces": {
@@ -49,7 +50,8 @@
         ],
         "ignoreDependencies": [
           "@arethetypeswrong/cli",
-          "publint"
+          "publint",
+          "semver"
         ]
       }
     },

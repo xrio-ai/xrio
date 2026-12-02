@@ -4,7 +4,8 @@
 # into a program of their own as program.sh says, on Node at the SDK's floor
 # with engine checks, checks the program's types against the packed files',
 # and runs runtime-check.mjs there in each runtime the SDK is checked on:
-# Node at the SDK's floor (`engines` in its package.json), and Bun and Deno.
+# Node at the SDK's floor, the oldest release the range `engines` names in its
+# package.json takes, and Bun and Deno.
 # pnpm downloads each runtime at the exact version named below, a release at
 # least a day old, as the workspace's dependencies are. Deno runs with the
 # network to 127.0.0.1 alone, and reads and writes the program's folder

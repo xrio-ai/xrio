@@ -45,6 +45,9 @@ catalogs:
     '@types/node':
       specifier: 24.19.1
       version: 24.19.1
+    '@types/semver':
+      specifier: 7.8.0
+      version: 7.8.0
     '@types/whatwg-mimetype':
       specifier: 5.0.0
       version: 5.0.0
@@ -84,6 +87,9 @@ catalogs:
     publint:
       specifier: 0.3.25
       version: 0.3.25
+    semver:
+      specifier: 7.8.5
+      version: 7.8.5
     tldts:
       specifier: 7.5.4
       version: 7.5.4
@@ -139,6 +145,9 @@ importers:
       publint:
         specifier: 'catalog:'
         version: 0.3.25
+      semver:
+        specifier: 'catalog:'
+        version: 7.8.5
       typescript:
         specifier: 'catalog:'
         version: 7.0.2
@@ -354,6 +363,9 @@ importers:
       '@types/node':
         specifier: 'catalog:'
         version: 24.19.1
+      '@types/semver':
+        specifier: 'catalog:'
+        version: 7.8.0
       '@xrio/contract':
         specifier: workspace:*
         version: link:../packages/contract
@@ -366,9 +378,15 @@ importers:
       effect:
         specifier: 'catalog:'
         version: 4.1.4
+      semver:
+        specifier: 'catalog:'
+        version: 7.8.5
       vitest:
         specifier: 'catalog:'
         version: 5.0.3(@types/node@24.19.1)(vite@8.3.2(@types/node@24.19.1)(jiti@2.7.0)(yaml@2.9.1))
+      yaml:
+        specifier: 'catalog:'
+        version: 2.9.1
 
 packages:
 
@@ -1191,6 +1209,9 @@ packages:
 
   '@types/node@24.19.1':
     resolution: {integrity: sha512-aS3/DG0oM05K0RIXXP+hKjinGG5IgSSVGzswZxW3O0sS3pH4/fycXundUC9XsszgKCk4gHXylTEK6hyFxVxnoQ==}
+
+  '@types/semver@7.8.0':
+    resolution: {integrity: sha512-1mAINjtQCXXeLkJ9ehXkwOcBpqtLxiVtKhpUf83DdRNdQKV0iXZpaHYqRr7nj+wvxuJzoAmAwXI+sCNMv1CzLQ==}
 
   '@types/whatwg-mimetype@5.0.0':
     resolution: {integrity: sha512-YYiBDCoqBgDIF2ByYn4qDb4RaXZ46cOQ6j2We1Ni3bikFNI7YFeL8jxSiYowWsriZrb1mw09CLZ+b+ZkIhsLVw==}
@@ -2657,6 +2678,8 @@ snapshots:
   '@types/node@24.19.1':
     dependencies:
       undici-types: 7.24.6
+
+  '@types/semver@7.8.0': {}
 
   '@types/whatwg-mimetype@5.0.0': {}
 
