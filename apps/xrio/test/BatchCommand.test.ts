@@ -2,7 +2,7 @@
 import { assert, describe, layer } from "@effect/vitest"
 import { BatchPartResponse, BatchResponse, ErrorBody, JobEventResponse, maxFetchUrls } from "@xrio/contract"
 import { exportedAt, isolated, makeCollector } from "@xrio/engine/test/Collector"
-import { isSucceededPage, ReadBatchPartResponse } from "@xrio/sdk/effect"
+import { isSucceededPage, ReadJobPartResponse } from "@xrio/sdk/effect"
 import { Effect, FileSystem, Layer, Schema } from "effect"
 import { execFileSync } from "node:child_process"
 import type { IncomingMessage, ServerResponse } from "node:http"
@@ -23,7 +23,7 @@ const readEvent = Schema.decodeUnknownEffect(Schema.fromJsonString(JobEventRespo
 // A part as the contract has it, which today's Engine answers with.
 const readPart = Schema.decodeUnknownEffect(Schema.fromJsonString(BatchPartResponse))
 // Read as a client reads one, so that a newer Engine's cursor, the Engine's opaque text, reads as it is.
-const readOpenPart = Schema.decodeUnknownEffect(Schema.fromJsonString(ReadBatchPartResponse))
+const readOpenPart = Schema.decodeUnknownEffect(Schema.fromJsonString(ReadJobPartResponse))
 const readError = Schema.decodeUnknownEffect(Schema.fromJsonString(ErrorBody))
 
 /** The words a POSIX shell reads `text` as, as a command line's arguments. */

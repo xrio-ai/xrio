@@ -15,9 +15,9 @@ class XrioError(Exception):
     ``ValidationError``; a ``base_url`` that is no http or https URL naming a
     host, whose port is not between 1 and 65535, or that holds a user name, a
     password, a query or a fragment, a given key outside the one form of an
-    Engine's key, a Batch's id or a Site no request can name, or an empty
+    Engine's key, a job's id or a Site no request can name, or an empty
     cursor, is a ``ValueError``; and URLs given as one string or as neither a
-    list nor a tuple, or a key, a Batch's id, a Site, a cursor or an ``after``
+    list nor a tuple, or a key, a job's id, a Site, a cursor or an ``after``
     not of its type, is a ``TypeError``, ``None`` being taken for each that
     takes it. A key left out for an Engine off loopback is this package's
     ``KeyFileError``. One the client does not check, as an ``after`` below 0,
@@ -66,7 +66,7 @@ class EngineError(XrioError):
         self.details: dict[str, Any] = dict(report.details or {})
         """The error's other fields, by its type, such as a ``blocked`` error's ``verdict``."""
         self.status: int | None = status
-        """The HTTP status of the response that carried it; ``None`` for one a Batch's events carried."""
+        """The HTTP status of the response that carried it; ``None`` for one a job's events carried."""
         self.meta: FailureMeta | None = meta
         """How the Fetch that ended with it ran, and what it cost, when one of its attempts began."""
         self._report = report
@@ -181,7 +181,7 @@ class EngineConnectionError(XrioError):
     connection ended or broke, as httpx's transport errors say. Or a job's
     events ended before its end, a Batch's ``batchEnded`` or the ``jobEnded`` of
     any other kind, or a ``failed`` event came, which
-    ``batch_events`` raises with where to follow on from, once an event has
+    ``job_events`` raises with where to follow on from, once an event has
     come or when its ``after`` is given.
     """
 

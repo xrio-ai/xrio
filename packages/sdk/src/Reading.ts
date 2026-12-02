@@ -249,11 +249,11 @@ const wellFormed = () =>
   Schema.makeFilter((text: string) => text.isWellFormed() ? undefined : "Expected text that is well formed")
 
 /**
- * A cursor to a part of a Batch's pages, as a client reads one and sends
+ * A cursor to a part of a job's pages, as a client reads one and sends
  * one: the Engine's opaque text, any that is not empty and is well formed,
  * which a URL can carry, not by the contract's form of today's cursors.
  */
-export const ReadBatchCursor = Schema.NonEmptyString.check(wellFormed())
+export const ReadJobCursor = Schema.NonEmptyString.check(wellFormed())
 
 /** A page of a Batch that has not ended, as the contract has it: queued, running, or cancelled before it ended. */
 const [NotEndedPage] = BatchPage.members
@@ -296,7 +296,7 @@ const ReadBatchPart = Schema.Struct({
   kind: BatchPart.fields.kind,
   pages: Schema.NonEmptyArray(ReadBatchPage),
   // The cursor to the next part, to be handed back unchanged.
-  next: Schema.optionalKey(ReadBatchCursor)
+  next: Schema.optionalKey(ReadJobCursor)
 })
 
 /** Every status the contract gives a page of a Crawl. */
@@ -380,7 +380,7 @@ export type ReadCrawlPage = typeof ReadCrawlPage.Type
 const ReadCrawlPart = Schema.Struct({
   kind: CrawlPart.fields.kind,
   pages: Schema.NonEmptyArray(ReadCrawlPage),
-  next: Schema.optionalKey(ReadBatchCursor)
+  next: Schema.optionalKey(ReadJobCursor)
 })
 
 /**
@@ -409,7 +409,7 @@ const OtherPart = Schema.Struct({
 const isWirePages = Schema.is(Schema.toEncoded(ReadBatchPart.fields.pages))
 
 /** Whether a value is a part's cursor as the wire carries it. */
-const isWireCursor = Schema.is(Schema.toEncoded(ReadBatchCursor))
+const isWireCursor = Schema.is(Schema.toEncoded(ReadJobCursor))
 
 /**
  * A part of the pages of a job of a kind this client does not know, from a
@@ -459,11 +459,11 @@ const ReadOtherPart = Schema.StructWithRest(
  * as a Batch's are. The number of pages a part holds is the Engine's to
  * bound, and is not checked here, as a newer Engine may hold more in one.
  */
-export const ReadBatchPartResponse = Schema.Struct({
+export const ReadJobPartResponse = Schema.Struct({
   data: Schema.Union([ReadBatchPart, ReadCrawlPart, ReadOtherPart]),
   meta: RequestMeta
 })
-export type ReadBatchPartResponse = typeof ReadBatchPartResponse.Type
+export type ReadJobPartResponse = typeof ReadJobPartResponse.Type
 
 /** A Fetch of several URLs' result (`FetchUrlsResponse`), as a client reads it. */
 export const ReadFetchUrlsResponse = Schema.Struct({
@@ -593,7 +593,7 @@ const ReadOtherEvent = Schema.StructWithRest(Schema.Struct({ type: Schema.String
  * `jobEnded` of a job of any other kind each of the statuses a job ends with
  * alone, and any other kind handed on.
  */
-const ReadBatchEvent = Schema.Union([
+const ReadJobEvent = Schema.Union([
   Schema.Struct({ ...PageEnded.fields, page: ReadEndedPage }),
   Schema.Struct({ ...BatchEnded.fields, status: openWithin(BatchEnded.fields.status, JobStatus.literals) }),
   Schema.Struct({ ...BatchWaiting.fields, reason: openLiteral(BatchWaiting.fields.reason) }),
@@ -606,8 +606,8 @@ const ReadBatchEvent = Schema.Union([
 ])
 
 /** A job's event as its stream carries it (`JobEventResponse`), as a client reads it. */
-export const ReadBatchEventResponse = Schema.Struct({ data: ReadBatchEvent, meta: RequestMeta })
-export type ReadBatchEventResponse = typeof ReadBatchEventResponse.Type
+export const ReadJobEventResponse = Schema.Struct({ data: ReadJobEvent, meta: RequestMeta })
+export type ReadJobEventResponse = typeof ReadJobEventResponse.Type
 
 /**
  * The answer to a read of a Site's Playbook (`PlaybookResponse`), as a

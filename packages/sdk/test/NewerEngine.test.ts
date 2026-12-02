@@ -6,7 +6,7 @@ import type { IncomingMessage, ServerResponse } from "node:http"
 import { runInNewContext } from "node:vm"
 import { isBatch as isBatchResult, isCrawl as isCrawlResult } from "../src/Client.ts"
 import { EngineUnreachable, UnexpectedResponse, UnknownError, XrioApiError } from "../src/ClientError.ts"
-import { isBatch, isCrawl, ReadBatchEventResponse } from "../src/Reading.ts"
+import { isBatch, isCrawl, ReadJobEventResponse } from "../src/Reading.ts"
 import { asIf, clients, rejection, standIn } from "./StandIn.ts"
 
 /** A result's `meta` as an Engine gives it, with each value of a set the contract can grow given by `changes`. */
@@ -686,10 +686,10 @@ describe("A client of a newer Engine", () => {
       // The Promise client hands on a page of an unknown status as the REST API carried it.
       assert.deepStrictEqual(promisedPages.data.pages[0], page({ status: "skipped", reason: "duplicate" }))
 
-      const paused = yield* client.batch.get("paused")
+      const paused = yield* client.jobs.get("paused")
       assert(isBatch(paused.data))
       assert.strictEqual(paused.data.status, "paused")
-      const promisedPaused = yield* Effect.promise(() => promised.batch.get("paused"))
+      const promisedPaused = yield* Effect.promise(() => promised.jobs.get("paused"))
       assert(isBatchResult(promisedPaused.data))
       assert.strictEqual(promisedPaused.data.status, "paused")
 
@@ -749,28 +749,28 @@ describe("A client of a newer Engine", () => {
   it.effect("hands on a job of a kind it does not know, read or cancelled, with all it carried, through both clients", () =>
     Effect.gen(function*() {
       const [client, promised] = yield* clients(yield* newerEngine)
-      const read = yield* client.batch.get("survey")
+      const read = yield* client.jobs.get("survey")
       /** A job as the Effect client hands it on: its kind, its id, and all it carried, or nothing for a Batch. */
       const handedOn = (job: typeof read.data): Array<unknown> =>
         isBatch(job) || isCrawl(job) ? [] : [job.kind, job.id, job.payload]
       assert.deepStrictEqual(handedOn(read.data), ["survey", "survey", survey])
-      const cancelled = yield* client.batch.cancel("survey")
+      const cancelled = yield* client.jobs.cancel("survey")
       assert.deepStrictEqual(handedOn(cancelled.data), ["survey", "survey", { ...survey, status: "cancelled" }])
       // The Promise client hands it on as the REST API carried it.
-      const promisedRead = yield* Effect.promise(() => promised.batch.get("survey"))
+      const promisedRead = yield* Effect.promise(() => promised.jobs.get("survey"))
       assert.isFalse(isBatchResult(promisedRead.data))
       assert.deepStrictEqual(promisedRead.data, survey)
-      const promisedCancelled = yield* Effect.promise(() => promised.batch.cancel("survey"))
+      const promisedCancelled = yield* Effect.promise(() => promised.jobs.cancel("survey"))
       assert.deepStrictEqual(promisedCancelled.data, { ...survey, status: "cancelled" })
       // Its events, followed to the end every kind but a Batch gives, which ends the follow as a Batch's end does.
-      const events = yield* Stream.runCollect(client.batch.events("survey"))
+      const events = yield* Stream.runCollect(client.jobs.events("survey"))
       assert.deepStrictEqual(events.map((event) => [event.data.type, event.data.sequence]), [
         ["pagesFound", 1],
         ["jobEnded", 2]
       ])
       const promisedEvents = yield* Effect.promise(async () => {
         const each: Array<unknown> = []
-        for await (const event of promised.batch.events("survey")) each.push(event.data)
+        for await (const event of promised.jobs.events("survey")) each.push(event.data)
         return each
       })
       assert.deepStrictEqual(promisedEvents, [
@@ -778,34 +778,34 @@ describe("A client of a newer Engine", () => {
         { type: "jobEnded", kind: "survey", sequence: 2, status: "completed" }
       ])
       // A stream cut before that end is still told from it.
-      const cut = yield* Effect.flip(Stream.runCollect(client.batch.events("survey-cut")))
+      const cut = yield* Effect.flip(Stream.runCollect(client.jobs.events("survey-cut")))
       assert.instanceOf(cut, EngineUnreachable)
       assert.include(cut.message, "after the event numbered 1")
       const promisedCut = yield* rejection(async () => {
-        for await (const event of promised.batch.events("survey-cut")) void event
+        for await (const event of promised.jobs.events("survey-cut")) void event
       })
       assert.instanceOf(promisedCut, EngineUnreachable)
       // A part of its pages: its pages read as a Batch's are, so that a read goes on through its parts, and the whole
       // of it handed on, its own fields and its pages' among it.
-      const part = yield* client.batch.pages("survey")
+      const part = yield* client.jobs.pages("survey")
       assert.deepStrictEqual(part.data.pages.map((each) => [each.url, each.status]), [[
         "https://example.com/",
         "running"
       ]])
       assert.deepStrictEqual("payload" in part.data ? part.data.payload : {}, surveyPart)
-      const every = yield* Stream.runCollect(client.batch.everyPage("survey"))
+      const every = yield* Stream.runCollect(client.jobs.everyPage("survey"))
       assert.deepStrictEqual(every.map((each) => each.status), ["running"])
-      const promisedPart = yield* Effect.promise(() => promised.batch.pages("survey"))
+      const promisedPart = yield* Effect.promise(() => promised.jobs.pages("survey"))
       assert.deepStrictEqual<unknown>(promisedPart.data, surveyPart)
       // A Batch that is malformed is not taken for a job of a kind this client does not know.
-      assert.instanceOf(yield* Effect.flip(client.batch.get("countless")), UnexpectedResponse)
-      assert.instanceOf(yield* rejection(() => promised.batch.get("countless")), UnexpectedResponse)
+      assert.instanceOf(yield* Effect.flip(client.jobs.get("countless")), UnexpectedResponse)
+      assert.instanceOf(yield* rejection(() => promised.jobs.get("countless")), UnexpectedResponse)
     }).pipe(Effect.scoped))
 
   it.effect("reads a Batch's pages through every part, a page of a status it does not know among them", () =>
     Effect.gen(function*() {
       const [client, promised] = yield* clients(yield* newerEngine)
-      const every = yield* Stream.runCollect(client.batch.everyPage("paused"))
+      const every = yield* Stream.runCollect(client.jobs.everyPage("paused"))
       assert.deepStrictEqual(every.map((each) => each.status), ["queued", "failed", "skipped"])
       const skipped = every[2]
       assert.deepStrictEqual(skipped !== undefined && "payload" in skipped ? skipped.payload : {}, {
@@ -813,11 +813,11 @@ describe("A client of a newer Engine", () => {
         status: "skipped",
         reason: "duplicate"
       })
-      const first = yield* client.batch.pages("paused")
+      const first = yield* client.jobs.pages("paused")
       assert.strictEqual(first.data.next, "c2")
       const promisedEvery: Array<unknown> = []
       yield* Effect.promise(async () => {
-        for await (const each of promised.batch.everyPage("paused")) {
+        for await (const each of promised.jobs.everyPage("paused")) {
           promisedEvery.push(each)
         }
       })
@@ -843,20 +843,20 @@ describe("A client of a newer Engine", () => {
       const promisedSubmitted = yield* Effect.promise(() => promised.crawl.submit({ url: "https://example.com/" }))
       assert.deepStrictEqual<unknown>(promisedSubmitted.data, readCrawl("throttled"))
       assert.deepStrictEqual(requested, ["POST /v1/crawl", "POST /v1/crawl"])
-      const read = yield* client.batch.get("crawl")
+      const read = yield* client.jobs.get("crawl")
       // Read as a Crawl, not handed on as a job of a kind this client does not know.
       assert(isCrawl(read.data))
       assert.deepStrictEqual([read.data.status, read.data.limit, read.data.dropped], ["paused", 20_000, 3])
       assert.notProperty(read.data, "budget")
       assert.notProperty(read.data, "payload")
-      const promisedRead = yield* Effect.promise(() => promised.batch.get("crawl"))
+      const promisedRead = yield* Effect.promise(() => promised.jobs.get("crawl"))
       assert(isCrawlResult(promisedRead.data))
       assert.isFalse(isBatchResult(promisedRead.data))
       assert.deepStrictEqual<unknown>(promisedRead.data, readCrawl("paused"))
 
       // A part of its pages: a Crawl's, its own field and its start page's left out, a reason this client does not
       // know as its text, and a page of a status it does not know handed on whole, its depth among what it carried.
-      const part = yield* client.batch.pages("crawl")
+      const part = yield* client.jobs.pages("crawl")
       assert.deepStrictEqual([part.data.kind, part.data.next], ["crawl", "c2"])
       assert.notProperty(part.data, "found")
       assert.notProperty(part.data, "payload")
@@ -874,7 +874,7 @@ describe("A client of a newer Engine", () => {
       const startRead = crawlPage(0, startFields)
       // The Promise client hands each page on as the REST API carried it, but for what this client does not know of a
       // status it knows.
-      const promisedPart = yield* Effect.promise(() => promised.batch.pages("crawl"))
+      const promisedPart = yield* Effect.promise(() => promised.jobs.pages("crawl"))
       assert.deepStrictEqual<unknown>(promisedPart.data, {
         kind: "crawl",
         pages: [startRead, quarantinedPage, deferredPage],
@@ -891,7 +891,7 @@ describe("A client of a newer Engine", () => {
         }),
         crawlPage(3, { status: "queued" })
       ]
-      const every = yield* Stream.runCollect(client.batch.everyPage("crawl"))
+      const every = yield* Stream.runCollect(client.jobs.everyPage("crawl"))
       assert.deepStrictEqual(
         every.map((
           each
@@ -900,13 +900,13 @@ describe("A client of a newer Engine", () => {
       )
       const promisedEvery = yield* Effect.promise(async () => {
         const each: Array<unknown> = []
-        for await (const pageRead of promised.batch.everyPage("crawl")) each.push(pageRead)
+        for await (const pageRead of promised.jobs.everyPage("crawl")) each.push(pageRead)
         return each
       })
       assert.deepStrictEqual(promisedEvery, [startRead, quarantinedPage, deferredPage, ...second])
 
       // Its events, each of a Crawl's kinds read as such, to the Crawl's end, which ends the follow.
-      const events = yield* Stream.runCollect(client.batch.events("crawl"))
+      const events = yield* Stream.runCollect(client.jobs.events("crawl"))
       assert.deepStrictEqual(events.map((event) => event.data.type), [
         "crawlPageEnded",
         "crawlPageEnded",
@@ -940,7 +940,7 @@ describe("A client of a newer Engine", () => {
       })
       const followed = yield* Effect.promise(async () => {
         const each: Array<unknown> = []
-        for await (const event of promised.batch.events("crawl")) each.push(event.data)
+        for await (const event of promised.jobs.events("crawl")) each.push(event.data)
         return each
       })
       // The Promise client hands on each event as the REST API carried it, but for the field it does not know of a kind
@@ -957,23 +957,23 @@ describe("A client of a newer Engine", () => {
       // A page found with its URL's fragment, and one skipped for a reason this client knows without the URL it led
       // to, are malformed, not a newer Engine's.
       for (const id of ["crawl-fragment", "crawl-reasonless"]) {
-        assert.instanceOf(yield* Effect.flip(client.batch.pages(id)), UnexpectedResponse, id)
-        assert.instanceOf(yield* rejection(() => promised.batch.pages(id)), UnexpectedResponse, id)
+        assert.instanceOf(yield* Effect.flip(client.jobs.pages(id)), UnexpectedResponse, id)
+        assert.instanceOf(yield* rejection(() => promised.jobs.pages(id)), UnexpectedResponse, id)
       }
     }).pipe(Effect.scoped))
 
   it.effect("hands a part's cursor back as it came, one outside today's form among them, through both clients", () =>
     Effect.gen(function*() {
       const [client, promised] = yield* clients(yield* newerEngine)
-      const first = yield* client.batch.pages("opaque")
+      const first = yield* client.jobs.pages("opaque")
       assert.strictEqual(first.data.next, opaqueCursor)
-      const every = yield* Stream.runCollect(client.batch.everyPage("opaque"))
+      const every = yield* Stream.runCollect(client.jobs.everyPage("opaque"))
       assert.deepStrictEqual(every.map((each) => each.status), ["queued", "cancelled"])
-      const promisedFirst = yield* Effect.promise(() => promised.batch.pages("opaque"))
+      const promisedFirst = yield* Effect.promise(() => promised.jobs.pages("opaque"))
       assert.strictEqual(promisedFirst.data.next, opaqueCursor)
       const promisedEvery = yield* Effect.promise(async () => {
         const statuses: Array<string> = []
-        for await (const each of promised.batch.everyPage("opaque")) statuses.push(each.status)
+        for await (const each of promised.jobs.everyPage("opaque")) statuses.push(each.status)
         return statuses
       })
       assert.deepStrictEqual(promisedEvery, ["queued", "cancelled"])
@@ -985,17 +985,17 @@ describe("A client of a newer Engine", () => {
       requested.length = 0
       // Empty, holding half of a character, or not text, as a program without types can give one.
       for (const reading of [{ cursor: "" }, { cursor: "c\uD800" }, withKey({}, "cursor", 123)]) {
-        const refused = yield* Effect.flip(client.batch.pages("paused", reading))
+        const refused = yield* Effect.flip(client.jobs.pages("paused", reading))
         assert.strictEqual(refused._tag, "InvalidRequest", JSON.stringify(reading))
-        const rejected = yield* rejection(() => promised.batch.pages("paused", reading))
+        const rejected = yield* rejection(() => promised.jobs.pages("paused", reading))
         assert.strictEqual(rejected instanceof XrioApiError ? rejected.type : "", "invalid_request")
       }
       assert.deepStrictEqual(requested, [])
-      const part = yield* Effect.flip(client.batch.pages("surrogate"))
+      const part = yield* Effect.flip(client.jobs.pages("surrogate"))
       assert.instanceOf(part, UnexpectedResponse)
-      const every = yield* Effect.flip(Stream.runCollect(client.batch.everyPage("surrogate")))
+      const every = yield* Effect.flip(Stream.runCollect(client.jobs.everyPage("surrogate")))
       assert.instanceOf(every, UnexpectedResponse)
-      assert.instanceOf(yield* rejection(() => promised.batch.pages("surrogate")), UnexpectedResponse)
+      assert.instanceOf(yield* rejection(() => promised.jobs.pages("surrogate")), UnexpectedResponse)
     }).pipe(Effect.scoped))
 
   it.effect("gives no page a read that waited when the signal aborted, or when the loop was left, and gives the end once it has ended", () =>
@@ -1004,7 +1004,7 @@ describe("A client of a newer Engine", () => {
       // The signal aborts while the second call of `next` is pending.
       const stopping = new AbortController()
       const pending = yield* Effect.promise(async () => {
-        const iterator = promised.batch.everyPage("paused", { signal: stopping.signal })[Symbol.asyncIterator]()
+        const iterator = promised.jobs.everyPage("paused", { signal: stopping.signal })[Symbol.asyncIterator]()
         await iterator.next()
         const second = iterator.next()
         queueMicrotask(() => stopping.abort(new Error("stopping")))
@@ -1013,7 +1013,7 @@ describe("A client of a newer Engine", () => {
       assert.strictEqual(pending, stopping.signal.reason)
       // The loop leaves while the second call of `next` is pending, its page already read with the first.
       const left = yield* Effect.promise(async () => {
-        const iterator = promised.batch.everyPage("paused")[Symbol.asyncIterator]()
+        const iterator = promised.jobs.everyPage("paused")[Symbol.asyncIterator]()
         await iterator.next()
         const second = iterator.next()
         queueMicrotask(() => void iterator.return?.())
@@ -1023,7 +1023,7 @@ describe("A client of a newer Engine", () => {
       // Every page read, to the end, and then the signal aborted: the end stays the end.
       const drained = new AbortController()
       const ends = yield* Effect.promise(async () => {
-        const iterator = promised.batch.everyPage("paused", { signal: drained.signal })[Symbol.asyncIterator]()
+        const iterator = promised.jobs.everyPage("paused", { signal: drained.signal })[Symbol.asyncIterator]()
         for (let read = await iterator.next(); read.done !== true; read = await iterator.next()) void read
         drained.abort(new Error("after the end"))
         return iterator.next()
@@ -1032,7 +1032,7 @@ describe("A client of a newer Engine", () => {
       // A follow that failed, the Engine ending it before the Batch, and then the signal aborted: it has ended.
       const failed = new AbortController()
       const afterFailing = yield* Effect.promise(async () => {
-        const iterator = promised.batch.events("cut", { signal: failed.signal })[Symbol.asyncIterator]()
+        const iterator = promised.jobs.events("cut", { signal: failed.signal })[Symbol.asyncIterator]()
         const failure = await iterator.next().then(() => undefined, (reason: unknown) => reason)
         failed.abort(new Error("after the failure"))
         return [failure instanceof EngineUnreachable, await iterator.next()]
@@ -1052,9 +1052,9 @@ describe("A client of a newer Engine", () => {
         // The stand-in has no answer for this URL, so it answers with an internal error, which is not what is checked.
         const fetched = promised.fetch(request).catch(() => undefined)
         request.url = "https://example.com/second"
-        const part = promised.batch.pages("paused", reading)
+        const part = promised.jobs.pages("paused", reading)
         reading.cursor = "c3"
-        const events = promised.batch.events("paused", following)[Symbol.asyncIterator]()
+        const events = promised.jobs.events("paused", following)[Symbol.asyncIterator]()
         following.after = 3
         await Promise.all([fetched, part])
         for (let read = await events.next(); read.done !== true; read = await events.next()) void read
@@ -1082,8 +1082,8 @@ describe("A client of a newer Engine", () => {
       }
       requested.length = 0
       yield* Effect.promise(async () => {
-        await promised.batch.pages("paused", new Caching())
-        for await (const each of promised.batch.events("paused", new CachingFollowing())) void each
+        await promised.jobs.pages("paused", new Caching())
+        for await (const each of promised.jobs.events("paused", new CachingFollowing())) void each
       })
       assert.deepStrictEqual(requested, ["GET /v1/jobs/paused/pages?cursor=c2", "GET /v1/jobs/paused/events"])
     }).pipe(Effect.scoped))
@@ -1094,12 +1094,12 @@ describe("A client of a newer Engine", () => {
       hungClosed.length = 0
       requested.length = 0
       const reads = [
-        ["GET /v1/jobs/hanging/pages", (signal: AbortSignal) => promised.batch.pages("hanging", { signal })],
+        ["GET /v1/jobs/hanging/pages", (signal: AbortSignal) => promised.jobs.pages("hanging", { signal })],
         ["GET /v1/jobs/hanging/pages", async (signal: AbortSignal) => {
-          for await (const each of promised.batch.everyPage("hanging", { signal })) void each
+          for await (const each of promised.jobs.everyPage("hanging", { signal })) void each
         }],
         ["GET /v1/jobs/hanging/events", async (signal: AbortSignal) => {
-          for await (const each of promised.batch.events("hanging", { signal })) void each
+          for await (const each of promised.jobs.events("hanging", { signal })) void each
         }]
       ] as const
       for (const [name, read] of reads) {
@@ -1124,7 +1124,7 @@ describe("A client of a newer Engine", () => {
       // The first part holds two pages and names a second: after the first page, its second page is already held.
       const counts = yield* Effect.promise(async () => {
         begun.length = 0
-        const iterator = promised.batch.everyPage("paused")[Symbol.asyncIterator]()
+        const iterator = promised.jobs.everyPage("paused")[Symbol.asyncIterator]()
         await iterator.next()
         // Time enough for a read ahead to begin, had it.
         await new Promise((resolve) => setTimeout(resolve, 100))
@@ -1145,8 +1145,8 @@ describe("A client of a newer Engine", () => {
       const [, promised] = yield* clients(yield* newerEngine)
       // A `fetch` that aborts the call's signal as it begins, and then waits for its own signal to abort.
       const reads = [
-        (signal: AbortSignal) => promised.batch.everyPage("paused", { signal }),
-        (signal: AbortSignal) => promised.batch.events("paused", { signal })
+        (signal: AbortSignal) => promised.jobs.everyPage("paused", { signal }),
+        (signal: AbortSignal) => promised.jobs.events("paused", { signal })
       ]
       for (const read of reads) {
         const controller = new AbortController()
@@ -1267,8 +1267,8 @@ describe("A client of a newer Engine", () => {
       // A listener of the caller's on its own signal, which runs before the iterable's, leaves the loop or throws into
       // it as the signal aborts, while a read waits on an answer that never comes: the read gives the signal's reason.
       const hanging = [
-        ["GET /v1/jobs/hanging/pages", (signal: AbortSignal) => promised.batch.everyPage("hanging", { signal })],
-        ["GET /v1/jobs/hanging/events", (signal: AbortSignal) => promised.batch.events("hanging", { signal })]
+        ["GET /v1/jobs/hanging/pages", (signal: AbortSignal) => promised.jobs.everyPage("hanging", { signal })],
+        ["GET /v1/jobs/hanging/events", (signal: AbortSignal) => promised.jobs.events("hanging", { signal })]
       ] as const
       hungClosed.length = 0
       for (const [name, read] of hanging) {
@@ -1304,7 +1304,7 @@ describe("A client of a newer Engine", () => {
       }
       const lives = new AbortController()
       const failed = yield* Effect.promise(() =>
-        promised.batch.events("cut", { signal: lives.signal })[Symbol.asyncIterator]().next().then(
+        promised.jobs.events("cut", { signal: lives.signal })[Symbol.asyncIterator]().next().then(
           () => "given",
           (reason: unknown) => reason
         )
@@ -1319,8 +1319,8 @@ describe("A client of a newer Engine", () => {
     Effect.gen(function*() {
       const [, promised] = yield* clients(yield* newerEngine)
       const hanging = [
-        ["GET /v1/jobs/hanging/pages", (signal: AbortSignal) => promised.batch.everyPage("hanging", { signal })],
-        ["GET /v1/jobs/hanging/events", (signal: AbortSignal) => promised.batch.events("hanging", { signal })]
+        ["GET /v1/jobs/hanging/pages", (signal: AbortSignal) => promised.jobs.everyPage("hanging", { signal })],
+        ["GET /v1/jobs/hanging/events", (signal: AbortSignal) => promised.jobs.events("hanging", { signal })]
       ] as const
       // Three reads asked for, and the signal aborts while the first waits on an answer that never comes.
       hungClosed.length = 0
@@ -1342,7 +1342,7 @@ describe("A client of a newer Engine", () => {
       // And the two reads' connections close.
       yield* Effect.promise(() => eventually(() => hungClosed.length === 2))
       // Three reads asked for of a Batch the stand-in has no answer for, whose first read fails.
-      for (const read of [() => promised.batch.everyPage("none"), () => promised.batch.events("none")]) {
+      for (const read of [() => promised.jobs.everyPage("none"), () => promised.jobs.events("none")]) {
         const iterator = read()[Symbol.asyncIterator]()
         const outcomes = yield* Effect.promise(() =>
           Promise.all(
@@ -1357,7 +1357,7 @@ describe("A client of a newer Engine", () => {
       // A read asked for, and then, before it starts, the signal aborts and the loop leaves: it gives the reason.
       const controller = new AbortController()
       const queued = yield* Effect.promise(() => {
-        const iterator = promised.batch.everyPage("paused", { signal: controller.signal })[Symbol.asyncIterator]()
+        const iterator = promised.jobs.everyPage("paused", { signal: controller.signal })[Symbol.asyncIterator]()
         const reading = iterator.next().then((result) => result, (reason: unknown) => reason)
         controller.abort(new Error("before the read began"))
         void iterator.return?.()
@@ -1381,7 +1381,7 @@ describe("A client of a newer Engine", () => {
           const follow = heldFollow([], failingCancel)
           inFetch = follow.answer
           const controller = new AbortController()
-          const iterator = promised.batch.events("paused", { signal: controller.signal })[Symbol.asyncIterator]()
+          const iterator = promised.jobs.events("paused", { signal: controller.signal })[Symbol.asyncIterator]()
           const reading = iterator.next().then((result) => result, (reason: unknown) => reason)
           await eventually(() => follow.body.read)
           const closing = close === "abort"
@@ -1399,7 +1399,7 @@ describe("A client of a newer Engine", () => {
         // A generator that delegates to a follow that gave one event, thrown into.
         const delegated = heldFollow([waiting], failingCancel)
         inFetch = delegated.answer
-        const generator = delegating<unknown>(promised.batch.events("paused"))
+        const generator = delegating<unknown>(promised.jobs.events("paused"))
         await generator.next()
         results.push([
           "delegated: thrown",
@@ -1409,7 +1409,7 @@ describe("A client of a newer Engine", () => {
         const between = heldFollow([waiting], failingCancel)
         inFetch = between.answer
         const controller = new AbortController()
-        const iterator = promised.batch.events("paused", { signal: controller.signal })[Symbol.asyncIterator]()
+        const iterator = promised.jobs.events("paused", { signal: controller.signal })[Symbol.asyncIterator]()
         await iterator.next()
         controller.abort(new Error("between two reads"))
         results.push([
@@ -1420,7 +1420,7 @@ describe("A client of a newer Engine", () => {
         // A follow that gives the Batch's end, and so ends, with its body still open.
         const ended = heldFollow([sseEvent({ type: "batchEnded", sequence: 1, status: "superseded" })], failingCancel)
         inFetch = ended.answer
-        const reads = promised.batch.events("paused")[Symbol.asyncIterator]()
+        const reads = promised.jobs.events("paused")[Symbol.asyncIterator]()
         const last = await reads.next()
         results.push(["ended: the last event", last.done === true ? "the end" : last.value.data.type], [
           "ended: the next read",
@@ -1469,7 +1469,7 @@ describe("A client of a newer Engine", () => {
         inFetch = follow.answer
         const controller = new AbortController()
         const settled = yield* Effect.promise(async () => {
-          const iterator = promised.batch.events("paused", { signal: controller.signal })[Symbol.asyncIterator]()
+          const iterator = promised.jobs.events("paused", { signal: controller.signal })[Symbol.asyncIterator]()
           const reading = iterator.next().then(() => "given", (reason: unknown) => reason)
           // The read has failed, and the body's cancel is still held open; the caller acts in a turn of its own.
           await eventually(() => follow.body.cancelled)
@@ -1498,7 +1498,7 @@ describe("A client of a newer Engine", () => {
         inFetch = follow.answer
         const controller = new AbortController()
         const outcome = yield* Effect.promise(async () => {
-          const iterator = promised.batch.events("paused", { signal: controller.signal })[Symbol.asyncIterator]()
+          const iterator = promised.jobs.events("paused", { signal: controller.signal })[Symbol.asyncIterator]()
           const reading = iterator.next().then((result) => result, (reason: unknown) => reason)
           await eventually(() => follow.body.read)
           if (close === "abort") controller.abort(new Error("while the body is read"))
@@ -1526,7 +1526,7 @@ describe("A client of a newer Engine", () => {
         inFetch = follow.answer
         const controller = new AbortController()
         const settled = yield* Effect.promise(async () => {
-          const iterator = promised.batch.events("paused", { signal: controller.signal })[Symbol.asyncIterator]()
+          const iterator = promised.jobs.events("paused", { signal: controller.signal })[Symbol.asyncIterator]()
           const act = () => {
             if (later === "abort") controller.abort(new Error("as the cancel began"))
             else void iterator.return?.()
@@ -1578,7 +1578,7 @@ describe("A client of a newer Engine", () => {
         const outcomes = yield* answeredBy(
           noted,
           Effect.promise(async () => {
-            const iterator = promised.batch.events("paused", { signal: controller.signal })[Symbol.asyncIterator]()
+            const iterator = promised.jobs.events("paused", { signal: controller.signal })[Symbol.asyncIterator]()
             const first = await iterator.next()
             const last = await iterator.next()
             if (then === "held") {
@@ -1621,7 +1621,7 @@ describe("A client of a newer Engine", () => {
         const promiseFailure = yield* answeredBy(
           promiseFailed,
           Effect.promise(async () => {
-            const iterator = promised.batch.events("paused")[Symbol.asyncIterator]()
+            const iterator = promised.jobs.events("paused")[Symbol.asyncIterator]()
             const first = await iterator.next().then(() => "given", (reason: unknown) => reason)
             return [first, await iterator.next()] as const
           })
@@ -1629,7 +1629,7 @@ describe("A client of a newer Engine", () => {
         const effectFailed = heldFollow([failed], failingCancel)
         const effectFailure = yield* answeredBy(
           effectFailed,
-          Effect.flip(Stream.runCollect(client.batch.events("paused")))
+          Effect.flip(Stream.runCollect(client.jobs.events("paused")))
         )
         // Time enough for an unhandled rejection to be reported.
         yield* Effect.promise(() => new Promise((resolve) => setTimeout(resolve, 50)))
@@ -1664,7 +1664,7 @@ describe("A client of a newer Engine", () => {
       const read = heldFollow([ended], failingCancel)
       const last = yield* run(read, async () => {
         const events = []
-        for await (const event of promised.batch.events("paused")) events.push(event.data.type)
+        for await (const event of promised.jobs.events("paused")) events.push(event.data.type)
         return events
       })
       assert.deepStrictEqual(last, ["batchEnded"])
@@ -1672,7 +1672,7 @@ describe("A client of a newer Engine", () => {
       const failure = yield* run(
         failed,
         () =>
-          promised.batch.events("paused")[Symbol.asyncIterator]().next().then(
+          promised.jobs.events("paused")[Symbol.asyncIterator]().next().then(
             () => "given",
             (reason: unknown) => reason
           )
@@ -1682,7 +1682,7 @@ describe("A client of a newer Engine", () => {
         const closed = heldFollow([], waitsForTheRequest)
         const controller = new AbortController()
         yield* run(closed, async () => {
-          const iterator = promised.batch.events("paused", { signal: controller.signal })[Symbol.asyncIterator]()
+          const iterator = promised.jobs.events("paused", { signal: controller.signal })[Symbol.asyncIterator]()
           const reading = iterator.next().catch(() => undefined)
           await eventually(() => closed.body.read)
           if (close === "abort") controller.abort(new Error("while the body is read"))
@@ -1693,9 +1693,9 @@ describe("A client of a newer Engine", () => {
       }
       // Through the Effect client: a follow that ends, whose body's cancel rejects, or waits for the request's signal.
       const effectEnded = heldFollow([ended], failingCancel)
-      const effectEvents = yield* answeredBy(effectEnded, Stream.runCollect(client.batch.events("paused")))
+      const effectEvents = yield* answeredBy(effectEnded, Stream.runCollect(client.jobs.events("paused")))
       const effectWaited = heldFollow([ended], waitsForTheRequest)
-      const waitedEvents = yield* answeredBy(effectWaited, Stream.runCollect(client.batch.events("paused")))
+      const waitedEvents = yield* answeredBy(effectWaited, Stream.runCollect(client.jobs.events("paused")))
       assert.deepStrictEqual([...effectEvents, ...waitedEvents].map((event) => event.data.type), [
         "batchEnded",
         "batchEnded"
@@ -1714,8 +1714,8 @@ describe("A client of a newer Engine", () => {
       hungClosed.length = 0
       requested.length = 0
       const reads = [
-        ["GET /v1/jobs/hanging/pages", () => promised.batch.everyPage("hanging")],
-        ["GET /v1/jobs/hanging/events", () => promised.batch.events("hanging")]
+        ["GET /v1/jobs/hanging/pages", () => promised.jobs.everyPage("hanging")],
+        ["GET /v1/jobs/hanging/events", () => promised.jobs.events("hanging")]
       ] as const
       for (const [name, read] of reads) {
         yield* Effect.promise(async () => {
@@ -1738,21 +1738,21 @@ describe("A client of a newer Engine", () => {
       // A misspelled `cursor`, which would read the first part again and again, and a misspelled `after`, as a
       // program without types can pass them.
       const misspelled = withKey({}, "cursr", "c2")
-      const refused = yield* Effect.flip(client.batch.pages("paused", misspelled))
+      const refused = yield* Effect.flip(client.jobs.pages("paused", misspelled))
       assert.strictEqual(refused._tag, "InvalidRequest")
       assert.include(refused.message, "cursr")
       const aftr = withKey({}, "aftr", 1)
-      const events = yield* Effect.flip(Stream.runCollect(client.batch.events("paused", aftr)))
+      const events = yield* Effect.flip(Stream.runCollect(client.jobs.events("paused", aftr)))
       assert.strictEqual(events._tag, "InvalidRequest")
       const extra = withKey({}, "cursor", "c2")
       for (
         const call of [
-          () => promised.batch.pages("paused", misspelled),
+          () => promised.jobs.pages("paused", misspelled),
           async () => {
-            for await (const each of promised.batch.everyPage("paused", extra)) assert.fail(each.status)
+            for await (const each of promised.jobs.everyPage("paused", extra)) assert.fail(each.status)
           },
           async () => {
-            for await (const each of promised.batch.events("paused", aftr)) assert.fail(each.data.type)
+            for await (const each of promised.jobs.events("paused", aftr)) assert.fail(each.data.type)
           }
         ]
       ) {
@@ -1780,13 +1780,13 @@ describe("A client of a newer Engine", () => {
       requested.length = 0
       followedAfter.length = 0
       const parts = [
-        yield* client.batch.pages("paused", new Reading()),
-        yield* Effect.promise(() => promised.batch.pages("paused", new Reading()))
+        yield* client.jobs.pages("paused", new Reading()),
+        yield* Effect.promise(() => promised.jobs.pages("paused", new Reading()))
       ]
       assert.deepStrictEqual(parts.map((part) => part.data.pages.length), [1, 1])
-      yield* Stream.runDrain(client.batch.events("paused", new Following()))
+      yield* Stream.runDrain(client.jobs.events("paused", new Following()))
       yield* Effect.promise(async () => {
-        for await (const each of promised.batch.events("paused", new Following())) void each
+        for await (const each of promised.jobs.events("paused", new Following())) void each
       })
       assert.deepStrictEqual(requested, [
         "GET /v1/jobs/paused/pages?cursor=c2",
@@ -1804,10 +1804,10 @@ describe("A client of a newer Engine", () => {
         }
       }
       followedAfter.length = 0
-      const effectCut = yield* Effect.flip(Stream.runCollect(client.batch.events("cut", new Moving())))
+      const effectCut = yield* Effect.flip(Stream.runCollect(client.jobs.events("cut", new Moving())))
       position = 1
       const promisedCut = yield* rejection(async () => {
-        for await (const each of promised.batch.events("cut", new Moving())) void each
+        for await (const each of promised.jobs.events("cut", new Moving())) void each
       })
       const cut = [effectCut, promisedCut]
       assert.deepStrictEqual(followedAfter, ["2", "2"])
@@ -1824,17 +1824,17 @@ describe("A client of a newer Engine", () => {
       }
       requested.length = 0
       const refused = yield* Effect.flip(
-        client.batch.pages("paused", asIf<{ readonly cursor?: string }>(new Misspelled()))
+        client.jobs.pages("paused", asIf<{ readonly cursor?: string }>(new Misspelled()))
       )
       assert.strictEqual(refused._tag, "InvalidRequest")
       assert.include(refused.message, "cursr")
-      const rejected = yield* rejection(() => promised.batch.pages("paused", new Misspelled()))
+      const rejected = yield* rejection(() => promised.jobs.pages("paused", new Misspelled()))
       assert.strictEqual(rejected instanceof XrioApiError ? rejected.type : "", "invalid_request")
       // A misspelled getter of the options' own that is not enumerable.
       const hidden = Object.defineProperty({}, "cursr", { get: () => "c2" })
-      const refusedHidden = yield* Effect.flip(client.batch.pages("paused", hidden))
+      const refusedHidden = yield* Effect.flip(client.jobs.pages("paused", hidden))
       assert.include(refusedHidden.message, "cursr")
-      const rejectedHidden = yield* rejection(() => promised.batch.pages("paused", hidden))
+      const rejectedHidden = yield* rejection(() => promised.jobs.pages("paused", hidden))
       assert.strictEqual(rejectedHidden instanceof XrioApiError ? rejectedHidden.type : "", "invalid_request")
       assert.deepStrictEqual(requested, [])
       // Options made in another realm, whose prototype is that realm's own `Object`'s, and a class that keeps its
@@ -1849,10 +1849,10 @@ describe("A client of a newer Engine", () => {
         }
       }
       const elsewhere = asIf<{ readonly cursor?: string }>(runInNewContext(`({ cursor: "c2" })`))
-      yield* client.batch.pages("paused", elsewhere)
-      yield* Effect.promise(() => promised.batch.pages("paused", elsewhere))
-      yield* client.batch.pages("paused", new Resume())
-      yield* Effect.promise(() => promised.batch.pages("paused", new Resume()))
+      yield* client.jobs.pages("paused", elsewhere)
+      yield* Effect.promise(() => promised.jobs.pages("paused", elsewhere))
+      yield* client.jobs.pages("paused", new Resume())
+      yield* Effect.promise(() => promised.jobs.pages("paused", new Resume()))
       assert.deepStrictEqual(requested, Array.from({ length: 4 }, () => "GET /v1/jobs/paused/pages?cursor=c2"))
     }).pipe(Effect.scoped))
 
@@ -1864,18 +1864,18 @@ describe("A client of a newer Engine", () => {
       // As a program without types can pass them.
       for (const options of [asIf<undefined>(null), asIf<undefined>(false)]) {
         const refused = [
-          yield* Effect.flip(client.batch.pages("paused", options)),
-          yield* Effect.flip(Stream.runCollect(client.batch.events("paused", options)))
+          yield* Effect.flip(client.jobs.pages("paused", options)),
+          yield* Effect.flip(Stream.runCollect(client.jobs.events("paused", options)))
         ]
         assert.deepStrictEqual(refused.map((each) => each._tag), ["InvalidRequest", "InvalidRequest"])
         for (
           const call of [
-            () => promised.batch.pages("paused", options),
+            () => promised.jobs.pages("paused", options),
             async () => {
-              for await (const each of promised.batch.events("paused", options)) void each
+              for await (const each of promised.jobs.events("paused", options)) void each
             },
             async () => {
-              for await (const each of promised.batch.everyPage("paused", options)) void each
+              for await (const each of promised.jobs.everyPage("paused", options)) void each
             }
           ]
         ) {
@@ -1885,11 +1885,11 @@ describe("A client of a newer Engine", () => {
       }
       const notText = asIf<string>(123)
       const refusedIds = [
-        yield* Effect.flip(client.batch.get(notText)),
-        yield* Effect.flip(client.batch.pages(notText)),
-        yield* Effect.flip(Stream.runCollect(client.batch.events(notText))),
+        yield* Effect.flip(client.jobs.get(notText)),
+        yield* Effect.flip(client.jobs.pages(notText)),
+        yield* Effect.flip(Stream.runCollect(client.jobs.events(notText))),
         // An empty id, which leaves its path no segment for it.
-        yield* Effect.flip(client.batch.pages(""))
+        yield* Effect.flip(client.jobs.pages(""))
       ]
       assert.deepStrictEqual(refusedIds.map((each) => each._tag), [
         "InvalidRequest",
@@ -1914,16 +1914,16 @@ describe("A client of a newer Engine", () => {
           const call of [
             () => promised.health(options),
             () => promised.fetch({ url: "https://example.com/" }, options),
-            () => promised.batch.get("paused", options),
-            () => promised.batch.cancel("paused", options),
+            () => promised.jobs.get("paused", options),
+            () => promised.jobs.cancel("paused", options),
             () => promised.playbooks.show("example.com", options),
             () => promised.playbooks.reset("example.com", options),
-            () => promised.batch.pages("paused", options),
+            () => promised.jobs.pages("paused", options),
             async () => {
-              for await (const each of promised.batch.everyPage("paused", options)) void each
+              for await (const each of promised.jobs.everyPage("paused", options)) void each
             },
             async () => {
-              for await (const each of promised.batch.events("paused", options)) void each
+              for await (const each of promised.jobs.events("paused", options)) void each
             }
           ]
         ) {
@@ -1933,11 +1933,11 @@ describe("A client of a newer Engine", () => {
       }
       for (
         const call of [
-          () => promised.batch.get(notText),
-          () => promised.batch.pages(notText),
-          () => promised.batch.pages(""),
+          () => promised.jobs.get(notText),
+          () => promised.jobs.pages(notText),
+          () => promised.jobs.pages(""),
           async () => {
-            for await (const each of promised.batch.events(notText)) void each
+            for await (const each of promised.jobs.events(notText)) void each
           }
         ]
       ) {
@@ -1950,7 +1950,7 @@ describe("A client of a newer Engine", () => {
   it.effect("rejects with what a generator that delegates to an iterable is thrown, and closes it", () =>
     Effect.gen(function*() {
       const [, promised] = yield* clients(yield* newerEngine)
-      const reads = [() => promised.batch.events("paused"), () => promised.batch.everyPage("paused")]
+      const reads = [() => promised.jobs.events("paused"), () => promised.jobs.everyPage("paused")]
       for (const read of reads) {
         const thrown = yield* Effect.promise(async () => {
           // The iterator delegated to, kept, to read once the generator is thrown into: only a closed one ends.
@@ -1968,10 +1968,10 @@ describe("A client of a newer Engine", () => {
   it.effect("fails a part whose page holds a known error that lacks what its kind holds, beside an unknown Mode", () =>
     Effect.gen(function*() {
       const [client, promised] = yield* clients(yield* newerEngine)
-      const failed = yield* Effect.flip(client.batch.pages("malformed"))
+      const failed = yield* Effect.flip(client.jobs.pages("malformed"))
       assert.instanceOf(failed, UnexpectedResponse)
       assert.include(failed.message, "pages[0]: its navigation_failed error does not decode")
-      const rejected = yield* rejection(() => promised.batch.pages("malformed"))
+      const rejected = yield* rejection(() => promised.jobs.pages("malformed"))
       assert.instanceOf(rejected, UnexpectedResponse)
     }).pipe(Effect.scoped))
 
@@ -1979,7 +1979,7 @@ describe("A client of a newer Engine", () => {
     Effect.gen(function*() {
       const [, promised] = yield* clients(yield* newerEngine)
       const overlapping = yield* Effect.promise(async () => {
-        const iterator = promised.batch.everyPage("paused")[Symbol.asyncIterator]()
+        const iterator = promised.jobs.everyPage("paused")[Symbol.asyncIterator]()
         const [first, second] = await Promise.all([iterator.next(), iterator.next()])
         const third = await iterator.next()
         const end = await iterator.next()
@@ -1989,7 +1989,7 @@ describe("A client of a newer Engine", () => {
       // A loop left after the first page reads no part after the first.
       requested.length = 0
       yield* Effect.promise(async () => {
-        for await (const each of promised.batch.everyPage("paused")) {
+        for await (const each of promised.jobs.everyPage("paused")) {
           assert.strictEqual(each.status, "queued")
           break
         }
@@ -2004,10 +2004,10 @@ describe("A client of a newer Engine", () => {
       begun.length = 0
       const stopped = new AbortController()
       stopped.abort(new Error("stopped"))
-      const part = yield* rejection(() => promised.batch.pages("paused", { signal: stopped.signal }))
+      const part = yield* rejection(() => promised.jobs.pages("paused", { signal: stopped.signal }))
       assert.strictEqual(part, stopped.signal.reason)
       const every = yield* rejection(async () => {
-        for await (const each of promised.batch.everyPage("paused", { signal: stopped.signal })) {
+        for await (const each of promised.jobs.everyPage("paused", { signal: stopped.signal })) {
           assert.fail(each.status)
         }
       })
@@ -2030,11 +2030,11 @@ describe("A client of a newer Engine", () => {
         }
       }
       assert.strictEqual(
-        yield* rejection(() => promised.batch.pages("paused", new AbortingReading())),
+        yield* rejection(() => promised.jobs.pages("paused", new AbortingReading())),
         reading.signal.reason
       )
       const followed = yield* rejection(async () => {
-        for await (const each of promised.batch.events("paused", new AbortingFollowing())) void each
+        for await (const each of promised.jobs.events("paused", new AbortingFollowing())) void each
       })
       assert.strictEqual(followed, following.signal.reason)
       // Aborted by the request's own `toJSON`, as the call writes it: nothing begins.
@@ -2067,7 +2067,7 @@ describe("A client of a newer Engine", () => {
       // call's own failure stands.
       for (
         const call of [
-          (signal: AbortSignal) => promised.batch.pages("paused", { cursor: "", signal }),
+          (signal: AbortSignal) => promised.jobs.pages("paused", { cursor: "", signal }),
           (signal: AbortSignal) => promised.fetch(asIf<{ readonly url: string }>({ url: 123 }), { signal })
         ]
       ) {
@@ -2093,12 +2093,12 @@ describe("A client of a newer Engine", () => {
           return "c2"
         }
       }
-      assert.strictEqual(yield* rejection(() => promised.batch.pages("paused", new Replacing())), replacedFirst.reason)
+      assert.strictEqual(yield* rejection(() => promised.jobs.pages("paused", new Replacing())), replacedFirst.reason)
       assert.deepStrictEqual([requested, begun], [[], []])
       // Aborted between two pages of one part: the second, already read, is not given.
       const between = new AbortController()
       const steps = yield* Effect.promise(async () => {
-        const iterator = promised.batch.everyPage("paused", { signal: between.signal })[Symbol.asyncIterator]()
+        const iterator = promised.jobs.everyPage("paused", { signal: between.signal })[Symbol.asyncIterator]()
         const first = await iterator.next()
         between.abort(new Error("between"))
         const second = await iterator.next().then(() => "given", (reason: unknown) => reason)
@@ -2120,10 +2120,10 @@ describe("A client of a newer Engine", () => {
       const [effect, promise] = yield* answeredBy(
         { answer: inSlices(stream) },
         Effect.all([
-          Stream.runCollect(client.batch.events("large")),
+          Stream.runCollect(client.jobs.events("large")),
           Effect.promise(async () => {
             const followed: Array<unknown> = []
-            for await (const event of promised.batch.events("large")) followed.push(event.data)
+            for await (const event of promised.jobs.events("large")) followed.push(event.data)
             return followed
           })
         ])
@@ -2139,7 +2139,7 @@ describe("A client of a newer Engine", () => {
   it.effect("hands on an event of a kind it does not know with its payload, and goes on to the Batch's end", () =>
     Effect.gen(function*() {
       const [client, promised] = yield* clients(yield* newerEngine)
-      const events = yield* Stream.runCollect(client.batch.events("paused"))
+      const events = yield* Stream.runCollect(client.jobs.events("paused"))
       assert.deepStrictEqual(events.map((event) => event.data.type), [
         "pageEnded",
         "pageRetried",
@@ -2160,7 +2160,7 @@ describe("A client of a newer Engine", () => {
       assert.strictEqual(ended !== undefined && "status" in ended ? ended.status : "", "superseded")
       const followed: Array<unknown> = []
       yield* Effect.promise(async () => {
-        for await (const event of promised.batch.events("paused")) followed.push(event.data)
+        for await (const event of promised.jobs.events("paused")) followed.push(event.data)
       })
       // The Promise client hands on each event as the REST API carried it, an unknown kind's and page's included.
       const wire = answers["GET /v1/jobs/paused/events"]
@@ -2169,7 +2169,7 @@ describe("A client of a newer Engine", () => {
         wire !== undefined && "events" in wire ? wire.events.map(({ data }) => data) : []
       )
       // As does the reading's own schema, which a program may read the wire's event with.
-      const read = Schema.decodeUnknownSync(ReadBatchEventResponse)({
+      const read = Schema.decodeUnknownSync(ReadJobEventResponse)({
         data: { type: "pageRetried", sequence: 2, position: 0, attempt: 2 },
         meta: { requestId: "r2" }
       })
@@ -2213,13 +2213,13 @@ describe("A client of a newer Engine", () => {
       const [client, promised] = yield* clients(yield* newerEngine)
       const seen: Array<string> = []
       const known = yield* Effect.flip(
-        Stream.runForEach(client.batch.events("failing"), (event) => Effect.sync(() => seen.push(event.meta.requestId)))
+        Stream.runForEach(client.jobs.events("failing"), (event) => Effect.sync(() => seen.push(event.meta.requestId)))
       )
       assert.strictEqual(known._tag, "Internal")
       // With the id the Engine gave the follow, the one its events carried.
       assert.deepStrictEqual(seen, [followId])
       assert.strictEqual(known._tag === "Internal" ? known.requestId : "", seen[0])
-      const unknown = yield* Effect.flip(Stream.runCollect(client.batch.events("failing-unknown")))
+      const unknown = yield* Effect.flip(Stream.runCollect(client.jobs.events("failing-unknown")))
       assert.instanceOf(unknown, UnknownError)
       if (unknown instanceof UnknownError) {
         assert.deepStrictEqual(reportIn(unknown), {
@@ -2232,7 +2232,7 @@ describe("A client of a newer Engine", () => {
         const ids: Array<string> = []
         const rejected = yield* Effect.promise(async () => {
           try {
-            for await (const event of promised.batch.events(id)) {
+            for await (const event of promised.jobs.events(id)) {
               followed.push(event.data.type)
               ids.push(event.meta.requestId)
             }
@@ -2258,13 +2258,13 @@ describe("A client of a newer Engine", () => {
       const malformed = yield* Effect.flip(client.fetch({ url: "https://example.com/malformed" }))
       assert.instanceOf(malformed, UnexpectedResponse)
       assert.include(malformed.message, "verdict")
-      const broken = yield* Effect.flip(Stream.runCollect(client.batch.events("broken")))
+      const broken = yield* Effect.flip(Stream.runCollect(client.jobs.events("broken")))
       assert.instanceOf(broken, UnexpectedResponse)
       assert.include(broken.message, "its pageEnded numbered 1 does not decode")
       // A page's status that is not text is malformed, not unknown; so is a known value where the contract does not
       // take it: a Batch that ends `running`, or a `queued` page among a Batch's ended ones.
       for (const id of ["badpage", "running", "queued"]) {
-        const failed = yield* Effect.flip(Stream.runCollect(client.batch.events(id)))
+        const failed = yield* Effect.flip(Stream.runCollect(client.jobs.events(id)))
         assert.instanceOf(failed, UnexpectedResponse, id)
       }
     }).pipe(Effect.scoped))

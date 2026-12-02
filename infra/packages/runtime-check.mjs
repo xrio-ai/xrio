@@ -137,7 +137,7 @@ try {
     "a refusal"
   )
   const followed = []
-  for await (const event of promised.batch.events("j1")) followed.push(event.data.type)
+  for await (const event of promised.jobs.events("j1")) followed.push(event.data.type)
   check(followed.join() === "pageEnded,batchEnded", "the Promise client's events")
 
   await Effect.runPromise(
@@ -146,7 +146,7 @@ try {
       check((yield* client.health).data.status === "ok", "the Effect client's health")
       const failure = yield* Effect.flip(client.fetch({ url: "http://10.0.0.1/" }))
       check(failure._tag === "ForbiddenTarget", "the contract's error")
-      const read = yield* Stream.runCollect(client.batch.events("j1"))
+      const read = yield* Stream.runCollect(client.jobs.events("j1"))
       check(read.map((event) => event.data.type).join() === "pageEnded,batchEnded", "the Effect client's events")
     }).pipe(Effect.provide(FetchHttpClient.layer))
   )

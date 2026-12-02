@@ -1256,7 +1256,7 @@ JobPart = Annotated[
 """A part of a job's pages: a Batch's, a Crawl's, or an ``UnknownPart`` for a kind this package does not know."""
 
 
-class BatchPartResponse(_Result):
+class JobPartResponse(_Result):
     """The answer to a read of a part of a job's pages."""
 
     data: JobPart
@@ -1357,15 +1357,15 @@ class CrawlResumedEvent(_Result):
 
 
 class UnknownEvent(_Unknown):
-    """A step of a Batch's progress of a kind this package does not know, as from a newer Engine."""
+    """A step of a job's progress of a kind this package does not know, as from a newer Engine."""
 
     type: str
     """The event's kind, as the Engine names it."""
     sequence: Annotated[int, Field(ge=0, le=_LAST_SEQUENCE)]
-    """The event's place among the Batch's events, from 1: the id to follow on from."""
+    """The event's place among the job's events, from 1: the id to follow on from."""
 
 
-BatchEvent = Annotated[
+JobEvent = Annotated[
     Annotated[PageEndedEvent, Tag("PageEndedEvent")]
     | Annotated[BatchEndedEvent, Tag("BatchEndedEvent")]
     | Annotated[BatchWaitingEvent, Tag("BatchWaitingEvent")]
@@ -1394,13 +1394,13 @@ BatchEvent = Annotated[
 ``UnknownEvent`` for a kind this package does not know."""
 
 
-class BatchEventResponse(_Result):
+class JobEventResponse(_Result):
     """One step of a job's progress, of any kind, as its events carry it."""
 
-    data: BatchEvent
+    data: JobEvent
     """The event."""
     meta: RequestMeta
-    """How the request that follows the Batch was answered."""
+    """How the request that follows the job was answered."""
 
 
 class Health(_Result):

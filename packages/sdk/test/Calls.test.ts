@@ -5,6 +5,7 @@ import { Cause, Effect, Exit, Layer, Tracer } from "effect"
 import { FetchHttpClient, HttpClient } from "effect/http"
 import { OpenApi } from "effect/http-api"
 import { declaredErrors, exportedErrorNames } from "../src/Calls.ts"
+import { createClient } from "../src/Client.ts"
 import { EngineUnreachable, UnexpectedResponse } from "../src/ClientError.ts"
 import * as EffectEntry from "../src/effect.ts"
 import * as XrioClient from "../src/XrioClient.ts"
@@ -53,6 +54,22 @@ describe("The calls", () => {
       assert.sameMembers([...tags], [...new Set(operations.get(operation))], operation)
     }
   })
+})
+
+describe("The clients' groups", () => {
+  it.effect("read a job of any kind under `jobs` alone, and submit a Batch and a Crawl under their kinds", () =>
+    Effect.gen(function*() {
+      const client = yield* XrioClient.make({ url: "http://127.0.0.1:1", key }).pipe(
+        Effect.provide(FetchHttpClient.layer)
+      )
+      const promised = yield* Effect.promise(() => createClient({ url: "http://127.0.0.1:1", key }))
+      // A job's reads take a Batch or a Crawl, so none is named for a Batch, and no old name is kept beside them.
+      for (const each of [client, promised]) {
+        assert.sameMembers(Object.keys(each.batch), ["submit"])
+        assert.sameMembers(Object.keys(each.crawl), ["submit"])
+        assert.sameMembers(Object.keys(each.jobs), ["get", "events", "pages", "everyPage", "cancel"])
+      }
+    }))
 })
 
 /** A runtime's `fetch` that answers every request with `body`, at status 200, as JSON. */
@@ -117,7 +134,7 @@ describe("The Effect client's failure", () => {
       const client = yield* XrioClient.make({ url: "http://127.0.0.1:1", key }).pipe(
         Effect.provide(FetchHttpClient.layer)
       )
-      const unsent = yield* Effect.flip(client.batch.get("."))
+      const unsent = yield* Effect.flip(client.jobs.get("."))
       assert.strictEqual(unsent._tag, "InvalidRequest")
       assert.notProperty(unsent, "requestId")
     }))
@@ -150,7 +167,7 @@ const exportedName = (name: string) =>
     )
     yield* Effect.flatMap(
       XrioClient.make({ url: "http://127.0.0.1:1", key }).pipe(Effect.provide(transport)),
-      (client) => Effect.exit(client.batch.get("JOBSECRET4417"))
+      (client) => Effect.exit(client.jobs.get("JOBSECRET4417"))
     ).pipe(Effect.withTracer(tracer))
     const [exit] = ended
     return exit !== undefined && Exit.isFailure(exit)

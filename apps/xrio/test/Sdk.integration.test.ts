@@ -148,16 +148,16 @@ describe.skipIf(executablePath === undefined)("The SDK's clients, through xrio s
 
         const urls = [site.url("127.0.0.1", "/article/first"), site.url("127.0.0.1", "/article/last")] as const
         const batch = yield* client.batch.submit({ urls })
-        const events = yield* Stream.runCollect(client.batch.events(batch.data.id))
+        const events = yield* Stream.runCollect(client.jobs.events(batch.data.id))
         assert.deepStrictEqual(events.map((event) => event.data.type), ["pageEnded", "pageEnded", "batchEnded"])
-        const ended = yield* client.batch.get(batch.data.id)
+        const ended = yield* client.jobs.get(batch.data.id)
         assert(isBatch(ended.data))
         assert.deepStrictEqual([ended.data.status, ended.data.pages.succeeded], ["completed", 2])
         // The Batch's pages, each with its content, in the order of its URLs, through both clients.
-        const pages = yield* Stream.runCollect(client.batch.everyPage(batch.data.id))
+        const pages = yield* Stream.runCollect(client.jobs.everyPage(batch.data.id))
         assert.deepStrictEqual(pages.map((page) => [page.url, page.status]), urls.map((sent) => [sent, "succeeded"]))
         for (const page of pages) assert.include(isSucceededPage(page) ? page.data.markdown : "", "About")
-        const promisedPages = yield* Effect.promise(() => promised.batch.pages(batch.data.id))
+        const promisedPages = yield* Effect.promise(() => promised.jobs.pages(batch.data.id))
         assert.deepStrictEqual(
           promisedPages.data.pages.map((page) => [page.url, page.status]),
           urls.map((sent) => [sent, "succeeded"])
@@ -170,11 +170,11 @@ describe.skipIf(executablePath === undefined)("The SDK's clients, through xrio s
         const other = yield* Effect.promise(() => promised.batch.submit({ urls }))
         const followed: Array<string> = []
         yield* Effect.promise(async () => {
-          for await (const event of promised.batch.events(other.data.id)) followed.push(event.data.type)
+          for await (const event of promised.jobs.events(other.data.id)) followed.push(event.data.type)
         })
         assert.deepStrictEqual(followed, ["pageEnded", "pageEnded", "batchEnded"])
         // Cancelling a Batch that ended leaves it as it was.
-        const cancelled = yield* Effect.promise(() => promised.batch.cancel(other.data.id))
+        const cancelled = yield* Effect.promise(() => promised.jobs.cancel(other.data.id))
         assert.strictEqual(cancelled.data.status, "completed")
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
   )

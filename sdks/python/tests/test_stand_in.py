@@ -160,7 +160,7 @@ def read_sync(answer: Answer, after: int | None) -> tuple[list[object], BaseExce
         Xrio(ENGINE, api_key=KEY, http_client=http) as client,
     ):
         try:
-            for step in client.batch_events("b", after=after):
+            for step in client.job_events("b", after=after):
                 steps.append(step.data)  # noqa: PERF401 (one at a time: the steps before an error are kept)
         except Exception as error:  # noqa: BLE001 (what the caller would see, whatever it is)
             return steps, error
@@ -174,7 +174,7 @@ async def read_async(answer: Answer, after: int | None) -> tuple[list[object], B
         AsyncXrio(ENGINE, api_key=KEY, http_client=http) as client,
     ):
         try:
-            async for step in client.batch_events("b", after=after):
+            async for step in client.job_events("b", after=after):
                 steps.append(step.data)  # noqa: PERF401 (one at a time: the steps before an error are kept)
         except Exception as error:  # noqa: BLE001 (what the caller would see, whatever it is)
             return steps, error
@@ -273,7 +273,7 @@ async def test_closing_a_batchs_events_early_closes_their_stream_before_it_retur
             httpx.Client(transport=httpx.MockTransport(answer)) as http,
             Xrio(ENGINE, api_key=KEY, http_client=http) as client,
         ):
-            events = client.batch_events("b")
+            events = client.job_events("b")
             next(events)
             events.close()
             assert stream.closed
@@ -282,7 +282,7 @@ async def test_closing_a_batchs_events_early_closes_their_stream_before_it_retur
             httpx.AsyncClient(transport=httpx.MockTransport(answer)) as async_http,
             AsyncXrio(ENGINE, api_key=KEY, http_client=async_http) as async_client,
         ):
-            steps = async_client.batch_events("b")
+            steps = async_client.job_events("b")
             await anext(steps)
             await steps.aclose()
             assert stream.closed
@@ -371,6 +371,36 @@ def test_an_answer_that_does_not_read_is_refused_naming_where(status: int, body:
         client.health()
     assert isinstance(raised.value.__cause__, Exception)
     assert "at :" not in str(raised.value)
+
+
+@both
+async def test_a_part_of_a_jobs_pages_that_does_not_read_is_refused_naming_the_model_of_a_jobs_part(
+    reader: str,
+) -> None:
+    # A part is read as a job's of either kind, so the refusal of a success's body names that model, as the refusal
+    # of any success's body that does not read names the model it is read by.
+    def answer(_: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={})
+
+    refusal = r"^The Engine answered with HTTP 200 and a body that is not a JobPartResponse, at data: Field required$"
+    if reader == "sync":
+        with (
+            httpx.Client(transport=httpx.MockTransport(answer)) as http,
+            Xrio(ENGINE, api_key=KEY, http_client=http) as client,
+        ):
+            with pytest.raises(UnexpectedResponseError, match=refusal):
+                client.get_job_pages("j1")
+            with pytest.raises(UnexpectedResponseError, match=refusal):
+                next(client.job_pages("j1"))
+        return
+    async with (
+        httpx.AsyncClient(transport=httpx.MockTransport(answer)) as async_http,
+        AsyncXrio(ENGINE, api_key=KEY, http_client=async_http) as async_client,
+    ):
+        with pytest.raises(UnexpectedResponseError, match=refusal):
+            await async_client.get_job_pages("j1")
+        with pytest.raises(UnexpectedResponseError, match=refusal):
+            await anext(async_client.job_pages("j1"))
 
 
 class _Receiving:
@@ -529,7 +559,7 @@ async def test_reads_every_part_by_the_cursor_each_gives_holding_one_part_at_mos
         Xrio(ENGINE, api_key=KEY, http_client=http) as client,
     ):
         read_pages = []
-        for page in client.batch_pages("b/c"):
+        for page in client.job_pages("b/c"):
             engine.given_pages.append(weakref.ref(page))
             read_pages.append((page.url, page.status))
             del page
@@ -538,7 +568,7 @@ async def test_reads_every_part_by_the_cursor_each_gives_holding_one_part_at_mos
         AsyncXrio(ENGINE, api_key=KEY, http_client=async_http) as async_client,
     ):
         async_read_pages = []
-        async for async_page in async_client.batch_pages("b/c"):
+        async for async_page in async_client.job_pages("b/c"):
             async_engine.given_pages.append(weakref.ref(async_page))
             async_read_pages.append((async_page.url, async_page.status))
             del async_page
@@ -568,7 +598,7 @@ def test_sends_no_query_or_event_to_follow_on_from_but_its_own_whatever_the_http
     ):
         client.health()
         for after in [None, 2, _Sequence.SECOND, _Overriding(2)]:
-            with closing(client.batch_events("b", after=after)) as events:
+            with closing(client.job_events("b", after=after)) as events:
                 next(events)
     assert [str(request.url) for request in seen] == [f"{ENGINE}/v1/health"] + [f"{ENGINE}/v1/jobs/b/events"] * 4
     # The HTTP client's Last-Event-ID goes with no read of the events: a follow from the start sends none, and one on
@@ -612,7 +642,7 @@ def test_a_batchs_id_is_sent_as_its_own_text_whatever_its_class_encodes() -> Non
         httpx.Client(transport=httpx.MockTransport(engine)) as http,
         Xrio(ENGINE, api_key=KEY, http_client=http) as client,
     ):
-        client.get_batch_pages(_Encoded("b/c"))
+        client.get_job_pages(_Encoded("b/c"))
     assert engine.queries == [""]
 
 
@@ -623,9 +653,9 @@ def test_a_cursor_of_any_non_empty_text_is_sent_as_given_whatever_its_class_comp
         httpx.Client(transport=httpx.MockTransport(engine)) as http,
         Xrio(ENGINE, api_key=KEY, http_client=http) as client,
     ):
-        client.get_batch_pages("b/c", cursor=_Loose(" "))
+        client.get_job_pages("b/c", cursor=_Loose(" "))
         # And its own text is what goes, not what its class's __str__ would write.
-        client.get_batch_pages("b/c", cursor=_Disguised("MS5i"))
+        client.get_job_pages("b/c", cursor=_Disguised("MS5i"))
     assert engine.queries == ["cursor=+", "cursor=MS5i"]
 
 
@@ -647,7 +677,7 @@ def test_a_part_with_no_page_or_an_empty_cursor_is_refused(part: dict[str, Any],
         Xrio(ENGINE, api_key=KEY, http_client=http) as client,
         pytest.raises(UnexpectedResponseError, match=where),
     ):
-        client.get_batch_pages("b")
+        client.get_job_pages("b")
 
 
 CRAWL: dict[str, Any] = {
@@ -749,12 +779,12 @@ async def test_reads_a_crawl_read_or_cancelled_by_its_id_as_a_crawl() -> None:
         httpx.Client(transport=httpx.MockTransport(answer)) as http,
         Xrio(ENGINE, api_key=KEY, http_client=http) as client,
     ):
-        answers = [client.get_batch("c"), client.cancel_batch("c")]
+        answers = [client.get_job("c"), client.cancel_job("c")]
     async with (
         httpx.AsyncClient(transport=httpx.MockTransport(answer)) as async_http,
         AsyncXrio(ENGINE, api_key=KEY, http_client=async_http) as async_client,
     ):
-        answers += [await async_client.get_batch("c"), await async_client.cancel_batch("c")]
+        answers += [await async_client.get_job("c"), await async_client.cancel_job("c")]
     assert sent == [("GET", "/v1/jobs/c"), ("DELETE", "/v1/jobs/c")] * 2
     for read in answers:
         assert isinstance(read.data, Crawl)
@@ -819,14 +849,14 @@ async def test_reads_a_part_of_a_crawls_pages_each_as_its_kind() -> None:
         httpx.Client(transport=httpx.MockTransport(answer)) as http,
         Xrio(ENGINE, api_key=KEY, http_client=http) as client,
     ):
-        parts = [client.get_batch_pages("c")]
-        each: list[list[BatchPage | CrawlPage]] = [list(client.batch_pages("c"))]
+        parts = [client.get_job_pages("c")]
+        each: list[list[BatchPage | CrawlPage]] = [list(client.job_pages("c"))]
     async with (
         httpx.AsyncClient(transport=httpx.MockTransport(answer)) as async_http,
         AsyncXrio(ENGINE, api_key=KEY, http_client=async_http) as async_client,
     ):
-        parts.append(await async_client.get_batch_pages("c"))
-        each.append([page async for page in async_client.batch_pages("c")])
+        parts.append(await async_client.get_job_pages("c"))
+        each.append([page async for page in async_client.job_pages("c")])
     for read in parts:
         assert isinstance(read.data, CrawlPart)
         assert (len(read.data.pages), read.data.next) == (3, "two")

@@ -69,9 +69,9 @@ const failuresOf = (made: Effect.Success<ReturnType<typeof redirecting>>) =>
     return [
       yield* Effect.flip(client.fetch({ url: "https://example.com/" })),
       yield* rejection(() => promised.fetch({ url: "https://example.com/" })),
-      yield* Effect.flip(Stream.runDrain(client.batch.events("j1"))),
+      yield* Effect.flip(Stream.runDrain(client.jobs.events("j1"))),
       yield* rejection(async () => {
-        for await (const each of promised.batch.events("j1")) void each
+        for await (const each of promised.jobs.events("j1")) void each
       })
     ]
   })

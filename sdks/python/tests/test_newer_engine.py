@@ -24,7 +24,6 @@ from pydantic import Discriminator, ValidationError
 from xrio import (
     AsyncXrio,
     BatchEndedEvent,
-    BatchEvent,
     BatchPage,
     BatchWaitingEvent,
     Crawl,
@@ -39,6 +38,7 @@ from xrio import (
     EngineError,
     Job,
     JobEndedEvent,
+    JobEvent,
     JobPart,
     MapFoundBy,
     MapUrl,
@@ -157,23 +157,23 @@ async def health(answer: Answer) -> list[Any]:
 
 async def batch(answer: Answer) -> list[Any]:
     async def awaited(client: AsyncXrio) -> object:
-        return await client.get_batch("b")
+        return await client.get_job("b")
 
-    return await both(answer, lambda client: client.get_batch("b"), awaited)
+    return await both(answer, lambda client: client.get_job("b"), awaited)
 
 
 async def cancelled(answer: Answer) -> list[Any]:
     async def awaited(client: AsyncXrio) -> object:
-        return await client.cancel_batch("b")
+        return await client.cancel_job("b")
 
-    return await both(answer, lambda client: client.cancel_batch("b"), awaited)
+    return await both(answer, lambda client: client.cancel_job("b"), awaited)
 
 
 async def followed(answer: Answer) -> list[Any]:
     async def awaited(client: AsyncXrio) -> object:
-        return [step.data async for step in client.batch_events("b")]
+        return [step.data async for step in client.job_events("b")]
 
-    return await both(answer, lambda client: [step.data for step in client.batch_events("b")], awaited)
+    return await both(answer, lambda client: [step.data for step in client.job_events("b")], awaited)
 
 
 async def playbook(answer: Answer) -> list[Any]:
@@ -192,16 +192,16 @@ async def playbook_reset(answer: Answer) -> list[Any]:
 
 async def parts_read(answer: Answer) -> list[Any]:
     async def awaited(client: AsyncXrio) -> object:
-        return await client.get_batch_pages("b")
+        return await client.get_job_pages("b")
 
-    return await both(answer, lambda client: client.get_batch_pages("b"), awaited)
+    return await both(answer, lambda client: client.get_job_pages("b"), awaited)
 
 
 async def pages_read(answer: Answer) -> list[Any]:
     async def awaited(client: AsyncXrio) -> object:
-        return [page async for page in client.batch_pages("b")]
+        return [page async for page in client.job_pages("b")]
 
-    return await both(answer, lambda client: list(client.batch_pages("b")), awaited)
+    return await both(answer, lambda client: list(client.job_pages("b")), awaited)
 
 
 async def test_reads_a_verdict_a_mode_and_a_system_it_does_not_know_as_their_text_and_ignores_new_fields() -> None:
@@ -916,7 +916,7 @@ def test_any_value_where_a_job_names_its_kind_reads_or_is_refused(value: object)
         (BatchPage, "status"),
         (CrawlEndedPage, "status"),
         (CrawlPage, "status"),
-        (BatchEvent, "type"),
+        (JobEvent, "type"),
         (Job, "kind"),
         (JobPart, "kind"),
     ],

@@ -13,7 +13,7 @@ import {
   Timeout,
   toErrorBody
 } from "@xrio/contract"
-import { ReadBatchPartResponse } from "@xrio/sdk/effect"
+import { ReadJobPartResponse } from "@xrio/sdk/effect"
 import { Array as Arr, Effect, Exit, Logger, PlatformError, Schema, Sink, Stdio } from "effect"
 import {
   ArgumentsCut,
@@ -354,7 +354,7 @@ describe("writeBatchPart", () => {
         },
         meta: { requestId: "the part's request" }
       }
-      const part = yield* Schema.decodeUnknownEffect(ReadBatchPartResponse)(wire)
+      const part = yield* Schema.decodeUnknownEffect(ReadJobPartResponse)(wire)
       yield* writeBatchPart(part).pipe(Effect.provide(Stdio.layerTest({ stdout: collect, stderr: collect })))
       assert.deepStrictEqual(JSON.parse(chunks.join("")), wire)
     }))
@@ -365,7 +365,7 @@ describe("writeBatchPart", () => {
         data: { kind: "survey", "0": "x", pages: [{ url: "https://a.test/", status: "running" }] },
         meta: { requestId: "r" }
       }
-      const part = yield* Schema.decodeUnknownEffect(ReadBatchPartResponse)(wire)
+      const part = yield* Schema.decodeUnknownEffect(ReadJobPartResponse)(wire)
       const out = yield* written(writeBatchPart(part))
       assert.deepStrictEqual(JSON.parse(out.stdout), wire)
       assert.isTrue(out.stdout.endsWith("}\n"))
@@ -395,7 +395,7 @@ describe("writeBatchPart", () => {
           },
           meta: { requestId: "r" }
         }
-        const part = yield* Schema.decodeUnknownEffect(ReadBatchPartResponse)(wire)
+        const part = yield* Schema.decodeUnknownEffect(ReadJobPartResponse)(wire)
         const out = yield* written(writeBatchPart(part))
         // As JSON reads the part back: a value it writes otherwise, as `-0`, is compared as it reads.
         assert.deepStrictEqual(JSON.parse(out.stdout), JSON.parse(JSON.stringify(wire)))

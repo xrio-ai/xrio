@@ -241,51 +241,51 @@ def test_follows_a_batch_from_its_submission_to_its_end(client: Xrio, site: Site
     submitted = client.submit_batch(urls, mode="http")
     assert submitted.data.status == "running"
     assert submitted.data.pages.total == 2
-    events = [event.data for event in client.batch_events(submitted.data.id)]
+    events = [event.data for event in client.job_events(submitted.data.id)]
     ended = [event for event in events if isinstance(event, PageEndedEvent)]
     assert sorted(event.position for event in ended) == [0, 1]
     assert all(isinstance(event.page, SucceededPage) for event in ended)
     assert isinstance(events[-1], BatchEndedEvent)
     assert events[-1].status == "completed"
     assert [event.sequence for event in events] == sorted(event.sequence for event in events)
-    batch = batch_of(client.get_batch(submitted.data.id))
+    batch = batch_of(client.get_job(submitted.data.id))
     assert (batch.status, batch.pages.succeeded, batch.pages.total) == ("completed", 2, 2)
     assert batch.ended_at is not None
 
     # Followed again after its first event, it gives those after it alone; and followed on from its batchEnded, or
     # from past it, that event alone, which the Engine gives again under its own id.
-    later = [event.data for event in client.batch_events(submitted.data.id, after=events[0].sequence)]
+    later = [event.data for event in client.job_events(submitted.data.id, after=events[0].sequence)]
     assert later == events[1:]
     for after in [events[-1].sequence, events[-1].sequence + 5]:
-        again = [event.data for event in client.batch_events(submitted.data.id, after=after)]
+        again = [event.data for event in client.job_events(submitted.data.id, after=after)]
         assert again == [events[-1]]
 
 
 def test_reads_a_batchs_pages_a_part_at_a_time_in_the_order_of_its_urls(client: Xrio, site: Site) -> None:
     urls = [site.url(f"/article/part-{number}") for number in range(12)]
     submitted = client.submit_batch(urls, mode="http")
-    for _ in client.batch_events(submitted.data.id):
+    for _ in client.job_events(submitted.data.id):
         pass
     # Twelve small pages are two parts: ten, and the two after the cursor the first gives.
-    first = client.get_batch_pages(submitted.data.id)
+    first = client.get_job_pages(submitted.data.id)
     assert len(first.data.pages) == 10
     assert first.data.next is not None
     assert first.meta.request_id
-    second = client.get_batch_pages(submitted.data.id, cursor=first.data.next).data
+    second = client.get_job_pages(submitted.data.id, cursor=first.data.next).data
     assert (len(second.pages), second.next) == (2, None)
-    pages = list(client.batch_pages(submitted.data.id))
+    pages = list(client.job_pages(submitted.data.id))
     assert pages == [*first.data.pages, *second.pages]
     assert [page.url for page in pages] == urls
     assert all(isinstance(page, SucceededPage) and page.data.markdown for page in pages)
     # A cursor is taken only from a part of this Batch.
     other = client.submit_batch([site.url("/article/other")], mode="http")
     with pytest.raises(InvalidRequestError):
-        client.get_batch_pages(other.data.id, cursor=first.data.next)
+        client.get_job_pages(other.data.id, cursor=first.data.next)
     # Followed to its end, so that no attempt of it is left to teach the Site's Playbook in a later test.
-    assert isinstance(list(client.batch_events(other.data.id))[-1].data, BatchEndedEvent)
+    assert isinstance(list(client.job_events(other.data.id))[-1].data, BatchEndedEvent)
     # And one the Engine did not write is sent as given, which it refuses.
     with pytest.raises(InvalidRequestError):
-        client.get_batch_pages(submitted.data.id, cursor="not a cursor")
+        client.get_job_pages(submitted.data.id, cursor="not a cursor")
 
 
 def test_a_batchs_events_close_their_connection_before_they_give_its_end(engine: Engine, site: Site) -> None:
@@ -293,31 +293,31 @@ def test_a_batchs_events_close_their_connection_before_they_give_its_end(engine:
     http = httpx.Client(limits=httpx.Limits(max_connections=1), timeout=httpx.Timeout(30.0, pool=1.0))
     with http, Xrio(engine.url, state_directory=engine.state_directory, http_client=http) as client:
         submitted = client.submit_batch([site.url("/article/tides")], mode="http")
-        events = client.batch_events(submitted.data.id)
+        events = client.job_events(submitted.data.id)
         while not isinstance(next(events).data, BatchEndedEvent):
             pass
         # The generator has not been asked past its end, yet its connection is free.
-        assert batch_of(client.get_batch(submitted.data.id)).status == "completed"
+        assert batch_of(client.get_job(submitted.data.id)).status == "completed"
         events.close()
 
         # Closed before its end, after the quick page's event and with the slow page still to come, as a caller that
         # stops reading closes it, it lets its connection go too.
         slow = client.submit_batch([site.url("/article/shores"), site.url("/slow")], mode="http")
-        with closing(client.batch_events(slow.data.id)) as early:
+        with closing(client.job_events(slow.data.id)) as early:
             for _ in early:
                 break
-        assert batch_of(client.cancel_batch(slow.data.id)).status == "cancelled"
+        assert batch_of(client.cancel_job(slow.data.id)).status == "cancelled"
 
 
 def test_cancels_a_batch_and_its_events_end_with_it(client: Xrio, site: Site) -> None:
     submitted = client.submit_batch([site.url("/slow"), site.url("/slow")], mode="http")
-    cancelled = batch_of(client.cancel_batch(submitted.data.id))
+    cancelled = batch_of(client.cancel_job(submitted.data.id))
     assert cancelled.status == "cancelled"
-    events = [event.data for event in client.batch_events(submitted.data.id)]
+    events = [event.data for event in client.job_events(submitted.data.id)]
     assert isinstance(events[-1], BatchEndedEvent)
     assert events[-1].status == "cancelled"
     # Its pages, stopped before they ended, are read with their URLs alone.
-    pages = list(client.batch_pages(submitted.data.id))
+    pages = list(client.job_pages(submitted.data.id))
     assert [(type(page), page.status) for page in pages] == [(PendingPage, "cancelled")] * 2
 
 
@@ -472,12 +472,12 @@ def test_gives_a_batchs_ended_pages_in_its_part_and_its_stream_as_the_client_bef
 
 def test_a_batch_the_engine_does_not_have_is_not_found(client: Xrio) -> None:
     with pytest.raises(NotFoundError) as raised:
-        client.get_batch("no-such-batch")
+        client.get_job("no-such-batch")
     assert raised.value.status == 404
     with pytest.raises(NotFoundError):
-        next(iter(client.batch_events("no-such-batch")))
+        next(iter(client.job_events("no-such-batch")))
     with pytest.raises(NotFoundError):
-        next(client.batch_pages("no-such-batch"))
+        next(client.job_pages("no-such-batch"))
 
 
 def test_an_engine_that_is_not_there_cannot_be_reached() -> None:

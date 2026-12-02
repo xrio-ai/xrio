@@ -6,10 +6,10 @@ import {
   isBatch,
   isCrawl,
   type ReadBatch,
-  ReadBatchEventResponse,
-  type ReadBatchPartResponse,
   type ReadCrawl,
+  ReadJobEventResponse,
   type ReadJobPage,
+  type ReadJobPartResponse,
   ReadJobResponse,
   type XrioClient
 } from "@xrio/sdk/effect"
@@ -181,7 +181,7 @@ const show = Command.make(
       "xrio.job.show",
       input,
       checkJobId(input.id),
-      (client) => Effect.flatMap(client.batch.get(input.id), (job) => writeJob(job, input.json))
+      (client) => Effect.flatMap(client.jobs.get(input.id), (job) => writeJob(job, input.json))
     )
 )
   .pipe(Command.withDescription("Show a job: its status, and how many of its pages are where"))
@@ -192,7 +192,7 @@ const cancel = Command.make("cancel", { id: jobId, ...engineFlags }, (input) =>
     "xrio.job.cancel",
     input,
     checkJobId(input.id),
-    (client) => Effect.flatMap(client.batch.cancel(input.id), (job) => writeJob(job, input.json))
+    (client) => Effect.flatMap(client.jobs.cancel(input.id), (job) => writeJob(job, input.json))
   )).pipe(
     Command.withDescription("Cancel a job: its pages not yet fetched are not fetched, and those fetched are kept")
   )
@@ -208,7 +208,7 @@ const pageWords = (page: ReadJobPage) => {
  * page's place among the request's URLs, how it ended, with the error's type
  * for a page that failed, and its URL (`pageWords`).
  */
-const eventLine = ({ data }: ReadBatchEventResponse): string => {
+const eventLine = ({ data }: ReadJobEventResponse): string => {
   // Told apart by their fields: a kind a newer Engine gives has a type that may read as any other's.
   if ("payload" in data) return `${data.sequence} ${printableLine(data.type)}`
   if ("page" in data) {
@@ -219,7 +219,7 @@ const eventLine = ({ data }: ReadBatchEventResponse): string => {
   return `${data.sequence} resumed`
 }
 
-const encodeEvent = Schema.encodeEffect(ReadBatchEventResponse)
+const encodeEvent = Schema.encodeEffect(ReadJobEventResponse)
 
 /**
  * Writes `id`'s events as they come, from the first or after `after`: with
@@ -234,7 +234,7 @@ const encodeEvent = Schema.encodeEffect(ReadBatchEventResponse)
 const follow = Effect.fnUntraced(
   function*(client: XrioClient.XrioClient["Service"], id: string, after: Option.Option<number>, json: boolean) {
     const from = Option.match(after, { onNone: () => ({}), onSome: (number) => ({ after: number }) })
-    return yield* client.batch.events(id, from).pipe(
+    return yield* client.jobs.events(id, from).pipe(
       Stream.runForEach((event) =>
         json
           ? Effect.flatMap(
@@ -285,7 +285,7 @@ const events = Command.make(
  * any it has and before any `--`; or, for a cursor no line can write back,
  * to read it with `--json`.
  */
-const writePart = Effect.fn("xrio.job.writePart")(function*(part: ReadBatchPartResponse, json: boolean) {
+const writePart = Effect.fn("xrio.job.writePart")(function*(part: ReadJobPartResponse, json: boolean) {
   if (json) {
     yield* writeBatchPart(part)
   } else {
@@ -331,7 +331,7 @@ const pages = Command.make("pages", {
         : Effect.void
     ), (client) =>
     Effect.flatMap(
-      client.batch.pages(
+      client.jobs.pages(
         input.id,
         Option.match(input.cursor, { onNone: () => ({}), onSome: (cursor) => ({ cursor }) })
       ),

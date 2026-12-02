@@ -944,7 +944,7 @@ const followShaped = (
       XrioClient.make({ url: "http://127.0.0.1:1", key }).pipe(
         Effect.provide(Layer.succeed(HttpClient.HttpClient)(answering))
       ),
-      (client) => consume(client.batch.events("j1"))
+      (client) => consume(client.jobs.events("j1"))
     ).pipe(Effect.withTracer(tracer))
   )
 }
@@ -1478,29 +1478,29 @@ describe("The SDK's clients", () => {
         // that holds half of a character, or an event no sequence numbers.
         for (const id of [".", "..", "\uD800"]) {
           for (
-            const refusedId of [client.batch.get(id), Effect.asVoid(client.batch.pages(id)), client.batch.cancel(id)]
+            const refusedId of [client.jobs.get(id), Effect.asVoid(client.jobs.pages(id)), client.jobs.cancel(id)]
           ) {
             assert.strictEqual((yield* Effect.flip(refusedId))._tag, "InvalidRequest", id)
           }
-          const events = yield* Effect.flip(Stream.runCollect(client.batch.events(id)))
+          const events = yield* Effect.flip(Stream.runCollect(client.jobs.events(id)))
           assert.strictEqual(events._tag, "InvalidRequest", id)
         }
         for (const after of [-1, 1.5, Number.MAX_SAFE_INTEGER + 1]) {
-          const events = yield* Effect.flip(Stream.runCollect(client.batch.events("j1", { after })))
+          const events = yield* Effect.flip(Stream.runCollect(client.jobs.events("j1", { after })))
           assert.strictEqual(events._tag, "InvalidRequest", String(after))
           assert.include(events.message, "no event's sequence")
         }
         const promised = yield* Effect.promise(() => createClient({ url, key }))
         // The same ids through the Promise client's read of a Batch's pages, each refused before sending.
         for (const id of [".", "..", "\uD800"]) {
-          const rejectedId = yield* rejection(() => promised.batch.pages(id))
+          const rejectedId = yield* rejection(() => promised.jobs.pages(id))
           assert.deepStrictEqual(
             rejectedId instanceof XrioApiError ? [rejectedId.type, rejectedId.requestId] : [],
             ["invalid_request", undefined],
             id
           )
         }
-        const rejectedAfter = yield* rejection(() => collected(promised.batch.events("j1", { after: -1 })))
+        const rejectedAfter = yield* rejection(() => collected(promised.jobs.events("j1", { after: -1 })))
         assert.deepStrictEqual(
           rejectedAfter instanceof XrioApiError ? [rejectedAfter.type, rejectedAfter.status] : [],
           ["invalid_request", 400]
@@ -1512,9 +1512,9 @@ describe("The SDK's clients", () => {
         const url = yield* listenerUrl
         const client = yield* effectClient({ url, key })
         const promised = yield* Effect.promise(() => createClient({ url, key }))
-        const first = yield* Effect.flip(client.batch.get("none"))
-        const second = yield* Effect.flip(client.batch.get("none"))
-        const rejected = yield* rejection(() => promised.batch.get("none"))
+        const first = yield* Effect.flip(client.jobs.get("none"))
+        const second = yield* Effect.flip(client.jobs.get("none"))
+        const rejected = yield* rejection(() => promised.jobs.get("none"))
         assert.deepStrictEqual([first._tag, second._tag], ["NotFound", "NotFound"])
         assert.instanceOf(rejected, XrioApiError)
         const ids = [
@@ -1537,35 +1537,35 @@ describe("The SDK's clients", () => {
         const urls = Arr.makeBy(12, (position) => `https://example.com/${position}`)
         const submitted = yield* client.batch.submit({ urls })
         const { id } = submitted.data
-        const part = yield* client.batch.pages(id)
+        const part = yield* client.jobs.pages(id)
         assert.deepStrictEqual(
           part.data.pages.map((page) => [page.url, page.status]),
           urls.slice(0, 10).map((sent) => [sent, "queued"])
         )
         assert.isString(part.data.next)
-        const after = yield* client.batch.pages(id, { cursor: part.data.next ?? "" })
+        const after = yield* client.jobs.pages(id, { cursor: part.data.next ?? "" })
         assert.deepStrictEqual(after.data.pages.map((page) => page.url), urls.slice(10))
         assert.isUndefined(after.data.next)
-        yield* client.batch.cancel(id)
-        const every = yield* Stream.runCollect(client.batch.everyPage(id))
+        yield* client.jobs.cancel(id)
+        const every = yield* Stream.runCollect(client.jobs.everyPage(id))
         assert.deepStrictEqual(every.map((page) => [page.url, page.status]), urls.map((sent) => [sent, "cancelled"]))
 
         const promised = yield* Effect.promise(() => createClient({ url, key }))
         // A cursor is the Engine's to judge: one that is not one a part gives is sent, and the Engine refuses it,
         // with the id of the request it refused, through both clients.
-        const cursor = yield* Effect.flip(client.batch.pages(id, { cursor: "not a cursor" }))
+        const cursor = yield* Effect.flip(client.jobs.pages(id, { cursor: "not a cursor" }))
         assert.strictEqual(cursor._tag, "InvalidRequest")
         assert.isString(cursor._tag === "InvalidRequest" ? cursor.requestId : undefined)
-        const rejectedCursor = yield* rejection(() => promised.batch.pages(id, { cursor: "not a cursor" }))
+        const rejectedCursor = yield* rejection(() => promised.jobs.pages(id, { cursor: "not a cursor" }))
         assert.deepStrictEqual(
           rejectedCursor instanceof XrioApiError ? [rejectedCursor.type, rejectedCursor.status] : [],
           ["invalid_request", 400]
         )
         assert.isString(rejectedCursor instanceof XrioApiError ? rejectedCursor.requestId : undefined)
-        const promisedPart = yield* Effect.promise(() => promised.batch.pages(id))
+        const promisedPart = yield* Effect.promise(() => promised.jobs.pages(id))
         assert.deepStrictEqual(promisedPart.data.pages.map((page) => page.url), urls.slice(0, 10))
         assert.strictEqual(promisedPart.data.next, part.data.next)
-        const promisedEvery = yield* Effect.promise(() => collected(promised.batch.everyPage(id)))
+        const promisedEvery = yield* Effect.promise(() => collected(promised.jobs.everyPage(id)))
         assert.deepStrictEqual(
           promisedEvery.map((page) => [page.url, page.status]),
           urls.map((sent) => [sent, "cancelled"])
@@ -1610,12 +1610,12 @@ describe("The SDK's clients", () => {
         // The stand-in Engine runs no page, so a Batch stays queued until it is cancelled.
         const submitted = yield* client.batch.submit({ urls: ["https://example.com/a", "https://example.com/b"] })
         assert.deepStrictEqual([submitted.data.status, submitted.data.pages.queued], ["running", 2])
-        const read = yield* client.batch.get(submitted.data.id)
+        const read = yield* client.jobs.get(submitted.data.id)
         assert.deepStrictEqual(read.data, submitted.data)
-        const cancelled = yield* client.batch.cancel(submitted.data.id)
+        const cancelled = yield* client.jobs.cancel(submitted.data.id)
         assert(isBatch(cancelled.data))
         assert.deepStrictEqual([cancelled.data.status, cancelled.data.pages.cancelled], ["cancelled", 2])
-        const events = yield* Stream.runCollect(client.batch.events(submitted.data.id))
+        const events = yield* Stream.runCollect(client.jobs.events(submitted.data.id))
         assert.deepStrictEqual(events.map((event) => event.data), [{
           type: "batchEnded",
           sequence: 1,
@@ -1627,11 +1627,11 @@ describe("The SDK's clients", () => {
         // Dates as JSON carries them, as the contract's types encode them.
         assert.strictEqual(typeof other.data.submittedAt, "string")
         assert.deepStrictEqual(Schema.decodeUnknownSync(BatchResponse)(other).data.id, other.data.id)
-        const promisedRead = yield* Effect.promise(() => promised.batch.get(other.data.id))
+        const promisedRead = yield* Effect.promise(() => promised.jobs.get(other.data.id))
         assert.deepStrictEqual(promisedRead.data, other.data)
-        const otherCancelled = yield* Effect.promise(() => promised.batch.cancel(other.data.id))
+        const otherCancelled = yield* Effect.promise(() => promised.jobs.cancel(other.data.id))
         assert.strictEqual(otherCancelled.data.status, "cancelled")
-        const followed = yield* Effect.promise(() => collected(promised.batch.events(other.data.id)))
+        const followed = yield* Effect.promise(() => collected(promised.jobs.events(other.data.id)))
         assert.deepStrictEqual(followed.map((event) => event.data.type), ["batchEnded"])
         assert.isNotEmpty(followed[0]?.meta.requestId)
 
@@ -1639,25 +1639,25 @@ describe("The SDK's clients", () => {
         // there, through both clients.
         const end = { type: "batchEnded", sequence: 1, status: "cancelled" } as const
         for (const after of [1, 2]) {
-          const again = yield* Stream.runCollect(client.batch.events(submitted.data.id, { after }))
+          const again = yield* Stream.runCollect(client.jobs.events(submitted.data.id, { after }))
           assert.deepStrictEqual(again.map((event) => event.data), [end], `Effect, after ${after}`)
-          const promisedAgain = yield* Effect.promise(() => collected(promised.batch.events(other.data.id, { after })))
+          const promisedAgain = yield* Effect.promise(() => collected(promised.jobs.events(other.data.id, { after })))
           assert.deepStrictEqual(promisedAgain.map((event) => event.data), [end], `Promise, after ${after}`)
         }
 
         for (
           const missing of [
-            Effect.asVoid(client.batch.get("none")),
-            Effect.asVoid(client.batch.pages("none")),
-            Effect.asVoid(client.batch.cancel("none"))
+            Effect.asVoid(client.jobs.get("none")),
+            Effect.asVoid(client.jobs.pages("none")),
+            Effect.asVoid(client.jobs.cancel("none"))
           ]
         ) {
           assert.strictEqual((yield* Effect.flip(missing))._tag, "NotFound")
         }
-        const missingPages = yield* Effect.flip(Stream.runCollect(client.batch.everyPage("none")))
+        const missingPages = yield* Effect.flip(Stream.runCollect(client.jobs.everyPage("none")))
         assert.strictEqual(missingPages._tag, "NotFound")
         for (
-          const call of [() => promised.batch.pages("none"), () => collected(promised.batch.everyPage("none"))]
+          const call of [() => promised.jobs.pages("none"), () => collected(promised.jobs.everyPage("none"))]
         ) {
           const rejectedMissing = yield* rejection(call)
           assert.deepStrictEqual(
@@ -1665,9 +1665,9 @@ describe("The SDK's clients", () => {
             ["not_found", 404]
           )
         }
-        const missingEvents = yield* Effect.flip(Stream.runCollect(client.batch.events("none")))
+        const missingEvents = yield* Effect.flip(Stream.runCollect(client.jobs.events("none")))
         assert.strictEqual(missingEvents._tag, "NotFound")
-        const rejected = yield* rejection(() => collected(promised.batch.events("none")))
+        const rejected = yield* rejection(() => collected(promised.jobs.events("none")))
         assert.deepStrictEqual(
           rejected instanceof XrioApiError ? [rejected.type, rejected.status] : [],
           ["not_found", 404]
@@ -1684,22 +1684,22 @@ describe("The SDK's clients", () => {
           [submitted.data.kind, submitted.data.status, submitted.data.limit, submitted.data.pages.queued],
           ["crawl", "running", 100, 1]
         )
-        const read = yield* client.batch.get(submitted.data.id)
+        const read = yield* client.jobs.get(submitted.data.id)
         assert(isCrawl(read.data))
         assert.deepStrictEqual(read.data, submitted.data)
-        const part = yield* client.batch.pages(submitted.data.id)
+        const part = yield* client.jobs.pages(submitted.data.id)
         assert.deepStrictEqual(part.data, {
           kind: "crawl",
           pages: [{ url: HttpUrl.make("https://example.com/start"), status: "queued", depth: 0 }]
         })
-        const cancelled = yield* client.batch.cancel(submitted.data.id)
+        const cancelled = yield* client.jobs.cancel(submitted.data.id)
         assert(isCrawl(cancelled.data))
         assert.deepStrictEqual([cancelled.data.status, cancelled.data.pages.cancelled], ["cancelled", 1])
-        const events = yield* Stream.runCollect(client.batch.events(submitted.data.id))
+        const events = yield* Stream.runCollect(client.jobs.events(submitted.data.id))
         assert.deepStrictEqual(events.map((event) => event.data), [
           { type: "jobEnded", kind: "crawl", sequence: 1, status: "cancelled" }
         ])
-        const pages = yield* Stream.runCollect(client.batch.everyPage(submitted.data.id))
+        const pages = yield* Stream.runCollect(client.jobs.everyPage(submitted.data.id))
         assert.deepStrictEqual(pages.map((page) => [page.url, page.status]), [[
           "https://example.com/start",
           "cancelled"
@@ -1710,18 +1710,18 @@ describe("The SDK's clients", () => {
         // Dates as JSON carries them, as the contract's types encode them.
         assert.strictEqual(typeof other.data.submittedAt, "string")
         assert.deepStrictEqual(Schema.decodeUnknownSync(CrawlResponse)(other).data.limit, 3)
-        const promisedRead = yield* Effect.promise(() => promised.batch.get(other.data.id))
+        const promisedRead = yield* Effect.promise(() => promised.jobs.get(other.data.id))
         assert.deepStrictEqual(promisedRead.data, other.data)
-        const promisedPart = yield* Effect.promise(() => promised.batch.pages(other.data.id))
+        const promisedPart = yield* Effect.promise(() => promised.jobs.pages(other.data.id))
         assert.deepStrictEqual(promisedPart.data, {
           kind: "crawl",
           pages: [{ url: "https://example.org/", status: "queued", depth: 0 }]
         })
-        const otherCancelled = yield* Effect.promise(() => promised.batch.cancel(other.data.id))
+        const otherCancelled = yield* Effect.promise(() => promised.jobs.cancel(other.data.id))
         assert.strictEqual(otherCancelled.data.status, "cancelled")
-        const followed = yield* Effect.promise(() => collected(promised.batch.events(other.data.id)))
+        const followed = yield* Effect.promise(() => collected(promised.jobs.events(other.data.id)))
         assert.deepStrictEqual(followed.map((event) => event.data.type), ["jobEnded"])
-        const promisedPages = yield* Effect.promise(() => collected(promised.batch.everyPage(other.data.id)))
+        const promisedPages = yield* Effect.promise(() => collected(promised.jobs.everyPage(other.data.id)))
         // A Crawl's page as JSON carries it, its depth with it.
         assert.deepStrictEqual(promisedPages, [{ url: "https://example.org/", status: "cancelled", depth: 0 }])
 
@@ -1748,23 +1748,23 @@ describe("The SDK's clients", () => {
             yield* Effect.flip(client.fetch({ url: "http://10.0.0.1/" }))
             yield* client.fetchUrls({ urls: ["http://10.0.0.1/", "http://10.0.0.2/"] })
             const submitted = yield* client.batch.submit({ urls: ["https://example.com/"] })
-            yield* client.batch.cancel(submitted.data.id)
+            yield* client.jobs.cancel(submitted.data.id)
             const crawl = yield* client.crawl.submit({ url: "https://example.com/" })
-            yield* client.batch.cancel(crawl.data.id)
-            yield* client.batch.pages(submitted.data.id)
-            yield* Stream.runCollect(client.batch.everyPage(submitted.data.id))
+            yield* client.jobs.cancel(crawl.data.id)
+            yield* client.jobs.pages(submitted.data.id)
+            yield* Stream.runCollect(client.jobs.everyPage(submitted.data.id))
             // A follow whose consumer fails at its event: the follow's own span records the follow, which ended well.
             yield* Effect.flip(
-              Stream.runForEach(client.batch.events(submitted.data.id), () => Effect.fail("the consumer's own")).pipe(
+              Stream.runForEach(client.jobs.events(submitted.data.id), () => Effect.fail("the consumer's own")).pipe(
                 Effect.withSpan("the consumer's follow")
               )
             )
             return [
-              yield* Effect.flip(client.batch.get(secretJob)),
-              yield* Effect.flip(client.batch.cancel(secretJob)),
-              yield* Effect.flip(Stream.runCollect(client.batch.events(secretJob))),
-              yield* Effect.flip(client.batch.pages(secretJob)),
-              yield* Effect.flip(Stream.runCollect(client.batch.everyPage(secretJob))),
+              yield* Effect.flip(client.jobs.get(secretJob)),
+              yield* Effect.flip(client.jobs.cancel(secretJob)),
+              yield* Effect.flip(Stream.runCollect(client.jobs.events(secretJob))),
+              yield* Effect.flip(client.jobs.pages(secretJob)),
+              yield* Effect.flip(Stream.runCollect(client.jobs.everyPage(secretJob))),
               yield* Effect.flip(client.playbooks.show(secretSite)),
               yield* Effect.flip(client.playbooks.reset(secretSite))
             ]
@@ -1798,11 +1798,11 @@ describe("The SDK's clients", () => {
             "Calls.fetchUrls",
             "Calls.submitBatch",
             "Calls.submitCrawl",
-            "Calls.getBatch",
-            "Calls.cancelBatch",
-            "Calls.batchEvents",
-            "Calls.batchPart",
-            "Calls.everyBatchPage",
+            "Calls.getJob",
+            "Calls.cancelJob",
+            "Calls.jobEvents",
+            "Calls.jobPart",
+            "Calls.everyJobPage",
             "Calls.showPlaybook",
             "Calls.resetPlaybook"
           ]
@@ -1831,24 +1831,24 @@ describe("The SDK's clients", () => {
           ["GET", "/v1/jobs/{id}", "http", "127.0.0.1", Number(new URL(url).port)]
         )
         // A failed call's span names its error's kind, and holds no request id: no span of the SDK's does.
-        const getBatch = spans.find((span) => span.name === "Calls.getBatch")
-        assert.strictEqual(getBatch?.status?.message, "The Engine refused the call with NotFound")
+        const getJob = spans.find((span) => span.name === "Calls.getJob")
+        assert.strictEqual(getJob?.status?.message, "The Engine refused the call with NotFound")
         assert.isTrue(spans.every((span) => attributeOf(span, "xrio.request_id") === undefined))
         // The follow that the Engine refused: its own refusal.
-        const follows = spans.filter((span) => span.name === "Calls.batchEvents")
+        const follows = spans.filter((span) => span.name === "Calls.jobEvents")
         const refusedFollow = follows.find((span) =>
           span.status?.message === "The Engine refused the call with NotFound"
         )
         assert.isDefined(refusedFollow)
         // Every page's read, a stream as the follow is: its own refusal, and none for the read that ended well.
-        const everyPage = spans.filter((span) => span.name === "Calls.everyBatchPage")
+        const everyPage = spans.filter((span) => span.name === "Calls.everyJobPage")
         const refusedPages = everyPage.find((span) =>
           span.status?.message === "The Engine refused the call with NotFound"
         )
         assert.isDefined(refusedPages)
         assert.isTrue(everyPage.some((span) => span.status?.code !== 2 && span.status?.message === undefined))
         // Each part every page's read asks for, in a span of its own under that read's.
-        const parts = spans.filter((span) => span.name === "Calls.batchPart")
+        const parts = spans.filter((span) => span.name === "Calls.jobPart")
         assert.isTrue(parts.some((part) => everyPage.some((read) => part.parentSpanId === read.spanId)))
         // The follow whose consumer failed: no failure of its own.
         const consumer = spans.find((span) => span.name === "the consumer's follow")
@@ -1871,13 +1871,13 @@ describe("The SDK's clients", () => {
         const batch = yield* Effect.promise(() => client.batch.submit({ urls: ["https://example.com/"] }))
         const controller = new AbortController()
         const reason = new Error("No longer needed")
-        const following = collected(client.batch.events(batch.data.id, { signal: controller.signal }))
+        const following = collected(client.jobs.events(batch.data.id, { signal: controller.signal }))
         controller.abort(reason)
         assert.strictEqual(yield* rejection(() => following), reason)
 
         const health = yield* Effect.promise(() => client.health({ signal: AbortSignal.abort(reason) }).catch(String))
         assert.strictEqual(health, String(reason))
-        yield* Effect.promise(() => client.batch.cancel(batch.data.id))
+        yield* Effect.promise(() => client.jobs.cancel(batch.data.id))
       }))
   })
 
@@ -2039,7 +2039,7 @@ describe("The SDK's clients", () => {
         Effect.flatMap(
           effectClient({ url, key }),
           (client) =>
-            Effect.flip(Stream.runDrain(client.batch.events("j1", { after: 5 }))).pipe(
+            Effect.flip(Stream.runDrain(client.jobs.events("j1", { after: 5 }))).pipe(
               Effect.provideService(
                 HttpClient.TracerDisabledWhen,
                 (request) => request.headers["last-event-id"] === "5"
@@ -2085,7 +2085,7 @@ describe("The SDK's clients", () => {
       )
       yield* unseenWhen(
         "GET /v1/jobs/{id}/pages",
-        (client) => client.batch.pages("j1", { cursor: "the-cursor" }),
+        (client) => client.jobs.pages("j1", { cursor: "the-cursor" }),
         (request) => request.url.endsWith("/v1/jobs/j1/pages?cursor=the-cursor")
       )
       // A header the transport sets as it prepares the request, which the predicate reads as Effect's own would.
@@ -3131,9 +3131,9 @@ describe("The SDK's clients", () => {
         XrioClient.make({ url: "http://127.0.0.1:1", key }).pipe(
           Effect.provide(Layer.succeed(HttpClient.HttpClient)(transport))
         ),
-        (client) => Effect.exit(client.batch.get(jobSecret))
+        (client) => Effect.exit(client.jobs.get(jobSecret))
       ).pipe(Effect.withTracer(tracer))
-      for (const name of ["Calls.getBatch", "GET /v1/jobs/{id}"]) {
+      for (const name of ["Calls.getJob", "GET /v1/jobs/{id}"]) {
         const reasons = endedReasons(spans.find((span) => span.name === name))
         assert.deepStrictEqual(
           reasons.map((reason) => [
@@ -3360,7 +3360,7 @@ describe("The SDK's clients", () => {
       }
       // A part's read with a cursor, its query redacted in one attribute and not in the other.
       assert.deepStrictEqual(
-        yield* traced("http://127.0.0.1:1", (client) => client.batch.pages("j1", { cursor })),
+        yield* traced("http://127.0.0.1:1", (client) => client.jobs.pages("j1", { cursor })),
         {
           named: [["GET /v1/jobs/{id}/pages", "/v1/jobs/{id}/pages", undefined]],
           holdsKey: false,
@@ -3470,7 +3470,7 @@ describe("The SDK's clients", () => {
           const exit = yield* Effect.exit(
             Effect.flatMap(
               XrioClient.make({ url: "http://127.0.0.1:1", key }).pipe(Effect.provide(answering)),
-              (client) => client.batch.pages(batchId, { cursor })
+              (client) => client.jobs.pages(batchId, { cursor })
             )
           ).pipe(
             Effect.annotateSpans(annotations),
@@ -4049,7 +4049,7 @@ describe("The SDK's clients", () => {
         XrioClient.make({ url: "http://127.0.0.1:1", key }).pipe(
           Effect.provide(Layer.succeed(HttpClient.HttpClient)(answering))
         ),
-        (client) => Stream.runCollect(client.batch.events("j1"))
+        (client) => Stream.runCollect(client.jobs.events("j1"))
       ).pipe(Effect.withTracer(tracer))
       assert.deepStrictEqual(followed.map((event) => event.data.type), ["batchEnded"])
       assert.deepStrictEqual(
@@ -4120,7 +4120,7 @@ describe("The SDK's clients", () => {
           XrioClient.make({ url: "http://127.0.0.1:1", key }).pipe(
             Effect.provide(Layer.succeed(HttpClient.HttpClient)(answering))
           ),
-          (client) => Stream.runCollect(client.batch.events("j1").pipe(Stream.take(1)))
+          (client) => Stream.runCollect(client.jobs.events("j1").pipe(Stream.take(1)))
         ).pipe(Effect.withTracer(tracer))
         assert.deepStrictEqual(followed.map((event) => event.data.type), ["pageEnded"])
         routedAndClean(spans, "a follow stopped early")
@@ -4164,7 +4164,7 @@ describe("The SDK's clients", () => {
           XrioClient.make({ url: "http://127.0.0.1:1", key }).pipe(
             Effect.provide(Layer.succeed(HttpClient.HttpClient)(answering))
           ),
-          (client) => Effect.scoped(Stream.runCollect(client.batch.events("j1")))
+          (client) => Effect.scoped(Stream.runCollect(client.jobs.events("j1")))
         ).pipe(Effect.withTracer(tracer))
         asEffectAloneRecordsIt(spans, "a cleanup a pull adds to its scope")
       }
@@ -4259,7 +4259,7 @@ describe("The SDK's clients", () => {
             XrioClient.make({ url: "http://127.0.0.1:1", key }).pipe(
               Effect.provide(Layer.succeed(HttpClient.HttpClient)(answering))
             ),
-            (client) => Stream.runCollect(client.batch.events("j1"))
+            (client) => Stream.runCollect(client.jobs.events("j1"))
           )
         ).pipe(Effect.withTracer(tracer))
         asEffectAloneRecordsIt(spans, "a cleanup a finalizer adds as the follow closes")
@@ -4391,7 +4391,7 @@ describe("The SDK's clients", () => {
       const scope = yield* Scope.make()
       // Closed on any exit, so that a pull that fails leaves no finalizer unrun; a second close does nothing.
       yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
-      const pull = yield* Stream.toPull(client.batch.events("j1")).pipe(Scope.provide(scope))
+      const pull = yield* Stream.toPull(client.jobs.events("j1")).pipe(Scope.provide(scope))
       yield* pull.pipe(
         Effect.provideService(HttpClient.TracerPropagationEnabled, true),
         Effect.withTracer(first.tracer)
@@ -4576,7 +4576,7 @@ describe("The SDK's clients", () => {
       )
       assert.isFalse(holdsAnywhere(spans, site))
       assert.isFalse(holdsAnywhere(spans, key))
-      const own = spans.find((span) => span.name === "Calls.batchEvents")
+      const own = spans.find((span) => span.name === "Calls.jobEvents")
       // What the limit of a follow's own scope lets differ, stated: the follow's own span ends as a success, though the
       // cleanup fails, since it ends with the run's exit and not its finalizers'.
       const status = own?.status
@@ -5009,22 +5009,22 @@ describe("The SDK's clients", () => {
         // A Playbook's read declares no NotFound, so its refusal is an error this client does not know.
         [secretSite, 0, "The call failed with UnknownError"]
       )
-      assert.deepStrictEqual(yield* idsOf((client) => client.batch.get(batchId), "Calls.getBatch", batchId), [
+      assert.deepStrictEqual(yield* idsOf((client) => client.jobs.get(batchId), "Calls.getJob", batchId), [
         batchId,
         0,
         refusedByEngine
       ])
       assert.deepStrictEqual(
-        yield* idsOf((client) => client.batch.pages(batchId, { cursor }), "Calls.batchPart", cursor),
+        yield* idsOf((client) => client.jobs.pages(batchId, { cursor }), "Calls.jobPart", cursor),
         [cursor, 0, refusedByEngine]
       )
-      assert.deepStrictEqual(yield* idsOf((client) => client.batch.get(batchId), "Calls.getBatch", key), [
+      assert.deepStrictEqual(yield* idsOf((client) => client.jobs.get(batchId), "Calls.getJob", key), [
         key,
         0,
         refusedByEngine
       ])
       assert.deepStrictEqual(
-        yield* idsOf((client) => client.batch.get(batchId), "Calls.getBatch", engineId),
+        yield* idsOf((client) => client.jobs.get(batchId), "Calls.getJob", engineId),
         [engineId, 0, refusedByEngine]
       )
     }).pipe(Effect.scoped, isolated))
@@ -5657,11 +5657,11 @@ describe("The SDK's clients", () => {
           const dies = yield* XrioClient.make({ url: `http://127.0.0.1:${unusedPort}`, key }).pipe(
             Effect.provide(dying)
           )
-          yield* Effect.exit(Stream.runDrain(dies.batch.events("j1")).pipe(Effect.withSpan("dies")))
+          yield* Effect.exit(Stream.runDrain(dies.jobs.events("j1")).pipe(Effect.withSpan("dies")))
           const client = yield* effectClient({ url: lateUrl, key })
-          yield* Effect.flip(Stream.runDrain(client.batch.events("..")).pipe(Effect.withSpan("refused")))
+          yield* Effect.flip(Stream.runDrain(client.jobs.events("..")).pipe(Effect.withSpan("refused")))
           const pending = yield* Effect.forkChild(
-            Stream.runDrain(client.batch.events("j1")).pipe(Effect.withSpan("held"))
+            Stream.runDrain(client.jobs.events("j1")).pipe(Effect.withSpan("held"))
           )
           yield* Effect.promise(() => holding)
           yield* Fiber.interrupt(pending)
@@ -5670,7 +5670,7 @@ describe("The SDK's clients", () => {
       const spans = spansIn(collector)
       const followUnder = (name: string) => {
         const parent = spans.find((span) => span.name === name)
-        return spans.find((span) => span.name === "Calls.batchEvents" && span.parentSpanId === parent?.spanId)
+        return spans.find((span) => span.name === "Calls.jobEvents" && span.parentSpanId === parent?.spanId)
       }
       assert.strictEqual(followUnder("dies")?.status?.message, "The call ended with a defect")
       assert.strictEqual(followUnder("refused")?.status?.message, "The call was refused with InvalidRequest")
@@ -5707,11 +5707,11 @@ describe("The SDK's clients", () => {
           Effect.gen(function*() {
             const client = yield* effectClient({ url, key })
             return [
-              yield* Effect.flip(client.batch.get(secretJob)),
-              yield* Effect.flip(client.batch.cancel(secretJob)),
-              yield* Effect.flip(Stream.runCollect(client.batch.events(secretJob))),
-              yield* Effect.flip(client.batch.pages(secretJob)),
-              yield* Effect.flip(Stream.runCollect(client.batch.everyPage(secretJob))),
+              yield* Effect.flip(client.jobs.get(secretJob)),
+              yield* Effect.flip(client.jobs.cancel(secretJob)),
+              yield* Effect.flip(Stream.runCollect(client.jobs.events(secretJob))),
+              yield* Effect.flip(client.jobs.pages(secretJob)),
+              yield* Effect.flip(Stream.runCollect(client.jobs.everyPage(secretJob))),
               yield* Effect.flip(client.playbooks.show(secretSite)),
               yield* Effect.flip(client.playbooks.reset(secretSite))
             ]
@@ -5723,12 +5723,12 @@ describe("The SDK's clients", () => {
           assert.include(failure.message, url)
         }
         const spans = spansIn(collector)
-        assert.include(spans.map((span) => span.name), "Calls.getBatch")
+        assert.include(spans.map((span) => span.name), "Calls.getJob")
         assert.include(
-          spans.find((span) => span.name === "Calls.getBatch")?.status?.message ?? "",
+          spans.find((span) => span.name === "Calls.getJob")?.status?.message ?? "",
           `The call failed with ${expected}`
         )
-        for (const name of ["Calls.batchPart", "Calls.everyBatchPage"]) {
+        for (const name of ["Calls.jobPart", "Calls.everyJobPage"]) {
           assert.strictEqual(
             spans.find((span) => span.name === name)?.status?.message,
             `The call failed with ${expected}`,
@@ -5752,7 +5752,7 @@ describe("The SDK's clients", () => {
       assert.instanceOf(unreachable, EngineUnreachable)
       assert.include(unreachable.message, `${url}/v1/health`)
       assert.strictEqual(unreachable.reason, "nothing listens there (ECONNREFUSED)")
-      const rejected = yield* rejection(async () => (await createClient({ url, key })).batch.get("j1"))
+      const rejected = yield* rejection(async () => (await createClient({ url, key })).jobs.get("j1"))
       assert.instanceOf(rejected, EngineUnreachable)
       assert.include(rejected instanceof EngineUnreachable ? rejected.url : "", `${url}/v1/jobs/j1`)
     }))
@@ -5800,7 +5800,7 @@ describe("The SDK's clients", () => {
       const health = yield* Effect.flip(client.health)
       assert.instanceOf(health, UnexpectedResponse)
       assert.strictEqual(health instanceof UnexpectedResponse ? health.status : 0, 200)
-      const other = yield* Effect.flip(client.batch.get("j1"))
+      const other = yield* Effect.flip(client.jobs.get("j1"))
       assert.deepStrictEqual(other instanceof UnexpectedResponse ? [other.status, other.url] : [], [
         418,
         `${url}/v1/jobs/j1`
@@ -5809,18 +5809,18 @@ describe("The SDK's clients", () => {
       assert.instanceOf(rejected, UnexpectedResponse)
 
       // A body cut as it is read is no answer; a whole one that is not JSON is one the contract does not describe.
-      const cut = yield* Effect.flip(client.batch.get("cut"))
+      const cut = yield* Effect.flip(client.jobs.get("cut"))
       assert.instanceOf(cut, EngineUnreachable)
       assert.instanceOf(
-        yield* rejection(async () => (await createClient({ url, key })).batch.get("cut")),
+        yield* rejection(async () => (await createClient({ url, key })).jobs.get("cut")),
         EngineUnreachable
       )
-      const goneCut = yield* Effect.flip(client.batch.get("gone-cut"))
+      const goneCut = yield* Effect.flip(client.jobs.get("gone-cut"))
       assert.instanceOf(goneCut, EngineUnreachable)
-      const goneMalformed = yield* Effect.flip(client.batch.get("gone-malformed"))
+      const goneMalformed = yield* Effect.flip(client.jobs.get("gone-malformed"))
       assert.deepStrictEqual(goneMalformed instanceof UnexpectedResponse ? goneMalformed.status : 0, 404)
       assert.include(goneMalformed.message, "message")
-      const broken = yield* Effect.flip(client.batch.get("broken"))
+      const broken = yield* Effect.flip(client.jobs.get("broken"))
       assert.deepStrictEqual(broken instanceof UnexpectedResponse ? broken.status : 0, 200)
       const page = yield* Effect.flip(client.fetchUrls({ urls: ["http://10.0.0.1/"] }))
       assert.instanceOf(page, UnexpectedResponse)
@@ -5910,7 +5910,7 @@ describe("The SDK's clients", () => {
           const given: Array<number> = []
           const exit = yield* Effect.exit(
             Stream.runForEach(
-              client.batch.events(id, after === undefined ? {} : { after }),
+              client.jobs.events(id, after === undefined ? {} : { after }),
               (event) => Effect.sync(() => given.push(event.data.sequence))
             )
           )
@@ -5918,7 +5918,7 @@ describe("The SDK's clients", () => {
         })
       /** The sequences of the events a follow through the Promise client gave. */
       const promisedFollowed = (id: string, after?: number) =>
-        Effect.promise(() => collected(promised.batch.events(id, after === undefined ? {} : { after }))).pipe(
+        Effect.promise(() => collected(promised.jobs.events(id, after === undefined ? {} : { after }))).pipe(
           Effect.map((events) => events.map((event) => event.data.sequence))
         )
 
@@ -5976,18 +5976,18 @@ describe("The SDK's clients", () => {
         assert.instanceOf(result.failure, UnexpectedResponse, id)
         assert.include(result.failure instanceof Error ? result.failure.message : "", reason, id)
       }
-      assert.instanceOf(yield* rejection(() => collected(promised.batch.events("early"))), EngineUnreachable)
-      const lost = yield* rejection(() => collected(promised.batch.events("lost")))
+      assert.instanceOf(yield* rejection(() => collected(promised.jobs.events("early"))), EngineUnreachable)
+      const lost = yield* rejection(() => collected(promised.jobs.events("lost")))
       assert.instanceOf(lost, EngineUnreachable)
       assert.include(lost instanceof Error ? lost.message : "", `${notCome}, and before any event: follow it again`)
 
       // A loop that stops reading closes the stream's connection, as taking the first event alone does.
       yield* Effect.promise(async () => {
-        for await (const event of promised.batch.events("open")) {
+        for await (const event of promised.jobs.events("open")) {
           if (event.data.sequence === 1) break
         }
       })
-      yield* Stream.runHead(client.batch.events("open"))
+      yield* Stream.runHead(client.jobs.events("open"))
       yield* eventually(() => closed.filter((id) => id === "open").length === 2)
 
       // An answer that is not events, held open, is refused, and its connection closed.

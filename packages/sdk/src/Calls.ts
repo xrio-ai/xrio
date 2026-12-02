@@ -57,9 +57,6 @@ import { HttpApiClient } from "effect/http-api"
 import { EngineUnreachable, reportOf, UnexpectedResponse, UnknownError } from "./ClientError.ts"
 import { checked, type Options } from "./Options.ts"
 import {
-  ReadBatchCursor,
-  ReadBatchEventResponse,
-  ReadBatchPartResponse,
   ReadBatchResponse,
   ReadBlockedDetails,
   ReadCrawlResponse,
@@ -67,7 +64,10 @@ import {
   ReadFetchResponse,
   ReadFetchUrlsResponse,
   ReadHealthResponse,
+  ReadJobCursor,
+  ReadJobEventResponse,
   type ReadJobPage,
+  ReadJobPartResponse,
   ReadJobResponse,
   ReadMapResponse,
   ReadPlaybookResetResponse,
@@ -95,8 +95,8 @@ export type SearchError = EveryRequestError | ForbiddenTarget | Blocked | Naviga
 /** The errors a Map can end with. */
 export type MapError = EveryRequestError | ForbiddenTarget | Blocked | NavigationFailed | Timeout
 
-/** The errors a request about a Batch can end with: those of every request, and `NotFound` for a Batch there is not. */
-export type BatchError = EveryRequestError | NotFound
+/** The errors a request about a job can end with: those of every request, and `NotFound` for a job there is not. */
+export type JobError = EveryRequestError | NotFound
 
 /**
  * A request the Engine refused, as a call fails with it: the contract's
@@ -167,23 +167,23 @@ interface Calls {
   readonly submitCrawl: (
     request: CrawlRequest
   ) => Effect.Effect<typeof ReadCrawlResponse.Type, CallFailure<EveryRequestError>>
-  readonly getBatch: (id: string) => Effect.Effect<ReadJobResponse, CallFailure<BatchError>>
-  readonly batchEvents: (
+  readonly getJob: (id: string) => Effect.Effect<ReadJobResponse, CallFailure<JobError>>
+  readonly jobEvents: (
     id: string,
     options?: { readonly after?: number }
-  ) => Stream.Stream<ReadBatchEventResponse, CallFailure<BatchError>>
-  readonly cancelBatch: (id: string) => Effect.Effect<ReadJobResponse, CallFailure<BatchError>>
+  ) => Stream.Stream<ReadJobEventResponse, CallFailure<JobError>>
+  readonly cancelJob: (id: string) => Effect.Effect<ReadJobResponse, CallFailure<JobError>>
   readonly showPlaybook: (
     site: string
   ) => Effect.Effect<typeof ReadPlaybookResponse.Type, CallFailure<EveryRequestError>>
   readonly resetPlaybook: (
     site: string
   ) => Effect.Effect<typeof ReadPlaybookResetResponse.Type, CallFailure<EveryRequestError>>
-  readonly batchPart: (
+  readonly jobPart: (
     id: string,
     options?: { readonly cursor?: string }
-  ) => Effect.Effect<ReadBatchPartResponse, CallFailure<BatchError>>
-  readonly everyBatchPage: (id: string) => Stream.Stream<ReadJobPage, CallFailure<BatchError>>
+  ) => Effect.Effect<ReadJobPartResponse, CallFailure<JobError>>
+  readonly everyJobPage: (id: string) => Stream.Stream<ReadJobPage, CallFailure<JobError>>
 }
 
 /** The errors of every request, by tag, as the contract's `RestApi` declares them. */
@@ -220,7 +220,7 @@ const mapErrors = [
 ] as const satisfies ReadonlyArray<MapError["_tag"]>
 
 /** The errors of a request about a job, by tag. */
-const jobErrors = [...everyRequest, "NotFound"] as const satisfies ReadonlyArray<BatchError["_tag"]>
+const jobErrors = [...everyRequest, "NotFound"] as const satisfies ReadonlyArray<JobError["_tag"]>
 
 /**
  * The errors each operation ends with, by its group and endpoint in
@@ -364,12 +364,12 @@ const EventHead = Schema.Struct({
 })
 
 const readEventHead = Schema.decodeUnknownOption(EventHead)
-const readEvent = Schema.decodeUnknownEffect(ReadBatchEventResponse)
+const readEvent = Schema.decodeUnknownEffect(ReadJobEventResponse)
 
 /**
- * A Batch's event as its stream gave it, read as a client reads one: its
+ * A job's event as its stream gave it, read as a client reads one: its
  * data JSON with the event and the request's `meta`; its name and its id its
- * payload's type and sequence; and the whole read by `ReadBatchEventResponse`,
+ * payload's type and sequence; and the whole read by `ReadJobEventResponse`,
  * which hands on an event of a kind this client does not know with all it
  * carried, and a page it ended with that failed checked as the call reads an
  * error (`checkedPage`). Any other is an `UnexpectedResponse`, so that no
@@ -512,7 +512,7 @@ const routedPath = (path: string): string | undefined => {
  * `/v1/health`, and a path it refuses before routing is no route's: each
  * literal segment equal to the route's, and each path parameter any one
  * segment, the empty one included, as the router takes `/v1/jobs//events`
- * for the events of a Batch whose id is empty.
+ * for the events of a job whose id is empty.
  */
 const isRouteOf = (route: Route, path: string): boolean => {
   const decoded = routedPath(path)
@@ -824,7 +824,7 @@ const whyFailed = (error: unknown, kept: KeptStatus) => {
     return "No answer came"
   }
   // Read once, and named only where it is an HTTP status (`isHttpStatus`), as a transport's answer can give any
-  // number, as a Batch's id, and only where the span holds no other, as one can change as it is read.
+  // number, as a job's id, and only where the span holds no other, as one can change as it is read.
   const status = readSafely(response, "status")
   if (!isHttpStatus(status)) return "An answer came with no HTTP status"
   if (kept.status !== undefined && status !== kept.status) {
@@ -1855,7 +1855,7 @@ const asJson = (request: unknown): Result.Result<string, string> => {
 
 /**
  * `text` written as one segment of a request's path, for a route that names
- * what it is about by it, `what`, such as a Batch's id: refused, before
+ * what it is about by it, `what`, such as a job's id: refused, before
  * anything is sent, when it is `.` or `..`, which a URL reads as a step
  * through the path rather than as a segment, or when it holds half of a
  * character, which no URL can carry.
@@ -1867,17 +1867,17 @@ const segment = (text: string, what: string): Effect.Effect<string, RefusedWith<
     ? Effect.fail(invalid(`A ${what} is text that is well formed: this one holds half of a character`))
     : Effect.succeed(encodeURIComponent(text))
 
-/** A Batch's id, as a request's parameters give it, and its path. */
+/** A job's id, as a request's parameters give it, and its path. */
 interface Job {
   readonly params: { readonly id: JobId }
   readonly path: string
 }
 
 /**
- * A Batch's id as a request's path takes it, or a refusal of one no path can
+ * A job's id as a request's path takes it, or a refusal of one no path can
  * name: an id that is not text, as a program without types may give one,
  * an empty one, which leaves the path no segment for it, and one `segment`
- * refuses. The Engine gives no Batch such an id.
+ * refuses. The Engine gives no job such an id.
  */
 const job = (id: string): Effect.Effect<Job, RefusedWith<InvalidRequest>> =>
   typeof (id as unknown) !== "string"
@@ -2059,7 +2059,7 @@ const bodyOf = (
   })
 
 /**
- * What a follow of a Batch's events tells as one of its reads fails, where
+ * What a follow of a job's events tells as one of its reads fails, where
  * the failure happens, before the failed read's cleanup runs: nothing, unless
  * a caller provides it. The Promise client notes by it which came first of a
  * follow's failure and its caller's abort or close, so that a caller's action
@@ -2081,17 +2081,17 @@ const toldOnFailure = <A, E extends CallFailure<XrioError>, R>(
  * Batch's `batchEnded`, or the `jobEnded` of a job of any other kind, one
  * this client does not know among them (`isJobEnd`).
  */
-export const isBatchEnd = (event: ReadBatchEventResponse): boolean => isJobEnd(event.data)
+export const endsJob = (event: ReadJobEventResponse): boolean => isJobEnd(event.data)
 
-/** The options of a read of a part of a Batch's pages, its own, beside any its caller's client takes. */
-export const batchPartOptions = ["cursor"] as const
+/** The options of a read of a part of a job's pages, its own, beside any its caller's client takes. */
+export const jobPartOptions = ["cursor"] as const
 
-/** The options of a follow of a Batch's events, its own, beside any its caller's client takes. */
-export const batchEventsOptions = ["after"] as const
+/** The options of a follow of a job's events, its own, beside any its caller's client takes. */
+export const jobEventsOptions = ["after"] as const
 
 const encodeLastEventId = Schema.encodeUnknownEffect(LastEventId)
 
-const isCursor = Schema.is(ReadBatchCursor)
+const isCursor = Schema.is(ReadJobCursor)
 
 /**
  * The event a follower saw last, as `Last-Event-ID` gives it, checked by the
@@ -2221,18 +2221,18 @@ export const make = Effect.fn("Calls.make")(function*(httpClient: HttpClient.Htt
     })
 
   /**
-   * The part of a Batch's pages after the one `cursor` names, or the first
+   * The part of a job's pages after the one `cursor` names, or the first
    * without it, as the Engine bounds a part: each failed page's error is
    * checked as a Fetch of several URLs' is (`checkedPage`).
    */
-  const batchPart = Effect.fnUntraced(function*(
+  const jobPart = Effect.fnUntraced(function*(
     id: string,
     reading: { readonly cursor?: string } = {}
   ) {
-    yield* optionsOf(reading, batchPartOptions)
+    yield* optionsOf(reading, jobPartOptions)
     const { params, path } = yield* job(id)
     // Read as a program without types may give it, and read as it is got, as by a getter: a cursor as a part's
-    // `next` is read (`ReadBatchCursor`), which a URL can carry; its form and meaning are the Engine's to judge.
+    // `next` is read (`ReadJobCursor`), which a URL can carry; its form and meaning are the Engine's to judge.
     const cursor: unknown = reading.cursor
     if (cursor !== undefined && !isCursor(cursor)) {
       return yield* invalid("cursor is text that is not empty and is well formed, as a part's next is")
@@ -2247,14 +2247,14 @@ export const make = Effect.fn("Calls.make")(function*(httpClient: HttpClient.Htt
       pagesPath,
       declaredErrors["job.pages"],
       scoped.execute(asked),
-      ReadBatchPartResponse
+      ReadJobPartResponse
     )
     yield* checkedPages(`${base}${pagesPath}`, status, value.data.pages)
     return value
-  }, inOperation("Calls.batchPart"))
+  }, inOperation("Calls.jobPart"))
 
   // Each operation in a span of its own (`inOperation`), which quotes nothing of its failure.
-  const getBatch = Effect.fnUntraced(function*(id: string) {
+  const getJob = Effect.fnUntraced(function*(id: string) {
     const { params, path } = yield* job(id)
     const { value } = yield* call(
       path,
@@ -2263,21 +2263,22 @@ export const make = Effect.fn("Calls.make")(function*(httpClient: HttpClient.Htt
       ReadJobResponse
     )
     return value
-  }, inOperation("Calls.getBatch"))
+  }, inOperation("Calls.getJob"))
 
   /**
-   * A Batch's events after `after`, as the Engine streams them, or, at or
-   * past an ended Batch's `batchEnded`, that end again. A failure
+   * A job's events after `after`, as the Engine streams them, or, at or
+   * past an ended job's end, a Batch's `batchEnded` or another kind's
+   * `jobEnded`, that end again. A failure
    * once the stream has begun is the stream's: its connection cut, or what
-   * arrived on it not decoding. Once the Batch's `batchEnded` has arrived,
+   * arrived on it not decoding. Once the job's end has arrived,
    * the stream ends there, whether or not the Engine has closed it.
    */
-  const follow = (batch: Job, after: number | undefined) =>
+  const follow = (target: Job, after: number | undefined) =>
     Effect.gen(function*() {
       const headers = yield* lastEvent(after)
-      const url = `${base}${batch.path}/events`
+      const url = `${base}${target.path}/events`
       const response = yield* answerTo(
-        api.job.events({ params: batch.params, headers, responseMode: "response-only" }),
+        api.job.events({ params: target.params, headers, responseMode: "response-only" }),
         url,
         key
       )
@@ -2300,12 +2301,12 @@ export const make = Effect.fn("Calls.make")(function*(httpClient: HttpClient.Htt
         // it passes `maxEventSize`, and no length passes infinity.
         Stream.pipeThroughChannel(Sse.decode({ maxEventSize: Number.POSITIVE_INFINITY })),
         // Mapped where it fails, as `Stream.catch` would close the failed stream first, before `toldOnFailure`.
-        Stream.mapError((cause): CallFailure<BatchError> =>
+        Stream.mapError((cause): CallFailure<JobError> =>
           HttpClientError.isHttpClientError(cause)
             ? unreachable(url, cause)
             : new UnexpectedResponse({ url, status, reason: "its events are not server-sent events" })
         ),
-        Stream.mapEffect((event): Effect.Effect<ReadBatchEventResponse, CallFailure<BatchError>> => {
+        Stream.mapEffect((event): Effect.Effect<ReadJobEventResponse, CallFailure<JobError>> => {
           if (event.event !== "failed") return eventOf(url, status, event)
           const read = parsed(event.data)
           return read === undefined
@@ -2313,7 +2314,7 @@ export const make = Effect.fn("Calls.make")(function*(httpClient: HttpClient.Htt
             : errorOf(declaredErrors["job.events"], url, status, read.json)
         }),
         toldOnFailure,
-        Stream.takeUntil(isBatchEnd)
+        Stream.takeUntil(endsJob)
       )
     }).pipe(Stream.unwrap, inRouteStream(engine))
 
@@ -2326,10 +2327,10 @@ export const make = Effect.fn("Calls.make")(function*(httpClient: HttpClient.Htt
    * follower takes the end of a stream for the end of its job, and can
    * follow it again after the last event it gave.
    */
-  const endedEarly = (batch: Job, after: number | undefined, last: number | undefined) => {
+  const endedEarly = (target: Job, after: number | undefined, last: number | undefined) => {
     const point = last ?? after
     return new EngineUnreachable({
-      url: `${base}${batch.path}/events`,
+      url: `${base}${target.path}/events`,
       reason: point === undefined
         ? "its events ended before its end, a batchEnded or a jobEnded, or a failed event came, and before any event: " +
           "follow it again"
@@ -2373,44 +2374,44 @@ export const make = Effect.fn("Calls.make")(function*(httpClient: HttpClient.Htt
       const { value } = yield* call("/v1/crawl", declaredErrors["crawl.submit"], send, ReadCrawlResponse)
       return value
     }, inOperation("Calls.submitCrawl")),
-    getBatch,
-    batchEvents: (id, following = {}) =>
+    getJob,
+    jobEvents: (id, following = {}) =>
       inStreamOperation(
-        "Calls.batchEvents",
+        "Calls.jobEvents",
         Effect.gen(function*() {
-          yield* optionsOf(following, batchEventsOptions)
-          const batch = yield* job(id)
+          yield* optionsOf(following, jobEventsOptions)
+          const target = yield* job(id)
           // Read once, for the request and a failure's point to follow again from, as a getter may give another each
           // time.
           const after = following.after
-          // Whether this follow gave the Batch's end, and the sequence of the last event it gave.
+          // Whether this follow gave the job's end, and the sequence of the last event it gave.
           let last: number | undefined
           let ended = false
-          return follow(batch, after).pipe(
+          return follow(target, after).pipe(
             Stream.tap((event) =>
               Effect.sync(() => {
                 last = event.data.sequence
-                ended = isBatchEnd(event)
+                ended = endsJob(event)
               })
             ),
             Stream.concat(
               Stream.fromEffectDrain(
-                Effect.suspend(() => ended ? Effect.void : Effect.fail(endedEarly(batch, after, last)))
+                Effect.suspend(() => ended ? Effect.void : Effect.fail(endedEarly(target, after, last)))
               )
             )
           )
         })
       ),
-    batchPart,
-    everyBatchPage: (id) =>
+    jobPart,
+    everyJobPage: (id) =>
       inStreamOperation(
-        "Calls.everyBatchPage",
+        "Calls.everyJobPage",
         Effect.succeed(
           Stream.paginate(
             undefined as string | undefined,
             (cursor) =>
               Effect.map(
-                batchPart(id, cursor === undefined ? {} : { cursor }),
+                jobPart(id, cursor === undefined ? {} : { cursor }),
                 ({ data }) => {
                   // A part's pages, of whichever kind it is.
                   const pages: ReadonlyArray<ReadJobPage> = data.pages
@@ -2420,7 +2421,7 @@ export const make = Effect.fn("Calls.make")(function*(httpClient: HttpClient.Htt
           )
         )
       ),
-    cancelBatch: Effect.fnUntraced(function*(id) {
+    cancelJob: Effect.fnUntraced(function*(id) {
       const { params, path } = yield* job(id)
       const { value } = yield* call(
         path,
@@ -2429,7 +2430,7 @@ export const make = Effect.fn("Calls.make")(function*(httpClient: HttpClient.Htt
         ReadJobResponse
       )
       return value
-    }, inOperation("Calls.cancelBatch")),
+    }, inOperation("Calls.cancelJob")),
     showPlaybook: Effect.fnUntraced(function*(site) {
       const { params, path } = yield* namedSite(site)
       const { value } = yield* call(

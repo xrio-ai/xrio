@@ -24,9 +24,7 @@ from xrio._errors import EngineConnectionError, KeyFileError, UnexpectedResponse
 from xrio._key_file import KEY_FORM, default_state_directory, is_engine_key, read_key
 from xrio._models import (
     SITE_BYTES,
-    BatchEventResponse,
     BatchPage,
-    BatchPartResponse,
     BatchRequest,
     BatchResponse,
     CrawlOptions,
@@ -40,6 +38,8 @@ from xrio._models import (
     FetchUrlsRequest,
     FetchUrlsResponse,
     HealthResponse,
+    JobEventResponse,
+    JobPartResponse,
     JobResponse,
     MapOptions,
     MapRequest,
@@ -59,7 +59,7 @@ DEFAULT_TIMEOUT = httpx.Timeout(30.0)
 
 A Fetch's, a Search's or a Map's answer is waited for as long as the request gives it,
 or the longest the contract lets one take when it gives none, and 30 seconds
-more; a Batch's events, for as long as four of the comments the Engine writes
+more; a job's events, for as long as four of the comments the Engine writes
 while it has nothing to say, 15 seconds apart.
 """
 
@@ -70,13 +70,13 @@ _MAX_TIMEOUT_MS = 290_000
 """The longest a Fetch may give its pages, or a Search or a Map take, in milliseconds, as the contract bounds it."""
 
 _EVENTS_READ_SECONDS = 60.0
-"""How long a Batch's events may go without a byte before the connection is taken for lost."""
+"""How long a job's events may go without a byte before the connection is taken for lost."""
 
 LAST_EVENT_ID = "last-event-id"
-"""The header that names the last event of a Batch already seen, as the contract names it."""
+"""The header that names the last event of a job already seen, as the contract names it."""
 
 FAILED_EVENT = "failed"
-"""The name of the event that ends a Batch's events with an error, as the contract names it."""
+"""The name of the event that ends a job's events with an error, as the contract names it."""
 
 _ENDS = frozenset({"batchEnded", "jobEnded"})
 """The events a job's stream ends with: a Batch's ``batchEnded``, and ``jobEnded`` for a job of any other kind."""
@@ -225,20 +225,20 @@ def _segment(name: str, value: str, what: str) -> str:
     return quote(text, safe="")
 
 
-def _job_path(batch_id: str, rest: str = "") -> str:
-    written = _segment("batch_id", batch_id, "Batch's id")
+def _job_path(job_id: str, rest: str = "") -> str:
+    written = _segment("job_id", job_id, "Batch's id")
     return f"/v1/jobs/{written}{rest}"
 
 
-def _get_batch(batch_id: str) -> _Call[JobResponse]:
-    return _Call("GET", _job_path(batch_id), JobResponse)
+def _get_job(job_id: str) -> _Call[JobResponse]:
+    return _Call("GET", _job_path(job_id), JobResponse)
 
 
-def _cancel_batch(batch_id: str) -> _Call[JobResponse]:
-    return _Call("DELETE", _job_path(batch_id), JobResponse)
+def _cancel_job(job_id: str) -> _Call[JobResponse]:
+    return _Call("DELETE", _job_path(job_id), JobResponse)
 
 
-def _get_batch_pages(batch_id: str, cursor: str | None) -> _Call[BatchPartResponse]:
+def _get_job_pages(job_id: str, cursor: str | None) -> _Call[JobPartResponse]:
     # Sent as given: its form is the Engine's, which refuses one it did not write. An empty one names no part, as no
     # part's next is empty, and is refused here, once it is known to be text and read as the string's own.
     query = None
@@ -248,7 +248,7 @@ def _get_batch_pages(batch_id: str, cursor: str | None) -> _Call[BatchPartRespon
             message = "cursor is empty: give a part's next as it came, or None for the first part"
             raise ValueError(message)
         query = {"cursor": given}
-    return _Call("GET", _job_path(batch_id, "/pages"), BatchPartResponse, query=query)
+    return _Call("GET", _job_path(job_id, "/pages"), JobPartResponse, query=query)
 
 
 def _playbook_path(site: str) -> str:
@@ -392,11 +392,11 @@ class _Engine:
         _set_query(request, call.query)
         return request
 
-    def events_request(self, http: httpx.Client | httpx.AsyncClient, batch_id: str, after: int | None) -> httpx.Request:
+    def events_request(self, http: httpx.Client | httpx.AsyncClient, job_id: str, after: int | None) -> httpx.Request:
         headers = {**self.headers, "accept": "text/event-stream"}
         if after is not None:
             headers[LAST_EVENT_ID] = str(after)
-        url = f"{self.base_url}{_job_path(batch_id, '/events')}"
+        url = f"{self.base_url}{_job_path(job_id, '/events')}"
         request = http.build_request("GET", url, headers=headers, timeout=_timeout(http.timeout, _EVENTS_READ_SECONDS))
         _set_query(request, None)
         if after is None:
@@ -412,7 +412,7 @@ def _set_query(request: httpx.Request, query: dict[str, str] | None) -> None:
     """Sets ``query`` as ``request``'s whole query, or none.
 
     An HTTP client's own default parameters, which it adds to every request, would otherwise go with it: a cursor
-    among them would read a Batch's pages from a part the caller did not ask for, and any other the read of a Batch's
+    among them would read a job's pages from a part the caller did not ask for, and any other the read of a job's
     pages refuses.
     """
     request.url = request.url.copy_with(params=query or {})
@@ -485,8 +485,8 @@ class _Events:
         self._reader = ServerEventReader()
         # Read once, so that the request and an error's word on where to follow on from name the same event.
         self._after = None if after is None else _after(after)
-        self.last: BatchEventResponse | None = None
-        self.ended: BatchEventResponse | None = None
+        self.last: JobEventResponse | None = None
+        self.ended: JobEventResponse | None = None
         self.status: int | None = None
         """The status of the answer the events came in, once it is known."""
 
@@ -495,7 +495,7 @@ class _Events:
         """The sequence to follow on from: the last event's, or the ``after`` given."""
         return self.last.data.sequence if self.last is not None else self._after
 
-    def feed(self, chunk: bytes) -> Iterator[BatchEventResponse]:
+    def feed(self, chunk: bytes) -> Iterator[JobEventResponse]:
         """Each step the stream's next bytes complete, given before the next is read.
 
         So a step ahead of a ``failed`` event, or of one that does not read,
@@ -518,7 +518,7 @@ class _Events:
                     raise UnexpectedResponseError(message, status=self.status) from error
                 raise error_from(body.error, meta=body.meta)
             try:
-                step = _read(BatchEventResponse, event.data)
+                step = _read(JobEventResponse, event.data)
             except ValidationError as error:
                 message = (
                     f"A Batch's events held an event named {event.event!r} that is not in the contract's shape"
@@ -544,7 +544,7 @@ class _Events:
                 return
             yield step
 
-    def end(self) -> BatchEventResponse:
+    def end(self) -> JobEventResponse:
         """The follow's end, a Batch's ``batchEnded`` or any other kind's ``jobEnded``, once its stream has closed.
 
         Raises:
@@ -613,7 +613,7 @@ class Xrio:
             http_client: The HTTP client to send requests with, which the
                 caller closes. Its own query parameters are not sent, since
                 each request's query is the call's own, and a follow of a
-                Batch's events sends no ``Last-Event-ID`` but the call's.
+                job's events sends no ``Last-Event-ID`` but the call's.
                 Otherwise one of the client's own, with ``DEFAULT_TIMEOUT``,
                 which reaches an Engine at a loopback address or
                 ``localhost`` directly, whatever proxy the environment names.
@@ -659,7 +659,7 @@ class Xrio:
 
     def _send(self, call: _Call[_ResultModel]) -> _ResultModel:
         # Streamed and read here, so that an answer whose body does not decode keeps its status, and a close that
-        # fails with an Exception takes nothing from it, as for a Batch's events.
+        # fails with an Exception takes nothing from it, as for a job's events.
         try:
             response = self._http.send(self._engine.request(self._http, call), stream=True)
         except httpx.DecodingError as error:
@@ -799,7 +799,7 @@ class Xrio:
 
         The Crawl fetches the start URL's page, then the pages it links to that its rules take, and theirs in turn,
         each page once, until it has ``limit`` pages. It is read, followed and cancelled by its id as a Batch is:
-        ``get_batch``, ``get_batch_pages``, ``batch_pages``, ``batch_events`` and ``cancel_batch`` take a job of any
+        ``get_job``, ``get_job_pages``, ``job_pages``, ``job_events`` and ``cancel_job`` take a job of any
         kind, and give a Crawl as one.
 
         Args:
@@ -818,13 +818,13 @@ class Xrio:
         """
         return self._send(_submit_crawl(url, options))
 
-    def get_batch(self, batch_id: str) -> JobResponse:
+    def get_job(self, job_id: str) -> JobResponse:
         """The job of that id, of any kind, as it stands: a ``Batch`` or a ``Crawl``, with how many pages are where.
 
         A job of a kind this package does not know, as from a newer Engine, is an ``UnknownJob``, with all it held.
 
         Args:
-            batch_id: The job's id.
+            job_id: The job's id.
 
         Raises:
             NotFoundError: The Engine has no job of that id.
@@ -833,16 +833,16 @@ class Xrio:
                 ended or broke, as httpx's transport errors say.
             UnexpectedResponseError: The Engine's answer is not in the contract's shape, or its body does not
                 decode as its encoding says.
-            TypeError: ``batch_id`` is not a string.
-            ValueError: ``batch_id`` is empty, ``.`` or ``..``, or holds half of a character.
+            TypeError: ``job_id`` is not a string.
+            ValueError: ``job_id`` is empty, ``.`` or ``..``, or holds half of a character.
         """
-        return self._send(_get_batch(batch_id))
+        return self._send(_get_job(job_id))
 
-    def cancel_batch(self, batch_id: str) -> JobResponse:
-        """Cancels the job of that id, of any kind, and gives it as it then stands, as ``get_batch`` reads it.
+    def cancel_job(self, job_id: str) -> JobResponse:
+        """Cancels the job of that id, of any kind, and gives it as it then stands, as ``get_job`` reads it.
 
         Args:
-            batch_id: The job's id.
+            job_id: The job's id.
 
         Raises:
             NotFoundError: The Engine has no job of that id.
@@ -851,12 +851,12 @@ class Xrio:
                 ended or broke, as httpx's transport errors say.
             UnexpectedResponseError: The Engine's answer is not in the contract's shape, or its body does not
                 decode as its encoding says.
-            TypeError: ``batch_id`` is not a string.
-            ValueError: ``batch_id`` is empty, ``.`` or ``..``, or holds half of a character.
+            TypeError: ``job_id`` is not a string.
+            ValueError: ``job_id`` is empty, ``.`` or ``..``, or holds half of a character.
         """
-        return self._send(_cancel_batch(batch_id))
+        return self._send(_cancel_job(job_id))
 
-    def get_batch_pages(self, batch_id: str, *, cursor: str | None = None) -> BatchPartResponse:
+    def get_job_pages(self, job_id: str, *, cursor: str | None = None) -> JobPartResponse:
         """A part of a job's pages, each with its result or error once it has ended: a ``BatchPart`` or a ``CrawlPart``.
 
         A Batch's pages come in the order of its URLs, and a Crawl's in the order it added them, each with its depth
@@ -866,7 +866,7 @@ class Xrio:
         pages follow it, ``next``, the cursor to the part after it. A page
         that had not ended when its part was read may have ended since: a
         caller that wants every page's outcome reads the parts again once the
-        Batch has ended, or follows its events.
+        job has ended, or follows its events.
 
         A part of the pages of a job of a kind this package does not know, as
         from a newer Engine, is an ``UnknownPart``: its pages and its cursor
@@ -874,51 +874,51 @@ class Xrio:
         it, its ``payload``.
 
         Args:
-            batch_id: The Batch's id.
+            job_id: The job's id.
             cursor: A part's ``next``, as it was given, to read the part after that part; ``None`` for the first.
 
         Raises:
-            NotFoundError: The Engine has no Batch of that id.
-            InvalidRequestError: The Engine refuses the cursor it is sent, as one no part of this Batch gave.
+            NotFoundError: The Engine has no job of that id.
+            InvalidRequestError: The Engine refuses the cursor it is sent, as one no part of this job gave.
             EngineError: Another error the Engine answers with, of the class for its type, as ``UnauthorizedError``.
             EngineConnectionError: The Engine could not be reached or did not answer in time, or the connection
                 ended or broke, as httpx's transport errors say.
             UnexpectedResponseError: The Engine's answer is not in the contract's shape, or its body does not
                 decode as its encoding says.
-            TypeError: ``batch_id`` is not a string, or ``cursor`` is neither a string nor ``None``.
-            ValueError: ``batch_id`` is empty, ``.`` or ``..``, or holds half of a character, or ``cursor`` is empty.
+            TypeError: ``job_id`` is not a string, or ``cursor`` is neither a string nor ``None``.
+            ValueError: ``job_id`` is empty, ``.`` or ``..``, or holds half of a character, or ``cursor`` is empty.
         """
-        return self._send(_get_batch_pages(batch_id, cursor))
+        return self._send(_get_job_pages(job_id, cursor))
 
-    def batch_pages(self, batch_id: str) -> Generator[BatchPage | CrawlPage, None, None]:
+    def job_pages(self, job_id: str) -> Generator[BatchPage | CrawlPage, None, None]:
         """Each of a job's pages, of any kind, in the order its parts give them, read a part at a time as asked for.
 
         Each part is read whole as its first page is asked for, as
-        ``get_batch_pages`` reads it, and let go before the next is read, so
+        ``get_job_pages`` reads it, and let go before the next is read, so
         that one part at most is held. No answer stays open between parts, so
-        a caller that stops early has nothing to close, unlike ``batch_events``.
+        a caller that stops early has nothing to close, unlike ``job_events``.
         A job of a kind this package does not know gives each page as its
         part's ``UnknownPart`` reads it, as a Batch's page.
 
         Args:
-            batch_id: The Batch's id.
+            job_id: The job's id.
 
         Yields:
             Each page, as it stood when its part was read.
 
         Raises:
-            NotFoundError: The Engine has no Batch of that id.
+            NotFoundError: The Engine has no job of that id.
             EngineError: Another error the Engine answers with, of the class for its type, as ``UnauthorizedError``.
             EngineConnectionError: The Engine could not be reached or did not answer in time, or the connection
                 ended or broke, as httpx's transport errors say.
             UnexpectedResponseError: The Engine's answer is not in the contract's shape, or its body does not
                 decode as its encoding says.
-            TypeError: ``batch_id`` is not a string.
-            ValueError: ``batch_id`` is empty, ``.`` or ``..``, or holds half of a character.
+            TypeError: ``job_id`` is not a string.
+            ValueError: ``job_id`` is empty, ``.`` or ``..``, or holds half of a character.
         """
         cursor: str | None = None
         while True:
-            part = self.get_batch_pages(batch_id, cursor=cursor).data
+            part = self.get_job_pages(job_id, cursor=cursor).data
             # Only the pages not yet given are kept: neither the part nor a page given stays while the next is read.
             cursor, pages = part.next, part.pages[::-1]
             del part
@@ -927,7 +927,7 @@ class Xrio:
             if cursor is None:
                 return
 
-    def batch_events(self, batch_id: str, *, after: int | None = None) -> Generator[BatchEventResponse, None, None]:
+    def job_events(self, job_id: str, *, after: int | None = None) -> Generator[JobEventResponse, None, None]:
         """A job's progress, a Batch's or a Crawl's: the events recorded, then each as it happens, until it ends.
 
         The request is sent as the first event is asked for. The connection
@@ -936,7 +936,7 @@ class Xrio:
         ``contextlib.closing``, so that the connection closes at once.
 
         Args:
-            batch_id: The Batch's id.
+            job_id: The job's id.
             after: The ``sequence`` of the last event already seen, to follow on from it.
 
         Yields:
@@ -948,7 +948,7 @@ class Xrio:
             event alone.
 
         Raises:
-            NotFoundError: The Engine has no Batch of that id.
+            NotFoundError: The Engine has no job of that id.
             InvalidRequestError: ``after``, as sent, is below 0 or past 2^53 - 1, which the Engine takes as no
                 event's id.
             EngineError: The error that ended the events, or another the Engine answers with, of the class for its type.
@@ -958,13 +958,13 @@ class Xrio:
                 follow on from, once an event has come or when ``after`` is given.
             UnexpectedResponseError: The Engine's answer, or an event, is not in the contract's shape, or its body
                 does not decode as its encoding says.
-            TypeError: ``batch_id`` is not a string, or ``after`` is neither an int nor ``None``, or is a ``bool``.
-            ValueError: ``batch_id`` is empty, ``.`` or ``..``, or holds half of a character.
+            TypeError: ``job_id`` is not a string, or ``after`` is neither an int nor ``None``, or is a ``bool``.
+            ValueError: ``job_id`` is empty, ``.`` or ``..``, or holds half of a character.
         """
         events = _Events(after)
         answered = False
         try:
-            response = self._http.send(self._engine.events_request(self._http, batch_id, events.cursor), stream=True)
+            response = self._http.send(self._engine.events_request(self._http, job_id, events.cursor), stream=True)
             try:
                 if not response.is_success:
                     raise _error(response.status_code, response.read())
@@ -1097,7 +1097,7 @@ class AsyncXrio:
             http_client: The HTTP client to send requests with, which the
                 caller closes. Its own query parameters are not sent, since
                 each request's query is the call's own, and a follow of a
-                Batch's events sends no ``Last-Event-ID`` but the call's.
+                job's events sends no ``Last-Event-ID`` but the call's.
                 Otherwise one of the client's own, with ``DEFAULT_TIMEOUT``,
                 which reaches an Engine at a loopback address or
                 ``localhost`` directly, whatever proxy the environment names.
@@ -1145,7 +1145,7 @@ class AsyncXrio:
 
     async def _send(self, call: _Call[_ResultModel]) -> _ResultModel:
         # Streamed and read here, so that an answer whose body does not decode keeps its status, and a close that
-        # fails with an Exception takes nothing from it, as for a Batch's events.
+        # fails with an Exception takes nothing from it, as for a job's events.
         try:
             response = await self._http.send(self._engine.request(self._http, call), stream=True)
         except httpx.DecodingError as error:
@@ -1285,7 +1285,7 @@ class AsyncXrio:
 
         The Crawl fetches the start URL's page, then the pages it links to that its rules take, and theirs in turn,
         each page once, until it has ``limit`` pages. It is read, followed and cancelled by its id as a Batch is:
-        ``get_batch``, ``get_batch_pages``, ``batch_pages``, ``batch_events`` and ``cancel_batch`` take a job of any
+        ``get_job``, ``get_job_pages``, ``job_pages``, ``job_events`` and ``cancel_job`` take a job of any
         kind, and give a Crawl as one.
 
         Args:
@@ -1304,13 +1304,13 @@ class AsyncXrio:
         """
         return await self._send(_submit_crawl(url, options))
 
-    async def get_batch(self, batch_id: str) -> JobResponse:
+    async def get_job(self, job_id: str) -> JobResponse:
         """The job of that id, of any kind, as it stands: a ``Batch`` or a ``Crawl``, with how many pages are where.
 
         A job of a kind this package does not know, as from a newer Engine, is an ``UnknownJob``, with all it held.
 
         Args:
-            batch_id: The job's id.
+            job_id: The job's id.
 
         Raises:
             NotFoundError: The Engine has no job of that id.
@@ -1319,16 +1319,16 @@ class AsyncXrio:
                 ended or broke, as httpx's transport errors say.
             UnexpectedResponseError: The Engine's answer is not in the contract's shape, or its body does not
                 decode as its encoding says.
-            TypeError: ``batch_id`` is not a string.
-            ValueError: ``batch_id`` is empty, ``.`` or ``..``, or holds half of a character.
+            TypeError: ``job_id`` is not a string.
+            ValueError: ``job_id`` is empty, ``.`` or ``..``, or holds half of a character.
         """
-        return await self._send(_get_batch(batch_id))
+        return await self._send(_get_job(job_id))
 
-    async def cancel_batch(self, batch_id: str) -> JobResponse:
-        """Cancels the job of that id, of any kind, and gives it as it then stands, as ``get_batch`` reads it.
+    async def cancel_job(self, job_id: str) -> JobResponse:
+        """Cancels the job of that id, of any kind, and gives it as it then stands, as ``get_job`` reads it.
 
         Args:
-            batch_id: The job's id.
+            job_id: The job's id.
 
         Raises:
             NotFoundError: The Engine has no job of that id.
@@ -1337,12 +1337,12 @@ class AsyncXrio:
                 ended or broke, as httpx's transport errors say.
             UnexpectedResponseError: The Engine's answer is not in the contract's shape, or its body does not
                 decode as its encoding says.
-            TypeError: ``batch_id`` is not a string.
-            ValueError: ``batch_id`` is empty, ``.`` or ``..``, or holds half of a character.
+            TypeError: ``job_id`` is not a string.
+            ValueError: ``job_id`` is empty, ``.`` or ``..``, or holds half of a character.
         """
-        return await self._send(_cancel_batch(batch_id))
+        return await self._send(_cancel_job(job_id))
 
-    async def get_batch_pages(self, batch_id: str, *, cursor: str | None = None) -> BatchPartResponse:
+    async def get_job_pages(self, job_id: str, *, cursor: str | None = None) -> JobPartResponse:
         """A part of a job's pages, each with its result or error once it has ended: a ``BatchPart`` or a ``CrawlPart``.
 
         A Batch's pages come in the order of its URLs, and a Crawl's in the order it added them, each with its depth
@@ -1352,7 +1352,7 @@ class AsyncXrio:
         pages follow it, ``next``, the cursor to the part after it. A page
         that had not ended when its part was read may have ended since: a
         caller that wants every page's outcome reads the parts again once the
-        Batch has ended, or follows its events.
+        job has ended, or follows its events.
 
         A part of the pages of a job of a kind this package does not know, as
         from a newer Engine, is an ``UnknownPart``: its pages and its cursor
@@ -1360,53 +1360,53 @@ class AsyncXrio:
         it, its ``payload``.
 
         Args:
-            batch_id: The Batch's id.
+            job_id: The job's id.
             cursor: A part's ``next``, as it was given, to read the part after that part; ``None`` for the first.
 
         Raises:
-            NotFoundError: The Engine has no Batch of that id.
-            InvalidRequestError: The Engine refuses the cursor it is sent, as one no part of this Batch gave.
+            NotFoundError: The Engine has no job of that id.
+            InvalidRequestError: The Engine refuses the cursor it is sent, as one no part of this job gave.
             EngineError: Another error the Engine answers with, of the class for its type, as ``UnauthorizedError``.
             EngineConnectionError: The Engine could not be reached or did not answer in time, or the connection
                 ended or broke, as httpx's transport errors say.
             UnexpectedResponseError: The Engine's answer is not in the contract's shape, or its body does not
                 decode as its encoding says.
-            TypeError: ``batch_id`` is not a string, or ``cursor`` is neither a string nor ``None``.
-            ValueError: ``batch_id`` is empty, ``.`` or ``..``, or holds half of a character, or ``cursor`` is empty.
+            TypeError: ``job_id`` is not a string, or ``cursor`` is neither a string nor ``None``.
+            ValueError: ``job_id`` is empty, ``.`` or ``..``, or holds half of a character, or ``cursor`` is empty.
         """
-        return await self._send(_get_batch_pages(batch_id, cursor))
+        return await self._send(_get_job_pages(job_id, cursor))
 
-    async def batch_pages(self, batch_id: str) -> AsyncGenerator[BatchPage | CrawlPage, None]:
+    async def job_pages(self, job_id: str) -> AsyncGenerator[BatchPage | CrawlPage, None]:
         """Each of a job's pages, of any kind, in the order its parts give them, read a part at a time as asked for.
 
         An async generator, read with ``async for``.
 
         Each part is read whole as its first page is asked for, as
-        ``get_batch_pages`` reads it, and let go before the next is read, so
+        ``get_job_pages`` reads it, and let go before the next is read, so
         that one part at most is held. No answer stays open between parts, so
-        a caller that stops early has nothing to close, unlike ``batch_events``.
+        a caller that stops early has nothing to close, unlike ``job_events``.
         A job of a kind this package does not know gives each page as its
         part's ``UnknownPart`` reads it, as a Batch's page.
 
         Args:
-            batch_id: The Batch's id.
+            job_id: The job's id.
 
         Yields:
             Each page, as it stood when its part was read.
 
         Raises:
-            NotFoundError: The Engine has no Batch of that id.
+            NotFoundError: The Engine has no job of that id.
             EngineError: Another error the Engine answers with, of the class for its type, as ``UnauthorizedError``.
             EngineConnectionError: The Engine could not be reached or did not answer in time, or the connection
                 ended or broke, as httpx's transport errors say.
             UnexpectedResponseError: The Engine's answer is not in the contract's shape, or its body does not
                 decode as its encoding says.
-            TypeError: ``batch_id`` is not a string.
-            ValueError: ``batch_id`` is empty, ``.`` or ``..``, or holds half of a character.
+            TypeError: ``job_id`` is not a string.
+            ValueError: ``job_id`` is empty, ``.`` or ``..``, or holds half of a character.
         """
         cursor: str | None = None
         while True:
-            part = (await self.get_batch_pages(batch_id, cursor=cursor)).data
+            part = (await self.get_job_pages(job_id, cursor=cursor)).data
             # Only the pages not yet given are kept: neither the part nor a page given stays while the next is read.
             cursor, pages = part.next, part.pages[::-1]
             del part
@@ -1415,9 +1415,7 @@ class AsyncXrio:
             if cursor is None:
                 return
 
-    async def batch_events(
-        self, batch_id: str, *, after: int | None = None
-    ) -> AsyncGenerator[BatchEventResponse, None]:
+    async def job_events(self, job_id: str, *, after: int | None = None) -> AsyncGenerator[JobEventResponse, None]:
         """A job's progress, a Batch's or a Crawl's: the events recorded, then each as it happens, until it ends.
 
         An async generator, read with ``async for``. The request is sent as
@@ -1427,7 +1425,7 @@ class AsyncXrio:
         ``contextlib.aclosing``, so that the connection closes at once.
 
         Args:
-            batch_id: The Batch's id.
+            job_id: The job's id.
             after: The ``sequence`` of the last event already seen, to follow on from it.
 
         Yields:
@@ -1439,7 +1437,7 @@ class AsyncXrio:
             event alone.
 
         Raises:
-            NotFoundError: The Engine has no Batch of that id.
+            NotFoundError: The Engine has no job of that id.
             InvalidRequestError: ``after``, as sent, is below 0 or past 2^53 - 1, which the Engine takes as no
                 event's id.
             EngineError: The error that ended the events, or another the Engine answers with, of the class for its type.
@@ -1449,13 +1447,13 @@ class AsyncXrio:
                 follow on from, once an event has come or when ``after`` is given.
             UnexpectedResponseError: The Engine's answer, or an event, is not in the contract's shape, or its body
                 does not decode as its encoding says.
-            TypeError: ``batch_id`` is not a string, or ``after`` is neither an int nor ``None``, or is a ``bool``.
-            ValueError: ``batch_id`` is empty, ``.`` or ``..``, or holds half of a character.
+            TypeError: ``job_id`` is not a string, or ``after`` is neither an int nor ``None``, or is a ``bool``.
+            ValueError: ``job_id`` is empty, ``.`` or ``..``, or holds half of a character.
         """
         events = _Events(after)
         answered = False
         try:
-            request = self._engine.events_request(self._http, batch_id, events.cursor)
+            request = self._engine.events_request(self._http, job_id, events.cursor)
             response = await self._http.send(request, stream=True)
             try:
                 if not response.is_success:

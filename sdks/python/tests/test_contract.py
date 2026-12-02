@@ -40,7 +40,7 @@ import pytest
 from conftest import Engine
 from pydantic import TypeAdapter, ValidationError
 
-from xrio import BatchEvent, ErrorReport, ErrorType, error_from
+from xrio import ErrorReport, ErrorType, JobEvent, error_from
 from xrio._client import (
     _MAX_TIMEOUT_MS,
     FAILED_EVENT,
@@ -55,8 +55,6 @@ from xrio._client import (
 from xrio._key_file import KEY_FORM
 from xrio._models import (
     SITE_BYTES,
-    BatchEventResponse,
-    BatchPartResponse,
     BatchRequest,
     BatchResponse,
     CrawlOptions,
@@ -69,6 +67,8 @@ from xrio._models import (
     FetchUrlsRequest,
     FetchUrlsResponse,
     HealthResponse,
+    JobEventResponse,
+    JobPartResponse,
     JobResponse,
     MapOptions,
     MapRequest,
@@ -704,7 +704,7 @@ def test_a_job_of_any_kind_is_read_as_the_engine_answers_it(document: Schema, me
 
 def test_a_part_of_a_jobs_pages_of_any_kind_is_read_as_the_engine_answers_it(document: Schema) -> None:
     answered = content(document["paths"]["/v1/jobs/{id}/pages"]["get"]["responses"]["200"])
-    assert differences(sdk(BatchPartResponse), engine_shape(answered, document), sending=False) == []
+    assert differences(sdk(JobPartResponse), engine_shape(answered, document), sending=False) == []
 
 
 @pytest.mark.parametrize(
@@ -767,7 +767,7 @@ def test_a_jobs_events_of_any_kind_are_read_as_the_engine_writes_them(document: 
     assert engine_shape(step["properties"]["id"], document) == TEXT
     assert (
         differences(
-            {"kind": "json", "content": sdk(BatchEventResponse)},
+            {"kind": "json", "content": sdk(JobEventResponse)},
             engine_shape(step["properties"]["data"], document),
             sending=False,
         )
@@ -782,7 +782,7 @@ def test_a_jobs_events_of_any_kind_are_read_as_the_engine_writes_them(document: 
         == []
     )
     # Each step is named by its type.
-    (kinds, _) = get_args(BatchEvent)
+    (kinds, _) = get_args(JobEvent)
     known = [get_args(kind)[0] for kind in get_args(kinds) if get_args(kind)[0] is not UnknownEvent]
     names = {get_args(kind.model_fields["type"].annotation)[0] for kind in known}
     assert engine_shape(step["properties"]["event"], document)["values"] == names

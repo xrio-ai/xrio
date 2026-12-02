@@ -10,7 +10,7 @@ import {
 } from "@xrio/contract"
 import { CallerText } from "@xrio/driver"
 import { TelemetryExport } from "@xrio/engine"
-import { ReadBatchPartResponse, ReadFetchResponse, ReadFetchUrlsResponse } from "@xrio/sdk/effect"
+import { ReadFetchResponse, ReadFetchUrlsResponse, ReadJobPartResponse } from "@xrio/sdk/effect"
 import { Context, Effect, FileSystem, Logger, Schema, Stdio, Stream } from "effect"
 import { randomUUID } from "node:crypto"
 import { Exit, exitCodeOf, exitCodes } from "./ExitCode.ts"
@@ -506,8 +506,8 @@ export const writePages = Effect.fn("Output.writePages")(function*(response: Rea
  * among it, a page at a time (`pagesJsonParts`). A part of a job of a kind
  * this `xrio` does not know is written whole, its own fields among it.
  */
-export const writeBatchPart = Effect.fn("Output.writeBatchPart")(function*(response: ReadBatchPartResponse) {
-  const encoded = yield* Schema.encodeEffect(ReadBatchPartResponse)(response).pipe(Effect.orDie)
+export const writeBatchPart = Effect.fn("Output.writeBatchPart")(function*(response: ReadJobPartResponse) {
+  const encoded = yield* Schema.encodeEffect(ReadJobPartResponse)(response).pipe(Effect.orDie)
   yield* writeParts("stdout", pagesJsonParts(encoded))
 })
 

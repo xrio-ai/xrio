@@ -56,8 +56,6 @@ import {
 } from "@xrio/contract"
 import { Exit, Schema } from "effect"
 import {
-  ReadBatchEventResponse,
-  ReadBatchPartResponse,
   ReadBatchResponse,
   ReadBlockedDetails,
   ReadCrawlResponse,
@@ -66,7 +64,9 @@ import {
   ReadFetchResponse,
   ReadFetchUrlsResponse,
   ReadHealthResponse,
+  ReadJobEventResponse,
   ReadJobPage,
+  ReadJobPartResponse,
   ReadJobResponse,
   ReadMapResponse,
   ReadSearchResponse
@@ -281,7 +281,7 @@ const CrawlWaitingResponse = Schema.Struct({ data: CrawlWaiting, meta: RequestMe
 const waitReasons = [CrawlWaiting.fields.reason.literal]
 
 /** Whether a client reads a Crawl's reason to wait openly (`opensAt`). */
-const opensWait = opensAt(CrawlWaitingResponse, ReadBatchEventResponse, ["data", "reason"], waitReasons, waitReasons)
+const opensWait = opensAt(CrawlWaitingResponse, ReadJobEventResponse, ["data", "reason"], waitReasons, waitReasons)
 
 /** Every status the contract gives a page of a Crawl. */
 const crawlPageStatuses = CrawlPage.members.flatMap((member) => {
@@ -483,7 +483,7 @@ describe("A client's reading of a set the contract can grow", () => {
   itOpens(
     "takes the status a Batch ends with outside the contract's, and refuses one no Batch ends with",
     BatchEndedResponse,
-    ReadBatchEventResponse,
+    ReadJobEventResponse,
     ["data", "status"],
     JobStatus.literals,
     BatchEnded.fields.status.literals,
@@ -492,7 +492,7 @@ describe("A client's reading of a set the contract can grow", () => {
   itOpens(
     "takes the status a job of a kind other than Batch ends with outside the contract's, and refuses one no job ends with",
     JobEndedResponse,
-    ReadBatchEventResponse,
+    ReadJobEventResponse,
     ["data", "status"],
     JobStatus.literals,
     JobEnded.fields.status.literals,
@@ -510,7 +510,7 @@ describe("A client's reading of a set the contract can grow", () => {
   itOpens(
     "takes a job's kind outside the contract's in a part of its pages, which reads its pages as ever",
     FewPagesPart,
-    ReadBatchPartResponse,
+    ReadJobPartResponse,
     ["data", "kind"],
     JobKind.literals,
     JobKind.literals,
@@ -555,7 +555,7 @@ describe("A client's reading of a set the contract can grow", () => {
   itOpens(
     "takes a Batch's reason to wait outside the contract's",
     BatchWaitingResponse,
-    ReadBatchEventResponse,
+    ReadJobEventResponse,
     ["data", "reason"],
     [BatchWaiting.fields.reason.literal],
     [BatchWaiting.fields.reason.literal],
@@ -564,7 +564,7 @@ describe("A client's reading of a set the contract can grow", () => {
   itOpens(
     "takes an event's kind outside the contract's, handed on with all it carried",
     JobEventResponse,
-    ReadBatchEventResponse,
+    ReadJobEventResponse,
     ["data", "type"],
     eventKinds,
     eventKinds,
@@ -609,7 +609,7 @@ describe("A client's reading of a set the contract can grow", () => {
   itOpens(
     "takes a Batch's page's status outside the contract's, in a part of its pages",
     FewPagesPart,
-    ReadBatchPartResponse,
+    ReadJobPartResponse,
     ["data", "pages", 0, "status"],
     pageStatuses,
     pageStatuses,
@@ -636,7 +636,7 @@ describe("A client's reading of a set the contract can grow", () => {
   itOpens(
     "takes a Crawl's page's status outside the contract's, in a part of its pages, `skipped` among those it knows",
     FewCrawlPagesPart,
-    ReadBatchPartResponse,
+    ReadJobPartResponse,
     ["data", "pages", 0, "status"],
     crawlPageStatuses,
     crawlPageStatuses,
@@ -645,7 +645,7 @@ describe("A client's reading of a set the contract can grow", () => {
   itOpens(
     "takes an ended Crawl page's status outside the contract's, and refuses one of a page that has not ended",
     CrawlPageEndedResponse,
-    ReadBatchEventResponse,
+    ReadJobEventResponse,
     ["data", "page", "status"],
     crawlPageStatuses,
     crawlEndedStatuses,
@@ -654,7 +654,7 @@ describe("A client's reading of a set the contract can grow", () => {
   itOpens(
     "takes why a Crawl skipped a page outside the contract's, with or without where it led",
     SkippedPart,
-    ReadBatchPartResponse,
+    ReadJobPartResponse,
     ["data", "pages", 0, "reason"],
     CrawlSkipReason.literals,
     CrawlSkipReason.literals,
@@ -669,7 +669,7 @@ describe("A client's reading of a set the contract can grow", () => {
         "data",
         "reason"
       ], text)
-      const read = Schema.decodeUnknownSync(ReadBatchEventResponse)(json)
+      const read = Schema.decodeUnknownSync(ReadJobEventResponse)(json)
       assert.notProperty(read.data, "payload")
     },
     { arbitrary: { runs: 100 } }
@@ -700,7 +700,7 @@ describe("A client's reading of the contract's answers", () => {
   it.prop(
     "reads every event of a job",
     [JobEventResponse],
-    ([value]) => readsAll(JobEventResponse, ReadBatchEventResponse)(value),
+    ([value]) => readsAll(JobEventResponse, ReadJobEventResponse)(value),
     { arbitrary: { runs: 100 } }
   )
   it.prop(
@@ -724,7 +724,7 @@ describe("A client's reading of the contract's answers", () => {
   it.prop(
     "reads every part of a job's pages",
     [FewPagesPart],
-    ([value]) => readsAll(JobPartResponse, ReadBatchPartResponse)(value),
+    ([value]) => readsAll(JobPartResponse, ReadJobPartResponse)(value),
     { arbitrary: { runs: 30 } }
   )
   it.prop(
@@ -739,13 +739,13 @@ describe("A client's reading of the contract's answers", () => {
   it.prop(
     "reads every part of a Crawl's pages as a Crawl's, each page with its depth and links",
     [FewCrawlPagesPart],
-    ([value]) => readsAsKnown(JobPartResponse, ReadBatchPartResponse)(value),
+    ([value]) => readsAsKnown(JobPartResponse, ReadJobPartResponse)(value),
     { arbitrary: { runs: 30 } }
   )
   it.prop(
     "reads every event of a Crawl as a Crawl's, not as a kind it hands on",
     [FewCrawlEvent],
-    ([value]) => readsAsKnown(JobEventResponse, ReadBatchEventResponse)(value),
+    ([value]) => readsAsKnown(JobEventResponse, ReadJobEventResponse)(value),
     { arbitrary: { runs: 50 } }
   )
   it.prop(
@@ -788,8 +788,8 @@ describe("A client's reading of the contract's answers", () => {
     ]
     for (const [page, taken] of cases) {
       for (
-        const [read, json] of [[ReadBatchPartResponse, crawlPart(page)], [
-          ReadBatchEventResponse,
+        const [read, json] of [[ReadJobPartResponse, crawlPart(page)], [
+          ReadJobEventResponse,
           crawlPageEnded(page)
         ]] as const
       ) {
@@ -830,12 +830,12 @@ describe("A client's reading of the contract's answers", () => {
     ) {
       // The start URL's page has its URL as the request gave it, a fragment and all.
       const start = crawlPart({ ...fields, url: "https://example.com/#top", depth: 0 })
-      assert.deepStrictEqual(readBack(ReadBatchPartResponse, start), { read: start }, fields.status)
+      assert.deepStrictEqual(readBack(ReadJobPartResponse, start), { read: start }, fields.status)
       const found = crawlPart({ ...fields, url: "https://example.com/a#top", depth: 1 })
-      assert.property(readBack(ReadBatchPartResponse, found), "refused", fields.status)
+      assert.property(readBack(ReadJobPartResponse, found), "refused", fields.status)
       if (fields.status !== "queued") {
         assert.property(
-          readBack(ReadBatchEventResponse, crawlPageEnded({ ...fields, url: "https://example.com/a#top", depth: 1 })),
+          readBack(ReadJobEventResponse, crawlPageEnded({ ...fields, url: "https://example.com/a#top", depth: 1 })),
           "refused",
           fields.status
         )
@@ -848,9 +848,9 @@ describe("A client's reading of the contract's answers", () => {
       { url, status: "queued", depth: 1 },
       skipped("excluded", { url, redirectedTo: url })
     )
-    assert.deepStrictEqual(readBack(ReadBatchPartResponse, part), { read: part })
+    assert.deepStrictEqual(readBack(ReadJobPartResponse, part), { read: part })
     assert.deepStrictEqual(
-      readBack(ReadBatchEventResponse, crawlPageEnded(skipped("excluded", { url, redirectedTo: url }))),
+      readBack(ReadJobEventResponse, crawlPageEnded(skipped("excluded", { url, redirectedTo: url }))),
       {
         read: crawlPageEnded(skipped("excluded", { url, redirectedTo: url }))
       }
@@ -871,22 +871,22 @@ describe("A client's reading of the contract's answers", () => {
   })
   it("reads `skipped` as a status of a Crawl's page it knows, and still as one it does not know on a Batch's page", () => {
     const page = skipped("excluded", { redirectedTo: "https://example.com/b" })
-    const read = Schema.decodeUnknownSync(ReadBatchPartResponse)(crawlPart(page))
+    const read = Schema.decodeUnknownSync(ReadJobPartResponse)(crawlPart(page))
     assert.notProperty(read.data.pages[0], "payload")
     const batchPage = { url: "https://example.com/a", status: "skipped", reason: "duplicate" }
     const batchPart = { data: { kind: "batch", pages: [batchPage] }, meta: { requestId: "r1" } }
-    const batchRead = Schema.decodeUnknownSync(ReadBatchPartResponse)(batchPart)
+    const batchRead = Schema.decodeUnknownSync(ReadJobPartResponse)(batchPart)
     const [handedOn] = batchRead.data.pages
     assert.deepStrictEqual("payload" in handedOn ? handedOn.payload : undefined, batchPage)
-    assert.deepStrictEqual(readBack(ReadBatchPartResponse, batchPart), { read: batchPart })
+    assert.deepStrictEqual(readBack(ReadJobPartResponse, batchPart), { read: batchPart })
     // The same in an event of each: a Batch's `pageEnded` hands it on, a Crawl's `crawlPageEnded` reads it.
     const pageEnded = {
       data: { type: "pageEnded", sequence: 1, position: 0, page: batchPage },
       meta: { requestId: "r1" }
     }
-    const event = Schema.decodeUnknownSync(ReadBatchEventResponse)(pageEnded)
+    const event = Schema.decodeUnknownSync(ReadJobEventResponse)(pageEnded)
     assert.isTrue("page" in event.data && "payload" in event.data.page)
-    const crawlEvent = Schema.decodeUnknownSync(ReadBatchEventResponse)(crawlPageEnded(page))
+    const crawlEvent = Schema.decodeUnknownSync(ReadJobEventResponse)(crawlPageEnded(page))
     assert.isTrue("page" in crawlEvent.data && !("payload" in crawlEvent.data.page))
   })
   it.prop("reads every error's body", [ErrorBody], ([value]) => readsAll(ErrorBody, ReadErrorBody)(value), {

@@ -16,7 +16,7 @@ const reportFields = {
   type: ReadErrorType,
   message: Schema.String,
   /**
-   * The HTTP status the Engine answered with: for an error a Batch's events
+   * The HTTP status the Engine answered with: for an error a job's events
    * report on their stream, that stream's own, 200.
    */
   status: Schema.Int,

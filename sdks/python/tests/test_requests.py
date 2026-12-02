@@ -167,7 +167,7 @@ def test_refuses_one_url_given_as_the_list_of_several() -> None:
 
 async def _get_pages_with(cursor: object) -> None:
     async with AsyncXrio(NOWHERE, api_key=KEY) as client:
-        await client.get_batch_pages("b", cursor=cursor)  # type: ignore[arg-type]
+        await client.get_job_pages("b", cursor=cursor)  # type: ignore[arg-type]
 
 
 async def _read_and_reset_playbook_of(site: object) -> None:
@@ -196,21 +196,21 @@ def test_refuses_what_would_be_sent_as_other_than_the_caller_wrote() -> None:
             with pytest.raises(
                 TypeError, match=f"after takes an event's sequence, an int, not {type(not_an_int).__name__}$"
             ):
-                next(client.batch_events("b", after=not_an_int))  # type: ignore[arg-type]
-        with pytest.raises(TypeError, match="batch_id takes a string, not bytes"):
-            client.get_batch(b"b")  # type: ignore[arg-type]
-        with pytest.raises(TypeError, match="batch_id takes a string, not bytes"):
-            client.get_batch_pages(b"b")  # type: ignore[arg-type]
+                next(client.job_events("b", after=not_an_int))  # type: ignore[arg-type]
+        with pytest.raises(TypeError, match="job_id takes a string, not bytes"):
+            client.get_job(b"b")  # type: ignore[arg-type]
+        with pytest.raises(TypeError, match="job_id takes a string, not bytes"):
+            client.get_job_pages(b"b")  # type: ignore[arg-type]
         for call in (client.get_playbook, client.reset_playbook):
             with pytest.raises(TypeError, match="site takes a string, not bytes"):
                 call(b"example.com")  # type: ignore[arg-type]
         with pytest.raises(ValueError, match="cursor is empty"):
-            client.get_batch_pages("b", cursor="")
+            client.get_job_pages("b", cursor="")
         # Its type is checked first, so that a value that only compares equal to the empty text is no cursor at all.
         with pytest.raises(TypeError, match=f"cursor takes a string, not {type(mock.ANY).__name__}"):
-            client.get_batch_pages("b", cursor=mock.ANY)
+            client.get_job_pages("b", cursor=mock.ANY)
         with pytest.raises(TypeError, match="cursor takes a string, not int"):
-            client.get_batch_pages("b", cursor=1)  # type: ignore[arg-type]
+            client.get_job_pages("b", cursor=1)  # type: ignore[arg-type]
     # The client that awaits refuses the same, before anything is sent.
     with pytest.raises(ValueError, match="cursor is empty"):
         asyncio.run(_get_pages_with(""))
@@ -256,36 +256,45 @@ def test_refuses_a_site_no_request_can_name_before_sending_it(site: str, refusal
 
 
 @pytest.mark.parametrize(
-    ("batch_id", "refusal"),
+    ("job_id", "refusal"),
     [
-        ("", r"^batch_id is empty: no path can name it$"),
+        ("", r"^job_id is empty: no path can name it$"),
         (".", r"^\. is no Batch's id: no path can name it$"),
         ("..", r"^\.\. is no Batch's id: no path can name it$"),
         ("b\udc00", f"^A Batch's id {HALF}$"),
     ],
 )
-def test_refuses_a_batch_id_no_path_can_name_before_sending_it(batch_id: str, refusal: str) -> None:
+def test_refuses_a_job_id_no_path_can_name_before_sending_it(job_id: str, refusal: str) -> None:
     # A URL reads . and .. as steps through its path, so that a request would go to another route.
     with Xrio(NOWHERE, api_key=KEY) as client:
-        for call in (client.get_batch, client.cancel_batch, client.get_batch_pages):
+        for call in (client.get_job, client.cancel_job, client.get_job_pages):
             with pytest.raises(ValueError, match=refusal):
-                call(batch_id)
+                call(job_id)
         with pytest.raises(ValueError, match=refusal):
-            next(client.batch_pages(batch_id))
+            next(client.job_pages(job_id))
         with pytest.raises(ValueError, match=refusal):
-            next(client.batch_events(batch_id))
+            next(client.job_events(job_id))
 
     async def awaited() -> None:
         async with AsyncXrio(NOWHERE, api_key=KEY) as client:
-            for call in (client.get_batch, client.cancel_batch, client.get_batch_pages):
+            for call in (client.get_job, client.cancel_job, client.get_job_pages):
                 with pytest.raises(ValueError, match=refusal):
-                    await call(batch_id)
+                    await call(job_id)
             with pytest.raises(ValueError, match=refusal):
-                await anext(client.batch_pages(batch_id))
+                await anext(client.job_pages(job_id))
             with pytest.raises(ValueError, match=refusal):
-                await anext(client.batch_events(batch_id))
+                await anext(client.job_events(job_id))
 
     asyncio.run(awaited())
+
+
+@pytest.mark.parametrize("client", [Xrio, AsyncXrio])
+def test_reads_a_job_of_any_kind_by_names_of_no_kind(client: type[Xrio | AsyncXrio]) -> None:
+    # A job's reads take a Batch or a Crawl, so none is named for a Batch, and no old name is kept beside them.
+    for name in ("get_job", "cancel_job", "get_job_pages", "job_pages", "job_events", "submit_batch", "submit_crawl"):
+        assert callable(getattr(client, name))
+    for name in ("get_batch", "cancel_batch", "get_batch_pages", "batch_pages", "batch_events"):
+        assert not hasattr(client, name)
 
 
 HOLDS_WHAT_NONE_HAS = "this one holds a user name, a password, a query or a fragment, which no Engine's URL has"

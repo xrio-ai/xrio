@@ -8,9 +8,7 @@
  * @module
  */
 export {
-  type BatchEvent,
   type BatchPageResult,
-  type BatchPartResult,
   type BatchRequest,
   type BatchResult,
   type CallOptions,
@@ -29,7 +27,9 @@ export {
   isCrawl,
   isFailedPage,
   isSucceededPage,
+  type JobEvent,
   type JobPageResult,
+  type JobPartResult,
   type JobResult,
   type MapAnswer,
   type MapRequest,

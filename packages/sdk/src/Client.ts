@@ -24,16 +24,16 @@ import {
 import type { Options } from "./Options.ts"
 import {
   type FailedPageResult,
-  ReadBatchEventResponse,
   ReadBatchPage,
-  ReadBatchPartResponse,
   ReadBatchResponse,
   ReadCrawlPage,
   ReadCrawlResponse,
   ReadFetchResponse,
   ReadFetchUrlsResponse,
   ReadHealthResponse,
+  ReadJobEventResponse,
   ReadJobPage,
+  ReadJobPartResponse,
   ReadJobResponse,
   ReadMapResponse,
   ReadPlaybookResetResponse,
@@ -83,7 +83,7 @@ export type CrawlResult = typeof ReadCrawlResponse.Encoded
  */
 export type JobResult = typeof ReadJobResponse.Encoded
 /** A job's event, of any kind, a Batch's or a Crawl's, as its stream carries it, as JSON. */
-export type BatchEvent = typeof ReadBatchEventResponse.Encoded
+export type JobEvent = typeof ReadJobEventResponse.Encoded
 /** The answer to a read of a Site's Playbook, as JSON. */
 export type PlaybookResult = typeof ReadPlaybookResponse.Encoded
 /** The answer to a reset of a Site's Playbook, as JSON. */
@@ -93,7 +93,7 @@ export type PlaybookResetResult = typeof ReadPlaybookResetResponse.Encoded
  * a Crawl's, or a part of a job of a kind this client does not know, from a
  * newer Engine, as it came, its own fields and each page's among it.
  */
-export type BatchPartResult = typeof ReadBatchPartResponse.Encoded
+export type JobPartResult = typeof ReadJobPartResponse.Encoded
 /** A page of a Batch, as JSON. */
 export type BatchPageResult = typeof ReadBatchPage.Encoded
 /** A page of a Crawl, as JSON, with its depth, and for one that ended, what the Crawl did with its links. */
@@ -153,7 +153,7 @@ export interface CallOptions {
  * points.
  * What a call is given beside its request is checked before anything is
  * sent, so that one a program without types gives that its types do not take
- * rejects so too: a Batch's id, which is text a path can name, a Site, a
+ * rejects so too: a job's id, which is text a path can name, a Site, a
  * host name a path can name, and a call's options, as `CallOptions` says.
  */
 export interface Client {
@@ -194,12 +194,33 @@ export interface Client {
   map(request: MapRequest, options?: CallOptions): Promise<MapAnswer>
   /**
    * Batch, a job of many URLs, which the Engine runs apart from the request
-   * that submits it; and the reads of a job of any kind, a Crawl's among
-   * them, by its id.
+   * that submits it. It is read, followed and cancelled by its id through
+   * the reads of a job of any kind (`jobs`), which give it as a Batch.
    */
   readonly batch: {
     /** Submits a Batch, and answers with it as it was queued, at once. */
     submit(request: BatchRequest, options?: CallOptions): Promise<BatchResult>
+  }
+  /**
+   * Crawl, a job that fetches the pages of a Site found by following links
+   * from its start URL, which the Engine runs apart from the request that
+   * submits it. It is read, followed and cancelled by its id through the
+   * reads of a job of any kind (`jobs`), which give it as a Crawl.
+   */
+  readonly crawl: {
+    /**
+     * Submits a Crawl, and answers with it as it was queued, its start URL's
+     * page alone, at once. A request whose rules cannot be followed, or whose
+     * options every page would refuse, rejects with an `XrioApiError` of type
+     * `invalid_request` and is not queued.
+     */
+    submit(request: CrawlRequest, options?: CallOptions): Promise<CrawlResult>
+  }
+  /**
+   * The reads of a job of any kind, a Batch, a Crawl, or a job of a kind this
+   * client does not know, from a newer Engine, by its id; and its cancel.
+   */
+  readonly jobs: {
     /**
      * The job of `id`, of any kind, and how many of its pages are where: a
      * Batch, a Crawl, or a job of a kind this client does not know, from a
@@ -225,7 +246,7 @@ export interface Client {
      * signal, makes it throw an `XrioApiError` of type `invalid_request`
      * before anything is sent.
      */
-    events(id: string, options?: CallOptions & { readonly after?: number }): AsyncIterable<BatchEvent>
+    events(id: string, options?: CallOptions & { readonly after?: number }): AsyncIterable<JobEvent>
     /**
      * A part of a job's pages, of any kind: a Batch's in the order of its
      * URLs, a Crawl's in the order it added them, with each page's depth and
@@ -244,7 +265,7 @@ export interface Client {
      * Engine, comes as it came, its own fields and each page's among it, its
      * pages and its cursor checked as a Batch's are.
      */
-    pages(id: string, options?: CallOptions & { readonly cursor?: string }): Promise<BatchPartResult>
+    pages(id: string, options?: CallOptions & { readonly cursor?: string }): Promise<JobPartResult>
     /**
      * Every page of a job, of any kind, in the order `pages` gives them,
      * read a part at a time (`pages`), each part after the one before it, so
@@ -259,22 +280,6 @@ export interface Client {
     everyPage(id: string, options?: CallOptions): AsyncIterable<JobPageResult>
     /** Cancels the job of `id`, of any kind, and answers with it as it then stands, as `get` reads it. */
     cancel(id: string, options?: CallOptions): Promise<JobResult>
-  }
-  /**
-   * Crawl, a job that fetches the pages of a Site found by following links
-   * from its start URL, which the Engine runs apart from the request that
-   * submits it. It is read, followed and cancelled by its id through the
-   * reads of a job of any kind (`batch.get`, `batch.events`, `batch.pages`,
-   * `batch.everyPage`, `batch.cancel`), which give it as a Crawl.
-   */
-  readonly crawl: {
-    /**
-     * Submits a Crawl, and answers with it as it was queued, its start URL's
-     * page alone, at once. A request whose rules cannot be followed, or whose
-     * options every page would refuse, rejects with an `XrioApiError` of type
-     * `invalid_request` and is not queued.
-     */
-    submit(request: CrawlRequest, options?: CallOptions): Promise<CrawlResult>
   }
   /**
    * The Playbooks: what the Engine has learned works for each Site, from its
@@ -382,7 +387,7 @@ const iterator = <A, I, E extends XrioError>(
   // - A follow's failure as its body is read, its connection failing or what arrived on it not read, is noted where
   //   it happens, before the failed read's cleanup (`Calls.OnReadFailure`). So a close or an abort made while that
   //   cleanup runs, from within it or in a turn of the caller's own, comes after it.
-  // - Any other failure, `everyPage`'s among them, a follow the Engine ends before the Batch's end, and a defect, is
+  // - Any other failure, `everyPage`'s among them, a follow the Engine ends before the job's end, and a defect, is
   //   noted in the stream's fiber once the failed read's cleanup has run, as `tapCause` sees it. A part's body is read
   //   whole, and a follow that ended early has closed, so for a part's failure and that end the cleanup waits on
   //   nothing, and no turn of the caller's comes between. A close or an abort made from within it, as from the
@@ -641,10 +646,10 @@ export const createClient = async (options: Options): Promise<Client> => {
   const batch = encoded(ReadBatchResponse)
   const crawl = encoded(ReadCrawlResponse)
   const job = encoded(ReadJobResponse)
-  const event = Schema.encodeSync(ReadBatchEventResponse)
+  const event = Schema.encodeSync(ReadJobEventResponse)
   const playbook = encoded(ReadPlaybookResponse)
   const playbookReset = encoded(ReadPlaybookResetResponse)
-  const part = encoded(ReadBatchPartResponse)
+  const part = encoded(ReadJobPartResponse)
   const page = Schema.encodeSync(ReadJobPage)
   return {
     health: (call) => run(() => health(calls.health), call),
@@ -653,29 +658,31 @@ export const createClient = async (options: Options): Promise<Client> => {
     search: (request, call) => run(() => searchResult(calls.search(request)), call),
     map: (request, call) => run(() => mapResult(calls.map(request)), call),
     batch: {
-      submit: (request, call) => run(() => batch(calls.submitBatch(request)), call),
-      get: (id, call) => run(() => job(calls.getBatch(id)), call),
+      submit: (request, call) => run(() => batch(calls.submitBatch(request)), call)
+    },
+    crawl: {
+      submit: (request, call) => run(() => crawl(calls.submitCrawl(request)), call)
+    },
+    jobs: {
+      get: (id, call) => run(() => job(calls.getJob(id)), call),
       // Each checks its options and takes its signal in `run` or `iterate`, then reads its own options once, at the
       // call (`readNow`).
       events: (id, given) =>
         iterate(
-          () => calls.batchEvents(id, readNow(given, Calls.batchEventsOptions)),
+          () => calls.jobEvents(id, readNow(given, Calls.jobEventsOptions)),
           event,
           given,
-          ["signal", ...Calls.batchEventsOptions],
-          Calls.isBatchEnd
+          ["signal", ...Calls.jobEventsOptions],
+          Calls.endsJob
         ),
       pages: (id, given) =>
         run(
-          () => part(calls.batchPart(id, readNow(given, Calls.batchPartOptions))),
+          () => part(calls.jobPart(id, readNow(given, Calls.jobPartOptions))),
           given,
-          ["signal", ...Calls.batchPartOptions]
+          ["signal", ...Calls.jobPartOptions]
         ),
-      everyPage: (id, given) => iterate(() => calls.everyBatchPage(id), page, given, ["signal"]),
-      cancel: (id, call) => run(() => job(calls.cancelBatch(id)), call)
-    },
-    crawl: {
-      submit: (request, call) => run(() => crawl(calls.submitCrawl(request)), call)
+      everyPage: (id, given) => iterate(() => calls.everyJobPage(id), page, given, ["signal"]),
+      cancel: (id, call) => run(() => job(calls.cancelJob(id)), call)
     },
     playbooks: {
       show: (site, call) => run(() => playbook(calls.showPlaybook(site)), call),
