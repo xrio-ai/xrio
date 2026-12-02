@@ -434,6 +434,22 @@ const sequence = described(
 )
 
 /**
+ * Where a page's end is among a Crawl's events and its pages, beside each form
+ * of it: the Crawl's events', and a webhook's that leaves the page out.
+ */
+export const pageEndedPlace = {
+  sequence,
+  /** The page's place among the Crawl's pages, from 0, its start URL's. */
+  position: described(Count, "The page's place among the Crawl's pages, from 0 for its start URL's")
+}
+
+/** A Crawl's page URL as its pages and events give it, for a form of a page's end that gives the URL alone. */
+export const CrawlPageUrl = crawlPageUrl.url
+
+/** A Crawl's page's depth as its pages and events give it, for a form of a page's end that gives it alone. */
+export const CrawlPageDepth = depth.depth
+
+/**
  * A step in a Crawl's progress, numbered from 1 within the Crawl, so that a
  * follower can go on after the last one it saw: one `crawlPageEnded` for
  * each page as it ends, with its result, its error or why it was skipped,
@@ -450,9 +466,7 @@ const sequence = described(
 export const CrawlEvent = Schema.Union([
   Schema.Struct({
     type: described(Schema.Literal("crawlPageEnded"), "A page ended, with its result, its error or why it was skipped"),
-    sequence,
-    /** The page's place among the Crawl's pages, from 0, its start URL's. */
-    position: described(Count, "The page's place among the Crawl's pages, from 0 for its start URL's"),
+    ...pageEndedPlace,
     page: described(CrawlEndedPage, "The page, with its result, its error or why it was skipped")
   }),
   Schema.Struct({
