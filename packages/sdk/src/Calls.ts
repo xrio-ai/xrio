@@ -55,6 +55,7 @@ import { Sse } from "effect/encoding"
 import { HttpClient, HttpClientError, HttpClientRequest, HttpClientResponse } from "effect/http"
 import { HttpApiClient } from "effect/http-api"
 import { EngineUnreachable, reportOf, UnexpectedResponse, UnknownError } from "./ClientError.ts"
+import { isEventStream } from "./EventStream.ts"
 import { checked, type Options } from "./Options.ts"
 import {
   ReadBatchResponse,
@@ -2286,8 +2287,12 @@ export const make = Effect.fn("Calls.make")(function*(httpClient: HttpClient.Htt
       if (status < 200 || status > 299) {
         return yield* errorOf(declaredErrors["job.events"], url, status, yield* jsonOf(url, response))
       }
+      // The one value the HTTP client gives, which is all the check can read. A runtime's `fetch` joins several
+      // fields with a comma, which the grammar refuses outside a quoted value, so that one of server-sent events
+      // does not pass for all; but two whose joined text is itself one such type pass, and a client that keeps one
+      // field of several, as Node's `http` module keeps the first, gives that one alone.
       const contentType = response.headers["content-type"] ?? ""
-      if (!/^text\/event-stream\s*(;|$)/i.test(contentType)) {
+      if (!isEventStream(contentType)) {
         return yield* new UnexpectedResponse({
           url,
           status,

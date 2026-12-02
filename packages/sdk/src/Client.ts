@@ -239,12 +239,17 @@ export interface Client {
      * nothing. An Engine that ends it sooner, as by stopping, makes it throw
      * `EngineUnreachable`, after which it can be followed again after the
      * last event it gave. A follow at or past an ended job's last event, its
-     * end, is given that end again, and ends there. An
-     * error the Engine reports on the stream carries the stream's own status,
-     * 200. Leaving the loop that reads them closes the request's connection,
-     * as the signal does. An option this call does not take, beside the
-     * signal, makes it throw an `XrioApiError` of type `invalid_request`
-     * before anything is sent.
+     * end, is given that end again, and ends there. A successful answer
+     * whose content type, as `fetch` gives it, is not server-sent events',
+     * `text/event-stream` with parameters or none, makes it throw
+     * `UnexpectedResponse` before any event; an answer whose head `fetch`
+     * itself refuses, as a field holding a control character, makes it
+     * throw `EngineUnreachable`, as an answer that never arrived does. An
+     * error the Engine reports on the stream carries the stream's own
+     * status, 200. Leaving the loop that reads them closes the request's
+     * connection, as the signal does. An option this call does not take,
+     * beside the signal, makes it throw an `XrioApiError` of type
+     * `invalid_request` before anything is sent.
      */
     events(id: string, options?: CallOptions & { readonly after?: number }): AsyncIterable<JobEvent>
     /**

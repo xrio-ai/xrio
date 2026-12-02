@@ -156,10 +156,14 @@ export class XrioClient extends Context.Service<XrioClient, {
      * client does not know among them; an Engine that ends it sooner, as by stopping, fails it with
      * `EngineUnreachable`, after which it can be followed again after the
      * last event it gave. A follow at or past an ended job's last event, its
-     * end, is given that end again, and ends there. An
-     * error the Engine reports on the stream carries the stream's own status,
-     * 200. An option this call does not take fails it with `InvalidRequest`
-     * before anything is sent.
+     * end, is given that end again, and ends there. A successful answer
+     * whose content type, as the HTTP client gives it, is not server-sent
+     * events', `text/event-stream` with parameters or none, fails it with
+     * `UnexpectedResponse` before any event; an answer whose head the HTTP
+     * client itself refuses fails it with `EngineUnreachable`, as an answer
+     * that never arrived does. An error the Engine reports on the stream
+     * carries the stream's own status, 200. An option this call does not
+     * take fails it with `InvalidRequest` before anything is sent.
      */
     readonly events: (
       id: string,
