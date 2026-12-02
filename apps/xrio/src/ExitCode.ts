@@ -46,6 +46,14 @@ export const usageError = 2
 export const notUpdated = 1
 
 /**
+ * `xrio` did not run: the Node release it was started on is outside the range
+ * its package declares, and nothing said to run anyway (`NodeRelease.ts`).
+ * It is 1, as for any command that fails for a reason of its own rather than
+ * the request's.
+ */
+export const unsupportedNode = 1
+
+/**
  * The Engine could not be had: in `xrio`'s own process, it could not start,
  * for its settings, its state directory, the browser, the location database or
  * the Proxy Source; a running Engine could not be reached, or did not answer.

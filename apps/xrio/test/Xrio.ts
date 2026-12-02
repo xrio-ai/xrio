@@ -26,6 +26,7 @@ import { format } from "node:util"
 import { runWith, StdoutIsTerminal } from "../src/Cli.ts"
 import { Place, type Whereabouts } from "../src/ConfigFile.ts"
 import { EngineConnection, EngineNotReached } from "../src/EngineConnection.ts"
+import { NodeVersion } from "../src/NodeRelease.ts"
 import { onFileSystem } from "./FileSystemChange.ts"
 
 /** What `xrio` wrote, and the code it would have exited with. */
@@ -56,6 +57,8 @@ interface XrioOptions {
    * the home folder; this process's own if left out.
    */
   readonly place?: Whereabouts
+  /** The Node version `xrio` checks as it starts, such as `24.22.0`; the running Node's if left out. */
+  readonly nodeVersion?: string
   /** The terminal the wizard's prompts read and draw on; the process's own if left out. */
   readonly terminal?: Terminal.Terminal
   /** Whether standard output is a terminal, where the prompts draw; true if left out, as for a person. */
@@ -247,6 +250,9 @@ export const xrio = (args: ReadonlyArray<string>, options: XrioOptions = {}) =>
           ? (effect) => effect
           : Effect.provideService(Terminal.Terminal, options.terminal),
         Effect.provideService(StdoutIsTerminal, options.stdoutIsTerminal ?? true),
+        options.nodeVersion === undefined
+          ? (effect) => effect
+          : Effect.provideService(NodeVersion, options.nodeVersion),
         Effect.provide(Layer.merge(NodeServices.layer, stdio)),
         Effect.provideService(Console.Console, console),
         Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromEnv({ env })),

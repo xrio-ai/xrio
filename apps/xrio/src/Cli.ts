@@ -14,6 +14,7 @@ import { fetchCommand } from "./FetchCommand.ts"
 import { keyCommand } from "./KeyCommand.ts"
 import { mapCommand } from "./MapCommand.ts"
 import { mcpCommand } from "./McpCommand.ts"
+import { checkNodeRelease } from "./NodeRelease.ts"
 import {
   ArgumentsCut,
   argumentsCut,
@@ -222,11 +223,15 @@ const writingWith =
 
 /**
  * Runs the command line, so that standard output carries only what was asked
- * for. Log lines go to standard error as JSON, warnings and worse unless
- * `--log-level` says otherwise. What is written through the console, such as
- * the help shown for a command line that cannot be read, goes to standard
- * error too, unless the command line asks for help, the version or shell
- * completions. A command line that cannot be read exits with the code of an
+ * for, once the Node release it runs on is found in the range its package
+ * declares, or is let through by `XRIO_SKIP_NODE_CHECK` (`checkNodeRelease`),
+ * before the command line is read: otherwise `xrio` ends there, whatever the
+ * command, with the reason on standard error. Log lines go to standard
+ * error as JSON, warnings and worse unless `--log-level` says otherwise.
+ * What is written through the console, such as the help shown for a command
+ * line that cannot be read, goes to standard error too, unless the command
+ * line asks for help, the version or shell completions. A command line that
+ * cannot be read exits with the code of an
  * invalid request, and so does one that gives `--wizard` a value
  * ({@link givesWizardValue}), or that starts the wizard for `xrio search`,
  * `xrio map` or `xrio crawl` with any other word than the command's name
@@ -325,7 +330,10 @@ export const running = <A, R>(args: ReadonlyArray<string>, program: Effect.Effec
         } takes no other word than the command's name, since its previews could show one as given: give each value at its prompts`
       )
       : program
-    return yield* read.pipe(
+    // Before the command line is read, so that no command, help and the version included, runs on a release whose
+    // JSON.parse can give wrong data: one rule for every command, with one way past it, rather than a list to keep.
+    return yield* checkNodeRelease().pipe(
+      Effect.andThen(read),
       Effect.catchTag(
         "ShowHelp",
         (help) => help.errors.length === 0 ? Effect.void : Effect.fail(new Exit({ code: usageError }))

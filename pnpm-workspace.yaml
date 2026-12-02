@@ -59,10 +59,12 @@ catalog:
   # by infra/packages/check-packed.sh, as attw (above) is.
   publint: 0.3.25
   # Reads a range of versions as npm and pnpm do: the Node range the
-  # manifests declare, in its test (tests/NodeRange.unit.test.ts) and in
-  # infra/packages/program.sh, which finds the runtime check's floor of Node.
-  # Its types are the tests package's alone: an @types package at the root
-  # would sit above the MIT packages, which do not declare it.
+  # manifests declare, in the xrio command, which refuses to start on a
+  # release outside it (apps/xrio/src/NodeRelease.ts), in its test
+  # (tests/NodeRange.unit.test.ts) and in infra/packages/program.sh, which
+  # finds the runtime check's floor of Node. Its types are the tests
+  # package's and the xrio command's, never the root's: an @types package at
+  # the root would sit above the MIT packages, which do not declare it.
   semver: 7.8.5
   # The Public Suffix List, to find a host's registrable domain, its Site.
   tldts: 7.5.4

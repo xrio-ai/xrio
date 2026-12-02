@@ -51,7 +51,7 @@ const misreadingEscapedKeys = [
 const fixed = ["24.22.1", "24.22.2", "24.22.3", "24.23.0", "26.12.1", "26.13.0", "26.13.1", "26.14.0"]
 
 describe("the Node range the manifests declare", () => {
-  it("is one range, written alike in each workspace package that declares one, the published packages among them", () => {
+  it("is one range, written alike in each workspace package that declares one, the published packages and xrio's among them", () => {
     const workspace: { readonly packages: ReadonlyArray<string> } = parse(
       readFileSync(new URL("pnpm-workspace.yaml", root), "utf8")
     )
@@ -66,7 +66,8 @@ describe("the Node range the manifests declare", () => {
     })
     assert.includeMembers(
       declared.map(([path]) => path),
-      ["package.json", "packages/contract/package.json", "packages/sdk/package.json"]
+      // xrio's, which the command reads to refuse a release outside it as it starts.
+      ["package.json", "apps/xrio/package.json", "packages/contract/package.json", "packages/sdk/package.json"]
     )
     assert.deepStrictEqual(declared, declared.map(([path]) => [path, range] as const))
   })
@@ -77,6 +78,10 @@ describe("the Node range the manifests declare", () => {
     assert.deepStrictEqual(fixed.filter((version) => !semver.satisfies(version, range)), [])
     // The 25 line ended without the fix, so none of its releases is taken in, not only the one listed.
     assert.isFalse(semver.intersects(range, "25.x"), range)
+  })
+
+  it("is the range the README's requirements name", () => {
+    assert.include(readFileSync(new URL("README.md", root), "utf8"), `Node \`${range}\`, the range`)
   })
 
   it("takes in the Node of CI's runner image", () => {

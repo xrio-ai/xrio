@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
-import { Console, Effect, Exit, Option, Terminal } from "effect"
+import { Console, Effect, Exit, Option, Stdio, Terminal } from "effect"
 import { running } from "../src/Cli.ts"
 import { Exit as XrioExit, exitCodes } from "../src/ExitCode.ts"
 import { quietTerminal } from "./Xrio.ts"
@@ -27,7 +27,9 @@ const ran = <A, R>(args: ReadonlyArray<string>, program: Effect.Effect<A, never,
           : Reflect.get(target, key, receiver)
     })
     const exit = yield* Effect.exit(running(args, program)).pipe(
-      Effect.provideService(Console.Console, keeping)
+      Effect.provideService(Console.Console, keeping),
+      // For the check of the Node release, which writes nothing on a release in the range, as the tests run on.
+      Effect.provide(Stdio.layerTest({}))
     )
     return { errors, outputs, exit }
   })
