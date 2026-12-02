@@ -322,7 +322,7 @@ describe("Searcher", () => {
   it.effect("refuses a backend this Engine does not have, before any page is fetched", () =>
     Effect.gen(function*() {
       const { requests, searcher } = searcherAnswering(() => ({ results: results(3) }))
-      const error = yield* searcher.search(search({ backend: "google" })).pipe(Effect.flip)
+      const error = yield* searcher.search(search({ backend: "duckduckgo" })).pipe(Effect.flip)
       assert.strictEqual(error._tag, "InvalidRequest")
       assert.strictEqual(requests.length, 0)
     }))
@@ -669,7 +669,7 @@ describe("Searcher", () => {
       const { requests, searcher } = searcherAnswering(() => ({ results: results(10) }), {
         get backend() {
           leap(1_200)
-          return "google" as const
+          return "duckduckgo" as const
         }
       })
       const error = yield* searcher.search(new SearchRequest({ query: "night trains", timeoutMs: 1_000 })).pipe(

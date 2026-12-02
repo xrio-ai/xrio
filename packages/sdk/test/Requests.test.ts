@@ -13,7 +13,13 @@ import { Effect, Result } from "effect"
 import { OpenApi } from "effect/http-api"
 import { parse } from "node:querystring"
 import { runInNewContext } from "node:vm"
-import { type BatchRequest, type FetchRequest, type FetchUrlsRequest, XrioApiError } from "../src/index.ts"
+import {
+  type BatchRequest,
+  type FetchRequest,
+  type FetchUrlsRequest,
+  type SearchRequest,
+  XrioApiError
+} from "../src/index.ts"
 import { asIf, clients, rejection, standIn } from "./StandIn.ts"
 
 /** A request the stand-in received: its method, its path and its body as JSON. */
@@ -374,6 +380,24 @@ describe("A client's request", () => {
         assert.instanceOf(rejected, XrioApiError)
         assert.strictEqual(rejected instanceof XrioApiError ? rejected.type : "", "invalid_request")
       }
+      assert.deepStrictEqual(received, [])
+    }).pipe(Effect.scoped))
+
+  it.effect("refuses a Search on google before sending, as on any name the contract does not list, in the same words, through both clients", () =>
+    Effect.gen(function*() {
+      const { client, promised, received } = yield* recording
+      const refusals = (search: SearchRequest) =>
+        Effect.gen(function*() {
+          const refused = yield* Effect.flip(client.search(search))
+          assert.strictEqual(refused._tag, "InvalidRequest")
+          const rejected = yield* rejection(() => promised.search(search))
+          assert.strictEqual(rejected instanceof XrioApiError ? rejected.type : "", "invalid_request")
+          return [refused.message, rejected instanceof XrioApiError ? rejected.message : ""]
+        })
+      // @ts-expect-error google is no Search Backend's name.
+      const google = yield* refusals({ query: "rivers", backend: "google" })
+      // @ts-expect-error Nor is altavista.
+      assert.deepStrictEqual(google, yield* refusals({ query: "rivers", backend: "altavista" }))
       assert.deepStrictEqual(received, [])
     }).pipe(Effect.scoped))
 

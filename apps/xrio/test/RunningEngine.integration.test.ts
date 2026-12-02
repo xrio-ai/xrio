@@ -89,7 +89,7 @@ describe.skipIf(executablePath === undefined)("a command of the CLI and the runn
         assert.strictEqual(started.code, exitCodes.not_found, started.stderr)
         const differing: ReadonlyArray<readonly [string, ReadonlyArray<string>, Readonly<Record<string, string>>]> = [
           ["none", [], {}],
-          ["another by its flag", ["--search-backend", "google"], {}],
+          ["another by its flag", ["--search-backend", "bing"], {}],
           ["another by its variable", [], { XRIO_SEARCH_BACKEND: "bing" }]
         ]
         for (const [given, flags, env] of differing) {

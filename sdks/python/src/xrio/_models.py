@@ -101,7 +101,7 @@ JobKind = Literal["batch"]
 SearchPageVerdict = Literal["ok"]
 """The Verdict of a results page a Search answers from."""
 
-SearchBackendName = Literal["bing", "duckduckgo", "google"]
+SearchBackendName = Literal["bing", "duckduckgo"]
 """A Search Backend: a search engine whose results pages a Search can read."""
 
 

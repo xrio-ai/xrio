@@ -4,14 +4,15 @@ import { ErrorBody, httpUrlRule, openApiPath, SearchBackendName, SearchResponse 
 import { Telemetry } from "@xrio/engine"
 import { isolated, makeCollector } from "@xrio/engine/test/Collector"
 import { Effect, Layer, Schema } from "effect"
+import { backendNames } from "./BackendNames.ts"
 import { decoder, jsonOf, requestOf, send, withHandler } from "./RestClient.ts"
 import { actingQuery, pageRequestIds, refusedQuery, searchingEngine, unreadableQuery } from "./SearchingEngine.ts"
 
 const decodeError = decoder(ErrorBody)
 const decodeSearch = decoder(SearchResponse)
 
-/** Whether `text` holds a Search Backend's name, in any letter case. */
-const namesABackend = (text: string) => SearchBackendName.literals.some((name) => text.toLowerCase().includes(name))
+/** Whether `text` holds any of `backendNames`, in any letter case, inside a word too. */
+const namesABackend = (text: string) => backendNames.some((name) => text.toLowerCase().includes(name))
 
 /** A place in the document, as the property names that lead to it, written as one text. */
 const placeOf = (at: ReadonlyArray<string>) => at.join(" > ")
@@ -42,7 +43,7 @@ const listPlaces = [
 
 /**
  * The places of the description of a Fetch's `referer`, the one text of the
- * document beside those lists that holds a backend's name: in its one clause
+ * document beside those lists that `namesABackend` finds: in its one clause
  * on the results page a Fetch arrives from without a referer, which names
  * where a Fetch comes from and no Search Backend.
  */
@@ -148,6 +149,19 @@ layer(searchingEngine)("The REST API's Search", (it) => {
       }
     }))
 
+  it.effect("refuses a Search on google as on any name the contract does not list, in the same words", () =>
+    Effect.gen(function*() {
+      const [google, another] = [
+        yield* searchOf("rivers", { backend: "google" }),
+        yield* searchOf("rivers", {
+          backend: "altavista"
+        })
+      ]
+      const refusal = decodeError(jsonOf(google)).error
+      assert.deepStrictEqual([google.status, refusal.type], [400, "invalid_request"])
+      assert.strictEqual(refusal.message, decodeError(jsonOf(another)).error.message)
+    }))
+
   it.effect("exports the spans and log lines of its Searches with no part of their query", () =>
     Effect.gen(function*() {
       const collector = yield* makeCollector()
@@ -186,9 +200,10 @@ layer(searchingEngine)("The REST API's Search", (it) => {
       const { lists, texts } = textsOf(jsonOf(answered))
       // The request's and the answer's lists of backends, each the contract's, in its order, at its own place.
       assert.sameMembers(lists, listPlaces)
-      // Every other text of the whole document that holds a backend's name is a Fetch's referer's description, at
-      // its own place, and is that description word for word: so no description, title, name or default anywhere
-      // else, and no sentence added to that description, says which backend a Search takes when nothing names one.
+      // Every other text of the whole document that `namesABackend` finds is a Fetch's referer's description, at its
+      // own place, and is that description word for word: so no description, title, name or default anywhere else,
+      // and no sentence added to that description, says which backend a Search takes when nothing names one, or
+      // offers google as one.
       for (const { place, text } of texts.filter((each) => namesABackend(each.text))) {
         assert.include(refererPlaces, place, text)
         assert.strictEqual(text, refererDescription, place)

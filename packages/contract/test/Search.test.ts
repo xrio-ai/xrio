@@ -121,6 +121,18 @@ describe("SearchRequest", () => {
       })
   )
 
+  it("names two backends, bing and duckduckgo", () => {
+    assert.deepStrictEqual(SearchBackendName.literals, ["bing", "duckduckgo"])
+  })
+
+  it.effect("refuses google as it refuses any name it does not list, in the same words", () =>
+    Effect.gen(function*() {
+      assert.strictEqual(
+        yield* refusal({ query: "q", backend: "google" }),
+        yield* refusal({ query: "q", backend: "altavista" })
+      )
+    }))
+
   it.effect("takes a query of the greatest length, each code point counted once", () =>
     Effect.gen(function*() {
       for (const query of ["q".repeat(maxSearchQueryLength), globe.repeat(maxSearchQueryLength)]) {

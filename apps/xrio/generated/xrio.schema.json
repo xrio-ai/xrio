@@ -253,10 +253,9 @@
           "type": "string",
           "enum": [
             "bing",
-            "duckduckgo",
-            "google"
+            "duckduckgo"
           ],
-          "description": "The Search Backend a Search whose request names none searches on, and no other: bing, duckduckgo or google; without it, the Engine's own"
+          "description": "The Search Backend a Search whose request names none searches on, and no other: bing or duckduckgo; without it, the Engine's own"
         }
       },
       "additionalProperties": false

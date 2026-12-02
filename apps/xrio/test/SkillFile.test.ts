@@ -8,7 +8,7 @@ import { parse as parseYaml } from "yaml"
 import { xrio } from "../src/Cli.ts"
 import { configFlag } from "../src/ConfigFile.ts"
 import { engineNotRunning, engineRunning, engineUnavailable, exitCodes } from "../src/ExitCode.ts"
-import { settingsFlags } from "../src/Settings.ts"
+import { fileJsonSchema, settingsFlags } from "../src/Settings.ts"
 import { skillFolders, skillSource, stamped, writtenBy, writtenUnchanged } from "../src/SkillCommand.ts"
 import { xrio as runXrio } from "./Xrio.ts"
 
@@ -1085,6 +1085,20 @@ describe("the skill file", () => {
         `whether xrio ${path} says it takes the settings`
       )
     }
+  })
+
+  it("lists in --search-backend's item the names the setting takes, and no other, as the setting's schema has them", () => {
+    // The flag takes any text and checks it after the parser, so the test of a choice flag's values does not read it.
+    const item = sectionNamed("Settings").lines.find((line) => line.startsWith("- `--search-backend`")) ?? ""
+    const listed = /and no other: ([^;]+);/u.exec(item)?.[1]?.split(/, | or /u)
+    const { backend } = Schema.decodeUnknownSync(
+      Schema.Struct({
+        search: Schema.Struct({
+          properties: Schema.Struct({ backend: Schema.Struct({ enum: Schema.Array(Schema.String) }) })
+        })
+      })
+    )(fileJsonSchema()["properties"]).search.properties
+    assert.deepStrictEqual(listed, backend.enum)
   })
 
   it("lists every setting's flag under Settings, and nothing else", () => {

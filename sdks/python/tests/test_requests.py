@@ -128,6 +128,35 @@ def test_refuses_an_option_given_none_at_the_top_of_a_batch_before_sending(optio
     asyncio.run(awaited())
 
 
+def test_refuses_a_search_on_google_before_sending_as_on_any_name_the_contract_does_not_list() -> None:
+    # Through each client, naming backend in the same words for google as for any other name, and nothing reaches
+    # the stand-in.
+    def refusals(backend: str) -> list[str]:
+        options = cast("dict[str, Any]", {"backend": backend})
+        with (
+            httpx.Client(transport=httpx.MockTransport(_nothing_sent)) as http,
+            Xrio(NOWHERE, api_key=KEY, http_client=http) as client,
+            pytest.raises(ValidationError, match="\nbackend\n") as refused,
+        ):
+            client.search("rivers", **options)
+
+        async def awaited() -> ValidationError:
+            async with (
+                httpx.AsyncClient(transport=httpx.MockTransport(_nothing_sent)) as http,
+                AsyncXrio(NOWHERE, api_key=KEY, http_client=http) as client,
+            ):
+                with pytest.raises(ValidationError, match="\nbackend\n") as refused_awaiting:
+                    await client.search("rivers", **options)
+                return refused_awaiting.value
+
+        return [
+            str(error.errors(include_url=False)).replace(backend, "<name>")
+            for error in (refused.value, asyncio.run(awaited()))
+        ]
+
+    assert refusals("google") == refusals("altavista")
+
+
 def test_refuses_one_url_given_as_the_list_of_several() -> None:
     with Xrio(NOWHERE, api_key=KEY) as client:
         with pytest.raises(TypeError, match="list of URLs"):

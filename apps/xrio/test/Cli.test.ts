@@ -23,6 +23,7 @@ import {
   usageError
 } from "../src/ExitCode.ts"
 import { valueCut } from "../src/Output.ts"
+import { namings } from "./BackendNames.ts"
 import { nameRefused } from "./HeaderReasons.ts"
 import { pressed, quietTerminal, scriptedTerminal, typed, xrio } from "./Xrio.ts"
 
@@ -382,18 +383,12 @@ const unreadableRefusal = "Expected a path without a NUL character, U+FFFD or an
  * Engine has a backend of its own, and not which.
  */
 const searchBackendDescription =
-  "The Search Backend a Search whose request names none searches on, and no other: bing, duckduckgo or google; "
+  "The Search Backend a Search whose request names none searches on, and no other: bing or duckduckgo; "
   + "without it, the Engine's own"
 
 /** The line of a command's help that describes `--search-backend`, without its indent and the space before the text. */
 const helpLine = (help: string) =>
   (help.split("\n").find((line) => line.trim().startsWith("--search-backend")) ?? "").trim().replace(/ {2,}/u, " ")
-
-/** How often `text` names each Search Backend, by its name as a word. */
-const namings = (text: string) =>
-  ["bing", "duckduckgo", "google"].map((backend) =>
-    text.match(new RegExp(String.raw`\b${backend}\b`, "giu"))?.length ?? 0
-  )
 
 /**
  * The variables and the place of a `config show` given no path of the machine
@@ -416,10 +411,29 @@ const ownSettings = {
   place: { workingDirectory: "/work/here", platform: "linux", home: "/home/someone" }
 } as const
 
+/**
+ * What `config show` writes to standard error when `name` is given as the
+ * Search Backend by its flag, its variable and its key in a config file, in
+ * that order, each checked to exit 2 with nothing on standard output; the
+ * file's path is written `<file>`.
+ */
+const backendRefusals = (name: string) =>
+  Effect.gen(function*() {
+    const file = yield* configFile(`search:\n  backend: ${name}\n`)
+    const ran = [
+      yield* xrio(["config", "show", "--search-backend", name], ownSettings),
+      yield* xrio(["config", "show"], { ...ownSettings, env: { ...ownSettings.env, XRIO_SEARCH_BACKEND: name } }),
+      yield* xrio(["config", "show"], { ...ownSettings, env: { ...ownSettings.env, XRIO_CONFIG: file } })
+    ]
+    for (const { code, stdout } of ran) assert.deepStrictEqual([code, stdout], [usageError, ""], name)
+    return ran.map(({ stderr }) => stderr.replace(file, "<file>"))
+  })
+
 describe("the Search Backend's setting", () => {
   it.effect("names no backend as the Engine's own: in all of config show, only one named, and the help, the schema and a refusal in their own neutral words", () =>
     Effect.gen(function*() {
-      // The temporary folder the run makes its own folders in, at a path that names every backend: none of it is shown.
+      // The temporary folder the run makes its own folders in, at a path that holds every name `namings` counts: none of it
+      // is shown.
       const fileSystem = yield* FileSystem.FileSystem
       const temporary = `${yield* fileSystem.makeTempDirectoryScoped()}/bing-duckduckgo-google`
       yield* fileSystem.makeDirectory(temporary)
@@ -446,7 +460,7 @@ describe("the Search Backend's setting", () => {
       const schema = JSON.parse((yield* xrio(["config", "schema"])).stdout)
       assert.deepStrictEqual(schema.properties.search.properties.backend, {
         type: "string",
-        enum: ["bing", "duckduckgo", "google"],
+        enum: ["bing", "duckduckgo"],
         description: searchBackendDescription
       })
       const flagLine =
@@ -457,9 +471,20 @@ describe("the Search Backend's setting", () => {
       assert.deepStrictEqual([refused.code, refused.stdout, refused.stderr], [
         usageError,
         "",
-        `xrio: --search-backend cannot be used: Expected "bing" | "duckduckgo" | "google"\n`
+        `xrio: --search-backend cannot be used: Expected "bing" | "duckduckgo"\n`
       ])
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("refuses google by its flag, its variable and its key in xrio.yaml, in the words of any other name", () =>
+    Effect.gen(function*() {
+      const google = yield* backendRefusals("google")
+      assert.deepStrictEqual(google, yield* backendRefusals("altavista"))
+      assert.deepStrictEqual(google, [
+        `xrio: --search-backend cannot be used: Expected "bing" | "duckduckgo"\n`,
+        `xrio: XRIO_SEARCH_BACKEND cannot be used: Expected "bing" | "duckduckgo"\n`,
+        `xrio: search.backend in <file> cannot be used: Expected "bing" | "duckduckgo"\n`
+      ])
+    }).pipe(Effect.scoped))
 })
 
 describe("xrio's settings", () => {

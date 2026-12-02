@@ -12,7 +12,7 @@ import { isAtMostCodePoints } from "./Text.ts"
  * own that a Search takes when neither the request nor the Engine's settings
  * name one.
  */
-export const SearchBackendName = Schema.Literals(["bing", "duckduckgo", "google"])
+export const SearchBackendName = Schema.Literals(["bing", "duckduckgo"])
 export type SearchBackendName = typeof SearchBackendName.Type
 
 /**

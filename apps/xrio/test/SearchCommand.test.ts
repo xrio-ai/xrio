@@ -8,7 +8,6 @@ import {
   InvalidRequest,
   maxSearchQueryLength,
   NavigationFailed,
-  SearchBackendName,
   SearchResponse,
   Timeout,
   toErrorBody,
@@ -21,6 +20,7 @@ import { Effect, Layer, Schema } from "effect"
 import type { IncomingMessage, ServerResponse } from "node:http"
 import { exitCodes, usageError } from "../src/ExitCode.ts"
 import { queryOf } from "../src/SearchCommand.ts"
+import { namings } from "./BackendNames.ts"
 import { withoutShellProxies } from "./Proxies.ts"
 import { key, listenerPort, listening } from "./RestClient.ts"
 import { refusedQuery, searchingEngine } from "./SearchingEngine.ts"
@@ -89,10 +89,6 @@ const searchedLines = [
   ""
 ].join("\n")
 
-/** How often `text` names each Search Backend, by its name as a word. */
-const namings = (text: string) =>
-  SearchBackendName.literals.map((backend) => text.match(new RegExp(String.raw`\b${backend}\b`, "giu"))?.length ?? 0)
-
 /** The line of `xrio search`'s help that describes `--backend`, without its indent and the space before the text. */
 const backendHelpLine = (help: string) =>
   (help.split("\n").find((line) => line.trim().startsWith("--backend ")) ?? "").trim().replace(/ {2,}/u, " ")
@@ -125,7 +121,7 @@ describe("xrio search", () => {
         "--language",
         "pt-BR",
         "--backend",
-        "google",
+        "bing",
         "--timeout",
         "30"
       ], { engine: { url: engine.url, key } })
@@ -136,7 +132,7 @@ describe("xrio search", () => {
       ])
       assert.deepStrictEqual(engine.taken.map(({ body }) => body), [
         { query: "longest river", limit: 10, timeoutMs: 60_000 },
-        { query: "longest river", limit: 5, country: "US", language: "pt-BR", backend: "google", timeoutMs: 30_000 }
+        { query: "longest river", limit: 5, country: "US", language: "pt-BR", backend: "bing", timeoutMs: 30_000 }
       ])
     }))
 
@@ -170,6 +166,13 @@ describe("xrio search", () => {
         assert.strictEqual(ran.code, usageError, `${flag.join(" ")}: ${ran.stderr}`)
         assert.strictEqual(ran.stdout, "")
       }
+      // google as any other name the contract does not list, in the same words.
+      const [google, another] = [
+        yield* xrio(["search", "rivers", "--backend", "google"], { engine }),
+        yield* xrio(["search", "rivers", "--backend", "altavista"], { engine })
+      ]
+      assert.deepStrictEqual([google.code, google.stdout], [usageError, ""], google.stderr)
+      assert.strictEqual(google.stderr.replace("google", "altavista"), another.stderr)
       for (const accepted of [["--limit", "1"], ["--limit", "50"], ["--timeout", "1"], ["--timeout", "300"]]) {
         // Read and sent: the Engine's absence, not the flag, ends it.
         const ran = yield* xrio(["search", "rivers", ...accepted], { engine })
@@ -375,10 +378,10 @@ describe("xrio search", () => {
       assert.strictEqual(
         backendHelpLine(help.stdout),
         "--backend choice The Search Backend to search with, and no other; without it, the one --search-backend names, "
-          + "or else the Engine's own (choices: bing, duckduckgo, google)"
+          + "or else the Engine's own (choices: bing, duckduckgo)"
       )
       // Each named in the lists of --backend and --search-backend, and nowhere else.
-      assert.deepStrictEqual(namings(help.stdout), [2, 2, 2])
+      assert.deepStrictEqual(namings(help.stdout), [2, 2, 0])
     }))
 
   layer(listening.pipe(Layer.provideMerge(searchingEngine)), { excludeTestServices: true })("of an Engine", (it) => {

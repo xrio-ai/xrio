@@ -84,7 +84,7 @@ Searches the web and writes the results a search engine's results pages list, ne
 - `--limit`: How many results to write, from 1 to 50, 10 by default; fewer when the search has fewer.
 - `--country`: The country to search from, such as `US`: where the Exit IP is, and whose results to ask for; needs a proxy that can choose countries.
 - `--language`: The language to ask for results in, two lowercase letters with a region in upper case after a hyphen when needed, such as `en` or `pt-BR`; without it, the Search Backend's own choice.
-- `--backend`: The Search Backend to search with, and no other: `bing`, `duckduckgo` or `google`. Without it, the one `--search-backend` names, or else the Engine's own; `meta.backend` says which answered. A backend the Engine does not have ends with 2.
+- `--backend`: The Search Backend to search with, and no other: `bing` or `duckduckgo`. Without it, the one `--search-backend` names, or else the Engine's own; `meta.backend` says which answered. A backend the Engine does not have ends with 2.
 - `--timeout`: Seconds the Search may take, every results page and attempt included, from 1 to 300; 60 by default.
 - `--json`: Write the answer, or the error, as JSON ([The JSON envelope](#the-json-envelope)).
 
@@ -353,7 +353,7 @@ Each setting is read from its flag, or else its `XRIO_*` variable, or else its k
 - `--job-keep-ended-for-ms`: How long an ended job is kept, with its results.
 - `--job-max-site-wait-ms`: How long a job's page may wait for a Site that is held.
 - `--job-max-stored-bytes`: How many bytes one job keeps at most.
-- `--search-backend`: The Search Backend a Search whose request names none searches on, and no other: bing, duckduckgo or google; without it, the Engine's own.
+- `--search-backend`: The Search Backend a Search whose request names none searches on, and no other: bing or duckduckgo; without it, the Engine's own.
 
 The proxy has no flag, so that its password stays off the command line: set `XRIO_PROXY` to its URL, `http://` or `socks5://`, whose user name must hold the word session with a hyphen on each side, or name in `xrio.yaml` a variable that holds it, as `proxy: ${MY_PROXY}`; `XRIO_PROXY` wins over the file. With neither, pages are fetched from this machine's own address. Never print `XRIO_PROXY` or `XRIO_API_KEY`.
 
