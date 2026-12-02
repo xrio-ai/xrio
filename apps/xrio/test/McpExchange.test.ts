@@ -29,15 +29,17 @@ const engineAt = (url: string) => ({ url, pid: 1, key: Redacted.make("xk_test"),
 const initialize = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} })
 
 describe("xrio mcp's exchange with the Engine", () => {
-  it("names its Engine by its process and URL, so that exchanges made anew with one Engine are told for it", () => {
-    const found = engineAt("http://127.0.0.1:4100")
+  it("names its Engine by its process, URL and instance, so that exchanges made anew with one Engine are told for it", () => {
+    const found = { ...engineAt("http://127.0.0.1:4100"), instance: "i-1" }
     assert.deepStrictEqual(
       [
         sameEngine(exchangeWith(found), exchangeWith(found)),
         sameEngine(exchangeWith(found), exchangeWith({ ...found, pid: 2 })),
-        sameEngine(exchangeWith(found), exchangeWith(engineAt("http://127.0.0.1:4101")))
+        sameEngine(exchangeWith(found), exchangeWith({ ...found, url: "http://127.0.0.1:4101" })),
+        // An Engine started again on the same address, its process's id used again.
+        sameEngine(exchangeWith(found), exchangeWith({ ...found, instance: "i-2" }))
       ],
-      [true, false, false]
+      [true, false, false, false]
     )
   })
 
@@ -56,6 +58,23 @@ describe("xrio mcp's exchange with the Engine", () => {
         false
       ])
       assert.deepStrictEqual([lost._tag, lost._tag === "EngineGone" && lost.mayHaveArrived], ["EngineGone", true])
+    }).pipe(Effect.scoped))
+
+  it.live("sends a DELETE as it sends a POST: failing when the Engine is gone, and giving the answer", () =>
+    Effect.gen(function*() {
+      const refused = yield* Effect.flip(exchangeWith(engineAt(`http://127.0.0.1:${unusedPort}`)).delete({}))
+      const cut = yield* serving((request, _response) => {
+        request.resume()
+        request.on("end", () => request.socket.destroy())
+      })
+      const lost = yield* Effect.flip(exchangeWith(engineAt(cut.url)).delete({}))
+      const gone = yield* serving((request, response) => {
+        request.resume()
+        response.writeHead(request.method === "DELETE" ? 404 : 500)
+        response.end()
+      })
+      const answer = yield* exchangeWith(engineAt(gone.url)).delete({})
+      assert.deepStrictEqual([refused._tag, lost._tag, answer.status], ["EngineGone", "EngineGone", 404])
     }).pipe(Effect.scoped))
 
   it.live("aborts its request when it is stopped, so that the Engine sees its client leave", () =>

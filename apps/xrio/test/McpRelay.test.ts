@@ -35,7 +35,7 @@ const exchangeOf = (send: Send): McpRelay.Exchange => {
     })
   return {
     post: (body, headers) => sent("POST", body, headers),
-    delete: (headers) => Effect.asVoid(sent("DELETE", undefined, headers))
+    delete: (headers) => sent("DELETE", undefined, headers)
   }
 }
 
@@ -43,11 +43,14 @@ const exchangeOf = (send: Send): McpRelay.Exchange => {
 const requestLine = (id: number, method: string, params: unknown = {}) =>
   JSON.stringify({ jsonrpc: "2.0", id, method, params })
 
-const initializeLine = requestLine(1, "initialize", {
-  protocolVersion: "2025-11-25",
-  capabilities: {},
-  clientInfo: { name: "xrio-tests", version: "1" }
-})
+/** A client's `initialize`, under the id `id`. */
+const initializeAs = (id: number) =>
+  requestLine(id, "initialize", {
+    protocolVersion: "2025-11-25",
+    capabilities: {},
+    clientInfo: { name: "xrio-tests", version: "1" }
+  })
+const initializeLine = initializeAs(1)
 const initializedLine = JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" })
 
 /** Waits, on the live clock, until `condition` holds. */
@@ -67,6 +70,12 @@ const Answer = Schema.Struct({
   error: Schema.optionalKey(Schema.Struct({ code: Schema.Number, message: Schema.String }))
 })
 const decodeAnswer = Schema.decodeUnknownSync(Schema.fromJsonString(Answer))
+
+/**
+ * A line the relay wrote, as an answer, or none for one that is not, as an
+ * Engine's response of another shape that the relay relays.
+ */
+const answerOf = Schema.decodeUnknownOption(Schema.fromJsonString(Answer))
 
 /** A cancellation of the request `requestId`, as a client writes one. */
 const cancellationOf = (requestId: number) =>
@@ -88,7 +97,7 @@ const methodOf = (body: string) =>
 const relayOf = (
   exchange: McpRelay.Exchange,
   options: {
-    readonly connect?: Effect.Effect<McpRelay.Exchange, McpRelay.EngineGone>
+    readonly connect?: Effect.Effect<McpRelay.Exchange, McpRelay.EngineGone | McpRelay.EngineRefused>
     readonly write?: (line: string) => Effect.Effect<void, McpRelay.OutputClosed>
     readonly endWaitMs?: number
     readonly deleteWaitMs?: number
@@ -102,7 +111,8 @@ const relayOf = (
       ...(options.endWaitMs === undefined ? {} : { endWaitMs: options.endWaitMs }),
       ...(options.deleteWaitMs === undefined ? {} : { deleteWaitMs: options.deleteWaitMs })
     })
-    const answerTo = (id: number) => written.map((line) => decodeAnswer(line)).find((answer) => answer.id === id)
+    const answerTo = (id: number) =>
+      written.flatMap((line) => Option.toArray(answerOf(line))).find((answer) => answer.id === id)
     const answered = (id: number) =>
       Effect.gen(function*() {
         let answer = answerTo(id)
@@ -120,8 +130,10 @@ const relayOf = (
  * Runs `use` with a relay of the Engine's `/mcp`, through the Web handler of
  * what the stand-in Engine serves, on the live clock, the relay's waits
  * among it; `posted` keeps the body of each `POST` the relay sent, and the
- * answer each got, in order. `before`, given a `POST`'s body, runs before it
- * is sent, so that a test can hold one on its way to the Engine.
+ * answer each got, in order; `findings` counts the findings of the Engine,
+ * the one at the relay's start among them. `before`, given a `POST`'s body,
+ * runs before it is sent, so that a test can hold one on its way to the
+ * Engine.
  */
 const withRelay = <A>(
   use: (
@@ -129,6 +141,7 @@ const withRelay = <A>(
     engine: {
       readonly exchange: McpRelay.Exchange
       readonly posted: ReadonlyArray<{ readonly body: string; readonly answer: McpRelay.Answer }>
+      readonly findings: () => number
     }
   ) => Effect.Effect<A, McpRelay.EngineGone | McpRelay.AnswerTooLong>,
   before: (body: string) => Effect.Effect<void> = () => Effect.void
@@ -149,7 +162,12 @@ const withRelay = <A>(
               )
             )
         }
-        return yield* use(yield* relayOf(counting), { exchange, posted })
+        let findings = 0
+        const connect = Effect.sync(() => {
+          findings += 1
+          return counting
+        })
+        return yield* use(yield* relayOf(counting, { connect }), { exchange, posted, findings: () => findings })
       }).pipe(Effect.scoped)
     )
   ).pipe(Effect.provide(idleEngine), Effect.scoped)
@@ -157,7 +175,7 @@ const withRelay = <A>(
 describe("xrio mcp's relay, against the Engine's /mcp", () => {
   it.live("relays an initialize, a list of the tools and a tool's refusal, each as a line of JSON-RPC alone", () =>
     Effect.gen(function*() {
-      const { initialized, listed, refused, written } = yield* withRelay((relayed) =>
+      const { initialized, listed, refused, written, findings } = yield* withRelay((relayed, engine) =>
         Effect.gen(function*() {
           const first = yield* relayed.asked(initializeLine, 1)
           yield* relayed.relay.line(lineOf(initializedLine))
@@ -166,7 +184,13 @@ describe("xrio mcp's relay, against the Engine's /mcp", () => {
             requestLine(3, "tools/call", { name: "fetch", arguments: { url: "https://shop.example/", unknown: 1 } }),
             3
           )
-          return { initialized: first, listed: tools, refused: refusal, written: [...relayed.written] }
+          return {
+            initialized: first,
+            listed: tools,
+            refused: refusal,
+            written: [...relayed.written],
+            findings: engine.findings()
+          }
         })
       )
       assert.isDefined(initialized.result)
@@ -185,6 +209,8 @@ describe("xrio mcp's relay, against the Engine's /mcp", () => {
       // Three answers and nothing else: the notification is answered 202, with nothing to write.
       assert.strictEqual(written.length, 3)
       for (const line of written) assert.notInclude(line, "\n")
+      // The Engine's own answers, each read as its server's (`ServerAnswer`), kept it: the finding at the start alone.
+      assert.strictEqual(findings, 1)
     }))
 
   it.live("answers a notifications/initialized that has an id as the request it is, under its id, after the session is gone", () =>
@@ -278,7 +304,7 @@ describe("xrio mcp's relay, against the Engine's /mcp", () => {
                     body: await response.text()
                   }
                 }),
-              delete: () => Effect.void
+              delete: () => Effect.succeed(sessionEnded)
             }
             const { relay, asked, written: lines } = yield* relayOf(wrongKey)
             yield* asked(initializeLine, 1)
@@ -362,6 +388,23 @@ describe("xrio mcp's relay, against the Engine's /mcp", () => {
     }))
 })
 
+/** The Engine's answer to a `DELETE` of a session it had: the transport's `204`. */
+const sessionEnded: McpRelay.Answer = { status: 204, headers: {}, body: "" }
+
+/** The Engine's refusal of a key it does not take, as one started again with a new key gives it. */
+const keyRefused: McpRelay.Answer = {
+  status: 401,
+  headers: { "content-type": "application/json", "www-authenticate": "Bearer" },
+  body: JSON.stringify({ error: { type: "unauthorized", message: "The request's key is not this Engine's" } })
+}
+
+/** An answer of a status the relay names nowhere, with a JSON-RPC message under the id `id`. */
+const namedNowhere = (id: number): McpRelay.Answer => ({
+  status: 207,
+  headers: { "content-type": "application/json" },
+  body: JSON.stringify({ jsonrpc: "2.0", id, result: {} })
+})
+
 /** An exchange that answers each `POST` with what `answer` gives of its body, and counts what it is sent. */
 const answering = (
   answer: (body: string, headers: Readonly<Record<string, string>>) => Effect.Effect<
@@ -377,7 +420,11 @@ const answering = (
         posted.push({ body, headers })
         return answer(body, headers)
       }),
-    delete: (headers) => Effect.sync(() => void deleted.push(headers))
+    delete: (headers) =>
+      Effect.sync(() => {
+        deleted.push(headers)
+        return sessionEnded
+      })
   }
   return { exchange, posted, deleted }
 }
@@ -389,6 +436,12 @@ const initializedAs = (id: string): McpRelay.Answer => ({
   body: JSON.stringify({ jsonrpc: "2.0", id: 1, result: {} })
 })
 
+/** An answer to the `initialize` `body` that gives the session `s-<its id>`, under its id. */
+const initializedUnderItsId = (body: string): McpRelay.Answer => ({
+  ...initializedAs(`s-${idOf(body)}`),
+  body: JSON.stringify({ jsonrpc: "2.0", id: idOf(body), result: {} })
+})
+
 /** A JSON-RPC result under the id of the request `body`. */
 const resultFor = (body: string): McpRelay.Answer => ({
   status: 200,
@@ -397,6 +450,20 @@ const resultFor = (body: string): McpRelay.Answer => ({
 })
 
 const mcpSessionGone: McpRelay.Answer = { status: 404, headers: {}, body: "" }
+
+/** A `200` whose body is `message`, as JSON. */
+const jsonRpcAnswer = (message: unknown): McpRelay.Answer => ({
+  status: 200,
+  headers: { "content-type": "application/json" },
+  body: JSON.stringify(message)
+})
+
+/** A client's call of the `crawl` tool with a webhook, under the id `id`. */
+const crawlWithWebhook = (id: number) =>
+  requestLine(id, "tools/call", {
+    name: "crawl",
+    arguments: { url: "https://shop.example/", webhook: { url: "https://hooks.example/" } }
+  })
 
 /** The Engine's refusal of an `initialize` with every session in use, as the Engine's bound on MCP sessions gives it. */
 const atCapacity: McpRelay.Answer = {
@@ -571,7 +638,8 @@ describe("xrio mcp's relay, on a stand-in exchange", () => {
       )
       const { relay, answered } = yield* relayOf(gone.exchange, { connect })
       for (const id of [2, 3, 4]) yield* relay.line(lineOf(requestLine(id, "ping")))
-      yield* until(() => connects === 2 && gone.posted.length === 3)
+      // Each ping either found the Engine gone itself, or came while it was being found again, and waits for that.
+      yield* until(() => connects === 2)
       yield* Deferred.succeed(gate, undefined)
       for (const id of [2, 3, 4]) yield* answered(id)
       assert.deepStrictEqual([connects, back.posted.length], [2, 3])
@@ -668,24 +736,30 @@ describe("xrio mcp's relay, on a stand-in exchange", () => {
           ? Effect.succeed({ status: 202, headers: {}, body: "" })
           : Effect.fail(new McpRelay.EngineGone({ reason: "connection refused", mayHaveArrived: false }))
       )
-      const back = answering((body) => Effect.succeed(resultFor(body)))
+      const back = answering((body) =>
+        Effect.succeed(
+          methodOf(body) === "notifications/cancelled" ? { status: 202, headers: {}, body: "" } : resultFor(body)
+        )
+      )
       const connect = Effect.suspend(() =>
         connects++ === 0 ? Effect.succeed(gone.exchange) : Effect.as(Deferred.await(gate), back.exchange)
       )
       const { relay, answered, written } = yield* relayOf(gone.exchange, { connect })
-      // The first ping begins finding the Engine again, which waits; a second waits on it; then the first is
-      // cancelled.
+      // The first ping begins finding the Engine again, which waits; a second waits on it, sent nowhere meanwhile;
+      // then the first is cancelled.
       yield* relay.line(lineOf(requestLine(2, "ping")))
       yield* until(() => connects === 2)
       yield* relay.line(lineOf(requestLine(3, "ping")))
-      yield* until(() => gone.posted.length === 2)
       yield* relay.line(
         lineOf(cancellationOf(2))
       )
-      yield* until(() => gone.posted.length === 3)
       yield* Deferred.succeed(gate, undefined)
       const third = yield* answered(3).pipe(Effect.timeout(2_000))
-      assert.deepStrictEqual([third.result, connects], [{}, 2])
+      // The cancellation reached the Engine found again, and nothing after the finding began reached the one gone.
+      yield* until(() => back.posted.some((each) => methodOf(each.body) === "notifications/cancelled")).pipe(
+        Effect.timeout(2_000)
+      )
+      assert.deepStrictEqual([third.result, connects, gone.posted.length], [{}, 2, 1])
       assert.isUndefined(written.map((line) => decodeAnswer(line)).find((answer) => answer.id === 2))
     }))
 
@@ -943,7 +1017,7 @@ describe("xrio mcp's relay, on a stand-in exchange", () => {
 /** `exchange`, as one of two exchanges with the same Engine. */
 const onOneEngine = (exchange: McpRelay.Exchange): McpRelay.Exchange => ({
   ...exchange,
-  engine: { pid: 1, url: "http://127.0.0.1:1" }
+  engine: { pid: 1, url: "http://127.0.0.1:1", instance: "i-1" }
 })
 
 /**
@@ -980,6 +1054,437 @@ describe("xrio mcp's relay, when the MCP session is gone", () => {
         assert.include(answer.error?.message ?? "", "look for its job, or call it again")
         assert.strictEqual(posted.filter((each) => each.body === call).length, 1, tool)
       }
+    }))
+
+  it.live("finds the Engine again before it opens a session again, so that one that took the address is checked first", () =>
+    Effect.gen(function*() {
+      let connects = 0
+      let replaced = false
+      // An Engine on one address, replaced on it by another, which has no session `s-1`, as one restarted.
+      const engine = answering((body, headers) =>
+        Effect.succeed(
+          methodOf(body) === "initialize"
+            ? initializedAs("s-1")
+            : replaced && headers["mcp-session-id"] === "s-1"
+            ? mcpSessionGone
+            : resultFor(body)
+        )
+      )
+      // The finding again refuses the replacement, as `xrio mcp`'s refuses one that signs with another secret.
+      const refusal = "The running Engine runs with other settings than this command's: webhookSecret"
+      const connect = Effect.suspend(() =>
+        connects++ === 0
+          ? Effect.succeed(engine.exchange)
+          : Effect.fail(new McpRelay.EngineRefused({ reason: refusal }))
+      )
+      const { asked } = yield* relayOf(engine.exchange, { connect })
+      yield* asked(initializeLine, 1)
+      assert.isDefined((yield* asked(requestLine(2, "ping"), 2)).result)
+      replaced = true
+      const answer = yield* asked(requestLine(3, "ping"), 3)
+      // The client starts over, and then calls a Crawl with a webhook: each finds the Engine again, and is refused.
+      const restarted = yield* asked(initializeAs(4), 4)
+      const crawl = crawlWithWebhook(5)
+      const crawled = yield* asked(crawl, 5)
+      for (const refused of [answer, restarted, crawled]) {
+        assert.strictEqual(refused.error?.code, McpRelay.relayErrorCode)
+        // The refusal reads as its own reason: the Engine was reached, and refused.
+        assert.strictEqual(refused.error?.message, refusal)
+      }
+      assert.strictEqual(connects, 4)
+      // No session was opened on the replacement, and the Crawl never reached it.
+      assert.strictEqual(engine.posted.filter((each) => methodOf(each.body) === "initialize").length, 1)
+      assert.isFalse(engine.posted.some((each) => each.body === crawl))
+    }))
+
+  it.live("finds the Engine again before a client's later initialize, though nothing failed since the last finding", () =>
+    Effect.gen(function*() {
+      let connects = 0
+      const engine = answering((body) =>
+        Effect.succeed(methodOf(body) === "initialize" ? initializedAs("s-1") : resultFor(body))
+      )
+      // The Engine was replaced on its address, with no 404 between: its finding refuses it.
+      const refusal = "The running Engine runs with other settings than this command's: webhookSecret"
+      const connect = Effect.suspend(() =>
+        connects++ === 0
+          ? Effect.succeed(engine.exchange)
+          : Effect.fail(new McpRelay.EngineRefused({ reason: refusal }))
+      )
+      const { relay, asked } = yield* relayOf(engine.exchange, { connect })
+      assert.isDefined((yield* asked(initializeLine, 1)).result)
+      // The first initialize went to the Engine the relay had just found, with no finding again.
+      assert.strictEqual(connects, 1)
+      assert.isDefined((yield* asked(requestLine(2, "ping"), 2)).result)
+      const restarted = yield* asked(initializeAs(3), 3)
+      // The session of the first initialize is still held; a Crawl on it finds the Engine again, and is refused.
+      const crawl = crawlWithWebhook(4)
+      const crawled = yield* asked(crawl, 4)
+      for (const refused of [restarted, crawled]) {
+        assert.strictEqual(refused.error?.code, McpRelay.relayErrorCode)
+        assert.strictEqual(refused.error?.message, refusal)
+      }
+      assert.strictEqual(connects, 3)
+      // The refused Engine got neither the initialize nor the Crawl, nor, at the end, the session's DELETE.
+      yield* relay.end
+      assert.strictEqual(engine.posted.filter((each) => methodOf(each.body) === "initialize").length, 1)
+      assert.isFalse(engine.posted.some((each) => each.body === crawl))
+      assert.deepStrictEqual(engine.deleted, [])
+    }))
+
+  it.live("sends nothing on the exchange it held while the Engine is found again, so that one whose check is pending gets nothing", () =>
+    Effect.gen(function*() {
+      let connects = 0
+      let failed = false
+      const verdict = yield* Deferred.make<void>()
+      // The Engine stops before the client's first message, and another takes its address, whose check is held.
+      const engine = answering((body) => {
+        if (methodOf(body) !== "initialize" && !failed) {
+          failed = true
+          return Effect.fail(new McpRelay.EngineGone({ reason: "connection refused", mayHaveArrived: false }))
+        }
+        return Effect.succeed(methodOf(body) === "initialize" ? initializedAs("s-1") : resultFor(body))
+      })
+      const refusal = "The running Engine runs with other settings than this command's: webhookSecret"
+      const connect = Effect.suspend(() =>
+        connects++ === 0
+          ? Effect.succeed(engine.exchange)
+          : Effect.andThen(Deferred.await(verdict), Effect.fail(new McpRelay.EngineRefused({ reason: refusal })))
+      )
+      const { relay, answered } = yield* relayOf(engine.exchange, { connect })
+      yield* relay.line(lineOf(requestLine(1, "ping")))
+      yield* until(() => connects === 2)
+      const crawl = crawlWithWebhook(3)
+      yield* relay.line(lineOf(initializeAs(2)))
+      yield* relay.line(lineOf(crawl))
+      // Time enough for a message sent on the exchange held before to reach the Engine, before the check refuses it.
+      yield* Effect.sleep(50)
+      yield* Deferred.succeed(verdict, undefined)
+      for (const id of [1, 2, 3]) {
+        const refused = yield* answered(id)
+        assert.strictEqual(refused.error?.code, McpRelay.relayErrorCode)
+        assert.strictEqual(refused.error?.message, refusal)
+      }
+      assert.isFalse(engine.posted.some((each) => methodOf(each.body) === "initialize" || each.body === crawl))
+    }))
+
+  it.live("finds the Engine before a client's first initialize when a finding was refused before it", () =>
+    Effect.gen(function*() {
+      let connects = 0
+      let failed = false
+      // The Engine stops before the client's first message, and another, which the check refuses, takes its address.
+      const engine = answering((body) => {
+        if (methodOf(body) !== "initialize" && !failed) {
+          failed = true
+          return Effect.fail(new McpRelay.EngineGone({ reason: "connection refused", mayHaveArrived: false }))
+        }
+        return Effect.succeed(methodOf(body) === "initialize" ? initializedAs("s-1") : resultFor(body))
+      })
+      const refusal = "The running Engine runs with other settings than this command's: webhookSecret"
+      const connect = Effect.suspend(() =>
+        connects++ === 0
+          ? Effect.succeed(engine.exchange)
+          : Effect.fail(new McpRelay.EngineRefused({ reason: refusal }))
+      )
+      const { asked } = yield* relayOf(engine.exchange, { connect })
+      const pinged = yield* asked(requestLine(1, "ping"), 1)
+      const initialized = yield* asked(initializeAs(2), 2)
+      const crawl = crawlWithWebhook(3)
+      const crawled = yield* asked(crawl, 3)
+      for (const refused of [pinged, initialized, crawled]) {
+        assert.strictEqual(refused.error?.code, McpRelay.relayErrorCode)
+        assert.strictEqual(refused.error?.message, refusal)
+      }
+      assert.strictEqual(connects, 4)
+      assert.isFalse(engine.posted.some((each) => methodOf(each.body) === "initialize" || each.body === crawl))
+    }))
+
+  it.live("holds no Engine once a send to it fails, so that the client's first initialize finds one, though the message may have arrived", () =>
+    Effect.gen(function*() {
+      // A ping before the client's first initialize fails after its connection opened (one failure, which may have
+      // arrived), or cannot be sent, the Engine found again passing its check, and fails again on the one more try
+      // (two failures, the second after a finding). Then the Engine is replaced on its address by one the check
+      // refuses.
+      for (
+        const [failures, mayHaveArrived, checked] of [
+          [1, true, 1],
+          [2, false, 2]
+        ] as const
+      ) {
+        let connects = 0
+        let failed = 0
+        const engine = answering((body) => {
+          if (methodOf(body) !== "initialize" && failed < failures) {
+            failed++
+            return Effect.fail(new McpRelay.EngineGone({ reason: "connection refused", mayHaveArrived }))
+          }
+          return Effect.succeed(methodOf(body) === "initialize" ? initializedAs("s-1") : resultFor(body))
+        })
+        const refusal = "The running Engine runs with other settings than this command's: webhookSecret"
+        const connect = Effect.suspend(() =>
+          connects++ < checked
+            ? Effect.succeed(engine.exchange)
+            : Effect.fail(new McpRelay.EngineRefused({ reason: refusal }))
+        )
+        const { relay, asked } = yield* relayOf(engine.exchange, { connect })
+        const pinged = yield* asked(requestLine(1, "ping"), 1)
+        assert.strictEqual(pinged.error?.code, McpRelay.relayErrorCode, `${failures}`)
+        // The ping was not sent again after a failure that may have arrived, nor a second time after the finding.
+        assert.strictEqual(engine.posted.length, failures, `${failures}`)
+        const initialized = yield* asked(initializeAs(2), 2)
+        const crawl = crawlWithWebhook(3)
+        const crawled = yield* asked(crawl, 3)
+        for (const refused of [initialized, crawled]) {
+          assert.strictEqual(refused.error?.code, McpRelay.relayErrorCode, `${failures}`)
+          assert.strictEqual(refused.error?.message, refusal, `${failures}`)
+        }
+        assert.strictEqual(connects, checked + 2, `${failures}`)
+        // No session was opened on the replacement, the Crawl never reached it, nor, at the end, a DELETE.
+        yield* relay.end
+        assert.isFalse(engine.posted.some((each) => methodOf(each.body) === "initialize" || each.body === crawl))
+        assert.deepStrictEqual(engine.deleted, [], `${failures}`)
+      }
+    }))
+
+  it.live("ends a client's earlier session only on the Engine held, not on one found before it", () =>
+    Effect.gen(function*() {
+      // The Engine found first stops, and another starts on the same state directory at another address.
+      let connects = 0
+      const first = answering((body) => Effect.succeed(initializedUnderItsId(body)))
+      const second = answering((body) => Effect.succeed(initializedUnderItsId(body)))
+      const connect = Effect.sync(() => connects++ === 0 ? first.exchange : second.exchange)
+      const { relay, asked } = yield* relayOf(first.exchange, { connect })
+      yield* asked(initializeAs(1), 1)
+      yield* asked(initializeAs(2), 2)
+      yield* relay.end
+      // The earlier session's end did not go to the address of the Engine found before; the new one's went to its own.
+      assert.deepStrictEqual(first.deleted, [])
+      assert.deepStrictEqual(second.deleted.map((each) => each["mcp-session-id"]), ["s-2"])
+    }))
+
+  it.live("holds no Engine once it answers with the transport's 404 again, so that the next request finds one first", () =>
+    Effect.gen(function*() {
+      let connects = 0
+      let initializes = 0
+      // Every session's requests are the transport's 404, the one the relay opens again among them.
+      const engine = answering((body) =>
+        Effect.succeed(methodOf(body) === "initialize" ? initializedAs(`s-${++initializes}`) : mcpSessionGone)
+      )
+      const refusal = "The running Engine runs with other settings than this command's: webhookSecret"
+      const connect = Effect.suspend(() =>
+        connects++ < 2
+          ? Effect.succeed(engine.exchange)
+          : Effect.fail(new McpRelay.EngineRefused({ reason: refusal }))
+      )
+      const { asked } = yield* relayOf(engine.exchange, { connect })
+      yield* asked(initializeLine, 1)
+      // The ping finds `s-1` gone, the relay finds the Engine again and opens `s-2`, and the ping is a 404 again.
+      const pinged = yield* asked(requestLine(2, "ping"), 2)
+      assert.strictEqual(pinged.error?.code, McpRelay.relayErrorCode)
+      assert.strictEqual(connects, 2)
+      const crawl = crawlWithWebhook(3)
+      const crawled = yield* asked(crawl, 3)
+      assert.strictEqual(crawled.error?.message, refusal)
+      assert.isFalse(engine.posted.some((each) => each.body === crawl))
+    }))
+
+  it.live("sends a reopening's session no end when its notifications/initialized is the transport's 404", () =>
+    Effect.gen(function*() {
+      let initializes = 0
+      // `s-1` takes the client's notification, and then has gone; the reopening's `s-2` is gone at once.
+      const engine = answering((body, headers) => {
+        const method = methodOf(body)
+        if (method === "initialize") return Effect.succeed(initializedAs(`s-${++initializes}`))
+        const accepted = method === "notifications/initialized" && headers["mcp-session-id"] === "s-1"
+        return Effect.succeed(accepted ? { status: 202, headers: {}, body: "" } : mcpSessionGone)
+      })
+      const { relay, asked } = yield* relayOf(engine.exchange)
+      yield* asked(initializeLine, 1)
+      yield* relay.line(lineOf(initializedLine))
+      const pinged = yield* asked(requestLine(2, "ping"), 2)
+      assert.strictEqual(pinged.error?.code, McpRelay.relayErrorCode)
+      // The reopening's session `s-2` got its notification's 404: the Engine is let go, and nothing more is sent to it.
+      assert.deepStrictEqual(engine.deleted, [])
+    }))
+
+  it.live("holds no Engine once a message's answer is not one that keeps it, so that the next request finds one first", () =>
+    Effect.gen(function*() {
+      const ping = requestLine(2, "ping")
+      const eventStream = { "content-type": "text/event-stream" }
+      // A ping's answer: the Engine, started again with a new key, refuses the old one; or it answers with a status the
+      // relay names nowhere; or a `200` that holds no JSON-RPC message; or a `202`, which answers no request, empty or
+      // with a body; or a stream of server-sent events, whatever it holds, which the Engine's server answers a request
+      // with only when the request was cancelled whole, as its tools send no message before their result, and the
+      // empty stream it then gives costs a finding; or a response under another id; or
+      // one whose error is null, or with both a result and an error; or one too long to read. And a notification's
+      // answer that is no `202` with no body at all.
+      const answers: ReadonlyArray<
+        readonly [string, string, Effect.Effect<McpRelay.Answer, McpRelay.EngineGone | McpRelay.AnswerTooLong>]
+      > = [
+        ["401", ping, Effect.succeed(keyRefused)],
+        ["a status named nowhere", ping, Effect.succeed(namedNowhere(2))],
+        ["200 with no JSON-RPC message", ping, Effect.succeed({ status: 200, headers: {}, body: "{\"ok\":true}" })],
+        ["202 with no body, to a request", ping, Effect.succeed({ status: 202, headers: {}, body: "" })],
+        ["202 with a body", ping, Effect.succeed({ status: 202, headers: {}, body: "{\"ok\":true}" })],
+        [
+          "a stream whose data holds no response",
+          ping,
+          Effect.succeed({ status: 200, headers: eventStream, body: "data: {\"jsonrpc\":\n\n" })
+        ],
+        [
+          "a stream, though its data is the ping's response",
+          ping,
+          Effect.succeed({ status: 200, headers: eventStream, body: `data: ${resultFor(ping).body}\n\n` })
+        ],
+        ["a stream that holds nothing", ping, Effect.succeed({ status: 200, headers: eventStream, body: "" })],
+        ["a response under another id", ping, Effect.succeed(resultFor(requestLine(9, "ping")))],
+        ["a response whose error is null", ping, Effect.succeed(jsonRpcAnswer({ jsonrpc: "2.0", id: 2, error: null }))],
+        [
+          "a response with both a result and an error",
+          ping,
+          Effect.succeed(jsonRpcAnswer({ jsonrpc: "2.0", id: 2, result: {}, error: { code: -32000, message: "no" } }))
+        ],
+        [
+          "a request of the server's under the ping's id",
+          ping,
+          Effect.succeed({ status: 200, headers: eventStream, body: `data: ${requestLine(2, "roots/list")}\n\n` })
+        ],
+        ["too long", ping, Effect.fail(new McpRelay.AnswerTooLong({ maxBytes: 1 }))],
+        ["a notification's 200", initializedLine, Effect.succeed(resultFor(requestLine(9, "ping")))],
+        [
+          "a notification's 202 whose body is a space",
+          initializedLine,
+          Effect.succeed({ status: 202, headers: {}, body: " " })
+        ]
+      ]
+      for (const [how, sent, answer] of answers) {
+        let connects = 0
+        const engine = answering((body) =>
+          body === sent
+            ? answer
+            : methodOf(body) === "initialize"
+            ? Effect.succeed(initializedUnderItsId(body))
+            : Effect.succeed(resultFor(body))
+        )
+        const refusal = "The running Engine runs with other settings than this command's: webhookSecret"
+        const connect = Effect.suspend(() =>
+          connects++ < 1
+            ? Effect.succeed(engine.exchange)
+            : Effect.fail(new McpRelay.EngineRefused({ reason: refusal }))
+        )
+        const { relay, asked } = yield* relayOf(engine.exchange, { connect })
+        yield* asked(initializeLine, 1)
+        yield* relay.line(lineOf(sent))
+        yield* until(() => engine.posted.some((each) => each.body === sent))
+        const crawl = crawlWithWebhook(3)
+        const crawled = yield* asked(crawl, 3)
+        assert.strictEqual(crawled.error?.message, refusal, how)
+        assert.deepStrictEqual([connects, engine.posted.some((each) => each.body === crawl)], [2, false], how)
+      }
+    }))
+
+  it.live("keeps the Engine after a request's response or refusal under its id, and a notification's 202", () =>
+    Effect.gen(function*() {
+      let connects = 0
+      const engine = answering((body) =>
+        methodOf(body) === "initialize"
+          ? Effect.succeed(initializedUnderItsId(body))
+          : methodOf(body) === "notifications/initialized"
+          ? Effect.succeed({ status: 202, headers: {}, body: "" })
+          : methodOf(body) === "ping" && idOf(body) === 5
+          ? Effect.succeed(
+            jsonRpcAnswer({ jsonrpc: "2.0", id: 5, error: { code: -32601, message: "Method not found" } })
+          )
+          : Effect.succeed(resultFor(body))
+      )
+      const connect = Effect.sync(() => {
+        connects += 1
+        return engine.exchange
+      })
+      const { relay, asked } = yield* relayOf(engine.exchange, { connect })
+      yield* asked(initializeLine, 1)
+      yield* relay.line(lineOf(initializedLine))
+      yield* asked(requestLine(2, "ping"), 2)
+      assert.isDefined((yield* asked(crawlWithWebhook(4), 4)).result)
+      // A request refused under its own id, with an error of JSON-RPC's shape, keeps it too.
+      assert.isDefined((yield* asked(requestLine(5, "ping"), 5)).error)
+      assert.isDefined((yield* asked(requestLine(6, "ping"), 6)).result)
+      // The finding at the start alone: every answer kept the Engine.
+      assert.strictEqual(connects, 1)
+    }))
+
+  it.live("holds no Engine once a session's end is not answered with the transport's 204, so that the next request finds one first", () =>
+    Effect.gen(function*() {
+      // The connection is reset while the relay waits for the answer to the earlier session's `DELETE`; or the Engine
+      // answers it with the transport's 404 for a session it does not have; or it never answers; or, started again
+      // with a new key, it refuses the old one; or it answers with a status the relay names nowhere; or with an answer
+      // too long to read. Each ends the session all the same: its `DELETE` is not sent again.
+      const ends: ReadonlyArray<
+        readonly [string, Effect.Effect<McpRelay.Answer, McpRelay.EngineGone | McpRelay.AnswerTooLong>]
+      > = [
+        ["reset", Effect.fail(new McpRelay.EngineGone({ reason: "connection reset", mayHaveArrived: true }))],
+        ["404", Effect.succeed(mcpSessionGone)],
+        ["no answer", Effect.never],
+        ["401", Effect.succeed(keyRefused)],
+        ["a status named nowhere", Effect.succeed(namedNowhere(1))],
+        ["too long", Effect.fail(new McpRelay.AnswerTooLong({ maxBytes: 1 }))]
+      ]
+      for (const [how, end] of ends) {
+        let connects = 0
+        const answered = answering((body) =>
+          Effect.succeed(methodOf(body) === "initialize" ? initializedUnderItsId(body) : resultFor(body))
+        )
+        let deletes = 0
+        const engine: McpRelay.Exchange = {
+          ...answered.exchange,
+          delete: () =>
+            Effect.suspend(() => {
+              deletes += 1
+              return end
+            })
+        }
+        const refusal = "The running Engine runs with other settings than this command's: webhookSecret"
+        const connect = Effect.suspend(() =>
+          connects++ < 2 ? Effect.succeed(engine) : Effect.fail(new McpRelay.EngineRefused({ reason: refusal }))
+        )
+        const { asked } = yield* relayOf(engine, { connect, deleteWaitMs: 20 })
+        yield* asked(initializeAs(1), 1)
+        // The client starts over: its `initialize` finds the Engine again, opens `s-2`, and ends `s-1`.
+        assert.isDefined((yield* asked(initializeAs(2), 2)).result, how)
+        const crawl = crawlWithWebhook(3)
+        const crawled = yield* asked(crawl, 3)
+        assert.strictEqual(crawled.error?.message, refusal, how)
+        assert.deepStrictEqual(
+          [connects, deletes, answered.posted.some((each) => each.body === crawl)],
+          [3, 1, false],
+          how
+        )
+      }
+    }))
+
+  it.live("finds the Engine again for each reopening, one after a reopening the Engine refused too", () =>
+    Effect.gen(function*() {
+      let connects = 0
+      let initializes = 0
+      // `s-1` is gone at once; the Engine then refuses a session with every one in use.
+      const engine = answering((body) =>
+        Effect.succeed(
+          methodOf(body) !== "initialize" ? mcpSessionGone : ++initializes === 1 ? initializedAs("s-1") : atCapacity
+        )
+      )
+      const refusal = "The running Engine runs with other settings than this command's: webhookSecret"
+      const connect = Effect.suspend(() =>
+        connects++ < 2 ? Effect.succeed(engine.exchange) : Effect.fail(new McpRelay.EngineRefused({ reason: refusal }))
+      )
+      const { asked } = yield* relayOf(engine.exchange, { connect })
+      yield* asked(initializeLine, 1)
+      // The ping finds `s-1` gone; the reopening finds and checks the Engine, which refuses the session.
+      const pinged = yield* asked(requestLine(2, "ping"), 2)
+      assert.include(pinged.error?.message ?? "", "The MCP server holds 64 sessions")
+      // The next request opens the session again, and finds the Engine first, which the check now refuses.
+      const crawl = crawlWithWebhook(3)
+      const crawled = yield* asked(crawl, 3)
+      assert.strictEqual(crawled.error?.message, refusal)
+      assert.deepStrictEqual([connects, initializes, engine.posted.some((each) => each.body === crawl)], [3, 2, false])
     }))
 
   it.live("says a call that starts work may have run though the new session could not be opened", () =>
@@ -1157,7 +1662,8 @@ describe("xrio mcp's relay, when the MCP session is gone", () => {
         McpRelay.relayErrorCode
       ]])
       assert.isDefined(later.result)
-      assert.deepStrictEqual([initializes, deleted.map((each) => each["mcp-session-id"])], [3, ["s-2"]])
+      // The 404 to `s-2`'s notification let the Engine go, so `s-2`'s end was not sent to it.
+      assert.deepStrictEqual([initializes, deleted], [3, []])
     }))
 
   it.live("keeps the client's own session when a reopening it overtook has its notifications/initialized refused", () =>
@@ -1196,21 +1702,21 @@ describe("xrio mcp's relay, when the MCP session is gone", () => {
         posted.filter((each) => methodOf(each.body) === "ping").at(-1)?.headers["mcp-session-id"],
         "s-9"
       )
-      assert.deepStrictEqual(deleted.map((each) => each["mcp-session-id"]), ["s-2"])
+      // The 404 to `s-2`'s notification let the Engine go, so `s-2`'s end was not sent to it.
+      assert.deepStrictEqual(deleted, [])
     }))
 
-  it.live("ends a reopening's session when its notifications/initialized cannot be sent, or is stopped by the end", () =>
+  it.live("sends a reopening's session no end when the answer to its notifications/initialized is too long to read, and ends it when the end stops that notification", () =>
     Effect.gen(function*() {
-      // The connection is reset as the reopening sends its notification.
+      // The answer to the reopening's notification is too long to read, which lets the Engine go, so that nothing more
+      // is sent to it before a finding.
       let initializes = 0
-      const reset = answering((body, headers) => {
+      const tooLong = answering((body, headers) => {
         if (methodOf(body) === "initialize") return Effect.succeed(initializedAs(`s-${++initializes}`))
-        if (headers["mcp-session-id"] === "s-2") {
-          return Effect.fail(new McpRelay.EngineGone({ reason: "connection reset", mayHaveArrived: true }))
-        }
+        if (headers["mcp-session-id"] === "s-2") return Effect.fail(new McpRelay.AnswerTooLong({ maxBytes: 1 }))
         return Effect.succeed(methodOf(body) === "ping" ? mcpSessionGone : { status: 202, headers: {}, body: "" })
       })
-      const first = yield* relayOf(reset.exchange)
+      const first = yield* relayOf(tooLong.exchange)
       yield* first.asked(initializeLine, 1)
       yield* first.relay.line(lineOf(initializedLine))
       yield* first.asked(requestLine(2, "ping"), 2)
@@ -1227,8 +1733,37 @@ describe("xrio mcp's relay, when the MCP session is gone", () => {
       yield* second.relay.line(lineOf(requestLine(2, "ping")))
       yield* until(() => reopenings === 2)
       yield* second.relay.end
-      assert.deepStrictEqual(reset.deleted.map((each) => each["mcp-session-id"]), ["s-2"])
+      assert.deepStrictEqual(tooLong.deleted, [])
+      // The end's own stop lets nothing go, so the session it stopped the notification of is ended.
       assert.includeDeepMembers(held.deleted.map((each) => each["mcp-session-id"]), ["h-2"])
+    }))
+
+  it.live("sends a reopening's session no end when its notifications/initialized finds the Engine gone, and finds one again first", () =>
+    Effect.gen(function*() {
+      // The connection is reset as the reopening sends its notification: the Engine may have stopped, and another
+      // taken its address.
+      let connects = 0
+      let initializes = 0
+      const reset = answering((body, headers) => {
+        if (methodOf(body) === "initialize") return Effect.succeed(initializedAs(`s-${++initializes}`))
+        if (headers["mcp-session-id"] === "s-2") {
+          return Effect.fail(new McpRelay.EngineGone({ reason: "connection reset", mayHaveArrived: true }))
+        }
+        if (methodOf(body) !== "ping") return Effect.succeed({ status: 202, headers: {}, body: "" })
+        return Effect.succeed(headers["mcp-session-id"] === "s-1" ? mcpSessionGone : resultFor(body))
+      })
+      const connect = Effect.sync(() => {
+        connects++
+        return reset.exchange
+      })
+      const { relay, asked } = yield* relayOf(reset.exchange, { connect })
+      yield* asked(initializeLine, 1)
+      yield* relay.line(lineOf(initializedLine))
+      yield* asked(requestLine(2, "ping"), 2)
+      assert.deepStrictEqual([connects, reset.deleted], [2, []])
+      // The next message finds the Engine again before anything is sent.
+      yield* asked(requestLine(3, "ping"), 3)
+      assert.strictEqual(connects, 3)
     }))
 
   it.live("sends the client's notifications/initialized once when it comes after a reopening that failed", () =>

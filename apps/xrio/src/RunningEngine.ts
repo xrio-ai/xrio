@@ -78,8 +78,8 @@ export const notFoundReason = (line: string, pid: number | undefined, ended: boo
  * (`asked`), given its own settings, `ours`: goes on where the settings it
  * gives are the command's; ends where it did not answer (`EngineNotReached`),
  * as an Engine that cannot be reached; and ends where its answer gives no
- * settings this `xrio` reads, or settings that differ, naming each
- * (`SettingsDiffer`).
+ * settings this `xrio` reads, saying why, or settings that differ, naming
+ * each (`SettingsDiffer`).
  */
 export const settingsVerdict = (
   asked: EngineAsked.Asked,
@@ -93,9 +93,17 @@ export const settingsVerdict = (
       })
     )
   }
-  const theirs = asked._tag === "Read" ? Option.fromUndefinedOr(asked.description.settings) : Option.none()
-  if (Option.isNone(theirs) || theirs.value.form !== ours.form) return Effect.fail(new SettingsDiffer({ settings: [] }))
-  const differing = differingSettings(ours, theirs.value)
+  if (asked._tag === "Unreadable") {
+    return Effect.fail(
+      new SettingsDiffer({ settings: [], unread: "its answer, when asked them, is not one this xrio reads" })
+    )
+  }
+  // Settings in a form this `xrio` does not read, as a newer Engine's, are no description it reads (`Unreadable`).
+  const theirs = asked.description.settings
+  if (theirs === undefined) {
+    return Effect.fail(new SettingsDiffer({ settings: [], unread: "its answer, when asked them, gives none" }))
+  }
+  const differing = differingSettings(ours, theirs)
   return differing.length > 0 ? Effect.fail(new SettingsDiffer({ settings: differing })) : Effect.void
 }
 
@@ -109,8 +117,9 @@ export const settingsVerdict = (
  * its other settings are. With one, the Engine is asked the settings it runs
  * with (`EngineAsked.ask`) and its `webhookSecret` compared by its digest, as
  * `settingsVerdict` compares each setting, neither side giving the secret;
- * one that differs, or an answer that gives none this `xrio` reads, ends the
- * connection (`SettingsDiffer`), and one that did not answer is not reached
+ * one that differs, or an answer that gives none this `xrio` reads, which
+ * names `webhookSecret` and why, ends the connection (`SettingsDiffer`),
+ * never with a value, and one that did not answer is not reached
  * (`EngineNotReached`).
  */
 export const webhookSecretVerdict = Effect.fn("RunningEngine.webhookSecretVerdict")(
@@ -127,7 +136,14 @@ export const webhookSecretVerdict = Effect.fn("RunningEngine.webhookSecretVerdic
     const theirs = asked._tag === "Read" && asked.description.settings?.form === engineSettingsForm
       ? { ...asked, description: { ...asked.description, settings: alone(asked.description.settings.values[name]) } }
       : asked
-    yield* settingsVerdict(theirs, alone(settingValue(found.key, name, ours)), found.url)
+    yield* settingsVerdict(theirs, alone(settingValue(found.key, name, ours)), found.url).pipe(
+      // An answer that gives no settings this `xrio` reads names the one setting this check was to compare.
+      Effect.mapError((problem) =>
+        problem._tag === "SettingsDiffer" && problem.unread !== undefined
+          ? new SettingsDiffer({ settings: [name], unread: problem.unread })
+          : problem
+      )
+    )
   }
 )
 

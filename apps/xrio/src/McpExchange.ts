@@ -77,7 +77,7 @@ export const exchangeWith = (found: Finder.FoundEngine, maxBytes: number = maxAn
   })
   return {
     post: (body, headers) => send("POST", body, headers),
-    delete: (headers) => Effect.ignore(send("DELETE", undefined, headers)),
-    engine: { pid: found.pid, url: found.url }
+    delete: (headers) => send("DELETE", undefined, headers),
+    engine: { pid: found.pid, url: found.url, instance: found.instance }
   }
 }

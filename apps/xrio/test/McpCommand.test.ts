@@ -3,7 +3,8 @@ import { assert, describe, it } from "@effect/vitest"
 import { Deferred, Effect, Exit, Fiber } from "effect"
 import { spawn } from "node:child_process"
 import { PassThrough, Writable } from "node:stream"
-import { endCodeOf, makeLineWriter, readInput, settleOutput } from "../src/McpCommand.ts"
+import { EngineNotReached, SettingsDiffer } from "../src/EngineConnection.ts"
+import { endCodeOf, foundEngineProblem, makeLineWriter, readInput, settleOutput } from "../src/McpCommand.ts"
 import type { ReadLine } from "../src/McpRelay.ts"
 import * as StuckOutputProcess from "./StuckOutputProcess.ts"
 
@@ -147,4 +148,17 @@ describe("xrio mcp's reading of standard input", () => {
       yield* Effect.sleep(20)
       assert.deepStrictEqual(handed, [{ _tag: "Line", line: "{\"a\":1}" }])
     }))
+})
+
+describe("xrio mcp's refusal of an Engine it found", () => {
+  it("gives an Engine whose settings differ as refused, in the refusal's words, and one that did not answer as not reached", () => {
+    const refused = foundEngineProblem(new SettingsDiffer({ settings: ["webhookSecret"] }))
+    assert.strictEqual(refused._tag, "EngineRefused")
+    assert.include(refused.reason, "The running Engine runs with other settings than this command's: webhookSecret")
+    const unanswered = foundEngineProblem(new EngineNotReached({ reason: "The Engine did not answer" }))
+    assert.deepStrictEqual(
+      unanswered._tag === "EngineGone" ? [unanswered.reason, unanswered.mayHaveArrived] : unanswered._tag,
+      ["The Engine did not answer", false]
+    )
+  })
 })

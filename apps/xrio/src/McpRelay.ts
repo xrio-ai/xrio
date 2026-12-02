@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { maxRequestBodyBytes } from "@xrio/contract"
 import { TelemetryExport } from "@xrio/engine"
-import { Deferred, Effect, Fiber, FiberSet, Option, Result, Schema, Semaphore } from "effect"
+import { Deferred, Effect, Exit, Fiber, FiberSet, Option, Result, Schema, Semaphore } from "effect"
 import type { ToolName } from "./McpParts.ts"
 
 /**
@@ -72,6 +72,15 @@ export class EngineGone extends Schema.TaggedError<EngineGone>()("EngineGone", {
   mayHaveArrived: Schema.Boolean
 }) {}
 
+/**
+ * An Engine was found, and its check refused it, as `xrio mcp`'s refuses one
+ * whose settings differ from the command's: nothing is sent to it.
+ */
+export class EngineRefused extends Schema.TaggedError<EngineRefused>()("EngineRefused", {
+  /** Why, in words for the person who runs `xrio`, naming no setting's value. */
+  reason: Schema.String
+}) {}
+
 /** An answer longer than the relay reads of one, which it stopped reading. */
 export class AnswerTooLong extends Schema.TaggedError<AnswerTooLong>()("AnswerTooLong", {
   /** The bound, in bytes. */
@@ -93,8 +102,8 @@ export interface Exchange {
     body: string,
     headers: Readonly<Record<string, string>>
   ) => Effect.Effect<Answer, EngineGone | AnswerTooLong>
-  /** Sends a `DELETE` with `headers`, whatever it is answered. */
-  readonly delete: (headers: Readonly<Record<string, string>>) => Effect.Effect<void>
+  /** Sends a `DELETE` with `headers`, beside the key's and the transport's own, as `post` sends a `POST`. */
+  readonly delete: (headers: Readonly<Record<string, string>>) => Effect.Effect<Answer, EngineGone | AnswerTooLong>
   /**
    * Which Engine it reaches, so that an exchange made anew with the same
    * Engine is told for it; with none, an exchange is its own Engine.
@@ -102,21 +111,27 @@ export interface Exchange {
   readonly engine?: EngineIdentity
 }
 
-/** An Engine, as an exchange reaches it: its process and the URL it listens at. */
+/**
+ * An Engine, as an exchange reaches it: its process, the URL it listens at,
+ * and the id of its instance, so that an Engine started again on the same
+ * address with its process's id used again is told apart; an Engine whose
+ * record gives no instance has the empty one.
+ */
 interface EngineIdentity {
   readonly pid: number
   readonly url: string
+  readonly instance: string
 }
 
 /** Whether `one` and `other` reach the same Engine. */
 export const sameEngine = (one: Exchange, other: Exchange) =>
   one === other ||
   (one.engine !== undefined && other.engine !== undefined && one.engine.pid === other.engine.pid &&
-    one.engine.url === other.engine.url)
+    one.engine.url === other.engine.url && one.engine.instance === other.engine.instance)
 
 /** What the relay needs: a way to reach the Engine, found or started, and to write a line to standard output. */
 export interface RelayOptions extends EndWaits {
-  readonly connect: Effect.Effect<Exchange, EngineGone>
+  readonly connect: Effect.Effect<Exchange, EngineGone | EngineRefused>
   readonly write: (line: string) => Effect.Effect<void, OutputClosed>
 }
 
@@ -276,6 +291,9 @@ const jsonRpcLine = (text: string): string | undefined =>
       JSON.stringify(value))
   )
 
+/** Whether `answer` is a stream of server-sent events. */
+const isEventStream = (answer: Answer) => answer.headers["content-type"]?.startsWith("text/event-stream") === true
+
 /**
  * The JSON-RPC messages an answer holds, each as one line: its body as JSON,
  * or each event's data of a stream of server-sent events, which the
@@ -285,7 +303,7 @@ const jsonRpcLine = (text: string): string | undefined =>
  */
 export const messagesOf = (answer: Answer): ReadonlyArray<string> => {
   if (answer.body.trim() === "") return []
-  if (answer.headers["content-type"]?.startsWith("text/event-stream") === true) {
+  if (isEventStream(answer)) {
     return answer.body.split("\n")
       .filter((line) => line.startsWith("data:"))
       .flatMap((line) => {
@@ -296,6 +314,87 @@ export const messagesOf = (answer: Answer): ReadonlyArray<string> => {
   const message = jsonRpcLine(answer.body)
   return message === undefined ? [] : [message]
 }
+
+/**
+ * The key (`idKey`) the answer to a message comes under, when the message is
+ * a request: its method text, and its id a string or a number, which the
+ * transport answers under, its refusal of the request too; none for a
+ * notification, a response of the client's, or a line that is no request.
+ */
+const requestOf = (envelope: typeof Envelope.Type | undefined) =>
+  typeof envelope?.method === "string" && (typeof envelope.id === "string" || typeof envelope.id === "number")
+    ? idKey(envelope.id)
+    : undefined
+
+/**
+ * A JSON-RPC response: its id, and either its `result`, any value, or its
+ * `error`, an object with an integer `code` and a text `message`, never both
+ * and never neither.
+ */
+const JsonRpcResponse = Schema.Union([
+  Schema.Struct({
+    jsonrpc: Schema.Literal("2.0"),
+    id: Schema.Union([Schema.String, Schema.Number]),
+    result: Schema.Unknown,
+    error: Schema.optionalKey(Schema.Never)
+  }),
+  Schema.Struct({
+    jsonrpc: Schema.Literal("2.0"),
+    id: Schema.Union([Schema.String, Schema.Number]),
+    error: Schema.Struct({ code: Schema.Int, message: Schema.String }),
+    result: Schema.optionalKey(Schema.Never)
+  })
+])
+
+/**
+ * What the Engine's MCP server answers a message with, read once, whole: a
+ * request's answer, `200` whose body is one JSON-RPC response; or a
+ * notification's or a response's of the client's, `202` with no body at all,
+ * not even a space. The Engine's tools send no message before their result,
+ * so its server answers a request with its response alone, but for a request
+ * cancelled whole, which it answers with an empty stream of server-sent
+ * events: that answer lets the Engine go, and costs a finding.
+ */
+const ServerAnswer = Schema.Union([
+  Schema.Struct({ status: Schema.Literal(200), body: Schema.fromJsonString(JsonRpcResponse) }),
+  Schema.Struct({ status: Schema.Literal(202), body: Schema.Literal("") })
+])
+const decodeServerAnswer = Schema.decodeUnknownOption(ServerAnswer)
+
+/**
+ * Whether `answer`, to a `POST` of a message whose answer comes under the key
+ * `request` (`requestOf`), or none, is the Engine's own to that message, by
+ * its one reading (`ServerAnswer`): the one kind of ending of a send after
+ * which the relay keeps the Engine that gave it. To a request: the `200` of
+ * a response under the request's id. To any other message: the `202`. The
+ * relay tells its Engine's answer by its status and that reading of its
+ * body, and judges nothing else of it: what tells an Engine is the check a
+ * finding makes. Every other ending of a send lets the Engine go, so that the
+ * next message waits for a finding: any other answer, as a `202` to a
+ * request, a response under another id, a stream of server-sent events, and
+ * the Engine's own refusals, a `401` for a key it does not take, which an
+ * Engine started again with a new key gives, the transport's `404` for a
+ * session it does not have, and the `503` of an `initialize` with every
+ * session in use; a failure, as the Engine gone, or an answer too long to
+ * read; and a send stopped before its answer, as by a cancellation. Letting
+ * go of an Engine that is still the one checked costs a finding before the
+ * next message, and nothing more. The one stop that lets nothing go is the
+ * relay's own end's, which says nothing of the Engine, and after which only
+ * the sessions' ends are sent, to the Engine held: so that a stop of a
+ * message in flight does not keep the session's end from it.
+ */
+const keepsAfterPost = (request: string | undefined) => (answer: Answer) =>
+  Option.exists(
+    decodeServerAnswer(answer),
+    (read) => read.status === 200 ? idKey(read.body.id) === request : request === undefined
+  )
+
+/**
+ * Whether `answer` to a session's `DELETE` keeps the Engine that gave it, as
+ * `keepsAfterPost` says of a `POST`'s: the transport's `204`, the session
+ * ended. A `DELETE` with no answer within its wait fails, and lets it go.
+ */
+const keepsAfterDelete = (answer: Answer) => answer.status === 204
 
 /** What an answer that holds no JSON-RPC message says of why, for a request's error. */
 const refusalOf = (answer: Answer) =>
@@ -349,9 +448,11 @@ const mcpSessionGone = (answer: Answer) => answer.status === 404 && answer.body.
 type Reopened = { readonly _tag: "Open" } | { readonly _tag: "Refused"; readonly message: string }
 
 /** Why a message could not be relayed, in words for the client and the person who runs `xrio`. */
-const problemMessage = (problem: EngineGone | AnswerTooLong | Ending) =>
+const problemMessage = (problem: EngineGone | EngineRefused | AnswerTooLong | Ending) =>
   problem._tag === "Ending"
     ? "xrio mcp is ending, so it sends nothing more"
+    : problem._tag === "EngineRefused"
+    ? problem.reason
     : problem._tag === "AnswerTooLong"
     ? `The Engine's answer is longer than the ${problem.maxBytes} bytes xrio mcp reads of one: ask for less of it `
       + "at once, as fewer pages or no Screenshots"
@@ -371,19 +472,39 @@ const problemMessage = (problem: EngineGone | AnswerTooLong | Ending) =>
  * revision, sent with every later message, and the `initialize` and
  * `notifications/initialized` the client sent, as they came. When the Engine
  * answers a request of the session with the transport's `404` for a session
- * it does not have, as one restarted without it, the relay opens the session
- * again with those two messages and sends the request again, once: the
+ * it does not have, as one restarted without it, the relay finds the Engine
+ * again (`connect`), since it may be another, and opens the session again on
+ * it with those two messages and sends the request again, once: the
  * client, which sees no HTTP session, cannot. Requests that find it gone
  * together, or come while it is opened again, wait for that one reopening;
  * one that could not open it, its `notifications/initialized` refused
  * among the ways, gives each its refusal, and the next request tries again.
  * A session the client's own `initialize` opens meanwhile is the one kept,
- * and the reopening's is ended. Whether a call not safe to run twice may have
- * run is read from the Engine that answered it: one that opened the session
- * may have run it, another cannot have. Once the relay has begun to end,
- * nothing more is sent: no reopening's message, no request again, and no
- * reconnect. A valid `notifications/cancelled` (`cancelledOf`) of a valid
- * request still in flight (`cancellableOf`), other than the `initialize`,
+ * and the reopening's is ended. Every `initialize` of the client's but its
+ * first, which goes to the Engine just found, finds the Engine again first
+ * too. The relay sends only to an Engine it has checked since it last found
+ * it, and holds it on only after a send to it that ended in one of the
+ * transport's own answers to the message sent (`keepsAfterPost`,
+ * `keepsAfterDelete`): every other ending of a send, of a session's end too,
+ * as a failure, an answer too long to read, a stop, or any other answer, a
+ * request's answer under another id, the transport's `404` and the Engine's
+ * `401` among them, lets it go, until a finding succeeds: meanwhile every
+ * message waits for the finding, and a session's end is not sent. A
+ * session's end goes only to the Engine held, so a session opened on an
+ * Engine found before is left to end once that Engine finds it idle, or with
+ * it. An Engine the check refused (`EngineRefused`) is sent nothing: each
+ * request gets the refusal. What no check closes is the time between a
+ * check and its use: the requests already sent on the exchange with an
+ * Engine that was then replaced, up to `maxInFlight`, reach the replacement
+ * before an answer that does not keep it tells the relay; and an Engine replaced
+ * after the check `connect` made at the start and before the client's first
+ * `initialize`, which goes to the Engine that check found, gets that
+ * session. Whether a call not safe to run twice may have run is read from
+ * the Engine that answered it: one that opened the session may have run it,
+ * another cannot have. Once the relay has begun to end, nothing more is
+ * sent: no reopening's message, no request again, and no reconnect. A valid
+ * `notifications/cancelled` (`cancelledOf`) of a valid request still in
+ * flight (`cancellableOf`), other than the `initialize`,
  * stops that request, aborting its `POST`, before the cancellation waits for
  * room among those in flight, and so before it is sent: each message goes on
  * a connection of its own, so the cancellation could otherwise reach the
@@ -392,22 +513,31 @@ const problemMessage = (problem: EngineGone | AnswerTooLong | Ending) =>
  *
  * When the Engine cannot be reached before a message is sent, it is found or
  * started again (`connect`), once for every request that found it gone
- * together, and the message is sent again. A message that may have reached
- * the Engine is never sent again: its request gets a JSON-RPC error under its
- * id, as does one the relay could not send, or that was refused, with a
- * status of 300 or more, in an answer that held no JSON-RPC message, as the
- * Engine's refusal of its key.
+ * together, and the message is sent again. A message whose connection failed
+ * after it may have reached the Engine is not sent again: its request gets a
+ * JSON-RPC error under its id, as does one the relay could not send, or that
+ * was refused, with a status of 300 or more, in an answer that held no
+ * JSON-RPC message, as the Engine's refusal of its key.
  */
 export const make = Effect.fn("McpRelay.make")(function*(options: RelayOptions) {
-  let exchange = yield* options.connect
+  // The exchange with the Engine last found and checked, or none while a finding is under way or after one failed, as
+  // when the check refuses the Engine found: the address may then reach that Engine, so nothing is sent until a finding
+  // succeeds.
+  let exchange: Exchange | undefined = yield* options.connect
   let mcpSession: McpSession | undefined
-  let opening: { readonly initialize: string; readonly initialized: string | undefined } | undefined
+  // The client's own `initialize`, the key its answer comes under (`requestOf`), and its
+  // `notifications/initialized`, as they came, for a reopening.
+  let opening:
+    | { readonly initialize: string; readonly request: string | undefined; readonly initialized: string | undefined }
+    | undefined
   let reopening: Deferred.Deferred<Reopened> | undefined
   // The session a reopening sent the client's `notifications/initialized` on, so that it is not sent there again.
   let initializedOn: McpSession | undefined
-  let connecting: Deferred.Deferred<Exchange, EngineGone> | undefined
+  let connecting: Deferred.Deferred<Exchange, EngineGone | EngineRefused> | undefined
   // Set once the relay ends, so that nothing opens a session or is sent after its DELETE.
   let ended = false
+  // Whether the client's `initialize` to come is its first, sent to the Engine just found and checked.
+  let firstInitialize = true
   // How many sessions the client's own `initialize` has opened, so that a reopening the client overtook gives way.
   let clientOpenings = 0
   // The client's own `initialize` while it is answered, which the client's other messages wait for.
@@ -423,11 +553,14 @@ export const make = Effect.fn("McpRelay.make")(function*(options: RelayOptions) 
     held === undefined ? {} : { [mcpSessionHeader]: held.id, [mcpRevisionHeader]: held.revision }
 
   // Finds or starts the Engine again, once for every request that found it gone together.
-  const reconnect = Effect.fn("McpRelay.reconnect")(function*(gone: Exchange) {
-    if (exchange !== gone) return exchange
+  const reconnect = Effect.fn("McpRelay.reconnect")(function*(gone: Exchange | undefined) {
+    if (exchange !== undefined && exchange !== gone) return exchange
     if (connecting !== undefined) return yield* Deferred.await(connecting)
-    const done = Deferred.makeUnsafe<Exchange, EngineGone>()
+    const done = Deferred.makeUnsafe<Exchange, EngineGone | EngineRefused>()
     connecting = done
+    // The Engine held is gone, or may have been replaced: none is held while the next is found and checked, so that
+    // every message, `post`'s among them, waits for the finding, and a session's end is not sent meanwhile.
+    exchange = undefined
     // In a fiber of the relay's own, not of the request that found the Engine gone first: so that a cancellation of
     // that request, which stops it, does not stop the finding for the others that wait on it. Its span is its own,
     // so that a trace shows the finding whole, however that request ended.
@@ -444,34 +577,78 @@ export const make = Effect.fn("McpRelay.make")(function*(options: RelayOptions) 
     return yield* Deferred.await(done)
   })
 
+  // Holds `via` no more, if it still is held: the Engine it reaches may have stopped, and another taken its address,
+  // so the next message waits for a finding, the client's first `initialize` too, which makes none of its own.
+  const letGo = (via: Exchange) =>
+    Effect.sync(() => {
+      if (exchange === via) exchange = undefined
+    })
+
+  // `sent`, a message sent on an exchange with the Engine `on` reaches, after which `on` is held only when the send
+  // ended in an answer that `keeps`; a stop by the relay's own end lets nothing go.
+  const keptOn = (on: Exchange, keeps: (answer: Answer) => boolean) => <E>(sent: Effect.Effect<Answer, E>) =>
+    Effect.onExit(
+      sent,
+      (exit) =>
+        (Exit.isSuccess(exit) && keeps(exit.value)) || (ended && Exit.hasInterrupts(exit)) ? Effect.void : letGo(on)
+    )
+
+  // Sends `line`, whose answer comes under the key `request` when it is a request (`requestOf`), on `via`, giving the
+  // answer with the exchange it came by, and holds `via` on only when that answer keeps it (`keepsAfterPost`). The
+  // line itself is not sent again here, since it may have arrived.
+  const sendOn = Effect.fn("McpRelay.sendOn")(
+    function*(via: Exchange, line: string, headers: Record<string, string>, request: string | undefined) {
+      const answer = yield* via.post(line, headers).pipe(keptOn(via, keepsAfterPost(request)))
+      return { answer, by: via } satisfies Answered
+    }
+  )
+
   // Sends `line`, and once more, to an Engine found or started again, when it could not be sent at all; gives the
   // answer with the exchange it came by.
   // Once the relay has begun to end it sends nothing more, here, the one place every message is sent from: no
   // message not yet sent, none again to an Engine found again, and no Engine found again.
-  const post = Effect.fn("McpRelay.post")(function*(line: string, headers: Record<string, string>) {
-    if (ended) return yield* new Ending()
-    const tried = exchange
-    return yield* tried.post(line, headers).pipe(
-      Effect.map((answer): Answered => ({ answer, by: tried })),
-      Effect.catchIf(
-        (problem): problem is EngineGone => problem._tag === "EngineGone" && !problem.mayHaveArrived,
-        (problem) =>
-          ended ? Effect.fail(problem) : reconnect(tried).pipe(
-            Effect.flatMap((found): Effect.Effect<Answered, EngineGone | AnswerTooLong | Ending> =>
-              ended
-                ? Effect.fail(new Ending())
-                : Effect.map(found.post(line, headers), (answer): Answered => ({ answer, by: found }))
+  const post = Effect.fn("McpRelay.post")(
+    function*(line: string, headers: Record<string, string>, request: string | undefined) {
+      if (ended) return yield* new Ending()
+      // While a finding is under way, or after one failed, no Engine is held: this waits for that finding, or makes
+      // one, and sends only to the Engine it checked.
+      const tried = exchange ?? (yield* reconnect(undefined))
+      if (ended) return yield* new Ending()
+      return yield* sendOn(tried, line, headers, request).pipe(
+        Effect.catchIf(
+          (problem): problem is EngineGone => problem._tag === "EngineGone" && !problem.mayHaveArrived,
+          (problem) =>
+            ended ? Effect.fail(problem) : reconnect(tried).pipe(
+              Effect.flatMap((found): Effect.Effect<Answered, EngineGone | EngineRefused | AnswerTooLong | Ending> =>
+                ended ? Effect.fail(new Ending()) : sendOn(found, line, headers, request)
+              )
             )
-          )
+        )
       )
-    )
-  })
+    }
+  )
 
-  // Ends `held` on the Engine that opened it, waiting up to `deleteWaitMs`.
+  // Ends `held` on the Engine that opened it, waiting up to `deleteWaitMs`, when that Engine is the one held.
+  // Otherwise nothing is sent: while none is held, the session's address may reach an Engine not checked, or one the
+  // check refused; and an Engine found before the one held may since have left its address to another. A session
+  // left so ends once its Engine finds it idle, or with its Engine. However the `DELETE` ends, the session is taken
+  // as ended, and the `DELETE` is not sent again; the Engine is held on only when its answer keeps it
+  // (`keepsAfterDelete`), as for a `POST`. One with no answer within its wait fails, and so lets it go, at the end
+  // too, whose own stop lets nothing go.
   const endSession = (held: McpSession) =>
-    held.openedOn.delete(headersOf(held)).pipe(
-      Effect.timeoutOrElse({ duration: options.deleteWaitMs ?? deleteWaitMs, orElse: () => Effect.void })
-    )
+    Effect.suspend(() => {
+      const on = exchange
+      if (on === undefined || !sameEngine(held.openedOn, on)) return Effect.void
+      return held.openedOn.delete(headersOf(held)).pipe(
+        Effect.timeoutOrElse({
+          duration: options.deleteWaitMs ?? deleteWaitMs,
+          orElse: () =>
+            Effect.fail(new EngineGone({ reason: "It did not answer within its wait", mayHaveArrived: true }))
+        }),
+        keptOn(on, keepsAfterDelete),
+        Effect.ignore
+      )
+    })
 
   // Opens the MCP session again with the client's own `initialize` and `notifications/initialized`, once for all
   // the requests that found `gone` gone, or none open.
@@ -489,8 +666,12 @@ export const make = Effect.fn("McpRelay.make")(function*(options: RelayOptions) 
     const openingsBefore = clientOpenings
     // Whether the client's own `initialize` opened a session while this reopening was under way.
     const overtaken = () => clientOpenings !== openingsBefore
-    const attempt = post(saved.initialize, {}).pipe(
-      Effect.flatMap((initialized): Effect.Effect<Reopened, EngineGone | AnswerTooLong | Ending> => {
+    // A session the Engine no longer has may have gone with the Engine itself, replaced by another on the same
+    // address and state directory: so each reopening finds the Engine again first (`connect`), and checks it as at
+    // the start, before a session is opened on it, a reopening after one the Engine refused too.
+    const attempt = reconnect(exchange).pipe(
+      Effect.andThen(post(saved.initialize, {}, saved.request)),
+      Effect.flatMap((initialized): Effect.Effect<Reopened, EngineGone | EngineRefused | AnswerTooLong | Ending> => {
         const given = mcpSessionOf(initialized)
         if (given === undefined) return Effect.succeed({ _tag: "Refused", message: refusalOf(initialized.answer) })
         // The client's own handshake decides the session: this one, which it never asked for, is ended.
@@ -499,7 +680,7 @@ export const make = Effect.fn("McpRelay.make")(function*(options: RelayOptions) 
           mcpSession = given
           return Effect.succeed({ _tag: "Open" })
         }
-        return post(saved.initialized, headersOf(given)).pipe(
+        return post(saved.initialized, headersOf(given), undefined).pipe(
           // A session whose notification failed or was stopped, as by the end, is ended, since nothing else
           // knows of it.
           Effect.onError(() => endSession(given)),
@@ -554,7 +735,7 @@ export const make = Effect.fn("McpRelay.make")(function*(options: RelayOptions) 
 
   // A request that ended in `problem` answered with a JSON-RPC error under its id, the problem logged too.
   const answeredWith = Effect.fn("McpRelay.answeredWith")(
-    function*(id: string | number | null | undefined, problem: EngineGone | AnswerTooLong | Ending) {
+    function*(id: string | number | null | undefined, problem: EngineGone | EngineRefused | AnswerTooLong | Ending) {
       yield* Effect.logError(problemMessage(problem))
       if (id !== undefined) yield* write(errorLine(id, relayErrorCode, problemMessage(problem)))
     }
@@ -574,14 +755,23 @@ export const make = Effect.fn("McpRelay.make")(function*(options: RelayOptions) 
         if (initializing === done) initializing = undefined
         Deferred.doneUnsafe(done, Effect.void)
       })
-      const initialized = yield* post(line, {}).pipe(Effect.onError(() => letThrough))
+      // The first `initialize` goes to the Engine `connect` has just found and checked, unless a finding has begun
+      // since, or a send to that Engine has ended in an answer that does not keep it (`keepsAfterPost`), after which
+      // `post` waits for the finding, or makes one. A later one, a client that starts over, may come after that Engine
+      // was replaced by another on the same address and state directory, with nothing failed between: so the Engine is
+      // found again first, and checked, as for a reopening. Once the relay has begun to end, nothing is found again,
+      // and `post` refuses the line.
+      const found = firstInitialize || ended ? Effect.void : reconnect(exchange)
+      firstInitialize = false
+      const request = requestOf(envelope)
+      const initialized = yield* found.pipe(Effect.andThen(post(line, {}, request)), Effect.onError(() => letThrough))
       const given = mcpSessionOf(initialized)
       if (given !== undefined) {
         // A client that starts over leaves no MCP session of its earlier one held.
         const earlier = mcpSession
         mcpSession = given
         clientOpenings += 1
-        opening = { initialize: line, initialized: undefined }
+        opening = { initialize: line, request, initialized: undefined }
         yield* letThrough
         if (earlier !== undefined) yield* endSession(earlier)
       } else {
@@ -603,7 +793,8 @@ export const make = Effect.fn("McpRelay.make")(function*(options: RelayOptions) 
       isInitializedNotification(envelope) && mcpSession !== undefined && initializedOn === mcpSession
     if (initializedAlready()) return yield* Effect.void
     const sentOn = mcpSession
-    const sent = yield* post(line, headersOf(sentOn))
+    const request = requestOf(envelope)
+    const sent = yield* post(line, headersOf(sentOn), request)
     let answer = sent.answer
     if (mcpSessionGone(answer) && sentOn !== undefined) {
       // A call not safe to run twice may have run, unless the 404 came from another Engine than the one that opened
@@ -630,13 +821,14 @@ export const make = Effect.fn("McpRelay.make")(function*(options: RelayOptions) 
             : "it opened a new session; see whether it ran, or call it again"
         ))
       }
-      answer = (yield* post(line, headersOf(mcpSession))).answer
+      answer = (yield* post(line, headersOf(mcpSession), request)).answer
     }
     return yield* answered(id, answer)
   }, (effect, _line, envelope) =>
     effect.pipe(
       Effect.catchTags({
         EngineGone: (problem) => answeredWith(envelope?.id, problem),
+        EngineRefused: (problem) => answeredWith(envelope?.id, problem),
         AnswerTooLong: (problem) => answeredWith(envelope?.id, problem),
         Ending: (problem) => answeredWith(envelope?.id, problem)
       }),

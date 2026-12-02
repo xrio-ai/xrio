@@ -3,6 +3,7 @@ import { Effect, Exit, type FileSystem, type Path, type Stdio } from "effect"
 import { Command } from "effect/cli"
 import type { Readable, Writable } from "node:stream"
 import { configFlag } from "./ConfigFile.ts"
+import type { EngineNotReached, SettingsDiffer } from "./EngineConnection.ts"
 import * as EngineLines from "./EngineLines.ts"
 import { engineUnavailable, usageError } from "./ExitCode.ts"
 import * as Finder from "./Finder.ts"
@@ -129,6 +130,18 @@ export const readInput = Effect.fn("McpCommand.readInput")(function*(
 })
 
 /**
+ * The relay's error for an Engine `xrio mcp` found and cannot use: one whose
+ * settings differ from the command's was reached and refused
+ * (`EngineRefused`), in the refusal's own words, naming the setting and no
+ * value; one that did not answer when asked them was not reached
+ * (`EngineGone`).
+ */
+export const foundEngineProblem = (problem: SettingsDiffer | EngineNotReached) =>
+  problem._tag === "SettingsDiffer"
+    ? new McpRelay.EngineRefused({ reason: settingsDifferLine(problem, false) })
+    : new McpRelay.EngineGone({ reason: problem.reason, mayHaveArrived: false })
+
+/**
  * `xrio mcp`: the MCP server over stdio, for an agent's client that starts
  * it as a command. It finds the Engine on the state directory the settings
  * name, or starts one in the background (`Finder.findOrStart`): one it
@@ -137,12 +150,13 @@ export const readInput = Effect.fn("McpCommand.readInput")(function*(
  * its flags' and the config file `--config` names, in its variables
  * (`Settings.engineVariables`, `FindOptions.variables`), as any client gives
  * an Engine it starts. One it finds already runs with its own, but for the
- * webhooks' secret: when the settings set one, an Engine found as it starts
- * that signs with another is not used, and it exits with `engineUnavailable`
- * (`RunningEngine.webhookSecretVerdict`). It relays each message the client
- * writes to standard input to the Engine's `/mcp`, and each JSON-RPC message
- * of the answer to standard output, which carries nothing else (`McpRelay`);
- * its own lines and logs go to standard error.
+ * webhooks' secret: when the settings set one, an Engine that signs with
+ * another is not used (`RunningEngine.webhookSecretVerdict`), whether found as
+ * it starts, which ends it with `engineUnavailable`, or found again later,
+ * after which each request gets the refusal. It relays each
+ * message the client writes to standard input to the Engine's `/mcp`, and
+ * each JSON-RPC message of the answer to standard output, which carries
+ * nothing else (`McpRelay`); its own lines and logs go to standard error.
  *
  * At the end of standard input, once every line before it has been handed
  * on, it ends the session and exits 0, and leaves the Engine running; it ends
@@ -150,8 +164,9 @@ export const readInput = Effect.fn("McpCommand.readInput")(function*(
  * up to 2 s for standard output's writes still pending (`settleOutput`). On
  * SIGINT or SIGTERM it ends the session too, and exits 130, as
  * Effect's runtime ends a program a signal interrupts. With no Engine found
- * or started within the finder's wait, or a state directory, key file or
- * Engine's record it cannot use, it exits with `engineUnavailable`, 3.
+ * or started within the finder's wait, a state directory, key file or
+ * Engine's record it cannot use, or an Engine found as it starts that signs
+ * with another webhooks' secret, it exits with `engineUnavailable`, 3.
  */
 export const mcpCommand = Command.make("mcp", mcpFlags, (input) =>
   Effect.gen(function*() {
@@ -170,8 +185,8 @@ export const mcpCommand = Command.make("mcp", mcpFlags, (input) =>
     const onStart = (pid: number) =>
       void runInBackground(Effect.ignore(warn(EngineLines.startedInBackground(stateDirectory, pid))))
     // An Engine it finds is used with its own settings, but for the webhooks' secret, when this command sets one,
-    // which the Engine's MCP server signs an agent's Crawls with (`RunningEngine.webhookSecretVerdict`): checked each
-    // time the relay runs `connect`.
+    // which the Engine's MCP server signs an agent's Crawls with (`RunningEngine.webhookSecretVerdict`): checked at
+    // each connection, a reconnection's too.
     const connect = Finder.findOrStart(stateDirectory, { variables, onStart }).pipe(
       Effect.provideContext(services),
       Effect.mapError((problem) =>
@@ -179,19 +194,17 @@ export const mcpCommand = Command.make("mcp", mcpFlags, (input) =>
       ),
       Effect.tap((found) =>
         RunningEngine.webhookSecretVerdict(found, reads).pipe(
-          Effect.mapError((refused) =>
-            new McpRelay.EngineGone({
-              reason: refused._tag === "SettingsDiffer" ? settingsDifferLine(refused, false) : refused.reason,
-              mayHaveArrived: false
-            })
-          )
+          Effect.mapError(foundEngineProblem)
         )
       ),
       Effect.map(exchangeWith)
     )
     const write = yield* makeLineWriter()
     const relay = yield* McpRelay.make({ connect, write }).pipe(
-      Effect.catchTag("EngineGone", (gone) => endWith(gone.reason, engineUnavailable))
+      Effect.catchTags({
+        EngineGone: (gone) => endWith(gone.reason, engineUnavailable),
+        EngineRefused: (refused) => endWith(refused.reason, engineUnavailable)
+      })
     )
     // Standard output that cannot be written ends the relay as the end of standard input does.
     // Standard output still held past the end's waits ends the process with the code it would have: 130 on a

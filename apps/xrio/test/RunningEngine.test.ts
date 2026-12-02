@@ -65,15 +65,34 @@ describe("RunningEngine.settingsVerdict", () => {
       assert.strictEqual(yield* Effect.flip(verdict(said(ours))), "went on")
     }))
 
-  it.effect("names each setting that differs, and none for an answer with no settings, or one this xrio cannot read", () =>
+  it.effect("names each setting that differs, and, for an answer with no settings this xrio reads, why", () =>
     Effect.gen(function*() {
       assert.deepStrictEqual(
         yield* verdict(said(settingsOf({ maxAge: 6, proxy: null }))),
         new SettingsDiffer({ settings: ["maxAge"] })
       )
-      assert.deepStrictEqual(yield* verdict(said(undefined)), new SettingsDiffer({ settings: [] }))
-      assert.deepStrictEqual(yield* verdict({ _tag: "Unreadable" }), new SettingsDiffer({ settings: [] }))
+      assert.deepStrictEqual(
+        yield* verdict(said(undefined)),
+        new SettingsDiffer({ settings: [], unread: "its answer, when asked them, gives none" })
+      )
+      assert.deepStrictEqual(
+        yield* verdict({ _tag: "Unreadable" }),
+        new SettingsDiffer({ settings: [], unread: "its answer, when asked them, is not one this xrio reads" })
+      )
     }))
+
+  it("says why the Engine's settings could not be read, naming each setting the check was to compare, and no value", () => {
+    const unread = "its answer, when asked them, gives none"
+    assert.strictEqual(
+      new SettingsDiffer({ settings: [], unread }).message,
+      `The running Engine does not say the settings it runs with in a form this xrio reads: ${unread}`
+    )
+    assert.strictEqual(
+      new SettingsDiffer({ settings: ["webhookSecret"], unread }).message,
+      "The running Engine does not say the settings it runs with in a form this xrio reads, so its webhookSecret "
+        + `could not be compared with this command's: ${unread}`
+    )
+  })
 
   it.effect("ends an Engine that did not answer as one not reached, which xrio ends with engineUnavailable", () =>
     Effect.gen(function*() {
