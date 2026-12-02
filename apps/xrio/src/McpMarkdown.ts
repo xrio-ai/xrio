@@ -253,7 +253,10 @@ const screenshotItem = (screenshot: Screenshot) =>
 /**
  * Each of the page's Formats it has, by name, in one order whatever the
  * request's: Markdown, its plain text, the two HTMLs, then what is read of the
- * page, its links, its metadata and its scripts' values.
+ * page, its links, its metadata and its scripts' values. The metadata's
+ * title, description and language are texts the page gave, written as a
+ * results page's are (`literal`), since they share a paragraph with the
+ * canonical URL's code span: a backtick of theirs would pair with its marks.
  */
 const formats = (data: FetchData): Array<{ readonly name: string; readonly text: string }> => [
   ...(data.markdown === undefined ? [] : [{ name: "Markdown", text: data.markdown }]),
@@ -266,9 +269,9 @@ const formats = (data: FetchData): Array<{ readonly name: string; readonly text:
   ...(data.metadata === undefined ? [] : [{
     name: "Metadata",
     text: [
-      ...(data.metadata.title === undefined ? [] : [`Title: ${data.metadata.title}`]),
-      ...(data.metadata.description === undefined ? [] : [`Description: ${data.metadata.description}`]),
-      ...(data.metadata.language === undefined ? [] : [`Language: ${data.metadata.language}`]),
+      ...(data.metadata.title === undefined ? [] : [`Title: ${literal(data.metadata.title)}`]),
+      ...(data.metadata.description === undefined ? [] : [`Description: ${literal(data.metadata.description)}`]),
+      ...(data.metadata.language === undefined ? [] : [`Language: ${literal(data.metadata.language)}`]),
       ...(data.metadata.canonicalUrl === undefined ? [] : [`Canonical URL: ${urlSpan(data.metadata.canonicalUrl)}`])
     ].join("\n")
   }]),
@@ -643,12 +646,12 @@ const resultsStart = (token: string) =>
 const markdownPunctuation = /[!-/:-@[-`{-~]/gu
 
 /**
- * A results page's text as Markdown that a reader shows as the text itself:
- * on one line, as `printableLine` writes it, then each ASCII punctuation
- * character escaped with a backslash, which CommonMark reads as that
- * character and nothing else. So no text the page chose opens a heading, a
- * list, a quote, a code span or fence, a link, an image, emphasis, an entity
- * or HTML, nor closes anything around it.
+ * A page's text, a results page's or a page's metadata, as Markdown that a
+ * reader shows as the text itself: on one line, as `printableLine` writes
+ * it, then each ASCII punctuation character escaped with a backslash, which
+ * CommonMark reads as that character and nothing else. So no text the page
+ * chose opens a heading, a list, a quote, a code span or fence, a link, an
+ * image, emphasis, an entity or HTML, nor closes anything around it.
  */
 const literal = (text: string) => printableLine(text).replace(markdownPunctuation, "\\$&")
 

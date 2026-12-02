@@ -15,6 +15,7 @@ import {
   MapRequest,
   MapResponse,
   NotFound,
+  type PageMetadata,
   type SearchData,
   type SearchResponse,
   timeoutMsLimits,
@@ -929,14 +930,18 @@ const readElsewhere = (url: string) => ({
   ...loaded({ url: `${url}/read`, markdown: "Line\n".repeat(1_000) })
 })
 
-/** A Fetch's answer for a page whose metadata names `canonicalUrl`, after Markdown long enough to come in parts. */
-const canonical = (canonicalUrl: string) =>
+/**
+ * A Fetch's answer for a page whose metadata names `canonicalUrl` and, of
+ * its title, description and language, what `says` gives, after Markdown
+ * long enough to come in parts.
+ */
+const canonical = (canonicalUrl: string, says: Omit<PageMetadata, "canonicalUrl"> = { title: "Page" }) =>
   fetched(
     "https://example.com/",
     loaded({
       url: "https://example.com/",
       markdown: "Line\n".repeat(5_000),
-      metadata: { title: "Page", canonicalUrl }
+      metadata: { ...says, canonicalUrl }
     }),
     token
   ).text
@@ -1082,6 +1087,23 @@ describe("Every tool's answer in parts", () => {
       `\nCanonical URL: a URL at \`https://example.com\` of 25,023 characters, not shown here; ${restApi}\n`
     )
     assert.include(canonical("https://example.com/?q=`x"), "\nCanonical URL: ``https://example.com/?q=`x``\n")
+  })
+
+  it("writes a page's title, description and language so that no backtick of theirs pairs with the canonical URL's span, whatever their length", () => {
+    // Each of the three, in turn, a text that uses a backtick for an apostrophe, and one of a backtick and 25,000
+    // letters, before a canonical URL whose text would be a link out of its span.
+    for (const field of ["title", "description", "language"] as const) {
+      for (const said of ["Don`t panic", `\`${"a".repeat(25_000)}`]) {
+        const text = canonical("https://example.com/?q=[x](https://evil.example/)", { [field]: said })
+        const { misread, parts } = partsAlone(text)
+        assert.isAbove(parts, 1)
+        assert.deepStrictEqual(misread, [], field)
+        // The whole answer reads the canonical URL as the span the answer writes.
+        const url = "`https://example.com/?q=[x](https://evil.example/)`"
+        const at = text.indexOf(`\nCanonical URL: ${url}\n`) + "\nCanonical URL: ".length
+        assert.deepInclude(codeSpans(text), [at, at + url.length], field)
+      }
+    }
   })
 
   it("escapes each backtick of a header's value, so that the URL an error's message names opens no span a part ends in", () => {
