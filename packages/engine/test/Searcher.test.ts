@@ -10,6 +10,7 @@ import {
   maxPageElements,
   maxSearchLimit,
   NavigationFailed,
+  SearchBackendName,
   SearchLanguage,
   type SearchPageMeta,
   SearchRequest,
@@ -19,6 +20,7 @@ import { Arbitrary, Clock, Effect, Fiber, Logger, References, Result, Schema, Tr
 import { TestClock } from "effect/testing"
 import type { FetchError, FetchOptions } from "../src/Fetcher.ts"
 import * as Monotonic from "../src/Monotonic.ts"
+import { backends, backendsByDefault } from "../src/search/Backends.ts"
 import * as Searcher from "../src/Searcher.ts"
 import { bingPage, type Page, type ShownResult } from "./BingPages.ts"
 import { duckDuckGoPage } from "./DuckDuckGoPages.ts"
@@ -989,5 +991,206 @@ describe("Searcher", () => {
         [[origin, "ok"], [origin, "Blocked"]]
       )
       for (const attributes of pages) assert.isAtLeast(Number(attributes.get("search.page.tookMs")), 0)
+    }))
+})
+
+/** Each backend's results page as a stand-in writes it, with `shown`, and a link to a next page where it has one. */
+const pageWriters: { readonly [Name in SearchBackendName]: (shown: ReadonlyArray<ShownResult>) => string } = {
+  bing: (shown) => bingPage({ results: shown, next: true }),
+  duckduckgo: (shown) => duckDuckGoPage({ results: shown })
+}
+
+/** The backend whose results page `request` asks for, by its host. */
+const backendOf = (request: FetchRequest): SearchBackendName =>
+  SearchBackendName.literals.find((name) =>
+    backends[name].pageUrl({ query: "night trains", page: 0 }).hostname === new URL(request.url).hostname
+  ) ?? assert.fail(`no backend's results page is at ${request.url}`)
+
+/**
+ * Where a backend's results page lands when the search engine answered
+ * another query than the one asked, which the backend reads so; none for a
+ * backend whose pages are not read so.
+ */
+const unansweredUrls: { readonly [Name in SearchBackendName]?: (url: string) => string } = {
+  bing: (url) => `${url}&rdr=1&rdrig=5D2F0A`
+}
+
+/**
+ * A Searcher whose Fetch answers the results pages of every backend, each
+ * page with `answer` of its backend and of how many of that backend's pages
+ * were asked for before: an error of its Fetch, a page the backend cannot
+ * read, 10 results on a page that did not answer the query asked, or that
+ * many results, on the backend's own page, numbered apart for each backend;
+ * after the time `tookMs` gives, on the test's clock, none by default. It
+ * keeps the backend each Fetch asked, with its request.
+ */
+const searcherOnBackends = (
+  answer: (backend: SearchBackendName, asked: number) => number | "unreadable" | "unanswered" | FetchError,
+  { settings, tookMs = () => 0 }: {
+    readonly settings?: Searcher.SearcherSettings
+    readonly tookMs?: (backend: SearchBackendName, asked: number) => number
+  } = {}
+) => {
+  const fetched: Array<{ readonly backend: SearchBackendName; readonly request: FetchRequest }> = []
+  const searcher = searcherOver((request) =>
+    Effect.gen(function*() {
+      const backend = backendOf(request)
+      const asked = fetched.filter((earlier) => earlier.backend === backend).length
+      fetched.push({ backend, request })
+      yield* TestClock.adjust(tookMs(backend, asked))
+      const page = answer(backend, asked)
+      if (typeof page === "object") return yield* Effect.fail(page)
+      if (page === "unreadable") return answered(request, "<html><body><p>Something else</p></body></html>")
+      if (page === "unanswered") {
+        const landed = unansweredUrls[backend] ?? assert.fail(`${backend}'s pages are never read as unanswered`)
+        return answered(request, pageWriters[backend](resultsOn(backend, 10)), landed(request.url))
+      }
+      return answered(request, pageWriters[backend](resultsOn(backend, page)))
+    }), settings)
+  return { fetched, searcher }
+}
+
+/** `count` results on `backend`'s pages, numbered apart from every other backend's. */
+const resultsOn = (backend: SearchBackendName, count: number) =>
+  results(count, SearchBackendName.literals.indexOf(backend) * 100 + 1)
+
+/** The site's refusal of a results page after attempts that cost what `meta` says. */
+const refusal = (message: string) =>
+  new Blocked({
+    message,
+    verdict: "challenge",
+    status: 403,
+    attempts: 3,
+    meta: { mode: "headless", attempts: 3, timingsMs: { total: 300 }, cost: { bytes: 500, browserMs: 5, price: 0.05 } }
+  })
+
+/** A Search with what `fields` give, naming no backend. */
+const searchNamingNone = (fields: Partial<ConstructorParameters<typeof SearchRequest>[0]> = {}) =>
+  new SearchRequest({ query: "night trains", ...fields })
+
+describe("Searcher's second try", () => {
+  const [first, next] = backendsByDefault
+
+  it("takes two backends by default, not the same one twice", () => {
+    assert.notStrictEqual(first, next)
+  })
+
+  it.effect("searches once more, from its first page, on the Engine's next backend when the site refuses a Search that names none, counting every Fetch's cost", () =>
+    Effect.gen(function*() {
+      const spans: Array<Tracer.Span> = []
+      const tracer = Tracer.make({
+        span(options) {
+          const span = Tracer.nativeTracer.span(options)
+          spans.push(span)
+          return span
+        }
+      })
+      // The first backend gives a page of results, then refuses the second page, 20 seconds in.
+      const { fetched, searcher } = searcherOnBackends(
+        (backend, asked) => backend !== first ? 20 : asked === 0 ? 10 : refusal("Refused"),
+        { tookMs: (backend, asked) => backend === first && asked === 1 ? 20_000 : 0 }
+      )
+      const { data, meta } = yield* searcher.search(searchNamingNone({ limit: 20 })).pipe(
+        Effect.provideService(Tracer.Tracer, tracer)
+      )
+      assert.deepStrictEqual(fetched.map(({ backend, request }) => [backend, request.timeoutMs]), [
+        [first, 60_000],
+        [first, 60_000],
+        [next, 40_000]
+      ])
+      // The next backend's results alone, its own page alone, and what all three Fetches cost.
+      assert.strictEqual(meta.backend, next)
+      assert.deepStrictEqual(data.results.map((result) => result.url), resultsOn(next, 20).map((result) => result.url))
+      assert.strictEqual(meta.pages.length, 1)
+      assert.deepStrictEqual(meta.cost, { bytes: 2_500, browserMs: 25, price: 0.25 })
+      const searched = spans.find((span) => span.name === "Searcher.search")?.attributes
+      assert.deepStrictEqual([searched?.get("search.backend"), searched?.get("search.backend.next")], [first, next])
+    }))
+
+  it.effect("searches once more on the Engine's next backend when a page of a Search that names none twice did not answer the query asked, counting both of its Fetches", () =>
+    Effect.gen(function*() {
+      // It needs the Engine's first backend to be one whose pages can be read as not answering the query asked,
+      // which `unansweredUrls` gives the form of.
+      const { fetched, searcher } = searcherOnBackends((backend) => backend === first ? "unanswered" : 10)
+      const { data, meta } = yield* searcher.search(searchNamingNone())
+      assert.deepStrictEqual(fetched.map(({ backend }) => backend), [first, first, next])
+      assert.strictEqual(meta.backend, next)
+      assert.deepStrictEqual(data.results.map((result) => result.url), resultsOn(next, 10).map((result) => result.url))
+      assert.deepStrictEqual(meta.cost, { bytes: 3_000, browserMs: 30, price: 0.3 })
+    }))
+
+  it.effect("puts the query on no log line and no span when it tries the next backend, and logs both backends", () =>
+    Effect.gen(function*() {
+      const query = "privately chosen secluded wording"
+      const lines: Array<string> = []
+      const logger = Logger.make((options) => {
+        lines.push(JSON.stringify([options.message, options.fiber.getRef(References.CurrentLogAnnotations)]))
+      })
+      const spans: Array<Tracer.Span> = []
+      const tracer = Tracer.make({
+        span(options) {
+          const span = Tracer.nativeTracer.span(options)
+          spans.push(span)
+          return span
+        }
+      })
+      const { searcher } = searcherOnBackends((backend) => backend === first ? refusal("Refused") : 10)
+      yield* searcher.search(searchNamingNone({ query })).pipe(
+        Effect.provide(Logger.layer([logger])),
+        Effect.provideService(References.MinimumLogLevel, "Debug"),
+        Effect.provideService(Tracer.Tracer, tracer)
+      )
+      const tried = lines.find((line) => line.includes("tried once more")) ?? assert.fail("no line said so")
+      assert.include(tried, JSON.stringify({ backend: first, next }).slice(1, -1))
+      // The next backend's page was read, and logged so, under spans of its own.
+      assert.isAtLeast(lines.length, 2)
+      assert.isAtLeast(spans.filter((span) => span.name === "Searcher.readPages").length, 2)
+      const recorded = JSON.stringify([lines, spans.map((span) => [span.name, [...span.attributes]])])
+      for (const word of query.split(" ")) assert.notInclude(recorded, word)
+    }))
+
+  it.effect("ends as the Search on the next backend ends, its site's refusal included, and tries no other", () =>
+    Effect.gen(function*() {
+      const refusedAgain = refusal("Refused again")
+      const failed = new NavigationFailed({ message: "The page could not be loaded", reason: "ERR_CONNECTION_RESET" })
+      for (const ending of [refusedAgain, failed]) {
+        const { fetched, searcher } = searcherOnBackends((backend) => backend === first ? refusal("Refused") : ending)
+        assert.deepStrictEqual(yield* searcher.search(searchNamingNone()).pipe(Effect.flip), ending)
+        assert.deepStrictEqual(fetched.map(({ backend }) => backend), [first, next])
+      }
+      const { searcher } = searcherOnBackends((backend) => backend === first ? refusal("Refused") : "unreadable")
+      assert.deepInclude(yield* searcher.search(searchNamingNone()).pipe(Effect.flip), {
+        _tag: "UnreadableResultsPage",
+        backend: next,
+        page: 0
+      })
+    }))
+
+  it.effect("tries no other backend for a Search whose request or whose Engine's settings name its backend", () =>
+    Effect.gen(function*() {
+      for (const backend of SearchBackendName.literals) {
+        const refused = refusal("Refused")
+        const named = searcherOnBackends(() => refused)
+        assert.deepStrictEqual(yield* named.searcher.search(searchNamingNone({ backend })).pipe(Effect.flip), refused)
+        assert.deepStrictEqual(named.fetched.map((asked) => asked.backend), [backend])
+        const set = searcherOnBackends(() => refused, { settings: { backend } })
+        assert.deepStrictEqual(yield* set.searcher.search(searchNamingNone()).pipe(Effect.flip), refused)
+        assert.deepStrictEqual(set.fetched.map((asked) => asked.backend), [backend])
+      }
+    }))
+
+  it.effect("tries no other backend when the Search ends with anything but the site's refusal", () =>
+    Effect.gen(function*() {
+      const failed = new NavigationFailed({ message: "The page could not be loaded", reason: "ERR_CONNECTION_RESET" })
+      const navigation = searcherOnBackends(() => failed)
+      assert.deepStrictEqual(yield* navigation.searcher.search(searchNamingNone()).pipe(Effect.flip), failed)
+      const unreadable = searcherOnBackends(() => "unreadable")
+      assert.deepInclude(yield* unreadable.searcher.search(searchNamingNone()).pipe(Effect.flip), {
+        _tag: "UnreadableResultsPage",
+        backend: first
+      })
+      for (const { fetched } of [navigation, unreadable]) {
+        assert.deepStrictEqual(fetched.map(({ backend }) => backend), [first])
+      }
     }))
 })

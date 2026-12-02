@@ -3,20 +3,21 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, layer } from "@effect/vitest"
-import { CountryCode, FetchRequest, HttpUrl, SearchRequest } from "@xrio/contract"
+import { CountryCode, FetchRequest, HttpUrl, type SearchBackendName, SearchRequest } from "@xrio/contract"
 import { Cause, Context, Effect, Exit, Layer, Logger, References, Schema, Tracer } from "effect"
 import { Fetcher } from "../src/Fetcher.ts"
+import { backends, backendsByDefault } from "../src/search/Backends.ts"
 import { bing } from "../src/search/Bing.ts"
 import { duckDuckGo } from "../src/search/DuckDuckGo.ts"
 import * as Searcher from "../src/Searcher.ts"
 import * as Telemetry from "../src/Telemetry.ts"
 import { withoutUrlSecrets } from "../src/TelemetryExport.ts"
 import { bingPage, type ShownResult } from "./BingPages.ts"
-import { page } from "./BlockSite.ts"
+import { failedPage, page } from "./BlockSite.ts"
 import { browserWith } from "./Browsers.ts"
 import { exportedAt, isolated, makeCollector } from "./Collector.ts"
 import { duckDuckGoPage, resultHtml } from "./DuckDuckGoPages.ts"
-import { engineLayer, executablePath } from "./Fetchers.ts"
+import { engineLayer, executablePath, retryMessage } from "./Fetchers.ts"
 import { makeFakeProxy, makeTextSite, makeTlsTextSite } from "./Servers.ts"
 
 // A Search through the Engine's own Fetcher, in a browser, of results pages
@@ -283,6 +284,28 @@ const assertHoldsNoWordOf = (texts: ReadonlyArray<string>, text: string) => {
   for (const word of text.split(" ").filter((part) => part.length > 3)) {
     for (const written of texts) assert.notInclude(written, word)
   }
+}
+
+/** A query whose results page on the Engine's first backend fails, then asks for a CAPTCHA. */
+const refusedFirst = "coastal railways at dawn"
+
+/** The path and query of `backend`'s first results page for `searched`. */
+const backendPathOf = (backend: SearchBackendName, searched: string) => {
+  const url = backends[backend].pageUrl({ query: searched, page: 0 })
+  return url.pathname + url.search
+}
+
+/** A results page of `count` results in each backend's markup, as the local site serves it. */
+const pageOn: { readonly [Name in SearchBackendName]: (count: number) => string } = {
+  bing: (count) => bingPage({ results: results(count) }),
+  duckduckgo: (count) => pressedForMore(count)
+}
+
+/** A refusal that asks for a CAPTCHA, as a search engine shows one to a client it does not trust. */
+const captchaRefusal = {
+  status: 403,
+  type: "text/html; charset=utf-8",
+  body: page("<div id=\"captcha-box\"></div><p>Please show that you are a person.</p>")
 }
 
 const searchLayer = Layer.unwrap(Effect.gen(function*() {
@@ -817,6 +840,54 @@ describe.skipIf(executablePath === undefined)("Searcher with a browser", () => {
           assert.include(warnings, "The Session's Exit IP is in another country than asked for")
         }),
       { timeout: 120_000 }
+    )
+
+    it.effect.skipIf(process.platform === "win32")(
+      "searches once more on the Engine's next backend when a Search that names none ends refused, though its page's first attempt failed",
+      () =>
+        Effect.gen(function*() {
+          const [firstBackend, nextBackend] = backendsByDefault
+          const echo = yield* makeTlsTextSite({ "/trace": { status: 200, body: "ip=8.8.8.8\nloc=US\n" } })
+          const engineSite = yield* makeTlsTextSite({
+            // The first backend's page fails at its first attempt, served as a page that says only that something
+            // went wrong, which the Retry Rules try again from another exit, and asks for a CAPTCHA at every later
+            // one; the next backend's page shows results.
+            [backendPathOf(firstBackend, refusedFirst)]: [html(failedPage), captchaRefusal],
+            [backendPathOf(nextBackend, refusedFirst)]: html(pageOn[nextBackend](25))
+          })
+          const proxy = yield* makeFakeProxy({
+            tunnels: {
+              [`127.0.0.1:${echo.port}`]: echo.port,
+              [`127.0.0.1:${engineSite.port}`]: engineSite.port
+            }
+          })
+          const engine = yield* Layer.build(engineLayer({
+            browser: yield* browserWith(executablePath ?? "", [
+              `--ignore-certificate-errors-spki-list=${echo.pin},${engineSite.pin}`
+            ]),
+            echoEndpoint: `${echo.origin}/trace`,
+            proxySource: { url: `http://user-session-abc123:secret@127.0.0.1:${proxy.port}` }
+          }))
+          const searcher = yield* searcherOn(Context.get(engine, Fetcher), engineSite.origin)
+          // The Fetch's own line for each attempt the Retry Rules tried again: its number and its Verdict.
+          const retried: Array<readonly [unknown, unknown]> = []
+          const logger = Logger.make((options) => {
+            const annotations = options.fiber.getRef(References.CurrentLogAnnotations)
+            if (String(options.message) === retryMessage) {
+              retried.push([annotations.attempt, annotations.verdict])
+            }
+          })
+          const { data, meta } = yield* searcher.search(new SearchRequest({ query: refusedFirst, timeoutMs: 240_000 }))
+            .pipe(Effect.provide(Logger.layer([logger])))
+          assert.strictEqual(meta.backend, nextBackend)
+          assert.strictEqual(data.results.length, 10)
+          // The first backend's first attempt failed, and the attempts after it met the CAPTCHA that ended its
+          // Fetch with Blocked.
+          assert.deepStrictEqual(retried[0], [1, "error"])
+          assert.isAbove(retried.length, 1)
+          for (const [, verdict] of retried.slice(1)) assert.strictEqual(verdict, "captcha")
+        }),
+      { timeout: 300_000 }
     )
   })
 })

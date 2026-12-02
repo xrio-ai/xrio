@@ -401,9 +401,11 @@ export class SearchGroup extends HttpApiGroup.make("search").add(
     "Search the web for a query, and answer with the results a Search Backend's results pages list"
   ).annotate(
     OpenApi.Description,
-    `${bodyBound} The request may name the Search Backend to search with; without one, the Engine's settings name `
-      + "it, or else the Engine takes its own. The answer's meta.backend names the backend that answered. A results "
-      + "page the site refused is never a result: the Search ends with blocked instead."
+    `${bodyBound} The request may name the Search Backend to search with, and no other is tried; without one, the `
+      + "Engine's settings name it, and no other is tried, or else the Engine takes its own, in which case a Search "
+      + "its site refuses is tried once more on another backend. The answer's meta.backend names the backend that "
+      + "answered. A results page the site refused is never a result: the Search ends with blocked instead, unless "
+      + "it is tried once more on another backend, in which case it ends as the Search there does."
   )
 ) {}
 

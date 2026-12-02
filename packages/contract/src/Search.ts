@@ -87,7 +87,8 @@ const SearchQuery = Schema.String.check(
  * Fetch is, in a Fresh Session, under the Retry Rules and the politeness
  * limits of the backend's Site. A page the site refused is never a result:
  * when the Retry Rules have no attempt left for it, the Search ends with
- * `Blocked`.
+ * `Blocked`, unless it is tried once more on another backend, as `backend`
+ * says, in which case the Search ends as that backend's does.
  *
  * Decoding this schema leaves out any other field a request names, so an
  * interface decodes a request with `decodeSearchRequest`, which refuses it.
@@ -126,14 +127,15 @@ export class SearchRequest extends Schema.Class<SearchRequest>("SearchRequest")(
     described(SearchLanguage, "The language to ask for results in, such as en or pt-BR; without one, the backend's own")
   ),
   /**
-   * The Search Backend to search with. Without one, the backend the
-   * Engine's settings name, and without that, the Engine's own; the
-   * result's `meta.backend` says which answered.
+   * The Search Backend to search with, and no other. Without one, the
+   * backend the Engine's settings name, and no other, and without that, the
+   * Engine's own, in which case a Search its site refuses is tried once more
+   * on another backend; the result's `meta.backend` says which answered.
    */
   backend: Schema.optionalKey(
     described(
       SearchBackendName,
-      "The Search Backend to search with. Without one, the one the Engine's settings name, or else the Engine's own; the answer's meta.backend names the one that answered"
+      "The Search Backend to search with, and no other. Without one, the one the Engine's settings name, and no other, or else the Engine's own, in which case a Search its site refuses is tried once more on another backend; the answer's meta.backend names the one that answered"
     )
   ),
   /**

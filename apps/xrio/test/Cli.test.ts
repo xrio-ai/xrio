@@ -384,7 +384,7 @@ const unreadableRefusal = "Expected a path without a NUL character, U+FFFD or an
  */
 const searchBackendDescription =
   "The Search Backend a Search whose request names none searches on, and no other: bing or duckduckgo; "
-  + "without it, the Engine's own"
+  + "without it, the Engine's own, in which case a Search its site refuses is tried once more on another backend"
 
 /** The line of a command's help that describes `--search-backend`, without its indent and the space before the text. */
 const helpLine = (help: string) =>

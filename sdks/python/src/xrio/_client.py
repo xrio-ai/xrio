@@ -722,7 +722,8 @@ class Xrio:
         """Searches the web for ``query``, and gives the results a Search Backend's results pages list.
 
         The answer's ``meta.backend`` names the backend that answered. A results page the site refused is never a
-        result: the Search raises ``BlockedError`` instead.
+        result: the Search raises ``BlockedError`` instead, unless it is tried once more on another backend, as the
+        ``backend`` option says, in which case it ends as the Search there does.
 
         Args:
             query: What to search for, up to 512 characters, with something other than white space.
@@ -1180,7 +1181,8 @@ class AsyncXrio:
         """Searches the web for ``query``, and gives the results a Search Backend's results pages list.
 
         The answer's ``meta.backend`` names the backend that answered. A results page the site refused is never a
-        result: the Search raises ``BlockedError`` instead.
+        result: the Search raises ``BlockedError`` instead, unless it is tried once more on another backend, as the
+        ``backend`` option says, in which case it ends as the Search there does.
 
         Args:
             query: What to search for, up to 512 characters, with something other than white space.

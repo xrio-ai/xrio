@@ -378,7 +378,8 @@ describe("xrio search", () => {
       assert.strictEqual(
         backendHelpLine(help.stdout),
         "--backend choice The Search Backend to search with, and no other; without it, the one --search-backend names, "
-          + "or else the Engine's own (choices: bing, duckduckgo)"
+          + "and no other, or else the Engine's own, in which case a Search its site refuses is tried once more on "
+          + "another backend (choices: bing, duckduckgo)"
       )
       // Each named in the lists of --backend and --search-backend, and nowhere else.
       assert.deepStrictEqual(namings(help.stdout), [2, 2, 0])

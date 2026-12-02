@@ -403,7 +403,11 @@ class SearchOptions(TypedDict, total=False):
     language: str
     """The language to ask for results in, such as ``en`` or ``pt-BR``; without one, the backend's own."""
     backend: SearchBackendName
-    """The Search Backend to search with, and no other; without one, the one the Engine's settings name, or its own."""
+    """The Search Backend to search with, and no other.
+
+    Without one, the one the Engine's settings name, and no other, or else the Engine's own, in which case a Search its
+    site refuses is tried once more on another backend.
+    """
     timeout_ms: int
     """How long the Search may take, in milliseconds, from 1,000 to 300,000: 60,000 by default."""
 

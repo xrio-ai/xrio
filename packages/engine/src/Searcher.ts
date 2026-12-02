@@ -4,6 +4,7 @@ import {
   type Action,
   ActionFailed,
   Blocked,
+  type Cost as FetchCost,
   FetchRequest,
   type FetchResponse,
   ForbiddenTarget,
@@ -26,7 +27,7 @@ import { randomUUID } from "node:crypto"
 import * as Cost from "./Cost.ts"
 import { Fetcher, type FetchError } from "./Fetcher.ts"
 import * as Monotonic from "./Monotonic.ts"
-import { backendByDefault, backends } from "./search/Backends.ts"
+import { backends, backendsByDefault } from "./search/Backends.ts"
 import type { PageExtras, PageQuery, PageResult, SearchBackend } from "./search/SearchBackend.ts"
 import * as TimeLimit from "./TimeLimit.ts"
 
@@ -39,9 +40,24 @@ interface SearchTime {
   readonly timeoutMs: number
 }
 
+/**
+ * One Search as it runs, on each backend it tries: when it started, its
+ * time, its request's id, and the cost of every Fetch it has taken.
+ */
+interface SearchRun {
+  readonly started: Monotonic.Moment
+  readonly time: SearchTime
+  readonly requestId: string
+  /** The cost of each results page's Fetch, as it answered or failed, on every backend tried. */
+  readonly spent: Array<FetchCost>
+}
+
 /** How the Engine's settings set Search up. */
 export interface SearcherSettings {
-  /** The backend a Search whose request names none searches on, when the settings name one. */
+  /**
+   * The backend a Search whose request names none searches on, and no
+   * other, when the settings name one.
+   */
   readonly backend?: SearchBackendName | undefined
 }
 
@@ -91,21 +107,33 @@ export class Searcher extends Context.Service<Searcher, {
    * more, in a new Session, and a second such page ends the Search with
    * `Blocked`.
    *
-   * A page the site refused ends the Search with `Blocked`, as its Fetch
-   * does, whatever earlier pages found: a block is never a result. So does
-   * any other error of a page's Fetch, its message naming no URL. A Search
-   * that ends at its time or past it ends with `Timeout`, whatever it would
-   * have ended with: what a page's Fetch answers past that time, and what a
-   * page read or the Search's own work gives then, decide nothing. Its time
-   * counts from its first step, a reading of the clock, to its last, the
-   * reading that tells, neither rounded, so what it does between them is
-   * held to it. What comes before the first or after the last is not: the
-   * opening and closing of its span, and what is done with the request
-   * before it is called and with its answer once it has returned, such as
-   * encoding it for a response. A page whose Verdict is not `ok`, one the
-   * backend can read neither as results nor as a search that found nothing,
-   * and one whose every result leads to no URL a result may have end it
-   * with {@link UnreadableResultsPage}, never with no results.
+   * A page the site refused ends the Search on its backend with `Blocked`,
+   * as its Fetch does, whatever earlier pages found: a block is never a
+   * result. When neither the request nor the settings named the backend, a
+   * Search that ends with `Blocked` on the Engine's own, for a page the site
+   * refused or one that twice did not answer the query asked, is searched
+   * once more, from its first page, on the Engine's next backend, within
+   * the time it has left, and ends as that does, with its results or with
+   * its error, `Blocked` among them: no third backend is tried. Its
+   * `meta.backend` names the backend that answered, its `meta.pages` are
+   * that backend's pages, and its `meta.cost` counts every Fetch it took, on
+   * either backend. A backend named is the only one tried. Any error of a
+   * page's Fetch but a refusal ends the Search where it is, on either
+   * backend, its message naming no URL.
+   *
+   * A Search that ends at its time or past it ends with `Timeout`, whatever
+   * it would have ended with: what a page's Fetch answers past that time,
+   * and what a page read or the Search's own work gives then, decide
+   * nothing. Its time counts from its first step, a reading of the clock, to
+   * its last, the reading that tells, neither rounded, so what it does
+   * between them is held to it. What comes before the first or after the
+   * last is not: the opening and closing of its span, and what is done with
+   * the request before it is called and with its answer once it has
+   * returned, such as encoding it for a response. A page whose Verdict is
+   * not `ok`, one the backend can read neither as results nor as a search
+   * that found nothing, and one whose every result leads to no URL a result
+   * may have end it with {@link UnreadableResultsPage}, never with no
+   * results.
    *
    * Each result's link, and each sitelink's, is unwrapped by the backend and
    * given as the URL parser writes it; a result whose link unwraps to no
@@ -247,6 +275,17 @@ const endingOf = (exit: Exit.Exit<FetchResponse, SearchError>): string =>
       onSome: (error) => error._tag
     })
 
+/**
+ * What `error`, of a results page's Fetch, says the Fetch cost: nothing for
+ * one refused before an attempt began, which spent nothing.
+ */
+const costOf = (error: FetchError): ReadonlyArray<FetchCost> =>
+  error._tag === "ForbiddenTarget" || error.meta === undefined ? [] : [error.meta.cost]
+
+/** Whether a Search's try on a backend ended with `Blocked`, the site having refused it. */
+const endedBlocked = (exit: Exit.Exit<SearchResponse, SearchError | InvalidRequest>) =>
+  Exit.isFailure(exit) && Option.exists(Cause.findErrorOption(exit.cause), (error) => error._tag === "Blocked")
+
 /** The error of a Search whose time ran out. */
 const timedOut = (time: SearchTime) =>
   new Timeout({ message: "The Search ran out of time before its results were read", timeoutMs: time.timeoutMs })
@@ -264,19 +303,19 @@ export const make = Effect.fn("Searcher.make")(function*(fetch: FetchPage, setti
 
   /**
    * The page of `query` on `backend`, fetched once, with `actions`, within
-   * the time left before `deadline` and read, with its Fetch's response, or
-   * the error its Fetch or its reading ended with. A page the backend reads
-   * as one that did not answer the query asked is given as such whatever its
-   * Verdict, so that it is asked for once more; any other page whose Verdict
-   * is not `ok` is no results page.
+   * the time `run` has left and read, with its Fetch's response, or the
+   * error its Fetch or its reading ended with. The Fetch's cost goes into
+   * the run's `spent`, whether it answers or fails, when its error gives one. A
+   * page the backend reads as one that did not answer the query asked is
+   * given as such whatever its Verdict, so that it is asked for once more;
+   * any other page whose Verdict is not `ok` is no results page.
    */
   const fetchPage = Effect.fn("Searcher.fetchPage")(function*(
     backend: SearchBackend,
     query: PageQuery,
     url: HttpUrl,
     actions: ReadonlyArray<Action>,
-    time: SearchTime,
-    requestId: string
+    { requestId, spent, time }: SearchRun
   ) {
     const asked = yield* Monotonic.nowExact
     const left = time.deadline - asked
@@ -305,7 +344,11 @@ export const make = Effect.fn("Searcher.make")(function*(fetch: FetchPage, setti
           // A results page's URL holds the query, and a page it redirects to
           // can hold it in its path or its host.
           { requestId, urlHoldsCallerText: true }
-        ).pipe(Effect.mapError(withoutPageUrl)),
+        ).pipe(
+          Effect.tap((answer) => Effect.sync(() => spent.push(answer.meta.cost))),
+          Effect.tapError((error) => Effect.sync(() => spent.push(...costOf(error)))),
+          Effect.mapError(withoutPageUrl)
+        ),
       () => Effect.fail(timedOut(time))
     ).pipe(
       // The page's Fetch, told that its URL is the caller's text, is not
@@ -362,26 +405,25 @@ export const make = Effect.fn("Searcher.make")(function*(fetch: FetchPage, setti
   /**
    * The page of `query` on `backend`, fetched with the actions the backend
    * asks for when the Search still wants `wanted` results and read as
-   * `fetchPage` does, with the response of each Fetch it took: a page that
-   * did not answer the query asked is fetched once more, in a new Fetch and
-   * so a new Session, and one that does not again ends the Search with
+   * `fetchPage` does, each Fetch's cost going into the run's `spent`: a page
+   * that did not answer the query asked is fetched once more, in a new Fetch
+   * and so a new Session, and one that does not again ends the Search with
    * `Blocked`.
    */
   const readPage = Effect.fn("Searcher.readPage")(function*(
     backend: SearchBackend,
     query: PageQuery,
     wanted: number,
-    time: SearchTime,
-    requestId: string
+    run: SearchRun
   ) {
     const url = yield* Schema.decodeEffect(HttpUrl)(backend.pageUrl(query).href).pipe(
       Effect.mapError(() => new Internal({ message: "The backend built a results page URL that is not http or https" }))
     )
     const actions = backend.pageActions?.(wanted) ?? []
-    const first = yield* fetchPage(backend, query, url, actions, time, requestId)
-    if (first._tag === "Read") return { ...first, fetched: [first.response] }
-    const second = yield* fetchPage(backend, query, url, actions, time, requestId)
-    if (second._tag === "Read") return { ...second, fetched: [first.response, second.response] }
+    const first = yield* fetchPage(backend, query, url, actions, run)
+    if (first._tag === "Read") return first
+    const second = yield* fetchPage(backend, query, url, actions, run)
+    if (second._tag === "Read") return second
     return yield* new Blocked({
       message:
         "The search engine did not answer the query asked, on the results page and again when it was asked once more",
@@ -394,36 +436,32 @@ export const make = Effect.fn("Searcher.make")(function*(fetch: FetchPage, setti
   /**
    * The Search of `request` on `backend`, its pages read one after another,
    * and its answer, as `search` gives it, but for its time once its pages are
-   * read, which `search` holds it to.
+   * read, which `search` holds it to. The run's `spent` holds the cost of
+   * each Fetch the Search took before, on another backend, and takes the
+   * cost of each of this backend's; the answer's cost is all of them.
    */
   const readPages = Effect.fn("Searcher.readPages")(function*(
     name: SearchBackendName,
     backend: SearchBackend,
     request: SearchRequest,
-    requestId: string,
-    started: Monotonic.Moment,
-    time: SearchTime
+    run: SearchRun
   ) {
     const results: Array<SearchResult> = []
     const seen = new Set<string>()
-    // The Fetch that read each page, and every Fetch the Search took, one
-    // that was fetched again included.
+    // The Fetch that read each page.
     const pages: Array<SearchPageMeta> = []
-    const fetched: Array<FetchResponse> = []
     let data = dataWith(results, { peopleAlsoAsk: [], relatedSearches: [] })
     // At most as many pages as a Search's `meta` names, so that one on a
     // backend whose pages add few new results, or none, ends; its time ends
     // it too.
     for (let page = 0; results.length < request.limit && page < maxSearchLimit; page++) {
-      const { fetched: pageFetches, page: pageRead, pageUrl, reading } = yield* readPage(
+      const { page: pageRead, pageUrl, reading } = yield* readPage(
         backend,
         { query: request.query, page, country: request.country, language: request.language },
         request.limit - results.length,
-        time,
-        requestId
+        run
       )
       pages.push(pageRead)
-      fetched.push(...pageFetches)
       if (page === 0) data = dataWith(results, reading.extras)
       if (reading._tag === "NoResults") break
       let leadingNowhere = 0
@@ -449,13 +487,13 @@ export const make = Effect.fn("Searcher.make")(function*(fetch: FetchPage, setti
     const answer: SearchResponse = {
       data,
       meta: {
-        requestId,
+        requestId: run.requestId,
         backend: name,
         pages: [first, ...rest],
         // Rounded down, so that a Search answered within its time reports a
         // total below its limit.
-        timingsMs: { total: Math.floor((yield* Monotonic.nowExact) - started) },
-        cost: Cost.total(fetched.map((response) => response.meta.cost))
+        timingsMs: { total: Math.floor((yield* Monotonic.nowExact) - run.started) },
+        cost: Cost.total(run.spent)
       }
     }
     return answer
@@ -466,14 +504,25 @@ export const make = Effect.fn("Searcher.make")(function*(fetch: FetchPage, setti
     // below among it, so that its time counts that work too.
     const started = yield* Monotonic.nowExact
     const time: SearchTime = { deadline: Monotonic.after(started, request.timeoutMs), timeoutMs: request.timeoutMs }
-    const name = request.backend ?? settings.backend ?? backendByDefault
+    const named = request.backend ?? settings.backend
+    // A backend named is the only one tried; else the Engine's, in turn.
+    const [name, next] = named === undefined ? backendsByDefault : [named]
     const requestId = options.requestId ?? randomUUID()
     yield* Effect.annotateCurrentSpan({
       "search.requestId": requestId,
       "search.backend": name,
       "search.limit": request.limit
     })
-    const ended = yield* Effect.exit(readPages(name, backends[name], request, requestId, started, time))
+    const run: SearchRun = { started, time, requestId, spent: [] }
+    const searchOn = (backend: SearchBackendName) => Effect.exit(readPages(backend, backends[backend], request, run))
+    let ended = yield* searchOn(name)
+    if (next !== undefined && endedBlocked(ended)) {
+      yield* Effect.logInfo("A Search the site refused is tried once more on the Engine's next backend").pipe(
+        Effect.annotateLogs({ backend: name, next })
+      )
+      yield* Effect.annotateCurrentSpan({ "search.backend.next": next })
+      ended = yield* searchOn(next)
+    }
     if (Exit.isSuccess(ended)) {
       yield* Effect.annotateCurrentSpan({
         "search.pages": ended.value.meta.pages.length,

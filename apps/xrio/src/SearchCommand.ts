@@ -42,7 +42,7 @@ const searchFlags = {
   backend: Flag.Literals("backend", SearchBackendName.literals).pipe(
     Flag.optional,
     Flag.withDescription(
-      "The Search Backend to search with, and no other; without it, the one --search-backend names, or else the Engine's own"
+      "The Search Backend to search with, and no other; without it, the one --search-backend names, and no other, or else the Engine's own, in which case a Search its site refuses is tried once more on another backend"
     )
   ),
   timeout: timeoutFlag("the Search may take, every results page and attempt included"),

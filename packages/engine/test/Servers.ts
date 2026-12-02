@@ -681,11 +681,23 @@ export interface TextAnswer {
   readonly headers?: Readonly<Record<string, string | Array<string>>>
 }
 
-/** Answers each path with its text, and 404 for any other, recording each request in `received`. */
+/**
+ * How a site answers a path: with one text each time, or with each of a
+ * list in turn, the last for every request after.
+ */
+export type PathAnswer = TextAnswer | readonly [TextAnswer, ...Array<TextAnswer>]
+
+/**
+ * Answers each path as `answers` gives it, and 404 for any other, recording
+ * each request in `received`.
+ */
 const textAnswers =
-  (answers: Readonly<Record<string, TextAnswer>>, received: Array<Received>): RequestListener => (req, res) => {
-    received.push(receivedOf(req))
-    const answer = answers[req.url ?? ""] ?? { status: 404, body: "not found" }
+  (answers: Readonly<Record<string, PathAnswer>>, received: Array<Received>): RequestListener => (req, res) => {
+    const asking = receivedOf(req)
+    const asked = received.filter((earlier) => earlier.line === asking.line).length
+    received.push(asking)
+    const given = answers[req.url ?? ""] ?? { status: 404, body: "not found" }
+    const answer = "status" in given ? given : given[Math.min(asked, given.length - 1)] ?? given[0]
     res.writeHead(answer.status, {
       ...(answer.type === null ? {} : { "content-type": answer.type ?? "text/plain" }),
       ...answer.headers
@@ -694,10 +706,10 @@ const textAnswers =
   }
 
 /**
- * A site answering each path with its text, and 404 for any other, which
- * records each request it receives, on `host`, 127.0.0.1 by default.
+ * A site answering each path as `answers` gives it, and 404 for any other,
+ * which records each request it receives, on `host`, 127.0.0.1 by default.
  */
-export const makeTextSite = (answers: Readonly<Record<string, TextAnswer>>, host = "127.0.0.1") =>
+export const makeTextSite = (answers: Readonly<Record<string, PathAnswer>>, host = "127.0.0.1") =>
   Effect.gen(function*() {
     const received: Array<Received> = []
     const connections = new Set<Socket>()
@@ -709,7 +721,7 @@ export const makeTextSite = (answers: Readonly<Record<string, TextAnswer>>, host
  * The same over HTTPS, at 127.0.0.1, with a certificate made for this run,
  * which a browser trusts by its `pin`.
  */
-export const makeTlsTextSite = (answers: Readonly<Record<string, TextAnswer>>) =>
+export const makeTlsTextSite = (answers: Readonly<Record<string, PathAnswer>>) =>
   Effect.gen(function*() {
     const { key, cert, pin } = yield* makeCertificate("127.0.0.1")
     const received: Array<Received> = []
