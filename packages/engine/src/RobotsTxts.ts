@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { HttpUrl } from "@xrio/contract"
+import { type Cost, HttpUrl } from "@xrio/contract"
 import { Page } from "@xrio/driver"
 import { Clock, Deferred, Effect, Schema } from "effect"
+import * as Costs from "./Cost.ts"
 import type { FetchedFile, Fetcher } from "./Fetcher.ts"
 import * as Monotonic from "./Monotonic.ts"
 import * as RobotsTxt from "./RobotsTxt.ts"
@@ -22,6 +23,18 @@ export interface RobotsTxts {
    * the file is read again once `unreachableKeptMs` has passed.
    */
   readonly allows: (url: HttpUrl) => Effect.Effect<boolean, RobotsTxtUnreachable>
+  /**
+   * The sitemaps the robots.txt of `url`'s origin names, in its `Sitemap`
+   * lines (`RobotsTxt.sitemaps`), read as `allows` reads the file, and
+   * failing as it does.
+   */
+  readonly sitemaps: (url: HttpUrl) => Effect.Effect<ReadonlyArray<string>, RobotsTxtUnreachable>
+  /**
+   * What the reads of files so far cost together, as `FileOptions.countCost`
+   * tells each, one that gave no file included: a sum kept as each is told,
+   * so that it takes the same memory however many files were read.
+   */
+  readonly cost: () => Cost
 }
 
 /**
@@ -88,6 +101,13 @@ export interface Options {
   readonly unreachableKeptMs?: number
   /** The most memory kept files take, as `keptBytesOf` estimates it: `maxKeptBytes` by default. */
   readonly maxKeptBytes?: number
+  /**
+   * Told of each origin's file read, as it is kept, before any caller that
+   * waits for it is answered: so that a discovery that read the origin's file
+   * before, and let it go, can hold what it judged by it to the file as it now
+   * is. Not told of a file that could not be read.
+   */
+  readonly onRead?: (origin: string, robots: RobotsTxt.RobotsTxt) => void
 }
 
 /**
@@ -209,19 +229,27 @@ type Source =
  * no read another waits for, and the scope's close stops the reads still
  * going on.
  */
-export const make = Effect.fn("RobotsTxts.make")(function*(fetcher: Fetcher["Service"], options: Options = {}) {
+export const make = Effect.fn("RobotsTxts.make")(function*(
+  fetcher: Pick<Fetcher["Service"], "fetchFile">,
+  options: Options = {}
+) {
   const scope = yield* Effect.scope
   const keptForMs = options.keptForMs ?? defaultKeptForMs
   const unreachableKeptMs = options.unreachableKeptMs ?? defaultUnreachableKeptMs
   const kept = keptFiles(options.maxKeptBytes ?? maxKeptBytes)
   // The reads going on, each until it has ended and its reading is kept.
   const reads = new Map<string, Deferred.Deferred<Reading>>()
+  // What the reads cost together.
+  let cost: Cost = Costs.total([])
 
   const read = (origin: string): Effect.Effect<Reading> =>
     fetcher.fetchFile(HttpUrl.make(`${origin}/robots.txt`), {
       maxBytes: Page.BodyBytes.make(RobotsTxt.maxBytes),
       maxRedirects,
-      timeoutMs: readTimeoutMs
+      timeoutMs: readTimeoutMs,
+      countCost: (spent) => {
+        cost = Costs.total([cost, spent])
+      }
     }).pipe(
       Effect.map(readingOf),
       Effect.catchTag("FileNotRead", (error) => Effect.succeed<Reading>({ _tag: "Unreachable", reason: error.reason })),
@@ -268,6 +296,7 @@ export const make = Effect.fn("RobotsTxts.make")(function*(fetcher: Fetcher["Ser
             )
             kept.keep(origin, reading, until)
             reads.delete(origin)
+            if (reading._tag === "Read") options.onRead?.(origin, reading.robots)
           })
         )
       ),
@@ -284,14 +313,23 @@ export const make = Effect.fn("RobotsTxts.make")(function*(fetcher: Fetcher["Ser
     return source
   }, Effect.uninterruptible)
 
-  const allows = Effect.fn("RobotsTxts.allows")(function*(url: HttpUrl) {
+  /** The rules of `url`'s origin, read first when none are kept, or why they cannot be read yet. */
+  const robotsOf = Effect.fn("RobotsTxts.robotsOf")(function*(url: HttpUrl) {
     const { origin } = new URL(url)
     const source = yield* sourceOf(origin)
     const reading = source._tag === "Kept" ? source.reading : yield* Deferred.await(source.done)
     if (reading._tag === "Unreachable") return yield* new RobotsTxtUnreachable({ origin, reason: reading.reason })
-    return RobotsTxt.allows(reading.robots, new URL(url))
+    return reading.robots
   })
 
-  const robotsTxts: RobotsTxts = { allows }
+  const allows = Effect.fn("RobotsTxts.allows")(function*(url: HttpUrl) {
+    return RobotsTxt.allows(yield* robotsOf(url), new URL(url))
+  })
+
+  const sitemaps = Effect.fn("RobotsTxts.sitemaps")(function*(url: HttpUrl) {
+    return (yield* robotsOf(url)).sitemaps
+  })
+
+  const robotsTxts: RobotsTxts = { allows, sitemaps, cost: () => cost }
   return robotsTxts
 })

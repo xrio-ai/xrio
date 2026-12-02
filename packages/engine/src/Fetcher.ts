@@ -4,6 +4,7 @@ import {
   ActionFailed,
   Blocked,
   BlockVerdict,
+  type Cost as FetchCost,
   cutScriptError,
   type EndedPage,
   type FailureMeta,
@@ -71,7 +72,7 @@ import * as Monotonic from "./Monotonic.ts"
 import * as NextAction from "./NextAction.ts"
 import type { PersonaUnavailable } from "./PersonaSelection.ts"
 import { autoModes, type PlaybookFailed, Playbooks } from "./Playbook.ts"
-import { type Answer, answeredOnce, NoTurnInTime, Politeness, type Turn, turnAfter } from "./Politeness.ts"
+import { type Answer, answeredOnce, NoTurnInTime, type Place, Politeness, type Turn, turnAfter } from "./Politeness.ts"
 import { recorded, together } from "./Recorded.ts"
 import type { InvalidProxySource, RelayUnavailable } from "./Relay.ts"
 import * as Screenshot from "./Screenshot.ts"
@@ -161,8 +162,12 @@ export interface RedirectOptions<E> {
    * is not a redirect: its request goes out unjudged, and the caller judges
    * the URL the result gives. A result from the cache loads nothing, so
    * nothing of it is judged either.
+   *
+   * The judge is given the URL that redirects too, `from`, as the browser
+   * asked for it, so that a caller can tell where a URL it takes was
+   * redirected from, whatever the page went to by itself before.
    */
-  readonly judgeRedirect?: (target: HttpUrl) => Effect.Effect<void, E>
+  readonly judgeRedirect?: (target: HttpUrl, from: string) => Effect.Effect<void, E>
 }
 
 /**
@@ -185,6 +190,22 @@ export interface FileOptions {
   readonly maxRedirects: number
   /** How long the read may take, from the call: its Session's preparing and its turn among its Site's requests too. */
   readonly timeoutMs: number
+  /**
+   * Whether the read takes one of its Site's places in flight, as a page's
+   * request does (`InFlight`), or none (`Beside`), the default, as a file
+   * read to judge a URL must, since a page's redirect judge reads it while
+   * the page holds its place (`Politeness.Place`). A file read for itself,
+   * as a sitemap is, takes a place.
+   */
+  readonly place?: Place
+  /**
+   * Told what the read cost, as a Fetch's `meta.cost` counts it, once, as it
+   * ends, whatever it ends with: a file, `FileNotRead`, a redirect its judge
+   * refused, or the end of its time, which leaves its Session to close after
+   * it, its use counted until then. Told nothing when it ends before its
+   * Session begins preparing, as when the Guard refuses its host.
+   */
+  readonly countCost?: (cost: FetchCost) => void
 }
 
 /** A file's final response, as `Fetcher.fetchFile` read it. */
@@ -461,10 +482,11 @@ export class Fetcher extends Context.Service<Fetcher, {
   ) => Effect.Effect<FetchResponse, FetchError | SiteHeld | E>
   /**
    * Reads a file a discovery needs beside the pages it fetches, as a site's
-   * robots.txt, as a Session reads a page in `http` Mode: in a Fresh Session
-   * of its own, as one of its Site's requests under the politeness limits,
-   * its answer counted as any page's, but in no place in flight, so that a
-   * judge of a page's redirect can read it while the page holds its place
+   * robots.txt or a sitemap, as a Session reads a page in `http` Mode: in a
+   * Fresh Session of its own, as one of its Site's requests under the
+   * politeness limits, its answer counted as any page's, in no place in
+   * flight by default, so that a judge of a page's redirect can read it while
+   * the page holds its place, or in one when `options.place` asks
    * (`Politeness.Place`); and its navigation held at its response, so that
    * nothing of it runs. A 2xx's body is read no further than
    * `options.maxBytes`, whatever its length, and any other status's is not
@@ -472,10 +494,17 @@ export class Fetcher extends Context.Service<Fetcher, {
    * gives. It sends no referer, as a crawler asks for such a file. Unlike `fetch`, it judges no Verdict,
    * follows no Retry Rules, teaches the Site's Playbook nothing and keeps
    * nothing in the cache: whatever status the site gives is the file's
-   * answer, for its caller to read. Fails with `FileNotRead` when no
-   * response came, with why.
+   * answer, for its caller to read. Its redirects are judged as a page's are
+   * when `options` give a judge (`RedirectOptions.judgeRedirect`): one the
+   * judge fails is not followed, and the read fails with the judge's failure,
+   * and one to no http or https URL without a user name or password is not
+   * followed either, and fails the read with `FileNotRead`. Fails with
+   * `FileNotRead` when no response came, with why.
    */
-  readonly fetchFile: (url: HttpUrl, options: FileOptions) => Effect.Effect<FetchedFile, FileNotRead>
+  readonly fetchFile: <E = never>(
+    url: HttpUrl,
+    options: FileOptions & RedirectOptions<E>
+  ) => Effect.Effect<FetchedFile, FileNotRead | E>
   /**
    * Fetches each of `request.urls` side by side, each as `fetch` fetches a
    * request of that URL with the request's other fields, under a request id
@@ -859,39 +888,53 @@ const redirectNotFollowed = (error: Page.RedirectRefused) => {
 }
 
 /**
- * Runs a Fetch, `run`, with the caller's `judge` of its page's redirects, if
- * any (`RedirectOptions.judgeRedirect`), as the attempts' `mayFollow`: a
+ * The caller's `judge` of a page's redirects, if any
+ * (`RedirectOptions.judgeRedirect`), as a navigation's `mayFollow`: a
  * redirect to an `HttpUrl` is followed when the judge succeeds, and one it
- * fails ends the Fetch with that failure; a redirect to anything else is
- * never followed, nor the judge asked of it, and `run` ends with it as
- * `redirectNotFollowed` says. Each refusal is kept by the redirect it
- * refused (`Redirect.requestId`), so that the Fetch ends with the judge's
- * failure for the redirect that stopped it, not one the browser had given up
- * by the time it was refused, as when a newer navigation replaced it.
+ * fails is not, the failure kept by the redirect it refused
+ * (`Redirect.requestId`) for `refusalOf` to give, so that a navigation
+ * ends with the judge's failure for the redirect that stopped it, not one
+ * the browser had given up by the time it was refused, as when a newer
+ * navigation replaced it. A redirect to anything else is never followed, nor
+ * the judge asked of it, and `refusalOf` gives nothing for it.
+ */
+const redirectJudging = <J>(judge: RedirectOptions<J>["judgeRedirect"]) => {
+  const refusals = new Map<string, { readonly error: J }>()
+  const mayFollow: AttemptPlan["mayFollow"] = judge === undefined ? undefined : (redirect: Page.Redirect) => {
+    const url = webUrlOf(redirect.target)
+    if (url === undefined) return Effect.succeed(false)
+    return judge(url, redirect.url).pipe(
+      Effect.as(true),
+      Effect.catch((error) =>
+        Effect.sync(() => {
+          refusals.set(redirect.requestId, { error })
+          return false
+        })
+      )
+    )
+  }
+  return {
+    mayFollow,
+    refusalOf: (refused: Pick<Page.RedirectRefused, "requestId">) => refusals.get(refused.requestId)
+  }
+}
+
+/**
+ * Runs a Fetch, `run`, with the caller's `judge` of its page's redirects, if
+ * any, as the attempts' `mayFollow` (`redirectJudging`): one the judge fails
+ * ends the Fetch with that failure, and one to anything but an `HttpUrl`
+ * ends `run` as `redirectNotFollowed` says.
  */
 export const withRedirectJudge = <J, A, E, R>(
-  judge: ((target: HttpUrl) => Effect.Effect<void, J>) | undefined,
+  judge: RedirectOptions<J>["judgeRedirect"],
   run: (mayFollow: AttemptPlan["mayFollow"]) => Effect.Effect<A, E | Page.RedirectRefused, R>
 ): Effect.Effect<A, E | J | Internal, R> =>
   Effect.suspend(() => {
-    const refusals = new Map<string, { readonly error: J }>()
-    const mayFollow = judge === undefined ? undefined : (redirect: Page.Redirect) => {
-      const url = webUrlOf(redirect.target)
-      if (url === undefined) return Effect.succeed(false)
-      return judge(url).pipe(
-        Effect.as(true),
-        Effect.catch((error) =>
-          Effect.sync(() => {
-            refusals.set(redirect.requestId, { error })
-            return false
-          })
-        )
-      )
-    }
-    return run(mayFollow).pipe(
+    const judging = redirectJudging(judge)
+    return run(judging.mayFollow).pipe(
       Effect.catch((error): Effect.Effect<never, E | J | Internal> => {
         if (!(error instanceof Page.RedirectRefused)) return Effect.fail(error)
-        const refused = refusals.get(error.requestId)
+        const refused = judging.refusalOf(error)
         return refused === undefined
           ? Effect.fail(new Internal({ message: "A redirect was refused that its judge did not refuse" }))
           : Effect.fail(refused.error)
@@ -5039,21 +5082,40 @@ export const make = Effect.fn("Fetcher.make")(function*(
    * Reads a file as `Fetcher.fetchFile` says, within its time, whose end
    * answers the caller at once and leaves its Session to close in the
    * Fetcher's own scope, as a Fetch's does (`TimeLimit.within`). Its Session
-   * closes before its turn ends (`turnAfter`), as a page's does.
+   * closes before its turn ends (`turnAfter`), as a page's does. A redirect
+   * `mayFollow` refuses ends the read with the id the browser paused it by,
+   * as a result rather than a failure, so that this span holds neither its
+   * URL nor where it led; `fetchFile` gives the judge's failure for it.
    */
-  const fetchFile = Effect.fn("Fetcher.fetchFile")(function*(url: HttpUrl, options: FileOptions) {
+  const readFile = Effect.fn("Fetcher.readFile")(function*(
+    url: HttpUrl,
+    options: FileOptions,
+    mayFollow: AttemptPlan["mayFollow"]
+  ) {
     const { hostname } = new URL(url)
     yield* Effect.annotateCurrentSpan({ "fetch.host": hostname })
     const notRead = (reason: string) => new FileNotRead({ url: UrlNaming.named(url), reason })
     yield* guard.checkHost(hostname).pipe(
       Effect.mapError((error) => notRead(`the Guard refuses its host: ${error.reason}`))
     )
+    // What the file's Session uses, given as it begins preparing.
+    let usage: SessionUsage | undefined
     const read = Effect.scoped(Effect.gen(function*() {
       const deadline = Monotonic.after(yield* Monotonic.now, options.timeoutMs)
-      const prepare = pool.fresh({ checkMaxWait: Duration.millis(options.timeoutMs * checkShare) })
-      // Beside the Site's places in flight, so that a judge of a page's redirect, which reads it while the page holds
-      // its place, never waits for that place.
-      const { prepared: session, turn } = yield* turnAfter(politeness, Site.of(url), deadline, prepare, "Beside")
+      const prepare = pool.fresh({
+        checkMaxWait: Duration.millis(options.timeoutMs * checkShare),
+        countUsage: (used) =>
+          Effect.sync(() => {
+            usage = used
+          })
+      })
+      const { prepared: session, turn } = yield* turnAfter(
+        politeness,
+        Site.of(url),
+        deadline,
+        prepare,
+        options.place ?? "Beside"
+      )
       const page = yield* session.openPage
       // Early Hints ignored, as for any held navigation (`holdIn`).
       if (!(yield* setEarlyHintsIgnored(session, true, deadline))) {
@@ -5065,12 +5127,19 @@ export const make = Effect.fn("Fetcher.make")(function*(
       yield* startTurn(turn, connectionLost(session))
       // The Site's limits are told of the answer once, from whichever reads it first.
       const answer = answeredOnce(turn)
+      // A redirect refused, once the hold has met one: the read's end, though the browser's connection closes as
+      // its request is failed.
+      let refused: Page.RedirectRefused | undefined
       const held = yield* Effect.raceFirst(
         heldOrLost(
           Page.navigateHeld(page, url, {
             maxWait: Duration.millis(deadline - (yield* Monotonic.now)),
             // As its headers arrive, so that a `Retry-After` holds the Site while its body still comes.
             onHeld: (response) => answer(respondedPaused(response)),
+            onRefused: (refusal) => {
+              if (refusal instanceof Page.RedirectRefused) refused = refusal
+            },
+            ...(mayFollow === undefined ? {} : { mayFollow }),
             maxBodyBytes: options.maxBytes,
             // A 2xx's first bytes alone, never refused by its length, and no other's.
             keepRest: {
@@ -5078,15 +5147,18 @@ export const make = Effect.fn("Fetcher.make")(function*(
               keep: () => false
             },
             maxRedirects: options.maxRedirects
-          }).pipe(Effect.catchTag(["NavigationError", "BodyTooLarge"], Effect.succeed)),
+          }).pipe(Effect.catchTag(["NavigationError", "BodyTooLarge", "RedirectRefused"], Effect.succeed)),
           connectionLost(session),
-          (): Page.BodyTooLarge | undefined => undefined
+          () => refused
         ),
         received.pipe(
           Effect.tap((error) => answer(error.answer)),
           Effect.map((error) => ({ _tag: "ErrorFromHeaders" as const, ...error }))
         )
       )
+      // A refused redirect is told to the Site's limits as an unjudged one is, which is not at all; the site
+      // answered, so no answer at all is not told either.
+      if (held instanceof Page.RedirectRefused) return { _tag: "Refused" as const, requestId: held.requestId }
       if (held instanceof Page.NavigationError) {
         if (!failedOnItsExit(held)) yield* answer({ _tag: "NoResponse" })
         return yield* notRead(`the browser could not load it: ${held.reason}`)
@@ -5096,7 +5168,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
       // An error read from its headers: the hold, which the race stopped, has nothing more to say.
       if (held._tag === "ErrorFromHeaders") {
         const early: FetchedFile = { url: held.url, status: held.status, body: new Uint8Array(0), whole: false }
-        return early
+        return { _tag: "Read" as const, file: early }
       }
       if (Option.isNone(held)) return yield* notRead("no response came in its time")
       const { status, headers, body } = held.value
@@ -5106,7 +5178,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
         body,
         whole: status >= 200 && status <= 299 && knownWhole(headers, body, options.maxBytes)
       }
-      return file
+      return { _tag: "Read" as const, file }
     }))
     return yield* TimeLimit.within(
       options.timeoutMs,
@@ -5122,9 +5194,33 @@ export const make = Effect.fn("Fetcher.make")(function*(
             ? notRead(`it had no turn among ${error.site}'s requests in time: ${error.reason}`)
             : notRead(`it failed: ${tagOf(error)}`)
         )
-      )
+      ),
+      // What its Session used, once the read has ended: closed, or, past its time, as it is then.
+      Effect.onExit(() => {
+        const { countCost } = options
+        if (countCost === undefined || usage === undefined) return Effect.void
+        return Effect.map(
+          usedBy(usage, noUsage),
+          (used) => countCost(Cost.priced(used, rates, { direct: pool.direct }))
+        )
+      })
     )
   })
+
+  const fetchFile = Effect.fn("Fetcher.fetchFile")(
+    function*<E = never>(url: HttpUrl, options: FileOptions & RedirectOptions<E>) {
+      const judging = redirectJudging(options.judgeRedirect)
+      const read = yield* readFile(url, options, judging.mayFollow)
+      if (read._tag === "Read") return read.file
+      const refused = judging.refusalOf(read)
+      return yield* refused === undefined
+        ? new FileNotRead({
+          url: UrlNaming.named(url),
+          reason: "it redirected to no http or https URL without a user name or password"
+        })
+        : Effect.fail(refused.error)
+    }
+  )
 
   const fetchUrls = Effect.fn("Fetcher.fetchUrls")(
     function*(request: FetchUrlsRequest, fetchOptions: FetchOptions = {}) {

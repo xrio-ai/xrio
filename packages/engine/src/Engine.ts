@@ -20,6 +20,7 @@ import * as Fetcher from "./Fetcher.ts"
 import * as Guard from "./Guard.ts"
 import * as JobQueue from "./JobQueue.ts"
 import * as LocationDatabase from "./LocationDatabase.ts"
+import * as Mapper from "./Mapper.ts"
 import type * as PersonaLibrary from "./PersonaLibrary.ts"
 import * as Playbook from "./Playbook.ts"
 import * as Politeness from "./Politeness.ts"
@@ -612,18 +613,19 @@ const jobQueue = (settings: typeof JobSettings.Type, floor: Storage.Floor | unde
  * Pool, which starts the browser, the politeness limits, its Storage in the
  * state directory, the Playbooks, the cache, the Fetcher, which teaches the
  * Playbooks, the job queue in Storage, which runs Batches through the
- * Batcher, and the Searcher, which fetches results pages through the
- * Fetcher, wired together as every interface needs them. The Session Pool is
- * given too, for an interface that hands Sessions to clients outside the
- * Engine, as the raw CDP endpoint hands its Client Sessions, which share the
- * Fetcher's browsers. Closing the Layer first hands the pages of jobs it was
- * fetching back to the queue, then waits for the Fetches and diagnoses whose
- * own time ran out, and the results pages' Fetches a Search stopped as its
- * time ran out, to finish closing their pages and Sessions, which they do
- * after answering, then stops the browser, and then closes the database.
- * Before the browser starts, on Linux, it lowers this process's core size
- * limit to 1 byte, so that the browser and every other process it starts
- * inherit it (`CoreSizeLimit`). Storage opens the state directory once, after
+ * Batcher, the Searcher, which fetches results pages through the Fetcher,
+ * and the Mapper, which reads sitemaps and pages through it, wired together
+ * as every interface needs them. The Session Pool is given too, for an
+ * interface that hands Sessions to clients outside the Engine, as the raw
+ * CDP endpoint hands its Client Sessions, which share the Fetcher's
+ * browsers. Closing the Layer first hands the pages of jobs it was fetching
+ * back to the queue, then waits for the Fetches and diagnoses whose own time
+ * ran out, and what a Search or a Map stopped as its time ran out, to finish
+ * closing their pages and Sessions, which they do after answering, then
+ * stops the browser, and then closes the database. Before the browser
+ * starts, on Linux, it lowers this process's core size limit to 1 byte, so
+ * that the browser and every other process it starts inherit it
+ * (`CoreSizeLimit`). Storage opens the state directory once, after
  * the settings are read and before anything else, and every part of the
  * Engine takes the path it resolved to, which the Layer also gives as
  * `Storage.StateDirectory`. With `releaseCheck`, the release check runs
@@ -638,6 +640,7 @@ export const layer = (
   | Playbook.Playbooks
   | Batcher.Batcher
   | Searcher.Searcher
+  | Mapper.Mapper
   | Storage.StateDirectory
   | SessionPool.SessionPool
   | ReleaseCheck.ReleaseCheckStatus,
@@ -704,9 +707,10 @@ export const layer = (
           const room = yield* Storage.StorageRoom
           const stateDirectory = yield* Storage.StateDirectory
           const floor = yield* floorOf(minFreeBytes, room.read)
-          const engine = Layer.merge(
+          const engine = Layer.mergeAll(
             Batcher.layer.pipe(Layer.provide(jobQueue(settings, floor))),
-            Searcher.layer(options.search)
+            Searcher.layer(options.search),
+            Mapper.layer
           ).pipe(
             Layer.provideMerge(fetcher(stateDirectory.path, rates, maxBodyMiB, floor)),
             Layer.provideMerge(Layer.succeed(Storage.StateDirectory, stateDirectory))

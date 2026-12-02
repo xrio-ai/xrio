@@ -41,8 +41,11 @@ const sourcesByDefault: MapSources = "sitemapsAndLinks"
  * taken as one link from the start URL, for `maxDepth`.
  *
  * A Map answers within its request. It ends when it has nothing left to
- * read, when it has `limit` URLs, or when its `timeoutMs` ends, and answers
- * then with the URLs it found, saying which ended it (`MapData.ended`).
+ * read, when it has listed `limit` URLs, or when its `timeoutMs` ends, and
+ * answers then with the URLs it found, saying which ended it
+ * (`MapData.ended`). A URL listed and then unlisted, as when its origin's
+ * robots.txt read again disallows it, counts toward `limit`, so a Map that
+ * ends at its limit can give fewer URLs.
  *
  * Decoding this schema leaves out any other field a request names, so an
  * interface decodes a request with `decodeMapRequest`, which refuses it.
@@ -321,10 +324,16 @@ export const MapMeta = Schema.Struct({
     "How long the Map took"
   ),
   /**
-   * What the Map cost, as a Fetch's `cost` counts it, over every sitemap,
-   * robots.txt and page it read, every attempt included.
+   * What the Map cost, as a Fetch's `cost` counts it, over every read of a
+   * sitemap, a robots.txt or a page that ended before it answered, every
+   * attempt included. A read its time or its limit stopped, which ends after
+   * it answers, is not counted, nor is a page's Fetch that a redirect its
+   * rules refused ended.
    */
-  cost: described(Cost, "What the Map cost, every sitemap, robots.txt and page it read counted")
+  cost: described(
+    Cost,
+    "What the Map cost, every read of a sitemap, robots.txt or page that ended before it answered counted; a read its time or its limit stopped, and a page's Fetch that a redirect its rules refused ended, are not"
+  )
 })
 export type MapMeta = typeof MapMeta.Type
 

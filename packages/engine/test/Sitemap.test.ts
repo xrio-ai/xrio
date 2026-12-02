@@ -589,6 +589,26 @@ describe("Sitemap.read", () => {
       }
     }))
 
+  it.effect("gives a lone member's output as it is, copying it into no other array", () =>
+    Effect.gen(function*() {
+      // Longer than a decompressor's chunk of 16 KiB, so that no chunk is as long as the whole output.
+      const document = urlset(entry("/a") + " ".repeat(100 * 1024))
+      const length = encode(document).length
+      const set = vi.spyOn(Uint8Array.prototype, "set")
+      try {
+        assert.deepStrictEqual(locsOf(yield* Sitemap.read(gzipSync(encode(document)), base)), [href("/a")])
+        // A copy of the whole output, once made, into another array as long.
+        const copies = set.mock.calls.filter(([piece], call) => {
+          const target = set.mock.contexts[call]
+          return ArrayBuffer.isView(target) && target.byteLength === length && ArrayBuffer.isView(piece) &&
+            piece.byteLength === length
+        })
+        assert.strictEqual(copies.length, 0)
+      } finally {
+        set.mockRestore()
+      }
+    }))
+
   it.effect(
     "stops decompressing a gzip stream that expands to 16 GiB once it has 50 MiB",
     () =>
@@ -635,6 +655,39 @@ const filled = (head: string, unit: string, tail: string) => {
   body.set(last, first.length + count * repeated.length)
   return body
 }
+
+describe("Sitemap.parse, stopped", () => {
+  it("asks its stop once every 1,024 units, a step or a byte of one long piece of markup, and none for a short sitemap", () => {
+    let asks = 0
+    Sitemap.parse(encode(urlset(entry("/a"))), base, () => {
+      asks++
+      return false
+    })
+    assert.strictEqual(asks, 0)
+    // One document type declaration of 4 MiB, a single step of the reading, asked within it.
+    const doctype = `<!DOCTYPE urlset [${"x".repeat(4 * 1024 * 1024)}]>`
+    Sitemap.parse(encode(`${doctype}${urlset(entry("/a"))}`), base, () => {
+      asks++
+      return false
+    })
+    assert.isAtLeast(asks, Math.floor((4 * 1024 * 1024) / 1_024))
+  })
+
+  it("ends the reading with the entries taken before its stop said so, inside a long piece of markup too", () => {
+    const entries = Array.from({ length: 2_000 }, (_, index) => entry(`/${index}`)).join("")
+    const stopped = Sitemap.parse(encode(urlset(entries)), base, () => true)
+    const read = locsOf(stopped)
+    assert.isAbove(read.length, 0)
+    assert.isBelow(read.length, 2_000)
+    assert.deepStrictEqual(read, Array.from({ length: read.length }, (_, index) => href(`/${index}`)))
+    const inDoctype = Sitemap.parse(
+      encode(`<!DOCTYPE urlset [${"x".repeat(1024 * 1024)}]>${urlset(entry("/a"))}`),
+      base,
+      () => true
+    )
+    assert.deepStrictEqual(plain(inDoctype), { _tag: "Other" })
+  })
+})
 
 describe("Sitemap.parse, its cost", () => {
   // Each shape is a body of 50 MiB made to cost the most for one way of reading it, which
@@ -796,7 +849,10 @@ const DrawnEntry = Schema.Struct({
   lastmodFirst: Schema.Boolean,
   extensions: Schema.Boolean,
   // An entry of another namespace before this one, which is never read.
-  decoy: Schema.Boolean
+  decoy: Schema.Boolean,
+  // Blanks before its start tag's `>`, each a unit of the reading, so that a reading's askings of its stop, one every
+  // 1,024 units, fall at drawn places among the entries, and a drawn sitemap reaches several of them.
+  blanks: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 2_048 }))
 })
 
 const DrawnSitemap = Schema.Struct({
@@ -857,7 +913,7 @@ const writeSitemap = (drawn: typeof DrawnSitemap.Type) => {
       ? `<${prefix}changefreq>daily</${prefix}changefreq><image:image><image:loc>/image.png</image:loc></image:image>`
       : ""
     const fields = drawnEntry.lastmodFirst ? `${extensions}${lastmod}${loc}` : `${loc}${extensions}${lastmod}`
-    push(`<${prefix}${entryName}>${fields}</${prefix}${entryName}>`)
+    push(`<${prefix}${entryName}${" ".repeat(drawnEntry.blanks)}>${fields}</${prefix}${entryName}>`)
     const url = readUrl(text)
     const date = drawnEntry.lastmod?.trim()
     entries.push({
@@ -932,6 +988,31 @@ describe("Sitemap properties", () => {
         }
       }),
     { arbitrary: { runs: 200 } }
+  )
+
+  it.prop(
+    "stopped at any asking, reads a sitemap as a part of what it reads unstopped, and is asked no more",
+    [
+      Arbitrary.schema(DrawnSitemap),
+      Arbitrary.schema(Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 3 })))
+    ],
+    ([drawn, asksBefore]) => {
+      const { bytes } = writeSitemap(drawn)
+      const whole = Sitemap.parse(bytes, base)
+      let asks = 0
+      const stopped = Sitemap.parse(bytes, base, () => ++asks > asksBefore)
+      assert.isAtMost(asks, asksBefore + 1)
+      if (stopped._tag === "UrlSet" && whole._tag === "UrlSet") {
+        assert.deepStrictEqual(stopped.urls, whole.urls.slice(0, stopped.urls.length))
+      } else if (stopped._tag === "Index" && whole._tag === "Index") {
+        assert.deepStrictEqual(stopped.sitemaps, whole.sitemaps.slice(0, stopped.sitemaps.length))
+      } else {
+        assert.deepStrictEqual(plain(stopped), { _tag: "Other" })
+      }
+      // Never stopped, it reads as it does without a stop.
+      assert.deepStrictEqual(Sitemap.parse(bytes, base, () => false), whole)
+    },
+    { arbitrary: { runs: 500 } }
   )
 
   it.prop(

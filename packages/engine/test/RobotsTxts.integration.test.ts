@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, layer } from "@effect/vitest"
-import { HttpUrl } from "@xrio/contract"
+import { type Cost, HttpUrl } from "@xrio/contract"
 import { Page } from "@xrio/driver"
-import { Context, Effect, Fiber, Layer, Option, Scheduler, Schema } from "effect"
+import { Context, Effect, Exit, Fiber, Layer, Option, Scheduler, Schema, Tracer } from "effect"
 import * as Fetcher from "../src/Fetcher.ts"
 import * as RobotsTxt from "../src/RobotsTxt.ts"
 import * as RobotsTxts from "../src/RobotsTxts.ts"
@@ -21,6 +21,8 @@ import {
 // local sites, each of which is an origin of its own on the Site 127.0.0.1.
 
 const url = Schema.decodeSync(HttpUrl)
+
+class OutOfRules extends Schema.TaggedError<OutOfRules>()("OutOfRules", { target: Schema.String }) {}
 
 /** How many of `received`'s requests asked for `path`. */
 const asked = (received: ReadonlyArray<Received>, path: string) =>
@@ -334,6 +336,73 @@ describe.skipIf(executablePath === undefined)("RobotsTxts with a browser", () =>
         const robots = yield* RobotsTxts.make(Context.get(engine, Fetcher.Fetcher))
         assert.isFalse(yield* allows(robots, site.origin, "/private"))
         assert.deepStrictEqual([asked(site.received, "/robots.txt"), asked(site.received, "/final")], [2, 1])
+      })))
+
+    it.effect("reads a file through a judge of its redirects, refused ones never asked for nor failed in its span, telling its cost", () =>
+      Effect.scoped(Effect.gen(function*() {
+        const target = yield* makeTextSite({ "/out": { status: 200, body: "out of the rules" } })
+        const site = yield* makeTextSite({
+          "/moved": redirect("/next"),
+          "/next": redirect(`${target.origin}/out`),
+          "/elsewhere": redirect("ftp://127.0.0.1/file"),
+          "/file": { status: 200, body: "the file" }
+        })
+        const fetcher = yield* Fetcher.Fetcher
+        const costs: Array<Cost> = []
+        const options = {
+          maxBytes: Page.BodyBytes.make(1_024),
+          maxRedirects: 5,
+          timeoutMs: 30_000,
+          countCost: (cost: Cost) => void costs.push(cost)
+        }
+        const judged: Array<readonly [string, string]> = []
+        const judge = (to: HttpUrl, from: string) =>
+          Effect.suspend(() => {
+            judged.push([to, from])
+            return to.endsWith("/out") ? Effect.fail(new OutOfRules({ target: to })) : Effect.void
+          })
+        // The read's own span, which ends as the refusal is given it as a value, not as a failure holding its URLs.
+        const spans: Array<Tracer.Span> = []
+        const tracer = Tracer.make({
+          span(spanOptions) {
+            const span = Tracer.nativeTracer.span(spanOptions)
+            spans.push(span)
+            return span
+          }
+        })
+        const error = yield* Effect.flip(
+          fetcher.fetchFile(url(`${site.origin}/moved`), { ...options, judgeRedirect: judge }).pipe(
+            Effect.provideService(Tracer.Tracer, tracer)
+          )
+        )
+        assert.deepInclude(error, { _tag: "OutOfRules", target: `${target.origin}/out` })
+        const read = spans.find((span) => span.name === "Fetcher.readFile")
+        assert.isTrue(read?.status._tag === "Ended" && Exit.isSuccess(read.status.exit))
+        assert.deepStrictEqual(judged, [
+          [`${site.origin}/next`, `${site.origin}/moved`],
+          [`${target.origin}/out`, `${site.origin}/next`]
+        ])
+        // A redirect to no http or https URL is not followed, nor its judge asked.
+        const unjudged = yield* Effect.flip(
+          fetcher.fetchFile(url(`${site.origin}/elsewhere`), { ...options, judgeRedirect: judge })
+        )
+        assert.deepInclude(unjudged, {
+          _tag: "FileNotRead",
+          reason: "it redirected to no http or https URL without a user name or password"
+        })
+        assert.lengthOf(judged, 2)
+        // Long enough for a request the browser would have sent to arrive.
+        yield* Effect.sleep("1 second")
+        assert.isEmpty(target.received)
+        // Unjudged, it follows them.
+        const followed = yield* fetcher.fetchFile(url(`${site.origin}/moved`), options)
+        assert.deepStrictEqual([followed.url, followed.status], [`${target.origin}/out`, 200])
+        const theFile = yield* fetcher.fetchFile(url(`${site.origin}/file`), options)
+        assert.strictEqual(new TextDecoder().decode(theFile.body), "the file")
+        // Each read told its cost once, the two its judge refused among them.
+        assert.lengthOf(costs, 4)
+        for (const cost of costs) assert.isAbove(cost.browserMs, 0)
+        assert.isAbove(costs.at(-1)?.bytes ?? 0, 0)
       })))
   })
 

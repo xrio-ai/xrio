@@ -68,11 +68,13 @@ const isLastModified = Schema.is(MapUrl.fields.lastModified)
  * bytes read, since a member can hold any number of empty deflate blocks.
  * What it decompresses is bounded by `maxMembers` members and `maxBytes` of
  * output, which a member's decompressor may pass by one chunk, of up to
- * 16 KiB, before the rest is cut.
+ * 16 KiB, before the rest is cut. `stop` is asked as `parse` asks it.
  */
-export const read = Effect.fn("Sitemap.read")(function*(body: Uint8Array, base: HttpUrl) {
-  return parse(isGzipAt(body, 0) ? yield* gunzipped(body) : body, base)
-})
+export const read = Effect.fn("Sitemap.read")(
+  function*(body: Uint8Array, base: HttpUrl, stop: () => boolean = () => false) {
+    return parse(isGzipAt(body, 0) ? yield* gunzipped(body) : body, base, stop)
+  }
+)
 
 /** Whether a gzip member, by its first two bytes, starts at `at`. */
 const isGzipAt = (body: Uint8Array, at: number): boolean => body[at] === 0x1f && body[at + 1] === 0x8b
@@ -97,7 +99,11 @@ export const maxMembers = 1_024
  * short gives what it holds, and ends the reading, as do bytes after a
  * member that start no other. Decompression stops once it has `maxBytes`,
  * so that a small body that would expand past them costs no more; a member
- * that ends at them exactly is checked as any other.
+ * that ends at them exactly is checked as any other. A lone member's output
+ * is given as it is, already an array of its own (`inflated`), and only
+ * several are joined, so that a sitemap read from one member is not copied
+ * whole a second time; its decompressor's chunks are still held while
+ * `inflated` copies them into that array.
  */
 const gunzipped = Effect.fn("Sitemap.gunzipped")(function*(body: Uint8Array) {
   const kept: Array<Uint8Array> = []
@@ -116,7 +122,8 @@ const gunzipped = Effect.fn("Sitemap.gunzipped")(function*(body: Uint8Array) {
     if (!whole) break
     at = trailer + trailerLength
   }
-  return joined(kept, length)
+  const [lone, ...more] = kept
+  return lone !== undefined && more.length === 0 ? lone : joined(kept, length)
 })
 
 /** `pieces`, which hold `length` bytes, in one array of their own. */
@@ -256,8 +263,18 @@ const trailerMatches = (trailer: Uint8Array, output: Uint8Array): boolean => {
  * bounded by its bytes, `maxEntries` and `maxUrlCharacters`. No regular
  * expression reads the body, but the contract's check of a `lastmod`, which
  * reads at most `maxLastModifiedLength` characters.
+ *
+ * Parsing holds its thread, so its caller can stop it: `stop` is asked once
+ * every `stopEvery` units of the reading, a unit being a step, a run of
+ * text or one piece of markup, or one byte or one attribute that a step
+ * reads in a loop of its own, as a document type's or a tag's, so that no
+ * one piece of markup, however long, is read whole before it is asked, but
+ * for the search for the end of a comment, a processing instruction or a
+ * CDATA section, one native search each, as `skippedMarkupEnd`'s stated
+ * limit says. Once it says so, the reading ends with the entries taken
+ * before, as at a fault, and `stop` is not asked again.
  */
-export const parse = (body: Uint8Array, base: HttpUrl): Sitemap => {
+export const parse = (body: Uint8Array, base: HttpUrl, stop: () => boolean = () => false): Sitemap => {
   const bytes = Buffer.from(body.buffer, body.byteOffset, Math.min(body.byteLength, maxBytes))
   let at = startsWith(bytes, 0, byteOrderMark) ? byteOrderMark.length : 0
   // The elements open, as far down as an entry's field; below that, how many more are open, unread.
@@ -272,6 +289,7 @@ export const parse = (body: Uint8Array, base: HttpUrl): Sitemap => {
   let entry: { loc?: FieldText; lastmod?: FieldText } = {}
   // The field whose text is being read: an entry's `loc` or `lastmod`.
   let field: FieldText | undefined
+  const halted = haltedBy(stop)
 
   /** Counts `characters` of URL read; false when they pass `maxUrlCharacters`, which ends the reading. */
   const count = (characters: number): boolean => {
@@ -303,21 +321,21 @@ export const parse = (body: Uint8Array, base: HttpUrl): Sitemap => {
   }
 
   while (at < bytes.length) {
-    if (entries === maxEntries) break
+    if (entries === maxEntries || halted()) break
     const lessThan = bytes.indexOf(0x3c, at)
     const textEnd = lessThan === -1 ? bytes.length : lessThan
-    if (field !== undefined && textEnd > at) field.addEncoded(bytes, at, textEnd)
+    if (field !== undefined && textEnd > at) field.addEncoded(bytes, at, textEnd, halted)
     // Text with no markup after it, as the byte bound cuts it, ends no field.
     if (lessThan === -1) break
     at = lessThan
     const next = bytes[at + 1]
     if (next === 0x21 || next === 0x3f) {
-      const skipped = skippedMarkupEnd(bytes, at, field)
+      const skipped = skippedMarkupEnd(bytes, at, field, halted)
       if (skipped === -1) break
       at = skipped
       continue
     }
-    const tag = tagAt(bytes, at, open.length < fieldDepth)
+    const tag = tagAt(bytes, at, open.length < fieldDepth, halted)
     if (tag === undefined) break
     at = tag.end
     if (tag.closing) {
@@ -379,6 +397,31 @@ export const parse = (body: Uint8Array, base: HttpUrl): Sitemap => {
   return { _tag: "Other" }
 }
 
+/**
+ * How many units of its reading `parse` takes between two askings of its
+ * `stop`: 1,024, so that the asking, as a reading of a clock, costs little
+ * beside them, and a reading of a sitemap's most bytes asks it some 50,000
+ * times at most.
+ */
+const stopEvery = 1_024
+
+/**
+ * Whether a reading should stop, asked once for each unit of it: `stop` is
+ * asked at every `stopEvery`th, and once it has said so, every later asking
+ * says so too, without asking it again.
+ */
+type Halted = () => boolean
+
+/** The `Halted` of a reading `stop` stops. */
+const haltedBy = (stop: () => boolean): Halted => {
+  let units = 0
+  let stopped = false
+  return () => {
+    if (!stopped && ++units % stopEvery === 0) stopped = stop()
+    return stopped
+  }
+}
+
 /** How deep a sitemap's root, its entries and their fields are: 1, 2 and 3. */
 const entryDepth = 2
 const fieldDepth = 3
@@ -405,13 +448,22 @@ const closingAngle = Buffer.from(">")
  * processing instruction or a document type declaration, which the reading
  * skips, or a CDATA section, whose text goes to `field`. The index right
  * after it, or -1 when the bytes end first or it is none of these.
+ *
+ * A stated limit: the search for the end of a comment, a processing
+ * instruction or a CDATA section is one native search, which `halted` cannot
+ * stop, so a reading stopped while it runs ends once it does, as long after
+ * as one search takes over a body of at most `maxBytes`: 181 ms measured
+ * for a CDATA section of 48 MiB on Node 26. It is not cut into pieces that
+ * ask `halted` between them, since that bound holds it.
  */
-const skippedMarkupEnd = (bytes: Buffer, at: number, field: FieldText | undefined): number => {
+const skippedMarkupEnd = (bytes: Buffer, at: number, field: FieldText | undefined, halted: Halted): number => {
   if (startsWith(bytes, at, commentStart)) return after(bytes.indexOf(commentEnd, at + commentStart.length), commentEnd)
   if (startsWith(bytes, at, processingStart)) {
     return after(bytes.indexOf(processingEnd, at + processingStart.length), processingEnd)
   }
-  if (startsWith(bytes, at, doctypeStart)) return after(doctypeEnd(bytes, at + doctypeStart.length), closingAngle)
+  if (startsWith(bytes, at, doctypeStart)) {
+    return after(doctypeEnd(bytes, at + doctypeStart.length, halted), closingAngle)
+  }
   if (startsWith(bytes, at, cdataStart)) {
     const end = bytes.indexOf(cdataEnd, at + cdataStart.length)
     if (end !== -1) field?.addRaw(bytes, at + cdataStart.length, end)
@@ -427,13 +479,15 @@ const after = (end: number, marker: Buffer): number => end === -1 ? -1 : end + m
 /**
  * Where a document type declaration that starts before `from` ends: the
  * index of its `>`, past any internal subset in brackets, any quoted literal,
- * and any comment or processing instruction inside the subset; or -1. Nothing
- * it declares is read.
+ * and any comment or processing instruction inside the subset; or -1, as
+ * when the reading is `halted` first, a byte at a time. Nothing it declares
+ * is read.
  */
-const doctypeEnd = (bytes: Buffer, from: number): number => {
+const doctypeEnd = (bytes: Buffer, from: number, halted: Halted): number => {
   let quote = 0
   let brackets = 0
   for (let index = from; index < bytes.length; index++) {
+    if (halted()) return -1
     const byte = bytes[index] ?? 0
     if (quote !== 0) {
       if (byte === quote) quote = 0
@@ -584,17 +638,20 @@ interface Tag {
  * one, the bytes end before its `>`, or, when its declarations are read, it
  * makes more than `maxDeclarations` or one that cannot be read
  * (`declarationOf`). An attribute's value is searched for its closing quote
- * once, so a `>` inside it does not end the tag.
+ * once, so a `>` inside it does not end the tag. None, too, once the reading
+ * is `halted`, which each attribute and each byte of a name or a run of
+ * blanks asks.
  */
-const tagAt = (bytes: Buffer, at: number, declarations: boolean): Tag | undefined => {
+const tagAt = (bytes: Buffer, at: number, declarations: boolean, halted: Halted): Tag | undefined => {
   const closing = bytes[at + 1] === 0x2f
   const nameStart = at + (closing ? 2 : 1)
-  const nameEnd = nameEndAt(bytes, nameStart)
-  if (nameEnd === nameStart) return undefined
+  const nameEnd = nameEndAt(bytes, nameStart, halted)
+  if (nameEnd === nameStart || halted()) return undefined
   let found: Array<Declaration> | undefined
   let index = nameEnd
   for (;;) {
-    while (isBlank(bytes[index] ?? 0)) index++
+    while (isBlank(bytes[index] ?? 0) && !halted()) index++
+    if (halted()) return undefined
     if (index >= bytes.length) return undefined
     const byte = bytes[index]
     const empty = byte === 0x2f && !closing
@@ -605,19 +662,19 @@ const tagAt = (bytes: Buffer, at: number, declarations: boolean): Tag | undefine
     if (closing) return undefined
     // An attribute: its name, `=`, and its value in quotes.
     const attributeStart = index
-    index = nameEndAt(bytes, index)
+    index = nameEndAt(bytes, index, halted)
     if (index === attributeStart) return undefined
     const attributeEnd = index
-    while (isBlank(bytes[index] ?? 0)) index++
+    while (isBlank(bytes[index] ?? 0) && !halted()) index++
     if (bytes[index] !== 0x3d) return undefined
     index++
-    while (isBlank(bytes[index] ?? 0)) index++
+    while (isBlank(bytes[index] ?? 0) && !halted()) index++
     const quote = bytes[index] ?? 0
     if (quote !== 0x22 && quote !== 0x27) return undefined
     const valueEnd = bytes.indexOf(quote, index + 1)
     if (valueEnd === -1) return undefined
     if (declarations) {
-      const declaration = declarationOf(bytes, attributeStart, attributeEnd, index + 1, valueEnd)
+      const declaration = declarationOf(bytes, attributeStart, attributeEnd, index + 1, valueEnd, halted)
       if (declaration === "unreadable") return undefined
       if (declaration !== undefined) {
         found ??= []
@@ -640,20 +697,24 @@ const declarationOf = (
   nameStart: number,
   nameEnd: number,
   valueStart: number,
-  valueEnd: number
+  valueEnd: number,
+  halted: Halted
 ): Declaration | "unreadable" | undefined => {
   if (!startsWith(bytes, nameStart, xmlns) || nameEnd < nameStart + xmlns.length) return undefined
   const prefixed = nameEnd > nameStart + xmlns.length
   if (prefixed && bytes[nameStart + xmlns.length] !== 0x3a) return undefined
   const prefix = prefixed ? strictText(bytes.subarray(nameStart + xmlns.length + 1, nameEnd)) : ""
-  const namespace = prefix === undefined ? undefined : textOf(bytes, valueStart, valueEnd, maxNamespaceLength)
+  const namespace = prefix === undefined ? undefined : textOf(bytes, valueStart, valueEnd, maxNamespaceLength, halted)
   return prefix === undefined || namespace === undefined ? "unreadable" : { prefix, namespace }
 }
 
-/** The index of the first byte at or after `at` that ends a name: a blank, `/`, `=`, `<`, `>`, or the bytes' end. */
-const nameEndAt = (bytes: Buffer, at: number): number => {
+/**
+ * The index of the first byte at or after `at` that ends a name: a blank,
+ * `/`, `=`, `<`, `>`, or the bytes' end; or where the reading was `halted`.
+ */
+const nameEndAt = (bytes: Buffer, at: number, halted: Halted): number => {
   let index = at
-  while (index < bytes.length) {
+  while (index < bytes.length && !halted()) {
     const byte = bytes[index] ?? 0
     if (isBlank(byte) || byte === 0x2f || byte === 0x3d || byte === 0x3c || byte === 0x3e) break
     index++
@@ -708,7 +769,7 @@ const textWithin = (bytes: Uint8Array, most: number): string | undefined => {
  * sequence can end. Each byte is read at most twice: once in a reference
  * that turns out to be none, and once in the run after its `&`.
  */
-const textOf = (bytes: Buffer, start: number, end: number, most: number): string | undefined => {
+const textOf = (bytes: Buffer, start: number, end: number, most: number, halted: Halted): string | undefined => {
   let text = ""
   let at = start
   while (at < end) {
@@ -719,7 +780,7 @@ const textOf = (bytes: Buffer, start: number, end: number, most: number): string
     if (run === undefined) return undefined
     text += run
     if (runEnd === end) break
-    const reference = referenceAt(bytes, runEnd, end)
+    const reference = referenceAt(bytes, runEnd, end, halted)
     text += reference?.character ?? "&"
     if (text.length > most) return undefined
     at = reference?.end ?? runEnd + 1
@@ -734,7 +795,7 @@ interface FieldText {
   /** Leaves the field out, as one that holds an element. */
   readonly spoil: () => void
   /** Adds the text from `start` to `end`, between markup, its references read. */
-  readonly addEncoded: (bytes: Buffer, start: number, end: number) => void
+  readonly addEncoded: (bytes: Buffer, start: number, end: number, halted: Halted) => void
   /** Adds a CDATA section's text, from `start` to `end`, as it is. */
   readonly addRaw: (bytes: Buffer, start: number, end: number) => void
 }
@@ -778,7 +839,7 @@ const fieldText = (most: number): FieldText => {
       return end - start > most ? undefined : text.slice(start, end)
     },
     spoil,
-    addEncoded: (bytes, start, end) => add((room) => textOf(bytes, start, end, room)),
+    addEncoded: (bytes, start, end, halted) => add((room) => textOf(bytes, start, end, room, halted)),
     addRaw: (bytes, start, end) => add((room) => textWithin(bytes.subarray(start, end), room))
   }
 }
@@ -806,7 +867,8 @@ const maxEntityNameLength = 4
 const referenceAt = (
   bytes: Buffer,
   at: number,
-  end: number
+  end: number,
+  halted: Halted
 ): { readonly character: string; readonly end: number } | undefined => {
   if (bytes[at + 1] === 0x23) {
     const hex = bytes[at + 2] === 0x78
@@ -814,7 +876,7 @@ const referenceAt = (
     const digitsStart = at + (hex ? 3 : 2)
     let index = digitsStart
     let code = 0
-    while (index < end && isDigitOf(bytes[index] ?? 0)) {
+    while (index < end && isDigitOf(bytes[index] ?? 0) && !halted()) {
       code = Math.min(code * (hex ? 16 : 10) + digitValue(bytes[index] ?? 0), pastUnicode)
       index++
     }
