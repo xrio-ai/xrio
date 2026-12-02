@@ -401,6 +401,27 @@ describe("writeBatchPart", () => {
         assert.deepStrictEqual(JSON.parse(out.stdout), JSON.parse(JSON.stringify(wire)))
       })
   )
+
+  // The property above reads what is written with `JSON.parse`. Some of Node's releases, once they have read an
+  // object whose key is a backslash, read a later key of one escaped character in the same place, as `"\n"`, as a
+  // backslash too. Run with these checks, 24.15.0 to 24.22.0, 25.9.0, the 25 line's last, and 26.0.0 to 26.12.0
+  // did so, at each end and at releases between; 24.22.1 and 26.12.1 on did not. Under them the property fails now
+  // and then for a part written right: whenever one object in a draw has a backslash key and a later one, with the
+  // same keys before it, has a key of one such escaped character. Each check follows a first key nothing else
+  // names, so that no object read before decides where its keys go, and keeps the object with the backslash key
+  // until the second read, so that a collection between the two cannot drop the shape that key made.
+  it("JSON.parse reads a key of one escaped character as that character after a key that is a backslash, as the property above needs", () => {
+    const cases = [
+      { first: "the newline's own first key", escaped: String.raw`\n`, expected: "\n" },
+      { first: "U+0000's own first key", escaped: String.raw`\u0000`, expected: "\u0000" }
+    ]
+    const read = cases.map(({ escaped, first }) => {
+      const backslash = JSON.parse(String.raw`{"${first}":0,"\\":1}`)
+      const after = JSON.parse(`{"${first}":0,"${escaped}":1}`)
+      return [Object.keys(backslash)[1], Object.keys(after)[1]]
+    })
+    assert.deepStrictEqual(read, cases.map(({ expected }) => ["\\", expected]))
+  })
 })
 
 describe("xrio's own text", () => {
