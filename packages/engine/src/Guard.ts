@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { ForbiddenTarget } from "@xrio/contract"
-import { Context, Effect, Layer, Schema } from "effect"
-import { BlockList, isIP } from "node:net"
+import { Context, Effect, Layer, Option, Schema } from "effect"
+import * as Arr from "effect/Array"
+import { lookup } from "node:dns/promises"
+import { BlockList, isIP, type LookupFunction } from "node:net"
 import * as UrlNaming from "./UrlNaming.ts"
 
 /** The Guard refused a destination. */
@@ -271,6 +273,56 @@ export const make = Effect.fn("Guard.make")(function*(options: GuardOptions) {
 
   return Guard.of({ checkAddress, checkHost, checkResolved, opens })
 })
+
+/**
+ * An IPv6 address as a URL brackets it, without the brackets, for a resolver
+ * or a connection to take; any other host as it is. It is not the Guard's
+ * own reading of an address for its checks, which also drops a zone.
+ */
+export const unbracket = (host: string): string => host.startsWith("[") ? host.slice(1, -1) : host
+
+/**
+ * The addresses `host`, with or without a URL's brackets, resolves to by
+ * `resolve`, every one checked by `guard` as `checkResolved` checks them
+ * (one refused refuses the host, and a name on the allow-list opens every
+ * address it resolves to), for a connection held to those addresses alone
+ * (`checkedLookup`), so that a name cannot resolve elsewhere between the
+ * check and the connection (DNS rebinding). An IP address, bracketed or not,
+ * is its own one address and is not resolved. None when the name resolves to
+ * nothing, which each caller tells in its own words.
+ */
+export const resolveChecked = Effect.fn("Guard.resolveChecked")(function*(
+  guard: Pick<Guard["Service"], "checkResolved">,
+  resolve: (host: string) => Effect.Effect<ReadonlyArray<string>>,
+  host: string
+) {
+  const bare = unbracket(host)
+  const addresses = isIP(bare) === 0 ? yield* resolve(bare) : [bare]
+  if (!Arr.isReadonlyArrayNonEmpty(addresses)) return Option.none<Arr.NonEmptyReadonlyArray<string>>()
+  yield* guard.checkResolved(host, addresses)
+  return Option.some(addresses)
+})
+
+/**
+ * A lookup that answers with addresses the Guard has checked, so that
+ * connecting does not resolve the name a second time, when it could answer
+ * differently (DNS rebinding).
+ */
+export const checkedLookup =
+  (addresses: Arr.NonEmptyReadonlyArray<string>): LookupFunction => (_host, options, callback) => {
+    if (options.all === true) {
+      callback(null, addresses.map((address) => ({ address, family: isIP(address) })))
+    } else {
+      callback(null, addresses[0], isIP(addresses[0]))
+    }
+  }
+
+/** The addresses the machine's resolver gives `host`, in its order, or none when it fails. */
+export const systemResolve = (host: string) =>
+  Effect.tryPromise(() => lookup(host, { all: true, verbatim: true })).pipe(
+    Effect.map((addresses) => addresses.map((entry) => entry.address)),
+    Effect.orElseSucceed((): ReadonlyArray<string> => [])
+  )
 
 /** The Guard as a Layer, for the Engine to provide. */
 export const layer = (options: GuardOptions) => Layer.effect(Guard, make(options))

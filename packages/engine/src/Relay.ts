@@ -1,7 +1,18 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { Context, Duration, Effect, FiberSet, identity, Layer, type LogLevel, Result, Schema, type Scope } from "effect"
+import {
+  Context,
+  Duration,
+  Effect,
+  FiberSet,
+  identity,
+  Layer,
+  type LogLevel,
+  Option,
+  Result,
+  Schema,
+  type Scope
+} from "effect"
 import * as Arr from "effect/Array"
-import { lookup } from "node:dns/promises"
 import {
   Agent,
   type ClientRequest,
@@ -16,7 +27,7 @@ import { type Duplex, pipeline } from "node:stream"
 import type { Endpoint } from "./Address.ts"
 import * as ConnectUdp from "./ConnectUdp.ts"
 import * as DnsOverHttps from "./DnsOverHttps.ts"
-import { ForbiddenDestination, Guard } from "./Guard.ts"
+import { checkedLookup, ForbiddenDestination, Guard, resolveChecked, systemResolve, unbracket } from "./Guard.ts"
 import * as Monotonic from "./Monotonic.ts"
 import * as SocketTable from "./SocketTable.ts"
 import * as Socks5 from "./Socks5.ts"
@@ -262,8 +273,6 @@ type Upstream =
     readonly port: number
     readonly credentials: Socks5.Credentials | undefined
   }
-
-const unbracket = (host: string): string => host.startsWith("[") ? host.slice(1, -1) : host
 
 const decodeCredential = (text: string) =>
   Effect.try({
@@ -528,27 +537,6 @@ const splice = (a: Duplex, b: Duplex) => {
   if (a.destroyed || b.destroyed) close()
 }
 
-/**
- * A lookup that answers with addresses the Guard has checked, so that
- * connecting does not resolve the name a second time, when it could answer
- * differently (DNS rebinding).
- */
-export const checkedLookup =
-  (addresses: Arr.NonEmptyReadonlyArray<string>): LookupFunction => (_host, options, callback) => {
-    if (options.all === true) {
-      callback(null, addresses.map((address) => ({ address, family: isIP(address) })))
-    } else {
-      callback(null, addresses[0], isIP(addresses[0]))
-    }
-  }
-
-/** The addresses the machine's resolver gives `host`, in its order, or none when it fails. */
-export const systemResolve = (host: string) =>
-  Effect.tryPromise(() => lookup(host, { all: true, verbatim: true })).pipe(
-    Effect.map((addresses) => addresses.map((entry) => entry.address)),
-    Effect.orElseSucceed((): ReadonlyArray<string> => [])
-  )
-
 /** Where a plain-HTTP request goes next, and what it carries. */
 interface Outgoing {
   readonly host: string
@@ -748,13 +736,11 @@ export const make = Effect.fn("Relay.make")(function*(options: RelayOptions = {}
     // must pass it too, and connections go only to those addresses, so the
     // name cannot change in between (DNS rebinding).
     const resolvedAddresses = Effect.fn("Relay.resolvedAddresses")(function*(host: string) {
-      const bare = unbracket(host)
-      const addresses = isIP(bare) === 0 ? yield* resolve(bare) : [bare]
-      if (!Arr.isReadonlyArrayNonEmpty(addresses)) {
-        return yield* new ForwardFailed({ reason: `${host} does not resolve` })
-      }
-      yield* guard.checkResolved(host, addresses)
-      return addresses
+      const addresses = yield* resolveChecked(guard, resolve, host)
+      return yield* Option.match(addresses, {
+        onNone: () => Effect.fail(new ForwardFailed({ reason: `${host} does not resolve` })),
+        onSome: Effect.succeed
+      })
     })
 
     const checkedAddresses = Effect.fn("Relay.checkedAddresses")(function*(host: string) {

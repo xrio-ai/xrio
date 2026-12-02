@@ -485,26 +485,28 @@ const problemMessage = (problem: EngineGone | EngineRefused | AnswerTooLong | En
  * too. The relay sends only to an Engine it has checked since it last found
  * it, and holds it on only after a send to it that ended in one of the
  * transport's own answers to the message sent (`keepsAfterPost`,
- * `keepsAfterDelete`): every other ending of a send, of a session's end too,
- * as a failure, an answer too long to read, a stop, or any other answer, a
- * request's answer under another id, the transport's `404` and the Engine's
- * `401` among them, lets it go, until a finding succeeds: meanwhile every
- * message waits for the finding, and a session's end is not sent. A
- * session's end goes only to the Engine held, so a session opened on an
- * Engine found before is left to end once that Engine finds it idle, or with
- * it. An Engine the check refused (`EngineRefused`) is sent nothing: each
- * request gets the refusal. What no check closes is the time between a
- * check and its use: the requests already sent on the exchange with an
- * Engine that was then replaced, up to `maxInFlight`, reach the replacement
- * before an answer that does not keep it tells the relay; and an Engine replaced
- * after the check `connect` made at the start and before the client's first
- * `initialize`, which goes to the Engine that check found, gets that
- * session. Whether a call not safe to run twice may have run is read from
- * the Engine that answered it: one that opened the session may have run it,
- * another cannot have. Once the relay has begun to end, nothing more is
- * sent: no reopening's message, no request again, and no reconnect. A valid
- * `notifications/cancelled` (`cancelledOf`) of a valid request still in
- * flight (`cancellableOf`), other than the `initialize`,
+ * `keepsAfterDelete`), and when a send ends interrupted once the relay has
+ * begun to end, which says nothing of the Engine, so that the session's end
+ * still goes to the Engine held. Every other ending of a send, of a
+ * session's end too, as a failure, an answer too long to read, a stop, or
+ * any other answer, a request's answer under another id, the transport's
+ * `404` and the Engine's `401` among them, lets it go, until a finding
+ * succeeds: meanwhile every message waits for the finding, and a session's
+ * end is not sent. A session's end goes only to the Engine held, so a
+ * session opened on an Engine found before is left to end once that Engine
+ * finds it idle, or with it. An Engine the check refused (`EngineRefused`)
+ * is sent nothing: each request gets the refusal. What no check closes is
+ * the time between a check and its use: the requests already sent on the
+ * exchange with an Engine that was then replaced, up to `maxInFlight`,
+ * reach the replacement before an answer that does not keep it tells the
+ * relay; and an Engine replaced after the check `connect` made at the start
+ * and before the client's first `initialize`, which goes to the Engine that
+ * check found, gets that session. Whether a call not safe to run twice may
+ * have run is read from the Engine that answered it: one that opened the
+ * session may have run it, another cannot have. Once the relay has begun to
+ * end, nothing more is sent: no reopening's message, no request again, and
+ * no reconnect. A valid `notifications/cancelled` (`cancelledOf`) of a valid
+ * request still in flight (`cancellableOf`), other than the `initialize`,
  * stops that request, aborting its `POST`, before the cancellation waits for
  * room among those in flight, and so before it is sent: each message goes on
  * a connection of its own, so the cancellation could otherwise reach the

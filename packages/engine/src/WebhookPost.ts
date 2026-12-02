@@ -9,12 +9,10 @@
  * to every caller who can submit a Crawl.
  */
 import { ForbiddenTarget, type HttpUrl, webhookHeaders } from "@xrio/contract"
-import { Array as Arr, Clock, Context, Duration, Effect, Layer, Schema } from "effect"
+import { Clock, Context, Duration, Effect, Layer, Option, Schema } from "effect"
 import { type ClientRequest, request as httpRequest } from "node:http"
 import { request as httpsRequest, type RequestOptions } from "node:https"
-import { isIP } from "node:net"
 import * as Guard from "./Guard.ts"
-import { checkedLookup, systemResolve } from "./Relay.ts"
 
 /**
  * A try may not go where its URL leads: the Guard refuses its host, as when
@@ -121,9 +119,6 @@ export class WebhookPost extends Context.Service<WebhookPost, {
  */
 const plainHttpReason = "plain http goes only to a destination the webhooks' allow-list opens"
 
-/** An IPv6 address as a URL brackets it, without the brackets, for Node to connect to. */
-const unbracket = (host: string): string => host.startsWith("[") ? host.slice(1, -1) : host
-
 /**
  * The status of the answer to `outbound`, once its head has come; the answer
  * is then closed unread. A 2xx, which takes a delivery, counts only once the
@@ -197,7 +192,7 @@ export const make = Effect.fn("WebhookPost.make")(function*(options: WebhookPost
   const guard = yield* Guard.make({ allow: options.allow }).pipe(
     Effect.mapError((error) => new InvalidWebhookAllowEntry({ entry: error.entry }))
   )
-  const resolve = options.resolve ?? systemResolve
+  const resolve = options.resolve ?? Guard.systemResolve
 
   // Why `url` may not be posted to, read without resolving it, or none. Node
   // takes port 0 for no port, and would send to the scheme's own.
@@ -220,7 +215,7 @@ export const make = Effect.fn("WebhookPost.make")(function*(options: WebhookPost
 
   const post = Effect.fn("WebhookPost.post")(function*(attempt: WebhookAttempt) {
     const url = new URL(attempt.url)
-    const host = unbracket(url.hostname)
+    const host = Guard.unbracket(url.hostname)
     yield* Effect.annotateCurrentSpan({ "webhook.host": url.hostname })
     const clock = yield* Clock.Clock
     const left = attempt.endsBy - clock.currentTimeMillisUnsafe()
@@ -228,13 +223,13 @@ export const make = Effect.fn("WebhookPost.make")(function*(options: WebhookPost
     const status = yield* Effect.gen(function*() {
       const refusal = yield* urlRefusal(url)
       if (refusal !== undefined) return yield* new WebhookRefused({ reason: `${url.hostname}: ${refusal}` })
-      const addresses = isIP(host) === 0 ? yield* resolve(host) : [host]
-      if (!Arr.isReadonlyArrayNonEmpty(addresses)) {
-        return yield* new WebhookUnanswered({ reason: `${url.hostname} does not resolve` })
-      }
-      yield* guard.checkResolved(host, addresses).pipe(
+      const resolved = yield* Guard.resolveChecked(guard, resolve, host).pipe(
         Effect.mapError((error) => new WebhookRefused({ reason: `${url.hostname}: ${error.reason}` }))
       )
+      if (Option.isNone(resolved)) {
+        return yield* new WebhookUnanswered({ reason: `${url.hostname} does not resolve` })
+      }
+      const addresses = resolved.value
       const https = url.protocol === "https:"
       const requestOptions: RequestOptions = {
         host,
@@ -255,7 +250,7 @@ export const make = Effect.fn("WebhookPost.make")(function*(options: WebhookPost
           [webhookHeaders.timestamp]: attempt.signed.timestamp,
           [webhookHeaders.signature]: attempt.signed.signature
         },
-        lookup: checkedLookup(addresses),
+        lookup: Guard.checkedLookup(addresses),
         ...(options.certificates === undefined ? {} : { ca: options.certificates })
       }
       // The clock is read again in the one synchronous step that makes the

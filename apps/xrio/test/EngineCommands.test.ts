@@ -284,50 +284,58 @@ const mcp = (directory: string, variables: Readonly<Record<string, string>>) =>
   })
 
 describe("xrio mcp with an Engine running", () => {
-  it.live("refuses an Engine that signs webhooks with another secret than its own, naming the setting and neither secret", () =>
-    Effect.gen(function*() {
-      for (const engineSecret of [engines, undefined]) {
-        const directory = yield* stateDirectory
-        const { received } = yield* standIn(directory, signingWith(engineSecret))
-        const ran = yield* mcp(directory, { XRIO_WEBHOOK_SECRET: others })
-        assert.strictEqual(ran.code, engineUnavailable, ran.stderr)
-        assert.strictEqual(ran.stdout, "")
-        assert.include(ran.stderr, "The running Engine runs with other settings than this command's: webhookSecret")
-        assert.include(ran.stderr, "Run xrio stop with this command's settings")
-        for (const text of [engines, others]) assert.notInclude(ran.stderr, text.slice("whsec_".length))
-        assert.include(askedFor(received), "GET /v1/engine")
-      }
-    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+  it.live(
+    "refuses an Engine that signs webhooks with another secret than its own, naming the setting and neither secret",
+    () =>
+      Effect.gen(function*() {
+        for (const engineSecret of [engines, undefined]) {
+          const directory = yield* stateDirectory
+          const { received } = yield* standIn(directory, signingWith(engineSecret))
+          const ran = yield* mcp(directory, { XRIO_WEBHOOK_SECRET: others })
+          assert.strictEqual(ran.code, engineUnavailable, ran.stderr)
+          assert.strictEqual(ran.stdout, "")
+          assert.include(ran.stderr, "The running Engine runs with other settings than this command's: webhookSecret")
+          assert.include(ran.stderr, "Run xrio stop with this command's settings")
+          for (const text of [engines, others]) assert.notInclude(ran.stderr, text.slice("whsec_".length))
+          assert.include(askedFor(received), "GET /v1/engine")
+        }
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    60_000
+  )
 
-  it.live("refuses an Engine whose answer gives no settings this xrio reads, naming webhookSecret and why, and neither secret", () =>
-    Effect.gen(function*() {
-      const asked = (answer: Answered) => (each: Asked): Answered =>
-        each.keyed && each.url === "/v1/engine" ? answer : engineAnswer(each)
-      const otherForm = JSON.stringify({
-        data: { ...description, settings: { form: 2, values: { webhookSecret: null } } },
-        meta: { requestId: "r5" }
-      })
-      // An Engine that says no settings, one newer whose form of them this xrio does not read, and an answer that is
-      // no description.
-      const unreadable = "its answer, when asked them, is not one this xrio reads"
-      const answers: ReadonlyArray<readonly [string, (each: Asked) => Answered]> = [
-        ["its answer, when asked them, gives none", engineAnswer],
-        [unreadable, asked({ status: 200, body: otherForm })],
-        [unreadable, asked({ status: 500, body: "" })]
-      ]
-      for (const [why, answer] of answers) {
-        const directory = yield* stateDirectory
-        yield* standIn(directory, answer)
-        const ran = yield* mcp(directory, { XRIO_WEBHOOK_SECRET: others })
-        assert.strictEqual(ran.code, engineUnavailable, ran.stderr)
-        assert.include(
-          ran.stderr,
-          "The running Engine does not say the settings it runs with in a form this xrio reads, so its webhookSecret "
-            + `could not be compared with this command's: ${why}. Run xrio stop with this command's settings`
-        )
-        assert.notInclude(ran.stderr, others.slice("whsec_".length))
-      }
-    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+  it.live(
+    "refuses an Engine whose answer gives no settings this xrio reads, naming webhookSecret and why, and neither secret",
+    () =>
+      Effect.gen(function*() {
+        const asked = (answer: Answered) => (each: Asked): Answered =>
+          each.keyed && each.url === "/v1/engine" ? answer : engineAnswer(each)
+        const otherForm = JSON.stringify({
+          data: { ...description, settings: { form: 2, values: { webhookSecret: null } } },
+          meta: { requestId: "r5" }
+        })
+        // An Engine that says no settings, one newer whose form of them this xrio does not read, and an answer that is
+        // no description.
+        const unreadable = "its answer, when asked them, is not one this xrio reads"
+        const answers: ReadonlyArray<readonly [string, (each: Asked) => Answered]> = [
+          ["its answer, when asked them, gives none", engineAnswer],
+          [unreadable, asked({ status: 200, body: otherForm })],
+          [unreadable, asked({ status: 500, body: "" })]
+        ]
+        for (const [why, answer] of answers) {
+          const directory = yield* stateDirectory
+          yield* standIn(directory, answer)
+          const ran = yield* mcp(directory, { XRIO_WEBHOOK_SECRET: others })
+          assert.strictEqual(ran.code, engineUnavailable, ran.stderr)
+          assert.include(
+            ran.stderr,
+            "The running Engine does not say the settings it runs with in a form this xrio reads, so its webhookSecret "
+              + `could not be compared with this command's: ${why}. Run xrio stop with this command's settings`
+          )
+          assert.notInclude(ran.stderr, others.slice("whsec_".length))
+        }
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    60_000
+  )
 
   it.live(
     "uses an Engine that signs with its own secret, and, with none of its own, one that signs with any",

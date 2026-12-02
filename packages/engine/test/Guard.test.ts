@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
-import { Effect, Exit, Schema } from "effect"
+import { Effect, Exit, Option, Schema } from "effect"
 import * as Guard from "../src/Guard.ts"
 
 const isAllowed = (check: Effect.Effect<void, Guard.ForbiddenDestination>) =>
@@ -339,5 +339,29 @@ describe("Guard.opens", () => {
       for (const host of ["127.0.0.1", "localhost", "example.com", "93.184.215.14", "[::1]"]) {
         assert.isFalse(guard.opens(host), host)
       }
+    }))
+})
+
+describe("Guard.resolveChecked", () => {
+  it.effect("takes an address's brackets off without resolving it, checks every address a name resolves to, and gives none for a name with none", () =>
+    Effect.gen(function*() {
+      const guard = yield* Guard.make({ allow: ["::1"] })
+      const answers: Readonly<Record<string, ReadonlyArray<string>>> = {
+        "example.com": ["93.184.215.14", "2606:2800:21f:cb07:6820:80da:af6b:8b2c"],
+        "mixed.example": ["93.184.215.14", "127.0.0.1"]
+      }
+      const asked: Array<string> = []
+      const resolve = (host: string) =>
+        Effect.sync(() => {
+          asked.push(host)
+          return answers[host] ?? []
+        })
+      const resolved = (host: string) => Guard.resolveChecked(guard, resolve, host)
+      assert.deepStrictEqual(yield* resolved("[::1]"), Option.some(["::1"]))
+      assert.deepStrictEqual(yield* resolved("example.com"), Option.some(answers["example.com"]))
+      assert.deepStrictEqual(yield* resolved("nowhere.example"), Option.none())
+      // One address refused refuses the name.
+      assert.isFalse(yield* isAllowed(Effect.asVoid(resolved("mixed.example"))))
+      assert.deepStrictEqual(asked, ["example.com", "nowhere.example", "mixed.example"])
     }))
 })
