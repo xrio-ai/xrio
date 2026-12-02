@@ -16,6 +16,7 @@ import {
 } from "@xrio/contract"
 import { Batcher, Crawler, JobQueue, Jobs, Playbook, Site, Storage, Telemetry } from "@xrio/engine"
 import { exportedAt, isolated, makeCollector } from "@xrio/engine/test/Collector"
+import { crawlWebhooks } from "@xrio/engine/test/CrawlWebhooks"
 import { eventually, listen, unusedPort } from "@xrio/engine/test/Servers"
 import {
   createClient,
@@ -1318,6 +1319,7 @@ const loadedAs = (url: string): FetchResponse => ({
  */
 const pagesLoaded = Jobs.layer.pipe(
   Layer.provideMerge(Layer.merge(Batcher.layer, Crawler.layer)),
+  Layer.provide(crawlWebhooks),
   Layer.provide(JobQueue.layer({
     handlers: [
       JobQueue.handle(Batcher.kind, (request) => Effect.sync(() => loadedAs(request.url)))

@@ -39,6 +39,15 @@ export class WebhookUnanswered extends Schema.TaggedError<WebhookUnanswered>()("
   reason: Schema.String
 }) {}
 
+/**
+ * An entry of the webhooks' allow-list is not a host name, an IP address or a
+ * CIDR range, as the Guard reads one.
+ */
+export class InvalidWebhookAllowEntry extends Schema.TaggedError<InvalidWebhookAllowEntry>()(
+  "InvalidWebhookAllowEntry",
+  { entry: Schema.String }
+) {}
+
 /** How to build the webhooks' sender. */
 export interface WebhookPostOptions {
   /**
@@ -185,7 +194,9 @@ const requestTarget = (url: URL): string => {
 
 /** Builds the webhooks' sender. */
 export const make = Effect.fn("WebhookPost.make")(function*(options: WebhookPostOptions) {
-  const guard = yield* Guard.make({ allow: options.allow })
+  const guard = yield* Guard.make({ allow: options.allow }).pipe(
+    Effect.mapError((error) => new InvalidWebhookAllowEntry({ entry: error.entry }))
+  )
   const resolve = options.resolve ?? systemResolve
 
   // Why `url` may not be posted to, read without resolving it, or none. Node

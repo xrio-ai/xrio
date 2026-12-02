@@ -65,7 +65,7 @@ const addEvents = (storage: Storage.Storage["Service"], job: JobId, types: Reado
 
 /** A Crawl's progress, `fields` and the rest as a Crawl's that has sent nothing. */
 const progressWith = (fields: Partial<WebhookOutbox.Progress>): WebhookOutbox.Progress => ({
-  sentThrough: 0,
+  settledThrough: 0,
   givenUp: 0,
   givenUpAt: undefined,
   unreadable: false,
@@ -216,7 +216,7 @@ describe("WebhookOutbox, giving out deliveries", () => {
       assert.deepStrictEqual(yield* outbox.take(10), [])
       assert.deepStrictEqual(
         Option.getOrUndefined(yield* outbox.progress(job)),
-        progressWith({ sentThrough: 5 })
+        progressWith({ settledThrough: 5 })
       )
     }).pipe(Effect.scoped))
 
@@ -230,14 +230,14 @@ describe("WebhookOutbox, giving out deliveries", () => {
       assert.deepStrictEqual(yield* outbox.take(10), [])
       assert.deepStrictEqual(
         Option.getOrUndefined(yield* outbox.progress(job)),
-        progressWith({ sentThrough: 3 })
+        progressWith({ settledThrough: 3 })
       )
       yield* addEvents(storage, job, ["ItemEnded", "JobWaiting", "ItemEnded", "JobEnded"])
       assert.isTrue(Option.getOrThrow(yield* outbox.progress(job)).pending)
       const [waiting] = yield* outbox.take(10)
       assert.strictEqual(waiting?.sequence, 5)
       // The page's end before it is passed over too, while it is out.
-      assert.strictEqual(Option.getOrThrow(yield* outbox.progress(job)).sentThrough, 4)
+      assert.strictEqual(Option.getOrThrow(yield* outbox.progress(job)).settledThrough, 4)
       yield* outbox.settle(waiting!, "taken")
       const [ended] = yield* outbox.take(10)
       assert.strictEqual(ended?.sequence, 7)
@@ -403,7 +403,7 @@ describe("WebhookOutbox, a failed delivery", () => {
       assert.deepStrictEqual(yield* failEach(1, 8), { _tag: "GivenUp" })
       assert.deepStrictEqual(
         Option.getOrUndefined(yield* outbox.progress(job)),
-        progressWith({ sentThrough: 1, givenUp: 1, givenUpAt: 1, pending: true })
+        progressWith({ settledThrough: 1, givenUp: 1, givenUpAt: 1, pending: true })
       )
       // The next page's delivery is given out at once, and tried at once, after 5 and after 30 seconds, the
       // Crawl's end not before; then given up too.
@@ -413,9 +413,9 @@ describe("WebhookOutbox, a failed delivery", () => {
       assert.deepStrictEqual(yield* outbox.take(10), [])
       assert.deepStrictEqual(
         Option.getOrUndefined(yield* outbox.progress(job)),
-        progressWith({ sentThrough: 3, givenUp: 3, givenUpAt: 3 })
+        progressWith({ settledThrough: 3, givenUp: 3, givenUpAt: 3 })
       )
-      assert.deepStrictEqual(Option.getOrUndefined(yield* outbox.progress(other)), progressWith({ sentThrough: 2 }))
+      assert.deepStrictEqual(Option.getOrUndefined(yield* outbox.progress(other)), progressWith({ settledThrough: 2 }))
     }).pipe(Effect.scoped))
 
   it.effect("sends the later deliveries a receiver takes after one it refused, each with all its tries once one is taken", () =>
@@ -436,7 +436,7 @@ describe("WebhookOutbox, a failed delivery", () => {
       assert.deepStrictEqual(yield* outbox.settle(second!, "taken"), { _tag: "Taken" })
       assert.deepStrictEqual(
         Option.getOrUndefined(yield* outbox.progress(job)),
-        progressWith({ sentThrough: 2, givenUp: 1, pending: true })
+        progressWith({ settledThrough: 2, givenUp: 1, pending: true })
       )
       const [third] = yield* outbox.take(1)
       assert.deepStrictEqual([third?.sequence, third?.triesAllowed], [3, 8])
@@ -447,7 +447,7 @@ describe("WebhookOutbox, a failed delivery", () => {
       // Its end taken: one given up, none since the last taken.
       assert.deepStrictEqual(
         Option.getOrUndefined(yield* outbox.progress(job)),
-        progressWith({ sentThrough: 4, givenUp: 1 })
+        progressWith({ settledThrough: 4, givenUp: 1 })
       )
     }).pipe(Effect.scoped))
 
@@ -473,7 +473,7 @@ describe("WebhookOutbox, a failed delivery", () => {
       assert.deepStrictEqual(yield* outbox.settle(delivery!, "taken"), { _tag: "Taken" })
       assert.deepStrictEqual(
         Option.getOrUndefined(yield* outbox.progress(job)),
-        progressWith({ sentThrough: 1, pending: true })
+        progressWith({ settledThrough: 1, pending: true })
       )
     }).pipe(Effect.scoped))
 
@@ -504,7 +504,7 @@ describe("WebhookOutbox, a failed delivery", () => {
       assert.deepStrictEqual([end?.sequence, end?.tries, end?.triesAllowed], [2, 0, 3])
       assert.deepStrictEqual(
         Option.getOrUndefined(yield* outbox.progress(job)),
-        progressWith({ sentThrough: 1, givenUp: 1, givenUpAt: 1, pending: true })
+        progressWith({ settledThrough: 1, givenUp: 1, givenUpAt: 1, pending: true })
       )
     }).pipe(Effect.scoped))
 
@@ -587,9 +587,9 @@ describe("WebhookOutbox, between Engines", () => {
       // The first Engine's late answer settles nothing.
       assert.deepStrictEqual(yield* one.settle(held!, "taken"), { _tag: "Lost" })
       assert.deepStrictEqual(yield* one.settle(held!, "failed"), { _tag: "Lost" })
-      assert.deepStrictEqual(Option.getOrThrow(yield* one.progress(job)).sentThrough, 0)
+      assert.deepStrictEqual(Option.getOrThrow(yield* one.progress(job)).settledThrough, 0)
       assert.deepStrictEqual(yield* another.settle(taken!, "taken"), { _tag: "Taken" })
-      assert.deepStrictEqual(Option.getOrThrow(yield* one.progress(job)).sentThrough, 1)
+      assert.deepStrictEqual(Option.getOrThrow(yield* one.progress(job)).settledThrough, 1)
     }).pipe(Effect.scoped))
 
   it.effect("settles a delivery whose lease ran out while no other Engine took it", () =>

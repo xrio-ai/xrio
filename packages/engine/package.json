@@ -11,6 +11,7 @@
     "./test/BingPages": "./test/BingPages.ts",
     "./test/Browsers": "./test/Browsers.ts",
     "./test/Collector": "./test/Collector.ts",
+    "./test/CrawlWebhooks": "./test/CrawlWebhooks.ts",
     "./test/MaxMindDb": "./test/MaxMindDb.ts",
     "./test/Paths": "./test/Paths.ts",
     "./test/ProcessListeners": "./test/ProcessListeners.ts",
@@ -19,7 +20,8 @@
     "./test/Signals": "./test/Signals.ts",
     "./test/ReleaseServer": "./test/ReleaseServer.ts",
     "./test/StandInBrowser": "./test/StandInBrowser.ts",
-    "./test/TimeScale": "./test/TimeScale.ts"
+    "./test/TimeScale": "./test/TimeScale.ts",
+    "./test/WebhookReceiver": "./test/WebhookReceiver.ts"
   },
   "scripts": {
     "generate:chrome-locales": "node scripts/generate-chrome-locales.ts",

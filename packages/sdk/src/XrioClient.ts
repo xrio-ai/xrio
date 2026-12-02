@@ -130,11 +130,12 @@ export class XrioClient extends Context.Service<XrioClient, {
      * Submits a Crawl, and answers with it as it was queued, its start URL's
      * page alone, at once. A request whose rules cannot be followed, or whose
      * options every page would refuse, fails with `InvalidRequest` and is not
-     * queued.
+     * queued; one whose webhook leads where the Engine's Guard for webhooks
+     * refuses fails with `ForbiddenTarget`, and is not queued either.
      */
     readonly submit: (
       request: CrawlRequest
-    ) => Effect.Effect<ReadCrawlResponse, Failure<Calls.EveryRequestError>>
+    ) => Effect.Effect<ReadCrawlResponse, Failure<Calls.CrawlSubmitError>>
   }
   /**
    * The reads of a job of any kind, a Batch, a Crawl, or a job of a kind this

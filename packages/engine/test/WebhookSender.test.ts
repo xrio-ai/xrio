@@ -30,9 +30,6 @@ import {
   Tracer
 } from "effect"
 import { TestClock } from "effect/testing"
-import { createHmac } from "node:crypto"
-import { createServer, type IncomingMessage, type ServerResponse } from "node:http"
-import type { Socket } from "node:net"
 import * as Crawler from "../src/Crawler.ts"
 import type { FetchedFile } from "../src/Fetcher.ts"
 import * as Guard from "../src/Guard.ts"
@@ -42,7 +39,7 @@ import * as Storage from "../src/Storage.ts"
 import * as WebhookOutbox from "../src/WebhookOutbox.ts"
 import * as WebhookPost from "../src/WebhookPost.ts"
 import * as WebhookSender from "../src/WebhookSender.ts"
-import { listen } from "./Servers.ts"
+import { type Answer, makeReceiver, signedWell } from "./WebhookReceiver.ts"
 
 // The sender on a real outbox, job queue and Crawler in memory, whose Crawls
 // fetch through a stand-in for the Fetcher, posting to stand-in receivers on
@@ -87,47 +84,12 @@ const fetcher: Crawler.CrawlFetcher = {
 }
 
 /**
- * How a stand-in receiver answers a request: with a status, with a status
- * and a `Location`, or by holding it until `release` gives one.
- */
-type Answer = number | { readonly status: number; readonly location: string } | { readonly release: Promise<number> }
-
-/** A request a stand-in receiver was sent, whole. */
-interface Received {
-  readonly target: string
-  readonly headers: IncomingMessage["headers"]
-  readonly body: Buffer
-}
-
-/** A stand-in receiver on 127.0.0.1 over plain http, answering each request with `answer`, until the scope closes. */
-const makeReceiver = (answer: (received: Received) => Answer) =>
-  Effect.gen(function*() {
-    const received: Array<Received> = []
-    const server = createServer((req: IncomingMessage, res: ServerResponse) => {
-      const chunks: Array<Buffer> = []
-      req.on("data", (chunk: Buffer) => chunks.push(chunk))
-      req.on("end", () => {
-        const request = { target: req.url ?? "", headers: req.headers, body: Buffer.concat(chunks) }
-        received.push(request)
-        const reply = answer(request)
-        if (typeof reply === "number") {
-          res.writeHead(reply).end()
-        } else if ("location" in reply) {
-          res.writeHead(reply.status, { Location: reply.location }).end()
-        } else {
-          void reply.release.then((status) => res.writeHead(status).end())
-        }
-      })
-    })
-    const port = yield* listen(server, new Set<Socket>())
-    return { port, received }
-  })
-
-/**
  * The sender with all it is built on, on one database in memory, open until
  * the scope closes: a Crawler whose Crawls fetch through `fetcher`, unless
  * `runs` is false, when none starts, its ended jobs kept for `keepEndedFor`
- * if given; the outbox with `outbox`'s options; and the webhooks' post
+ * if given, and, when `held`, past it while a webhook has deliveries to send,
+ * as the Engine keeps them (`WebhookOutbox.removalHold`); the outbox with
+ * `outbox`'s options; and the webhooks' post
  * opening 127.0.0.1 and `receiver.test`, resolving names with `resolve` if
  * given.
  */
@@ -137,6 +99,7 @@ const senderWith = (
     readonly outbox?: WebhookOutbox.WebhookOutboxOptions
     readonly resolve?: WebhookPost.WebhookPostOptions["resolve"]
     readonly keepEndedFor?: Duration.Input
+    readonly held?: boolean
   } = {}
 ) =>
   Effect.gen(function*() {
@@ -147,6 +110,7 @@ const senderWith = (
       handlers: runs ? [handler] : [],
       concurrency: runs ? 1 : 0,
       jobTables: WebhookOutbox.jobTables,
+      ...(options.held === true ? { removalHold: WebhookOutbox.removalHold } : {}),
       ...(options.keepEndedFor === undefined ? {} : { keepEndedFor: options.keepEndedFor })
     })
     const post = WebhookPost.layer({
@@ -154,7 +118,8 @@ const senderWith = (
       ...(options.resolve === undefined ? {} : { resolve: options.resolve })
     })
     const context = yield* WebhookSender.layer.pipe(
-      Layer.provideMerge(Layer.mergeAll(Crawler.layer, WebhookOutbox.layer(options.outbox), post)),
+      Layer.provideMerge(Crawler.layer),
+      Layer.provideMerge(Layer.merge(WebhookOutbox.layer(options.outbox), post)),
       Layer.provideMerge(queue),
       Layer.provideMerge(Storage.layerMemory),
       Layer.build
@@ -212,15 +177,6 @@ const sendAllDue = (
     }
   })
 
-/** Whether `received` carries a signature of its id, its timestamp and its body, checked as a receiver checks one. */
-const signedWell = (received: Received) => {
-  const id = String(received.headers[webhookHeaders.id])
-  const timestamp = String(received.headers[webhookHeaders.timestamp])
-  const key = Buffer.from(secretText.slice("whsec_".length), "base64")
-  const expected = createHmac("sha256", key).update(`${id}.${timestamp}.`).update(received.body).digest("base64")
-  return received.headers[webhookHeaders.signature] === `v1,${expected}`
-}
-
 /** Whether `event` is the end of the page `/big`. */
 const isBig = (event: CrawlEvent) => event.type === "crawlPageEnded" && event.page.url.endsWith("/big")
 
@@ -247,7 +203,7 @@ describe("WebhookSender.deliver", () => {
         received.map((request) => request.headers[webhookHeaders.id]),
         events.map((event) => webhookDeliveryId(crawl, event.sequence))
       )
-      assert.isTrue(received.every(signedWell))
+      assert.isTrue(received.every((request) => signedWell(request, secretText)))
       assert.isTrue(received.every((request) => request.body.length <= maxWebhookDeliveryBytes))
 
       const sent = received.map((request) => decodeDelivery(request.body.toString("utf8")))
@@ -275,8 +231,8 @@ describe("WebhookSender.deliver", () => {
         })
       )
       assert.deepStrictEqual(
-        Option.map(yield* outbox.progress(crawl), ({ sentThrough, pending }) => ({ sentThrough, pending })),
-        Option.some({ sentThrough: events.at(-1)?.sequence ?? 0, pending: false })
+        Option.map(yield* outbox.progress(crawl), ({ settledThrough, pending }) => ({ settledThrough, pending })),
+        Option.some({ settledThrough: events.at(-1)?.sequence ?? 0, pending: false })
       )
     }).pipe(Effect.scoped))
 
@@ -310,7 +266,7 @@ describe("WebhookSender.deliver", () => {
         webhookDeliveryId(crawl, 1),
         webhookDeliveryId(crawl, 1)
       ])
-      assert.isTrue(received.every(signedWell))
+      assert.isTrue(received.every((request) => signedWell(request, secretText)))
       assert.deepStrictEqual(decodeDelivery(received[2]?.body.toString("utf8")), {
         kind: "crawl",
         id: crawl,
@@ -384,18 +340,20 @@ describe("WebhookSender.deliver", () => {
       )
     }).pipe(Effect.scoped))
 
-  it.effect("sends a Crawl's events past its time, until its removal begins", () =>
+  it.effect("sends nothing of a Crawl no longer kept, though its removal has not begun, and counts no try", () =>
     Effect.gen(function*() {
-      const { crawler, outbox, sender } = yield* senderWith({ runs: false, keepEndedFor: "1 second" })
+      const { crawler, outbox, sender, storage } = yield* senderWith({ runs: false, keepEndedFor: "1 second" })
       const { port, received } = yield* makeReceiver(() => 204)
       const crawl = yield* cancelledCrawlTo(crawler, outbox, `http://127.0.0.1:${port}/hook`)
       yield* TestClock.adjust("2 seconds")
-      // Past its time: the Crawl is no longer found, though its removal has not begun.
+      // Past its time, with no hold: the Crawl is no longer found, though its removal has not begun.
       assert.strictEqual((yield* Effect.flip(crawler.get(crawl)))._tag, "NotFound")
-      assert.deepStrictEqual(yield* sendAllDue(outbox, sender), ["Taken"])
-      assert.deepStrictEqual(received.map((request) => request.headers[webhookHeaders.id]), [
-        webhookDeliveryId(crawl, 1)
-      ])
+      assert.deepStrictEqual(yield* sendAllDue(outbox, sender), ["Lost"])
+      assert.deepStrictEqual(received, [])
+      assert.deepStrictEqual(
+        yield* storage.sql`SELECT sent_through, tries, begun FROM webhook_deliveries WHERE job_id = ${crawl}`,
+        [{ sent_through: 0, tries: 0, begun: 0 }]
+      )
     }).pipe(Effect.scoped))
 
   it.live("makes one event into a body at a time, so another delivery waits for a read that has not ended", () =>
@@ -478,6 +436,94 @@ describe("WebhookSender.deliver", () => {
       assert.isTrue(posted.some((span) => span.attributes.get("http.status") === 500))
       assert.isTrue(posted.every((span) => span.attributes.get("webhook.host") === "127.0.0.1"))
     }))
+})
+
+describe("WebhookSender.deliver, a Crawl past its time", () => {
+  it.effect("leaves a page a delivery left out readable from the Crawl's pages while the delivery is still to send", () =>
+    Effect.gen(function*() {
+      // A clock far from 1970, where a job's time of 0 would read as a removal begun.
+      yield* TestClock.setTime(Date.parse("2026-12-02T12:00:00Z"))
+      // Kept for no time once ended, so that the Crawl is past its time as its deliveries are sent.
+      const { crawler, outbox, sender } = yield* senderWith({ keepEndedFor: 0, held: true })
+      let takesBig = false
+      const { port, received } = yield* makeReceiver((request) =>
+        !takesBig && decodeDelivery(request.body.toString("utf8")).event.type === "crawlPageEnded" &&
+          "pageOmitted" in decodeDelivery(request.body.toString("utf8")).event
+          ? 503
+          : 204
+      )
+      const crawl = yield* crawlTo(crawler, outbox, `http://127.0.0.1:${port}/hook`)
+      yield* Stream.runDrain(crawler.events(crawl))
+      // Every delivery before the page too large is taken; that one is refused, and its Crawl's later ones wait.
+      assert.deepStrictEqual((yield* sendAllDue(outbox, sender)).at(-1), "Retrying")
+      const [omitted] = received.map((request) => decodeDelivery(request.body.toString("utf8")).event).filter((
+        event
+      ) => "pageOmitted" in event)
+      assert.isDefined(omitted)
+      const cursor = omitted !== undefined && "pageOmitted" in omitted ? omitted.pageOmitted.cursor : undefined
+
+      // Past its time, the Crawl is kept as before it, and the page is read where the delivery says.
+      const part = yield* crawler.pages(crawl, cursor === undefined ? {} : { cursor })
+      const [page] = part.pages
+      assert.deepStrictEqual(
+        [page?.url, page?.status, page?.status === "succeeded" ? page.data.markdown?.length : undefined],
+        [`${origin}/big`, "succeeded", bigMarkdownLength]
+      )
+
+      // Once every delivery is sent, the Crawl is past its time, as any other.
+      takesBig = true
+      yield* TestClock.adjust("5 seconds")
+      assert.isTrue((yield* sendAllDue(outbox, sender)).every((settled) => settled === "Taken"))
+      assert.strictEqual((yield* Effect.flip(crawler.get(crawl)))._tag, "NotFound")
+    }).pipe(Effect.scoped))
+})
+
+describe("WebhookSender.deliver, a Crawl past its hold", () => {
+  it.effect("sends nothing once a day past the Crawl's time, before its removal, though a try is due", () =>
+    Effect.gen(function*() {
+      // Each minute from here the queue looks for jobs to remove; the Crawl ends 30 seconds into one.
+      yield* TestClock.setTime(Date.parse("2026-12-02T12:00:00Z"))
+      const { crawler, outbox, sender } = yield* senderWith({ runs: false, keepEndedFor: 0, held: true })
+      let answer = 503
+      const { port, received } = yield* makeReceiver(() => answer)
+      yield* TestClock.adjust("30 seconds")
+      const crawl = yield* cancelledCrawlTo(crawler, outbox, `http://127.0.0.1:${port}/hook`)
+      assert.deepStrictEqual(yield* sendAllDue(outbox, sender), ["Retrying"])
+      // A day past its time, held still at the look on the day's minute, which leaves it.
+      yield* TestClock.adjust(Duration.millis(Duration.toMillis(WebhookOutbox.webhookRemovalHold) - 15_000))
+      assert.strictEqual((yield* crawler.get(crawl)).status, "cancelled")
+      // 15 seconds after the day, its try due and its removal at the next look: not kept, so nothing is sent.
+      yield* TestClock.adjust("30 seconds")
+      assert.strictEqual((yield* Effect.flip(crawler.get(crawl)))._tag, "NotFound")
+      answer = 204
+      assert.deepStrictEqual(yield* sendAllDue(outbox, sender), ["Lost"])
+      assert.strictEqual(received.length, 1)
+    }).pipe(Effect.scoped))
+
+  it.effect("begins no try that would end after the day past the Crawl's time, and counts none, though the Crawl is kept as it would begin", () =>
+    Effect.gen(function*() {
+      yield* TestClock.setTime(Date.parse("2026-12-02T12:00:00Z"))
+      const { crawler, outbox, sender, storage } = yield* senderWith({ runs: false, keepEndedFor: 0, held: true })
+      assert.strictEqual(Duration.toMillis(outbox.longestTry), 30_000)
+      const { port, received } = yield* makeReceiver(() => 503)
+      yield* TestClock.adjust("30 seconds")
+      const crawl = yield* cancelledCrawlTo(crawler, outbox, `http://127.0.0.1:${port}/hook`)
+      assert.deepStrictEqual(yield* sendAllDue(outbox, sender), ["Retrying"])
+      const hold = Duration.toMillis(WebhookOutbox.webhookRemovalHold)
+      // 40 seconds before the day ends, a try that ends before the day does begins, and is sent.
+      yield* TestClock.adjust(Duration.millis(hold - 40_000))
+      assert.deepStrictEqual(yield* sendAllDue(outbox, sender), ["Retrying"])
+      assert.strictEqual(received.length, 2)
+      // 10 seconds before it, the next try is due and the Crawl is still found, but a try would end after the day.
+      yield* TestClock.adjust("30 seconds")
+      assert.strictEqual((yield* crawler.get(crawl)).status, "cancelled")
+      assert.deepStrictEqual(yield* sendAllDue(outbox, sender), ["Lost"])
+      assert.strictEqual(received.length, 2)
+      assert.deepStrictEqual(
+        yield* storage.sql`SELECT tries, begun FROM webhook_deliveries WHERE job_id = ${crawl}`,
+        [{ tries: 2, begun: 0 }]
+      )
+    }).pipe(Effect.scoped))
 })
 
 describe("WebhookSender.send", () => {

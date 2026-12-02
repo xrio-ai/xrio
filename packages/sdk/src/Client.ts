@@ -212,7 +212,9 @@ export interface Client {
      * Submits a Crawl, and answers with it as it was queued, its start URL's
      * page alone, at once. A request whose rules cannot be followed, or whose
      * options every page would refuse, rejects with an `XrioApiError` of type
-     * `invalid_request` and is not queued.
+     * `invalid_request` and is not queued; one whose webhook leads where the
+     * Engine's Guard for webhooks refuses rejects with one of type
+     * `forbidden_target`, and is not queued either.
      */
     submit(request: CrawlRequest, options?: CallOptions): Promise<CrawlResult>
   }

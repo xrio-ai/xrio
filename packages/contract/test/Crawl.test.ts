@@ -49,7 +49,17 @@ describe("decodeCrawlRequest", () => {
     // takes, refuses or bounds otherwise, a Crawl does alike, and one this
     // test does not name fails it. `screenshot` each declares only to refuse.
     const { screenshot: _screenshot, urls: _urls, ...batchFields } = BatchRequest.fields
-    const crawlOwn = ["url", "include", "exclude", "maxDepth", "scope", "ignoreRobotsTxt", "limit", "screenshot"]
+    const crawlOwn = [
+      "url",
+      "include",
+      "exclude",
+      "maxDepth",
+      "scope",
+      "ignoreRobotsTxt",
+      "limit",
+      "webhook",
+      "screenshot"
+    ]
     assert.deepStrictEqual(
       Object.keys(CrawlRequest.fields).toSorted(),
       [...crawlOwn, ...Object.keys(batchFields)].toSorted()

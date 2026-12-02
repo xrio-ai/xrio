@@ -483,7 +483,12 @@ const crawlDescription = `${bodyBound} A Crawl is a job: the answer is the Crawl
   "of their own, each URL once, until the Crawl has limit pages. A request whose options every page would refuse, " +
   "as a Fetch's, or whose rules cannot be followed is refused with invalid_request, as is one that takes more than " +
   "one page's request or the bytes a job keeps; one the Engine's disk has too little room for is refused with " +
-  "internal; none of them is queued. A page found, and the target of each HTTP redirect, is judged by the rules and " +
+  "internal; none of them is queued. A request whose webhook's host is a private, loopback, link-local or " +
+  "cloud-metadata address, or a name kept for private networks, as one without a dot, localhost or one under " +
+  ".local, is refused with forbidden_target, as is one whose webhook is plain http, unless the Engine's own list of " +
+  "webhook destinations opens it; one whose webhook's secret is not in its form is refused with invalid_request. " +
+  "The webhook's host is not resolved then: a name that resolves to such an address is taken, and each try of a " +
+  "delivery whose name then resolves to one is refused, a failed try. A page found, and the target of each HTTP redirect, is judged by the rules and " +
   "its origin's robots.txt before it is requested; a redirect is never followed within its page, which is skipped, " +
   "and its target is added as a page of its own where the rules take it, but for a redirect to no URL, as a " +
   "Location that does not read as one, which fails its page with navigation_failed as a Fetch of it fails, and " +
@@ -501,7 +506,8 @@ export class CrawlGroup extends HttpApiGroup.make("crawl").add(
   HttpApiEndpoint.post("submit", "/v1/crawl", {
     payload: CrawlRequest,
     success: CrawlResponse.pipe(HttpApiSchema.status(202)),
-    error: everyRequest
+    // `forbidden_target` for a webhook its Guard refuses.
+    error: [...everyRequest, errorResponse("ForbiddenTarget")]
   }).annotate(
     OpenApi.Summary,
     `Submit a Crawl of a Site, of up to ${maxCrawlLimit.toLocaleString("en-US")} pages found by following links, ` +

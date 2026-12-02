@@ -18,6 +18,7 @@ from urllib.parse import quote
 
 import httpx
 from pydantic import BaseModel, TypeAdapter, ValidationError
+from pydantic_core import PydanticCustomError
 from typing_extensions import Self, Unpack
 
 from xrio._errors import EngineConnectionError, KeyFileError, UnexpectedResponseError, XrioError, error_from
@@ -276,8 +277,27 @@ def _submit_batch(urls: _Urls, options: PageOptions) -> _Call[BatchResponse]:
     return _Call("POST", "/v1/batch", BatchResponse, _body(_batch_request, {**options, "urls": _urls(urls)}))
 
 
+def _without_inputs(error: ValidationError) -> ValidationError:
+    """``error``, each of its errors with its message and where it is, quoting none of the input it refused."""
+    return ValidationError.from_exception_data(
+        error.title,
+        [
+            {"type": PydanticCustomError(detail["type"], detail["msg"]), "loc": detail["loc"], "input": None}
+            for detail in error.errors(include_url=False, include_context=False, include_input=False)
+        ],
+        hide_input=True,
+    )
+
+
 def _submit_crawl(url: str, options: CrawlOptions) -> _Call[CrawlResponse]:
-    return _Call("POST", "/v1/crawl", CrawlResponse, _body(_crawl_request, {**options, "url": url}))
+    # An error of pydantic's quotes what it refused, a webhook's secret among it, which pydantic's own setting does not
+    # keep out of a TypedDict's: it is raised again with none of it, in its text or its `errors()`, and the first,
+    # which still holds it as the new one's `__context__`, is not shown in a traceback.
+    try:
+        body = _body(_crawl_request, {**options, "url": url})
+    except ValidationError as error:
+        raise _without_inputs(error) from None
+    return _Call("POST", "/v1/crawl", CrawlResponse, body)
 
 
 def _segment(name: str, value: str, what: str) -> str:

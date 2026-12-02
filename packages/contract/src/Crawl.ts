@@ -2,6 +2,7 @@
 import { Effect, Schema } from "effect"
 import { BatchPart, maxBatchUrls } from "./Batch.ts"
 import { HttpUrl, httpUrlRule, requestMetaAlone } from "./Common.ts"
+import { CrawlWebhook } from "./CrawlWebhook.ts"
 import { requestDecoder } from "./Decoding.ts"
 import { discoveryFields, maxDiscoveryUrlLength } from "./Discovery.ts"
 import { metaOnlyAfterAttempts } from "./Errors.ts"
@@ -104,6 +105,17 @@ export class CrawlRequest extends Schema.Class<CrawlRequest>("CrawlRequest")({
     Schema.withDecodingDefault(Effect.succeed(defaultCrawlLimit)),
     Schema.withConstructorDefault(Effect.succeed(defaultCrawlLimit))
   ),
+  /**
+   * Where the Crawl's events are posted as they happen, signed
+   * (`CrawlWebhook`). The Engine keeps its secret beside the Crawl, apart
+   * from the request each page keeps, until the Crawl is removed. A delivery
+   * not yet sent keeps the Crawl past its time, as before it, for a day at
+   * most, and is removed with it after that.
+   */
+  webhook: Schema.optionalKey(described(
+    CrawlWebhook,
+    "Where each of the Crawl's events of the kinds it names is posted as it happens, signed as the Standard Webhooks specification signs a message. A delivery the receiver does not answer with a 2xx is tried again, with waits between the tries; one whose tries have all failed is given up, never sent again, and counted in the Crawl's webhook.givenUp, and the Crawl's next delivery goes on. A receiver may be sent an event more than once, and tells a repeat by its webhook-id, the same at each try"
+  )),
   ...fetchOptionFields,
   /**
    * Never given: a Crawl takes no Screenshot. Declared in place of a
@@ -364,10 +376,14 @@ export const Crawl = Schema.Struct({
   /**
    * When it is removed, with its results, once it has ended: by default 7
    * days after it ended (`defaultJobRetentionMs`). Its results must be read
-   * before then.
+   * before then. One whose webhook still has deliveries to send then is kept
+   * past it, as before it, until they are sent, for a day at most.
    */
   expiresAt: Schema.optionalKey(
-    described(Schema.DateTimeUtcFromString, "When the ended Crawl is removed, with its results")
+    described(
+      Schema.DateTimeUtcFromString,
+      "When the ended Crawl is removed, with its results; one whose webhook still has deliveries to send then is kept past it, as before it, until they are sent, for a day at most"
+    )
   ),
   limit: described(CrawlLimit, "The most pages the Crawl takes, as its request gave it"),
   pages: described(
@@ -388,7 +404,29 @@ export const Crawl = Schema.Struct({
   dropped: described(
     Count,
     "How many URLs its pages link to that the rules took and the Crawl did not add: past its limit, past the most one page adds, past the bytes the job keeps, past the room the Engine keeps free on its disk, or refused for good by its database, as a full disk refuses a write"
-  )
+  ),
+  /**
+   * Where the deliveries to its webhook are, for a Crawl submitted with one.
+   * A reader takes a field it does not know here, which a newer Engine may
+   * add.
+   */
+  webhook: Schema.optionalKey(described(
+    Schema.Struct({
+      settledThrough: described(
+        Count,
+        "The number of the Crawl's last event whose delivery was taken or given up, or that is of a kind the webhook did not ask for, after which the next is sent; 0 before any"
+      ),
+      givenUp: described(
+        Count,
+        "How many deliveries were given up, each after its last try failed, and never sent again"
+      ),
+      pending: described(
+        Schema.Boolean,
+        "Whether a delivery is still to be sent: its events after the last settled include one of a kind the webhook asked for"
+      )
+    }),
+    "Where the deliveries to the Crawl's webhook are: present only for a Crawl submitted with a webhook, until its removal begins"
+  ))
 })
 export type Crawl = typeof Crawl.Type
 

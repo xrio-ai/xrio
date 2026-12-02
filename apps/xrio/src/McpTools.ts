@@ -223,8 +223,9 @@ const { screenshot: _screenshot, ...batchFields } = BatchRequest.fields
 /** The batch tool's arguments as its input schema gives them: a Batch, as the REST API takes it. */
 const BatchArguments = Schema.Struct(batchFields)
 
-// A Crawl takes no Screenshot either.
-const { screenshot: _crawlScreenshot, ...crawlFields } = CrawlRequest.fields
+// A Crawl takes no Screenshot either; and the tool takes no webhook, whose secret its arguments would show to the
+// model and keep in its transcript (`crawlTool`).
+const { screenshot: _crawlScreenshot, webhook: _crawlWebhook, ...crawlFields } = CrawlRequest.fields
 
 /**
  * The crawl tool's arguments as its input schema gives them: a Crawl, as the
@@ -497,12 +498,20 @@ export const layer: Layer.Layer<
         Effect.flatMap((batch) => firstOf("batch", Markdown.submitted(batch)))
       ))
 
+  // A webhook is refused before anything else is read: its secret would be the model's to read and its
+  // transcript's to keep, so a Crawl with one is submitted through the REST API or an SDK.
   const crawlTool = (input: unknown) =>
     call("crawl", () =>
-      decodeCrawlRequest(input).pipe(
-        Effect.flatMap(crawler.submitAndRead),
-        Effect.flatMap((crawl) => firstOf("crawl", Markdown.submitted(crawl)))
-      ))
+      typeof input === "object" && input !== null && "webhook" in input
+        ? Effect.fail(
+          new InvalidRequest({
+            message: "The crawl tool takes no webhook: submit a Crawl with one through the REST API or an SDK"
+          })
+        )
+        : decodeCrawlRequest(input).pipe(
+          Effect.flatMap(crawler.submitAndRead),
+          Effect.flatMap((crawl) => firstOf("crawl", Markdown.submitted(crawl)))
+        ))
 
   const jobTool = (input: unknown) =>
     call("job", (_requestId, token) =>

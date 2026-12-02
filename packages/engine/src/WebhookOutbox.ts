@@ -5,15 +5,28 @@ import {
   CrawlWebhookEventType,
   HttpUrl,
   JobId,
+  type JobKind,
   webhookDeliveryId,
   WebhookSecret
 } from "@xrio/contract"
 import { Clock, Context, Duration, Effect, Layer, Option, Redacted, Schema } from "effect"
+import type * as SqlClient from "effect/sql/SqlClient"
 import { SqlError } from "effect/sql/SqlError"
 import { randomUUID } from "node:crypto"
-import { kind as crawlKind } from "./Crawler.ts"
-import { type JobEvent, jobEvents, JobNotFound, type JobTable, keptJobs } from "./JobQueue.ts"
+import {
+  type JobEvent,
+  jobEvents,
+  JobNotFound,
+  jobsKeptAt,
+  type JobTable,
+  keptJobs,
+  type RemovalHold
+} from "./JobQueue.ts"
 import { reasonOf, Storage } from "./Storage.ts"
+
+// A Crawl's kind as the job queue keeps it, the contract's name for it, as
+// the Crawler names its jobs (`Crawler.kind`), which reads this module.
+const crawlKind = "crawl" satisfies JobKind
 
 /**
  * The outbox could not read or change what it keeps: its storage failed, or
@@ -123,6 +136,65 @@ const queueEventTypes = {
   jobEnded: "JobEnded"
 } as const satisfies Record<CrawlWebhookEventType, JobEvent<unknown, unknown>["_tag"]>
 
+// Whether the webhook `w`'s list of kinds reads as `keep` writes one: a JSON
+// array of one or more of the kinds a webhook names, each once, as
+// `decodeDue` reads it too. Whether the text is JSON at all is asked first,
+// since `json_type` and `json_each` fail on text that is not.
+const readableKindsOf = (sql: SqlClient.SqlClient) =>
+  sql`CASE WHEN json_valid(w.events) THEN
+      json_type(w.events) = 'array' AND json_array_length(w.events) > 0
+        AND NOT EXISTS (SELECT 1 FROM json_each(w.events)
+          WHERE NOT COALESCE(${sql.in("value", allCrawlWebhookEvents)}, 0))
+        AND (SELECT COUNT(DISTINCT value) FROM json_each(w.events)) = json_array_length(w.events)
+    ELSE 0 END`
+
+// The next event after `sent_through` of a kind the webhook `w` names, of the
+// delivery row `d`; none when there is none yet. A list of kinds that does not
+// read as one names every kind, so that its next event is given out, found
+// unreadable and marked so (`take`), rather than failing every look, or
+// matching no event and passing them all over unseen. The kinds are matched
+// to the job queue's names for them (`queueEventTypes`), its events read
+// through the query it owns.
+const nextEventOf = (sql: SqlClient.SqlClient) =>
+  sql`(SELECT e.sequence FROM ${jobEvents(sql)} e
+    WHERE e.job_id = d.job_id AND e.sequence > d.sent_through AND (NOT (${readableKindsOf(sql)})
+      OR e.type IN (SELECT name.value
+        FROM json_each(CASE WHEN json_valid(w.events) THEN w.events ELSE '[]' END) AS kind
+        JOIN json_each(${JSON.stringify(queueEventTypes)}) AS name ON name.key = kind.value))
+    ORDER BY e.sequence LIMIT 1)`
+
+// Whether the delivery row `d`, of the webhook `w`, has a delivery still to
+// send: its webhook could be read, and it has an event to send.
+const pendingOf = (sql: SqlClient.SqlClient) => sql`(d.unreadable = 0 AND ${nextEventOf(sql)} IS NOT NULL)`
+
+/**
+ * How long past its time a Crawl whose deliveries are still to send is kept
+ * at most (`removalHold`): 1 day. A receiver that is down holds one delivery
+ * for its `maxWebhookTries`, 3 hours, 42 minutes and 35 seconds of waits
+ * besides the tries, each of up to `longestTry`, before it is given up, and
+ * each later one for `webhookTriesAfterGiveUp` tries with about 35 seconds of
+ * waits between them; so a receiver that comes back within hours is sent
+ * what the Crawl's end left, and one gone for good keeps the Crawl, and what
+ * it keeps on disk, a day longer at most. Deliveries still to send then are
+ * removed with the Crawl, and never sent.
+ */
+export const webhookRemovalHold = Duration.days(1)
+
+/**
+ * What keeps a Crawl past its time while deliveries are still to send to its
+ * webhook (`JobQueueOptions.removalHold`): for `webhookRemovalHold` past its
+ * time at most, the Crawl is found by every reader as before its time, and
+ * not removed, so that its events are read for its deliveries, and a page
+ * a delivery left out for its size is read from the Crawl's pages, as the
+ * delivery says, while it is still to send.
+ */
+export const removalHold: RemovalHold = {
+  jobs: (sql) =>
+    sql`(SELECT d.job_id FROM webhook_deliveries d JOIN crawl_webhooks w ON w.job_id = d.job_id
+      WHERE ${pendingOf(sql)})`,
+  atMost: webhookRemovalHold
+}
+
 /** A delivery given out to be sent: its Crawl's next event of a kind its webhook names. */
 export interface Delivery {
   readonly job: JobId
@@ -152,7 +224,10 @@ export type Outcome = "taken" | "failed"
  * and its Crawl's next is due; or the lease it was given out under is no
  * longer its own, and nothing was changed: the lease ran out, and the
  * delivery was given out again, to another Engine or to this one, or, its
- * try begun, was counted as a failed try; or the Crawl's removal began.
+ * try begun, was counted as a failed try; or the Crawl's removal began. The
+ * sender gives `Lost` too, with nothing sent and no try counted, when its
+ * try could not begin, or its Crawl is no longer kept
+ * (`WebhookSender.deliver`).
  */
 export type Settled =
   | { readonly _tag: "Taken" }
@@ -164,9 +239,10 @@ export type Settled =
 export interface Progress {
   /**
    * The number of the job's last event whose delivery was taken or given up,
-   * or that was passed over, of a kind not sent; 0 for none.
+   * or that was passed over, of a kind not sent; 0 for none. Kept in the
+   * column `sent_through`.
    */
-  readonly sentThrough: number
+  readonly settledThrough: number
   /** How many of its deliveries were given up. */
   readonly givenUp: number
   /**
@@ -201,10 +277,11 @@ export class WebhookOutbox extends Context.Service<WebhookOutbox, {
    * Keeps `webhook` for `job`, a Crawl's, whose deliveries start from its
    * first event: in the transaction that submits it, so that a Crawl is
    * never kept without it. The secret is kept as its text, once, beside the
-   * job, until the job's removal begins. Fails with `JobNotFound` when no
+   * job, until the job's removal begins. Gives where its deliveries are as
+   * kept, read in the same transaction. Fails with `JobNotFound` when no
    * Crawl of that id is kept.
    */
-  readonly keep: (job: JobId, webhook: CrawlWebhook) => Effect.Effect<void, JobNotFound | WebhookOutboxFailed>
+  readonly keep: (job: JobId, webhook: CrawlWebhook) => Effect.Effect<Progress, JobNotFound | WebhookOutboxFailed>
   /**
    * Gives out up to `limit` deliveries due now, none for a `limit` under 1,
    * each of another Crawl: for each Crawl whose deliveries no Engine holds,
@@ -230,7 +307,10 @@ export class WebhookOutbox extends Context.Service<WebhookOutbox, {
    * lease runs longer than that: at its end another Engine's look may take
    * the delivery, so a try that ended then could still be running as it does.
    * Gives none, and changes nothing, when the lease is no longer the
-   * delivery's or does not run longer than that; then nothing may be sent.
+   * delivery's or does not run longer than that, or when its Crawl would no
+   * longer be kept at that moment (`JobQueue.jobsKeptAt`, with
+   * `removalHold`, which the Engine gives the queue); then nothing may be
+   * sent.
    * The try must end by that moment, however long its commit and whatever
    * came after it took, so that no try runs past its lease while another
    * Engine may count it as failed and send the Crawl's next delivery:
@@ -304,7 +384,7 @@ const JobIdRows = Schema.Array(Schema.Struct({ job_id: Schema.String }))
 
 // A row's webhook as it was kept. A failed decoding's own message would quote
 // the value, a secret's among them, so it is not passed on. Its list of kinds
-// is read here as `readableKinds` reads it in SQL; a row that either finds
+// is read here as `readableKindsOf` reads it in SQL; a row that either finds
 // unreadable is marked so (`take`), so that one cannot read a list the other
 // does not and send kinds the webhook did not name.
 const decodeDue = Schema.decodeUnknownOption(Schema.Struct({
@@ -366,44 +446,28 @@ export const make = Effect.fn("WebhookOutbox.make")(function*(options: WebhookOu
       )
     )
 
-  // The job queue's events, read through the query it owns.
   const queueEvents = jobEvents(sql)
-
-  // Whether the webhook `w`'s list of kinds reads as `keep` writes one: a
-  // JSON array of one or more of the kinds a webhook names, each once, as
-  // `decodeDue` reads it too. Whether the text is JSON at all is
-  // asked first, since `json_type` and `json_each` fail on text that is not.
-  const readableKinds = sql`CASE WHEN json_valid(w.events) THEN
-      json_type(w.events) = 'array' AND json_array_length(w.events) > 0
-        AND NOT EXISTS (SELECT 1 FROM json_each(w.events)
-          WHERE NOT COALESCE(${sql.in("value", allCrawlWebhookEvents)}, 0))
-        AND (SELECT COUNT(DISTINCT value) FROM json_each(w.events)) = json_array_length(w.events)
-    ELSE 0 END`
-
-  // The next event after `sent_through` of a kind the webhook `w` names, of
-  // the delivery row `d`; none when there is none yet. A list of kinds that
-  // does not read as one names every kind, so that its next event is given
-  // out, found unreadable and marked so (`take`), rather than failing every
-  // look, or matching no event and passing them all over unseen. The kinds
-  // are matched to the job queue's names for them (`queueEventTypes`).
-  const nextEvent = sql`(SELECT e.sequence FROM ${queueEvents} e
-    WHERE e.job_id = d.job_id AND e.sequence > d.sent_through AND (NOT (${readableKinds})
-      OR e.type IN (SELECT name.value
-        FROM json_each(CASE WHEN json_valid(w.events) THEN w.events ELSE '[]' END) AS kind
-        JOIN json_each(${JSON.stringify(queueEventTypes)}) AS name ON name.key = kind.value))
-    ORDER BY e.sequence LIMIT 1)`
+  const readableKinds = readableKindsOf(sql)
+  const nextEvent = nextEventOf(sql)
+  const pending = pendingOf(sql)
 
   const keep = Effect.fn("WebhookOutbox.keep")(function*(job: JobId, webhook: CrawlWebhook) {
     const events = JSON.stringify(webhook.events)
-    yield* transaction(
+    return yield* transaction(
       Effect.gen(function*() {
         const now = yield* Clock.currentTimeMillis
         const kept = yield* sql`INSERT INTO crawl_webhooks (job_id, url, events, secret)
           SELECT j.id, ${webhook.url}, ${events}, ${Redacted.value(webhook.secret)} FROM ${keptJobs(sql)} j
-          WHERE j.id = ${job} AND j.kind = ${crawlKind.name}
+          WHERE j.id = ${job} AND j.kind = ${crawlKind}
           RETURNING job_id`
         if (kept.length === 0) return yield* new JobNotFound({ job })
-        return yield* Effect.asVoid(sql`INSERT INTO webhook_deliveries (job_id, given_out_at) VALUES (${job}, ${now})`)
+        yield* sql`INSERT INTO webhook_deliveries (job_id, given_out_at) VALUES (${job}, ${now})`
+        const progressed = yield* progressOf(job)
+        // Read as `progress` reads it, which finds the rows just written.
+        return yield* Option.match(progressed, {
+          onNone: () => Effect.fail(new JobNotFound({ job })),
+          onSome: Effect.succeed
+        })
       }),
       "a webhook could not be kept"
     )
@@ -545,8 +609,13 @@ export const make = Effect.fn("WebhookOutbox.make")(function*(options: WebhookOu
         // too, not from when `begin` returns, so that the commit, and
         // whatever runs before the request goes out, spends it.
         const endsBy = (yield* Clock.currentTimeMillis) + longestTryMs
+        // Begun only while its Crawl is still kept when the try ends, its
+        // hold read as it is now, when this delivery is still to send: so a
+        // receiver that reads a page the delivery left out before it answers
+        // finds it, however close to the hold's end the try began.
         const begun = yield* sql`UPDATE webhook_deliveries SET begun = 1
           WHERE job_id = ${delivery.job} AND lease = ${delivery.lease} AND lease_expires_at > ${endsBy}
+            AND job_id IN (SELECT id FROM ${jobsKeptAt(sql, endsBy, removalHold)})
           RETURNING job_id`.pipe(Effect.flatMap(readRows(JobIdRows, "a delivery")))
         return begun.length > 0 ? Option.some(endsBy) : Option.none()
       }),
@@ -573,22 +642,25 @@ export const make = Effect.fn("WebhookOutbox.make")(function*(options: WebhookOu
     return delay === undefined ? { _tag: "GivenUp" } as const : { _tag: "Retrying", at: now + delay } as const
   })
 
-  const progress = Effect.fn("WebhookOutbox.progress")(function*(job: JobId) {
+  // Where `job`'s deliveries are, as `progress` gives it, in a transaction or not.
+  const progressOf = Effect.fnUntraced(function*(job: JobId) {
     const [row] = yield* sql`SELECT d.sent_through, d.given_up, d.given_up_at, d.unreadable,
-        (d.unreadable = 0 AND ${nextEvent} IS NOT NULL) AS pending
+        ${pending} AS pending
       FROM webhook_deliveries d JOIN crawl_webhooks w ON w.job_id = d.job_id
       WHERE d.job_id = ${job}`.pipe(
       Effect.mapError(failedWith("a Crawl's deliveries could not be read")),
       Effect.flatMap(readRows(ProgressRows, "a Crawl's deliveries"))
     )
     return row === undefined ? Option.none<Progress>() : Option.some<Progress>({
-      sentThrough: row.sent_through,
+      settledThrough: row.sent_through,
       givenUp: row.given_up,
       givenUpAt: row.given_up_at ?? undefined,
       unreadable: row.unreadable === 1,
       pending: row.pending === 1
     })
   })
+
+  const progress = Effect.fn("WebhookOutbox.progress")(progressOf)
 
   return WebhookOutbox.of({ keep, take, begin, longestTry: Duration.millis(longestTryMs), settle, progress })
 })

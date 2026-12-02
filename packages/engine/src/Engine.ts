@@ -32,6 +32,8 @@ import * as Searcher from "./Searcher.ts"
 import * as SessionPool from "./SessionPool.ts"
 import * as Storage from "./Storage.ts"
 import * as WebhookOutbox from "./WebhookOutbox.ts"
+import * as WebhookPost from "./WebhookPost.ts"
+import * as WebhookSender from "./WebhookSender.ts"
 
 // Each default applies to a job setting the settings leave out: a few
 // Sessions beside any Fetches, in the one browser, while the politeness
@@ -269,6 +271,19 @@ export class InvalidJobSettings extends Schema.TaggedError<InvalidJobSettings>()
   reason: Schema.String
 }) {}
 
+/** How the Engine sends Crawls' webhooks. */
+export interface WebhookSettings {
+  /**
+   * The webhooks' own allow-list, apart from `allow`, the Guard's for pages:
+   * the private, loopback, link-local or cloud-metadata destinations a
+   * webhook may reach, each a host name, an IP address or a CIDR range, as
+   * `allow` takes them, and the only ones it may reach over plain http. None
+   * by default, so that a caller who may submit a Crawl reaches no such
+   * destination unless the user opened it for webhooks.
+   */
+  readonly allow?: ReadonlyArray<string>
+}
+
 /** How to run the Engine. */
 export interface EngineOptions {
   /** The browser Sessions run in, headless and, for headed Sessions, with windows. */
@@ -292,6 +307,8 @@ export interface EngineOptions {
   readonly nameResolver?: NameResolverUrl
   /** Destinations on a private network that the Guard lets through. */
   readonly allow: ReadonlyArray<string>
+  /** How Crawls' webhooks are sent; each setting left out takes its default, as `WebhookSettings` gives it. */
+  readonly webhooks?: WebhookSettings
   /**
    * How hard the Engine may load each Site, across all its Sessions; each
    * limit left out takes its default, as `Politeness.SiteLimits` gives it.
@@ -569,6 +586,7 @@ export const cacheSettings = (options: EngineOptions): Cache.CacheSettings => ({
  */
 export type EngineUnavailable =
   | Guard.InvalidAllowEntry
+  | WebhookPost.InvalidWebhookAllowEntry
   | InvalidContentWorkers
   | InvalidMaxBodyMiB
   | Fetcher.InvalidMaxBodyBytes
@@ -595,7 +613,8 @@ export type EngineUnavailable =
  * hold. The Crawls' robots.txt files are read in the queue's scope, so that
  * its close stops the reads still going on, before the Fetcher closes. A
  * Crawl's webhook, which its database keeps beside the job, goes first as
- * the job's removal begins.
+ * the job's removal begins, which waits while deliveries to it are still to
+ * send (`WebhookOutbox.removalHold`).
  */
 const jobQueue = (settings: typeof JobSettings.Type, floor: Storage.Floor | undefined) =>
   Layer.unwrap(Effect.gen(function*() {
@@ -609,6 +628,7 @@ const jobQueue = (settings: typeof JobSettings.Type, floor: Storage.Floor | unde
       keepEndedFor: Duration.millis(settings.keepEndedForMs),
       maxStoredBytes: settings.maxStoredBytes,
       jobTables: WebhookOutbox.jobTables,
+      removalHold: WebhookOutbox.removalHold,
       sites: {
         maxInFlight: politeness.limits.maxInFlight,
         intervalMs: politeness.limits.intervalMs,
@@ -618,12 +638,28 @@ const jobQueue = (settings: typeof JobSettings.Type, floor: Storage.Floor | unde
   }))
 
 /**
+ * The outbox of Crawls' webhooks, in Storage, with its default lease, which
+ * is within its bounds, so that building it cannot fail.
+ */
+const webhookOutbox = WebhookOutbox.layer().pipe(Layer.orDie)
+
+/**
+ * The webhooks' post, under a Guard of their own allow-list, with which the
+ * Crawler checks a webhook's URL at submit and the sender posts each try.
+ */
+const webhookPost = (settings: WebhookSettings = {}) => WebhookPost.layer({ allow: settings.allow ?? [] })
+
+/** Sends Crawls' deliveries in the background, on the outbox, the post and the Crawler, until the Engine closes. */
+const webhookSender = WebhookSender.sending.pipe(Layer.provideMerge(WebhookSender.layer))
+
+/**
  * The Engine: its Guard, its Relay, the location database, the Session
  * Pool, which starts the browser, the politeness limits, its Storage in the
  * state directory, the Playbooks, the cache, the Fetcher, which teaches the
  * Playbooks, the job queue in Storage, which runs Batches through the
  * Batcher and Crawls through the Crawler, and is read for a job of either
- * kind through `Jobs`, the Searcher, which fetches
+ * kind through `Jobs`, the sender of Crawls' webhooks, from the outbox the
+ * Crawler keeps them in, the Searcher, which fetches
  * results pages through the Fetcher, and the Mapper, which reads sitemaps
  * and pages through it, wired together as every interface needs them. The
  * Session Pool is given too, for an interface that hands Sessions to clients
@@ -720,9 +756,12 @@ export const layer = (
           const stateDirectory = yield* Storage.StateDirectory
           const floor = yield* floorOf(minFreeBytes, room.read)
           const engine = Layer.mergeAll(
-            // The job routes' reader of any kind on the same queue as the Batcher and the Crawler it asks.
-            Jobs.layer.pipe(
+            // The job routes' reader of any kind on the same queue as the
+            // Batcher and the Crawler it asks; and the webhooks' sender, on
+            // the same Crawler and outbox, which stops before them.
+            Layer.merge(Jobs.layer, webhookSender).pipe(
               Layer.provideMerge(Layer.merge(Batcher.layer, Crawler.layer)),
+              Layer.provideMerge(Layer.merge(webhookOutbox, webhookPost(options.webhooks))),
               Layer.provide(jobQueue(settings, floor).pipe(Layer.provide(guard)))
             ),
             Searcher.layer(options.search),

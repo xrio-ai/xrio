@@ -96,6 +96,9 @@ export type SearchError = EveryRequestError | ForbiddenTarget | Blocked | Naviga
 /** The errors a Map can end with. */
 export type MapError = EveryRequestError | ForbiddenTarget | Blocked | NavigationFailed | Timeout
 
+/** The errors a Crawl's submission can end with: those of every request, and `ForbiddenTarget` for its webhook. */
+export type CrawlSubmitError = EveryRequestError | ForbiddenTarget
+
 /** The errors a request about a job can end with: those of every request, and `NotFound` for a job there is not. */
 export type JobError = EveryRequestError | NotFound
 
@@ -167,7 +170,7 @@ interface Calls {
   ) => Effect.Effect<typeof ReadBatchResponse.Type, CallFailure<EveryRequestError>>
   readonly submitCrawl: (
     request: CrawlRequest
-  ) => Effect.Effect<typeof ReadCrawlResponse.Type, CallFailure<EveryRequestError>>
+  ) => Effect.Effect<typeof ReadCrawlResponse.Type, CallFailure<CrawlSubmitError>>
   readonly getJob: (id: string) => Effect.Effect<ReadJobResponse, CallFailure<JobError>>
   readonly jobEvents: (
     id: string,
@@ -220,6 +223,11 @@ const mapErrors = [
   "Timeout"
 ] as const satisfies ReadonlyArray<MapError["_tag"]>
 
+/** The errors of a Crawl's submission, by tag. */
+const crawlSubmitErrors = [...everyRequest, "ForbiddenTarget"] as const satisfies ReadonlyArray<
+  CrawlSubmitError["_tag"]
+>
+
 /** The errors of a request about a job, by tag. */
 const jobErrors = [...everyRequest, "NotFound"] as const satisfies ReadonlyArray<JobError["_tag"]>
 
@@ -236,7 +244,7 @@ export const declaredErrors = {
   "search.search": searchErrors,
   "map.map": mapErrors,
   "batch.submit": everyRequest,
-  "crawl.submit": everyRequest,
+  "crawl.submit": crawlSubmitErrors,
   "job.get": jobErrors,
   "job.events": jobErrors,
   "job.pages": jobErrors,

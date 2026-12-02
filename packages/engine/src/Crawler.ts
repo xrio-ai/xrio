@@ -15,6 +15,7 @@ import {
   type FetchData,
   FetchRequest,
   FetchResponse,
+  type ForbiddenTarget,
   HttpUrl,
   Internal,
   InvalidRequest,
@@ -40,6 +41,8 @@ import * as JobQueue from "./JobQueue.ts"
 import * as RobotsTxts from "./RobotsTxts.ts"
 import * as Site from "./Site.ts"
 import * as UrlNaming from "./UrlNaming.ts"
+import * as WebhookOutbox from "./WebhookOutbox.ts"
+import * as WebhookPost from "./WebhookPost.ts"
 
 /**
  * One page of a Crawl, as the job queue keeps it: its URL, a URL's key
@@ -57,7 +60,10 @@ const CrawlItem = Schema.Struct({
   page: Schema.Struct({ url: HttpUrl, depth: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)) }),
   start: Schema.optionalKey(HttpUrl),
   holdsCallerText: Schema.optionalKey(Schema.Boolean),
-  request: CrawlRequest
+  // Never with its webhook, whose secret is kept once beside the Crawl (`WebhookOutbox`), not with every page.
+  request: CrawlRequest.check(
+    Schema.makeFilter((request) => request.webhook === undefined ? undefined : "Expected a request without its webhook")
+  )
 })
 type CrawlItem = typeof CrawlItem.Type
 
@@ -240,6 +246,8 @@ const fetchRequestOf = (request: CrawlRequest, url: HttpUrl, maxAgeMs = request.
     scope: _scope,
     screenshot: _screenshot,
     url: _url,
+    // A page's request holds none; its secret goes to no Fetch whatever does.
+    webhook: _webhook,
     ...options
   } = request
   const formats: FetchRequest["formats"] = options.formats.includes("links")
@@ -545,11 +553,17 @@ export class Crawler extends Context.Service<Crawler, {
    * (`Discovery.rulesOf`) fails with `InvalidRequest`, as does one whose
    * request takes more than a page's (`maxBatchPageRequestBytes`) or than
    * the bytes a job keeps; one whose request the Engine's disk has too little
-   * room for above its floor fails with `Internal`. None of them is queued.
+   * room for above its floor fails with `Internal`. One whose webhook's URL
+   * the webhooks' Guard refuses fails with `ForbiddenTarget`
+   * (`WebhookPost.check`). None of them is queued. A Crawl's webhook is kept
+   * in the outbox, in the transaction that queues it, and its pages keep
+   * the request without it.
    */
-  readonly submit: (request: CrawlRequest) => Effect.Effect<JobId, InvalidRequest | Internal>
+  readonly submit: (request: CrawlRequest) => Effect.Effect<JobId, InvalidRequest | ForbiddenTarget | Internal>
   /** Queues a Crawl as `submit` does, and gives it as it was queued, read as it was queued, as a Batch's is. */
-  readonly submitAndRead: (request: CrawlRequest) => Effect.Effect<Crawl, InvalidRequest | Internal>
+  readonly submitAndRead: (
+    request: CrawlRequest
+  ) => Effect.Effect<Crawl, InvalidRequest | ForbiddenTarget | Internal>
   /** A Crawl, and how many of its pages are where. */
   readonly get: (crawl: JobId) => Effect.Effect<Crawl, NotFound | Internal>
   /**
@@ -570,9 +584,10 @@ export class Crawler extends Context.Service<Crawler, {
    * A Crawl's event numbered `sequence`, read without any later page's, so
    * that a read holds no page but its own however large the pages are: it
    * takes, besides its own, only the later events that carry no page, as a
-   * wait or the Crawl's end, which are small. It reads a Crawl past its
-   * time too, until its removal begins, so that what the Crawl began, as its
-   * webhook's deliveries, can be finished. For a Crawl that has not reached
+   * wait or the Crawl's end, which are small. It reads a Crawl while it is
+   * kept, as every reader does, past its time too while deliveries to its
+   * webhook keep it (`WebhookOutbox.removalHold`), and fails with `NotFound`
+   * once it is not. For a Crawl that has not reached
    * the event yet, it waits for it, as a follower of the Crawl's events
    * does; it gives none when the Crawl ended before it. With `eachRead`, its
    * read of the events runs inside it, as for `events`.
@@ -585,7 +600,9 @@ export class Crawler extends Context.Service<Crawler, {
   /**
    * Cancels a Crawl: its pages that have not started never will, those
    * being fetched stop and add nothing, and those that ended keep their
-   * results. Gives the Crawl as it then stands, as a Batch's cancel does.
+   * results. Gives the Crawl as it then stands, as a Batch's cancel does,
+   * with where its webhook's deliveries are as read just before the cancel,
+   * so not yet counting the end the cancel adds.
    */
   readonly cancel: (crawl: JobId) => Effect.Effect<Crawl, NotFound | Internal>
 }>()("xrio/engine/Crawler") {}
@@ -644,8 +661,12 @@ const asContractError = (error: JobQueue.JobNotFound | JobQueue.JobQueueFailed) 
     ? notFound()
     : new Internal({ message: `The Crawl could not be read or changed: ${error.reason}` })
 
-/** A Crawl's job's summary as the Crawl: a page the queue gave up on failed, and one skipped is not a success. */
-const crawlFrom = (summary: JobQueue.JobSummary): Crawl => {
+/**
+ * A Crawl's job's summary as the Crawl, with where its webhook's deliveries
+ * are when it has one: a page the queue gave up on failed, and one skipped is
+ * not a success.
+ */
+const crawlFrom = (summary: JobQueue.JobSummary, deliveries: Option.Option<WebhookOutbox.Progress>): Crawl => {
   const { total, queued, running, succeeded, failed, abandoned, cancelled } = summary.items
   const skipped = summary.labels[skippedLabel] ?? 0
   return {
@@ -658,13 +679,13 @@ const crawlFrom = (summary: JobQueue.JobSummary): Crawl => {
     // A Crawl is always submitted with its limit.
     limit: summary.maxItems ?? JobQueue.maxItemsOfJob,
     pages: { total, queued, running, succeeded: succeeded - skipped, failed: failed + abandoned, skipped, cancelled },
-    dropped: summary.droppedItems
+    dropped: summary.droppedItems,
+    ...Option.match(deliveries, {
+      onNone: () => ({}),
+      onSome: ({ settledThrough, givenUp, pending }) => ({ webhook: { settledThrough, givenUp, pending } })
+    })
   }
 }
-
-/** A job's summary as a Crawl: another kind's job is no Crawl. */
-const crawlOf = (summary: JobQueue.JobSummary) =>
-  summary.kind === kind.name ? Effect.succeed(crawlFrom(summary)) : Effect.fail(notFound())
 
 const decodePage = Schema.decodeUnknownEffect(CrawlItem.fields.page)
 
@@ -696,6 +717,24 @@ const toEvent = (
 /** Builds the Crawler on the job queue. */
 export const make = Effect.fn("Crawler.make")(function*() {
   const queue = yield* JobQueue.JobQueue
+  const outbox = yield* WebhookOutbox.WebhookOutbox
+  const webhooks = yield* WebhookPost.WebhookPost
+
+  // The job `crawl`'s summary, as `read` gives it, as a Crawl, with where
+  // its webhook's deliveries are, read before it: a removal deletes a
+  // webhook's rows in its first transaction, which also makes the job no
+  // longer found, so a summary read after the rows were found was read of a
+  // Crawl that had them, and one read after they were gone finds no Crawl.
+  // So no Crawl with a webhook is answered as one without. Another kind's
+  // job is no Crawl.
+  const crawlRead = <E>(crawl: JobId, read: Effect.Effect<JobQueue.JobSummary, E>) =>
+    Effect.gen(function*() {
+      const deliveries = yield* outbox.progress(crawl).pipe(
+        Effect.mapError((error) => new Internal({ message: `The Crawl's webhook could not be read: ${error.reason}` }))
+      )
+      const summary = yield* read
+      return summary.kind === kind.name ? crawlFrom(summary, deliveries) : yield* Effect.fail(notFound())
+    })
 
   const submitAndRead = Effect.fn("Crawler.submitAndRead")(function*(request: CrawlRequest) {
     // What every page would fail with is refused before anything is queued, as a Batch's is.
@@ -705,13 +744,30 @@ export const make = Effect.fn("Crawler.make")(function*() {
         new InvalidRequest({ message: `The Crawl's request cannot be followed: ${error.reason}` })
       )
     )
+    const { webhook, ...pageRequest } = request
+    if (webhook !== undefined) yield* webhooks.check(webhook.url)
     const start: CrawlItem = {
       page: { url: request.url, depth: 0 },
       // A start URL's query is the caller's text, which a site can write into where it sends the page.
       ...(new URL(request.url).search === "" ? {} : { holdsCallerText: true }),
-      request
+      request: new CrawlRequest(pageRequest)
     }
-    const summary = yield* queue.submitAndRead(kind, [start], { maxItems: request.limit }).pipe(
+    // The webhook kept in the transaction that queues the Crawl, so that no Crawl is kept without it, and where its
+    // deliveries are read there too, so that the answer is the Crawl as it was queued, read after nothing commits.
+    // Its failure's reason names no URL and no secret.
+    let kept = Option.none<WebhookOutbox.Progress>()
+    const alsoKeep = webhook === undefined ? undefined : (job: JobId) =>
+      outbox.keep(job, webhook).pipe(
+        Effect.map((progress) => {
+          kept = Option.some(progress)
+        }),
+        Effect.mapError((error) =>
+          new JobQueue.JobQueueFailed({
+            reason: error._tag === "JobNotFound" ? "the Crawl was not found as its webhook was kept" : error.reason
+          })
+        )
+      )
+    const summary = yield* queue.submitAndRead(kind, [start], { maxItems: request.limit, alsoKeep }).pipe(
       Effect.mapError((error) =>
         error._tag === "JobOverBound"
           ? new InvalidRequest({
@@ -737,7 +793,7 @@ export const make = Effect.fn("Crawler.make")(function*() {
       )
     )
     yield* Effect.annotateCurrentSpan({ crawl: summary.id, limit: request.limit })
-    return crawlFrom(summary)
+    return crawlFrom(summary, kept)
   })
 
   const submit = Effect.fn("Crawler.submit")(function*(request: CrawlRequest) {
@@ -745,7 +801,7 @@ export const make = Effect.fn("Crawler.make")(function*() {
   })
 
   const get = Effect.fn("Crawler.get")(function*(crawl: JobId) {
-    return yield* crawlOf(yield* queue.get(crawl).pipe(Effect.mapError(asContractError)))
+    return yield* crawlRead(crawl, queue.get(crawl).pipe(Effect.mapError(asContractError)))
   })
 
   const pages = Effect.fn("Crawler.pages")(function*(crawl: JobId, options: { readonly cursor?: BatchCursor } = {}) {
@@ -795,8 +851,7 @@ export const make = Effect.fn("Crawler.make")(function*() {
       ...options,
       after: sequence - 1,
       inputPath: "$.page",
-      maxBytes: 0,
-      pastItsTime: true
+      maxBytes: 0
     }).pipe(Stream.take(1), Stream.runHead)
     return Option.isSome(first) && first.value.sequence === sequence
       ? Option.some(yield* toEvent(first.value))
@@ -804,8 +859,10 @@ export const make = Effect.fn("Crawler.make")(function*() {
   }, Effect.mapError(asContractError))
 
   const cancel = Effect.fn("Crawler.cancel")(function*(crawl: JobId) {
-    yield* get(crawl)
-    return yield* crawlOf(yield* queue.cancel(crawl).pipe(Effect.mapError(asContractError)))
+    // Another kind's job is not cancelled as a Crawl.
+    const found = yield* queue.get(crawl).pipe(Effect.mapError(asContractError))
+    if (found.kind !== kind.name) return yield* Effect.fail(notFound())
+    return yield* crawlRead(crawl, queue.cancel(crawl).pipe(Effect.mapError(asContractError)))
   })
 
   return Crawler.of({ submit, submitAndRead, get, pages, events, event, cancel })

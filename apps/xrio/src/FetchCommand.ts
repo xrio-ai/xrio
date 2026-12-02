@@ -128,6 +128,10 @@ export const startProblem = (
         + `The system said: ${error.reason}`
     case "InvalidAllowEntry":
       return allowProblem(error.entry, reads)
+    case "InvalidWebhookAllowEntry":
+      // Never its text, which `allowProblem` does not name either: a mistaken entry, such as a URL, can hold a
+      // password. And no setting of `xrio`'s gives this list, so there is no setting or place in it to name.
+      return "An entry of the webhooks' allow-list is not a host name, an IP address or a CIDR range"
     case "PersonaLibraryError":
       return `The Persona library's ${error.entry} does not fit this browser: ${error.reason}`
     case "InvalidSiteLimits":

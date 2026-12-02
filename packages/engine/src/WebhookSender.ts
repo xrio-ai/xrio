@@ -50,7 +50,12 @@ export class WebhookSender extends Context.Service<WebhookSender, {
    * other answer, or none, is a failed try, and so is an answer that came
    * after that moment. An event that cannot be read or made into a body is a
    * failed try too, so that it is given up in time. Gives `Lost`, and sends
-   * nothing, when its try could not begin.
+   * nothing, when its try could not begin, its Crawl among them no longer
+   * kept by the moment the try would end (`WebhookOutbox.begin`), or when
+   * its Crawl is no longer kept, past its time and past what its deliveries
+   * keep it for (`WebhookOutbox.removalHold`), so that no delivery is sent
+   * whose try could end after the Crawl's pages, which one may point to, are
+   * no longer read; it is removed with the Crawl.
    */
   readonly deliver: (delivery: Delivery) => Effect.Effect<Settled, WebhookOutboxFailed>
 }>()("xrio/engine/WebhookSender") {}
@@ -74,6 +79,27 @@ const withoutPage = (
     position: event.position,
     pageOmitted: { url, status, depth, ...(cursor === undefined ? {} : { cursor }) }
   }
+}
+
+/**
+ * What a delivery's event gives: its body (`Made`); none, as the event
+ * cannot be read or made into one, which is a failed try (`Unmade`); or none,
+ * as its Crawl is no longer kept, when nothing is sent and no try counted
+ * (`NotKept`).
+ */
+type DeliveryBody =
+  | { readonly _tag: "Made"; readonly body: Uint8Array }
+  | { readonly _tag: "Unmade" }
+  | { readonly _tag: "NotKept" }
+
+const made = (body: Uint8Array): DeliveryBody => ({ _tag: "Made", body })
+const unmade: DeliveryBody = { _tag: "Unmade" }
+const notKept: DeliveryBody = { _tag: "NotKept" }
+
+// The warning for each way a delivery's event gives no body.
+const unsentMessages: Record<Exclude<DeliveryBody["_tag"], "Made">, string> = {
+  Unmade: "A Crawl's event could not be made into a delivery",
+  NotKept: "A Crawl is no longer kept, with a webhook delivery still to send, which is not sent"
 }
 
 /** Whether a receiver's status takes a delivery: a 2xx. */
@@ -112,25 +138,27 @@ export const make = Effect.fn("WebhookSender.make")(function*() {
   // can hold its whole result, far more than any body sent.
   const reading = yield* Semaphore.make(1)
 
-  // The body of `delivery`, at most `maxWebhookDeliveryBytes`; none when its
-  // event cannot be read or made into one, which is logged naming its job and
-  // event. A failure's own message, which may quote the page, is not passed on.
-  const deliveryBody = (delivery: Delivery) =>
+  // What `delivery`'s event gives, as `DeliveryBody` says: its body, at most
+  // `maxWebhookDeliveryBytes`, or why there is none, which is logged naming
+  // its job and event. A failure's own message, which may quote the page, is
+  // not passed on.
+  const deliveryBody = (delivery: Delivery): Effect.Effect<DeliveryBody> =>
     Effect.gen(function*() {
       const found = yield* crawler.event(delivery.job, delivery.sequence)
-      if (Option.isNone(found)) return Option.none<Uint8Array>()
+      if (Option.isNone(found)) return unmade
       const event = found.value
       const whole = yield* bodyOf({ kind: "crawl", id: delivery.job, event })
-      if (whole.length <= maxWebhookDeliveryBytes) return Option.some(whole)
-      if (event.type !== "crawlPageEnded") return Option.none<Uint8Array>()
+      if (whole.length <= maxWebhookDeliveryBytes) return made(whole)
+      if (event.type !== "crawlPageEnded") return unmade
       // A page's URL is bounded, so its end without the page always fits.
       const omitted = yield* bodyOf({ kind: "crawl", id: delivery.job, event: withoutPage(delivery.job, event) })
-      return omitted.length <= maxWebhookDeliveryBytes ? Option.some(omitted) : Option.none<Uint8Array>()
+      return omitted.length <= maxWebhookDeliveryBytes ? made(omitted) : unmade
     }).pipe(
       reading.withPermits(1),
-      Effect.orElseSucceed(() => Option.none<Uint8Array>()),
-      Effect.tap((body) =>
-        Option.isSome(body) ? Effect.void : Effect.logWarning("A Crawl's event could not be made into a delivery").pipe(
+      Effect.catchTag("NotFound", () => Effect.succeed(notKept)),
+      Effect.orElseSucceed(() => unmade),
+      Effect.tap((result) =>
+        result._tag === "Made" ? Effect.void : Effect.logWarning(unsentMessages[result._tag]).pipe(
           Effect.annotateLogs({ job: delivery.job, sequence: delivery.sequence })
         )
       )
@@ -163,15 +191,18 @@ export const make = Effect.fn("WebhookSender.make")(function*() {
       )
     })
 
-  // Begins and sends `delivery`'s try, and settles it; `Lost` when it could not begin.
+  // Begins and sends `delivery`'s try, and settles it; `Lost` when it could
+  // not begin, or its Crawl is no longer kept, which leaves its lease to run
+  // out, and counts no try.
   const sendAndSettle = (delivery: Delivery) =>
     Effect.gen(function*() {
       const body = yield* deliveryBody(delivery)
+      if (body._tag === "NotKept") return { _tag: "Lost" } as const
       let outcome: Outcome = "failed"
-      if (Option.isSome(body)) {
+      if (body._tag === "Made") {
         const endsBy = yield* outbox.begin(delivery)
         if (Option.isNone(endsBy)) return { _tag: "Lost" } as const
-        outcome = yield* tryOnce(delivery, body.value, endsBy.value)
+        outcome = yield* tryOnce(delivery, body.body, endsBy.value)
       }
       return yield* outbox.settle(delivery, outcome)
     })

@@ -12,6 +12,7 @@ import {
 } from "@xrio/contract"
 import { Batcher, Crawler, Guard, JobQueue, Jobs, RobotsTxts, Storage, Telemetry } from "@xrio/engine"
 import { isolated, makeCollector } from "@xrio/engine/test/Collector"
+import { crawlWebhooks } from "@xrio/engine/test/CrawlWebhooks"
 import { Ajv2020 } from "ajv/dist/2020.js"
 import { Ajv } from "ajv/dist/ajv.js"
 import { Context, Effect, JsonPointer, type JsonSchema, Layer, Redacted, Schema, Stream } from "effect"
@@ -175,7 +176,12 @@ layer(idleEngine)("The MCP server's tools", (it) => {
           // A Crawl's decoder names a key only where its schema declares it, as a Screenshot it refuses by name; any
           // other is the caller's text, which can hold its URL or a rule.
           session.callTool("crawl", { url: "https://example.com/", screenshot: { fullPage: true } }),
+          // A webhook, whole or not, whose secret the tool's arguments would show to the model.
           session.callTool("crawl", { url: "https://example.com/", webhook: { url: "https://hooks.example/" } }),
+          session.callTool("crawl", {
+            url: "https://example.com/",
+            webhook: { url: "https://hooks.example/", secret: `whsec_${Buffer.alloc(32, 3).toString("base64")}` }
+          }),
           session.callTool("crawl", {
             url: "https://example.com/",
             waitFor: { type: "selector", selector: "a", visibel: true }
@@ -189,7 +195,8 @@ layer(idleEngine)("The MCP server's tools", (it) => {
         `["waitFor"]["visibel"]`,
         `["cancelled"]`,
         `["screenshot"]`,
-        "a field the contract does not know",
+        "The crawl tool takes no webhook",
+        "The crawl tool takes no webhook",
         "a field the contract does not know"
       ]
       for (const [result, field] of results.map((each, index) => [each, fields[index] ?? ""] as const)) {
@@ -304,7 +311,9 @@ layer(idleEngine)("The MCP server's tools", (it) => {
             { url, limit: 0 },
             { url, scope: "everywhere" },
             { url, formats: [] },
-            { url, webhook: { url } }
+            // The tool's schema names no webhook, whose secret would be the model's to read.
+            { url, webhook: { url } },
+            { url, webhook: { url, secret: `whsec_${Buffer.alloc(32, 3).toString("base64")}` } }
           ]
         },
         {
@@ -834,6 +843,7 @@ describe("The MCP server reading long results", () => {
           )
           const built = yield* Jobs.layer.pipe(
             Layer.provideMerge(Layer.merge(Batcher.layer, Crawler.layer)),
+            Layer.provide(crawlWebhooks),
             Layer.provide(JobQueue.layer({ handlers: [handler], concurrency: 1 })),
             Layer.provide(Storage.layerMemory),
             Layer.fresh,

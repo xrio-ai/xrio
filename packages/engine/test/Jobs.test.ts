@@ -16,6 +16,7 @@ import * as Crawler from "../src/Crawler.ts"
 import * as JobQueue from "../src/JobQueue.ts"
 import * as Jobs from "../src/Jobs.ts"
 import * as Storage from "../src/Storage.ts"
+import { crawlWebhooks } from "./CrawlWebhooks.ts"
 
 const url = HttpUrl.make("https://example.com/")
 
@@ -26,6 +27,7 @@ const url = HttpUrl.make("https://example.com/")
  */
 const services = Jobs.layer.pipe(
   Layer.provideMerge(Layer.merge(Batcher.layer, Crawler.layer)),
+  Layer.provide(crawlWebhooks),
   Layer.provideMerge(JobQueue.layer({ handlers: [], concurrency: 0 })),
   Layer.provide(Storage.layerMemory),
   Layer.build,

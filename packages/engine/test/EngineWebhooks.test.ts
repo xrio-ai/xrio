@@ -1,0 +1,168 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Imported by path: the package index also loads its Redis module, which needs
+// the `redis` client we leave out (see pnpm-workspace.yaml).
+import * as NodeServices from "@effect/platform-node/NodeServices"
+import { assert, describe, it } from "@effect/vitest"
+import { CrawlDelivery, CrawlRequest, defaultJobRetentionMs, webhookDeliveryId, webhookHeaders } from "@xrio/contract"
+import { Context, Duration, Effect, FileSystem, Layer, Schema } from "effect"
+import { TestClock } from "effect/testing"
+import { join } from "node:path"
+import { DatabaseSync } from "node:sqlite"
+import * as Crawler from "../src/Crawler.ts"
+import * as Engine from "../src/Engine.ts"
+import * as Jobs from "../src/Jobs.ts"
+import * as Storage from "../src/Storage.ts"
+import { maxWebhookTries } from "../src/WebhookOutbox.ts"
+import { maxMindDb, temporaryFile } from "./MaxMindDb.ts"
+import { makeStandInBrowser } from "./StandInBrowser.ts"
+import { makeReceiver, signedWell } from "./WebhookReceiver.ts"
+
+// A whole Engine on the Session Pool's stand-in browser, whose job queue runs
+// no page, sending a Crawl's webhook to a stand-in receiver on 127.0.0.1,
+// which its own list of webhook destinations opens.
+
+const secretText = `whsec_${Buffer.alloc(32, 9).toString("base64")}`
+
+const decodeDelivery = Schema.decodeUnknownSync(Schema.fromJsonString(CrawlDelivery))
+
+/**
+ * Each column of each table of the database at `file`, as `table.column`,
+ * that holds `text` in any row, read as text: so that a test finds where a
+ * value is kept, wherever that is, without naming the tables.
+ */
+const columnsHolding = (file: string, text: string): ReadonlyArray<string> => {
+  const database = new DatabaseSync(file, { readOnly: true })
+  try {
+    const tables = database.prepare("SELECT name FROM sqlite_schema WHERE type = 'table'").all()
+    return tables.flatMap(({ name }) => {
+      const table = String(name)
+      const columns = database.prepare(`SELECT name FROM pragma_table_info(?)`).all(table)
+      return columns.flatMap(({ name: column }) => {
+        const holding = database.prepare(
+          `SELECT COUNT(*) AS rows FROM "${table}" WHERE instr(CAST("${String(column)}" AS TEXT), ?) > 0`
+        ).get(text)
+        return Number(holding?.["rows"] ?? 0) > 0 ? [`${table}.${String(column)}`] : []
+      })
+    })
+  } finally {
+    database.close()
+  }
+}
+
+/**
+ * Moves the test clock on `step` at a time, a second unless given, letting
+ * real time pass between, as a stand-in receiver's answer takes, until
+ * `done` holds, for at most `most` steps.
+ */
+const until = (done: () => boolean, most: number, step: Duration.Input = "1 second") =>
+  Effect.gen(function*() {
+    for (let count = 0; !done(); count++) {
+      if (count === most) return yield* Effect.die(new Error(`not done within ${most} steps`))
+      yield* TestClock.adjust(step)
+      yield* Effect.promise(() => new Promise((resolve) => setTimeout(resolve, 10)))
+    }
+    return undefined
+  })
+
+/**
+ * A whole Engine on the stand-in browser, on a state directory of its own,
+ * whose job queue runs no page, and whose webhooks' list opens 127.0.0.1;
+ * its ended jobs kept for `keepEndedForMs`.
+ */
+const engineOn = (stateDirectory: string, keepEndedForMs: number) =>
+  Effect.gen(function*() {
+    const browser = yield* makeStandInBrowser()
+    return yield* Layer.build(Engine.layer({
+      browser: { executablePath: "/nonexistent/stand-in", screen: { width: 1920, height: 1080 }, environment: {} },
+      launch: browser.launch,
+      locationDatabase: yield* temporaryFile(maxMindDb([])),
+      stateDirectory,
+      allow: [],
+      jobs: { concurrency: 0, keepEndedForMs },
+      webhooks: { allow: ["127.0.0.1"] }
+    }))
+  })
+
+/** A Crawl of a site the Engine never fetches, here, with a webhook to `url`. */
+const crawlWithWebhookTo = (url: string) =>
+  Schema.decodeUnknownSync(CrawlRequest)({ url: "https://example.com/", webhook: { url, secret: secretText } })
+
+describe("Engine, a Crawl's webhook", () => {
+  it.effect(
+    "delivers a Crawl's end signed, holds its removal while the delivery is pending, then removes its secret with it",
+    () =>
+      Effect.gen(function*() {
+        // A clock far from 1970, where a job's time of 0 would read as a removal begun.
+        yield* TestClock.setTime(Date.parse("2026-12-02T12:00:00Z"))
+        const fileSystem = yield* FileSystem.FileSystem
+        let takes = false
+        const { port, received } = yield* makeReceiver(() => takes ? 204 : 503)
+        const stateDirectory = yield* fileSystem.makeTempDirectoryScoped()
+        const database = join(stateDirectory, Storage.databaseFile)
+        // An ended Crawl is past its time at once.
+        const built = yield* engineOn(stateDirectory, 0)
+        const crawler = Context.get(built, Crawler.Crawler)
+        const crawl = yield* crawler.submit(crawlWithWebhookTo(`http://127.0.0.1:${port}/hook?token=t`))
+        // Kept once, beside the Crawl, and nowhere else in the database.
+        assert.deepStrictEqual(columnsHolding(database, secretText), ["crawl_webhooks.secret"])
+
+        // Its end, which the receiver refuses: tried at once, then 5 and 30 seconds after.
+        yield* crawler.cancel(crawl)
+        yield* until(() => received.length === 3, 60)
+        // A removal's pass a minute past the Crawl's time leaves it, its delivery pending.
+        yield* TestClock.adjust("1 minute")
+        assert.deepStrictEqual(columnsHolding(database, secretText), ["crawl_webhooks.secret"])
+
+        // Taken at its next try, two minutes after the third; then the next pass removes the Crawl and its secret.
+        takes = true
+        yield* until(() => received.length === 4, 180)
+        yield* until(() => columnsHolding(database, secretText).length === 0, 120)
+        assert.deepStrictEqual(columnsHolding(database, crawl), [])
+
+        // Each try the same delivery, to the URL's path and query, signed, of the Crawl's end.
+        assert.deepStrictEqual(
+          received.map((request) => [request.target, request.headers[webhookHeaders.id]]),
+          received.map(() => ["/hook?token=t", webhookDeliveryId(crawl, 1)])
+        )
+        assert.isTrue(received.every((request) => signedWell(request, secretText)))
+        assert.deepStrictEqual(decodeDelivery(received[3]?.body.toString("utf8")), {
+          kind: "crawl",
+          id: crawl,
+          event: { type: "jobEnded", kind: "crawl", sequence: 1, status: "cancelled" }
+        })
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    { timeout: 60_000 }
+  )
+
+  it.effect(
+    "gives up a delivery none of whose tries is taken, and says so in the Crawl's summary",
+    () =>
+      Effect.gen(function*() {
+        yield* TestClock.setTime(Date.parse("2026-12-02T12:00:00Z"))
+        const { port, received } = yield* makeReceiver(() => 503)
+        // Kept for the default 7 days once ended, so that its summary is read after its delivery is given up.
+        const built = yield* engineOn(
+          yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped(),
+          defaultJobRetentionMs
+        )
+        const crawler = Context.get(built, Crawler.Crawler)
+        const jobs = Context.get(built, Jobs.Jobs)
+        const crawl = yield* crawler.submit(crawlWithWebhookTo(`http://127.0.0.1:${port}/hook`))
+        // Its end, the one delivery, refused at each of its 8 tries, the last 3 hours, 42 minutes and 35 seconds of
+        // waits after the first; looked at a minute at a time.
+        yield* crawler.cancel(crawl)
+        yield* until(() => received.length === maxWebhookTries, 300, "1 minute")
+        // Given up once its last try is settled, which the Crawl's summary, as the job routes read it, then says.
+        const summaryOf = Effect.map(jobs.get(crawl), (job) => job.kind === "crawl" ? job.webhook : undefined)
+        let summary = yield* summaryOf
+        for (let second = 0; summary?.givenUp !== 1 && second < 30; second++) {
+          yield* TestClock.adjust("1 second")
+          yield* Effect.promise(() => new Promise((resolve) => setTimeout(resolve, 10)))
+          summary = yield* summaryOf
+        }
+        assert.deepStrictEqual(summary, { settledThrough: 1, givenUp: 1, pending: false })
+        assert.strictEqual(received.length, maxWebhookTries)
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    { timeout: 60_000 }
+  )
+})

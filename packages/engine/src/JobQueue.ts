@@ -418,10 +418,14 @@ export interface ItemState<Item, Result, Failure> {
 /**
  * How a job is queued: `maxItems`, the most items it holds, a whole number
  * from 0 to `maxItemsOfJob`, kept with it, past which its handlers' adds are
- * dropped; `maxItemsOfJob` without it.
+ * dropped; `maxItemsOfJob` without it. And `alsoKeep`, what another module
+ * keeps beside the job, written once the job and its items are, in the
+ * transaction that queues it, so that the job is never kept without it: its
+ * failure queues nothing.
  */
 export interface SubmitOptions {
   readonly maxItems?: number | undefined
+  readonly alsoKeep?: ((job: JobId) => Effect.Effect<void, JobQueueFailed>) | undefined
 }
 
 /**
@@ -451,18 +455,13 @@ export interface ItemRange {
  * ends once the caller has delivered what the read gave: the stream is held
  * against its job's removal from the read's start until then, as a stream
  * that takes an event is, so a hook that waits, or a caller that delivers
- * slowly, keeps the job until it is done, or the stream ends. With
- * `pastItsTime`, a job past its time is read too, until its removal begins,
- * for a reader that finishes what the job began, as a webhook's sender
- * does; without it, a stream of such a job fails as it starts, as a job no
- * longer kept.
+ * slowly, keeps the job until it is done, or the stream ends.
  */
 export interface EventsOptions {
   readonly after?: number | undefined
   readonly inputPath?: string | undefined
   readonly maxBytes?: number | undefined
   readonly eachRead?: EachRead | undefined
-  readonly pastItsTime?: boolean | undefined
 }
 
 /** A caller's hook for each read of a job's events (`EventsOptions.eachRead`). */
@@ -1242,6 +1241,29 @@ export interface JobQueueOptions<R> {
    * queue's own rows.
    */
   readonly jobTables?: ReadonlyArray<JobTable>
+  /**
+   * What keeps a job past its time, for another module that finishes what a
+   * job began. Without it, a job is no longer found, and is removed, once
+   * its time has passed.
+   */
+  readonly removalHold?: RemovalHold
+}
+
+/**
+ * What keeps a job past its time, for another module that finishes what a
+ * job began after the job ended, as a Crawl's webhook's sender does: while a
+ * job is among `jobs`, it is kept as it was before its time, found by every
+ * reader, and not removed, for `atMost` past its time at most, after which
+ * it is no longer found, and removed, as any other. A removal that has begun
+ * goes on whatever `jobs` says.
+ */
+export interface RemovalHold {
+  /**
+   * The jobs whose removal waits, as a subquery of the database's that
+   * gives their ids in a column `job_id`.
+   */
+  readonly jobs: (sql: SqlClient.SqlClient) => Statement.Fragment
+  readonly atMost: Duration.Duration
 }
 
 /**
@@ -1281,6 +1303,40 @@ export const keptJobs = (sql: SqlClient.SqlClient): Statement.Fragment => sql`(S
  */
 export const jobEvents = (sql: SqlClient.SqlClient): Statement.Fragment =>
   sql`(SELECT job_id, sequence, type FROM job_events)`
+
+// Whether the job a query names `j` is kept past its time at `at` by `hold`:
+// named by it, no more than `atMost` past its time, and its removal not
+// begun, which goes on whatever the hold says.
+const heldPastBy = (sql: SqlClient.SqlClient, hold: RemovalHold | undefined, at: number) =>
+  hold === undefined ? sql.literal("0") : sql`(j.expires_at <> ${removalBegun}
+    AND j.expires_at > ${at - Duration.toMillis(hold.atMost)}
+    AND j.id IN (SELECT job_id FROM ${hold.jobs(sql)}))`
+
+// Whether the job a query names `j` is still kept at `at`, with `hold`: a
+// job past its time, and not held past it, is no longer found, though its
+// removal, which takes several transactions for a large job, may not have
+// ended. A removal sets its job's time to `removalBegun`, the epoch, in the
+// transaction that removes its first rows, so a statement that reads a job
+// and its rows together, with this, finds either all of it or nothing,
+// whatever time it read.
+const stillKeptBy = (sql: SqlClient.SqlClient, hold: RemovalHold | undefined, at: number) =>
+  sql`(j.expires_at IS NULL OR j.expires_at > ${at} OR ${heldPastBy(sql, hold, at)})`
+
+/**
+ * The jobs the queue, given `hold` (`JobQueueOptions.removalHold`), keeps at
+ * `at`, in milliseconds since 1970, by `id`, as a subquery for another
+ * module's statement that must know, in that statement, whether a job will
+ * still be found at a moment to come, so that the queue's tables stay its
+ * own to change. A job is among them when every reader would find it then,
+ * the hold read as it is now: one that has not ended, one whose time comes
+ * after `at`, or one the hold names that is no more than its `atMost` past
+ * its time by then; never one whose removal has begun.
+ */
+export const jobsKeptAt = (
+  sql: SqlClient.SqlClient,
+  at: number,
+  hold: RemovalHold | undefined
+): Statement.Fragment => sql`(SELECT j.id FROM jobs j WHERE ${stillKeptBy(sql, hold, at)})`
 
 const Count = Schema.Natural
 
@@ -1931,14 +1987,11 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
         }
       )
 
-      // Whether the job a query names `j` is still kept at `now`: a job past
-      // its time is no longer found, though its removal, which takes several
-      // transactions for a large job, may not have ended. A removal sets its
-      // job's time to `removalBegun`, the epoch, in the transaction
-      // that removes its first rows, so a statement that reads a job and its
-      // rows together, with this, finds either all of it or nothing, whatever
-      // time it read.
-      const jobStillKept = (now: number) => sql`(j.expires_at IS NULL OR j.expires_at > ${now})`
+      // Whether the job a query names `j` is kept past its time at `now` by
+      // the removal hold (`heldPastBy`), and whether it is still kept then
+      // (`stillKeptBy`), as every reader, and `jobsKeptAt`, read them.
+      const heldPast = (now: number) => heldPastBy(sql, options.removalHold, now)
+      const jobStillKept = (now: number) => stillKeptBy(sql, options.removalHold, now)
 
       // Whether a job's removal has not begun, though its time may have
       // passed: a removal sets its time to `removalBegun` in its first
@@ -2191,6 +2244,7 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
             if (head !== undefined) yield* sql`INSERT INTO job_items ${sql.insert([head, ...rest])}`
           }
           if (written !== bytes) yield* sql`UPDATE jobs SET stored_bytes = ${written} WHERE id = ${job}`
+          if (submitOptions.alsoKeep !== undefined) yield* submitOptions.alsoKeep(job)
           // A job without items has nothing to wait for.
           yield* completeIfDone(job, now)
           // Read in the transaction, so that the job is read as it was queued, before any Engine starts it.
@@ -2361,7 +2415,7 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
               reason: `a read's bound on its bytes must be a whole number, not ${from.maxBytes}`
             })
           }
-          yield* findJob(job, { kind: kind.name, pastItsTime: from?.pastItsTime === true })
+          yield* findJob(job, { kind: kind.name })
           const decodeOutcome = decode(kind.outcomeJson)
           const decodeInputValue = decode(Schema.fromJsonString(Schema.Unknown))
           // The value at `path` of the item at `position`'s input, read alone,
@@ -3381,11 +3435,12 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
       // the database's write lock, which a removal takes only for a job it
       // found, so that a look that finds nothing due never waits for another
       // Engine's lock. A cursor, not a list of the jobs passed over, so that
-      // the query's size never grows with them.
+      // the query's size never grows with them. A job the removal hold keeps
+      // past its time is not due (`heldPast`).
       const nextDue = (now: number, after: { readonly expiresAt: number; readonly id: JobId } | undefined) =>
-        sql`SELECT id, expires_at FROM jobs WHERE expires_at <= ${now}
-          ${after === undefined ? sql.literal("") : sql`AND (expires_at, id) > (${after.expiresAt}, ${after.id})`}
-          ORDER BY expires_at, id LIMIT 1`.pipe(Effect.mapError(storageFailed), Effect.flatMap(decode(DueJobRows)))
+        sql`SELECT j.id, j.expires_at FROM jobs j WHERE j.expires_at <= ${now} AND NOT ${heldPast(now)}
+          ${after === undefined ? sql.literal("") : sql`AND (j.expires_at, j.id) > (${after.expiresAt}, ${after.id})`}
+          ORDER BY j.expires_at, j.id LIMIT 1`.pipe(Effect.mapError(storageFailed), Effect.flatMap(decode(DueJobRows)))
 
       // The tables of other modules that keep rows for a job, each with its
       // statements: how many rows a job keeps there, with the bytes of their

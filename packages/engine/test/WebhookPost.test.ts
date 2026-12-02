@@ -157,8 +157,9 @@ describe("WebhookPost.check", () => {
 
   it.effect("refuses an allow-list entry that is not a host, an address or a range", () =>
     Effect.gen(function*() {
-      const error = yield* Effect.flip(WebhookPost.make({ allow: ["10.0.0.0/33"] }))
-      assert.strictEqual(error._tag, "InvalidAllowEntry")
+      const error = yield* Effect.flip(WebhookPost.make({ allow: ["10.0.0.0/8", "10.0.0.0/33"] }))
+      // The webhooks' own error, which tells it from an entry of the pages' list, naming the entry.
+      assert.deepStrictEqual([error._tag, error.entry], ["InvalidWebhookAllowEntry", "10.0.0.0/33"])
     }))
 })
 

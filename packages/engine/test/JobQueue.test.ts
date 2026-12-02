@@ -219,7 +219,7 @@ const removalAsItReads = <A, E>(
     const sql = new Proxy(storage.sql, {
       apply: (target, self, args: Parameters<typeof storage.sql>) => {
         const [strings] = args
-        if (job === undefined && Array.isArray(strings) && strings[0]?.includes("FROM jobs WHERE expires_at <=")) {
+        if (job === undefined && Array.isArray(strings) && strings[0]?.includes("FROM jobs j WHERE j.expires_at <=")) {
           const look: unknown = Reflect.apply(target, self, args)
           if (Effect.isEffect(look)) return Effect.tap(look, () => Deferred.succeed(removalLooked, undefined))
         }
@@ -4422,6 +4422,127 @@ describe("JobQueue", () => {
       assert.deepStrictEqual(yield* rowsOf("notes"), [running, running])
       assert.deepStrictEqual(yield* rowsOf("marks"), [running])
       assert.deepStrictEqual(yield* rowsOf("others"), [ended, running].toSorted())
+    }).pipe(Effect.scoped))
+
+  it.effect("keeps what another module keeps beside a job in the transaction that queues it, and queues nothing when that fails", () =>
+    Effect.gen(function*() {
+      const storage = yield* memoryStorage
+      const { sql } = storage
+      yield* sql`CREATE TABLE beside (job_id TEXT NOT NULL, found INTEGER NOT NULL) STRICT`
+      const queue = yield* openQueue<never>(storage, { handlers: [], concurrency: 0 })
+      // Kept beside the job, which its statement finds already written, and its items.
+      const job = yield* queue.submit(Echo, ["one"], {
+        alsoKeep: (id) =>
+          Effect.asVoid(
+            sql`INSERT INTO beside SELECT ${id}, COUNT(*) FROM job_items WHERE job_id = ${id}`.pipe(
+              Effect.mapError((error) => new JobQueue.JobQueueFailed({ reason: error.message }))
+            )
+          )
+      })
+      assert.deepStrictEqual(yield* sql`SELECT job_id, found FROM beside`, [{ job_id: job, found: 1 }])
+      // Its failure, after its own write, leaves neither that write nor the job.
+      const failed = yield* Effect.flip(queue.submit(Echo, ["two"], {
+        alsoKeep: (id) =>
+          sql`INSERT INTO beside VALUES (${id}, 0)`.pipe(
+            Effect.mapError((error) => new JobQueue.JobQueueFailed({ reason: error.message })),
+            Effect.andThen(Effect.fail(new JobQueue.JobQueueFailed({ reason: "kept nothing" })))
+          )
+      }))
+      assert.deepStrictEqual(failed, new JobQueue.JobQueueFailed({ reason: "kept nothing" }))
+      assert.deepStrictEqual((yield* queue.list).map((summary) => summary.id), [job])
+      assert.deepStrictEqual(yield* sql`SELECT COUNT(*) AS rows FROM beside`, [{ rows: 1 }])
+      assert.deepStrictEqual(yield* sql`SELECT COUNT(*) AS rows FROM job_item_inputs`, [{ rows: 1 }])
+    }).pipe(Effect.scoped))
+
+  it.effect("keeps a job past its time while the hold names it, for its bound at most, and not one whose removal began", () =>
+    Effect.gen(function*() {
+      const storage = yield* memoryStorage
+      const { sql } = storage
+      yield* sql`CREATE TABLE held (job_id TEXT NOT NULL) STRICT`
+      const queue = yield* openQueue<never>(storage, {
+        handlers: [],
+        concurrency: 0,
+        keepEndedFor: "1 minute",
+        removalHold: { jobs: (client) => client`(SELECT job_id FROM held)`, atMost: Duration.minutes(10) }
+      })
+      // Each ends as it is submitted, with no items, a minute before its time to be removed.
+      const released = yield* queue.submit(Echo, [])
+      const bounded = yield* queue.submit(Echo, [])
+      const begun = yield* queue.submit(Echo, [])
+      const free = yield* queue.submit(Echo, [])
+      yield* sql`INSERT INTO held VALUES (${released}), (${bounded}), (${begun})`
+      // The removal of one began, as another Engine's would have, which a hold no longer stops.
+      yield* sql`UPDATE jobs SET expires_at = ${JobQueue.removalBegun} WHERE id = ${begun}`
+      const kept = sql<{ readonly id: string }>`SELECT id FROM jobs`.pipe(
+        Effect.map((rows) => rows.map((row) => row.id).toSorted())
+      )
+      assert.deepStrictEqual(yield* kept, [released, bounded, begun, free].toSorted())
+
+      // Past their time, the two held are kept, and the others removed.
+      yield* later("2 minutes")
+      assert.deepStrictEqual(yield* kept, [released, bounded].toSorted())
+      // Kept as before their time: every reader finds them; and no other job, past its time, as before.
+      assert.deepStrictEqual(
+        (yield* queue.list).map((summary) => summary.id).toSorted(),
+        [released, bounded].toSorted()
+      )
+      assert.strictEqual((yield* queue.get(released)).status, "completed")
+      const [end] = yield* Stream.runCollect(queue.events(Echo, released))
+      assert.strictEqual(end?._tag, "JobEnded")
+
+      // Once the hold no longer names it, the next pass removes it.
+      yield* sql`DELETE FROM held WHERE job_id = ${released}`
+      assert.strictEqual((yield* Effect.flip(queue.get(released)))._tag, "JobNotFound")
+      yield* later("1 minute")
+      assert.deepStrictEqual(yield* kept, [bounded])
+      // The other, named still, is kept until 10 minutes past its time, at the pass 11 minutes in, then removed.
+      yield* later("7 minutes")
+      assert.deepStrictEqual(yield* kept, [bounded])
+      assert.strictEqual((yield* queue.get(bounded)).status, "completed")
+      yield* later("1 minute")
+      assert.deepStrictEqual(yield* kept, [])
+    }).pipe(Effect.scoped))
+
+  it.effect("gives another module's statement the jobs it will keep at a moment, as its readers would find them then", () =>
+    Effect.gen(function*() {
+      const storage = yield* memoryStorage
+      const { sql } = storage
+      yield* sql`CREATE TABLE held (job_id TEXT NOT NULL) STRICT`
+      const hold: JobQueue.RemovalHold = {
+        jobs: (client) => client`(SELECT job_id FROM held)`,
+        atMost: Duration.minutes(10)
+      }
+      const queue = yield* openQueue<never>(storage, {
+        handlers: [],
+        concurrency: 0,
+        keepEndedFor: "1 minute",
+        removalHold: hold
+      })
+      // One that has not ended, as no item runs; three that end as they are submitted, with no items.
+      const running = yield* queue.submit(Echo, ["one"])
+      const free = yield* queue.submit(Echo, [])
+      const held = yield* queue.submit(Echo, [])
+      const begun = yield* queue.submit(Echo, [])
+      yield* sql`INSERT INTO held VALUES (${held}), (${begun})`
+      yield* sql`UPDATE jobs SET expires_at = ${JobQueue.removalBegun} WHERE id = ${begun}`
+      const now = yield* Clock.currentTimeMillis
+      const keptAt = (at: number, given: JobQueue.RemovalHold | undefined) =>
+        sql<{ readonly id: string }>`SELECT id FROM ${JobQueue.jobsKeptAt(sql, at, given)}`.pipe(
+          Effect.map((rows) => rows.map((row) => row.id).toSorted())
+        )
+
+      // Now, every job but the one whose removal began.
+      assert.deepStrictEqual(yield* keptAt(now, hold), [running, free, held].toSorted())
+      // Past the ended ones' time, the one the hold names too, as every reader would find then.
+      assert.deepStrictEqual(yield* keptAt(now + 2 * 60_000, hold), [running, held].toSorted())
+      yield* later("2 minutes")
+      assert.deepStrictEqual(
+        (yield* queue.list).map((summary) => summary.id).toSorted(),
+        [running, held].toSorted()
+      )
+      // Without the hold, not that one; and past what the hold keeps a job for, only the one that has not ended.
+      assert.deepStrictEqual(yield* keptAt(now + 2 * 60_000, undefined), [running])
+      assert.deepStrictEqual(yield* keptAt(now + 12 * 60_000, hold), [running])
     }).pipe(Effect.scoped))
 
   it.effect("writes no more of a job's inputs, to the log or the database's pages, than a submit counts, at any size of input", () =>

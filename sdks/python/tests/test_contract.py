@@ -60,6 +60,7 @@ from xrio._models import (
     CrawlOptions,
     CrawlRequest,
     CrawlResponse,
+    CrawlWebhook,
     ErrorBody,
     FetchOptions,
     FetchRequest,
@@ -560,7 +561,15 @@ def test_null_is_read_in_each_form_json_schema_writes_it() -> None:
 
 
 # A value for each field a part requires, so that each part can be made with its other fields None.
-REQUIRED: dict[str, Any] = {"selector": "#go", "text": "t", "ms": 1, "code": "1", "for_": TextCondition(text="t")}
+REQUIRED: dict[str, Any] = {
+    "selector": "#go",
+    "text": "t",
+    "ms": 1,
+    "code": "1",
+    "for_": TextCondition(text="t"),
+    "url": "https://hooks.example/",
+    "secret": f"whsec_{'A' * 32}",
+}
 # Where in a Fetch's options each kind of part goes.
 PLACES: list[tuple[type[_Request], str]] = [
     (PersonaRequest, "persona"),
@@ -570,6 +579,7 @@ PLACES: list[tuple[type[_Request], str]] = [
     (TextCondition, "wait_for"),
     (NetworkQuietCondition, "wait_for"),
     (TimeCondition, "wait_for"),
+    (CrawlWebhook, "webhook"),
 ]
 
 

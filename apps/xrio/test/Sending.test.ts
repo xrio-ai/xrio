@@ -3,6 +3,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it, layer } from "@effect/vitest"
 import { BatchRequest, type FetchResponse } from "@xrio/contract"
 import { Batcher, Crawler, JobQueue, Jobs, Storage } from "@xrio/engine"
+import { crawlWebhooks } from "@xrio/engine/test/CrawlWebhooks"
 import { Effect, Fiber, Layer, Redacted, Schema, Stream } from "effect"
 import { HttpServer } from "effect/http"
 import { createConnection, type Socket } from "node:net"
@@ -37,6 +38,7 @@ const loadedAs = (url: string, markdown: string): FetchResponse => ({
  */
 const sizedPages = Jobs.layer.pipe(
   Layer.provideMerge(Layer.merge(Batcher.layer, Crawler.layer)),
+  Layer.provide(crawlWebhooks),
   Layer.provide(JobQueue.layer({
     handlers: [
       JobQueue.handle(Batcher.kind, (request) => {

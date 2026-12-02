@@ -124,6 +124,9 @@ MapFoundBy = Literal["start", "redirect", "sitemap", "link"]
 MapEnd = Literal["complete", "limit", "timeout"]
 """What ended a Map: nothing left to read that the rules take, its limit of URLs listed, or its time."""
 
+CrawlWebhookEventType = Literal["crawlPageEnded", "crawlWaiting", "crawlResumed", "jobEnded"]
+"""A kind of a Crawl's events, which its webhook may ask for."""
+
 
 _OPEN_VALUE = "open_value"
 """The kind of a failure to read a value the contract can grow by."""
@@ -356,6 +359,28 @@ class RetryRules(_Request):
     """The steps after a page that did not answer in time: ``new-exit`` by default."""
 
 
+class CrawlWebhook(_Request):
+    """Where a Crawl's events are posted as they happen, signed as the Standard Webhooks specification signs one.
+
+    A delivery not taken is tried again, then given up; a receiver may be sent an event more than once, and tells a
+    repeat by its ``webhook-id``, the same at each try. Neither its ``repr`` nor the text of an error made as it is
+    checked quotes its secret; such an error's ``errors()`` and ``json()`` still hold the input it was given.
+    """
+
+    # An error of pydantic's quotes the input it was given, the secret among it, unless told not to.
+    model_config = ConfigDict(hide_input_in_errors=True)
+
+    url: str
+    """Where each delivery is posted: ``https``, or plain ``http`` only to a destination the Engine's own list of
+    webhook destinations opens."""
+    events: list[CrawlWebhookEventType] | None = None
+    """The kinds of the Crawl's events to send, each once; every kind when none is named."""
+    secret: Annotated[str, Field(repr=False)]
+    """The secret each delivery is signed with: ``whsec_`` and 24 to 64 bytes in padded base64, made from a source of
+    random bytes for cryptography. The Engine keeps it with the Crawl until the Crawl is removed, and gives it in no
+    answer."""
+
+
 _REQUEST_CONFIG = ConfigDict(alias_generator=to_camel, validate_by_name=True, extra="forbid", strict=True)
 
 
@@ -491,6 +516,8 @@ class CrawlOptions(PageOptions, DiscoveryOptions, total=False):
 
     limit: int
     """The most pages to take, the start URL's among them, from 1 to 10,000: 100 by default."""
+    webhook: CrawlWebhook
+    """Where the Crawl's events are posted as they happen, signed."""
 
 
 @with_config(_REQUEST_CONFIG)
@@ -1001,6 +1028,18 @@ class CrawlPageCounts(_Result):
     """The pages cancelled before they ended."""
 
 
+class CrawlWebhookProgress(_Result):
+    """Where the deliveries to a Crawl's webhook are."""
+
+    settled_through: int
+    """The number of the Crawl's last event whose delivery was taken or given up, or that is of a kind the webhook did
+    not ask for; 0 before any."""
+    given_up: int
+    """How many deliveries were given up, each after its last try failed, and never sent again."""
+    pending: bool
+    """Whether a delivery is still to be sent."""
+
+
 class Crawl(_Result):
     """A Crawl, as it stands."""
 
@@ -1023,6 +1062,8 @@ class Crawl(_Result):
     """How many of its pages are where."""
     dropped: int
     """How many URLs its pages link to that its rules took and it did not add, as past its limit."""
+    webhook: CrawlWebhookProgress | None = None
+    """Where the deliveries to its webhook are, for a Crawl submitted with one, until its removal begins."""
 
 
 class CrawlResponse(_Result):

@@ -359,7 +359,13 @@ describe("A client's request", () => {
         maxDepth: 0,
         exclude: ["/private/*"],
         mode: "http",
-        timeoutMs: 30_000
+        timeoutMs: 30_000,
+        // A webhook whole, its URL, its kinds and its secret, which the Engine signs with.
+        webhook: {
+          url: "https://hooks.example/in?token=t",
+          events: ["crawlPageEnded", "jobEnded"],
+          secret: `whsec_${Buffer.alloc(32, 1).toString("base64")}`
+        }
       }
     ))
 

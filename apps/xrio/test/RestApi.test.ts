@@ -25,6 +25,7 @@ import {
 } from "@xrio/contract"
 import { Batcher, Crawler, type Fetcher, JobQueue, Jobs, Storage, Telemetry } from "@xrio/engine"
 import { isolated, makeCollector } from "@xrio/engine/test/Collector"
+import { crawlWebhooks } from "@xrio/engine/test/CrawlWebhooks"
 import { Context, Effect, Layer, Redacted, Schema, Stream } from "effect"
 import { Base64Url } from "effect/encoding"
 import { HttpRouter } from "effect/http"
@@ -782,6 +783,7 @@ const endedBatchOf = (
   Effect.gen(function*() {
     const { batcher, jobs } = yield* Jobs.layer.pipe(
       Layer.provideMerge(Layer.merge(Batcher.layer, Crawler.layer)),
+      Layer.provide(crawlWebhooks),
       Layer.provide(JobQueue.layer({
         handlers: [
           JobQueue.handle(Batcher.kind, (request) => Effect.sync(() => loadedAs(request.url, markdownOf(request.url))))

@@ -17,11 +17,14 @@ import type { EngineServices } from "../src/Server.ts"
  * nothing useful from the stand-in: such tests need a browser. A test may
  * give it the floor of free space it keeps, as one too high for its disk to
  * hold, how long it keeps an ended job, its Playbooks' settings, as a
- * pinned Mode, its browser's environment, as a `PATH` with no Xvfb on it,
- * and the product its stand-in browser reports.
+ * pinned Mode, the Guard's list of private destinations for pages, its
+ * webhooks' settings, as a list of destinations that opens a stand-in
+ * receiver, its browser's environment, as a `PATH` with no Xvfb
+ * on it, and the product its stand-in browser reports.
  */
 export const idleEngineWith = (
-  options: Pick<Engine.EngineOptions, "minFreeBytes" | "playbooks"> & {
+  options: Pick<Engine.EngineOptions, "minFreeBytes" | "playbooks" | "webhooks"> & {
+    readonly allow?: ReadonlyArray<string>
     readonly keepEndedForMs?: number
     readonly browserEnvironment?: Readonly<Record<string, string>>
     readonly browserProduct?: string
@@ -44,13 +47,14 @@ export const idleEngineWith = (
       launch: browser.launch,
       locationDatabase: yield* temporaryFile(maxMindDb([])),
       stateDirectory: yield* fileSystem.makeTempDirectoryScoped(),
-      allow: [],
+      allow: options.allow ?? [],
       jobs: {
         concurrency: 0,
         ...(options.keepEndedForMs === undefined ? {} : { keepEndedForMs: options.keepEndedForMs })
       },
       ...(options.minFreeBytes === undefined ? {} : { minFreeBytes: options.minFreeBytes }),
-      ...(options.playbooks === undefined ? {} : { playbooks: options.playbooks })
+      ...(options.playbooks === undefined ? {} : { playbooks: options.playbooks }),
+      ...(options.webhooks === undefined ? {} : { webhooks: options.webhooks })
     })
   })).pipe(Layer.provideMerge(NodeServices.layer))
 

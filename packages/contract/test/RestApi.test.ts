@@ -9,6 +9,7 @@ import {
   Action,
   BatchRequest,
   CrawlRequest,
+  CrawlWebhook,
   engineKeyForm,
   engineLocalScheme,
   engineProofLabel,
@@ -223,9 +224,9 @@ describe("RestApi", () => {
   })
 
   it("answers a Batch's and a Crawl's submission with 202 and its events as a stream of server-sent events", () => {
-    for (const path of ["/v1/batch", "/v1/crawl"]) {
-      assert.hasAllKeys(operation("post", path).responses, ["202", "400", "401", "500"], path)
-    }
+    assert.hasAllKeys(operation("post", "/v1/batch").responses, ["202", "400", "401", "500"])
+    // A Crawl's webhook may lead where the Engine's Guard for webhooks refuses.
+    assert.hasAllKeys(operation("post", "/v1/crawl").responses, ["202", "400", "401", "403", "500"])
     assert.hasAnyKeys(operation("get", "/v1/jobs/{id}/events").responses["200"]?.content ?? {}, ["text/event-stream"])
   })
 
@@ -732,6 +733,12 @@ describe("RestApi's document, field by field", () => {
       ...compare(component("FetchUrlsRequestEncoded"), FetchUrlsRequest, { urls: [url] }, "FetchUrls"),
       ...compare(component("BatchRequestEncoded"), BatchRequest, { urls: [url] }, "BatchRequest"),
       ...compare(component("CrawlRequestEncoded"), CrawlRequest, { url }, "CrawlRequest"),
+      ...compare(
+        asSchema(asSchema(component("CrawlRequestEncoded")["properties"])?.["webhook"]) ?? {},
+        CrawlWebhook,
+        { url, secret: `whsec_${Buffer.alloc(32).toString("base64")}` },
+        "webhook"
+      ),
       ...compare(component("RetryRulesEncoded"), RetryRules, {}, "RetryRules"),
       ...compare(fetchProperty("screenshot"), ScreenshotRequest, {}, "screenshot"),
       ...compare(

@@ -5,6 +5,7 @@ import { assert, describe, it } from "@effect/vitest"
 import {
   BatchRequest,
   Blocked,
+  type Crawl,
   type CrawlEvent,
   CrawlPage,
   CrawlRequest,
@@ -18,7 +19,8 @@ import {
   NavigationFailed,
   type NotFound
 } from "@xrio/contract"
-import { Context, Deferred, Effect, Layer, Option, Schema, Stream } from "effect"
+import { Context, Deferred, Effect, Layer, Option, Schema, Stream, Tracer } from "effect"
+import { TestClock } from "effect/testing"
 import * as Batcher from "../src/Batcher.ts"
 import * as Crawler from "../src/Crawler.ts"
 import {
@@ -34,6 +36,8 @@ import * as Guard from "../src/Guard.ts"
 import * as JobQueue from "../src/JobQueue.ts"
 import * as RobotsTxts from "../src/RobotsTxts.ts"
 import * as Storage from "../src/Storage.ts"
+import * as WebhookOutbox from "../src/WebhookOutbox.ts"
+import { crawlWebhooks } from "./CrawlWebhooks.ts"
 
 // A Crawl over a stand-in for the Fetcher, which answers from a Site written
 // out in each test, as the Fetcher answers: a page with its links, a redirect
@@ -212,6 +216,7 @@ const crawlerWith = (
     const robotsTxts = yield* RobotsTxts.make(fetcher)
     const handler = Crawler.makeHandler(fetcher, guard, robotsTxts, { maxSiteWaitMs: 0 })
     return yield* Crawler.layer.pipe(
+      Layer.provide(crawlWebhooks),
       Layer.provide(JobQueue.layer({
         handlers: [handler],
         concurrency: options.concurrency ?? 1,
@@ -931,6 +936,7 @@ describe("Crawler", () => {
   it.effect("finds no Crawl by a Batch's id, nor a Batch by a Crawl's", () =>
     Effect.gen(function*() {
       const { batcher, crawler } = yield* Layer.merge(Batcher.layer, Crawler.layer).pipe(
+        Layer.provide(crawlWebhooks),
         Layer.provide(JobQueue.layer({ handlers: [], concurrency: 0 })),
         Layer.provide(Storage.layerMemory),
         Layer.build,
@@ -971,6 +977,171 @@ describe("Crawler", () => {
       // What it cost is kept with its error.
       assert.deepStrictEqual(start.meta?.cost, { bytes: 1_000, browserMs: 10 })
       assert.deepStrictEqual([summary.pages.total, summary.dropped], [1, 2])
+    }).pipe(Effect.scoped))
+})
+
+/** A webhook's secret, in its form, which no request or page text holds by chance. */
+const webhookSecret = `whsec_${Buffer.alloc(32, 7).toString("base64")}`
+
+/** A Crawl of the site with a webhook to `url`. */
+const crawlWithWebhookTo = (url: string) =>
+  Schema.decodeUnknownSync(CrawlRequest)({ url: at("/"), webhook: { url, secret: webhookSecret } })
+
+/**
+ * A Crawler whose Crawls run no page, on a queue that keeps an ended Crawl
+ * for no time but while its webhook's deliveries are still to send, as the
+ * Engine keeps it, and removes its webhook's rows with it; and a Crawl of it
+ * with a webhook, cancelled, so that its end is still to send. Once `arm` is
+ * called, the queue's `read`, `get` or `cancel`, runs the Crawl's removal
+ * beside it, once, before it or after it as `place` says: a receiver takes
+ * its last delivery, so the hold ends, and the queue's next look removes it.
+ */
+const crawlRemovedAround = (read: "get" | "cancel", place: "before" | "after") =>
+  Effect.gen(function*() {
+    // A clock far from 1970, where a job's time of 0 would read as a removal begun.
+    yield* TestClock.setTime(Date.parse("2026-12-02T12:00:00Z"))
+    const context = yield* Layer.merge(
+      crawlWebhooks,
+      JobQueue.layer({
+        handlers: [],
+        concurrency: 0,
+        keepEndedFor: 0,
+        removalHold: WebhookOutbox.removalHold,
+        jobTables: WebhookOutbox.jobTables
+      })
+    ).pipe(Layer.provideMerge(Storage.layerMemory), Layer.build)
+    const queue = Context.get(context, JobQueue.JobQueue)
+    const outbox = Context.get(context, WebhookOutbox.WebhookOutbox)
+    let armed = false
+    const removal = Effect.gen(function*() {
+      if (!armed) return
+      armed = false
+      const [delivery] = yield* outbox.take(1)
+      assert.isDefined(delivery)
+      if (delivery !== undefined) assert.strictEqual((yield* outbox.settle(delivery, "taken"))._tag, "Taken")
+      yield* TestClock.adjust("1 minute")
+      yield* Effect.yieldNow
+    }).pipe(Effect.orDie)
+    const around = <A, E>(reading: Effect.Effect<A, E>) =>
+      place === "before" ? Effect.andThen(removal, reading) : Effect.tap(reading, () => removal)
+    const crawler = yield* Crawler.make().pipe(
+      Effect.provideService(
+        JobQueue.JobQueue,
+        JobQueue.JobQueue.of({ ...queue, [read]: (job: JobId) => around(queue[read](job)) })
+      ),
+      Effect.provide(context)
+    )
+    const crawl = (yield* crawler.submitAndRead(crawlWithWebhookTo("https://hooks.example/in"))).id
+    yield* crawler.cancel(crawl)
+    assert.deepStrictEqual((yield* crawler.get(crawl)).webhook, { settledThrough: 0, givenUp: 0, pending: true })
+    return {
+      crawler,
+      crawl,
+      outbox,
+      arm: () => {
+        armed = true
+      }
+    }
+  })
+
+/** How a Crawl was answered: not found, or found with its webhook's deliveries or without. */
+const howAnswered = (reading: Effect.Effect<Crawl, NotFound | Internal>) =>
+  reading.pipe(
+    Effect.map((crawl) => crawl.webhook === undefined ? "without its webhook" : "with its webhook"),
+    Effect.catchTag("NotFound", () => Effect.succeed("not found"))
+  )
+
+describe("Crawler, a Crawl's webhook", () => {
+  it.effect("keeps a Crawl's webhook once beside it, in no page's request, and gives where its deliveries are", () =>
+    Effect.gen(function*() {
+      const storage = yield* Storage.layerMemory.pipe(Layer.build, Effect.map(Context.get(Storage.Storage)))
+      const { sql } = storage
+      const { fetcher } = standIn({
+        [at("/robots.txt")]: { status: 404, body: "" },
+        [at("/")]: { links: [at("/a")] },
+        [at("/a")]: { links: [] }
+      })
+      const crawler = yield* crawlerWith(fetcher, { storage })
+      const request = crawlWithWebhookTo("https://hooks.example/in?token=t")
+      // As queued, no event yet to send.
+      const queued = yield* crawler.submitAndRead(request)
+      assert.deepStrictEqual(queued.webhook, { settledThrough: 0, givenUp: 0, pending: false })
+      // Ended, with no sender here: each of its events is still to send.
+      yield* Stream.runDrain(crawler.events(queued.id))
+      const ended = yield* crawler.get(queued.id)
+      assert.deepStrictEqual([ended.pages.total, ended.webhook], [2, { settledThrough: 0, givenUp: 0, pending: true }])
+      // The secret is kept once, beside the Crawl; each page's request, the added one's too, holds no webhook.
+      assert.deepStrictEqual(yield* sql`SELECT job_id, secret FROM crawl_webhooks`, [
+        { job_id: queued.id, secret: webhookSecret }
+      ])
+      const inputs = yield* sql<
+        { readonly input: string }
+      >`SELECT input FROM job_item_inputs WHERE job_id = ${queued.id}`
+      assert.strictEqual(inputs.length, 2)
+      for (const { input } of inputs) {
+        assert.notInclude(input, "webhook")
+        assert.notInclude(input, webhookSecret)
+      }
+      // A Crawl without a webhook has no such field.
+      const plain = yield* crawler.submitAndRead(crawlOf())
+      assert.isFalse("webhook" in plain)
+      assert.isFalse("webhook" in (yield* crawler.get(plain.id)))
+    }).pipe(Effect.scoped))
+
+  it.effect("answers a submit with where its webhook's deliveries are as kept with it, reading nothing after", () =>
+    Effect.gen(function*() {
+      const storage = yield* Storage.layerMemory.pipe(Layer.build, Effect.map(Context.get(Storage.Storage)))
+      const crawler = yield* crawlerWith(standIn({}).fetcher, { storage })
+      const spans: Array<string> = []
+      const tracer = Tracer.make({
+        span(options) {
+          spans.push(options.name)
+          return Tracer.nativeTracer.span(options)
+        }
+      })
+      const queued = yield* crawler.submitAndRead(crawlWithWebhookTo("https://hooks.example/in")).pipe(
+        Effect.provideService(Tracer.Tracer, tracer)
+      )
+      assert.deepStrictEqual(queued.webhook, { settledThrough: 0, givenUp: 0, pending: false })
+      // Read as it was kept, in the transaction that queued the Crawl, and not after it committed.
+      assert.include(spans, "WebhookOutbox.keep")
+      assert.notInclude(spans, "WebhookOutbox.progress")
+    }).pipe(Effect.scoped))
+
+  it.effect("answers a Crawl whose removal begins beside its read as not found, or with its webhook, never without it", () =>
+    Effect.gen(function*() {
+      // Before the summary's read, which is after the deliveries' read; and after both.
+      for (const [place, expected] of [["before", "not found"], ["after", "with its webhook"]] as const) {
+        const { arm, crawl, crawler, outbox } = yield* crawlRemovedAround("get", place)
+        arm()
+        assert.strictEqual(yield* howAnswered(crawler.get(crawl)), expected, place)
+        // The removal deleted the webhook's rows beside the read.
+        assert.isTrue(Option.isNone(yield* outbox.progress(crawl)), place)
+      }
+    }).pipe(Effect.scoped))
+
+  it.effect("answers a cancel of a Crawl whose removal begins beside it as not found, or with its webhook, never without it", () =>
+    Effect.gen(function*() {
+      for (const [place, expected] of [["before", "not found"], ["after", "with its webhook"]] as const) {
+        const { arm, crawl, crawler, outbox } = yield* crawlRemovedAround("cancel", place)
+        arm()
+        assert.strictEqual(yield* howAnswered(crawler.cancel(crawl)), expected, place)
+        // The removal deleted the webhook's rows beside the cancel.
+        assert.isTrue(Option.isNone(yield* outbox.progress(crawl)), place)
+      }
+    }).pipe(Effect.scoped))
+
+  it.effect("refuses a webhook the webhooks' Guard refuses with ForbiddenTarget, and queues nothing", () =>
+    Effect.gen(function*() {
+      const storage = yield* Storage.layerMemory.pipe(Layer.build, Effect.map(Context.get(Storage.Storage)))
+      const crawler = yield* crawlerWith(standIn({}).fetcher, { storage })
+      // A loopback address, a name only a private network resolves, and plain http to a destination not opened.
+      for (const url of ["https://127.0.0.1/hook", "https://printer.local/hook", "http://hooks.example/hook"]) {
+        const error = yield* Effect.flip(crawler.submit(crawlWithWebhookTo(url)))
+        assert.strictEqual(error._tag, "ForbiddenTarget", url)
+      }
+      assert.deepStrictEqual(yield* storage.sql`SELECT COUNT(*) AS jobs FROM jobs`, [{ jobs: 0 }])
+      assert.deepStrictEqual(yield* storage.sql`SELECT COUNT(*) AS webhooks FROM crawl_webhooks`, [{ webhooks: 0 }])
     }).pipe(Effect.scoped))
 })
 
