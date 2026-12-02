@@ -47,7 +47,8 @@ const surveyPart = {
 
 /**
  * A Crawl as a newer Engine gives it: of a status this client does not know,
- * a `limit` past the most today's Engine takes, and a field it does not know.
+ * a `limit` past the most today's Engine takes, and a field it does not know,
+ * at its top and in its webhook's progress.
  */
 const newerCrawl = (status: string) => ({
   kind: "crawl",
@@ -57,13 +58,14 @@ const newerCrawl = (status: string) => ({
   limit: 20_000,
   pages: { total: 5, queued: 1, running: 0, succeeded: 1, failed: 0, skipped: 2, cancelled: 0 },
   dropped: 3,
+  webhook: { settledThrough: 4, givenUp: 1, pending: true, nextTryAt: "2026-12-02T00:01:00.000Z" },
   budget: { pages: 20_000 }
 })
 
-/** `newerCrawl`, without the field this client does not know, as it reads it. */
+/** `newerCrawl`, without the fields this client does not know, as it reads it. */
 const readCrawl = (status: string) => {
-  const { budget: _, ...known } = newerCrawl(status)
-  return known
+  const { budget: _, webhook: { nextTryAt: __, ...progress }, ...known } = newerCrawl(status)
+  return { ...known, webhook: progress }
 }
 
 /** A page of a Crawl, as an Engine gives one, found `depth` links from its start URL, with `changes`. */
@@ -840,6 +842,8 @@ describe("A client of a newer Engine", () => {
         ["crawl", "throttled", 20_000]
       )
       assert.notProperty(submitted.data, "budget")
+      // Its webhook's progress read, the field this client does not know in it left out.
+      assert.deepStrictEqual<unknown>(submitted.data.webhook, { settledThrough: 4, givenUp: 1, pending: true })
       const promisedSubmitted = yield* Effect.promise(() => promised.crawl.submit({ url: "https://example.com/" }))
       assert.deepStrictEqual<unknown>(promisedSubmitted.data, readCrawl("throttled"))
       assert.deepStrictEqual(requested, ["POST /v1/crawl", "POST /v1/crawl"])

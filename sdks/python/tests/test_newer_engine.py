@@ -419,9 +419,10 @@ CRAWL = {
         "deferred": 0,
     },
     "dropped": 0,
+    "webhook": {"settledThrough": 4, "givenUp": 1, "pending": True, "nextTryAt": "2026-12-02T08:01:00.000Z"},
     "rules": {"sitemaps": True},
 }
-"""A Crawl from a newer Engine: a limit past today's most, and fields of its own."""
+"""A Crawl from a newer Engine: a limit past today's most, and fields of its own, its webhook's progress among them."""
 
 
 async def test_reads_a_newer_engines_crawl_with_a_limit_past_todays_and_leaves_out_fields_it_does_not_know() -> None:
@@ -433,6 +434,12 @@ async def test_reads_a_newer_engines_crawl_with_a_limit_past_todays_and_leaves_o
         assert read.data.model_extra is None
         assert "rules" not in read.data.model_dump(by_alias=True)
         assert "deferred" not in read.data.pages.model_dump(by_alias=True)
+        # Its webhook's progress read, the field the client does not know in it left out.
+        progress = read.data.webhook
+        assert progress is not None
+        assert (progress.settled_through, progress.given_up, progress.pending) == (4, 1, True)
+        assert progress.model_extra is None
+        assert "nextTryAt" not in progress.model_dump(by_alias=True)
 
 
 async def test_a_crawl_whose_limit_is_no_count_of_pages_fails() -> None:
