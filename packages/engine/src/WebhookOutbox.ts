@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import {
+  allCrawlWebhookEvents,
   type CrawlWebhook,
-  type CrawlWebhookEventType,
+  CrawlWebhookEventType,
   HttpUrl,
   JobId,
   webhookDeliveryId,
@@ -11,7 +12,7 @@ import { Clock, Context, Duration, Effect, Layer, Option, Redacted, Schema } fro
 import { SqlError } from "effect/sql/SqlError"
 import { randomUUID } from "node:crypto"
 import { kind as crawlKind } from "./Crawler.ts"
-import { type JobEvent, JobNotFound } from "./JobQueue.ts"
+import { type JobEvent, jobEvents, JobNotFound, type JobTable, keptJobs } from "./JobQueue.ts"
 import { reasonOf, Storage } from "./Storage.ts"
 
 /**
@@ -95,7 +96,26 @@ const minWebhookLongestTry = Duration.millis(1)
 /** The longest lease the outbox is built with: 1 day. */
 export const maxWebhookLease = Duration.days(1)
 
-/** The job queue's names of a job's events, by the kinds of a Crawl's that a webhook names. */
+/**
+ * The outbox's tables, each with a row for a Crawl, by its job, which the job
+ * queue removes first as the job's removal begins (`JobQueueOptions.jobTables`),
+ * so that a webhook's secret is kept no longer than its job can be read, and
+ * none of its deliveries is given out once the job's removal has begun. A
+ * Crawl's rows hold a URL of at most `maxWebhookUrlLength` UTF-16 code units,
+ * three bytes of UTF-8 each at most, its list of kinds, a secret, a lease's id
+ * and a few numbers: within the part of the floor kept for one removal, which
+ * holds an item's input and outcome.
+ */
+export const jobTables: ReadonlyArray<JobTable> = [
+  { name: "crawl_webhooks", counted: ["url", "events", "secret"] },
+  { name: "webhook_deliveries", counted: [] }
+]
+
+/**
+ * The job queue's names of a job's events, by the kinds of a Crawl's that a
+ * webhook names, as it keeps them: so that the queue's names stay its own to
+ * change, and only this map with them.
+ */
 const queueEventTypes = {
   crawlPageEnded: "ItemEnded",
   crawlWaiting: "JobWaiting",
@@ -290,9 +310,7 @@ const JobIdRows = Schema.Array(Schema.Struct({ job_id: Schema.String }))
 const decodeDue = Schema.decodeUnknownOption(Schema.Struct({
   job: JobId,
   url: HttpUrl,
-  events: Schema.fromJsonString(
-    Schema.NonEmptyArray(Schema.Literals(Object.values(queueEventTypes))).check(Schema.isUnique())
-  ),
+  events: Schema.fromJsonString(Schema.NonEmptyArray(CrawlWebhookEventType).check(Schema.isUnique())),
   secret: WebhookSecret
 }))
 
@@ -349,13 +367,13 @@ export const make = Effect.fn("WebhookOutbox.make")(function*(options: WebhookOu
     )
 
   // Whether the webhook `w`'s list of kinds reads as `keep` writes one: a
-  // JSON array of one or more of the job queue's names of its events, each
-  // once, as `decodeDue` reads it too. Whether the text is JSON at all is
+  // JSON array of one or more of the kinds a webhook names, each once, as
+  // `decodeDue` reads it too. Whether the text is JSON at all is
   // asked first, since `json_type` and `json_each` fail on text that is not.
   const readableKinds = sql`CASE WHEN json_valid(w.events) THEN
       json_type(w.events) = 'array' AND json_array_length(w.events) > 0
         AND NOT EXISTS (SELECT 1 FROM json_each(w.events)
-          WHERE NOT COALESCE(${sql.in("value", Object.values(queueEventTypes))}, 0))
+          WHERE NOT COALESCE(${sql.in("value", allCrawlWebhookEvents)}, 0))
         AND (SELECT COUNT(DISTINCT value) FROM json_each(w.events)) = json_array_length(w.events)
     ELSE 0 END`
 
@@ -363,20 +381,23 @@ export const make = Effect.fn("WebhookOutbox.make")(function*(options: WebhookOu
   // the delivery row `d`; none when there is none yet. A list of kinds that
   // does not read as one names every kind, so that its next event is given
   // out, found unreadable and marked so (`take`), rather than failing every
-  // look, or matching no event and passing them all over unseen.
-  const nextEvent = sql`(SELECT e.sequence FROM job_events e
+  // look, or matching no event and passing them all over unseen. The kinds
+  // are matched to the job queue's names for them (`queueEventTypes`).
+  const nextEvent = sql`(SELECT e.sequence FROM ${jobEvents(sql)} e
     WHERE e.job_id = d.job_id AND e.sequence > d.sent_through AND (NOT (${readableKinds})
-      OR e.type IN (SELECT value FROM json_each(CASE WHEN json_valid(w.events) THEN w.events ELSE '[]' END)))
+      OR e.type IN (SELECT name.value
+        FROM json_each(CASE WHEN json_valid(w.events) THEN w.events ELSE '[]' END) AS kind
+        JOIN json_each(${JSON.stringify(queueEventTypes)}) AS name ON name.key = kind.value))
     ORDER BY e.sequence LIMIT 1)`
 
   const keep = Effect.fn("WebhookOutbox.keep")(function*(job: JobId, webhook: CrawlWebhook) {
-    const events = JSON.stringify(webhook.events.map((kind) => queueEventTypes[kind]))
+    const events = JSON.stringify(webhook.events)
     yield* transaction(
       Effect.gen(function*() {
         const now = yield* Clock.currentTimeMillis
         const kept = yield* sql`INSERT INTO crawl_webhooks (job_id, url, events, secret)
-          SELECT id, ${webhook.url}, ${events}, ${Redacted.value(webhook.secret)} FROM jobs
-          WHERE id = ${job} AND kind = ${crawlKind.name}
+          SELECT j.id, ${webhook.url}, ${events}, ${Redacted.value(webhook.secret)} FROM ${keptJobs(sql)} j
+          WHERE j.id = ${job} AND j.kind = ${crawlKind.name}
           RETURNING job_id`
         if (kept.length === 0) return yield* new JobNotFound({ job })
         return yield* Effect.asVoid(sql`INSERT INTO webhook_deliveries (job_id, given_out_at) VALUES (${job}, ${now})`)
@@ -424,7 +445,9 @@ export const make = Effect.fn("WebhookOutbox.make")(function*(options: WebhookOu
         yield* sql`UPDATE webhook_deliveries AS d
           SET sent_through = later.through
           FROM (SELECT d.job_id,
-              COALESCE(${nextEvent} - 1, (SELECT MAX(sequence) FROM job_events WHERE job_id = d.job_id)) AS through
+              COALESCE(${nextEvent} - 1, (SELECT MAX(e.sequence) FROM ${
+          jobEvents(sql)
+        } e WHERE e.job_id = d.job_id)) AS through
             FROM webhook_deliveries d JOIN crawl_webhooks w ON w.job_id = d.job_id
             WHERE d.unreadable = 0) AS later
           WHERE later.job_id = d.job_id AND later.through > d.sent_through`

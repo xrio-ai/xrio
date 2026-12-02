@@ -16,6 +16,7 @@ import {
   Semaphore,
   Stream
 } from "effect"
+import type * as SqlClient from "effect/sql/SqlClient"
 import { SqlError } from "effect/sql/SqlError"
 import type * as Statement from "effect/sql/Statement"
 import { constants } from "node:buffer"
@@ -1230,7 +1231,51 @@ export interface JobQueueOptions<R> {
    * without them, items start in their order however busy their Sites are.
    */
   readonly sites?: SiteGate
+  /**
+   * The tables of other modules that keep rows for a job, whose rows of a
+   * job its removal removes first. Without them, a removal removes only the
+   * queue's own rows.
+   */
+  readonly jobTables?: ReadonlyArray<JobTable>
 }
+
+/**
+ * A table of another module's that keeps rows for a job, by a `job_id`
+ * column: the queue removes a job's rows there first, in a transaction of
+ * their own that begins the job's removal, before any of its events or
+ * items. So what they keep is kept no longer than the job can be read, and
+ * none of them is left once its removal has begun. That transaction waits,
+ * as every one of a removal does, while the floor could not hold the bytes
+ * of the rows' `counted` columns; a job's rows in all the tables must fit
+ * the part of the floor kept for one removal, which holds an item's input
+ * and outcome, or its removal may wait for good at the floor.
+ */
+export interface JobTable {
+  readonly name: string
+  /**
+   * The columns whose values may be large, whose bytes, as SQLite keeps
+   * them, a removal counts against the floor; as of an item's rows, a row's
+   * numbers and ids are not counted.
+   */
+  readonly counted: ReadonlyArray<string>
+}
+
+/**
+ * The jobs the queue keeps, by `id` and `kind`, as a subquery for another
+ * module's statements that must check a job in the same statement, so that
+ * the queue's tables stay its own to change. A job is found until its
+ * removal has removed it, past its time too.
+ */
+export const keptJobs = (sql: SqlClient.SqlClient): Statement.Fragment => sql`(SELECT id, kind FROM jobs)`
+
+/**
+ * Every kept job's events, by `job_id`, `sequence`, its number within the
+ * job, and `type`, its tag (`JobEvent`), as a subquery for another module's
+ * statements that read a job's events beside rows of its own, so that the
+ * queue's tables stay its own to change.
+ */
+export const jobEvents = (sql: SqlClient.SqlClient): Statement.Fragment =>
+  sql`(SELECT job_id, sequence, type FROM job_events)`
 
 const Count = Schema.Natural
 
@@ -1361,8 +1406,8 @@ interface Waiting {
 
 const RowIds = Schema.Array(Schema.Struct({ id: Schema.Int }))
 
-// The bytes a Crawl's webhook keeps, and whether it has rows.
-const WebhookRows = Schema.Array(Schema.Struct({ bytes: Schema.Int, kept: Schema.Literals([0, 1]) }))
+// How many rows a job keeps in a table of another module's, and their counted bytes.
+const JobTableRows = Schema.Tuple([Schema.Struct({ rows: Count, bytes: Count })])
 
 const ItemSizeRows = Schema.Array(
   Schema.Struct({
@@ -3337,7 +3382,24 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
           ${after === undefined ? sql.literal("") : sql`AND (expires_at, id) > (${after.expiresAt}, ${after.id})`}
           ORDER BY expires_at, id LIMIT 1`.pipe(Effect.mapError(storageFailed), Effect.flatMap(decode(DueJobRows)))
 
-      // Removes, from `job`, a Crawl's webhook, if it has one; or, once it is
+      // The tables of other modules that keep rows for a job, each with its
+      // statements: how many rows a job keeps there, with the bytes of their
+      // counted columns, and their removal.
+      const jobTables = (options.jobTables ?? []).map((table) => {
+        const name = sql(table.name)
+        const counted = table.counted.length === 0
+          ? sql.literal("0")
+          : sql.join(" + ", false)(table.counted.map((column) => sql`COALESCE(octet_length(${sql(column)}), 0)`))
+        return {
+          rowsOf: (job: JobId) =>
+            sql`SELECT COUNT(*) AS rows, COALESCE(SUM(${counted}), 0) AS bytes FROM ${name} WHERE job_id = ${job}`
+              .pipe(Effect.flatMap(decode(JobTableRows)), Effect.map(([rows]) => rows)),
+          remove: (job: JobId) => sql`DELETE FROM ${name} WHERE job_id = ${job}`
+        }
+      })
+
+      // Removes, from `job`, its rows in the tables of other modules
+      // (`jobTables`), if it has any; or, once they are
       // gone, up to `removePerTransaction` of its events; or, once none is
       // left, up to as many of its items, and only as many as
       // fit `removeBytes` of inputs, Sites, outcomes, keys in both their
@@ -3347,30 +3409,18 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
       // have removed it, or waits for room.
       const removeSome = Effect.fn("JobQueue.removeSome")(function*(job: JobId) {
         return yield* transaction(Effect.gen(function*() {
-          // A Crawl's webhook goes first, in a transaction of its own
-          // (`WebhookOutbox`), so that its secret is kept no longer
-          // than its job can be read, and none of its deliveries is given
-          // out once the job's removal has begun. Its rows hold a URL of at
-          // most `maxWebhookUrlLength` UTF-16 code units, three bytes of
-          // UTF-8 each at most, a secret and a few numbers: within the part
-          // of the floor kept for one removal, which holds an item's input
-          // and outcome.
-          const [webhook] = yield* sql`SELECT
-              COALESCE((SELECT octet_length(url) + octet_length(events) + octet_length(secret)
-                FROM crawl_webhooks WHERE job_id = ${job}), 0) AS bytes,
-              EXISTS (SELECT 1 FROM crawl_webhooks WHERE job_id = ${job})
-                OR EXISTS (SELECT 1 FROM webhook_deliveries WHERE job_id = ${job}) AS kept`.pipe(
-            Effect.flatMap(decode(WebhookRows))
-          )
-          const webhookKept = webhook?.kept === 1
-          const webhookBytes = webhookKept ? webhook.bytes : 0
-          const eventIds = webhookKept ? [] : yield* sql`SELECT rowid AS id FROM job_events WHERE job_id = ${job}
+          // Its rows in the tables of other modules go first, in a
+          // transaction of their own (`JobTable`).
+          const tableRows = yield* Effect.forEach(jobTables, (table) => table.rowsOf(job))
+          const tablesKept = tableRows.some(({ rows }) => rows > 0)
+          const tablesBytes = tableRows.reduce((sum, { bytes }) => sum + bytes, 0)
+          const eventIds = tablesKept ? [] : yield* sql`SELECT rowid AS id FROM job_events WHERE job_id = ${job}
             LIMIT ${removePerTransaction}`.pipe(Effect.flatMap(decode(RowIds)))
           // Events go in transactions of their own, never with items, so
           // that each transaction fits the part of the floor kept for one
           // removal, which counts an item's worst case and one transaction's
           // events apart, not both in one (`removalWrittenBytes`).
-          const left = webhookKept || eventIds.length > 0 ? 0 : removePerTransaction
+          const left = tablesKept || eventIds.length > 0 ? 0 : removePerTransaction
           // A job's events lie in the order they were written, by their row
           // ids, among those of the jobs whose items ended between its own:
           // each that does not follow the one before it is a row apart.
@@ -3418,14 +3468,14 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
           // system keeps alone but for a removal's own (`keptBesideRemoval`),
           // waits for the next pass, once the reader has let go. One of events
           // is checked too, for the pages it changes and its events apart, and
-          // one of a webhook, for its rows' bytes.
+          // one of the rows of other modules' tables, for their counted bytes.
           // Room that cannot be read is no reason to wait.
           if (floor !== undefined) {
             const pending = yield* floor.pending.bytes
             const room = yield* Effect.option(floor.room)
             const bytes = chosenRows.reduce(
               (sum, item) => sum + item.bytes,
-              eventsApartBytes + webhookBytes
+              eventsApartBytes + tablesBytes
             )
             if (
               Option.isSome(room) &&
@@ -3438,10 +3488,7 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
           // ({@link jobStillKept}), nor a stream that follows it past its
           // time ({@link removalNotBegun}).
           yield* sql`UPDATE jobs SET expires_at = ${removalBegun} WHERE id = ${job}`
-          if (webhookKept) {
-            yield* sql`DELETE FROM crawl_webhooks WHERE job_id = ${job}`
-            yield* sql`DELETE FROM webhook_deliveries WHERE job_id = ${job}`
-          }
+          if (tablesKept) yield* Effect.forEach(jobTables, (table) => table.remove(job), { discard: true })
           if (eventIds.length > 0) {
             yield* sql`DELETE FROM job_events WHERE ${sql.in("rowid", eventIds.map(({ id }) => id))}`
           }

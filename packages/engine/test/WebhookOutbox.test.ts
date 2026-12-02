@@ -102,7 +102,7 @@ describe("WebhookOutbox, keeping a webhook", () => {
       assert.deepStrictEqual(yield* storage.sql`SELECT job_id, url, events, secret FROM crawl_webhooks`, [{
         job_id: "c",
         url: "https://receiver.test/hook?token=t",
-        events: JSON.stringify(["ItemEnded", "JobEnded"]),
+        events: JSON.stringify(["crawlPageEnded", "jobEnded"]),
         secret: secretText
       }])
       assert.deepStrictEqual(
@@ -318,11 +318,13 @@ describe("WebhookOutbox, what it cannot send", () => {
       // Ids that sort before the readable Crawl's, so that each comes first in the look.
       const unreadableJobs = {
         a: storage.sql`secret = ${`whsec_short-${secretText.slice("whsec_".length)}`}`,
-        b: storage.sql`events = '["ItemEnded"'`,
+        b: storage.sql`events = '["crawlPageEnded"'`,
         c: storage.sql`events = '[]'`,
-        d: storage.sql`events = '["ItemEnded", "ItemEnded"]'`,
-        e: storage.sql`events = '["ItemEnded", "Other"]'`,
-        f: storage.sql`events = '{"kind": "ItemEnded"}'`
+        d: storage.sql`events = '["crawlPageEnded", "crawlPageEnded"]'`,
+        e: storage.sql`events = '["crawlPageEnded", "Other"]'`,
+        f: storage.sql`events = '{"kind": "crawlPageEnded"}'`,
+        // The job queue's name for a kind, which the outbox keeps by the webhook's.
+        g: storage.sql`events = '["ItemEnded"]'`
       }
       const unreadable = yield* Effect.forEach(Object.keys(unreadableJobs), (id) => addJob(storage, id))
       const other = yield* addJob(storage, "z")
@@ -893,7 +895,12 @@ describe("WebhookOutbox, a job's removal", () => {
         })
       const webhooks = storage.sql`SELECT job_id FROM crawl_webhooks ORDER BY job_id`
       const eventsOf = storage.sql`SELECT COUNT(*) AS events FROM job_events WHERE job_id = ${job}`
-      yield* JobQueue.layer({ handlers: [], concurrency: 0, floor: yield* floorFor(floorBytes, room) }).pipe(
+      yield* JobQueue.layer({
+        handlers: [],
+        concurrency: 0,
+        floor: yield* floorFor(floorBytes, room),
+        jobTables: WebhookOutbox.jobTables
+      }).pipe(
         Layer.provide(Layer.succeed(Storage.Storage, storage)),
         Layer.build
       )
@@ -930,7 +937,7 @@ describe("WebhookOutbox, a job's removal", () => {
       yield* storage.sql`UPDATE jobs SET status = 'completed', ended_at = ${now}, expires_at = ${now} WHERE id = ${job}`
 
       // An Engine's job queue removes the jobs past their time as it opens.
-      yield* JobQueue.layer({ handlers: [], concurrency: 0 }).pipe(
+      yield* JobQueue.layer({ handlers: [], concurrency: 0, jobTables: WebhookOutbox.jobTables }).pipe(
         Layer.provide(Layer.succeed(Storage.Storage, storage)),
         Layer.build
       )

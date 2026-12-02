@@ -414,7 +414,7 @@ export const migrations: ReadonlyArray<Migration> = [
   }),
   // 18. A Crawl's webhook, and how far its deliveries have gone
   // (`WebhookOutbox`). `crawl_webhooks`: where the Crawl's events are sent,
-  // the kinds of its job's events sent there, as the job queue names them,
+  // the kinds of its job's events sent there, as the webhook names them,
   // in JSON, and the secret each delivery is signed with, as its text;
   // written once, as the Crawl is submitted. `webhook_deliveries`: the
   // number of the job's last event whose delivery was taken or given up, or

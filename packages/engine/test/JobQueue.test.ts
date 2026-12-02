@@ -4375,6 +4375,55 @@ describe("JobQueue", () => {
       assert.strictEqual((yield* Effect.flip(Stream.runCollect(queue.events(Echo, running))))._tag, "JobNotFound")
     }).pipe(Effect.scoped))
 
+  it.effect("removes a job's rows in the tables it is given as its removal begins, before its events, and no other's", () =>
+    Effect.gen(function*() {
+      const storage = yield* memoryStorage
+      const { sql } = storage
+      yield* sql`CREATE TABLE notes (job_id TEXT NOT NULL, note TEXT NOT NULL) STRICT`
+      yield* sql`CREATE TABLE marks (job_id TEXT NOT NULL, mark INTEGER NOT NULL) STRICT`
+      yield* sql`CREATE TABLE others (job_id TEXT NOT NULL) STRICT`
+      // As each row of a table given goes: the job's time, which its
+      // removal's first transaction sets to `removalBegun`, and its events
+      // still kept.
+      yield* sql`CREATE TABLE seen (removed TEXT NOT NULL, expires_at INTEGER, events INTEGER NOT NULL) STRICT`
+      for (const table of ["notes", "marks"]) {
+        yield* sql.unsafe(`CREATE TRIGGER ${table}_removed AFTER DELETE ON ${table} BEGIN
+          INSERT INTO seen VALUES ('${table}', (SELECT expires_at FROM jobs WHERE id = old.job_id),
+            (SELECT COUNT(*) FROM job_events WHERE job_id = old.job_id));
+        END`)
+      }
+      const queue = yield* openQueue<never>(storage, {
+        handlers: [],
+        concurrency: 0,
+        keepEndedFor: "1 minute",
+        jobTables: [{ name: "notes", counted: ["note"] }, { name: "marks", counted: [] }]
+      })
+      const ended = yield* queue.submit(Echo, [])
+      // No handlers, so that a job with items runs until it is cancelled.
+      const running = yield* queue.submit(Echo, ["one"])
+      for (const job of [ended, running]) {
+        yield* sql`INSERT INTO notes VALUES (${job}, 'a'), (${job}, 'b')`
+        yield* sql`INSERT INTO marks VALUES (${job}, 1)`
+        yield* sql`INSERT INTO others VALUES (${job})`
+      }
+      const rowsOf = (table: string) =>
+        sql<{ readonly job_id: string }>`SELECT job_id FROM ${sql(table)} ORDER BY job_id`.pipe(
+          Effect.map((rows) => rows.map((row) => row.job_id))
+        )
+
+      yield* later("2 minutes")
+      assert.strictEqual((yield* Effect.flip(queue.get(ended)))._tag, "JobNotFound")
+      assert.deepStrictEqual(yield* sql`SELECT id FROM jobs`, [{ id: running }])
+      assert.deepStrictEqual(yield* sql`SELECT removed, expires_at, events FROM seen`, [
+        { removed: "notes", expires_at: JobQueue.removalBegun, events: 1 },
+        { removed: "notes", expires_at: JobQueue.removalBegun, events: 1 },
+        { removed: "marks", expires_at: JobQueue.removalBegun, events: 1 }
+      ])
+      assert.deepStrictEqual(yield* rowsOf("notes"), [running, running])
+      assert.deepStrictEqual(yield* rowsOf("marks"), [running])
+      assert.deepStrictEqual(yield* rowsOf("others"), [ended, running].toSorted())
+    }).pipe(Effect.scoped))
+
   it.effect("writes no more of a job's inputs, to the log or the database's pages, than a submit counts, at any size of input", () =>
     Effect.gen(function*() {
       // Inputs of 12 bytes, as JSON, where each row's own bytes are most of

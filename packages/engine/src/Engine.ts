@@ -31,6 +31,7 @@ import * as ReleaseCheck from "./ReleaseCheck.ts"
 import * as Searcher from "./Searcher.ts"
 import * as SessionPool from "./SessionPool.ts"
 import * as Storage from "./Storage.ts"
+import * as WebhookOutbox from "./WebhookOutbox.ts"
 
 // Each default applies to a job setting the settings leave out: a few
 // Sessions beside any Fetches, in the one browser, while the politeness
@@ -592,7 +593,9 @@ export type EngineUnavailable =
  * of a Site held for longer than it may wait is not kept back, so that it
  * fails at once, as a Fetch would, instead of waiting in the queue for the
  * hold. The Crawls' robots.txt files are read in the queue's scope, so that
- * its close stops the reads still going on, before the Fetcher closes.
+ * its close stops the reads still going on, before the Fetcher closes. A
+ * Crawl's webhook, which its database keeps beside the job, goes first as
+ * the job's removal begins.
  */
 const jobQueue = (settings: typeof JobSettings.Type, floor: Storage.Floor | undefined) =>
   Layer.unwrap(Effect.gen(function*() {
@@ -605,6 +608,7 @@ const jobQueue = (settings: typeof JobSettings.Type, floor: Storage.Floor | unde
       lease: Duration.millis(settings.leaseMs),
       keepEndedFor: Duration.millis(settings.keepEndedForMs),
       maxStoredBytes: settings.maxStoredBytes,
+      jobTables: WebhookOutbox.jobTables,
       sites: {
         maxInFlight: politeness.limits.maxInFlight,
         intervalMs: politeness.limits.intervalMs,
