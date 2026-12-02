@@ -366,6 +366,9 @@ export const make = Effect.fn("WebhookOutbox.make")(function*(options: WebhookOu
       )
     )
 
+  // The job queue's events, read through the query it owns.
+  const queueEvents = jobEvents(sql)
+
   // Whether the webhook `w`'s list of kinds reads as `keep` writes one: a
   // JSON array of one or more of the kinds a webhook names, each once, as
   // `decodeDue` reads it too. Whether the text is JSON at all is
@@ -383,7 +386,7 @@ export const make = Effect.fn("WebhookOutbox.make")(function*(options: WebhookOu
   // out, found unreadable and marked so (`take`), rather than failing every
   // look, or matching no event and passing them all over unseen. The kinds
   // are matched to the job queue's names for them (`queueEventTypes`).
-  const nextEvent = sql`(SELECT e.sequence FROM ${jobEvents(sql)} e
+  const nextEvent = sql`(SELECT e.sequence FROM ${queueEvents} e
     WHERE e.job_id = d.job_id AND e.sequence > d.sent_through AND (NOT (${readableKinds})
       OR e.type IN (SELECT name.value
         FROM json_each(CASE WHEN json_valid(w.events) THEN w.events ELSE '[]' END) AS kind
@@ -445,9 +448,7 @@ export const make = Effect.fn("WebhookOutbox.make")(function*(options: WebhookOu
         yield* sql`UPDATE webhook_deliveries AS d
           SET sent_through = later.through
           FROM (SELECT d.job_id,
-              COALESCE(${nextEvent} - 1, (SELECT MAX(e.sequence) FROM ${
-          jobEvents(sql)
-        } e WHERE e.job_id = d.job_id)) AS through
+              COALESCE(${nextEvent} - 1, (SELECT MAX(e.sequence) FROM ${queueEvents} e WHERE e.job_id = d.job_id)) AS through
             FROM webhook_deliveries d JOIN crawl_webhooks w ON w.job_id = d.job_id
             WHERE d.unreadable = 0) AS later
           WHERE later.job_id = d.job_id AND later.through > d.sent_through`

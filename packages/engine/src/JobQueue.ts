@@ -451,13 +451,18 @@ export interface ItemRange {
  * ends once the caller has delivered what the read gave: the stream is held
  * against its job's removal from the read's start until then, as a stream
  * that takes an event is, so a hook that waits, or a caller that delivers
- * slowly, keeps the job until it is done, or the stream ends.
+ * slowly, keeps the job until it is done, or the stream ends. With
+ * `pastItsTime`, a job past its time is read too, until its removal begins,
+ * for a reader that finishes what the job began, as a webhook's sender
+ * does; without it, a stream of such a job fails as it starts, as a job no
+ * longer kept.
  */
 export interface EventsOptions {
   readonly after?: number | undefined
   readonly inputPath?: string | undefined
   readonly maxBytes?: number | undefined
   readonly eachRead?: EachRead | undefined
+  readonly pastItsTime?: boolean | undefined
 }
 
 /** A caller's hook for each read of a job's events (`EventsOptions.eachRead`). */
@@ -2356,7 +2361,7 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
               reason: `a read's bound on its bytes must be a whole number, not ${from.maxBytes}`
             })
           }
-          yield* findJob(job, { kind: kind.name })
+          yield* findJob(job, { kind: kind.name, pastItsTime: from?.pastItsTime === true })
           const decodeOutcome = decode(kind.outcomeJson)
           const decodeInputValue = decode(Schema.fromJsonString(Schema.Unknown))
           // The value at `path` of the item at `position`'s input, read alone,

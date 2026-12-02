@@ -18,7 +18,7 @@ import {
   NavigationFailed,
   type NotFound
 } from "@xrio/contract"
-import { Context, Deferred, Effect, Layer, Schema, Stream } from "effect"
+import { Context, Deferred, Effect, Layer, Option, Schema, Stream } from "effect"
 import * as Batcher from "../src/Batcher.ts"
 import * as Crawler from "../src/Crawler.ts"
 import {
@@ -971,5 +971,33 @@ describe("Crawler", () => {
       // What it cost is kept with its error.
       assert.deepStrictEqual(start.meta?.cost, { bytes: 1_000, browserMs: 10 })
       assert.deepStrictEqual([summary.pages.total, summary.dropped], [1, 2])
+    }).pipe(Effect.scoped))
+})
+
+describe("Crawler.event", () => {
+  it.effect("reads one event by its number with no later page's, and none past the Crawl's end", () =>
+    Effect.gen(function*() {
+      const { fetcher } = standIn({
+        [at("/")]: { links: [at("/a"), at("/b")] },
+        [at("/a")]: { links: [] },
+        [at("/b")]: { links: [] }
+      })
+      const crawler = yield* crawlerWith(fetcher)
+      const { crawl, events } = yield* crawled(crawler, crawlOf())
+      assert.strictEqual(events.filter((event) => event.type === "crawlPageEnded").length, 3)
+      // Each read's events, by their kinds, through the hook each read of events runs inside.
+      const reads: Array<ReadonlyArray<string>> = []
+      const eachRead: JobQueue.EachRead = (read) =>
+        Effect.map(read, (value) => {
+          reads.push(Array.isArray(value) ? value.map((event: { readonly _tag: string }) => event._tag) : [])
+          return { value, delivered: Effect.void }
+        })
+      for (const event of events) {
+        assert.deepStrictEqual(yield* crawler.event(crawl, event.sequence, { eachRead }), Option.some(event))
+      }
+      // No read held a page's event but its own.
+      assert.isTrue(reads.every((kinds) => kinds.filter((kind) => kind === "ItemEnded").length <= 1))
+      const last = events.at(-1)?.sequence ?? 0
+      assert.deepStrictEqual(yield* crawler.event(crawl, last + 1), Option.none())
     }).pipe(Effect.scoped))
 })

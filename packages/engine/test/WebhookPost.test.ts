@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
 import { HttpUrl, webhookHeaders } from "@xrio/contract"
-import { Effect, Schema } from "effect"
+import { Clock, Effect, Schema } from "effect"
+import * as diagnostics from "node:diagnostics_channel"
 import {
+  ClientRequest,
   createServer as createHttpServer,
   type IncomingMessage,
   type RequestListener,
@@ -57,7 +59,7 @@ const attempt = (target: string): WebhookPost.WebhookAttempt => ({
   id: "job_1",
   signed: { timestamp: "1700000000", signature: "v1,c2lnbmF0dXJl" },
   body,
-  maxWait: "5 seconds"
+  endsBy: Date.now() + 5_000
 })
 
 /**
@@ -75,6 +77,31 @@ const makeRawReceiver = (raw: string) =>
 
 /** Resolves every name to `addresses`, as a name an attacker controls may. */
 const resolvingTo = (addresses: ReadonlyArray<string>) => () => Effect.succeed(addresses)
+
+/**
+ * A clock whose readings a test steps ahead, before any timer of a try is
+ * seen to run out: only its readings step, and its timers stay `base`'s,
+ * which on the test clock do not move.
+ */
+const steppingClock = (base: Clock.Clock) => {
+  let offset = 0
+  const wall = () => base.currentTimeMillisUnsafe() + offset
+  const clock: Clock.Clock = {
+    currentTimeMillisUnsafe: wall,
+    currentTimeMillis: Effect.sync(wall),
+    currentTimeNanosUnsafe: () => BigInt(wall()) * 1_000_000n,
+    currentTimeNanos: Effect.sync(() => BigInt(wall()) * 1_000_000n),
+    monotonicTimeNanosUnsafe: () => base.monotonicTimeNanosUnsafe(),
+    monotonicTimeNanos: base.monotonicTimeNanos,
+    sleep: (duration) => base.sleep(duration)
+  }
+  return {
+    clock,
+    step: (millis: number) => {
+      offset += millis
+    }
+  }
+}
 
 describe("WebhookPost.check", () => {
   it.effect("refuses a private, loopback, link-local or cloud-metadata host with forbidden_target", () =>
@@ -244,7 +271,7 @@ describe("WebhookPost.post", () => {
       const receiver = yield* makeReceiver(() => undefined)
       const webhooks = yield* WebhookPost.make({ allow: ["127.0.0.1"] })
       const error = yield* Effect.flip(
-        webhooks.post({ ...attempt(`http://127.0.0.1:${receiver.port}/hook`), maxWait: "200 millis" })
+        webhooks.post({ ...attempt(`http://127.0.0.1:${receiver.port}/hook`), endsBy: Date.now() + 200 })
       )
       assert.strictEqual(error._tag, "WebhookUnanswered")
       assert.include(error.reason, "in time")
@@ -285,9 +312,161 @@ describe("WebhookPost.post", () => {
       const webhooks = yield* WebhookPost.make({ allow: ["127.0.0.1"] })
       const status = yield* webhooks.post({
         ...attempt(`http://127.0.0.1:${receiver.port}/hook`),
-        maxWait: "30 seconds"
+        endsBy: Date.now() + 30_000
       }).pipe(Effect.timeoutOrElse({ duration: "5 seconds", orElse: () => Effect.succeed(-1) }))
       assert.strictEqual(status, 101)
+    })))
+
+  it.live("takes an answer that comes before the body is read only once the whole body has gone out", () =>
+    Effect.scoped(Effect.gen(function*() {
+      // A body larger than a connection's buffers hold, and a receiver that
+      // answers at once, then reads the body after a pause, so that the
+      // answer comes while most of the body is still to be sent.
+      const large = new Uint8Array(16 * 2 ** 20).fill(120)
+      const read: Array<{ readonly bytes: number; readonly whole: boolean }> = []
+      const port = yield* listen(
+        createHttpServer((req, res) => {
+          res.writeHead(200)
+          res.flushHeaders()
+          req.pause()
+          let bytes = 0
+          req.on("data", (chunk: Buffer) => bytes += chunk.length)
+          req.on("end", () => {
+            read.push({ bytes, whole: true })
+            res.end()
+          })
+          req.on("aborted", () => read.push({ bytes, whole: false }))
+          setTimeout(() => req.resume(), 200)
+        }),
+        new Set<Socket>()
+      )
+      const webhooks = yield* WebhookPost.make({ allow: ["127.0.0.1"] })
+      const status = yield* webhooks.post({
+        ...attempt(`http://127.0.0.1:${port}/hook`),
+        body: large,
+        endsBy: Date.now() + 30_000
+      })
+      assert.strictEqual(status, 200)
+      while (read.length === 0) yield* Effect.sleep("10 millis")
+      assert.deepStrictEqual(read, [{ bytes: large.length, whole: true }])
+    })))
+
+  it.effect("makes no request once the try's time has ended, however long the name took to resolve", () =>
+    Effect.scoped(Effect.gen(function*() {
+      let connected = 0
+      const port = yield* listen(createTcpServer(() => connected += 1), new Set<Socket>())
+      // The clock's readings step past the try's end as the name resolves.
+      const base = yield* Clock.Clock
+      const stepping = steppingClock(base)
+      const webhooks = yield* WebhookPost.make({
+        allow: ["receiver.test"],
+        resolve: () =>
+          Effect.sync(() => {
+            stepping.step(600)
+            return ["127.0.0.1"]
+          })
+      })
+      const endsBy = base.currentTimeMillisUnsafe() + 500
+      const error = yield* Effect.flip(
+        webhooks.post({ ...attempt(`http://receiver.test:${port}/hook`), endsBy }).pipe(
+          Effect.provideService(Clock.Clock, stepping.clock)
+        )
+      )
+      assert.strictEqual(error._tag, "WebhookUnanswered")
+      assert.include(error.reason, "ended before its request")
+      // Given a moment to arrive, had one been made.
+      yield* Effect.promise(() => new Promise((done) => setTimeout(done, 100)))
+      assert.strictEqual(connected, 0)
+    })))
+
+  it.effect("makes no request once the try's time has ended while the request's options were built", () =>
+    Effect.scoped(Effect.gen(function*() {
+      let connected = 0
+      const port = yield* listen(createTcpServer(() => connected += 1), new Set<Socket>())
+      // The clock's readings step past the try's end as the request's options
+      // are built, after every check of the try's own: the certificates are
+      // read then, and reading them here takes the try's time, as a slow
+      // step of the process's may. Node takes no certificates for plain http.
+      const base = yield* Clock.Clock
+      const stepping = steppingClock(base)
+      const webhooks = yield* WebhookPost.make({
+        allow: ["127.0.0.1"],
+        get certificates() {
+          stepping.step(600)
+          return ""
+        }
+      })
+      const endsBy = base.currentTimeMillisUnsafe() + 500
+      const error = yield* Effect.flip(
+        webhooks.post({ ...attempt(`http://127.0.0.1:${port}/hook`), endsBy }).pipe(
+          Effect.provideService(Clock.Clock, stepping.clock)
+        )
+      )
+      assert.strictEqual(error._tag, "WebhookUnanswered")
+      assert.include(error.reason, "ended before its request")
+      // Given a moment to arrive, had one been made.
+      yield* Effect.promise(() => new Promise((done) => setTimeout(done, 100)))
+      assert.strictEqual(connected, 0)
+    })))
+
+  it.live("takes a 101 that comes before the body has gone out at once, and closes its connection", () =>
+    Effect.scoped(Effect.gen(function*() {
+      const seen = { closed: false }
+      const accepted: Array<Socket> = []
+      const port = yield* listen(
+        createTcpServer((socket) => {
+          accepted.push(socket)
+          // Answered at the request's first bytes, the body not read, so that
+          // it cannot all go out: a 101 waited for it would come at the try's
+          // end.
+          socket.once("data", () => {
+            socket.pause()
+            socket.write("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: other\r\n\r\n")
+          })
+          socket.on("close", () => seen.closed = true)
+          socket.on("error", () => socket.destroy())
+        }),
+        new Set<Socket>()
+      )
+      const webhooks = yield* WebhookPost.make({ allow: ["127.0.0.1"] })
+      const status = yield* webhooks.post({
+        ...attempt(`http://127.0.0.1:${port}/hook`),
+        body: new Uint8Array(16 * 2 ** 20).fill(120),
+        endsBy: Date.now() + 30_000
+      }).pipe(Effect.timeoutOrElse({ duration: "5 seconds", orElse: () => Effect.succeed(-1) }))
+      assert.strictEqual(status, 101)
+      // Read now, and dropped, so that the client's close of the connection is seen.
+      for (const socket of accepted) {
+        socket.on("data", () => undefined)
+        socket.resume()
+      }
+      for (let waited = 0; !seen.closed && waited < 200; waited++) yield* Effect.sleep("10 millis")
+      assert.isTrue(seen.closed)
+    })))
+
+  it.live("takes an answer that is not a 2xx at once, though the receiver closes before the body has gone out", () =>
+    Effect.scoped(Effect.gen(function*() {
+      const port = yield* listen(
+        createTcpServer((socket) => {
+          // Answered at the request's first bytes, the body not read, and
+          // closed as a receiver closes after an answer, so that no error
+          // reaches the client.
+          socket.once("data", () => {
+            socket.pause()
+            socket.end("HTTP/1.1 413 Content Too Large\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+          })
+          socket.on("error", () => socket.destroy())
+        }),
+        new Set<Socket>()
+      )
+      const webhooks = yield* WebhookPost.make({ allow: ["127.0.0.1"] })
+      const status = yield* webhooks.post({
+        ...attempt(`http://127.0.0.1:${port}/hook`),
+        body: new Uint8Array(16 * 2 ** 20).fill(120),
+        endsBy: Date.now() + 30_000
+      }).pipe(Effect.timeoutOrElse({ duration: "5 seconds", orElse: () => Effect.succeed(-1) }))
+      // At once, not at the try's end, which the body that cannot go out would otherwise wait for.
+      assert.strictEqual(status, 413)
     })))
 
   it.live("ends a try at once when the connection closes without an answer", () =>
@@ -295,7 +474,7 @@ describe("WebhookPost.post", () => {
       const receiver = yield* makeRawReceiver("")
       const webhooks = yield* WebhookPost.make({ allow: ["127.0.0.1"] })
       const error = yield* Effect.flip(
-        webhooks.post({ ...attempt(`http://127.0.0.1:${receiver.port}/hook`), maxWait: "30 seconds" }).pipe(
+        webhooks.post({ ...attempt(`http://127.0.0.1:${receiver.port}/hook`), endsBy: Date.now() + 30_000 }).pipe(
           Effect.timeoutOrElse({
             duration: "5 seconds",
             orElse: () => Effect.fail(new WebhookPost.WebhookUnanswered({ reason: "the test's own time ended" }))
@@ -304,5 +483,41 @@ describe("WebhookPost.post", () => {
       )
       assert.strictEqual(error._tag, "WebhookUnanswered")
       assert.notInclude(error.reason, "time")
+    })))
+
+  it.live("destroys the request before it gives an answer that is not a 2xx, so that no upload goes on after the try", () =>
+    Effect.scoped(Effect.gen(function*() {
+      const port = yield* listen(
+        createTcpServer((socket) => {
+          // Answered at the request's first bytes, the body not read.
+          socket.once("data", () => {
+            socket.pause()
+            socket.write("HTTP/1.1 413 Content Too Large\r\nContent-Length: 0\r\n\r\n")
+          })
+          socket.on("error", () => socket.destroy())
+        }),
+        new Set<Socket>()
+      )
+      // The request, as Node starts it.
+      const started: Array<ClientRequest> = []
+      const onStart = (message: unknown) => {
+        if (typeof message === "object" && message !== null && "request" in message) {
+          if (message.request instanceof ClientRequest) started.push(message.request)
+        }
+      }
+      yield* Effect.acquireRelease(
+        Effect.sync(() => diagnostics.subscribe("http.client.request.start", onStart)),
+        () => Effect.sync(() => diagnostics.unsubscribe("http.client.request.start", onStart))
+      )
+      const webhooks = yield* WebhookPost.make({ allow: ["127.0.0.1"] })
+      const status = yield* webhooks.post({
+        ...attempt(`http://127.0.0.1:${port}/hook`),
+        body: new Uint8Array(16 * 2 ** 20).fill(120),
+        endsBy: Date.now() + 30_000
+      })
+      // Read in the same step that `post` returned in, before anything else of the caller's runs.
+      const destroyed = started.map((request) => request.destroyed)
+      assert.strictEqual(status, 413)
+      assert.deepStrictEqual(destroyed, [true])
     })))
 })

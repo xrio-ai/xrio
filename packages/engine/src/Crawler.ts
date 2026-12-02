@@ -29,7 +29,7 @@ import {
   toErrorBody,
   toErrorReport
 } from "@xrio/contract"
-import { Array as Arr, Context, Effect, Layer, Schema, Stream } from "effect"
+import { Array as Arr, Context, Effect, Layer, Option, Schema, Stream } from "effect"
 import { randomUUID } from "node:crypto"
 import { maxPartKeptBytes } from "./Batcher.ts"
 import * as Discovery from "./Discovery.ts"
@@ -567,6 +567,22 @@ export class Crawler extends Context.Service<Crawler, {
     options?: { readonly after?: number; readonly eachRead?: JobQueue.EachRead }
   ) => Stream.Stream<CrawlEvent, NotFound | Internal>
   /**
+   * A Crawl's event numbered `sequence`, read without any later page's, so
+   * that a read holds no page but its own however large the pages are: it
+   * takes, besides its own, only the later events that carry no page, as a
+   * wait or the Crawl's end, which are small. It reads a Crawl past its
+   * time too, until its removal begins, so that what the Crawl began, as its
+   * webhook's deliveries, can be finished. For a Crawl that has not reached
+   * the event yet, it waits for it, as a follower of the Crawl's events
+   * does; it gives none when the Crawl ended before it. With `eachRead`, its
+   * read of the events runs inside it, as for `events`.
+   */
+  readonly event: (
+    crawl: JobId,
+    sequence: number,
+    options?: { readonly eachRead?: JobQueue.EachRead }
+  ) => Effect.Effect<Option.Option<CrawlEvent>, NotFound | Internal>
+  /**
    * Cancels a Crawl: its pages that have not started never will, those
    * being fetched stop and add nothing, and those that ended keep their
    * results. Gives the Crawl as it then stands, as a Batch's cancel does.
@@ -766,12 +782,33 @@ export const make = Effect.fn("Crawler.make")(function*() {
       Stream.withSpan("Crawler.events")
     )
 
+  const event = Effect.fn("Crawler.event")(function*(
+    crawl: JobId,
+    sequence: number,
+    options: { readonly eachRead?: JobQueue.EachRead } = {}
+  ) {
+    // A read's bound of no bytes takes its first event, and after it only
+    // events whose items take no bytes, which no page's does. The stream of
+    // an ended job gives its end again to a follower past it, under the
+    // end's own number, which is then not `sequence`.
+    const first = yield* queue.events(kind, crawl, {
+      ...options,
+      after: sequence - 1,
+      inputPath: "$.page",
+      maxBytes: 0,
+      pastItsTime: true
+    }).pipe(Stream.take(1), Stream.runHead)
+    return Option.isSome(first) && first.value.sequence === sequence
+      ? Option.some(yield* toEvent(first.value))
+      : Option.none<CrawlEvent>()
+  }, Effect.mapError(asContractError))
+
   const cancel = Effect.fn("Crawler.cancel")(function*(crawl: JobId) {
     yield* get(crawl)
     return yield* crawlOf(yield* queue.cancel(crawl).pipe(Effect.mapError(asContractError)))
   })
 
-  return Crawler.of({ submit, submitAndRead, get, pages, events, cancel })
+  return Crawler.of({ submit, submitAndRead, get, pages, events, event, cancel })
 })
 
 /** The Crawler as a Layer, on the job queue, whose Engine runs a handler of `makeHandler`. */
