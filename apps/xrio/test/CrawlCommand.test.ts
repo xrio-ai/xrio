@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it, layer } from "@effect/vitest"
 import {
+  allCrawlWebhookEvents,
   CrawlPart,
   CrawlResponse,
   defaultCrawlLimit,
@@ -14,6 +15,7 @@ import { unusedPort } from "@xrio/engine/test/Servers"
 import { Effect, Layer, Schema } from "effect"
 import type { IncomingMessage, ServerResponse } from "node:http"
 import { engineUnavailable, exitCodes, usageError } from "../src/ExitCode.ts"
+import { webhookSecretUnset } from "../src/Settings.ts"
 import { namings } from "./BackendNames.ts"
 import { idleEngine } from "./IdleEngine.ts"
 import { withoutShellProxies } from "./Proxies.ts"
@@ -183,6 +185,84 @@ describe("xrio crawl", () => {
       })
       assert.deepInclude(fourth, { referer: null, humanize: true, fullPage: false, blockedPage: false })
       assert.notProperty(first, "referer")
+    }))
+
+  it.effect("sends --webhook and --webhook-event as the Crawl's webhook, signed with the settings' secret, which it never writes", () =>
+    Effect.gen(function*() {
+      const engine = yield* standIn(answeringQueued)
+      const secret = `whsec_${Buffer.alloc(32, 6).toString("base64")}`
+      const run = (args: ReadonlyArray<string>) =>
+        xrio(["crawl", "https://example.com/", ...args], {
+          engine: { url: engine.url, key },
+          env: { XRIO_WEBHOOK_SECRET: secret }
+        })
+      const every = yield* run(["--webhook", "https://hooks.example/xrio?token=t", "--log-level", "all"])
+      const some = yield* run([
+        "--webhook",
+        "https://hooks.example/xrio",
+        "--webhook-event",
+        "jobEnded",
+        "--webhook-event",
+        "crawlPageEnded",
+        "--json",
+        "--log-level",
+        "all"
+      ])
+      const none = yield* run([])
+      for (const ran of [every, some, none]) {
+        assert.strictEqual(ran.code, 0, ran.stderr)
+        assert.notInclude(ran.stdout + ran.stderr, secret.slice("whsec_".length))
+        // Nor the webhook URL's query, at every log level.
+        assert.notInclude(ran.stdout + ran.stderr, "token=t")
+      }
+      const [first, second, third] = engine.taken.map(({ body }) => body)
+      assert.deepInclude(first, {
+        webhook: { url: "https://hooks.example/xrio?token=t", events: allCrawlWebhookEvents, secret }
+      })
+      assert.deepInclude(second, {
+        webhook: { url: "https://hooks.example/xrio", events: ["jobEnded", "crawlPageEnded"], secret }
+      })
+      assert.notProperty(third, "webhook")
+    }))
+
+  it.effect("refuses a webhook with no secret set, or out of the contract's form, before reaching any Engine, quoting neither", () =>
+    Effect.gen(function*() {
+      const secret = `whsec_${Buffer.alloc(32, 6).toString("base64")}`
+      const short = `whsec_${Buffer.alloc(16, 6).toString("base64")}`
+      const start = "https://example.com/"
+      const cases: ReadonlyArray<
+        readonly [ReadonlyArray<string>, Readonly<Record<string, string | undefined>>, string]
+      > = [
+        // No secret set: none in the variable, and the run's own empty config file.
+        [["--webhook", "https://hooks.example/"], { XRIO_WEBHOOK_SECRET: undefined }, webhookSecretUnset],
+        [["--webhook-event", "jobEnded"], { XRIO_WEBHOOK_SECRET: secret }, "Give --webhook-event with --webhook"],
+        // The contract's refusals of the webhook, naming its field and quoting none of its URL.
+        [
+          ["--webhook", "https://user:URLSECRET4417@hooks.example/"],
+          { XRIO_WEBHOOK_SECRET: secret },
+          `at ["webhook"]["url"]`
+        ],
+        [
+          ["--webhook", "https://hooks.example/", "--webhook-event", "jobEnded", "--webhook-event", "jobEnded"],
+          { XRIO_WEBHOOK_SECRET: secret },
+          `at ["webhook"]["events"]`
+        ],
+        // A secret out of the form, refused as the setting it is, naming where it came from.
+        [
+          ["--webhook", "https://hooks.example/"],
+          { XRIO_WEBHOOK_SECRET: short },
+          "XRIO_WEBHOOK_SECRET cannot be used: it is not a webhook's secret"
+        ]
+      ]
+      for (const [args, env, said] of cases) {
+        const ran = yield* xrio(["crawl", start, ...args], { engine: absent, env })
+        assert.strictEqual(ran.code, exitCodes.invalid_request, `${args.join(" ")}: ${ran.stderr}`)
+        assert.strictEqual(ran.stdout, "")
+        assert.include(ran.stderr, said)
+        for (const hidden of ["URLSECRET4417", secret.slice("whsec_".length), short.slice("whsec_".length)]) {
+          assert.notInclude(ran.stderr, hidden)
+        }
+      }
     }))
 
   it.effect("names each Search Backend in its help only in --search-backend's list, and none as the Engine's own", () =>

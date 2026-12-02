@@ -19,6 +19,7 @@ import {
   RestApi,
   toErrorBody,
   Unauthorized,
+  type WebhookSecret,
   type XrioError
 } from "@xrio/contract"
 import type {
@@ -879,12 +880,14 @@ export const serveOptions = { disableLogger: true, routerConfig } as const
  * request `fromThisMachine` admits; its proof that it holds the key file's
  * key, to any request on loopback (`isKeylessRequest`); and its stop,
  * `options.stop`, to a request on loopback made with that key for its
- * process (`RestHandlers.Proving`).
+ * process (`RestHandlers.Proving`). The MCP server's crawl tool signs a
+ * webhook's deliveries with `options.webhookSecret`, and refuses one without it.
  */
 export const routes = (
   options: Access & {
     readonly sending?: RestHandlers.Sending
     readonly settings?: EngineSettings
+    readonly webhookSecret?: WebhookSecret | undefined
     readonly stop?: Effect.Effect<void>
     readonly instance?: string | undefined
   }
@@ -911,7 +914,7 @@ export const routes = (
         ]),
         Layer.provide(recordRoute)
       ),
-      Mcp.layer.pipe(Layer.provide(recordRoute))
+      Mcp.layer({ webhookSecret: Option.fromNullishOr(options.webhookSecret) }).pipe(Layer.provide(recordRoute))
     ).pipe(Layer.provide(ReadTurn.layer)),
     authenticate(options),
     effectsServerSpanOff
@@ -1111,6 +1114,11 @@ export type ServerOptions = Access & {
   readonly sending?: RestHandlers.Sending
   /** The settings the Engine runs with (`Settings.comparable`), for `GET /v1/engine`; none unless given. */
   readonly settings?: EngineSettings
+  /**
+   * The secret the MCP server's crawl tool signs a Crawl's webhook
+   * deliveries with, the settings' own; with none, the tool refuses a webhook.
+   */
+  readonly webhookSecret?: WebhookSecret | undefined
   /**
    * Stops the Engine, as SIGTERM does, once the answer to a stop it was asked
    * for by request (`POST /v1/engine/stop`) has been written, or its

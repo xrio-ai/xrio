@@ -47,10 +47,11 @@ const instructions = "Xrio searches the web, fetches web pages and lists a Site'
  * tools are the Engine's own (`McpTools`), their long results held by the
  * Engine for their parts to be read (`McpParts.HeldResults`). A client may
  * end its session with a DELETE, and the Engine ends one idle too long or
- * past the number it keeps, as a DELETE does (`McpSessions`). It serves until
+ * past the number it keeps, as a DELETE does (`McpSessions`). Its crawl tool
+ * signs a webhook's deliveries with `options.webhookSecret`. It serves until
  * the Layer closes.
  */
-export const layer: Layer.Layer<
+export const layer = (options: McpTools.McpToolsOptions): Layer.Layer<
   never,
   never,
   | HttpRouter.HttpRouter
@@ -61,24 +62,25 @@ export const layer: Layer.Layer<
   | Crawler.Crawler
   | Jobs.Jobs
   | ReadTurn
-> = McpSessions.bounded(
-  McpServer.layerHttp({
-    name: "xrio",
-    version,
-    instructions,
+> =>
+  McpSessions.bounded(
+    McpServer.layerHttp({
+      name: "xrio",
+      version,
+      instructions,
+      path,
+      protocols,
+      allowSessionTermination: true,
+      // The server's lists of tools, prompts and resources never change while it runs, so a 2026-07-28
+      // subscription would carry nothing but keep-alives, held open as long as its client keeps it, by any
+      // number of clients, since it keeps no session: off, `subscriptions/listen` is Method not found, and
+      // discovery says `listChanged: false`, which is true. Turning it on again needs a bound on how many are held.
+      allowSubscriptions: false,
+      registrations: McpTools.layer(options).pipe(Layer.provide(McpParts.layer))
+    }),
     path,
-    protocols,
-    allowSessionTermination: true,
-    // The server's lists of tools, prompts and resources never change while it runs, so a 2026-07-28
-    // subscription would carry nothing but keep-alives, held open as long as its client keeps it, by any
-    // number of clients, since it keeps no session: off, `subscriptions/listen` is Method not found, and
-    // discovery says `listChanged: false`, which is true. Turning it on again needs a bound on how many are held.
-    allowSubscriptions: false,
-    registrations: McpTools.layer.pipe(Layer.provide(McpParts.layer))
-  }),
-  path,
-  maxRequestBodyBytes
-).pipe(
-  // Its options are fixed, so an `IllegalArgumentError`, for options it refuses, would be a defect.
-  Layer.orDie
-)
+    maxRequestBodyBytes
+  ).pipe(
+    // Its options are fixed, so an `IllegalArgumentError`, for options it refuses, would be a defect.
+    Layer.orDie
+  )

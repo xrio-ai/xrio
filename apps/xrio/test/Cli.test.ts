@@ -3,7 +3,7 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
-import { ErrorBody, makeEngineKey } from "@xrio/contract"
+import { ErrorBody, makeEngineKey, webhookSecretForm } from "@xrio/contract"
 import { Browser } from "@xrio/driver"
 import { exportedAt, makeCollector } from "@xrio/engine/test/Collector"
 import { systemPath } from "@xrio/engine/test/Paths"
@@ -1034,6 +1034,23 @@ describe("xrio's settings", () => {
       const variable = yield* xrio(["config", "show"], { env: { XRIO_ALLOW: "10.0.0.0/8, bad/site" } })
       assert.strictEqual(variable.code, usageError)
       assert.include(variable.stderr, "XRIO_ALLOW cannot be used: its entry 2 is not a host name")
+      // The webhooks' own list, read and refused as the pages' is, each by its own names.
+      const webhookFlagged = yield* xrio([
+        "config",
+        "show",
+        "--webhook-allow",
+        "127.0.0.1",
+        "--webhook-allow",
+        "bad/site"
+      ])
+      assert.strictEqual(webhookFlagged.code, usageError)
+      assert.include(webhookFlagged.stderr, "--webhook-allow cannot be used: its entry 2 is not a host name")
+      const webhookVariable = yield* xrio(["config", "show"], { env: { XRIO_WEBHOOK_ALLOW: "bad/site" } })
+      assert.strictEqual(webhookVariable.code, usageError)
+      assert.include(webhookVariable.stderr, "XRIO_WEBHOOK_ALLOW cannot be used: its entry 1 is not a host name")
+      const spaced = yield* xrio(["config", "show", "--webhook-allow", "127.0.0.1 "])
+      assert.strictEqual(spaced.code, usageError)
+      assert.include(spaced.stderr, "which XRIO_WEBHOOK_ALLOW reads otherwise")
       // An entry is never written: a mistaken one, as a URL, can hold a password.
       const url = yield* configFile("allow: [\"http://user:secret-password@intranet.test/\"]\n")
       const shown = yield* xrio(["config", "show", "--config", url])
@@ -1532,6 +1549,142 @@ describe("xrio's settings", () => {
       assert.include(unset.stderr, `otlpHeaders in ${file} names TEST_HEADERS, which is unset or empty`)
       for (const ran of [fromVariable, fromFile, both, overridden, literal, unset]) {
         assert.notInclude(ran.stdout + ran.stderr, "COLLECTORSECRET7319")
+      }
+    }).pipe(Effect.scoped))
+
+  it.effect("reads the webhooks' secret from XRIO_WEBHOOK_SECRET, or from the variable the file names, and never shows it", () =>
+    Effect.gen(function*() {
+      const secret = `whsec_${Buffer.alloc(32, 4).toString("base64")}`
+      // Out of the contract's form: 16 bytes, fewer than it takes.
+      const short = `whsec_${Buffer.alloc(16, 4).toString("base64")}`
+      const fromVariable = yield* xrio(["config", "show"], { env: { XRIO_WEBHOOK_SECRET: secret } })
+      assert.deepStrictEqual(shownRow(fromVariable.stdout, "webhookSecret"), {
+        source: "XRIO_WEBHOOK_SECRET",
+        value: "(set, not shown)"
+      })
+      const file = yield* configFile("webhookSecret: ${TEST_WEBHOOK_SECRET}\n")
+      const fromFile = yield* xrio(["config", "show", "--config", file], { env: { TEST_WEBHOOK_SECRET: secret } })
+      assert.deepStrictEqual(shownRow(fromFile.stdout, "webhookSecret"), { source: "file", value: "(set, not shown)" })
+      // Never the text the key holds either, which a user may have pasted a secret into.
+      assert.notInclude(fromFile.stdout + fromFile.stderr, "TEST_WEBHOOK_SECRET")
+      assert.deepStrictEqual(shownRow((yield* xrio(["config", "show"])).stdout, "webhookSecret"), {
+        source: "default",
+        value: "(unset)"
+      })
+      // Each place is checked against the contract's form, the file's too where the variable wins over it.
+      const badVariable = yield* xrio(["config", "show"], { env: { XRIO_WEBHOOK_SECRET: short } })
+      assert.strictEqual(badVariable.code, usageError)
+      assert.include(
+        badVariable.stderr,
+        `XRIO_WEBHOOK_SECRET cannot be used: it is not a webhook's secret, ${webhookSecretForm}`
+      )
+      const overridden = yield* xrio(["config", "show", "--config", file], {
+        env: { XRIO_WEBHOOK_SECRET: secret, TEST_WEBHOOK_SECRET: short }
+      })
+      assert.strictEqual(overridden.code, usageError)
+      assert.include(overridden.stderr, `webhookSecret in ${file} cannot be used: it is not a webhook's secret`)
+      // The file holds no secret: one written in it is refused, and so is a variable it names that is unset.
+      const written = yield* configFile(`webhookSecret: ${secret}\n`)
+      const literal = yield* xrio(["config", "show", "--config", written])
+      assert.strictEqual(literal.code, usageError)
+      assert.include(
+        literal.stderr,
+        `webhookSecret in ${written} must name the environment variable that holds the webhooks' secret, `
+          + "as ${MY_WEBHOOK_SECRET}"
+      )
+      const unset = yield* xrio(["config", "show", "--config", file], { env: { TEST_WEBHOOK_SECRET: undefined } })
+      assert.strictEqual(unset.code, usageError)
+      assert.include(unset.stderr, `webhookSecret in ${file} names a variable that is unset or empty`)
+      // A secret pasted without its prefix, of letters and digits alone, reads as the name of an unset variable: the
+      // refusal names the key and the file, and quotes nothing the key holds.
+      const bare = Buffer.alloc(32, 65).toString("base64").replace(/=+$/u, "")
+      const bareFile = yield* configFile(`webhookSecret: \${${bare}}\n`)
+      const bareRan = yield* xrio(["config", "show", "--config", bareFile])
+      assert.strictEqual(bareRan.code, usageError)
+      assert.include(bareRan.stderr, `webhookSecret in ${bareFile} names a variable that is unset or empty`)
+      assert.notInclude(bareRan.stdout + bareRan.stderr, bare)
+      // Nor does any other refusal of the variable the key names, each of which the proxy's and the collector's
+      // name.
+      const refusedNames = {
+        XDG_DATA_HOME: "a variable xrio reads for another setting or a default it shows",
+        XRIO_HOST: "one of xrio's own variables",
+        NODE_OPTIONS: "a variable an Engine a client starts is not given",
+        LC_WEBHOOK_SECRET: "a variable the browser is given",
+        OTEL_WEBHOOK_SECRET: "one of OpenTelemetry's own variables, which xrio leaves unread"
+      }
+      for (const [variable, why] of Object.entries(refusedNames)) {
+        const refusedFile = yield* configFile(`webhookSecret: \${${variable}}\n`)
+        // NODE_OPTIONS holds one that Node takes, since the command's own Node reads it too.
+        const value = variable === "NODE_OPTIONS" ? "--max-old-space-size=4096" : secret
+        const ran = yield* xrio(["config", "show", "--config", refusedFile], { env: { [variable]: value } })
+        assert.strictEqual(ran.code, usageError, variable)
+        assert.include(ran.stderr, `webhookSecret in ${refusedFile} names ${why}`, variable)
+        assert.notInclude(ran.stdout + ran.stderr, variable)
+        assert.notInclude(ran.stdout + ran.stderr, secret.slice("whsec_".length))
+      }
+      // A secret pasted in the variable's place, of letters and digits alone, so that it reads as a variable's name,
+      // which is unset: refused as a secret, and quoted nowhere.
+      const named = `whsec_${Buffer.alloc(24, 65).toString("base64")}`
+      const pasted = yield* configFile(`webhookSecret: \${${named}}\n`)
+      const inPlace = yield* xrio(["config", "show", "--config", pasted])
+      assert.strictEqual(inPlace.code, usageError)
+      assert.include(
+        inPlace.stderr,
+        `webhookSecret in ${pasted} holds a webhook's secret where the name of the variable that holds the webhooks' `
+          + "secret goes"
+      )
+      assert.notInclude(inPlace.stdout + inPlace.stderr, named.slice("whsec_".length))
+      // The same without its base64 padding, which the contract's form refuses: 32 bytes of 0x41 are 43 letters and
+      // one `=`, which the paste leaves out; and with its prefix in capitals. Refused as a secret all the same, and
+      // quoted nowhere.
+      for (
+        const otherForm of [
+          `whsec_${Buffer.alloc(32, 65).toString("base64").replace(/=+$/u, "")}`,
+          `WHSEC_${"A".repeat(44)}`
+        ]
+      ) {
+        const unpadded = yield* configFile(`webhookSecret: \${${otherForm}}\n`)
+        const ran = yield* xrio(["config", "show", "--config", unpadded])
+        assert.strictEqual(ran.code, usageError)
+        assert.include(
+          ran.stderr,
+          `webhookSecret in ${unpadded} holds a webhook's secret where the name of the variable`
+        )
+        assert.notInclude(ran.stdout + ran.stderr, otherForm.slice("whsec_".length))
+      }
+      // Each refusal names both places the secret is set, whichever it came from.
+      for (const ran of [badVariable, overridden, literal, unset, bareRan, inPlace]) {
+        assert.include(
+          ran.stderr,
+          "The webhooks' secret is set by XRIO_WEBHOOK_SECRET, or by webhookSecret in xrio.yaml naming the variable "
+            + "that holds it"
+        )
+      }
+      for (const ran of [fromVariable, fromFile, badVariable, overridden, literal, unset]) {
+        assert.notInclude(ran.stdout + ran.stderr, secret.slice("whsec_".length))
+        assert.notInclude(ran.stdout + ran.stderr, short.slice("whsec_".length))
+      }
+    }).pipe(Effect.scoped))
+
+  it.effect("reads the proxy and the collector's headers from a variable whose name reads as a webhook's secret, and quotes no such name", () =>
+    Effect.gen(function*() {
+      const secrets = {
+        proxy: { variable: "WHSEC_PROXY", value: "http://user-session-abc:secret-password@127.0.0.1:8000" },
+        otlpHeaders: { variable: "whsec_HEADERS", value: "Authorization=Bearer%20COLLECTORSECRET7319" }
+      }
+      for (const [key, { value, variable }] of Object.entries(secrets)) {
+        // A variable of the user's own with such a name is read, as any other.
+        const file = yield* configFile(`${key}: \${${variable}}\n`)
+        const ran = yield* xrio(["config", "show", "--config", file], { env: { [variable]: value } })
+        assert.strictEqual(ran.code, 0, `${key}: ${ran.stderr}`)
+        assert.deepStrictEqual(shownRow(ran.stdout, key), { source: "file", value: "(set, not shown)" })
+        // A webhook's secret pasted in its place, which names a variable that is unset, is quoted nowhere.
+        const pasted = `whsec_${Buffer.alloc(32, 65).toString("base64").replace(/=+$/u, "")}`
+        const pastedFile = yield* configFile(`${key}: \${${pasted}}\n`)
+        const refused = yield* xrio(["config", "show", "--config", pastedFile])
+        assert.strictEqual(refused.code, usageError, key)
+        assert.include(refused.stderr, `${key} in ${pastedFile} names a variable that is unset or empty`)
+        assert.notInclude(refused.stdout + refused.stderr, pasted.slice("whsec_".length))
       }
     }).pipe(Effect.scoped))
 

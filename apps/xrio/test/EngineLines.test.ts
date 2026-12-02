@@ -37,6 +37,11 @@ const reads = {
     value: [],
     source: { _tag: "Flag" }
   },
+  webhookAllow: {
+    names: { key: ["webhookAllow"], flag: "webhook-allow", secret: false, kind: "relaxes" },
+    value: [],
+    source: { _tag: "Flag" }
+  },
   proxy: {
     names: { key: ["proxy"], variable: "XRIO_PROXY", secret: true, kind: "destination" },
     value: Option.none(),

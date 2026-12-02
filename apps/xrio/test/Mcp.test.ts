@@ -20,6 +20,7 @@ import { vi } from "vitest"
 import * as Mcp from "../src/Mcp.ts"
 import { cursorOf, maxCursorLength, maxPartLength } from "../src/McpParts.ts"
 import { httpUrlStart, maxJobIdLength } from "../src/McpTools.ts"
+import { webhookSecretUnset } from "../src/Settings.ts"
 import { idleEngine } from "./IdleEngine.ts"
 import { openSession, post, readToEnd, type Send, stateless, textsOf, type ToolResult } from "./McpClient.ts"
 import { decoder, key, otherKey, requestOf, withHandler } from "./RestClient.ts"
@@ -137,11 +138,19 @@ layer(idleEngine)("The MCP server's tools", (it) => {
       const [, fetch, , batch, crawl, job] = tools
       assert.includeMembers(Object.keys(fetch?.inputSchema.properties ?? {}), ["url", "urls", "formats", "cursor"])
       assert.notInclude(Object.keys(batch?.inputSchema.properties ?? {}), "screenshot")
-      // A Crawl's fields as the REST API takes them, with no Screenshot, no webhook and no cursor, since it answers whole.
+      // A Crawl's fields as the REST API takes them, with no Screenshot and no cursor, since it answers whole.
       const crawlFields = Object.keys(crawl?.inputSchema.properties ?? {})
       assert.includeMembers(crawlFields, ["url", "include", "exclude", "maxDepth", "scope", "ignoreRobotsTxt", "limit"])
-      assert.includeMembers(crawlFields, ["formats", "mode", "waitFor", "actions"])
-      for (const absent of ["screenshot", "webhook", "cursor"]) assert.notInclude(crawlFields, absent)
+      assert.includeMembers(crawlFields, ["formats", "mode", "waitFor", "actions", "webhook"])
+      for (const absent of ["screenshot", "cursor"]) assert.notInclude(crawlFields, absent)
+      // A webhook's URL and kinds, and no secret, which the model would read and its transcript keep.
+      const webhook = Schema.decodeUnknownSync(
+        Schema.Struct({
+          properties: Schema.Record(Schema.String, Schema.Unknown),
+          additionalProperties: Schema.Literal(false)
+        })
+      )(crawl?.inputSchema.properties["webhook"])
+      assert.deepStrictEqual(Object.keys(webhook.properties), ["url", "events"])
       // The start URL's scheme, as the map tool's input schema states it.
       const crawlUrl = Schema.decodeUnknownSync(Schema.Struct({ pattern: Schema.String, description: Schema.String }))(
         crawl?.inputSchema.properties["url"]
@@ -176,7 +185,8 @@ layer(idleEngine)("The MCP server's tools", (it) => {
           // A Crawl's decoder names a key only where its schema declares it, as a Screenshot it refuses by name; any
           // other is the caller's text, which can hold its URL or a rule.
           session.callTool("crawl", { url: "https://example.com/", screenshot: { fullPage: true } }),
-          // A webhook, whole or not, whose secret the tool's arguments would show to the model.
+          // A webhook with a secret, which the tool's arguments would show to the model; and one where the server has no
+          // secret of its own to sign with.
           session.callTool("crawl", { url: "https://example.com/", webhook: { url: "https://hooks.example/" } }),
           session.callTool("crawl", {
             url: "https://example.com/",
@@ -195,8 +205,8 @@ layer(idleEngine)("The MCP server's tools", (it) => {
         `["waitFor"]["visibel"]`,
         `["cancelled"]`,
         `["screenshot"]`,
-        "The crawl tool takes no webhook",
-        "The crawl tool takes no webhook",
+        webhookSecretUnset,
+        "The crawl tool's webhook takes no secret",
         "a field the contract does not know"
       ]
       for (const [result, field] of results.map((each, index) => [each, fields[index] ?? ""] as const)) {
@@ -300,7 +310,9 @@ layer(idleEngine)("The MCP server's tools", (it) => {
             { url, include: ["/rivers/*"], exclude: ["/rivers/old"], scope: "host", maxDepth: 1, limit: 5 },
             { url, ignoreRobotsTxt: true, mode: "http", formats: ["markdown", "links"] },
             // As the URL parser reads a URL's start, as the decoder does.
-            { url: "HTTPS://example.com/" }
+            { url: "HTTPS://example.com/" },
+            { url, webhook: { url } },
+            { url, webhook: { url, events: ["jobEnded"] } }
           ],
           refused: [
             {},
@@ -311,9 +323,9 @@ layer(idleEngine)("The MCP server's tools", (it) => {
             { url, limit: 0 },
             { url, scope: "everywhere" },
             { url, formats: [] },
-            // The tool's schema names no webhook, whose secret would be the model's to read.
-            { url, webhook: { url } },
-            { url, webhook: { url, secret: `whsec_${Buffer.alloc(32, 3).toString("base64")}` } }
+            // The tool's webhook takes no secret, which would be the model's to read.
+            { url, webhook: { url, secret: `whsec_${Buffer.alloc(32, 3).toString("base64")}` } },
+            { url, webhook: { url, events: [] } }
           ]
         },
         {

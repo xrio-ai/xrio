@@ -89,11 +89,12 @@ type FetchInput = Command.Command.Config.Infer<typeof fetchFlags>
 
 const isXrioError = Schema.is(XrioError)
 
-/** Why the Guard cannot take a private destination of the settings', naming where it came from. */
-const allowProblem = (entry: string, reads: Pick<Reads, "allow">) =>
-  `${describeSource(reads.allow.names, reads.allow.source)} cannot be used: ${
-    allowEntryProblem(reads.allow.value, entry)
-  }`
+/**
+ * Why a Guard cannot take a private destination of the settings' list
+ * `read`, `allow` or `webhookAllow`, naming where it came from.
+ */
+const allowProblem = (entry: string, read: Reads["allow"]) =>
+  `${describeSource(read.names, read.source)} cannot be used: ${allowEntryProblem(read.value, entry)}`
 
 /**
  * What another program wrote as the Engine could not start, for its lines to
@@ -112,7 +113,7 @@ export const startOutput = (error: Engine.EngineUnavailable): ReadonlyArray<stri
  */
 export const startProblem = (
   error: Engine.EngineUnavailable,
-  reads: Pick<Reads, "allow" | "proxy" | "contentWorkers" | "maxBodyMiB">
+  reads: Pick<Reads, "allow" | "webhookAllow" | "proxy" | "contentWorkers" | "maxBodyMiB">
 ): string => {
   switch (error._tag) {
     case "BrowserLaunchError":
@@ -127,11 +128,9 @@ export const startProblem = (
         + "packages/engine/tools/fetch-location-database.sh downloads one, or name yours with --location-database. "
         + `The system said: ${error.reason}`
     case "InvalidAllowEntry":
-      return allowProblem(error.entry, reads)
+      return allowProblem(error.entry, reads.allow)
     case "InvalidWebhookAllowEntry":
-      // Never its text, which `allowProblem` does not name either: a mistaken entry, such as a URL, can hold a
-      // password. And no setting of `xrio`'s gives this list, so there is no setting or place in it to name.
-      return "An entry of the webhooks' allow-list is not a host name, an IP address or a CIDR range"
+      return allowProblem(error.entry, reads.webhookAllow)
     case "PersonaLibraryError":
       return `The Persona library's ${error.entry} does not fit this browser: ${error.reason}`
     case "InvalidSiteLimits":
@@ -375,7 +374,7 @@ const inProcess = Effect.fn("xrio.fetch.inProcess")(
     // several, what their pages share, which `ask` and the checks below
     // refuse, since a URL the Guard refuses fails its own page alone.
     const guard = yield* Guard.make({ allow: settings.allow }).pipe(
-      Effect.catch((error) => refuse(new InvalidRequest({ message: allowProblem(error.entry, reads) })))
+      Effect.catch((error) => refuse(new InvalidRequest({ message: allowProblem(error.entry, reads.allow) })))
     )
     if (!(request instanceof FetchUrlsRequest)) yield* Fetcher.checkRequest(request, guard).pipe(Effect.catch(refuse))
     yield* SessionPool.routeFor(Option.getOrUndefined(source), "check", request.country).pipe(

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as NodeHttpClient from "@effect/platform-node/NodeHttpClient"
 import * as NodeServices from "@effect/platform-node/NodeServices"
-import type { EngineSettings, SettingValue } from "@xrio/contract"
+import { type EngineSettings, engineSettingsForm, type SettingValue } from "@xrio/contract"
 import { XrioClient } from "@xrio/sdk/effect"
 import { Effect, Layer, Option } from "effect"
 import { timingSafeEqual } from "node:crypto"
@@ -14,6 +14,7 @@ import * as Finder from "./Finder.ts"
 import { valueCut } from "./Output.ts"
 import * as ProcessState from "./ProcessState.ts"
 import { comparable, engineOptionsFor, engineVariables, nameTheBrowser, type Reads, valuesOf } from "./Settings.ts"
+import { settingValue } from "./SettingsDigest.ts"
 
 /** Whether two digests, as `GET /v1/engine` gives them, are one, compared in constant time. */
 const sameDigest = (ours: string, theirs: string): boolean => {
@@ -97,6 +98,38 @@ export const settingsVerdict = (
   const differing = differingSettings(ours, theirs.value)
   return differing.length > 0 ? Effect.fail(new SettingsDiffer({ settings: differing })) : Effect.void
 }
+
+/**
+ * Whether the Engine `found` signs a Crawl's webhook with the secret `reads`
+ * set, for `xrio mcp`, which uses an Engine it finds with that Engine's own
+ * settings but for this one: the MCP server's crawl tool runs in the Engine
+ * and signs with the Engine's secret, so an agent's Crawls would otherwise
+ * be signed with a secret its receiver, given this one, refuses, each
+ * delivery given up unseen. With no secret set, the Engine's own is used, as
+ * its other settings are. With one, the Engine is asked the settings it runs
+ * with (`EngineAsked.ask`) and its `webhookSecret` compared by its digest, as
+ * `settingsVerdict` compares each setting, neither side giving the secret;
+ * one that differs, or an answer that gives none this `xrio` reads, ends the
+ * connection (`SettingsDiffer`), and one that did not answer is not reached
+ * (`EngineNotReached`).
+ */
+export const webhookSecretVerdict = Effect.fn("RunningEngine.webhookSecretVerdict")(
+  function*(found: Finder.FoundEngine, reads: Pick<Reads, "webhookSecret">) {
+    const ours = reads.webhookSecret.value
+    if (Option.isNone(ours)) return
+    const name = "webhookSecret"
+    // This setting alone, on each side: an Engine `xrio mcp` finds runs with its own others.
+    const alone = (value: SettingValue | undefined): EngineSettings => ({
+      form: engineSettingsForm,
+      values: { [name]: value ?? null }
+    })
+    const asked = yield* EngineAsked.ask(found)
+    const theirs = asked._tag === "Read" && asked.description.settings?.form === engineSettingsForm
+      ? { ...asked, description: { ...asked.description, settings: alone(asked.description.settings.values[name]) } }
+      : asked
+    yield* settingsVerdict(theirs, alone(settingValue(found.key, name, ours)), found.url)
+  }
+)
 
 /**
  * A client of the Engine on the state directory `reads` name, which finds

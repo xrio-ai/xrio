@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { BatchPartResponse } from "@xrio/contract"
+import { BatchPartResponse, type WebhookSecret } from "@xrio/contract"
 import { Effect, Layer, Redacted, Schema } from "effect"
 import { HttpRouter, HttpServer } from "effect/http"
 import * as Server from "../src/Server.ts"
@@ -36,15 +36,17 @@ export type Handler = (request: Request) => Promise<Response>
 
 /**
  * Runs `use` with a handler of what the Engine serves (`Server.routes`) to
- * `access`, the key `key` alone unless given, run with the Engine this test
- * provides and with `telemetry`, through the Web's requests and responses,
- * so that nothing listens; the handler is disposed of once `use` has ended,
- * which closes `telemetry`, so that it sends what it holds.
+ * `access`, the key `key` alone unless given, with the secret its MCP
+ * server's crawl tool signs a webhook with when `access` names one, run with
+ * the Engine this test provides and with `telemetry`, through the Web's
+ * requests and responses, so that nothing listens; the handler is disposed
+ * of once `use` has ended, which closes `telemetry`, so that it sends what
+ * it holds.
  */
 export const withHandler = <A>(
   use: (handler: Handler) => Promise<A>,
   telemetry: Layer.Layer<never> = Layer.empty,
-  access: Server.Access = { key: Redacted.make(key) }
+  access: Server.Access & { readonly webhookSecret?: WebhookSecret } = { key: Redacted.make(key) }
 ) =>
   Effect.gen(function*() {
     const services = yield* Effect.context<Server.EngineServices>()

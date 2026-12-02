@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
 import { Browser } from "@xrio/driver"
-import { BrowserHealth, Cache, Engine, Guard, LocationDatabase, Relay, Storage } from "@xrio/engine"
+import { BrowserHealth, Cache, Engine, Guard, LocationDatabase, Relay, Storage, WebhookPost } from "@xrio/engine"
 import { Option } from "effect"
 import { startOutput, startProblem } from "../src/FetchCommand.ts"
 import { printableLine } from "../src/Output.ts"
@@ -13,6 +13,17 @@ import type { Source } from "../src/Settings.ts"
  */
 const readFrom = (source: Source, proxySource: Source) => ({
   allow: { names: { key: ["allow"], flag: "allow", secret: false, kind: "relaxes" }, value: ["intranet.test"], source },
+  webhookAllow: {
+    names: {
+      key: ["webhookAllow"],
+      flag: "webhook-allow",
+      variable: "XRIO_WEBHOOK_ALLOW",
+      secret: false,
+      kind: "relaxes"
+    },
+    value: ["10.0.0.0/8", "hooks.test"],
+    source
+  },
   proxy: {
     names: { key: ["proxy"], variable: "XRIO_PROXY", secret: true, kind: "destination" },
     value: Option.none(),
@@ -87,6 +98,11 @@ describe("startProblem", () => {
 
   it("names where a private destination or the proxy it could not use came from", () => {
     const entry = new Guard.InvalidAllowEntry({ entry: "intranet.test" })
+    // The webhooks' list, by its own setting, and its entry by its place.
+    assert.strictEqual(
+      startProblem(new WebhookPost.InvalidWebhookAllowEntry({ entry: "hooks.test" }), input),
+      "--webhook-allow cannot be used: its entry 2 is not a host name, an IP address or a CIDR range"
+    )
     const proxy = new Relay.InvalidProxySource({ reason: "its user name has no -session-" })
     assert.strictEqual(
       startProblem(entry, input),

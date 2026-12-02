@@ -13,7 +13,15 @@ import {
 } from "./EngineConnection.ts"
 import { engineUnavailable, type Exit, exitCodeOf } from "./ExitCode.ts"
 import { failToStart, failWith, failWithBody, type WrittenErrorBody } from "./Output.ts"
-import { type Reads, readSettings, settingsFlags, telemetry, telemetryProblem, valuesOf } from "./Settings.ts"
+import {
+  type Reads,
+  readSettings,
+  type Settings,
+  settingsFlags,
+  telemetry,
+  telemetryProblem,
+  valuesOf
+} from "./Settings.ts"
 
 /** The body of an error a client read from a newer Engine, which this `xrio` does not know, as the Engine gave it. */
 const unknownErrorBody = (error: UnknownError): WrittenErrorBody => ({
@@ -97,6 +105,16 @@ export const failWithClientError = (error: ClientFailure, requestId: string, jso
 }
 
 /**
+ * Why a running Engine whose settings are not the command's cannot be used,
+ * `error`, and what to do: run `xrio stop` and try again, and, where the
+ * command can run its own Engine, `alsoInProcess`, use `--in-process`.
+ */
+export const settingsDifferLine = (error: SettingsDiffer, alsoInProcess: boolean) =>
+  `${error.message}. Run xrio stop with this command's settings, its --state-directory and --config among them, and try again${
+    alsoInProcess ? ", or use --in-process to run this command's own Engine" : ""
+  }`
+
+/**
  * Ends `xrio` for why a connection gave no Engine, under `requestId`: no
  * Engine reached, with `engineUnavailable`; a setting no Engine can run with,
  * as an invalid request, saying why; and a running Engine whose settings are
@@ -112,16 +130,7 @@ export const failToConnect = (
 ) => {
   if (error._tag === "EngineNotReached") return failToStart(error.reason, requestId, json, engineUnavailable)
   if (error._tag === "SettingsRefused") return failWith(new InvalidRequest({ message: error.message }), requestId, json)
-  return failWith(
-    new InvalidRequest({
-      message:
-        `${error.message}. Run xrio stop with this command's settings, its --state-directory and --config among them, and try again${
-          alsoInProcess ? ", or use --in-process to run this command's own Engine" : ""
-        }`
-    }),
-    requestId,
-    json
-  )
+  return failWith(new InvalidRequest({ message: settingsDifferLine(error, alsoInProcess) }), requestId, json)
 }
 
 /**
@@ -186,22 +195,22 @@ export const encodedRequest = Effect.fn("ThroughEngine.encodedRequest")(function
 })
 
 /**
- * Runs a command that reaches the Engine, in a span named `name`, under
- * the collector the command line's settings name. A setting that cannot be
- * used is refused as an invalid request, before anything else, as `xrio
- * fetch` refuses one. Then `prepare` checks the rest of the command line,
- * refusing (`Refuse`) what cannot be sent, before any Engine is reached,
- * so that a command line that cannot be used ends with its own code. Then
- * `use` runs with a client of the Engine on the state directory the
- * settings name (`clientOf`) and what `prepare` gave, and `xrio` ends with
- * what a call of the client failed with (`failWithClientError`). Each
+ * Runs a command that reaches the Engine, in a span named `name`, under the
+ * collector the command line's settings name. A setting that cannot be used
+ * is refused as an invalid request, before anything else, as `xrio fetch`
+ * refuses one. Then `prepare` checks the rest of the command line, with the
+ * settings read, refusing (`Refuse`) what cannot be sent, before any Engine
+ * is reached, so that a command line that cannot be used ends with its own
+ * code. Then `use` runs with a client of the Engine on the state directory
+ * the settings name (`clientOf`) and what `prepare` gave, and `xrio` ends
+ * with what a call of the client failed with (`failWithClientError`). Each
  * error is written under the command's own request id, but the Engine's,
  * under the id the Engine gave it.
  */
 export const withClient = <P, A, R1, R2>(
   name: string,
   input: EngineInput,
-  prepare: (refuse: Refuse) => Effect.Effect<P, Exit, R1>,
+  prepare: (refuse: Refuse, settings: Settings) => Effect.Effect<P, Exit, R1>,
   use: (client: XrioClient.XrioClient["Service"], prepared: P) => Effect.Effect<A, ClientFailure | Exit, R2>
 ) =>
   Effect.gen(function*() {
@@ -211,7 +220,7 @@ export const withClient = <P, A, R1, R2>(
       Effect.catch((problem) => refuse(new InvalidRequest({ message: problem.message })))
     )
     return yield* Effect.gen(function*() {
-      const prepared = yield* prepare(refuse)
+      const prepared = yield* prepare(refuse, valuesOf(reads))
       const client = yield* clientOf(reads, input.config, requestId, input.json)
       return yield* use(client, prepared).pipe(
         Effect.catch((error) =>

@@ -62,7 +62,9 @@ const settings: Settings = {
   jobMaxSiteWaitMs: 600_000,
   jobMaxStoredBytes: 1_000,
   allow: [],
+  webhookAllow: [],
   proxy: Option.none(),
+  webhookSecret: Option.none(),
   pinnedModes: {},
   searchBackend: Option.none()
 }
@@ -342,6 +344,11 @@ describe("engineOptions", () => {
     assert.notProperty(engineOptions(settings, browser), "search")
   })
 
+  it("gives the Engine the webhooks' own list of private destinations, apart from the pages'", () => {
+    const options = engineOptions({ ...settings, allow: ["10.0.0.0/8"], webhookAllow: ["127.0.0.1"] }, browser)
+    assert.deepStrictEqual([options.allow, options.webhooks], [["10.0.0.0/8"], { allow: ["127.0.0.1"] }])
+  })
+
   it("gives the Engine the Proxy Source the settings name, and none without one", () => {
     const proxy = "http://user-session-a:secret@proxy.test:8000"
     assert.deepStrictEqual(
@@ -363,10 +370,10 @@ describe("the JSON Schema of xrio.yaml", () => {
     )
   })
 
-  it("says of proxy and otlpHeaders that their reference may not name NODE_OPTIONS, which the read refuses", () => {
+  it("says of proxy, otlpHeaders and webhookSecret that their reference may not name NODE_OPTIONS, which the read refuses", () => {
     const properties = (schema as { readonly properties: Record<string, { readonly description?: string }> })
       .properties
-    for (const key of ["proxy", "otlpHeaders"]) {
+    for (const key of ["proxy", "otlpHeaders", "webhookSecret"]) {
       assert.include(properties[key]?.description, "not NODE_OPTIONS, which an Engine a client starts is not given")
     }
   })
@@ -379,6 +386,8 @@ maxAge: 60
 allow: [10.0.0.0/8]
 proxy: \${MY_PROXY}
 otlpHeaders: \${MY_HEADERS}
+webhookSecret: \${MY_WEBHOOK_SECRET}
+webhookAllow: [127.0.0.1]
 metricSites: 0
 siteLimits:
   maxInFlight: 4
@@ -395,6 +404,7 @@ jobs:
     assert.isFalse(validate({ unknown: 1 }))
     assert.isFalse(validate({ proxy: "http://user-session-a:secret@proxy.test:8000" }))
     assert.isFalse(validate({ otlpHeaders: "Authorization=Bearer%20secret" }))
+    assert.isFalse(validate({ webhookSecret: `whsec_${Buffer.alloc(32, 1).toString("base64")}` }))
     assert.isFalse(validate({ metricSites: 10_001 }))
     assert.isFalse(validate({ metricSites: 1.5 }))
     assert.isFalse(validate({ siteLimits: { maxInFlight: 0 } }))
@@ -482,6 +492,8 @@ describe("settingKinds", () => {
       stateDirectory: "state",
       locationDatabase: "state",
       allow: "relaxes",
+      webhookAllow: "relaxes",
+      webhookSecret: "destination",
       minFreeBytes: "relaxes",
       contentWorkers: "relaxes",
       "jobs.maxStoredBytes": "relaxes",

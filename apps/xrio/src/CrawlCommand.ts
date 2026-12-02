@@ -1,20 +1,23 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import {
   CrawlRequest,
+  CrawlWebhookEventType,
   decodeCrawlRequest,
   defaultCrawlLimit,
+  InvalidRequest,
   maxCrawlLimit,
   maxDiscoveryUrlLength
 } from "@xrio/contract"
 import { Fetcher } from "@xrio/engine"
-import { Effect, Redacted } from "effect"
+import { Effect, Option, Redacted } from "effect"
 import { Argument, Command, Flag } from "effect/cli"
 import { writeJob } from "./BatchCommand.ts"
 import { discoveryFieldsOf, discoveryFlags } from "./DiscoveryFlags.ts"
 import { printableLine, writeOutput } from "./Output.ts"
 import { pageFlags, pageOptionsOf } from "./PageOptions.ts"
 import { timeoutFlag } from "./RequestFlags.ts"
-import { encodedRequest, engineFlags, withClient } from "./ThroughEngine.ts"
+import { type Settings, webhookSecretUnset } from "./Settings.ts"
+import { encodedRequest, engineFlags, type Refuse, withClient } from "./ThroughEngine.ts"
 
 /** What a redirect to another Site at a Crawl's start does, as the url argument's help says it. */
 const startRedirectHelp =
@@ -68,8 +71,54 @@ const crawlFlags = {
       "An action to run on each page before it is read, as JSON, as xrio fetch --action takes one: click, type, scroll, wait, or script, whose value xrio job pages --json writes in the page's data.scripts, or, for a refused page kept with --blocked-page, in its error's details.page.scripts; may be repeated, and the actions run in order"
     )
   ),
+  // Redacted, as the URL is, since a webhook's URL can hold a token in its query. No flag takes its secret, which a
+  // process list or a shell's history would keep: it is the settings' own (`webhookOf`).
+  webhook: Flag.Redacted("webhook").pipe(
+    Flag.optional,
+    Flag.withDescription(
+      "Where to post the Crawl's events as they happen, an https URL, or an http one to a destination --webhook-allow opens; each delivery is signed with the secret XRIO_WEBHOOK_SECRET, or webhookSecret in xrio.yaml, gives, which must be set"
+    )
+  ),
+  webhookEvent: Flag.Literals("webhook-event", CrawlWebhookEventType.literals).pipe(
+    Flag.atLeast(0),
+    Flag.withDescription(
+      `A kind of the Crawl's events to post to --webhook: ${
+        CrawlWebhookEventType.literals.join(", ")
+      }; may be repeated, each kind once. Every kind by default`
+    )
+  ),
   ...engineFlags
 }
+
+/**
+ * The Crawl's webhook the flags name, signed with the settings' secret, as
+ * the request's field: none without `--webhook`. Refused before any Engine
+ * is reached when `--webhook-event` comes without `--webhook`, and when no
+ * secret is set (`webhookSecretUnset`), naming where to set it.
+ */
+const webhookOf = Effect.fn("CrawlCommand.webhookOf")(function*(
+  input: {
+    readonly webhook: Option.Option<Redacted.Redacted>
+    readonly webhookEvent: ReadonlyArray<CrawlWebhookEventType>
+  },
+  settings: Pick<Settings, "webhookSecret">,
+  refuse: Refuse
+) {
+  if (Option.isNone(input.webhook)) {
+    if (input.webhookEvent.length === 0) return {}
+    return yield* refuse(
+      new InvalidRequest({ message: "Give --webhook-event with --webhook, which names where the events are posted" })
+    )
+  }
+  if (Option.isNone(settings.webhookSecret)) return yield* refuse(new InvalidRequest({ message: webhookSecretUnset }))
+  return {
+    webhook: {
+      url: Redacted.value(input.webhook.value),
+      ...(input.webhookEvent.length === 0 ? {} : { events: input.webhookEvent }),
+      secret: Redacted.value(settings.webhookSecret.value)
+    }
+  }
+})
 
 /**
  * `xrio crawl <url>`: submits a Crawl of the Site the URL is on to the
@@ -77,7 +126,9 @@ const crawlFlags = {
  * following links that the rules its flags give take, each with the
  * options its flags give, apart from the command, and writes its id to
  * standard output, or with `--json` the Crawl as the Engine queued it. Its
- * pages and their progress are read with `xrio job`. A request the contract
+ * pages and their progress are read with `xrio job`; with `--webhook`, its
+ * events are also posted there as they happen, signed with the settings'
+ * secret (`webhookOf`). A request the contract
  * refuses, or whose options no page could be fetched with, is refused before
  * any Engine is reached, quoting neither the URL nor a rule.
  */
@@ -85,13 +136,14 @@ export const crawlCommand = Command.make(
   "crawl",
   crawlFlags,
   (input) =>
-    withClient("xrio.crawl", input, (refuse) =>
+    withClient("xrio.crawl", input, (refuse, settings) =>
       Effect.gen(function*() {
         const options = yield* pageOptionsOf(input, refuse)
+        const webhook = yield* webhookOf(input, settings, refuse)
         return yield* encodedRequest(
           decodeCrawlRequest,
           CrawlRequest,
-          { url: Redacted.value(input.url), ...discoveryFieldsOf(input), limit: input.limit, ...options },
+          { url: Redacted.value(input.url), ...discoveryFieldsOf(input), limit: input.limit, ...options, ...webhook },
           refuse,
           Fetcher.checkPageOptions
         )

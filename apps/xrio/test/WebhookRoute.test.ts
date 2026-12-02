@@ -98,6 +98,27 @@ describe("The REST API's Crawl with a webhook", () => {
       }
     }).pipe(Effect.scoped, Effect.provide(engine)))
 
+  it.live("takes no list of destinations in a request, so no caller opens one for its webhook; only the Engine's own list does", () =>
+    Effect.gen(function*() {
+      const webhook = { url: "http://127.0.0.1:9/hook", secret: secretText }
+      for (
+        const body of [
+          { url: "https://example.com/start", webhook: { ...webhook, allow: ["127.0.0.1"] } },
+          { url: "https://example.com/start", webhookAllow: ["127.0.0.1"], webhook },
+          { url: "https://example.com/start", allow: ["127.0.0.1"], webhook }
+        ]
+      ) {
+        const answered = yield* send({ path: "/v1/crawl", body })
+        assert.deepStrictEqual(
+          [answered.status, decodeError(jsonOf(answered)).error.type],
+          [400, "invalid_request"],
+          JSON.stringify(body)
+        )
+      }
+      const { error, status } = yield* refusalOf(webhook)
+      assert.deepStrictEqual([status, error.type], [403, "forbidden_target"])
+    }).pipe(Effect.scoped, Effect.provide(idleEngineWith())))
+
   it.live("refuses a webhook to a destination the Guard's list for pages opens and the webhooks' own does not", () =>
     Effect.gen(function*() {
       const { error, status } = yield* refusalOf({ url: "http://127.0.0.1:9/hook", secret: secretText })

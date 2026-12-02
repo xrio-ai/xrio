@@ -110,6 +110,13 @@
       },
       "description": "The private destinations the Guard lets through, each a host name, an IP address or a CIDR range"
     },
+    "webhookAllow": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "The private destinations a Crawl's webhook may reach, apart from allow, which is the pages': each a host name, an IP address or a CIDR range, to which a webhook may also be sent over plain http"
+    },
     "proxy": {
       "type": "string",
       "pattern": "^\\$\\{[A-Za-z_][A-Za-z0-9_]*\\}$",
@@ -119,6 +126,11 @@
       "type": "string",
       "pattern": "^\\$\\{[A-Za-z_][A-Za-z0-9_]*\\}$",
       "description": "The headers to send the collector with, such as its credentials, written as the environment variable that holds them, such as ${MY_HEADERS}, since the file holds no secret: name=value pairs separated by commas, each value percent-encoded, as OTEL_EXPORTER_OTLP_HEADERS writes them; the variable must be set, and be none xrio reads for another setting or a default path, none the browser is given, such as an LC_* or XDG_* one, no XRIO_* or OTEL_* one, and not NODE_OPTIONS, which an Engine a client starts is not given; XRIO_OTLP_HEADERS itself wins over it"
+    },
+    "webhookSecret": {
+      "type": "string",
+      "pattern": "^\\$\\{[A-Za-z_][A-Za-z0-9_]*\\}$",
+      "description": "The secret xrio crawl --webhook and the MCP server's crawl tool sign a Crawl's webhook deliveries with, whsec_ followed by 24 to 64 bytes in base64 (RFC 4648, section 4), padded, as the Standard Webhooks specification writes a secret, written as the environment variable that holds it, such as ${MY_WEBHOOK_SECRET}, since the file holds no secret; the variable must be set, and be none xrio reads for another setting or a default path, none the browser is given, such as an LC_* or XDG_* one, no XRIO_* or OTEL_* one, and not NODE_OPTIONS, which an Engine a client starts is not given; XRIO_WEBHOOK_SECRET itself wins over it"
     },
     "browserLimits": {
       "type": "object",

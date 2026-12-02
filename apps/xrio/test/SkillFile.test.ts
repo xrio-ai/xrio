@@ -506,6 +506,17 @@ const examples: ReadonlyArray<Example> = [
   {
     commands: [["xrio", "crawl", "--include", "/docs/", "--max-depth", "2", "--limit", "500", "https://example.com/"]]
   },
+  {
+    commands: [[
+      "xrio",
+      "crawl",
+      "--webhook",
+      "https://hooks.example.com/crawls",
+      "--webhook-event",
+      "jobEnded",
+      "https://example.com/"
+    ]]
+  },
   { commands: [["xrio", "job", "show", "<id>"]] },
   { commands: [["xrio", "job", "events", "<id>"]] },
   { commands: [["xrio", "job", "pages", "<id>"]] },

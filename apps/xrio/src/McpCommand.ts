@@ -9,7 +9,9 @@ import * as Finder from "./Finder.ts"
 import { exchangeWith } from "./McpExchange.ts"
 import * as McpRelay from "./McpRelay.ts"
 import { endWith, warn } from "./Output.ts"
+import * as RunningEngine from "./RunningEngine.ts"
 import { engineVariables, readSettings, settingsFlags, valuesOf } from "./Settings.ts"
+import { settingsDifferLine } from "./ThroughEngine.ts"
 
 const mcpFlags = { config: configFlag, settings: settingsFlags }
 
@@ -134,10 +136,13 @@ export const readInput = Effect.fn("McpCommand.readInput")(function*(
  * caller's server mode settings; it is given the settings `xrio mcp` read,
  * its flags' and the config file `--config` names, in its variables
  * (`Settings.engineVariables`, `FindOptions.variables`), as any client gives
- * an Engine it starts. One it finds already runs with its own. It relays each
- * message the client writes to standard input to the Engine's `/mcp`, and
- * each JSON-RPC message of the answer to standard output, which carries
- * nothing else (`McpRelay`); its own lines and logs go to standard error.
+ * an Engine it starts. One it finds already runs with its own, but for the
+ * webhooks' secret: when the settings set one, an Engine found as it starts
+ * that signs with another is not used, and it exits with `engineUnavailable`
+ * (`RunningEngine.webhookSecretVerdict`). It relays each message the client
+ * writes to standard input to the Engine's `/mcp`, and each JSON-RPC message
+ * of the answer to standard output, which carries nothing else (`McpRelay`);
+ * its own lines and logs go to standard error.
  *
  * At the end of standard input, once every line before it has been handed
  * on, it ends the session and exits 0, and leaves the Engine running; it ends
@@ -164,12 +169,25 @@ export const mcpCommand = Command.make("mcp", mcpFlags, (input) =>
     const runInBackground = Effect.runForkWith(yield* Effect.context<Stdio.Stdio>())
     const onStart = (pid: number) =>
       void runInBackground(Effect.ignore(warn(EngineLines.startedInBackground(stateDirectory, pid))))
+    // An Engine it finds is used with its own settings, but for the webhooks' secret, when this command sets one,
+    // which the Engine's MCP server signs an agent's Crawls with (`RunningEngine.webhookSecretVerdict`): checked each
+    // time the relay runs `connect`.
     const connect = Finder.findOrStart(stateDirectory, { variables, onStart }).pipe(
       Effect.provideContext(services),
-      Effect.map(exchangeWith),
       Effect.mapError((problem) =>
         new McpRelay.EngineGone({ reason: EngineLines.notFoundLine(problem), mayHaveArrived: false })
-      )
+      ),
+      Effect.tap((found) =>
+        RunningEngine.webhookSecretVerdict(found, reads).pipe(
+          Effect.mapError((refused) =>
+            new McpRelay.EngineGone({
+              reason: refused._tag === "SettingsDiffer" ? settingsDifferLine(refused, false) : refused.reason,
+              mayHaveArrived: false
+            })
+          )
+        )
+      ),
+      Effect.map(exchangeWith)
     )
     const write = yield* makeLineWriter()
     const relay = yield* McpRelay.make({ connect, write }).pipe(

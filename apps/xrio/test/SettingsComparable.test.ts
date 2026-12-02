@@ -7,6 +7,7 @@ import { ConfigProvider, Effect, Option, Predicate, Redacted, Schema } from "eff
 import { Command } from "effect/cli"
 import { createHmac } from "node:crypto"
 import { Place } from "../src/ConfigFile.ts"
+import { SettingsDiffer } from "../src/EngineConnection.ts"
 import * as Finder from "../src/Finder.ts"
 import { differingSettings } from "../src/RunningEngine.ts"
 import {
@@ -25,6 +26,7 @@ import {
 const key = Redacted.make("A".repeat(43))
 
 const proxy = "http://user-session-1:secret@proxy.test:8080"
+const webhookSecret = `whsec_${Buffer.alloc(32, 8).toString("base64")}`
 
 const workingDirectory = "/nonexistent-work"
 
@@ -61,7 +63,9 @@ const textSettings = new Set([
   "otlpHeaders",
   "releaseList",
   "allow",
+  "webhookAllow",
   "proxy",
+  "webhookSecret",
   "playbooks.pinnedModes",
   "search.backend"
 ])
@@ -73,7 +77,7 @@ describe("comparable", () => {
     Effect.gen(function*() {
       const reads = yield* readsFor(
         ["--max-age", "5", "--echo-endpoint", "https://echo.test/trace-token", "--allow", "10.0.0.1"],
-        { XRIO_PROXY: proxy }
+        { XRIO_PROXY: proxy, XRIO_WEBHOOK_SECRET: webhookSecret }
       )
       const settings = comparable(reads, key, Option.none())
       assert.strictEqual(settings.form, 1)
@@ -93,12 +97,22 @@ describe("comparable", () => {
       assert.strictEqual(settings.values["releaseCheck"], false)
       // A count of Sites, not a list of them.
       assert.strictEqual(settings.values["metricSites"], 100)
-      for (const name of ["echoEndpoint", "allow", "proxy", "locationDatabase"]) {
+      for (const name of ["echoEndpoint", "allow", "proxy", "webhookSecret", "locationDatabase"]) {
         assert.isTrue(isDigest(settings.values[name]), name)
       }
       // What the contract decodes, with no path, URL or secret in its text.
       const text = JSON.stringify(Schema.decodeUnknownSync(EngineSettings)(settings))
-      for (const secret of ["trace-token", "echo.test", "secret", "proxy.test", "10.0.0.1", "/nonexistent-home"]) {
+      for (
+        const secret of [
+          "trace-token",
+          "echo.test",
+          "secret",
+          "proxy.test",
+          "10.0.0.1",
+          "/nonexistent-home",
+          webhookSecret.slice("whsec_".length)
+        ]
+      ) {
         assert.notInclude(text, secret)
       }
     }))
@@ -127,9 +141,10 @@ describe("comparable", () => {
       }
     }
     visit(fileJsonSchema().properties, "")
-    // allow: the Guard lets its destinations through whatever their order, so it is compared sorted. No list setting
-    // whose order the Engine reads exists yet; one added must be placed here, in one list or the other.
-    const readWithoutOrder = ["allow"]
+    // allow and webhookAllow: each Guard lets its destinations through whatever their order, so each is compared
+    // sorted. No list setting whose order the Engine reads exists yet; one added must be placed here, in one list or
+    // the other.
+    const readWithoutOrder = ["allow", "webhookAllow"]
     const readInOrder: ReadonlyArray<string> = []
     assert.sameMembers(lists, [...readWithoutOrder, ...readInOrder])
     assert.sameMembers([...unordered], readWithoutOrder)
@@ -232,17 +247,46 @@ describe("comparable's digests of a record", () => {
 /** `count` distinct private ranges, each a /24. */
 const ranges = (count: number) => Array.from({ length: count }, (_, index) => `10.${index >> 8}.${index & 255}.0/24`)
 
-/** Whether `xrio` refuses the command line `args` as it reads its settings. */
-const refuses = (args: ReadonlyArray<string>) =>
+/** Whether `xrio` refuses the command line `args`, with the variables `env`, as it reads its settings. */
+const refuses = (args: ReadonlyArray<string>, env: Readonly<Record<string, string>> = {}) =>
   Effect.gen(function*() {
     const probe = Command.make("probe", { settings: settingsFlags }, ({ settings: flags }) =>
       Effect.asVoid(readSettings(Option.none(), flags)))
     return (yield* Effect.exit(Command.runWith(probe, { version: "test" })(args)))._tag === "Failure"
   }).pipe(
     Effect.provideService(Place, { workingDirectory, platform: "linux", home: "/nonexistent-home" }),
-    Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromEnv({ env: {} })),
+    Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromEnv({ env })),
     Effect.provide(NodeServices.layer)
   )
+
+describe("the webhooks' secret, compared", () => {
+  it.effect("is a digest only of a secret the contract takes, and null when none is set", () =>
+    Effect.gen(function*() {
+      const set = comparable(yield* readsFor([], { XRIO_WEBHOOK_SECRET: webhookSecret }), key, Option.none())
+      assert.isTrue(isDigest(set.values["webhookSecret"]))
+      assert.isNull(comparable(yield* readsFor([]), key, Option.none()).values["webhookSecret"])
+      // A secret out of the contract's form is refused as the settings are read, so no digest is made of it.
+      for (const text of [`whsec_${Buffer.alloc(16, 8).toString("base64")}`, "not a secret"]) {
+        assert.isTrue(yield* refuses([], { XRIO_WEBHOOK_SECRET: text }), text)
+      }
+    }))
+
+  it.effect("names webhookSecret where a running Engine's differs, and no part of either secret", () =>
+    Effect.gen(function*() {
+      const other = `whsec_${Buffer.alloc(32, 9).toString("base64")}`
+      const ours = comparable(yield* readsFor([], { XRIO_WEBHOOK_SECRET: webhookSecret }), key, Option.none())
+      const theirs = comparable(yield* readsFor([], { XRIO_WEBHOOK_SECRET: other }), key, Option.none())
+      const unset = comparable(yield* readsFor([]), key, Option.none())
+      for (const engine of [theirs, unset]) {
+        const differing = differingSettings(ours, engine)
+        assert.deepStrictEqual(differing, ["webhookSecret"])
+        const { message } = new SettingsDiffer({ settings: differing })
+        assert.include(message, "webhookSecret")
+        const text = `${message} ${JSON.stringify(ours)} ${JSON.stringify(engine)}`
+        for (const secret of [webhookSecret, other]) assert.notInclude(text, secret.slice("whsec_".length))
+      }
+    }))
+})
 
 describe("engineVariables", () => {
   it.effect("is given no flag's text that its variable would read otherwise: no empty text, no private destination XRIO_ALLOW would split or trim", () =>
@@ -259,6 +303,7 @@ describe("engineVariables", () => {
       // comma, or with a space at an end, as an IPv6 address with a zone, which the Guard takes, may have.
       for (const entry of ["office,printer.local", "fe80::1%eth0 ", " office", "office,"]) {
         assert.isTrue(yield* refuses(["--allow", entry]), JSON.stringify(entry))
+        assert.isTrue(yield* refuses(["--webhook-allow", entry]), JSON.stringify(entry))
       }
       assert.isFalse(yield* refuses(["--allow", "fe80::1%eth0"]))
       // A long list is read whatever its length; the finder refuses its variable, should it be too long for one.
@@ -269,17 +314,33 @@ describe("engineVariables", () => {
   it.effect("gives each setting its flag gave in its variable, the config file in XRIO_CONFIG, and no state directory", () =>
     Effect.gen(function*() {
       const reads = yield* readsFor(
-        ["--max-age", "5", "--allow", "10.0.0.1", "--allow", "10.0.0.2", "--state-directory", "/var/xrio/state"],
-        { XRIO_SITE_MAX_IN_FLIGHT: "3", XRIO_PROXY: proxy }
+        [
+          "--max-age",
+          "5",
+          "--allow",
+          "10.0.0.1",
+          "--allow",
+          "10.0.0.2",
+          "--webhook-allow",
+          "127.0.0.1",
+          "--webhook-allow",
+          "hooks.internal",
+          "--state-directory",
+          "/var/xrio/state"
+        ],
+        { XRIO_SITE_MAX_IN_FLIGHT: "3", XRIO_PROXY: proxy, XRIO_WEBHOOK_SECRET: webhookSecret }
       )
+      // The secret, which has no flag, stays in the variable it was read from, as the proxy does.
       assert.deepStrictEqual(engineVariables(Option.none(), reads), {
         XRIO_MAX_AGE: "5",
-        XRIO_ALLOW: "10.0.0.1,10.0.0.2"
+        XRIO_ALLOW: "10.0.0.1,10.0.0.2",
+        XRIO_WEBHOOK_ALLOW: "127.0.0.1,hooks.internal"
       })
       assert.deepStrictEqual(engineVariables(Option.some("xrio.yaml"), reads), {
         XRIO_CONFIG: "xrio.yaml",
         XRIO_MAX_AGE: "5",
-        XRIO_ALLOW: "10.0.0.1,10.0.0.2"
+        XRIO_ALLOW: "10.0.0.1,10.0.0.2",
+        XRIO_WEBHOOK_ALLOW: "127.0.0.1,hooks.internal"
       })
     }))
 

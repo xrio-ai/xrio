@@ -6,7 +6,10 @@ import {
   ResolvedMode,
   SearchBackendName,
   type SettingValue,
-  stateDirectoryVariable
+  stateDirectoryVariable,
+  WebhookSecret,
+  webhookSecretForm,
+  webhookSecretPrefix
 } from "@xrio/contract"
 import { Browser } from "@xrio/driver"
 import {
@@ -1158,6 +1161,15 @@ interface SecretOf {
   readonly what: string
   /** A variable of the user's own, as the help gives it, such as `MY_PROXY`. */
   readonly example: string
+  /**
+   * Whether a refusal quotes the name of the variable the file names. Not
+   * for a secret of letters and digits that a user may paste where the name
+   * goes, as a webhook's secret, which would then read as a name, and be
+   * quoted: such a refusal says what is wrong with the variable, naming the
+   * key and the file alone. A name that reads as a webhook's secret is quoted
+   * by no refusal, even where this field is true.
+   */
+  readonly quotesVariable: boolean
 }
 
 /**
@@ -1168,7 +1180,7 @@ interface SecretOf {
  */
 const referenced = (
   names: SettingNames,
-  { example, what }: SecretOf,
+  { example, quotesVariable, what }: SecretOf,
   written: { readonly value: unknown; readonly source: Extract<Source, { _tag: "File" }> }
 ) =>
   Effect.gen(function*() {
@@ -1184,46 +1196,66 @@ const referenced = (
       )
     )
     const variable = reference.slice(2, -1)
+    // A webhook's secret written in the variable's place, as `${whsec_...}`, can read as a variable's name. By its
+    // prefix alone, in any case, so that one the contract would refuse, as one without its base64 padding, is told
+    // apart too.
+    const holdsWebhookSecret = variable.toLowerCase().startsWith(webhookSecretPrefix)
+    // For the webhooks' secret, refused first, saying what it is and quoting nothing of it. Another secret's
+    // variable may have such a name, and is read.
+    if (holdsWebhookSecret && !quotesVariable) {
+      return yield* new SettingProblem({
+        message: `${key} in ${path} holds a webhook's secret where the name of the variable that holds ${what} `
+          + `goes: name the variable, as \${${example}}`
+      })
+    }
+    // What the key names, as each refusal below says it: the variable's name and why it cannot be used, or why
+    // alone, where the name is not quoted (`quotesVariable`) or reads as a webhook's secret.
+    const refusal = (why: string, unquoted = why) =>
+      quotesVariable && !holdsWebhookSecret
+        ? `${key} in ${path} names ${variable}, ${why}`
+        : `${key} in ${path} names ${unquoted}`
     if (shownVariables().has(variable)) {
       return yield* new SettingProblem({
-        message: `${key} in ${path} names ${variable}, a variable xrio reads for another setting `
-          + "or a default it shows: name one of its own"
+        message: `${refusal("a variable xrio reads for another setting or a default it shows")}: name one of its own`
       })
     }
     // Every XRIO_ variable is xrio's own, read for a setting or a command's own flag, such as xrio serve's
     // XRIO_HOST, whose value xrio may print.
     if (/^XRIO_/i.test(variable)) {
       return yield* new SettingProblem({
-        message: `${key} in ${path} names ${variable}, one of xrio's own variables: name one that `
-          + "is not xrio's"
+        message: `${refusal("one of xrio's own variables")}: name one that is not xrio's`
       })
     }
     // An Engine a client starts is not given NODE_OPTIONS (`Finder.engineEnvironment`), so a secret read from it
     // would be read by the client and not by the Engine it starts.
     if (variable === "NODE_OPTIONS") {
       return yield* new SettingProblem({
-        message: `${key} in ${path} names NODE_OPTIONS, which an Engine a client starts is not given: name one of `
-          + "its own"
+        message: `${
+          refusal("which an Engine a client starts is not given", "a variable an Engine a client starts is not given")
+        }: name one of its own`
       })
     }
     // The browser is given a few of the Engine's variables, which a page that took a renderer could read.
     if (Object.keys(Browser.environmentFrom({ [variable]: "" })).length > 0) {
       return yield* new SettingProblem({
-        message: `${key} in ${path} names ${variable}, a variable the browser is given: `
-          + "name one of its own"
+        message: `${refusal("a variable the browser is given")}: name one of its own`
       })
     }
     // OpenTelemetry's own variables are left unread.
     if (/^OTEL_/i.test(variable)) {
       return yield* new SettingProblem({
-        message: `${key} in ${path} names ${variable}, one of OpenTelemetry's own, which xrio `
-          + "leaves unread: name one of its own"
+        message: `${
+          refusal(
+            "one of OpenTelemetry's own, which xrio leaves unread",
+            "one of OpenTelemetry's own variables, which xrio leaves unread"
+          )
+        }: name one of its own`
       })
     }
     const value = yield* secret(variable)
     if (Option.isNone(value)) {
       return yield* new SettingProblem({
-        message: `${key} in ${path} names ${variable}, which is unset or empty`
+        message: refusal("which is unset or empty", "a variable that is unset or empty")
       })
     }
     return { value: value.value, source: written.source }
@@ -1290,7 +1322,11 @@ const checkProxy = (found: { readonly value: Redacted.Redacted; readonly source:
  * when `XRIO_PROXY` wins over the file. Without either, or with it empty or
  * blank, Sessions go Direct.
  */
-const readProxy = readReferencedSecret(proxyNames, { what: "the proxy", example: "MY_PROXY" }, checkProxy)
+const readProxy = readReferencedSecret(
+  proxyNames,
+  { what: "the proxy", example: "MY_PROXY", quotesVariable: true },
+  checkProxy
+)
 
 const proxy: Unflagged<Option.Option<Redacted.Redacted>> = {
   names: proxyNames,
@@ -1333,7 +1369,7 @@ const checkOtlpHeaders = (found: { readonly value: Redacted.Redacted; readonly s
  */
 const readOtlpHeaders = readReferencedSecret(
   otlpHeadersNames,
-  { what: "the collector's headers", example: "MY_HEADERS" },
+  { what: "the collector's headers", example: "MY_HEADERS", quotesVariable: true },
   checkOtlpHeaders
 )
 
@@ -1401,13 +1437,13 @@ const pinnedModes: Unflagged<Playbook.PinnedModesSettings> = {
   )
 }
 
-const allowNames: SettingNames = {
+const allowNames = {
   key: ["allow"],
   flag: "allow",
   variable: "XRIO_ALLOW",
   secret: false,
   kind: "relaxes"
-}
+} as const satisfies SettingNames
 
 /**
  * The entries of `XRIO_ALLOW`, separated by commas, which no host name,
@@ -1425,18 +1461,19 @@ export const allowEntryProblem = (entries: ReadonlyArray<string>, entry: string)
   `its entry ${entries.indexOf(entry) + 1} is not a host name, an IP address or a CIDR range`
 
 /**
- * Checks the private destinations: each as `XRIO_ALLOW` would read it back,
- * and each as the Guard reads it.
+ * Checks a list of private destinations, whose variable is `variable`: each
+ * entry as that variable would read it back, and each as the Guard reads it.
  */
-const checkAllow: Check<ReadonlyArray<string>> = (entries) => {
-  // An Engine a client starts is given its caller's list in `XRIO_ALLOW` (`engineVariables`), which splits it at
-  // commas and trims each entry: an entry it would read otherwise, one with a comma, with a space at an end or empty,
-  // which the Guard may take, as an IPv6 address with a zone and a space after it, is refused wherever it is given.
+const checkDestinations = (variable: string): Check<ReadonlyArray<string>> => (entries) => {
+  // An Engine a client starts is given its caller's list in the list's variable (`engineVariables`), which splits it
+  // at commas and trims each entry: an entry it would read otherwise, one with a comma, with a space at an end or
+  // empty, which the Guard may take, as an IPv6 address with a zone and a space after it, is refused wherever it is
+  // given.
   const unlike = entries.findIndex((entry) => allowFromText(entry)[0] !== entry)
   if (unlike !== -1) {
     return Effect.fail(
       new CheckFailed({
-        reason: `its entry ${unlike + 1} holds a comma or a space at an end, or is empty, which XRIO_ALLOW reads `
+        reason: `its entry ${unlike + 1} holds a comma or a space at an end, or is empty, which ${variable} reads `
           + "otherwise: give each entry by itself, with no space around it"
       })
     )
@@ -1449,22 +1486,20 @@ const checkAllow: Check<ReadonlyArray<string>> = (entries) => {
 const AllowList = Schema.Array(Schema.String)
 
 /**
- * The private destinations the Guard lets through: `--allow`, repeated; or
- * else `XRIO_ALLOW`, separated by commas; or else the file's list.
+ * The flag of a list of private destinations named by `names`, with `help`:
+ * repeated, it replaces the list of its variable, separated by commas, or of
+ * the file; each entry checked as `checkDestinations` checks it.
  */
-const allow: Flagged<ReadonlyArray<string>> = {
-  names: allowNames,
-  schema: AllowList,
-  description: "The private destinations the Guard lets through, each a host name, an IP address or a CIDR range",
-  flag: Flag.String("allow").pipe(
+const destinationsFlag = (
+  names: SettingNames & { readonly flag: string; readonly variable: string },
+  help: string
+) =>
+  Flag.String(names.flag).pipe(
     Flag.atLeast(0),
-    Flag.withDescription(
-      "A private destination to let through: a host name, an IP address or a CIDR range; may be repeated, and "
-        + "replaces the list of XRIO_ALLOW, separated by commas, or of allow in xrio.yaml"
-    ),
+    Flag.withDescription(help),
     Flag.map((entries) =>
       orDefault(
-        { names: allowNames, schema: AllowList, check: checkAllow, fromText: allowFromText },
+        { names, schema: AllowList, check: checkDestinations(names.variable), fromText: allowFromText },
         entries.length === 0
           ? Option.none()
           : Option.some({ _tag: "Parsed", value: entries, source: { _tag: "Flag" } } satisfies Written),
@@ -1474,14 +1509,132 @@ const allow: Flagged<ReadonlyArray<string>> = {
       ))
     )
   )
+
+/**
+ * The private destinations the Guard lets through: `--allow`, repeated; or
+ * else `XRIO_ALLOW`, separated by commas; or else the file's list.
+ */
+const allow: Flagged<ReadonlyArray<string>> = {
+  names: allowNames,
+  schema: AllowList,
+  description: "The private destinations the Guard lets through, each a host name, an IP address or a CIDR range",
+  flag: destinationsFlag(
+    allowNames,
+    "A private destination to let through: a host name, an IP address or a CIDR range; may be repeated, and "
+      + "replaces the list of XRIO_ALLOW, separated by commas, or of allow in xrio.yaml"
+  )
 }
+
+const webhookAllowNames = {
+  key: ["webhookAllow"],
+  flag: "webhook-allow",
+  variable: "XRIO_WEBHOOK_ALLOW",
+  secret: false,
+  kind: "relaxes"
+} as const satisfies SettingNames
+
+/**
+ * The private destinations a Crawl's webhook may reach, the webhooks' own
+ * list, apart from `allow`, which is the pages': `--webhook-allow`, repeated;
+ * or else `XRIO_WEBHOOK_ALLOW`, separated by commas; or else the file's
+ * list. Without it, a webhook reaches public destinations alone, and over
+ * `https` alone, as the Engine's own Guard for webhooks holds them
+ * (`Engine.WebhookSettings`).
+ */
+const webhookAllow: Flagged<ReadonlyArray<string>> = {
+  names: webhookAllowNames,
+  schema: AllowList,
+  description: "The private destinations a Crawl's webhook may reach, apart from allow, which is the pages': each a "
+    + "host name, an IP address or a CIDR range, to which a webhook may also be sent over plain http",
+  flag: destinationsFlag(
+    webhookAllowNames,
+    "A private destination a Crawl's webhook may reach, apart from --allow, which is the pages': a host name, an IP "
+      + "address or a CIDR range, to which a webhook may also be sent over plain http; may be repeated, and replaces "
+      + "the list of XRIO_WEBHOOK_ALLOW, separated by commas, or of webhookAllow in xrio.yaml"
+  )
+}
+
+const webhookSecretNames = {
+  key: ["webhookSecret"],
+  variable: "XRIO_WEBHOOK_SECRET",
+  secret: true,
+  kind: "destination"
+} as const satisfies SettingNames
+
+/**
+ * Checks a webhook's secret, `found`, as the contract reads one
+ * (`WebhookSecret`), kept redacted; a refusal names where it came from and
+ * the form, and never the secret, nor the schema's issue, which could quote it.
+ */
+const checkWebhookSecret = (found: { readonly value: Redacted.Redacted; readonly source: Source }) =>
+  Schema.decodeUnknownEffect(WebhookSecret)(Redacted.value(found.value)).pipe(
+    Effect.map((value) => ({ value, source: found.source })),
+    Effect.mapError(() =>
+      new SettingProblem({
+        message: `${describeSource(webhookSecretNames, found.source)} cannot be used: it is not a webhook's `
+          + `secret, ${webhookSecretForm}`
+      })
+    )
+  )
+
+/**
+ * The secret that `xrio crawl --webhook` and the MCP server's crawl tool
+ * sign a Crawl's webhook deliveries with, since neither takes a secret as an
+ * argument, which a process list, a shell's history or an agent's transcript
+ * would keep: `XRIO_WEBHOOK_SECRET`, or the variable the file's
+ * `webhookSecret` names, as `${MY_WEBHOOK_SECRET}`, as for the proxy, since
+ * the file holds no secret. Both are checked, and `XRIO_WEBHOOK_SECRET` wins.
+ * Without either, or with it empty or blank, none, and a webhook is refused
+ * there before anything is submitted. One secret for every Crawl they start;
+ * a caller who wants one for each Crawl gives it in the request, through the
+ * REST API or an SDK. Every refusal also names both places it is set, the
+ * variable and the key, whichever it came from, and never the value, nor
+ * the variable's name the key holds, where a user may have pasted the
+ * secret (`SecretOf.quotesVariable`).
+ */
+const readWebhookSecret = readReferencedSecret(
+  webhookSecretNames,
+  // A webhook's secret is base64, which a user may paste where the variable's name goes: no refusal quotes it.
+  { what: "the webhooks' secret", example: "MY_WEBHOOK_SECRET", quotesVariable: false },
+  checkWebhookSecret
+).pipe(
+  Effect.mapError((problem) =>
+    new SettingProblem({
+      message: `${problem.message}. The webhooks' secret is set by XRIO_WEBHOOK_SECRET, or by webhookSecret in `
+        + "xrio.yaml naming the variable that holds it"
+    })
+  )
+)
+
+const webhookSecret: Unflagged<Option.Option<WebhookSecret>> = {
+  names: webhookSecretNames,
+  schema: Reference,
+  description: "The secret xrio crawl --webhook and the MCP server's crawl tool sign a Crawl's webhook deliveries "
+    + `with, ${webhookSecretForm}, written as the environment variable that holds it, such as `
+    + "${MY_WEBHOOK_SECRET}, since the file holds no secret; the variable must be set, and be none xrio reads for "
+    + "another setting or a default path, none the browser is given, such as an LC_* or XDG_* one, no XRIO_* or "
+    + "OTEL_* one, and not NODE_OPTIONS, which an Engine a client starts is not given; XRIO_WEBHOOK_SECRET itself "
+    + "wins over it",
+  read: readWebhookSecret
+}
+
+/**
+ * Why a webhook cannot be named where the secret is the settings' own, as by
+ * `xrio crawl --webhook` or the MCP server's crawl tool, with no secret set:
+ * naming where to set it, and no value.
+ */
+export const webhookSecretUnset = "A Crawl's webhook needs the secret its deliveries are signed with, which is not "
+  + "set: set XRIO_WEBHOOK_SECRET, or webhookSecret in xrio.yaml as the environment variable that holds it, such as "
+  + "${MY_WEBHOOK_SECRET}"
 
 /** Every setting `xrio` reads, as the file holds them, for the file's keys and its JSON Schema. */
 const allSettings: ReadonlyArray<Described> = [
   ...Object.values(flaggedSettings),
   allow,
+  webhookAllow,
   proxy,
   otlpHeaders,
+  webhookSecret,
   pinnedModes
 ]
 
@@ -1497,7 +1650,8 @@ interface FlagOf extends Struct.Lambda {
  */
 export const settingsFlags = {
   ...Struct.map(flaggedSettings, Struct.lambda<FlagOf>((setting) => setting.flag)),
-  allow: allow.flag
+  allow: allow.flag,
+  webhookAllow: webhookAllow.flag
 }
 
 /** The settings' flags, as a command's handler gets them. */
@@ -1507,8 +1661,8 @@ export type SettingsFlags = Command.Command.Config.Infer<typeof settingsFlags>
  * The variables whose values `xrio config show` shows, or builds a value it
  * shows from: each setting's that is no secret; the config file's; and the
  * home and XDG folders the default paths are made of. A secret the file
- * names, as `proxy` or `otlpHeaders` does, may be in none of them, or it
- * would be shown there.
+ * names, as `proxy`, `otlpHeaders` or `webhookSecret` does, may be in none
+ * of them, or it would be shown there.
  */
 const shownVariables = () =>
   new Set([
@@ -1544,6 +1698,7 @@ export const readSettings = Effect.fn("Settings.read")(
       ...flags,
       proxy: proxy.read,
       otlpHeaders: otlpHeaders.read,
+      webhookSecret: webhookSecret.read,
       pinnedModes: pinnedModes.read
     }).pipe(
       Effect.provideService(ConfigFile, files)
@@ -1605,15 +1760,16 @@ const engineReads = (reads: Reads): ReadonlyArray<Read<unknown>> =>
  * environment, so that it runs with the settings `reads` and `config` hold: the
  * config file the command named, in `XRIO_CONFIG`, and each setting its flag
  * gave, in that setting's variable, as the flag's text (`Read.given`), which
- * a variable is read as a flag is, from the same working directory; the
- * private destinations joined with commas, as `XRIO_ALLOW` holds them, each
- * of which that variable reads back as it is (`checkAllow`). The rest the Engine reads as the
+ * a variable is read as a flag is, from the same working directory; each
+ * list of private destinations joined with commas, as `XRIO_ALLOW` and
+ * `XRIO_WEBHOOK_ALLOW` hold them, each entry of which its variable reads
+ * back as it is (`checkDestinations`). The rest the Engine reads as the
  * command did, from the same environment, working directory and files. Given
  * as variables, not flags, so that no setting is in the Engine's arguments,
  * which any process of the machine can read, as a collector's URL with its
- * credentials; `proxy` and `otlpHeaders`, which have no flag, stay in the
- * variables they were read from. The state directory is the finder's to set,
- * as the folder it opened.
+ * credentials; `proxy`, `otlpHeaders` and `webhookSecret`, which have no
+ * flag, stay in the variables they were read from. The state directory is
+ * the finder's to set, as the folder it opened.
  */
 export const engineVariables = (
   config: Option.Option<string>,
@@ -1632,16 +1788,17 @@ export const engineVariables = (
 /**
  * The settings, by their key in `xrio.yaml`, whose value is a list the Engine
  * reads without regard to its order, and which `comparable` takes sorted, by
- * code unit as the cache's key sorts them (`Engine.cachePartition`): `allow`,
- * which the Guard reads as the destinations it lets through, whatever their
- * order. An entry given twice is two entries, as in the cache's key. No
+ * code unit as the cache's key sorts them (`Engine.cachePartition`): `allow`
+ * and `webhookAllow`, which the Guard for pages and the Guard for webhooks
+ * read as the destinations they let through, whatever their order. An entry
+ * given twice is two entries, as in the cache's key. No
  * other setting's value is a list: `playbooks.pinnedModes` and `otlpHeaders`
  * are maps, whose keys the digest sorts (`SettingsDigest.sortedJson`), and
  * the rest are single values. A list whose order the Engine reads would stay
  * in its order; `SettingsComparable.test.ts` names every list setting, so
  * that a new one is placed here or not on purpose.
  */
-export const unordered: ReadonlySet<string> = new Set(["allow"])
+export const unordered: ReadonlySet<string> = new Set(["allow", "webhookAllow"])
 
 /** Whether `value` is a list of text, as every list setting's value is. */
 const isTextList = (value: unknown): value is ReadonlyArray<string> =>
@@ -1782,6 +1939,7 @@ export const engineOptions = (settings: Settings, executablePath: string): Engin
   echoEndpoint: settings.echoEndpoint,
   ...Option.match(settings.nameResolver, { onNone: () => ({}), onSome: (nameResolver) => ({ nameResolver }) }),
   allow: settings.allow,
+  webhooks: { allow: settings.webhookAllow },
   rates: ratesOf(settings),
   minFreeBytes: settings.minFreeBytes,
   browserLimits: {

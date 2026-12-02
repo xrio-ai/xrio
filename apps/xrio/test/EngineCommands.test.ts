@@ -22,6 +22,7 @@ import { engineNotRunning, engineUnavailable } from "../src/ExitCode.ts"
 import * as Finder from "../src/Finder.ts"
 import * as KeyFile from "../src/KeyFile.ts"
 import * as ProcessState from "../src/ProcessState.ts"
+import { settingValue } from "../src/SettingsDigest.ts"
 import * as EngineRecordProcess from "./EngineRecordProcess.ts"
 import { withVariable } from "./ProcessVariable.ts"
 import { xrio } from "./Xrio.ts"
@@ -207,6 +208,114 @@ describe("Finder.findOrStart with an Engine running", () => {
       const found = yield* withVariable("XRIO_PORT", "port-text-9", Finder.findOrStart(directory))
       assert.strictEqual(found.pid, holder.child.pid)
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+})
+
+/** A webhook's secret of 32 bytes of `fill`. */
+const webhookSecretOf = (fill: number) => `whsec_${Buffer.alloc(32, fill).toString("base64")}`
+const engines = webhookSecretOf(1)
+const others = webhookSecretOf(2)
+
+/**
+ * The stand-in's answers, but that it says it runs with the settings form
+ * this `xrio` reads and `webhookSecret` as the digest of `engineSecret`,
+ * keyed with its key file's key, as an Engine gives it, or `null` for none.
+ */
+const signingWith = (engineSecret: string | undefined) => (asked: Asked): Answered =>
+  asked.keyed && asked.url === "/v1/engine"
+    ? {
+      status: 200,
+      body: JSON.stringify({
+        data: {
+          ...description,
+          settings: {
+            form: 1,
+            values: { maxAge: 0, webhookSecret: settingValue(asked.key, "webhookSecret", engineSecret ?? null) }
+          }
+        },
+        meta: { requestId: "r4" }
+      })
+    }
+    : engineAnswer(asked)
+
+/**
+ * `xrio mcp` on `directory`, with `variables`, as a process of its own whose
+ * standard input is closed, so that the relay ends at once once it has
+ * connected, and its exit code and what it wrote. It reads an empty config
+ * file of the test's own, with a home folder and XDG folders of the test's
+ * own, so that no settings file of the developer's is read; and it is ended
+ * by SIGKILL when the scope closes, if it still runs.
+ */
+const mcp = (directory: string, variables: Readonly<Record<string, string>>) =>
+  Effect.gen(function*() {
+    const fileSystem = yield* FileSystem.FileSystem
+    const home = yield* fileSystem.makeTempDirectoryScoped()
+    const config = join(home, "xrio.yaml")
+    yield* fileSystem.writeFileString(config, "")
+    const child = yield* Effect.acquireRelease(
+      Effect.sync(() =>
+        spawn(process.execPath, [main, "mcp"], {
+          cwd: home,
+          env: {
+            PATH: process.env["PATH"] ?? "",
+            HOME: home,
+            XDG_CONFIG_HOME: join(home, "config"),
+            XDG_CACHE_HOME: join(home, "cache"),
+            XDG_DATA_HOME: join(home, "data"),
+            XRIO_CONFIG: config,
+            XRIO_STATE_DIRECTORY: directory,
+            ...variables
+          },
+          stdio: ["ignore", "pipe", "pipe"]
+        })
+      ),
+      (started) =>
+        Effect.sync(() => {
+          if (started.exitCode === null && started.signalCode === null) started.kill("SIGKILL")
+        })
+    )
+    return yield* Effect.callback<{ readonly code: number | null; readonly stdout: string; readonly stderr: string }>(
+      (resume) => {
+        const written = { stdout: "", stderr: "" }
+        child.stdout.on("data", (chunk: Buffer) => written.stdout += chunk.toString("utf8"))
+        child.stderr.on("data", (chunk: Buffer) => written.stderr += chunk.toString("utf8"))
+        child.once("close", (code) => resume(Effect.succeed({ code, ...written })))
+      }
+    )
+  })
+
+describe("xrio mcp with an Engine running", () => {
+  it.live("refuses an Engine that signs webhooks with another secret than its own, naming the setting and neither secret", () =>
+    Effect.gen(function*() {
+      for (const engineSecret of [engines, undefined]) {
+        const directory = yield* stateDirectory
+        const { received } = yield* standIn(directory, signingWith(engineSecret))
+        const ran = yield* mcp(directory, { XRIO_WEBHOOK_SECRET: others })
+        assert.strictEqual(ran.code, engineUnavailable, ran.stderr)
+        assert.strictEqual(ran.stdout, "")
+        assert.include(ran.stderr, "The running Engine runs with other settings than this command's: webhookSecret")
+        assert.include(ran.stderr, "Run xrio stop with this command's settings")
+        for (const text of [engines, others]) assert.notInclude(ran.stderr, text.slice("whsec_".length))
+        assert.include(askedFor(received), "GET /v1/engine")
+      }
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.live(
+    "uses an Engine that signs with its own secret, and, with none of its own, one that signs with any",
+    () =>
+      Effect.gen(function*() {
+        const directory = yield* stateDirectory
+        const { received } = yield* standIn(directory, signingWith(engines))
+        const same = yield* mcp(directory, { XRIO_WEBHOOK_SECRET: engines })
+        assert.strictEqual(same.code, 0, same.stderr)
+        assert.include(askedFor(received), "GET /v1/engine")
+        // With no secret of its own, the Engine is used with its own settings, as before, and asked none of them.
+        const asked = received.length
+        const none = yield* mcp(directory, {})
+        assert.strictEqual(none.code, 0, none.stderr)
+        assert.notInclude(askedFor(received.slice(asked)), "GET /v1/engine")
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    60_000
+  )
 })
 
 describe("xrio status and xrio stop", () => {
