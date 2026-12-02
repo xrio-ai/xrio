@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { availableParallelism } from "node:os"
 import { defineConfig } from "vitest/config"
-import type { InlineConfig, ProjectConfig } from "vitest/node"
+import { BaseSequencer } from "vitest/node"
+import type { InlineConfig, ProjectConfig, TestSpecification } from "vitest/node"
 
 // Every project runs tests/ErrorEquality.ts first, so that chai's deep
 // equality compares an Error's fields, not its name and message alone.
@@ -34,6 +35,47 @@ export const testFilesAtOnce = (threads: number, startedWith: ReadonlyArray<stri
     && !startedWith.some((argument) => argument === "--watch" || argument === "-w")
     ? Math.min(32, Math.max(threads - 1, 1))
     : undefined
+
+/**
+ * The test files that start before every other file of their group, each by
+ * its whole path from the repository's root. Each waits a fixed time, longer than most
+ * of the group's files take, and runs no browser. Without the results of an
+ * earlier run, as in CI, Vitest starts the largest files first, so such a
+ * small file can start when the others are nearly done, and keep the group
+ * running for up to its whole time after them. Started first, it runs beside
+ * the others on one worker.
+ * The SDK's longest Search waits 292 s for its answer: in CI on 2026-12-02,
+ * Vitest's order started it 7 min 29 s into the integration step, after 41 of
+ * the other 52 files had ended, so it ended four minutes after them, and the
+ * step took 12 min 22 s, against 7 min 50 s to 8 min 35 s before the file was
+ * added.
+ */
+const startedFirst: ReadonlyArray<string> = ["packages/sdk/test/LongestTimeout.integration.test.ts"]
+
+/**
+ * `files` in the order Vitest gave them, but with each of `startedFirst`
+ * under `root` before the rest. Vitest takes the files of each group in this
+ * order, and a group's other files keep theirs.
+ */
+export const withStartedFirst = <File extends Pick<TestSpecification, "moduleId">>(
+  root: string,
+  files: ReadonlyArray<File>
+): Array<File> => {
+  const isStartedFirst = (file: File) => startedFirst.some((path) => file.moduleId === `${root}/${path}`)
+  return [...files.filter(isStartedFirst), ...files.filter((file) => !isStartedFirst(file))]
+}
+
+/**
+ * Vitest's order, with `startedFirst` before the rest. Vitest shuffles files
+ * only with its own sequencer, so `--sequence.shuffle` no longer reorders
+ * the files, only the tests within each; nothing here shuffles.
+ */
+class StartedFirstSequencer extends BaseSequencer {
+  override async sort(files: Array<TestSpecification>): Promise<Array<TestSpecification>> {
+    // oxlint-disable-next-line unicorn/no-array-sort -- Vitest's own sequencer, which returns a sorted copy.
+    return withStartedFirst(this.ctx.config.root, await super.sort(files))
+  }
+}
 
 // Vitest's project type omits passWithNoTests, but each project's runner reads
 // it for empty files and suites. Allow only that extra option on the project.
@@ -114,6 +156,7 @@ export const configFor = (threads: number, startedWith: ReadonlyArray<string>) =
   return defineConfig({
     test: {
       ...(maxWorkers === undefined ? {} : { maxWorkers }),
+      sequence: { sequencer: StartedFirstSequencer },
       projects: [
         {
           test: {

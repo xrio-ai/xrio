@@ -10,7 +10,8 @@ import { clients, standIn } from "./StandIn.ts"
 // not come in five minutes, whatever the request's time, so the longest time
 // must leave room under it for that answer. Run here against a stand-in
 // Engine, since the wait is the client's, not the Engine's; it takes as long
-// as the longest time itself.
+// as the longest time itself, so the root's Vitest configuration starts this
+// file before the other integration files, to run beside them.
 
 /**
  * How long after the deadline the stand-in answers: as an Engine's answer
