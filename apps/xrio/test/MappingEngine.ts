@@ -25,6 +25,19 @@ export const unreachableSite = "https://unreachable.example"
  */
 export const actingSite = "https://acting.example"
 
+/** A Site whose sitemap lists `manyUrls`, and whose start page links to none. */
+export const manySite = "https://many.example"
+
+/**
+ * The URLs `manySite`'s sitemap lists: 1,000, each about 60 characters,
+ * numbered so that the order of their text is the order of their numbers,
+ * enough that a list of them is longer than a part of an MCP tool's result.
+ */
+export const manyUrls = Array.from(
+  { length: 1_000 },
+  (_, index) => `${manySite}/rivers/${String(index).padStart(4, "0")}/a-river-of-the-north`
+)
+
 /** The request id each page's Fetch was given, in order. */
 export const pageRequestIds: Array<string | undefined> = []
 
@@ -41,7 +54,13 @@ const files: Readonly<Record<string, { readonly status: number; readonly body: s
       ).join("")
     }</urlset>`
   },
-  [`${unreachableSite}/robots.txt`]: { status: 503, body: "" }
+  [`${unreachableSite}/robots.txt`]: { status: 503, body: "" },
+  [`${manySite}/sitemap.xml`]: {
+    status: 200,
+    body: `<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${
+      manyUrls.map((url) => `<url><loc>${url}</loc></url>`).join("")
+    }</urlset>`
+  }
 }
 
 const links: Readonly<Record<string, ReadonlyArray<string>>> = {

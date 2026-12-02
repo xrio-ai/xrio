@@ -181,7 +181,7 @@ const urlKey = /(^|\.)(url|target|full|path)$/
  * from it, with the Engine's telemetry; a name left here after its tool is gone
  * would be kept, and no other.
  */
-export const mcpToolNames = ["search", "fetch", "batch", "job"] as const
+export const mcpToolNames = ["search", "fetch", "map", "batch", "job"] as const
 
 const isMcpToolName = (name: string) => mcpToolNames.some((tool) => tool === name)
 

@@ -175,7 +175,7 @@ describe("xrio mcp's relay, against the Engine's /mcp", () => {
       )(
         listed.result
       )
-      assert.deepStrictEqual(tools.tools.map((tool) => tool.name), ["search", "fetch", "batch", "job"])
+      assert.deepStrictEqual(tools.tools.map((tool) => tool.name), ["search", "fetch", "map", "batch", "job"])
       const result = Schema.decodeUnknownSync(Schema.Struct({
         isError: Schema.Boolean,
         content: Schema.Array(Schema.Struct({ text: Schema.optionalKey(Schema.String) }))

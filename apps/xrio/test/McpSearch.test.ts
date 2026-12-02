@@ -51,7 +51,7 @@ layer(searchingEngine)("The MCP server's search tool", (it) => {
     Effect.gen(function*() {
       const listed = yield* inSession((session) => session.request("tools/list", {}))
       const { tools } = Schema.decodeUnknownSync(ListedTools)("result" in listed ? listed.result : undefined)
-      assert.deepStrictEqual(tools.map((tool) => tool.name), ["search", "fetch", "batch", "job"])
+      assert.deepStrictEqual(tools.map((tool) => tool.name), ["search", "fetch", "map", "batch", "job"])
       const search = tools[0]
       assert.match(
         search?.description ?? "",

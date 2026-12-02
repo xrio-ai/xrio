@@ -6,12 +6,14 @@ import {
   BatchRequest,
   decodeBatchRequest,
   decodeFetchBody,
+  decodeMapRequest,
   decodeSearchRequest,
   fetchOptionFields,
   FetchRequest,
   FetchUrlsRequest,
   InvalidRequest,
   JobId,
+  MapRequest,
   maxBatchUrls,
   maxFetchUrls,
   requestDecoder,
@@ -20,9 +22,10 @@ import {
   toErrorBody,
   type XrioError
 } from "@xrio/contract"
-import { Batcher, Fetcher, Searcher } from "@xrio/engine"
+import { Batcher, Fetcher, Mapper, Searcher } from "@xrio/engine"
 import { Context, Effect, Layer, Schema } from "effect"
 import { McpSchema, McpServer } from "effect/ai"
+import { declaredMapError } from "./MapErrors.ts"
 import * as Markdown from "./McpMarkdown.ts"
 import {
   cursorOf,
@@ -67,6 +70,17 @@ const fetchDescription = "Fetch a web page, or up to "
   + "not, as blocked or challenge) and how it was obtained. Give url for one page, or urls for several, with any "
   + `of the other options. ${parts("fetch")} ${untrusted}`
 
+/** The map tool's description. */
+const mapDescription = "Map a Site: list the URLs of a web page's Site that its sitemaps list and its pages link "
+  + "to, without their content, as Markdown after a short header: how many URLs it found, and what ended the Map, "
+  + "nothing left to read, its limit or its time. Each URL comes with how it was found first, as the start URL, "
+  + "where a page redirected, listed in a sitemap or linked from a page, and the date a sitemap gives it. Give url, "
+  + "with any of the other options; read a URL's page with fetch. The Map runs within this call: it looks for URLs "
+  + "until timeoutMs has passed, then answers with those found by then, a little after that time. "
+  + `${parts("map")} The later parts are held in the server's memory for their cursor, and are gone when it stops. `
+  + "The URLs it found, but for the start URL you gave, and the dates it gives come from sitemaps and pages, "
+  + `which are a site's text. ${untrusted}`
+
 /** The batch tool's description. */
 const batchDescription = `Start a Batch: fetch up to ${maxBatchUrls.toLocaleString("en-US")} URLs as a job `
   + "in the background, each as fetch would fetch it, and answer at once with the Batch's id and status. Read its "
@@ -79,7 +93,7 @@ const jobDescription = "Follow a job by the id the tool that started it gave, as
   + "Give id to read the job, id and cancel: true to cancel it, or a cursor alone to read on. "
   + `${parts("job")} ${untrusted}`
 
-/** A field the search, fetch and job tools take to read on, which their descriptions name. */
+/** A field the search, fetch, map and job tools take to read on, which their descriptions name. */
 const cursorField = Schema.optionalKey(ToolCursor)
 
 /**
@@ -108,6 +122,38 @@ const SearchArguments = Schema.Struct({
 })
 
 /**
+ * How the map tool's start URL starts, as its input schema states it beside
+ * the contract's schema of the URL, whose check JSON Schema cannot hold:
+ * `http:` or `https:`, in any letter case, read as the URL parser reads a
+ * URL's start, which passes over leading control characters and spaces and
+ * drops a tab or a line break anywhere. So a client that checks a call
+ * against the schema sends no relative URL and no other scheme, which the
+ * decoder refuses, and the schema refuses no URL the decoder takes. The rest
+ * of the decoder's rule, a host, no user name or password and no whitespace
+ * around the URL, is said in the field's description and not held by the
+ * pattern, so a URL the schema takes may still be refused with
+ * `invalid_request`.
+ */
+// oxlint-disable-next-line no-control-regex -- the URL parser passes over these characters, so the pattern does.
+export const httpUrlStart = /^[\u0000-\u0020]*[Hh][\t\n\r]*[Tt][\t\n\r]*[Tt][\t\n\r]*[Pp][\t\n\r]*(?:[Ss][\t\n\r]*)?:/u
+
+/**
+ * The map tool's arguments as its input schema gives them: a Map, as the
+ * REST API takes it, or a cursor alone. They are decoded by the contract's
+ * own decoder, not by this, so that a field a Map does not take is refused
+ * (`mapTool`).
+ */
+const MapArguments = Schema.Struct({
+  ...MapRequest.fields,
+  url: Schema.optionalKey(
+    MapRequest.fields.url.check(
+      Schema.isPattern(httpUrlStart, { message: "Expected a URL that starts with http: or https:" })
+    )
+  ),
+  cursor: cursorField
+})
+
+/**
  * The forms a reading tool's arguments take, as its input schema states them
  * beside its fields, so that a client that checks a call against the schema
  * sends no combination of fields the tool refuses: a cursor with no other
@@ -128,6 +174,9 @@ const formsOf = (request: Readonly<Record<string, unknown>>) => ({
 
 /** The search tool's forms: a Search, which takes its query, or a cursor alone. */
 const searchForms = formsOf({ required: ["query"] })
+
+/** The map tool's forms: a Map, which takes its start URL, or a cursor alone. */
+const mapForms = formsOf({ required: ["url"] })
 
 /** The fetch tool's forms: a Fetch of several URLs, with `urls` and no `url`; of one, with `url`; or a cursor alone. */
 const fetchForms = formsOf({
@@ -189,6 +238,7 @@ type ReadingTool = Exclude<ToolName, "batch">
 const decodeCursorOf: Record<ReadingTool, ReturnType<typeof cursorDecoder>> = {
   search: cursorDecoder(SearchArguments.fields),
   fetch: cursorDecoder(FetchArguments.fields),
+  map: cursorDecoder(MapArguments.fields),
   job: cursorDecoder(JobArguments.fields)
 }
 
@@ -275,25 +325,34 @@ const resultOf = (tool: ToolName, answer: Answer): McpSchema.CallToolResult => {
 
 /**
  * The tools of the Engine's MCP server, each an operation of the contract's
- * run as the REST API runs it, by the Engine's Searcher, Fetcher and
- * Batcher, its arguments decoded by the contract's own decoders, which
+ * run as the REST API runs it, by the Engine's Searcher, Fetcher, Mapper
+ * and Batcher, its arguments decoded by the contract's own decoders, which
  * refuse a field the operation does not take at any depth: `search`, which
- * searches the web; `fetch`, one URL or several; `batch`, which submits a
- * Batch; and `job`, which reads a Batch and its pages, or cancels it. Each
- * answers in Markdown (`McpMarkdown`), a result longer than a part given a
- * part at a time by its cursor (`HeldResults`), and an error as a result
- * that is one, so that the agent sees it. A Search's error is the one the
- * REST API answers it with (`declaredSearchError`). A read of a Batch's
- * pages takes the Engine's one turn to read Batches' results (`ReadTurn`).
+ * searches the web; `fetch`, one URL or several; `map`, which lists a
+ * Site's URLs; `batch`, which submits a Batch; and `job`, which reads a
+ * Batch and its pages, or cancels it. Each answers in Markdown
+ * (`McpMarkdown`), a result longer than a part given a part at a time by its
+ * cursor (`HeldResults`), and an error as a result that is one, so that the
+ * agent sees it. A Search's and a Map's errors are those the REST API
+ * answers them with (`declaredSearchError`, `declaredMapError`). A read of a
+ * Batch's pages takes the Engine's one turn to read Batches' results
+ * (`ReadTurn`).
  */
 export const layer: Layer.Layer<
   never,
   never,
-  McpServer.McpServer | Searcher.Searcher | Fetcher.Fetcher | Batcher.Batcher | HeldResults | ReadTurn
+  | McpServer.McpServer
+  | Searcher.Searcher
+  | Fetcher.Fetcher
+  | Mapper.Mapper
+  | Batcher.Batcher
+  | HeldResults
+  | ReadTurn
 > = Layer.effectDiscard(Effect.gen(function*() {
   const server = yield* McpServer.McpServer
   const searcher = yield* Searcher.Searcher
   const fetcher = yield* Fetcher.Fetcher
+  const mapper = yield* Mapper.Mapper
   const batcher = yield* Batcher.Batcher
   const held = yield* HeldResults
   const turn = yield* ReadTurn
@@ -376,6 +435,15 @@ export const layer: Layer.Layer<
         )
       }))
 
+  const mapTool = (input: unknown) =>
+    call("map", (requestId, token) =>
+      Effect.gen(function*() {
+        if (namesCursor(input)) return yield* readOn("map", input, token)
+        const asked = yield* decodeMapRequest(input)
+        const response = yield* mapper.map(asked, { requestId }).pipe(Effect.mapError(declaredMapError))
+        return yield* firstOf("map", Markdown.mapped(asked, response, token))
+      }))
+
   const batchTool = (input: unknown) =>
     call("batch", () =>
       decodeBatchRequest(input).pipe(
@@ -418,6 +486,19 @@ export const layer: Layer.Layer<
         destructive: false
       }),
       handle: fetchTool
+    },
+    {
+      tool: toolOf({
+        name: "map",
+        title: "Map a Site's URLs",
+        description: mapDescription,
+        schema: MapArguments,
+        forms: mapForms,
+        // A Map only reads sitemaps and pages for their links, and takes no action of the caller's on them.
+        readOnly: true,
+        destructive: false
+      }),
+      handle: mapTool
     },
     {
       tool: toolOf({
