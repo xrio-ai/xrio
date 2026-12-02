@@ -102,13 +102,13 @@ layer(searchingEngine)("The MCP server's search tool", (it) => {
       const token = /until the line "--- end of page content ([0-9a-f]{16}) ---"/u.exec(text)?.[1] ?? ""
       assert.include(
         text,
-        "### Results\n\n1. River 1\n   `https://example.com/rivers/1`\n\n2. River 2\n   `https://example.com/rivers/2`"
+        "### Results\n\n- 1\\. River 1\n  `https://example.com/rivers/1`\n\n- 2\\. River 2\n  `https://example.com/rivers/2`"
       )
       const end = `### Related searches\n\n- long rivers\n\n--- end of page content ${token} ---`
       assert.strictEqual(text.slice(-end.length), end)
     }))
 
-  it.effect("answers whole a Search whose result's URL holds 150,000 runs of a backtick, with its other results", () =>
+  it.effect("answers a Search whose result's URL holds 150,000 runs of a backtick, with its other results", () =>
     Effect.gen(function*() {
       // 150,000 runs are more arguments than one call takes at Node's default stack size, so that the case fails
       // where a step gives one argument for each run.
@@ -117,10 +117,12 @@ layer(searchingEngine)("The MCP server's search tool", (it) => {
       )
       const text = parts.join("")
       assert.notMatch(text, /^- Error: /mu)
-      // The URL's longest run is one backtick, so its span's marks are two.
+      // Its span, far longer than a line a part never splits, would be cut between parts, so the URL is not shown.
+      const notShown = `a URL at \`https://example.com\` of ${tickedUrl.length.toLocaleString("en-US")} characters, `
+        + "not shown here; the REST API's answer gives it whole"
       assert.include(
         text,
-        `1. River 1\n   \`https://example.com/rivers/1\`\n\n2. River 2\n   \`\`${tickedUrl}\`\`\n\n3. River 3\n`
+        `- 1\\. River 1\n  \`https://example.com/rivers/1\`\n\n- 2\\. River 2\n  ${notShown}\n\n- 3\\. River 3\n`
       )
     }))
 

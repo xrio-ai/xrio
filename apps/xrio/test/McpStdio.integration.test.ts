@@ -265,7 +265,7 @@ describe.skipIf(executablePath === undefined)("xrio mcp, as an agent's client ru
         assert.isAbove(markdown.length, 10 * maxPartLength)
         for (const part of parts) assert.isAtMost(part.length, maxPartLength)
         const whole = parts.join("")
-        assert.include(whole, `## Page: ${page}\n- HTTP status: 200\n- Verdict: ok\n`)
+        assert.include(whole, `## Page: \`${page}\`\n- HTTP status: 200\n- Verdict: ok\n`)
         const token = /--- end of page content (\S+) ---/u.exec(whole)?.[1] ?? ""
         const start = whole.indexOf(contentFollows) + contentFollows.length
         assert.strictEqual(whole.slice(start, whole.lastIndexOf(`\n\n${contentEnd(token)}`)), markdown)

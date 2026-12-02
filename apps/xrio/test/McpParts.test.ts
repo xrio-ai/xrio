@@ -56,6 +56,26 @@ describe("A tool's result in parts", () => {
     assert.isTrue(second?.startsWith("😀"))
   })
 
+  it("never parts a backslash from the character it escapes, counting each run of backslashes within its part", () => {
+    // A run of backslashes longer than two parts, of odd length, so that its last escapes the backtick after it.
+    const text = `a${"\\".repeat(2 * maxPartLength + 1)}\`${"b".repeat(10)}`
+    const parts = partsOf(text)
+    assert.strictEqual(parts.join(""), text)
+    // Each part but the last ends after a run of even length, so that each, read alone, pairs its backslashes as the
+    // whole text does, and the last starts with the backtick's escape whole.
+    assert.lengthOf(parts, 3)
+    for (const part of parts.slice(0, -1)) assert.strictEqual((/\\*$/u.exec(part)?.[0].length ?? 0) % 2, 0)
+    assert.strictEqual(parts[0]?.length, maxPartLength - 1)
+    assert.strictEqual(parts[2], `\\\\\\\`${"b".repeat(10)}`)
+  })
+
+  it("counts a run of backslashes from the part's start, not from the run's, so that no part reads the text before it", () => {
+    // From the second of 20,001 backslashes, the part holds 20,000, an even run: the backtick after it is not escaped
+    // within the part, where the whole run, counted back to its start, would make it so.
+    const text = `${"\\".repeat(20_001)}\`${"b".repeat(10)}`
+    assert.strictEqual(partEnd(text, 1), 20_001)
+  })
+
   it.prop(
     "gives the text whole, once and in order, each part within its bound",
     [

@@ -22,10 +22,12 @@ const isLowSurrogate = (code: number) => code >= 0xdc00 && code <= 0xdfff
  * where it can: everything left, when it fits; otherwise just after the last
  * blank line within the part, which ends a paragraph in Markdown; otherwise
  * just after its last line break; otherwise at the most it holds, one fewer
- * where that would split a character in two. A blank line or a line break
- * counts only in the part's second half, so that no part is cut short to
- * less than half of what it holds. The parts from 0, each starting where the
- * one before ends, are the text whole, once and in order.
+ * where that would split a character in two, and one fewer again where that
+ * would part a backslash from the character it escapes (`escapes`). A blank
+ * line or a line break counts only in the part's second half, so that no
+ * part is cut short to less than half of what it holds. The parts from 0,
+ * each starting where the one before ends, are the text whole, once and in
+ * order.
  */
 export const partEnd = (text: string, start: number): number => {
   const limit = start + maxPartLength
@@ -36,7 +38,27 @@ export const partEnd = (text: string, start: number): number => {
   if (paragraph > half) return start + paragraph
   const line = part.lastIndexOf("\n") + 1
   if (line > half) return start + line
-  return isHighSurrogate(text.charCodeAt(limit - 1)) && isLowSurrogate(text.charCodeAt(limit)) ? limit - 1 : limit
+  const whole = isHighSurrogate(text.charCodeAt(limit - 1)) && isLowSurrogate(text.charCodeAt(limit))
+    ? limit - 1
+    : limit
+  return escapes(text, start, whole) ? whole - 1 : whole
+}
+
+/**
+ * Whether the character before `end` is a backslash that escapes the one at
+ * `end`, in the part that starts at `start` read alone, as a client reads
+ * it: the last of a run of backslashes of odd length within the part, since
+ * each pair writes one backslash. Parted from it, the character would start
+ * the next part bare, where Markdown reads it as written: a backtick there
+ * would open a code span, or close one, that the text never had. The run is
+ * counted within the part alone, so that a run of any length is read once
+ * across its parts; a part that ended within it ended after a run of even
+ * length, so the parts' runs pair as the whole run does.
+ */
+const escapes = (text: string, start: number, end: number) => {
+  let run = 0
+  while (end - 1 - run >= start && text[end - 1 - run] === "\\") run += 1
+  return run % 2 === 1
 }
 
 /**
