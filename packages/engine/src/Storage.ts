@@ -411,6 +411,47 @@ export const migrations: ReadonlyArray<Migration> = [
     WHERE kind = 'batch'`
     yield* sql`UPDATE job_item_inputs SET input = json_set(input, '$.timeoutMs', 290000)
       WHERE job_id IN (SELECT id FROM jobs WHERE kind = 'batch') AND ${over(sql`input`)}`
+  }),
+  // 18. A Crawl's webhook, and how far its deliveries have gone
+  // (`WebhookOutbox`). `crawl_webhooks`: where the Crawl's events are sent,
+  // the kinds of its job's events sent there, as the job queue names them,
+  // in JSON, and the secret each delivery is signed with, as its text;
+  // written once, as the Crawl is submitted. `webhook_deliveries`: the
+  // number of the job's last event whose delivery was taken or given up, or
+  // that was passed over, of a kind not sent, the deliveries still to send
+  // being the job's events after it; how many tries of the next failed, and
+  // when it may be tried again; when the last was given out, or, before the
+  // first, when the webhook was kept, the lease it went under, until when,
+  // and whether its try began under it; how many deliveries were given up,
+  // and the event last given up since one was taken, until which each later
+  // delivery gets fewer tries; and whether the webhook could not be read,
+  // after which none is sent. A table of its own, so that a change of
+  // its few numbers, which may alter the row's size, does not write the URL
+  // again, as SQLite writes a row whole (step 11). Both rows of a Crawl go
+  // as its job's removal begins. No delivery's body is kept: each is made
+  // from its event as it is sent. No job before this step has a webhook, so
+  // both tables start empty.
+  Effect.gen(function*() {
+    const sql = yield* SqlClient.SqlClient
+    yield* sql`CREATE TABLE crawl_webhooks (
+      job_id TEXT PRIMARY KEY,
+      url TEXT NOT NULL,
+      events TEXT NOT NULL,
+      secret TEXT NOT NULL
+    ) STRICT`
+    yield* sql`CREATE TABLE webhook_deliveries (
+      job_id TEXT PRIMARY KEY,
+      sent_through INTEGER NOT NULL DEFAULT 0 CHECK (sent_through >= 0),
+      tries INTEGER NOT NULL DEFAULT 0 CHECK (tries >= 0),
+      next_try_at INTEGER,
+      given_out_at INTEGER,
+      lease TEXT,
+      lease_expires_at INTEGER,
+      begun INTEGER NOT NULL DEFAULT 0 CHECK (begun IN (0, 1)),
+      given_up INTEGER NOT NULL DEFAULT 0 CHECK (given_up >= 0),
+      given_up_at INTEGER CHECK (given_up_at > 0),
+      unreadable INTEGER NOT NULL DEFAULT 0 CHECK (unreadable IN (0, 1))
+    ) STRICT`
   })
 ]
 

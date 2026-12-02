@@ -946,6 +946,32 @@ describe("Storage, the step that gives a Batch page queued with more than 290,00
     }).pipe(Effect.scoped))
 })
 
+describe("Storage, the step that keeps Crawls' webhooks and how far their deliveries have gone", () => {
+  it.effect("keeps every job as it was, starts with no webhook, and keeps counts of 0 or more", () =>
+    Effect.gen(function*() {
+      const storage = yield* Storage.connectMemory(Storage.migrations.slice(0, 17))
+      const { sql } = storage
+      yield* sql`INSERT INTO jobs (id, kind, status, submitted_at) VALUES ('c', 'crawl', 'running', 0)`
+      yield* sql`INSERT INTO job_events (job_id, sequence, type, position) VALUES ('c', 1, 'ItemEnded', 0)`
+      assert.strictEqual(yield* migrateAgain(storage, Storage.migrations), Storage.migrations.length - 17)
+      assert.deepStrictEqual(yield* sql`SELECT id FROM jobs`, [{ id: "c" }])
+      assert.deepStrictEqual(yield* sql`SELECT job_id FROM crawl_webhooks`, [])
+      assert.deepStrictEqual(yield* sql`SELECT job_id FROM webhook_deliveries`, [])
+      yield* sql`INSERT INTO webhook_deliveries (job_id) VALUES ('c')`
+      assert.deepStrictEqual(
+        yield* sql`SELECT sent_through, tries, begun, given_up, given_up_at, unreadable FROM webhook_deliveries`,
+        [{ sent_through: 0, tries: 0, begun: 0, given_up: 0, given_up_at: null, unreadable: 0 }]
+      )
+      assert.isTrue(yield* isRefused(sql`UPDATE webhook_deliveries SET sent_through = -1`))
+      assert.isTrue(yield* isRefused(sql`UPDATE webhook_deliveries SET tries = -1`))
+      assert.isTrue(yield* isRefused(sql`UPDATE webhook_deliveries SET begun = 2`))
+      assert.isTrue(yield* isRefused(sql`UPDATE webhook_deliveries SET given_up = -1`))
+      assert.isTrue(yield* isRefused(sql`UPDATE webhook_deliveries SET unreadable = 2`))
+      assert.isTrue(yield* isRefused(sql`UPDATE webhook_deliveries SET given_up_at = 0`))
+      assert.isTrue(yield* isRefused(sql`INSERT INTO webhook_deliveries (job_id) VALUES ('c')`))
+    }).pipe(Effect.scoped))
+})
+
 /** Storage in `directory` with its room, as the Engine has them. */
 const storageAndRoom = (directory: string) => Storage.roomLayer().pipe(Layer.provideMerge(Storage.layer(directory)))
 

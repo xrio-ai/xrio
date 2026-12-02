@@ -1361,6 +1361,9 @@ interface Waiting {
 
 const RowIds = Schema.Array(Schema.Struct({ id: Schema.Int }))
 
+// The bytes a Crawl's webhook keeps, and whether it has rows.
+const WebhookRows = Schema.Array(Schema.Struct({ bytes: Schema.Int, kept: Schema.Literals([0, 1]) }))
+
 const ItemSizeRows = Schema.Array(
   Schema.Struct({
     id: Schema.Int,
@@ -3334,8 +3337,9 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
           ${after === undefined ? sql.literal("") : sql`AND (expires_at, id) > (${after.expiresAt}, ${after.id})`}
           ORDER BY expires_at, id LIMIT 1`.pipe(Effect.mapError(storageFailed), Effect.flatMap(decode(DueJobRows)))
 
-      // Removes, from `job`, up to `removePerTransaction` of its events; or,
-      // once none is left, up to as many of its items, and only as many as
+      // Removes, from `job`, a Crawl's webhook, if it has one; or, once it is
+      // gone, up to `removePerTransaction` of its events; or, once none is
+      // left, up to as many of its items, and only as many as
       // fit `removeBytes` of inputs, Sites, outcomes, keys in both their
       // places and rows apart, the first however large; or, once
       // nothing else of it is left, the job itself. Gives whether it removed
@@ -3343,13 +3347,30 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
       // have removed it, or waits for room.
       const removeSome = Effect.fn("JobQueue.removeSome")(function*(job: JobId) {
         return yield* transaction(Effect.gen(function*() {
-          const eventIds = yield* sql`SELECT rowid AS id FROM job_events WHERE job_id = ${job}
+          // A Crawl's webhook goes first, in a transaction of its own
+          // (`WebhookOutbox`), so that its secret is kept no longer
+          // than its job can be read, and none of its deliveries is given
+          // out once the job's removal has begun. Its rows hold a URL of at
+          // most `maxWebhookUrlLength` UTF-16 code units, three bytes of
+          // UTF-8 each at most, a secret and a few numbers: within the part
+          // of the floor kept for one removal, which holds an item's input
+          // and outcome.
+          const [webhook] = yield* sql`SELECT
+              COALESCE((SELECT octet_length(url) + octet_length(events) + octet_length(secret)
+                FROM crawl_webhooks WHERE job_id = ${job}), 0) AS bytes,
+              EXISTS (SELECT 1 FROM crawl_webhooks WHERE job_id = ${job})
+                OR EXISTS (SELECT 1 FROM webhook_deliveries WHERE job_id = ${job}) AS kept`.pipe(
+            Effect.flatMap(decode(WebhookRows))
+          )
+          const webhookKept = webhook?.kept === 1
+          const webhookBytes = webhookKept ? webhook.bytes : 0
+          const eventIds = webhookKept ? [] : yield* sql`SELECT rowid AS id FROM job_events WHERE job_id = ${job}
             LIMIT ${removePerTransaction}`.pipe(Effect.flatMap(decode(RowIds)))
           // Events go in transactions of their own, never with items, so
           // that each transaction fits the part of the floor kept for one
           // removal, which counts an item's worst case and one transaction's
           // events apart, not both in one (`removalWrittenBytes`).
-          const left = eventIds.length > 0 ? 0 : removePerTransaction
+          const left = webhookKept || eventIds.length > 0 ? 0 : removePerTransaction
           // A job's events lie in the order they were written, by their row
           // ids, among those of the jobs whose items ended between its own:
           // each that does not follow the one before it is a row apart.
@@ -3396,12 +3417,16 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
           // keep for their outcomes and the part of the floor the file
           // system keeps alone but for a removal's own (`keptBesideRemoval`),
           // waits for the next pass, once the reader has let go. One of events
-          // is checked too, for the pages it changes and its events apart.
+          // is checked too, for the pages it changes and its events apart, and
+          // one of a webhook, for its rows' bytes.
           // Room that cannot be read is no reason to wait.
           if (floor !== undefined) {
             const pending = yield* floor.pending.bytes
             const room = yield* Effect.option(floor.room)
-            const bytes = chosenRows.reduce((sum, item) => sum + item.bytes, eventsApartBytes)
+            const bytes = chosenRows.reduce(
+              (sum, item) => sum + item.bytes,
+              eventsApartBytes + webhookBytes
+            )
             if (
               Option.isSome(room) &&
               !holdsRemoval(room.value, pending, writtenBytesOfRemoval(bytes), itemWrittenBytes, keptBesideRemovalBytes)
@@ -3413,6 +3438,10 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
           // ({@link jobStillKept}), nor a stream that follows it past its
           // time ({@link removalNotBegun}).
           yield* sql`UPDATE jobs SET expires_at = ${removalBegun} WHERE id = ${job}`
+          if (webhookKept) {
+            yield* sql`DELETE FROM crawl_webhooks WHERE job_id = ${job}`
+            yield* sql`DELETE FROM webhook_deliveries WHERE job_id = ${job}`
+          }
           if (eventIds.length > 0) {
             yield* sql`DELETE FROM job_events WHERE ${sql.in("rowid", eventIds.map(({ id }) => id))}`
           }
