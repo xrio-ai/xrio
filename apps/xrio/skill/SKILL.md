@@ -100,7 +100,7 @@ Lists the URLs of a Site that its sitemaps list, its pages link to and its redir
 
 - `--include`: A path pattern, as robots.txt writes one, matched against a URL's path and query from their start, as `/docs/`, with `*` for any run of characters and a final `$` for the end; a URL is taken only if it matches one. Repeat it for several, at most 50, each of at most 500 characters. Without it, every URL in scope.
 - `--exclude`: A path pattern, as `--include` writes one; a URL that matches one is not taken. Repeat it for several, at most 50.
-- `--max-depth`: The most links from the start URL to a URL listed, a URL a sitemap lists counting as one; 0 lists the start URL and where it redirects alone. Without it, no limit of depth.
+- `--max-depth`: The most links from the start URL to a URL listed, a URL a sitemap lists counting as one; with 0, no URL but the start URL and where it redirects is listed, each where the include and exclude rules take it. Without it, no limit of depth.
 - `--scope`: How far from the start URL: `site` (the default), every host of its registrable domain; `host`, its host and port; or `path`, that host and the start URL's path and the paths below it.
 - `--sources`: Where to look for URLs: `sitemapsAndLinks` (the default), both; `sitemaps`, the sitemaps alone, loading no page; or `links`, the links of the pages loaded alone.
 - `--ignore-robots-txt`: Also list URLs their origin's robots.txt disallows; each Site's politeness limits hold either way.

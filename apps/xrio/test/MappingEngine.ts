@@ -19,6 +19,15 @@ export const refusedSite = "https://refused.example"
 export const unreachableSite = "https://unreachable.example"
 
 /**
+ * A Site none of whose files ever comes, its robots.txt among them, so that
+ * a Map's time ends while that is still read.
+ */
+export const hangingSite = "https://hanging.example"
+
+/** Each file of `hangingSite` asked for, in order. */
+export const hangingFilesAsked: Array<string> = []
+
+/**
  * A Site whose start page's Fetch fails with an action's error, which a page
  * a Map loads, taking no action, never gives: so that a test can show what
  * the route answers for an error it does not declare.
@@ -83,7 +92,10 @@ const answered = (url: string, pageLinks: ReadonlyArray<string>, requestId: stri
   }
 })
 
-/** The Fetcher's part a Map uses, answering from the Sites above, and 404 or a page with no links for any other URL. */
+/**
+ * The Fetcher's part a Map uses, answering from the Sites above, and 404 or a
+ * page with no links for any other URL; a file of `hangingSite` never.
+ */
 const fetcher: Mapper.MapFetcher = {
   fetch: (request: FetchRequest, options) => {
     pageRequestIds.push(options?.requestId)
@@ -97,13 +109,15 @@ const fetcher: Mapper.MapFetcher = {
     return Effect.succeed(answered(request.url, links[request.url] ?? [], options?.requestId ?? ""))
   },
   fetchFile: (url: HttpUrl, options) =>
-    Effect.sync(() => {
-      options.countCost?.({ bytes: 100, browserMs: 1 })
-      const file = files[url]
-      return file === undefined
-        ? { url, status: 404, body: new Uint8Array(0), whole: true }
-        : { url, status: file.status, body: file.status === 200 ? encode(file.body) : new Uint8Array(0), whole: true }
-    })
+    new URL(url).origin === hangingSite
+      ? Effect.andThen(Effect.sync(() => hangingFilesAsked.push(url)), Effect.never)
+      : Effect.sync(() => {
+        options.countCost?.({ bytes: 100, browserMs: 1 })
+        const file = files[url]
+        return file === undefined
+          ? { url, status: 404, body: new Uint8Array(0), whole: true }
+          : { url, status: file.status, body: file.status === 200 ? encode(file.body) : new Uint8Array(0), whole: true }
+      })
 }
 
 /** The Engine with a Mapper over `fetcher` in place of its own, which would need a browser and the network. */

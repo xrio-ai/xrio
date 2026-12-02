@@ -46,7 +46,7 @@ const mapFlags = {
     Flag.withSchema(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
     Flag.optional,
     Flag.withDescription(
-      "The most links from the start URL to a URL listed, a URL a sitemap lists counting as one; 0 lists the start URL and where it redirects alone. Without it, no limit of depth"
+      "The most links from the start URL to a URL listed, a URL a sitemap lists counting as one; with 0, no URL but the start URL and where it redirects is listed, each where the include and exclude rules take it. Without it, no limit of depth"
     )
   ),
   scope: Flag.Literals("scope", DiscoveryScope.literals).pipe(

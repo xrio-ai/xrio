@@ -4,7 +4,16 @@ import { ErrorBody, MapResponse } from "@xrio/contract"
 import { Telemetry } from "@xrio/engine"
 import { isolated, makeCollector } from "@xrio/engine/test/Collector"
 import { Effect, Layer, Schema } from "effect"
-import { actingSite, mappedSite, mappingEngine, pageRequestIds, refusedSite, unreachableSite } from "./MappingEngine.ts"
+import {
+  actingSite,
+  hangingFilesAsked,
+  hangingSite,
+  mappedSite,
+  mappingEngine,
+  pageRequestIds,
+  refusedSite,
+  unreachableSite
+} from "./MappingEngine.ts"
 import { decoder, jsonOf, requestOf, send, withHandler } from "./RestClient.ts"
 
 const decodeError = decoder(ErrorBody)
@@ -127,4 +136,22 @@ layer(mappingEngine)("The REST API's Map", (it) => {
       const everything = collector.received.map((sent) => sent.body).join("\n")
       assert.notInclude(everything, secret)
     }).pipe(Effect.scoped, isolated))
+})
+
+// On the real clock, which a Map's time is measured by.
+layer(mappingEngine, { excludeTestServices: true })("The REST API's Map, as its time passes", (it) => {
+  it.effect("answers with no URLs and says its time ended when it ends while its start URL's robots.txt is read", () =>
+    Effect.gen(function*() {
+      pageRequestIds.length = 0
+      hangingFilesAsked.length = 0
+      const started = performance.now()
+      const answered = yield* mapOf(`${hangingSite}/`, { timeoutMs: 1_000 })
+      assert.isBelow(performance.now() - started, 3_000)
+      assert.strictEqual(answered.status, 200)
+      const { data, meta } = decodeMap(jsonOf(answered))
+      assert.deepStrictEqual([data.urls, data.ended, meta.pages], [[], "timeout", 0])
+      assert.deepStrictEqual(pageRequestIds, [])
+      // Its time ended during that read, the first the Map asked for, and not before it began.
+      assert.deepStrictEqual(hangingFilesAsked, [`${hangingSite}/robots.txt`])
+    }))
 })

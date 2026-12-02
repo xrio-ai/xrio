@@ -122,7 +122,9 @@ import { xrio as runXrio } from "./Xrio.ts"
  *
  * It checks names, not what a command does: a flag `xrio` has, named in
  * prose beside a command that does not take it, passes, since its name
- * exists; the examples, which the parser judges, cannot do this.
+ * exists; the examples, which the parser judges, cannot do this. One item
+ * is held to its words: `xrio map`'s `--max-depth`, word for word as its
+ * help gives it.
  */
 
 const skill = readFileSync(skillSource, "utf8")
@@ -1055,6 +1057,17 @@ describe("the skill file", () => {
     for (const path of runnable) {
       assert.deepStrictEqual(difference(listedFlags(sectionOf(path)), surfaceOf(path).own), none, `xrio ${path}`)
     }
+  })
+
+  it("gives xrio map's --max-depth item the words of its help, which say what a Map of depth 0 lists", () => {
+    // Word for word for this flag alone, since both once promised the start URL at depth 0, which the include and
+    // exclude rules decide, and either could go back to it alone. The other items word their flags apart from the help.
+    const flag = Option.getOrThrow(CommandSpec.resolve(xrio, [xrio.name, "map"])).flags.find((each) =>
+      each.name === "max-depth"
+    )
+    assert.exists(flag?.description)
+    const item = sectionOf("map").lines.find((line) => line.startsWith("- `--max-depth`: "))
+    assert.strictEqual(item, `- \`--max-depth\`: ${flag?.description}.`)
   })
 
   it("finds no flag of its own on xrio or on a command that groups others, which no section would list", () => {
