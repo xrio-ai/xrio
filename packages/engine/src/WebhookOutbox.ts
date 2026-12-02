@@ -11,7 +11,7 @@ import {
 } from "@xrio/contract"
 import { Clock, Context, Duration, Effect, Layer, Option, Redacted, Schema } from "effect"
 import type * as SqlClient from "effect/sql/SqlClient"
-import { SqlError } from "effect/sql/SqlError"
+import type { SqlError } from "effect/sql/SqlError"
 import { randomUUID } from "node:crypto"
 import {
   type JobEvent,
@@ -19,10 +19,10 @@ import {
   JobNotFound,
   jobsKeptAt,
   type JobTable,
-  keptJobs,
-  type RemovalHold
+  type RemovalHold,
+  storedJobs
 } from "./JobQueue.ts"
-import { reasonOf, Storage } from "./Storage.ts"
+import { inTransaction, reasonOf, Storage } from "./Storage.ts"
 
 // A Crawl's kind as the job queue keeps it, the contract's name for it, as
 // the Crawler names its jobs (`Crawler.kind`), which reads this module.
@@ -433,18 +433,10 @@ export const make = Effect.fn("WebhookOutbox.make")(function*(options: WebhookOu
   const longestTryMs = Math.ceil(Duration.toMillis(longestTryFor.value))
   if (2 * longestTryMs > leaseMs) return yield* new InvalidWebhookLease()
 
-  // Runs `effect` in a transaction, its failures to commit or roll back,
-  // which Effect's client gives as defects, among the outbox's own.
+  // Runs `effect` in a transaction, every failure of the database, its
+  // commit's and rollback's among them, an outbox failure for `reason`.
   const transaction = <A, E, R>(effect: Effect.Effect<A, E, R>, reason: string) =>
-    sql.withTransaction(effect).pipe(
-      Effect.catchIf(
-        (error): error is SqlError => error instanceof SqlError,
-        (error) => Effect.fail(failedWith(reason)(error))
-      ),
-      Effect.catchDefect((defect) =>
-        defect instanceof SqlError ? Effect.fail(failedWith(reason)(defect)) : Effect.die(defect)
-      )
-    )
+    inTransaction(sql, { statement: failedWith(reason), end: failedWith(reason) })(effect)
 
   const queueEvents = jobEvents(sql)
   const readableKinds = readableKindsOf(sql)
@@ -457,7 +449,7 @@ export const make = Effect.fn("WebhookOutbox.make")(function*(options: WebhookOu
       Effect.gen(function*() {
         const now = yield* Clock.currentTimeMillis
         const kept = yield* sql`INSERT INTO crawl_webhooks (job_id, url, events, secret)
-          SELECT j.id, ${webhook.url}, ${events}, ${Redacted.value(webhook.secret)} FROM ${keptJobs(sql)} j
+          SELECT j.id, ${webhook.url}, ${events}, ${Redacted.value(webhook.secret)} FROM ${storedJobs(sql)} j
           WHERE j.id = ${job} AND j.kind = ${crawlKind}
           RETURNING job_id`
         if (kept.length === 0) return yield* new JobNotFound({ job })
@@ -612,10 +604,13 @@ export const make = Effect.fn("WebhookOutbox.make")(function*(options: WebhookOu
         // Begun only while its Crawl is still kept when the try ends, its
         // hold read as it is now, when this delivery is still to send: so a
         // receiver that reads a page the delivery left out before it answers
-        // finds it, however close to the hold's end the try began.
+        // finds it, however close to the hold's end the try began. The kept
+        // jobs are asked for this Crawl by its id, so that SQLite reads it by
+        // the jobs' key and a try's begin does not scan `jobs` under the
+        // write lock.
         const begun = yield* sql`UPDATE webhook_deliveries SET begun = 1
           WHERE job_id = ${delivery.job} AND lease = ${delivery.lease} AND lease_expires_at > ${endsBy}
-            AND job_id IN (SELECT id FROM ${jobsKeptAt(sql, endsBy, removalHold)})
+            AND EXISTS (SELECT 1 FROM ${jobsKeptAt(sql, endsBy, removalHold)} k WHERE k.id = ${delivery.job})
           RETURNING job_id`.pipe(Effect.flatMap(readRows(JobIdRows, "a delivery")))
         return begun.length > 0 ? Option.some(endsBy) : Option.none()
       }),

@@ -5,6 +5,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it, layer } from "@effect/vitest"
 import { FetchRequest, HttpUrl } from "@xrio/contract"
 import {
+  Cause,
   Clock,
   Context,
   Deferred,
@@ -23,6 +24,7 @@ import {
 } from "effect"
 import { MaxOpsBeforeYield } from "effect/Scheduler"
 import * as SqlClient from "effect/sql/SqlClient"
+import { SqlError, UnknownError } from "effect/sql/SqlError"
 import { TestClock } from "effect/testing"
 import { execFile } from "node:child_process"
 import { createHash, randomUUID } from "node:crypto"
@@ -1531,4 +1533,29 @@ describe("Storage, beside a lock held past its wait", () => {
       other.exec("ROLLBACK")
       assert.deepStrictEqual(yield* storage.sql`SELECT value FROM notes`, [])
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+})
+
+const sqlError = (message: string) => new SqlError({ reason: new UnknownError({ cause: new Error(message) }) })
+
+describe("Storage.inTransaction", () => {
+  const failures = {
+    statement: (error: SqlError) => ({ kind: "statement", error }),
+    end: (error: SqlError) => ({ kind: "end", error })
+  }
+  // A client whose every transaction ends as `outcome`, as Effect's ends one
+  // whose statement or COMMIT failed (a failure) or whose ROLLBACK then
+  // failed too (a defect).
+  const endingAs = (outcome: Effect.Effect<never, SqlError>) =>
+    Storage.inTransaction({ withTransaction: () => outcome }, failures)(Effect.void)
+
+  it.effect("gives a failure to statement, a SqlError defect to end, and keeps any other defect a defect", () =>
+    Effect.gen(function*() {
+      const failed = sqlError("the statement failed")
+      assert.deepStrictEqual(yield* Effect.flip(endingAs(Effect.fail(failed))), { kind: "statement", error: failed })
+      const unended = sqlError("the rollback failed")
+      assert.deepStrictEqual(yield* Effect.flip(endingAs(Effect.die(unended))), { kind: "end", error: unended })
+      const bug = new Error("a bug")
+      const exit = yield* Effect.exit(endingAs(Effect.die(bug)))
+      assert.isTrue(Exit.isFailure(exit) && Cause.hasDies(exit.cause) && Cause.squash(exit.cause) === bug)
+    }))
 })

@@ -483,6 +483,42 @@ export const sqliteCodeOf = (error: SqlError): number | undefined => {
   return typeof cause.errcode === "number" && Number.isInteger(cause.errcode) ? cause.errcode : undefined
 }
 
+/**
+ * How a module's transactions fail, in its own error: `statement` for the
+ * SqlError a transaction fails with, a failed statement's or a refused
+ * `COMMIT`'s once Effect's SQL client has rolled the transaction back; and
+ * `end` for a SqlError the client gives as a defect, when the `ROLLBACK`
+ * after either failed too, which may carry the statement's SqlError rather
+ * than the `ROLLBACK`'s.
+ */
+export interface TransactionFailures<F> {
+  readonly statement: (error: SqlError) => F
+  readonly end: (error: SqlError) => F
+}
+
+/**
+ * Runs an effect in one of `sql`'s transactions, every failure of the
+ * database given as the module's own (`failures`), so that the modules that
+ * call it, the job queue and the webhook outbox, map them the same way. A
+ * SqlError the transaction fails with, as a failed statement's, or a
+ * `COMMIT` that SQLite refused, such as on a full disk, once the
+ * transaction is rolled back, goes to `statement`; a SqlError Effect's SQL
+ * client gives as a defect, when that `ROLLBACK` fails too, goes to `end`.
+ * Any other defect is a bug, and stays one.
+ */
+export const inTransaction =
+  <F>(sql: Pick<SqlClient.SqlClient, "withTransaction">, failures: TransactionFailures<F>) =>
+  <A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<A, Exclude<E, SqlError> | F, R> =>
+    sql.withTransaction(effect).pipe(
+      Effect.catchIf(
+        (error): error is SqlError => error instanceof SqlError,
+        (error) => Effect.fail(failures.statement(error))
+      ),
+      Effect.catchDefect((defect) =>
+        defect instanceof SqlError ? Effect.fail(failures.end(defect)) : Effect.die(defect)
+      )
+    )
+
 const failed = (reason: string) => new MigrationFailed({ reason })
 
 /**

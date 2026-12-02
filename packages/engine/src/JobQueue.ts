@@ -17,7 +17,7 @@ import {
   Stream
 } from "effect"
 import type * as SqlClient from "effect/sql/SqlClient"
-import { SqlError } from "effect/sql/SqlError"
+import type { SqlError } from "effect/sql/SqlError"
 import type * as Statement from "effect/sql/Statement"
 import { constants } from "node:buffer"
 import { randomUUID } from "node:crypto"
@@ -27,6 +27,7 @@ import {
   type Floor,
   holds,
   holdsRemoval,
+  inTransaction,
   keptBesideRemoval,
   keptOnFileSystem,
   neededOf,
@@ -1288,15 +1289,16 @@ export interface JobTable {
 }
 
 /**
- * The jobs the queue keeps, by `id` and `kind`, as a subquery for another
+ * The jobs the queue stores, by `id` and `kind`, as a subquery for another
  * module's statements that must check a job in the same statement, so that
- * the queue's tables stay its own to change. A job is found until its
- * removal has removed it, past its time too.
+ * the queue's tables stay its own to change. A job is among them until its
+ * removal has removed it, past its time too, unlike `jobsKeptAt`'s, which
+ * are the jobs a reader would find.
  */
-export const keptJobs = (sql: SqlClient.SqlClient): Statement.Fragment => sql`(SELECT id, kind FROM jobs)`
+export const storedJobs = (sql: SqlClient.SqlClient): Statement.Fragment => sql`(SELECT id, kind FROM jobs)`
 
 /**
- * Every kept job's events, by `job_id`, `sequence`, its number within the
+ * Every stored job's events, by `job_id`, `sequence`, its number within the
  * job, and `type`, its tag (`JobEvent`), as a subquery for another module's
  * statements that read a job's events beside rows of its own, so that the
  * queue's tables stay its own to change.
@@ -1307,7 +1309,7 @@ export const jobEvents = (sql: SqlClient.SqlClient): Statement.Fragment =>
 // Whether the job a query names `j` is kept past its time at `at` by `hold`:
 // named by it, no more than `atMost` past its time, and its removal not
 // begun, which goes on whatever the hold says.
-const heldPastBy = (sql: SqlClient.SqlClient, hold: RemovalHold | undefined, at: number) =>
+const heldPastBy = (sql: SqlClient.SqlClient, at: number, hold: RemovalHold | undefined) =>
   hold === undefined ? sql.literal("0") : sql`(j.expires_at <> ${removalBegun}
     AND j.expires_at > ${at - Duration.toMillis(hold.atMost)}
     AND j.id IN (SELECT job_id FROM ${hold.jobs(sql)}))`
@@ -1319,8 +1321,8 @@ const heldPastBy = (sql: SqlClient.SqlClient, hold: RemovalHold | undefined, at:
 // transaction that removes its first rows, so a statement that reads a job
 // and its rows together, with this, finds either all of it or nothing,
 // whatever time it read.
-const stillKeptBy = (sql: SqlClient.SqlClient, hold: RemovalHold | undefined, at: number) =>
-  sql`(j.expires_at IS NULL OR j.expires_at > ${at} OR ${heldPastBy(sql, hold, at)})`
+const stillKeptBy = (sql: SqlClient.SqlClient, at: number, hold: RemovalHold | undefined) =>
+  sql`(j.expires_at IS NULL OR j.expires_at > ${at} OR ${heldPastBy(sql, at, hold)})`
 
 /**
  * The jobs the queue, given `hold` (`JobQueueOptions.removalHold`), keeps at
@@ -1336,7 +1338,7 @@ export const jobsKeptAt = (
   sql: SqlClient.SqlClient,
   at: number,
   hold: RemovalHold | undefined
-): Statement.Fragment => sql`(SELECT j.id FROM jobs j WHERE ${stillKeptBy(sql, hold, at)})`
+): Statement.Fragment => sql`(SELECT j.id FROM jobs j WHERE ${stillKeptBy(sql, at, hold)})`
 
 const Count = Schema.Natural
 
@@ -1759,27 +1761,12 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
 
       const notify = PubSub.publish(changes, undefined)
 
-      // Runs `effect` in a transaction. A COMMIT that SQLite refused, such as
-      // on a full disk, fails with its SqlError once Effect's SQL client has
-      // rolled the transaction back; only when that ROLLBACK fails too are both
-      // reported as defects carrying their SqlErrors. Either way, here it is a
-      // storage failure like any other. A ROLLBACK that fails after a failed
-      // statement is reported as the statement's failure. Any other defect is
-      // a bug, and stays one.
-      const transaction = <A, E, Services>(effect: Effect.Effect<A, E, Services>) =>
-        sql.withTransaction(effect).pipe(
-          Effect.catchIf(
-            (error): error is SqlError => error instanceof SqlError,
-            (error) => Effect.fail(storageFailed(error))
-          ),
-          Effect.catchDefect((defect) =>
-            defect instanceof SqlError
-              ? Effect.fail(
-                storageFailed(defect, `a transaction could not be committed or rolled back: ${reasonOf(defect)}`)
-              )
-              : Effect.die(defect)
-          )
-        )
+      // Runs an effect in a transaction, where a SqlError the client gives as
+      // a defect, when a rollback fails, is a storage failure like any other.
+      const transaction = inTransaction(sql, {
+        statement: (error) => storageFailed(error),
+        end: (error) => storageFailed(error, `a transaction could not be committed or rolled back: ${reasonOf(error)}`)
+      })
 
       // Records an event of `job`, numbered after its last, with what an
       // item's end added and dropped, if its handler added any, and its
@@ -1990,8 +1977,8 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
       // Whether the job a query names `j` is kept past its time at `now` by
       // the removal hold (`heldPastBy`), and whether it is still kept then
       // (`stillKeptBy`), as every reader, and `jobsKeptAt`, read them.
-      const heldPast = (now: number) => heldPastBy(sql, options.removalHold, now)
-      const jobStillKept = (now: number) => stillKeptBy(sql, options.removalHold, now)
+      const heldPast = (now: number) => heldPastBy(sql, now, options.removalHold)
+      const jobStillKept = (now: number) => stillKeptBy(sql, now, options.removalHold)
 
       // Whether a job's removal has not begun, though its time may have
       // passed: a removal sets its time to `removalBegun` in its first
@@ -3447,9 +3434,9 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
       // counted columns, and their removal.
       const jobTables = (options.jobTables ?? []).map((table) => {
         const name = sql(table.name)
-        const counted = table.counted.length === 0
-          ? sql.literal("0")
-          : sql.join(" + ", false)(table.counted.map((column) => sql`COALESCE(octet_length(${sql(column)}), 0)`))
+        const counted = sql.join(" + ", false, "0")(
+          table.counted.map((column) => sql`COALESCE(octet_length(${sql(column)}), 0)`)
+        )
         return {
           rowsOf: (job: JobId) =>
             sql`SELECT COUNT(*) AS rows, COALESCE(SUM(${counted}), 0) AS bytes FROM ${name} WHERE job_id = ${job}`
