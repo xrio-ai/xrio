@@ -465,11 +465,15 @@ const crawlWithWebhook = (id: number) =>
     arguments: { url: "https://shop.example/", webhook: { url: "https://hooks.example/" } }
   })
 
-/** The Engine's refusal of an `initialize` with every session in use, as the Engine's bound on MCP sessions gives it. */
+/** The Engine's refusal of an `initialize` with every session in use, as `McpSessions.maxSessions` gives it. */
 const atCapacity: McpRelay.Answer = {
   status: 503,
   headers: { "content-type": "application/json" },
-  body: JSON.stringify({ jsonrpc: "2.0", id: 1, error: { code: -32000, message: "The MCP server holds 64 sessions" } })
+  body: JSON.stringify({
+    jsonrpc: "2.0",
+    id: 1,
+    error: { code: -32000, message: `The MCP server holds ${McpSessions.maxSessions} sessions` }
+  })
 }
 
 describe("xrio mcp's relay, against the Engine's /mcp, cancelling", () => {
@@ -604,7 +608,7 @@ describe("xrio mcp's relay, on a stand-in exchange", () => {
         refusals.map((each) => [each.id, each.error]),
         [2, 3].map((id) => [id, {
           code: McpRelay.relayErrorCode,
-          message: "The MCP server holds 64 sessions"
+          message: `The MCP server holds ${McpSessions.maxSessions} sessions`
         }])
       )
       assert.isDefined(later.result)
@@ -1479,7 +1483,7 @@ describe("xrio mcp's relay, when the MCP session is gone", () => {
       yield* asked(initializeLine, 1)
       // The ping finds `s-1` gone; the reopening finds and checks the Engine, which refuses the session.
       const pinged = yield* asked(requestLine(2, "ping"), 2)
-      assert.include(pinged.error?.message ?? "", "The MCP server holds 64 sessions")
+      assert.include(pinged.error?.message ?? "", `The MCP server holds ${McpSessions.maxSessions} sessions`)
       // The next request opens the session again, and finds the Engine first, which the check now refuses.
       const crawl = crawlWithWebhook(3)
       const crawled = yield* asked(crawl, 3)
@@ -1500,7 +1504,7 @@ describe("xrio mcp's relay, when the MCP session is gone", () => {
       const answer = yield* asked(call, 4)
       assert.strictEqual(answer.error?.code, McpRelay.relayErrorCode)
       assert.include(answer.error?.message ?? "", "may have run")
-      assert.include(answer.error?.message ?? "", "The MCP server holds 64 sessions")
+      assert.include(answer.error?.message ?? "", `The MCP server holds ${McpSessions.maxSessions} sessions`)
       assert.strictEqual(posted.filter((each) => each.body === call).length, 1)
     }))
 
