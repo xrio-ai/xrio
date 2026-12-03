@@ -79,6 +79,7 @@ case "$1 $2" in
       [[ -f $state/volume-$volume ]] && grep -q . "$state/volume-$volume"
     else
       name=$(sed -E 's/.*RUNNER_NAME=([^ ]+).*/\1/' <<<"$*")
+      sed -E 's/.*RUNNER_URL=([^ ]+).*/\1/' <<<"$*" >>"$state/registered-urls"
       echo "$name" >"$state/volume-$volume"
       echo $((RANDOM + 100)) >"$state/github-$name"
     fi ;;
@@ -127,6 +128,9 @@ for gone in container-xrio-ci-runner volume-xrio-ci-runner-state github-fixture-
   [[ ! -e $work/state/$gone ]] || fail "The old runner's $gone stayed"
 done
 grep -qF "gh api --method DELETE repos/xrio-dev/xrio/actions/runners/7" "$log" || fail "The old registration was not deleted"
+# Each of the ten runners was registered once, at the repository's own URL.
+[[ $(sort "$work/state/registered-urls" | uniq -c | sed -E 's/^ +//') == "10 https://github.com/xrio-dev/xrio" ]] ||
+  fail "The runners were not registered at the repository's URL: $(sort "$work/state/registered-urls" | uniq -c)"
 
 # A second deployment keeps each saved registration.
 : >"$log"
