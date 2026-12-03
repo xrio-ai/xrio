@@ -1246,8 +1246,16 @@ describe("xrio's settings", () => {
       const env = { XRIO_CONFIG: undefined, XDG_CONFIG_HOME: undefined }
       const place = { workingDirectory: directory, platform: "linux", home } as const
       const proxy = "http://user-session-a:secret@127.0.0.1:8000"
+      // The secret's base64 part, after its prefix, which no run may write, refused or shown, and the secret.
+      const webhookSecretBase64 = Buffer.alloc(32, 9).toString("base64")
+      const webhookSecret = `whsec_${webhookSecretBase64}`
       const run = (args: ReadonlyArray<string>, extra: Record<string, string | undefined> = {}) =>
-        xrio(args, { env: { ...env, TEST_PROXY: proxy, ...extra }, place })
+        xrio(args, { env: { ...env, TEST_PROXY: proxy, TEST_WEBHOOK_SECRET: webhookSecret, ...extra }, place })
+      // The secret's refusals, wherever it came from, also say how it is set.
+      const endings: Readonly<Record<string, string>> = {
+        webhookSecret: ". The webhooks' secret is set by XRIO_WEBHOOK_SECRET, or by webhookSecret in xrio.yaml naming "
+          + "the variable that holds it"
+      }
       for (
         const [text, key, words, instead] of [
           ["browser: /tmp/not-a-browser\n", "browser", "names a program to run", "--browser, XRIO_BROWSER_PATH"],
@@ -1258,6 +1266,14 @@ describe("xrio's settings", () => {
             "--otlp-endpoint, XRIO_OTLP_ENDPOINT"
           ],
           ["proxy: ${TEST_PROXY}\n", "proxy", "names a place data is sent, or whether it is sent", "XRIO_PROXY"],
+          // Nor the secret a Crawl's webhook deliveries are signed with, which would let a folder's file choose what
+          // a receiver takes as this Engine's.
+          [
+            "webhookSecret: ${TEST_WEBHOOK_SECRET}\n",
+            "webhookSecret",
+            "names a place data is sent, or whether it is sent",
+            "XRIO_WEBHOOK_SECRET"
+          ],
           // Neither turned on nor off there, nor pointed at another list: whether and where Xrio asks is the user's.
           [
             "releaseCheck: false\n",
@@ -1284,6 +1300,13 @@ describe("xrio's settings", () => {
             "--keep-cached-for-ms, XRIO_KEEP_CACHED_FOR_MS"
           ],
           ["allow: [10.0.0.0/8]\n", "allow", "relaxes a refusal or a bound", "--allow, XRIO_ALLOW"],
+          // Nor the webhooks' own list, which would open the Engine's own network to a webhook.
+          [
+            "webhookAllow: [10.0.0.0/8]\n",
+            "webhookAllow",
+            "relaxes a refusal or a bound",
+            "--webhook-allow, XRIO_WEBHOOK_ALLOW"
+          ],
           [
             "siteLimits:\n  maxInFlight: 50\n",
             "siteLimits.maxInFlight",
@@ -1311,12 +1334,13 @@ describe("xrio's settings", () => {
         for (const args of [["config", "show"], ["fetch", "https://example.com/", ...noBrowser]]) {
           const ran = yield* run(args)
           assert.strictEqual(ran.code, usageError, `${key}: ${args.join(" ")}`)
+          assert.notInclude(ran.stdout + ran.stderr, webhookSecretBase64, key)
           assert.include(
             ran.stderr,
             `${key} in ${path} cannot be set there: a file found in the working directory, which someone else may `
               + `have written, may not set a key that ${words}. Remove it from this file and set it with `
               + `${instead === "" ? "" : `${instead} or `}the user's own file, or name this file with --config or `
-              + "XRIO_CONFIG\n"
+              + `XRIO_CONFIG${endings[key] ?? ""}\n`
           )
         }
         if (text.endsWith(":\n")) continue
@@ -1329,6 +1353,7 @@ describe("xrio's settings", () => {
         const variable = yield* run(["config", "show"], { ...unset, XRIO_CONFIG: path })
         assert.strictEqual(variable.code, 0, variable.stderr)
         assert.strictEqual(shownRow(variable.stdout, key).source, "file", key)
+        for (const ran of [named, variable]) assert.notInclude(ran.stdout + ran.stderr, webhookSecretBase64, key)
       }
       // A key of none of the four kinds it sets, and config show names the file as found there.
       yield* fileSystem.writeFileString(path, "pricePerGigabyte: 4.5\n")

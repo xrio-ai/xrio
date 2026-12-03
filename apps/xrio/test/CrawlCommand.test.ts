@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it, layer } from "@effect/vitest"
 import {
   allCrawlWebhookEvents,
@@ -12,11 +13,15 @@ import {
 } from "@xrio/contract"
 import { exportedAt, isolated, makeCollector } from "@xrio/engine/test/Collector"
 import { unusedPort } from "@xrio/engine/test/Servers"
-import { Effect, Layer, Schema } from "effect"
+import { ConfigProvider, Effect, Layer, Option, Schema } from "effect"
+import { Command, CommandSpec } from "effect/cli"
 import type { IncomingMessage, ServerResponse } from "node:http"
+import { xrio as xrioCommand } from "../src/Cli.ts"
+import { Place } from "../src/ConfigFile.ts"
 import { engineUnavailable, exitCodes, usageError } from "../src/ExitCode.ts"
-import { webhookSecretUnset } from "../src/Settings.ts"
+import { type Reads, readSettings, settingsFlags, webhookSecretUnset } from "../src/Settings.ts"
 import { namings } from "./BackendNames.ts"
+import { commandsOf, settingsFlagNames, typed as typedNames } from "./CommandFlags.ts"
 import { idleEngine } from "./IdleEngine.ts"
 import { withoutShellProxies } from "./Proxies.ts"
 import { key, listenerEngine, listening } from "./RestClient.ts"
@@ -53,6 +58,46 @@ const answeringQueued = (_request: IncomingMessage, response: ServerResponse) =>
 
 /** An Engine that nothing answers at, so that a refusal with code 2 came before any request. */
 const absent = { url: `http://127.0.0.1:${unusedPort}`, key }
+
+/**
+ * `xrio crawl`'s own flags and the global ones, but the settings', each by
+ * every name it is typed with: each read as taking no secret.
+ */
+const crawlFlagNames = [
+  "--include --exclude --max-depth --scope --ignore-robots-txt --limit --format -f --full-page --country --os",
+  "--referer --no-referer --timeout --mode --http-in-auto --blocked-page --wait-for-selector --wait-for-visible",
+  "--wait-for-text --wait-ms --wait-for-network-quiet --action --no-humanize --webhook --webhook-event --json",
+  "--help -h --version -v --wizard --completions --log-level"
+].join(" ").split(" ")
+
+/**
+ * Every setting as `xrio` reads it with no flag, variable or file, each
+ * with its names: its flag, if it has one, and whether its value is a
+ * secret among them.
+ */
+const settingsAsRead = Effect.gen(function*() {
+  const found: Array<Reads> = []
+  const probe = Command.make(
+    "probe",
+    { settings: settingsFlags },
+    ({ settings }) =>
+      Effect.map(readSettings(Option.none(), settings), ({ reads }) => {
+        found.push(reads)
+      })
+  )
+  yield* Command.runWith(probe, { version: "test" })([])
+  const [reads] = found
+  assert.isDefined(reads)
+  return reads
+}).pipe(
+  Effect.provideService(Place, {
+    workingDirectory: "/nonexistent-folder",
+    platform: "linux",
+    home: "/nonexistent-home"
+  }),
+  Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromEnv({ env: {} })),
+  Effect.provide(NodeServices.layer)
+)
 
 describe("xrio crawl", () => {
   it.effect("writes the Crawl's id, or with --json the Crawl as the Engine queued it", () =>
@@ -223,6 +268,27 @@ describe("xrio crawl", () => {
         webhook: { url: "https://hooks.example/xrio", events: ["jobEnded", "crawlPageEnded"], secret }
       })
       assert.notProperty(third, "webhook")
+    }))
+
+  it.effect("takes the webhook's secret by no flag of any name, which a process list or a shell's history would keep", () =>
+    Effect.gen(function*() {
+      const crawl = Option.getOrThrow(CommandSpec.resolve(xrioCommand, [xrioCommand.name, "crawl"])).flags.flatMap(
+        typedNames
+      )
+      // The command's own flags and the global ones, each by every name it is typed with, so that one added for the
+      // secret fails here, whatever it is called, unless it takes a name of the settings' flags. One added for anything
+      // else is added to `crawlFlagNames` once it is seen to take no secret.
+      assert.sameMembers(crawl.filter((name) => !settingsFlagNames.has(name)), crawlFlagNames)
+      // The settings' flags as they are defined, `--config` among them, which every command that reads the settings
+      // takes: each one a setting's own, and no setting whose value is a secret has one, so that none can be added
+      // there either. A command's own flag that takes one of their names is not theirs, and is not held here.
+      const reads = yield* settingsAsRead
+      const flagged = Object.values(reads).flatMap(({ names }) => names.flag === undefined ? [] : [names])
+      assert.sameMembers([...settingsFlagNames], ["--config", ...flagged.map(({ flag }) => `--${flag}`)])
+      assert.deepStrictEqual([...settingsFlagNames].filter((name) => !crawl.includes(name)), [])
+      assert.deepStrictEqual(flagged.filter(({ secret }) => secret).map(({ flag }) => flag), [])
+      // The webhook's secret is one of them, so that a flag given it would have to say it takes no secret.
+      assert.isTrue(reads.webhookSecret.names.secret)
     }))
 
   it.effect("refuses a webhook with no secret set, or out of the contract's form, before reaching any Engine, quoting neither", () =>
@@ -480,5 +546,26 @@ describe("xrio crawl", () => {
         assert.match(id.stdout, /^\S+\n$/u)
         yield* xrio(["job", "cancel", id.stdout.trim()], options)
       }))
+  })
+})
+
+describe("xrio's commands", () => {
+  it("take the webhook's secret by no flag of any command, xrio mcp's and xrio serve's own among them", () => {
+    // The MCP server's crawl tool signs with the same secret. Every command's flags as the command tree gives them,
+    // but those named as the settings' are, whose definitions the crawl case above holds, so that a flag added to any
+    // command for the secret fails here, unless it takes a name another command already takes, or a name of the
+    // settings' flags. One list for the whole tree, not one for each command: a flag added for anything else is added
+    // here once it is seen to take no secret, and one no command takes any longer leaves it.
+    const taken = new Set(
+      commandsOf(xrioCommand).flatMap(([, spec]) =>
+        spec.flags.flatMap(typedNames).filter((name) => !settingsFlagNames.has(name))
+      )
+    )
+    assert.sameMembers([...taken], [
+      ...crawlFlagNames,
+      ..."--screenshot --screenshot-area --in-process --language --backend --sources --urls-file --after --cursor"
+        .split(" "),
+      ..."--host --port --cdp-port --no-authentication --tool --project --force".split(" ")
+    ])
   })
 })

@@ -6,10 +6,10 @@ import { Command, CommandSpec, Flag, GlobalFlag } from "effect/cli"
 import { readFileSync } from "node:fs"
 import { parse as parseYaml } from "yaml"
 import { xrio } from "../src/Cli.ts"
-import { configFlag } from "../src/ConfigFile.ts"
 import { engineNotRunning, engineRunning, engineUnavailable, exitCodes } from "../src/ExitCode.ts"
-import { fileJsonSchema, settingsFlags } from "../src/Settings.ts"
+import { fileJsonSchema } from "../src/Settings.ts"
 import { skillFolders, skillSource, stamped, writtenBy, writtenUnchanged } from "../src/SkillCommand.ts"
+import { commandsOf, settingsFlagNames, typed } from "./CommandFlags.ts"
 import { xrio as runXrio } from "./Xrio.ts"
 
 /**
@@ -143,17 +143,8 @@ interface Surface {
   readonly subcommands: ReadonlyArray<string>
 }
 
-/** A flag's names as typed: `--name`, and `-a` for each short alias. */
-const typed = (flag: CommandSpec.Flag) => [`--${flag.name}`, ...flag.aliases.map((alias) => `-${alias}`)]
-
 /** The names of the settings' flags, `--config` among them, as every command that reads the settings takes them. */
-const settings: ReadonlySet<string> = new Set(
-  Option.getOrThrow(
-    CommandSpec.resolve(Command.make("settings", { config: configFlag, settings: settingsFlags }), ["settings"], {
-      builtIns: []
-    })
-  ).flags.flatMap(typed)
-)
+const settings = settingsFlagNames
 
 /**
  * Every command below a tree's root, by its path, as `CommandSpec` resolves
@@ -1021,16 +1012,10 @@ const accepts = (args: ReadonlyArray<string>) =>
   )
 
 /** Each command of a tree by its path, with the flags it takes, as `CommandSpec` resolves them. */
-const shapeOf = (tree: Command.Command.Any): ReadonlyArray<string> => {
-  const found: Array<string> = []
-  const walk = (path: ReadonlyArray<string>) => {
-    const spec = Option.getOrThrow(CommandSpec.resolve(tree, [tree.name, ...path]))
-    found.push(`${[tree.name, ...path].join(" ")}: ${spec.flags.flatMap(typed).toSorted().join(" ")}`)
-    for (const subcommand of spec.subcommands) walk([...path, subcommand.name])
-  }
-  walk([])
-  return found
-}
+const shapeOf = (tree: Command.Command.Any): ReadonlyArray<string> =>
+  commandsOf(tree).map(([path, spec]) =>
+    `${[tree.name, ...path].join(" ")}: ${spec.flags.flatMap(typed).toSorted().join(" ")}`
+  )
 
 /**
  * Whether a listed exit code is one `xrio` gives, with its error type when
