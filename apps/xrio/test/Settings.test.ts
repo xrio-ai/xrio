@@ -361,6 +361,7 @@ describe("engineOptions", () => {
 
 describe("the JSON Schema of xrio.yaml", () => {
   const schema = fileJsonSchema()
+  const properties = (schema as { readonly properties: Record<string, { readonly description?: string }> }).properties
 
   it("is the one the repository publishes, generated/xrio.schema.json, which `xrio config schema` writes", () => {
     assert.strictEqual(
@@ -371,11 +372,18 @@ describe("the JSON Schema of xrio.yaml", () => {
   })
 
   it("says of proxy, otlpHeaders and webhookSecret that their reference may not name NODE_OPTIONS, which the read refuses", () => {
-    const properties = (schema as { readonly properties: Record<string, { readonly description?: string }> })
-      .properties
     for (const key of ["proxy", "otlpHeaders", "webhookSecret"]) {
       assert.include(properties[key]?.description, "not NODE_OPTIONS, which an Engine a client starts is not given")
     }
+  })
+
+  it("says of otlpEndpoint that without a collector no traces, metrics or logs are exported, and no more", () => {
+    // The setting turns off the export alone: the release check, when it is on, and each Session's Exit IP check
+    // still make their requests without a collector, so its description says what the setting itself governs.
+    assert.match(
+      properties["otlpEndpoint"]?.description ?? "",
+      /; without a collector, no traces, metrics or logs are exported$/u
+    )
   })
 
   it("takes the files xrio reads, and refuses an unknown key and a secret written in the file", () => {

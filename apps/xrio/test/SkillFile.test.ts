@@ -1119,6 +1119,18 @@ describe("the skill file", () => {
     assert.deepStrictEqual(listed, backend.enum)
   })
 
+  it("says in --otlp-endpoint's item that without it no traces, metrics or logs are exported, and no more", () => {
+    // The setting turns off the export alone: the release check, when it is on, and each Session's Exit IP check
+    // still make their requests without a collector, so the item says what the setting itself governs, as its
+    // description does.
+    const item = sectionNamed("Settings").lines.find((line) => line.startsWith("- `--otlp-endpoint`: "))
+    assert.strictEqual(
+      item,
+      "- `--otlp-endpoint`: An OpenTelemetry collector to send traces, metrics and logs to. "
+        + "Without it, no traces, metrics or logs are exported."
+    )
+  })
+
   it("lists every setting's flag under Settings, and nothing else", () => {
     assert.deepStrictEqual(difference(listedFlags(sectionNamed("Settings")), settings), none, "the settings")
   })
