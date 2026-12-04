@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it, layer } from "@effect/vitest"
+import { Browser } from "@xrio-dev/driver"
 import { Batcher, Crawler, Guard, JobQueue, Jobs, RobotsTxts, Storage, Telemetry } from "@xrio-dev/engine"
 import { isolated, makeCollector } from "@xrio-dev/engine/test/Collector"
 import { crawlWebhooks } from "@xrio-dev/engine/test/CrawlWebhooks"
@@ -22,7 +23,7 @@ import * as Mcp from "../src/Mcp.ts"
 import { cursorOf, maxCursorLength, maxPartLength } from "../src/McpParts.ts"
 import { httpUrlStart, maxJobIdLength } from "../src/McpTools.ts"
 import { webhookSecretUnset } from "../src/Settings.ts"
-import { headedToLaunch, idleEngine } from "./IdleEngine.ts"
+import { headedToLaunch, idleEngine, sandboxRefusedWhenHeaded } from "./IdleEngine.ts"
 import { openSession, post, readToEnd, type Send, stateless, textsOf, type ToolResult } from "./McpClient.ts"
 import { decoder, key, otherKey, requestOf, withHandler } from "./RestClient.ts"
 
@@ -928,6 +929,24 @@ describe("The MCP server reading long results", () => {
       { timeout: 120_000 }
     )
   })
+})
+
+layer(sandboxRefusedWhenHeaded)("The MCP server's fetch tool on a host whose browser's sandbox cannot start", (it) => {
+  it.effect.skipIf(process.platform !== "linux")(
+    "answers a Fetch whose browser could not start with why and what prints the profile, and no path",
+    () =>
+      Effect.gen(function*() {
+        const result = yield* inSession((session) =>
+          session.callTool("fetch", { url: "http://127.0.0.1:9/", mode: "headed" })
+        )
+        assert.strictEqual(errorTypeOf(result), "internal")
+        // The message's whole line: no path, and nothing of Chromium's.
+        assert.include(
+          (textsOf(result)[0] ?? "").split("\n"),
+          `- Message: The browser: Could not start a browser for the Session: ${Browser.userNamespacesRestricted}`
+        )
+      })
+  )
 })
 
 const headedForMcp = headedToLaunch()

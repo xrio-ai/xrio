@@ -3,6 +3,9 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert } from "@effect/vitest"
+import { Browser, UserNamespaces } from "@xrio-dev/driver"
+import { noUsableSandboxScript, procWith, restrictedHost } from "@xrio-dev/driver/test/RestrictedHost"
+import { browserScript } from "@xrio-dev/driver/test/StandInBrowser"
 import { Engine } from "@xrio-dev/engine"
 import { maxMindDb, temporaryFile } from "@xrio-dev/engine/test/MaxMindDb"
 import { makeStandInBrowser, type StandInBrowser } from "@xrio-dev/engine/test/StandInBrowser"
@@ -35,7 +38,9 @@ const standInSeen = (): StandInSeen => ({ launches: 0, browserContexts: () => []
  * on it, or `xvfb`, which puts a stand-in Xvfb on its `PATH`, so that a
  * headed Session launches a browser of its own, the product its stand-in
  * browser reports, `seen`, where the test reads its launches and
- * BrowserContexts, and its state directory, one of its own unless given.
+ * BrowserContexts, its state directory, one of its own unless given, and
+ * `headedBrowser`, which a headed Session's browser is launched from in
+ * place of the stand-in.
  */
 export const idleEngineWith = (
   options: Pick<Engine.EngineOptions, "minFreeBytes" | "playbooks" | "webhooks"> & {
@@ -46,6 +51,15 @@ export const idleEngineWith = (
     readonly browserProduct?: string
     readonly seen?: StandInSeen
     readonly stateDirectory?: string
+    /**
+     * A browser the driver itself launches for a headed Session, with the
+     * stand-in Xvfb: the executable at `executablePath`, on a host whose
+     * `/proc` holds what `procRoot` does (`UserNamespaces.ProcRoot`). It is
+     * launched headless, since the stand-in Xvfb starts no display, for a
+     * test of how a launch that fails after the Engine started reaches the
+     * caller.
+     */
+    readonly headedBrowser?: { readonly executablePath: string; readonly procRoot: string }
   } = {}
 ): Layer.Layer<
   EngineServices | NodeServices.NodeServices,
@@ -59,7 +73,10 @@ export const idleEngineWith = (
     const seen = options.seen
     if (seen !== undefined) seen.browserContexts = browser.browserContexts
     // A file Xvfb that may run, which is all the check before a headed launch reads; the stand-in starts no display.
-    const xvfbDirectory = options.xvfb === true ? yield* fileSystem.makeTempDirectoryScoped() : undefined
+    const headedBrowser = options.headedBrowser
+    const xvfbDirectory = options.xvfb === true || headedBrowser !== undefined
+      ? yield* fileSystem.makeTempDirectoryScoped()
+      : undefined
     if (xvfbDirectory !== undefined) {
       yield* fileSystem.writeFileString(`${xvfbDirectory}/Xvfb`, "#!/bin/sh\nexit 1\n")
       yield* fileSystem.chmod(`${xvfbDirectory}/Xvfb`, 0o755)
@@ -72,12 +89,16 @@ export const idleEngineWith = (
           ? options.browserEnvironment ?? {}
           : { ...options.browserEnvironment, PATH: xvfbDirectory }
       },
-      launch: seen === undefined ? browser.launch : (launched) =>
+      launch: (launched) =>
         Effect.andThen(
           Effect.sync(() => {
-            seen.launches += 1
+            if (seen !== undefined) seen.launches += 1
           }),
-          browser.launch(launched)
+          headedBrowser === undefined || launched.headless
+            ? browser.launch(launched)
+            : Browser.launch({ ...launched, headless: true, executablePath: headedBrowser.executablePath }).pipe(
+              Effect.provideService(UserNamespaces.ProcRoot, headedBrowser.procRoot)
+            )
         ),
       locationDatabase: yield* temporaryFile(maxMindDb([])),
       stateDirectory: options.stateDirectory ?? (yield* fileSystem.makeTempDirectoryScoped()),
@@ -91,6 +112,21 @@ export const idleEngineWith = (
       ...(options.webhooks === undefined ? {} : { webhooks: options.webhooks })
     })
   })).pipe(Layer.provideMerge(NodeServices.layer))
+
+/**
+ * The idle Engine on a host that restricts unprivileged user namespaces with
+ * AppArmor, where a headed Session's browser fails to start as Xrio Browser
+ * did on such a host: the Engine starts, and a page asked for in headed Mode
+ * meets that failure. Its Guard lets pages on 127.0.0.1 through, so that a
+ * Fetch of one gets as far as its Session.
+ */
+export const sandboxRefusedWhenHeaded = Layer.unwrap(
+  Effect.gen(function*() {
+    const procRoot = yield* procWith(restrictedHost)
+    const executablePath = yield* browserScript(noUsableSandboxScript)
+    return idleEngineWith({ allow: ["127.0.0.1"], headedBrowser: { executablePath, procRoot } })
+  }).pipe(Effect.provide(NodeServices.layer))
+)
 
 /** The stand-in Engine with every setting at its default but those `idleEngineWith` names. */
 export const idleEngine = idleEngineWith()
