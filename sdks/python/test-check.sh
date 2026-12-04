@@ -6,16 +6,25 @@
 # not its own, on one whose archives would leave out its NOTICE, and on one
 # whose source imports a module it does not declare while a pytest option
 # and a hook keep the test that refuses it from running, on one whose source
-# imports a module the newest Python no longer has, and on one whose build
-# backend the newest Python does not get; and that check.sh's Pythons are the
-# runner image's oldest and newest. Each case runs check.sh
-# in a copy of this folder, so that the SDK's own files are never changed.
+# imports a module the newest Python no longer has, on one whose build
+# backend the newest Python does not get, and, through a stand-in for uv, on a
+# wheel whose metadata leaves out a dependency and on a source archive whose
+# wheel does not import on the newest Python; and that check.sh's Pythons are
+# the runner image's oldest and newest. Each case runs check.sh in a copy of
+# this folder, so that the SDK's own files are never changed.
 #
 # usage: test-check.sh
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
+# The real uv, found once, before any PATH below puts the stand-in first: a
+# lookup made after that finds the stand-in, which would then run itself.
+real_uv=$(command -v uv) || real_uv=
+if [[ $real_uv != /* ]]; then
+  echo "uv is not an executable on PATH" >&2
+  exit 1
+fi
 
 # copy <name>: a copy of the SDK's sources and project, without its environment.
 copy() {
@@ -24,13 +33,98 @@ copy() {
     "$here/NOTICE" "$here/check.sh" "$work/$1/"
 }
 
+# A stand-in for uv, put first on PATH for a case that sets `wheel_edit`: it
+# runs the real uv, then, after a build, changes the wheel that build wrote,
+# as a build backend that writes what the source does not say would. No change
+# to the SDK's own files can make the two builds' wheels differ, since `uv
+# build` builds its wheel from the source archive. `release-metadata` drops
+# httpx from the metadata of the wheel built from the project, and
+# `source-on-3.15` adds an import of imghdr, which Python 3.15 does not have,
+# to the wheel the source archive is built into on Python 3.15. Each edit
+# fails when it finds nothing to change. It refuses to run when the uv it is
+# given is itself, which would start one more of it for each call, without
+# end.
+mkdir "$work/bin"
+cat > "$work/bin/uv" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ ${XRIO_TEST_REAL_UV-} -ef ${BASH_SOURCE[0]} ]]; then
+  echo "uv stand-in: XRIO_TEST_REAL_UV names the stand-in itself, not the real uv" >&2
+  exit 2
+fi
+"$XRIO_TEST_REAL_UV" "$@"
+[[ ${1-} == build ]] || exit 0
+out= python= pep517=false
+arguments=("$@")
+for ((i = 0; i < ${#arguments[@]}; i++)); do
+  case ${arguments[i]} in
+    --out-dir) out=${arguments[i + 1]} ;;
+    --python) python=${arguments[i + 1]} ;;
+    --force-pep517) pep517=true ;;
+  esac
+done
+case $XRIO_TEST_WHEEL_EDIT in
+  release-metadata) [[ $pep517 == false ]] || exit 0 ;;
+  source-on-3.15) [[ $pep517 == true && $python == 3.15 ]] || exit 0 ;;
+esac
+wheels=("$out"/*.whl)
+exec python3 -I "$XRIO_TEST_EDIT_WHEEL" "$XRIO_TEST_WHEEL_EDIT" "${wheels[0]}"
+EOF
+chmod +x "$work/bin/uv"
+cat > "$work/edit-wheel.py" <<'EOF'
+import os
+import sys
+import zipfile
+
+edit, path = sys.argv[1], sys.argv[2]
+with zipfile.ZipFile(path) as wheel:
+    entries = [(info, wheel.read(info)) for info in wheel.infolist()]
+changed = False
+with zipfile.ZipFile(f"{path}.new", "w", zipfile.ZIP_DEFLATED) as wheel:
+    for info, data in entries:
+        if edit == "release-metadata" and info.filename.endswith(".dist-info/METADATA"):
+            lines = data.decode().splitlines(keepends=True)
+            kept = [line for line in lines if not line.startswith("Requires-Dist: httpx")]
+            changed = changed or kept != lines
+            data = "".join(kept).encode()
+        elif edit == "source-on-3.15" and info.filename == "xrio/__init__.py":
+            data += b"\nimport imghdr\n"
+            changed = True
+        wheel.writestr(info, data)
+if not changed:
+    sys.exit(f"{path}: nothing to change for {edit}")
+os.replace(f"{path}.new", path)
+EOF
+
+# The stand-in refuses, in one line, a XRIO_TEST_REAL_UV that names itself,
+# by its own path, through a link, and as `command -v uv` finds it once the
+# stand-in is first on PATH. Each call is bounded in time, so that a stand-in
+# that does run itself stops within seconds.
+ln -s "$work/bin/uv" "$work/uv-link"
+for given in "$work/bin/uv" "$work/uv-link" "$(PATH="$work/bin:$PATH" command -v uv)"; do
+  status=0
+  said=$(XRIO_TEST_REAL_UV=$given timeout -k 1 2 "$work/bin/uv" --version 2>&1) || status=$?
+  if ((status != 2)) || [[ $said != "uv stand-in: XRIO_TEST_REAL_UV names the stand-in itself, not the real uv" ]]; then
+    echo "the stand-in for uv, given $given as the real uv, exited $status (124 or 137: it ran itself until stopped) and said:" >&2
+    echo "$said" >&2
+    exit 1
+  fi
+done
+
 # refused <name> <said>...: check.sh fails in the copy <name>, and its output
-# holds each <said>. Its output is left in `output`.
+# holds each <said>. Its output is left in `output`. With `wheel_edit` set,
+# check.sh runs with the stand-in for uv making that edit.
 output=
+wheel_edit=
 refused() {
-  local name=$1 said status=0
+  local name=$1 said status=0 path=$PATH
   shift
-  output=$(cd "$work/$name" && UV_PROJECT_ENVIRONMENT="$work/$name/.venv" bash check.sh 2>&1) || status=$?
+  if [[ -n $wheel_edit ]]; then path="$work/bin:$PATH"; fi
+  output=$(
+    cd "$work/$name" \
+      && PATH=$path XRIO_TEST_REAL_UV=$real_uv XRIO_TEST_WHEEL_EDIT=$wheel_edit \
+        XRIO_TEST_EDIT_WHEEL="$work/edit-wheel.py" UV_PROJECT_ENVIRONMENT="$work/$name/.venv" bash check.sh 2>&1
+  ) || status=$?
   if ((status == 0)); then
     echo "check.sh passed $name, which it must refuse" >&2
     exit 1
@@ -38,6 +132,19 @@ refused() {
   for said in "$@"; do
     if [[ $output != *"$said"* ]]; then
       echo "check.sh refused $name, but its output does not say \"$said\":" >&2
+      echo "$output" >&2
+      exit 1
+    fi
+  done
+}
+
+# not_said <name> <text>...: the output check.sh gave the copy <name> holds no <text>.
+not_said() {
+  local name=$1 text
+  shift
+  for text in "$@"; do
+    if [[ $output == *"$text"* ]]; then
+      echo "check.sh refused $name, and its output says \"$text\", which it must not:" >&2
       echo "$output" >&2
       exit 1
     fi
@@ -123,11 +230,7 @@ EOF
 refused an-import-gone-from-the-newest \
   "The wheel does not import as installed on Python 3.15." \
   "The source archive does not import as installed on Python 3.15."
-if [[ $output == *"on Python 3.10."* ]]; then
-  echo "check.sh refused an-import-gone-from-the-newest on Python 3.10, where it imports:" >&2
-  echo "$output" >&2
-  exit 1
-fi
+not_said an-import-gone-from-the-newest "on Python 3.10."
 
 # A build backend required only below Python 3.15: the wheel, built once,
 # installs on both, while the source archive builds into a wheel on 3.10 and
@@ -138,11 +241,29 @@ sed 's/^requires = \["uv_build>=0.13.10,<0.14"\]$/requires = ["uv_build>=0.13.10
 mv "$project.new" "$project"
 grep -qx 'requires = \["uv_build>=0.13.10,<0.14; python_version < '\''3.15'\''"\]' "$project"
 refused a-backend-gone-from-the-newest "The source archive does not build into a wheel on Python 3.15."
-if [[ $output == *"The wheel "* || $output == *"on Python 3.10."* ]]; then
-  echo "check.sh refused a-backend-gone-from-the-newest for more than the source archive on Python 3.15:" >&2
-  echo "$output" >&2
-  exit 1
-fi
+not_said a-backend-gone-from-the-newest "The wheel " "on Python 3.10."
+
+# A wheel whose metadata leaves out httpx, which the SDK imports, while the
+# project and the lock still name it: installed with what its own metadata
+# names, it does not import, on either Python, and the source archive's wheel,
+# which names httpx, does.
+copy a-wheel-without-a-dependency
+wheel_edit=release-metadata
+refused a-wheel-without-a-dependency \
+  "The wheel does not import as installed on Python 3.10." \
+  "The wheel does not import as installed on Python 3.15."
+wheel_edit=
+not_said a-wheel-without-a-dependency "The source archive "
+
+# The wheel the source archive is built into on Python 3.15 imports imghdr,
+# with the same files as the wheel: only the source archive's install on
+# 3.15 does not import, which shows that it is that wheel, and not the one
+# built from the project, that is installed for the source archive there.
+copy a-source-wheel-broken-on-the-newest
+wheel_edit=source-on-3.15
+refused a-source-wheel-broken-on-the-newest "The source archive does not import as installed on Python 3.15."
+wheel_edit=
+not_said a-source-wheel-broken-on-the-newest "The wheel " "on Python 3.10."
 
 # check.sh's Pythons are the oldest and the newest the runner image installs,
 # so that a Python the image adds is one the check takes up.
@@ -161,4 +282,4 @@ for bound in oldest newest; do
   fi
 done
 
-echo "check.sh passes the SDK and refuses a copied module, a stray file, a dropped NOTICE, an undeclared import a pytest option and hook keep untested, an import and a build backend the newest Python does not have, and names the runner image's oldest and newest Python"
+echo "check.sh passes the SDK and refuses a copied module, a stray file, a dropped NOTICE, an undeclared import a pytest option and hook keep untested, an import and a build backend the newest Python does not have, a wheel that leaves out a dependency and a source archive whose wheel does not import on the newest Python, and names the runner image's oldest and newest Python"
