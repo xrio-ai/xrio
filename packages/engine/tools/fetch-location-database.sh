@@ -23,9 +23,9 @@
 # Neither path may hold a `.` or `..` folder: both are taken as written.
 #
 # A folder it makes for either file is this user's alone, as the xrio
-# command makes its own, whatever the umask: `xrio browser update` refuses a
-# database's folder that others may write in. A folder already there is left
-# as it is.
+# command makes its own, whatever the umask or a default ACL of the folder
+# above it: `xrio browser update` refuses a database's folder that others
+# may write in. A folder already there is left as it is.
 #
 # DB-IP publishes the database each month at https://db-ip.com under the
 # Creative Commons Attribution 4.0 International License.
@@ -86,9 +86,19 @@ if [[ -n $download ]]; then
   fi
   [[ $kept_at != "$file_at"/* ]] || die "--download names a file inside the database's own path: name another"
 fi
-# Makes the folder `$1` and any folder above it that is missing, each this user's alone.
+# Makes the folder `$1` and any folder above it that is missing, each this user's alone: one at a time, from the top,
+# with `mkdir -m 700`, whose mode holds whatever the umask, and whatever a default ACL of the folder above would give.
+# A umask alone does not hold under such an ACL, which the system applies in its place.
 make_folder() {
-  (umask 077 && mkdir -p -- "$1")
+  local folder=$1 missing=() each
+  until [[ -d $folder ]]; do
+    missing=("$folder" ${missing[@]+"${missing[@]}"})
+    folder=$(dirname -- "$folder")
+  done
+  for each in ${missing[@]+"${missing[@]}"}; do
+    # One made meanwhile by another process is left as it is, as one already there.
+    mkdir -m 700 -- "$each" 2>/dev/null || [[ -d $each ]] || die "cannot make the folder $each"
+  done
 }
 
 directory=$(dirname "$file")

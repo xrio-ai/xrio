@@ -73,24 +73,47 @@ if "${run[@]}" bash "$here/fetch-location-database.sh" --download >"$work/stdout
 fi
 grep -q -- "--download needs a file" "$work/stderr" || fail "--download without a file: $(<"$work/stderr")"
 
-# Under a umask that lets the group write, as many systems set: each folder the script makes, for the database or the
-# kept file, above them too, is this user's alone, as `xrio browser update` asks of the database's; a folder already
-# there is left as it is.
+# Under a umask that lets the group write, as many systems set, and, on Linux, under a default ACL that lets the group
+# write, which the system applies in place of the umask: each folder the script makes, for the database or the kept
+# file, above them too, is this user's alone, as `xrio browser update` asks of the database's; a folder already there
+# is left as it is.
 mode_of() {
   stat -c %a "$1" 2>/dev/null || stat -f %Lp "$1"
 }
-home=$(mktemp -d "$work/home.XXXXXX")
-mkdir -m 775 "$home/.cache"
-chmod 775 "$home"
-(umask 002 && env -i HOME="$home" PATH="$work/bin:$PATH" XRIO_TEST_SYSTEM=Linux XRIO_TEST_SERVED="$work/served" \
-  bash "$here/fetch-location-database.sh" --download "$home/release/dbip/kept.mmdb.gz" \
-  >"$work/stdout" 2>"$work/stderr") || fail "under a umask of 002: the script failed"
-[[ $(<"$home/.cache/xrio/dbip-city-lite.mmdb") == database ]] || fail "under a umask of 002: the database is not saved"
-for made in .cache/xrio release release/dbip; do
-  [[ $(mode_of "$home/$made") == 700 ]] || fail "under a umask of 002: $made, which the script made, is $(mode_of "$home/$made")"
-done
-for kept in "" .cache; do
-  [[ $(mode_of "$home/$kept") == 775 ]] || fail "under a umask of 002: ~/$kept, which was there, is $(mode_of "$home/$kept")"
+# Gives the folder `$1` a default ACL of rwx for its owner and group and r-x for others, as `setfacl -d -m
+# g::rwx,o::rx` would, through the attribute Linux keeps it in, since CI's image has no setfacl.
+group_writable_default_acl() {
+  python3 -c '
+import os, struct, sys
+entries = ((0x01, 7), (0x04, 7), (0x20, 5))  # the owner, the group, others
+acl = struct.pack("<I", 2) + b"".join(struct.pack("<HHI", tag, perm, 0xFFFFFFFF) for tag, perm in entries)
+os.setxattr(sys.argv[1], "system.posix_acl_default", acl)
+' "$1"
+}
+cases=(umask)
+[[ $(uname -s) != Linux ]] || cases+=("default ACL")
+for case in "${cases[@]}"; do
+  umask_home=$(mktemp -d "$work/home.XXXXXX")
+  mkdir -m 775 "$umask_home/.cache" "$umask_home/release"
+  chmod 775 "$umask_home"
+  if [[ $case == "default ACL" ]]; then
+    for folder in "$umask_home/.cache" "$umask_home/release"; do
+      group_writable_default_acl "$folder" || fail "cannot give $folder a default ACL"
+    done
+  fi
+  (umask 002 && env -i HOME="$umask_home" PATH="$work/bin:$PATH" XRIO_TEST_SYSTEM=Linux XRIO_TEST_SERVED="$work/served" \
+    bash "$here/fetch-location-database.sh" --download "$umask_home/release/dbip/kept/kept.mmdb.gz" \
+    >"$work/stdout" 2>"$work/stderr") || fail "under a group-writable $case: the script failed"
+  [[ $(<"$umask_home/.cache/xrio/dbip-city-lite.mmdb") == database ]] ||
+    fail "under a group-writable $case: the database is not saved"
+  for made in .cache/xrio release/dbip release/dbip/kept; do
+    [[ $(mode_of "$umask_home/$made") == 700 ]] ||
+      fail "under a group-writable $case: $made, which the script made, is $(mode_of "$umask_home/$made")"
+  done
+  for kept in "" .cache release; do
+    [[ $(mode_of "$umask_home/$kept") == 775 ]] ||
+      fail "under a group-writable $case: ~/$kept, which was there, is $(mode_of "$umask_home/$kept")"
+  done
 done
 
 # Refused before anything is downloaded: --download as the database's own file, by its path or through a link, or as a
