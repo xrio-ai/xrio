@@ -20,7 +20,9 @@
 # can be checked against DB-IP's own (scripts/write-release-list.ts). It must
 # name a file other than the database, and no folder.
 #
-# Neither path may hold a `.` or `..` folder: both are taken as written.
+# Neither path may hold a `.` or `..` folder: both are taken as written. Nor
+# may a relative one start with `-`, which the commands the script runs would
+# read as an option: write such a path from `/`.
 #
 # A folder it makes for either file is this user's alone, as the xrio
 # command makes its own, whatever the umask or a default ACL of the folder
@@ -59,6 +61,8 @@ for path in "$file" ${download:+"$download"}; do
   if [[ /$path/ == */./* || /$path/ == */../* ]]; then
     die "$path holds a . or .. folder: write the path without one"
   fi
+  # `mktemp`, `mv` and `du` would read it as an option, and `cd` a folder named `-` as the one it was in before.
+  [[ $path != -* ]] || die "$path starts with -, which the commands this script runs read as an option: write it from /"
 done
 [[ ! -d $file ]] || die "$file is a folder: name the database's file"
 
@@ -119,12 +123,15 @@ if [[ -n $download ]]; then
     die "--download names the database's own file: name another"
   fi
   [[ $kept_at != "$file_at"/* ]] || die "--download names a file inside the database's own path: name another"
+  # And the database inside the kept file's path would make that path a folder, which the kept file then goes into.
+  [[ $file_at != "$kept_at"/* ]] || die "the database's path is inside --download's own path: name another"
 fi
 # Makes the folder `$1` and any folder above it that is missing, each this user's alone: one at a time, from the top,
 # with `mkdir -m 700`, whose mode holds whatever the umask, and whatever a default ACL of the folder above would give.
-# A umask alone does not hold under such an ACL, which the system applies in its place. Under a folder with the setgid
-# bit, the system gives a folder made there that bit too, mode 2700, as it does one the xrio command makes there: the
-# bit gives the group nothing, since the mode gives the group no permission, and `xrio browser update` sets 700 itself.
+# A umask alone does not hold under such an ACL, which the system applies in its place. On Linux, under a folder with
+# the setgid bit, the system gives a folder made there that bit too, mode 2700, as it does one the xrio command makes
+# there: the bit gives the group nothing, since the mode gives the group no permission, and `xrio browser update` sets
+# 700 itself.
 make_folder() {
   # Its own `parent`, which `parent_of` sets, so that a caller's is left as it was.
   local folder=$1 missing=() each parent why

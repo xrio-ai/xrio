@@ -94,8 +94,8 @@ const writeAndClose = (handle: FileHandle, bytes: Uint8Array): Promise<void> =>
  * failed, so that a caller that removes its scratch files whatever ends it
  * finds this one there to remove, never one made after. The largest such
  * file is the location database, 125,263,009 bytes for DB-IP Lite City of
- * December 2026, whose write and sync took 158 to 175 ms in three runs on a
- * Linux server's ext4 disk: about how long a stop then waits.
+ * December 2026: a write and sync of that many bytes took 158 to 175 ms in
+ * three runs on a Linux server's ext4 disk, about how long a stop then waits.
  */
 export const writeSynced = Effect.fn("OwnFiles.writeSynced")(function*(file: string, bytes: Uint8Array) {
   yield* Effect.uninterruptible(Effect.tryPromise({

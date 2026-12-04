@@ -11,6 +11,8 @@ set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
+# A TMPDIR with the setgid bit would give it to every folder made below, and the modes checked below would read 2700.
+chmod g-s "$work"
 fail() {
   cat "$work/stderr" >&2 2>/dev/null || true
   echo "$*" >&2
@@ -175,6 +177,16 @@ dots="holds a . or .. folder: write the path without one"
 (cd "$empty" && refused "$dots" --download kept.mmdb.gz staging/../db.mmdb)
 (cd "$empty" && refused "$dots" --download ./kept.mmdb.gz db.mmdb)
 (cd "$empty" && refused "$dots" staging/.)
+# The database inside --download's path, which would make the kept file's path a folder and keep the file inside it,
+# as written and with a name that ends in a newline.
+inside="the database's path is inside --download's own path"
+(cd "$empty" && refused "$inside" --download kept.mmdb.gz kept.mmdb.gz/db.mmdb)
+(cd "$empty" && refused "$inside" --download "kept.mmdb.gz$newline" "kept.mmdb.gz$newline/db.mmdb")
+# A relative path that starts with `-`, which a command the script runs would read as an option.
+dash="starts with -, which the commands this script runs read as an option"
+(cd "$empty" && refused "$dash" -db.mmdb)
+(cd "$empty" && refused "$dash" -/db.mmdb)
+(cd "$empty" && refused "$dash" --download -/kept.mmdb.gz db.mmdb)
 [[ -z $(ls -A "$empty") ]] || fail "a refused run made a file or a folder: $(ls -A "$empty")"
 # A database whose name ends in a newline, beside a link to a folder named as it is without the newline: a kept file
 # inside the database's path is refused as such, and not read as a file inside the folder the link names.
@@ -182,13 +194,13 @@ linked=$(mktemp -d "$work/linked.XXXXXX")
 mkdir "$linked/folder"
 ln -s folder "$linked/db.mmdb"
 (cd "$linked" && refused "inside the database's own path" --download "db.mmdb$newline/kept.mmdb.gz" "db.mmdb$newline")
-[[ ! -e $linked/db.mmdb$newline && -z $(ls -A "$linked/folder") ]] ||
+[[ $(ls -A "$linked") == "db.mmdb${newline}folder" && -z $(ls -A "$linked/folder") ]] ||
   fail "a database name that ends in a newline: a refused run made a file or a folder"
 # Two folders there already, whose names differ by a trailing newline alone, hold two files: each is kept where named.
 pair=$(mktemp -d "$work/pair.XXXXXX")
 mkdir "$pair/d" "$pair/d$newline"
-"${run[@]}" bash "$here/fetch-location-database.sh" --download "$pair/d$newline/db.mmdb.gz" "$pair/d/db.mmdb.gz" \
+"${run[@]}" bash "$here/fetch-location-database.sh" --download "$pair/d$newline/db.mmdb" "$pair/d/db.mmdb" \
   >"$work/stdout" 2>"$work/stderr" || fail "with folders that differ by a trailing newline: the script failed"
-[[ $(<"$pair/d/db.mmdb.gz") == database ]] || fail "with folders that differ by a trailing newline: no database"
-cmp -s "$work/served" "$pair/d$newline/db.mmdb.gz" || fail "with folders that differ by a trailing newline: no kept file"
+[[ $(<"$pair/d/db.mmdb") == database ]] || fail "with folders that differ by a trailing newline: no database"
+cmp -s "$work/served" "$pair/d$newline/db.mmdb" || fail "with folders that differ by a trailing newline: no kept file"
 echo "fetch-location-database.sh saves where the xrio command looks, and keeps the download where asked."
