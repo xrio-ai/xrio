@@ -6,9 +6,11 @@
 #   manifest and the notices; in dist/, the command and the two worker
 #   scripts it starts by path, and chunks named with rolldown's hash; the
 #   Persona library, file for file as the Engine holds it; pdf.js's character
-#   maps and their license; and the skill file. So no source, source map,
-#   test or fixture of the workspace's is packed, as none is a file of those
-#   names, nor any file from outside the package;
+#   maps and their license; and the skill file. So a source, a source map, a
+#   test, a fixture or another file from outside the package fails, unless
+#   it lies in one of those places under one of those names: a stray file
+#   named as a chunk or as a character map is what this list cannot tell
+#   from the build's own;
 # - its manifest declares no dependency of any kind and no install script,
 #   and its command is the bundle's;
 # - npm installs it, into a folder of its own, on each Node it is checked on:
