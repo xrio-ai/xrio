@@ -3,15 +3,15 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, layer } from "@effect/vitest"
+import { Context, Effect, Layer, Option, Result, Schema } from "effect"
+import { createServer } from "node:http"
 import {
   FetchData,
   FetchUrlsRequest,
   maxScreenshotLength,
   maxScreenshotSize,
   maxScreenshotsLength
-} from "@xrio/contract"
-import { Context, Effect, Layer, Option, Result, Schema } from "effect"
-import { createServer } from "node:http"
+} from "xrio-contract"
 import * as Cost from "../src/Cost.ts"
 import * as Fetcher from "../src/Fetcher.ts"
 import { Playbooks } from "../src/Playbook.ts"

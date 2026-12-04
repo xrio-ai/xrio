@@ -28,8 +28,8 @@ registerHooks({
 })
 
 const options = JSON.parse(process.argv[2] ?? "{}")
-const { createClient } = await import("@xrio/sdk")
-const { XrioClient } = await import("@xrio/sdk/effect")
+const { createClient } = await import("xrio-sdk")
+const { XrioClient } = await import("xrio-sdk/effect")
 const { Effect } = await import("effect")
 const { FetchHttpClient } = await import("effect/http")
 await (await createClient(options)).health()

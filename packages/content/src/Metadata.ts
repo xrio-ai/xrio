@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import type { PageMetadata } from "@xrio/contract"
+import type { PageMetadata } from "xrio-contract"
 import { collapseWhiteSpace, isWebUrl, titlesOf } from "./Parsing.ts"
 
 const nonEmpty = (text: string | null | undefined): string | undefined => {

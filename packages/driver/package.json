@@ -1,5 +1,5 @@
 {
-  "name": "@xrio/driver",
+  "name": "@xrio-dev/driver",
   "version": "0.0.0",
   "private": true,
   "description": "Controls Xrio Browser: our Chrome DevTools Protocol client, browser processes and BrowserContexts",
@@ -14,8 +14,8 @@
     "generate:persona": "node scripts/generate-persona.ts"
   },
   "dependencies": {
-    "@xrio/contract": "workspace:^",
-    "effect": "catalog:"
+    "effect": "catalog:",
+    "xrio-contract": "workspace:^"
   },
   "devDependencies": {
     "@effect/platform-node": "catalog:",

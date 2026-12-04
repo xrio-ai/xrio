@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import type { CountryCode } from "@xrio/contract"
+import type { CountryCode } from "xrio-contract"
 import { chromeLocales } from "./generated/chromeLocales.ts"
 
 const startingLanguages: ReadonlyMap<string, ReadonlyArray<string>> = new Map(chromeLocales)

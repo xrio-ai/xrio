@@ -23,9 +23,9 @@
  *
  * @module
  */
-import { type EngineDescription, ReleaseCheckState } from "@xrio/contract"
-import type { Storage } from "@xrio/engine"
+import type { Storage } from "@xrio-dev/engine"
 import { Duration, Schema } from "effect"
+import { type EngineDescription, ReleaseCheckState } from "xrio-contract"
 import type { ReadDescription, UnknownReleaseCheck } from "./EngineAsked.ts"
 import type { EngineRecordUnavailable } from "./EngineRecord.ts"
 import {

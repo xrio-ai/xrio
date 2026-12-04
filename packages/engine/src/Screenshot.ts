@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { Connection, Page, Png } from "@xrio-dev/driver"
+import { type Duration, Effect, Schema } from "effect"
 import {
   type FetchRequest,
   Internal,
@@ -7,9 +9,7 @@ import {
   type Screenshot,
   type ScreenshotRequest,
   screenshotTimeMs
-} from "@xrio/contract"
-import { Connection, Page, Png } from "@xrio/driver"
-import { type Duration, Effect, Schema } from "effect"
+} from "xrio-contract"
 
 /**
  * How long, in milliseconds, `request` keeps of its `timeoutMs` for drawing

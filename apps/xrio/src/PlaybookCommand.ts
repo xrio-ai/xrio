@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { InvalidRequest, ResolvedMode, SiteName } from "@xrio/contract"
-import { ReadPlaybookResetResponse, ReadPlaybookResponse } from "@xrio/sdk/effect"
 import { Effect, Schema } from "effect"
 import { Argument, Command } from "effect/cli"
+import { InvalidRequest, ResolvedMode, SiteName } from "xrio-contract"
+import { ReadPlaybookResetResponse, ReadPlaybookResponse } from "xrio-sdk/effect"
 import { jsonText, printableLine, writeOutput } from "./Output.ts"
 import { engineFlags, type Refuse, withClient } from "./ThroughEngine.ts"
 

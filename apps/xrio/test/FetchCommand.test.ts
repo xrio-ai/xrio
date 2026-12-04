@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
-import { Browser } from "@xrio/driver"
-import { BrowserHealth, Cache, Engine, Guard, LocationDatabase, Relay, Storage, WebhookPost } from "@xrio/engine"
+import { Browser } from "@xrio-dev/driver"
+import { BrowserHealth, Cache, Engine, Guard, LocationDatabase, Relay, Storage, WebhookPost } from "@xrio-dev/engine"
 import { Option } from "effect"
 import { startOutput, startProblem } from "../src/FetchCommand.ts"
 import { printableLine } from "../src/Output.ts"

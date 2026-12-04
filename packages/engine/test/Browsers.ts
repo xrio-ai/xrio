@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert } from "@effect/vitest"
-import { Browser, type Connection } from "@xrio/driver"
+import { Browser, type Connection } from "@xrio-dev/driver"
 import { Effect, FileSystem, Path, Schedule } from "effect"
 import { pathToFileURL } from "node:url"
 import * as PersonaLibrary from "../src/PersonaLibrary.ts"

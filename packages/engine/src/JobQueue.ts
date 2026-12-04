@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { defaultJobRetentionMs, JobId, JobStatus, maxBatchPageRequestBytes } from "@xrio/contract"
 import {
   Cause,
   Clock,
@@ -21,6 +20,7 @@ import type { SqlError } from "effect/sql/SqlError"
 import type * as Statement from "effect/sql/Statement"
 import { constants } from "node:buffer"
 import { randomUUID } from "node:crypto"
+import { defaultJobRetentionMs, JobId, JobStatus, maxBatchPageRequestBytes } from "xrio-contract"
 import * as Monotonic from "./Monotonic.ts"
 import { maxSiteBytes, Site } from "./Site.ts"
 import {

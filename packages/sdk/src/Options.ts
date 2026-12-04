@@ -5,8 +5,8 @@
  *
  * @module
  */
-import { EngineKey, engineKeyForm } from "@xrio/contract"
 import { Effect, Redacted, Schema } from "effect"
+import { EngineKey, engineKeyForm } from "xrio-contract"
 import { InvalidOptions, KeyUnavailable } from "./ClientError.ts"
 
 /** How a client reaches an Engine, and the key it sends. */

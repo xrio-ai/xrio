@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, layer } from "@effect/vitest"
-import { HttpUrl, MapRequest } from "@xrio/contract"
 import { Effect, Fiber, Schema } from "effect"
 import { createServer } from "node:http"
 import type { Socket } from "node:net"
 import { gzipSync } from "node:zlib"
+import { HttpUrl, MapRequest } from "xrio-contract"
 import * as Fetcher from "../src/Fetcher.ts"
 import * as Mapper from "../src/Mapper.ts"
 import { executablePath, fetcherLayer, html, request, unlimited } from "./Fetchers.ts"

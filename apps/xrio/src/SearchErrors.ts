@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { type ActionFailed, Internal, type InvalidRequest } from "@xrio/contract"
-import type { Searcher } from "@xrio/engine"
+import type { Searcher } from "@xrio-dev/engine"
+import { type ActionFailed, Internal, type InvalidRequest } from "xrio-contract"
 
 /**
  * The errors a Search answers with on every interface, as the contract's

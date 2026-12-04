@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { Schema } from "effect"
 import {
   errorInfo,
   type FailureMeta,
@@ -10,8 +11,7 @@ import {
   maxFetchUrls,
   NotFound,
   XrioError
-} from "@xrio/contract"
-import { Schema } from "effect"
+} from "xrio-contract"
 import * as JobQueue from "./JobQueue.ts"
 
 /**

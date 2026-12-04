@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
-import type { Connection, Page } from "@xrio/driver"
+import type { Connection, Page } from "@xrio-dev/driver"
 import { Effect, Schema } from "effect"
 import { createServer } from "node:http"
 import { installableIcon, installableManifest } from "../Installable.ts"

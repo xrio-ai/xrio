@@ -3,18 +3,6 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import { assert, describe, it } from "@effect/vitest"
 import {
-  CrawlDelivery,
-  type CrawlEvent,
-  CrawlRequest,
-  CrawlWebhook,
-  type FetchRequest,
-  type FetchResponse,
-  maxWebhookDeliveryBytes,
-  omittedPageCursor,
-  webhookDeliveryId,
-  webhookHeaders
-} from "@xrio/contract"
-import {
   Clock,
   Context,
   Deferred,
@@ -30,6 +18,18 @@ import {
   Tracer
 } from "effect"
 import { TestClock } from "effect/testing"
+import {
+  CrawlDelivery,
+  type CrawlEvent,
+  CrawlRequest,
+  CrawlWebhook,
+  type FetchRequest,
+  type FetchResponse,
+  maxWebhookDeliveryBytes,
+  omittedPageCursor,
+  webhookDeliveryId,
+  webhookHeaders
+} from "xrio-contract"
 import * as Crawler from "../src/Crawler.ts"
 import type { FetchedFile } from "../src/Fetcher.ts"
 import * as Guard from "../src/Guard.ts"

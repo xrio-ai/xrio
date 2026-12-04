@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { DateTime, Schema } from "effect"
+import { randomBytes } from "node:crypto"
 import {
   type BatchPage,
   type CrawlLinks,
@@ -24,9 +26,7 @@ import {
   type SearchResponse,
   type SearchResult,
   timeoutMsLimits
-} from "@xrio/contract"
-import { DateTime, Schema } from "effect"
-import { randomBytes } from "node:crypto"
+} from "xrio-contract"
 import { maxPartLength } from "./McpParts.ts"
 import { cleanedText, needsNoEscape, printableLine } from "./Output.ts"
 

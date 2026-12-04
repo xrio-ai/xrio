@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import type { Content } from "@xrio/content"
-import type { WaitCondition } from "@xrio/contract"
-import { CallerText, type CdpError, Page } from "@xrio/driver"
+import type { Content } from "@xrio-dev/content"
+import { CallerText, type CdpError, Page } from "@xrio-dev/driver"
 import { Duration, Effect, Option } from "effect"
+import type { WaitCondition } from "xrio-contract"
 import * as HeldRead from "./HeldRead.ts"
 import * as Monotonic from "./Monotonic.ts"
 import * as Stopwatch from "./Stopwatch.ts"

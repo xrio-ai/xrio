@@ -2,6 +2,9 @@
 // Imported by path: the package index also loads its Redis module, which needs
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import { assert, describe, it } from "@effect/vitest"
+import { Context, Deferred, Effect, Fiber, Layer, Ref, Schema, Stream } from "effect"
+import * as SqlClient from "effect/sql/SqlClient"
+import { randomUUID } from "node:crypto"
 import {
   BatchCursor,
   batchCursor,
@@ -19,10 +22,7 @@ import {
   maxFetchUrls,
   Timeout,
   type XrioError
-} from "@xrio/contract"
-import { Context, Deferred, Effect, Fiber, Layer, Ref, Schema, Stream } from "effect"
-import * as SqlClient from "effect/sql/SqlClient"
-import { randomUUID } from "node:crypto"
+} from "xrio-contract"
 import * as Batcher from "../src/Batcher.ts"
 import * as JobPages from "../src/JobPages.ts"
 import * as JobQueue from "../src/JobQueue.ts"

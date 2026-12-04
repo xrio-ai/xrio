@@ -3,9 +3,9 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
-import { FetchResponse } from "@xrio/contract"
 import { Effect, FileSystem, Schema } from "effect"
 import { join } from "node:path"
+import { FetchResponse } from "xrio-contract"
 import { executablePath } from "./ServeProcess.ts"
 import { standIn } from "./StandInEngine.ts"
 import { placesWithEngine } from "./StartedEngines.ts"

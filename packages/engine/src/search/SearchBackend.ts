@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import type { Content } from "@xrio/content"
-import type { Action, CountryCode, ResolvedMode, SearchBackendName, SearchLanguage } from "@xrio/contract"
+import type { Content } from "@xrio-dev/content"
 import type { Result } from "effect"
+import type { Action, CountryCode, ResolvedMode, SearchBackendName, SearchLanguage } from "xrio-contract"
 
 /**
  * One results page a Search asks a backend for: the query as the caller

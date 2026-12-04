@@ -21,6 +21,7 @@
  *
  * @module
  */
+import { type Brand, Schema, SchemaTransformation } from "effect"
 import {
   Batch,
   BatchEvent,
@@ -74,8 +75,7 @@ import {
   SucceededPage,
   Verdict,
   withoutFragment
-} from "@xrio/contract"
-import { type Brand, Schema, SchemaTransformation } from "effect"
+} from "xrio-contract"
 
 /** Text that is none of `known`, a value a newer Engine gives, marked so that a known value is never read as one. */
 const unknownBesides = (known: ReadonlyArray<string>) =>

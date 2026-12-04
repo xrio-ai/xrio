@@ -3,8 +3,8 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
-import { CountryCode } from "@xrio/contract"
 import { Effect, Schema } from "effect"
+import { CountryCode } from "xrio-contract"
 import * as LocationDatabase from "../src/LocationDatabase.ts"
 import { type Entry, maxMindDb, temporaryFile, type WriteOptions } from "./MaxMindDb.ts"
 

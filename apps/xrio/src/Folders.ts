@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { Config, Effect, Option, Result } from "effect"
+import { isAbsolute, sep } from "node:path"
 import {
   dataHomeVariable,
   defaultStateDirectory as defaultStateDirectoryOf,
@@ -7,9 +9,7 @@ import {
   replacementMeaning,
   UnreadableFolder,
   type UnusableFolder
-} from "@xrio/contract"
-import { Config, Effect, Option, Result } from "effect"
-import { isAbsolute, sep } from "node:path"
+} from "xrio-contract"
 
 /**
  * `base` and `parts` joined as written, not normalized, as the system reads a
@@ -138,7 +138,7 @@ export const defaultBrowserDirectory = (
 /**
  * Where the Engine keeps its state by default, in the system's folder for an
  * application's data, as the contract defines it once for the Engine and
- * its clients (`defaultStateDirectory` of `@xrio/contract`): `xrio` in
+ * its clients (`defaultStateDirectory` of `xrio-contract`): `xrio` in
  * `~/Library/Application Support` on macOS; on Linux, and on any other
  * system until it has its own, such as Windows, in `XDG_DATA_HOME`, read
  * here on such a system alone, or in `~/.local/share` when that is unset,

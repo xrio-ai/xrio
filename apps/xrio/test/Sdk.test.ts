@@ -3,31 +3,10 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it, layer } from "@effect/vitest"
-import {
-  BatchResponse,
-  CrawlResponse,
-  type FetchResponse,
-  Health,
-  HttpUrl,
-  JobId,
-  makeEngineKey,
-  RequestMeta,
-  RestApi
-} from "@xrio/contract"
-import { Batcher, Crawler, JobQueue, Jobs, Playbook, Site, Storage, Telemetry } from "@xrio/engine"
-import { exportedAt, isolated, makeCollector } from "@xrio/engine/test/Collector"
-import { crawlWebhooks } from "@xrio/engine/test/CrawlWebhooks"
-import { eventually, listen, unusedPort } from "@xrio/engine/test/Servers"
-import {
-  createClient,
-  EngineUnreachable,
-  InvalidOptions,
-  KeyUnavailable,
-  UnexpectedResponse,
-  XrioApiError
-} from "@xrio/sdk"
-import { isBatch, isCrawl, ReadBatchPage, ReadBatchResponse, XrioClient } from "@xrio/sdk/effect"
-import * as SdkKeyFile from "@xrio/sdk/KeyFile"
+import { Batcher, Crawler, JobQueue, Jobs, Playbook, Site, Storage, Telemetry } from "@xrio-dev/engine"
+import { exportedAt, isolated, makeCollector } from "@xrio-dev/engine/test/Collector"
+import { crawlWebhooks } from "@xrio-dev/engine/test/CrawlWebhooks"
+import { eventually, listen, unusedPort } from "@xrio-dev/engine/test/Servers"
 import {
   Array as Arr,
   Cause,
@@ -68,6 +47,27 @@ import type { Socket } from "node:net"
 import { join } from "node:path"
 import { inspect } from "node:util"
 import { runInNewContext } from "node:vm"
+import {
+  BatchResponse,
+  CrawlResponse,
+  type FetchResponse,
+  Health,
+  HttpUrl,
+  JobId,
+  makeEngineKey,
+  RequestMeta,
+  RestApi
+} from "xrio-contract"
+import {
+  createClient,
+  EngineUnreachable,
+  InvalidOptions,
+  KeyUnavailable,
+  UnexpectedResponse,
+  XrioApiError
+} from "xrio-sdk"
+import { isBatch, isCrawl, ReadBatchPage, ReadBatchResponse, XrioClient } from "xrio-sdk/effect"
+import * as SdkKeyFile from "xrio-sdk/KeyFile"
 import * as Folders from "../src/Folders.ts"
 import * as KeyFile from "../src/KeyFile.ts"
 import * as EngineServer from "../src/Server.ts"

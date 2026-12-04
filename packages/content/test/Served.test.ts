@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
-import { maxFormatsLength } from "@xrio/contract"
 import { Schema } from "effect"
+import { maxFormatsLength } from "xrio-contract"
 import {
   bytesToTell,
   isDownload,

@@ -3,10 +3,10 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
-import { Content } from "@xrio/content"
-import { CountryCode } from "@xrio/contract"
-import { Browser, BrowserContext } from "@xrio/driver"
+import { Content } from "@xrio-dev/content"
+import { Browser, BrowserContext } from "@xrio-dev/driver"
 import { Duration, Effect, Schema } from "effect"
+import { CountryCode } from "xrio-contract"
 import * as ExitIp from "../src/ExitIp.ts"
 import * as Guard from "../src/Guard.ts"
 import * as Relay from "../src/Relay.ts"

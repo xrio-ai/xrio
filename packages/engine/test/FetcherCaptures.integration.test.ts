@@ -3,8 +3,8 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, layer } from "@effect/vitest"
-import { Blocked } from "@xrio/contract"
 import { Context, Effect, Layer, Logger } from "effect"
+import { Blocked } from "xrio-contract"
 import * as Fetcher from "../src/Fetcher.ts"
 import * as Stopwatch from "../src/Stopwatch.ts"
 import { keepingCaptures, type KeptCaptures } from "./Browsers.ts"

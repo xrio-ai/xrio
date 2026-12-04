@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { HttpUrl, MapUrl, maxDiscoveryUrlLength, maxLastModifiedLength } from "@xrio/contract"
 import { Effect, Schema } from "effect"
 import { Buffer } from "node:buffer"
 import { constants, crc32, createInflateRaw } from "node:zlib"
+import { HttpUrl, MapUrl, maxDiscoveryUrlLength, maxLastModifiedLength } from "xrio-contract"
 
 const utf8 = new TextEncoder()
 

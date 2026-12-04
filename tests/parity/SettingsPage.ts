@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert } from "@effect/vitest"
-import type { Connection } from "@xrio/driver"
+import type { Connection } from "@xrio-dev/driver"
 import { Effect } from "effect"
 import { browserEventBound } from "./Launch.ts"
 

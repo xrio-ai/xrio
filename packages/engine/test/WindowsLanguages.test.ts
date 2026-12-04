@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
-import { PersonaSpeech } from "@xrio/contract"
 import { Schema } from "effect"
+import { PersonaSpeech } from "xrio-contract"
 import { windowsLanguage } from "../src/WindowsLanguages.ts"
 
 /** What Windows installs for a locale whose voices are known. */

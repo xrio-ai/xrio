@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { BatchPartResponse, type WebhookSecret } from "@xrio/contract"
 import { Effect, Layer, Redacted, Schema } from "effect"
 import { HttpRouter, HttpServer } from "effect/http"
+import { BatchPartResponse, type WebhookSecret } from "xrio-contract"
 import * as Server from "../src/Server.ts"
 
 /** The Engine's key in these tests. */

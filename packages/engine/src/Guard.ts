@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { ForbiddenTarget } from "@xrio/contract"
 import { Context, Effect, Layer, Option, Schema } from "effect"
 import * as Arr from "effect/Array"
 import { lookup } from "node:dns/promises"
 import { BlockList, isIP, type LookupFunction } from "node:net"
+import { ForbiddenTarget } from "xrio-contract"
 import * as UrlNaming from "./UrlNaming.ts"
 
 /** The Guard refused a destination. */

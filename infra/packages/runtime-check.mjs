@@ -25,6 +25,11 @@
 //
 // It runs in a program of its own outside the workspace (check-runtimes.sh),
 // so knip, which reads the workspace's dependencies, leaves it out.
+import { Effect, Schema, Stream } from "effect"
+import { FetchHttpClient } from "effect/http"
+import { mkdirSync, rmSync, writeFileSync } from "node:fs"
+import { createServer } from "node:http"
+import { join } from "node:path"
 import {
   ErrorBody,
   errorInfo,
@@ -34,14 +39,9 @@ import {
   NotFound,
   toErrorBody,
   Unauthorized
-} from "@xrio/contract"
-import { createClient, XrioApiError } from "@xrio/sdk"
-import { XrioClient } from "@xrio/sdk/effect"
-import { Effect, Schema, Stream } from "effect"
-import { FetchHttpClient } from "effect/http"
-import { mkdirSync, rmSync, writeFileSync } from "node:fs"
-import { createServer } from "node:http"
-import { join } from "node:path"
+} from "xrio-contract"
+import { createClient, XrioApiError } from "xrio-sdk"
+import { XrioClient } from "xrio-sdk/effect"
 
 const key = "q7Vh0cX2mB9sLr4tYw1nE8aKp5zJ3uGdF6iOxCeT0Hc"
 
@@ -75,7 +75,7 @@ const encodeErrorBody = Schema.encodeSync(ErrorBody)
  * (`errorInfo`), with the request's id `requestId`, if any.
  *
  * @param {import("node:http").ServerResponse} response
- * @param {import("@xrio/contract").XrioError} error
+ * @param {import("xrio-contract").XrioError} error
  * @param {string} [requestId]
  */
 const refuse = (response, error, requestId) =>

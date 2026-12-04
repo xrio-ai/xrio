@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { type DiscoveryScope, type HttpUrl, maxDiscoveryUrlLength } from "@xrio/contract"
 import { Effect, Schema } from "effect"
+import { type DiscoveryScope, type HttpUrl, maxDiscoveryUrlLength } from "xrio-contract"
 import * as PathPattern from "./PathPattern.ts"
 import type { RobotsTxts, RobotsTxtUnreachable } from "./RobotsTxts.ts"
 import * as Site from "./Site.ts"

@@ -2,7 +2,6 @@
 // Imported by path: the package index also loads its Redis module, which needs
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
-import { XrioClient } from "@xrio/sdk/effect"
 import {
   type Cause,
   Clock,
@@ -23,6 +22,7 @@ import {
 } from "effect"
 import { FetchHttpClient } from "effect/http"
 import { format } from "node:util"
+import { XrioClient } from "xrio-sdk/effect"
 import { runWith, StdoutIsTerminal } from "../src/Cli.ts"
 import { Place, type Whereabouts } from "../src/ConfigFile.ts"
 import { EngineConnection, EngineNotReached } from "../src/EngineConnection.ts"

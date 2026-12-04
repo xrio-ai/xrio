@@ -3,6 +3,7 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, layer } from "@effect/vitest"
+import { Effect, Fiber, FileSystem, Schema, Stream } from "effect"
 import {
   type BatchEvent,
   BatchRequest,
@@ -11,8 +12,7 @@ import {
   FetchRequest,
   HttpUrl,
   JobId
-} from "@xrio/contract"
-import { Effect, Fiber, FileSystem, Schema, Stream } from "effect"
+} from "xrio-contract"
 import { Batcher } from "../src/Batcher.ts"
 import { Fetcher } from "../src/Fetcher.ts"
 import { ArticleSite, engineLayer, makeArticleSite, unlimited } from "./ArticleSite.ts"

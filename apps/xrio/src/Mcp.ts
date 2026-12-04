@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { maxFetchUrls, maxRequestBodyBytes } from "@xrio/contract"
-import type { Batcher, Crawler, Fetcher, Jobs, Mapper, Searcher } from "@xrio/engine"
+import type { Batcher, Crawler, Fetcher, Jobs, Mapper, Searcher } from "@xrio-dev/engine"
 import { Layer } from "effect"
 import { McpProtocol, McpServer } from "effect/ai"
 import type { HttpRouter } from "effect/http"
+import { maxFetchUrls, maxRequestBodyBytes } from "xrio-contract"
 import * as McpParts from "./McpParts.ts"
 import * as McpSessions from "./McpSessions.ts"
 import * as McpTools from "./McpTools.ts"

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { SearchBackendName } from "@xrio/contract"
+import { SearchBackendName } from "xrio-contract"
 
 /**
  * The names a test that reads a text for Search Backends looks for: each

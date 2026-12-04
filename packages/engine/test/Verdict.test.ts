@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
-import { Content } from "@xrio/content"
-import type { Verdict } from "@xrio/contract"
-import type { Page } from "@xrio/driver"
+import { Content } from "@xrio-dev/content"
+import type { Page } from "@xrio-dev/driver"
 import { Effect } from "effect"
+import type { Verdict } from "xrio-contract"
 import { judge } from "../src/Verdict.ts"
 import {
   botSuspicionPage,

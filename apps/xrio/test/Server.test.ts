@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it, layer } from "@effect/vitest"
-import { engineKeyForm, ErrorBody, HealthResponse, InvalidRequest, makeEngineKey } from "@xrio/contract"
 import { Context, Effect, Layer, Logger, Redacted, Result, Schema } from "effect"
 import { HttpServer } from "effect/http"
 import { IncomingMessage } from "node:http"
 import { Socket } from "node:net"
 import { Duplex, PassThrough } from "node:stream"
+import { engineKeyForm, ErrorBody, HealthResponse, InvalidRequest, makeEngineKey } from "xrio-contract"
 import * as Server from "../src/Server.ts"
 import { idleEngine } from "./IdleEngine.ts"
 import { logged } from "./Logged.ts"

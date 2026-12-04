@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
+import { Arbitrary, Clock, Effect, Fiber, Logger, References, Result, Schema, Tracer } from "effect"
+import { TestClock } from "effect/testing"
 import {
   Blocked,
   CountryCode,
@@ -17,9 +19,7 @@ import {
   type SearchPageMeta,
   SearchRequest,
   SearchResponse
-} from "@xrio/contract"
-import { Arbitrary, Clock, Effect, Fiber, Logger, References, Result, Schema, Tracer } from "effect"
-import { TestClock } from "effect/testing"
+} from "xrio-contract"
 import type { FetchError, FetchOptions, RefusedPageOptions } from "../src/Fetcher.ts"
 import * as Monotonic from "../src/Monotonic.ts"
 import { backends, backendsByDefault } from "../src/search/Backends.ts"

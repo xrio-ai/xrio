@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { webhookHeaders } from "@xrio/contract"
 import { Effect } from "effect"
 import { createHmac } from "node:crypto"
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http"
 import type { Socket } from "node:net"
+import { webhookHeaders } from "xrio-contract"
 import { listen } from "./Servers.ts"
 
 /**

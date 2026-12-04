@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { Effect, Option, Redacted } from "effect"
+import { Argument, Command, Flag } from "effect/cli"
 import {
   decodeMapRequest,
   mapLimitByDefault,
@@ -7,10 +9,8 @@ import {
   mapSourcesByDefault,
   maxMapLimit,
   timeoutMsLimits
-} from "@xrio/contract"
-import { ReadMapResponse } from "@xrio/sdk/effect"
-import { Effect, Option, Redacted } from "effect"
-import { Argument, Command, Flag } from "effect/cli"
+} from "xrio-contract"
+import { ReadMapResponse } from "xrio-sdk/effect"
 import { discoveryFieldsOf, discoveryFlags } from "./DiscoveryFlags.ts"
 import { urlText, warn, writeJsonAnswer, writeOutput } from "./Output.ts"
 import { fieldWhenGiven, timeoutFlag } from "./RequestFlags.ts"

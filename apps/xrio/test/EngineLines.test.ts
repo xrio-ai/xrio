@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
-import { Storage } from "@xrio/engine"
+import { Storage } from "@xrio-dev/engine"
 import { Duration, Effect, Option, Sink, Stdio } from "effect"
 import { parse } from "../src/ConfigFile.ts"
 import * as Lines from "../src/EngineLines.ts"

@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { defaultCacheRetentionMs, type FetchRequest, FetchResponse, MaxAgeMs } from "@xrio/contract"
 import { Cause, Clock, Context, Duration, Effect, FileSystem, Layer, Option, Path, Result, Schema } from "effect"
 import { SqlError } from "effect/sql/SqlError"
 import type * as Statement from "effect/sql/Statement"
 import { createHash, randomUUID } from "node:crypto"
+import { defaultCacheRetentionMs, type FetchRequest, FetchResponse, MaxAgeMs } from "xrio-contract"
 import type * as Stopwatch from "./Stopwatch.ts"
 import {
   defaultBlockBytes,

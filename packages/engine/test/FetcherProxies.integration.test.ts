@@ -3,9 +3,9 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, layer } from "@effect/vitest"
-import { toErrorBody } from "@xrio/contract"
-import { Browser, BrowserContext, Page } from "@xrio/driver"
+import { Browser, BrowserContext, Page } from "@xrio-dev/driver"
 import { Clock, Context, Duration, Effect, Exit, Fiber, Layer, Logger, Schema, Scope } from "effect"
+import { toErrorBody } from "xrio-contract"
 import * as Cost from "../src/Cost.ts"
 import { DiagnosticOptions } from "../src/Diagnostic.ts"
 import * as Fetcher from "../src/Fetcher.ts"

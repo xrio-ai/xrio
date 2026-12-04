@@ -3,7 +3,7 @@
  * The TypeScript client of an Xrio Engine, for programs without Effect:
  * `createClient` makes a client whose calls are Promises of the REST API's
  * results, typed by the contract as a client reads it, open to a newer
- * Engine. Programs with Effect use the client of `@xrio/sdk/effect` instead.
+ * Engine. Programs with Effect use the client of `xrio-sdk/effect` instead.
  *
  * @module
  */

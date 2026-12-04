@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
-import { EngineSettings, settingsDigestLabel } from "@xrio/contract"
-import { Playbook } from "@xrio/engine"
+import { Playbook } from "@xrio-dev/engine"
 import { ConfigProvider, Effect, Option, Predicate, Redacted, Schema } from "effect"
 import { Command } from "effect/cli"
 import { createHmac } from "node:crypto"
+import { EngineSettings, settingsDigestLabel } from "xrio-contract"
 import { Place } from "../src/ConfigFile.ts"
 import { SettingsDiffer } from "../src/EngineConnection.ts"
 import * as Finder from "../src/Finder.ts"

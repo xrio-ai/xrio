@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { ResolvedMode, Verdict } from "@xrio/contract"
 import { Clock, Context, Duration, Effect, Layer, Random, Schema } from "effect"
 import { SqlError } from "effect/sql/SqlError"
+import { ResolvedMode, Verdict } from "xrio-contract"
 import * as Site from "./Site.ts"
 import {
   type Floor,

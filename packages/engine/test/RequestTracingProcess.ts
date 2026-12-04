@@ -32,7 +32,7 @@ const program = (command: string, args: ReadonlyArray<string>) =>
       })
     } else {
       // Loaded here alone, so that the other commands load none of the Engine.
-      const { Browser } = yield* Effect.promise(() => import("@xrio/driver"))
+      const { Browser } = yield* Effect.promise(() => import("@xrio-dev/driver"))
       const Engine = yield* Effect.promise(() => import("../src/Engine.ts"))
       const { maxMindDb, temporaryFile } = yield* Effect.promise(() => import("./MaxMindDb.ts"))
       const [stateDirectory = "", executablePath = ""] = args

@@ -1,4 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { Fetcher } from "@xrio-dev/engine"
+import { Effect, Option, Redacted } from "effect"
+import { Argument, Command, Flag } from "effect/cli"
 import {
   CrawlRequest,
   CrawlWebhookEventType,
@@ -7,10 +10,7 @@ import {
   InvalidRequest,
   maxCrawlLimit,
   maxDiscoveryUrlLength
-} from "@xrio/contract"
-import { Fetcher } from "@xrio/engine"
-import { Effect, Option, Redacted } from "effect"
-import { Argument, Command, Flag } from "effect/cli"
+} from "xrio-contract"
 import { discoveryFieldsOf, discoveryFlags } from "./DiscoveryFlags.ts"
 import { writeSubmitted } from "./JobCommand.ts"
 import { jobPageFlags, pageOptionsOf } from "./PageOptions.ts"

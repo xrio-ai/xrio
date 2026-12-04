@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { Content } from "@xrio/content"
-import type { Action, CountryCode, SearchLanguage } from "@xrio/contract"
+import { Content } from "@xrio-dev/content"
 import { Schema } from "effect"
+import type { Action, CountryCode, SearchLanguage } from "xrio-contract"
 import { linkOf, readHtmlWith, textOf, textsOf } from "./Reading.ts"
 import type { FetchedPage, PageExtras, PageQuery, PageReading, PageResult, SearchBackend } from "./SearchBackend.ts"
 

@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: MIT
 import { assert, describe, it } from "@effect/vitest"
+import { Effect, Result } from "effect"
+import { OpenApi } from "effect/http-api"
+import { parse } from "node:querystring"
+import { runInNewContext } from "node:vm"
 import {
   BatchRequest as BatchRequestSchema,
   CrawlRequest as CrawlRequestSchema,
@@ -10,11 +14,7 @@ import {
   FetchRequest as FetchRequestSchema,
   FetchUrlsRequest as FetchUrlsRequestSchema,
   RestApi
-} from "@xrio/contract"
-import { Effect, Result } from "effect"
-import { OpenApi } from "effect/http-api"
-import { parse } from "node:querystring"
-import { runInNewContext } from "node:vm"
+} from "xrio-contract"
 import {
   type BatchRequest,
   type CrawlRequest,

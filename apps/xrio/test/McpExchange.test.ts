@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
-import { unusedPort } from "@xrio/engine/test/Servers"
+import { unusedPort } from "@xrio-dev/engine/test/Servers"
 import { Effect, Fiber, Redacted } from "effect"
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http"
 import { exchangeWith } from "../src/McpExchange.ts"

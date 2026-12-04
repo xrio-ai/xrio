@@ -3,7 +3,6 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it, layer } from "@effect/vitest"
-import { ResolvedMode, Verdict } from "@xrio/contract"
 import {
   Context,
   Duration,
@@ -25,6 +24,7 @@ import { TestClock } from "effect/testing"
 import { statSync } from "node:fs"
 import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
+import { ResolvedMode, Verdict } from "xrio-contract"
 import * as Playbook from "../src/Playbook.ts"
 import * as Site from "../src/Site.ts"
 import * as Storage from "../src/Storage.ts"

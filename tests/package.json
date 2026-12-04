@@ -10,12 +10,12 @@
     "@effect/vitest": "catalog:",
     "@types/node": "catalog:",
     "@types/semver": "catalog:",
-    "@xrio/contract": "workspace:*",
-    "@xrio/driver": "workspace:*",
-    "@xrio/engine": "workspace:*",
+    "@xrio-dev/driver": "workspace:*",
+    "@xrio-dev/engine": "workspace:*",
     "effect": "catalog:",
     "semver": "catalog:",
     "vitest": "catalog:",
+    "xrio-contract": "workspace:*",
     "yaml": "catalog:"
   }
 }

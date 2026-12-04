@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 import { assert, describe, it } from "@effect/vitest"
+import { Exit, Schema } from "effect"
 import {
   BatchEvent,
   BatchPage,
@@ -53,8 +54,7 @@ import {
   skippedPageProblem,
   SucceededPage,
   Verdict
-} from "@xrio/contract"
-import { Exit, Schema } from "effect"
+} from "xrio-contract"
 import {
   ReadBatchResponse,
   ReadBlockedDetails,

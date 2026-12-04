@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
-import { HttpUrl, webhookHeaders } from "@xrio/contract"
 import { Clock, Effect, Schema } from "effect"
 import * as diagnostics from "node:diagnostics_channel"
 import {
@@ -12,6 +11,7 @@ import {
 } from "node:http"
 import { createServer as createHttpsServer } from "node:https"
 import { createServer as createTcpServer, type Socket } from "node:net"
+import { HttpUrl, webhookHeaders } from "xrio-contract"
 import * as WebhookPost from "../src/WebhookPost.ts"
 import { listen, makeCertificate } from "./Servers.ts"
 

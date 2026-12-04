@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { engineProofPath, EngineProofResponse } from "@xrio/contract"
-import { Storage } from "@xrio/engine"
+import { Storage } from "@xrio-dev/engine"
 import { Duration, Effect, type FileSystem, Option, type Path, Predicate, Redacted, Schema } from "effect"
 import { spawn } from "node:child_process"
 import { request } from "node:http"
 import { debuglog } from "node:util"
+import { engineProofPath, EngineProofResponse } from "xrio-contract"
 import * as EngineProof from "./EngineProof.ts"
 import * as EngineRecord from "./EngineRecord.ts"
 import { engineRunning } from "./ExitCode.ts"

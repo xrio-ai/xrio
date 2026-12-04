@@ -1257,7 +1257,7 @@ const readScript = (script: string) => scriptRuns("/pkg", { scripts: { build: sc
 describe("The license boundary", () => {
   it("holds each MIT package's declared dependencies to licenses that let any program embed it", () => {
     const mit = mitPackages()
-    assert.includeMembers(mit.map(({ manifest }) => manifest.name), ["@xrio/contract", "@xrio/sdk"])
+    assert.includeMembers(mit.map(({ manifest }) => manifest.name), ["xrio-contract", "xrio-sdk"])
     const ours = new Set(workspace().map(({ manifest }) => manifest.name))
     for (const { directory, manifest } of mit) {
       assert.deepStrictEqual(
@@ -1270,19 +1270,22 @@ describe("The license boundary", () => {
 
   it("refuses a dependency of a copyleft license or of none, and one of ours that is not MIT", () => {
     const licenses = new Map([
-      ["@xrio/engine", "AGPL-3.0-only"],
-      ["@xrio/apache", "Apache-2.0"],
+      ["@xrio-dev/engine", "AGPL-3.0-only"],
+      ["@xrio-dev/apache", "Apache-2.0"],
       ["permissive", "Apache-2.0"]
     ])
     const manifest = {
-      dependencies: { "@xrio/engine": "workspace:*", "@xrio/apache": "workspace:*", permissive: "1.0.0" },
+      dependencies: { "@xrio-dev/engine": "workspace:*", "@xrio-dev/apache": "workspace:*", permissive: "1.0.0" },
       devDependencies: { unknown: "1.0.0" }
     }
-    assert.deepStrictEqual(offTheList(manifest, (name) => licenses.get(name), (name) => name.startsWith("@xrio/")), [
-      { field: "dependencies", name: "@xrio/engine", license: "AGPL-3.0-only" },
-      { field: "dependencies", name: "@xrio/apache", license: "Apache-2.0" },
-      { field: "devDependencies", name: "unknown", license: "none" }
-    ])
+    assert.deepStrictEqual(
+      offTheList(manifest, (name) => licenses.get(name), (name) => name.startsWith("@xrio-dev/")),
+      [
+        { field: "dependencies", name: "@xrio-dev/engine", license: "AGPL-3.0-only" },
+        { field: "dependencies", name: "@xrio-dev/apache", license: "Apache-2.0" },
+        { field: "devDependencies", name: "unknown", license: "none" }
+      ]
+    )
   })
 
   it("holds every MIT package's files to the rules that refuse an undeclared import and the loaders no import names", {

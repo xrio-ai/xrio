@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { BatchRequest, type Internal, type InvalidRequest, type JobId } from "@xrio/contract"
-import { Batcher, Jobs } from "@xrio/engine"
+import { Batcher, Jobs } from "@xrio-dev/engine"
 import { Effect, Schema } from "effect"
+import { BatchRequest, type Internal, type InvalidRequest, type JobId } from "xrio-contract"
 
 /** What `heldReads` gives: the Batch whose reads are held, the reader of jobs that holds them, its release and its count. */
 interface HeldReads {

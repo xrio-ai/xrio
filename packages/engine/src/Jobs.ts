@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { Context, Effect, Layer, Stream } from "effect"
 import {
   type BatchCursor,
   type Internal,
@@ -9,8 +10,7 @@ import {
   type JobPart,
   type NotFound,
   readBatchCursor
-} from "@xrio/contract"
-import { Context, Effect, Layer, Stream } from "effect"
+} from "xrio-contract"
 import * as Batcher from "./Batcher.ts"
 import * as Crawler from "./Crawler.ts"
 import * as JobPages from "./JobPages.ts"

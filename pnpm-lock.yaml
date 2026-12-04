@@ -163,24 +163,24 @@ importers:
       '@effect/platform-node':
         specifier: 'catalog:'
         version: 4.1.4(effect@4.1.4)
-      '@xrio/contract':
-        specifier: workspace:*
-        version: link:../../packages/contract
-      '@xrio/driver':
+      '@xrio-dev/driver':
         specifier: workspace:*
         version: link:../../packages/driver
-      '@xrio/engine':
+      '@xrio-dev/engine':
         specifier: workspace:*
         version: link:../../packages/engine
-      '@xrio/sdk':
-        specifier: workspace:*
-        version: link:../../packages/sdk
       effect:
         specifier: 'catalog:'
         version: 4.1.4
       semver:
         specifier: 'catalog:'
         version: 7.8.5
+      xrio-contract:
+        specifier: workspace:*
+        version: link:../../packages/contract
+      xrio-sdk:
+        specifier: workspace:*
+        version: link:../../packages/sdk
       yaml:
         specifier: 'catalog:'
         version: 2.9.1
@@ -194,7 +194,7 @@ importers:
       '@types/semver':
         specifier: 'catalog:'
         version: 7.8.0
-      '@xrio/content':
+      '@xrio-dev/content':
         specifier: workspace:*
         version: link:../../packages/content
       ajv:
@@ -215,9 +215,6 @@ importers:
       '@mozilla/readability':
         specifier: 'catalog:'
         version: 0.6.0
-      '@xrio/contract':
-        specifier: workspace:*
-        version: link:../contract
       effect:
         specifier: 'catalog:'
         version: 4.1.4
@@ -236,6 +233,9 @@ importers:
       whatwg-mimetype:
         specifier: 'catalog:'
         version: 5.0.0
+      xrio-contract:
+        specifier: workspace:*
+        version: link:../contract
     devDependencies:
       '@effect/vitest':
         specifier: 'catalog:'
@@ -246,7 +246,7 @@ importers:
       '@types/whatwg-mimetype':
         specifier: 'catalog:'
         version: 5.0.0
-      '@xrio/driver':
+      '@xrio-dev/driver':
         specifier: workspace:*
         version: link:../driver
       vitest:
@@ -276,12 +276,12 @@ importers:
 
   packages/driver:
     dependencies:
-      '@xrio/contract':
-        specifier: workspace:^
-        version: link:../contract
       effect:
         specifier: 'catalog:'
         version: 4.1.4
+      xrio-contract:
+        specifier: workspace:^
+        version: link:../contract
     devDependencies:
       '@effect/platform-node':
         specifier: 'catalog:'
@@ -307,13 +307,10 @@ importers:
       '@photostructure/tz-lookup':
         specifier: 'catalog:'
         version: 11.7.0
-      '@xrio/content':
+      '@xrio-dev/content':
         specifier: workspace:*
         version: link:../content
-      '@xrio/contract':
-        specifier: workspace:*
-        version: link:../contract
-      '@xrio/driver':
+      '@xrio-dev/driver':
         specifier: workspace:*
         version: link:../driver
       effect:
@@ -325,6 +322,9 @@ importers:
       tldts:
         specifier: 'catalog:'
         version: 7.5.4
+      xrio-contract:
+        specifier: workspace:*
+        version: link:../contract
     devDependencies:
       '@effect/platform-node':
         specifier: 'catalog:'
@@ -341,7 +341,7 @@ importers:
 
   packages/sdk:
     dependencies:
-      '@xrio/contract':
+      xrio-contract:
         specifier: workspace:*
         version: link:../contract
     devDependencies:
@@ -372,13 +372,10 @@ importers:
       '@types/semver':
         specifier: 'catalog:'
         version: 7.8.0
-      '@xrio/contract':
-        specifier: workspace:*
-        version: link:../packages/contract
-      '@xrio/driver':
+      '@xrio-dev/driver':
         specifier: workspace:*
         version: link:../packages/driver
-      '@xrio/engine':
+      '@xrio-dev/engine':
         specifier: workspace:*
         version: link:../packages/engine
       effect:
@@ -390,6 +387,9 @@ importers:
       vitest:
         specifier: 'catalog:'
         version: 5.0.3(@types/node@24.19.1)(vite@8.3.2(@types/node@24.19.1)(jiti@2.7.0)(yaml@2.9.1))
+      xrio-contract:
+        specifier: workspace:*
+        version: link:../packages/contract
       yaml:
         specifier: 'catalog:'
         version: 2.9.1

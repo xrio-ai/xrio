@@ -3,9 +3,9 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
-import { BatchResponse, ErrorBody, maxFetchUrls, maxRequestBodyBytes } from "@xrio/contract"
 import { Effect, Layer, Redacted, Schema } from "effect"
 import { HttpServer } from "effect/http"
+import { BatchResponse, ErrorBody, maxFetchUrls, maxRequestBodyBytes } from "xrio-contract"
 import * as Server from "../src/Server.ts"
 import { idleEngine } from "./IdleEngine.ts"
 import { answerTo, connection, connectRequest, exchange, firstAnswer } from "./RawHttp.ts"

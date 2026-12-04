@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, layer } from "@effect/vitest"
-import { Blocked, FetchUrlsRequest, maxScriptErrorLength } from "@xrio/contract"
 import { Clock, Effect, Schema } from "effect"
+import { Blocked, FetchUrlsRequest, maxScriptErrorLength } from "xrio-contract"
 import * as Fetcher from "../src/Fetcher.ts"
 import {
   executablePath,

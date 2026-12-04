@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 import { assert, describe, it } from "@effect/vitest"
-import { timeoutMsLimits } from "@xrio/contract"
 import { Cause, Effect, Exit } from "effect"
+import { timeoutMsLimits } from "xrio-contract"
 import { clients, standIn } from "./StandIn.ts"
 
 // A request given the longest time the contract allows answers at its

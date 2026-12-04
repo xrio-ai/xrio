@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { Internal, toErrorBody, type XrioError } from "@xrio/contract"
 import { Cause, Effect } from "effect"
 import { randomUUID } from "node:crypto"
+import { Internal, toErrorBody, type XrioError } from "xrio-contract"
 
 /**
  * Runs the operation `name`'s `answer` under a new request id, in a span of

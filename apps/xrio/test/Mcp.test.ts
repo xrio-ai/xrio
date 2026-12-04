@@ -1,5 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it, layer } from "@effect/vitest"
+import { Batcher, Crawler, Guard, JobQueue, Jobs, RobotsTxts, Storage, Telemetry } from "@xrio-dev/engine"
+import { isolated, makeCollector } from "@xrio-dev/engine/test/Collector"
+import { crawlWebhooks } from "@xrio-dev/engine/test/CrawlWebhooks"
+import { Ajv2020 } from "ajv/dist/2020.js"
+import { Ajv } from "ajv/dist/ajv.js"
+import { Context, Effect, JsonPointer, type JsonSchema, Layer, Redacted, Schema, Stream } from "effect"
+import { vi } from "vitest"
 import {
   BatchCursor,
   batchCursor,
@@ -9,14 +16,7 @@ import {
   type FetchResponse,
   JobId,
   maxRequestBodyBytes
-} from "@xrio/contract"
-import { Batcher, Crawler, Guard, JobQueue, Jobs, RobotsTxts, Storage, Telemetry } from "@xrio/engine"
-import { isolated, makeCollector } from "@xrio/engine/test/Collector"
-import { crawlWebhooks } from "@xrio/engine/test/CrawlWebhooks"
-import { Ajv2020 } from "ajv/dist/2020.js"
-import { Ajv } from "ajv/dist/ajv.js"
-import { Context, Effect, JsonPointer, type JsonSchema, Layer, Redacted, Schema, Stream } from "effect"
-import { vi } from "vitest"
+} from "xrio-contract"
 import * as Mcp from "../src/Mcp.ts"
 import { cursorOf, maxCursorLength, maxPartLength } from "../src/McpParts.ts"
 import { httpUrlStart, maxJobIdLength } from "../src/McpTools.ts"
@@ -31,8 +31,8 @@ const decodeError = decoder(ErrorBody)
 const toolSchemas = vi.hoisted(() => new Set<Schema.Top>())
 
 // The contract as it is, but that `argumentsJsonSchema` records each schema a tool's input schema is written from.
-vi.mock("@xrio/contract", async (original) => {
-  const contract = await original<typeof import("@xrio/contract")>()
+vi.mock("xrio-contract", async (original) => {
+  const contract = await original<typeof import("xrio-contract")>()
   return {
     ...contract,
     argumentsJsonSchema: (schema: Schema.Top) => {

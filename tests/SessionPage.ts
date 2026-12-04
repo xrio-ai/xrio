@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { BrowserContext, type Connection, Page } from "@xrio/driver"
+import { BrowserContext, type Connection, Page } from "@xrio-dev/driver"
 import { Effect } from "effect"
 
 /**

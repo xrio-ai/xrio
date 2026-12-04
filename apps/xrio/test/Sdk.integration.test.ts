@@ -3,16 +3,16 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
-import { makeArticleSite } from "@xrio/engine/test/ArticleSite"
-import { maxMindDb, temporaryFile } from "@xrio/engine/test/MaxMindDb"
-import { unusedPort } from "@xrio/engine/test/Servers"
-import { createClient, isSucceededPage as isSucceededPageResult, XrioApiError } from "@xrio/sdk"
-import { isBatch, isSucceededPage, XrioClient } from "@xrio/sdk/effect"
+import { makeArticleSite } from "@xrio-dev/engine/test/ArticleSite"
+import { maxMindDb, temporaryFile } from "@xrio-dev/engine/test/MaxMindDb"
+import { unusedPort } from "@xrio-dev/engine/test/Servers"
 import { Deferred, Duration, Effect, FileSystem, Stream } from "effect"
 import { FetchHttpClient } from "effect/http"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
+import { createClient, isSucceededPage as isSucceededPageResult, XrioApiError } from "xrio-sdk"
+import { isBatch, isSucceededPage, XrioClient } from "xrio-sdk/effect"
 import { withoutShellProxies } from "./Proxies.ts"
 
 const main = fileURLToPath(new URL("../src/main.ts", import.meta.url))

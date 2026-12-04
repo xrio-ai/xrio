@@ -3,8 +3,8 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
-import { Browser, BrowserContext, type Connection, Page } from "@xrio/driver"
-import { Guard, Relay } from "@xrio/engine"
+import { Browser, BrowserContext, type Connection, Page } from "@xrio-dev/driver"
+import { Guard, Relay } from "@xrio-dev/engine"
 import { Duration, Effect, FileSystem, Layer, type PlatformError, Schema } from "effect"
 import { createServer } from "node:net"
 import { NetLog } from "../parity/NetLog.ts"

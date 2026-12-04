@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
-import { Browser, BrowserContext, Page } from "@xrio/driver"
+import { Browser, BrowserContext, Page } from "@xrio-dev/driver"
 import { Duration, Effect, Schema } from "effect"
 import { createServer } from "node:http"
 import { windowsSession } from "../persona/Sessions.ts"

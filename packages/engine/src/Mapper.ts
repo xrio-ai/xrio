@@ -1,4 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { Page } from "@xrio-dev/driver"
+import { Context, Effect, Exit, Layer, Schema, Scope } from "effect"
+import { randomUUID } from "node:crypto"
 import {
   type Cost,
   FailureMeta,
@@ -10,10 +13,7 @@ import {
   type MapRequest,
   type MapResponse,
   type MapUrl
-} from "@xrio/contract"
-import { Page } from "@xrio/driver"
-import { Context, Effect, Exit, Layer, Schema, Scope } from "effect"
-import { randomUUID } from "node:crypto"
+} from "xrio-contract"
 import * as Costs from "./Cost.ts"
 import * as Discovery from "./Discovery.ts"
 import { Fetcher, type FetchError } from "./Fetcher.ts"

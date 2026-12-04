@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import type { Persona } from "@xrio/contract"
 import { Effect, Random, Schema } from "effect"
+import type { Persona } from "xrio-contract"
 import { complete, type Device, type Entry } from "./PersonaLibrary.ts"
 
 /** What the machine running the browser can back. */

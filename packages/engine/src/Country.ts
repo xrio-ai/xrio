@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { CountryCode } from "@xrio/contract"
 import { Option, Schema } from "effect"
+import { CountryCode } from "xrio-contract"
 
 // Codes that ISO 3166 leaves for private use, which sources of location answer
 // with for an address they cannot place, such as `XX` or `ZZ`.

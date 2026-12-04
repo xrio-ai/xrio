@@ -3,8 +3,8 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
-import { Browser, BrowserContext, Page } from "@xrio/driver"
-import { Guard, Relay } from "@xrio/engine"
+import { Browser, BrowserContext, Page } from "@xrio-dev/driver"
+import { Guard, Relay } from "@xrio-dev/engine"
 import { Duration, Effect, FileSystem, Layer, Option } from "effect"
 import { type Route, start } from "./Browsers.ts"
 import { type Fixture, serve } from "./Fixture.ts"

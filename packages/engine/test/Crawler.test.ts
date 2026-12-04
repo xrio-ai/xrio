@@ -2,6 +2,8 @@
 // Imported by path: the package index also loads its Redis module, which needs
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import { assert, describe, it } from "@effect/vitest"
+import { Context, Deferred, Effect, Layer, Option, Schema, Stream, Tracer } from "effect"
+import { TestClock } from "effect/testing"
 import {
   BatchRequest,
   Blocked,
@@ -18,9 +20,7 @@ import {
   maxBatchPageResultBytes,
   NavigationFailed,
   type NotFound
-} from "@xrio/contract"
-import { Context, Deferred, Effect, Layer, Option, Schema, Stream, Tracer } from "effect"
-import { TestClock } from "effect/testing"
+} from "xrio-contract"
 import * as Batcher from "../src/Batcher.ts"
 import * as Crawler from "../src/Crawler.ts"
 import {

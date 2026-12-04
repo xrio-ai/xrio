@@ -3,9 +3,9 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
-import type { PersonaDisplay } from "@xrio/contract"
-import { type Browser, BrowserContext, Page } from "@xrio/driver"
+import { type Browser, BrowserContext, Page } from "@xrio-dev/driver"
 import { Effect } from "effect"
+import type { PersonaDisplay } from "xrio-contract"
 import { openRegularPage } from "../RegularPage.ts"
 import { gamutsThrough } from "./Expected.ts"
 import { implemented } from "./implemented.ts"

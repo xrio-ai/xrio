@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import type { SearchBackendName } from "@xrio/contract"
+import type { SearchBackendName } from "xrio-contract"
 import { bing } from "./Bing.ts"
 import { duckDuckGo } from "./DuckDuckGo.ts"
 import type { SearchBackend } from "./SearchBackend.ts"

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it, layer } from "@effect/vitest"
-import { decodePersona } from "@xrio/contract"
 import { Effect, FileSystem, Path, Schema } from "effect"
+import { decodePersona } from "xrio-contract"
 import {
   anyDevice,
   check,

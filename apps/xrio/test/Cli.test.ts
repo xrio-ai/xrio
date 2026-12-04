@@ -3,16 +3,16 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
-import { ErrorBody, makeEngineKey, webhookSecretForm } from "@xrio/contract"
-import { Browser } from "@xrio/driver"
-import { exportedAt, makeCollector } from "@xrio/engine/test/Collector"
-import { systemPath } from "@xrio/engine/test/Paths"
-import { unusedPort } from "@xrio/engine/test/Servers"
+import { Browser } from "@xrio-dev/driver"
+import { exportedAt, makeCollector } from "@xrio-dev/engine/test/Collector"
+import { systemPath } from "@xrio-dev/engine/test/Paths"
+import { unusedPort } from "@xrio-dev/engine/test/Servers"
 import { Effect, FileSystem, Redacted, Schema, Terminal } from "effect"
 import { spawnSync } from "node:child_process"
 import { dirname } from "node:path"
 import { DatabaseSync } from "node:sqlite"
 import { fileURLToPath } from "node:url"
+import { ErrorBody, makeEngineKey, webhookSecretForm } from "xrio-contract"
 import { givesWizardValue } from "../src/Cli.ts"
 import {
   engineNotRunning,

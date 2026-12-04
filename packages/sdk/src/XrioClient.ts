@@ -8,9 +8,9 @@
  *
  * @module
  */
-import type { XrioError } from "@xrio/contract"
 import { Context, Effect, Layer, Stream } from "effect"
 import { HttpClient } from "effect/http"
+import type { XrioError } from "xrio-contract"
 import * as Calls from "./Calls.ts"
 import type { EngineUnreachable, UnexpectedResponse, UnknownError } from "./ClientError.ts"
 import type { Options } from "./Options.ts"

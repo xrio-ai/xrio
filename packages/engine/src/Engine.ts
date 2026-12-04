@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { Content } from "@xrio/content"
+import { Content } from "@xrio-dev/content"
+import type { Browser } from "@xrio-dev/driver"
+import { Duration, Effect, type FileSystem, Layer, type Path, Schema } from "effect"
+import type { ChildProcessSpawner } from "effect/process"
+import { availableParallelism, totalmem } from "node:os"
 import {
   defaultJobMaxStoredBytes,
   defaultJobRetentionMs,
   maxBatchPageRequestBytes,
   maxBatchPageResultBytes
-} from "@xrio/contract"
-import type { Browser } from "@xrio/driver"
-import { Duration, Effect, type FileSystem, Layer, type Path, Schema } from "effect"
-import type { ChildProcessSpawner } from "effect/process"
-import { availableParallelism, totalmem } from "node:os"
+} from "xrio-contract"
 import * as Batcher from "./Batcher.ts"
 import type * as BrowserHealth from "./BrowserHealth.ts"
 import * as Cache from "./Cache.ts"

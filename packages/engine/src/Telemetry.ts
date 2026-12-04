@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { errorInfo, HttpUrl, type Meta, type ResolvedMode, type Verdict } from "@xrio/contract"
 import { Cause, ConfigProvider, Duration, Effect, Exit, Layer, Metric, Option, Redacted, Result, Schema } from "effect"
 import { FetchHttpClient, HttpClient } from "effect/http"
 import { Otlp } from "effect/observability"
 import { randomUUID } from "node:crypto"
+import { errorInfo, HttpUrl, type Meta, type ResolvedMode, type Verdict } from "xrio-contract"
 import * as ExportClient from "./ExportClient.ts"
 import * as Site from "./Site.ts"
 import * as Stopwatch from "./Stopwatch.ts"

@@ -9,8 +9,8 @@
  */
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
-import { BrowserContext, Page } from "@xrio/driver"
-import { Guard, Relay } from "@xrio/engine"
+import { BrowserContext, Page } from "@xrio-dev/driver"
+import { Guard, Relay } from "@xrio-dev/engine"
 import { Effect, Schema } from "effect"
 import { createServer } from "node:https"
 import { serveProxy } from "../reference/UpstreamProxy.ts"

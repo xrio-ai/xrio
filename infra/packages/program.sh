@@ -7,7 +7,7 @@
 # make_program <dir> <packed contract> <packed SDK> writes, in a new <dir>:
 # - a package.json that depends on both packed files, and on Effect, at the
 #   version the packed SDK names as its peer, as an Effect program declares
-#   it itself; it pins `@xrio/contract` to the packed file with an override,
+#   it itself; it pins `xrio-contract` to the packed file with an override,
 #   so that nothing of the scope, which is not ours on the registry, comes
 #   from it;
 # - runtime-check.mjs, and a tsconfig.json with which TypeScript checks it
@@ -143,10 +143,10 @@ make_program() {
   # The packed SDK must depend on the packed contract's own version, as a registry would serve it, before the
   # program's override pins the contract to the packed file: otherwise the override would hide a dependency that
   # is missing, or names another version, which a program outside the repository would not find.
-  wanted="$(packed_manifest "$sdk" '["dependencies", "@xrio/contract"]')" || return 1
+  wanted="$(packed_manifest "$sdk" '["dependencies", "xrio-contract"]')" || return 1
   version="$(packed_manifest "$contract" '["version"]')" || return 1
   [[ -n $wanted && $wanted == "$version" ]] || {
-    echo "the packed SDK depends on @xrio/contract ${wanted:-not at all}, not the packed contract's $version" >&2
+    echo "the packed SDK depends on xrio-contract ${wanted:-not at all}, not the packed contract's $version" >&2
     return 1
   }
   effect="$(packed_manifest "$sdk" '["peerDependencies", "effect"]')" || return 1
@@ -161,9 +161,9 @@ make_program() {
       name: "runtime-check",
       private: true,
       type: "module",
-      dependencies: { "@xrio/contract": `file:${contract}`, "@xrio/sdk": `file:${sdk}`, effect },
+      dependencies: { "xrio-contract": `file:${contract}`, "xrio-sdk": `file:${sdk}`, effect },
       devDependencies: { typescript, "@types/node": types },
-      overrides: { "@xrio/contract": `file:${contract}` }
+      overrides: { "xrio-contract": `file:${contract}` }
     }
     require("node:fs").writeFileSync(file, JSON.stringify(manifest, null, 2) + "\n")
   ' "$dir/package.json" "$contract" "$sdk" "$effect" "$typescript" "$types" || return 1

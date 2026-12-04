@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
-import { PersonaGraphics, PersonaOperatingSystem } from "@xrio/contract"
 import { readFileSync } from "node:fs"
+import { PersonaGraphics, PersonaOperatingSystem } from "xrio-contract"
 
 // Xrio Browser decodes a Session's graphics against its own copy of the
 // Persona schema's bounds. A Persona whose operating system or vendor is

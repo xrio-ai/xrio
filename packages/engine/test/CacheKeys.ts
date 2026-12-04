@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { FetchRequest } from "@xrio/contract"
 import { Schema } from "effect"
+import { FetchRequest } from "xrio-contract"
 import * as Cache from "../src/Cache.ts"
 
 /** A request for the test article, with these `fields`. */

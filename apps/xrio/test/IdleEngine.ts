@@ -2,9 +2,9 @@
 // Imported by path: the package index also loads its Redis module, which needs
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
-import { Engine } from "@xrio/engine"
-import { maxMindDb, temporaryFile } from "@xrio/engine/test/MaxMindDb"
-import { makeStandInBrowser } from "@xrio/engine/test/StandInBrowser"
+import { Engine } from "@xrio-dev/engine"
+import { maxMindDb, temporaryFile } from "@xrio-dev/engine/test/MaxMindDb"
+import { makeStandInBrowser } from "@xrio-dev/engine/test/StandInBrowser"
 import { Effect, FileSystem, Layer, type PlatformError } from "effect"
 import type { EngineServices } from "../src/Server.ts"
 

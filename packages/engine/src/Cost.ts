@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import type { Cost } from "@xrio/contract"
 import { Schema } from "effect"
+import type { Cost } from "xrio-contract"
 
 /**
  * A price for a quantity, from 0 to 2^53 - 1, in any currency: more than any

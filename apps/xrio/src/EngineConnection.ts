@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import type { XrioClient } from "@xrio/sdk/effect"
 import { Context, type Effect, type Option, Schema } from "effect"
+import type { XrioClient } from "xrio-sdk/effect"
 import type { Reads } from "./Settings.ts"
 
 /** No Engine could be reached on the state directory the settings name: none answered, and none could be started. */

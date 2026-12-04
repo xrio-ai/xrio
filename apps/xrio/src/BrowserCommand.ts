@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { InvalidRequest } from "@xrio/contract"
-import { ReleaseList, SessionPool } from "@xrio/engine"
+import { ReleaseList, SessionPool } from "@xrio-dev/engine"
 import { Effect, Option, Result } from "effect"
 import { Command, Flag } from "effect/cli"
 import { randomUUID } from "node:crypto"
+import { InvalidRequest } from "xrio-contract"
 import * as BrowserBuilds from "./BrowserBuilds.ts"
 import { configFlag } from "./ConfigFile.ts"
 import { Exit, notUpdated, usageError } from "./ExitCode.ts"

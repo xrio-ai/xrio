@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { maxRequestBodyBytes } from "@xrio/contract"
-import { TelemetryExport } from "@xrio/engine"
+import { TelemetryExport } from "@xrio-dev/engine"
 import { Deferred, Effect, Exit, Fiber, FiberSet, Option, Result, Schema, Semaphore } from "effect"
+import { maxRequestBodyBytes } from "xrio-contract"
 import type { ToolName } from "./McpParts.ts"
 
 /**

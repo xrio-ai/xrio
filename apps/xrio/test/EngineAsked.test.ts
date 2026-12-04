@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
-import { listen } from "@xrio/engine/test/Servers"
+import { listen } from "@xrio-dev/engine/test/Servers"
 import { Effect, Option, Redacted } from "effect"
 import { createServer, type IncomingMessage } from "node:http"
 import type { Socket } from "node:net"

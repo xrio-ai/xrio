@@ -7,9 +7,9 @@
  *
  * @module
  */
-import type { InvalidRequest, XrioError } from "@xrio/contract"
 import { Cause, Context, Effect, Exit, Layer, Result, Schema, Stream } from "effect"
 import { FetchHttpClient, HttpClient } from "effect/http"
+import type { InvalidRequest, XrioError } from "xrio-contract"
 import * as Calls from "./Calls.ts"
 import {
   type EngineUnreachable,

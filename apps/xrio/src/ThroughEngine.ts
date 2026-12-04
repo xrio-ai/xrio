@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { Internal, InvalidRequest, type XrioError } from "@xrio/contract"
-import type { UnknownError, XrioClient } from "@xrio/sdk/effect"
 import { Effect, Option, Schema, type Stdio } from "effect"
 import { type Command, Flag } from "effect/cli"
 import { randomUUID } from "node:crypto"
+import { Internal, InvalidRequest, type XrioError } from "xrio-contract"
+import type { UnknownError, XrioClient } from "xrio-sdk/effect"
 import { configFlag } from "./ConfigFile.ts"
 import {
   EngineConnection,

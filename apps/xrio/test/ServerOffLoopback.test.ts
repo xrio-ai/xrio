@@ -3,9 +3,9 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
-import { engineKeyForm, ErrorBody, makeEngineKey } from "@xrio/contract"
 import { Effect, Layer, Redacted, Schema } from "effect"
 import { HttpServer } from "effect/http"
+import { engineKeyForm, ErrorBody, makeEngineKey } from "xrio-contract"
 import * as Server from "../src/Server.ts"
 import { idleEngine } from "./IdleEngine.ts"
 import { inContainer, ownAddress } from "./Isolation.ts"

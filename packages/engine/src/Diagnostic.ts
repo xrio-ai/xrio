@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { Meta, PersonaId, Verdict } from "@xrio/contract"
 import { Schema } from "effect"
+import { Meta, PersonaId, Verdict } from "xrio-contract"
 
 const budget = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 300_000 }))
 

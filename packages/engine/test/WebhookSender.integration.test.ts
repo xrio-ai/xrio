@@ -3,8 +3,8 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
-import { CrawlDelivery, webhookHeaders } from "@xrio/contract"
 import { Duration, Effect, FileSystem, Schema, Stream } from "effect"
+import { CrawlDelivery, webhookHeaders } from "xrio-contract"
 import { makeReceiver, signedWell } from "./WebhookReceiver.ts"
 import { secretText, start } from "./WebhookSenderProcess.ts"
 

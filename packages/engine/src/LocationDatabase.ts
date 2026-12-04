@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import timezoneAt from "@photostructure/tz-lookup"
-import type { CountryCode } from "@xrio/contract"
 import { Context, Effect, FileSystem, Layer, Option, Schema } from "effect"
 import { Reader, type Response } from "mmdb-lib"
+import type { CountryCode } from "xrio-contract"
 import { canonicalAddress } from "./Address.ts"
 import { countryOf } from "./Country.ts"
 

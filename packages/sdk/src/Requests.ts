@@ -6,7 +6,7 @@
  *
  * @module
  */
-import type * as Contract from "@xrio/contract"
+import type * as Contract from "xrio-contract"
 
 /** A Fetch of one URL's request, as JSON. */
 export type FetchRequest = typeof Contract.FetchRequest.Encoded

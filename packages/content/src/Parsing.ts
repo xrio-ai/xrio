@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { maxPageDepth, maxPageElements } from "@xrio/contract"
 import { Result } from "effect"
 import { parseHTML } from "linkedom"
 import {
@@ -10,6 +9,7 @@ import {
   Parser,
   type Token
 } from "parse5"
+import { maxPageDepth, maxPageElements } from "xrio-contract"
 import { PageTooDeep, PageTooManyElements } from "./Errors.ts"
 
 // DOM node types, from the DOM standard: Node has no DOM globals to name them.

@@ -5,10 +5,10 @@
  * from, each request over this machine's own connection with nothing about
  * its user in it.
  */
-import { BuildVersion as ContractBuildVersion } from "@xrio/contract"
 import { type Duration, Effect, Exit, Result, Schema, Scope } from "effect"
 import { type ClientRequest, type IncomingMessage, request as httpRequest } from "node:http"
 import { request as httpsRequest } from "node:https"
+import { BuildVersion as ContractBuildVersion } from "xrio-contract"
 
 /**
  * Whether `hostname`, as the URL Standard writes a URL's host, is this

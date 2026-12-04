@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import type { HttpUrl } from "@xrio/contract"
 import { Schema } from "effect"
 import { getDomain } from "tldts"
+import type { HttpUrl } from "xrio-contract"
 
 /**
  * A Site: a registrable domain, such as `amazon.com`, which holds

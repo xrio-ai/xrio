@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
-import { CountryCode, SearchLanguage } from "@xrio/contract"
 import { Result, Schema } from "effect"
+import { CountryCode, SearchLanguage } from "xrio-contract"
 import { duckDuckGo } from "../src/search/DuckDuckGo.ts"
 import type { PageQuery } from "../src/search/SearchBackend.ts"
 import { Destination, writtenDestination } from "./Destinations.ts"

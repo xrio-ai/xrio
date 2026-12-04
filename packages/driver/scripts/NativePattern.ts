@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { UnsupportedPersonaSchema } from "@xrio/contract"
 import { Effect } from "effect"
+import { UnsupportedPersonaSchema } from "xrio-contract"
 
 /**
  * An admitted finite expression, in RE2's syntax, and the most UTF-8 bytes an

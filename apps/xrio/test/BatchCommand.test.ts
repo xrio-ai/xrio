@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it, layer } from "@effect/vitest"
-import { BatchResponse, ErrorBody, JobEventResponse } from "@xrio/contract"
-import { exportedAt, isolated, makeCollector } from "@xrio/engine/test/Collector"
+import { exportedAt, isolated, makeCollector } from "@xrio-dev/engine/test/Collector"
 import { Effect, FileSystem, Layer, Schema } from "effect"
 import { join } from "node:path"
+import { BatchResponse, ErrorBody, JobEventResponse } from "xrio-contract"
 import { EngineConnection, EngineNotReached } from "../src/EngineConnection.ts"
 import { engineUnavailable, exitCodes } from "../src/ExitCode.ts"
 import { idleEngine } from "./IdleEngine.ts"

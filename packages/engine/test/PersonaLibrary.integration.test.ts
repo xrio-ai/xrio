@@ -3,7 +3,7 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
-import { Browser, BrowserContext } from "@xrio/driver"
+import { Browser, BrowserContext } from "@xrio-dev/driver"
 import { Effect } from "effect"
 import { complete } from "../src/PersonaLibrary.ts"
 import { host } from "../src/SessionPool.ts"

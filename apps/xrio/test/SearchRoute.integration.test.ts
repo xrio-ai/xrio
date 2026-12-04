@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, layer } from "@effect/vitest"
-import { ErrorBody, FetchRequest, HttpUrl } from "@xrio/contract"
-import { Fetcher, Searcher, Telemetry } from "@xrio/engine"
-import { engineLayer } from "@xrio/engine/test/ArticleSite"
-import { isolated, makeCollector } from "@xrio/engine/test/Collector"
-import { makeTextSite, type Received } from "@xrio/engine/test/Servers"
+import { Fetcher, Searcher, Telemetry } from "@xrio-dev/engine"
+import { engineLayer } from "@xrio-dev/engine/test/ArticleSite"
+import { isolated, makeCollector } from "@xrio-dev/engine/test/Collector"
+import { makeTextSite, type Received } from "@xrio-dev/engine/test/Servers"
 import { Context, Effect, Layer, Schema } from "effect"
+import { ErrorBody, FetchRequest, HttpUrl } from "xrio-contract"
 import { decoder, requestOf, withHandler } from "./RestClient.ts"
 
 // The browser to test, usually a build of Xrio Browser: the Engine starts it as it starts.

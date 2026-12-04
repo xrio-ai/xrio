@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { maxFormatsLength, type ResolvedMode } from "@xrio/contract"
 import { Context, Effect, Layer, type Scope, Semaphore } from "effect"
+import { maxFormatsLength, type ResolvedMode } from "xrio-contract"
 import { FormatsTooLong, type ReadFailure, type UnreadableContent, type UnreadablePdf } from "./Errors.ts"
 import {
   type FormatOptions,

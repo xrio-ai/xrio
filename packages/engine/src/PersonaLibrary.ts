@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { Persona, PersonaDisplay, PersonaFonts, PersonaPreferences } from "@xrio/contract"
 import { Effect, FileSystem, Path, Schema, Struct } from "effect"
+import { Persona, PersonaDisplay, PersonaFonts, PersonaPreferences } from "xrio-contract"
 import { gpuDeviceSets } from "./generated/gpuArchitectures.ts"
 import { packFamilies, windows10Families, windows11Families } from "./WindowsFonts.ts"
 import { windowsLanguage } from "./WindowsLanguages.ts"

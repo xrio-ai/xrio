@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { ResolvedMode } from "@xrio/contract"
 import { Schema } from "effect"
 import { Rpc, RpcGroup } from "effect/rpc"
 import { Transferable } from "effect/workers"
+import { ResolvedMode } from "xrio-contract"
 import { ReadFailure, UnreadablePdf } from "./Errors.ts"
 import { RenderedPage, RenderOptions, Source } from "./Reading.ts"
 import { PageSignals } from "./Signals.ts"

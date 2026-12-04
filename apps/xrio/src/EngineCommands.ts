@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { engineChallengePath, EngineChallengeResponse, engineStopPath, EngineStopResponse } from "@xrio/contract"
-import { Storage } from "@xrio/engine"
+import { Storage } from "@xrio-dev/engine"
 import { Duration, Effect, Option, Schema } from "effect"
 import { Command } from "effect/cli"
+import { engineChallengePath, EngineChallengeResponse, engineStopPath, EngineStopResponse } from "xrio-contract"
 import { configFlag } from "./ConfigFile.ts"
 import * as EngineAsked from "./EngineAsked.ts"
 import * as Lines from "./EngineLines.ts"

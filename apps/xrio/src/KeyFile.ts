@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { EngineKey, keyFileName, makeEngineKey, maxKeyFileBytes } from "@xrio/contract"
-import { Storage } from "@xrio/engine"
+import { Storage } from "@xrio-dev/engine"
 import { Clock, Duration, Effect, FileSystem, Option, Path, Redacted, Schema } from "effect"
 import { randomUUID } from "node:crypto"
+import { EngineKey, keyFileName, makeEngineKey, maxKeyFileBytes } from "xrio-contract"
 import * as PrivateFile from "./PrivateFile.ts"
 
 /**

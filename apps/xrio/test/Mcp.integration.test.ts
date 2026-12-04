@@ -3,10 +3,10 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
-import { FetchResponse } from "@xrio/contract"
-import { makeArticleSite } from "@xrio/engine/test/ArticleSite"
+import { makeArticleSite } from "@xrio-dev/engine/test/ArticleSite"
 import { Effect, FileSystem } from "effect"
 import { join } from "node:path"
+import { FetchResponse } from "xrio-contract"
 import * as KeyFile from "../src/KeyFile.ts"
 import * as Mcp from "../src/Mcp.ts"
 import { contentEnd } from "../src/McpMarkdown.ts"

@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { Array as Arr, Context, Effect, Layer, Option, Schema, Stream } from "effect"
+import { randomUUID } from "node:crypto"
 import {
   type BatchCursor,
   batchCursor,
@@ -29,9 +31,7 @@ import {
   robotsTxtUnreachable,
   toErrorBody,
   toErrorReport
-} from "@xrio/contract"
-import { Array as Arr, Context, Effect, Layer, Option, Schema, Stream } from "effect"
-import { randomUUID } from "node:crypto"
+} from "xrio-contract"
 import * as Discovery from "./Discovery.ts"
 import { checkPageOptions, Fetcher, type FetchError, type SiteHeld, unsafeRedirect } from "./Fetcher.ts"
 import { checkTarget, Guard } from "./Guard.ts"

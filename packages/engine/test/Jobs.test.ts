@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
+import { Context, Effect, Layer, Option, Schema, Stream, Tracer } from "effect"
 import {
   BatchCursor,
   BatchRequest,
@@ -9,8 +10,7 @@ import {
   type InvalidRequest,
   JobId,
   type NotFound
-} from "@xrio/contract"
-import { Context, Effect, Layer, Option, Schema, Stream, Tracer } from "effect"
+} from "xrio-contract"
 import * as Batcher from "../src/Batcher.ts"
 import * as Crawler from "../src/Crawler.ts"
 import * as JobQueue from "../src/JobQueue.ts"

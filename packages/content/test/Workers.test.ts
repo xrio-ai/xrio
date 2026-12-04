@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
-import { type Format, maxPageDepth, maxPageElements, type ResolvedMode } from "@xrio/contract"
-import { childrenOf, endsWithin, idleProcess, startOf, stillStarted } from "@xrio/driver/test/Processes"
+import { childrenOf, endsWithin, idleProcess, startOf, stillStarted } from "@xrio-dev/driver/test/Processes"
 import { Duration, Effect, Fiber, Layer, Logger, Option, Scheduler, Tracer } from "effect"
 import { type ChildProcess, spawn } from "node:child_process"
 import { createInterface } from "node:readline"
 import { fileURLToPath } from "node:url"
+import { type Format, maxPageDepth, maxPageElements, type ResolvedMode } from "xrio-contract"
 import * as Content from "../src/Content.ts"
 import { longestHold } from "./Holds.ts"
 import * as Pages from "./Pages.ts"

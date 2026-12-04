@@ -1,17 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import {
-  type EngineSettings,
-  engineSettingsForm,
-  HttpUrl,
-  ResolvedMode,
-  SearchBackendName,
-  type SettingValue,
-  stateDirectoryVariable,
-  WebhookSecret,
-  webhookSecretForm,
-  webhookSecretPrefix
-} from "@xrio/contract"
-import { Browser } from "@xrio/driver"
+import { Browser } from "@xrio-dev/driver"
 import {
   BrowserHealth,
   Cache,
@@ -27,7 +15,7 @@ import {
   SessionPool,
   Site,
   Telemetry
-} from "@xrio/engine"
+} from "@xrio-dev/engine"
 import {
   Config,
   Effect,
@@ -43,6 +31,18 @@ import {
 } from "effect"
 import { type Command, Flag } from "effect/cli"
 import { delimiter, dirname, isAbsolute, sep } from "node:path"
+import {
+  type EngineSettings,
+  engineSettingsForm,
+  HttpUrl,
+  ResolvedMode,
+  SearchBackendName,
+  type SettingValue,
+  stateDirectoryVariable,
+  WebhookSecret,
+  webhookSecretForm,
+  webhookSecretPrefix
+} from "xrio-contract"
 import * as BrowserBuilds from "./BrowserBuilds.ts"
 import { ConfigFile, type FileRole, type Key, keyText, load, Place, roleNames, SettingProblem } from "./ConfigFile.ts"
 import {

@@ -1,12 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import {
-  type ActionFailed,
-  Internal,
-  type InvalidRequest,
-  NavigationFailed,
-  robotsTxtUnreachable
-} from "@xrio/contract"
-import type { Mapper } from "@xrio/engine"
+import type { Mapper } from "@xrio-dev/engine"
+import { type ActionFailed, Internal, type InvalidRequest, NavigationFailed, robotsTxtUnreachable } from "xrio-contract"
 
 /**
  * The errors a Map answers with on every interface, as the contract's

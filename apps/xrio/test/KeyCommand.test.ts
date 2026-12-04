@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
-import { EngineKey, makeEngineKey } from "@xrio/contract"
 import { Cause, Effect, Exit, Fiber, FileSystem, Result, Schema, Sink, Stdio, Stream } from "effect"
 import {
   chmodSync,
@@ -17,6 +16,7 @@ import {
   writeFileSync
 } from "node:fs"
 import { dirname, isAbsolute } from "node:path"
+import { EngineKey, makeEngineKey } from "xrio-contract"
 import { Exit as XrioExit, exitCodes, usageError } from "../src/ExitCode.ts"
 import { type Files, KeyFiles, leftWords, newKeyIn, nodeFiles, reportOf, writeKeyToNewFile } from "../src/KeyCommand.ts"
 import { underUmask } from "./Umask.ts"

@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, it } from "@effect/vitest"
+import { Ajv2020 } from "ajv/dist/2020.js"
+import { Effect, Schema } from "effect"
+import { execFile } from "node:child_process"
 import {
   BrowserVersion,
   generatePersonaJsonSchema,
@@ -17,10 +20,7 @@ import {
   PersonaSpeech,
   PersonaWindow,
   propertyRelationsKeyword
-} from "@xrio/contract"
-import { Ajv2020 } from "ajv/dist/2020.js"
-import { Effect, Schema } from "effect"
-import { execFile } from "node:child_process"
+} from "xrio-contract"
 import { generatePersonaNative } from "../scripts/PersonaNativeGeneration.ts"
 
 const validatorPath = process.env["XRIO_PERSONA_VALIDATOR_PATH"] ?? ""
