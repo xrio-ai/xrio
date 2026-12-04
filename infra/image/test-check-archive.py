@@ -173,7 +173,35 @@ class CheckArchive(unittest.TestCase):
         layers[1] = layer(
             {PACKAGE_JSON: package(), PIN: json.dumps(pin(locationDatabase={"sha256": DATABASE_SUM, "size": 1, "buildEpoch": 1})).encode()}
         )
-        self.refused(archive(self.folder.name, layers), f"and the pin names {DATABASE_SUM} and 1")
+        self.refused(archive(self.folder.name, layers), f"built from {DATABASE_SUM}, which the pin names with 1 bytes")
+
+    def test_unpinned_passes_an_image_whose_package_pins_nothing(self):
+        layers = release_layers()
+        layers[1] = layer({PACKAGE_JSON: package()})
+        path = archive(self.folder.name, layers)
+        ran = subprocess.run([sys.executable, "-B", str(TOOL), "--unpinned", str(path), COMMIT, VERSION], capture_output=True, text=True)
+        self.assertEqual(ran.returncode, 0, ran.stderr)
+        self.assertIn("Xrio Browser not pinned", ran.stdout)
+        # Its database is still the one the labels name.
+        layers[2] = layer({DATABASE_PATH: b"another database"})
+        with self.assertRaises(check_archive.Refused) as raised:
+            check_archive.check(str(archive(self.folder.name, layers)), COMMIT, VERSION, unpinned=True)
+        self.assertIn(f"and the image was built from {DATABASE_SUM}", str(raised.exception))
+        # Its commit and version are still checked.
+        with self.assertRaises(check_archive.Refused):
+            check_archive.check(str(path), "f" * 40, VERSION, unpinned=True)
+        with self.assertRaises(check_archive.Refused):
+            check_archive.check(str(path), COMMIT, "0.2.0", unpinned=True)
+
+    def test_unpinned_still_checks_a_pin_the_package_holds(self):
+        other = hashlib.sha256(b"another archive").hexdigest()
+        layers = release_layers()
+        layers[1] = layer(
+            {PACKAGE_JSON: package(), PIN: json.dumps(pin(downloads={"linux-x64": {"build": "38b61130221b22b7", "sha256": other}})).encode()}
+        )
+        with self.assertRaises(check_archive.Refused) as raised:
+            check_archive.check(str(archive(self.folder.name, layers)), COMMIT, VERSION, unpinned=True)
+        self.assertIn(f"pins the browser archive {other}", str(raised.exception))
 
     def test_reads_files_as_a_container_sees_them(self):
         # A later layer's copy replaces an earlier one's.
