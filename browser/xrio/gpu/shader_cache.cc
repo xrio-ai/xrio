@@ -34,9 +34,9 @@ void GL_APIENTRY EmptyBlobCacheSet(const void*,
 // release, which comes once per BrowserContext.
 //
 // Each of the three calls goes through a pointer resolved at run time into
-// the Vulkan libraries ANGLE loads, which control-flow integrity cannot
-// check: no function of those libraries is in this binary's tables, so in a
-// build with the check every call here stops the GPU process. Chromium
+// the Vulkan libraries ANGLE loads, so control-flow integrity's check of it
+// can never pass: no function of those libraries is in this binary's tables,
+// so in a build with the check every call here stops the GPU process. Chromium
 // exempts its own calls through Vulkan's resolved pointers the same way.
 NO_SANITIZE("cfi-icall")
 void ReleaseDeviceCachePartition(uint32_t partition) {
