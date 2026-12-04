@@ -211,11 +211,15 @@ grep -qx "::error::This job waited 20 minutes for the server's turns and gives u
 # No command starts after the bound: with a second of it left, a step that
 # finds the turns taken, which end while it sleeps, gives up and does not run
 # its command.
+# Takes both turns in a process of the test's own, which holds them until the
+# test removes turns-taken; the holder of an earlier case may still be
+# letting them go.
 turns_taken() {
   (
     # shellcheck source=turn.sh
     source "$XRIO_TURN_SCRIPT"
-    turn_try 2 "$(date +%s%N)" || exit 1
+    for _ in {1..100}; do turn_try 2 "$(date +%s%N)" && break; sleep 0.1; done
+    ((${#turn_numbers[@]} == 2)) || exit 1
     touch "$fixture/turns-taken"
     while [[ -e $fixture/turns-taken ]]; do sleep 0.05; done
   ) &
