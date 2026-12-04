@@ -13,7 +13,8 @@
 # infra/packages/pack.sh does, to <file>, which must not exist.
 #
 # context makes <dir>, which must not exist, and writes the image's build
-# context there: the Dockerfile; the packed xrio package; the browser's
+# context there: the Dockerfile and start.sh, the image's entry point; the
+# packed xrio package; the browser's
 # archive, as xrio browser update installs it, and the location database,
 # each refused unless its copy has the SHA-256 given; and build-args, which
 # names each file's SHA-256 as the Dockerfile's argument for it, so that the
@@ -21,9 +22,10 @@
 #
 # image builds the context in <dir> with Docker, tagged <tag>, with each line
 # of build-args as a --build-arg and the options given after the tag, and
-# prints the image's ID. Docker's builder runs the steps, not this script, so
-# a build that must yield to other work asks for it with an option, as
-# --cpu-shares 2, not by running this script under nice.
+# prints the image's ID. Docker's daemon runs the steps, not this script, so
+# running it under nice does not make a build yield to other work. Docker's
+# legacy builder, the one the image has been built with, gives --cpu-shares,
+# as --cpu-shares 2, to the containers its steps run in.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 root="$(cd "$here/../.." && pwd)"
@@ -82,7 +84,7 @@ context() {
   cp -- "$2" "$dir/xrio.tgz"
   copy_checked "$3" "$dir/browser.tar.xz" "$4"
   copy_checked "$5" "$dir/location-database.mmdb" "$6"
-  cp -- "$here/Dockerfile" "$dir/Dockerfile"
+  cp -- "$here/Dockerfile" "$here/start.sh" "$dir/"
   printf '%s\n' \
     "XRIO_PACKAGE_SHA256=$(sha256_of "$dir/xrio.tgz")" \
     "BROWSER_ARCHIVE_SHA256=$4" \

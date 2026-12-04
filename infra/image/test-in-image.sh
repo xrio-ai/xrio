@@ -9,19 +9,21 @@
 # runners have it, where the tests start dozens of browsers at once (on the
 # container's disk, a navigation of the integration project's waited past its
 # test's 10 s in three whole runs of three), there allowed to run programs, as
-# the tests' stand-in browsers are, with Docker's init as its
-# first process, which reaps what the tests' browsers leave, and with
-# CI=true, as CI's jobs have it: the tests that listen off loopback, safe in
-# a container alone, run only with it there.
+# the tests' stand-in browsers are, with Docker's init as its first process,
+# which reaps what the tests' browsers leave, and with CI=true, as CI's jobs
+# have it: the tests that listen off loopback, safe in a container alone, run
+# only with it there.
 #
 #   test-in-image.sh <image> <command> [<argument>...]
 #
 # It builds check/Dockerfile from <image> and the files Git tracks in this
 # checkout, as they are in the working tree, so that no file Git does not
-# track, as .env or node_modules, reaches the build; tags it <image>-check,
-# with any tag of <image> replaced; runs the command in a container of it,
-# named xrio-image-test-<its PID>; and exits with the command's status. The
-# container is removed by the ID Docker gave it on every exit the shell sees.
+# track, as .env or node_modules, reaches the build, and tags it with
+# nothing: it runs the command in a container, named xrio-image-test-<its
+# PID>, of the image ID that build printed, so that two runs at once never
+# take each other's image; and exits with the command's status. On every
+# exit the shell sees, it removes the container, and then that image, by
+# their IDs, keeping the layers it was built on as the next build's cache.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 root="$(cd "$here/../.." && pwd)"
@@ -32,22 +34,26 @@ readonly here root
 }
 image=$1
 shift
-# A tag of the image's own name: a name ends at its last colon after its last slash.
-name=$image
-[[ ${image##*/} == *:* ]] && name=${image%:*}
-readonly image check="$name:check"
+readonly image
 
-git -C "$root" ls-files -z |
-  while IFS= read -r -d '' file; do [[ -e $root/$file ]] && printf '%s\0' "$file"; done |
-  tar -C "$root" --null --files-from=- --create --file=- |
-  docker build --quiet --file infra/image/check/Dockerfile --build-arg "IMAGE=$image" --tag "$check" - > /dev/null
-
-container=''
+check='' container=''
 # shellcheck disable=SC2329 # run by the trap below
-remove_container() {
+remove_own() {
   [[ -z $container ]] || docker rm -f "$container" > /dev/null
+  [[ -z $check ]] || docker rmi --no-prune "$check" > /dev/null
 }
-trap remove_container EXIT
+trap remove_own EXIT
+
+# Files Git tracks but the working tree has deleted are left out, since tar
+# cannot read them.
+check="$(
+  git -C "$root" ls-files -z |
+    while IFS= read -r -d '' file; do
+      if [[ -e $root/$file ]]; then printf '%s\0' "$file"; fi
+    done |
+    tar -C "$root" --null --files-from=- --create --file=- |
+    docker build --quiet --file infra/image/check/Dockerfile --build-arg "IMAGE=$image" -
+)"
 container="$(docker create --init --name "xrio-image-test-$$" --security-opt "seccomp=$here/seccomp.json" \
   --shm-size 2g --tmpfs /tmp:rw,exec,nosuid,nodev,mode=1777 --env CI=true --entrypoint "$1" "$check" "${@:2}")"
 docker start --attach "$container"

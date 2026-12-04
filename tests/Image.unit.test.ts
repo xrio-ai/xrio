@@ -13,11 +13,17 @@
  * - The image sets none of the settings that would be the same in every
  *   container started from it and that open the Engine or hold a secret: a
  *   server's key, the key turned off, the raw CDP endpoint, the proxy, the
- *   webhooks' secret, the OpenTelemetry headers.
+ *   webhooks' secret, the OpenTelemetry headers; not as a variable, and not
+ *   as a flag in the command it runs.
  * - Every stage starts from an image pinned by digest, or from a stage of
  *   the file; and every step that runs apt runs in a stage of the one that
  *   sets Ubuntu's snapshot, after it does, so that a build installs the same
  *   versions whenever it runs.
+ * - The check image installs the pnpm CI's runner image does.
+ *
+ * Each rule is a function of a Dockerfile's text, held to the image's and to
+ * copies of it broken one way each, so that a rule that reads too little
+ * fails here.
  */
 import { Schema } from "effect"
 import { readFileSync } from "node:fs"
@@ -40,18 +46,24 @@ const instructionsOf = (text: string): ReadonlyArray<string> =>
     .map((line) => line.trim())
     .filter((line) => line !== "")
 
+/** A FROM, with an optional `--platform`, what it starts from, and an optional stage name. */
+const fromPattern = /^FROM\s+(?:--platform=\S+\s+)?(\S+)(?:\s+AS\s+(\S+))?$/iu
+
 /**
  * A Dockerfile's stages, in order, each with what it starts from, its name
- * if it has one, and its instructions after its FROM; and the arguments it
- * declares before its first FROM, with their defaults.
+ * if it has one, and its instructions after its FROM; the arguments it
+ * declares before its first FROM, with their defaults; and each FROM it
+ * cannot read.
  */
 const stagesOf = (text: string) => {
   const globalArguments = new Map<string, string>()
   const stages: Array<{ from: string; name: string | undefined; instructions: Array<string> }> = []
+  const unread: Array<string> = []
   for (const instruction of instructionsOf(text)) {
-    const from = /^FROM\s+(\S+)(?:\s+AS\s+(\S+))?$/iu.exec(instruction)
-    if (from !== null) {
-      stages.push({ from: from[1] ?? "", name: from[2], instructions: [] })
+    if (/^FROM\s/iu.test(instruction)) {
+      const from = fromPattern.exec(instruction)
+      if (from === null) unread.push(instruction)
+      else stages.push({ from: from[1] ?? "", name: from[2], instructions: [] })
       continue
     }
     const stage = stages.at(-1)
@@ -62,7 +74,7 @@ const stagesOf = (text: string) => {
     const argument = /^ARG\s+([A-Z_]+)=(\S+)$/u.exec(instruction)
     if (argument !== null) globalArguments.set(argument[1] ?? "", argument[2] ?? "")
   }
-  return { globalArguments, stages }
+  return { globalArguments, stages, unread }
 }
 
 /** What the test reads of a seccomp profile: its default action and its rules. */
@@ -74,11 +86,73 @@ const Profile = Schema.fromJsonString(
 const setsSnapshot = (instruction: string) =>
   /^RUN\s+printf 'APT::Snapshot "%s";\\n' "\$\{UBUNTU_SNAPSHOT\}" > \/etc\/apt\/apt\.conf\.d\//u.test(instruction)
 
-/** Whether `instruction` runs apt or apt-get, by name or from a bin directory. */
-const runsApt = (instruction: string) => /(^|[^\w/-]|\/s?bin\/)apt(-get)?\s/u.test(instruction)
+/** Whether `instruction` runs apt or apt-get, by name or from a bin directory, in a shell or in exec form. */
+const runsApt = (instruction: string) => /(^|[^\w/-]|\/s?bin\/)apt(-get)?[\s"]/u.test(instruction)
+
+/** Why the final stage's user may be root, if it may. */
+const userProblems = (text: string): ReadonlyArray<string> => {
+  const users = stagesOf(text).stages.at(-1)?.instructions.filter((instruction) => /^USER\s/iu.test(instruction)) ?? []
+  const user = /^USER\s+(\S+)$/iu.exec(users.at(-1) ?? "")?.[1] ?? ""
+  if (!/^\d+(?::\d+)?$/u.test(user)) return [`the image's user is '${user}', not a number`]
+  return Number(user.split(":")[0]) === 0 ? ["the image's user is 0, root"] : []
+}
+
+/** The variables that open the Engine or hold a secret, which a container is given when it starts. */
+const openingVariables = [
+  "XRIO_API_KEY",
+  "XRIO_NO_AUTHENTICATION",
+  "XRIO_CDP_PORT",
+  "XRIO_PROXY",
+  "XRIO_WEBHOOK_SECRET",
+  "XRIO_OTLP_HEADERS"
+]
+
+/** The flags that open the Engine; its secrets have none. */
+const openingFlags = ["--no-authentication", "--cdp-port"]
+
+/** Each instruction that sets an opening variable or gives an opening flag. */
+const settingProblems = (text: string): ReadonlyArray<string> =>
+  stagesOf(text).stages.flatMap((stage) => stage.instructions).filter((instruction) =>
+    (/^(ENV|ARG)\s/iu.test(instruction) && openingVariables.some((name) => instruction.includes(name)))
+    || (/^(CMD|ENTRYPOINT|RUN)\s/iu.test(instruction) && openingFlags.some((flag) => instruction.includes(flag)))
+  )
+
+/** Each FROM that is not of a stage of the file nor pinned by digest, or that cannot be read. */
+const pinProblems = (text: string): ReadonlyArray<string> => {
+  const { globalArguments, stages, unread } = stagesOf(text)
+  const names = new Set(stages.flatMap((stage) => (stage.name === undefined ? [] : [stage.name])))
+  return [
+    ...unread,
+    ...stages.flatMap((stage) => {
+      const from = stage.from.replace(/^\$\{([A-Z_]+)\}$/u, (_, name: string) => globalArguments.get(name) ?? "")
+      return names.has(from) || /^[a-z0-9./:-]+@sha256:[0-9a-f]{64}$/u.test(from) ? [] : [stage.from]
+    })
+  ]
+}
+
+/** Each step that runs apt outside the stages of the one that sets the snapshot, or before it is set. */
+const aptProblems = (text: string): ReadonlyArray<string> => {
+  const { stages } = stagesOf(text)
+  const base = stages.find((stage) => stage.instructions.some(setsSnapshot))
+  if (base === undefined) return ["no stage sets the snapshot"]
+  return stages.flatMap((stage) => {
+    const set = stage === base ? stage.instructions.findIndex(setsSnapshot) : -1
+    return stage.instructions.filter((instruction, index) =>
+      /^RUN\s/iu.test(instruction) && runsApt(instruction)
+      && (stage === base ? index < set : stage.from !== base.name)
+    )
+  })
+}
 
 const dockerfile = read("infra/image/Dockerfile")
-const { globalArguments, stages } = stagesOf(dockerfile)
+
+/** The image's Dockerfile with `instruction` added after its last line that `after` matches. */
+const withAfter = (after: RegExp, instruction: string) => {
+  const lines = dockerfile.split("\n")
+  const at = lines.findLastIndex((line) => after.test(line))
+  assert.isAtLeast(at, 0, String(after))
+  return [...lines.slice(0, at + 1), instruction, ...lines.slice(at + 1)].join("\n")
+}
 
 describe("The image's seccomp profile", () => {
   it("is CI's, byte for byte", () => {
@@ -96,53 +170,51 @@ describe("The image's seccomp profile", () => {
 })
 
 describe("The image's Dockerfile", () => {
-  const final = stages.at(-1)
-
   it("runs the image as a user named by a number other than 0", () => {
-    const users = final?.instructions.filter((instruction) => /^USER\s/iu.test(instruction)) ?? []
-    const user = /^USER\s+(\S+)$/iu.exec(users.at(-1) ?? "")?.[1] ?? ""
-    assert.match(user, /^\d+(?::\d+)?$/u, users.join("\n"))
-    assert.notStrictEqual(Number(user.split(":")[0]), 0)
+    assert.deepStrictEqual(userProblems(dockerfile), [])
+    assert.isNotEmpty(userProblems(dockerfile.replace(/^USER 10001:10001$/mu, "USER xrio")))
+    assert.isNotEmpty(userProblems(dockerfile.replace(/^USER 10001:10001$/mu, "USER 0:0")))
+    assert.isNotEmpty(userProblems(withAfter(/^CMD /u, "USER root")))
   })
 
-  it("sets no setting that opens the Engine or holds a secret", () => {
-    const set = stages.flatMap((stage) => stage.instructions).filter((instruction) =>
-      /^(ENV|ARG)\s/iu.test(instruction)
-    )
-    for (
-      const name of [
-        "XRIO_API_KEY",
-        "XRIO_NO_AUTHENTICATION",
-        "XRIO_CDP_PORT",
-        "XRIO_PROXY",
-        "XRIO_WEBHOOK_SECRET",
-        "XRIO_OTLP_HEADERS"
-      ]
-    ) {
-      for (const instruction of set) assert.notInclude(instruction, name)
+  it("sets no setting that opens the Engine or holds a secret, as a variable or a flag", () => {
+    assert.deepStrictEqual(settingProblems(dockerfile), [])
+    for (const name of openingVariables) {
+      assert.isNotEmpty(settingProblems(withAfter(/^ENV /u, `ENV ${name}=x`)), name)
+    }
+    for (const flag of openingFlags) {
+      assert.isNotEmpty(settingProblems(dockerfile.replace(/^CMD \["serve"\]$/mu, `CMD ["serve", "${flag}"]`)), flag)
     }
   })
 
   it("starts every stage from an image pinned by digest, or from one of its stages", () => {
-    const names = new Set(stages.flatMap((stage) => (stage.name === undefined ? [] : [stage.name])))
-    for (const stage of stages) {
-      const from = stage.from.replace(/^\$\{([A-Z_]+)\}$/u, (_, name: string) => globalArguments.get(name) ?? "")
-      if (names.has(from)) continue
-      assert.match(from, /^[a-z0-9./:-]+@sha256:[0-9a-f]{64}$/u, stage.from)
-    }
+    assert.deepStrictEqual(pinProblems(dockerfile), [])
+    assert.isNotEmpty(pinProblems(withAfter(/^CMD /u, "FROM ubuntu:24.04")))
+    assert.isNotEmpty(pinProblems(withAfter(/^CMD /u, "FROM --platform=linux/amd64 ubuntu:24.04 AS other")))
+    assert.deepStrictEqual(
+      pinProblems(withAfter(/^CMD /u, "FROM --platform=linux/amd64 base AS other")),
+      [],
+      "a stage of the file, with a platform"
+    )
   })
 
   it("runs apt only in stages of the one that sets Ubuntu's snapshot, after it is set", () => {
-    const base = stages.find((stage) => stage.instructions.some(setsSnapshot))
-    assert.isDefined(base, "no stage sets the snapshot")
-    for (const stage of stages) {
-      const apt = stage.instructions.filter((instruction) => /^RUN\s/iu.test(instruction) && runsApt(instruction))
-      if (apt.length === 0) continue
-      if (stage === base) {
-        assert.isTrue(setsSnapshot(apt[0] ?? ""), `${apt[0]} runs apt before the snapshot is set`)
-        continue
-      }
-      assert.strictEqual(stage.from, base?.name, `a stage from ${stage.from} runs apt`)
-    }
+    assert.deepStrictEqual(aptProblems(dockerfile), [])
+    const beforeSnapshot = (step: string) => withAfter(/^ARG UBUNTU_SNAPSHOT=/u, step)
+    assert.isNotEmpty(aptProblems(beforeSnapshot("RUN apt-get update")))
+    assert.isNotEmpty(aptProblems(beforeSnapshot(`RUN ["apt-get", "update"]`)))
+    assert.isNotEmpty(aptProblems(beforeSnapshot("RUN /usr/bin/apt update")))
+    const fromUbuntu = `FROM ${/^ARG BASE=(\S+)$/mu.exec(dockerfile)?.[1]} AS other\nRUN apt-get update`
+    assert.isNotEmpty(aptProblems(withAfter(/^CMD /u, fromUbuntu)))
+  })
+})
+
+/** The pnpm version the Dockerfile at `path` names in its PNPM_VERSION. */
+const pnpmVersionOf = (path: string) => /^ARG PNPM_VERSION=(\S+)$/mu.exec(read(path))?.[1]
+
+describe("The check image", () => {
+  it("installs the pnpm of CI's runner image", () => {
+    assert.isDefined(pnpmVersionOf("infra/image/check/Dockerfile"))
+    assert.strictEqual(pnpmVersionOf("infra/image/check/Dockerfile"), pnpmVersionOf("infra/ci-runner/Dockerfile"))
   })
 })

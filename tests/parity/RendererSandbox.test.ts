@@ -1,18 +1,18 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
-import { Seccomp } from "@xrio-dev/driver"
 import { Effect, FileSystem, Schedule } from "effect"
 import { launch } from "./Launch.ts"
+import { filteredThreads } from "./Seccomp.ts"
 
 layer(NodeServices.layer, { excludeTestServices: true })("RendererSandbox", (it) => {
-  // Chromium's sandbox puts each renderer in a user namespace and a PID
-  // namespace of its own, and every thread of it under its system call
-  // filter. Where the system refuses those namespaces, as Docker's default
-  // seccomp profile does to a container, the browser does not start: so a
-  // renderer that runs, in its namespaces and under its filter, shows the
-  // whole sandbox started.
-  it.effect("each renderer runs in namespaces of its own with every thread under its system call filter", () =>
+  // Chromium's sandbox starts each renderer in a PID namespace of its own,
+  // inside the user namespace its zygote made, so neither is the browser
+  // process's, and every thread of it under its system call filter. Where
+  // the system refuses those namespaces, as Docker's default seccomp profile
+  // does to a container, the browser does not start. The GPU process's
+  // sandbox and the network service's have tests of their own.
+  it.effect("each renderer runs outside the browser process's user and PID namespaces, every thread under its filter", () =>
     Effect.gen(function*() {
       const fileSystem = yield* FileSystem.FileSystem
       const connection = yield* launch()
@@ -24,7 +24,6 @@ layer(NodeServices.layer, { excludeTestServices: true })("RendererSandbox", (it)
       )
       const browserProcess = processes.find((info) => info.type === "browser")
       assert.isDefined(browserProcess, JSON.stringify(processes))
-      const browserSeccomp = yield* Seccomp.ofProcess(browserProcess.id)
       const namespaceOf = (processId: number, kind: string) => fileSystem.readLink(`/proc/${processId}/ns/${kind}`)
       for (const renderer of processes.filter((info) => info.type === "renderer")) {
         for (const kind of ["user", "pid"]) {
@@ -34,13 +33,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("RendererSandbox", (it)
             `renderer ${renderer.id} shares the browser process's ${kind} namespace`
           )
         }
-        const threads = yield* Seccomp.threads(renderer.id)
-        assert.isNotEmpty(threads)
-        assert.deepStrictEqual(
-          threads.filter((thread) => Seccomp.filtered(browserSeccomp, thread) !== true),
-          [],
-          `every thread of renderer ${renderer.id} has more filters than the browser process's`
-        )
+        yield* filteredThreads(browserProcess.id, renderer.id)
       }
     }).pipe(Effect.scoped))
 })

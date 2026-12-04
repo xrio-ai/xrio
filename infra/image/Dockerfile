@@ -25,8 +25,9 @@ ARG UBUNTU_SNAPSHOT=20261203T000000Z
 # them, goes without that check. apt checks every file it fetches against
 # Ubuntu's signed index whatever the transport, as it does over the plain
 # http sources the base image names, so a server that is not Ubuntu's can
-# withhold packages but not change them. Every later fetch checks the
-# server. Then Node.js's one library the base image lacks, libatomic.
+# withhold packages, or offer an older index Ubuntu signed, but cannot change
+# a package. Every later fetch checks the server, and so the snapshot it
+# serves. Then Node.js's one library the base image lacks, libatomic.
 RUN printf 'APT::Snapshot "%s";\n' "${UBUNTU_SNAPSHOT}" > /etc/apt/apt.conf.d/50xrio-snapshot \
   && apt-get -o Acquire::https::Verify-Peer=false update \
   && apt-get -o Acquire::https::Verify-Peer=false install -y --no-install-recommends ca-certificates \
@@ -68,13 +69,12 @@ RUN set -eu; \
   install -m 0644 /tmp/location-database.mmdb /opt/xrio/dbip-city-lite.mmdb
 
 FROM base
-# The libraries the browser links against that the base image lacks, each
-# package named for one of them (the image's record lists which); Xvfb, which
-# gives a headed Session its screen; and tini, the container's first process,
-# which passes signals on to xrio and reaps the processes a browser leaves to
-# it, as its crash handler, which it starts detached. prlimit, from
-# util-linux, with which the Engine lowers its core size limit, and tar are
-# in the base image.
+# The libraries the browser links against that the base image lacks; Xvfb,
+# which gives a headed Session its screen; and tini, the container's first
+# process, which passes signals on and reaps the processes a browser leaves
+# to it, as its crash handler, which it starts detached. prlimit, from
+# util-linux, with which start.sh and the Engine lower the core size limit,
+# and tar are in the base image.
 RUN apt-get update \
   && apt-get install -y --no-install-recommends \
     libasound2t64 libatk-bridge2.0-0t64 libatk1.0-0t64 libatspi2.0-0t64 libcairo2 libcups2t64 libdbus-1-3 \
@@ -87,6 +87,8 @@ COPY --from=node /opt/node/bin/node /usr/local/bin/node
 COPY --from=node /opt/xrio /opt/xrio
 COPY --from=browser /opt/xrio/browser /opt/xrio/browser
 COPY --from=browser /opt/xrio/dbip-city-lite.mmdb /opt/xrio/dbip-city-lite.mmdb
+# Executable in the build context, whose modes COPY keeps.
+COPY start.sh /usr/local/bin/xrio-start
 
 # A user of its own, which owns its home, where the Engine keeps its state, and
 # nothing else: the browser and the database are root's, and it only reads
@@ -103,5 +105,5 @@ ENV PATH=/opt/xrio/bin:${PATH} \
   XRIO_HOST=0.0.0.0 \
   XRIO_PORT=8080
 EXPOSE 8080
-ENTRYPOINT ["/usr/bin/tini", "--", "xrio"]
+ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/xrio-start"]
 CMD ["serve"]
