@@ -869,9 +869,10 @@ const runsAsItIs = /^\s*(?:PRAGMA\s+wal_checkpoint\b|BEGIN\b|COMMIT\b|END\b|ROLL
  * it is while that transaction is open. Once SQLite has ended it, as it
  * does by itself on some failures, such as a full disk, a statement the
  * transaction's effect still runs is checked as one outside a transaction
- * is, rather than written at once and kept whatever the transaction's end;
- * and a nested transaction's `SAVEPOINT`, which begins a transaction of its
- * own then, is followed by the check, as any statement that begins one is.
+ * is, in a transaction of its own that commits it, rather than written
+ * unchecked; and a nested transaction's `SAVEPOINT`, which begins a
+ * transaction of its own then, is followed by the check, as any statement
+ * that begins one is.
  *
  * Two kinds of statement run as they are (`runsAsItIs`). A checkpoint of
  * the write-ahead log (`PRAGMA wal_checkpoint`), unchecked: SQLite cannot

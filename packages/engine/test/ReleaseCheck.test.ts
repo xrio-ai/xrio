@@ -18,6 +18,8 @@ import {
   Schema
 } from "effect"
 import { TestClock } from "effect/testing"
+import { join } from "node:path"
+import { DatabaseSync } from "node:sqlite"
 import { fileURLToPath } from "node:url"
 import type { ReleaseCheckState } from "xrio-contract"
 import * as Engine from "../src/Engine.ts"
@@ -26,7 +28,7 @@ import * as ReleaseCheck from "../src/ReleaseCheck.ts"
 import * as ReleaseList from "../src/ReleaseList.ts"
 import * as Storage from "../src/Storage.ts"
 import { maxMindDb, temporaryFile } from "./MaxMindDb.ts"
-import { migrateAsNewer, readAsNewer } from "./NewerEngine.ts"
+import { migrateAsNewer, readAsNewer, refusal } from "./NewerEngine.ts"
 import { type Answer, listOf, serveReleases } from "./ReleaseServer.ts"
 import { makeFakeProxy } from "./Servers.ts"
 import { makeStandInBrowser } from "./StandInBrowser.ts"
@@ -73,12 +75,15 @@ const newest: ReleaseCheck.RunningBrowser = {
 const warnings = () => {
   const logged: Array<string> = []
   const versions: Array<unknown> = []
+  const reasons: Array<unknown> = []
   const logger = Logger.make((options) => {
     if (options.logLevel !== "Warn") return
     logged.push(String(options.message))
-    versions.push(options.fiber.getRef(References.CurrentLogAnnotations)["version"])
+    const annotations = options.fiber.getRef(References.CurrentLogAnnotations)
+    versions.push(annotations["version"])
+    reasons.push(annotations["reason"])
   })
-  return { logged, versions, layer: Logger.layer([logger]) }
+  return { logged, versions, reasons, layer: Logger.layer([logger]) }
 }
 
 /** What the check reports while a test runs (`ReleaseCheck.run`'s `report`), in order, and the callback that gathers it. */
@@ -493,7 +498,7 @@ describe("ReleaseCheck", () => {
     }).pipe(Effect.scoped, Effect.provide(layer))
   })
 
-  it.effect("claims nothing, and so sends nothing, once a newer Engine has migrated the database", () => {
+  it.effect("reads nothing, and so claims and sends nothing, when a newer Engine migrated the database before it started", () => {
     const { layer, logged } = warnings()
     return Effect.gen(function*() {
       const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
@@ -1102,6 +1107,32 @@ describe("ReleaseCheck", () => {
       yield* eventually(() => logged.length === 1)
       assert.deepStrictEqual(logged, [newer])
       assert.lengthOf(server.received, 1)
+    }).pipe(Effect.scoped, Effect.provide(Layer.merge(layer, NodeServices.layer)))
+  })
+
+  // On the live clock, while a newer Engine's migration holds the write lock on the database file.
+  it.live("refuses its claim, and sends nothing, when a newer Engine's migration commits while the claim waits for its lock", () => {
+    const { layer, logged, reasons } = warnings()
+    return Effect.gen(function*() {
+      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const ours = yield* opened(Storage.layer(directory))
+      // A newer Engine, migrating the database in a transaction of its own,
+      // which holds the write lock from its start, as a migration's does.
+      const newer = new DatabaseSync(join(directory, Storage.databaseFile))
+      yield* Effect.addFinalizer(() => Effect.sync(() => newer.close()))
+      newer.exec("BEGIN IMMEDIATE")
+      const server = yield* serveReleases(() => [200, json, list])
+      const { clock } = yield* checkingOn(ours, server)
+      // The look before the claim read the database; the claim met the lock.
+      yield* eventually(() => clock.reads > 0)
+      newer.exec(`ALTER TABLE jobs ADD COLUMN newer INTEGER; PRAGMA user_version = ${refusal.found}; COMMIT`)
+      yield* eventually(() => logged.length === 1)
+      assert.deepStrictEqual(logged, ["The release check could not use its database, and tries again later"])
+      // Refused for the version, not for the lock.
+      assert.include(String(reasons[0]), refusal.message)
+      yield* pause(300)
+      assert.lengthOf(server.received, 0)
+      assert.deepStrictEqual(readAsNewer(directory, "SELECT list FROM release_checks"), [])
     }).pipe(Effect.scoped, Effect.provide(Layer.merge(layer, NodeServices.layer)))
   })
 
