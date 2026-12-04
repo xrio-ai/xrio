@@ -190,8 +190,9 @@ const fullySigned = Array.from({ length: ReleaseKeys.maxSignatures }, () => test
  * An earlier list signed by the test key whose U+FFFD's three bytes are one
  * byte that breaks UTF-8: read leniently, it is the text signed.
  */
+const signedWithReplacement = signedList({ issuedAt: 1, builds: [noted("\ufffd")] })
 const brokenUtf8 = (() => {
-  const served = Buffer.from(signedList({ issuedAt: 1, builds: [noted("\ufffd")] }))
+  const served = Buffer.from(signedWithReplacement)
   const at = served.indexOf(Buffer.from("\ufffd"))
   return Buffer.concat([served.subarray(0, at), Buffer.of(0xff), served.subarray(at + 3)])
 })()
@@ -219,6 +220,11 @@ const databaseUrl = `https://releases.example/downloads/${databaseName}`
 const script = fileURLToPath(new URL("../scripts/write-release-list.ts", import.meta.url))
 
 describe("ReleaseListWriter", () => {
+  it("breaks, for its tests, a signed list that a lenient read takes for the list signed", () => {
+    assert.isFalse(brokenUtf8.equals(Buffer.from(signedWithReplacement)))
+    assert.strictEqual(Buffer.from(brokenUtf8).toString("utf8"), signedWithReplacement)
+  })
+
   it.prop(
     "reads <platform>=<file> for a Linux platform, whatever the file's name holds",
     [Schema.Literals(["linux-x64", "linux-arm64"]), Schema.String.check(Schema.isMinLength(1))],
