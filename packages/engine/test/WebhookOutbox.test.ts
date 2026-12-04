@@ -470,8 +470,8 @@ describe("WebhookOutbox, a failed delivery", () => {
       // An Engine that keeps running then sends it, with all its tries.
       const [delivery] = yield* outbox.take(10)
       assert.deepStrictEqual([delivery?.sequence, delivery?.tries, delivery?.triesAllowed], [1, 0, 8])
-      assert.isTrue(Option.isSome(yield* outbox.begin(delivery!)))
-      assert.deepStrictEqual(yield* outbox.settle(delivery!, "taken"), { _tag: "Taken" })
+      assert.isTrue(Option.isSome(yield* outbox.begin(delivery)))
+      assert.deepStrictEqual(yield* outbox.settle(delivery, "taken"), { _tag: "Taken" })
       assert.deepStrictEqual(
         Option.getOrUndefined(yield* outbox.progress(job)),
         progressWith({ settledThrough: 1, pending: true })
@@ -489,7 +489,7 @@ describe("WebhookOutbox, a failed delivery", () => {
       for (let tries = 0; tries < WebhookOutbox.maxWebhookTries; tries++) {
         const [delivery] = yield* outbox.take(10)
         assert.deepStrictEqual([delivery?.sequence, delivery?.tries], [1, tries])
-        assert.isTrue(Option.isSome(yield* outbox.begin(delivery!)))
+        assert.isTrue(Option.isSome(yield* outbox.begin(delivery)))
         yield* TestClock.adjust("1 second")
         // The look that finds its lease run out counts the try, which is tried again after its delay from then.
         const delay = WebhookOutbox.webhookRetryDelaysMs[tries]
@@ -602,7 +602,7 @@ describe("WebhookOutbox, between Engines", () => {
       yield* addEvents(storage, job, ["ItemEnded"])
       const [delivery] = yield* outbox.take(1)
       yield* TestClock.adjust("5 seconds")
-      assert.deepStrictEqual(yield* outbox.settle(delivery!, "taken"), { _tag: "Taken" })
+      assert.deepStrictEqual(yield* outbox.settle(delivery, "taken"), { _tag: "Taken" })
       assert.deepStrictEqual(yield* outbox.take(1), [])
     }).pipe(Effect.scoped))
 
@@ -620,8 +620,8 @@ describe("WebhookOutbox, between Engines", () => {
       const before = readAsNewer(directory, progress)
       yield* addJob(storage, "d")
       yield* migrateAsNewer(directory)
-      assertRefusedForNewer(yield* Effect.exit(outbox.begin(delivery!)), "A try's start")
-      assertRefusedForNewer(yield* Effect.exit(outbox.settle(delivery!, "taken")), "A settling")
+      assertRefusedForNewer(yield* Effect.exit(outbox.begin(delivery)), "A try's start")
+      assertRefusedForNewer(yield* Effect.exit(outbox.settle(delivery, "taken")), "A settling")
       assertRefusedForNewer(yield* Effect.exit(outbox.take(1)), "A look")
       assertRefusedForNewer(
         yield* Effect.exit(outbox.keep(JobId.make("d"), webhookOf("https://receiver.test/"))),
