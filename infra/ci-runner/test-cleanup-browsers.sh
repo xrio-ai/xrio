@@ -70,8 +70,9 @@ cp /bin/sleep "$fixture/chrome_crashpad_handler"
 mkdir "$fixture/stubborn"
 cp /bin/bash "$fixture/stubborn/chrome"
 # The browser fixture executes its command half a second late, as a job
-# started first can on a busy machine, so that every run needs the wait for
-# it below.
+# started first can on a busy machine, so that a run without the wait for it
+# below fails, unless the test itself is held up longer than that: without
+# it, 5 runs of 5 failed.
 {
   sleep 0.5
   exec "$fixture/chrome" infinity
