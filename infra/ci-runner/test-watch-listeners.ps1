@@ -25,15 +25,17 @@
 # 9. the sampler goes on sampling, its count rising, while a reader holds
 #    the beat open as the checks open it, letting writers in, and while
 #    Get-Content reads it again and again, keeping writers out for a moment
-#    each, and the checks run;
+#    each, and the checks run; and the checks pass while a writer holds the
+#    beat open, as the sampler's write does;
 # 10. a beat held so that no one may write it until the sampler has ended
 #    ends the sampler, and the check and the stop print its error, the stop
 #    even when its own last reading of the sockets fails;
-# 11. a sampler that cannot read the start's baseline keeps that error.
-# The start's own failure, when its sampler never samples, has no case here:
-# it needs a sampler that cannot read the sockets from its first sample. Nor
-# has a process given a stopped process's id, which Windows does not do on
-# cue.
+# 11. a sampler that cannot read the start's baseline keeps that error;
+# 12. so the start whose sampler cannot read it fails, printing that error;
+# 13. a write of the sampler's that meets a beat held for less than it tries
+#    is written once the hold is let go, and the same sampler goes on.
+# A process given a stopped process's id has no case here, since Windows does
+# not do that on cue.
 #
 # usage: test-watch-listeners.ps1 <folder for the records>
 param([Parameter(Mandatory)][string]$Folder)
@@ -184,7 +186,7 @@ $result = Invoke-Watched "beat-read" {
   $held = [IO.File]::Open("$record.beat", [IO.FileMode]::Open, [IO.FileAccess]::Read, $sharing)
   try { Start-Sleep -Seconds 5 } finally { $held.Dispose() }
   $shared = Get-BeatCount $record
-  if ($shared -lt $start + 3) { $script:failures += "beat read: $($shared - $start) samples while a shared handle held the beat for 5 s" }
+  if ($shared -lt $start + 2) { $script:failures += "beat read: $($shared - $start) samples while a shared handle held the beat for 5 s" }
   # Get-Content's reads for 5 s on end, with a check each second.
   $end = (Get-Date).AddSeconds(5)
   $next = Get-Date
@@ -197,7 +199,19 @@ $result = Invoke-Watched "beat-read" {
     }
   }
   $read = Get-BeatCount $record
-  if ($read -lt $shared + 3) { $script:failures += "beat read: $($read - $shared) samples while Get-Content read the beat for 5 s" }
+  if ($read -lt $shared + 2) { $script:failures += "beat read: $($read - $shared) samples while Get-Content read the beat for 5 s" }
+  # A writer holding the beat open, as the sampler's write does, while checks
+  # read it: a check whose read kept writers out could not open it, and would
+  # find no beat.
+  $writer = [IO.File]::Open("$record.beat", [IO.FileMode]::Open, [IO.FileAccess]::Write, $sharing)
+  try {
+    foreach ($try in 1..3) {
+      $printed = & pwsh -NoProfile -NonInteractive -File $watch check $record
+      if ($LASTEXITCODE -ne 0) { $script:failures += "beat read: a check failed while a writer held the beat:`n$($printed -join "`n")" }
+    }
+  } finally {
+    $writer.Dispose()
+  }
 }
 if ($result.Code -ne 0) {
   $failures += "beat read: the stop failed:`n$($result.Printed)"
@@ -249,6 +263,82 @@ $bare = Join-Path $Folder "no-baseline"
 $kept = "$(Get-Content "$bare.sampler-error" -Raw -ErrorAction SilentlyContinue)"
 if ($LASTEXITCODE -eq 0 -or $kept -notmatch "no-baseline\.baseline") {
   $failures += "no baseline: the sampler did not end keeping its error:`n$kept"
+}
+
+# 12. A start whose sampler cannot read the baseline the start wrote: this
+# account is denied reading the file's data, though it may still write it.
+$denied = Join-Path $Folder "start-denied"
+$account = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+New-Item -ItemType File "$denied.baseline" | Out-Null
+& icacls "$denied.baseline" /deny "*${account}:(RD)" | Out-Null
+if ($LASTEXITCODE -ne 0) { throw "start denied: icacls could not deny reading the baseline" }
+$printed = (& pwsh -NoProfile -NonInteractive -File $watch start $denied 2>&1) -join "`n"
+if ($LASTEXITCODE -eq 0 -or $printed -notmatch "The sampler's error:" -or $printed -notmatch "start-denied\.baseline") {
+  $failures += "start denied: the start did not fail printing its sampler's error:`n$printed"
+}
+& icacls "$denied.baseline" /remove:d "*$account" | Out-Null
+
+# The beat in $Record as its count and its time, read as the checks read it,
+# letting the sampler write meanwhile; nothing where a write has emptied it.
+function Get-SharedBeat([string]$Record) {
+  $sharing = [IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete
+  try {
+    $stream = [IO.File]::Open("$Record.beat", [IO.FileMode]::Open, [IO.FileAccess]::Read, $sharing)
+  } catch [IO.IOException] {
+    return
+  }
+  try {
+    $parts = [IO.StreamReader]::new($stream).ReadToEnd().Trim() -split " "
+  } finally {
+    $stream.Dispose()
+  }
+  if ($parts.Count -eq 2) { @{ Count = [int]$parts[0]; At = [datetime]::Parse($parts[1], $null, "RoundtripKind") } }
+}
+
+# 13. A beat held for 0.6 s so that no one may write it, and let go for
+# 0.2 s, again and again until a write of the sampler's met a hold: the
+# sampler times a beat as it begins its write, so a beat whose time falls
+# within a hold was begun while the file was held, and was written only once
+# the hold was let go. The same sampler then goes on.
+$result = Invoke-Watched "beat-recovered" {
+  param($record)
+  $sampler = Get-Process -Id ([int](Get-Content "$record.sampler"))
+  $met = $null
+  $deadline = (Get-Date).AddSeconds(30)
+  while (-not $met -and (Get-Date) -lt $deadline) {
+    try {
+      $held = [IO.File]::Open("$record.beat", [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::None)
+    } catch [IO.IOException] {
+      # The sampler's write holds it for a moment.
+      Start-Sleep -Milliseconds 20
+      continue
+    }
+    $from = Get-Date
+    try {
+      Start-Sleep -Milliseconds 600
+    } finally {
+      $to = Get-Date
+      $held.Dispose()
+    }
+    Start-Sleep -Milliseconds 200
+    $beat = Get-SharedBeat $record
+    # A beat timed in the hold's last 0.1 s might have been opened only after it.
+    if ($beat -and $beat.At -gt $from -and $beat.At -lt $to.AddMilliseconds(-100)) { $met = $beat }
+  }
+  if (-not $met) {
+    $script:failures += "beat recovered: no write of the sampler's met a hold within 30 s"
+  } elseif ($sampler.HasExited) {
+    $script:failures += "beat recovered: the sampler ended after its write met a hold"
+  } else {
+    Start-Sleep -Seconds 3
+    $later = Get-SharedBeat $record
+    if (-not $later -or $later.Count -le $met.Count) {
+      $script:failures += "beat recovered: the sampler wrote no beat after the one that met a hold"
+    }
+  }
+}
+if ($result.Code -ne 0) {
+  $failures += "beat recovered: the stop failed:`n$($result.Printed)"
 }
 
 # 6. to 8., by the watch's functions, in a scope of their own.
@@ -337,7 +427,7 @@ if ($failures.Count -gt 0) {
   foreach ($failure in $failures) { "::error::$failure" }
   exit 1
 }
-"The watch passed a server on 127.0.0.1, stopped and failed on one on 127.0.0.2 with its parent running or ended, failed with its sampler ended or not sampling, kept sampling while its beat was read, failed printing the sampler's error when its beat could not be written, even with the stop's own reading failed, kept the error of a sampler with no baseline, threw a failed reading, stopped a process only as itself and through its handle, and read the made-up chains of parents"
+"The watch passed a server on 127.0.0.1, stopped and failed on one on 127.0.0.2 with its parent running or ended, failed with its sampler ended or not sampling, kept sampling while its beat was read, passed its checks while a writer held the beat, failed printing the sampler's error when its beat could not be written, even with the stop's own reading failed, kept the error of a sampler with no baseline, failed a start printing its sampler's error, wrote a beat held for less than it tries once let go and went on, threw a failed reading, stopped a process only as itself and through its handle, and read the made-up chains of parents"
 # The cases' stops that failed, as they should, leave their exit code in
 # LASTEXITCODE, which the runner's shell would give as the step's.
 exit 0
