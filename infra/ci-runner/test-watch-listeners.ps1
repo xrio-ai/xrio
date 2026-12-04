@@ -21,11 +21,15 @@
 # 8. a chain of parents breaks at a parent that started after its child, as a
 #    reused id gives, and a process whose chain breaks is the job's only when
 #    it started after the watch and runs a program from the job's folders;
-# and, of the sampler's beat:
-# 9. a reader of the beat that holds it as Get-Content does, again and again
-#    for some seconds, as checks read it, does not end the sampler;
-# 10. a beat held so that no one may write it for longer than the sampler
-#    tries ends the sampler, and the check and the stop print its error.
+# and, of the sampler's beat and its error:
+# 9. the sampler goes on sampling, its count rising, while a reader holds
+#    the beat open as the checks open it, letting writers in, and while
+#    Get-Content reads it again and again, keeping writers out for a moment
+#    each, and the checks run;
+# 10. a beat held so that no one may write it until the sampler has ended
+#    ends the sampler, and the check and the stop print its error, the stop
+#    even when its own last reading of the sockets fails;
+# 11. a sampler that cannot read the start's baseline keeps that error.
 # The start's own failure, when its sampler never samples, has no case here:
 # it needs a sampler that cannot read the sockets from its first sample. Nor
 # has a process given a stopped process's id, which Windows does not do on
@@ -160,23 +164,50 @@ if ($result.Code -eq 0 -or $result.Printed -notmatch "the sampler had not sample
   $failures += "sampler stalled: the stop did not fail saying so:`n$($result.Printed)"
 }
 
-# 9. A reader of the beat, as Get-Content reads it, for 5 s on end: before the
-# beat was shared, the first write that met such a read ended the sampler.
+# The beat's count in $Record, read again where a write empties it for a moment.
+function Get-BeatCount([string]$Record) {
+  foreach ($try in 1..50) {
+    $parts = "$(Get-Content "$Record.beat" -ErrorAction SilentlyContinue)" -split " "
+    if ($parts.Count -eq 2) { return [int]$parts[0] }
+    Start-Sleep -Milliseconds 20
+  }
+  throw "no beat in $Record.beat"
+}
+
+# 9. Readers of the beat while the sampler writes it: before the beat was
+# shared, the first write that met such a read ended the sampler.
 $result = Invoke-Watched "beat-read" {
   param($record)
+  $start = Get-BeatCount $record
+  # A handle held for 5 s, as the checks open the beat.
+  $sharing = [IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete
+  $held = [IO.File]::Open("$record.beat", [IO.FileMode]::Open, [IO.FileAccess]::Read, $sharing)
+  try { Start-Sleep -Seconds 5 } finally { $held.Dispose() }
+  $shared = Get-BeatCount $record
+  if ($shared -lt $start + 3) { $script:failures += "beat read: $($shared - $start) samples while a shared handle held the beat for 5 s" }
+  # Get-Content's reads for 5 s on end, with a check each second.
   $end = (Get-Date).AddSeconds(5)
-  while ((Get-Date) -lt $end) { $null = Get-Content "$record.beat" -ErrorAction SilentlyContinue }
-  $printed = & pwsh -NoProfile -NonInteractive -File $watch check $record
-  if ($LASTEXITCODE -ne 0) { $script:failures += "beat read: the check failed:`n$($printed -join "`n")" }
+  $next = Get-Date
+  while ((Get-Date) -lt $end) {
+    $null = Get-Content "$record.beat" -ErrorAction SilentlyContinue
+    if ((Get-Date) -ge $next) {
+      $printed = & pwsh -NoProfile -NonInteractive -File $watch check $record
+      if ($LASTEXITCODE -ne 0) { $script:failures += "beat read: a check failed:`n$($printed -join "`n")" }
+      $next = (Get-Date).AddSeconds(1)
+    }
+  }
+  $read = Get-BeatCount $record
+  if ($read -lt $shared + 3) { $script:failures += "beat read: $($read - $shared) samples while Get-Content read the beat for 5 s" }
 }
 if ($result.Code -ne 0) {
   $failures += "beat read: the stop failed:`n$($result.Printed)"
 }
 
-# 10. A beat held for 3 s so that no one may write it, longer than the sampler
-# tries a write, and then let go.
+# 10. A beat held so that no one may write it, until the sampler has ended,
+# 15 s at most, and then let go.
 $result = Invoke-Watched "beat-held" {
   param($record)
+  $sampler = Get-Process -Id ([int](Get-Content "$record.sampler"))
   # Taken between two of the sampler's writes, which hold the file for a moment.
   $held = $null
   foreach ($try in 1..50) {
@@ -188,16 +219,36 @@ $result = Invoke-Watched "beat-held" {
     }
   }
   if (-not $held) { throw "beat held: the beat could not be taken" }
-  try { Start-Sleep -Seconds 3 } finally { $held.Dispose() }
-  Start-Sleep -Seconds 1
+  try {
+    if (-not $sampler.WaitForExit(15000)) { $script:failures += "beat held: the sampler did not end within 15 s" }
+  } finally {
+    $held.Dispose()
+  }
   $printed = (& pwsh -NoProfile -NonInteractive -File $watch check $record) -join "`n"
-  if ($LASTEXITCODE -eq 0 -or $printed -notmatch "The sampler's error:" -or $printed -notmatch "beat") {
+  if ($LASTEXITCODE -eq 0 -or $printed -notmatch "The sampler's error:" -or $printed -notmatch "Write-Beat") {
     $script:failures += "beat held: the check did not fail printing the sampler's error:`n$printed"
+  }
+  # A stop whose last reading of the sockets fails, as the sampler's might have.
+  $printed = (& pwsh -NoProfile -NonInteractive -Command {
+      param($Watch, $Record)
+      function Get-NetUDPEndpoint { throw "a reading that failed" }
+      & $Watch stop $Record
+    } -args $watch, $record 2>&1) -join "`n"
+  if ($LASTEXITCODE -eq 0 -or $printed -notmatch "The sampler's error:" -or $printed -notmatch "Write-Beat") {
+    $script:failures += "beat held: a stop whose reading failed did not print the sampler's error:`n$printed"
   }
 }
 if ($result.Code -eq 0 -or $result.Printed -notmatch "the sampler had ended before the stop" -or
   $result.Printed -notmatch "The sampler's error:") {
   $failures += "beat held: the stop did not fail printing the sampler's error:`n$($result.Printed)"
+}
+
+# 11. A sampler started on a record with no baseline, which it reads first.
+$bare = Join-Path $Folder "no-baseline"
+& pwsh -NoProfile -NonInteractive -File $watch sample $bare 2>$null | Out-Null
+$kept = "$(Get-Content "$bare.sampler-error" -Raw -ErrorAction SilentlyContinue)"
+if ($LASTEXITCODE -eq 0 -or $kept -notmatch "no-baseline\.baseline") {
+  $failures += "no baseline: the sampler did not end keeping its error:`n$kept"
 }
 
 # 6. to 8., by the watch's functions, in a scope of their own.
@@ -286,7 +337,7 @@ if ($failures.Count -gt 0) {
   foreach ($failure in $failures) { "::error::$failure" }
   exit 1
 }
-"The watch passed a server on 127.0.0.1, stopped and failed on one on 127.0.0.2 with its parent running or ended, failed with its sampler ended or not sampling, kept sampling while its beat was read and failed printing the sampler's error when its beat could not be written, threw a failed reading, stopped a process only as itself and through its handle, and read the made-up chains of parents"
+"The watch passed a server on 127.0.0.1, stopped and failed on one on 127.0.0.2 with its parent running or ended, failed with its sampler ended or not sampling, kept sampling while its beat was read, failed printing the sampler's error when its beat could not be written, even with the stop's own reading failed, kept the error of a sampler with no baseline, threw a failed reading, stopped a process only as itself and through its handle, and read the made-up chains of parents"
 # The cases' stops that failed, as they should, leave their exit code in
 # LASTEXITCODE, which the runner's shell would give as the step's.
 exit 0
