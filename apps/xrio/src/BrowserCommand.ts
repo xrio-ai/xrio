@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { ReleaseList, SessionPool } from "@xrio-dev/engine"
-import { Effect, Option, Result } from "effect"
+import { Effect, FileSystem, Option, Result } from "effect"
 import { Command, Flag } from "effect/cli"
 import { randomUUID } from "node:crypto"
+import { basename, dirname, resolve } from "node:path"
 import { InvalidRequest } from "xrio-contract"
+import * as AppArmorProfile from "./AppArmorProfile.ts"
 import * as BrowserBuilds from "./BrowserBuilds.ts"
 import { configFlag } from "./ConfigFile.ts"
 import { Exit, notUpdated, usageError } from "./ExitCode.ts"
+import { joinedAsWritten } from "./Folders.ts"
 import { failWith, jsonLine, printableLine, warn, writeOutput, writeOwnOutput } from "./Output.ts"
 import {
   browserDirectoryOf,
@@ -227,8 +230,90 @@ const path = Command.make("path", {
   )
 )
 
+/**
+ * `written` as the system resolves it, where a profile's path must name it: the
+ * longest part of it that exists, its links followed, then the rest as
+ * written, for a folder or a file not made yet.
+ */
+const resolvedPath = Effect.fn("xrio.browser.resolvedPath")(function*(written: string) {
+  const fileSystem = yield* FileSystem.FileSystem
+  let existing = resolve(written)
+  const rest: Array<string> = []
+  while (true) {
+    const real = yield* fileSystem.realPath(existing).pipe(Effect.option)
+    if (Option.isSome(real)) return joinedAsWritten(real.value, ...rest)
+    const parent = dirname(existing)
+    if (parent === existing) return resolve(written)
+    rest.unshift(basename(existing))
+    existing = parent
+  }
+})
+
+/**
+ * `xrio browser apparmor-profile`'s handler: writes Xrio Browser's AppArmor
+ * profile for the browser these settings run, with why it is needed and
+ * what it gives, and the two commands an administrator runs to install and
+ * load it (`AppArmorProfile.instructions`). It changes nothing itself and
+ * asks no Engine. A browser a setting names gets a profile for its one file;
+ * with none named, the profile covers each build of the browser directory,
+ * the ones `xrio browser update` installs, so that it can install the next.
+ * Each path is the one the system resolves, since AppArmor attaches a profile
+ * to the file a program runs from, links followed. AppArmor is Linux's, so
+ * any other system is refused, as is a path no profile can name, each as an
+ * invalid request, code 2, as `xrio browser path` refuses.
+ */
+const runAppArmorProfile = Effect.fn("xrio.browser.apparmorProfile")(function*(input: {
+  readonly config: Option.Option<string>
+  readonly settings: SettingsFlags
+}) {
+  const requestId = randomUUID()
+  const refuse = (message: string) => failWith(new InvalidRequest({ message }), requestId, false)
+  if (process.platform !== "linux") {
+    return yield* refuse("AppArmor is Linux's: the browser needs no profile on this system")
+  }
+  const { reads } = yield* readSettings(input.config, input.settings).pipe(
+    Effect.catch((problem) => refuse(problem.message))
+  )
+  // An installed build stands for no setting: its profile is the browser directory's, which covers the next build too.
+  const named = reads.browser.source._tag === "Default" ? Option.none() : reads.browser.value
+  const attachment: AppArmorProfile.Attachment = Option.isSome(named)
+    ? {
+      _tag: "File",
+      path: yield* resolvedPath(
+        yield* browserFileOf(named.value).pipe(Effect.catch((problem) => refuse(problem.message)))
+      )
+    }
+    : {
+      _tag: "Builds",
+      directory: yield* resolvedPath(
+        yield* browserDirectoryOf(reads.browserDirectory.value).pipe(Effect.catch((problem) => refuse(problem.message)))
+      )
+    }
+  const text = AppArmorProfile.instructions(attachment)
+  if (text === undefined) {
+    return yield* refuse(
+      `${attachment._tag === "File" ? "The browser's path" : "The browser directory's path"} holds a control `
+        + "character, which no AppArmor profile can name"
+    )
+  }
+  return yield* writeOutput(text)
+})
+
+const apparmorProfile = Command.make(
+  "apparmor-profile",
+  { config: configFlag, settings: settingsFlags },
+  runAppArmorProfile
+)
+  .pipe(
+    Command.withDescription(
+      "Write the AppArmor profile that lets the browser these settings run have the unprivileged user namespaces its "
+        + "sandbox needs, on a Linux host that restricts them, with the two commands an administrator runs to install "
+        + "and load it; it changes nothing itself"
+    )
+  )
+
 /** `xrio browser`: the builds of Xrio Browser that `xrio` runs. */
 export const browserCommand = Command.make("browser").pipe(
   Command.withDescription("Manage the build of Xrio Browser that xrio runs, and name the browser it runs"),
-  Command.withSubcommands([update, path])
+  Command.withSubcommands([update, path, apparmorProfile])
 )
