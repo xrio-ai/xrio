@@ -24,22 +24,32 @@ export type Attachment =
 const patternCharacters = /[*?[\]{}^\\"@]/gu
 
 /**
+ * The characters `xrio` escapes wherever it writes a path on one line: every
+ * control character, the line and paragraph separators, and Unicode's format
+ * characters (`Cf`), which show nothing of their own but change how what is
+ * around them shows. AppArmor can name a path that holds one, by an escape,
+ * but the administrator, who reads the path before running the commands as
+ * root, would not see the path the profile names, so no profile is written
+ * for it.
+ */
+// oxlint-disable-next-line no-control-regex -- the control characters are what it finds.
+const unreadable = /[\u0000-\u001f\u007f-\u009f\u2028\u2029\p{Cf}]/u
+
+/**
  * `path` as AppArmor reads a path that names it alone: quoted, so that a
  * space or a comma stays in it, with each of its `patternCharacters`
- * escaped. Undefined for a path no profile can name, one holding a
- * character below U+0020 or U+007F.
+ * escaped. Undefined for a path that holds an `unreadable` character.
  */
 const quoted = (path: string): string | undefined =>
-  // oxlint-disable-next-line no-control-regex -- the characters a profile's text cannot hold.
-  /[\u0000-\u001f\u007f]/u.test(path) ? undefined : `"${path.replace(patternCharacters, (found) => `\\${found}`)}"`
+  unreadable.test(path) ? undefined : `"${path.replace(patternCharacters, (found) => `\\${found}`)}"`
 
 /**
  * The path the profile attaches to, as AppArmor reads it: the file itself,
  * or, for the builds of a browser directory, the browser of each folder one
  * level inside it, as `*` matches every name but crosses no `/`. That covers
  * each installed version and the folder `xrio browser update` starts a new
- * build in before it makes it current, and no folder deeper. Undefined where
- * the path cannot be named (`quoted`).
+ * build in before it makes it current, and no folder deeper. Undefined for
+ * a path `quoted` refuses.
  */
 const attachmentPath = (attachment: Attachment): string | undefined => {
   if (attachment._tag === "File") return quoted(attachment.path)
@@ -51,7 +61,7 @@ const attachmentPath = (attachment: Attachment): string | undefined => {
  * Xrio Browser's AppArmor profile for `attachment`: user namespaces and
  * nothing else, unconfined otherwise, as Chrome's own packaged profile
  * allows Chrome, with the same place for the host's own additions.
- * Undefined where the path cannot be named.
+ * Undefined for a path `quoted` refuses.
  */
 export const profile = (attachment: Attachment): string | undefined => {
   const path = attachmentPath(attachment)
@@ -70,23 +80,25 @@ export const profile = (attachment: Attachment): string | undefined => {
 
 /**
  * Why the profile is needed and what it gives, as comments before it: the
- * sandbox's need; that a profile naming a path in a folder its user can
- * write gives that user's programs user namespaces, whichever path it names,
- * since the user can put a file at any path there; and so where the browser
- * sits is the administrator's choice.
+ * sandbox's need; that a profile gives user namespaces to whatever file is at
+ * the path it names, so whoever can write that file, or replace any folder on
+ * the way to it, can have them; and so where the browser sits is the
+ * administrator's choice. With no apostrophe, so that a shell that reads no
+ * comments, as an interactive zsh by default, opens no quote in them.
  */
 const why = (attachment: Attachment): ReadonlyArray<string> => [
-  "Xrio Browser's sandbox needs unprivileged user namespaces. A host that restricts them with AppArmor, as Ubuntu "
-  + "23.10 and later do, lets a program have them only where a profile allows it. This profile allows user "
+  "The sandbox of Xrio Browser needs unprivileged user namespaces. A host that restricts them with AppArmor, as "
+  + "Ubuntu 23.10 and later do, lets a program have them only where a profile allows it. This profile allows user "
   + "namespaces, and nothing else, to "
   + (attachment._tag === "File"
-    ? "this browser's file alone."
+    ? "the file of this browser alone."
     : "the browser of each build in this browser directory, the folders xrio browser update installs builds in and "
       + "starts a new build in, one level down and no deeper."),
-  "A profile that names a path in a folder a user can write gives user namespaces to whatever that user puts at "
-  + "the path, so where the browser sits decides who gets them. To give them to no user's own files, unpack the "
-  + "archive in a folder only root can write, name its browser with --browser, XRIO_BROWSER_PATH or browser in "
-  + "xrio.yaml, run this command again for it, and update that browser yourself: xrio browser update installs "
+  "A profile gives user namespaces to whatever file is at the path it names, so any user who can write that file, "
+  + "or rename or replace a folder on the way to it, can give them to a program of their own. To give them to no "
+  + "such program, unpack the archive where only root can write the browser, its folder and every folder above "
+  + "them, as in a new folder under /opt; name its browser with --browser, XRIO_BROWSER_PATH or browser in "
+  + "xrio.yaml; run this command again for it; and update that browser yourself, since xrio browser update installs "
   + "only in the browser directory.",
   "An administrator installs and loads the profile with these two commands:"
 ]
@@ -94,8 +106,8 @@ const why = (attachment: Attachment): ReadonlyArray<string> => [
 /**
  * What `xrio browser apparmor-profile` writes for `attachment`: `why`, as
  * shell comments, then the two commands that install the profile and load
- * it, which can be pasted into a shell as they are. Undefined where the
- * path cannot be named.
+ * it. The whole runs as a script, and pasted into bash. Undefined for a path
+ * `quoted` refuses.
  */
 export const instructions = (attachment: Attachment): string | undefined => {
   const text = profile(attachment)
@@ -107,3 +119,16 @@ export const instructions = (attachment: Attachment): string | undefined => {
     `sudo apparmor_parser -r ${profileFile}`
   ].join("\n")
 }
+
+/**
+ * Why no profile is written on `platform`, if none is: AppArmor is Linux's,
+ * and on any other system the browser needs none.
+ */
+export const refusedOn = (platform: NodeJS.Platform): string | undefined =>
+  platform === "linux" ? undefined : "AppArmor is Linux's: the browser needs no profile on this system"
+
+/** Why no profile is written for a path `quoted` refuses, the browser's or the browser directory's. */
+export const unreadablePath = (attachment: Attachment): string =>
+  `${attachment._tag === "File" ? "The browser's path" : "The browser directory's path"} holds a control or format `
+  + "character, and xrio writes no profile for it, since the path the administrator reads would not be the one it "
+  + "names"

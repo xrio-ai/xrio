@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { ReleaseList, SessionPool } from "@xrio-dev/engine"
-import { Effect, FileSystem, Option, Result } from "effect"
+import { ReleaseList, SessionPool, Storage } from "@xrio-dev/engine"
+import { Effect, Option, Result } from "effect"
 import { Command, Flag } from "effect/cli"
 import { randomUUID } from "node:crypto"
-import { basename, dirname, resolve } from "node:path"
 import { InvalidRequest } from "xrio-contract"
 import * as AppArmorProfile from "./AppArmorProfile.ts"
 import * as BrowserBuilds from "./BrowserBuilds.ts"
 import { configFlag } from "./ConfigFile.ts"
 import { Exit, notUpdated, usageError } from "./ExitCode.ts"
-import { joinedAsWritten } from "./Folders.ts"
 import { failWith, jsonLine, printableLine, warn, writeOutput, writeOwnOutput } from "./Output.ts"
 import {
   browserDirectoryOf,
@@ -231,25 +229,6 @@ const path = Command.make("path", {
 )
 
 /**
- * `written` as the system resolves it, where a profile's path must name it: the
- * longest part of it that exists, its links followed, then the rest as
- * written, for a folder or a file not made yet.
- */
-const resolvedPath = Effect.fn("xrio.browser.resolvedPath")(function*(written: string) {
-  const fileSystem = yield* FileSystem.FileSystem
-  let existing = resolve(written)
-  const rest: Array<string> = []
-  while (true) {
-    const real = yield* fileSystem.realPath(existing).pipe(Effect.option)
-    if (Option.isSome(real)) return joinedAsWritten(real.value, ...rest)
-    const parent = dirname(existing)
-    if (parent === existing) return resolve(written)
-    rest.unshift(basename(existing))
-    existing = parent
-  }
-})
-
-/**
  * `xrio browser apparmor-profile`'s handler: writes Xrio Browser's AppArmor
  * profile for the browser these settings run, with why it is needed and
  * what it gives, and the two commands an administrator runs to install and
@@ -257,10 +236,13 @@ const resolvedPath = Effect.fn("xrio.browser.resolvedPath")(function*(written: s
  * asks no Engine. A browser a setting names gets a profile for its one file;
  * with none named, the profile covers each build of the browser directory,
  * the ones `xrio browser update` installs, so that it can install the next.
- * Each path is the one the system resolves, since AppArmor attaches a profile
- * to the file a program runs from, links followed. AppArmor is Linux's, so
- * any other system is refused, as is a path no profile can name, each as an
- * invalid request, code 2, as `xrio browser path` refuses.
+ * Each path is read as the system reads it (`Storage.systemPath`), each link
+ * followed and each `..` read where the path has reached, since AppArmor
+ * attaches a profile to the file a program runs from, as the Engine and
+ * `xrio browser update` reach it. Any system but Linux is refused
+ * (`AppArmorProfile.refusedOn`), as is a path that cannot be read so or that
+ * `AppArmorProfile.unreadablePath` names, each as an invalid request, code 2,
+ * as `xrio browser path` refuses.
  */
 const runAppArmorProfile = Effect.fn("xrio.browser.apparmorProfile")(function*(input: {
   readonly config: Option.Option<string>
@@ -268,9 +250,13 @@ const runAppArmorProfile = Effect.fn("xrio.browser.apparmorProfile")(function*(i
 }) {
   const requestId = randomUUID()
   const refuse = (message: string) => failWith(new InvalidRequest({ message }), requestId, false)
-  if (process.platform !== "linux") {
-    return yield* refuse("AppArmor is Linux's: the browser needs no profile on this system")
-  }
+  const refused = AppArmorProfile.refusedOn(process.platform)
+  if (refused !== undefined) return yield* refuse(refused)
+  /** `written` as the system reads it, or the command's refusal, naming it, of one it cannot read so. */
+  const systemPath = (written: string) =>
+    Storage.systemPath(written).pipe(
+      Effect.catch((error) => refuse(`${error.path} cannot be read as the system reads it: ${error.reason}`))
+    )
   const { reads } = yield* readSettings(input.config, input.settings).pipe(
     Effect.catch((problem) => refuse(problem.message))
   )
@@ -279,23 +265,18 @@ const runAppArmorProfile = Effect.fn("xrio.browser.apparmorProfile")(function*(i
   const attachment: AppArmorProfile.Attachment = Option.isSome(named)
     ? {
       _tag: "File",
-      path: yield* resolvedPath(
+      path: yield* systemPath(
         yield* browserFileOf(named.value).pipe(Effect.catch((problem) => refuse(problem.message)))
       )
     }
     : {
       _tag: "Builds",
-      directory: yield* resolvedPath(
+      directory: yield* systemPath(
         yield* browserDirectoryOf(reads.browserDirectory.value).pipe(Effect.catch((problem) => refuse(problem.message)))
       )
     }
   const text = AppArmorProfile.instructions(attachment)
-  if (text === undefined) {
-    return yield* refuse(
-      `${attachment._tag === "File" ? "The browser's path" : "The browser directory's path"} holds a control `
-        + "character, which no AppArmor profile can name"
-    )
-  }
+  if (text === undefined) return yield* refuse(AppArmorProfile.unreadablePath(attachment))
   return yield* writeOutput(text)
 })
 

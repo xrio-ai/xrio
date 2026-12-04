@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
 import { Schema } from "effect"
-import { instructions, profile, profileFile } from "../src/AppArmorProfile.ts"
+import { instructions, profile, profileFile, refusedOn, unreadablePath } from "../src/AppArmorProfile.ts"
 
 /** The profile for `attachment`, as AppArmor reads its file. */
 const expected = (attachment: string) =>
@@ -50,19 +50,42 @@ describe("AppArmorProfile", () => {
   })
 
   it.prop(
-    "names any path without a control character exactly, as AppArmor reads its escapes back",
-    // oxlint-disable-next-line no-control-regex -- the characters a profile cannot hold are what it leaves out.
-    [Schema.String.check(Schema.isPattern(/^[^\u0000-\u001f\u007f]*$/u))],
+    "names any path without a control or format character exactly, as the test reads AppArmor's escapes back",
+    // oxlint-disable-next-line no-control-regex -- the characters it refuses are what the paths leave out.
+    [Schema.String.check(Schema.isPattern(/^[^\u0000-\u001f\u007f-\u009f\u2028\u2029\p{Cf}]*$/u))],
     ([name]) => {
       const path = `/opt/${name}/chrome`
       assert.strictEqual(unquoted(attachmentOf(profile({ _tag: "File", path }) ?? "")), path)
     }
   )
 
-  it("names no path holding a control character, which a profile's text cannot hold", () => {
-    for (const path of ["/opt/a\nb/chrome", "/opt/a\tb/chrome", "/opt/a\u007fb/chrome"]) {
-      assert.isUndefined(profile({ _tag: "File", path }), JSON.stringify(path))
+  it("writes no profile for a path holding a character xrio escapes when it writes a path, and says why", () => {
+    // C0 and C1 controls, DEL, a line separator and format characters: a right-to-left override and a zero-width space.
+    for (
+      const path of [
+        "/opt/a\nb",
+        "/opt/a\tb",
+        "/opt/a\u007fb",
+        "/opt/a\u0085b",
+        "/opt/a\u2028b",
+        "/opt/a\u202eb",
+        "/opt/a\u200bb"
+      ]
+    ) {
+      assert.isUndefined(profile({ _tag: "File", path: `${path}/chrome` }), JSON.stringify(path))
       assert.isUndefined(instructions({ _tag: "Builds", directory: path }), JSON.stringify(path))
+    }
+    assert.strictEqual(
+      unreadablePath({ _tag: "Builds", directory: "/opt/a\tb" }),
+      "The browser directory's path holds a control or format character, and xrio writes no profile for it, since "
+        + "the path the administrator reads would not be the one it names"
+    )
+  })
+
+  it("is refused on any system but Linux, whose AppArmor it is", () => {
+    assert.isUndefined(refusedOn("linux"))
+    for (const platform of ["darwin", "win32", "freebsd"] as const) {
+      assert.strictEqual(refusedOn(platform), "AppArmor is Linux's: the browser needs no profile on this system")
     }
   })
 
@@ -76,15 +99,17 @@ describe("AppArmorProfile", () => {
     assert.deepStrictEqual(lines.slice(-2), ["EOF", `sudo apparmor_parser -r ${profileFile}`])
   })
 
-  it("says that a path in a folder its user can write gives that user's files user namespaces, and what to do", () => {
+  it("says that whoever can write the path, or a folder on the way to it, gets user namespaces, and what to do", () => {
     for (
       const text of [
         instructions({ _tag: "File", path: "/opt/xrio-browser/chrome" }) ?? "",
         instructions({ _tag: "Builds", directory: "/home/u/.cache/xrio/browsers" }) ?? ""
       ]
     ) {
-      assert.include(text, "gives user namespaces to whatever that user puts at the path")
-      assert.include(text, "unpack the archive in a folder only root can write")
+      assert.include(text, "or rename or replace a folder on the way to it, can give them to a program of their own")
+      assert.include(text, "only root can write the browser, its folder and every folder above them")
+      // No apostrophe in a comment, which a shell that reads no comments would take for a quote.
+      for (const line of text.split("\n").filter((each) => each.startsWith("# "))) assert.notInclude(line, "'", line)
       // Never the flag, nor lifting the restriction for the whole host.
       assert.notInclude(text, "no-sandbox")
       assert.notInclude(text, "apparmor_restrict_unprivileged_userns")

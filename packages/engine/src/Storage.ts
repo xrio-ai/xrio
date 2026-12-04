@@ -1718,6 +1718,46 @@ const notUtf8 = Symbol("not UTF-8")
 const isMissing = (cause: unknown) => cause instanceof Error && "code" in cause && cause.code === "ENOENT"
 
 /**
+ * The longest part of `path` that exists, as written and as the system
+ * resolves it (`realPathOf`), and the parts after it, as written, which do
+ * not exist yet. A `..` among those is refused: it would lead back to a
+ * folder that exists, perhaps another, once a folder had been made, and the
+ * path can be written without it. Only a missing entry counts as missing; any
+ * other failure of the system's is the path's refusal.
+ */
+const existingPart = Effect.fn("Storage.existingPart")(function*(path: string) {
+  const paths = yield* Path.Path
+  let reached = path
+  let resolved = yield* realPathOf(reached)
+  const missing: Array<string> = []
+  while (resolved === undefined && paths.dirname(reached) !== reached) {
+    missing.unshift(paths.basename(reached))
+    reached = paths.dirname(reached)
+    resolved = yield* realPathOf(reached)
+  }
+  const up = missing.indexOf("..")
+  if (up >= 0) {
+    // With no second separator after one `reached` ends with, as at the root.
+    const from = [reached.endsWith(paths.sep) ? reached.slice(0, -1) : reached, ...missing.slice(0, up)].join(paths.sep)
+    return yield* new StorageUnavailable({ path, reason: `it goes up from ${from}, which does not exist` })
+  }
+  return { resolved: resolved ?? reached, missing }
+})
+
+/**
+ * `path`, absolute, as the system reads it where it reaches (`existingPart`):
+ * the part that exists with each link followed and each `..` read where the
+ * path has reached, as `realpath(3)` reads it, then the parts not made yet,
+ * as written, as `mkdir(2)` would make them. A tool that names a file before
+ * it is made, as an AppArmor profile names the browser, names it so.
+ */
+export const systemPath = Effect.fn("Storage.systemPath")(function*(path: string) {
+  const paths = yield* Path.Path
+  const { resolved, missing } = yield* existingPart(path)
+  return missing.length === 0 ? resolved : paths.join(resolved, ...missing)
+})
+
+/**
  * Opens `directory` as the state directory and gives its path as the system
  * resolves it, each symbolic link followed and each `..` read where the path
  * has reached, as `realpath(3)` reads it. Storage opens its database there,
@@ -1744,22 +1784,10 @@ export const openStateDirectory = Effect.fn("Storage.openStateDirectory")(functi
   options: StateDirectoryOptions = {}
 ) {
   const fileSystem = yield* FileSystem.FileSystem
-  const path = yield* Path.Path
   let resolved = yield* realPathOf(directory)
   if (resolved === undefined) {
-    // The parts after the last folder that exists, which `mkdir` creates.
-    let reached = path.dirname(directory)
-    const missing = [path.basename(directory)]
-    while (path.dirname(reached) !== reached && (yield* realPathOf(reached)) === undefined) {
-      missing.unshift(path.basename(reached))
-      reached = path.dirname(reached)
-    }
-    const up = missing.indexOf("..")
-    if (up >= 0) {
-      // With no second separator after one `reached` ends with, as at the root.
-      const from = [reached.endsWith(path.sep) ? reached.slice(0, -1) : reached, ...missing.slice(0, up)].join(path.sep)
-      return yield* new StorageUnavailable({ path: directory, reason: `it goes up from ${from}, which does not exist` })
-    }
+    // Refused for a `..` among the parts `mkdir` would make.
+    yield* existingPart(directory)
     yield* fileSystem.makeDirectory(directory, { recursive: true, mode: privateDirectory }).pipe(
       Effect.mapError(unavailable(directory))
     )

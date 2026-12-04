@@ -1217,6 +1217,43 @@ describe.runIf(process.platform === "linux")("xrio browser apparmor-profile", ()
       assert.strictEqual(attachmentOf(ran.stdout), builds)
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
+  it.effect("reads a `..` after a link where the path has reached, as the system does, in both forms", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const { browser } = yield* setUp
+      const scratch = realpathSync(yield* fileSystem.makeTempDirectoryScoped())
+      // `link` is `a/b`, so `link/..` is `a`, where the text of the path would read the scratch folder.
+      yield* fileSystem.makeDirectory(`${scratch}/a/b`, { recursive: true })
+      yield* fileSystem.makeDirectory(`${scratch}/a/xrio`)
+      yield* fileSystem.copyFile(browser, `${scratch}/a/xrio/chrome`)
+      yield* fileSystem.symlink(`${scratch}/a/b`, `${scratch}/link`)
+      const named = yield* xrio(["browser", "apparmor-profile", "--browser", `${scratch}/link/../xrio/chrome`], {
+        connection
+      })
+      assert.strictEqual(named.code, 0, named.stderr)
+      assert.strictEqual(attachmentOf(named.stdout), `"${scratch}/a/xrio/chrome"`)
+      // A browser directory not made yet, under the folder the link's `..` reaches.
+      const builds = yield* xrio(
+        ["browser", "apparmor-profile", "--browser-directory", `${scratch}/link/../browsers`],
+        {
+          connection,
+          env: { XRIO_BROWSER_PATH: undefined }
+        }
+      )
+      assert.strictEqual(builds.code, 0, builds.stderr)
+      assert.strictEqual(attachmentOf(builds.stdout), `"${scratch}/a/browsers/*/chrome"`)
+      // A `..` after a folder not made yet leads nowhere the system can say: refused.
+      const missing = yield* xrio(
+        ["browser", "apparmor-profile", "--browser-directory", `${scratch}/none/../browsers`],
+        {
+          connection,
+          env: { XRIO_BROWSER_PATH: undefined }
+        }
+      )
+      assert.strictEqual(missing.code, usageError, missing.stderr)
+      assert.include(missing.stderr, `it goes up from ${scratch}/none, which does not exist`)
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
   it.effect("refuses a path no profile can name, as an invalid request", () =>
     Effect.gen(function*() {
       const fileSystem = yield* FileSystem.FileSystem
@@ -1234,7 +1271,7 @@ describe.runIf(process.platform === "linux")("xrio browser apparmor-profile", ()
       })
       assert.strictEqual(ran.code, usageError, ran.stderr)
       assert.strictEqual(ran.stdout, "")
-      assert.include(ran.stderr, "The browser directory's path holds a control character")
+      assert.include(ran.stderr, "The browser directory's path holds a control or format character")
       assert.isFalse(yield* fileSystem.exists(directory))
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 })
