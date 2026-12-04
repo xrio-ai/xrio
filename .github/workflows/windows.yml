@@ -80,6 +80,12 @@ jobs:
       - name: Install Node and pnpm
         run: bash infra/ci-runner/install-windows-tools.sh node
       - run: pnpm install --frozen-lockfile
+      # The tests that show another user's connections to a Session's port
+      # refused need a second account, and run again as an account without
+      # the runner's administrator rights; the script says why each.
+      - name: Make two local standard accounts
+        shell: pwsh
+        run: infra/ci-runner/make-windows-accounts.ps1
       - name: Test the Engine
         run: |
           left_out=(
@@ -120,6 +126,15 @@ jobs:
           )
           pwsh -NoProfile -NonInteractive -File infra/ci-runner/watch-listeners.ps1 check "$RUNNER_TEMP\\listeners"
           node infra/ci-runner/vitest-except.mjs --project unit --project ratios --testTimeout=20000 packages/engine/ --except "${left_out[@]}"
+      - name: Test who may connect to a Session's port, as a standard account
+        if: ${{ !cancelled() }}
+        run: |
+          status=0
+          pwsh -NoProfile -NonInteractive -File infra/ci-runner/watch-listeners.ps1 check "$RUNNER_TEMP\\listeners"
+          pwsh -NoProfile -NonInteractive -File infra/ci-runner/run-as-account.ps1 node infra/ci-runner/vitest-except.mjs --project unit --testTimeout=20000 -t "Relay users" packages/engine/test/Relay.test.ts || status=1
+          pwsh -NoProfile -NonInteractive -File infra/ci-runner/watch-listeners.ps1 check "$RUNNER_TEMP\\listeners"
+          pwsh -NoProfile -NonInteractive -File infra/ci-runner/run-as-account.ps1 node infra/ci-runner/vitest-except.mjs --project unit --testTimeout=20000 packages/engine/test/TcpTable.test.ts || status=1
+          exit "$status"
       - name: Stop the listener watch
         if: always()
         shell: pwsh

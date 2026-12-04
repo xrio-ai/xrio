@@ -13,7 +13,7 @@ import {
 import { OwnerUnknown } from "../src/SocketOwners.ts"
 import * as TcpTable from "../src/TcpTable.ts"
 import { hasFfi } from "./FfiProcess.ts"
-import { canRunAs, connectFromChild, connectFromHere, holdingServer, otherWindowsAccount } from "./LoopbackClients.ts"
+import { connectFromChild, connectFromHere, holdingServer, otherWindowsAccount } from "./LoopbackClients.ts"
 import { checkAs } from "./OwnerCheckProcess.ts"
 
 const ownAccount = "S-1-5-21-1004336348-1177238915-682003330-1001"
@@ -383,22 +383,26 @@ describe.runIf(process.platform === "win32")("TcpTable.makeOwners on Windows", (
       assert.strictEqual(error._tag, "ConnectionClosed")
     }))
 
-  // The account a Windows test job makes to stand in for another user.
+  // The account a Windows test job makes to stand in for another user. Once
+  // one is named, a case that cannot run as it fails rather than is skipped,
+  // so that a job whose account is broken does not pass on fewer cases.
   const other = otherWindowsAccount
-  const canRunAsOther = other !== undefined && canRunAs(other)
 
-  it.live.runIf(canRunAsOther)("finds another account's connection to be that account's", () =>
-    Effect.gen(function*() {
-      const server = yield* holdingServer
-      const { account, owners } = yield* check
-      const connection = yield* connectFromChild(server.port, { user: other ?? "" })
-      yield* server.acceptedFrom(connection.port)
-      const found = yield* owners.ownerOf(client(connection.port), { host: "127.0.0.1", port: server.port })
-      assert.match(String(found), /^S-1-5-21-/)
-      assert.notStrictEqual(found, account)
-    }))
+  it.live.runIf(other !== undefined)(
+    "finds another account's connection to be that account's",
+    () =>
+      Effect.gen(function*() {
+        const server = yield* holdingServer
+        const { account, owners } = yield* check
+        const connection = yield* connectFromChild(server.port, { user: other ?? "" })
+        yield* server.acceptedFrom(connection.port)
+        const found = yield* owners.ownerOf(client(connection.port), { host: "127.0.0.1", port: server.port })
+        assert.match(String(found), /^S-1-5-21-/)
+        assert.notStrictEqual(found, account)
+      })
+  )
 
-  it.live.runIf(canRunAsOther)(
+  it.live.runIf(other !== undefined)(
     "run as another account, finds that account's connection and this one's apart",
     () =>
       Effect.gen(function*() {

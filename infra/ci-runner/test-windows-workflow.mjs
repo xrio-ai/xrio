@@ -22,7 +22,16 @@
 //    check on the record its job's watch started, in a step after the start,
 //    so that no tests start unwatched; the rule is shown failing on copies of
 //    the workflow with a check taken out, moved below its tests, or moved out
-//    of a loop that runs tests more than once.
+//    of a loop that runs tests more than once;
+// 6. the Engine's job makes the two local standard accounts before any step
+//    that runs tests, and no other job makes them; make-windows-accounts.ps1
+//    masks each password before anything uses it; the Engine's step leaves
+//    out none of the files that hold the cases with another account, and a
+//    step runs each of them again as the standard account; the rule is shown
+//    failing on copies of the job without the accounts, with them made after
+//    the tests, with a file of those cases left out, and without the run as
+//    the standard account, and on a copy of the script that masks a password
+//    after its first use.
 import { execFileSync } from "node:child_process"
 import { readFileSync } from "node:fs"
 import { win32 } from "node:path"
@@ -173,12 +182,14 @@ for (const [id, job] of jobs) {
 
 // 4. What the steps leave out.
 const tracked = new Set(execFileSync("git", ["-C", root, "ls-files"], { encoding: "utf8" }).split("\n"))
+// The names a step's left_out list holds, without its comments.
+const leftOut = (step) => {
+  const list = typeof step.run === "string" ? step.run.match(/left_out=\(\n([\s\S]*?)\n\s*\)/)?.[1] ?? "" : ""
+  return list.split("\n").map((each) => each.trim()).filter((each) => each !== "" && !each.startsWith("#"))
+}
 for (const [id, job] of jobs) {
   for (const step of job.steps ?? []) {
-    const list = typeof step.run === "string" ? step.run.match(/left_out=\(\n([\s\S]*?)\n\s*\)/)?.[1] ?? "" : ""
-    for (
-      const line of list.split("\n").map((each) => each.trim()).filter((each) => each !== "" && !each.startsWith("#"))
-    ) {
+    for (const line of leftOut(step)) {
       const file = line.split("::")[0]
       expect(
         tracked.has(file) || tracked.has(`sdks/python/${file}`),
@@ -253,8 +264,84 @@ const outOfLoop = (run) => {
   }
 }
 
+// 6. The accounts, and the cases that need them.
+const makesAccounts = (step) => typeof step.run === "string" && step.run.includes("make-windows-accounts.ps1")
+const ownerCheckFiles = ["packages/engine/test/Relay.test.ts", "packages/engine/test/TcpTable.test.ts"]
+const accountProblems = (id, job) => {
+  const steps = job?.steps ?? []
+  const made = steps.findIndex(makesAccounts)
+  if (made === -1) return [`accounts: ${id} makes no accounts`]
+  const problems = []
+  const testing = steps.filter((step) => typeof step.run === "string" && runsTests.test(step.run))
+  for (const step of testing) {
+    if (steps.indexOf(step) < made) {
+      problems.push(`accounts: ${id}'s step "${step.name}" runs tests before the accounts are made`)
+    }
+    for (const file of ownerCheckFiles.filter((each) => leftOut(step).includes(each))) {
+      problems.push(`accounts: ${id}'s step "${step.name}" leaves out ${file}`)
+    }
+  }
+  const asStandard = testing.flatMap((step) => meaningful(step.run)).filter((line) =>
+    line.includes("run-as-account.ps1") && runsTests.test(line)
+  )
+  for (const file of ownerCheckFiles.filter((each) => !asStandard.some((line) => line.includes(each)))) {
+    problems.push(`accounts: ${id} does not run ${file} as the standard account`)
+  }
+  return problems
+}
+failures.push(...accountProblems("engine", workflow.jobs?.engine))
+for (const [id, job] of jobs.filter(([id]) => id !== "engine")) {
+  expect(
+    !(job.steps ?? []).some(makesAccounts),
+    `accounts: ${id} makes the accounts, which only the Engine's job needs`
+  )
+}
+{
+  const engine = workflow.jobs?.engine
+  const steps = engine?.steps ?? []
+  const made = steps.findIndex(makesAccounts)
+  const moved = steps.filter((step) => !makesAccounts(step))
+  const copies = [
+    ["no accounts", { ...engine, steps: moved }],
+    ["the accounts made after the tests", {
+      ...engine,
+      steps: [...moved.slice(0, -1), steps[made], ...moved.slice(-1)]
+    }],
+    [
+      "Relay.test.ts left out",
+      edited(engine ?? { steps: [] }, (run) => run.replace(/left_out=\(\n/, "$&packages/engine/test/Relay.test.ts\n"))
+    ],
+    [
+      "no run as the standard account",
+      edited(engine ?? { steps: [] }, (run) => run.replaceAll(/^.*run-as-account\.ps1.*$/gm, ""))
+    ]
+  ]
+  for (const [name, copy] of copies) {
+    expect(
+      engine !== undefined && made !== -1 && !same(copy, engine) && accountProblems(name, copy).length > 0,
+      `accounts: the rule does not find ${name}`
+    )
+  }
+}
+// The first line after a password is made masks it, so that no use of it,
+// the account's own making among them, can reach the log first.
+const masksFirst = (script) => {
+  const uses = meaningful(script).filter((line) => line.includes("$password"))
+  return uses.length > 2 && uses[0].startsWith("$password = ") && uses[1] === "Write-Output \"::add-mask::$password\""
+}
+{
+  const script = read("infra/ci-runner/make-windows-accounts.ps1")
+  expect(masksFirst(script), "accounts: make-windows-accounts.ps1 uses a password before it masks it")
+  const lines = script.split("\n")
+  const mask = lines.findIndex((line) => line.includes("::add-mask::"))
+  const late = [...lines.slice(0, mask), ...lines.slice(mask + 1, mask + 3), lines[mask], ...lines.slice(mask + 3)]
+  expect(mask !== -1 && !masksFirst(late.join("\n")), "accounts: the rule does not find a password masked late")
+}
+
 if (failures.length > 0) {
   for (const failure of failures) process.stderr.write(`FAIL: ${failure}\n`)
   process.exit(1)
 }
-process.stdout.write("windows.yml's files to run, versions, conditions, left-out files and watch checks hold\n")
+process.stdout.write(
+  "windows.yml's files to run, versions, conditions, left-out files, watch checks and accounts hold\n"
+)
