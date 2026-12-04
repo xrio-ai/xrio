@@ -125,15 +125,19 @@ jobs:
             packages/engine/test/ReleaseListWriter.test.ts
           )
           pwsh -NoProfile -NonInteractive -File infra/ci-runner/watch-listeners.ps1 check "$RUNNER_TEMP\\listeners"
-          node infra/ci-runner/vitest-except.mjs --project unit --project ratios --testTimeout=20000 packages/engine/ --except "${left_out[@]}"
+          node infra/ci-runner/vitest-except.mjs --project unit --project ratios --testTimeout=20000 --reporter=default --reporter=json --outputFile.json=vitest-engine.json packages/engine/ --except "${left_out[@]}"
+          # The cases with another account ran and passed, not only were asked for.
+          node infra/ci-runner/require-cases.mjs vitest-engine.json packages/engine/test/Relay.test.ts packages/engine/test/TcpTable.test.ts
       - name: Test who may connect to a Session's port, as a standard account
         if: ${{ !cancelled() }}
         run: |
           status=0
           pwsh -NoProfile -NonInteractive -File infra/ci-runner/watch-listeners.ps1 check "$RUNNER_TEMP\\listeners"
-          pwsh -NoProfile -NonInteractive -File infra/ci-runner/run-as-account.ps1 node infra/ci-runner/vitest-except.mjs --project unit --testTimeout=20000 -t "Relay users" packages/engine/test/Relay.test.ts || status=1
+          pwsh -NoProfile -NonInteractive -File infra/ci-runner/run-as-account.ps1 node infra/ci-runner/vitest-except.mjs --project unit --testTimeout=20000 --reporter=default --reporter=json --outputFile.json=vitest-relay-standard.json -t "Relay users" packages/engine/test/Relay.test.ts || status=1
+          node infra/ci-runner/require-cases.mjs vitest-relay-standard.json packages/engine/test/Relay.test.ts || status=1
           pwsh -NoProfile -NonInteractive -File infra/ci-runner/watch-listeners.ps1 check "$RUNNER_TEMP\\listeners"
-          pwsh -NoProfile -NonInteractive -File infra/ci-runner/run-as-account.ps1 node infra/ci-runner/vitest-except.mjs --project unit --testTimeout=20000 packages/engine/test/TcpTable.test.ts || status=1
+          pwsh -NoProfile -NonInteractive -File infra/ci-runner/run-as-account.ps1 node infra/ci-runner/vitest-except.mjs --project unit --testTimeout=20000 --reporter=default --reporter=json --outputFile.json=vitest-tcptable-standard.json packages/engine/test/TcpTable.test.ts || status=1
+          node infra/ci-runner/require-cases.mjs vitest-tcptable-standard.json packages/engine/test/TcpTable.test.ts || status=1
           exit "$status"
       - name: Stop the listener watch
         if: always()

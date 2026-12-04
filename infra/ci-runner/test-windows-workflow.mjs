@@ -26,17 +26,24 @@
 // 6. the Engine's job makes the two local standard accounts before any step
 //    that runs tests, and no other job makes them; make-windows-accounts.ps1
 //    masks each password before anything uses it; each file that holds the
-//    cases with another account, which a list here names and the rule checks
-//    against the files, runs as the runner's account and again as the
+//    cases with another account, which require-cases.mjs lists and the rule
+//    checks against the files, runs as the runner's account and again as the
 //    standard account, in steps that no condition turns off, of which each
 //    after the first runs whatever the one before it ended with, that may not
 //    fail and still pass, and that leave out neither file, in their left_out
-//    lists or after --except; each line that runs them is read as bash and
-//    Vitest's own parser read it, and its name filter, in any spelling, must
-//    match the full name of each such case as Vitest joins it, with " > ";
-//    the rule is shown failing on copies of the job that break each of these,
-//    passing on filters that keep the cases, and failing on a copy of the
-//    script that masks a password after its first use.
+//    lists or after --except; each run that reaches them writes Vitest's JSON
+//    report, which require-cases.mjs then reads for that file's cases, with
+//    its failure failing the step, so that what holds is that the cases ran
+//    and passed, whatever could have left one out; and, as a second guard,
+//    each line that runs them is read as Vitest's own parser reads it, from
+//    the subset of bash that shellWords reads, and its name filter, in any
+//    spelling, must match the full name of each such case as Vitest joins it,
+//    with " > "; the rule is shown failing on copies of the job that break
+//    each of these, passing on filters that keep the cases, and failing on a
+//    copy of the script that masks a password after its first use;
+// 7. require-cases.mjs finds a problem in a report whose case is skipped,
+//    failed, missing, in a nested block or in another file, or in a file it
+//    does not know, and none when every case passed.
 import { execFileSync } from "node:child_process"
 import { readFileSync } from "node:fs"
 import { win32 } from "node:path"
@@ -44,6 +51,7 @@ import { fileURLToPath } from "node:url"
 import { parseCLI } from "vitest/node"
 import { parse } from "yaml"
 import { idsToDeselect } from "./pytest-except.mjs"
+import { caseProblems, crossAccountCases } from "./require-cases.mjs"
 import { filesToRun } from "./vitest-except.mjs"
 
 const root = fileURLToPath(new URL("../..", import.meta.url)).replace(/\/$/, "")
@@ -272,18 +280,9 @@ const outOfLoop = (run) => {
 
 // 6. The accounts, and the cases that need them.
 const makesAccounts = (step) => typeof step.run === "string" && step.run.includes("make-windows-accounts.ps1")
-// The cases that need another account, by file, each as its describe block
-// and its own name, which Vitest joins with " > " into the full name its name
+// The cases that need another account are require-cases.mjs's list; Vitest
+// joins a case's block and name with " > " into the full name its name
 // filter is matched against.
-const crossAccountCases = {
-  "packages/engine/test/Relay.test.ts": [
-    ["Relay users on Windows", "closes a connection of another account's process unread, with no answer"]
-  ],
-  "packages/engine/test/TcpTable.test.ts": [
-    ["TcpTable.makeOwners on Windows", "finds another account's connection to be that account's"],
-    ["TcpTable.makeOwners on Windows", "run as another account, finds that account's connection and this one's apart"]
-  ]
-}
 const ownerCheckFiles = Object.keys(crossAccountCases)
 for (const [file, cases] of Object.entries(crossAccountCases)) {
   const text = read(file)
@@ -294,46 +293,64 @@ for (const [file, cases] of Object.entries(crossAccountCases)) {
     )
   }
 }
-// A command line's words as bash gives them to the program, or undefined for
-// a line with a word this does not read: one holding $, a backtick or a
-// backslash outside single quotes, which bash would expand, but for the
-// left-out list's own "${left_out[@]}", given back as it is written.
+// The left-out list's words, the one expansion the rule reads, where a
+// vitest-except.mjs line gives it after --except.
+const leftOutList = "\"${left_out[@]}\""
+// A command line's words, up to its first shell operator, and the operator
+// and what follows it, as written; or undefined for a line this does not
+// read. It reads a subset of bash: words of plain characters, single quotes
+// and double quotes, ended by blanks; an unquoted ;, & or |, or a # that
+// starts a word, ends the command. It refuses a word bash would change and this would not: one
+// holding $, a backtick or a backslash outside single quotes (though bash
+// keeps a backslash in double quotes before most characters), or an
+// unquoted *, ?, [, { or a leading ~; the left-out list's own words are
+// given back as they are written.
 const shellWords = (line) => {
   const words = []
-  for (const [word] of line.matchAll(/(?:[^\s"']+|"[^"]*"|'[^']*')+/g)) {
-    if (word === "\"${left_out[@]}\"") {
+  let at = 0
+  for (const match of line.matchAll(/\s*(#.*$|[;&|].*$|(?:[^\s"';&|]+|"[^"]*"|'[^']*')+)/gy)) {
+    at = match.index + match[0].length
+    const [, word] = match
+    if (/^[;&|#]/.test(word)) return { words, rest: word.trim() }
+    if (word === leftOutList) {
       words.push(word)
       continue
     }
+    if (word.startsWith("~")) return undefined
     let text = ""
     for (const [part] of word.matchAll(/[^"']+|"[^"]*"|'[^']*'/g)) {
       if (part.startsWith("'")) text += part.slice(1, -1)
-      else if (/[$`\\]/.test(part)) return undefined
+      else if (/[$`\\]/.test(part) || (!part.startsWith("\"") && /[*?[{]/.test(part))) return undefined
       else text += part.startsWith("\"") ? part.slice(1, -1) : part
     }
     words.push(text)
   }
-  return words
+  return line.slice(at).trim() === "" ? { words, rest: "" } : undefined
 }
 // Whether a path Vitest is given, or a folder of the left-out list, names
 // `file` or a folder that holds it.
 const reaches = (path, file) => path === file || (path.endsWith("/") && file.startsWith(path))
 // What a line that runs vitest-except.mjs gives Vitest: the paths it runs
 // from, the name filter, read by Vitest's own parser so that every way of
-// writing it is read as Vitest reads it, and the files it names to leave out;
-// or the reason the rule cannot read it.
+// writing it is read as Vitest reads it, the JSON report it writes, and the
+// files it names to leave out; or the reason the rule cannot read it.
 const vitestRun = (line) => {
-  const words = shellWords(line)
-  if (words === undefined) return { unread: "holds a word that bash would expand" }
+  const split = shellWords(line)
+  if (split === undefined) return { unread: "holds a word that bash would expand, or a form the rule does not read" }
+  const { words } = split
   const at = words.findIndex((word) => word.endsWith("vitest-except.mjs"))
   const except = words.indexOf("--except")
   const selection = words.slice(at + 1, except === -1 ? undefined : except)
   const excepted = except === -1 ? [] : words.slice(except + 1)
-  if (selection.some((word) => word === "\"${left_out[@]}\"")) return { unread: "gives Vitest the left-out list" }
+  if (selection.includes(leftOutList)) return { unread: "gives Vitest the left-out list" }
   const { filter, options } = parseCLI(["vitest", "run", ...selection])
   const pattern = options.testNamePattern
   if (pattern !== undefined && typeof pattern !== "string") return { unread: "gives Vitest more than one name filter" }
-  return { paths: filter, pattern, excepted: excepted.filter((word) => word !== "\"${left_out[@]}\"") }
+  const reporters = [options.reporter ?? []].flat()
+  const report = reporters.includes("json") && typeof options.outputFile?.json === "string"
+    ? options.outputFile.json
+    : undefined
+  return { paths: filter, pattern, report, excepted: excepted.filter((word) => word !== leftOutList) }
 }
 // The problems with a line's name filter for `file`: one that would leave
 // out one of its cases with another account.
@@ -345,6 +362,17 @@ const filterProblems = (where, pattern, file) =>
         ? []
         : [`accounts: ${where} filters names by ${JSON.stringify(pattern)}, which leaves out "${name}"`]
     )
+// Whether `line` is require-cases.mjs reading `report` for `file`, with its
+// status reaching the step: as its own command, which ends the step when it
+// fails, or with `|| status=1` in a step whose last command exits with that
+// status.
+const requires = (line, report, file, lastLine) => {
+  const split = shellWords(line)
+  if (split === undefined) return false
+  const [node, script, path, ...files] = split.words
+  return node === "node" && script === "infra/ci-runner/require-cases.mjs" && path === report && files.includes(file)
+    && (split.rest === "" || (split.rest === "|| status=1" && lastLine === "exit \"$status\""))
+}
 const ranAlways = "${{ !cancelled() }}"
 // Whether a step runs tests as the standard account.
 const asStandard = (step) => typeof step.run === "string" && step.run.includes("run-as-account.ps1")
@@ -368,11 +396,13 @@ const accountProblems = (id, job) => {
     for (const file of ownerCheckFiles.filter((each) => leftOut(step).includes(each))) {
       problems.push(`accounts: ${where} leaves out ${file}`)
     }
-    for (const line of meaningful(step.run).filter((each) => runsTests.test(each))) {
+    const lines = meaningful(step.run)
+    lines.forEach((line, at) => {
+      if (!runsTests.test(line)) return
       const run = vitestRun(line)
       if (run.unread !== undefined) {
         problems.push(`accounts: ${where} runs tests on a line the rule cannot read: it ${run.unread}`)
-        continue
+        return
       }
       for (const file of ownerCheckFiles) {
         if (run.excepted.some((path) => reaches(path, file))) {
@@ -380,9 +410,14 @@ const accountProblems = (id, job) => {
         } else if (run.paths.some((path) => reaches(path, file))) {
           ran[asStandard({ run: line }) ? "standard" : "runner"].add(file)
           problems.push(...filterProblems(where, run.pattern, file))
+          if (run.report === undefined) {
+            problems.push(`accounts: ${where} runs ${file} with no JSON report for require-cases.mjs to read`)
+          } else if (!lines.slice(at + 1).some((later) => requires(later, run.report, file, lines.at(-1)))) {
+            problems.push(`accounts: ${where} does not check in ${run.report} that ${file}'s cases passed`)
+          }
         }
       }
-    }
+    })
   })
   for (const file of ownerCheckFiles) {
     if (!ran.runner.has(file)) problems.push(`accounts: ${id} does not run ${file} as the runner's account`)
@@ -455,6 +490,45 @@ for (const [id, job] of jobs.filter(([name]) => name !== "engine")) {
     ],
     ["the job allowed to fail", { ...engine, "continue-on-error": true }],
     [
+      "the Engine's run with no check of its report",
+      edited(engine ?? { steps: [] }, (run) => run.replace(/^.*require-cases\.mjs vitest-engine\.json.*$/m, ""))
+    ],
+    [
+      "a check of another run's report",
+      edited(
+        engine ?? { steps: [] },
+        (run) => run.replace("require-cases.mjs vitest-relay-standard.json", "require-cases.mjs vitest-engine.json")
+      )
+    ],
+    [
+      "a check whose failure the step does not take",
+      edited(engine ?? { steps: [] }, (run) =>
+        run.replace(
+          "require-cases.mjs vitest-relay-standard.json packages/engine/test/Relay.test.ts || status=1",
+          "require-cases.mjs vitest-relay-standard.json packages/engine/test/Relay.test.ts || true"
+        ))
+    ],
+    [
+      "a run with no JSON report",
+      edited(engine ?? { steps: [] }, (run) =>
+        run.replace(
+          "--reporter=json --outputFile.json=vitest-tcptable-standard.json ",
+          "--outputFile.json=vitest-tcptable-standard.json "
+        ))
+    ],
+    [
+      "a check of the Engine's report that leaves TcpTable.test.ts out",
+      edited(engine ?? { steps: [] }, (run) =>
+        run.replace(
+          "require-cases.mjs vitest-engine.json packages/engine/test/Relay.test.ts packages/engine/test/TcpTable.test.ts",
+          "require-cases.mjs vitest-engine.json packages/engine/test/Relay.test.ts"
+        ))
+    ],
+    [
+      "a name filter that bash would read otherwise than the rule, with a glob",
+      edited(engine ?? { steps: [] }, (run) => run.replace("-t \"Relay users\"", "-t Relay*"))
+    ],
+    [
       "Relay.test.ts named after --except",
       edited(
         engine ?? { steps: [] },
@@ -500,10 +574,76 @@ const masksFirst = (script) => {
   expect(mask !== -1 && !masksFirst(late.join("\n")), "accounts: the rule does not find a password masked late")
 }
 
+// 7. require-cases.mjs: each case with another account of the files named
+// must be in the report as passed, in its file, in its block at the top
+// level; a skipped, failed or missing case, one in a nested block or in
+// another file, and a file it does not know are each a problem.
+// A Vitest JSON report's result for `file`, as a Windows runner names it,
+// with its cases, each as its block, or its blocks from the outermost, its
+// name and its status.
+const reportResult = (file, cases) => ({
+  name: `D:\\a\\xrio\\xrio\\${file.replaceAll("/", "\\")}`,
+  assertionResults: cases.map(([block, title, status]) => ({ ancestorTitles: [block].flat(), title, status }))
+})
+{
+  const relay = "packages/engine/test/Relay.test.ts"
+  const tcpTable = "packages/engine/test/TcpTable.test.ts"
+  const all = (status) => [
+    reportResult(relay, crossAccountCases[relay].map(([block, title]) => [block, title, status])),
+    reportResult(tcpTable, crossAccountCases[tcpTable].map(([block, title]) => [block, title, status]))
+  ]
+  const [[relayBlock, relayCase]] = crossAccountCases[relay]
+  const cases = [
+    { name: "every case passed", report: { testResults: all("passed") }, files: [relay, tcpTable], count: 0 },
+    { name: "each case skipped", report: { testResults: all("skipped") }, files: [relay, tcpTable], count: 3 },
+    {
+      name: "a case failed",
+      report: { testResults: [reportResult(relay, [[relayBlock, relayCase, "failed"]])] },
+      files: [relay],
+      count: 1
+    },
+    { name: "no case run", report: { testResults: [] }, files: [relay, tcpTable], count: 3 },
+    { name: "no report's results", report: {}, files: [relay], count: 1 },
+    {
+      name: "the case in a nested block",
+      report: { testResults: [reportResult(relay, [[["Outer", relayBlock], relayCase, "passed"]])] },
+      files: [relay],
+      count: 1
+    },
+    {
+      name: "the case in another file",
+      report: { testResults: [reportResult(tcpTable, [[relayBlock, relayCase, "passed"]])] },
+      files: [relay],
+      count: 1
+    },
+    {
+      name: "the case passed once and skipped once",
+      report: {
+        testResults: [reportResult(relay, [[relayBlock, relayCase, "passed"], [relayBlock, relayCase, "skipped"]])]
+      },
+      files: [relay],
+      count: 1
+    },
+    {
+      name: "a file with no such case",
+      report: { testResults: all("passed") },
+      files: ["packages/engine/test/Cache.test.ts"],
+      count: 1
+    }
+  ]
+  for (const { name, report, files, count } of cases) {
+    const problems = caseProblems(report, files)
+    expect(
+      problems.length === count,
+      `require-cases: ${name}: ${problems.length} problems, not ${count}: ${problems.join("; ")}`
+    )
+  }
+}
+
 if (failures.length > 0) {
   for (const failure of failures) process.stderr.write(`FAIL: ${failure}\n`)
   process.exit(1)
 }
 process.stdout.write(
-  "windows.yml's files to run, versions, conditions, left-out files, watch checks and accounts hold\n"
+  "windows.yml's files to run, versions, conditions, left-out files, watch checks and accounts hold, and require-cases.mjs reads a report\n"
 )
