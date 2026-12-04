@@ -2,10 +2,9 @@
 # The xrio image with this repository and pnpm added, to run the repository's
 # tests that need a browser in it, as its users run it: as the image's user,
 # with its browser, its database and its settings, under seccomp.json. For
-# checks alone; never published. Built from a copy of the repository without
-# node_modules, as its context:
-#
-#   docker build --file infra/image/check/Dockerfile --build-arg IMAGE=<the image> <the copy>
+# checks alone; never published. test-in-image.sh builds it, with the files
+# Git tracks as its context, so that no file Git does not track, as .env or
+# node_modules, is copied in.
 ARG IMAGE
 FROM ${IMAGE}
 

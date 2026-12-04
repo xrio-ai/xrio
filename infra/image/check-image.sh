@@ -41,7 +41,8 @@ fail() {
 # options given, and prints its ID.
 start() {
   local id
-  id="$(docker run --detach --name "$prefix-${#containers[@]}" --security-opt "seccomp=$here/seccomp.json" "$@")"
+  id="$(docker run --detach --name "$prefix-${#containers[@]}" --security-opt "seccomp=$here/seccomp.json" \
+    --shm-size 2g "$@")"
   containers+=("$id")
   echo "$id"
 }
@@ -57,8 +58,9 @@ user="$(docker image inspect --format '{{.Config.User}}' "$image")"
 [[ $user =~ ^([0-9]+)(:[0-9]+)?$ && ${BASH_REMATCH[1]} != 0 ]] ||
   fail "the image runs as '$user', not as a user named by a number other than 0"
 
+# shellcheck disable=SC2016 # expanded in the container
 in_image 'for tool in prlimit tar Xvfb tini node xrio; do
-  command -v "$tool" > /dev/null || { echo "$tool is not on the image'"'"'s PATH"; exit 1; }
+  command -v "$tool" > /dev/null || { echo "$tool is not on PATH"; exit 1; }
 done' || fail "a tool is missing"
 
 # Without a server's key: the Engine must refuse 0.0.0.0, and end.
@@ -70,6 +72,7 @@ docker logs "$refused" 2>&1 | grep -q XRIO_API_KEY ||
 
 # With one, from the environment alone, as the Engine reads it, so that no
 # process list shows it.
+# shellcheck disable=SC2016 # expanded in the container
 XRIO_API_KEY="$(in_image 'xrio key new "$HOME/key" > /dev/null && cat "$HOME/key"')"
 export XRIO_API_KEY
 serving="$(start --env XRIO_API_KEY --ulimit core=-1 "$image")"
