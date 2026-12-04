@@ -14,7 +14,9 @@
  *   and `../personas` are, reaches the package's root from any of them. Not
  *   minified, and with no source maps: the names Effect's spans carry stay as
  *   written, and the source is public.
- * - `personas/`, the Persona library, copied from beside the Engine's sources.
+ * - `personas/`, the Persona library, copied from the folder the Engine names
+ *   for it (`personaLibraryFolder`), to where the bundled Engine's same lookup
+ *   finds it.
  * - `cmaps/`, pdf.js's character maps, with their license.
  *
  * Every output, `THIRD_PARTY_NOTICES.txt` among them, is removed first, so
@@ -25,6 +27,7 @@
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime"
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import * as WorkspaceFiles from "@xrio-dev/content/Files"
+import { personaLibraryFolder } from "@xrio-dev/engine/Files"
 import { Console, Effect, FileSystem, Path, Schema } from "effect"
 import { fileURLToPath } from "node:url"
 import { type Plugin, rolldown } from "rolldown"
@@ -114,8 +117,7 @@ const build = Effect.fn("build")(function*() {
     yield* fileSystem.remove(path.join(packageFolder, output), { recursive: true, force: true })
   }
   const modules = yield* bundle(path)
-  const personas = fileURLToPath(new URL("../personas", import.meta.resolve("@xrio-dev/engine")))
-  yield* fileSystem.copy(personas, path.join(packageFolder, "personas"))
+  yield* fileSystem.copy(personaLibraryFolder, path.join(packageFolder, "personas"))
   yield* fileSystem.copy(WorkspaceFiles.characterMapFolder, path.join(packageFolder, "cmaps"))
   yield* Console.log(`bundled ${modules.length} modules into ${path.join(packageFolder, "dist")}`)
 })
