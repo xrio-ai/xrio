@@ -23,6 +23,8 @@
 # DB-IP publishes the database each month at https://db-ip.com under the
 # Creative Commons Attribution 4.0 International License.
 set -euo pipefail
+# A relative folder is the working directory's, whatever the caller's shell searches.
+unset CDPATH
 
 die() {
   echo "error: $*" >&2
@@ -46,21 +48,31 @@ fi
 file=${1:-$cache/xrio/dbip-city-lite.mmdb}
 directory=$(dirname "$file")
 mkdir -p "$directory"
+[[ ! -d $file ]] || die "$file is a folder: name the database's file"
 
-# The path `$1` names, its folder's links resolved, or nothing when that
-# folder does not exist yet, so that it names no file there is now.
+# The absolute path `$1` names: the folders of it that exist with their links
+# resolved, as the system follows them, and the rest as written, since no
+# link is there to follow.
 resolved() {
-  local folder
-  folder=$(cd "$(dirname "$1")" 2>/dev/null && pwd -P) || return 0
-  printf '%s/%s' "$folder" "$(basename "$1")"
+  local head=$1 tail='' folder
+  until [[ -d $(dirname -- "$head") ]]; do
+    tail=/$(basename -- "$head")$tail
+    head=$(dirname -- "$head")
+  done
+  folder=$(cd -P -- "$(dirname -- "$head")" >/dev/null && pwd -P) || return 1
+  printf '%s/%s%s' "${folder%/}" "$(basename -- "$head")" "$tail"
 }
 
 if [[ -n $download ]]; then
   [[ ! -d $download ]] || die "--download names a folder: name the file to keep"
-  # The database is moved into place last, so one path for both would keep the database alone.
-  if [[ $(resolved "$download") == "$(resolved "$file")" || $download -ef $file ]]; then
+  kept_at=$(resolved "$download") || die "cannot tell where --download's file is"
+  file_at=$(resolved "$file") || die "cannot tell where $file is"
+  # The database is moved into place last, so one path for both would keep the database alone; and a file kept
+  # inside the database's path would make that path a folder.
+  if [[ $kept_at == "$file_at" || $download -ef $file ]]; then
     die "--download names the database's own file: name another"
   fi
+  [[ $kept_at != "$file_at"/* ]] || die "--download names a file inside the database's own path: name another"
 fi
 
 # Downloaded next to the file, so that moving it into place is atomic.

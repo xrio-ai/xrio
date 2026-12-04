@@ -247,7 +247,9 @@ const maxDatabaseBytes = 1024 * 1024 * 1024
 /**
  * The database type DB-IP Lite City's metadata states. A release ships DB-IP's
  * database alone, whose license lets it be passed on with its credit; any
- * other, as MaxMind's, is the user's own to obtain under its own terms.
+ * other, as MaxMind's, is the user's own to obtain under its own terms. The
+ * type is what the file says of itself: it keeps another kind of database
+ * out of a list by mistake, and proves nothing of where the bytes came from.
  */
 const dbIpCityLite = "DBIP-City-Lite"
 
@@ -269,10 +271,12 @@ const decodeMetadata = Schema.decodeUnknownEffect(DatabaseMetadata)
  * What the location database at `file`'s copy gives the list
  * (`ReleaseList.LocationDatabaseDownload`): its URL, its file's name in
  * `downloadsAt`; and, all read from the copy, its length and SHA-256, and its
- * build time from its metadata. The file must be DB-IP Lite City, a MaxMind
- * DB file of city records the Engine opens, compressed with gzip, as DB-IP
- * publishes it: so a list never names a file that `xrio` could not use, nor
- * one a release may not pass on.
+ * build time from its metadata. The file must unpack as gzip into a MaxMind
+ * DB file the Engine opens, whose metadata states DB-IP Lite City's type
+ * (`dbIpCityLite`): so a list never names a file that `xrio` could not use,
+ * nor another kind of database by mistake. That the bytes are DB-IP's own is
+ * the release's to make sure of, by downloading them from DB-IP with
+ * `tools/fetch-location-database.sh --download`.
  */
 export const readLocationDatabase = Effect.fn("ReleaseListWriter.readLocationDatabase")(function*(
   file: CopiedFile,

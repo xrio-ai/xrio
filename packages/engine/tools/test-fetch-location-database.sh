@@ -74,11 +74,13 @@ fi
 grep -q -- "--download needs a file" "$work/stderr" || fail "--download without a file: $(<"$work/stderr")"
 
 # Refused before anything is downloaded: --download as the database's own file, however written, or as a folder.
+# A CDPATH the caller sets reaches the script.
 refused() {
   local why=$1
   shift
   rm -f "$work/served"
-  if "${run[@]}" bash "$here/fetch-location-database.sh" "$@" >"$work/stdout" 2>"$work/stderr"; then
+  if "${run[@]}" ${CDPATH:+"CDPATH=$CDPATH"} bash "$here/fetch-location-database.sh" "$@" >"$work/stdout" \
+    2>"$work/stderr"; then
     fail "$* was taken"
   fi
   grep -q -- "$why" "$work/stderr" || fail "$*: $(<"$work/stderr")"
@@ -89,4 +91,13 @@ refused "names the database's own file" --download "$home/release/../db.mmdb" "$
 ln -s "$home" "$work/home-link"
 refused "names the database's own file" --download "$work/home-link/db.mmdb" "$home/db.mmdb"
 refused "names a folder" --download "$home/release" "$home/db.mmdb"
+# On a first fetch, with neither file there yet: through a link followed by `..`, which the system resolves after
+# the link; relative paths with CDPATH set, which a `cd` would search; and a file inside the database's own path.
+mkdir -p "$home/release/deeper"
+ln -s "$home/release/deeper" "$work/deep-link"
+refused "names the database's own file" --download "$work/deep-link/../../fresh.mmdb" "$home/fresh.mmdb"
+(cd "$home" && CDPATH=$home refused "names the database's own file" --download release/fresh.mmdb "$home/release/fresh.mmdb")
+(cd "$home" && refused "inside the database's own path" --download fresh.mmdb/original.mmdb.gz fresh.mmdb)
+[[ ! -e $home/fresh.mmdb && ! -e $home/release/fresh.mmdb ]] || fail "a refused run made a file or a folder"
+refused "is a folder" "$home/release"
 echo "fetch-location-database.sh saves where the xrio command looks, and keeps the download where asked."
