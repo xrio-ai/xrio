@@ -6,6 +6,7 @@ import { HttpServer } from "effect/http"
 import { NetAddress } from "effect/net"
 import { randomUUID } from "node:crypto"
 import { engineKeyForm } from "xrio-contract"
+import { withAutoUpdate } from "./AutoUpdate.ts"
 import * as CdpEndpoint from "./CdpEndpoint.ts"
 import { configFlag } from "./ConfigFile.ts"
 import * as Lines from "./EngineLines.ts"
@@ -237,7 +238,9 @@ const run = Effect.fnUntraced(function*(input: ServeInput, reads: Reads) {
     if (Option.isSome(kept) && isKeyFilesKey(given.value, kept.value)) return yield* refuseSetting(serverKeyIsKeyFiles)
   }
   if (Option.isNone(settings.browser)) return yield* refuseSetting(nameTheBrowser)
+  // An Engine that serves keeps running, so it is the one that installs what its release check finds (`autoUpdate`).
   const base = yield* engineOptionsFor(settings, settings.browser.value).pipe(
+    Effect.flatMap((options) => withAutoUpdate(options, reads)),
     Effect.catch((unusable) => refuseSetting(unusable.message))
   )
   // The command's Engine runs jobs, at the Engine's default concurrency: `xrio fetch` leaves them to it.

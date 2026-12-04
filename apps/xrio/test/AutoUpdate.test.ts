@@ -1,0 +1,269 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Imported by path: the package index also loads its Redis module, which needs
+// the `redis` client we leave out (see pnpm-workspace.yaml).
+import * as NodeServices from "@effect/platform-node/NodeServices"
+import { assert, describe, it } from "@effect/vitest"
+import { Engine, type ReleaseCheck, ReleaseList, SessionPool } from "@xrio-dev/engine"
+import { maxMindDb, temporaryFile } from "@xrio-dev/engine/test/MaxMindDb"
+import { trusting } from "@xrio-dev/engine/test/ReleaseSigning"
+import { echoing, makeStandInBrowser } from "@xrio-dev/engine/test/StandInBrowser"
+import { Context, Effect, FileSystem, Layer, Logger, Option, References, Schema } from "effect"
+import { readFileSync } from "node:fs"
+import { withAutoUpdate } from "../src/AutoUpdate.ts"
+import * as BrowserBuilds from "../src/BrowserBuilds.ts"
+import type { Read, Reads, SettingNames, Source } from "../src/Settings.ts"
+import { archiveOf, platform, releases } from "./ServedBuilds.ts"
+
+/**
+ * The version of Xrio Browser the Persona library is for, the one build this
+ * release runs where Sessions present Personas; the tests' builds are made
+ * around it, so that they hold whatever version the library moves to.
+ */
+const library = Option.getOrThrow(
+  await Effect.runPromise(SessionPool.personaLibraryVersion().pipe(Effect.provide(NodeServices.layer)))
+)
+const [major = 0, minor = 0, build = 0, patch = 0] = library.split(".").map(Number)
+
+/** A build older than the library's version, of its major version. */
+const older = `${major}.${minor}.${build - 1}.${patch}`
+
+/** A newer build than the library's version, of its major version. */
+const later = `${major}.${minor}.${build}.${patch + 1}`
+
+/** The builds this release runs here. */
+const releaseRuns = await Effect.runPromise(
+  SessionPool.runnableBuilds(process.platform).pipe(Effect.provide(NodeServices.layer))
+)
+
+const urlOf = (url: string) => Schema.decodeUnknownSync(ReleaseList.ReleaseListUrl)(url)
+
+/** A setting as `readSettings` reads it, of `value`, from `source`: its default, unless given. */
+const readOf = <A>(
+  names: Omit<SettingNames, "secret" | "kind">,
+  value: A,
+  source: Source = { _tag: "Default" }
+): Read<A> => ({
+  names: { ...names, secret: false, kind: "program" },
+  value,
+  source
+})
+
+/** The settings `withAutoUpdate` reads: autoUpdate as `on`, the browser the default unless named, in `directory`. */
+const readsOf = (
+  on: boolean,
+  directory: string,
+  named = false
+): Pick<Reads, "autoUpdate" | "browser" | "browserDirectory"> => ({
+  autoUpdate: readOf({ key: ["autoUpdate"], flag: "auto-update", variable: "XRIO_AUTO_UPDATE" }, on),
+  browser: readOf(
+    { key: ["browser"], flag: "browser", variable: "XRIO_BROWSER_PATH" },
+    Option.some("/opt/xrio/chrome"),
+    named ? { _tag: "Flag" } : { _tag: "Default" }
+  ),
+  browserDirectory: readOf(
+    { key: ["browserDirectory"], flag: "browser-directory", variable: "XRIO_BROWSER_DIRECTORY" },
+    Option.some(directory)
+  )
+})
+
+/** An Engine's options, with its release check on, reading `list`. */
+const optionsOf = (list: string, executablePath = "/opt/xrio/chrome"): Engine.EngineOptions => ({
+  browser: { executablePath, screen: { width: 1920, height: 1080 }, environment: {} },
+  locationDatabase: "/nonexistent/xrio.mmdb",
+  stateDirectory: "/nonexistent/xrio-state",
+  allow: [],
+  releaseCheck: { list: urlOf(list) }
+})
+
+/** The warnings logged while a test runs, by their messages, with their annotations. */
+const warnings = () => {
+  const logged: Array<string> = []
+  const annotations: Array<Readonly<Record<string, unknown>>> = []
+  const logger = Logger.make((options) => {
+    if (options.logLevel !== "Warn") return
+    logged.push(String(options.message))
+    annotations.push({ ...options.fiber.getRef(References.CurrentLogAnnotations) })
+  })
+  return { logged, annotations, layer: Logger.layer([logger]) }
+}
+
+/** The list at `url`, read and verified as the release check reads it, and what it hands `autoUpdate` of `version`. */
+const updateOf = (url: string, version: string, replaces = older) =>
+  Effect.map(
+    ReleaseList.read(urlOf(url)).pipe(trusting()),
+    ({ list }): ReleaseCheck.Update => ({ version, replaces, list, listUrl: new URL(url), platform })
+  )
+
+/** `options`' `autoUpdate`, which the test fails without. */
+const autoUpdateOf = (options: Engine.EngineOptions) =>
+  options.releaseCheck?.autoUpdate ?? assert.fail("no autoUpdate was given to the release check")
+
+/** The bytes of every file of a build's folder, by name, to tell whether anything in it changed. */
+const filesOf = (folder: string) =>
+  Effect.gen(function*() {
+    const fileSystem = yield* FileSystem.FileSystem
+    const names = (yield* fileSystem.readDirectory(folder)).toSorted()
+    return names.map((name) => [name, readFileSync(`${folder}/${name}`).toString("base64")])
+  })
+
+/** A browser directory whose default is `version`, installed from a list on 127.0.0.1, with its folder. */
+const withDefault = (version: string) =>
+  Effect.gen(function*() {
+    const fileSystem = yield* FileSystem.FileSystem
+    const directory = `${yield* fileSystem.makeTempDirectoryScoped()}/browsers`
+    const served = yield* releases([{ version, archive: yield* archiveOf(version) }])
+    const listUrl = new URL(served.list)
+    const { list } = yield* ReleaseList.read(urlOf(served.list)).pipe(trusting())
+    const usable = ReleaseList.downloadOf(list, listUrl, version, platform)
+    if (usable._tag !== "Success") return assert.fail(usable.failure)
+    const done = yield* BrowserBuilds.install(directory, version, usable.success, listUrl, releaseRuns, {
+      keeps: () => false
+    })
+    return { directory, folder: `${directory}/${version}`, executablePath: done.executablePath }
+  })
+
+describe.skipIf(process.platform === "win32")("autoUpdate", () => {
+  it.effect("installs the build it is handed beside the one xrio ran, makes it the default, and logs it", () => {
+    const { annotations, layer, logged } = warnings()
+    return Effect.gen(function*() {
+      const { directory, folder } = yield* withDefault(older)
+      const before = yield* filesOf(folder)
+      const { asked, list } = yield* releases([{ version: library, archive: yield* archiveOf(library) }])
+      const options = yield* withAutoUpdate(optionsOf(list), readsOf(true, directory))
+      yield* autoUpdateOf(options)(yield* updateOf(list, library))
+      const now = yield* BrowserBuilds.current(directory, releaseRuns)
+      assert.strictEqual(Option.getOrUndefined(now)?.version, library)
+      const executablePath = Option.getOrUndefined(now)?.executablePath ?? ""
+      assert.deepStrictEqual(logged, [
+        `autoUpdate installed Xrio Browser ${library}, which replaces ${older}, at ${executablePath}: xrio runs it `
+        + "from the next Engine that starts"
+      ])
+      assert.deepStrictEqual(annotations[0], { version: library, replacedVersion: older })
+      assert.include(asked, `/${library}.tar.gz`)
+      // The build xrio ran, which an Engine may still run, is as it was.
+      assert.deepStrictEqual(yield* filesOf(folder), before)
+    }).pipe(Effect.scoped, Effect.provide(Layer.merge(layer, NodeServices.layer)))
+  }, { timeout: 60_000 })
+
+  it.effect("downloads nothing where the default stands for the build already, as another install made it", () => {
+    const { layer, logged } = warnings()
+    return Effect.gen(function*() {
+      // The default stands for the build handed: the library's own, as another install made it.
+      const { directory } = yield* withDefault(library)
+      const { asked, list } = yield* releases([{ version: library, archive: yield* archiveOf(library) }])
+      yield* autoUpdateOf(yield* withAutoUpdate(optionsOf(list), readsOf(true, directory)))(
+        yield* updateOf(list, library)
+      )
+      assert.deepStrictEqual(asked.filter((path) => path.endsWith(".tar.gz")), [])
+      assert.deepStrictEqual(logged, [])
+    }).pipe(Effect.scoped, Effect.provide(Layer.merge(layer, NodeServices.layer)))
+  }, { timeout: 60_000 })
+
+  it.effect("installs nothing, and keeps the default, where the download fails its check, and says why", () => {
+    const { annotations, layer, logged } = warnings()
+    return Effect.gen(function*() {
+      const { directory, folder } = yield* withDefault(older)
+      const archive = yield* archiveOf(library)
+      // The list's SHA-256 is the archive's; what the server sends is another build's.
+      const { list } = yield* releases([{ version: library, archive, sent: yield* archiveOf(older) }])
+      yield* autoUpdateOf(yield* withAutoUpdate(optionsOf(list), readsOf(true, directory)))(
+        yield* updateOf(list, library)
+      )
+      assert.deepStrictEqual(logged, ["autoUpdate installed nothing, and the build xrio ran is kept"])
+      assert.strictEqual(annotations[0]?.["version"], library)
+      assert.match(
+        String(annotations[0]?.["reason"]),
+        new RegExp(`^Xrio Browser ${library.replaceAll(".", "\\.")} was not installed`)
+      )
+      const now = yield* BrowserBuilds.current(directory, releaseRuns)
+      assert.strictEqual(Option.getOrUndefined(now)?.version, older)
+      assert.deepStrictEqual(
+        (yield* (yield* FileSystem.FileSystem).readDirectory(directory)).filter((name) =>
+          !name.startsWith(".") && !name.startsWith("current-")
+        ),
+        [older]
+      )
+      assert.isTrue(yield* (yield* FileSystem.FileSystem).exists(folder))
+    }).pipe(Effect.scoped, Effect.provide(Layer.merge(layer, NodeServices.layer)))
+  }, { timeout: 60_000 })
+
+  // On the live clock, with a whole Engine whose browser is a stand-in for the default build. The build installed
+  // is the library's own, the one build an Engine can open a Session on wherever Sessions present Personas, so the
+  // install is handed a later build directly, which the release check hands only where this release runs it.
+  it.live(
+    "installs while a Session is open on the Engine's build, which the Engine and the Session keep running",
+    () => {
+      const { layer, logged } = warnings()
+      return Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const { directory, executablePath, folder } = yield* withDefault(library)
+        const before = yield* filesOf(folder)
+        const { list } = yield* releases([{ version: later, archive: yield* archiveOf(later) }])
+        // Xrio Browser of the build installed, which reads the IP echo endpoint's page as it reads `ip=1.1.1.1`.
+        const browser = yield* makeStandInBrowser(
+          (command, standIn) =>
+            command.method === "Xrio.createSessionContext"
+              ? Effect.succeed({ browserContextId: "persona" })
+              : echoing("ip=1.1.1.1")(command, standIn),
+          { product: `HeadlessChrome/${library}` }
+        )
+        const options = yield* withAutoUpdate({
+          ...optionsOf(list, executablePath),
+          launch: browser.launch,
+          locationDatabase: yield* temporaryFile(maxMindDb([])),
+          stateDirectory: yield* fileSystem.makeTempDirectoryScoped(),
+          allow: [],
+          jobs: { concurrency: 0 },
+          echoEndpoint: "https://1.1.1.1/cdn-cgi/trace",
+          // Never checked while the test runs, so that the stand-in's health is no part of it.
+          browserLimits: { checkIntervalMs: 3_600_000 }
+        }, readsOf(true, directory))
+        const { releaseCheck: _handedDirectly, ...engine } = options
+        const built = yield* Layer.build(Engine.layer(engine))
+        const pool = Context.get(built, SessionPool.SessionPool)
+        const session = yield* pool.fresh()
+        yield* autoUpdateOf(options)(yield* updateOf(list, later, library))
+        assert.isTrue(
+          logged.some((line) => line.startsWith(`autoUpdate installed Xrio Browser ${later}`)),
+          String(logged)
+        )
+        // The default is the new build, for the next Engine that starts.
+        assert.strictEqual(
+          Option.getOrUndefined(yield* BrowserBuilds.current(directory, releaseRuns))?.version,
+          later
+        )
+        // This Engine still runs its own build, which it launched once and never closed, and its Session still
+        // opens a page.
+        assert.strictEqual(pool.browserVersion, library)
+        assert.notInclude(browser.received().map(({ method }) => method), "Browser.close")
+        yield* session.openPage
+        // The build the Session runs on is as it was.
+        assert.deepStrictEqual(yield* filesOf(folder), before)
+      }).pipe(Effect.scoped, trusting(), Effect.provide(Layer.merge(layer, NodeServices.layer)))
+    },
+    { timeout: 60_000 }
+  )
+
+  it.effect("is given only with the setting on, the release check on, and no setting naming the browser", () => {
+    const { layer, logged } = warnings()
+    return Effect.gen(function*() {
+      const list = "http://127.0.0.1:9/releases.json"
+      const options = optionsOf(list)
+      // Off: the options as they were.
+      assert.strictEqual(yield* withAutoUpdate(options, readsOf(false, "/nonexistent/browsers")), options)
+      const { releaseCheck: _off, ...unchecked } = options
+      assert.strictEqual(yield* withAutoUpdate(unchecked, readsOf(true, "/nonexistent/browsers")), unchecked)
+      assert.deepStrictEqual(logged, [])
+      // A browser a setting names wins over the build installed, so this Engine installs nothing, and says so.
+      assert.strictEqual(yield* withAutoUpdate(options, readsOf(true, "/nonexistent/browsers", true)), options)
+      assert.deepStrictEqual(logged, [
+        "autoUpdate installs nothing for this Engine: --browser names the browser it runs, which wins over the build "
+        + "xrio installs"
+      ])
+      // On, with the default build: given.
+      assert.isFunction(
+        (yield* withAutoUpdate(options, readsOf(true, "/nonexistent/browsers"))).releaseCheck?.autoUpdate
+      )
+    }).pipe(Effect.provide(Layer.merge(layer, NodeServices.layer)))
+  })
+})

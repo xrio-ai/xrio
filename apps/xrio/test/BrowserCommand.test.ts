@@ -9,7 +9,6 @@ import { migrateAsNewer, refusal } from "@xrio-dev/engine/test/NewerEngine"
 import { makeTestKey, signedList, testKey, trusting } from "@xrio-dev/engine/test/ReleaseSigning"
 import { Duration, Effect, FileSystem, Option, Result, Schema } from "effect"
 import { execFileSync, spawnSync } from "node:child_process"
-import { createHash } from "node:crypto"
 import {
   chmodSync,
   mkdirSync,
@@ -20,7 +19,6 @@ import {
   statSync,
   writeFileSync
 } from "node:fs"
-import { createServer } from "node:http"
 import { dirname } from "node:path"
 import { gzipSync } from "node:zlib"
 import { ErrorBody } from "xrio-contract"
@@ -31,9 +29,8 @@ import { databaseNotFetched, notInstalled, notUpdated, usageError } from "../src
 import * as OwnFiles from "../src/OwnFiles.ts"
 import { nameTheBrowser } from "../src/Settings.ts"
 import { withVariable } from "./ProcessVariable.ts"
+import { archiveOf, browserScript, listedBuild, listText, platform, releases, sha256 } from "./ServedBuilds.ts"
 import { xrio } from "./Xrio.ts"
-
-const platform = `${process.platform}-${process.arch}`
 
 /**
  * The version of Xrio Browser the Persona library is for, the one build this
@@ -78,228 +75,6 @@ const defaultFile = BrowserBuilds.currentName(releaseRuns) ?? assert.fail("this 
 
 /** A stand-in for a browser that says it is `version` when asked, as Chromium does, and starts no further. */
 const versionScript = (version: string) => `#!/bin/sh\necho "Chromium ${version}"\n`
-
-/**
- * A stand-in for a browser that says it is `version` when asked, and starts
- * as the Engine starts a browser: it answers each command over the
- * browser's pipes, its version among them, and ends when it is closed.
- */
-const browserScript = (version: string, probe: "answers" | "refuses" | "is silent" = "answers") =>
-  `#!${process.execPath}
-const version = ${JSON.stringify(version)}
-const probe = ${JSON.stringify(probe)}
-if (process.argv.includes("--version")) {
-  console.log("Chromium " + version)
-  process.exit(0)
-}
-const fs = require("node:fs")
-const out = fs.createWriteStream(null, { fd: 4 })
-let buffered = ""
-const input = fs.createReadStream(null, { fd: 3, encoding: "utf8" })
-input.on("data", (chunk) => {
-  buffered += chunk
-  for (let end = buffered.indexOf("\\0"); end >= 0; end = buffered.indexOf("\\0")) {
-    const message = JSON.parse(buffered.slice(0, end))
-    buffered = buffered.slice(end + 1)
-    // Xrio Browser's own command, which the Engine tells it by: answered, refused as Chrome refuses it, or never.
-    if (message.method.startsWith("Xrio.") && probe !== "answers") {
-      if (probe === "refuses") {
-        out.write(JSON.stringify({ id: message.id, error: { code: -32601, message: "not found" } }) + "\\0")
-      }
-      continue
-    }
-    const result = message.method === "Browser.getVersion"
-      ? { protocolVersion: "1.3", product: "HeadlessChrome/" + version, revision: "", userAgent: "", jsVersion: "" }
-      : message.method === "SystemInfo.getProcessInfo"
-      ? { processInfo: [] }
-      : message.method === "Storage.getCookies"
-      ? { cookies: [] }
-      : {}
-    out.write(JSON.stringify({ id: message.id, result }) + "\\0")
-    // Both pipes closed as it ends, as a browser closes them.
-    if (message.method === "Browser.close") {
-      input.destroy()
-      out.end(() => process.exit(0))
-    }
-  }
-})
-`
-
-/** How a test's archive differs from a build's. */
-interface ArchiveOptions {
-  /** The stand-in browser's mode: 0o755 by default. */
-  readonly mode?: number
-  /** The stand-in's own script, in place of one that says its version and starts. */
-  readonly script?: string
-  /** Makes `chrome` a symbolic link to this path, in place of the stand-in browser. */
-  readonly link?: string
-  /** Adds `locales`, a folder of mode 0555 holding a file, whose entries its user may not remove. */
-  readonly readOnlyFolder?: boolean
-}
-
-/**
- * A build's archive, as `tar` makes it: `chrome` at its top, the stand-in
- * browser of `version`, beside a file of its resources.
- */
-const archiveOf = (version: string, options: ArchiveOptions = {}) =>
-  Effect.gen(function*() {
-    const fileSystem = yield* FileSystem.FileSystem
-    const folder = yield* fileSystem.makeTempDirectoryScoped()
-    if (options.link === undefined) {
-      yield* fileSystem.writeFileString(`${folder}/chrome`, options.script ?? browserScript(version), {
-        mode: options.mode ?? 0o755
-      })
-      yield* fileSystem.chmod(`${folder}/chrome`, options.mode ?? 0o755)
-    } else {
-      yield* fileSystem.symlink(options.link, `${folder}/chrome`)
-    }
-    yield* fileSystem.writeFileString(`${folder}/resources.pak`, "x".repeat(4_096))
-    if (options.readOnlyFolder !== true) {
-      return execFileSync("tar", ["-czf", "-", "-C", folder, "chrome", "resources.pak"])
-    }
-    yield* fileSystem.makeDirectory(`${folder}/locales`)
-    yield* fileSystem.writeFileString(`${folder}/locales/en-US.pak`, "x")
-    yield* fileSystem.chmod(`${folder}/locales`, 0o555)
-    const archive = execFileSync("tar", ["-czf", "-", "-C", folder, "chrome", "resources.pak", "locales"])
-    // Writable again, so that the scope can remove the folder it was made in.
-    yield* fileSystem.chmod(`${folder}/locales`, 0o755)
-    return archive
-  })
-
-const sha256 = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex")
-
-/** The identifier the list gives each build's archive unless a test says otherwise. */
-const listedBuild = "0".repeat(16)
-
-/** What the server sends for a build's archive: the archive, or what a test makes of it. */
-interface Served {
-  readonly version: string
-  /** The archive the list describes: its length and SHA-256. */
-  readonly archive: Buffer
-  /** What the server sends instead, if anything. */
-  readonly sent?: Buffer
-  readonly executable?: string
-  /** The platform its download is for: this one by default. */
-  readonly platform?: string
-  /** The archive's file on the server, beside the list: `<version>.tar.gz` by default. */
-  readonly file?: string
-  /** Its download's URL as the list gives it: its file's name, relative to the list, by default. */
-  readonly url?: string
-  /** The identifier of the build its archive holds, as the list gives it: `0000000000000000` by default. */
-  readonly build?: string
-  /** The SHA-256 the list gives: the archive's by default. */
-  readonly sha256?: string
-  /** Whether the list marks it a security build: true by default. */
-  readonly security?: boolean
-  /** Run as its archive is asked for, before the server answers. */
-  readonly asked?: () => void
-  /** Sends the archive's first half and then nothing, holding the answer open. */
-  readonly stalls?: boolean
-  /** The location database the list gives the build, if any. */
-  readonly database?: ServedDatabase
-}
-
-/** What the server sends for a build's location database, and what the list gives of it. */
-interface ServedDatabase {
-  /** The file the list describes, a MaxMind DB file compressed with gzip: its length and SHA-256. */
-  readonly packed: Buffer
-  /** What the server sends instead, if anything. */
-  readonly sent?: Buffer
-  /** The database's file on the server, beside the list: `dbip-city-lite.mmdb.gz` by default. */
-  readonly file?: string
-  /** The build time the list gives: the test database's (`buildEpoch`) by default. */
-  readonly buildEpoch?: number
-  /** What the list gives in place of the entry, as one that cannot be read. */
-  readonly entry?: unknown
-  /** Run as the database is asked for, before the server answers. */
-  readonly asked?: () => void
-}
-
-/** The file a served database is at, beside the list. */
-const databaseFileOf = (database: ServedDatabase) => database.file ?? "dbip-city-lite.mmdb.gz"
-
-/** The file a served archive is at, beside the list. */
-const fileOf = (served: Served) => served.file ?? `${served.version}.tar.gz`
-
-/**
- * The text of a list that names one build for this platform for each of
- * `builds`, a security build unless it says otherwise, each archive at its
- * file (`fileOf`), relative to the list (`releases`).
- */
-const listText = (builds: ReadonlyArray<Served>) =>
-  JSON.stringify({
-    issuedAt: 1,
-    builds: builds.map((served) => ({
-      version: served.version,
-      security: served.security ?? true,
-      downloads: {
-        [served.platform ?? platform]: {
-          url: served.url ?? fileOf(served),
-          sha256: served.sha256 ?? sha256(served.archive),
-          size: served.archive.length,
-          executable: served.executable ?? "chrome",
-          build: served.build ?? listedBuild
-        }
-      },
-      ...(served.database === undefined ? {} : {
-        locationDatabase: served.database.entry ?? {
-          url: databaseFileOf(served.database),
-          sha256: sha256(served.database.packed),
-          size: served.database.packed.length,
-          buildEpoch: served.database.buildEpoch ?? buildEpoch
-        }
-      })
-    }))
-  })
-
-/**
- * A server on 127.0.0.1, until the scope closes, whose `/releases.json`
- * is the list of `builds` (`listText`), with each path it was asked for.
- * The list is signed by the tests' key, which the tests' runs of `xrio`
- * trust; `signed` gives what is served in its place, at each request.
- */
-const releases = (builds: ReadonlyArray<Served>, signed: (text: string) => string = signedList) =>
-  Effect.acquireRelease(
-    Effect.callback<{ readonly list: string; readonly asked: Array<string>; readonly close: () => void }>((resume) => {
-      const asked: Array<string> = []
-      const server = createServer((req, res) => {
-        asked.push(req.url ?? "")
-        if (req.url === "/releases.json") {
-          res.writeHead(200, { "content-type": "application/json" })
-          res.end(signed(listText(builds)))
-          return
-        }
-        const database = builds.findLast((each) =>
-          each.database !== undefined && req.url === `/${databaseFileOf(each.database)}`
-        )?.database
-        if (database !== undefined) {
-          database.asked?.()
-          res.writeHead(200, { "content-type": "application/gzip" })
-          res.end(database.sent ?? database.packed)
-          return
-        }
-        const served = builds.findLast((each) => req.url === `/${fileOf(each)}`)
-        if (served === undefined) {
-          res.writeHead(404).end()
-          return
-        }
-        served.asked?.()
-        res.writeHead(200, { "content-type": "application/gzip" })
-        const body = served.sent ?? served.archive
-        if (served.stalls === true) {
-          res.write(body.subarray(0, Math.floor(body.length / 2)))
-          return
-        }
-        res.end(body)
-      })
-      server.listen(0, "127.0.0.1", () => {
-        const address = server.address()
-        const port = address !== null && typeof address === "object" ? address.port : 0
-        resume(Effect.succeed({ list: `http://127.0.0.1:${port}/releases.json`, asked, close: () => server.close() }))
-      })
-    }),
-    ({ close }) => Effect.sync(close)
-  )
 
 /**
  * A location database a setting names, so that `xrio browser update` leaves

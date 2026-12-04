@@ -900,6 +900,20 @@ const flaggedSettings = {
       + "connection, and warns while it names a security build of Xrio Browser newer than the one it runs: true or "
       + "false, false by default until the first release"
   }, Effect.succeed(false)),
+  autoUpdate: withDefault({
+    key: ["autoUpdate"],
+    flag: "auto-update",
+    kind: "program",
+    variable: "XRIO_AUTO_UPDATE",
+    metavar: "boolean",
+    schema: Schema.Boolean,
+    description: "Whether an Engine that xrio serve runs, or that a command starts, installs in --browser-directory "
+      + "the newer security build of Xrio Browser its release check finds, from a release list signed by a key this "
+      + "release trusts, where it runs the build xrio browser install or update made the default: true or false, "
+      + "false by default; it needs the release check on. The Engine and its Sessions keep the build they run, and "
+      + "xrio runs the new one from the next Engine that starts. An Engine xrio fetch runs in its own process installs "
+      + "nothing"
+  }, Effect.succeed(false)),
   releaseList: optional({
     key: ["releaseList"],
     flag: "release-list",
@@ -1741,11 +1755,19 @@ export const readSettings = Effect.fn("Settings.read")(
         })),
         Effect.mapError((error) => new SettingProblem({ message: error.message }))
       )
-    const { releaseCheck, releaseList } = reads
+    const { autoUpdate, releaseCheck, releaseList } = reads
     if (releaseCheck.value && Option.isNone(releaseList.value)) {
       return yield* new SettingProblem({
         message: `${describeSource(releaseCheck.names, releaseCheck.source)} turns the release check on, and no `
           + "release list is named for it to read: --release-list, XRIO_RELEASE_LIST or releaseList in xrio.yaml"
+      })
+    }
+    // Refused, rather than left to install nothing, so that a user who turns it on learns that it would not.
+    if (autoUpdate.value && !releaseCheck.value) {
+      return yield* new SettingProblem({
+        message: `${describeSource(autoUpdate.names, autoUpdate.source)} turns autoUpdate on, and the release check, `
+          + "whose finding it installs, is off: turn it on with --release-check true, XRIO_RELEASE_CHECK or "
+          + "releaseCheck in xrio.yaml"
       })
     }
     return {

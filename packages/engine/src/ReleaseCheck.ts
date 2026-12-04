@@ -3,7 +3,7 @@
  * The release check: an Engine that runs reads the release list at most once
  * a day, and warns while it names a security build newer than the browser
  * the Engine runs, or, for a browser this release of `xrio` is not made for,
- * one that it is.
+ * one that it is. Given `autoUpdate`, it hands it a newer build to install.
  */
 import {
   Clock,
@@ -26,10 +26,41 @@ import { runnableBuilds, SessionPool } from "./SessionPool.ts"
 import { failedLocked, lockWait, reasonOf, retryingOnLock, Storage } from "./Storage.ts"
 import * as VerifiedLists from "./VerifiedLists.ts"
 
+/**
+ * A newer build the check hands `ReleaseCheckOptions.autoUpdate` to
+ * install: the newest newer security build this release runs, whose
+ * download can be installed, of the list this release goes by.
+ */
+export interface Update {
+  /** The build's version. */
+  readonly version: string
+  /** The version of the browser the Engine runs, which it replaces. */
+  readonly replaces: string
+  /** The list that names it, its signature verified by a key this release trusts. */
+  readonly list: ReleaseList.ReleaseList
+  /** The list's URL, which its download's URL is read against. */
+  readonly listUrl: URL
+  /** The platform its download is for, as the check compared the list for it. */
+  readonly platform: string
+}
+
 /** How the Engine checks for a newer build. */
 export interface ReleaseCheckOptions {
   /** The release list to read. */
   readonly list: ReleaseList.ReleaseListUrl
+  /**
+   * Installs a newer build the list names, where `autoUpdate` is on. After
+   * each turn of the check, it is handed the build `ReleaseList.nextBuild`
+   * chooses for the Engine's browser from the list this release goes by,
+   * where that build replaces the browser, is newer than it, and its
+   * download can be installed (`Update`): once a day at most for one build,
+   * so that an install that failed is tried again the next day, and never
+   * for a list no key this release trusts verifies, since none is kept. The
+   * check waits for it before its next turn, and an Engine that closes
+   * meanwhile interrupts it. It never fails: what it did, or why it did
+   * nothing, is its own to say.
+   */
+  readonly autoUpdate?: ((update: Update) => Effect.Effect<void>) | undefined
 }
 
 /** The browser the Engine runs, as the check compares it with the list. */
@@ -232,6 +263,8 @@ interface Carried {
   warned: string | undefined
   unkept: Option.Option<Unkept>
   waitingFor: Option.Option<number>
+  /** The version last handed `autoUpdate` since the day's turn, so that one build is handed once a day at most. */
+  handed: string | undefined
   /** Tells what the check has found as it warns of it (`ReleaseCheckStatus`). */
   readonly report: (state: ReleaseCheckState) => Effect.Effect<void>
 }
@@ -514,9 +547,10 @@ const turn = Effect.fn("ReleaseCheck.turn")(function*(
   const found = due ? foundOf(yield* VerifiedLists.newestKept(list), list, platform) : before
   yield* warnOf(found ?? before, browser, carried)
   if (pending) return Duration.toMillis(pendingLook)
-  // Nothing more to wait for, and the next day's warning is given again.
+  // Nothing more to wait for, and the next day's warning is given again, and its build handed again.
   carried.waitingFor = Option.none()
   carried.warned = undefined
+  carried.handed = undefined
   return Math.max(0, Math.min(claimApartMs, lastClaim + claimApartMs - after))
 })
 
@@ -553,6 +587,38 @@ const lookAsItCloses = Effect.fn("ReleaseCheck.lookAsItCloses")(
   (effect) => Effect.ignore(effect)
 )
 
+/**
+ * Hands `autoUpdate` the build it installs (`ReleaseCheckOptions.autoUpdate`)
+ * of the list this release goes by for `list` (`VerifiedLists.newest`), a
+ * look that writes nothing and takes no lock: the build
+ * `ReleaseList.nextBuild` chooses for `browser`, where it replaces it, is
+ * newer than it, and its download can be installed, unless `carried` has
+ * handed it since the day's turn. A look that fails hands nothing, and the
+ * next turn looks again.
+ */
+const handUpdate = Effect.fn("ReleaseCheck.handUpdate")(function*(
+  list: ReleaseList.ReleaseListUrl,
+  browser: RunningBrowser,
+  platform: string,
+  autoUpdate: (update: Update) => Effect.Effect<void>,
+  carried: Carried
+) {
+  const kept = yield* VerifiedLists.newest(list).pipe(Effect.orElseSucceed(() => Option.none()))
+  if (Option.isNone(kept)) return
+  const listUrl = new URL(list)
+  const next = ReleaseList.nextBuild(
+    ReleaseList.foundIn(kept.value.list, listUrl, platform),
+    browser.version,
+    browser.runnable
+  )
+  if (
+    next?._tag !== "Replaces" || !next.installable || !ReleaseList.isNewer(next.version, browser.version)
+    || next.version === carried.handed
+  ) return
+  carried.handed = next.version
+  yield* autoUpdate({ version: next.version, replaces: browser.version, list: kept.value.list, listUrl, platform })
+})
+
 /** Whether the check reads the list for `browser`: Xrio Browser, whose version is four whole numbers. */
 const reads = (browser: Pick<RunningBrowser, "xrioBrowser" | "version">) =>
   browser.xrioBrowser && Schema.is(ReleaseList.BuildVersion)(browser.version)
@@ -580,6 +646,9 @@ export const startingState = (browser: Pick<RunningBrowser, "xrioBrowser" | "ver
  * turn in which Storage finds a newer Engine's version of the database
  * (`Storage.Newer`), its wait cut short by the finding: each statement it
  * would run from then on is refused, and it would only warn of that again.
+ * With `options.autoUpdate`, each turn that ends hands it the build it
+ * installs, if any (`handUpdate`), and the wait for the next turn starts
+ * once it has ended.
  */
 export const run = Effect.fn("ReleaseCheck.run")(
   function*(
@@ -597,7 +666,18 @@ export const run = Effect.fn("ReleaseCheck.run")(
     const { newer } = yield* Storage
     const key = VerifiedLists.keyOf(options.list)
     let failures = 0
-    const carried: Carried = { warned: undefined, unkept: Option.none(), waitingFor: Option.none(), report }
+    const carried: Carried = {
+      warned: undefined,
+      unkept: Option.none(),
+      waitingFor: Option.none(),
+      handed: undefined,
+      report
+    }
+    const { autoUpdate } = options
+    // After a turn that ended, which has kept what it read.
+    const handed = autoUpdate === undefined
+      ? Effect.void
+      : Effect.suspend(() => handUpdate(options.list, browser, platform, autoUpdate, carried))
     // A close while another Engine's read is under way looks for its result, whether it comes during the
     // wait between turns or during a turn's own reads of the database.
     const othersReadAsItCloses = Effect.suspend(() =>
@@ -613,6 +693,7 @@ export const run = Effect.fn("ReleaseCheck.run")(
             failures = 0
           })
         ),
+        Effect.tap(() => handed),
         Effect.catch((error) => {
           const retryMs = Math.min(Duration.toMillis(interval), Duration.toMillis(firstRetry) * 2 ** failures)
           failures += 1
