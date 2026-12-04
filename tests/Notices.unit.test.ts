@@ -9,10 +9,11 @@
  * manifest's `files` names it, though it never leaves out a `LICENSE`.
  *
  * The `xrio` package bundles the workspace's packages it depends on, so its
- * `NOTICE` carries, for each of their source files that states a license
- * other than its package's, as the Engine's tables generated from Dawn's
- * and Chromium's data do, the file's copyright line and that license's text
- * in the same part of the `NOTICE`.
+ * `NOTICE` names the file of its bundled npm packages' notices and carries,
+ * for each of their source files that states a license other than its
+ * package's, as the Engine's tables generated from Dawn's and Chromium's
+ * data do, a part with the file's copyright line and that license's whole
+ * text as the repository holds it, which its head lists.
  *
  * That the packed contract, TypeScript SDK and Python SDK carry the two files
  * is held by the checks of the packed packages,
@@ -119,51 +120,120 @@ const copyrightOf = (text: string): string | undefined =>
     line !== undefined
   )
 
+const oneSpaced = (text: string) => text.replace(/\s+/g, " ").trim()
+
+/** A license's text with its copyright lines left out, read with every run of white space as one space. */
+const licenseBody = (text: string) =>
+  oneSpaced(text.split("\n").filter((line) => !/^\W*Copyright\b/.test(line)).join("\n"))
+
+/** A `NOTICE`'s parts, each between two lines of `=`, the first being its head. */
+const noticeParts = (text: string): ReadonlyArray<string> => text.split(/^=+$/m)
+
+/** A part's title: its first line that is not blank. */
+const titleOf = (part: string): string => part.split("\n").find((line) => line.trim() !== "")?.trim() ?? ""
+
+/** A part's text after its title. */
+const bodyOf = (part: string): string => {
+  const lines = part.split("\n")
+  return lines.slice(lines.findIndex((line) => line.trim() !== "") + 1).join("\n")
+}
+
 /**
- * Passages that every text of a license holds, by the license's SPDX
- * identifier, each read with every run of white space as one space, since
- * two copies of one license may wrap their lines apart.
+ * Where the repository holds the text of a license a bundled file states:
+ * the file, and how the text is read from it.
  */
-const licenseTextPassages: ReadonlyMap<string, ReadonlyArray<string>> = new Map([
-  ["BSD-3-Clause", [
-    "Redistribution and use in source and binary forms, with or without modification, are permitted provided that the following conditions are met:",
-    "Neither the name of",
-    "THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS \"AS IS\""
-  ]]
+interface LicenseTextSource {
+  readonly file: string
+  readonly read: (text: string) => string
+}
+
+/** Dawn's `gpu_info.json` holds its license in its `_comment`, a line to each entry. */
+const DawnTable = Schema.fromJsonString(Schema.Struct({ _comment: Schema.Array(Schema.String) }))
+
+/**
+ * Where the repository holds the license text of each file the `xrio`
+ * package bundles under another project's license, by the file's path from
+ * the root: Dawn's in the table the Engine's table of GPU architectures is
+ * generated from, and Chromium's in the part of the repository's `NOTICE`
+ * that holds it.
+ */
+const licenseTextSources: ReadonlyMap<string, LicenseTextSource> = new Map([
+  ["packages/engine/src/generated/gpuArchitectures.ts", {
+    file: "packages/engine/dawn/gpu_info.json",
+    // oxlint-disable-next-line no-underscore-dangle -- the field's name is Dawn's own, in its gpu_info.json.
+    read: (text) => Schema.decodeUnknownSync(DawnTable)(text)._comment.join("\n")
+  }],
+  ["packages/engine/src/generated/chromeLocales.ts", {
+    file: "NOTICE",
+    read: (text) => bodyOf(noticeParts(text).find((part) => titleOf(part).startsWith("Chromium's license")) ?? "")
+  }]
 ])
 
-const oneSpaced = (text: string) => text.replace(/\s+/g, " ")
+/** The file the `xrio` package's build writes with each bundled npm package's notice, which its `NOTICE` names. */
+const thirdPartyNotices = "THIRD_PARTY_NOTICES.txt"
+
+/**
+ * Whether a TypeScript file declares types alone: each of its statements, as
+ * the lines that start at its first column give them, declares a namespace,
+ * a module, an interface or a type, or closes one, and the rest is comments.
+ * TypeScript erases such a file from every module that imports it, so no
+ * bundle holds it, as none holds the driver's types of the DevTools
+ * protocol.
+ */
+const declaresTypesAlone = (text: string): boolean =>
+  text.split("\n").every((line) =>
+    line === "" || /^\s/.test(line) || /^(?:\/\/|\/\*)/.test(line) || line === "}" ||
+    /^(?:export\s+)?(?:declare\s+(?:namespace|module)|interface|type)\s/.test(line)
+  )
 
 /**
  * What the `NOTICE` of the package at `from`, in the checkout at `folder`,
- * lacks: for each source file under `src/` of a workspace package it
- * bundles that states a license other than its package's, a line naming the
- * file, unless a part of the `NOTICE`, between two lines of `=`, holds the
- * file's copyright line as a line of its own and the passages of that
- * license's text.
+ * lacks. Its head, before its first line of `=`, names `thirdPartyNotices`.
+ * And for each source file under `src/` of a workspace package it bundles
+ * that states a license other than its package's, but for one that declares
+ * types alone, a part of the `NOTICE` holds the file's copyright line as a
+ * line of its own and the whole text of that license as the repository holds
+ * it (`sources`, by the file's path), its copyright lines left out and its
+ * white space read as single spaces; and the head lists that part by its
+ * title, in an entry that starts with `- ` and the title.
  */
-const bundledNoticeFaults = (folder: string, from: string): Array<string> => {
-  const parts = readFileSync(join(folder, from, "NOTICE"), "utf8").split(/^=+$/m)
+const bundledNoticeFaults = (
+  folder: string,
+  from: string,
+  sources: ReadonlyMap<string, LicenseTextSource> = licenseTextSources
+): Array<string> => {
+  const parts = noticeParts(readFileSync(join(folder, from, "NOTICE"), "utf8"))
+  const head = (parts[0] ?? "").split("\n")
   const files = trackedFiles(folder)
-  return bundledWorkspacePackages(folder, from).flatMap((packageFolder) => {
-    const license = readManifest(join(folder, packageFolder)).license
-    return files.filter((file) => file.startsWith(`${packageFolder}/src/`)).flatMap((file) => {
-      const text = readFileSync(join(folder, file), "utf8")
-      const stated = sourceLicense(file, text)
-      if (stated === undefined || stated === license) return []
-      const copyright = copyrightOf(text)
-      if (copyright === undefined) return [`${file}: states ${stated}, but names no copyright holder`]
-      const part = parts.find((lines) => lines.split("\n").includes(copyright))
-      if (part === undefined) return [`${file}: states ${stated}, but ${from}/NOTICE lacks "${copyright}"`]
-      const passages = licenseTextPassages.get(stated)
-      if (passages === undefined) {
-        return [`${file}: states ${stated}, whose text this test cannot tell; add its passages`]
-      }
-      return passages.every((passage) => oneSpaced(part).includes(passage))
-        ? []
-        : [`${file}: states ${stated}, but the part of ${from}/NOTICE with "${copyright}" lacks that license's text`]
+  const headFaults = head.some((line) => line.includes(thirdPartyNotices))
+    ? []
+    : [`${from}/NOTICE: its head does not name ${thirdPartyNotices}`]
+  return headFaults.concat(
+    bundledWorkspacePackages(folder, from).flatMap((packageFolder) => {
+      const license = readManifest(join(folder, packageFolder)).license
+      return files.filter((file) => file.startsWith(`${packageFolder}/src/`)).flatMap((file) => {
+        const text = readFileSync(join(folder, file), "utf8")
+        const stated = sourceLicense(file, text)
+        if (stated === undefined || stated === license || declaresTypesAlone(text)) return []
+        const copyright = copyrightOf(text)
+        if (copyright === undefined) return [`${file}: states ${stated}, but names no copyright holder`]
+        const part = parts.slice(1).find((lines) => lines.split("\n").includes(copyright))
+        if (part === undefined) return [`${file}: states ${stated}, but ${from}/NOTICE has no part with "${copyright}"`]
+        const title = titleOf(part)
+        const listed = head.some((line) => line.startsWith(`- ${title}`))
+          ? []
+          : [`${file}: the part of ${from}/NOTICE titled "${title}" is not listed in its head`]
+        const source = sources.get(file)
+        if (source === undefined) {
+          return [...listed, `${file}: states ${stated}, but the test does not know where its license's text is`]
+        }
+        const body = licenseBody(source.read(readFileSync(join(folder, source.file), "utf8")))
+        return body !== "" && oneSpaced(part).includes(body)
+          ? listed
+          : [...listed, `${file}: the part of ${from}/NOTICE titled "${title}" lacks the text of ${source.file}`]
+      })
     })
-  })
+  )
 }
 
 describe("each package Xrio publishes", () => {
@@ -207,54 +277,69 @@ const fixtureManifest = (
   depending: { readonly dependencies?: Record<string, string>; readonly devDependencies?: Record<string, string> } = {}
 ) => JSON.stringify({ name, license, ...depending })
 
-/** A fixture's source file under BSD-3-Clause, with `authors`' copyright line. */
-const bsdSource = (authors: string) => `// SPDX-License-Identifier: BSD-3-Clause\n// Copyright ${authors}\n`
+/** The header of a fixture's source file under BSD-3-Clause, with `authors`' copyright line. */
+const bsdHeader = (authors: string) => `// SPDX-License-Identifier: BSD-3-Clause\n// Copyright ${authors}\n`
 
-/** A fixture's text of BSD-3-Clause, its passages wrapped otherwise than the test writes them. */
-const bsdText = (licenseTextPassages.get("BSD-3-Clause") ?? []).join("\n").replaceAll(
-  ", with or without ",
-  ",\nwith or without\n"
-)
+/** A fixture's source file under BSD-3-Clause, with `authors`' copyright line, which holds code. */
+const bsdSource = (authors: string) => `${bsdHeader(authors)}export const value = 1\n`
 
 describe("the xrio package's NOTICE", () => {
   it.skipIf(skipsOutsideCheckout(root))(
-    "holds the copyright line and license text of each bundled file under another project's license",
+    "holds the copyright line, the license text and an entry of each bundled file under another project's license",
     () => {
       assert.deepStrictEqual(bundledNoticeFaults(root, "apps/xrio"), [])
     }
   )
 
-  it("is found to lack a bundled file's copyright line or license text, and only a bundled file's", () => {
+  it("is found to lack a bundled file's copyright line, license text or entry, and only a bundled file's", () => {
     const rule = "=".repeat(80)
+    const license = "Redistribution is permitted\nso long as this notice stays.\nNo warranty."
     const tracked = {
       "apps/xrio/package.json": fixtureManifest("xrio", "AGPL-3.0-only", {
         devDependencies: { engine: "workspace:*", effect: "catalog:" }
       }),
       "apps/xrio/NOTICE": [
         "Xrio",
+        "- Named code, under its license below.",
+        "- Textless code, under its license below.",
         rule,
+        "Named code",
         "Copyright 2022 Named Authors",
-        bsdText,
+        // The same text, wrapped otherwise.
+        license.replaceAll("\n", " "),
         rule,
+        "Textless code",
         "Copyright 2021 Textless Authors",
-        "Their license is BSD-3-Clause, in words this part does not hold.",
+        // The text with a sentence left out.
+        "Redistribution is permitted\nNo warranty.",
         rule,
-        "Copyright 2019 Other Authors",
-        "Under HPND-sell-variant, whose text the test cannot tell."
+        "Unlisted code",
+        "Copyright 2020 Unlisted Authors",
+        license,
+        rule,
+        "Sourceless code",
+        "Copyright 2019 Sourceless Authors"
       ].join("\n"),
+      "licenses/text.txt": `Copyright 2000 Some Authors\n${license}\n`,
       "apps/xrio/src/main.ts": "#!/usr/bin/env node\n// SPDX-License-Identifier: AGPL-3.0-only\n",
       "packages/engine/package.json": fixtureManifest("engine", "AGPL-3.0-only", {
         dependencies: { driver: "workspace:*" }
       }),
       "packages/engine/src/named.ts": bsdSource("2022 Named Authors"),
       "packages/engine/src/textless.ts": bsdSource("2021 Textless Authors"),
-      "packages/engine/src/other.ts":
-        "// SPDX-License-Identifier: HPND-sell-variant\n// Copyright 2019 Other Authors\n",
+      "packages/engine/src/unlisted.ts": bsdSource("2020 Unlisted Authors"),
+      "packages/engine/src/sourceless.ts": bsdSource("2019 Sourceless Authors"),
       "packages/engine/src/block.ts":
-        "/**\n * SPDX-License-Identifier: BSD-3-Clause\n * Copyright 2018 Block Authors\n */\n",
+        "/**\n * SPDX-License-Identifier: BSD-3-Clause\n * Copyright 2018 Block Authors\n */\nexport const a = 1\n",
       "packages/engine/src/shebang.ts": `#!/usr/bin/env node\n${bsdSource("2017 Shebang Authors")}`,
+      "packages/engine/src/types.ts": `${
+        bsdHeader("2016 Types Authors")
+      }/** Types. */\nexport declare namespace A {\n  type B = string\n}\nexport interface C {\n  readonly d: A.B\n}\n`,
+      "packages/engine/src/typed-value.ts": `${
+        bsdHeader("2015 Value Authors")
+      }export interface C {}\nexport const c = 1\n`,
       "packages/engine/src/unnamed.ts": bsdSource("2023 Unnamed Authors"),
-      "packages/engine/src/holderless.ts": "// SPDX-License-Identifier: BSD-3-Clause\n",
+      "packages/engine/src/holderless.ts": "// SPDX-License-Identifier: BSD-3-Clause\nexport const value = 1\n",
       "packages/engine/scripts/script.ts": bsdSource("2024 Script Authors"),
       "packages/driver/package.json": fixtureManifest("driver", "MIT"),
       "packages/driver/src/own.ts": "// SPDX-License-Identifier: MIT\n",
@@ -262,14 +347,23 @@ describe("the xrio package's NOTICE", () => {
       "packages/apart/package.json": fixtureManifest("apart", "AGPL-3.0-only"),
       "packages/apart/src/apart.ts": bsdSource("2026 Apart Authors")
     }
-    assert.deepStrictEqual(withCheckout(tracked, {}, (folder) => bundledNoticeFaults(folder, "apps/xrio")).toSorted(), [
-      "packages/driver/src/deep.ts: states BSD-3-Clause, but apps/xrio/NOTICE lacks \"Copyright 2025 Deep Authors\"",
-      "packages/engine/src/block.ts: states BSD-3-Clause, but apps/xrio/NOTICE lacks \"Copyright 2018 Block Authors\"",
+    const text = { file: "licenses/text.txt", read: (whole: string) => whole }
+    const sources = new Map(
+      ["named", "textless", "unlisted"].map((name) => [`packages/engine/src/${name}.ts`, text] as const)
+    )
+    const faults = withCheckout(tracked, {}, (folder) => bundledNoticeFaults(folder, "apps/xrio", sources))
+    assert.deepStrictEqual(faults.toSorted(), [
+      "apps/xrio/NOTICE: its head does not name THIRD_PARTY_NOTICES.txt",
+      "packages/driver/src/deep.ts: states BSD-3-Clause, but apps/xrio/NOTICE has no part with \"Copyright 2025 Deep Authors\"",
+      "packages/engine/src/block.ts: states BSD-3-Clause, but apps/xrio/NOTICE has no part with \"Copyright 2018 Block Authors\"",
       "packages/engine/src/holderless.ts: states BSD-3-Clause, but names no copyright holder",
-      "packages/engine/src/other.ts: states HPND-sell-variant, whose text this test cannot tell; add its passages",
-      "packages/engine/src/shebang.ts: states BSD-3-Clause, but apps/xrio/NOTICE lacks \"Copyright 2017 Shebang Authors\"",
-      "packages/engine/src/textless.ts: states BSD-3-Clause, but the part of apps/xrio/NOTICE with \"Copyright 2021 Textless Authors\" lacks that license's text",
-      "packages/engine/src/unnamed.ts: states BSD-3-Clause, but apps/xrio/NOTICE lacks \"Copyright 2023 Unnamed Authors\""
+      "packages/engine/src/shebang.ts: states BSD-3-Clause, but apps/xrio/NOTICE has no part with \"Copyright 2017 Shebang Authors\"",
+      "packages/engine/src/sourceless.ts: states BSD-3-Clause, but the test does not know where its license's text is",
+      "packages/engine/src/sourceless.ts: the part of apps/xrio/NOTICE titled \"Sourceless code\" is not listed in its head",
+      "packages/engine/src/textless.ts: the part of apps/xrio/NOTICE titled \"Textless code\" lacks the text of licenses/text.txt",
+      "packages/engine/src/typed-value.ts: states BSD-3-Clause, but apps/xrio/NOTICE has no part with \"Copyright 2015 Value Authors\"",
+      "packages/engine/src/unlisted.ts: the part of apps/xrio/NOTICE titled \"Unlisted code\" is not listed in its head",
+      "packages/engine/src/unnamed.ts: states BSD-3-Clause, but apps/xrio/NOTICE has no part with \"Copyright 2023 Unnamed Authors\""
     ])
   })
 })

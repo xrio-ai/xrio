@@ -4,10 +4,11 @@ Copyright (c) 2026 Xrio
 Xrio is licensed under the GNU Affero General Public License, version 3
 only, whose text is in LICENSE. The contract (packages/contract), the
 TypeScript SDK (packages/sdk) and the Python SDK (sdks/python) are licensed
-under the MIT License instead, whose text is in each one's LICENSE. Each
-source file names its license in its SPDX-License-Identifier line, and each
-browser patch in its License trailer. Each package built from this
-repository carries its own LICENSE and NOTICE.
+under the MIT License instead, whose text is in each one's LICENSE. Each of
+Xrio's own source files names its license in its SPDX-License-Identifier
+line, and each browser patch in its License trailer. The npm packages and
+the Python package built from this repository each carry their own LICENSE
+and NOTICE.
 
 This repository also holds material from other projects, each under its own
 license. Each is listed below with its holder and its license, and with
@@ -46,8 +47,9 @@ below the list.
   domains of the protocol, converted from V8's js_protocol.pdl; Copyright
   2017 The Chromium Authors; BSD-3-Clause, V8's license below.
 - packages/driver/src/generated/protocol.ts: the protocol's types,
-  generated from the two files above with their descriptions; under their
-  holders and licenses, as above.
+  generated from the two files above with their descriptions, under their
+  holders and licenses, as above; and from Xrio's own domain
+  (packages/driver/protocol/xrio_protocol.json), under Xrio's license.
 - packages/engine/dawn/gpu_info.json: Dawn's GPU table, unchanged; Copyright
   2022 The Dawn & Tint Authors; BSD-3-Clause; its text in the file.
 - packages/engine/src/generated/gpuArchitectures.ts: generated from Dawn's

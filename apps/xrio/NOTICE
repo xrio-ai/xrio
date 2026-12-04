@@ -6,12 +6,12 @@ version 3 only, whose text is in LICENSE.
 
 It bundles code under other licenses:
 
-- The code of the npm packages it runs, each listed with its license and
-  notice in THIRD_PARTY_NOTICES.txt.
-- The Engine's table of GPU architectures, generated from Dawn's GPU table,
-  under Dawn's license below.
-- The Engine's table of Chrome's interface languages, generated from
-  Chromium's locale data, under Chromium's license below.
+- The npm packages it runs: each is listed with its license and notice in
+  THIRD_PARTY_NOTICES.txt.
+- Dawn's GPU table: the Engine's table of GPU architectures is generated
+  from it, and it is under Dawn's license below.
+- Chromium's locale data: the Engine's table of Chrome's interface
+  languages is generated from it, and it is under Chromium's license below.
 
 ================================================================================
 Dawn's GPU table

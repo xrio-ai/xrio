@@ -29,7 +29,11 @@ const licenses: ReadonlySet<string> = new Set([
   // license of the code they change.
   "BSD-3-Clause",
   // fontconfig's configuration files, which keep fontconfig's license.
-  "HPND-sell-variant"
+  "HPND-sell-variant",
+  // The driver's types of the DevTools protocol, generated from Xrio's own
+  // domain and from Chromium's and V8's definitions, whose descriptions they
+  // keep.
+  "AGPL-3.0-only AND BSD-3-Clause"
 ])
 
 /** Whether `expression`, an SPDX line's or a `License:` trailer's, states one of `licenses`. */
@@ -192,7 +196,7 @@ export const statedLicense = (text: string, comments: CommentSyntax): string | u
 
 /**
  * Whether the file at `file`, whose text is `text`, is source, given as its
- * language's comments, needs no line, or is of a kind this test does not
+ * language's comments, needs no line, or is of a kind this module does not
  * know. A file with neither a known name nor a known extension is source
  * when it starts with a shebang, and read as a shell's, with `#` comments.
  */
