@@ -5,7 +5,8 @@
 # dependency's would be, on one whose source distribution would hold a file
 # not its own, on one whose archives would leave out its NOTICE, and on one
 # whose source imports a module it does not declare while a pytest option
-# and a hook keep the test that refuses it from running. Each runs check.sh
+# and a hook keep the test that refuses it from running, and on one whose
+# source imports a module the newest Python no longer has. Each runs check.sh
 # in a copy of this folder, so that the SDK's own files are never changed.
 #
 # usage: test-check.sh
@@ -21,19 +22,24 @@ copy() {
     "$here/NOTICE" "$here/check.sh" "$work/$1/"
 }
 
-# refused <name> <said>: check.sh fails in the copy <name>, and its output holds <said>.
+# refused <name> <said>...: check.sh fails in the copy <name>, and its output
+# holds each <said>. Its output is left in `output`.
+output=
 refused() {
-  local output status=0
-  output=$(cd "$work/$1" && UV_PROJECT_ENVIRONMENT="$work/$1/.venv" bash check.sh 2>&1) || status=$?
+  local name=$1 said status=0
+  shift
+  output=$(cd "$work/$name" && UV_PROJECT_ENVIRONMENT="$work/$name/.venv" bash check.sh 2>&1) || status=$?
   if ((status == 0)); then
-    echo "check.sh passed $1, which it must refuse" >&2
+    echo "check.sh passed $name, which it must refuse" >&2
     exit 1
   fi
-  if [[ $output != *"$2"* ]]; then
-    echo "check.sh refused $1, but its output does not say \"$2\":" >&2
-    echo "$output" >&2
-    exit 1
-  fi
+  for said in "$@"; do
+    if [[ $output != *"$said"* ]]; then
+      echo "check.sh refused $name, but its output does not say \"$said\":" >&2
+      echo "$output" >&2
+      exit 1
+    fi
+  done
 }
 
 copy as-it-is
@@ -92,4 +98,33 @@ conftest.write_text(
 EOF
 refused a-deselected-test "FAILED tests/test_package.py::test_imports_only_python_itself_and_what_it_declares"
 
-echo "check.sh passes the SDK and refuses a copied module, a stray file, a dropped NOTICE and an undeclared import a pytest option and hook keep untested"
+# An import of imghdr, a module of Python's own until 3.13, which removed it:
+# the lint, the types and the tests of what the source imports pass on the
+# oldest Python, and the package imports there, but on the newest neither
+# archive's install imports.
+copy an-import-gone-from-the-newest
+python3 -I - "$work/an-import-gone-from-the-newest" <<'EOF'
+import pathlib
+import sys
+
+client = pathlib.Path(sys.argv[1]) / "src" / "xrio" / "_client.py"
+text = client.read_text()
+for old, new in (
+    ("\nimport contextlib\n", "\nimport contextlib\nimport imghdr\n"),
+    ("\nDEFAULT_TIMEOUT = ", "\n_IMAGE_TESTS = imghdr.tests\n\nDEFAULT_TIMEOUT = "),
+):
+    if old not in text:
+        sys.exit(f"{client} does not hold {old!r}")
+    text = text.replace(old, new, 1)
+client.write_text(text)
+EOF
+refused an-import-gone-from-the-newest \
+  "The package does not import as installed from the wheel on Python 3.15." \
+  "The package does not import as installed from the source archive on Python 3.15."
+if [[ $output == *"on Python 3.10."* ]]; then
+  echo "check.sh refused an-import-gone-from-the-newest on Python 3.10, where it imports:" >&2
+  echo "$output" >&2
+  exit 1
+fi
+
+echo "check.sh passes the SDK and refuses a copied module, a stray file, a dropped NOTICE, an undeclared import a pytest option and hook keep untested, and an import the newest Python does not have"

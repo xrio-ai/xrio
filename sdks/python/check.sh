@@ -4,15 +4,20 @@
 # its format, lint and types on the oldest Python it supports, the tests of
 # what its package imports and depends on, which need none, then its
 # package. The package is built as PyPI would take it, checked with twine,
-# each archive held to the SDK's own files, and installed with the locked
-# versions of its dependencies in an environment of its own, from which it
-# imports with its type information. uv must be on PATH, with the Pythons it
-# names.
+# each archive held to the SDK's own files, and each archive, the wheel and
+# the source archive, installed with the locked versions of its dependencies
+# in a new environment of its own, on the oldest Python the SDK supports and
+# on the newest it is tested on, from which it imports with its type
+# information and at the project's version. uv must be on PATH, with the
+# Pythons it names.
 #
 # usage: check.sh
 set -euo pipefail
 cd "$(dirname "$0")"
+# The Pythons CI tests the SDK on, those of the runner image. uv never
+# downloads one, so a Python the image no longer has fails this check.
 oldest=3.10
+newest=3.15
 uv=(uv run --locked --python "$oldest")
 
 "${uv[@]}" ruff format --check .
@@ -82,19 +87,47 @@ for archive in wheel sdist; do
   fi
 done
 
+# The source archive is installed as an installer such as pip installs it:
+# built into a wheel through PEP 517, by the build backend the archive names,
+# fetched from the index into an environment of its own. uv would otherwise
+# build it with the backend it carries itself, which a user's installer does
+# not have.
+uv build --quiet --force-pep517 --wheel --out-dir "$work/from-sdist" "${sdist[0]}"
+from_sdist=("$work"/from-sdist/*.whl)
+if [[ $(held "${from_sdist[0]}") != "$(held "${wheel[0]}")" ]]; then
+  echo "The wheel built from the source archive holds other files than the wheel:" >&2
+  diff <(held "${wheel[0]}") <(held "${from_sdist[0]}") >&2 || true
+  exit 1
+fi
+
 uv export --quiet --locked --no-dev --no-emit-project --format requirements-txt --output-file "$work/locked.txt"
-uv venv --quiet --python "$oldest" "$work/installed"
-uv pip install --quiet --python "$work/installed" --require-hashes -r "$work/locked.txt"
-uv pip install --quiet --python "$work/installed" --no-deps "${wheel[0]}"
-(
-  cd "$work"
-  installed/bin/python -I -c '
+failed=()
+for python in "$oldest" "$newest"; do
+  for archive in wheel sdist; do
+    if [[ $archive == wheel ]]; then path=${wheel[0]} name="the wheel"; else path=${from_sdist[0]} name="the source archive"; fi
+    environment="$work/installed-$python-$archive"
+    uv venv --quiet --python "$python" "$environment"
+    uv pip install --quiet --python "$environment" --require-hashes -r "$work/locked.txt"
+    uv pip install --quiet --python "$environment" --no-deps "$path"
+    # From the work folder, with -I, so that the SDK's own sources are not
+    # what imports.
+    if ! (cd "$work" && "$environment/bin/python" -I -c '
 import sys
+from importlib.metadata import version
 from importlib.resources import files
 from pathlib import Path
 import xrio
 assert Path(xrio.__file__).is_relative_to(Path(sys.argv[1]).resolve()), f"imported {xrio.__file__}"
 assert files("xrio").joinpath("py.typed").is_file(), "the installed package has no py.typed"
-' "$work/installed"
-)
+installed = version("xrio")
+assert installed == sys.argv[2], f"installed version {installed}, not {sys.argv[2]}"
+' "$environment" "$version"); then
+      failed+=("$name on Python $python")
+    fi
+  done
+done
+if ((${#failed[@]} > 0)); then
+  printf 'The package does not import as installed from %s.\n' "${failed[@]}" >&2
+  exit 1
+fi
 echo "The Python SDK's package is checked."
