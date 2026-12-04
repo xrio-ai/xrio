@@ -88,7 +88,8 @@ for tool in gn autoninja; do
   printf '#!/usr/bin/env bash\n# SPDX-License-Identifier: AGPL-3.0-only\nexit 0\n' >"$work/bin/$tool"
 done
 # On macOS, build.sh checks the selected Xcode's SDK against the release's.
-printf '#!/usr/bin/env bash\n# SPDX-License-Identifier: AGPL-3.0-only\necho 26.5\n' >"$work/bin/xcrun"
+printf '#!/usr/bin/env bash\n# SPDX-License-Identifier: AGPL-3.0-only\n%s\necho 26.5\n' \
+  '[[ $* == "--sdk macosx --show-sdk-version" ]] || exit 1' >"$work/bin/xcrun"
 chmod +x "$work/bin"/*
 export PATH="$work/bin:$PATH" XRIO_TEST_SRC=$src XRIO_TEST_VERSION=$version
 
