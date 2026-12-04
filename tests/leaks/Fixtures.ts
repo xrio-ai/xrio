@@ -11,6 +11,7 @@ import { createServer, type Server } from "node:https"
 import type { Server as NetServer, Socket } from "node:net"
 import { networkInterfaces } from "node:os"
 import { sendExecutable } from "../Executable.ts"
+import { imageOnlyPdf } from "../ImageOnlyPdf.ts"
 import { start } from "../reference/Browsers.ts"
 
 /** A fixture the leak tests stand up could not start. */
@@ -356,7 +357,8 @@ export type LeakPage = (port: number, session: string, names: boolean) => string
  * records each request's peer address and its `session` and `via` query
  * parameters, and answers `/page` with the leak page, `/silence.wav` with
  * sixteen seconds of silence, `/setup.exe` with an executable as a file to
- * save, and anything else with the peer.
+ * save, `/image.pdf` with a PDF whose page holds only an image, and anything
+ * else with the peer.
  */
 const serveOn = (
   address: string,
@@ -385,6 +387,11 @@ const serveOn = (
         }
         if (url.pathname === "/setup.exe") {
           sendExecutable(response)
+          return
+        }
+        if (url.pathname === "/image.pdf") {
+          response.setHeader("content-type", "application/pdf")
+          response.end(imageOnlyPdf())
           return
         }
         response.setHeader("access-control-allow-origin", "*")

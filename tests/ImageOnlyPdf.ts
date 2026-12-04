@@ -2,7 +2,7 @@
 import { deflateSync } from "node:zlib"
 
 /**
- * Each letter of `imageOnlyPdfText`, as seven rows of five pixels, `#` for
+ * Each letter of `wordInImage`, as seven rows of five pixels, `#` for
  * ink.
  */
 const glyphs: Readonly<Record<string, ReadonlyArray<string>>> = {
@@ -12,8 +12,8 @@ const glyphs: Readonly<Record<string, ReadonlyArray<string>>> = {
   O: [".###.", "#...#", "#...#", "#...#", "#...#", "#...#", ".###."]
 }
 
-/** The word the image shows, in letters large enough for OCR. */
-export const imageOnlyPdfText = "XRIO"
+/** The word the image shows, in letters large enough for text recognition. */
+const wordInImage = "XRIO"
 
 const scale = 16
 const glyphColumns = 6
@@ -21,11 +21,11 @@ const margin = 2
 
 /** The word as a grayscale image, black on white, a byte a pixel. */
 const wordImage = () => {
-  const width = (imageOnlyPdfText.length * glyphColumns + margin * 2) * scale
+  const width = (wordInImage.length * glyphColumns + margin * 2) * scale
   const height = (7 + margin * 2) * scale
   const pixels = Buffer.alloc(width * height, 255)
-  for (let index = 0; index < imageOnlyPdfText.length; index++) {
-    for (const [row, line] of (glyphs[imageOnlyPdfText.charAt(index)] ?? []).entries()) {
+  for (let index = 0; index < wordInImage.length; index++) {
+    for (const [row, line] of (glyphs[wordInImage.charAt(index)] ?? []).entries()) {
       for (let column = 0; column < line.length; column++) {
         if (line.charAt(column) !== "#") continue
         const left = (margin + index * glyphColumns + column) * scale

@@ -7,10 +7,10 @@ import { createHash, X509Certificate } from "node:crypto"
 import { readFileSync, statfsSync } from "node:fs"
 import { createServer } from "node:https"
 import { createSecureContext } from "node:tls"
+import { imageOnlyPdf } from "../ImageOnlyPdf.ts"
 import { lowDiskRefusal } from "../reference/Allowed.ts"
 import { answerWithin } from "../reference/Probe.ts"
 import { openRegularPage } from "../RegularPage.ts"
-import { imageOnlyPdf } from "./ImageOnlyPdf.ts"
 import { browserEventBound, browserExitBound, closeBrowser, launch, type Launched } from "./Launch.ts"
 import { concurrentTests } from "./Scheduling.ts"
 
@@ -171,6 +171,9 @@ const serve = Effect.fn("ComponentUpdate.serve")(function*() {
       // The page asks the viewer as a scripting embedder does: the first
       // message makes the page the viewer's embedder, and the viewer holds it
       // until the document has loaded; then it selects all and reads the text.
+      // The three seconds between give text recognition, in a browser that
+      // has the library, time to add the image's word to the page's text,
+      // which a browser without it never does; they bound nothing.
       response.writeHead(200, { "content-type": "text/html" }).end(`<!doctype html>
         <embed id="pdf" src="/image.pdf" type="application/pdf" width="600" height="800">
         <script>
@@ -227,16 +230,20 @@ const serve = Effect.fn("ComponentUpdate.serve")(function*() {
   const readManifestRequests = () => readRequestsFor(manifestIdentifier)
   const trust = `--ignore-certificate-errors-spki-list=${fixturePublicKeyHash}`
   const updaterContacts = () => ({ requests: requests.length, googleConnections, failedHandshakes })
+  const ownServer = (...options: ReadonlyArray<string>) => [
+    `--component-updater=${[`url-source=https://127.0.0.1:${port}/update`, ...options].join(",")}`,
+    trust
+  ]
   return {
     url: `https://127.0.0.1:${port}/`,
     /** Names the fixture as the user's own update server. */
-    switches: [`--component-updater=url-source=https://127.0.0.1:${port}/update`, trust],
+    switches: ownServer(),
     /**
      * Names the fixture as the user's own update server, whose first
      * scheduled check comes 10 seconds after the first component registers
      * instead of a minute.
      */
-    fastSwitches: [`--component-updater=url-source=https://127.0.0.1:${port}/update,fast-update`, trust],
+    fastSwitches: ownServer("fast-update"),
     /** Puts the fixture in the place of Google's update server, by its name, and names it as the user's own. */
     googleAsOwnServer: [
       `--host-resolver-rules=MAP ${googleUpdateHost} 127.0.0.1:${port}`,
@@ -265,57 +272,91 @@ const serve = Effect.fn("ComponentUpdate.serve")(function*() {
   }
 })
 
+/** A page of the fixture's, opened in the regular profile. */
+type FixturePage = Effect.Success<ReturnType<typeof openRegularPage>>
+
 /**
- * What each interface of the on-device model answers in the browser at
- * `executablePath`, launched as the Engine launches with Google's update
- * server in a fixture's place, a profile on a disk with room, and the runtime
- * features that stand in for the origin trial of `Writer`, `Rewriter` and
- * `Proofreader`. The calls are asked together, so that those that wait cost
- * one bound.
+ * What `read` gives in the fixture's page at `path`, in the browser at
+ * `executablePath`, launched as the Engine launches, with Google's update
+ * server in a fixture's place, `switches` beside, and the profile on a disk
+ * with room for the on-device model when `roomForModel` is set.
  */
-const askModels = Effect.fn("ComponentUpdate.askModels")(function*(executablePath: string | undefined) {
+const inBrowser = Effect.fn("ComponentUpdate.inBrowser")(function*<A, E, R>(
+  executablePath: string | undefined,
+  path: string,
+  read: (page: FixturePage) => Effect.Effect<A, E, R>,
+  options: { readonly switches?: ReadonlyArray<string>; readonly roomForModel?: boolean } = {}
+) {
   assert.isDefined(executablePath, "the browser is named")
   const fixture = yield* serve()
   const browser = yield* launch(
-    [...fixture.googleSwitches, `--enable-blink-features=${trialModelFeatures.join(",")}`],
-    yield* profileWithRoom(),
+    [...fixture.googleSwitches, ...(options.switches ?? [])],
+    options.roomForModel === true ? yield* profileWithRoom() : undefined,
     {},
     Browser.requestSettings,
     executablePath
   )
-  const page = yield* openRegularPage(browser, fixture.url)
-  const answers = yield* Effect.all(
-    Object.fromEntries(modelInterfaces.map((model) => [
-      model,
-      Effect.all({
-        availability: settle(page, `${model}.availability()`, false, browserEventBound),
-        create: settle(page, `${model}.create()`, true, browserEventBound)
-      }, { concurrency: "unbounded" })
-    ])),
-    { concurrency: "unbounded" }
-  )
+  const result = yield* read(yield* openRegularPage(browser, `${fixture.url}${path}`))
   yield* closeBrowser(browser)
-  return answers
+  return result
 }, Effect.scoped)
 
 /**
- * The text a page reads of an image-only PDF it embeds, through the viewer's
- * scripting messages, in the browser at `executablePath`, launched as the
- * Engine launches with Google's update server in a fixture's place.
+ * `read`'s reading of Xrio Browser, and of Chrome for Testing where CI names
+ * it: its parity job does, and its DCHECK job, which runs these cases on the
+ * DCHECK build, does not. `expected` gives a case's expected readings in the
+ * same shape.
  */
-const readPdfText = Effect.fn("ComponentUpdate.readPdfText")(function*(executablePath: string | undefined) {
-  assert.isDefined(executablePath, "the browser is named")
-  const fixture = yield* serve()
-  const browser = yield* launch(fixture.googleSwitches, undefined, {}, Browser.requestSettings, executablePath)
-  const page = yield* openRegularPage(browser, `${fixture.url}pdf`)
+const inBothBrowsers = Effect.fn("ComponentUpdate.inBothBrowsers")(function*<A, E, R>(
+  read: (executablePath: string | undefined) => Effect.Effect<A, E, R>
+) {
+  const reference = process.env["XRIO_REFERENCE_PATH"]
+  return {
+    readings: {
+      xrio: yield* read(process.env["XRIO_BROWSER_PATH"]),
+      ...(reference === undefined ? {} : { chromeForTesting: yield* read(reference) })
+    },
+    expected: <B>(xrio: B, chromeForTesting: B) => ({ xrio, ...(reference === undefined ? {} : { chromeForTesting }) })
+  }
+})
+
+/**
+ * What each interface of the on-device model answers in the browser at
+ * `executablePath`, with a profile on a disk with room and the runtime
+ * features that stand in for the origin trial of `Writer`, `Rewriter` and
+ * `Proofreader`. The calls are asked together, so that those that wait cost
+ * one bound.
+ */
+const askModels = (executablePath: string | undefined) =>
+  inBrowser(
+    executablePath,
+    "",
+    (page) =>
+      Effect.all(
+        Object.fromEntries(modelInterfaces.map((model) => [
+          model,
+          Effect.all({
+            availability: settle(page, `${model}.availability()`, false, browserEventBound),
+            create: settle(page, `${model}.create()`, true, browserEventBound)
+          }, { concurrency: "unbounded" })
+        ])),
+        { concurrency: "unbounded" }
+      ),
+    { switches: [`--enable-blink-features=${trialModelFeatures.join(",")}`], roomForModel: true }
+  )
+
+/**
+ * The text the `/pdf` page reads of its image-only PDF, which the viewer
+ * gives only once it has loaded the document.
+ */
+const readPdf = Effect.fn("ComponentUpdate.readPdf")(function*(page: FixturePage) {
   const reading = yield* page.send(
     "Runtime.evaluate",
     { expression: "window.pdfText", awaitPromise: true, returnByValue: true },
     { timeout: Duration.toMillis(browserEventBound) }
   )
-  yield* closeBrowser(browser)
   return yield* Schema.decodeUnknownEffect(Schema.String)(reading.result.value)
-}, Effect.scoped)
+})
 
 /**
  * Opens the page that asks for the on-device model in `browser`, which names
@@ -363,32 +404,24 @@ layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTes
     "with no server of the user's own, the on-device model is unavailable at once on a disk with room",
     () =>
       Effect.gen(function*() {
-        // CI's parity job names Chrome for Testing, and its DCHECK job, which
-        // runs these cases on the DCHECK build, does not: there only Xrio
-        // Browser's answers are read.
-        const reference = process.env["XRIO_REFERENCE_PATH"]
         // Chrome on such a disk waits for a manifest it cannot download; a
         // browser that can never install the model answers as one without the
         // disk for it. Chrome for Testing reports unlimited disk, so it waits.
-        const answers = {
-          xrio: yield* askModels(process.env["XRIO_BROWSER_PATH"]),
-          ...(reference === undefined ? {} : { chromeForTesting: yield* askModels(reference) })
-        }
+        const answers = yield* inBothBrowsers(askModels)
         // `Proofreader`'s session is refused by its feature's own check first,
         // since its runtime feature stands in for the trial on the page's side
         // alone; that message is this build's, measured, and not Chrome's.
         const proofreaderRefusal = "NotSupportedError: Model execution for this feature was not enabled."
-        assert.deepEqual(answers, {
-          xrio: Object.fromEntries(modelInterfaces.map((model) => [model, {
-            availability: "unavailable",
-            create: model === "Proofreader" ? proofreaderRefusal : lowDiskRefusal
-          }])),
-          ...(reference === undefined ? {} : {
-            chromeForTesting: Object.fromEntries(
-              modelInterfaces.map((model) => [model, { availability: "pending", create: "pending" }])
-            )
-          })
-        })
+        assert.deepEqual(
+          answers.readings,
+          answers.expected(
+            Object.fromEntries(modelInterfaces.map((model) => [model, {
+              availability: "unavailable",
+              create: model === "Proofreader" ? proofreaderRefusal : lowDiskRefusal
+            }])),
+            Object.fromEntries(modelInterfaces.map((model) => [model, { availability: "pending", create: "pending" }]))
+          )
+        )
       }),
     { timeout: 180_000 }
   )
@@ -555,26 +588,23 @@ layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTes
     () =>
       Effect.gen(function*() {
         // Chrome's PDF viewer asks for the ScreenAI library to read the text in
-        // a page that holds only images, and the next scheduled check asks the
-        // update server for it. With the user's own server named, the model's
-        // manifest is checked on demand and again by that scheduled check,
-        // which shows the check ran.
+        // a page that holds only images, as it loads the document, and the
+        // next scheduled check asks the update server for every component
+        // registered by then. With the user's own server named, the model's
+        // manifest, which the availability page registers, is checked on
+        // demand and again by that scheduled check, which shows the check ran.
         const fixture = yield* serve()
         const browser = yield* launch(fixture.fastSwitches, yield* profileWithRoom())
-        yield* openRegularPage(browser, `${fixture.url}image.pdf`)
-        // Long enough for the viewer to load the document and ask for the
-        // library; the build before this change asked within it.
-        yield* Effect.sleep("5 seconds")
+        // The viewer answers the page only once it has loaded the document.
+        assert.strictEqual(yield* readPdf(yield* openRegularPage(browser, `${fixture.url}pdf`)), "")
         yield* openRegularPage(browser, `${fixture.url}availability`)
         // The fast schedule's first check comes 10 seconds after the first
-        // component registers.
-        yield* Effect.sleep(observation)
-        const asked = {
-          screenAi: yield* fixture.requestsFor(screenAiIdentifier),
-          manifest: (yield* fixture.manifestRequests()).length
-        }
-        assert.deepEqual(asked.screenAi, [], JSON.stringify(asked))
-        assert.isAtLeast(asked.manifest, 2, "the manifest was checked on demand and by the scheduled check")
+        // component registers: the library, on the build before this change,
+        // and the manifest, with nothing else registered, on this one.
+        yield* until(
+          fixture.manifestRequests().pipe(Effect.map((received) => received.length >= 2 ? received : undefined))
+        )
+        assert.deepEqual(yield* fixture.requestsFor(screenAiIdentifier), [], "ScreenAI's requests")
         yield* closeBrowser(browser)
       }),
     { timeout: 120_000 }
@@ -584,15 +614,9 @@ layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTes
     () =>
       Effect.gen(function*() {
         // Chrome finds the text in such a page only with the ScreenAI library,
-        // which it cannot download here; Xrio Browser never downloads it. As in
-        // the model case, only Xrio Browser's answer is read where CI names no
-        // Chrome for Testing.
-        const reference = process.env["XRIO_REFERENCE_PATH"]
-        const texts = {
-          xrio: yield* readPdfText(process.env["XRIO_BROWSER_PATH"]),
-          ...(reference === undefined ? {} : { chromeForTesting: yield* readPdfText(reference) })
-        }
-        assert.deepEqual(texts, { xrio: "", ...(reference === undefined ? {} : { chromeForTesting: "" }) })
+        // which it cannot download here; Xrio Browser never downloads it.
+        const texts = yield* inBothBrowsers((executablePath) => inBrowser(executablePath, "pdf", readPdf))
+        assert.deepEqual(texts.readings, texts.expected("", ""))
       }),
     { timeout: 120_000 }
   )

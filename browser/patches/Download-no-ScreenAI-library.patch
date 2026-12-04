@@ -18,8 +18,14 @@ every caller waits as it waits there, and a page that reads an
 image-only PDF's text through the viewer's scripting messages reads it
 as there: empty.
 
+The deleted lines were the only users of RegisterScreenAIComponent's
+ComponentUpdateService parameter and of the file's <memory> include.
+Both stay, so that the callers and the rest of the file are Chromium's;
+at a version update that conflicts there, either can go.
+
 License: AGPL-3.0-only
 Verified-By: tests/parity/ComponentUpdate.test.ts, "an image-only PDF asks no update server for ScreenAI, not even the user's own"
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
  .../component_updater/screen_ai_component_installer.cc    | 8 +++++---
  1 file changed, 5 insertions(+), 3 deletions(-)
