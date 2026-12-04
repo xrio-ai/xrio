@@ -143,19 +143,22 @@ interface Outcome {
 /**
  * Puts `usable`, the location database the list at `listUrl` gives a build,
  * at `file`, unless the database there is as new (`asNew`): one missing,
- * older, cut short, or that the Engine does not open is replaced.
+ * older, or that the Engine does not open is replaced, and so is one a fetch
+ * put there that its record shows was cut short or changed since. A file no
+ * fetch put there is judged by its build time alone, so one cut short that
+ * the Engine still opens is kept when built later.
  *
  * `file`'s folder is opened as the browser directory is
  * (`Storage.openStateDirectory` with `refuseShared`): made, with any folder
- * above it that is missing; refused when it is another user's, or other users
- * may write in it, before anything in it is changed, so that the fetch never
- * makes what it holds private, and so trusted; and made private, so that no
- * other account can change a file there while this fetch works on it. The
- * folders above it are not checked, as those above the state directory and
- * the browser directory are not: where these folders sit is the user's
- * choice, and one above that another account may rename or replace is not
- * refused. The download goes into a new file only this user can read, there,
- * and is verified against the list's length and SHA-256
+ * above it that is missing; refused when it is another user's, or its group
+ * or all users may write in it, before anything in it is changed, so that
+ * the fetch never makes what it holds private, and so trusted; and made
+ * private, so that no other account can change a file there while this fetch
+ * works on it. The folders above it are not checked, as those above the
+ * state directory and the browser directory are not: where these folders sit
+ * is the user's choice, and one above that another account may rename or
+ * replace is not refused. The download goes into a new file only this user
+ * can read, there, and is verified against the list's length and SHA-256
  * (`VerifiedDownload.download`); the bytes then unpacked are read once and
  * verified again (`VerifiedDownload.readVerified`), and are the ones it
  * returns: the downloaded file is read nowhere else. They must unpack as
@@ -167,8 +170,9 @@ interface Outcome {
  * (`OwnFiles.whileLocked`), the database there is judged again, as another
  * fetch may have put a newer one in place meanwhile, which is kept; or else
  * its record is put beside `file` (`Record`), and the unpacked file renamed
- * over it. Whatever fails, or stops it, what it made is removed, and
- * `file` is as it was.
+ * over it. Whatever fails, or stops it, its scratch files are removed, and
+ * `file` is as it was; where the database's rename fails after the
+ * record's, that record stays, naming the file that was not put in place.
  */
 export const fetchInto = Effect.fn("LocationDatabaseFetch.fetchInto")(function*(
   file: string,
