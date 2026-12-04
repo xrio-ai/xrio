@@ -111,6 +111,12 @@ interface AccountCheck {
  *   the system's clock, so this rests on that clock not being set back
  *   between the two.
  *
+ * A stated limit: the table's rows carry no descriptor, so the row of the
+ * Engine's end is the socket the Relay accepted only as that connection's
+ * one live end with its ends, not by construction. The Relay holds that
+ * socket open until the check ends, and on Windows Server 2025 its row was
+ * listed, with the Engine's process, while it lived.
+ *
  * Each read of a table takes most of a lookup, and grows with the
  * connections closed in the last minutes, which wait in TIME_WAIT, so each is
  * read once for every lookup waiting when the read starts. A socket of either
