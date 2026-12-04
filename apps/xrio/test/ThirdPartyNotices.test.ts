@@ -1,0 +1,748 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Imported by path: the package index also loads its Redis module, which needs
+// the `redis` client we leave out (see pnpm-workspace.yaml).
+import * as NodeServices from "@effect/platform-node/NodeServices"
+import { assert, describe, it } from "@effect/vitest"
+import { Effect, FileSystem, Path, Schema } from "effect"
+import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs"
+import { dirname, join } from "node:path"
+import { fileURLToPath } from "node:url"
+import {
+  embeddedPackages,
+  LicenseNotAllowed,
+  noticesFileName,
+  NoticesProblem,
+  packageFolderOf,
+  packageNameOf,
+  patchSelectorOf,
+  sourceMapReferenceOf,
+  writeThirdPartyNotices
+} from "../scripts/ThirdPartyNotices.ts"
+
+/** Files to write, each by its path from the workspace's root, with its text. */
+type Files = Readonly<Record<string, string>>
+
+/** A package's manifest, as a fixture writes it. */
+const manifest = (name: string, version: string, license?: string) =>
+  JSON.stringify({ name, version, ...(license === undefined ? {} : { license }) })
+
+/** A package in pnpm's layout, with its manifest, a module and `files`, at `node_modules/.pnpm/<name>@<version>/node_modules/<name>`. */
+const stored = (name: string, version: string, license: string | undefined, files: Files): Files => {
+  const folder = `node_modules/.pnpm/${name.replace("/", "+")}@${version}/node_modules/${name}`
+  return Object.fromEntries([
+    [`${folder}/package.json`, manifest(name, version, license)],
+    [`${folder}/index.js`, "export {}\n"],
+    ...Object.entries(files).map(([file, text]) => [`${folder}/${file}`, text])
+  ])
+}
+
+/** The path of a module of a package `stored` wrote. */
+const storedModule = (root: string, name: string, version: string, module = "index.js") =>
+  join(root, "node_modules/.pnpm", `${name.replace("/", "+")}@${version}`, "node_modules", name, module)
+
+/**
+ * A workspace of the test's own, with `pnpm-workspace.yaml` (holding
+ * `workspaceSettings`), the bundled package `apps/bundled`, under
+ * AGPL-3.0-only, and `files`, and the notices written for the paths
+ * `modules` gives from the workspace's root. Gives the notices file's text,
+ * or nothing when none was written, and what writing it gave.
+ */
+const notices = (
+  files: Files,
+  modules: (root: string) => ReadonlyArray<string>,
+  workspaceSettings = "packages: []\n"
+) =>
+  Effect.gen(function*() {
+    const fileSystem = yield* FileSystem.FileSystem
+    const path = yield* Path.Path
+    const root = yield* fileSystem.makeTempDirectoryScoped()
+    const all: Files = {
+      "pnpm-workspace.yaml": workspaceSettings,
+      "apps/bundled/package.json": manifest("bundled", "0.0.0", "AGPL-3.0-only"),
+      ...files
+    }
+    for (const [file, text] of Object.entries(all)) {
+      yield* fileSystem.makeDirectory(path.dirname(path.join(root, file)), { recursive: true })
+      yield* fileSystem.writeFileString(path.join(root, file), text)
+    }
+    const packageFolder = path.join(root, "apps/bundled")
+    const written = path.join(packageFolder, noticesFileName)
+    const result = yield* writeThirdPartyNotices({ packageFolder, modules: modules(root) }).pipe(Effect.result)
+    const text = (yield* fileSystem.exists(written)) ? yield* fileSystem.readFileString(written) : undefined
+    return { result, text }
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
+
+/** What writing the notices failed with, checking that it failed and wrote nothing. */
+const failure = (files: Files, modules: (root: string) => ReadonlyArray<string>, workspaceSettings?: string) =>
+  Effect.map(notices(files, modules, workspaceSettings), ({ result, text }) => {
+    assert.isTrue(result._tag === "Failure", "writing the notices succeeded")
+    assert.isUndefined(text, "a notices file was written")
+    return result._tag === "Failure" ? result.failure : undefined
+  })
+
+/** A package under Apache-2.0, with its license and `files`, as a host of embedded code. */
+const host = (name: string, files: Files) => stored(name, "1.0.0", "Apache-2.0", { LICENSE: "Apache\n", ...files })
+
+const rule = "=".repeat(80)
+
+/** The first line of each package's notice, in the order the file lists them. */
+const listedIn = (text: string | undefined) =>
+  (text ?? "").split(`${rule}\n`).slice(1).map((notice) => notice.split("\n")[0] ?? "")
+
+describe("writeThirdPartyNotices", () => {
+  it.effect("writes each package once, by name, with its license and its license and notice files as it ships them", () =>
+    Effect.gen(function*() {
+      const mit = "MIT License\n\nCopyright (c) B\n"
+      const { result, text } = yield* notices(
+        {
+          ...stored("b-lib", "1.0.0", "MIT", { LICENSE: mit, "README.md": "# b\n", "lib/more.js": "export {}\n" }),
+          ...stored("@scope/a", "2.0.0", "Apache-2.0", {
+            "LICENSE.md": "Apache License\n",
+            "NOTICE.txt": "A notice\n"
+          }),
+          // The same version of b-lib, shipping the same files, in a folder of npm's layout too.
+          "node_modules/b-lib/package.json": manifest("b-lib", "1.0.0", "MIT"),
+          "node_modules/b-lib/LICENSE": mit,
+          "node_modules/b-lib/README.md": "# b\n",
+          "node_modules/b-lib/index.js": "export {}\n"
+        },
+        (root) => [
+          storedModule(root, "b-lib", "1.0.0"),
+          storedModule(root, "b-lib", "1.0.0", "lib/more.js"),
+          storedModule(root, "@scope/a", "2.0.0"),
+          join(root, "node_modules/b-lib/index.js")
+        ]
+      )
+      assert.strictEqual(result._tag, "Success")
+      assert.strictEqual(
+        text,
+        [
+          "Third-party notices",
+          "",
+          "This package bundles code from the packages below, each under its own",
+          "license. Each is listed with the license it declares and the license and",
+          "notice files it ships, at its root and in each of its folders that bundled",
+          "code comes from.",
+          "",
+          rule,
+          "@scope/a 2.0.0",
+          "License: Apache-2.0",
+          "",
+          "---- LICENSE.md ----",
+          "",
+          "Apache License",
+          "",
+          "---- NOTICE.txt ----",
+          "",
+          "A notice",
+          "",
+          rule,
+          "b-lib 1.0.0",
+          "License: MIT",
+          "",
+          "---- LICENSE ----",
+          "",
+          "MIT License",
+          "",
+          "Copyright (c) B",
+          ""
+        ].join("\n")
+      )
+    }))
+
+  it.effect("passes on a package's collected notices and licenses by any conventional name, and no code", () =>
+    Effect.gen(function*() {
+      const { text } = yield* notices(
+        stored("collected", "1.0.0", "MIT", {
+          "LICENSE-MIT": "MIT text\n",
+          "THIRD_PARTY_NOTICES.txt": "Their notices\n",
+          "ThirdPartyNoticeText.md": "More notices\n",
+          "license.js": "export const license = 1\n",
+          "notices.json": "{}\n"
+        }),
+        (root) => [storedModule(root, "collected", "1.0.0")]
+      )
+      const files = (text ?? "").split("\n").filter((line) => line.startsWith("---- "))
+      assert.deepStrictEqual(files, [
+        "---- LICENSE-MIT ----",
+        "---- THIRD_PARTY_NOTICES.txt ----",
+        "---- ThirdPartyNoticeText.md ----"
+      ])
+      assert.include(text, "Their notices\n")
+    }))
+
+  it.effect("passes on a folder's own license only when bundled code comes from that folder or one inside it", () =>
+    Effect.gen(function*() {
+      const { text } = yield* notices(
+        stored("data", "1.0.0", "Apache-2.0", {
+          LICENSE: "Apache\n",
+          "maps/LICENSE": "The maps' license\n",
+          "maps/deep/table.js": "export {}\n",
+          "fonts/LICENSE_FONTS": "The fonts' license\n",
+          "fonts/font.js": "export {}\n"
+        }),
+        (root) => [storedModule(root, "data", "1.0.0", "maps/deep/table.js")]
+      )
+      assert.include(text, "---- LICENSE ----\n\nApache\n\n---- maps/LICENSE ----\n\nThe maps' license\n")
+      assert.notInclude(text, "fonts")
+    }))
+
+  it.effect("reads a folder named as a license or a notice for the files directly in it, as REUSE's LICENSES", () =>
+    Effect.gen(function*() {
+      const { result, text } = yield* notices(
+        {
+          ...stored("reused", "1.0.0", "MIT", {
+            LICENSE: "MIT\n",
+            NOTICE: "A notice\n",
+            "LICENSES/MIT.txt": "The MIT text\n",
+            "LICENSES/deeper/Other.txt": "Not read\n"
+          }),
+          // A package that keeps its license text in LICENSES alone, as REUSE lays it out.
+          ...stored("only-reuse", "1.0.0", "MIT", { "LICENSES/MIT.txt": "MIT, REUSE's\n" })
+        },
+        (root) => [storedModule(root, "reused", "1.0.0"), storedModule(root, "only-reuse", "1.0.0")]
+      )
+      assert.strictEqual(result._tag, "Success")
+      const files = (text ?? "").split("\n").filter((line) => line.startsWith("---- "))
+      assert.deepStrictEqual(files, [
+        "---- LICENSES/MIT.txt ----",
+        "---- LICENSE ----",
+        "---- LICENSES/MIT.txt ----",
+        "---- NOTICE ----"
+      ])
+      assert.notInclude(text, "Not read")
+    }))
+
+  it.effect("lists a package a dependency's build embeds, as its source map names it, with the text kept for that version", () =>
+    Effect.gen(function*() {
+      const kept = embeddedPackages.find((embedded) => embedded.name === "core-js")
+      assert.isDefined(kept, "no text is kept for core-js")
+      const map = JSON.stringify({
+        version: 3,
+        sources: ["webpack://host/./node_modules/core-js/internals/a.js", "webpack://host/./src/own.js", null],
+        mappings: ""
+      })
+      /** The host of the kept text at `version`, whose module `build/main.js` ends in `comment`. */
+      const embedding = (version: string, comment: string, files: Files = {}) => ({
+        files: stored(kept.host, version, "Apache-2.0", {
+          LICENSE: "Apache\n",
+          "build/main.js": `export {}\n${comment}\n`,
+          ...files
+        }),
+        modules: (root: string) => [storedModule(root, kept.host, version, "build/main.js")]
+      })
+      const listedHost = `${kept.host} ${kept.hostVersion}`
+      const coreJs = `core-js ${kept.version}, embedded in ${listedHost}`
+      const forms: ReadonlyArray<readonly [comment: string, files: Files]> = [
+        ["//# sourceMappingURL=main.js.map", { "build/main.js.map": map }],
+        // The map in the module's own comment, as rolldown writes it, with its charset.
+        [`//# sourceMappingURL=data:application/json;charset=utf-8;base64,${Buffer.from(map).toString("base64")}`, {}]
+      ]
+      for (const [comment, files] of forms) {
+        const { files: all, modules } = embedding(kept.hostVersion, comment, files)
+        const { result, text } = yield* notices(all, modules)
+        assert.strictEqual(result._tag, "Success")
+        assert.deepStrictEqual(listedIn(text), [coreJs, listedHost])
+        assert.include(
+          text,
+          `${coreJs}\nLicense: MIT\n\n---- LICENSE ----\n\nCopyright (c) 2013–2025 Denis Pushkarev (zloirock.ru)\n`
+        )
+      }
+      // A map the package does not ship, which cannot be read.
+      const unmapped = yield* notices(
+        host("unmapped", { "main.js": "export {}\n//# sourceMappingURL=main.js.map\n" }),
+        (root) => [storedModule(root, "unmapped", "1.0.0", "main.js")]
+      )
+      assert.deepStrictEqual(listedIn(unmapped.text), ["unmapped 1.0.0"])
+      // Another version of the host may embed another version, whose copyright lines differ.
+      const otherVersion = embedding("0.0.1", "//# sourceMappingURL=main.js.map", { "build/main.js.map": map })
+      const otherFailed = yield* failure(otherVersion.files, otherVersion.modules)
+      assert.include(
+        otherFailed?.message,
+        `${kept.host} 0.0.1 embeds core-js, whose license text this repository keeps only as ${listedHost} embeds it`
+      )
+      // A map in a data URL that holds no JSON in base64, which cannot be read.
+      const unreadable = embedding(
+        kept.hostVersion,
+        `//# sourceMappingURL=data:application/json,${encodeURIComponent(map)}`
+      )
+      const unreadableFailed = yield* failure(unreadable.files, unreadable.modules)
+      assert.include(unreadableFailed?.message, "names its source map in a data URL that holds no JSON in base64")
+      const failed = yield* failure(
+        host("padded", {
+          "main.js": "export {}\n//# sourceMappingURL=main.js.map\n",
+          "main.js.map": JSON.stringify({ sources: ["../node_modules/@pad/left/index.js"] })
+        }),
+        (root) => [storedModule(root, "padded", "1.0.0", "main.js")]
+      )
+      assert.include(failed?.message, "padded 1.0.0 embeds @pad/left, whose license text this repository does not keep")
+    }))
+
+  it.effect("lists every package whose text is kept, embedded in its host at its version, with that text", () =>
+    Effect.gen(function*() {
+      assert.isNotEmpty(embeddedPackages)
+      for (const kept of embeddedPackages) {
+        const map = JSON.stringify({ sources: [`webpack://host/./node_modules/${kept.name}/index.js`] })
+        const { result, text } = yield* notices(
+          stored(kept.host, kept.hostVersion, "MIT", {
+            LICENSE: "MIT\n",
+            "main.js": "export {}\n//# sourceMappingURL=main.js.map\n",
+            "main.js.map": map
+          }),
+          (root) => [storedModule(root, kept.host, kept.hostVersion, "main.js")]
+        )
+        assert.strictEqual(result._tag, "Success", `${kept.name} in ${kept.host}`)
+        const notice = (text ?? "").split(`${rule}\n`).find((part) =>
+          part.startsWith(`${kept.name} ${kept.version}, embedded in ${kept.host} ${kept.hostVersion}\n`)
+        )
+        assert.include(notice, `License: ${kept.license}\n\n---- LICENSE ----\n\n`)
+        assert.match(notice ?? "", /---- LICENSE ----\n\n\S/, `${kept.name}'s kept text is empty`)
+      }
+    }))
+
+  it.effect("lists a package a build names by a path outside the dependency's folder, and fails on one in no package", () =>
+    Effect.gen(function*() {
+      const kept = embeddedPackages.find((embedded) => embedded.name === "tldts-core")
+      assert.isDefined(kept, "no text is kept for tldts-core")
+      /** The host of the kept text, whose module `dist/cjs/index.js` has the source map `map` beside it. */
+      const sibling = (map: object) => ({
+        files: stored(kept.host, kept.hostVersion, "MIT", {
+          LICENSE: "MIT\n",
+          "dist/cjs/index.js": "export {}\n//# sourceMappingURL=index.js.map\n",
+          "dist/cjs/index.js.map": JSON.stringify(map)
+        }),
+        modules: (root: string) => [storedModule(root, kept.host, kept.hostVersion, "dist/cjs/index.js")]
+      })
+      const embedded = `${kept.name} ${kept.version}, embedded in ${kept.host} ${kept.hostVersion}`
+      const maps = [
+        // As tldts's build of several packages names its sibling's sources and its own.
+        { sources: [`../../../${kept.name}/src/domain.ts`, "../../src/suffix-trie.ts", "../../index.ts"] },
+        // The same, under a sourceRoot.
+        { sourceRoot: "../../..", sources: [`${kept.name}/src/domain.ts`, `${kept.host}/index.ts`] }
+      ]
+      for (const map of maps) {
+        const { files, modules } = sibling(map)
+        const { result, text } = yield* notices(files, modules)
+        assert.strictEqual(result._tag, "Success")
+        assert.deepStrictEqual(listedIn(text), [`${kept.host} ${kept.hostVersion}`, embedded])
+        assert.include(text, `${embedded}\nLicense: MIT\n\n---- LICENSE ----\n\nCopyright (c) 2017 Thomas Parisot`)
+      }
+      // A source above every node_modules folder, which no package holds.
+      const strayed = sibling({ sources: ["../../../../../../../src/stray.ts"] })
+      const failed = yield* failure(strayed.files, strayed.modules)
+      assert.include(failed?.message, "names ../../../../../../../src/stray.ts, which is in no package")
+    }))
+
+  it.effect("lists each version of a package apart, in the order of their numbers", () =>
+    Effect.gen(function*() {
+      const versions = ["10.0.0", "9.1.0", "4.5.0"]
+      const { text } = yield* notices(
+        Object.assign(
+          {},
+          ...versions.map((version) => stored("entities", version, "BSD-2-Clause", { LICENSE: version }))
+        ),
+        (root) => versions.map((version) => storedModule(root, "entities", version))
+      )
+      assert.deepStrictEqual(listedIn(text), ["entities 4.5.0", "entities 9.1.0", "entities 10.0.0"])
+    }))
+
+  it.effect("lists two copies of one version apart when they ship different files, in either order", () =>
+    Effect.gen(function*() {
+      const files: Files = {
+        ...stored("forked", "1.0.0", "MIT", { LICENSE: "MIT\n" }),
+        "node_modules/forked/package.json": manifest("forked", "1.0.0", "MIT"),
+        "node_modules/forked/LICENSE": "MIT\n",
+        "node_modules/forked/NOTICE": "The fork's notice\n",
+        "node_modules/forked/index.js": "export {}\n"
+      }
+      const both = [
+        (root: string) => storedModule(root, "forked", "1.0.0"),
+        (root: string) => join(root, "node_modules/forked/index.js")
+      ]
+      for (const order of [both, both.toReversed()]) {
+        const { text } = yield* notices(files, (root) => order.map((module) => module(root)))
+        assert.deepStrictEqual(listedIn(text), ["forked 1.0.0", "forked 1.0.0"])
+        assert.include(text, "The fork's notice\n")
+      }
+    }))
+
+  it.effect("finds a package in npm's layout, nested under the package that depends on it", () =>
+    Effect.gen(function*() {
+      const { text } = yield* notices(
+        {
+          "node_modules/outer/package.json": manifest("outer", "1.0.0", "ISC"),
+          "node_modules/outer/LICENSE": "ISC outer\n",
+          "node_modules/outer/index.js": "export {}\n",
+          "node_modules/outer/node_modules/@inner/lib/index.js": "export {}\n",
+          "node_modules/outer/node_modules/@inner/lib/package.json": manifest("@inner/lib", "3.0.0", "BSD-3-Clause"),
+          "node_modules/outer/node_modules/@inner/lib/COPYING": "BSD inner\n"
+        },
+        (root) => [
+          join(root, "node_modules/outer/index.js"),
+          join(root, "node_modules/outer/node_modules/@inner/lib/index.js")
+        ]
+      )
+      assert.include(text, "@inner/lib 3.0.0\nLicense: BSD-3-Clause\n\n---- COPYING ----\n\nBSD inner\n")
+      assert.include(text, "outer 1.0.0\nLicense: ISC\n\n---- LICENSE ----\n\nISC outer\n")
+    }))
+
+  it.effect("lists a package of the workspace under another license than the bundle's, and leaves out its own", () =>
+    Effect.gen(function*() {
+      const { result, text } = yield* notices(
+        {
+          "package.json": manifest("workspace", "0.0.0"),
+          "packages/contract/package.json": manifest("contract", "0.0.0", "MIT"),
+          "packages/contract/LICENSE": "MIT, the contract's\n",
+          "packages/contract/src/Contract.ts": "export {}\n",
+          "packages/engine/src/Engine.ts": "export {}\n",
+          "apps/bundled/src/main.ts": "export {}\n",
+          "packages/engine/package.json": manifest("engine", "0.0.0", "AGPL-3.0-only"),
+          "packages/engine/LICENSE": "AGPL\n"
+        },
+        (root) => [
+          join(root, "packages/contract/src/Contract.ts"),
+          join(root, "packages/engine/src/Engine.ts"),
+          join(root, "apps/bundled/src/main.ts")
+        ]
+      )
+      assert.strictEqual(result._tag, "Success")
+      assert.deepStrictEqual(listedIn(text), ["contract 0.0.0"])
+      assert.include(text, "contract 0.0.0\nLicense: MIT\n\n---- LICENSE ----\n\nMIT, the contract's\n")
+    }))
+
+  it.effect("fails on a license off the list, a choice of two allowed ones included, and writes nothing", () =>
+    Effect.gen(function*() {
+      for (const license of ["GPL-3.0-only", "MIT OR Apache-2.0", "mit", "BSD"]) {
+        const failed = yield* failure(
+          {
+            ...stored("ok", "1.0.0", "MIT", { LICENSE: "MIT\n" }),
+            ...stored("bad", "1.0.0", license, { LICENSE: "?\n" })
+          },
+          (root) => [storedModule(root, "ok", "1.0.0"), storedModule(root, "bad", "1.0.0")]
+        )
+        assert.instanceOf(failed, LicenseNotAllowed)
+        assert.deepInclude(failed, { packageName: "bad", version: "1.0.0", license })
+      }
+    }))
+
+  it.effect("fails on a package without a license, or a license file with text at its root, or a manifest", () =>
+    Effect.gen(function*() {
+      const noLicenseText = "silent 1.0.0 ships no license file with text at its root"
+      const cases: ReadonlyArray<readonly [Files, string]> = [
+        [stored("silent", "1.0.0", undefined, { LICENSE: "MIT\n" }), "silent 1.0.0 declares no license"],
+        [stored("silent", "1.0.0", "MIT", { "README.md": "MIT\n" }), noLicenseText],
+        // A notice is no license.
+        [stored("silent", "1.0.0", "MIT", { NOTICE: "A notice\n" }), noLicenseText],
+        [stored("silent", "1.0.0", "MIT", { LICENSE: " \n\n", NOTICE: "A notice\n" }), noLicenseText],
+        // Nor is a notice in a folder of license texts.
+        [stored("silent", "1.0.0", "MIT", { "LICENSES/NOTICE.txt": "A notice\n" }), noLicenseText],
+        // A license in a folder inside the package is that folder's.
+        [stored("silent", "1.0.0", "MIT", { "lib/LICENSE": "MIT\n" }), noLicenseText],
+        [
+          { "node_modules/.pnpm/silent@1.0.0/node_modules/silent/index.js": "" },
+          "cannot be read as a package's manifest"
+        ]
+      ]
+      for (const [files, why] of cases) {
+        const failed = yield* failure(files, (root) => [storedModule(root, "silent", "1.0.0")])
+        assert.instanceOf(failed, NoticesProblem)
+        assert.include(failed?.message, why)
+      }
+    }))
+
+  it.effect("names the workspace's patch of a package as pnpm chooses it, whatever the order of the keys", () =>
+    Effect.gen(function*() {
+      const files: Files = Object.assign(
+        {},
+        ...["1.2.3", "1.5.0", "2.0.0"].map((version) => stored("lib", version, "MIT", { LICENSE: "MIT\n" })),
+        stored("@scope/always", "0.1.0", "MIT", { LICENSE: "MIT\n" })
+      )
+      const keys = [
+        "  lib: patches/any.patch",
+        "  lib@1.2.3: patches/exact.patch",
+        "  lib@^1.0.0: patches/range.patch",
+        "  \"@scope/always@*\": patches/always.patch"
+      ]
+      for (const order of [keys, keys.toReversed()]) {
+        const { text } = yield* notices(
+          files,
+          (root) => [
+            storedModule(root, "lib", "1.2.3"),
+            storedModule(root, "lib", "1.5.0"),
+            storedModule(root, "lib", "2.0.0"),
+            storedModule(root, "@scope/always", "0.1.0")
+          ],
+          ["packages: []", "patchedDependencies:", ...order, ""].join("\n")
+        )
+        const patchOf = (listed: string) =>
+          new RegExp(`${listed}\\nLicense: MIT\\nModified by the patch (\\S+) `).exec(text ?? "")?.[1]
+        assert.strictEqual(patchOf("lib 1.2.3"), "patches/exact.patch")
+        assert.strictEqual(patchOf("lib 1.5.0"), "patches/range.patch")
+        assert.strictEqual(patchOf("lib 2.0.0"), "patches/any.patch")
+        assert.strictEqual(patchOf("@scope/always 0.1.0"), "patches/always.patch")
+      }
+      // Two ranges that hold one version, which pnpm refuses too.
+      const failed = yield* failure(
+        files,
+        (root) => [storedModule(root, "lib", "1.5.0")],
+        "patchedDependencies:\n  lib@^1.0.0: patches/a.patch\n  lib@>=1.4.0: patches/b.patch\n"
+      )
+      assert.include(failed?.message, "lib 1.5.0 is in more than one range the workspace patches")
+    }))
+
+  it.effect("leaves out the bundler's own modules, and fails on a module from anywhere else", () =>
+    Effect.gen(function*() {
+      const { result, text } = yield* notices({}, () => ["\0rolldown/runtime.js"])
+      assert.strictEqual(result._tag, "Success")
+      assert.deepStrictEqual(listedIn(text), [])
+      for (const module of ["/elsewhere/index.js", "relative/index.js", "rolldown:runtime"]) {
+        const failed = yield* failure({}, () => [module])
+        assert.instanceOf(failed, NoticesProblem)
+        assert.include(failed?.message, `the module ${module} is neither in a package nor in the workspace`)
+      }
+      const outsidePackages = yield* failure({}, (root) => [join(root, "loose.ts")])
+      assert.include(outsidePackages?.message, "is in no package of the workspace")
+    }))
+
+  it.effect("fails, writing nothing, outside a pnpm workspace or when the workspace's patches are no mapping", () =>
+    Effect.gen(function*() {
+      const failed = yield* failure({}, () => [], "patchedDependencies:\n  - patches/a.patch\n")
+      assert.include(failed?.message, "its patchedDependencies is no mapping of packages to patch files")
+      const outside = yield* Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const folder = yield* fileSystem.makeTempDirectoryScoped()
+        return yield* Effect.flip(writeThirdPartyNotices({ packageFolder: folder, modules: [] }))
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
+      assert.include(outside.message, "is in no pnpm workspace")
+    }))
+})
+
+/** A folder's name that is not `node_modules`, which holds no underscore. */
+const Folder = Schema.String.check(Schema.isPattern(/^[a-z.+@][a-z0-9.+@-]{0,10}$/))
+/** A package's name without its scope, and a scope, as npm allows them. */
+const Name = Schema.String.check(Schema.isPattern(/^[a-z0-9][a-z0-9._-]{0,10}$/))
+const Scope = Schema.String.check(Schema.isPattern(/^@[a-z0-9][a-z0-9._-]{0,8}$/))
+/** Folders above a package, which may hold `node_modules` folders of their own, as pnpm's store does. */
+const Prefix = Schema.Array(Schema.Union([Folder, Schema.Literal("node_modules")])).check(Schema.isMaxLength(6))
+/** A module's path inside its package, which holds no `node_modules` folder. */
+const Inside = Schema.NonEmptyArray(Folder).check(Schema.isMaxLength(5))
+const Version = Schema.String.check(
+  Schema.isPattern(/^(?:0|[1-9][0-9]{0,2})\.(?:0|[1-9][0-9]{0,2})\.(?:0|[1-9][0-9]{0,2})$/)
+)
+
+describe("packageFolderOf", () => {
+  it.prop(
+    "finds the package under the last node_modules folder, scoped or not, with either separator",
+    [Prefix, Schema.Boolean, Scope, Name, Inside, Schema.Boolean],
+    ([prefix, scoped, scope, name, inside, windows]) => {
+      const separator = windows ? "\\" : "/"
+      const start = windows ? "C:" : ""
+      const folder = [start, ...prefix, "node_modules", ...(scoped ? [scope] : []), name].join(separator)
+      const found = packageFolderOf([folder, ...inside].join(separator))
+      assert.strictEqual(found, folder)
+      assert.strictEqual(packageNameOf(found ?? ""), scoped ? `${scope}/${name}` : name)
+    }
+  )
+
+  it.prop("finds none in a path with no node_modules folder, or with no file inside a package", [
+    Inside,
+    Scope
+  ], ([inside, scope]) => {
+    assert.isUndefined(packageFolderOf(`/${inside.join("/")}`))
+    assert.isUndefined(packageFolderOf(`/${inside.join("/")}/node_modules/${scope}/index.js`))
+    assert.isUndefined(packageFolderOf(`/${inside.join("/")}/node_modules/${inside[0]}`))
+  })
+})
+
+/** A module's text before its comment, with no `=`, so with no `sourceMappingURL=` of its own. */
+const ModuleText = Schema.String.check(Schema.isPattern(/^[^=]*$/))
+/** The forms of the comment, a line's or a block's, `@` being the older one. */
+const Comment = Schema.Literals(["//#", "//@", "/*#"])
+type Comment = typeof Comment.Type
+/** A source map's JSON, which may hold any text. */
+const MapContent = Schema.Record(Schema.String, Schema.String)
+/** Up to three parameters of a media type, as `charset=utf-8`. */
+const Parameters = Schema.Array(Schema.String.check(Schema.isPattern(/^[a-z][a-z0-9-]{0,8}=[a-z0-9-]{1,8}$/))).check(
+  Schema.isMaxLength(3)
+)
+/** A media type other than JSON's, of a top-level type that holds no JSON's. */
+const MediaType = Schema.String.check(Schema.isPattern(/^(?:text|image|font)\/[a-z]{1,8}$/))
+/** A URL's scheme other than `data`. */
+const Scheme = Schema.String.check(Schema.isPattern(/^[a-z][a-z0-9+.-]{0,8}$/))
+
+/** `text` ending in a comment of the form `comment` that names `url`, after an earlier one that names another map. */
+const withComment = (text: string, comment: Comment, url: string) =>
+  `//# sourceMappingURL=earlier.js.map\n${text}\n${comment} sourceMappingURL=${url}${comment === "/*#" ? " */" : ""}\n`
+
+describe("sourceMapReferenceOf", () => {
+  it.prop(
+    "reads the last comment's relative path as a file beside the module",
+    [ModuleText, Comment, Inside],
+    ([text, comment, inside]) => {
+      const path = inside.join("/")
+      assert.deepStrictEqual(sourceMapReferenceOf(withComment(text, comment, path)), { _tag: "File", path })
+    }
+  )
+
+  it.prop(
+    "reads a data URL of JSON in base64 as the map itself, whatever parameters its media type has",
+    [ModuleText, Comment, MapContent, Parameters, Schema.Boolean],
+    ([text, comment, content, parameters, upper]) => {
+      const json = JSON.stringify(content)
+      const mediaType = upper ? "APPLICATION/JSON" : "application/json"
+      const url = `data:${mediaType}${parameters.map((parameter) => `;${parameter}`).join("")};base64,${
+        Buffer.from(json).toString("base64")
+      }`
+      assert.deepStrictEqual(sourceMapReferenceOf(withComment(text, comment, url)), { _tag: "Inline", json })
+    }
+  )
+
+  it.prop(
+    "takes any other data URL as unreadable, JSON written without base64 or another media type in base64",
+    [ModuleText, Comment, MapContent, Parameters, MediaType],
+    ([text, comment, content, parameters, mediaType]) => {
+      const json = JSON.stringify(content)
+      const withParameters = parameters.map((parameter) => `;${parameter}`).join("")
+      for (
+        const url of [
+          `data:application/json${withParameters},${encodeURIComponent(json)}`,
+          `data:${mediaType}${withParameters};base64,${Buffer.from(json).toString("base64")}`
+        ]
+      ) {
+        assert.deepStrictEqual(sourceMapReferenceOf(withComment(text, comment, url)), { _tag: "Unreadable", url })
+      }
+    }
+  )
+
+  it.prop(
+    "finds nothing in a module that names no map, or names one by an absolute path or another scheme",
+    [ModuleText, Comment, Inside, Scheme],
+    ([text, comment, inside, scheme]) => {
+      const path = inside.join("/")
+      assert.isUndefined(sourceMapReferenceOf(text))
+      assert.isUndefined(sourceMapReferenceOf(withComment(text, comment, `/${path}`)))
+      if (scheme !== "data") assert.isUndefined(sourceMapReferenceOf(withComment(text, comment, `${scheme}://${path}`)))
+    }
+  )
+})
+
+describe("patchSelectorOf", () => {
+  it.prop(
+    "reads a name, scoped or not, with an exact version, a range, every version or none",
+    [Schema.Boolean, Scope, Name, Version],
+    ([scoped, scope, unscoped, version]) => {
+      const name = scoped ? `${scope}/${unscoped}` : unscoped
+      assert.deepStrictEqual(patchSelectorOf(`${name}@${version}`), { name, versions: "exact", version })
+      assert.deepStrictEqual(patchSelectorOf(`${name}@^${version}`), {
+        name,
+        versions: "range",
+        version: `^${version}`
+      })
+      assert.deepStrictEqual(patchSelectorOf(`${name}@*`), { name, versions: "all", version: "*" })
+      assert.deepStrictEqual(patchSelectorOf(name), { name, versions: "all", version: "*" })
+      assert.isUndefined(patchSelectorOf(`${name}@not a range`))
+    }
+  )
+})
+
+/** The manifest of the installed package at `folder`, as far as this test reads it. */
+const manifestOf = (folder: string) =>
+  Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Struct({
+    name: Schema.String,
+    version: Schema.String,
+    dependencies: Schema.optionalKey(Schema.Record(Schema.String, Schema.String))
+  })))(readFileSync(join(folder, "package.json"), "utf8"))
+
+/** The repository's root, whose `pnpm-workspace.yaml` names its patches. */
+const repositoryRoot = fileURLToPath(new URL("../../..", import.meta.url))
+
+/**
+ * The folder of every package the xrio command needs when it runs, found as
+ * Node finds them from `apps/xrio`: its dependencies, and theirs, the
+ * workspace's packages included, through their own. Optional dependencies
+ * are left out, as the workspace leaves pdf.js's canvas out, and so are
+ * peers, which a package that uses them also declares or finds through its
+ * dependent.
+ */
+const productionPackages = (): ReadonlyArray<string> => {
+  const found = new Set<string>()
+  const visit = (folder: string) => {
+    const { dependencies = {} } = manifestOf(folder)
+    for (const name of Object.keys(dependencies)) {
+      let lookup = folder
+      while (!existsSync(join(lookup, "node_modules", name))) {
+        assert.notStrictEqual(dirname(lookup), lookup, `${name}, a dependency of ${folder}, is not installed`)
+        lookup = dirname(lookup)
+      }
+      const dependency = realpathSync(join(lookup, "node_modules", name))
+      if (found.has(dependency)) continue
+      found.add(dependency)
+      visit(dependency)
+    }
+  }
+  visit(join(repositoryRoot, "apps/xrio"))
+  return [...found].filter((folder) => folder.includes("/node_modules/"))
+}
+
+/** The code files in the package at `folder`, by their full paths, without its own `node_modules`. */
+const codeFilesIn = (folder: string): ReadonlyArray<string> =>
+  readdirSync(folder, { withFileTypes: true }).flatMap((entry) => {
+    const full = join(folder, entry.name)
+    if (entry.isDirectory()) return entry.name === "node_modules" ? [] : codeFilesIn(full)
+    return entry.isFile() && /\.[cm]?js$/.test(entry.name) ? [full] : []
+  })
+
+describe("the xrio command's dependencies", () => {
+  it.effect("each has a license on the list and a license file, so a bundle of any of them gets its notice", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const root = yield* fileSystem.makeTempDirectoryScoped()
+      // The repository's own settings, so that its patches are named, in a
+      // workspace of the test's own, where the notices file is written.
+      yield* fileSystem.copyFile(join(repositoryRoot, "pnpm-workspace.yaml"), join(root, "pnpm-workspace.yaml"))
+      yield* fileSystem.writeFileString(join(root, "package.json"), manifest("bundled", "0.0.0", "AGPL-3.0-only"))
+      const folders = productionPackages()
+      // pdf.js's legacy builds, which the content package reads PDFs with,
+      // embed core-js, at the version whose text is kept for them.
+      const pdfjs = folders.find((folder) => manifestOf(folder).name === "pdfjs-dist") ?? ""
+      const coreJs = embeddedPackages.find((embedded) => embedded.name === "core-js" && embedded.host === "pdfjs-dist")
+      for (const file of ["pdf.mjs", "pdf.worker.mjs"]) {
+        assert.include(readFileSync(join(pdfjs, "legacy/build", file), "utf8"), `version: '${coreJs?.version}'`)
+      }
+      // Every code file each of them ships, whichever a bundle holds, so that
+      // each source map among them is read for the packages it embeds; but
+      // pdf.js's viewer, in its two builds, which the bundle does not hold,
+      // since nothing imports it, and whose maps name packages it embeds at
+      // versions its files do not record. The build's own call of the writer
+      // runs over the modules the bundle really holds, so a viewer bundled one
+      // day fails the build there.
+      const viewer = ["web/pdf_viewer.mjs", "legacy/web/pdf_viewer.mjs"].map((file) => join(pdfjs, file))
+      const codeFiles = folders.flatMap((folder) => codeFilesIn(folder)).filter((file) => !viewer.includes(file))
+      assert.isAbove(codeFiles.length, 1000, "the dependencies' code files were not found")
+      assert.lengthOf(viewer.filter((file) => existsSync(file)), 2, "pdf.js's viewer is not where it was")
+      yield* writeThirdPartyNotices({
+        packageFolder: root,
+        modules: [...folders.map((folder) => join(folder, "package.json")), ...codeFiles]
+      })
+      const listed = listedIn(yield* fileSystem.readFileString(join(root, noticesFileName)))
+      const installed = new Set(folders.map((folder) => {
+        const { name, version } = manifestOf(folder)
+        return `${name} ${version}`
+      }))
+      const embedded = embeddedPackages.flatMap((kept) =>
+        installed.has(`${kept.host} ${kept.hostVersion}`)
+          ? [`${kept.name} ${kept.version}, embedded in ${kept.host} ${kept.hostVersion}`]
+          : []
+      )
+      assert.sameMembers(listed, [...installed, ...embedded])
+      assert.includeMembers(embedded, [
+        `core-js ${coreJs?.version}, embedded in pdfjs-dist ${manifestOf(pdfjs).version}`,
+        "tldts-core 7.5.4, embedded in tldts 7.5.4"
+      ])
+      // The packages the bundle is known to hold, so that a lookup that found
+      // too few fails here too.
+      for (const name of ["effect", "pdfjs-dist", "@photostructure/tz-lookup", "linkedom", "yaml"]) {
+        assert.isTrue(listed.some((line) => line.startsWith(`${name} `)), `${name} is not listed`)
+      }
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+})

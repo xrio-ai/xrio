@@ -67,9 +67,12 @@ catalog:
   # manifests declare, in the xrio command, which refuses to start on a
   # release outside it (apps/xrio/src/NodeRelease.ts), in its test
   # (tests/NodeRange.unit.test.ts) and in infra/packages/program.sh, which
-  # finds the runtime check's floor of Node. Its types are the tests
-  # package's and the xrio command's, never the root's: an @types package at
-  # the root would sit above the MIT packages, which do not declare it.
+  # finds the runtime check's floor of Node; and the ranges of
+  # pnpm-workspace.yaml's patchedDependencies, which the xrio package's
+  # third-party notices read (apps/xrio/scripts/ThirdPartyNotices.ts). Its
+  # types are the tests package's and the xrio command's, never the root's:
+  # an @types package at the root would sit above the MIT packages, which do
+  # not declare it.
   semver: 7.8.5
   # The Public Suffix List, to find a host's registrable domain, its Site.
   tldts: 7.5.4
@@ -80,7 +83,9 @@ catalog:
   whatwg-mimetype: 5.0.0
   # A YAML parser: the xrio command's config file, xrio.yaml, and the CI
   # runner's tests of the workflows (infra/ci-runner/job-limits.mjs,
-  # test-ci-workflow.mjs and test-public-text-workflow.mjs).
+  # test-ci-workflow.mjs and test-public-text-workflow.mjs), and
+  # pnpm-workspace.yaml itself, for the patches the xrio package's third-party
+  # notices name (apps/xrio/scripts/ThirdPartyNotices.ts).
   yaml: 2.9.1
 
 catalogMode: strict
