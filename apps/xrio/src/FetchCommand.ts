@@ -163,6 +163,9 @@ export const startProblem = (
       }; --state-directory names where to keep it`
     case "MigrationFailed":
       return `The state directory's database cannot be used: ${error.reason}`
+    // Names the Node it needs and why: no setting changes it.
+    case "NodeWithoutFfi":
+      return error.message
     case "InvalidCacheSettings":
       return `The cache's settings cannot be used: ${error.reason}`
     case "InvalidRates":
