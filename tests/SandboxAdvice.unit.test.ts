@@ -5,25 +5,29 @@
  * browser's sandbox cannot start, and Chromium's own message ends by
  * suggesting `--no-sandbox`; the fix Xrio gives instead is an AppArmor profile
  * that allows the browser alone those namespaces. Two other fixes are common
- * advice elsewhere, and neither is Xrio's: a switch that turns a sandbox off,
- * which leaves every page the browser opens unconfined, and setting
- * `kernel.apparmor_restrict_unprivileged_userns` to 0, which lifts the
- * restriction for every program on the host.
+ * advice elsewhere, and neither is Xrio's: a switch that turns the sandbox,
+ * or one of its layers, off, which leaves part or all of the browser
+ * unconfined, and setting `kernel.apparmor_restrict_unprivileged_userns` to
+ * 0, which lifts the restriction for every program on the host.
  *
  * So this test, which `pnpm check` runs in CI before a pull request can
  * merge, fails on each line of a file Git tracks, docs, messages and scripts
  * among them, that names a switch whose name turns a sandbox off, `--no-` or
- * `--disable-` with a name that ends in `sandbox`, or that sets the setting
- * to 0, in a `sysctl` assignment or by writing 0 to its file. Naming the
- * setting is allowed, since the docs say that it is what restricts the
- * namespaces and why turning it off is not the advice.
+ * `--disable-` with a name that ends in `sandbox`; that turns off a feature
+ * of Chromium's whose name ends in `Sandbox`, in `--disable-features`; or
+ * that pairs the setting with 0, by `=` or `to`, or writes 0 into its file.
+ * Naming the setting is allowed, since a guide that explains the restriction
+ * names it, and so is saying in words why turning it off is not the fix: a
+ * guide warns against lifting the restriction without pairing the setting
+ * with 0 on one line.
  *
  * A file that must name such a switch for another reason, as a test that
  * holds what the browser is never started with, is listed here with its
  * reason, and the whole file is allowed. A listed file that names no such
  * switch and sets nothing, or that is not in the repository, fails, so that
  * the list stays true. What the test cannot see is advice built at run time
- * from parts, or written in words that name no switch.
+ * from parts, written in words that name no switch, or split across lines, as
+ * a setting's name and its value on lines of their own.
  */
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
@@ -60,27 +64,46 @@ const allowedFiles: ReadonlyMap<string, string> = new Map([
 const sandboxSwitch = /(?<![\w-])--?(?:no|disable)-(?:[a-z\d]+-)*sandbox(?![\w-])/gi
 
 /**
- * The ways a line sets `kernel.apparmor_restrict_unprivileged_userns` to 0:
- * an assignment, as `sysctl -w` and a file under `/etc/sysctl.d/` take it,
- * and `echo` or `printf` writing 0 into a command that names the setting's
- * file, as `echo 0 | sudo tee /proc/sys/kernel/...` does.
+ * A `--disable-features` switch, with one dash or two, and its list of
+ * features, which may be quoted. A feature whose name ends in `Sandbox`, as
+ * `NetworkServiceSandbox`, turns that sandbox off.
  */
-const restrictionLifted: ReadonlyArray<RegExp> = [
-  /apparmor_restrict_unprivileged_userns\s*=\s*["']?0(?![\d.])/,
-  /\b(?:echo|printf)\b.*?["'\s]0(?![\d.]).*apparmor_restrict_unprivileged_userns/
+const disabledFeatures = /(?<![\w-])--?disable-features[=\s]["'`]?([\w,]+)/gi
+
+/** A number 0 that no digit, and no decimal point before a digit, follows: 0, not 0.5 or 01. */
+const zero = String.raw`0(?![\d]|\.\d)`
+
+/** The setting's name, and its file under `/proc/sys/`. */
+const setting = "apparmor_restrict_unprivileged_userns"
+
+/**
+ * Each way a line sets `kernel.apparmor_restrict_unprivileged_userns` to 0:
+ * an assignment, as `sysctl -w` and a file under `/etc/sysctl.d/` take it;
+ * the setting set "to 0" in words, its name and the number each in code
+ * marks or not; and a write into the setting's file, by `>` or `tee`, on a
+ * line that holds 0 as a word, from `echo`, `printf` or a here-string.
+ */
+const restrictionLiftings: ReadonlyArray<RegExp> = [
+  new RegExp(`${setting}\\s*=\\s*["'\`]?${zero}`),
+  new RegExp(`${setting}\`?\\s+to\\s+["'\`]?${zero}`, "i"),
+  new RegExp(`^(?=.*(?:>|\\btee\\b)[^|;&]*/proc/sys/kernel/${setting})(?=.*(?:^|[\\s'"<])${zero})`)
 ]
 
 /**
  * The advice to run without the sandbox in `text`, the file `file`'s, one
- * line for each switch a line names that turns a sandbox off and for each
- * line that sets the restriction's setting to 0, by the file's path and the
- * line's number.
+ * line for each switch a line names that turns a sandbox off, for each
+ * sandbox feature it turns off, and for each line that sets the
+ * restriction's setting to 0, by the file's path and the line's number.
  */
 const adviceIn = (file: string, text: string): Array<string> =>
   text.split("\n").flatMap((line, index) =>
     Array.from(line.matchAll(sandboxSwitch), ([name]) => `names ${name}, a switch that turns the browser's sandbox off`)
       .concat(
-        restrictionLifted.some((pattern) => pattern.test(line))
+        Array.from(line.matchAll(disabledFeatures), ([, list]) => (list ?? "").split(","))
+          .flat()
+          .filter((feature) => /sandbox$/i.test(feature))
+          .map((feature) => `turns off ${feature}, a sandbox of the browser's`),
+        restrictionLiftings.some((pattern) => pattern.test(line))
           ? ["sets kernel.apparmor_restrict_unprivileged_userns to 0, for every program"]
           : []
       )
@@ -116,7 +139,7 @@ describe("advice to run the browser without its sandbox", () => {
     assert.deepStrictEqual(sandboxAdviceFaults(root), [])
   })
 
-  it("is found in each switch that turns a sandbox off, and in each way of setting the restriction to 0", () => {
+  it("is found in each switch that turns a sandbox off, and in the ways a line sets the restriction to 0", () => {
     const tracked = {
       "guide/flag.md": "If the browser does not start, pass `--no-sandbox`.\n",
       "guide/one-dash.md": "Or start it with -no-sandbox.\n",
@@ -128,8 +151,17 @@ describe("advice to run the browser without its sandbox", () => {
       "guide/sysctl.md": "Run `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0`.\n",
       "guide/sysctl-file.md":
         "Write `kernel.apparmor_restrict_unprivileged_userns = 0` to `/etc/sysctl.d/60-userns.conf`.\n",
-      "guide/proc.md":
-        "echo 0 | sudo tee /proc/sys/kernel/apparmor_restrict_unprivileged_userns\nprintf '0\\n' > /proc/sys/kernel/apparmor_restrict_unprivileged_userns\n",
+      "guide/sentence.md": "If the browser fails, set kernel.apparmor_restrict_unprivileged_userns=0.\n",
+      "guide/in-words.md": "If the browser fails, set `kernel.apparmor_restrict_unprivileged_userns` to `0`.\n",
+      "guide/proc.md": [
+        "echo 0 | sudo tee /proc/sys/kernel/apparmor_restrict_unprivileged_userns",
+        "printf '0\\n' > /proc/sys/kernel/apparmor_restrict_unprivileged_userns",
+        "sudo tee /proc/sys/kernel/apparmor_restrict_unprivileged_userns <<< 0"
+      ].join("\n"),
+      "guide/features.md": [
+        "chrome --disable-features=NetworkServiceSandbox",
+        "chrome '--disable-features=PreconnectToSearch,GpuSandbox'"
+      ].join("\n"),
       // The same words that are no such advice: the setting named as what restricts the namespaces, set to 1
       // or read, and switches and words that only end in or hold the word.
       "guide/allowed.md": [
@@ -139,6 +171,9 @@ describe("advice to run the browser without its sandbox", () => {
         "echo 1 > /proc/sys/kernel/apparmor_restrict_unprivileged_userns",
         "cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns && echo 10",
         "if (value === \"0\") apparmor_restrict_unprivileged_userns",
+        "echo \"0 would lift the kernel.apparmor_restrict_unprivileged_userns restriction for every program.\"",
+        "Its value is 1, not 0.5: apparmor_restrict_unprivileged_userns=1",
+        "--disable-features=RestartNetworkServiceUnsandboxedForFailedLaunch,SandboxedSearch",
         "The browser never runs without its sandbox: no no-sandbox, no --sandbox-off, no x--no-sandbox,",
         "no --no-sandboxing and no --enable-sandbox."
       ].join("\n"),
@@ -155,12 +190,17 @@ describe("advice to run the browser without its sandbox", () => {
     ])
     const faults = withCheckout(tracked, untracked, (folder) => sandboxAdviceFaults(folder, allowed))
     assert.deepStrictEqual(faults.toSorted(), [
+      "guide/features.md:1: turns off NetworkServiceSandbox, a sandbox of the browser's",
+      "guide/features.md:2: turns off GpuSandbox, a sandbox of the browser's",
       "guide/flag.md:1: names --no-sandbox, a switch that turns the browser's sandbox off",
+      "guide/in-words.md:1: sets kernel.apparmor_restrict_unprivileged_userns to 0, for every program",
       "guide/one-dash.md:1: names -no-sandbox, a switch that turns the browser's sandbox off",
       "guide/one-layer.md:4: names --disable-gpu-sandbox, a switch that turns the browser's sandbox off",
       "guide/one-layer.md:4: names --disable-setuid-sandbox, a switch that turns the browser's sandbox off",
       "guide/proc.md:1: sets kernel.apparmor_restrict_unprivileged_userns to 0, for every program",
       "guide/proc.md:2: sets kernel.apparmor_restrict_unprivileged_userns to 0, for every program",
+      "guide/proc.md:3: sets kernel.apparmor_restrict_unprivileged_userns to 0, for every program",
+      "guide/sentence.md:1: sets kernel.apparmor_restrict_unprivileged_userns to 0, for every program",
       "guide/sysctl-file.md:1: sets kernel.apparmor_restrict_unprivileged_userns to 0, for every program",
       "guide/sysctl.md:1: sets kernel.apparmor_restrict_unprivileged_userns to 0, for every program",
       "guide/upper.md:1: names --NO-SANDBOX, a switch that turns the browser's sandbox off",
