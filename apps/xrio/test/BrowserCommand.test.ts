@@ -189,7 +189,8 @@ const releases = (builds: ReadonlyArray<Served>) =>
               url: served.url ?? `${served.version}.tar.gz`,
               sha256: sha256(served.archive),
               size: served.archive.length,
-              executable: served.executable ?? "chrome"
+              executable: served.executable ?? "chrome",
+              build: "0".repeat(16)
             }
           }
         }))

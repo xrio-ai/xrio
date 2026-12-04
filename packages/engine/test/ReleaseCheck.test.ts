@@ -1226,7 +1226,7 @@ describe("ReleaseCheck", () => {
 
   it.effect("tells each Engine on a state directory of its own platform's builds, from one read of the list", () =>
     Effect.gen(function*() {
-      const download = { url: "b.tar.gz", sha256: "0".repeat(64), size: 1, executable: "chrome" }
+      const download = { url: "b.tar.gz", sha256: "0".repeat(64), size: 1, executable: "chrome", build: "0".repeat(16) }
       // .95 for one processor of a Mac alone, whose download the update can use; .90 for the other, whose it cannot.
       const byPlatform = JSON.stringify({
         builds: [
@@ -1305,7 +1305,7 @@ describe("ReleaseCheck", () => {
   it.effect("names xrio browser update for a newer build only where this release can install its download", () => {
     const { layer, logged } = warnings()
     return Effect.gen(function*() {
-      const download = { url: "b.tar.gz", sha256: "0".repeat(64), size: 1, executable: "chrome" }
+      const download = { url: "b.tar.gz", sha256: "0".repeat(64), size: 1, executable: "chrome", build: "0".repeat(16) }
       const installable = JSON.stringify({
         builds: [{ version: "156.0.8078.95", security: true, downloads: { "linux-x64": download } }]
       })
@@ -1318,7 +1318,7 @@ describe("ReleaseCheck", () => {
 
   it.effect("tells a browser this release does not run of the newest build it runs, an older one too, as notMadeFor", () =>
     Effect.gen(function*() {
-      const download = { url: "b.tar.gz", sha256: "0".repeat(64), size: 1, executable: "chrome" }
+      const download = { url: "b.tar.gz", sha256: "0".repeat(64), size: 1, executable: "chrome", build: "0".repeat(16) }
       for (
         const [served, installs] of [
           [list, ""],
@@ -1398,7 +1398,7 @@ describe("ReleaseCheck", () => {
 
   it.effect("names xrio browser update for no build whose download the update refuses", () =>
     Effect.gen(function*() {
-      const usable = { url: "b.tar.gz", sha256: "0".repeat(64), size: 1, executable: "chrome" }
+      const usable = { url: "b.tar.gz", sha256: "0".repeat(64), size: 1, executable: "chrome", build: "0".repeat(16) }
       for (
         const download of [
           // On this machine over plain http, from a list at another host: the update asks nothing of it.

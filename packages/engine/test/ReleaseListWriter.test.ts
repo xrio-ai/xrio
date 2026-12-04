@@ -1,0 +1,359 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Imported by path: the package index also loads its Redis module, which needs
+// the `redis` client we leave out (see pnpm-workspace.yaml).
+import * as NodeServices from "@effect/platform-node/NodeServices"
+import { assert, describe, it, layer } from "@effect/vitest"
+import { Effect, FileSystem, Result, Schema } from "effect"
+import { execFileSync, spawnSync } from "node:child_process"
+import { createHash } from "node:crypto"
+import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs"
+import type { IncomingMessage } from "node:http"
+import { fileURLToPath } from "node:url"
+import { archiveOf, releaseList, type WriteOptions } from "../scripts/ReleaseListWriter.ts"
+import * as ReleaseList from "../src/ReleaseList.ts"
+import { serveReleases } from "./ReleaseServer.ts"
+
+const version = "156.0.8078.80"
+const [first, second, rebuilt] = ["0123456789abcdef", "fedcba9876543210", "00112233aabbccdd"]
+
+const urlOf = (url: string) => Schema.decodeUnknownSync(ReleaseList.ReleaseListUrl)(url)
+const decodeJson = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Unknown))
+const sha256 = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex")
+
+/** How a test's archive differs from one the packing tool makes. */
+interface Contents {
+  /** Its build's version: `version` by default. */
+  readonly version?: string
+  /** Its build's identifier: `first` by default. */
+  readonly build?: string
+  /** The text of its `xrio-build.json`, in place of one that names its build, or none. */
+  readonly buildFile?: string | null
+  /** Its `chrome`: a file its user may run by default, one that may not be run, a link, or none. */
+  readonly chrome?: "runnable" | "not runnable" | "link" | "none"
+}
+
+/**
+ * An archive, `name` in `folder`, as the packing tool makes one: an
+ * `xrio-build.json` that names its build, a `chrome` its user may run and a
+ * file of its resources at its top, compressed with xz.
+ */
+const archiveIn = (folder: string, name: string, contents: Contents = {}) => {
+  const tree = `${folder}/${name}.tree`
+  mkdirSync(tree, { recursive: true })
+  const entries = ["resources.pak"]
+  writeFileSync(`${tree}/resources.pak`, `resources of ${name}`)
+  const buildFile = contents.buildFile === undefined
+    ? JSON.stringify({ version: contents.version ?? version, build: contents.build ?? first, inputs: "1".repeat(64) })
+    : contents.buildFile
+  if (buildFile !== null) {
+    writeFileSync(`${tree}/xrio-build.json`, buildFile)
+    entries.push("xrio-build.json")
+  }
+  const chrome = contents.chrome ?? "runnable"
+  if (chrome === "link") symlinkSync("resources.pak", `${tree}/chrome`)
+  else if (chrome !== "none") {
+    writeFileSync(`${tree}/chrome`, "#!/bin/sh\n", { mode: chrome === "runnable" ? 0o755 : 0o644 })
+  }
+  if (chrome !== "none") entries.push("chrome")
+  const archive = `${folder}/${name}`
+  execFileSync("tar", ["-cJf", archive, "-C", tree, ...entries])
+  return archive
+}
+
+/** The whole body of `response`. */
+const bodyOf = (response: IncomingMessage) =>
+  Effect.promise(async () => Buffer.concat(await response.toArray()) as Uint8Array)
+
+/** An archive for `platform`, `name` in `at`, as `contents` say. */
+const one = (at: string, platform: string, name: string, contents: Contents = {}) => ({
+  platform,
+  path: archiveIn(at, name, contents)
+})
+
+/** What a list of the one Linux archive at `path` is written from, added to `previous` if given. */
+const linuxList = (path: string, previous?: string): WriteOptions => ({
+  archives: [{ platform: "linux-x64", path }],
+  downloadsAt: "https://releases.example/downloads/",
+  security: true,
+  previous
+})
+
+const script = fileURLToPath(new URL("../scripts/write-release-list.ts", import.meta.url))
+
+describe("ReleaseListWriter", () => {
+  it.prop(
+    "reads <platform>=<file> for a Linux platform, whatever the file's name holds",
+    [Schema.Literals(["linux-x64", "linux-arm64"]), Schema.String.check(Schema.isMinLength(1))],
+    ([platform, path]) => {
+      const archive = archiveOf(`${platform}=${path}`)
+      assert.deepStrictEqual(Result.isSuccess(archive) ? archive.success : archive.failure, { platform, path })
+    }
+  )
+
+  it.each(
+    [
+      ["browser.tar.xz", "Expected <platform>=<archive>"],
+      ["linux-x64=", "Expected <platform>=<archive>"],
+      ["=browser.tar.xz", "Expected a platform as Node names one"],
+      ["Linux-x64=browser.tar.xz", "Expected a platform as Node names one"],
+      ["darwin-arm64=browser.tar.xz", "No archive of Xrio Browser is made for darwin-arm64 yet"],
+      ["win32-x64=browser.tar.xz", "No archive of Xrio Browser is made for win32-x64 yet"]
+    ] as const
+  )("refuses %s as an archive", (argument, why) => {
+    const archive = archiveOf(argument)
+    assert.isTrue(Result.isFailure(archive) && archive.failure.startsWith(why), String(archive))
+  })
+})
+
+layer(NodeServices.layer, { excludeTestServices: true })("ReleaseListWriter, on disk", (it) => {
+  const folder = Effect.flatMap(FileSystem.FileSystem, (fileSystem) => fileSystem.makeTempDirectoryScoped())
+
+  it.effect("writes a list the Engine reads, from which each archive downloads as the list gives it", () =>
+    Effect.gen(function*() {
+      const at = yield* folder
+      const archives = [
+        { platform: "linux-x64", name: "browser-linux-x64.tar.xz", build: first },
+        { platform: "linux-arm64", name: "browser-linux-arm64.tar.xz", build: second }
+      ].map(({ build, name, platform }) => ({ platform, name, build, path: archiveIn(at, name, { build }) }))
+      let list = ""
+      const { origin } = yield* serveReleases((path) => {
+        if (path === "/releases.json") return [200, { "content-type": "application/json" }, list]
+        const served = archives.find(({ name }) => path === `/downloads/${name}`)
+        return served === undefined ? [404, {}, ""] : [200, {}, readFileSync(served.path)]
+      })
+      list = yield* releaseList({ archives, downloadsAt: `${origin}/downloads/`, security: true })
+      const listUrl = new URL(`${origin}/releases.json`)
+      const read = yield* ReleaseList.read(urlOf(listUrl.href))
+      for (const { build, name, path, platform } of archives) {
+        assert.deepStrictEqual(ReleaseList.foundIn(read, listUrl, platform), {
+          versions: [version],
+          installable: [version]
+        })
+        const usable = ReleaseList.downloadOf(read, listUrl, version, platform)
+        assert.isTrue(Result.isSuccess(usable), platform)
+        if (Result.isFailure(usable)) return
+        const bytes = readFileSync(path)
+        assert.deepStrictEqual(usable.success.download, {
+          url: `${origin}/downloads/${name}`,
+          sha256: sha256(bytes),
+          size: bytes.length,
+          executable: "chrome",
+          build
+        })
+        const body = yield* Effect.scoped(
+          Effect.flatMap(ReleaseList.openDownload(usable.success.url, listUrl, "5 seconds"), bodyOf)
+        )
+        assert.strictEqual(sha256(body), usable.success.download.sha256, platform)
+      }
+    }))
+
+  it.effect("puts the build first, keeping each earlier build and every field of the list as they were", () =>
+    Effect.gen(function*() {
+      const path = archiveIn(yield* folder, "browser.tar.xz")
+      const earlier = {
+        note: "a field this writer does not know",
+        builds: [{
+          version: "156.0.8078.70",
+          security: true,
+          signature: "a field the Engine does not read yet",
+          downloads: {
+            "linux-x64": {
+              url: "https://releases.example/old.tar.xz",
+              sha256: "2".repeat(64),
+              size: 9,
+              executable: "chrome",
+              build: "2222222222222222",
+              extra: [1]
+            }
+          }
+        }]
+      }
+      const text = yield* releaseList({
+        archives: [{ platform: "linux-x64", path }],
+        downloadsAt: "https://releases.example/156.0.8078.80/",
+        security: false,
+        previous: JSON.stringify(earlier)
+      })
+      const bytes = readFileSync(path)
+      assert.deepStrictEqual(decodeJson(text), {
+        note: earlier.note,
+        builds: [
+          {
+            version,
+            security: false,
+            downloads: {
+              "linux-x64": {
+                url: "https://releases.example/156.0.8078.80/browser.tar.xz",
+                sha256: sha256(bytes),
+                size: bytes.length,
+                executable: "chrome",
+                build: first
+              }
+            }
+          },
+          ...earlier.builds
+        ]
+      })
+    }))
+
+  it.effect("lists a rebuild of a version before the build it replaces, so that the update installs the rebuild", () =>
+    Effect.gen(function*() {
+      const at = yield* folder
+      const built = yield* releaseList(linuxList(archiveIn(at, "browser.tar.xz")))
+      const rebuild = yield* releaseList(linuxList(archiveIn(at, "rebuild.tar.xz", { build: rebuilt }), built))
+      const listUrl = new URL("https://releases.example/releases.json")
+      const usable = ReleaseList.downloadOf(
+        Schema.decodeUnknownSync(Schema.fromJsonString(ReleaseList.ReleaseList))(rebuild),
+        listUrl,
+        version,
+        "linux-x64"
+      )
+      assert.strictEqual(Result.isSuccess(usable) ? usable.success.download.build : usable.failure, rebuilt)
+    }))
+
+  /** Why `releaseList` refuses a list of the archives `make` makes in a folder, with the other options given. */
+  const refusal = (
+    make: (folder: string) => ReadonlyArray<WriteOptions["archives"][number]>,
+    options: Partial<Omit<WriteOptions, "archives">> = {}
+  ) =>
+    Effect.gen(function*() {
+      const archives = make(yield* folder)
+      const error = yield* Effect.flip(
+        releaseList({ archives, downloadsAt: "https://releases.example/downloads/", security: true, ...options })
+      )
+      return error.message
+    })
+
+  it.effect.each(
+    [
+      [
+        "archives of two versions",
+        (
+          at: string
+        ) => [one(at, "linux-x64", "a.tar.xz"), one(at, "linux-arm64", "b.tar.xz", { version: "156.0.8078.81" })],
+        `The archives are of more than one build: ${version} and 156.0.8078.81`
+      ],
+      [
+        "two archives for one platform",
+        (at: string) => [one(at, "linux-x64", "a.tar.xz"), one(at, "linux-x64", "b.tar.xz", { build: second })],
+        "Name one archive for each platform"
+      ],
+      [
+        "two archives of one file name",
+        (at: string) => [one(at, "linux-x64", "a.tar.xz"), one(`${at}/other`, "linux-arm64", "a.tar.xz")],
+        "Name archives of different file names"
+      ],
+      [
+        "an archive without its xrio-build.json",
+        (at: string) => [one(at, "linux-x64", "a.tar.xz", { buildFile: null })],
+        "holds no xrio-build.json that can be read"
+      ],
+      [
+        "an archive whose xrio-build.json names no identifier",
+        (at: string) => [one(at, "linux-x64", "a.tar.xz", { build: "0123456789ABCDEF" })],
+        "'s xrio-build.json cannot be read: Expected a build identifier of 16 lowercase hexadecimal digits"
+      ],
+      [
+        "an archive whose xrio-build.json is no JSON",
+        (at: string) => [one(at, "linux-x64", "a.tar.xz", { buildFile: "{" })],
+        "'s xrio-build.json cannot be read"
+      ],
+      [
+        "an archive without its chrome",
+        (at: string) => [one(at, "linux-x64", "a.tar.xz", { chrome: "none" })],
+        "holds no chrome"
+      ],
+      [
+        "an archive whose chrome may not be run",
+        (at: string) => [one(at, "linux-x64", "a.tar.xz", { chrome: "not runnable" })],
+        "holds chrome other than as one file its user may run"
+      ],
+      [
+        "an archive whose chrome is a link",
+        (at: string) => [one(at, "linux-x64", "a.tar.xz", { chrome: "link" })],
+        "holds chrome other than as one file its user may run"
+      ],
+      [
+        "an archive for a system without archives",
+        (at: string) => [one(at, "darwin-arm64", "a.tar.xz")],
+        "No archive of Xrio Browser is made for darwin-arm64 yet"
+      ],
+      ["no archive", () => [], "Name at least one archive"]
+    ] as const
+  )("refuses %s", ([, make, why]) =>
+    Effect.gen(function*() {
+      const message = yield* refusal(make)
+      assert.include(message, why)
+    }))
+
+  it.effect.each(
+    [
+      ["http://releases.example/downloads/", "Expected an https URL"],
+      ["https://user:secret@releases.example/downloads/", "Expected a URL without a user name or password"],
+      ["https://releases.example/downloads", "Expected the URL of a folder"],
+      ["https://releases.example/downloads/?tag=1", "Expected the URL of a folder"],
+      ["downloads/", "Expected an absolute URL"]
+    ] as const
+  )("refuses %s as the downloads' folder", ([downloadsAt, why]) =>
+    Effect.gen(function*() {
+      const message = yield* refusal((at) => [one(at, "linux-x64", "a.tar.xz")], { downloadsAt })
+      assert.include(message, `The downloads' folder cannot be used: ${why}`)
+    }))
+
+  it.effect.each(
+    [
+      ["no JSON", "{", "The earlier list is no JSON"],
+      ["no release list", JSON.stringify({ builds: [{ version: "156" }] }), "The earlier list is no release list"],
+      [
+        "a list that names the build already",
+        JSON.stringify({
+          builds: [{ version, security: true, downloads: { "linux-x64": { build: first } } }]
+        }),
+        `The earlier list names the build ${first} already, of ${version}`
+      ],
+      [
+        "a list the build would take past the length the Engine reads",
+        JSON.stringify({
+          builds: Array.from({ length: 20_000 }, () => ({ version: "1.0.0.0", security: false, downloads: {} }))
+        }),
+        `past the ${ReleaseList.maxListBytes} the Engine reads`
+      ]
+    ] as const
+  )("refuses an earlier list that is %s", ([, previous, why]) =>
+    Effect.gen(function*() {
+      const message = yield* refusal((at) => [one(at, "linux-x64", "a.tar.xz")], { previous })
+      assert.include(message, why)
+    }))
+
+  it.effect("writes the list as a command, to a new file only", () =>
+    Effect.gen(function*() {
+      const at = yield* folder
+      const archive = archiveIn(at, "browser-linux-x64.tar.xz")
+      const out = `${at}/releases.json`
+      const command = (...archives: ReadonlyArray<string>) =>
+        spawnSync(process.execPath, [
+          script,
+          "--downloads-at",
+          "https://releases.example/b/",
+          "--security",
+          "no",
+          "--out",
+          out,
+          ...archives
+        ], { encoding: "utf8" })
+      const refused = command("darwin-arm64=browser.tar.xz")
+      assert.strictEqual(refused.status, 1, refused.stderr)
+      assert.include(refused.stderr, "darwin-arm64=browser.tar.xz: No archive of Xrio Browser is made for darwin-arm64")
+      const written = command(`linux-x64=${archive}`)
+      assert.strictEqual(written.status, 0, written.stderr)
+      const list = readFileSync(out, "utf8")
+      const read = Schema.decodeUnknownSync(Schema.fromJsonString(ReleaseList.ReleaseList))(list)
+      assert.deepStrictEqual(read.builds.map((build) => ({ security: build.security, version: build.version })), [
+        { security: false, version }
+      ])
+      const again = command(`linux-x64=${archive}`)
+      assert.strictEqual(again.status, 1, again.stderr)
+      assert.include(again.stderr, `${out} cannot be written`)
+      assert.strictEqual(readFileSync(out, "utf8"), list)
+    }))
+})
