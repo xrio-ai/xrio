@@ -4,10 +4,12 @@
     "rootDir": ".",
     "outDir": ".tsbuild",
     "emitDeclarationOnly": true,
+    "rewriteRelativeImportExtensions": false,
     "types": ["node"]
   },
   "include": ["**/*.ts"],
   "references": [
+    { "path": "../tsconfig.root.json" },
     { "path": "../packages/contract/tsconfig.src.json" },
     { "path": "../packages/driver/tsconfig.src.json" },
     { "path": "../packages/driver/tsconfig.test.json" },

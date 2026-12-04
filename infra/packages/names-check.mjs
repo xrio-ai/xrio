@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Run by check-packed.sh and check-command.sh on each packed file: holds the
 // name its manifest gives to the names the packages are published under,
-// `tests/PackageNames.ts`'s list, and, given the folder it was packed from,
+// `Published.ts`'s list, and, given the folder it was packed from,
 // to the name the list gives that folder. Prints what is wrong and exits 1
 // when the name is not one of them.
 //
 // usage: node names-check.mjs <packed file> [<folder from the repository's root>]
 import { execFileSync } from "node:child_process"
-import { packedNameProblem } from "../../tests/PackageNames.ts"
+import { packedNameProblem } from "./Published.ts"
 
 const [packed, folder] = process.argv.slice(2)
 if (packed === undefined) {

@@ -12,9 +12,6 @@ import { basename, extname } from "node:path"
 /** Xrio's own licenses: the AGPL for its code, and MIT for the contract and the SDKs. */
 const ownLicenseList = ["AGPL-3.0-only", "MIT"] as const
 
-/** One of Xrio's own licenses. */
-export type OwnLicense = (typeof ownLicenseList)[number]
-
 /**
  * The license expressions this repository's files and patches state, each
  * for its reason. A line or a trailer that states any other fails, so that a

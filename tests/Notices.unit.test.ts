@@ -36,8 +36,10 @@ import {
 import { createVirtualFileSystem } from "typescript/unstable/fs"
 import { API } from "typescript/unstable/sync"
 import { assert, describe, it } from "vitest"
+import { type Publication, published, pythonProject } from "../infra/packages/Published.ts"
+import { readManifest as manifestIn } from "../infra/packages/Workspace.ts"
 import { skipsOutsideCheckout, trackedFiles, withCheckout } from "./GitCheckout.ts"
-import { type OwnLicense, sourceLicense } from "./LicenseLines.ts"
+import { sourceLicense } from "./LicenseLines.ts"
 
 /** The repository's root, above this file's folder. */
 const root = fileURLToPath(new URL("../", import.meta.url))
@@ -51,44 +53,25 @@ const holder = "Xrio"
 /** The copyright line of each `NOTICE` and each MIT package's `LICENSE`. */
 const copyrightLine = `Copyright (c) 2026 ${holder}`
 
-/** A package Xrio publishes: its folder, the license it declares, and the manifest that declares it. */
-interface Distribution {
-  readonly folder: string
-  readonly license: OwnLicense
-  readonly manifest: "package.json" | "pyproject.toml"
-}
-
-/** The packages Xrio publishes: the `xrio` command's, the contract, and the two SDKs. */
-const distributions: ReadonlyArray<Distribution> = [
-  { folder: "apps/xrio", license: "AGPL-3.0-only", manifest: "package.json" },
-  { folder: "packages/contract", license: "MIT", manifest: "package.json" },
-  { folder: "packages/sdk", license: "MIT", manifest: "package.json" },
-  { folder: "sdks/python", license: "MIT", manifest: "pyproject.toml" }
-]
-
 /** The folders of the packages Xrio publishes under `license`. */
-const foldersUnder = (license: Distribution["license"]): ReadonlyArray<string> =>
-  distributions.filter((distribution) => distribution.license === license).map(({ folder }) => folder)
+const foldersUnder = (license: Publication["license"]): ReadonlyArray<string> =>
+  published.filter((publication) => publication.license === license).map(({ folder }) => folder)
 
 /** What these tests read of an npm package's manifest. */
-const Manifest = Schema.fromJsonString(Schema.Struct({
+const Manifest = Schema.Struct({
   name: Schema.String,
   license: Schema.optional(Schema.String),
   files: Schema.optional(Schema.Array(Schema.String)),
   dependencies: Schema.optional(Schema.Record(Schema.String, Schema.String)),
   devDependencies: Schema.optional(Schema.Record(Schema.String, Schema.String))
-}))
+})
 
-const readManifest = (folder: string) =>
-  Schema.decodeUnknownSync(Manifest)(readFileSync(join(folder, "package.json"), "utf8"))
+/** The manifest of the npm package in `folder`, in the fields these tests read. */
+const readManifest = (folder: string) => Schema.decodeUnknownSync(Manifest)(manifestIn(folder))
 
-/** The license a manifest declares: `license` in an npm package's, and `license = "..."` in a Python project's. */
-const declaredLicense = (distribution: Distribution): string | undefined => {
-  const folder = join(root, distribution.folder)
-  return distribution.manifest === "package.json"
-    ? readManifest(folder).license
-    : /^license = "(.*)"$/m.exec(readFileSync(join(folder, "pyproject.toml"), "utf8"))?.[1]
-}
+/** The license a package's manifest declares: `license` in an npm package's, and in a Python project's `[project]`. */
+const declaredLicense = ({ folder, registry }: Publication): string | undefined =>
+  registry === "npm" ? readManifest(join(root, folder)).license : pythonProject(folder).license
 
 const read = (file: string) => readFileSync(join(root, file), "utf8")
 
@@ -269,8 +252,8 @@ const bundledNoticeFaults = (
 
 describe("each package Xrio publishes", () => {
   it("declares the license it is listed with", () => {
-    for (const distribution of distributions) {
-      assert.strictEqual(declaredLicense(distribution), distribution.license, distribution.folder)
+    for (const publication of published) {
+      assert.strictEqual(declaredLicense(publication), publication.license, publication.folder)
     }
   })
 
@@ -289,12 +272,12 @@ describe("each package Xrio publishes", () => {
   })
 
   it("carries a NOTICE that names the holder, as the repository does", () => {
-    const notices = ["NOTICE", ...distributions.map(({ folder }) => `${folder}/NOTICE`)]
+    const notices = ["NOTICE", ...published.map(({ folder }) => `${folder}/NOTICE`)]
     assert.deepStrictEqual(notices.flatMap(noticeHeadFaults), [])
   })
 
   it("packs its NOTICE, which a manifest whose files list what it packs packs only when it names it", () => {
-    for (const { folder } of distributions.filter(({ manifest }) => manifest === "package.json")) {
+    for (const { folder } of published.filter(({ registry }) => registry === "npm")) {
       const { files } = readManifest(join(root, folder))
       assert.isTrue(files === undefined || files.includes("NOTICE"), `${folder}/package.json's files leave out NOTICE`)
     }

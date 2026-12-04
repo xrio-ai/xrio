@@ -19,7 +19,7 @@
 # import type; by each loader the lint rules refuse, under a comment that
 # turns one of those rules off, or all, too, since the check's copy follows
 # none; and by code oxlint does not lint. Its name is held to
-# `tests/PackageNames.ts`'s list, as names-check.mjs reads it: packed as
+# `Published.ts`'s list, as names-check.mjs reads it: packed as
 # `xrio-engine`, a name no package is published under, it fails; checked
 # against its folder, given by the link pnpm makes to it in the SDK's
 # node_modules, by a full path or by relative ones with CDPATH set, it

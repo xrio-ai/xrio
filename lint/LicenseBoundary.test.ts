@@ -96,18 +96,15 @@ import {
 import { tmpdir } from "node:os"
 import { basename, dirname, join, parse as parsePath, relative, resolve } from "node:path"
 import { assert, describe, it } from "vitest"
+import { jsonText, type Manifest, readManifest, workspace } from "../infra/packages/Workspace.ts"
 import {
   bareName,
   installedLicense,
-  jsonText,
   lintConfiguration,
   lintedByOxlint,
-  type Manifest,
   mitOverride,
   offTheList,
-  packageTexts,
-  readManifest,
-  workspace
+  packageTexts
 } from "./Boundary.ts"
 import { isPackedFile, packedRules } from "./PackedBoundary.ts"
 import { builtOutputFolders, dependencyFields, isOwnFile } from "./Plugin.ts"
@@ -174,9 +171,6 @@ const boundaryPlugins = ["import", "typescript"]
 const boundaryJsPlugin = "./lint/Plugin.ts"
 
 const boundaryNames: ReadonlySet<string> = new Set(boundaryRules.map(bareName))
-
-/** The folder of a package, relative to the workspace's root, as the lint configuration's globs name it. */
-const folderOf = (directory: string): string => directory.slice(root.length + 1)
 
 /**
  * Whether an override's glob, of its `files` or `excludeFiles`, may match a
@@ -1036,9 +1030,13 @@ const undeclaredTypes = (
   }
 }
 
-/** The files of the package in `directory`, of a kind oxlint lints, that are not among `linted`: files oxlint skips. */
-const skippedFiles = (directory: string, linted: ReadonlySet<string>): ReadonlyArray<string> =>
-  lintedFiles(directory).map((path) => `${folderOf(directory)}/${path}`).filter((file) => !linted.has(file))
+/**
+ * The files of the package in `directory`, whose folder from the workspace's
+ * root is `folder`, of a kind oxlint lints, that are not among `linted`:
+ * files oxlint skips.
+ */
+const skippedFiles = (directory: string, folder: string, linted: ReadonlySet<string>): ReadonlyArray<string> =>
+  lintedFiles(directory).map((path) => `${folder}/${path}`).filter((file) => !linted.has(file))
 
 /** The rules each disable comment of the boundary in `text` turns off, comment by comment. */
 const disabledRules = (text: string): ReadonlyArray<ReadonlyArray<string>> =>
@@ -1235,10 +1233,10 @@ describe("The license boundary", () => {
     const starts = [join(root, "tsconfig.json"), ...repositoryConfigurations(root)]
     assert.deepStrictEqual(repositoryLinks(root), [], "a link in the repository that the walk would not follow")
     assert.deepStrictEqual(unreadAtRoot(root), [], "a configuration file at the root that the test does not read")
-    for (const { directory, manifest } of mitPackages()) {
-      assert.deepStrictEqual(looseRules(lintConfiguration(), folderOf(directory)), [], manifest.name)
+    for (const { directory, folder, manifest } of mitPackages()) {
+      assert.deepStrictEqual(looseRules(lintConfiguration(), folder), [], manifest.name)
       assert.deepStrictEqual(nestedChanges(directory), [], `${manifest.name}: a nested file sets what it reads`)
-      assert.deepStrictEqual(skippedFiles(directory, linted), [], `${manifest.name}: oxlint skips these files`)
+      assert.deepStrictEqual(skippedFiles(directory, folder, linted), [], `${manifest.name}: oxlint skips these files`)
       assert.deepStrictEqual(
         nonTsFiles(directory),
         [],
@@ -1267,13 +1265,13 @@ describe("The license boundary", () => {
         `${manifest.name}: the compiler can take types from an @types package it does not declare`
       )
       assert.deepStrictEqual(
-        configurationAbove(root, folderOf(directory)),
+        configurationAbove(root, folder),
         [],
         `${manifest.name}: a file above its folder sets what oxlint reads`
       )
       const found = lintedFiles(directory).flatMap((path) =>
         boundaryDisables(readFileSync(join(directory, path), "utf8")).map((disable) => ({
-          file: `${folderOf(directory)}/${path}`,
+          file: `${folder}/${path}`,
           disable
         }))
       )
@@ -2419,9 +2417,9 @@ describe("The license boundary", () => {
     timeout: compilerTimeout
   }, () => {
     const sdk = join(root, "packages", "sdk")
-    assert.deepStrictEqual(skippedFiles(sdk, lintedFromRoot()), [])
+    assert.deepStrictEqual(skippedFiles(sdk, "packages/sdk", lintedFromRoot()), [])
     assert.deepStrictEqual(
-      skippedFiles(sdk, lintedFromRoot("--ignore-pattern=packages/sdk/src/index.ts")),
+      skippedFiles(sdk, "packages/sdk", lintedFromRoot("--ignore-pattern=packages/sdk/src/index.ts")),
       ["packages/sdk/src/index.ts"],
       "a file an ignore pattern skips"
     )
@@ -2431,7 +2429,7 @@ describe("The license boundary", () => {
     try {
       writeFileSync(join(root, ignoreFile), "packages/sdk/src/index.ts\n")
       assert.deepStrictEqual(
-        skippedFiles(sdk, lintedFromRoot(`--ignore-path=${ignoreFile}`)),
+        skippedFiles(sdk, "packages/sdk", lintedFromRoot(`--ignore-path=${ignoreFile}`)),
         ["packages/sdk/src/index.ts"],
         "a file an ignore file skips"
       )
