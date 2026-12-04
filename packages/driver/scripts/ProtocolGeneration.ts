@@ -10,6 +10,7 @@
  * `src/generated/protocol.ts`, which is committed and never edited by hand.
  */
 import { Console, Effect, FileSystem, Path, Schema } from "effect"
+import { Buffer } from "node:buffer"
 
 // The protocol definition, validated so that the generator below can rely on
 // its shape.
@@ -199,7 +200,11 @@ const byName = (a: DomainDefinition, b: DomainDefinition): number =>
 /** The committed protocol types differ from what the generator writes from their definitions. */
 class GeneratedProtocolMismatch
   extends Schema.TaggedError<GeneratedProtocolMismatch>()("GeneratedProtocolMismatch", { path: Schema.String })
-{}
+{
+  override get message(): string {
+    return `${this.path} differs from what its definitions generate: run pnpm --filter @xrio-dev/driver generate:protocol`
+  }
+}
 
 /**
  * Writes `src/generated/protocol.ts` under `packageDirectory` from the definitions in its `protocol/`;
@@ -225,7 +230,8 @@ export const runProtocolGeneration = Effect.fn("ProtocolGeneration.run")(functio
   const domains = protocols.flatMap((protocol) => protocol.domains).toSorted(byName)
   const content = generate(domains)
   if (check) {
-    if ((yield* fileSystem.readFileString(output)) !== content) {
+    // Compared as bytes: reading the file as text would drop a byte order mark the generator never writes.
+    if (!Buffer.from(yield* fileSystem.readFile(output)).equals(Buffer.from(content, "utf8"))) {
       return yield* new GeneratedProtocolMismatch({ path: output })
     }
     return yield* Console.log(`${output} matches its definitions`)

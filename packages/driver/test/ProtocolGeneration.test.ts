@@ -45,7 +45,9 @@ layer(NodeServices.layer, { excludeTestServices: true })("runProtocolGeneration"
           "// SPDX-License-Identifier: AGPL-3.0-only AND BSD-3-Clause\n",
           "// SPDX-License-Identifier: AGPL-3.0-only\n"
         )],
-      ["a type", (text: string) => text.replace("readonly sessionId?: string", "readonly sessionId?: number")]
+      ["a type", (text: string) => text.replace("readonly sessionId?: string", "readonly sessionId?: number")],
+      // Read as text, the file would lose the mark and equal what the generator writes.
+      ["a byte order mark", (text: string) => `﻿${text}`]
     ] as const
   )(
     "with --check, fails on a hand edit of %s in the committed types and writes nothing",
@@ -54,11 +56,12 @@ layer(NodeServices.layer, { excludeTestServices: true })("runProtocolGeneration"
         const fileSystem = yield* FileSystem.FileSystem
         const path = yield* Path.Path
         const { directory, output } = yield* copyOfPackage(path.join(...generatedFile), edit)
-        const edited = yield* fileSystem.readFileString(output)
+        const edited = yield* fileSystem.readFile(output)
         const error = yield* Effect.flip(runProtocolGeneration(["--check"], directory))
         assert.strictEqual(error._tag, "GeneratedProtocolMismatch")
         assert.strictEqual(error._tag === "GeneratedProtocolMismatch" ? error.path : undefined, output)
-        assert.strictEqual(yield* fileSystem.readFileString(output), edited)
+        assert.include(error.message, output)
+        assert.deepStrictEqual(yield* fileSystem.readFile(output), edited)
       })
   )
 
