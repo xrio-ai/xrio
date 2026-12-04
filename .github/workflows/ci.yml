@@ -104,6 +104,8 @@ jobs:
       - run: bash packages/engine/tools/test-fetch-location-database.sh
       - name: Check generated native Persona artifacts
         run: pnpm --filter @xrio-dev/driver generate:persona --check
+      - name: Check the generated protocol types
+        run: pnpm --filter @xrio-dev/driver generate:protocol --check
       - name: Check main build retention
         if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
         run: bash infra/ci-runner/check-main-inputs.sh .
