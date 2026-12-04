@@ -42,6 +42,15 @@ readonly list in_dist
 trap 'rm -rf "$fixture"; rm -f "$root/apps/xrio/pinned-build.json" "$list" "$in_dist"' EXIT
 fail() { echo "FAIL: $*" >&2; exit 1; }
 
+# The check reads the repository's paths from Git's list of its files, which a copy without Git's data, as one a
+# test run on another machine makes, does not have. Outside CI, such a copy skips this test, saying so; CI runs it in
+# a checkout, where a Git that cannot list the files fails it.
+top="$(git -C "$root" rev-parse --show-toplevel 2> /dev/null)" || top=""
+if [[ $top != "$(cd "$root" && pwd -P)" && ${GITHUB_ACTIONS:-} != true ]]; then
+  echo "skipped: $root is no Git checkout, whose list of files the check of the repository's paths reads; CI runs this test in one"
+  exit 0
+fi
+
 # shellcheck source=pack.sh
 source "$here/pack.sh"
 # shellcheck source=program.sh
