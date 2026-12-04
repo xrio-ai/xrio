@@ -18,7 +18,8 @@ export const exitCodes: { readonly [Type in ErrorType]: number } = {
   blocked: 8,
   navigation_failed: 9,
   timeout: 10,
-  action_failed: 12
+  action_failed: 12,
+  engine_outdated: 15
 }
 
 const isErrorType = Schema.is(ErrorType)

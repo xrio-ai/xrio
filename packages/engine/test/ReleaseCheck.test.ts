@@ -514,6 +514,29 @@ describe("ReleaseCheck", () => {
     }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(layer, NodeServices.layer)))
   })
 
+  it.effect("ends once Storage finds a newer Engine's version of the database, its wait cut short, and claims nothing more", () => {
+    const { layer, logged } = warnings()
+    return Effect.gen(function*() {
+      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const server = yield* serveReleases(() => [200, json, list])
+      const storage = yield* opened(Storage.layer(directory))
+      const fiber = yield* checking(storage, `${server.origin}/releases.json`)
+      // Its first turn reads the list and keeps it, and it waits a day for the next.
+      yield* eventually(() => server.received.length === 1, "the first read")
+      yield* settle
+      const before = [...logged]
+      yield* migrateAsNewer(directory)
+      // Another of the Engine's statements is the first Storage refuses: the check's wait ends with it.
+      yield* Effect.flip(withStorage(storage, (sql) => sql`SELECT 1`))
+      yield* settle
+      assert.isDefined(fiber.pollUnsafe(), "the check still runs")
+      yield* TestClock.adjust(Duration.times(ReleaseCheck.interval, 2))
+      yield* settle
+      assert.lengthOf(server.received, 1)
+      assert.deepStrictEqual(logged, before)
+    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(layer, NodeServices.layer)))
+  })
+
   it.effect("waits twice as long after each failure of its database in a row, up to a day", () => {
     const { layer, logged } = warnings()
     return Effect.gen(function*() {

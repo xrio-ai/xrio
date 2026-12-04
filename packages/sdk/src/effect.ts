@@ -13,6 +13,7 @@
 export {
   ActionFailed,
   Blocked,
+  EngineOutdated,
   ForbiddenTarget,
   Internal,
   InvalidRequest,

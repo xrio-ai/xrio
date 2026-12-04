@@ -1,16 +1,24 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+// Imported by path: the package index also loads its Redis module, which needs
+// the `redis` client we leave out (see pnpm-workspace.yaml).
+import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it, layer } from "@effect/vitest"
-import { Context, Effect, Layer, Logger, Redacted, Result, Schema } from "effect"
+import { Engine } from "@xrio-dev/engine"
+import { migrateAsNewer, readAsNewer, refusal } from "@xrio-dev/engine/test/NewerEngine"
+import { Context, Deferred, Effect, Fiber, FileSystem, Layer, Logger, Redacted, Result, Schema } from "effect"
 import { HttpServer } from "effect/http"
 import { IncomingMessage } from "node:http"
 import { Socket } from "node:net"
 import { Duplex, PassThrough } from "node:stream"
-import { engineKeyForm, ErrorBody, HealthResponse, InvalidRequest, makeEngineKey } from "xrio-contract"
+import { engineKeyForm, ErrorBody, HealthResponse, InvalidRequest, makeEngineKey, toErrorBody } from "xrio-contract"
+import { exitCodes } from "../src/ExitCode.ts"
 import * as Server from "../src/Server.ts"
-import { idleEngine } from "./IdleEngine.ts"
+import { idleEngine, idleEngineWith } from "./IdleEngine.ts"
 import { logged } from "./Logged.ts"
-import { answerTo } from "./RawHttp.ts"
+import * as McpClient from "./McpClient.ts"
+import { answerTo, answerToEnd, connection, connectRequest, exchange } from "./RawHttp.ts"
 import * as Rest from "./RestClient.ts"
+import { xrio } from "./Xrio.ts"
 
 const key = Rest.key
 
@@ -263,9 +271,10 @@ layer(idleEngine)("Server.routes", (it) => {
         "navigation_failed",
         "timeout",
         "action_failed",
-        "internal"
+        "internal",
+        "engine_outdated"
       ]
-      // Each report's types are some of the ten, and the reports together give all ten.
+      // Each report's types are some of the eleven, and the reports together give all eleven.
       for (const set of types) {
         assert.isArray(set)
         assert.includeMembers(everyType, Array.isArray(set) ? set : [])
@@ -469,6 +478,253 @@ const malformedHosts = (port: number) => [
   "Host: 127.0.0.1\r\nHost: 127.0.0.1",
   `Host: 127.0.0.1\r\nHost: 127.0.0.1:${port}`
 ]
+
+describe("Server.layer, on a database a newer Engine migrated", () => {
+  // On the live clock, as the other tests here that listen on a socket are.
+  it.live(
+    "answers every request with engine_outdated, but those that stop the Engine, once it finds the newer version",
+    () =>
+      Effect.gen(function*() {
+        const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+        const built = yield* Layer.build(
+          // Keep-alive comments a tenth of a second apart, so that a follower's stream shows it has begun.
+          Server.layer({
+            host: "127.0.0.1",
+            port: 0,
+            key: Redacted.make(key),
+            sending: { atOnce: 4, stallMs: 30_000, keepAliveMs: 100 }
+          }).pipe(
+            Layer.provide(idleEngineWith({ stateDirectory: directory }))
+          )
+        ).pipe(Effect.orDie)
+        const { address } = Context.get(built, HttpServer.HttpServer)
+        const port = address._tag === "UnixPathAddress" ? 0 : address.port
+        const ask = (
+          method: string,
+          path: string,
+          options: { readonly body?: string; readonly keyless?: boolean } = {}
+        ) =>
+          answerTo(
+            "127.0.0.1",
+            port,
+            `${method} ${path} HTTP/1.1\r\nHost: 127.0.0.1\r\n`
+              + (options.keyless === true ? "" : `Authorization: Bearer ${key}\r\n`)
+              + (options.body === undefined
+                ? ""
+                : `Content-Type: application/json\r\nContent-Length: ${Buffer.byteLength(options.body)}\r\n`)
+              + `Connection: close\r\n\r\n${options.body ?? ""}`
+          )
+        assert.strictEqual((yield* ask("GET", "/v1/health")).statusLine, "HTTP/1.1 200 OK")
+        // A Batch, which the idle Engine's queue never runs, whose events a client follows: it has taken them all, and
+        // waits for the next.
+        const submitted = yield* ask("POST", "/v1/batch", { body: JSON.stringify({ urls: ["https://example.com/"] }) })
+        const { data: { id } } = JSON.parse(submitted.body)
+        const socket = yield* connection("127.0.0.1", port, { allowHalfOpen: true })
+        const begun = yield* Deferred.make<void>()
+        const following = yield* Effect.forkChild(
+          exchange(
+            socket,
+            `GET /v1/jobs/${id}/events HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer ${key}\r\n`
+              + "Connection: close\r\n\r\n",
+            (read, ended) => {
+              // Its first keep-alive comment, which the stream writes once the route has read the job.
+              if (read.includes(": keepalive")) Deferred.doneUnsafe(begun, Effect.void)
+              return ended
+            }
+          ).pipe(Effect.map((read) => read.toString("utf8")))
+        )
+        yield* Deferred.await(begun).pipe(Effect.timeout("10 seconds"))
+
+        yield* migrateAsNewer(directory)
+        // The job queue's look for other Engines' changes, each second, is refused, and the Engine answers so from then on.
+        let health = yield* ask("GET", "/v1/health")
+        for (let wait = 0; health.statusLine === "HTTP/1.1 200 OK" && wait < 50; wait++) {
+          yield* Effect.sleep("100 millis")
+          health = yield* ask("GET", "/v1/health")
+        }
+        const outdated = toErrorBody(Engine.outdatedOf(refusal)).error
+        const requests = [
+          ["GET", "/v1/health"],
+          ["GET", "/v1/engine"],
+          ["GET", "/openapi.json"],
+          ["POST", "/v1/fetch", JSON.stringify({ url: "https://example.com/" })],
+          ["POST", "/v1/batch", JSON.stringify({ urls: ["https://example.com/"] })],
+          ["GET", "/v1/jobs/0f8fad5b-d9cb-469f-a165-70867728950e"],
+          ["GET", "/v1/playbooks/example.com"],
+          ["POST", "/mcp", JSON.stringify({ jsonrpc: "2.0", id: 1, method: "ping" })],
+          ["GET", "/v1/nothing"]
+        ] as const
+        for (const [method, path, body] of requests) {
+          const answer = yield* ask(method, path, body === undefined ? {} : { body })
+          const where = `${method} ${path}`
+          assert.strictEqual(answer.statusLine, "HTTP/1.1 503 Service Unavailable", where)
+          const { requestId, ...error } = decodeError(JSON.parse(answer.body)).error
+          assert.isString(requestId, where)
+          assert.deepStrictEqual(error, outdated, where)
+          // Not retryable: the same request to this Engine ends the same way, so no time to send it again is given.
+          assert.isFalse(answer.headers.some((header) => /^retry-after:/i.test(header)), where)
+        }
+        assert.deepStrictEqual(outdated.details, { databaseVersion: refusal.found, knownVersion: refusal.known })
+        assert.include(outdated.message, "stop this older xrio, or start it again on the newer release")
+        // The follower, whose stream began before the migration, is woken, and its stream ends saying why.
+        const followed = yield* Fiber.join(following).pipe(Effect.timeout("10 seconds"))
+        assert.match(followed, /^HTTP\/1\.1 200 OK/)
+        assert.match(followed, /event: failed\r?\ndata: \{"error":\{"type":"engine_outdated"/)
+        // A CONNECT the access check lets in, which the Engine answers apart from its routes, as no proxy.
+        const connected = yield* answerToEnd("127.0.0.1", port, connectRequest(`Bearer ${key}`, "Host: 127.0.0.1\r\n"))
+        assert.match(connected, /^HTTP\/1\.1 503 Service Unavailable\r\n/)
+        assert.include(connected, "\"type\":\"engine_outdated\"")
+        // A challenge for its stop is still given, so that the older Engine can be stopped.
+        const challenge = yield* ask("POST", "/v1/engine/challenge", { keyless: true })
+        assert.strictEqual(challenge.statusLine, "HTTP/1.1 200 OK")
+        // Its proof and its stop are answered as ever too, refused here for want of what this listener was not
+        // given to prove, never engine_outdated.
+        for (const path of ["/v1/engine/proof", "/v1/engine/stop"]) {
+          const answer = yield* ask("POST", path, { keyless: true, body: "{}" })
+          assert.notStrictEqual(answer.statusLine, "HTTP/1.1 503 Service Unavailable", path)
+          assert.notInclude(answer.body, "engine_outdated", path)
+        }
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    30_000
+  )
+})
+
+describe("Server.layer, on a database a newer Engine migrated, a submission", () => {
+  it.live("writes no job, refused on the REST API, the MCP server and the CLI alike", () =>
+    Effect.gen(function*() {
+      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const built = yield* Layer.build(
+        Server.layer({ host: "127.0.0.1", port: 0, key: Redacted.make(key) }).pipe(
+          Layer.provide(idleEngineWith({ stateDirectory: directory }))
+        )
+      ).pipe(Effect.orDie)
+      const { address } = Context.get(built, HttpServer.HttpServer)
+      const origin = `http://127.0.0.1:${address._tag === "UnixPathAddress" ? 0 : address.port}`
+      const toListener: McpClient.Send = (request) =>
+        fetch(new Request(`${origin}${new URL(request.url).pathname}`, request))
+      const submissions = [
+        { path: "/v1/batch", tool: "batch", body: { urls: ["https://example.com/"] } },
+        { path: "/v1/crawl", tool: "crawl", body: { url: "https://example.com/" } }
+      ] as const
+      // At once after the migration: a submission's own write may be the first statement Storage refuses.
+      yield* migrateAsNewer(directory)
+      for (const { path, body } of submissions) {
+        const answer = yield* Effect.promise(() =>
+          fetch(`${origin}${path}`, {
+            method: "POST",
+            headers: { authorization: `Bearer ${key}`, "content-type": "application/json" },
+            body: JSON.stringify(body)
+          })
+        )
+        assert.strictEqual(answer.status, 503, path)
+        assert.include(yield* Effect.promise(() => answer.text()), "engine_outdated", path)
+      }
+      for (const { tool, body } of submissions) {
+        const called = yield* Effect.promise(() =>
+          McpClient.stateless(toListener, "tools/call", { name: tool, arguments: body }, { "mcp-name": tool })
+        )
+        assert.include(called.text, "engine_outdated", `the ${tool} tool`)
+      }
+      for (const args of [["batch", "https://example.com/"], ["crawl", "https://example.com/"]]) {
+        const ran = yield* xrio(args, { engine: { url: origin, key } })
+        assert.strictEqual(ran.code, exitCodes.engine_outdated, `xrio ${args[0]}: ${ran.stderr}`)
+      }
+      assert.deepStrictEqual(readAsNewer(directory, "SELECT COUNT(*) AS jobs FROM jobs"), [{ jobs: 0 }])
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)), 60_000)
+})
+
+/** The ids of the jobs a database holds, as `readAsNewer` reads them. */
+const decodeJobIds = Schema.decodeUnknownSync(Schema.Array(Schema.Struct({ id: Schema.String })))
+
+/** A submission's answer, as far as its job's id. */
+const decodeSubmitted = Schema.decodeUnknownSync(
+  Schema.fromJsonString(Schema.Struct({ data: Schema.Struct({ id: Schema.String }) }))
+)
+
+/**
+ * The answer to `submit` of a stand-in Engine whose own Storage finds the
+ * newer version right after the submission's job is written: once that job
+ * is in the database, its first look for the version migrates the database
+ * as a newer Engine does, and waits for the Engine's own look to find it.
+ * A submission that keeps its answer (`commits`) looks no more after its
+ * commit; one that does not looks, and so meets the finding, and is
+ * answered `engine_outdated`. Gives the answer and the id of the job
+ * written.
+ */
+const submittedAsItFinds = <A>(submit: (origin: string) => Effect.Effect<A>) =>
+  Effect.gen(function*() {
+    const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+    const engine = yield* Layer.build(idleEngineWith({ stateDirectory: directory })).pipe(Effect.orDie)
+    const own = Context.get(engine, Engine.Outdated)
+    const jobIds = () => decodeJobIds(readAsNewer(directory, "SELECT id FROM jobs")).map(({ id }) => id)
+    let migrated = false
+    const findingAfterTheWrite = {
+      now: Effect.gen(function*() {
+        if (!migrated && jobIds().length > 0) {
+          migrated = true
+          yield* migrateAsNewer(directory).pipe(Effect.provide(NodeServices.layer), Effect.orDie)
+          // The Engine's own look finds it within a second; a finding slower than the wait fails the test.
+          yield* own.found.pipe(Effect.timeout("10 seconds"), Effect.orDie)
+        }
+        return yield* own.now
+      }),
+      found: own.found
+    }
+    const built = yield* Layer.build(
+      Server.layer({ host: "127.0.0.1", port: 0, key: Redacted.make(key) }).pipe(
+        Layer.provide(Layer.succeed(Engine.Outdated, findingAfterTheWrite)),
+        Layer.provide(Layer.succeedContext(engine))
+      )
+    ).pipe(Effect.orDie)
+    const { address } = Context.get(built, HttpServer.HttpServer)
+    const answer = yield* submit(`http://127.0.0.1:${address._tag === "UnixPathAddress" ? 0 : address.port}`)
+    const written = jobIds()
+    assert.lengthOf(written, 1, "the submission wrote no job, or more than one")
+    return { answer, job: written[0] ?? "" }
+  }).pipe(Effect.scoped)
+
+describe("Server.layer, a submission whose job is written as the Engine finds the newer version", () => {
+  const submissions = [
+    { path: "/v1/batch", tool: "batch", body: { urls: ["https://example.com/"] } },
+    { path: "/v1/crawl", tool: "crawl", body: { url: "https://example.com/" } }
+  ] as const
+
+  it.live(
+    "answers with the job on the REST API and the MCP server, for the newer Engine runs the job",
+    () =>
+      Effect.gen(function*() {
+        for (const { path, body } of submissions) {
+          const { answer, job } = yield* submittedAsItFinds((origin) =>
+            Effect.promise(async () => {
+              const response = await fetch(`${origin}${path}`, {
+                method: "POST",
+                headers: { authorization: `Bearer ${key}`, "content-type": "application/json" },
+                body: JSON.stringify(body)
+              })
+              return { status: response.status, text: await response.text() }
+            })
+          )
+          assert.strictEqual(answer.status, 202, `${path}: ${answer.text}`)
+          assert.strictEqual(decodeSubmitted(answer.text).data.id, job, path)
+        }
+        for (const { tool, body } of submissions) {
+          const { answer, job } = yield* submittedAsItFinds((origin) =>
+            Effect.promise(() =>
+              McpClient.stateless(
+                (request) => fetch(new Request(`${origin}${new URL(request.url).pathname}`, request)),
+                "tools/call",
+                { name: tool, arguments: body },
+                { "mcp-name": tool }
+              )
+            )
+          )
+          assert.notInclude(answer.text, "engine_outdated", `the ${tool} tool`)
+          assert.include(answer.text, job, `the ${tool} tool`)
+        }
+      }).pipe(Effect.provide(NodeServices.layer)),
+    120_000
+  )
+})
 
 describe("Server.layer, as it starts", () => {
   it.live("logs its warnings once it listens, with its key off on loopback, and none when it cannot listen", () =>

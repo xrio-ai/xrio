@@ -2,7 +2,7 @@
 import { Effect, Option, Schema, type Stdio } from "effect"
 import { type Command, Flag } from "effect/cli"
 import { randomUUID } from "node:crypto"
-import { Internal, InvalidRequest, type XrioError } from "xrio-contract"
+import { type EngineOutdated, Internal, InvalidRequest, type XrioError } from "xrio-contract"
 import type { UnknownError, XrioClient } from "xrio-sdk/effect"
 import { configFlag } from "./ConfigFile.ts"
 import {
@@ -116,19 +116,21 @@ export const settingsDifferLine = (error: SettingsDiffer, alsoInProcess: boolean
 
 /**
  * Ends `xrio` for why a connection gave no Engine, under `requestId`: no
- * Engine reached, with `engineUnavailable`; a setting no Engine can run with,
+ * Engine reached, with `engineUnavailable`; an Engine older than its state
+ * directory's database, with its `engine_outdated`; a setting no Engine can run with,
  * as an invalid request, saying why; and a running Engine whose settings are
  * not the command's, as an invalid request, saying to run `xrio stop` and try
  * again, and, where the command can run its own Engine, `alsoInProcess`, to
  * use `--in-process`.
  */
 export const failToConnect = (
-  error: EngineNotReached | SettingsDiffer | SettingsRefused,
+  error: EngineNotReached | EngineOutdated | SettingsDiffer | SettingsRefused,
   requestId: string,
   json: boolean,
   alsoInProcess: boolean
 ) => {
   if (error._tag === "EngineNotReached") return failToStart(error.reason, requestId, json, engineUnavailable)
+  if (error._tag === "EngineOutdated") return failWith(error, requestId, json)
   if (error._tag === "SettingsRefused") return failWith(new InvalidRequest({ message: error.message }), requestId, json)
   return failWith(new InvalidRequest({ message: settingsDifferLine(error, alsoInProcess) }), requestId, json)
 }

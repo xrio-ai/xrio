@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { TelemetryExport } from "@xrio-dev/engine"
 import { Deferred, Effect, Exit, Fiber, FiberSet, Option, Result, Schema, Semaphore } from "effect"
-import { maxRequestBodyBytes } from "xrio-contract"
+import { ErrorType, maxRequestBodyBytes } from "xrio-contract"
 import type { ToolName } from "./McpParts.ts"
 
 /**
@@ -78,7 +78,9 @@ export class EngineGone extends Schema.TaggedError<EngineGone>()("EngineGone", {
  */
 export class EngineRefused extends Schema.TaggedError<EngineRefused>()("EngineRefused", {
   /** Why, in words for the person who runs `xrio`, naming no setting's value. */
-  reason: Schema.String
+  reason: Schema.String,
+  /** The type of the error the Engine refused with, where it answered with one, as `engine_outdated`. */
+  type: Schema.optionalKey(ErrorType)
 }) {}
 
 /** An answer longer than the relay reads of one, which it stopped reading. */

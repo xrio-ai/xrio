@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert } from "@effect/vitest"
-import { Cause, Effect, Exit, Layer, Logger, Option } from "effect"
+import { Cause, Effect, Exit, Layer, Logger, Option, References } from "effect"
 import * as SqlClient from "effect/sql/SqlClient"
 import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
@@ -58,11 +58,77 @@ export const assertRefusedForNewer = <A, E>(exit: Exit.Exit<A, E>, what: string)
   }
 }
 
-/** A logger of the errors logged, as a Layer, with their messages. */
-export const errorsLogged = () => {
-  const messages: Array<string> = []
-  const logger = Logger.make(({ logLevel, message }) => {
-    if (logLevel === "Error") messages.push(String(Array.isArray(message) ? message[0] : message))
-  })
-  return { layer: Logger.layer([logger]), messages: Effect.sync(() => [...messages]) }
+/** An error logged: its message, and the annotations it was logged with. */
+export interface ErrorLogged {
+  readonly message: string
+  readonly annotations: Readonly<Record<string, unknown>>
 }
+
+/**
+ * A logger of the errors logged, as a logger and as a Layer, with their
+ * messages, and each with its annotations.
+ */
+export const errorsLogged = () => {
+  const logged: Array<ErrorLogged> = []
+  const logger = Logger.make(({ fiber, logLevel, message }) => {
+    if (logLevel !== "Error") return
+    logged.push({
+      message: String(Array.isArray(message) ? message[0] : message),
+      annotations: fiber.getRef(References.CurrentLogAnnotations)
+    })
+  })
+  return {
+    logger,
+    layer: Logger.layer([logger]),
+    messages: Effect.sync(() => logged.map((error) => error.message)),
+    logged: Effect.sync(() => [...logged])
+  }
+}
+
+/**
+ * `storage` with a count of the statements a module runs on it, so that a
+ * test can tell a module's work in the background has stopped: its client
+ * counts each statement as it is asked for, refused or not.
+ */
+export const countingStatements = (storage: Storage.Storage["Service"]) => {
+  let statements = 0
+  const sql = new Proxy(storage.sql, {
+    apply: (target, self, args: Parameters<typeof storage.sql>) => {
+      statements++
+      return Reflect.apply(target, self, args)
+    }
+  })
+  return { storage: Storage.Storage.of({ ...storage, sql }), statements: Effect.sync(() => statements) }
+}
+
+/**
+ * Migrates the database in `directory` as a newer Engine does, and runs a
+ * statement of this Engine's on `storage`, which Storage refuses for the
+ * newer version, so that it has found it (`Storage.Newer`).
+ */
+export const findNewer = (directory: string, storage: Storage.Storage["Service"]) =>
+  Effect.gen(function*() {
+    yield* migrateAsNewer(directory)
+    yield* Effect.flip(storage.sql`SELECT 1`)
+    yield* storage.newer.found
+  })
+
+/** Waits `ms` on the machine's clock, whatever clock the test runs on. */
+const waitReally = (ms: number) => Effect.promise(() => new Promise<void>((resolve) => setTimeout(resolve, ms)))
+
+/**
+ * The count of `statements` once it has stopped changing: read 50 ms apart
+ * on the machine's clock until two reads agree, so that work the test clock
+ * woke, which reads the file system as well as the database, has run.
+ */
+export const settledCount = (statements: Effect.Effect<number>) =>
+  Effect.gen(function*() {
+    let last = yield* statements
+    for (let reads = 0; reads < 200; reads++) {
+      yield* waitReally(50)
+      const now = yield* statements
+      if (now === last) return now
+      last = now
+    }
+    return last
+  })

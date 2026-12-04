@@ -4,7 +4,7 @@ import { exportedAt, isolated, makeCollector } from "@xrio-dev/engine/test/Colle
 import { macosOnLinux } from "@xrio-dev/engine/test/OsRefusals"
 import { Effect, FileSystem, Layer, Schema } from "effect"
 import { join } from "node:path"
-import { BatchResponse, ErrorBody, JobEventResponse } from "xrio-contract"
+import { BatchResponse, EngineOutdated, ErrorBody, JobEventResponse } from "xrio-contract"
 import { EngineConnection, EngineNotReached } from "../src/EngineConnection.ts"
 import { engineUnavailable, exitCodes } from "../src/ExitCode.ts"
 import { idleEngine } from "./IdleEngine.ts"
@@ -182,6 +182,20 @@ describe("xrio batch, through an Engine's REST API", () => {
         const ran = yield* xrio(["batch", "https://a.test/"], { connection })
         assert.strictEqual(ran.code, engineUnavailable, ran.stderr)
         assert.include(ran.stderr, "No Engine could be reached on /a/state: it exited")
+      }))
+
+    it.effect("ends with engine_outdated's code where the running Engine is older than its database, saying what to do", () =>
+      Effect.gen(function*() {
+        // A connection to an Engine that answered its settings request with engine_outdated (`settingsVerdict`).
+        const message = "The database is at version 19 of its schema, from a newer release of xrio, and this Engine " +
+          "knows 18, so it reads and writes nothing more there: stop this older xrio, or start it again on the newer " +
+          "release"
+        const connection = EngineConnection.of({
+          connect: () => Effect.fail(new EngineOutdated({ message, databaseVersion: 19, knownVersion: 18 }))
+        })
+        const ran = yield* xrio(["batch", "https://a.test/"], { connection })
+        assert.strictEqual(ran.code, exitCodes.engine_outdated, ran.stderr)
+        assert.include(ran.stderr, `xrio: engine_outdated: ${message}`)
       }))
 
     it.effect("reads the URLs of a Batch from standard input with --urls-file -", () =>

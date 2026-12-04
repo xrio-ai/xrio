@@ -25,7 +25,15 @@ import {
   EngineStopResponse,
   maxEngineRequestBytes
 } from "./EngineProof.ts"
-import { carriesMeta, ErrorBody, errorInfo, ErrorReport, errorTypeDescription, type XrioError } from "./Errors.ts"
+import {
+  carriesMeta,
+  engineOutdatedDescription,
+  ErrorBody,
+  errorInfo,
+  ErrorReport,
+  errorTypeDescription,
+  type XrioError
+} from "./Errors.ts"
 import { FetchRequest, FetchResponse, FetchUrlsRequest, FetchUrlsResponse, maxFetchUrls } from "./Fetch.ts"
 import { described } from "./Field.ts"
 import { HealthResponse } from "./Health.ts"
@@ -40,7 +48,9 @@ import { SearchRequest, SearchResponse } from "./Search.ts"
  * wire type, and a `meta` only for a kind that can carry one, at the HTTP
  * status `errorInfo` gives it. One for each kind, so that the OpenAPI
  * document lists each status with the errors it carries, and so that a
- * response is written at its own error's status.
+ * response is written at its own error's status. A kind whose type alone
+ * does not say what the caller is to do carries its description
+ * (`errorDescriptions`).
  */
 const makeErrorResponse = (tag: XrioError["_tag"]) => {
   const { status, type } = errorInfo[tag]
@@ -49,7 +59,16 @@ const makeErrorResponse = (tag: XrioError["_tag"]) => {
     "The error"
   )
   const body = carriesMeta(type) ? Schema.Struct({ error, meta: ErrorBody.fields.meta }) : Schema.Struct({ error })
-  return body.pipe(HttpApiSchema.status(status), (schema) => schema.annotate({ identifier: `${tag}Error` }))
+  const description = errorDescriptions[tag]
+  return body.pipe(
+    HttpApiSchema.status(status),
+    (schema) => schema.annotate({ identifier: `${tag}Error`, ...(description === undefined ? {} : { description }) })
+  )
+}
+
+/** What the document says of a kind of error whose type alone does not say what its caller is to do. */
+const errorDescriptions: { readonly [Tag in XrioError["_tag"]]?: string } = {
+  EngineOutdated: engineOutdatedDescription
 }
 
 /**
@@ -64,12 +83,21 @@ const errorResponses = Record.map(errorInfo, (_, tag) => makeErrorResponse(tag))
 const errorResponse = (tag: XrioError["_tag"]) => errorResponses[tag]
 
 /**
- * The errors every request can end with, before or apart from its
- * operation: `unauthorized` without the Engine's key, `invalid_request` for
- * a request that does not decode, as one with a field the operation does not
- * take, and `internal`.
+ * The errors a request to stop the Engine can end with: its proof, a
+ * challenge for its stop, and its stop. `unauthorized` without the Engine's
+ * key, `invalid_request` for a request that does not decode, as one with a
+ * field the operation does not take, and `internal`. Never
+ * `engine_outdated`: an Engine older than its database still answers them,
+ * so that it can be stopped.
  */
-const everyRequest = [errorResponse("Unauthorized"), errorResponse("InvalidRequest"), errorResponse("Internal")]
+const toStopTheEngine = [errorResponse("Unauthorized"), errorResponse("InvalidRequest"), errorResponse("Internal")]
+
+/**
+ * The errors every other request can end with, before or apart from its
+ * operation: those of a request to stop the Engine, and `engine_outdated`
+ * once the Engine has found its database at a newer release's version.
+ */
+const everyRequest = [...toStopTheEngine, errorResponse("EngineOutdated")]
 
 /** The errors a request about a job can end with: those of every request, and `not_found` for a job there is not. */
 const aboutAJob = [...everyRequest, errorResponse("NotFound")]
@@ -307,7 +335,7 @@ export class EngineGroup extends HttpApiGroup.make("engine").add(
   HttpApiEndpoint.post("prove", engineProofPath, {
     payload: EngineProofRequest,
     success: EngineProofResponse,
-    error: everyRequest
+    error: toStopTheEngine
   }).annotate(
     OpenApi.Summary,
     "The Engine's proof that it holds the key file's key: a keyed digest of the challenge, its process id and instance"
@@ -323,7 +351,7 @@ export class EngineGroup extends HttpApiGroup.make("engine").add(
   ),
   HttpApiEndpoint.post("challenge", engineChallengePath, {
     success: EngineChallengeResponse,
-    error: everyRequest
+    error: toStopTheEngine
   }).annotate(
     OpenApi.Summary,
     `A challenge for one request to stop the Engine, taken within ${challengeSeconds} seconds, once`
@@ -339,7 +367,7 @@ export class EngineGroup extends HttpApiGroup.make("engine").add(
   HttpApiEndpoint.post("stop", engineStopPath, {
     payload: EngineStopRequest,
     success: EngineStopResponse,
-    error: everyRequest
+    error: toStopTheEngine
   }).annotate(
     OpenApi.Summary,
     "Stop the Engine, as SIGTERM does, for a request on loopback that shows it holds the key file's key"

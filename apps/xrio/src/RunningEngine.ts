@@ -5,7 +5,7 @@ import { Effect, Layer, Option } from "effect"
 import { timingSafeEqual } from "node:crypto"
 import * as http from "node:http"
 import * as https from "node:https"
-import { type EngineSettings, engineSettingsForm, type SettingValue } from "xrio-contract"
+import { type EngineOutdated, type EngineSettings, engineSettingsForm, type SettingValue } from "xrio-contract"
 import { XrioClient } from "xrio-sdk/effect"
 import * as EngineAsked from "./EngineAsked.ts"
 import { EngineConnection, EngineNotReached, SettingsDiffer, SettingsRefused } from "./EngineConnection.ts"
@@ -77,15 +77,17 @@ export const notFoundReason = (line: string, pid: number | undefined, ended: boo
  * What a command does with what the running Engine at `url` said of itself
  * (`asked`), given its own settings, `ours`: goes on where the settings it
  * gives are the command's; ends where it did not answer (`EngineNotReached`),
- * as an Engine that cannot be reached; and ends where its answer gives no
- * settings this `xrio` reads, saying why, or settings that differ, naming
- * each (`SettingsDiffer`).
+ * as an Engine that cannot be reached; ends with its `engine_outdated`,
+ * where it is older than its state directory's database, which tells the
+ * user what to do; and ends where its answer gives no settings this `xrio`
+ * reads, saying why, or settings that differ, naming each (`SettingsDiffer`).
  */
 export const settingsVerdict = (
   asked: EngineAsked.Asked,
   ours: EngineSettings,
   url: string
-): Effect.Effect<void, EngineNotReached | SettingsDiffer> => {
+): Effect.Effect<void, EngineNotReached | EngineOutdated | SettingsDiffer> => {
+  if (asked._tag === "Outdated") return Effect.fail(asked.error)
   if (asked._tag === "NoAnswer") {
     return Effect.fail(
       new EngineNotReached({
@@ -108,35 +110,42 @@ export const settingsVerdict = (
 }
 
 /**
- * Whether the Engine `found` signs a Crawl's webhook with the secret `reads`
- * set, for `xrio mcp`, which uses an Engine it finds with that Engine's own
- * settings but for this one: the MCP server's crawl tool runs in the Engine
- * and signs with the Engine's secret, so an agent's Crawls would otherwise
- * be signed with a secret its receiver, given this one, refuses, each
- * delivery given up unseen. With no secret set, the Engine's own is used, as
- * its other settings are. With one, the Engine is asked the settings it runs
- * with (`EngineAsked.ask`) and its `webhookSecret` compared by its digest, as
- * `settingsVerdict` compares each setting, neither side giving the secret;
- * one that differs, or an answer that gives none this `xrio` reads, which
- * names `webhookSecret` and why, ends the connection (`SettingsDiffer`),
- * never with a value, and one that did not answer is not reached
- * (`EngineNotReached`).
+ * Whether `xrio mcp` may use the Engine `found`: not one older than its
+ * state directory's database, nor one that signs a Crawl's webhook with
+ * another secret than the one `reads` set. `xrio mcp` uses an Engine it
+ * finds with that Engine's own settings but for this one: the MCP server's
+ * crawl tool runs in the Engine and signs with the Engine's secret, so an
+ * agent's Crawls would otherwise be signed with a secret its receiver, given
+ * this one, refuses, each delivery given up unseen. With no secret set, the
+ * Engine's own is used, as its other settings are. With one, the Engine is
+ * asked the settings it runs with (`EngineAsked.ask`) and its
+ * `webhookSecret` compared by its digest, as `settingsVerdict` compares each
+ * setting, neither side giving the secret; one that differs, or an answer
+ * that gives none this `xrio` reads, which names `webhookSecret` and why,
+ * ends the connection (`SettingsDiffer`), never with a value, and one that
+ * did not answer is not reached (`EngineNotReached`). Whatever the secret,
+ * it asks first, and an Engine older than its state directory's database,
+ * which answers with `engine_outdated`, ends the connection with that error,
+ * so that `xrio mcp` says why as it starts, its default settings among those
+ * it starts with; with no secret set, any other answer, none among them,
+ * lets it go on.
  */
-export const webhookSecretVerdict = Effect.fn("RunningEngine.webhookSecretVerdict")(
+export const foundEngineVerdict = Effect.fn("RunningEngine.foundEngineVerdict")(
   function*(found: Finder.FoundEngine, reads: Pick<Reads, "webhookSecret">) {
+    const asked = yield* EngineAsked.ask(found)
+    if (asked._tag === "Outdated") return yield* asked.error
     const ours = reads.webhookSecret.value
-    if (Option.isNone(ours)) return
+    if (Option.isNone(ours)) return yield* Effect.void
     const name = "webhookSecret"
     // This setting alone, on each side: an Engine `xrio mcp` finds runs with its own others.
     const alone = (value: SettingValue | undefined): EngineSettings => ({
       form: engineSettingsForm,
       values: { [name]: value ?? null }
     })
-    const asked = yield* EngineAsked.ask(found)
     const theirs = asked._tag === "Read" && asked.description.settings?.form === engineSettingsForm
       ? { ...asked, description: { ...asked.description, settings: alone(asked.description.settings.values[name]) } }
       : asked
-    yield* settingsVerdict(theirs, alone(settingValue(found.key, name, ours)), found.url).pipe(
+    return yield* settingsVerdict(theirs, alone(settingValue(found.key, name, ours)), found.url).pipe(
       // An answer that gives no settings this `xrio` reads names the one setting this check was to compare.
       Effect.mapError((problem) =>
         problem._tag === "SettingsDiffer" && problem.unread !== undefined

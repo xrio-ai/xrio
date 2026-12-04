@@ -2608,7 +2608,8 @@ describe("exit codes", () => {
       blocked: 8,
       navigation_failed: 9,
       timeout: 10,
-      action_failed: 12
+      action_failed: 12,
+      engine_outdated: 15
     })
     // The codes of no error type: none takes 11 either.
     assert.deepStrictEqual(

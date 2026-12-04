@@ -395,16 +395,18 @@ const inProcess = Effect.fn("xrio.fetch.inProcess")(
       Effect.catchTag("HeadedUnavailable", (error) => refuse(Fetcher.headedRefused(error)))
     )
 
-    // Written while the Engine still runs: stopping the browser takes a moment.
+    // Written while the Engine still runs: stopping the browser takes a moment. Refused, as the Engine's REST API
+    // refuses a request, once the Engine has found its database at a newer release's version.
     return yield* Effect.gen(function*() {
       const fetcher = yield* Fetcher.Fetcher
       if (request instanceof FetchUrlsRequest) {
         // What every page shares, refused once more as the Engine's REST API refuses it, now that the Engine knows
         // what its browser can do: the checks above ran before it started.
-        yield* fetcher.refuseShared(request)
-        return yield* writePages(yield* fetcher.fetchUrls(request, { requestId }))
+        yield* Engine.answeringOutdated(fetcher.refuseShared(request))
+        return yield* writePages(yield* Engine.answeringOutdated(fetcher.fetchUrls(request, { requestId })))
       }
-      return yield* writeAnswer(yield* fetcher.fetch(request, { requestId }), asked, input.json, requestId)
+      const answer = yield* Engine.answeringOutdated(fetcher.fetch(request, { requestId }))
+      return yield* writeAnswer(answer, asked, input.json, requestId)
     }).pipe(
       Effect.provide(Engine.layer(options)),
       Effect.catch((error) => {

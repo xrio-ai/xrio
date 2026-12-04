@@ -34,8 +34,8 @@ const standInSeen = (): StandInSeen => ({ launches: 0, browserContexts: () => []
  * receiver, its browser's environment, as a `PATH` with no Xvfb
  * on it, or `xvfb`, which puts a stand-in Xvfb on its `PATH`, so that a
  * headed Session launches a browser of its own, the product its stand-in
- * browser reports, and `seen`, where the test reads its launches and
- * BrowserContexts.
+ * browser reports, `seen`, where the test reads its launches and
+ * BrowserContexts, and its state directory, one of its own unless given.
  */
 export const idleEngineWith = (
   options: Pick<Engine.EngineOptions, "minFreeBytes" | "playbooks" | "webhooks"> & {
@@ -45,6 +45,7 @@ export const idleEngineWith = (
     readonly xvfb?: boolean
     readonly browserProduct?: string
     readonly seen?: StandInSeen
+    readonly stateDirectory?: string
   } = {}
 ): Layer.Layer<
   EngineServices | NodeServices.NodeServices,
@@ -79,7 +80,7 @@ export const idleEngineWith = (
           browser.launch(launched)
         ),
       locationDatabase: yield* temporaryFile(maxMindDb([])),
-      stateDirectory: yield* fileSystem.makeTempDirectoryScoped(),
+      stateDirectory: options.stateDirectory ?? (yield* fileSystem.makeTempDirectoryScoped()),
       allow: options.allow ?? [],
       jobs: {
         concurrency: 0,

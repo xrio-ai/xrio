@@ -465,15 +465,18 @@ const registered = Effect.fn("McpTools.registered")(function*({ webhookSecret }:
   /**
    * Runs a call of `tool`, `run`, under a request id of its own, as the
    * REST API runs each operation (`withRequestId`), and answers an error
-   * it ends with as a result that is one, under that id.
+   * it ends with as a result that is one, under that id. A tool that
+   * submits a job says so (`commits`), so that its answer, the job's id, is
+   * kept once its job is written.
    */
   const call = <R>(
     tool: ToolName,
-    run: (requestId: string, token: string) => Effect.Effect<Answer, XrioError, R>
+    run: (requestId: string, token: string) => Effect.Effect<Answer, XrioError, R>,
+    options: { readonly commits?: boolean } = {}
   ) => {
     return Effect.suspend(() => {
       const token = Markdown.newToken()
-      return withRequestId(`Mcp.${tool}`, (requestId) => run(requestId, token)).pipe(
+      return withRequestId(`Mcp.${tool}`, (requestId) => run(requestId, token), options).pipe(
         Effect.catch((body) => firstOf(tool, Markdown.failure(undefined, body, token), { isError: true })),
         Effect.map((answer) => resultOf(tool, answer))
       )
@@ -524,7 +527,7 @@ const registered = Effect.fn("McpTools.registered")(function*({ webhookSecret }:
       decodeBatchRequest(input).pipe(
         Effect.flatMap(batcher.submitAndRead),
         Effect.flatMap((batch) => firstOf("batch", Markdown.submitted(batch)))
-      ))
+      ), { commits: true })
 
   const crawlTool = (input: unknown) =>
     call("crawl", () =>
@@ -532,7 +535,7 @@ const registered = Effect.fn("McpTools.registered")(function*({ webhookSecret }:
         Effect.flatMap(decodeCrawlRequest),
         Effect.flatMap(crawler.submitAndRead),
         Effect.flatMap((crawl) => firstOf("crawl", Markdown.submitted(crawl)))
-      ))
+      ), { commits: true })
 
   const jobTool = (input: unknown) =>
     call("job", (_requestId, token) =>

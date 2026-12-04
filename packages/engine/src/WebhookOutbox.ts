@@ -213,6 +213,8 @@ export interface Delivery {
   readonly secret: WebhookSecret
   /** The lease it was given out under, which `settle` must still find. */
   readonly lease: string
+  /** When that lease runs out, on the wall clock, in milliseconds. */
+  readonly leaseEndsAt: number
 }
 
 /** How a delivery's try went: the receiver took it, or it did not. */
@@ -524,7 +526,7 @@ export const make = Effect.fn("WebhookOutbox.make")(function*(options: WebhookOu
           WHERE sequence IS NOT NULL
           ORDER BY turn, job_id LIMIT ${count}`.pipe(Effect.flatMap(readRows(DueRows, "deliveries")))
         const most = Math.max(0, Math.floor(limit))
-        const chosen: Array<Delivery> = []
+        const chosen: Array<Omit<Delivery, "leaseEndsAt">> = []
         // A Crawl marked unreadable, or whose begun try is counted as failed,
         // is given nothing yet, so the look goes on for the deliveries still
         // due: each round chooses one, or changes a Crawl so that it is not
@@ -585,7 +587,7 @@ export const make = Effect.fn("WebhookOutbox.make")(function*(options: WebhookOu
           SET lease = l.value, lease_expires_at = ${leasedAt + leaseMs}, given_out_at = ${leasedAt}, begun = 0
           FROM json_each(${leases}) AS l
           WHERE d.job_id = l.key`
-        return chosen
+        return chosen.map((delivery): Delivery => ({ ...delivery, leaseEndsAt: leasedAt + leaseMs }))
       }),
       "deliveries could not be given out"
     )

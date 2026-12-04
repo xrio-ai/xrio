@@ -14,6 +14,7 @@ import {
   reasonOf,
   type Room,
   Storage,
+  untilNewer,
   writtenBytesOfFile,
   writtenBytesOfIndexRow,
   writtenBytesOfMovedRows,
@@ -232,7 +233,7 @@ const warn = (message: string) => (error: CacheUnavailable) =>
 export const make = Effect.fn("Cache.make")(function*(directory: string, settings: CacheSettings = {}) {
   const fileSystem = yield* FileSystem.FileSystem
   const path = yield* Path.Path
-  const { sql } = yield* Storage
+  const { sql, newer } = yield* Storage
   const defaultMaxAgeMs = yield* Schema.decodeEffect(MaxAgeMs)(settings.maxAgeMs ?? 0).pipe(
     Effect.mapError((error) => new InvalidCacheSettings({ reason: `maxAgeMs: ${error.message}` }))
   )
@@ -667,7 +668,10 @@ export const make = Effect.fn("Cache.make")(function*(directory: string, setting
     }
   )
 
-  yield* Effect.forkScoped(removeStale.pipe(Effect.andThen(Effect.sleep(removeEvery)), Effect.forever))
+  // Until the Engine stops writing, when every removal would be refused.
+  yield* Effect.forkScoped(
+    untilNewer(newer, removeStale.pipe(Effect.andThen(Effect.sleep(removeEvery)), Effect.forever))
+  )
 
   return Cache.of({ through })
 })

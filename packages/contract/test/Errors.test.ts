@@ -170,7 +170,8 @@ describe("toErrorBody", () => {
       NavigationFailed: { type: "navigation_failed", status: 502, retryable: true },
       Timeout: { type: "timeout", status: 504, retryable: true },
       ActionFailed: { type: "action_failed", status: 422, retryable: false },
-      Internal: { type: "internal", status: 500, retryable: false }
+      Internal: { type: "internal", status: 500, retryable: false },
+      EngineOutdated: { type: "engine_outdated", status: 503, retryable: false }
     })
     // An older Engine's `extraction_failed` is no type of the contract's: a client reads it as one it does not know.
     const older = { error: { type: "extraction_failed", message: "m", retryable: false } }

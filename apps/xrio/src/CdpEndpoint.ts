@@ -4,7 +4,7 @@
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer"
 import * as NodeHttpServerRequest from "@effect/platform-node/NodeHttpServerRequest"
 import { type CdpError, ConfinedClient } from "@xrio-dev/driver"
-import { SessionPool } from "@xrio-dev/engine"
+import { Engine, SessionPool } from "@xrio-dev/engine"
 import {
   Context,
   Deferred,
@@ -26,7 +26,7 @@ import * as Socket from "effect/socket/Socket"
 import { randomUUID } from "node:crypto"
 import type { IncomingHttpHeaders, IncomingMessage } from "node:http"
 import type { Writable } from "node:stream"
-import { Internal, InvalidRequest, NotFound } from "xrio-contract"
+import { type EngineOutdated, Internal, InvalidRequest, NotFound } from "xrio-contract"
 import * as Server from "./Server.ts"
 
 /**
@@ -145,7 +145,9 @@ const notServed = (requestId?: string) =>
  * listener checks them (`Server.requireAccess`), but that a path holding a `;`
  * is answered as any other path the endpoint does not serve, quoting nothing of
  * it. A defect of the routes is answered `internal`, its cause logged first
- * (`Server.answerDefects`).
+ * (`Server.answerDefects`). Once the Engine has found its database at a newer
+ * release's version, a request is answered `engine_outdated`, as by the
+ * other listener (`Server.answeringOutdated`).
  */
 const checked = (
   access: Server.Access,
@@ -154,9 +156,10 @@ const checked = (
   const withKey = Server.requireAccess(access, { example: path, notServed: () => notServed() })
   return (app: Effect.Effect<HttpServerResponse.HttpServerResponse, Types.unhandled>) =>
     Effect.gen(function*() {
-      const refused = refusal(yield* HttpServerRequest.HttpServerRequest)
+      const request = yield* HttpServerRequest.HttpServerRequest
+      const refused = refusal(request)
       if (refused !== undefined) return yield* Server.answerWith(refused)
-      return yield* withKey(Server.answerDefects(app))
+      return yield* withKey(Server.answeringOutdated(request, Server.answerDefects(app)))
     })
 }
 
@@ -218,8 +221,13 @@ const notStarted = (error: Effect.Error<ReturnType<SessionPool.SessionPool["Serv
   })
 
 /** Why a client's connection closed, for its close frame and the log. */
-const whyClosed = (error: CdpError | ConfinedClient.ClientConnectionEnded | Socket.SocketError | ClientTooSlow) =>
+const whyClosed = (
+  error: CdpError | ConfinedClient.ClientConnectionEnded | Socket.SocketError | ClientTooSlow | EngineOutdated
+) =>
   Match.valueTags(error, {
+    EngineOutdated: () =>
+      "engine_outdated: this Engine is older than its state directory's database; stop it, or start it again on the "
+      + "newer release",
     ClientConnectionEnded: (ended) => ended.reason,
     ClientTooSlow: (slow) =>
       `the client read too slowly: ${slow.unwrittenLength} UTF-16 code units of messages would have waited to be `
@@ -438,7 +446,9 @@ export const clientWriter = <E, R>(connection: RawConnection, write: (message: s
  * holds less than its high-water mark (`drained`), and counted until Node has
  * taken it whole, as `maxUnsentLength` says. Should the client be served no
  * more, as when the Session's browser has gone, the socket is closed with
- * code 1011 and why. A client that would leave more than `maxUnsentLength`
+ * code 1011 and why, as it is once the Engine has found its database at a
+ * newer release's version (`Engine.Outdated`), which it serves from no
+ * more. A client that would leave more than `maxUnsentLength`
  * unwritten besides its largest message has its connection ended as the
  * message that would take it past the bound is taken, its socket destroyed
  * once why is logged, since a close frame would wait behind what it has not
@@ -473,6 +483,7 @@ const serveSocket = Effect.fn("CdpEndpoint.serveSocket")(function*(
     // The writing ends only should the socket fail, which ends the serving too.
     Effect.raceFirst(Fiber.join(writing)),
     Effect.raceFirst(Deferred.await(tooSlow)),
+    Effect.raceFirst(Effect.flatMap(Engine.Outdated, ({ found }) => Effect.flatMap(found, Effect.fail))),
     Effect.exit
   )
   if (Exit.isFailure(served)) {

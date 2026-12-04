@@ -39,7 +39,7 @@ import * as Politeness from "../src/Politeness.ts"
 import { maxSiteBytes, Site } from "../src/Site.ts"
 import * as Stopwatch from "../src/Stopwatch.ts"
 import * as Storage from "../src/Storage.ts"
-import { assertRefusedForNewer, migrateAsNewer, readAsNewer, refusal } from "./NewerEngine.ts"
+import { assertRefusedForNewer, errorsLogged, findNewer, migrateAsNewer, readAsNewer, refusal } from "./NewerEngine.ts"
 import { capRoomAt, floorFor, roomUnderCap, setRoom } from "./SmallDisk.ts"
 import { hour, steppedBy } from "./WallClock.ts"
 
@@ -1834,7 +1834,7 @@ describe("JobQueue", () => {
               }))
             : Reflect.get(target, property, receiver)
       })
-      const first = yield* openQueue(Storage.Storage.of({ sql: pausing }), {
+      const first = yield* openQueue(Storage.Storage.of({ sql: pausing, newer: Storage.neverNewer }), {
         handlers: [handler],
         concurrency: 1,
         maxStoredBytes
@@ -1884,7 +1884,7 @@ describe("JobQueue", () => {
               }))
             : Reflect.get(target, property, receiver)
       })
-      const first = yield* openQueue(Storage.Storage.of({ sql: pausing }), {
+      const first = yield* openQueue(Storage.Storage.of({ sql: pausing, newer: Storage.neverNewer }), {
         handlers: [handler],
         concurrency: 1,
         maxStoredBytes
@@ -2102,7 +2102,7 @@ describe("JobQueue", () => {
             }
             : Reflect.get(target, property, receiver)
       })
-      yield* openQueue(Storage.Storage.of({ sql: waitingForRenewal }), {
+      yield* openQueue(Storage.Storage.of({ sql: waitingForRenewal, newer: Storage.neverNewer }), {
         handlers: [JobQueue.handle(Bounded, echo)],
         concurrency: 1
       })
@@ -2202,7 +2202,7 @@ describe("JobQueue", () => {
               )
             : Reflect.get(target, property, receiver)
       })
-      const queue = yield* openQueue(Storage.Storage.of({ sql: slow }), {
+      const queue = yield* openQueue(Storage.Storage.of({ sql: slow, newer: Storage.neverNewer }), {
         handlers: [JobQueue.handle(Bounded, echo)],
         concurrency: 1
       })
@@ -2394,7 +2394,7 @@ describe("JobQueue", () => {
             }
             : Reflect.get(target, property, receiver)
       })
-      const queue = yield* openQueue(Storage.Storage.of({ sql: counting }), {
+      const queue = yield* openQueue(Storage.Storage.of({ sql: counting, newer: Storage.neverNewer }), {
         handlers: [JobQueue.handle(Bounded, echo)],
         concurrency: 1
       })
@@ -2428,7 +2428,7 @@ describe("JobQueue", () => {
             : Reflect.get(target, property, receiver)
       })
       const { handler } = yield* thousands(Echo)
-      const first = yield* openQueue(Storage.Storage.of({ sql: pausing }), {
+      const first = yield* openQueue(Storage.Storage.of({ sql: pausing, newer: Storage.neverNewer }), {
         handlers: [handler],
         concurrency: 1,
         maxStoredBytes: 100
@@ -2711,7 +2711,7 @@ describe("JobQueue", () => {
               )
             : Reflect.get(target, property, receiver)
       })
-      const queue = yield* openQueue(Storage.Storage.of({ sql: pausing }), {
+      const queue = yield* openQueue(Storage.Storage.of({ sql: pausing, newer: Storage.neverNewer }), {
         handlers: [handler],
         concurrency: 2,
         floor: yield* floorFor(floorBytes, room)
@@ -3088,7 +3088,7 @@ describe("JobQueue", () => {
             : Reflect.get(target, property, receiver)
       })
       const floor = yield* floorFor(floorBytes, roomUnderCap(storage))
-      const lateQueue = yield* openQueue<never>(Storage.Storage.of({ sql: late }), {
+      const lateQueue = yield* openQueue<never>(Storage.Storage.of({ sql: late, newer: Storage.neverNewer }), {
         handlers: [],
         concurrency: 0,
         floor
@@ -3437,7 +3437,7 @@ describe("JobQueue", () => {
               })
             : Reflect.get(target, property, receiver)
       })
-      yield* openQueue(Storage.Storage.of({ sql: counted }), {
+      yield* openQueue(Storage.Storage.of({ sql: counted, newer: Storage.neverNewer }), {
         handlers: [JobQueue.handle(Sited, (word) => Effect.succeed(word))],
         concurrency: 1,
         sites: {
@@ -4320,7 +4320,7 @@ describe("JobQueue", () => {
               }))
             : Reflect.get(target, property, receiver)
       })
-      const first = yield* openQueue(Storage.Storage.of({ sql: pausing }), {
+      const first = yield* openQueue(Storage.Storage.of({ sql: pausing, newer: Storage.neverNewer }), {
         handlers: [handler],
         concurrency: 1,
         lease: "900 millis"
@@ -4651,7 +4651,7 @@ describe("JobQueue", () => {
       })
       // Six results of 4 MiB each, kept a minute once the job has ended.
       const result = "x".repeat(4 * 1_024 * 1_024)
-      const queue = yield* openQueue(Storage.Storage.of({ sql: measured }), {
+      const queue = yield* openQueue(Storage.Storage.of({ sql: measured, newer: Storage.neverNewer }), {
         handlers: [JobQueue.handle(Echo, () => Effect.succeed(result))],
         concurrency: 1,
         keepEndedFor: "1 minute"
@@ -5762,6 +5762,93 @@ describe("JobQueue with its Sites' politeness limits", () => {
 const diskStorage = (directory: string) =>
   Storage.layer(directory).pipe(Layer.build, Effect.map(Context.get(Storage.Storage)))
 
+describe("JobQueue, closing just after a newer Engine migrated the database", () => {
+  // On the test clock, so that the queue's look for other Engines' changes, each second, never comes first.
+  it.effect("names the item on its last start it hands back as it closes, whose hand back is the first refusal", () =>
+    Effect.gen(function*() {
+      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const storage = yield* diskStorage(directory)
+      const errors = errorsLogged()
+      const started = yield* Deferred.make<void>()
+      const job = yield* Effect.scoped(Effect.gen(function*() {
+        const queue = yield* openQueue(storage, {
+          handlers: [
+            JobQueue.handle(Echo, () => Deferred.succeed(started, undefined).pipe(Effect.andThen(Effect.never)))
+          ],
+          concurrency: 1,
+          maxAttempts: 1
+        })
+        const submitted = yield* queue.submit(Echo, ["last"])
+        yield* Deferred.await(started)
+        yield* migrateAsNewer(directory)
+        assert.isTrue(
+          Option.isNone(yield* storage.newer.foundNow),
+          "the queue found the newer version before it closed"
+        )
+        return submitted
+        // Each fiber of the queue yielding after each operation, so that its close's interruptions interleave as
+        // they can on a busy Engine, rather than one running to its end before the next is delivered.
+      })).pipe(Effect.provideService(MaxOpsBeforeYield, 1), Effect.provide(errors.layer))
+      // The close handed the item back, which Storage refused: the version is found, and the item named.
+      assert.isTrue(Option.isSome(yield* storage.newer.foundNow))
+      const named = (yield* errors.logged).filter((error) => error.message.startsWith("A job's item"))
+      assert.deepStrictEqual(named.map((error) => error.annotations), [{ job, position: 0, found: refusal.found }])
+      assert.deepStrictEqual(readAsNewer(directory, "SELECT status, attempts FROM job_items"), [
+        { status: "running", attempts: 1 }
+      ])
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect(
+    "names a held item on its last start exactly once, whichever point from the migration's commit to the queue's own look it closes at",
+    () =>
+      Effect.gen(function*() {
+        // The queue's fibers yield after each operation (`MaxOpsBeforeYield`), and the test clock moves the second
+        // to the queue's look for other Engines' changes; the walk then closes the queue after its first `step`
+        // yields, for each `step` in turn, until the look has found the newer version before the close. Two kinds of
+        // place it cannot reach on their own: a call into SQLite, which `node:sqlite` runs whole on the thread; and a
+        // step inside an uninterruptible region, as a claim's or a record's, or Storage's giving of the finding,
+        // where the close's interruption lands at the region's end, which the walk reaches.
+        let lookFound = false
+        let walked = 0
+        for (let step = 0; !lookFound && step < 5_000; step++) {
+          lookFound = yield* Effect.scoped(Effect.gen(function*() {
+            const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+            const storage = yield* diskStorage(directory)
+            const errors = errorsLogged()
+            const started = yield* Deferred.make<void>()
+            const ran = yield* Effect.scoped(Effect.gen(function*() {
+              const queue = yield* openQueue(storage, {
+                handlers: [
+                  JobQueue.handle(Echo, () => Deferred.succeed(started, undefined).pipe(Effect.andThen(Effect.never)))
+                ],
+                concurrency: 1,
+                maxAttempts: 1
+              })
+              const job = yield* queue.submit(Echo, ["last"])
+              yield* Deferred.await(started)
+              yield* migrateAsNewer(directory)
+              // The second passes in a fiber of its own, so that the walk's yields interleave with the look it wakes.
+              yield* Effect.forkChild(TestClock.adjust("1 second"))
+              for (let yielded = 0; yielded < step; yielded++) yield* Effect.yieldNow
+              return { job, foundBefore: Option.isSome(yield* storage.newer.foundNow) }
+            })).pipe(Effect.provideService(MaxOpsBeforeYield, 1), Effect.provide(errors.layer))
+            const named = (yield* errors.logged).filter((error) => error.message.startsWith("A job's item"))
+            assert.deepStrictEqual(
+              named.map((error) => error.annotations),
+              [{ job: ran.job, position: 0, found: refusal.found }],
+              `closed after step ${step}`
+            )
+            return ran.foundBefore
+          }))
+          walked = step
+        }
+        assert.isTrue(lookFound, "the queue's look never found the newer version within the walk")
+        assert.isAbove(walked, 0, "the look found it before the walk's first close")
+      }).pipe(Effect.provide(NodeServices.layer)),
+    180_000
+  )
+})
+
 layer(NodeServices.layer, { excludeTestServices: true })("JobQueue, two Engines on one state directory", (it) => {
   it.effect("lets two Engines in one process read the room in turn without either stalling the other", () =>
     Effect.gen(function*() {
@@ -5790,36 +5877,41 @@ layer(NodeServices.layer, { excludeTestServices: true })("JobQueue, two Engines 
       assert.isTrue((yield* everyItem(first, Echo, job)).every((item) => item.status === "succeeded"))
     }).pipe(Effect.scoped))
 
-  it.effect("writes nothing once a newer Engine has migrated the database, and leaves the item it ran to that Engine's lease", () =>
+  it.effect("stops once a newer Engine has migrated the database, and leaves the item it ran to that Engine's lease", () =>
     Effect.gen(function*() {
       const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
       const started = yield* Deferred.make<void>()
-      const release = yield* Deferred.make<void>()
-      const failures = warningsOf("The job queue could not run its items")
+      const stopped = yield* Deferred.make<void>()
+      const looks = warningsOf("The job queue could not look for other Engines' changes")
+      const errors = errorsLogged()
       const queue = yield* openQueue(yield* diskStorage(directory), {
         handlers: [
           JobQueue.handle(Echo, (word) =>
             word === "hold"
-              ? Deferred.succeed(started, undefined).pipe(Effect.andThen(Deferred.await(release)), Effect.as("HELD"))
+              ? Deferred.succeed(started, undefined).pipe(
+                Effect.andThen(Effect.never),
+                Effect.onInterrupt(() => Deferred.succeed(stopped, undefined))
+              )
               : echo(word))
         ],
         concurrency: 1
-      }).pipe(Effect.provide(failures.layer))
+      }).pipe(Effect.provide(Logger.layer([looks.logger, errors.logger])))
       const job = yield* queue.submit(Echo, ["hold", "next"])
       yield* Deferred.await(started).pipe(Effect.timeout("4 seconds"))
       yield* migrateAsNewer(directory)
-      // Its outcome is refused, with nothing written in its place, and the
-      // queue's run says why; the next item is not claimed, as its claim
-      // would be refused too.
-      yield* Deferred.succeed(release, undefined)
-      for (let wait = 0; (yield* failures.count) === 0 && wait < 400; wait++) yield* Effect.sleep("10 millis")
-      const [reason] = yield* failures.reasons
-      assert.include(reason, refusal.message, "the item's end was never refused")
+      // The queue's look for other Engines' changes, each second, is the
+      // first statement Storage refuses; the queue then stops the item it
+      // runs, whose outcome could not be written, and claims nothing more.
+      yield* Deferred.await(stopped).pipe(Effect.timeout("4 seconds"))
+      const looked = yield* looks.count
+      yield* Effect.sleep("2500 millis")
+      assert.strictEqual(yield* looks.count, looked, "the queue still looks each second")
       assertRefusedForNewer(yield* Effect.exit(queue.submit(Echo, ["after"])), "A submit")
       assertRefusedForNewer(yield* Effect.exit(queue.cancel(job)), "A cancel")
       assertRefusedForNewer(yield* Effect.exit(queue.get(job)), "A read")
       // The item is still running under this Engine's lease, which runs out
-      // for the newer Engine to start it again, and the next is still queued.
+      // for the newer Engine to start it again, and the next is still
+      // queued. Neither is named: the item has starts left.
       assert.deepStrictEqual(
         readAsNewer(directory, "SELECT position, status, attempts, outcome FROM job_items ORDER BY position"),
         [
@@ -5829,6 +5921,161 @@ layer(NodeServices.layer, { excludeTestServices: true })("JobQueue, two Engines 
       )
       assert.deepStrictEqual(readAsNewer(directory, "SELECT status FROM jobs"), [{ status: "running" }])
       assert.deepStrictEqual(readAsNewer(directory, "SELECT type FROM job_events"), [])
+      assert.deepStrictEqual(yield* errors.messages, [refusal.message])
+    }).pipe(Effect.scoped))
+
+  it.effect("names an item on its last start whose end could not be written before a newer Engine migrated the database", () =>
+    Effect.gen(function*() {
+      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const storage = yield* diskStorage(directory)
+      // Its end meets a failure that may pass, as a lock held past the wait, before the newer Engine's migration
+      // commits: the item is left to its lease.
+      let refusing = false
+      const failing = new Proxy(storage.sql, {
+        apply: (target, self, args: Parameters<typeof storage.sql>) =>
+          refusing
+            ? Effect.fail(new SqlError({ reason: new UnknownError({ cause: new Error("the database is locked") }) }))
+            : Reflect.apply(target, self, args)
+      })
+      const failures = warningsOf("The job queue could not run its items")
+      const errors = errorsLogged()
+      const queue = yield* openQueue({ ...storage, sql: failing }, {
+        handlers: [JobQueue.handle(Echo, (word) => Effect.sync(() => refusing = true).pipe(Effect.as(word)))],
+        concurrency: 1,
+        maxAttempts: 1
+      }).pipe(Effect.provide(Logger.layer([failures.logger, errors.logger])))
+      const job = yield* queue.submit(Echo, ["last"])
+      for (let wait = 0; (yield* failures.count) === 0 && wait < 400; wait++) yield* Effect.sleep("10 millis")
+      assert.isAbove(yield* failures.count, 0, "the item's end never failed")
+      refusing = false
+      yield* migrateAsNewer(directory)
+      const named = () =>
+        Effect.map(errors.logged, (logged) => logged.filter((error) => error.message.startsWith("A job's item")))
+      for (let wait = 0; (yield* named()).length === 0 && wait < 400; wait++) yield* Effect.sleep("10 millis")
+      assert.deepStrictEqual((yield* named()).map((error) => error.annotations), [
+        { job, position: 0, found: refusal.found }
+      ])
+      assert.deepStrictEqual(
+        readAsNewer(directory, "SELECT position, status, attempts FROM job_items"),
+        [{ position: 0, status: "running", attempts: 1 }]
+      )
+    }).pipe(Effect.scoped))
+
+  it.effect("names an item on its last start whose own end is the first statement refused for the newer version", () =>
+    Effect.gen(function*() {
+      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const started = yield* Deferred.make<void>()
+      const release = yield* Deferred.make<void>()
+      const errors = errorsLogged()
+      const queue = yield* openQueue(yield* diskStorage(directory), {
+        handlers: [
+          JobQueue.handle(
+            Echo,
+            (word) =>
+              Deferred.succeed(started, undefined).pipe(Effect.andThen(Deferred.await(release)), Effect.as(word))
+          )
+        ],
+        concurrency: 1,
+        maxAttempts: 1
+      }).pipe(Effect.provide(errors.layer))
+      const job = yield* queue.submit(Echo, ["last"])
+      yield* Deferred.await(started).pipe(Effect.timeout("4 seconds"))
+      yield* migrateAsNewer(directory)
+      // At once, before the queue's look each second: the item's end is refused, and the claim's run ends with it,
+      // while the queue names what it holds.
+      yield* Deferred.succeed(release, undefined)
+      const named = () =>
+        Effect.map(errors.logged, (logged) => logged.filter((error) => error.message.startsWith("A job's item")))
+      for (let wait = 0; (yield* named()).length === 0 && wait < 400; wait++) yield* Effect.sleep("10 millis")
+      assert.deepStrictEqual((yield* named()).map((error) => error.annotations), [
+        { job, position: 0, found: refusal.found }
+      ])
+    }).pipe(Effect.scoped))
+
+  it.effect("names an item on its last start whose claim committed just before the newer version was found", () =>
+    Effect.gen(function*() {
+      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const storage = yield* diskStorage(directory)
+      // The claim's transaction pauses once it has committed, before the queue goes on with its item.
+      const committed = yield* Deferred.make<void>()
+      const goOn = yield* Deferred.make<void>()
+      let claiming = false
+      const pausing = new Proxy(storage.sql, {
+        apply: (target, self, args: Parameters<typeof storage.sql>) => {
+          const [strings] = args
+          if (Array.isArray(strings) && strings.some((part) => part.includes("SET status = 'running', lease ="))) {
+            claiming = true
+          }
+          return Reflect.apply(target, self, args)
+        },
+        get: (target, property, receiver) =>
+          property === "withTransaction"
+            ? <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+              target.withTransaction(effect).pipe(
+                Effect.tap(() =>
+                  claiming
+                    ? Effect.sync(() => claiming = false).pipe(
+                      Effect.andThen(Deferred.succeed(committed, undefined)),
+                      Effect.andThen(Deferred.await(goOn))
+                    )
+                    : Effect.void
+                )
+              )
+            : Reflect.get(target, property, receiver)
+      })
+      const errors = errorsLogged()
+      const queue = yield* openQueue({ ...storage, sql: pausing }, {
+        handlers: [JobQueue.handle(Echo, echo)],
+        concurrency: 1,
+        maxAttempts: 1
+      }).pipe(Effect.provide(errors.layer))
+      const job = yield* queue.submit(Echo, ["last"])
+      yield* Deferred.await(committed).pipe(Effect.timeout("4 seconds"))
+      yield* findNewer(directory, storage)
+      const named = () =>
+        Effect.map(errors.logged, (logged) => logged.filter((error) => error.message.startsWith("A job's item")))
+      for (let wait = 0; (yield* named()).length === 0 && wait < 300; wait++) yield* Effect.sleep("10 millis")
+      yield* Deferred.succeed(goOn, undefined)
+      assert.deepStrictEqual((yield* named()).map((error) => error.annotations), [
+        { job, position: 0, found: refusal.found }
+      ])
+      assert.deepStrictEqual(readAsNewer(directory, "SELECT status, attempts FROM job_items"), [
+        { status: "running", attempts: 1 }
+      ])
+    }).pipe(Effect.scoped))
+
+  it.effect("names the item it ran on its last start as it stops, which the newer Engine gives up once its lease runs out", () =>
+    Effect.gen(function*() {
+      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const started = yield* Deferred.make<void>()
+      const stopped = yield* Deferred.make<void>()
+      const errors = errorsLogged()
+      const queue = yield* openQueue(yield* diskStorage(directory), {
+        handlers: [
+          JobQueue.handle(Echo, () =>
+            Deferred.succeed(started, undefined).pipe(
+              Effect.andThen(Effect.never),
+              Effect.onInterrupt(() => Deferred.succeed(stopped, undefined))
+            ))
+        ],
+        concurrency: 1,
+        maxAttempts: 1
+      }).pipe(Effect.provide(errors.layer))
+      const job = yield* queue.submit(Echo, ["last", "queued"])
+      yield* Deferred.await(started).pipe(Effect.timeout("4 seconds"))
+      yield* migrateAsNewer(directory)
+      yield* Deferred.await(stopped).pipe(Effect.timeout("4 seconds"))
+      const named = (yield* errors.logged).filter((error) => error.message.startsWith("A job's item"))
+      assert.deepStrictEqual(named, [{
+        message: "A job's item was on its last start as the Engine stopped writing, so the newer Engine gives it up " +
+          "once its lease runs out",
+        annotations: { job, position: 0, found: refusal.found }
+      }])
+      // Its one start is counted, so the newer Engine gives it up once the lease runs out; the queued item starts there.
+      assert.deepStrictEqual(
+        readAsNewer(directory, "SELECT position, status, attempts FROM job_items ORDER BY position"),
+        [{ position: 0, status: "running", attempts: 1 }, { position: 1, status: "queued", attempts: 0 }]
+      )
     }).pipe(Effect.scoped))
 
   it.effect("runs a job one submits and the other follows, each seeing what the other changed", () =>

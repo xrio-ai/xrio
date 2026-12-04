@@ -259,13 +259,15 @@ describe("watchStall", () => {
 })
 
 describe("sendingRefused", () => {
-  it("takes any whole number of reads at once of at least 1, past 2^53 - 1 too, and a stall time to Node's most", () => {
+  it("takes any whole number of reads at once of at least 1, past 2^53 - 1 too, and a stall time and a keep-alive interval to Node's most", () => {
     for (
       const sending of [
         { atOnce: 1, stallMs: 1_000 },
         // Past the most JavaScript counts exactly: a number of reads at once has no most.
         { atOnce: 2 ** 53, stallMs: 30_000 },
-        { atOnce: 4, stallMs: 2_147_483_647 }
+        { atOnce: 4, stallMs: 2_147_483_647 },
+        { atOnce: 4, stallMs: 30_000, keepAliveMs: 1 },
+        { atOnce: 4, stallMs: 30_000, keepAliveMs: 2_147_483_647 }
       ]
     ) {
       assert.isUndefined(sendingRefused(sending))

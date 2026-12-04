@@ -4,12 +4,13 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
 import { Browser } from "@xrio-dev/driver"
-import { Effect, FileSystem, Option, Schema } from "effect"
+import { Cause, Effect, Exit, FileSystem, Option, Schema } from "effect"
 import { maxBatchPageResultBytes } from "xrio-contract"
 import * as Engine from "../src/Engine.ts"
 import * as Fetcher from "../src/Fetcher.ts"
 import type * as Playbook from "../src/Playbook.ts"
 import * as CacheKeyProcess from "./CacheKeyProcess.ts"
+import { refusal } from "./NewerEngine.ts"
 
 /**
  * Starts the Engine with `jobs`, `rates` and `maxBodyMiB` and gives why it
@@ -380,4 +381,62 @@ describe("cachePartition", () => {
       assert.notStrictEqual(through(other), partition, other)
     }
   })
+})
+
+describe("Engine.answeringOutdated", () => {
+  // `Engine.Outdated` as a test gives it, by hand: the Engine's own, on Storage, is held by the server's tests.
+  const outdated = Engine.outdatedOf(refusal)
+  /** `Engine.Outdated` that finds the newer version once `found` says so. */
+  const outdatedOnce = (found: () => boolean) => ({
+    now: Effect.sync(() => found() ? Option.some(outdated) : Option.none()),
+    found: Effect.never
+  })
+
+  it.effect("refuses a request with engine_outdated before it starts once the newer version is found", () =>
+    Effect.gen(function*() {
+      let ran = false
+      const exit = yield* Effect.exit(
+        Engine.answeringOutdated(Effect.sync(() => ran = true)).pipe(
+          Effect.provideService(Engine.Outdated, outdatedOnce(() => true))
+        )
+      )
+      assert.deepStrictEqual(exit, Exit.fail(outdated))
+      assert.isFalse(ran)
+      assert.strictEqual(outdated.message, refusal.message)
+      assert.deepStrictEqual([outdated.databaseVersion, outdated.knownVersion], [refusal.found, refusal.known])
+    }))
+
+  it.effect("ends with engine_outdated in place of any end that came once it was found, and keeps an end before", () =>
+    Effect.gen(function*() {
+      let found = false
+      const provided = Effect.provideService(Engine.Outdated, outdatedOnce(() => found))
+      // The request's own statement was the first Storage refused.
+      const refused = Effect.sync(() => found = true).pipe(Effect.andThen(Effect.fail("its module's error")))
+      assert.deepStrictEqual(yield* Effect.exit(provided(Engine.answeringOutdated(refused))), Exit.fail(outdated))
+      // A write of its own was refused while it still answered, as a cached result's.
+      found = false
+      const answered = Effect.sync(() => found = true).pipe(Effect.as("answer"))
+      assert.deepStrictEqual(yield* Effect.exit(provided(Engine.answeringOutdated(answered))), Exit.fail(outdated))
+      // One interrupted ends so.
+      found = false
+      const interrupted = Effect.sync(() => found = true).pipe(Effect.andThen(Effect.interrupt))
+      const stopped = yield* Effect.exit(provided(Engine.answeringOutdated(interrupted)))
+      assert.isTrue(Exit.isFailure(stopped) && Cause.hasInterruptsOnly(stopped.cause))
+      found = false
+      assert.deepStrictEqual(
+        yield* Effect.exit(provided(Engine.answeringOutdated(Effect.fail("another error")))),
+        Exit.fail("another error")
+      )
+      assert.strictEqual(yield* provided(Engine.answeringOutdated(Effect.succeed("answer"))), "answer")
+      // An answer that reports a write it committed, as a job's submission, is kept, and its failure is not.
+      found = false
+      assert.strictEqual(yield* provided(Engine.answeringOutdated(answered, { commits: true })), "answer")
+      found = false
+      assert.deepStrictEqual(
+        yield* Effect.exit(provided(Engine.answeringOutdated(refused, { commits: true }))),
+        Exit.fail(outdated)
+      )
+      // Without an Engine's own, none is found.
+      assert.strictEqual(yield* Engine.answeringOutdated(Effect.succeed("answer")), "answer")
+    }))
 })

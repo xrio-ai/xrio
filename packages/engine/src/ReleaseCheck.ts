@@ -486,7 +486,10 @@ export const startingState = (browser: Pick<RunningBrowser, "xrioBrowser" | "ver
  * read's result for `closingGrace`. For any browser but Xrio Browser it
  * reads nothing, and so for one whose version is not four whole numbers
  * (`ReleaseList.BuildVersion`), which it could not compare with a build's,
- * nor name in a warning `GET /v1/engine` gives (`reads`).
+ * nor name in a warning `GET /v1/engine` gives (`reads`). It ends after the
+ * turn in which Storage finds a newer Engine's version of the database
+ * (`Storage.Newer`), its wait cut short by the finding: each statement it
+ * would run from then on is refused, and it would only warn of that again.
  */
 export const run = Effect.fn("ReleaseCheck.run")(
   function*(
@@ -501,6 +504,7 @@ export const run = Effect.fn("ReleaseCheck.run")(
     if (!reads(browser)) {
       return yield* Effect.logWarning("No release check: the browser does not report its version as four whole numbers")
     }
+    const { newer } = yield* Storage
     const key = keyOf(options.list)
     let failures = 0
     const carried: Carried = { warned: undefined, unkept: Option.none(), waitingFor: Option.none(), report }
@@ -530,10 +534,13 @@ export const run = Effect.fn("ReleaseCheck.run")(
           )
         })
       )
-      yield* Effect.sleep(Duration.millis(waitMs))
+      yield* Effect.raceFirst(Effect.sleep(Duration.millis(waitMs)), Effect.asVoid(newer.found))
+    })
+    const turns = Effect.gen(function*() {
+      while (Option.isNone(yield* newer.foundNow)) yield* once
     })
     // Around the whole loop, so that no step between two turns is without it.
-    return yield* Effect.forever(once).pipe(Effect.onInterrupt(() => othersReadAsItCloses))
+    return yield* turns.pipe(Effect.onInterrupt(() => othersReadAsItCloses))
   }
 )
 
@@ -562,7 +569,8 @@ export class ReleaseCheckStatus extends Context.Service<ReleaseCheckStatus, {
  * Engine's own read brought in one write, which can wait for the database's
  * lock. It gives what the check has found (`ReleaseCheckStatus`): `notRead`
  * until a read is known, for a browser it reads the list for, and `off` for
- * another, which it reads nothing for (`reads`).
+ * another, which it reads nothing for (`reads`). It stops as the Engine stops
+ * writing (`run`).
  */
 export const layer = (
   options: ReleaseCheckOptions

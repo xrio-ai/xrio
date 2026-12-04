@@ -2,10 +2,11 @@
 import { Effect, Exit, type FileSystem, type Path, type Stdio } from "effect"
 import { Command } from "effect/cli"
 import type { Readable, Writable } from "node:stream"
+import { type EngineOutdated, errorInfo } from "xrio-contract"
 import { configFlag } from "./ConfigFile.ts"
 import type { EngineNotReached, SettingsDiffer } from "./EngineConnection.ts"
 import * as EngineLines from "./EngineLines.ts"
-import { engineUnavailable, usageError } from "./ExitCode.ts"
+import { engineUnavailable, exitCodes, usageError } from "./ExitCode.ts"
 import * as Finder from "./Finder.ts"
 import { exchangeWith } from "./McpExchange.ts"
 import * as McpRelay from "./McpRelay.ts"
@@ -133,12 +134,15 @@ export const readInput = Effect.fn("McpCommand.readInput")(function*(
  * The relay's error for an Engine `xrio mcp` found and cannot use: one whose
  * settings differ from the command's was reached and refused
  * (`EngineRefused`), in the refusal's own words, naming the setting and no
- * value; one that did not answer when asked them was not reached
- * (`EngineGone`).
+ * value, as is one older than its state directory's database, in its
+ * `engine_outdated`'s; one that did not answer when asked them was not
+ * reached (`EngineGone`).
  */
-export const foundEngineProblem = (problem: SettingsDiffer | EngineNotReached) =>
+export const foundEngineProblem = (problem: SettingsDiffer | EngineOutdated | EngineNotReached) =>
   problem._tag === "SettingsDiffer"
     ? new McpRelay.EngineRefused({ reason: settingsDifferLine(problem, false) })
+    : problem._tag === "EngineOutdated"
+    ? new McpRelay.EngineRefused({ reason: problem.message, type: errorInfo.EngineOutdated.type })
     : new McpRelay.EngineGone({ reason: problem.reason, mayHaveArrived: false })
 
 /**
@@ -151,9 +155,11 @@ export const foundEngineProblem = (problem: SettingsDiffer | EngineNotReached) =
  * (`Settings.engineVariables`, `FindOptions.variables`), as any client gives
  * an Engine it starts. One it finds already runs with its own, but for the
  * webhooks' secret: when the settings set one, an Engine that signs with
- * another is not used (`RunningEngine.webhookSecretVerdict`), whether found as
+ * another is not used (`RunningEngine.foundEngineVerdict`), whether found as
  * it starts, which ends it with `engineUnavailable`, or found again later,
- * after which each request gets the refusal. It relays each
+ * after which each request gets the refusal; nor is one older than its state
+ * directory's database, which answers that check with `engine_outdated`, as
+ * it starts ending it with that error's code. It relays each
  * message the client writes to standard input to the Engine's `/mcp`, and
  * each JSON-RPC message of the answer to standard output, which carries
  * nothing else (`McpRelay`); its own lines and logs go to standard error.
@@ -185,15 +191,15 @@ export const mcpCommand = Command.make("mcp", mcpFlags, (input) =>
     const onStart = (pid: number) =>
       void runInBackground(Effect.ignore(warn(EngineLines.startedInBackground(stateDirectory, pid))))
     // An Engine it finds is used with its own settings, but for the webhooks' secret, when this command sets one,
-    // which the Engine's MCP server signs an agent's Crawls with (`RunningEngine.webhookSecretVerdict`): checked at
-    // each connection, a reconnection's too.
+    // which the Engine's MCP server signs an agent's Crawls with, and not at all when it is older than its state
+    // directory's database (`RunningEngine.foundEngineVerdict`): checked at each connection, a reconnection's too.
     const connect = Finder.findOrStart(stateDirectory, { variables, onStart }).pipe(
       Effect.provideContext(services),
       Effect.mapError((problem) =>
         new McpRelay.EngineGone({ reason: EngineLines.notFoundLine(problem), mayHaveArrived: false })
       ),
       Effect.tap((found) =>
-        RunningEngine.webhookSecretVerdict(found, reads).pipe(
+        RunningEngine.foundEngineVerdict(found, reads).pipe(
           Effect.mapError(foundEngineProblem)
         )
       ),
@@ -203,7 +209,8 @@ export const mcpCommand = Command.make("mcp", mcpFlags, (input) =>
     const relay = yield* McpRelay.make({ connect, write }).pipe(
       Effect.catchTags({
         EngineGone: (gone) => endWith(gone.reason, engineUnavailable),
-        EngineRefused: (refused) => endWith(refused.reason, engineUnavailable)
+        EngineRefused: (refused) =>
+          endWith(refused.reason, refused.type === undefined ? engineUnavailable : exitCodes[refused.type])
       })
     )
     // Standard output that cannot be written ends the relay as the end of standard input does.
