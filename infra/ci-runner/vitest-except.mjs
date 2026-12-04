@@ -22,9 +22,11 @@ import { fileURLToPath } from "node:url"
  * between its folders, and the problems that keep them from being run: a
  * file of `excepted` that is not among `listed`, or one to run that Vitest's
  * filter, which matches any path holding it, would take for a file left out.
+ * `relativeTo` is the system's `path.relative`, which a test can give as
+ * another system's.
  */
-export const filesToRun = (root, listed, excepted) => {
-  const paths = listed.map((file) => relative(root, file).split("\\").join("/"))
+export const filesToRun = (root, listed, excepted, relativeTo = relative) => {
+  const paths = listed.map((file) => relativeTo(root, file).split("\\").join("/"))
   const problems = excepted
     .filter((file) => !paths.includes(file))
     .map((file) => `${file} is left out, but Vitest would not run it here: take it off the list`)
@@ -59,7 +61,9 @@ const main = (argv) => {
     for (const problem of problems) process.stderr.write(`vitest-except: ${problem}\n`)
     if (problems.length > 0) return 1
     process.stdout.write(`Running ${run.length} of ${listed.length} files, ${excepted.length} left out\n`)
-    const projects = selection.filter((argument, index) => argument === "--project" || selection[index - 1] === "--project")
+    const projects = selection.filter((argument, index) =>
+      argument === "--project" || selection[index - 1] === "--project"
+    )
     const tests = spawnSync(process.execPath, [vitest, "run", ...projects, ...run], { stdio: "inherit" })
     return tests.status ?? 1
   } finally {

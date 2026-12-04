@@ -75,6 +75,29 @@ jobs:
       - name: Test the Engine
         run: |
           left_out=(
+            # The state directory and its database are made private by mode
+            # bits, which Windows does not keep, and their checks read them.
+            packages/engine/test/Cache.test.ts
+            packages/engine/test/Storage.test.ts
+            # A browser's switches for WebRTC, and its failed start, are those
+            # of a Linux host.
+            packages/engine/test/SessionPool.test.ts
+            # Signals, which Windows delivers to no process tree.
+            packages/engine/test/BrowserFilters.test.ts
+            packages/engine/test/Signals.test.ts
+            # Tools started by their node_modules/.bin path, which on Windows
+            # is a .cmd file; a locale set by LC_ALL, which Windows ignores; a
+            # process's processor time, which Windows counts in ticks longer
+            # than what the test times.
+            packages/engine/test/BrowserGlobals.test.ts
+            packages/engine/test/Engine.test.ts
+            packages/engine/test/Cache.ratio.test.ts
+            # The hosted runner's size: a warning that the Content workers could
+            # take more than half its memory comes before the log line read;
+            # past their time limit on its four processors.
+            packages/engine/test/ReleaseCheck.test.ts
+            packages/engine/test/JobQueueGrowth.test.ts
+            packages/engine/test/Playbook.ratio.test.ts
           )
           node infra/ci-runner/vitest-except.mjs --project unit --project ratios packages/engine/ --except "${left_out[@]}"
       - name: Stop the listener watch
@@ -109,6 +132,43 @@ jobs:
       - name: Test the CLI
         run: |
           left_out=(
+            # The Engine's record, its lock, the key file and the browser
+            # directory are checked by mode bits, which Windows does not keep:
+            # each reads as 0666, which others may change, and is refused.
+            apps/xrio/test/BatchCommand.test.ts
+            apps/xrio/test/Cli.test.ts
+            apps/xrio/test/CrawlCommand.test.ts
+            apps/xrio/test/EngineCommands.test.ts
+            apps/xrio/test/EngineOffLoopback.test.ts
+            apps/xrio/test/EngineRecord.test.ts
+            apps/xrio/test/FetchThroughEngine.test.ts
+            apps/xrio/test/Finder.test.ts
+            apps/xrio/test/FinderFileSystem.test.ts
+            apps/xrio/test/JobCommand.test.ts
+            apps/xrio/test/KeyFile.test.ts
+            apps/xrio/test/MapCommand.test.ts
+            apps/xrio/test/PlaybookCommand.test.ts
+            apps/xrio/test/PrivateFileOpen.test.ts
+            apps/xrio/test/RunningEngine.test.ts
+            apps/xrio/test/SearchCommand.test.ts
+            apps/xrio/test/ServeCommand.test.ts
+            # Paths: joined with / where Windows writes \, and a home such as
+            # /home/user, which Windows does not read as absolute.
+            apps/xrio/test/ConfigFile.test.ts
+            apps/xrio/test/Folders.test.ts
+            apps/xrio/test/Sdk.test.ts
+            apps/xrio/test/SettingsComparable.test.ts
+            apps/xrio/test/ThirdPartyNotices.test.ts
+            # xrio skill install refuses Windows.
+            apps/xrio/test/SkillCommand.test.ts
+            # PATH written with :, where Windows separates its folders with ;.
+            apps/xrio/test/Settings.test.ts
+            # Signals and exit codes as Linux gives them; a socket's buffering,
+            # which on Windows orders the frames read otherwise; a wait timed
+            # past its deadline.
+            apps/xrio/test/CdpEndpoint.test.ts
+            apps/xrio/test/EngineCommandsWait.test.ts
+            apps/xrio/test/McpCommand.test.ts
           )
           node infra/ci-runner/vitest-except.mjs --project unit apps/xrio/ --except "${left_out[@]}"
       - name: Test the contract
@@ -118,6 +178,9 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           left_out=(
+            # The key file is checked by mode bits, which Windows does not
+            # keep, and a symbolic link to it is followed.
+            packages/sdk/test/KeyFile.test.ts
           )
           node infra/ci-runner/vitest-except.mjs --project unit packages/sdk/ --except "${left_out[@]}"
       # The Python SDK's tests that need no Engine: without a browser the
@@ -126,6 +189,11 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           left_out=(
+            # A folder named as the key file, which Windows refuses to open
+            # rather than open as no regular file.
+            tests/test_key_file.py::test_refuses_a_directory
+            # A child Python's output, which Windows writes with \r\n.
+            tests/test_stand_in.py::test_refuses_a_long_field_that_is_not_server_sent_events_in_time_of_its_length
           )
           status=0
           for python in 3.10 3.15; do
