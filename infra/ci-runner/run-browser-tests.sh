@@ -89,18 +89,20 @@ if [[ -f $turn_script ]]; then
   export XRIO_TURNS=${XRIO_TURNS:-/opt/xrio-turns}
   # shellcheck source=turn.sh
   source "$turn_script"
-  # What the job's earlier steps waited, in seconds.
+  # What the job's earlier steps waited, in whole seconds: each step passes
+  # its wait on rounded down, so a job's three wrapped steps can wait up to
+  # about 3 s more than the bound in all.
   waited_file=${RUNNER_TEMP:-/tmp}/xrio-turn-waited
   waited=$(cat "$waited_file" 2>/dev/null || echo 0)
   [[ $waited =~ ^[0-9]+$ ]] || waited=0
   asked=$(date +%s%N)
-  # The bound, kept in microseconds: whole seconds would let a step start up
-  # to a second after it.
+  # This step's own wait is held to the bound in microseconds: whole seconds
+  # would let it take its turns up to a second after the bound.
   started=${EPOCHREALTIME/[.,]/}
   deadline=$((started + (turn_wait_minutes * 60 - waited) * 1000000))
   # Microseconds left of the bound, and a count of them as seconds.
   left_now() { left=$((deadline - ${EPOCHREALTIME/[.,]/})); }
-  seconds() { printf '%d.%06d' $(($1 / 1000000)) $(($1 % 1000000)); }
+  as_seconds() { printf '%d.%06d' $(($1 / 1000000)) $(($1 % 1000000)); }
   said=''
   taken=0
   turn_why='its earlier steps waited the whole bound'
@@ -108,9 +110,12 @@ if [[ -f $turn_script ]]; then
   # the bound has time left, and that wait is held to the time left. A try
   # that started in time can still end after the bound on a slow machine, so
   # the bound is read again once the turns are taken, and turns taken after
-  # it are given back: no command starts after the bound.
+  # it are given back: no step is given its turns after the bound. What the
+  # step does from then until its command starts (the log lines, and the
+  # memory recorder's start) is its own running, inside the 30 minutes its
+  # job keeps for the tests; the bound is not read again before the command.
   while left_now && ((left > 0)); do
-    turn_lock_seconds=$(seconds "$left")
+    turn_lock_seconds=$(as_seconds "$left")
     if turn_try "$suite_turns" "$asked"; then
       left_now
       if ((left > 0)); then
@@ -124,7 +129,7 @@ if [[ -f $turn_script ]]; then
     if [[ $turn_why != "$said" ]]; then echo "Waiting for a turn of the server's: $turn_why."; fi
     said=$turn_why
     left_now
-    if ((left >= 2000000)); then sleep 2; elif ((left > 0)); then sleep "$(seconds "$left")"; fi
+    if ((left >= 2000000)); then sleep 2; elif ((left > 0)); then sleep "$(as_seconds "$left")"; fi
   done
   waited_now=$((waited + (${EPOCHREALTIME/[.,]/} - started) / 1000000))
   echo "$waited_now" >"$waited_file"
