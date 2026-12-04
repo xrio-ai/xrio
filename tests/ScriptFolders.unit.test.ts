@@ -13,19 +13,18 @@
  * cannot be read from the script's text, so only a literal full path is
  * taken as one.
  *
- * The check reads each script's text by pattern; it runs nothing and does
- * not parse the shell. It holds the forms the repository's scripts use and
- * those its cases below name. Where the text cannot tell whether a `cd`
- * needs the unset, it asks for the line, which costs one line that changes
- * nothing a script needs: so it asks for one where a variable holds a full
- * path, where a function's `cd` stands above a top-level unset that runs
- * before the function is called, and where double-quoted text reads like a
- * `cd`. An unset counts only where it surely runs before the `cd`: at
- * column 0 of the script's top level, or at the first level of the body of
- * the function the `cd` is in; one inside `( ... )` or a branch does not. A
- * shape no script here writes, such as a subshell or a branch whose body is
- * not indented, can still hide a `cd` from it, and is for a script's
- * reviewer to see.
+ * The check reads each script's text by pattern, line by line; it runs
+ * nothing. It holds the forms the repository's scripts use and those its
+ * cases below name. Quoted text is read as text, but for a command
+ * substitution, `$( ... )`, whose commands run in double quotes too. An
+ * unset counts only where it surely runs before the `cd`: at column 0 of the
+ * script's top level, or at the first level of the body of the function the
+ * `cd` is in; one inside `( ... )` or a branch does not. Two things the text
+ * cannot tell, it takes the strict way: a variable is taken never to hold a
+ * full path, and a function's `cd` above a top-level unset is taken to run
+ * first, though the function may only be called after it. A form found later
+ * that hides a real `cd` from the check, or that fails a script which needs
+ * no unset, is fixed here with its case.
  */
 import { execFileSync } from "node:child_process"
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs"
@@ -49,13 +48,75 @@ const change =
   /(?:^|[;&|(!{)]|\b(?:then|do|else|if|elif|while|until|time)\b)\s*(?:cd|pushd)\s+(?:-\S+\s+)*(?<folder>[^\s;&|)]+)/gu
 
 /**
- * `line` with each single-quoted string read as one word, which the shell
- * runs nothing in: `/` when what it holds starts with `/`, and `q`
- * otherwise, so that its text is never read as a command and a quoted
- * folder keeps whether it is a full path.
+ * `line` with the text of each quoted string, in which the shell runs
+ * nothing, read as `x`, but for each `/`, so that the text is never read as
+ * a command and a quoted folder keeps whether it is a full path. In double
+ * quotes, a command substitution, `$( ... )`, is read as code, since its
+ * commands run, with the quotes inside it read the same way. A quote left
+ * open at the line's end holds the rest of the line.
  */
-const singleQuotesRead = (line: string): string =>
-  line.replace(/'[^']*'/gu, (quoted) => (quoted.startsWith("'/") ? "/" : "q"))
+const quotesRead = (line: string): string => {
+  let read = ""
+  let index = 0
+  const textOf = (end: number) => {
+    read += line.slice(index, end).replace(/[^/]/gu, "x")
+    index = end
+  }
+  /** Code up to the line's end, or, in a substitution, up to the `)` that closes it, which is left unread. */
+  const code = (inSubstitution: boolean): void => {
+    let depth = 0
+    while (index < line.length) {
+      const char = line.charAt(index)
+      if (char === "'") {
+        const close = line.indexOf("'", index + 1)
+        read += "'"
+        index += 1
+        textOf(close === -1 ? line.length : close)
+        if (close !== -1) {
+          read += "'"
+          index += 1
+        }
+        continue
+      }
+      if (char === "\"") {
+        doubleQuoted()
+        continue
+      }
+      if (char === "(") depth += 1
+      if (char === ")") {
+        if (inSubstitution && depth === 0) return
+        depth -= 1
+      }
+      // A backslash keeps the character after it from opening a quote or a group.
+      const length = char === "\\" ? 2 : 1
+      read += line.slice(index, index + length)
+      index += length
+    }
+  }
+  const doubleQuoted = (): void => {
+    read += "\""
+    index += 1
+    while (index < line.length && line.charAt(index) !== "\"") {
+      if (line.startsWith("$(", index)) {
+        read += "$("
+        index += 2
+        code(true)
+        if (index < line.length) {
+          read += ")"
+          index += 1
+        }
+      } else {
+        textOf(Math.min(index + (line.charAt(index) === "\\" ? 2 : 1), line.length))
+      }
+    }
+    if (index < line.length) {
+      read += "\""
+      index += 1
+    }
+  }
+  code(false)
+  return read
+}
 
 /**
  * Whether `line`, outside a comment, changes to a folder that is not a
@@ -63,7 +124,7 @@ const singleQuotesRead = (line: string): string =>
  */
 const changesToRelative = (line: string): boolean =>
   !line.trimStart().startsWith("#") &&
-  [...singleQuotesRead(line).matchAll(change)].some(({ groups }) => !/^"?\//u.test(groups?.["folder"] ?? ""))
+  [...quotesRead(line).matchAll(change)].some(({ groups }) => !/^["']?\//u.test(groups?.["folder"] ?? ""))
 
 /** A line that unsets CDPATH, as a command of its own. */
 const unset = /^\s*unset\s+CDPATH\s*$/u
@@ -199,12 +260,16 @@ describe("a shell script that changes to a folder with cd", () => {
       "commented.sh": script("# as $(cd \"$(dirname \"$0\")\" && pwd) would", "true"),
       // A folder given as a full path, which CDPATH never takes, and words that hold cd.
       "full-path.sh": script("cd /tmp", "(cd \"/opt/x\" && pwd)", "cd '/srv'", "echo abcd decided"),
-      // cd in text: a sentence, quoted either way, and a single-quoted string after a separator.
+      // cd in text: a sentence, quoted either way, and quoted strings after a separator.
       "text.sh": script(
         "printf '%s\\n' 'To reproduce this locally, cd into the build directory.'",
         "echo \"Then, cd into the build directory.\"",
-        "echo 'run: x; cd build'"
+        "echo 'run: x; cd build'",
+        "printf '%s\\n' \"Use a local checkout; cd into the build directory.\"",
+        "echo \"don't; cd x\" '\"; cd y'"
       ),
+      // A command substitution in double-quoted text, whose commands run.
+      "quoted-substitution.sh": script("echo \"now in $(cd \"$work\" && pwd); done\""),
       // In a condition and after a keyword.
       "conditioned.sh": script("if cd \"$work\"; then true; fi"),
       // Not a shell script.
@@ -219,6 +284,7 @@ describe("a shell script that changes to a folder with cd", () => {
       "optioned.sh:3",
       "own.sh:3",
       "pushed.sh:3",
+      "quoted-substitution.sh:3",
       "sourced.sh:3",
       "tools/run:3",
       "trimmed.sh:3",
