@@ -3,8 +3,10 @@
 #
 # Checks where fetch-location-database.sh saves DB-IP Lite City when given no
 # file: the folder for an application's caches that the xrio command reads by
-# default, on macOS and on Linux with each kind of XDG_CACHE_HOME. A stand-in
-# uname reports the system, and a stand-in curl serves a small database.
+# default, on macOS and on Linux with each kind of XDG_CACHE_HOME; and that
+# --download keeps the file served as it came. A stand-in uname reports the
+# system, and a stand-in curl serves a small database, a copy of which it
+# leaves in $XRIO_TEST_SERVED.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 work=$(mktemp -d)
@@ -29,6 +31,7 @@ while (($# > 1)); do
   shift
 done
 printf 'database' | gzip >"$output"
+cp "$output" "$XRIO_TEST_SERVED"
 printf 200
 EOF
 chmod +x "$work/bin/uname" "$work/bin/curl"
@@ -39,7 +42,7 @@ chmod +x "$work/bin/uname" "$work/bin/curl"
 check() {
   local system=$1 cache_home=$2 expected=$3 home
   home=$(mktemp -d "$work/home.XXXXXX")
-  local environment=(HOME="$home" PATH="$work/bin:$PATH" XRIO_TEST_SYSTEM="$system")
+  local environment=(HOME="$home" PATH="$work/bin:$PATH" XRIO_TEST_SYSTEM="$system" XRIO_TEST_SERVED="$work/served")
   [[ $cache_home == unset ]] || environment+=(XDG_CACHE_HOME="$cache_home")
   (cd "$home" && env -i "${environment[@]}" bash "$here/fetch-location-database.sh" >"$work/stdout" 2>"$work/stderr") ||
     fail "$system with XDG_CACHE_HOME=$cache_home: the script failed"
@@ -56,4 +59,17 @@ check Linux "$work/elsewhere" "$work/elsewhere/xrio/dbip-city-lite.mmdb"
 check Linux unset '.cache/xrio/dbip-city-lite.mmdb'
 check Linux '' '.cache/xrio/dbip-city-lite.mmdb'
 check Linux cache '.cache/xrio/dbip-city-lite.mmdb'
-echo "fetch-location-database.sh saves where the xrio command looks."
+
+# --download keeps the gzip file served, byte for byte, beside the database it unpacks.
+home=$(mktemp -d "$work/home.XXXXXX")
+run=(env -i HOME="$home" PATH="$work/bin:$PATH" XRIO_TEST_SYSTEM=Linux XRIO_TEST_SERVED="$work/served")
+"${run[@]}" bash "$here/fetch-location-database.sh" --download "$home/release/dbip.mmdb.gz" "$home/db.mmdb" \
+  >"$work/stdout" 2>"$work/stderr" || fail "with --download: the script failed"
+cmp -s "$work/served" "$home/release/dbip.mmdb.gz" || fail "with --download: the kept file is not the one served"
+[[ $(<"$home/db.mmdb") == database ]] || fail "with --download: the database is not saved"
+[[ -z $(find "$home" -name '.dbip-city-lite.*') ]] || fail "with --download: a partial file is left"
+if "${run[@]}" bash "$here/fetch-location-database.sh" --download >"$work/stdout" 2>"$work/stderr"; then
+  fail "--download without a file was taken"
+fi
+grep -q -- "--download needs a file" "$work/stderr" || fail "--download without a file: $(<"$work/stderr")"
+echo "fetch-location-database.sh saves where the xrio command looks, and keeps the download where asked."

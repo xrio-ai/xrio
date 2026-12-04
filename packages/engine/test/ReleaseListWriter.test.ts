@@ -20,15 +20,18 @@ import {
 import type { IncomingMessage } from "node:http"
 import { dirname } from "node:path"
 import { fileURLToPath } from "node:url"
+import { gzipSync } from "node:zlib"
 import {
   archiveOf,
   copyArchive,
   listedUrlProblem,
   readCopy,
+  readLocationDatabase,
   releaseList,
   type WriteOptions
 } from "../scripts/ReleaseListWriter.ts"
 import * as ReleaseList from "../src/ReleaseList.ts"
+import { buildEpoch, maxMindDb, type WriteOptions as DatabaseOptions } from "./MaxMindDb.ts"
 import { serveReleases } from "./ReleaseServer.ts"
 
 const version = "156.0.8078.80"
@@ -126,6 +129,26 @@ const ofOneLength = (a: string, b: string) => {
   appendFileSync(shorter, Buffer.alloc(by))
 }
 
+/** The name of the location database's file, as DB-IP names this month's. */
+const databaseName = "dbip-city-lite-2026-12.mmdb.gz"
+
+/** A location database of city records, as DB-IP publishes one: a MaxMind DB file compressed with gzip. */
+const databaseBytes = (options: DatabaseOptions = {}) =>
+  gzipSync(maxMindDb([["203.0.113.0/24", { city: { names: { en: "Berlin" } } }]], options))
+
+/** A location database, `name` in `folder`, of `bytes`: one of city records by default (`databaseBytes`). */
+const databaseIn = (folder: string, name = databaseName, bytes: Uint8Array = databaseBytes()) => {
+  mkdirSync(folder, { recursive: true })
+  writeFileSync(`${folder}/${name}`, bytes)
+  return `${folder}/${name}`
+}
+
+/** What the list gives the location database at `path`, downloaded from `downloadsAt`. */
+const databaseEntry = (path: string, downloadsAt: string): ReleaseList.LocationDatabaseDownload => {
+  const bytes = readFileSync(path)
+  return { url: `${downloadsAt}${databaseName}`, sha256: sha256(bytes), size: bytes.length, buildEpoch }
+}
+
 /** The whole body of `response`. */
 const bodyOf = (response: IncomingMessage) =>
   Effect.promise(async () => Buffer.concat(await response.toArray()) as Uint8Array)
@@ -139,6 +162,7 @@ const one = (at: string, platform: string, name: string, contents: Contents = {}
 /** What a list of the one Linux archive at `path` is written from, added to `previous` if given. */
 const linuxList = (path: string, previous?: string): WriteOptions => ({
   archives: [{ platform: "linux-x64", path }],
+  locationDatabase: databaseIn(dirname(path)),
   downloadsAt: "https://releases.example/downloads/",
   security: true,
   previous,
@@ -154,6 +178,12 @@ const listOfLength = (bytes: number) => {
     Buffer.byteLength(`${JSON.stringify({ builds: [signed(signature)] }, null, 2)}\n`)
   return JSON.stringify({ builds: [signed("x".repeat(bytes - written("")))] })
 }
+
+/** An earlier list of one build, of another version and identifier, whose own fields `fields` give. */
+const earlierWith = (fields: Record<string, unknown>) =>
+  JSON.stringify({ builds: [{ version: "156.0.8078.70", security: true, downloads: {}, ...fields }] })
+
+const databaseUrl = `https://releases.example/downloads/${databaseName}`
 
 const script = fileURLToPath(new URL("../scripts/write-release-list.ts", import.meta.url))
 
@@ -238,7 +268,7 @@ describe("ReleaseListWriter", () => {
 layer(NodeServices.layer, { excludeTestServices: true })("ReleaseListWriter, on disk", (it) => {
   const folder = Effect.flatMap(FileSystem.FileSystem, (fileSystem) => fileSystem.makeTempDirectoryScoped())
 
-  it.effect("writes a list the Engine reads, from which each archive downloads as the list gives it", () =>
+  it.effect("writes a list the Engine reads, from which each archive and the database download as the list gives", () =>
     Effect.gen(function*() {
       const at = yield* folder
       const archives = [
@@ -250,14 +280,30 @@ layer(NodeServices.layer, { excludeTestServices: true })("ReleaseListWriter, on 
         build,
         path: archiveIn(at, name, { build, machine })
       }))
+      const locationDatabase = databaseIn(at)
       let list = ""
       const { origin } = yield* serveReleases((path) => {
         if (path === "/releases.json") return [200, { "content-type": "application/json" }, list]
+        if (path === `/downloads/${databaseName}`) return [200, {}, readFileSync(locationDatabase)]
         const served = archives.find(({ name }) => path === `/downloads/${name}`)
         return served === undefined ? [404, {}, ""] : [200, {}, readFileSync(served.path)]
       })
-      list = yield* releaseList({ archives, downloadsAt: `${origin}/downloads/`, security: true, copiesIn: at })
+      const downloadsAt = `${origin}/downloads/`
+      list = yield* releaseList({ archives, locationDatabase, downloadsAt, security: true, copiesIn: at })
       const listUrl = new URL(`${origin}/releases.json`)
+      // The Engine's reading leaves the database out: its fetch reads the list's text, as an Engine of this release would.
+      const [listed] = Schema.decodeUnknownSync(
+        Schema.fromJsonString(
+          Schema.Struct({
+            builds: Schema.Tuple([Schema.Struct({ locationDatabase: ReleaseList.LocationDatabaseDownload })])
+          })
+        )
+      )(list).builds
+      assert.deepStrictEqual(listed.locationDatabase, databaseEntry(locationDatabase, downloadsAt))
+      const database = yield* Effect.scoped(
+        Effect.flatMap(ReleaseList.openDownload(new URL(listed.locationDatabase.url), listUrl, "5 seconds"), bodyOf)
+      )
+      assert.strictEqual(sha256(database), listed.locationDatabase.sha256)
       const read = yield* ReleaseList.read(urlOf(listUrl.href))
       for (const { build, name, path, platform } of archives) {
         assert.deepStrictEqual(ReleaseList.foundIn(read, listUrl, platform), {
@@ -286,6 +332,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("ReleaseListWriter, on 
     Effect.gen(function*() {
       const at = yield* folder
       const path = archiveIn(at, "browser.tar.xz")
+      const locationDatabase = databaseIn(at)
       const earlier = {
         note: "a field this writer does not know",
         builds: [{
@@ -306,6 +353,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("ReleaseListWriter, on 
       }
       const text = yield* releaseList({
         archives: [{ platform: "linux-x64", path }],
+        locationDatabase,
         downloadsAt: "https://releases.example/156.0.8078.80/",
         security: false,
         previous: JSON.stringify(earlier),
@@ -326,7 +374,8 @@ layer(NodeServices.layer, { excludeTestServices: true })("ReleaseListWriter, on 
                 executable: "chrome",
                 build: first
               }
-            }
+            },
+            locationDatabase: databaseEntry(locationDatabase, "https://releases.example/156.0.8078.80/")
           },
           ...earlier.builds
         ]
@@ -392,7 +441,8 @@ layer(NodeServices.layer, { excludeTestServices: true })("ReleaseListWriter, on 
   /** Why `releaseList` refuses a list of the archives `make` makes in a folder, with the other options given. */
   const refusal = (
     make: (folder: string) => ReadonlyArray<WriteOptions["archives"][number]>,
-    options: Partial<Omit<WriteOptions, "archives" | "copiesIn">> = {}
+    options: Partial<Omit<WriteOptions, "archives" | "copiesIn" | "locationDatabase">> = {},
+    database: (folder: string) => string = databaseIn
   ) =>
     Effect.gen(function*() {
       const at = yield* folder
@@ -400,6 +450,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("ReleaseListWriter, on 
       const error = yield* Effect.flip(
         releaseList({
           archives,
+          locationDatabase: database(at),
           downloadsAt: "https://releases.example/downloads/",
           security: true,
           copiesIn: at,
@@ -584,6 +635,114 @@ layer(NodeServices.layer, { excludeTestServices: true })("ReleaseListWriter, on 
       assert.include(message, why)
     }))
 
+  it.effect.each(
+    [
+      ["no gzip file", Buffer.from("database"), "is no gzip file that can be unpacked"],
+      ["a gzip file cut short", databaseBytes().subarray(0, 40), "is no gzip file that can be unpacked"],
+      ["a gzip file of no MaxMind DB file", gzipSync(Buffer.from("database")), "holds no MaxMind DB file"],
+      [
+        "a database of countries",
+        databaseBytes({ databaseType: "DBIP-Country-Lite" }),
+        "is a database of type DBIP-Country-Lite, not of city records"
+      ],
+      ["a database of no IP version", databaseBytes({ ipVersion: 5 }), "'s metadata gives no IP version, 4 or 6"]
+    ] as const
+  )("refuses a location database that is %s", ([, bytes, why]) =>
+    Effect.gen(function*() {
+      const message = yield* refusal((at) => [one(at, "linux-x64", "a.tar.xz")], {}, (at) =>
+        databaseIn(at, databaseName, bytes))
+      assert.include(message, `${databaseName}${why.startsWith("'") ? "" : " "}${why}`)
+    }))
+
+  it.effect("takes any MaxMind DB file of city records, MaxMind's as DB-IP's, and its build time", () =>
+    Effect.gen(function*() {
+      const at = yield* folder
+      const copied = yield* copyArchive(
+        databaseIn(
+          at,
+          "GeoLite2-City.mmdb.gz",
+          databaseBytes({ databaseType: "GeoLite2-City", ipVersion: 4, buildEpoch: 1_764_547_200 })
+        ),
+        at
+      )
+      const read = yield* readLocationDatabase(copied, "https://releases.example/downloads/")
+      assert.strictEqual(read.url, "https://releases.example/downloads/GeoLite2-City.mmdb.gz")
+      assert.strictEqual(read.buildEpoch, 1_764_547_200)
+    }).pipe(Effect.scoped))
+
+  it.effect("describes the location database it copied, though another is renamed onto its path after the copy", () =>
+    Effect.gen(function*() {
+      const at = yield* folder
+      const path = databaseIn(at)
+      const copied = yield* copyArchive(path, at)
+      renameSync(databaseIn(`${at}/other`, databaseName, databaseBytes({ buildEpoch: buildEpoch + 86_400 })), path)
+      const read = yield* readLocationDatabase(copied, "https://releases.example/downloads/")
+      const bytes = databaseBytes()
+      assert.deepStrictEqual(read, {
+        url: `https://releases.example/downloads/${databaseName}`,
+        sha256: sha256(bytes),
+        size: bytes.length,
+        buildEpoch
+      })
+    }).pipe(Effect.scoped))
+
+  it.effect("refuses a location database named as one of the archives", () =>
+    Effect.gen(function*() {
+      const message = yield* refusal((at) => [one(at, "linux-x64", "a.tar.xz")], {}, (at) =>
+        databaseIn(`${at}/database`, "a.tar.xz"))
+      assert.include(message, "Name the location database and the archives by different file names")
+    }))
+
+  it.effect.each(
+    [
+      [
+        "names the database's URL for another file",
+        earlierWith({ locationDatabase: { url: databaseUrl, sha256: "3".repeat(64) } }),
+        `The earlier list names ${databaseUrl} already, for 156.0.8078.70, as another file`
+      ],
+      [
+        "names the database's URL for an archive",
+        earlierWith({ downloads: { "linux-x64": { url: databaseUrl, build: second } } }),
+        `The earlier list names ${databaseUrl} already, for 156.0.8078.70, as another file`
+      ],
+      [
+        "names an archive's URL for its database",
+        earlierWith({
+          locationDatabase: { url: "https://releases.example/downloads/a.tar.xz", sha256: "3".repeat(64) }
+        }),
+        "The earlier list names https://releases.example/downloads/a.tar.xz already, for 156.0.8078.70"
+      ],
+      [
+        "gives a database a URL that cannot be compared",
+        earlierWith({ locationDatabase: { url: `./downloads/${databaseName}` } }),
+        "The earlier list gives 156.0.8078.70 a download whose URL is no absolute URL"
+      ]
+    ] as const
+  )("refuses an earlier list that %s", ([, previous, why]) =>
+    Effect.gen(function*() {
+      const message = yield* refusal((at) => [one(at, "linux-x64", "a.tar.xz")], { previous })
+      assert.include(message, why)
+    }))
+
+  it.effect("lists one database for two builds where it is the same file, as for two releases of one month", () =>
+    Effect.gen(function*() {
+      const at = yield* folder
+      const built = yield* releaseList(linuxList(archiveIn(at, "browser.tar.xz")))
+      const rebuild = yield* releaseList(linuxList(archiveIn(at, "rebuild.tar.xz", { build: rebuilt }), built))
+      const builds = decodeJson(rebuild)
+      assert.deepStrictEqual(
+        Schema.decodeUnknownSync(
+          Schema.Struct({
+            builds: Schema.Array(Schema.Struct({ locationDatabase: ReleaseList.LocationDatabaseDownload }))
+          })
+        )(builds).builds.map(({ locationDatabase }) => locationDatabase),
+        [
+          databaseEntry(`${at}/${databaseName}`, "https://releases.example/downloads/"),
+          databaseEntry(`${at}/${databaseName}`, "https://releases.example/downloads/")
+        ]
+      )
+    }))
+
   it.effect("adds a build to a list just short of the length the Engine reads that still fits", () =>
     Effect.gen(function*() {
       const path = archiveIn(yield* folder, "a.tar.xz")
@@ -601,6 +760,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("ReleaseListWriter, on 
         // A relative name with a colon, which tar would take for another host's file if it were given the name.
         const name = "xrio-2026-12-04T12:00:00Z-linux-x64.tar.xz"
         archiveIn(at, name)
+        databaseIn(at)
         const out = `${at}/releases.json`
         const command = (downloadsAt: string, ...archives: ReadonlyArray<string>) =>
           spawnSync(process.execPath, [
@@ -609,6 +769,8 @@ layer(NodeServices.layer, { excludeTestServices: true })("ReleaseListWriter, on 
             downloadsAt,
             "--security",
             "no",
+            "--location-database",
+            databaseName,
             "--out",
             out,
             ...archives
@@ -640,7 +802,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("ReleaseListWriter, on 
         const written = command("https://releases.example/b/", `linux-x64=${name}`)
         assert.strictEqual(written.status, 0, written.stderr)
         // The archive's copy, made beside the list, is gone with its folder.
-        assert.sameMembers(readdirSync(at), [name, `${name}.tree`, "releases.json"])
+        assert.sameMembers(readdirSync(at), [name, `${name}.tree`, databaseName, "releases.json"])
         const list = readFileSync(out, "utf8")
         assert.deepStrictEqual(
           decodeList(list).builds.map((build) => ({ security: build.security, version: build.version })),

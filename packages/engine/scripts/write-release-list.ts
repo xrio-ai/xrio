@@ -4,16 +4,19 @@
  * archives, one per platform, as `browser/tools/pack.py` makes them:
  *
  *   node scripts/write-release-list.ts --downloads-at URL --security yes|no
- *     [--previous LIST] --out LIST PLATFORM=ARCHIVE...
+ *     --location-database FILE [--previous LIST] --out LIST PLATFORM=ARCHIVE...
  *
  * Each archive's download is its file's name in the folder `--downloads-at`
  * names, with its length and SHA-256, and its build's version and identifier
- * from its `xrio-build.json`. Each archive is copied first, one at a time,
- * into a new folder beside `--out` that is removed once the copy is read, so
- * that every field of its download is of the same bytes: that folder needs
- * room for the largest archive. The build goes first in the list, before
- * every build of `--previous`, kept as it was. `--out` must not exist.
- * Nothing is downloaded or uploaded.
+ * from its `xrio-build.json`. The build gives its location database, the
+ * file `--location-database` names, DB-IP Lite City as DB-IP publishes it,
+ * which `tools/fetch-location-database.sh --download` keeps: its name in the
+ * same folder, its length, SHA-256 and build time. Each file is copied first,
+ * one at a time, into a new folder beside `--out` that is removed once the
+ * copy is read, so that every field of its download is of the same bytes:
+ * that folder needs room for the largest file. The build goes first in the
+ * list, before every build of `--previous`, kept as it was. `--out` must not
+ * exist. Nothing is downloaded or uploaded.
  *
  * On Linux, each download's executable is `chrome` at the archive's top. A
  * Linux build's executable must stay there, where an AppArmor profile for a
@@ -33,6 +36,7 @@ import { archiveOf, releaseList, ReleaseListProblem } from "./ReleaseListWriter.
 const run = Effect.fn("writeReleaseList")(function*(input: {
   readonly downloadsAt: string
   readonly security: "yes" | "no"
+  readonly locationDatabase: string
   readonly previous: Option.Option<string>
   readonly out: string
   readonly archives: ReadonlyArray<string>
@@ -53,6 +57,7 @@ const run = Effect.fn("writeReleaseList")(function*(input: {
     : undefined
   const text = yield* releaseList({
     archives,
+    locationDatabase: input.locationDatabase,
     downloadsAt: input.downloadsAt,
     security: input.security === "yes",
     previous,
@@ -62,16 +67,23 @@ const run = Effect.fn("writeReleaseList")(function*(input: {
   yield* fileSystem.writeFileString(input.out, text, { flag: "wx" }).pipe(
     Effect.mapError((error) => new ReleaseListProblem({ message: `${input.out} cannot be written: ${error.message}` }))
   )
-  return yield* Console.log(`Wrote ${input.out}: ${archives.length} archives of one build, first of the list`)
+  return yield* Console.log(
+    `Wrote ${input.out}: ${archives.length} archives of one build, with its location database, first of the list`
+  )
 })
 
 const command = Command.make("write-release-list", {
   // Read as given and checked by the writer, whose refusal never quotes it: the CLI's own would, credential and all.
   downloadsAt: Flag.String("downloads-at").pipe(
-    Flag.withDescription("The URL of the folder the archives are downloaded from, ending in /")
+    Flag.withDescription(
+      "The URL of the folder the archives and the location database are downloaded from, ending in /"
+    )
   ),
   security: Flag.Literals("security", ["yes", "no"]).pipe(
     Flag.withDescription("Whether the build fixes a security issue, as each weekly Chromium update does")
+  ),
+  locationDatabase: Flag.File("location-database", { mustExist: true }).pipe(
+    Flag.withDescription("The location database the build's release is tested with, DB-IP Lite City's .mmdb.gz")
   ),
   previous: Flag.File("previous", { mustExist: true }).pipe(
     Flag.optional,

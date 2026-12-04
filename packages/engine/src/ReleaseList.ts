@@ -154,6 +154,11 @@ export const BuildIdentifier = Schema.String.check(
   Schema.isPattern(/^[0-9a-f]{16}$/u, { message: "Expected a build identifier of 16 lowercase hexadecimal digits" })
 )
 
+/** An archive's SHA-256: 64 lowercase hexadecimal digits. */
+export const Sha256 = Schema.String.check(
+  Schema.isPattern(/^[0-9a-f]{64}$/u, { message: "Expected a SHA-256 of 64 lowercase hexadecimal digits" })
+)
+
 /**
  * One build's download for one platform, as this release of `xrio` reads
  * it to install the build: a build whose download does not read so is still
@@ -163,9 +168,7 @@ export const Download = Schema.Struct({
   /** Where the archive is: a URL, read against the list's own when it is relative. */
   url: Schema.String,
   /** The archive's SHA-256, which the download must match before anything of it is used. */
-  sha256: Schema.String.check(
-    Schema.isPattern(/^[0-9a-f]{64}$/u, { message: "Expected a SHA-256 of 64 lowercase hexadecimal digits" })
-  ),
+  sha256: Sha256,
   /** The archive's length in bytes, past which a download is stopped. */
   size: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER })),
   /** The browser's executable inside the archive, a path relative to its top. */
@@ -174,6 +177,29 @@ export const Download = Schema.Struct({
   build: BuildIdentifier
 })
 export type Download = typeof Download.Type
+
+/**
+ * The location database a build's release was tested with, as a build of
+ * the list gives it under `locationDatabase`: DB-IP Lite City, the file DB-IP
+ * publishes, a MaxMind DB file compressed with gzip, unchanged, so that it
+ * can be checked against DB-IP's own. It goes beside the build, not inside
+ * its archive or the `xrio` package, which it would more than double.
+ */
+export const LocationDatabaseDownload = Schema.Struct({
+  /** Where the file is: a URL, read against the list's own when it is relative. */
+  url: Schema.String,
+  /** The file's SHA-256, which the download must match before anything of it is used. */
+  sha256: Sha256,
+  /** The file's length in bytes, past which a download is stopped. */
+  size: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER })),
+  /**
+   * When the database was built, in whole seconds since 1970 UTC, as its own
+   * metadata gives it (`build_epoch`): so a database on disk is told older
+   * than this one by reading that file alone.
+   */
+  buildEpoch: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER }))
+})
+export type LocationDatabaseDownload = typeof LocationDatabaseDownload.Type
 
 /** A build's download as `xrio browser update` can use it: what the list gives, and the URL it is at. */
 export interface Usable {

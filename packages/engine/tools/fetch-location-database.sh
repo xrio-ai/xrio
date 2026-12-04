@@ -4,7 +4,7 @@
 # Downloads DB-IP Lite City, the location database Xrio uses by default, for
 # development and tests. Xrio itself never downloads it.
 #
-# Usage: fetch-location-database.sh [file]
+# Usage: fetch-location-database.sh [--download <file.mmdb.gz>] [file]
 #
 # The file is, if not given, xrio/dbip-city-lite.mmdb in the system's folder
 # for an application's caches, where the xrio command looks by default:
@@ -13,6 +13,11 @@
 # says to ignore. An existing file is replaced only once the new one has
 # downloaded whole. Tests that use the database find it through
 # XRIO_LOCATION_DATABASE.
+#
+# With --download, the file DB-IP publishes, compressed with gzip, is also
+# kept as it came, at the path given, replaced the same way: a release lists
+# that file beside its build of Xrio Browser, with its SHA-256, so that it
+# can be checked against DB-IP's own (scripts/write-release-list.ts).
 #
 # DB-IP publishes the database each month at https://db-ip.com under the
 # Creative Commons Attribution 4.0 International License.
@@ -30,13 +35,21 @@ elif [[ ${XDG_CACHE_HOME:-} == /* ]]; then
 else
   cache=$HOME/.cache
 fi
+download=
+if [[ ${1:-} == --download ]]; then
+  [[ -n ${2:-} ]] || die "--download needs a file"
+  download=$2
+  shift 2
+fi
+(($# <= 1)) || die "usage: fetch-location-database.sh [--download <file.mmdb.gz>] [file]"
 file=${1:-$cache/xrio/dbip-city-lite.mmdb}
 directory=$(dirname "$file")
 mkdir -p "$directory"
 
 # Downloaded next to the file, so that moving it into place is atomic.
 partial=$(mktemp "$directory/.dbip-city-lite.XXXXXX")
-trap 'rm -f "$partial" "$partial.gz"' EXIT
+kept=
+trap 'rm -f "$partial" "$partial.gz" ${kept:+"$kept"}' EXIT
 
 year=$(date -u +%Y)
 month=$((10#$(date -u +%m)))
@@ -61,8 +74,18 @@ done
 # gzip checks its own checksum, so a download cut short fails here.
 gzip --decompress --stdout "$partial.gz" >"$partial" || die "the download from $url is damaged"
 chmod 644 "$partial"
+if [[ -n $download ]]; then
+  mkdir -p "$(dirname "$download")"
+  # Copied next to its place first, so that moving it there is atomic too.
+  kept=$(mktemp "$(dirname "$download")/.dbip-city-lite.XXXXXX")
+  if ! { cp "$partial.gz" "$kept" && chmod 644 "$kept" && mv -f "$kept" "$download"; }; then
+    die "could not keep the download at $download"
+  fi
+  kept=
+fi
 mv -f "$partial" "$file"
 
 echo "Saved DB-IP Lite City $edition to $file ($(du -h "$file" | cut -f1 | tr -d ' '))."
+[[ -z $download ]] || echo "Kept the file DB-IP publishes, as it came, at $download."
 echo "IP geolocation by DB-IP (https://db-ip.com), licensed under CC BY 4.0."
 echo "Run the tests that use it with: XRIO_LOCATION_DATABASE=$file"
