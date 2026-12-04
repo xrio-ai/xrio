@@ -106,6 +106,22 @@ describe("AppArmorProfile", () => {
     assert.notInclude(file, "cover")
   })
 
+  it("says what shows that a browser that still fails with the profile loaded has met the limit on user namespaces", () => {
+    for (
+      const attachment of [
+        { _tag: "File", path: "/opt/x/chrome" },
+        { _tag: "Builds", directory: "/home/u/.cache/xrio/browsers" }
+      ] as const
+    ) {
+      assert.include(
+        instructions(attachment) ?? "",
+        "# If the browser still fails to start with this profile loaded, the user who runs it may have as many user "
+          + "namespaces as user.max_user_namespaces allows, which no profile raises: unshare --user true, run as that "
+          + "user, then fails with No space left on device.\n# An administrator installs the profile as "
+      )
+    }
+  })
+
   it("escapes what AppArmor reads as a pattern, a variable or a quote's end, in a file's path and a directory's", () => {
     assert.strictEqual(
       attachmentOf(profile({ _tag: "File", path: "/opt/a*b?[c]{d}^e\\f\"g@{HOME}/chrome" }) ?? ""),

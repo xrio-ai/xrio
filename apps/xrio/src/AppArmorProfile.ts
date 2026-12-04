@@ -155,7 +155,9 @@ const coverage = (attachment: Attachment, installed: Installed | undefined): Rea
  * sandbox's need; that a profile gives user namespaces to whatever file is at
  * the path it names, so whoever can write that file, or replace any folder on
  * the way to it, can have them; and so where the browser sits is the
- * administrator's choice. With no apostrophe, so that a shell that reads no
+ * administrator's choice; and what shows that a browser that still fails
+ * with the profile loaded has met the limit on user namespaces instead.
+ * With no apostrophe, so that a shell that reads no
  * comments, as an interactive zsh by default, opens no quote in them.
  */
 const why = (attachment: Attachment, installed: Installed | undefined): ReadonlyArray<string> => [
@@ -173,6 +175,9 @@ const why = (attachment: Attachment, installed: Installed | undefined): Readonly
   + "them, as in a new folder under /opt; name its browser with --browser, XRIO_BROWSER_PATH or browser in "
   + "xrio.yaml; run this command again for it; and update that browser yourself, since xrio browser update installs "
   + "only in the browser directory.",
+  "If the browser still fails to start with this profile loaded, the user who runs it may have as many user "
+  + "namespaces as user.max_user_namespaces allows, which no profile raises: unshare --user true, run as that user, "
+  + "then fails with No space left on device.",
   `An administrator installs the profile as ${profileFile(attachment)}, named for the path it is for so that it `
   + "replaces no profile for another, and loads it, with these two commands:"
 ]
