@@ -1836,7 +1836,7 @@ describe("ReleaseCheck", () => {
       yield* eventually(() => server.received.length === 1)
       // While it reads, the table of the lists kept goes, so that every read of it fails.
       yield* withStorage(storage, (sql) => sql`DROP TABLE release_lists`)
-      yield* eventually(() => logged.length === 1)
+      yield* eventually(() => logged.length >= 1)
       yield* settle
       assert.deepStrictEqual(logged, [
         "The release check could not keep what it read yet, and keeps it at its next turn"
@@ -1873,7 +1873,7 @@ describe("ReleaseCheck", () => {
             + "INSERT OR REPLACE INTO release_lists (list, key, served) VALUES "
             + `('${VerifiedLists.keyOf(urlOf(url))}', '${testKey.trusted.id}', '${later.replaceAll("'", "''")}'); END`
         ))
-      yield* eventually(() => logged.length === 1)
+      yield* eventually(() => logged.length >= 1)
       yield* settle
       assert.deepStrictEqual(logged, [
         "A newer security build of Xrio Browser, 156.0.8078.99, is available: this Engine runs 156.0.8078.80"
