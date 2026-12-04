@@ -74,7 +74,8 @@ const settle = Effect.fn("ComponentUpdate.settle")(function*(
     awaitPromise: true,
     returnByValue: true,
     userGesture
-  })
+    // The page's own bound gives the answer, so the call outlasts it.
+  }, { timeout: Duration.toMillis(bound) + Duration.toMillis(browserEventBound) })
   return yield* Schema.decodeUnknownEffect(Schema.String)(reading.result.value)
 })
 
@@ -152,19 +153,25 @@ const serve = Effect.fn("ComponentUpdate.serve")(function*() {
     }
     return receivedManifests
   })
+  const trust = `--ignore-certificate-errors-spki-list=${fixturePublicKeyHash}`
+  const updaterContacts = () => ({ requests: requests.length, failedHandshakes })
   return {
     url: `https://127.0.0.1:${port}/`,
-    switches: [
-      `--component-updater=url-source=https://127.0.0.1:${port}/update`,
-      `--ignore-certificate-errors-spki-list=${fixturePublicKeyHash}`
-    ],
-    /** Google's update server, in its place: the browser reaches this fixture by its name. */
-    googleSwitches: [
-      `--host-resolver-rules=MAP ${googleUpdateHost} 127.0.0.1:${port}`,
-      `--ignore-certificate-errors-spki-list=${fixturePublicKeyHash}`
-    ],
-    /** Every request and failed handshake the updater made, on either server. */
-    updaterContacts: () => ({ requests: requests.length, failedHandshakes }),
+    /** Names the fixture as the user's own update server. */
+    switches: [`--component-updater=url-source=https://127.0.0.1:${port}/update`, trust],
+    /** Puts the fixture in the place of Google's update server, by its name. */
+    googleSwitches: [`--host-resolver-rules=MAP ${googleUpdateHost} 127.0.0.1:${port}`, trust],
+    /**
+     * The updater's requests, and the handshakes that failed, which its plain
+     * HTTP fallback makes, and on `main`'s build its connections to Google's
+     * name made too, before any request could be read.
+     */
+    updaterContacts,
+    firstContact: Effect.fn("ComponentUpdate.firstContact")(function*() {
+      while (updaterContacts().requests + updaterContacts().failedHandshakes === 0) {
+        yield* Effect.sleep("100 millis")
+      }
+    }, Effect.timeout(browserEventBound)),
     manifestRequests: readManifestRequests,
     firstManifestRequest: Effect.fn("ComponentUpdate.firstManifestRequest")(function*() {
       while (true) {
@@ -222,7 +229,9 @@ layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTes
   it.effect("with no server of the user's own, the on-device model is unavailable at once on a disk with room", () =>
     Effect.gen(function*() {
       const fixture = yield* serve()
-      const browser = yield* launch([], yield* profileWithRoom())
+      // Google's server, in the fixture's place, can give no manifest: a run
+      // of `main`'s build that reached the real one read "downloadable".
+      const browser = yield* launch(fixture.googleSwitches, yield* profileWithRoom())
       const page = yield* openRegularPage(browser, fixture.url)
       // Chrome on such a disk waits for a manifest it cannot download; a
       // browser that can never install the model answers as one without the
@@ -256,14 +265,14 @@ layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTes
         assert.isAbove(fixture.pageRequests(), 0, "the local page reached its server")
         assert.deepEqual(fixture.updaterContacts(), { requests: 0, failedHandshakes: 0 })
         yield* closeBrowser(browser)
-        // The control: named as the user's own server, the same host is asked,
-        // so the silence above is not the mapping's or the certificate's.
+        // The control: named as the user's own server, the same host is
+        // reached, so the silence above is not the mapping's.
         const named = yield* launch([
           ...fixture.googleSwitches,
           `--component-updater=url-source=https://${googleUpdateHost}${googleUpdatePath}`
         ])
         yield* openRegularPage(named, `${fixture.url}availability`)
-        yield* fixture.firstManifestRequest()
+        yield* fixture.firstContact()
       }),
     { timeout: 180_000 }
   )
