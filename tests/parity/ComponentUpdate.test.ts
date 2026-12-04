@@ -2,12 +2,12 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
 import { Browser } from "@xrio-dev/driver"
-import { Effect, FileSystem, Schema } from "effect"
+import { Duration, Effect, FileSystem, Schema } from "effect"
 import { createHash, X509Certificate } from "node:crypto"
-import { readFileSync } from "node:fs"
+import { readFileSync, statfsSync } from "node:fs"
 import { createServer } from "node:https"
 import { openRegularPage } from "../RegularPage.ts"
-import { browserEventBound, browserExitBound, launch } from "./Launch.ts"
+import { browserEventBound, browserExitBound, closeBrowser, launch, type Launched } from "./Launch.ts"
 import { concurrentTests } from "./Scheduling.ts"
 
 const manifestIdentifier = "ceofaddefefcbblgcgnibnonglccbfja"
@@ -21,12 +21,70 @@ const certificate = readFileSync(new URL("./fixtures/loopback-test-only.pem", im
 const fixturePublicKey = new X509Certificate(certificate).publicKey.export({ type: "spki", format: "der" })
 const fixturePublicKeyHash = createHash("sha256").update(fixturePublicKey).digest("base64")
 
+/**
+ * The host of Chromium's default update server, whose URL is
+ * `https://update.googleapis.com/service/update2/json`, with an `http://`
+ * fallback. The fixture stands in for it on both, since a mapped host keeps
+ * the fixture's port whatever the scheme.
+ */
+const googleUpdateHost = "update.googleapis.com"
+const googleUpdatePath = "/service/update2/json"
+
+/**
+ * Chrome waits for the on-device model's manifest only with more than 5 GiB
+ * free where its components go, in the user data directory; with less, it
+ * answers "unavailable" whatever its update server does.
+ */
+const modelRetainBytes = 5 * 1024 ** 3
+
+/**
+ * A user data directory, prepared as the driver prepares one, on the working
+ * directory's disk, which must have more room than the model needs: a case
+ * that reads the model's answer as the update server's doing would otherwise
+ * read the disk's.
+ */
+const profileWithRoom = Effect.fn("ComponentUpdate.profileWithRoom")(function*() {
+  const fileSystem = yield* FileSystem.FileSystem
+  const directory = yield* fileSystem.makeTempDirectoryScoped({
+    prefix: "xrio-parity-model-room-",
+    directory: process.cwd()
+  })
+  yield* Browser.prepareUserDataDir(directory)
+  const disk = yield* Effect.sync(() => statfsSync(directory))
+  const free = disk.bavail * disk.bsize
+  assert.isAbove(free, modelRetainBytes, `the profile's disk has room for the model: ${free} bytes free`)
+  return directory
+})
+
+/**
+ * What `expression`, a promise, gives in `page`: its value as a string, the
+ * name of the error it rejects with, or "pending" once `bound` passes.
+ */
+const settle = Effect.fn("ComponentUpdate.settle")(function*(
+  page: Effect.Success<ReturnType<typeof openRegularPage>>,
+  expression: string,
+  userGesture: boolean,
+  bound: Duration.Input
+) {
+  const reading = yield* page.send("Runtime.evaluate", {
+    expression: `Promise.race([
+      Promise.resolve().then(() => ${expression}).then((value) => String(value), (error) => error.name),
+      new Promise((resolve) => setTimeout(() => resolve("pending"), ${Duration.toMillis(bound)}))
+    ])`,
+    awaitPromise: true,
+    returnByValue: true,
+    userGesture
+  })
+  return yield* Schema.decodeUnknownEffect(Schema.String)(reading.result.value)
+})
+
 const serve = Effect.fn("ComponentUpdate.serve")(function*() {
   const started = performance.now()
   const requests: Array<{ body: string; elapsedMs: number }> = []
   let pageRequests = 0
+  let failedHandshakes = 0
   const server = createServer({ key: certificate, cert: certificate }, (request, response) => {
-    if (request.url?.startsWith("/update") === true) {
+    if (request.url?.startsWith("/update") === true || request.url === googleUpdatePath) {
       const chunks: Array<Buffer> = []
       request.on("data", (chunk: Buffer) => chunks.push(chunk))
       request.on("end", () => {
@@ -64,6 +122,9 @@ const serve = Effect.fn("ComponentUpdate.serve")(function*() {
       response.writeHead(200, { "content-type": "text/html" }).end("<!doctype html><title>Local page</title>")
     }
   })
+  // The updater's plain HTTP fallback to Google's host reaches this TLS
+  // server too, and is counted here.
+  server.on("tlsClientError", () => failedHandshakes++)
   const port = yield* Effect.acquireRelease(
     Effect.callback<number>((resume) => {
       server.listen(0, "127.0.0.1", () => {
@@ -97,6 +158,13 @@ const serve = Effect.fn("ComponentUpdate.serve")(function*() {
       `--component-updater=url-source=https://127.0.0.1:${port}/update`,
       `--ignore-certificate-errors-spki-list=${fixturePublicKeyHash}`
     ],
+    /** Google's update server, in its place: the browser reaches this fixture by its name. */
+    googleSwitches: [
+      `--host-resolver-rules=MAP ${googleUpdateHost} 127.0.0.1:${port}`,
+      `--ignore-certificate-errors-spki-list=${fixturePublicKeyHash}`
+    ],
+    /** Every request and failed handshake the updater made, on either server. */
+    updaterContacts: () => ({ requests: requests.length, failedHandshakes }),
     manifestRequests: readManifestRequests,
     firstManifestRequest: Effect.fn("ComponentUpdate.firstManifestRequest")(function*() {
       while (true) {
@@ -107,6 +175,27 @@ const serve = Effect.fn("ComponentUpdate.serve")(function*() {
     }, Effect.timeout(browserEventBound)),
     pageRequests: () => pageRequests
   }
+})
+
+/**
+ * Opens the page that asks for the on-device model in `browser`, which names
+ * the fixture as its update server, and checks that the browser asks for the
+ * missing manifest, that the page's check waits for it, and that the browser
+ * still exits cleanly with that check pending.
+ */
+const demandsManifest = Effect.fn("ComponentUpdate.demandsManifest")(function*(
+  browser: Launched,
+  fixture: Effect.Success<ReturnType<typeof serve>>
+) {
+  const page = yield* openRegularPage(browser, `${fixture.url}availability`)
+  const reading = yield* page.send("Runtime.evaluate", { expression: "window.started", returnByValue: true })
+  assert.strictEqual(reading.result.value, true, "both page AI interfaces are exposed")
+  yield* fixture.firstManifestRequest()
+  const completion = yield* page.send("Runtime.evaluate", { expression: "window.completed", returnByValue: true })
+  assert.strictEqual(completion.result.value, false, "without a manifest, availability is still pending")
+  // The unsigned error response leaves initialization pending. Closing
+  // here also checks that its callbacks do not keep the browser alive.
+  yield* closeBrowser(browser)
 })
 
 layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTests })("Component update", (it) => {
@@ -126,25 +215,58 @@ layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTes
       assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout(browserExitBound)), 0)
       // Keep this check meaningful when run alone: the same updater fixture
       // must accept a real demand request, after checking shutdown before use.
-      const demandConnection = yield* launch(fixture.switches)
-      yield* openRegularPage(demandConnection, `${fixture.url}availability`)
-      yield* fixture.firstManifestRequest()
+      // On a disk with room, the user's own server keeps Chromium's behavior.
+      const demand = yield* launch(fixture.switches, yield* profileWithRoom())
+      yield* demandsManifest(demand, fixture)
     }), { timeout: 180_000 })
-  it.effect("page AI availability still requests a missing manifest", () =>
+  it.effect("with no server of the user's own, the on-device model is unavailable at once on a disk with room", () =>
     Effect.gen(function*() {
       const fixture = yield* serve()
-      const connection = yield* launch(fixture.switches)
-      const page = yield* openRegularPage(connection, `${fixture.url}availability`)
-      const reading = yield* page.send("Runtime.evaluate", { expression: "window.started", returnByValue: true })
-      assert.strictEqual(reading.result.value, true, "both page AI interfaces are exposed")
-      yield* fixture.firstManifestRequest()
-      const completion = yield* page.send("Runtime.evaluate", { expression: "window.completed", returnByValue: true })
-      assert.strictEqual(completion.result.value, false, "without a manifest, availability is still pending")
-      // The unsigned error response leaves initialization pending. Closing
-      // here also checks that its callbacks do not keep the browser alive.
-      yield* connection.send("Browser.close").pipe(Effect.ignore)
-      assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout(browserExitBound)), 0)
+      const browser = yield* launch([], yield* profileWithRoom())
+      const page = yield* openRegularPage(browser, fixture.url)
+      // Chrome on such a disk waits for a manifest it cannot download; a
+      // browser that can never install the model answers as one without the
+      // disk for it.
+      const answers = {
+        languageModel: yield* settle(page, "LanguageModel.availability()", false, browserEventBound),
+        summarizer: yield* settle(page, "Summarizer.availability()", false, browserEventBound),
+        create: yield* settle(page, "LanguageModel.create()", true, browserEventBound)
+      }
+      assert.deepEqual(answers, {
+        languageModel: "unavailable",
+        summarizer: "unavailable",
+        create: "NotSupportedError"
+      })
+      yield* closeBrowser(browser)
     }))
+  it.effect(
+    "with no server of the user's own, nothing a page asks for reaches Google's update server",
+    () =>
+      Effect.gen(function*() {
+        const fixture = yield* serve()
+        const browser = yield* launch(fixture.googleSwitches)
+        const page = yield* openRegularPage(browser, fixture.url)
+        // In Chrome each asks the update server for a component: the model's
+        // manifest with no activation, and SODA and TranslateKit with it.
+        yield* settle(page, "LanguageModel.availability()", false, "2 seconds")
+        yield* settle(page, "SpeechRecognition.install({ langs: ['en-US'], processLocally: true })", true, "2 seconds")
+        yield* settle(page, "Translator.create({ sourceLanguage: 'en', targetLanguage: 'es' })", true, "2 seconds")
+        // Past the scheduler's first check, a minute after a component registers.
+        yield* Effect.sleep("65 seconds")
+        assert.isAbove(fixture.pageRequests(), 0, "the local page reached its server")
+        assert.deepEqual(fixture.updaterContacts(), { requests: 0, failedHandshakes: 0 })
+        yield* closeBrowser(browser)
+        // The control: named as the user's own server, the same host is asked,
+        // so the silence above is not the mapping's or the certificate's.
+        const named = yield* launch([
+          ...fixture.googleSwitches,
+          `--component-updater=url-source=https://${googleUpdateHost}${googleUpdatePath}`
+        ])
+        yield* openRegularPage(named, `${fixture.url}availability`)
+        yield* fixture.firstManifestRequest()
+      }),
+    { timeout: 180_000 }
+  )
   it.effect("an installed manifest still resolves page AI availability", () =>
     Effect.gen(function*() {
       const fileSystem = yield* FileSystem.FileSystem

@@ -37,6 +37,19 @@ export const allowed: ReadonlyArray<Allowed> = [
     reason: "Chrome for Testing ships Widevine's CDM, as Google Chrome installs it, and Xrio Browser has none: " +
       "a page that asks for Widevine is refused until Xrio Browser can load a CDM its user supplies"
   })),
+  // Every launch the harness makes names no update server of the user's own.
+  ...["main", "sameSiteFrame"].flatMap((scope): ReadonlyArray<Allowed> =>
+    ([["availability", "unavailable"], ["create", "NotSupportedError"]] as const).map(([call, xrio]) => ({
+      path: `page.${scope}.values.onDeviceModel.${call}`,
+      xrio,
+      reference: "pending",
+      category: "intended",
+      reason: "Xrio Browser downloads no component unless its user names an update server, so it can never install " +
+        "the on-device model, and answers as Chrome does on a machine without the disk for it; Chrome for " +
+        "Testing, which reports unlimited disk, waits for a model manifest it cannot download, as Chrome does on " +
+        "a machine with the disk when Google's update server cannot be reached"
+    }))
+  ),
   // The fingerprinting libraries read the reference's automation flag, as the webdriver entries above do.
   ...([
     ["botd.detections.detectWebDriver", false, true],

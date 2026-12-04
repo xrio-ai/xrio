@@ -189,6 +189,31 @@ export const askUserMedia = `(mediaDevices, constraints, bound) =>
   ])`
 
 /**
+ * What the on-device model answers, as source text: a function of the
+ * `LanguageModel` interface and a bound in milliseconds. It asks for the
+ * model's availability and for a session, with no user activation, and
+ * resolves each to its answer, to the name of the error it rejects with, or
+ * to "pending" once the bound passes without one, as when a browser waits for
+ * a model manifest it cannot download.
+ */
+export const askOnDeviceModel = `(model, bound) => {
+  const within = (start) => {
+    let answer
+    try {
+      answer = Promise.resolve(start())
+    } catch (error) {
+      answer = Promise.reject(error)
+    }
+    return Promise.race([
+      answer.then((value) => typeof value === "string" ? value : "created", (error) => error.name),
+      new Promise((resolve) => setTimeout(() => resolve("pending"), bound))
+    ])
+  }
+  return Promise.all([within(() => model.availability()), within(() => model.create())])
+    .then(([availability, create]) => ({ availability, create }))
+}`
+
+/**
  * A battery's state as the probe compares it, as source text: a function of a
  * battery manager. Whether it charges is kept, and its measurements, which a
  * host on battery changes between one browser's run and the next, are kept
@@ -490,6 +515,11 @@ const read = `async () => {
   const userMedia = inWindow
     ? { audio: await askUserMedia(n.mediaDevices, { audio: true }, 5000), video: await askUserMedia(n.mediaDevices, { video: true }, 5000) }
     : null
+  // What the on-device model answers within five seconds, in each window.
+  const askOnDeviceModel = ${askOnDeviceModel}
+  const onDeviceModel = inWindow && typeof LanguageModel === "function"
+    ? await askOnDeviceModel(LanguageModel, 5000)
+    : null
   const battery = typeof n.getBattery === "function" ? await n.getBattery() : null
   const surfaceOf = (width, height) =>
     inWindow ? Object.assign(document.createElement("canvas"), { width, height }) : new OffscreenCanvas(width, height)
@@ -568,6 +598,7 @@ const read = `async () => {
     render,
     media: await readMedia(false),
     userMedia,
+    onDeviceModel,
     // Encrypted Media Extensions exist only in windows.
     keySystems: typeof n.requestMediaKeySystemAccess === "function" ? keySystems : null,
     // The settled voices, without how many there were at first and how many
