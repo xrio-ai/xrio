@@ -25,6 +25,7 @@ import * as PipeTransport from "./PipeTransport.ts"
 import { releaseOnFailure } from "./Scopes.ts"
 import * as Seccomp from "./Seccomp.ts"
 import * as UserDataDir from "./UserDataDir.ts"
+import * as UserNamespaces from "./UserNamespaces.ts"
 
 /**
  * The browser could not be started, or did not answer once started. `stderr`
@@ -118,6 +119,32 @@ const stderrEndTimeout = Duration.seconds(30)
 
 /** How many of the browser's last stderr lines a launch error keeps. */
 const stderrLines = 30
+
+/** The first sentence of Chromium's line for a sandbox it cannot start. */
+const noUsableSandbox = "No usable sandbox!"
+
+/**
+ * A line of the browser's stderr as a launch error keeps it and the log
+ * writes it: Chromium's line for a sandbox it cannot start ends after its
+ * first sentence. The rest points to Chromium's page on the restriction,
+ * which offers lifting it for the whole host, and ends by suggesting the
+ * browser run without its sandbox, which no launch does.
+ */
+const withoutSandboxAdvice = (line: string): string => {
+  const at = line.indexOf(noUsableSandbox)
+  return at === -1 ? line : line.slice(0, at + noUsableSandbox.length)
+}
+
+/**
+ * The launch error's message for a browser whose sandbox could not start
+ * because the host restricts unprivileged user namespaces with AppArmor
+ * (`UserNamespaces.restrictedByAppArmor`). It names no path, since the REST
+ * API and the MCP server give it to callers who may not be on the host; the
+ * command it names prints the profile, with the browser's path, on the host.
+ */
+export const userNamespacesRestricted = "The browser's sandbox could not start: this host restricts unprivileged "
+  + "user namespaces, which the sandbox needs. An administrator can allow them for Xrio Browser alone with an "
+  + "AppArmor profile, which xrio browser apparmor-profile prints with the commands that install it"
 
 const inheritedVariables = new Set([
   // Everywhere: programs, the home and temporary directories, locale and time zone.
@@ -417,6 +444,8 @@ const keepStderr = Effect.fnUntraced(function*(
   const recent = yield* Ref.make<ReadonlyArray<string>>([])
   const writeFailure = yield* Ref.make<string | undefined>(undefined)
   const readFailure = yield* Ref.make<string | undefined>(undefined)
+  // Noted as it passes: Chromium follows the line with its stack and crash keys, more lines than `recent` keeps.
+  const sandboxUnusable = yield* Ref.make(false)
   const append = (chunk: Uint8Array) =>
     file === undefined ? Effect.void : file.writeAll(chunk).pipe(
       Effect.catch((error) => Ref.update(writeFailure, (first) => first ?? error.message))
@@ -425,12 +454,14 @@ const keepStderr = Effect.fnUntraced(function*(
     Stream.tap(append),
     Stream.decodeText(),
     Stream.splitLines,
-    Stream.runForEach((line) =>
-      Effect.andThen(
-        Ref.update(recent, (lines) => [...lines.slice(1 - stderrLines), line]),
-        Effect.logDebug(line).pipe(Effect.annotateLogs("source", source))
-      )
-    ),
+    Stream.runForEach((line) => {
+      const kept = withoutSandboxAdvice(line)
+      return Effect.all([
+        line.includes(noUsableSandbox) ? Ref.set(sandboxUnusable, true) : Effect.void,
+        Ref.update(recent, (lines) => [...lines.slice(1 - stderrLines), kept]),
+        Effect.logDebug(kept).pipe(Effect.annotateLogs("source", source))
+      ], { discard: true })
+    }),
     Effect.catchCause((cause) => Ref.set(readFailure, String(Cause.squash(cause)))),
     Effect.forkScoped
   )
@@ -440,6 +471,8 @@ const keepStderr = Effect.fnUntraced(function*(
       Fiber.await(reader).pipe(Effect.timeout("1 second"), Effect.ignore),
       Ref.get(recent).pipe(Effect.map((lines) => lines.join("\n")))
     ),
+    /** Whether a line read so far said Chromium's sandbox could not start: read after `lastWords`. */
+    sandboxUnusable: Ref.get(sandboxUnusable),
     /** Waits until every process that holds the stderr has closed it. */
     ended: Effect.asVoid(Fiber.await(reader)),
     writeFailure: Ref.get(writeFailure),
@@ -471,7 +504,7 @@ export const keepStderrIn = Effect.fn("Browser.keepStderrIn")(function*(
   const file = yield* fileSystem.open(path, { flag: "a" }).pipe(
     Effect.mapError(failed(`Could not open ${path} for the browser's stderr`))
   )
-  const { ended, lastWords, readFailure, writeFailure } = yield* keepStderr(stderr, "browser", file)
+  const { ended, lastWords, readFailure, sandboxUnusable, writeFailure } = yield* keepStderr(stderr, "browser", file)
   const finish = Effect.gen(function*() {
     const complete = yield* ended.pipe(
       Effect.as(true),
@@ -489,7 +522,7 @@ export const keepStderrIn = Effect.fn("Browser.keepStderrIn")(function*(
     // Should this write fail too, the file ends without `stderrKeptInFull` all the same.
     yield* Effect.ignore(file.writeAll(new TextEncoder().encode(`\n${last}\n`)))
   })
-  return { lastWords, finish }
+  return { lastWords, sandboxUnusable, finish }
 })
 
 /** An X server for a browser, and what puts a browser on it. */
@@ -1037,7 +1070,7 @@ const start = Effect.fnUntraced(function*(options: LaunchOptions) {
   )
 
   // stderr must be read: a browser whose stderr pipe fills up stops working.
-  const { finish, lastWords } = options.stderrFile === undefined
+  const { finish, lastWords, sandboxUnusable } = options.stderrFile === undefined
     ? { ...yield* keepStderr(handle.stderr, "browser"), finish: Effect.void }
     : yield* keepStderrIn(handle.stderr, options.stderrFile)
 
@@ -1054,9 +1087,15 @@ const start = Effect.fnUntraced(function*(options: LaunchOptions) {
           Effect.timeoutOption(exitCodeWait),
           Effect.map(Option.getOrElse(() => ""))
         )
+        // Said only where the browser said its sandbox could not start and every sign of the host's holds.
+        const restricted = process.platform === "linux"
+          && (yield* sandboxUnusable)
+          && (yield* UserNamespaces.restrictedByAppArmor())
         return yield* new BrowserLaunchError({
-          message: `The browser at ${CallerText.withoutPlainTextSecrets(options.executablePath)} did not answer after `
-            + `starting${ended}`,
+          message: restricted
+            ? userNamespacesRestricted
+            : `The browser at ${CallerText.withoutPlainTextSecrets(options.executablePath)} did not answer after `
+              + `starting${ended}`,
           stderr,
           cause
         })

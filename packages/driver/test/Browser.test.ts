@@ -3,11 +3,21 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it, layer } from "@effect/vitest"
-import { Effect, FileSystem, Layer, Path, PlatformError, Stream } from "effect"
+import { Effect, FileSystem, Layer, Logger, Path, PlatformError, References, Stream } from "effect"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import * as Browser from "../src/Browser.ts"
 import * as UserDataDir from "../src/UserDataDir.ts"
+import * as UserNamespaces from "../src/UserNamespaces.ts"
+import {
+  type HostSigns,
+  noUsableSandboxKept,
+  noUsableSandboxOutput,
+  noUsableSandboxScript,
+  procWith,
+  restrictedHost,
+  unrestrictedHost
+} from "./RestrictedHost.ts"
 import { browserScript, standInBrowser } from "./StandInBrowser.ts"
 
 const options: Browser.LaunchOptions = {
@@ -298,6 +308,10 @@ describe("environmentFrom", () => {
   })
 })
 
+/** `effect` on a host whose `/proc` holds `signs` (`UserNamespaces.ProcRoot`). */
+const onHost = <A, E, R>(signs: HostSigns, effect: Effect.Effect<A, E, R>) =>
+  Effect.flatMap(procWith(signs), (root) => Effect.provideService(effect, UserNamespaces.ProcRoot, root))
+
 /** A path for a file in a temporary directory, removed with the scope. */
 const temporaryFile = Effect.gen(function*() {
   const fileSystem = yield* FileSystem.FileSystem
@@ -358,13 +372,75 @@ layer(NodeServices.layer, { excludeTestServices: true })("launch", (it) => {
   it.effect("reports what a browser that exits at startup printed", () =>
     Effect.gen(function*() {
       const executablePath = yield* browserScript("echo 'No usable sandbox!' >&2\nexit 1")
-      const error = yield* Effect.flip(Browser.launch({ ...options, executablePath }))
+      // On a host without the restriction, whatever host the test runs on.
+      const error = yield* Effect.flip(onHost(unrestrictedHost, Browser.launch({ ...options, executablePath })))
       // Its path, and its exit code, since it exited, as a wrapper that exits before it answers does.
       assert.strictEqual(
         error.message,
         `The browser at ${executablePath} did not answer after starting: it exited with 1`
       )
       assert.strictEqual(error.stderr, "No usable sandbox!")
+    }))
+
+  it.effect.skipIf(process.platform !== "linux")(
+    "says the host restricts user namespaces, and what prints the profile, where the browser and every sign say so",
+    () =>
+      Effect.gen(function*() {
+        const executablePath = yield* browserScript(noUsableSandboxScript)
+        const error = yield* Effect.flip(onHost(restrictedHost, Browser.launch({ ...options, executablePath })))
+        // Named though Chromium's line is further back than the lines a launch error keeps.
+        assert.strictEqual(error.message, Browser.userNamespacesRestricted)
+        assert.include(error.message, "xrio browser apparmor-profile")
+        assert.notInclude(error.message, executablePath)
+        assert.notInclude(error.stderr, noUsableSandboxKept)
+        assert.notInclude(error.stderr, "no-sandbox.")
+      })
+  )
+
+  it.effect("keeps the message of every other launch failure as it was, on a host with the restriction", () =>
+    Effect.gen(function*() {
+      // The browser printed no such line.
+      const other = yield* browserScript("echo 'something else' >&2\nexit 1")
+      const failed = yield* Effect.flip(onHost(restrictedHost, Browser.launch({ ...options, executablePath: other })))
+      assert.strictEqual(failed.message, `The browser at ${other} did not answer after starting: it exited with 1`)
+      // The line, and any sign missing: user namespaces off another way, a process in a container's profile, or no
+      // restriction.
+      const refused = yield* browserScript(noUsableSandboxScript)
+      for (
+        const signs of [
+          { ...restrictedHost, "sys/user/max_user_namespaces": "0\n" },
+          { ...restrictedHost, "self/attr/apparmor/current": "docker-default (enforce)\n" },
+          unrestrictedHost
+        ]
+      ) {
+        const error = yield* Effect.flip(onHost(signs, Browser.launch({ ...options, executablePath: refused })))
+        assert.strictEqual(
+          error.message,
+          `The browser at ${refused} did not answer after starting: it was ended by SIGABRT`,
+          JSON.stringify(signs)
+        )
+      }
+    }))
+
+  it.effect("cuts Chromium's line after its first sentence in the lines a launch error keeps and those it logs", () =>
+    Effect.gen(function*() {
+      // Its line among the last a launch error keeps.
+      const executablePath = yield* browserScript(`echo '${noUsableSandboxOutput[0]}' >&2\nexit 1`)
+      const logged: Array<string> = []
+      const logger = Logger.make((entry) => {
+        if (entry.fiber.getRef(References.CurrentLogAnnotations)["source"] === "browser") {
+          logged.push(String(entry.message))
+        }
+      })
+      const error = yield* Effect.flip(
+        onHost(unrestrictedHost, Browser.launch({ ...options, executablePath })).pipe(
+          Effect.provide(Logger.layer([logger])),
+          Effect.provideService(References.MinimumLogLevel, "All")
+        )
+      )
+      assert.strictEqual(error.stderr, noUsableSandboxKept)
+      assert.include(logged, noUsableSandboxKept)
+      for (const line of logged) assert.notInclude(line, "no-sandbox", line)
     }))
 
   it.effect("names a browser a signal ended before it answered, by the signal", () =>

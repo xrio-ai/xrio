@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, layer } from "@effect/vitest"
+import { Browser } from "@xrio-dev/driver"
 import { Batcher, Crawler, type Fetcher, JobQueue, Jobs, Storage, Telemetry } from "@xrio-dev/engine"
 import { isolated, makeCollector } from "@xrio-dev/engine/test/Collector"
 import { crawlWebhooks } from "@xrio-dev/engine/test/CrawlWebhooks"
@@ -33,7 +34,7 @@ import {
 } from "xrio-contract"
 import * as Mcp from "../src/Mcp.ts"
 import * as Server from "../src/Server.ts"
-import { headedToLaunch, idleEngine, idleEngineWith } from "./IdleEngine.ts"
+import { headedToLaunch, idleEngine, idleEngineWith, sandboxRefusedWhenHeaded } from "./IdleEngine.ts"
 import { decoder, jsonOf, key, partsOf, requestOf, send, sendAndCut, serverEvents, withHandler } from "./RestClient.ts"
 
 const decodeError = decoder(ErrorBody)
@@ -730,6 +731,21 @@ layer(headedForRest.engine)("The REST API with a headed browser to launch", (it)
           }
         }
       }))
+  )
+})
+
+layer(sandboxRefusedWhenHeaded)("The REST API on a host whose browser's sandbox cannot start", (it) => {
+  it.effect.skipIf(process.platform !== "linux")(
+    "answers a Fetch whose browser could not start with why and what prints the profile, and no path",
+    () =>
+      Effect.gen(function*() {
+        const refused = yield* refusalOf("/v1/fetch", { url: "http://127.0.0.1:9/", mode: "headed" })
+        assert.deepStrictEqual([refused.status, refused.error.type, refused.error.message], [
+          500,
+          "internal",
+          `The browser: Could not start a browser for the Session: ${Browser.userNamespacesRestricted}`
+        ])
+      })
   )
 })
 
