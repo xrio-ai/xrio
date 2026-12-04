@@ -89,14 +89,35 @@ export interface Libproc {
   readonly processOf: (pid: number) => ProcessIdentity | undefined
 }
 
+/** On Windows, the states of a TCP connection's end, numbered as the SDK's `MIB_TCP_STATE` numbers them. */
+export const WindowsTcpState = {
+  closed: 1,
+  listen: 2,
+  synSent: 3,
+  synReceived: 4,
+  established: 5,
+  /** This end has closed, and waits for the other end to acknowledge it. */
+  finWait1: 6,
+  /** This end has closed, the other end has acknowledged it, and has not yet closed its own. */
+  finWait2: 7,
+  /** The other end has closed the connection, and this one not yet. */
+  closeWait: 8,
+  closing: 9,
+  lastAck: 10,
+  timeWait: 11,
+  deleteTcb: 12
+} as const
+
 /**
  * On Windows, a TCP connection's end as the system's TCP table lists it: its
- * two ends, each address written as `canonicalAddress` writes it, and the
- * process that made the socket.
+ * two ends, each address written as `canonicalAddress` writes it, its state,
+ * and the process that made the socket.
  */
 export interface TcpTableRow {
   readonly local: Endpoint
   readonly remote: Endpoint
+  /** Its state, as {@link WindowsTcpState} names them. */
+  readonly state: number
   /**
    * The id of the process that made the socket, 0 for an end no process
    * holds, as one in TIME_WAIT. The table goes on naming that process once
@@ -443,18 +464,18 @@ const TOKEN_QUERY = 0x0008
 const TOKEN_USER = 1
 // A table is a count of rows, then the rows, from the eighth byte, since a
 // row holds eight-byte fields. An IPv4 row, a MIB_TCPROW_OWNER_MODULE, holds
-// its state at 0, which is not read, this end's address at 4 and port at 8,
+// its state at 0, this end's address at 4 and port at 8,
 // the other end's at 12 and 16, the owning process at 20 and when the socket
 // was made at 24; each address in network order, each port in the first two
 // bytes of an int, in network order. An IPv6 row, a MIB_TCP6ROW_OWNER_MODULE,
 // holds this end's address at 0 and port at 20, the other end's at 24 and
 // 44, its state at 48, the owning process at 52 and when the socket was made
 // at 56. Each row ends with the owning module's information, which is not
-// read either.
+// read.
 const TABLE_ROWS = 8
 const rowLayouts = {
-  IPv4: { size: 160, addressLength: 4, local: [4, 8], remote: [12, 16], pid: 20, made: 24 },
-  IPv6: { size: 192, addressLength: 16, local: [0, 20], remote: [24, 44], pid: 52, made: 56 }
+  IPv4: { size: 160, addressLength: 4, local: [4, 8], remote: [12, 16], state: 0, pid: 20, made: 24 },
+  IPv6: { size: 192, addressLength: 16, local: [0, 20], remote: [24, 44], state: 48, pid: 52, made: 56 }
 } as const
 
 /**
@@ -476,6 +497,7 @@ export const parseConnections = (table: Uint8Array, family: "IPv4" | "IPv6"): Re
     return {
       local: endAt(row, layout.local),
       remote: endAt(row, layout.remote),
+      state: view.getUint32(row + layout.state, true),
       pid: view.getUint32(row + layout.pid, true),
       made: view.getBigUint64(row + layout.made, true)
     }

@@ -1,29 +1,42 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Effect, Result } from "effect"
 import { canonicalAddress, type Endpoint } from "./Address.ts"
-import type { NodeWithoutFfi, SocketCallsUnavailable, TcpTableRow, WindowsCalls } from "./SocketCalls.ts"
+import {
+  type NodeWithoutFfi,
+  type SocketCallsUnavailable,
+  type TcpTableRow,
+  type WindowsCalls,
+  WindowsTcpState
+} from "./SocketCalls.ts"
 import { ConnectionClosed, type Owners, OwnerUnknown, sharedRead } from "./SocketOwners.ts"
 
-/**
- * The row of the end at `local` of a connection to `remote`, among `rows`.
- * Windows lists a connection's ends once; should a table list them twice, a
- * row a process holds wins over one no process holds, and otherwise the
- * first does.
- */
-export const find = (rows: ReadonlyArray<TcpTableRow>, local: Endpoint, remote: Endpoint): TcpTableRow | undefined => {
+/** The rows of the ends at `local` of connections to `remote`, among `rows`. */
+export const rowsOf = (
+  rows: ReadonlyArray<TcpTableRow>,
+  local: Endpoint,
+  remote: Endpoint
+): ReadonlyArray<TcpTableRow> => {
   const localHost = canonicalAddress(local.host)
   const remoteHost = canonicalAddress(remote.host)
-  let found: TcpTableRow | undefined
-  for (const row of rows) {
-    if (
-      row.local.port !== local.port || row.remote.port !== remote.port || row.local.host !== localHost ||
-      row.remote.host !== remoteHost
-    ) continue
-    if (row.pid !== 0) return row
-    found ??= row
-  }
-  return found
+  return rows.filter((row) =>
+    row.local.port === local.port && row.remote.port === remote.port && row.local.host === localHost &&
+    row.remote.host === remoteHost
+  )
 }
+
+/** The states of a connecting client's socket: established, or closed at its end and waiting for the other's. */
+const clientStates: ReadonlySet<number> = new Set([
+  WindowsTcpState.established,
+  WindowsTcpState.finWait1,
+  WindowsTcpState.finWait2
+])
+
+/**
+ * The states of the Engine's own end of a connection being checked: the
+ * Relay holds it unread and open until the check ends, so it is established,
+ * or waits for its own close once the client has closed.
+ */
+const ownStates: ReadonlySet<number> = new Set([WindowsTcpState.established, WindowsTcpState.closeWait])
 
 /** A call of the system's, which may throw where its records are not as read. */
 const attempt = <A>(call: () => A) =>
@@ -44,33 +57,66 @@ interface AccountCheck {
 
 /**
  * Finds connections' owners on Windows. Its TCP table lists every TCP
- * connection's ends with the process that made the socket and when, and that
- * process's records name the account it runs as, for most other accounts'
- * processes as for the Engine's own. A lookup fails with
- * {@link OwnerUnknown} when the table does not list the socket, or the
- * account cannot be read, and with {@link ConnectionClosed} when the table
- * lists it with no process holding it, or lists neither end of the
- * connection, as after a reset.
+ * connection's ends with its state and the process that made the socket and
+ * when, and that process's records name the account it runs as, for most
+ * other accounts' processes as for the Engine's own. Each table is read
+ * whole, in one call.
  *
- * The table goes on naming the process that made a socket once that process
- * has handed it to another and ended, and Windows gives a free process id to
- * a new process. So a process that the id names now and that started after
- * the socket was made did not make it, and the lookup fails with
- * {@link OwnerUnknown}: otherwise another account's socket, made by a process
- * that ended, would be taken for that of whichever process was given its id.
- * The times are the system's clock, so this rests on that clock not being
- * set back between the two.
+ * A lookup gives an account only when it is certain whose the connection
+ * is: the tables list one row with the connection's client end, in a state
+ * a connecting client's socket is in, made by a process that still runs,
+ * started before the socket was made, whose account is read; and one row
+ * with the Engine's own end, held by the Engine's process, in a state the
+ * end of a connection being checked is in. While that one end lives, no other
+ * connection can have the same ends, so the row found is this connection's
+ * client end. Every doubt is a refusal, each held by a test named in
+ * "TcpTable.makeOwners":
  *
- * Each read of the table takes most of a lookup, and grows with the
+ * - No `node:ffi`: no lookup is made, and the Relay does not start, with
+ *   `NodeWithoutFfi` ("fails on a Node without the calls").
+ * - The system's libraries cannot be opened, a table cannot be read, or a
+ *   call fails: {@link OwnerUnknown} ("cannot read an account when the
+ *   system's libraries cannot be opened, and says why", "cannot read an
+ *   account when a table cannot be read, or a call fails, and says why").
+ * - A row whose ends are not exactly the connection's, the Engine's own end
+ *   among them: not taken ("takes a row by both its ends, and never the
+ *   Engine's own end for the client's").
+ * - Neither end listed, as after a reset, or the client's end listed with no
+ *   process holding it, as in TIME_WAIT: {@link ConnectionClosed}, refused
+ *   all the same ("says a connection was closed when its end is listed with
+ *   no process holding it, or neither end is").
+ * - The client's end not listed beside the Engine's: {@link OwnerUnknown}
+ *   ("cannot read the account of a socket neither table lists beside the
+ *   Engine's end, and says so").
+ * - More than one row with the client's end, or with the Engine's own, or
+ *   the Engine's own end not listed, or listed as another process's:
+ *   {@link OwnerUnknown} ("cannot tell a connection's socket when the tables
+ *   list either end more than once, the Engine's own end not at all, or as
+ *   another process's, and says so").
+ * - The client's end in a state no connecting client's socket is in, or the
+ *   Engine's own end in a state no connection being checked is in:
+ *   {@link OwnerUnknown} ("takes a row for a connection's only in a state a
+ *   connecting client's socket is in, beside the Engine's end in a state of
+ *   a connection being checked").
+ * - A row with no time it was made: {@link OwnerUnknown} ("cannot read the
+ *   account of a socket the table gives no time for").
+ * - A maker that has ended, or whose account is closed to the Engine:
+ *   {@link OwnerUnknown} ("cannot read the account of a socket whose maker has
+ *   ended, or whose account is closed to it").
+ * - A process that the maker's id names now and that started at or after the
+ *   time the socket was made, since the table goes on naming the maker after
+ *   it has handed the socket on and ended, and Windows gives a free id to a
+ *   new process: {@link OwnerUnknown} ("takes no account from a process its
+ *   maker's id names that started after the socket was made"). The times are
+ *   the system's clock, so this rests on that clock not being set back
+ *   between the two.
+ *
+ * Each read of a table takes most of a lookup, and grows with the
  * connections closed in the last minutes, which wait in TIME_WAIT, so each is
  * read once for every lookup waiting when the read starts. A socket of either
  * family connected to an IPv4 address is listed in the IPv4 table or in the
  * IPv6 one, so the IPv4 table is read first, and the IPv6 one when the first
- * does not list it.
- *
- * Fails with {@link NodeWithoutFfi} on a Node without the calls, which a
- * newer Node gives. When the calls are there but the system's libraries
- * cannot be opened, every lookup fails with {@link OwnerUnknown}, saying why.
+ * does not list both ends.
  */
 export const makeOwners = Effect.fn("TcpTable.makeOwners")(
   function*(account: string | undefined, calls: Effect.Effect<WindowsCalls, NodeWithoutFfi | SocketCallsUnavailable>) {
@@ -97,19 +143,43 @@ export const makeOwners = Effect.fn("TcpTable.makeOwners")(
     const tables = { IPv4: tableOf("IPv4"), IPv6: tableOf("IPv6") }
     const ownerOf = Effect.fn("TcpTable.ownerOf")(function*(client: Endpoint, server: Endpoint) {
       const ipv4 = yield* tables.IPv4
-      const found = find(ipv4, client, server)
-      const ipv6 = found === undefined ? yield* tables.IPv6 : []
-      const row = found ?? find(ipv6, client, server)
-      if (row === undefined) {
-        // A connection reset leaves neither of its ends listed, where one
-        // closed leaves its ends in the table until they time out. The
-        // Engine's own end stays listed while the connection lives, since
-        // the Engine holds it open until the lookup ends.
-        const ownEnd = find(ipv4, server, client) ?? find(ipv6, server, client)
-        if (ownEnd === undefined) return yield* new ConnectionClosed()
+      const listedInIpv4 = rowsOf(ipv4, client, server).length > 0 && rowsOf(ipv4, server, client).length > 0
+      const rows = listedInIpv4 ? ipv4 : [...ipv4, ...yield* tables.IPv6]
+      const clientRows = rowsOf(rows, client, server)
+      const ownRows = rowsOf(rows, server, client)
+      // A connection reset leaves neither of its ends listed, where one
+      // closed leaves its ends in the table until they time out.
+      if (clientRows.length === 0 && ownRows.length === 0) return yield* new ConnectionClosed()
+      if (clientRows.length === 0) {
         return yield* new OwnerUnknown({ reason: "the system's TCP tables do not list it" })
       }
-      if (row.pid === 0) return yield* new ConnectionClosed()
+      const [row] = clientRows
+      if (clientRows.length === 1 && row?.pid === 0) return yield* new ConnectionClosed()
+      const [ownRow] = ownRows
+      if (row === undefined || clientRows.length > 1) {
+        return yield* new OwnerUnknown({ reason: "the system's TCP tables list more than one socket with its ends" })
+      }
+      if (ownRow === undefined) {
+        return yield* new OwnerUnknown({ reason: "the system's TCP tables do not list the Engine's own end of it" })
+      }
+      if (ownRows.length > 1) {
+        return yield* new OwnerUnknown({
+          reason: "the system's TCP tables list more than one socket of the Engine's with its ends"
+        })
+      }
+      if (ownRow.pid !== process.pid) {
+        return yield* new OwnerUnknown({
+          reason: "the system's TCP tables list the Engine's own end as another process's"
+        })
+      }
+      if (!ownStates.has(ownRow.state)) {
+        return yield* new OwnerUnknown({
+          reason: "the Engine's own end of it is in a state no connection being checked is in"
+        })
+      }
+      if (!clientStates.has(row.state)) {
+        return yield* new OwnerUnknown({ reason: "its socket is in a state no connecting client's socket is in" })
+      }
       if (row.made === 0n) {
         return yield* new OwnerUnknown({ reason: "the system's TCP table gives no time it was made" })
       }

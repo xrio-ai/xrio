@@ -313,6 +313,7 @@ const rowLayouts = {
 interface WrittenRow {
   readonly local: readonly [ReadonlyArray<number>, number]
   readonly remote: readonly [ReadonlyArray<number>, number]
+  readonly state: number
   readonly pid: number
   readonly made: bigint
 }
@@ -332,8 +333,7 @@ const tcpTable = (family: "IPv4" | "IPv6", rows: ReadonlyArray<WrittenRow>, coun
       // A port is the first two bytes of an int, in network order.
       view.setUint16(at + portAt, port)
     }
-    // An established connection's state, which is not read.
-    view.setUint32(at + layout.state, 5, true)
+    view.setUint32(at + layout.state, row.state, true)
     view.setUint32(at + layout.pid, row.pid, true)
     view.setBigUint64(at + layout.made, row.made, true)
   })
@@ -345,6 +345,7 @@ const rowOf = (address: Schema.Schema<ReadonlyArray<number>>) =>
   Schema.Struct({
     local: Schema.Tuple([address, portNumber]),
     remote: Schema.Tuple([address, portNumber]),
+    state: uint32,
     pid: uint32,
     made: uint64
   })
@@ -364,6 +365,7 @@ describe("SocketCalls.parseConnections", () => {
       const expected = rows.map((row) => ({
         local: endOf(row.local),
         remote: endOf(row.remote),
+        state: row.state,
         pid: row.pid,
         made: row.made
       }))
