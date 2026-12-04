@@ -883,14 +883,12 @@ describe("Mapper", () => {
           }
           return heldForNanos === undefined ? heldAt : live.monotonicTimeNanosUnsafe() - heldForNanos
         }
-        const clock: Clock.Clock = {
-          ...withMonotonicTime(live, monotonic),
-          sleep: (duration) =>
-            Effect.andThen(
-              live.sleep(duration),
-              Effect.suspend(() => handedOver ? Deferred.await(running) : Effect.void)
-            )
-        }
+        const sleep: Clock.Clock["sleep"] = (duration) =>
+          Effect.andThen(
+            live.sleep(duration),
+            Effect.suspend(() => handedOver ? Deferred.await(running) : Effect.void)
+          )
+        const clock: Clock.Clock = Object.assign(withMonotonicTime(live, monotonic), { sleep })
         let robotsTxtAsked = 0
         const holding: Mapper.MapFetcher = {
           fetch: fetcher.fetch,
