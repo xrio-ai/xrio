@@ -65,6 +65,10 @@ source_set("refusing_url_loader_factory") {
     "//base",
     "//services/network/public/cpp",
   ]
+  deps = [
+    "//mojo/public/cpp/bindings",
+    "//services/network/public/mojom",
+  ]
 }
 
 # The implementation is compiled into //content/browser, whose storage
