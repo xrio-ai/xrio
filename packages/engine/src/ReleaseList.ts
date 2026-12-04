@@ -230,9 +230,10 @@ export const downloadOf = (
 /**
  * `record`, a build's download for `platform` in the list at `listUrl`, as
  * the update can use it, or why not: the one judgement of a download, which
- * the update and the warning (`foundForEach`) both go by.
+ * the update, the warning (`foundForEach`) and `xrio browser install` all go
+ * by.
  */
-const usableOf = (record: unknown, listUrl: URL, platform: string): Result.Result<Usable, string> => {
+export const usableOf = (record: unknown, listUrl: URL, platform: string): Result.Result<Usable, string> => {
   const decoded = Schema.decodeUnknownResult(Download)(record)
   if (Result.isFailure(decoded)) {
     return Result.fail(`its download for ${platform} cannot be read: ${decoded.failure.message}`)

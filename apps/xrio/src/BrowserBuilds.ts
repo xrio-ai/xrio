@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 /**
- * The builds of Xrio Browser that `xrio browser update` installs, in the
- * browser directory: each in a folder of its version, or of its own beside
- * one of that version already there, and for each platform and each name of
+ * The builds of Xrio Browser that `xrio browser install` and `xrio browser
+ * update` install, in the browser directory: each in a folder of its
+ * version, or of its own beside one of that version already there, and for
+ * each platform and each name of
  * the builds a release runs (`ReleaseList.runsName`) a file, such as
  * `current-linux-x64-156.0.8078.80.json`, which names the one the releases
  * of that name run there when no setting names a browser (`currentName`). So
@@ -30,12 +31,14 @@ class BrowserBuildProblem extends Schema.TaggedError<BrowserBuildProblem>()("Bro
 const problem = (message: string) => new BrowserBuildProblem({ message })
 
 /**
- * The build `xrio` runs by default: its version, the folder it is in, a name
- * in the browser directory, which is its version unless a build of that
- * version was there already, and its executable, within that folder.
+ * The build `xrio` runs by default: its version, its build's identifier,
+ * which a file written before installs recorded it lacks, the folder it is
+ * in, a name in the browser directory, which is its version unless a build of
+ * that version was there already, and its executable, within that folder.
  */
 const Current = Schema.Struct({
   version: ReleaseList.BuildVersion,
+  build: Schema.optionalKey(ReleaseList.BuildIdentifier),
   // One part of a path, held to the rule for each part of an executable's.
   folder: Schema.optionalKey(
     Schema.String.check(
@@ -93,11 +96,17 @@ const insideFolder = (path: string, folder: string, missing: string) =>
     )
   )
 
+/** A build installed as the one a release runs by default: its version, and its build's identifier where that is known. */
+export interface Installed {
+  readonly version: string
+  readonly build: string | undefined
+}
+
 /**
  * The build installed in `directory` that this release, which runs the
  * builds `runnable` says, runs by default on `platform` (`currentName`),
- * this one by default, if any: its version and its executable's path, as
- * the system resolves them. None when the folder is missing or names no
+ * this one by default, if any: its version, its build's identifier where
+ * the file names it, and its executable's path, as the system resolves it. None when the folder is missing or names no
  * build for this release. Refused when the folder is not this user's own,
  * or when what it names cannot be used, with what to do.
  */
@@ -134,7 +143,7 @@ export const current = Effect.fn("BrowserBuilds.current")(function*(
     Effect.tap((path) => runnableFile(path, "its executable is not a file")),
     Effect.mapError((error) => problem(`${file} names a build that cannot be run, as ${error.message}: ${repair}`))
   )
-  return Option.some({ version: found.version, executablePath })
+  return Option.some({ version: found.version, build: found.build, executablePath })
 })
 
 /**
@@ -477,7 +486,7 @@ const whileLocked = <A, E, R>(directory: string, wait: Duration.Duration, publis
           }
           if ((yield* Clock.currentTimeMillis) >= deadline) {
             return yield* problem(
-              `another xrio browser update is installing a build in ${directory}: wait for it, or remove ${lock} and `
+              `another xrio browser install or update is installing a build in ${directory}: wait for it, or remove ${lock} and `
                 + `${takeover} if none is`
             )
           }
@@ -521,7 +530,7 @@ const startsAs = Effect.fn("BrowserBuilds.startsAs")(function*(
   return yield* started.xrio ? Effect.void : Effect.fail(problem("its browser, started, is not Xrio Browser"))
 })
 
-/** How an install is held to time. */
+/** How an install is held to time, and which build it keeps in place of its own. */
 export interface InstallOptions {
   /** How long the download may send nothing before it is given up: 60 seconds by default. */
   readonly quietLimit?: Duration.Duration | undefined
@@ -529,6 +538,13 @@ export interface InstallOptions {
   readonly lockWait?: Duration.Duration | undefined
   /** How long the build has to start and to answer each of its checks: 30 seconds by default. */
   readonly startTimeout?: Duration.Duration | undefined
+  /**
+   * Whether the build this release runs by default, read again while the
+   * lock is held, as another install may have made it current, is kept in
+   * place of this one: by default where it stands for this build, as new and
+   * one this release runs (`ReleaseList.standsFor`).
+   */
+  readonly keeps?: ((installed: Installed) => boolean) | undefined
 }
 
 /** How long a build has to start and answer, as the Engine gives a browser by default. */
@@ -554,13 +570,13 @@ const startTimeout = Duration.seconds(30)
  *   (`startsAs`).
  * - Then, while this install alone holds the folder's lock
  *   (`whileLocked`), the build this release runs by default is read again:
- *   a build as new or newer that this release runs (`runnable`, by
- *   `ReleaseList.standsFor`), as another install may have made it, is kept,
- *   and this one left; one it does not run is installed over, its folder
- *   kept. Otherwise the folder takes the build's version as its name, or,
+ *   one that `options.keeps` keeps, by default a build as new or newer that
+ *   this release runs (`runnable`, by `ReleaseList.standsFor`), as another
+ *   install may have made it, is kept, and this one left; any other is
+ *   installed over, its folder kept. Otherwise the folder takes the build's version as its name, or,
  *   where a folder of that version is there already, a name of its own
  *   beside it, and this release's default file (`currentName`), synced to
- *   the disk first, names it, each by a rename, all as one step a stop does
+ *   the disk first, names it and its build's identifier, each by a rename, all as one step a stop does
  *   not cut. The default of a release that runs other builds, or of one on
  *   another platform, is left as it is. So an install that fails or is
  *   stopped leaves `xrio` running the old build or the new one whole, never
@@ -644,8 +660,9 @@ export const install = Effect.fn("BrowserBuilds.install")(function*(
       options.lockWait ?? lockWait,
       Effect.gen(function*() {
         const now = yield* current(resolved, runnable).pipe(Effect.orElseSucceed(() => Option.none()))
-        if (Option.isSome(now) && ReleaseList.standsFor(runnable, now.value.version, version)) {
-          // Another install made a build as new or newer, which this release runs, current meanwhile.
+        const keeps = options.keeps ?? ((installed) => ReleaseList.standsFor(runnable, installed.version, version))
+        if (Option.isSome(now) && keeps(now.value)) {
+          // Another install made a build that stands for this one current meanwhile.
           return { executablePath: now.value.executablePath, current: now.value.version, madeCurrentByAnother: true }
         }
         // A folder of this version already there, as one an Engine may still run, a build a default file names
@@ -664,6 +681,7 @@ export const install = Effect.fn("BrowserBuilds.install")(function*(
             `${
               JSON.stringify({
                 version,
+                build: download.build,
                 ...(name === version ? {} : { folder: name }),
                 executable: download.executable
               })

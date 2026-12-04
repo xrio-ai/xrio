@@ -12,7 +12,7 @@ import { createServer } from "node:http"
 import { ErrorBody } from "xrio-contract"
 import * as BrowserBuilds from "../src/BrowserBuilds.ts"
 import { EngineConnection } from "../src/EngineConnection.ts"
-import { notUpdated, usageError } from "../src/ExitCode.ts"
+import { notInstalled, notUpdated, usageError } from "../src/ExitCode.ts"
 import { nameTheBrowser } from "../src/Settings.ts"
 import { withVariable } from "./ProcessVariable.ts"
 import { xrio } from "./Xrio.ts"
@@ -152,6 +152,9 @@ const archiveOf = (version: string, options: ArchiveOptions = {}) =>
 
 const sha256 = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex")
 
+/** The identifier the list gives each build's archive unless a test says otherwise. */
+const listedBuild = "0".repeat(16)
+
 /** What the server sends for a build's archive: the archive, or what a test makes of it. */
 interface Served {
   readonly version: string
@@ -162,19 +165,30 @@ interface Served {
   readonly executable?: string
   /** The platform its download is for: this one by default. */
   readonly platform?: string
-  /** Its download's URL as the list gives it: `<version>.tar.gz`, relative to the list, by default. */
+  /** The archive's file on the server, beside the list: `<version>.tar.gz` by default. */
+  readonly file?: string
+  /** Its download's URL as the list gives it: its file's name, relative to the list, by default. */
   readonly url?: string
+  /** The identifier of the build its archive holds, as the list gives it: `0000000000000000` by default. */
+  readonly build?: string
+  /** The SHA-256 the list gives: the archive's by default. */
+  readonly sha256?: string
+  /** Whether the list marks it a security build: true by default. */
+  readonly security?: boolean
   /** Run as its archive is asked for, before the server answers. */
   readonly asked?: () => void
   /** Sends the archive's first half and then nothing, holding the answer open. */
   readonly stalls?: boolean
 }
 
+/** The file a served archive is at, beside the list. */
+const fileOf = (served: Served) => served.file ?? `${served.version}.tar.gz`
+
 /**
  * A server on 127.0.0.1, until the scope closes, whose `/releases.json`
- * names one security build for this platform for each of `builds`, each
- * archive at `/<version>.tar.gz`, relative to the list, with each path it
- * was asked for.
+ * names one build for this platform for each of `builds`, a security build
+ * unless it says otherwise, each archive at its file (`fileOf`), relative to
+ * the list, with each path it was asked for.
  */
 const releases = (builds: ReadonlyArray<Served>) =>
   Effect.acquireRelease(
@@ -183,14 +197,14 @@ const releases = (builds: ReadonlyArray<Served>) =>
       const list = JSON.stringify({
         builds: builds.map((served) => ({
           version: served.version,
-          security: true,
+          security: served.security ?? true,
           downloads: {
             [served.platform ?? platform]: {
-              url: served.url ?? `${served.version}.tar.gz`,
-              sha256: sha256(served.archive),
+              url: served.url ?? fileOf(served),
+              sha256: served.sha256 ?? sha256(served.archive),
               size: served.archive.length,
               executable: served.executable ?? "chrome",
-              build: "0".repeat(16)
+              build: served.build ?? listedBuild
             }
           }
         }))
@@ -202,7 +216,7 @@ const releases = (builds: ReadonlyArray<Served>) =>
           res.end(list)
           return
         }
-        const served = builds.findLast(({ version }) => req.url === `/${version}.tar.gz`)
+        const served = builds.findLast((each) => req.url === `/${fileOf(each)}`)
         if (served === undefined) {
           res.writeHead(404).end()
           return
@@ -289,7 +303,11 @@ describe.skipIf(process.platform === "win32")("xrio browser update", () => {
           + "the browser xrio runs, which wins over it\n"
       )
       assert.deepStrictEqual(yield* contents(), [library, defaultFile])
-      assert.deepStrictEqual(JSON.parse(yield* currentFile()), { version: library, executable: "chrome" })
+      assert.deepStrictEqual(JSON.parse(yield* currentFile()), {
+        version: library,
+        build: listedBuild,
+        executable: "chrome"
+      })
       assert.strictEqual(yield* fileSystem.readFileString(installed), browserScript(library))
       // Private to this user, as the state directory is.
       assert.strictEqual((yield* fileSystem.stat(directory)).mode & 0o777, 0o700)
@@ -413,7 +431,11 @@ describe.skipIf(process.platform === "win32")("xrio browser update", () => {
           + "Engine that starts\n"
       )
       assert.deepStrictEqual(yield* contents(), [library, defaultFile])
-      assert.deepStrictEqual(JSON.parse(yield* currentFile()), { version: library, executable: "chrome" })
+      assert.deepStrictEqual(JSON.parse(yield* currentFile()), {
+        version: library,
+        build: listedBuild,
+        executable: "chrome"
+      })
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
   it.effect("refuses, before downloading anything, a newer build of a later major version, naming the release it needs", () =>
@@ -476,7 +498,10 @@ describe.skipIf(process.platform === "win32")("xrio browser update", () => {
       const { list } = yield* releases([{ version: library, archive: yield* archiveOf(library), asked: meanwhile }])
       const ran = yield* update(list, "--browser", browser)
       assert.strictEqual(ran.code, 0, ran.stderr)
-      assert.include(ran.stdout, `Xrio Browser ${library}, which another xrio browser update installed meanwhile`)
+      assert.include(
+        ran.stdout,
+        `Xrio Browser ${library}, which another xrio browser install or update installed meanwhile`
+      )
       assert.deepStrictEqual(yield* contents(), [library, defaultFile])
       assert.deepStrictEqual(JSON.parse(yield* currentFile()), { version: library, executable: "chrome" })
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
@@ -504,7 +529,11 @@ describe.skipIf(process.platform === "win32")("xrio browser update", () => {
           const ran = yield* update(list, "--browser", browser)
           assert.strictEqual(ran.code, 0, `${when}: ${ran.stderr}`)
           assert.include(ran.stdout, `Installed Xrio Browser ${library}`, when)
-          assert.deepStrictEqual(JSON.parse(yield* currentFile()), { version: library, executable: "chrome" }, when)
+          assert.deepStrictEqual(JSON.parse(yield* currentFile()), {
+            version: library,
+            build: listedBuild,
+            executable: "chrome"
+          }, when)
           assert.deepStrictEqual(yield* contents(), [library, later, defaultFile].toSorted(), when)
           close()
         }
@@ -533,7 +562,11 @@ describe.skipIf(process.platform === "win32")("xrio browser update", () => {
         const ran = yield* update(list)
         assert.strictEqual(ran.code, 0, ran.stderr)
         assert.include(ran.stdout, `Installed Xrio Browser ${library} at`)
-        assert.deepStrictEqual(JSON.parse(yield* currentFile()), { version: library, executable: "chrome" })
+        assert.deepStrictEqual(JSON.parse(yield* currentFile()), {
+          version: library,
+          build: listedBuild,
+          executable: "chrome"
+        })
         assert.deepStrictEqual(yield* contents(), [library, folder, defaultFile, otherFile].toSorted())
         // Each still runs its own build by default.
         assert.strictEqual(readFileSync(`${directory}/${otherFile}`, "utf8"), otherDefault)
@@ -573,7 +606,11 @@ describe.skipIf(process.platform === "win32")("xrio browser update", () => {
         const ran = yield* update(list)
         assert.strictEqual(ran.code, 0, ran.stderr)
         assert.include(ran.stdout, `Installed Xrio Browser ${library}, which replaces ${beyond}`)
-        assert.deepStrictEqual(JSON.parse(yield* currentFile()), { version: library, executable: "chrome" })
+        assert.deepStrictEqual(JSON.parse(yield* currentFile()), {
+          version: library,
+          build: listedBuild,
+          executable: "chrome"
+        })
         assert.deepStrictEqual(yield* contents(), [library, beyond, defaultFile].toSorted())
         close()
       }
@@ -950,7 +987,11 @@ describe.skipIf(process.platform === "win32")("BrowserBuilds.install", () => {
       )
       assert.deepStrictEqual(done.map(({ current }) => current), [library, library])
       assert.deepStrictEqual(yield* contents(), [library, defaultFile])
-      assert.deepStrictEqual(JSON.parse(yield* currentFile()), { version: library, executable: "chrome" })
+      assert.deepStrictEqual(JSON.parse(yield* currentFile()), {
+        version: library,
+        build: listedBuild,
+        executable: "chrome"
+      })
       assert.strictEqual(yield* fileSystem.readFileString(`${directory}/${library}/chrome`), browserScript(library))
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
@@ -971,7 +1012,7 @@ describe.skipIf(process.platform === "win32")("BrowserBuilds.install", () => {
         const error = yield* Effect.flip(
           BrowserBuilds.install(directory, library, usable, listUrl, runnable, { lockWait: Duration.millis(300) })
         )
-        assert.include(error.message, "another xrio browser update is installing a build")
+        assert.include(error.message, "another xrio browser install or update is installing a build")
         assert.include(error.message, ".lock.takeover if none is")
         assert.strictEqual(yield* fileSystem.readFileString(`${directory}/.lock`), `${ended}\n${place}\n`)
         assert.deepStrictEqual(yield* contents(), [".lock", ".lock.takeover"])
@@ -994,7 +1035,7 @@ describe.skipIf(process.platform === "win32")("BrowserBuilds.install", () => {
       const error = yield* Effect.flip(
         BrowserBuilds.install(directory, library, usable, listUrl, runnable, { lockWait: Duration.millis(300) })
       )
-      assert.include(error.message, "another xrio browser update is installing a build")
+      assert.include(error.message, "another xrio browser install or update is installing a build")
       assert.strictEqual(yield* fileSystem.readFileString(`${directory}/.lock`), theirs)
       assert.deepStrictEqual(yield* contents(), [".lock"])
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
@@ -1052,7 +1093,7 @@ describe.skipIf(process.platform === "win32")("BrowserBuilds.install", () => {
       const error = yield* Effect.flip(
         BrowserBuilds.install(directory, library, usable, listUrl, runnable, { lockWait: Duration.millis(300) })
       )
-      assert.include(error.message, "another xrio browser update is installing a build")
+      assert.include(error.message, "another xrio browser install or update is installing a build")
       assert.strictEqual(yield* fileSystem.readFileString(`${directory}/.lock`), held)
       assert.deepStrictEqual(yield* contents(), [".lock"])
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
@@ -1368,5 +1409,313 @@ describe.runIf(process.platform === "linux")("xrio browser apparmor-profile", ()
       assert.strictEqual(ran.stdout, "")
       assert.include(ran.stderr, "The browser directory's path holds a control or format character")
       assert.isFalse(yield* fileSystem.exists(directory))
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+})
+
+/** The identifier of the build a test's release pins, and of another build of the same version, a rebuild. */
+const pinnedBuild = "1".repeat(16)
+const rebuiltBuild = "2".repeat(16)
+
+/**
+ * A release's pin of `version`, with `downloads` for each platform, in a
+ * file of the test's own, as the package's build writes it: its path.
+ */
+const pinOf = (version: string, downloads: Record<string, { readonly build: string; readonly sha256: string }>) =>
+  Effect.gen(function*() {
+    const fileSystem = yield* FileSystem.FileSystem
+    const file = `${yield* fileSystem.makeTempDirectoryScoped()}/pinned-build.json`
+    yield* fileSystem.writeFileString(file, JSON.stringify({ version, downloads }))
+    return file
+  })
+
+/** A build of `version` installed in `directory`'s `folder`, its version's by default, named by this release's default. */
+const installedBefore = (directory: string, version: string, build: string | undefined, folder = version) => {
+  mkdirSync(`${directory}/${folder}`, { recursive: true, mode: 0o700 })
+  writeFileSync(`${directory}/${folder}/chrome`, browserScript(version), { mode: 0o755 })
+  writeFileSync(
+    `${directory}/${defaultFile}`,
+    JSON.stringify({ version, ...(build === undefined ? {} : { build }), executable: "chrome" })
+  )
+}
+
+describe.skipIf(process.platform === "win32")("xrio browser install", () => {
+  /** `xrio browser install` run against `list` in `directory`, with the release's pin read from `pinFile`. */
+  const install = (directory: string, list: string, pinFile: string | undefined, ...extra: ReadonlyArray<string>) =>
+    xrio(["browser", "install", "--release-list", list, "--browser-directory", directory, ...extra], {
+      env: { XRIO_BROWSER_PATH: undefined },
+      ...(pinFile === undefined ? {} : { pinFile })
+    })
+
+  it.effect("installs the pinned build, found by its identifier past a rebuild listed first, and downloads it once", () =>
+    Effect.gen(function*() {
+      const archive = yield* archiveOf(library)
+      // A rebuild of the pinned version, listed first, as the list's writer puts a new build.
+      const rebuild = yield* archiveOf(library, { script: `${browserScript(library)}// rebuilt\n` })
+      const { asked, list } = yield* releases([
+        { version: library, archive: rebuild, build: rebuiltBuild, file: "rebuilt.tar.gz" },
+        { version: library, archive, build: pinnedBuild }
+      ])
+      const pin = yield* pinOf(library, { [platform]: { build: pinnedBuild, sha256: sha256(archive) } })
+      const { browser, contents, currentFile, directory } = yield* setUp
+      const ran = yield* install(directory, list, pin)
+      assert.strictEqual(ran.code, 0, ran.stderr)
+      const installed = `${realpathSync(directory)}/${library}/chrome`
+      assert.strictEqual(
+        ran.stdout,
+        `Installed Xrio Browser ${library}, the build this release pins, at ${installed}; xrio runs it from the next `
+          + "Engine that starts\n"
+      )
+      assert.deepStrictEqual(asked, ["/releases.json", `/${library}.tar.gz`])
+      assert.deepStrictEqual(yield* contents(), [library, defaultFile])
+      assert.deepStrictEqual(JSON.parse(yield* currentFile()), {
+        version: library,
+        build: pinnedBuild,
+        executable: "chrome"
+      })
+      assert.strictEqual(readFileSync(installed, "utf8"), browserScript(library))
+      // Installed already: neither the list nor the archive is asked for again, and a named browser still wins.
+      const again = yield* install(directory, list, pin, "--browser", browser)
+      assert.strictEqual(again.code, 0, again.stderr)
+      assert.strictEqual(
+        again.stdout,
+        `Xrio Browser ${library}, the build this release pins, is installed already, at ${installed}; --browser still `
+          + "names the browser xrio runs, which wins over it\n"
+      )
+      assert.deepStrictEqual(asked, ["/releases.json", `/${library}.tar.gz`])
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("names what it needs, before asking for anything: a list, a pin, one for this platform, one it can read", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const archive = yield* archiveOf(library)
+      const { asked, list } = yield* releases([{ version: library, archive, build: pinnedBuild }])
+      const { contents, directory } = yield* setUp
+      const noList = yield* xrio(["browser", "install", "--browser-directory", directory])
+      assert.strictEqual(noList.code, usageError)
+      assert.include(noList.stderr, "Name the release list to install from: --release-list, XRIO_RELEASE_LIST")
+      // The test helper's own pin file, which does not exist, as for xrio run from its source.
+      const noPin = yield* install(directory, list, undefined)
+      assert.strictEqual(noPin.code, notInstalled)
+      assert.strictEqual(
+        noPin.stderr,
+        "xrio: This release of xrio pins no build of Xrio Browser, as a release run from its source does not: install "
+          + "the newest build it runs with xrio browser update\n"
+      )
+      const elsewhere = platform === "linux-x64" ? "darwin-arm64" : "linux-x64"
+      const otherPlatform = yield* install(
+        directory,
+        list,
+        yield* pinOf(library, { [elsewhere]: { build: pinnedBuild, sha256: sha256(archive) } })
+      )
+      assert.strictEqual(otherPlatform.code, notInstalled)
+      assert.strictEqual(
+        otherPlatform.stderr,
+        `xrio: This release of xrio pins Xrio Browser ${library} with no build for ${platform}\n`
+      )
+      const unreadable = `${yield* fileSystem.makeTempDirectoryScoped()}/pinned-build.json`
+      for (const text of ["{", JSON.stringify({ version: library, downloads: { [platform]: { build: "x" } } })]) {
+        writeFileSync(unreadable, text)
+        const ran = yield* install(directory, list, unreadable)
+        assert.strictEqual(ran.code, notInstalled, text)
+        assert.include(ran.stderr, `xrio: ${unreadable} is no pin of a build: `, text)
+      }
+      assert.deepStrictEqual(asked, [])
+      assert.deepStrictEqual(yield* contents(), [])
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect.skipIf(!oneVersion)(
+    "refuses, before asking for anything, a pin of a build this release does not run",
+    () =>
+      Effect.gen(function*() {
+        const archive = yield* archiveOf(later)
+        const { asked, list } = yield* releases([{ version: later, archive, build: pinnedBuild }])
+        const { contents, directory } = yield* setUp
+        const ran = yield* install(
+          directory,
+          list,
+          yield* pinOf(later, { [platform]: { build: pinnedBuild, sha256: sha256(archive) } })
+        )
+        assert.strictEqual(ran.code, notInstalled)
+        assert.strictEqual(
+          ran.stderr,
+          `xrio: This release of xrio pins Xrio Browser ${later}, which it is not made to run\n`
+        )
+        assert.deepStrictEqual(asked, [])
+        assert.deepStrictEqual(yield* contents(), [])
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
+  )
+
+  it.effect("refuses, before downloading, a list that gives the pinned build another SHA-256, or no download of it", () =>
+    Effect.gen(function*() {
+      const archive = yield* archiveOf(library)
+      const other = yield* archiveOf(library, { script: `${browserScript(library)}// other\n` })
+      const pin = yield* pinOf(library, { [platform]: { build: pinnedBuild, sha256: sha256(archive) } })
+      const cases = [
+        // The list's download of the pinned build, served whole, as the list describes it.
+        [
+          { version: library, archive: other, build: pinnedBuild },
+          `the release list gives its build ${pinnedBuild} a SHA-256 other than the one this release pins`
+        ],
+        // Only a rebuild of the pinned version, with the pinned archive's own SHA-256.
+        [
+          { version: library, archive, build: rebuiltBuild },
+          `the release list gives no download of its build ${pinnedBuild} for ${platform}`
+        ],
+        // The pinned build, for another platform alone.
+        [
+          { version: library, archive, build: pinnedBuild, platform: `${platform}-other` },
+          `the release list gives no download of its build ${pinnedBuild} for ${platform}`
+        ]
+      ] as const
+      for (const [served, why] of cases) {
+        const { asked, close, list } = yield* releases([served])
+        const { contents, directory } = yield* setUp
+        const ran = yield* install(directory, list, pin)
+        assert.strictEqual(ran.code, notInstalled, why)
+        assert.strictEqual(ran.stderr, `xrio: Xrio Browser ${library} cannot be installed: ${why}\n`)
+        assert.deepStrictEqual(asked, ["/releases.json"], why)
+        assert.deepStrictEqual(yield* contents(), [], why)
+        close()
+      }
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("installs the pinned build where it is not a security build", () =>
+    Effect.gen(function*() {
+      const archive = yield* archiveOf(library)
+      const { list } = yield* releases([{ version: library, archive, build: pinnedBuild, security: false }])
+      const pin = yield* pinOf(library, { [platform]: { build: pinnedBuild, sha256: sha256(archive) } })
+      const { contents, directory } = yield* setUp
+      const ran = yield* install(directory, list, pin)
+      assert.strictEqual(ran.code, 0, ran.stderr)
+      assert.deepStrictEqual(yield* contents(), [library, defaultFile])
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("deletes an altered download of the pinned build and leaves the browser directory as it was", () =>
+    Effect.gen(function*() {
+      const archive = yield* archiveOf(library)
+      const altered = Buffer.from(archive)
+      altered[altered.length - 10] = (altered[altered.length - 10] ?? 0) ^ 0xff
+      const { list } = yield* releases([{ version: library, archive, sent: altered, build: pinnedBuild }])
+      const pin = yield* pinOf(library, { [platform]: { build: pinnedBuild, sha256: sha256(archive) } })
+      const { contents, currentFile, directory } = yield* setUp
+      // A build installed before, of the pinned version but another build, which stays the default.
+      installedBefore(directory, library, rebuiltBuild)
+      const before = yield* currentFile()
+      const ran = yield* install(directory, list, pin)
+      assert.strictEqual(ran.code, notInstalled, ran.stderr)
+      assert.strictEqual(
+        ran.stderr,
+        `xrio: Xrio Browser ${library} was not installed, and the build xrio ran is kept: its SHA-256 is not the one `
+          + "the list gives\n"
+      )
+      assert.strictEqual(ran.stdout, "")
+      assert.deepStrictEqual(yield* contents(), [library, defaultFile])
+      assert.strictEqual(yield* currentFile(), before)
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("installs the pinned build beside another build of its version, installed before or meanwhile", () =>
+    Effect.gen(function*() {
+      const archive = yield* archiveOf(library)
+      const pin = yield* pinOf(library, { [platform]: { build: pinnedBuild, sha256: sha256(archive) } })
+      // Another build of the version, by its identifier or, as a default written before they were recorded, by none.
+      for (const when of ["before", "meanwhile"] as const) {
+        for (const other of [rebuiltBuild, undefined]) {
+          const { contents, currentFile, directory } = yield* setUp
+          if (when === "before") installedBefore(directory, library, other)
+          const { close, list } = yield* releases([{
+            version: library,
+            archive,
+            build: pinnedBuild,
+            ...(when === "meanwhile" ? { asked: () => installedBefore(directory, library, other) } : {})
+          }])
+          const ran = yield* install(directory, list, pin)
+          const label = `${when}, ${other ?? "no identifier"}`
+          assert.strictEqual(ran.code, 0, `${label}: ${ran.stderr}`)
+          const now = JSON.parse(yield* currentFile())
+          assert.deepStrictEqual(now, {
+            version: library,
+            build: pinnedBuild,
+            folder: now.folder,
+            executable: "chrome"
+          })
+          assert.match(now.folder, new RegExp(`^${library.replaceAll(".", "\\.")}-[0-9a-f]{12}$`, "u"), label)
+          assert.strictEqual(
+            ran.stdout,
+            `Installed Xrio Browser ${library}, the build this release pins, at ${
+              realpathSync(directory)
+            }/${now.folder}`
+              + "/chrome; xrio runs it from the next Engine that starts\n",
+            label
+          )
+          // The other build's folder is kept, as an Engine may still run it.
+          assert.deepStrictEqual(yield* contents(), [library, now.folder, defaultFile].toSorted(), label)
+          close()
+        }
+      }
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("keeps the pinned build that another install made current meanwhile, and leaves its own", () =>
+    Effect.gen(function*() {
+      const archive = yield* archiveOf(library)
+      const pin = yield* pinOf(library, { [platform]: { build: pinnedBuild, sha256: sha256(archive) } })
+      const { contents, currentFile, directory } = yield* setUp
+      const { list } = yield* releases([{
+        version: library,
+        archive,
+        build: pinnedBuild,
+        asked: () => installedBefore(directory, library, pinnedBuild)
+      }])
+      const ran = yield* install(directory, list, pin)
+      assert.strictEqual(ran.code, 0, ran.stderr)
+      assert.strictEqual(
+        ran.stdout,
+        `Xrio Browser ${library}, which another xrio browser install or update installed meanwhile, stands for the `
+          + `build this release pins, at ${realpathSync(directory)}/${library}/chrome\n`
+      )
+      assert.deepStrictEqual(yield* contents(), [library, defaultFile])
+      assert.deepStrictEqual(JSON.parse(yield* currentFile()), {
+        version: library,
+        build: pinnedBuild,
+        executable: "chrome"
+      })
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect.skipIf(oneVersion)(
+    "keeps a newer build this release runs, as an update installs, and downloads nothing",
+    () =>
+      Effect.gen(function*() {
+        const archive = yield* archiveOf(library)
+        const { asked, list } = yield* releases([{ version: library, archive, build: pinnedBuild }])
+        const pin = yield* pinOf(library, { [platform]: { build: pinnedBuild, sha256: sha256(archive) } })
+        const { contents, directory } = yield* setUp
+        installedBefore(directory, later, rebuiltBuild)
+        const ran = yield* install(directory, list, pin)
+        assert.strictEqual(ran.code, 0, ran.stderr)
+        assert.strictEqual(
+          ran.stdout,
+          `Xrio Browser ${later}, newer than the build this release pins, ${library}, is installed already, at `
+            + `${realpathSync(directory)}/${later}/chrome\n`
+        )
+        assert.deepStrictEqual(asked, [])
+        assert.deepStrictEqual(yield* contents(), [later, defaultFile])
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
+  )
+
+  it.effect.skipIf(!oneVersion)("installs over a newer build this release does not run", () =>
+    Effect.gen(function*() {
+      const archive = yield* archiveOf(library)
+      const { list } = yield* releases([{ version: library, archive, build: pinnedBuild }])
+      const pin = yield* pinOf(library, { [platform]: { build: pinnedBuild, sha256: sha256(archive) } })
+      const { contents, currentFile, directory } = yield* setUp
+      installedBefore(directory, later, rebuiltBuild)
+      const ran = yield* install(directory, list, pin)
+      assert.strictEqual(ran.code, 0, ran.stderr)
+      assert.include(ran.stdout, `Installed Xrio Browser ${library}, the build this release pins`)
+      assert.deepStrictEqual(JSON.parse(yield* currentFile()), {
+        version: library,
+        build: pinnedBuild,
+        executable: "chrome"
+      })
+      assert.deepStrictEqual(yield* contents(), [library, later, defaultFile].toSorted())
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 })
