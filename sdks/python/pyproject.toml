@@ -6,7 +6,7 @@ version = "0.0.0"
 description = "A client of the Xrio Engine's REST API: Fetch, a Fetch of several URLs, Batch, and a Site's Playbook"
 readme = "README.md"
 license = "MIT"
-license-files = ["LICENSE"]
+license-files = ["LICENSE", "NOTICE"]
 requires-python = ">=3.10"
 # pydantic-core is imported for its error type: with no version of its own,
 # it is whichever version pydantic requires.
