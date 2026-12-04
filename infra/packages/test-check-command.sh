@@ -3,24 +3,26 @@
 # Tests check-command.sh's check of the packed xrio package's files and
 # manifest: the package, built with a release list and packed, passes and
 # holds the pin of the list's first build; built and packed as it is, it
-# holds no pin and passes; and each broken version of it below fails, saying
-# what is wrong with it: a source map, a source file, a test or a fixture
-# among its files, nested or not; the third-party notices, a worker script,
-# one Persona or the whole library missing, or a file beside a Persona named
-# like one; the location database's notice missing, or without DB-IP's
-# credit or its license's link; a string of the code, in a template or in
-# quotes, or a line of the skill file, that names a script or a folder of the
-# repository, with Windows' separators in a raw template, a separator written
-# twice, or a file at its top from its root, through a `..` too, though a
-# comment that names one passes; code that does not parse; a dependency of
-# any kind, a script run at install, a command that is the source's rather
-# than the bundle's, or a name other than `xrio-dev`, the one it is published
-# under. Each is the packed package with its manifest, or its files, changed.
-# And the package as it is fails where it cannot be unpacked to be read. Then
-# the package installs and runs, on Node at its floor, as `xrio-dev`, given
-# by a relative path: its command is `xrio`, and `xrio --version` and `xrio
-# browser path` pass, while the fetches fail, given a browser that is not
-# there. And the whole check
+# holds no pin and passes; given a release list in dist/, which it removes
+# before the build, as a file or a link, pack_package refuses it and leaves
+# it there; and each broken version of it below fails, saying what is wrong
+# with it: a source map, a source file, a test or a fixture among its files,
+# nested or not; the third-party notices, a worker script, one Persona or the
+# whole library missing, or a file beside a Persona named like one; the
+# location database's notice missing, or without DB-IP's credit or its
+# license's link; a string of the code, in a template or in quotes, or a line
+# of the skill file, that names a script or a folder of the repository, with
+# Windows' separators in a raw template, a separator written twice, or a file
+# at its top from its root, through a `..` too, though a comment that names
+# one passes; code that does not parse; a dependency of any kind, a script
+# run at install, a command that is the source's rather than the bundle's,
+# or a name other than `xrio-dev`, the one it is published under. Each is the
+# packed package with its manifest, or its files, changed. And the package
+# as it is fails where it cannot be unpacked to be read. Then the package
+# installs and runs, on Node at its floor, as `xrio-dev`, given by a relative
+# path: its command is `xrio`, and `xrio --version` and `xrio browser path`
+# pass, while the fetches fail, given a browser that is not there. And the
+# whole check
 # refuses to run without a browser to run the command with.
 set -euo pipefail
 # So that a command substitution stops at its first failing step too, as `set -e` alone does not.
@@ -78,21 +80,30 @@ node -e "
 " "$fixture/packed-pin.json" "$fixture/expected-pin.json" || fail 'the packed pin is not the first build of the release list'
 echo "ok: the xrio package, packed with a release list, holds the pin of its first build and passes the check"
 
-# A list in dist/, which pack_package removes before the build runs, is refused before anything is removed, named
-# by its full path, from the package's folder, or after the = of --release-list=, through a .. too.
-for given in "--release-list|$in_dist" "--release-list|dist/releases.json" "--release-list=../xrio/dist/releases.json|"; do
-  IFS='|' read -r flag path <<< "$given"
+# A list in dist/, which pack_package removes before the build runs, is refused before anything is removed: a file
+# named by its full path, from the package's folder, or after the = of --release-list=, through a .. too; and a
+# link in dist/ to a list outside it, which the removal takes though what it names stays.
+for given in "file|--release-list|$in_dist" "file|--release-list|dist/releases.json" \
+  "file|--release-list=../xrio/dist/releases.json|" "link|--release-list|dist/releases.json"; do
+  IFS='|' read -r kind flag path <<< "$given"
+  rm -f "$in_dist"
   mkdir -p "${in_dist%/*}"
-  printf '{"issuedAt":0,"builds":[]}\n' > "$in_dist"
+  if [[ $kind == link ]]; then
+    printf '{"issuedAt":0,"builds":[]}\n' > "$fixture/linked-releases.json"
+    ln -s "$fixture/linked-releases.json" "$in_dist"
+  else
+    printf '{"issuedAt":0,"builds":[]}\n' > "$in_dist"
+  fi
   arguments=("$flag")
   [[ -z $path ]] || arguments+=("$path")
   if pack_package "$root/apps/xrio" "$fixture" "${arguments[@]}" > "$fixture/in-dist.log" 2>&1; then
     cat "$fixture/in-dist.log"
-    fail "pack_package packs with a release list in dist/ (${arguments[*]})"
+    fail "pack_package packs with a release list in dist/ (${arguments[*]}, a $kind)"
   fi
   says in-dist "$fixture/in-dist.log" "names a path in" "pack_package given a release list in dist/"
-  [[ -f $in_dist ]] || fail "pack_package removed the release list in dist/ it was given (${arguments[*]})"
-  echo "ok: pack_package refuses a release list in dist/ given as ${arguments[*]}, and removes nothing"
+  [[ -e $in_dist || -L $in_dist ]] ||
+    fail "pack_package removed the release list in dist/ it was given (${arguments[*]}, a $kind)"
+  echo "ok: pack_package refuses a release list in dist/ given as ${arguments[*]}, a $kind, and removes nothing"
 done
 rm -f "$in_dist"
 

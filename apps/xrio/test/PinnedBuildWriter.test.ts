@@ -45,10 +45,10 @@ const database = (digit: string) => ({
   buildEpoch: 1_764_547_200
 })
 
-/** A release list as its writer writes one: this release's build first, with an archive for two platforms, then an earlier one. */
 /** When the fixtures' lists were written, as the list's writer gives a list its `issuedAt`. */
 const issuedAt = Date.UTC(2026, 11, 4)
 
+/** A release list as its writer writes one: this release's build first, with an archive for two platforms, then an earlier one. */
 const written = {
   issuedAt,
   builds: [
@@ -97,7 +97,6 @@ const pinFrom = (list: unknown) =>
 /** The pin in `pinFile`, as `xrio browser install` reads it. */
 const readBack = (pinFile: string) => PinnedBuild.read().pipe(Effect.provideService(PinnedBuild.PinFile, pinFile))
 
-/** `text` padded with blanks to `bytes` bytes, as the Engine measures a list. */
 /** As many signatures as a list carries, each as long as any, as the list is measured served. */
 const fullySigned = Array.from(
   { length: ReleaseKeys.maxSignatures },
@@ -152,7 +151,11 @@ describe("PinnedBuildWriter", () => {
 
   const refusals: ReadonlyArray<readonly [string, unknown, string]> = [
     ["text that is no JSON", "{", "it is no release list"],
-    ["a list the Engine does not read", { builds: [{ version: library, downloads: {} }] }, "it is no release list"],
+    [
+      "a list the Engine does not read",
+      { issuedAt, builds: [{ version: library, downloads: {} }] },
+      "it is no release list"
+    ],
     ["a list of no build", { issuedAt, builds: [] }, "it names no build"],
     ["a list with no time it was written", { builds: written.builds }, "it is no release list"],
     [
