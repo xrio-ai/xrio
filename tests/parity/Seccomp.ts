@@ -27,14 +27,29 @@ export const sandboxedThreads = Effect.fn("Seccomp.sandboxedThreads")(function*(
   const sandboxedProcess = only(type)
   // Its start, read before anything is awaited after the browser named it, for a test that signals it later.
   const started = startOf(sandboxedProcess.id)
-  const browserSeccomp = yield* Seccomp.ofProcess(browserProcess.id)
+  const threads = yield* filteredThreads(browserProcess.id, sandboxedProcess.id)
+  return { processId: sandboxedProcess.id, browserProcessId: browserProcess.id, started, threads }
+})
+
+/**
+ * The threads of process `processId`, once each is found to carry more
+ * seccomp filters than the browser process `browserProcessId`: Chromium's
+ * sandbox covers them all (`Seccomp.filtered`). Fails first where the kernel
+ * reports no count of filters, which inside a container, where the browser
+ * process runs under the container's own filter, leaves nothing to compare.
+ */
+export const filteredThreads = Effect.fn("Seccomp.filteredThreads")(function*(
+  browserProcessId: number,
+  processId: number
+) {
+  const browserSeccomp = yield* Seccomp.ofProcess(browserProcessId)
   assert.isDefined(browserSeccomp.filterCount, "the kernel reports each thread's Seccomp_filters")
-  const all = yield* Seccomp.threads(sandboxedProcess.id)
+  const all = yield* Seccomp.threads(processId)
   assert.isNotEmpty(all)
   assert.deepStrictEqual(
     all.filter((thread) => Seccomp.filtered(browserSeccomp, thread) !== true),
     [],
-    `every thread has more filters than the browser process's ${browserSeccomp.filterCount}`
+    `every thread of process ${processId} has more filters than the browser process's ${browserSeccomp.filterCount}`
   )
-  return { processId: sandboxedProcess.id, browserProcessId: browserProcess.id, started, threads: all }
+  return all
 })

@@ -21,6 +21,7 @@
     "packages/driver/protocol/js_protocol.json",
     "packages/engine/dawn/gpu_info.json",
     "infra/ci-runner/seccomp.json",
+    "infra/image/seccomp.json",
     "pnpm-lock.yaml",
     "LICENSE",
     "**/LICENSE",
