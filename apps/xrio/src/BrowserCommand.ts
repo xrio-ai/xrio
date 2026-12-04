@@ -7,13 +7,15 @@ import { InvalidRequest } from "xrio-contract"
 import * as AppArmorProfile from "./AppArmorProfile.ts"
 import * as BrowserBuilds from "./BrowserBuilds.ts"
 import { configFlag } from "./ConfigFile.ts"
-import { Exit, notUpdated, usageError } from "./ExitCode.ts"
+import { Exit, notInstalled, notUpdated, usageError } from "./ExitCode.ts"
 import { failWith, jsonLine, printableLine, warn, writeOutput, writeOwnOutput } from "./Output.ts"
+import * as PinnedBuild from "./PinnedBuild.ts"
 import {
   browserDirectoryOf,
   browserFileOf,
   describeSource,
   nameTheBrowser,
+  type Reads,
   readSettings,
   type SettingsFlags,
   settingsFlags
@@ -24,6 +26,50 @@ const stop = (message: string, code: number) => Effect.andThen(warn(message), Ef
 
 /** Says why the update installed nothing, keeping the build `xrio` ran, and exits with `notUpdated`. */
 const failed = (error: { readonly message: string }) => stop(error.message, notUpdated)
+
+/**
+ * Says why the install made nothing the default, every build and the default
+ * as they were and nothing of the download left, and exits with
+ * `notInstalled`.
+ */
+const notDone = (message: string) => stop(message, notInstalled)
+
+/**
+ * What `xrio browser install` and `xrio browser update` read first: the
+ * settings (`readSettings`), with the build installed as the browser only
+ * for the update, which compares the list with it; and the browser
+ * directory, each ending the command with code 2 (`usageError`) where it
+ * cannot be used. With them, `requireListAddress`, which gives the release
+ * list's address, or ends the command with code 2, naming it as the list to
+ * `verb` from, where none is named. Each command runs it only before it
+ * reads the list.
+ */
+const readForBuilds = Effect.fn("xrio.browser.readForBuilds")(function*(
+  input: { readonly config: Option.Option<string>; readonly settings: SettingsFlags },
+  verb: "install" | "update"
+) {
+  const { reads } = yield* readSettings(input.config, input.settings, { resolveDefault: verb === "update" }).pipe(
+    Effect.catch((problem) => stop(problem.message, usageError))
+  )
+  const directory = yield* browserDirectoryOf(reads.browserDirectory.value).pipe(
+    Effect.catch((problem) => stop(problem.message, usageError))
+  )
+  const requireListAddress = Option.match(reads.releaseList.value, {
+    onNone: () =>
+      stop(
+        `Name the release list to ${verb} from: --release-list, XRIO_RELEASE_LIST or releaseList in xrio.yaml`,
+        usageError
+      ),
+    onSome: Effect.succeed
+  })
+  return { reads, directory, requireListAddress }
+})
+
+/** The words that say a setting naming the browser still wins over the default, or none where no setting names one. */
+const stillWins = (browser: Reads["browser"]) =>
+  browser.source._tag === "Default" || Option.isNone(browser.value)
+    ? ""
+    : `; ${describeSource(browser.names, browser.source)} still names the browser xrio runs, which wins over it`
 
 /**
  * `xrio browser update`'s handler: installs the build of Xrio Browser that
@@ -62,21 +108,12 @@ const runUpdate = Effect.fn("xrio.browser.update")(function*(input: {
   readonly config: Option.Option<string>
   readonly settings: SettingsFlags
 }) {
-  const { reads } = yield* readSettings(input.config, input.settings).pipe(
-    Effect.catch((problem) => stop(problem.message, usageError))
-  )
-  const directory = yield* browserDirectoryOf(reads.browserDirectory.value).pipe(
-    Effect.catch((problem) => stop(problem.message, usageError))
-  )
-  if (Option.isNone(reads.releaseList.value)) {
-    return yield* stop(
-      "Name the release list to update from: --release-list, XRIO_RELEASE_LIST or releaseList in xrio.yaml",
-      usageError
-    )
-  }
-  const listUrl = new URL(reads.releaseList.value.value)
+  const { directory, reads, requireListAddress } = yield* readForBuilds(input, "update")
+  // The update always reads the list, so it asks for it first.
+  const address = yield* requireListAddress
+  const listUrl = new URL(address)
   const runnable = yield* SessionPool.runnableBuilds(process.platform).pipe(Effect.catch(failed))
-  const { names, source } = reads.browser
+  const { source } = reads.browser
   // The browser a setting names, which wins over the build installed; the default is the build installed itself.
   const named = source._tag === "Default" ? Option.none<string>() : reads.browser.value
   const installed = yield* BrowserBuilds.current(directory, runnable).pipe(
@@ -93,10 +130,8 @@ const runUpdate = Effect.fn("xrio.browser.update")(function*(input: {
       Effect.catch((error) => stop(error.message, usageError))
     )
     : Option.getOrUndefined(Option.map(installed, ({ version }) => version))
-  const wins = Option.isSome(named)
-    ? `; ${describeSource(names, source)} still names the browser xrio runs, which wins over it`
-    : ""
-  const list = yield* ReleaseList.read(reads.releaseList.value.value).pipe(
+  const wins = stillWins(reads.browser)
+  const list = yield* ReleaseList.read(address).pipe(
     Effect.catch((error) => stop(`The release list cannot be read: ${error.reason}`, notUpdated))
   )
   const platform = ReleaseList.thisPlatform()
@@ -158,7 +193,7 @@ const runUpdate = Effect.fn("xrio.browser.update")(function*(input: {
   )
   if (done.madeCurrentByAnother) {
     return yield* writeOwnOutput(
-      `Xrio Browser ${done.current}, which another xrio browser update installed meanwhile, is as new, at `
+      `Xrio Browser ${done.current}, which another xrio browser install or update installed meanwhile, is as new, at `
         + `${printableLine(done.executablePath)}${wins}`
     )
   }
@@ -178,23 +213,143 @@ const update = Command.make("update", { config: configFlag, settings: settingsFl
 )
 
 /**
+ * `xrio browser install`'s handler: makes the build of Xrio Browser this
+ * release pins for this platform (`PinnedBuild`) the one this release runs by
+ * default, by its version, its build's identifier and its archive's SHA-256
+ * (`PinnedBuild.isPinned`). Where the default is that build already, it
+ * downloads nothing, and says so. Where a folder of the browser directory
+ * holds it, as one installed before and no longer the default, it makes that
+ * folder the default (`BrowserBuilds.select`), downloading nothing. Otherwise
+ * it installs it from the release list (`BrowserBuilds.install`): the list's
+ * download of the pinned identifier, taken only where its SHA-256 is the
+ * pin's (`PinnedBuild.downloadIn`), verified against that SHA-256 and the
+ * list's length before anything of it is used. Any other default, a newer
+ * build `xrio browser update` installed among them, is replaced, its folder
+ * kept; under the lock, a default another install made the pinned build
+ * meanwhile is kept. A setting naming the browser `xrio` runs still wins
+ * over the default, and it says so; the default it resolves to is not read,
+ * so that one that cannot be run is replaced. A setting that cannot be used,
+ * or no list to go by where it downloads, ends it with code 2
+ * (`usageError`): a build already installed needs no list. Where it cannot
+ * make the pinned build the default, it ends with `notInstalled`, every
+ * build and the default as they were, and nothing of the download left; the
+ * browser directory may be left made, or private (`BrowserBuilds.install`).
+ */
+const runInstall = Effect.fn("xrio.browser.install")(function*(input: {
+  readonly config: Option.Option<string>
+  readonly settings: SettingsFlags
+}) {
+  const { directory, reads, requireListAddress } = yield* readForBuilds(input, "install")
+  const platform = ReleaseList.thisPlatform()
+  const pin = yield* PinnedBuild.read().pipe(Effect.catch((error) => notDone(error.message)))
+  if (Option.isNone(pin)) {
+    return yield* notDone(
+      "This release of xrio pins no build of Xrio Browser, as a release run from its source does not: install the "
+        + "newest build it runs with xrio browser update"
+    )
+  }
+  const { version } = pin.value
+  const pinned = PinnedBuild.pinnedFor(pin.value, platform)
+  if (pinned === undefined) {
+    return yield* notDone(`This release of xrio pins Xrio Browser ${version} with no build for ${platform}`)
+  }
+  const runnable = yield* SessionPool.runnableBuilds(process.platform).pipe(
+    Effect.catch((error) => notDone(error.message))
+  )
+  if (!ReleaseList.runs(runnable, version)) {
+    return yield* notDone(`This release of xrio pins Xrio Browser ${version}, which it is not made to run`)
+  }
+  const isPinned = (installed: BrowserBuilds.Installed) => PinnedBuild.isPinned(installed, version, pinned)
+  // A default of the pinned build counts only where its folder is this user's alone now, so that no other account
+  // can change it while that holds.
+  const isPinnedDefault = (installed: BrowserBuilds.Default) => installed.alone && isPinned(installed)
+  const wins = stillWins(reads.browser)
+  const ending = wins === "" ? "; xrio runs it from the next Engine that starts" : wins
+  // A default that cannot be run is replaced, and its folder kept.
+  const installed = yield* BrowserBuilds.current(directory, runnable).pipe(Effect.orElseSucceed(() => Option.none()))
+  if (Option.isSome(installed) && isPinnedDefault(installed.value)) {
+    return yield* writeOwnOutput(
+      `Xrio Browser ${version}, the build this release pins, is installed already, at `
+        + `${printableLine(installed.value.executablePath)}${wins}`
+    )
+  }
+  const replacing = Option.match(installed, {
+    onNone: () => "",
+    onSome: (other) =>
+      `, in place of ${
+        isPinned(other)
+          ? "a copy of it in a folder other users may enter"
+          : other.version === version
+          ? "another build of it"
+          : other.version
+      }`
+  })
+  const onDisk = yield* BrowserBuilds.findInstalled(directory, isPinned).pipe(
+    Effect.orElseSucceed(() => Option.none())
+  )
+  if (Option.isSome(onDisk)) {
+    const made = yield* BrowserBuilds.select(directory, onDisk.value, runnable, { keeps: isPinnedDefault }).pipe(
+      Effect.catch((error) => notDone(error.message))
+    )
+    return yield* writeOwnOutput(
+      made.madeCurrentByAnother
+        ? meanwhile(version, made.executablePath, wins)
+        : `Made Xrio Browser ${version}, the build this release pins, installed already at `
+          + `${printableLine(made.executablePath)}, the default${replacing}${ending}`
+    )
+  }
+  // Asked for only here, so that a build already on disk is made the default with no list named.
+  const address = yield* requireListAddress
+  const listUrl = new URL(address)
+  const list = yield* ReleaseList.read(address).pipe(
+    Effect.catch((error) => notDone(`The release list cannot be read: ${error.reason}`))
+  )
+  const usable = PinnedBuild.downloadIn(list, listUrl, version, pinned, platform)
+  if (Result.isFailure(usable)) {
+    return yield* notDone(`Xrio Browser ${version} cannot be installed: ${usable.failure}`)
+  }
+  const done = yield* BrowserBuilds.install(directory, version, usable.success, listUrl, runnable, {
+    keeps: isPinnedDefault
+  }).pipe(Effect.catch((error) => notDone(error.message)))
+  return yield* writeOwnOutput(
+    done.madeCurrentByAnother
+      ? meanwhile(version, done.executablePath, wins)
+      : `Installed Xrio Browser ${version}, the build this release pins, at ${printableLine(done.executablePath)}`
+        + `${replacing}${ending}`
+  )
+})
+
+/** What `xrio browser install` says where another install made the pinned build the default meanwhile. */
+const meanwhile = (version: string, executablePath: string, wins: string) =>
+  `Xrio Browser ${version}, the build this release pins, which another xrio browser install or update made the `
+  + `default meanwhile, is at ${printableLine(executablePath)}${wins}`
+
+const install = Command.make("install", { config: configFlag, settings: settingsFlags }, runInstall).pipe(
+  Command.withDescription(
+    "Install the build of Xrio Browser this release of xrio pins, from the release list, verified by its SHA-256 "
+      + "and length; xrio runs it from the next Engine that starts where no setting names a browser"
+  )
+)
+
+/**
  * `xrio browser path`'s handler: writes the file these settings resolve the
  * browser to, the one an Engine started with them launches: the one a
  * setting names, for one named alone the file `PATH` holds of that name
- * (`browserFileOf`), or else the build `xrio browser update` installed last
- * for this release (`readSettings`). It reads the settings alone: it starts,
- * looks for and asks no Engine. A command uses a running Engine only where
- * it runs with the same settings, the browser's file among them, so the
- * file is the browser of every Engine these settings use or start; what a
- * running Engine was started with is `xrio status`'s to say. The path is
- * written as it resolved, with nothing cut from it: it is the command's whole
- * answer, the caller's own setting asked for, and a file's name may hold what
- * reads as a URL's query or user info, as `/opt/chrome:stable?beta/chrome`,
- * which a cut would turn into another file's. With `--json` it is JSON's text
- * of it (`jsonLine`), and otherwise one line with its backslashes doubled and
- * its control and format characters escaped (`printableLine`). With no browser
- * named and none installed, or a setting that cannot be used, it ends as an
- * invalid request, code 2, as `xrio fetch` does.
+ * (`browserFileOf`), or else the build `xrio browser install` or `update`
+ * made the default for this release (`readSettings`). It reads the settings
+ * alone: it starts, looks for and asks no Engine. A command uses a running
+ * Engine only where it runs with the same settings, the browser's file
+ * among them, so the file is the browser of every Engine these settings use
+ * or start; what a running Engine was started with is `xrio status`'s to
+ * say. The path is written as it resolved, with nothing cut from it: it is
+ * the command's whole answer, the caller's own setting asked for, and a
+ * file's name may hold what reads as a URL's query or user info, as
+ * `/opt/chrome:stable?beta/chrome`, which a cut would turn into another
+ * file's. With `--json` it is JSON's text of it (`jsonLine`), and otherwise
+ * one line with its backslashes doubled and its control and format
+ * characters escaped (`printableLine`). With no browser named and none
+ * installed, or a setting that cannot be used, it ends as an invalid
+ * request, code 2, as `xrio fetch` does.
  */
 const runPath = Effect.fn("xrio.browser.path")(function*(input: {
   readonly json: boolean
@@ -306,5 +461,5 @@ const apparmorProfile = Command.make(
 /** `xrio browser`: the builds of Xrio Browser that `xrio` runs. */
 export const browserCommand = Command.make("browser").pipe(
   Command.withDescription("Manage the build of Xrio Browser that xrio runs, and name the browser it runs"),
-  Command.withSubcommands([update, path, apparmorProfile])
+  Command.withSubcommands([install, update, path, apparmorProfile])
 )

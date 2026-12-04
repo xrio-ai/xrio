@@ -5,7 +5,7 @@
  * from, each request over this machine's own connection with nothing about
  * its user in it.
  */
-import { type Duration, Effect, Exit, Result, Schema, Scope } from "effect"
+import { type Duration, Effect, Exit, Option, Result, Schema, Scope } from "effect"
 import { type ClientRequest, type IncomingMessage, request as httpRequest } from "node:http"
 import { request as httpsRequest } from "node:https"
 import { BuildVersion as ContractBuildVersion } from "xrio-contract"
@@ -202,7 +202,7 @@ export const LocationDatabaseDownload = Schema.Struct({
 })
 export type LocationDatabaseDownload = typeof LocationDatabaseDownload.Type
 
-/** A build's download as `xrio browser update` can use it: what the list gives, and the URL it is at. */
+/** A build's download as `xrio browser install` and `xrio browser update` use it: what the list gives, and its URL. */
 export interface Usable {
   readonly download: Download
   readonly url: URL
@@ -227,10 +227,42 @@ export const downloadOf = (
   return usableOf(first.get(version), listUrl, platform)
 }
 
+const decodeIdentified = Schema.decodeUnknownOption(Schema.Struct({ build: BuildIdentifier }))
+
+/**
+ * The download for `platform` of the build of `version` whose identifier is
+ * `build` in `list`, the list at `listUrl`, as `xrio browser install` can
+ * use it, or why it cannot: the first such download that can be used, as
+ * `usableOf` judges each for the install and the update alike, of a
+ * security build or not, past any rebuild of the version and past a record
+ * of that identifier that cannot be used, whose reason is given where no
+ * later one can.
+ */
+export const downloadOfBuild = (
+  list: ReleaseList,
+  listUrl: URL,
+  version: string,
+  build: string,
+  platform: string
+): Result.Result<Usable, string> => {
+  let refused: Result.Result<Usable, string> | undefined
+  for (const listed of list.builds) {
+    if (listed.version !== version || !Object.hasOwn(listed.downloads, platform)) continue
+    const record = listed.downloads[platform]
+    const identified = decodeIdentified(record)
+    if (Option.isNone(identified) || identified.value.build !== build) continue
+    const usable = usableOf(record, listUrl, platform)
+    if (Result.isSuccess(usable)) return usable
+    refused ??= usable
+  }
+  return refused ?? Result.fail(`the release list gives no download of its build ${build} for ${platform}`)
+}
+
 /**
  * `record`, a build's download for `platform` in the list at `listUrl`, as
  * the update can use it, or why not: the one judgement of a download, which
- * the update and the warning (`foundForEach`) both go by.
+ * the update, the warning (`foundForEach`) and `xrio browser install`
+ * (`downloadOfBuild`) all go by.
  */
 const usableOf = (record: unknown, listUrl: URL, platform: string): Result.Result<Usable, string> => {
   const decoded = Schema.decodeUnknownResult(Download)(record)

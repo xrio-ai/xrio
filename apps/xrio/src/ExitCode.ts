@@ -47,6 +47,19 @@ export const usageError = 2
 export const notUpdated = 1
 
 /**
+ * `xrio browser install` did not make the build this release pins the
+ * default, and every build and the default are as they were, with nothing
+ * of the download left: this release pins no build of Xrio Browser, none for
+ * this platform, or one it does not run; the pin, the Persona library or
+ * the release list could not be read; the list gives no download of the
+ * pinned build for this platform, or one whose SHA-256 is not the pin's; or
+ * the build could not be downloaded, verified, installed or made the
+ * default. It is 1, as for any command that fails for a reason of its own
+ * rather than the request's.
+ */
+export const notInstalled = 1
+
+/**
  * `xrio` did not run: the Node release it was started on is outside the range
  * its package declares, and nothing said to run anyway (`NodeRelease.ts`).
  * It is 1, as for any command that fails for a reason of its own rather than

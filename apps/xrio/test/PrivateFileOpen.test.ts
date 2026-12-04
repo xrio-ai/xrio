@@ -34,6 +34,8 @@ const opens = vi.hoisted(() => {
   const state = {
     slow: false,
     delay: 0,
+    /** While set, only opens of a path in this folder wait while `slow` is set. */
+    slowWithin: undefined as string | undefined,
     /** While set, each open waits for it before Node's own. */
     openHold: undefined as Promise<void> | undefined,
     /** While set, each handle's `close` waits for it before the handle's own. */
@@ -103,10 +105,10 @@ const opens = vi.hoisted(() => {
 })
 
 // Node's `open`, counting each open as it begins, then held while `opens.openHold` is set, then made to wait
-// `opens.delay`, or `openDelay` when that is 0, while `opens.slow` is set; with each handle's `close` held while
-// `opens.closeHold` is; counting the handles it gives, those closed and the opens that failed, each count waking
-// the cases' waits, so that a case waits for what it checks, such as a handle that came after its read ended to
-// be closed, not for a time it guesses long enough. The finder's, the record's and `xrio serve`'s cases below are
+// `opens.delay`, or `openDelay` when that is 0, while `opens.slow` is set, for a path in `opens.slowWithin` alone
+// when that is set; with each handle's `close` held while `opens.closeHold` is; counting the handles it gives,
+// those closed and the opens that failed, each count waking the cases' waits, so that a case waits for what it
+// checks, such as a handle that came after its read ended to be closed, not for a time it guesses long enough. The finder's, the record's and `xrio serve`'s cases below are
 // here for this same mock, which reaches every read of the Engine's private files.
 vi.mock("node:fs/promises", async (original) => {
   const actual = await original<typeof import("node:fs/promises")>()
@@ -116,7 +118,8 @@ vi.mock("node:fs/promises", async (original) => {
       opens.begun++
       opens.changed()
       if (opens.openHold !== undefined) await opens.openHold
-      if (opens.slow) await new Promise((resolve) => setTimeout(resolve, opens.delay || openDelay))
+      const slowed = opens.slowWithin === undefined || String(args[0]).startsWith(`${opens.slowWithin}/`)
+      if (opens.slow && slowed) await new Promise((resolve) => setTimeout(resolve, opens.delay || openDelay))
       const handle = await actual.open(...args).catch((cause: unknown) => {
         opens.failed++
         opens.changed()
@@ -273,13 +276,16 @@ describe("xrio serve, refused, on a file system slow to open", () => {
           { mode: 0o600 }
         )
         // Each open of the record or the key file waits 2 s: the refused start's read of the record takes 2 s of
-        // its 3, and the look at the record's URL, which reads both again, has the 1 s left.
+        // its 3, and the look at the record's URL, which reads both again, has the 1 s left. Only opens in the state
+        // directory wait, so that the settings' read of the browser directory's default file, elsewhere, does not.
         yield* Effect.addFinalizer(() =>
           Effect.sync(() => {
             opens.slow = false
             opens.delay = 0
+            opens.slowWithin = undefined
           })
         )
+        opens.slowWithin = directory
         opens.delay = 2_000
         opens.slow = true
         const begun = Date.now()

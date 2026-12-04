@@ -27,6 +27,7 @@ import { runWith, StdoutIsTerminal } from "../src/Cli.ts"
 import { Place, type Whereabouts } from "../src/ConfigFile.ts"
 import { EngineConnection, EngineNotReached } from "../src/EngineConnection.ts"
 import { NodeVersion } from "../src/NodeRelease.ts"
+import { PinFile } from "../src/PinnedBuild.ts"
 import { onFileSystem } from "./FileSystemChange.ts"
 
 /** What `xrio` wrote, and the code it would have exited with. */
@@ -57,6 +58,12 @@ interface XrioOptions {
    * the home folder; this process's own if left out.
    */
   readonly place?: Whereabouts
+  /**
+   * The file `xrio browser install` reads the release's pin from; a file of
+   * the run's own that does not exist if left out, so that no test reads a
+   * pin a developer's package build wrote.
+   */
+  readonly pinFile?: string
   /** The Node version `xrio` checks as it starts, such as `24.22.0`; the running Node's if left out. */
   readonly nodeVersion?: string
   /** The terminal the wizard's prompts read and draw on; the process's own if left out. */
@@ -208,13 +215,15 @@ export const xrio = (args: ReadonlyArray<string>, options: XrioOptions = {}) =>
         return Reflect.get(target, key, receiver)
       }
     })
-    const { stateDirectory, configFile, browserDirectory } = yield* Effect.gen(function*() {
+    const { stateDirectory, configFile, browserDirectory, noPin } = yield* Effect.gen(function*() {
       const fileSystem = yield* FileSystem.FileSystem
-      const file = `${yield* fileSystem.makeTempDirectoryScoped()}/xrio.yaml`
+      const folder = yield* fileSystem.makeTempDirectoryScoped()
+      const file = `${folder}/xrio.yaml`
       yield* fileSystem.writeFileString(file, "")
       return {
         stateDirectory: yield* fileSystem.makeTempDirectoryScoped(),
         configFile: file,
+        noPin: `${folder}/pinned-build.json`,
         // Empty, so that no run starts a build a developer installed.
         browserDirectory: yield* fileSystem.makeTempDirectoryScoped()
       }
@@ -250,6 +259,7 @@ export const xrio = (args: ReadonlyArray<string>, options: XrioOptions = {}) =>
           ? (effect) => effect
           : Effect.provideService(Terminal.Terminal, options.terminal),
         Effect.provideService(StdoutIsTerminal, options.stdoutIsTerminal ?? true),
+        Effect.provideService(PinFile, options.pinFile ?? noPin),
         options.nodeVersion === undefined
           ? (effect) => effect
           : Effect.provideService(NodeVersion, options.nodeVersion),
