@@ -28,18 +28,22 @@
 # passing test, refuses the build. Runtime skips are counted separately. It is
 # staged in <ci-dir>/builds/<hash>, the hash of what the variant is made from
 # (browser-inputs.sh), which CI looks for, with the variant and the native
-# tests' results in its STAGED.txt. Only the files Chromium's own Linux
-# installer ships are copied (chrome/installer/linux/common/installer.py),
-# with libffmpeg.so, which our build keeps apart, the fonts Sessions present,
-# checked against browser/fonts/sources.txt and linked from one shared copy,
-# and the test-only native Persona fixture when the repository includes its
-# source. Binaries are stripped. A build goes under a new name, never over one
-# a job may be using. The newest hundred of each variant stay, about 100 GB in
-# all: more than twice the most staged so far while one browser pull request
-# was open, with up to four browser branches staging. Main's release build,
-# which record-main-inputs.sh names, stays however old it is. After retention,
-# shared font files that no stage links are removed, with linking and removal
-# both holding <ci-dir>/fonts.lock.
+# tests' results in its STAGED.txt. Of the build's own files, it copies the
+# ones a user's archive of it takes, as browser/tools/pack.py --list names
+# them, which needs depot_tools' gn on PATH: the files Chromium's own Linux
+# installer ships (chrome/installer/linux/common/installer.py) that this
+# build made, as gn names them, with libffmpeg.so, which our build keeps
+# apart. So a file an earlier build left in <out-dir> is not staged, and a
+# build that made a pseudo-locale's pack is refused. With them go the fonts
+# Sessions present, checked against browser/fonts/sources.txt and linked from
+# one shared copy, and the test-only native Persona fixture when the
+# repository includes its source. Binaries are stripped. A build goes under a
+# new name, never over one a job may be using. The newest hundred of each
+# variant stay, about 100 GB in all: more than twice the most staged so far
+# while one browser pull request was open, with up to four browser branches
+# staging. Main's release build, which record-main-inputs.sh names, stays
+# however old it is. After retention, shared font files that no stage links
+# are removed, with linking and removal both holding <ci-dir>/fonts.lock.
 set -euo pipefail
 
 readonly usage="usage: stage-browser.sh [--variant <variant>] <repo-dir> <out-dir> [<ci-dir>]"
@@ -79,6 +83,45 @@ native_tests() {
 }
 entries=$(native_tests)
 
+# The checkout holds exactly its patches, with nothing uncommitted: src and
+# each patched dependency on its xrio branch, and each branch holding its
+# series' patches, no more and no fewer, compared by content (git patch-id),
+# src's from the release tag, each patched dependency's from the revision the
+# release pins it at; and the upstream files our code follows unchanged since
+# someone last read them.
+check_checkout() {
+  local repository directory base patches branch_ids repo_ids path
+  local repositories=(.)
+  require_no_import_in_progress "$src"
+  require_patched_checkout "$src" "$version"
+  while IFS= read -r path; do
+    if [[ -n $path ]]; then repositories+=("$path"); fi
+  done <<<"$dependencies"
+  for repository in "${repositories[@]}"; do
+    directory=$(repository_dir "$src" "$repository")
+    base=$(repository_base "$src" "$version" "$repository")
+    patches=$(repository_patches "$repository")
+    branch_ids=$(git -C "$directory" log --reverse --format=%H "$base..xrio" |
+      while read -r commit; do git -C "$directory" show "$commit" | git patch-id --stable | cut -d' ' -f1; done)
+    repo_ids=$(grep -v -e '^#' -e '^$' "$patches/series" |
+      while read -r patch; do git patch-id --stable <"$patches/$patch" | cut -d' ' -f1; done)
+    [[ $branch_ids == "$repo_ids" ]] ||
+      die "the xrio branch of $directory does not hold exactly the patches of $patches"
+  done
+  # What our code copies from upstream changes only with a new Chromium
+  # version, which this makes someone read before the version reaches CI. It
+  # runs before listing, so that a new version's changed installer module is
+  # refused for this, not for how listing fails on it.
+  bash "$browser_dir/tools/check-followed-upstream.sh" "$src"
+}
+# Listing runs the checkout's installer module and gn on its build files, so
+# the checkout is checked first; and again once the fingerprint below is
+# taken, which holds what was checked.
+check_checkout
+# Listed once, before the fingerprint, which holds the listed files.
+shipped=$(python3 -B "$browser_dir/tools/pack.py" --list "$src" "$out") ||
+  die "the files of the build a user's archive takes cannot be listed"
+
 # The fonts Sessions present (browser/fonts/sources.txt), each installed with
 # its listed checksum, and nothing else: a build whose fonts are missing or
 # changed is not staged.
@@ -99,37 +142,14 @@ check_fonts() {
     die "$out/xrio_fonts holds files browser/fonts/sources.txt does not list: build again"
 }
 
-# What a staged build holds, relative to the output directory, as Chromium's
-# installer has it: what it requires, its alternatives, and what it ships when
-# the build has it, with libffmpeg.so, and the native Persona fixture and its
-# record when the repository has its source. chrome_management_service is
-# required by the installer, which builds it for itself, not by the browser.
+# What a staged build holds, relative to the output directory: the files a
+# user's archive takes from the build, and the native Persona fixture and its
+# record when the repository has its source, and the fonts.
 artifacts() {
-  local file
-  printf '%s\n' chrome chrome_crashpad_handler resources.pak icudtl.dat
   if [[ -f $browser_dir/xrio/common/persona.cc ]]; then
     printf '%s\n' xrio_persona_validator_fixture XRIO_PERSONA_VALIDATOR_BUILD.txt
   fi
-  if [[ -e $out/chrome_100_percent.pak ]]; then
-    printf '%s\n' chrome_100_percent.pak chrome_200_percent.pak
-  else
-    printf '%s\n' theme_resources_100_percent.pak ui_resources_100_percent.pak
-  fi
-  if [[ -e $out/v8_context_snapshot.bin ]]; then echo v8_context_snapshot.bin; else echo snapshot_blob.bin; fi
-  if [[ -e $out/PrivacySandboxAttestationsPreloaded/manifest.json ]]; then
-    printf '%s\n' PrivacySandboxAttestationsPreloaded/manifest.json PrivacySandboxAttestationsPreloaded/privacy-sandbox-attestations.dat
-  fi
-  if [[ -e $out/MEIPreload/manifest.json ]]; then
-    printf '%s\n' MEIPreload/manifest.json MEIPreload/preloaded_data.pb
-  fi
-  for file in chrome_management_service default_apps lib/libc++.so libEGL.so libGLESv2.so \
-    libLiteRtWebGpuAccelerator.so liboptimization_guide_internal.so libqt5_shim.so libqt6_shim.so \
-    libvk_swiftshader.so libvulkan.so.1 vk_swiftshader_icd.json libffmpeg.so; do
-    if [[ -e $out/$file ]]; then echo "$file"; fi
-  done
-  for file in "$out"/locales/*.pak; do
-    if [[ -e $file ]]; then echo "locales/${file##*/}"; fi
-  done
+  echo "$shipped"
   if [[ -f $browser_dir/fonts/sources.txt ]]; then echo xrio_fonts; fi
 }
 
@@ -171,32 +191,10 @@ verified=$(fingerprint)
 # after this check is caught when the fingerprint is taken again.
 if [[ -f $browser_dir/fonts/sources.txt ]]; then check_fonts; fi
 
-require_no_import_in_progress "$src"
-require_patched_checkout "$src" "$version"
-# What our code copies from upstream changes only with a new Chromium version,
-# which this makes someone read before the version reaches CI.
-bash "$browser_dir/tools/check-followed-upstream.sh" "$src"
-
-# Each repository's branch holds its series' patches, no more and no fewer,
-# compared by content (git patch-id): src's from the release tag, each patched
-# dependency's from the revision the release pins it at. The build has our
-# C++ code as it is here, and is newer than src's last commit; a patched
-# dependency's revision is checked through chrome's build record below.
-repositories=(.)
-while IFS= read -r path; do
-  if [[ -n $path ]]; then repositories+=("$path"); fi
-done <<<"$dependencies"
-for repository in "${repositories[@]}"; do
-  directory=$(repository_dir "$src" "$repository")
-  base=$(repository_base "$src" "$version" "$repository")
-  patches=$(repository_patches "$repository")
-  branch_ids=$(git -C "$directory" log --reverse --format=%H "$base..xrio" |
-    while read -r commit; do git -C "$directory" show "$commit" | git patch-id --stable | cut -d' ' -f1; done)
-  repo_ids=$(grep -v -e '^#' -e '^$' "$patches/series" |
-    while read -r patch; do git patch-id --stable <"$patches/$patch" | cut -d' ' -f1; done)
-  [[ $branch_ids == "$repo_ids" ]] ||
-    die "the xrio branch of $directory does not hold exactly the patches of $patches"
-done
+check_checkout
+# The build has our C++ code as it is here, and is newer than src's last
+# commit; a patched dependency's revision is checked through chrome's build
+# record below.
 diff -r -q "$browser_dir/xrio" "$src/xrio" >/dev/null || die "$src/xrio differs from $browser_dir/xrio: build again"
 [[ -x $out/chrome ]] || die "$out has no chrome"
 (($(stat -c %Y "$out/chrome") >= $(git -C "$src" log -1 --format=%ct refs/heads/xrio))) ||
@@ -350,7 +348,7 @@ link_fonts() (
   done < <(find "$out/xrio_fonts" -mindepth 1 -type f -print0)
 ) 9>"$fonts_lock"
 
-# Copies one file or directory of the build, stripping binaries; a missing
+# Copies one file of the build, or its fonts, stripping binaries; a missing
 # one stops the staging.
 copy() {
   local file=$1
@@ -358,8 +356,6 @@ copy() {
   mkdir -p "$(dirname "$next/$file")"
   if [[ $file == xrio_fonts ]]; then
     link_fonts
-  elif [[ -d $out/$file ]]; then
-    cp -R "$out/$file" "$next/$file"
   elif [[ $file == chrome || $file == chrome_crashpad_handler || $file == xrio_persona_validator_fixture || $file == *.so || $file == *.so.* ]]; then
     strip --strip-unneeded -o "$next/$file" "$out/$file"
   else
@@ -367,7 +363,6 @@ copy() {
   fi
 }
 
-compgen -G "$out/locales/*.pak" >/dev/null || die "$out has no locales"
 while read -r file; do copy "$file"; done < <(artifacts)
 
 {

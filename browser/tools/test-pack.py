@@ -18,6 +18,7 @@ import random
 import shutil
 import struct
 import subprocess
+import sys
 import tarfile
 import tempfile
 import threading
@@ -33,87 +34,8 @@ _spec.loader.exec_module(pack)
 REPOSITORY = TOOL.parents[2]
 VERSION = (REPOSITORY / "browser/chromium_version.txt").read_text().strip()
 
-# The part of Chromium's chrome/installer/linux/common/installer.py that
-# pack.py calls, with its names, types and rules: required and optional
-# artifacts, stripped copies named NAME.stripped, a directory artifact, the
-# locales found in the output directory and the setuid sandbox it adds unless
-# told not to.
-INSTALLER = '''
-import dataclasses
-import pathlib
-
-
-class StandardPermissions:
-    EXECUTABLE = 0o755
-    REGULAR = 0o644
-    SANDBOX = 0o4755
-
-
-class ArtifactType:
-    BINARY = "binary"
-    DIRECTORY = "directory"
-    RESOURCE = "resource"
-
-
-@dataclasses.dataclass
-class Artifact:
-    src: str | pathlib.Path
-    dst: str | pathlib.Path
-    artifact_type: str
-    mode: int = StandardPermissions.REGULAR
-    strip: bool = False
-    is_optional: bool = False
-
-
-@dataclasses.dataclass
-class InstallerConfig:
-    output_dir: pathlib.Path
-    staging_dir: pathlib.Path
-    channel: str
-    branding: str
-    arch: str
-    target_os: str
-    is_official_build: bool
-    shlib_perms: int
-    info_vars: dict = dataclasses.field(default_factory=dict)
-    include_setuid_sandbox: bool = True
-
-    def get_binary_artifacts(self):
-        progname = self.info_vars["PROGNAME"]
-        artifacts = [
-            Artifact(f"{progname}.stripped", progname, ArtifactType.BINARY, StandardPermissions.EXECUTABLE),
-            Artifact("chrome_crashpad_handler.stripped", "chrome_crashpad_handler", ArtifactType.BINARY,
-                     StandardPermissions.EXECUTABLE),
-            Artifact("chrome_management_service.stripped", "chrome-management-service", ArtifactType.BINARY,
-                     StandardPermissions.EXECUTABLE),
-            Artifact("lib/libc++.so", "lib/libc++.so", ArtifactType.BINARY, self.shlib_perms, strip=True,
-                     is_optional=True),
-            Artifact("libvulkan.so.1.stripped", "libvulkan.so.1", ArtifactType.BINARY, self.shlib_perms,
-                     is_optional=True),
-            Artifact("libqt6_shim.so.stripped", "libqt6_shim.so", ArtifactType.BINARY, self.shlib_perms,
-                     is_optional=True),
-            Artifact("vk_swiftshader_icd.json", "vk_swiftshader_icd.json", ArtifactType.BINARY,
-                     StandardPermissions.REGULAR, is_optional=True),
-        ]
-        if self.include_setuid_sandbox:
-            artifacts.append(Artifact(f"{progname}_sandbox.stripped", "chrome-sandbox", ArtifactType.BINARY,
-                                      StandardPermissions.SANDBOX))
-        return artifacts
-
-    def get_resource_artifacts(self):
-        artifacts = [
-            Artifact("resources.pak", "resources.pak", ArtifactType.RESOURCE, StandardPermissions.REGULAR),
-            Artifact("icudtl.dat", "icudtl.dat", ArtifactType.RESOURCE, StandardPermissions.REGULAR),
-            Artifact("default_apps", "default_apps", ArtifactType.DIRECTORY, is_optional=True),
-        ]
-        for pak in (self.output_dir / "locales").glob("*.pak"):
-            artifacts.append(Artifact(pak.relative_to(self.output_dir), pathlib.Path("locales") / pak.name,
-                                      ArtifactType.RESOURCE, StandardPermissions.REGULAR))
-        return artifacts
-
-    def get_icon_artifacts(self):
-        raise AssertionError("pack.py packs no icon")
-'''
+# A stand-in for Chromium's Linux installer module, with its interface.
+INSTALLER = TOOL.parent / "fixtures/installer.py"
 
 FONTS = {"Anton-Regular.ttf": b"anton", "ubuntu2404/usr/share/fonts/truetype/a.ttf": b"set font"}
 
@@ -139,9 +61,10 @@ def sha256(data):
 class Fixture:
     """An output directory with build.sh's record of its chrome, a copy of
     this repository's browser/ and of what else packing reads, and a
-    checkout's src with its installer module, in a temporary folder; and
-    first on PATH a stand-in for gn, which names the files of RUNTIME_DEPS
-    as `gn desc` names chrome's runtime dependencies."""
+    checkout's src with its installer module, in a temporary folder; and in
+    the folder `tools`, for a test to put on PATH, a stand-in for gn, which
+    names the files of RUNTIME_DEPS as `gn desc` names chrome's runtime
+    dependencies."""
 
     def __init__(self, root):
         self.root = root
@@ -149,7 +72,7 @@ class Fixture:
         self.out = root / "src/out/Release"
         self.repo = root / "repo"
         self.installer = self.src / "chrome/installer/linux/common/installer.py"
-        self.write(self.installer, INSTALLER.encode())
+        self.write(self.installer, INSTALLER.read_bytes())
         self.deps = root / "runtime_deps.txt"
         self.write_deps(RUNTIME_DEPS)
         tools = root / "gn-tools"
@@ -163,7 +86,7 @@ class Fixture:
             ).encode(),
         )
         (tools / "gn").chmod(0o755)
-        self.path = f"{tools}:{os.environ['PATH']}"
+        self.tools = tools
         shutil.copytree(REPOSITORY / "browser", self.repo / "browser")
         self.write(self.repo / "infra/ci-runner/browser-inputs.sh", (REPOSITORY / "infra/ci-runner/browser-inputs.sh").read_bytes())
         for name in ("chrome", "chrome_crashpad_handler", "libffmpeg.so", "libvulkan.so.1", "lib/libc++.so",
@@ -260,6 +183,13 @@ OWN = {
     "personas/desktop-a.json", "personas/laptop-b.json", "xrio-build.json",
 }
 EXPECTED = (INSTALLED - set(pack.LEFT_OUT)) | OWN
+# What the archive takes from the build itself, by the paths in the output
+# directory that `pack.py --list` prints.
+BUILT = {
+    "chrome", "chrome_crashpad_handler", "lib/libc++.so", "libvulkan.so.1", "vk_swiftshader_icd.json",
+    "resources.pak", "icudtl.dat", "default_apps/external_extensions.json", "default_apps/libhelper.so",
+    "locales/en-US.pak", "locales/fr.pak", "libffmpeg.so",
+}
 BINARIES = {"chrome", "chrome_crashpad_handler", "lib/libc++.so", "libvulkan.so.1", "libffmpeg.so"}
 
 
@@ -274,9 +204,32 @@ class PackTest(unittest.TestCase):
         self.addCleanup(self.folder.cleanup)
         self.root = Path(self.folder.name)
         self.fixture = Fixture(self.root)
-        path = os.environ["PATH"]
-        os.environ["PATH"] = self.fixture.path
-        self.addCleanup(os.environ.__setitem__, "PATH", path)
+        self.on_path(self.fixture.tools)
+
+    def on_path(self, path):
+        """Puts PATH first on PATH until the test ends."""
+        before = os.environ["PATH"]
+        os.environ["PATH"] = f"{path}:{before}"
+        self.addCleanup(os.environ.__setitem__, "PATH", before)
+
+    def strip_first(self, *commands):
+        """Puts first on PATH a stand-in for strip, which runs once every file
+        is copied and checked: it runs the shell COMMANDS, then strips as
+        strip does."""
+        real = shutil.which("strip")
+        tools = self.root / "tools"
+        tools.mkdir()
+        (tools / "strip").write_text("#!/bin/sh\n" + "".join(f"{command}\n" for command in commands) + f"exec '{real}' \"$@\"\n")
+        (tools / "strip").chmod(0o755)
+        self.on_path(tools)
+
+    def list_paths(self):
+        """What `pack.py --list` prints of the fixture's build, its status,
+        and what it prints as its error."""
+        printed, error = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(printed), contextlib.redirect_stderr(error):
+            status = pack.main(["--list", str(self.fixture.src), str(self.fixture.out)])
+        return printed.getvalue().splitlines(), status, error.getvalue()
 
     def test_the_list_is_the_installers_without_what_it_leaves_out_with_xrios_own(self):
         self.assertEqual(set(pack.LEFT_OUT), {"chrome-management-service"})
@@ -468,6 +421,55 @@ class PackTest(unittest.TestCase):
         second = self.fixture.pack("second.tar.xz")
         self.assertEqual(first.read_bytes(), second.read_bytes())
 
+    def test_refuses_a_pseudo_locales_pack_this_build_makes(self):
+        for name in ("locales/en-XA.pak", "locales/ar-XB_FEMININE.pak"):
+            with self.subTest(name):
+                self.fixture.write_deps(RUNTIME_DEPS + [name])
+                self.fixture.rebuilt(name, b"pseudo")
+                try:
+                    with self.assertRaisesRegex(pack.PackError, f"{name} is a pseudo-locale's pack, which Chrome does not ship"):
+                        self.fixture.pack()
+                    paths, status, error = self.list_paths()
+                    self.assertEqual((paths, status), ([], 1))
+                    self.assertIn(f"{name} is a pseudo-locale's pack", error)
+                finally:
+                    (self.fixture.out / name).unlink()
+                    self.fixture.write_deps(RUNTIME_DEPS)
+
+    def test_lists_what_it_takes_from_the_build_by_its_paths_there(self):
+        self.assertEqual(self.list_paths(), (sorted(BUILT), 0, ""))
+        # Whatever the build's variant, which a stage for CI may be of.
+        self.fixture.record(variant="dcheck")
+        self.assertEqual(self.list_paths(), (sorted(BUILT), 0, ""))
+
+    def test_lists_nothing_of_a_build_without_its_record(self):
+        (self.fixture.out / "XRIO_CHROME_BUILD.txt").unlink()
+        paths, status, error = self.list_paths()
+        self.assertEqual((paths, status), ([], 1))
+        self.assertIn("has no XRIO_CHROME_BUILD.txt", error)
+
+    def test_writes_nothing_in_the_checkout_whatever_python_is_told(self):
+        # As a plain `python3` without -B would write the installer's
+        # compiled copy beside it.
+        writes_bytecode = sys.dont_write_bytecode
+        sys.dont_write_bytecode = False
+        self.addCleanup(setattr, sys, "dont_write_bytecode", writes_bytecode)
+        self.assertEqual(self.list_paths()[1], 0)
+        self.fixture.pack()
+        self.assertEqual(list(self.fixture.installer.parent.iterdir()), [self.fixture.installer])
+        self.assertIs(sys.dont_write_bytecode, False)
+
+    def test_lists_nothing_of_a_folder_with_its_settings_written_after_its_build(self):
+        os.utime(self.fixture.out / "args.gn", (4_000_000_000, 4_000_000_000))
+        paths, status, error = self.list_paths()
+        self.assertEqual((paths, status), ([], 1))
+        self.assertIn("args.gn is newer than the build's record", error)
+
+    def test_lists_a_folder_with_files_an_earlier_build_left_as_one_without(self):
+        Fixture.write(self.fixture.out / "PrivacySandboxAttestationsPreloaded/manifest.json", b"left")
+        Fixture.write(self.fixture.out / "locales/en-XA.pak", b"left by an earlier build")
+        self.assertEqual(self.list_paths(), (sorted(BUILT), 0, ""))
+
     def test_refuses_a_required_artifact_this_build_does_not_make(self):
         self.fixture.write_deps([line for line in RUNTIME_DEPS if line != "icudtl.dat"])
         with self.assertRaisesRegex(pack.PackError, "icudtl.dat, which Chromium's installer requires, is not a file this build makes"):
@@ -569,25 +571,15 @@ class PackTest(unittest.TestCase):
         self.assertEqual(set(self.root.iterdir()), before)
 
     def test_archives_the_bytes_it_checked_whatever_changes_after(self):
-        # A stand-in for strip, which runs once every file is copied and
-        # checked, changes a font and a library entry where packing took
-        # them, then strips as strip does.
-        real = shutil.which("strip")
-        tools = self.root / "tools"
-        tools.mkdir()
+        # Strip's stand-in changes a font and a library entry where packing
+        # took them.
         font = self.fixture.out / "xrio_fonts/Anton-Regular.ttf"
         entry = self.fixture.repo / "packages/engine/personas/laptop-b.json"
         original = font.read_bytes(), entry.read_bytes()
-        (tools / "strip").write_text(
-            "#!/bin/sh\n"
-            f"printf changed > '{font}'\n"
-            f"printf '{{\"device\": {{\"browserVersion\": \"1.0.0.0\"}}}}' > '{entry}'\n"
-            f"exec '{real}' \"$@\"\n"
+        self.strip_first(
+            f"printf changed > '{font}'",
+            f"printf '{{\"device\": {{\"browserVersion\": \"1.0.0.0\"}}}}' > '{entry}'",
         )
-        (tools / "strip").chmod(0o755)
-        path = os.environ["PATH"]
-        os.environ["PATH"] = f"{tools}:{path}"
-        self.addCleanup(os.environ.__setitem__, "PATH", path)
         archive = self.fixture.pack()
         self.assertNotEqual((font.read_bytes(), entry.read_bytes()), original)
         with tarfile.open(archive, "r:xz") as tar:
@@ -595,16 +587,10 @@ class PackTest(unittest.TestCase):
         self.assertEqual(packed, original)
 
     def test_reports_chrome_as_it_was_built_whatever_replaces_it_after(self):
-        # A stand-in for strip, which runs once every file is copied, makes
-        # chrome longer where packing took it, then strips as strip does.
-        real = shutil.which("strip")
-        tools = self.root / "tools"
-        tools.mkdir()
+        # Strip's stand-in makes chrome longer where packing took it.
         chrome = self.fixture.out / "chrome"
         built = chrome.stat().st_size
-        (tools / "strip").write_text(f"#!/bin/sh\nprintf 'a later build' >> '{chrome}'\nexec '{real}' \"$@\"\n")
-        (tools / "strip").chmod(0o755)
-        os.environ["PATH"] = f"{tools}:{os.environ['PATH']}"
+        self.strip_first(f"printf 'a later build' >> '{chrome}'")
         printed = io.StringIO()
         archive = self.root / "browser.tar.xz"
         with contextlib.redirect_stdout(printed):
