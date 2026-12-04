@@ -67,10 +67,20 @@ describe("the Node range the manifests declare", () => {
     assert.include(readFileSync(join(root, "README.md"), "utf8"), `Node \`${range}\`, the range`)
   })
 
-  it("takes in the Node of CI's runner image", () => {
-    const image = readFileSync(join(root, "infra", "ci-runner", "Dockerfile"), "utf8")
-    const version = /^ARG NODE_VERSION=(\S+)$/m.exec(image)?.[1]
+  // The xrio image's users run its Node, so that one is held as the runner's
+  // is; and it is the runner's, on which the tests pass.
+  it.each(["infra/ci-runner/Dockerfile", "infra/image/Dockerfile"])("takes in the Node of %s", (path) => {
+    const version = nodeVersionOf(path)
     assert.isDefined(version, "the image's NODE_VERSION")
     assert.isTrue(semver.satisfies(version ?? "", range), `${version} in ${range}`)
   })
+
+  it("is the Node of the xrio image the Node of CI's runner image", () => {
+    assert.strictEqual(nodeVersionOf("infra/image/Dockerfile"), nodeVersionOf("infra/ci-runner/Dockerfile"))
+  })
 })
+
+/** The Node version the Dockerfile at `path` names in its NODE_VERSION. */
+function nodeVersionOf(path: string): string | undefined {
+  return /^ARG NODE_VERSION=(\S+)$/m.exec(readFileSync(join(root, path), "utf8"))?.[1]
+}
