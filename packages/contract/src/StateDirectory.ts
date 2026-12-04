@@ -166,20 +166,28 @@ export const isAbsoluteOn = (platform: string, path: string): boolean =>
     : path.startsWith("/")
 
 /**
+ * A path from a drive's root, or from a share's server and name after two
+ * separators, as `\\server\share` and a device's `\\?\C:\` are; a
+ * share's path of extended length, `\\?\UNC\` or `\\.\UNC\`, with its
+ * server and name after `UNC`.
+ */
+const fullyQualifiedOnWindows =
+  /^(?:[A-Za-z]:[\\/]|[\\/]{2}[?.][\\/][Uu][Nn][Cc][\\/]+[^\\/]+[\\/]+[^\\/]+|[\\/]{2}(?![?.][\\/][Uu][Nn][Cc](?:[\\/]|$))[^\\/]+[\\/]+[^\\/]+)/
+
+/**
  * Whether `path` names one place on `platform` whatever the working
  * directory and the current drive: on Windows, one that starts with a
  * drive's letter, a colon and a separator, or with a share's server and
- * name after two separators, as `\\server\share` and a device's
- * `\\?\C:\` do, so that a name joined to it is a folder in it and not
- * the share's own name; elsewhere, an absolute one. So on Windows
- * `\folder`, from the current drive's root, `C:folder`, from the drive's
- * own working directory, and `\\server` alone are not, though Node's
- * `path` takes the first and the last as absolute.
+ * name, after two separators as in `\\server\share`, or after
+ * `\\?\UNC\` in a path of extended length, so that a name joined to it
+ * is a folder in it and not the share's own name, or with a device's name,
+ * as `\\?\C:\`; elsewhere, an absolute one. So on Windows `\folder`,
+ * from the current drive's root, `C:folder`, from the drive's own working
+ * directory, `\\server` alone and `\\?\UNC\server` alone are not,
+ * though Node's `path` takes all but the second as absolute.
  */
 export const isFullyQualifiedOn = (platform: string, path: string): boolean =>
-  platform === "win32"
-    ? /^(?:[A-Za-z]:[\\/]|[\\/]{2}[^\\/]+[\\/]+[^\\/]+)/.test(path)
-    : path.startsWith("/")
+  platform === "win32" ? fullyQualifiedOnWindows.test(path) : path.startsWith("/")
 
 /**
  * `base` and `parts` joined with `platform`'s separator as written, not
@@ -224,10 +232,16 @@ export const environmentVariable = Effect.fn("StateDirectory.environmentVariable
     if (platform !== "win32" || written !== undefined || name.includes("_")) return written
     const provider = yield* ConfigProvider.ConfigProvider
     const root = yield* provider.load([]).pipe(Effect.mapError((error) => new Config.ConfigError(error)))
-    const key = root?._tag === "Record"
-      ? [...root.keys].find((each) => each !== name && each.toUpperCase() === name.toUpperCase())
-      : undefined
-    return key === undefined ? undefined : yield* read(key)
+    // A key at the root may be only the start of longer names, as `LocalAppData` of `LocalAppData_OVERRIDE`,
+    // with no value of its own: each other case of the name is read in turn, until one holds a value.
+    const others = root?._tag === "Record"
+      ? [...root.keys].filter((each) => each !== name && each.toUpperCase() === name.toUpperCase())
+      : []
+    for (const key of others) {
+      const value = yield* read(key)
+      if (value !== undefined) return value
+    }
+    return undefined
   }
 )
 

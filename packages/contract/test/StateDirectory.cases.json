@@ -510,6 +510,42 @@
         "variable": "USERPROFILE",
         "insteadOf": "LOCALAPPDATA"
       }
+    },
+    {
+      "name": "Windows, LOCALAPPDATA a server alone, in a path of extended length",
+      "platform": "win32",
+      "home": "C:\\Users\\u",
+      "dataHome": null,
+      "localAppData": "\\\\?\\UNC\\fileserver",
+      "path": "C:\\Users\\u\\AppData\\Local\\xrio\\State",
+      "madeFrom": "USERPROFILE"
+    },
+    {
+      "name": "Windows, LOCALAPPDATA a server alone and a separator, in a path of extended length",
+      "platform": "win32",
+      "home": "C:\\Users\\u",
+      "dataHome": null,
+      "localAppData": "\\\\?\\UNC\\fileserver\\",
+      "path": "C:\\Users\\u\\AppData\\Local\\xrio\\State",
+      "madeFrom": "USERPROFILE"
+    },
+    {
+      "name": "Windows, LOCALAPPDATA a share, in a path of extended length",
+      "platform": "win32",
+      "home": "C:\\Users\\u",
+      "dataHome": null,
+      "localAppData": "\\\\?\\UNC\\server\\share",
+      "path": "\\\\?\\UNC\\server\\share\\xrio\\State",
+      "madeFrom": "LOCALAPPDATA"
+    },
+    {
+      "name": "Windows, LOCALAPPDATA a share, in a device path of extended length",
+      "platform": "win32",
+      "home": "C:\\Users\\u",
+      "dataHome": null,
+      "localAppData": "\\\\.\\unc\\server\\share",
+      "path": "\\\\.\\unc\\server\\share\\xrio\\State",
+      "madeFrom": "LOCALAPPDATA"
     }
   ]
 }

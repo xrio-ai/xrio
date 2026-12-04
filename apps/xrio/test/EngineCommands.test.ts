@@ -243,8 +243,7 @@ const signingWith = (engineSecret: string | undefined) => (asked: Asked): Answer
  * connected, and its exit code and what it wrote. It reads an empty config
  * file of the test's own, with a home folder, XDG folders and Windows'
  * folders of the test's own, so that no settings file of the developer's is
- * read; and it is ended
- * by SIGKILL when the scope closes, if it still runs.
+ * read; and it is ended by SIGKILL when the scope closes, if it still runs.
  */
 const mcp = (directory: string, variables: Readonly<Record<string, string>>) =>
   Effect.gen(function*() {

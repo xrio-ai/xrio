@@ -166,7 +166,15 @@ describe("The default state directory", () => {
 
   it("takes as fully qualified on Windows a path from a drive's root or a share, and not one from the current drive", () => {
     for (
-      const each of ["C:\\", "c:/srv", "C:\\Users\\u", "\\\\server\\share", "//server/share", "\\\\?\\C:\\srv"]
+      const each of [
+        "C:\\",
+        "c:/srv",
+        "C:\\Users\\u",
+        "\\\\server\\share",
+        "//server/share",
+        "\\\\?\\C:\\srv",
+        "\\\\?\\UNC\\server\\share"
+      ]
     ) {
       assert.isTrue(isFullyQualifiedOn("win32", each), each)
     }
@@ -184,6 +192,10 @@ describe("The default state directory", () => {
         ":\\srv",
         "\\\\server",
         "\\\\server\\",
+        "\\\\?\\UNC\\server",
+        "\\\\?\\UNC\\server\\",
+        "\\\\.\\unc\\server",
+        "\\\\?\\UNC",
         "\\\\\\srv"
       ]
     ) {
@@ -231,6 +243,15 @@ describe("environmentVariable", () => {
     assert.isUndefined(readIn("win32", "LOCALAPPDATA", { LOCALAPPDATA: "" }))
     assert.isUndefined(readIn("linux", "LOCALAPPDATA", { LocalAppData: "D:\\Local" }))
     assert.strictEqual(readIn("linux", "XDG_DATA_HOME", { XDG_DATA_HOME: "/srv" }), "/srv")
+    // A key that is only the start of longer names holds no value of its own, in either order.
+    for (
+      const env of [
+        { LocalAppData_OVERRIDE: "E:\\scratch", localappdata: "D:\\Local" },
+        { localappdata: "D:\\Local", LocalAppData_OVERRIDE: "E:\\scratch" }
+      ]
+    ) {
+      assert.strictEqual(readIn("win32", "LOCALAPPDATA", env), "D:\\Local", JSON.stringify(env))
+    }
     // A name with `_` as written alone, on Windows too.
     assert.strictEqual(readIn("win32", "XRIO_STATE_DIRECTORY", { XRIO_STATE_DIRECTORY: "D:\\state" }), "D:\\state")
   })

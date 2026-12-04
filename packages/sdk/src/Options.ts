@@ -32,10 +32,10 @@ export interface Options {
    * `xrio` in `~/Library/Application Support` on macOS, `xrio\State` in
    * `LOCALAPPDATA` or in `AppData\Local` in the profile's folder on
    * Windows, and `xrio` in `XDG_DATA_HOME` or `~/.local/share` elsewhere,
-   * found as `xrio serve` finds its own. One the Engine would not take, that is an empty one or
-   * one holding a NUL character, U+FFFD or an unpaired surrogate, fails
-   * with `InvalidOptions`; a relative one is read from the client's working
-   * directory.
+   * found as `xrio serve` finds its own. One the Engine would not take,
+   * that is an empty one or one holding a NUL character, U+FFFD or an
+   * unpaired surrogate, fails with `InvalidOptions`; a relative one is read
+   * from the client's working directory.
    */
   readonly stateDirectory?: string
 }

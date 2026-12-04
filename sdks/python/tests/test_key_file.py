@@ -185,6 +185,9 @@ def test_the_state_directory_is_in_xdg_data_home_when_it_is_absolute_and_else_in
 HOME_VARIABLE = "USERPROFILE" if sys.platform == "win32" else "HOME"
 """The variable this system's home folder is read from, as Node reads it."""
 
+USABLE_HOME = "a fully qualified path, with a drive or a share" if sys.platform == "win32" else "an absolute path"
+"""What this system's refusal of a home folder asks for: on Windows a path from the drive's root is absolute too."""
+
 
 @pytest.mark.parametrize("home", ["", "relative/home"])
 def test_refuses_a_default_state_directory_made_from_a_relative_home(
@@ -194,7 +197,7 @@ def test_refuses_a_default_state_directory_made_from_a_relative_home(
     monkeypatch.delenv("XDG_DATA_HOME", raising=False)
     monkeypatch.delenv("LOCALAPPDATA", raising=False)
     monkeypatch.setenv(HOME_VARIABLE, home)
-    with pytest.raises(KeyFileError, match=f"{HOME_VARIABLE}, which is not an absolute path"):
+    with pytest.raises(KeyFileError, match=f"{HOME_VARIABLE}, which is not {USABLE_HOME}"):
         default_state_directory()
 
 
@@ -218,7 +221,17 @@ def test_on_windows_the_state_directory_is_in_localappdata_and_else_in_the_profi
     assert default_state_directory() == "D:\\Local\\xrio\\State"
     # Unset, empty, relative or drive-relative, it is not read, so that the folder does not move with the
     # current drive.
-    for ignored in [None, "", "Local", "D:Local", "\\Local", "\\\\fileserver", "\\\\fileserver\\"]:
+    for ignored in [
+        None,
+        "",
+        "Local",
+        "D:Local",
+        "\\Local",
+        "\\\\fileserver",
+        "\\\\fileserver\\",
+        "\\\\?\\UNC\\fileserver",
+        "\\\\.\\UNC\\fileserver\\",
+    ]:
         if ignored is None:
             monkeypatch.delenv("LOCALAPPDATA")
         else:

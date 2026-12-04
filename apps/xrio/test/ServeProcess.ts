@@ -85,9 +85,9 @@ const command = (where: Where, args: ReadonlyArray<string>, variables: Readonly<
  * or, with none, on what its config file names, or else the default, with
  * `HOME`, `XDG_DATA_HOME` and, for Windows, `USERPROFILE` and
  * `LOCALAPPDATA` pointed at folders beside `cacheFolder`, so that no test
- * runs on a developer's own state directory or caches. It
- * logs everything, with the browser `XRIO_BROWSER_PATH` names, and sets
- * `options.variables` beside its own. Gives its first line as `url`, its
+ * runs on a developer's own state directory or caches. It logs everything,
+ * with the browser `XRIO_BROWSER_PATH` names, and sets `options.variables`
+ * beside its own. Gives its first line as `url`, its
  * first `options.lines` lines, 1 by default, as `urls`, once it has written
  * them whole, its handle, and `drained`, which waits until both its standard
  * output and its standard error have ended and gives all they held;
