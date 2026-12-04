@@ -194,6 +194,28 @@ function Get-NewSockets([string[]]$Baseline, [int]$Worker, [datetime]$Since, [sw
   }
 }
 
+# The error a sampler ended with, as it wrote it to $File, for a start, a
+# check or a stop that finds it ended or not sampling: nothing when it wrote
+# none, as when it was stopped from outside.
+function Get-SamplerError([string]$File) {
+  $text = "$(Get-Content $File -Raw -ErrorAction SilentlyContinue)".Trim()
+  if ($text) { "The sampler's error:"; $text }
+}
+
+# Waits for $Sampler, a process just started, to write its first beat to
+# $BeatFile: when it ends first, or 30 s pass, it prints the error the
+# sampler kept in $ErrorFile and throws, so that no step runs unwatched.
+function Wait-FirstBeat($Sampler, [string]$BeatFile, [string]$ErrorFile) {
+  $deadline = (Get-Date).AddSeconds(30)
+  while (-not (Test-Path $BeatFile)) {
+    if ($Sampler.HasExited -or (Get-Date) -gt $deadline) {
+      Get-SamplerError $ErrorFile
+      throw "The sampler, process $($Sampler.Id), did not sample"
+    }
+    Start-Sleep -Milliseconds 200
+  }
+}
+
 if ($MyInvocation.InvocationName -eq ".") { return }
 if ($Command -notin @("start", "check", "stop", "sample") -or -not $Record) {
   throw "usage: watch-listeners.ps1 start|check|stop <record>"
@@ -205,14 +227,6 @@ $sinceFile = "$Record.since"
 $samplerFile = "$Record.sampler"
 $beatFile = "$Record.beat"
 $samplerErrorFile = "$Record.sampler-error"
-
-# The error the sampler ended with, as it wrote it, for a check or a stop
-# that finds it ended or not sampling: nothing when it wrote none, as when it
-# was stopped from outside.
-function Get-SamplerError {
-  $text = "$(Get-Content $samplerErrorFile -Raw -ErrorAction SilentlyContinue)".Trim()
-  if ($text) { "The sampler's error:"; $text }
-}
 
 # How the sampler and the checks open the beat: each lets the other read and
 # write it meanwhile, so that a check's read never keeps the sampler's write
@@ -316,16 +330,7 @@ switch ($Command) {
       "-NoProfile", "-NonInteractive", "-File", $PSCommandPath, "sample", $Record
     )
     Set-Content $samplerFile $sampler.Id
-    # The start fails unless the sampler has sampled, so that no step runs
-    # unwatched.
-    $deadline = (Get-Date).AddSeconds(30)
-    while (-not (Test-Path $beatFile)) {
-      if ($sampler.HasExited -or (Get-Date) -gt $deadline) {
-        Get-SamplerError
-        throw "The sampler, process $($sampler.Id), did not sample"
-      }
-      Start-Sleep -Milliseconds 200
-    }
+    Wait-FirstBeat $sampler $beatFile $samplerErrorFile
     "The sampler: process $($sampler.Id)"
   }
   "sample" {
@@ -349,7 +354,7 @@ switch ($Command) {
   "check" {
     $beat = Get-Beat
     if (-not (Get-Sampler) -or -not (Test-Recent $beat)) {
-      Get-SamplerError
+      Get-SamplerError $samplerErrorFile
       "::error::The listener watch: its sampler has ended or stopped sampling, so no tests run unwatched"
       exit 1
     }
@@ -365,7 +370,7 @@ switch ($Command) {
       $failed += "the sampler had not sampled within 15 s before the stop, so the run was not watched to its end"
     }
     # Printed before the last readings, which may fail as the sampler's did.
-    if ($failed.Count -gt 0) { Get-SamplerError }
+    if ($failed.Count -gt 0) { Get-SamplerError $samplerErrorFile }
     $baseline = @(Get-Content $baselineFile)
     $worker = [int](Get-Content $workerFile)
     $since = [datetime]::Parse((Get-Content $sinceFile), $null, "RoundtripKind")

@@ -31,7 +31,8 @@
 #    ends the sampler, and the check and the stop print its error, the stop
 #    even when its own last reading of the sockets fails;
 # 11. a sampler that cannot read the start's baseline keeps that error;
-# 12. so the start whose sampler cannot read it fails, printing that error;
+# 12. the start's wait for a sampler that ended before its first beat throws,
+#    printing the error the sampler kept, by the start's own function;
 # 13. a write of the sampler's that meets a beat held for less than it tries
 #    is written once the hold is let go, and the same sampler goes on.
 # A process given a stopped process's id has no case here, since Windows does
@@ -265,19 +266,6 @@ if ($LASTEXITCODE -eq 0 -or $kept -notmatch "no-baseline\.baseline") {
   $failures += "no baseline: the sampler did not end keeping its error:`n$kept"
 }
 
-# 12. A start whose sampler cannot read the baseline the start wrote: this
-# account is denied reading the file's data, though it may still write it.
-$denied = Join-Path $Folder "start-denied"
-$account = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-New-Item -ItemType File "$denied.baseline" | Out-Null
-& icacls "$denied.baseline" /deny "*${account}:(RD)" | Out-Null
-if ($LASTEXITCODE -ne 0) { throw "start denied: icacls could not deny reading the baseline" }
-$printed = (& pwsh -NoProfile -NonInteractive -File $watch start $denied 2>&1) -join "`n"
-if ($LASTEXITCODE -eq 0 -or $printed -notmatch "The sampler's error:" -or $printed -notmatch "start-denied\.baseline") {
-  $failures += "start denied: the start did not fail printing its sampler's error:`n$printed"
-}
-& icacls "$denied.baseline" /remove:d "*$account" | Out-Null
-
 # The beat in $Record as its count and its time, read as the checks read it,
 # letting the sampler write meanwhile; nothing where a write has emptied it.
 function Get-SharedBeat([string]$Record) {
@@ -419,6 +407,23 @@ $functions = & {
   # its parent's was: with a system program it is not.
   $table[4].Program = $system
   if (Test-Job 4 1 $table $since) { $found += "the made-up table: process 4, from the system's folders, is the job's through a reused id" }
+
+  # 12. The start's wait for a sampler that ended before its first beat,
+  # having kept its error, as case 11's sampler does.
+  $errorFile = Join-Path $Folder "ended-early.sampler-error"
+  Set-Content $errorFile "System.IO.IOException: a reading that failed"
+  $gone = [pscustomobject]@{ HasExited = $true; Id = 4242 }
+  $printed = (& {
+      try {
+        Wait-FirstBeat $gone (Join-Path $Folder "ended-early.beat") $errorFile
+      } catch {
+        "threw: $_"
+      }
+    }) -join "`n"
+  if ($printed -notmatch "The sampler's error:`nSystem\.IO\.IOException: a reading that failed" -or
+    $printed -notmatch "threw: The sampler, process 4242, did not sample") {
+    $found += "a sampler that ended: the start's wait did not throw printing its error:`n$printed"
+  }
   $found
 }
 $failures += @($functions)
