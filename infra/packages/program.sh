@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # shellcheck shell=bash
-# Sourced by check-runtimes.sh and test-check-packed.sh: a program outside the
-# workspace that installs the packed contract and SDK as a program outside
-# this repository would, and the check of its types against theirs.
+# Sourced by check-runtimes.sh, check-command.sh and test-check-packed.sh: a
+# program outside the workspace that installs the packed contract and SDK as
+# a program outside this repository would, and the check of its types against
+# theirs; and the steps a check of a packed file shares.
 #
 # make_program <dir> <packed contract> <packed SDK> writes, in a new <dir>:
 # - a package.json that depends on both packed files, and on Effect, at the
@@ -25,12 +26,15 @@
 # packed files' own types, as installed.
 #
 # in_runtime <runtime> <argument>... runs a program in a runtime that pnpm
-# fetches, as make_program and check-runtimes.sh do, and says why it failed.
-# It asks pnpm for the runtime three times at most, XRIO_RUNTIME_FETCH_PAUSE
-# seconds apart, 30 unless set, and runs the program once.
+# fetches, as check-runtimes.sh does, and says why it failed. It asks pnpm
+# for the runtime three times at most, XRIO_RUNTIME_FETCH_PAUSE seconds
+# apart, 30 unless set, and runs the program once.
+#
+# npm_install <node> <dir> <argument>... runs npm install in <dir> on the
+# Node executable <node>, as make_program and check-command.sh install.
 #
 # usage: make_program <dir> <packed contract> <packed SDK>; typecheck_program <dir>;
-#        in_runtime <runtime> <argument>...
+#        in_runtime <runtime> <argument>...; npm_install <node> <dir> <argument>...
 
 # The workspace's root, and the versions its catalog names, read with its own YAML reader.
 program_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -141,7 +145,7 @@ in_runtime() {
 }
 
 make_program() {
-  local dir="$1" contract="$2" sdk="$3" effect typescript types floor npm_cli wanted version before
+  local dir="$1" contract="$2" sdk="$3" effect typescript types floor node wanted version before
   mkdir "$dir" || return 1
   # The packed SDK must depend on the packed contract's own version, as a registry would serve it, before the
   # program's override pins the contract to the packed file: otherwise the override would hide a dependency that
@@ -172,17 +176,23 @@ make_program() {
   ' "$dir/package.json" "$contract" "$sdk" "$effect" "$typescript" "$types" || return 1
   cp "$program_root/infra/packages/runtime-check.mjs" "$program_root/infra/packages/program-tsconfig.json" "$dir/" || return 1
   mv "$dir/program-tsconfig.json" "$dir/tsconfig.json" || return 1
-  # npm as the runner has it, run on Node at the floor, so that engine checks read that Node's version.
-  npm_cli="$(npm root -g)/npm/bin/npm-cli.js"
-  [[ -f $npm_cli ]] || { echo "npm's own script is not at $npm_cli" >&2; return 1; }
   # Nothing published less than a day ago, as the workspace installs nothing so new (`minimumReleaseAge`): the
   # program has no lockfile, so a range among its dependencies' own would otherwise take the newest release.
   before="$(node -p 'new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString()')" || return 1
-  (cd "$dir" && in_runtime "node@runtime:$floor" "$npm_cli" install --engine-strict --no-audit --no-fund \
-    --ignore-scripts --loglevel=error --before="$before") || {
+  if ! node="$(runtime_executable "node@runtime:$floor")" || ! npm_install "$node" "$dir" --before="$before"; then
     echo "npm on Node $floor did not install the packed files" >&2
     return 1
-  }
+  fi
+}
+
+# npm as the runner has it, run on <node> so that engine checks read that Node's version: an install with engine
+# checks, no audit or funding message, and no install script, of <argument>....
+npm_install() {
+  local node=$1 dir=$2 npm_cli
+  shift 2
+  npm_cli="$(npm root -g)/npm/bin/npm-cli.js"
+  [[ -f $npm_cli ]] || { echo "npm's own script is not at $npm_cli" >&2; return 1; }
+  (cd "$dir" && "$node" "$npm_cli" install --engine-strict --no-audit --no-fund --ignore-scripts --loglevel=error "$@")
 }
 
 typecheck_program() {

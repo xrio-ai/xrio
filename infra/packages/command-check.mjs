@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Run by check-command.sh in a folder where the packed xrio package is
-// installed: runs the installed command as a user would, with the browser
-// given, against a site of its own on 127.0.0.1, and exits 1, saying what
-// failed, when any run does not give what it should:
+// installed, under the name its manifest gives, `xrio` or another: runs the
+// installed command, which is `xrio` whatever the package's name, as a user
+// would, with the browser given, against a site of its own on 127.0.0.1, and
+// exits 1, saying what failed, when any run does not give what it should:
 // - `xrio --version` names the installed package's version;
 // - `xrio browser path` gives the browser that XRIO_BROWSER_PATH names;
 // - `xrio fetch` in http mode gives an article's text, and a PDF's, whose
@@ -21,7 +22,7 @@
 // the Exit IP lookup itself, so that no request leaves the machine, and the
 // location database every fetch reads is an empty one written for the check.
 //
-// usage: node command-check.mjs <folder of the install> <browser>
+// usage: node command-check.mjs <folder of the install> <package name> <browser>
 import { execFile } from "node:child_process"
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { createServer } from "node:http"
@@ -30,13 +31,13 @@ import { promisify } from "node:util"
 import { pdfOf } from "../../packages/content/test/Pdfs.ts"
 import { maxMindDb } from "../../packages/engine/test/MaxMindDb.ts"
 
-const [folder, browser] = process.argv.slice(2)
-if (folder === undefined || browser === undefined) {
-  process.stderr.write("usage: node command-check.mjs <folder of the install> <browser>\n")
+const [folder, name, browser] = process.argv.slice(2)
+if (folder === undefined || name === undefined || browser === undefined) {
+  process.stderr.write("usage: node command-check.mjs <folder of the install> <package name> <browser>\n")
   process.exit(2)
 }
 const executable = join(folder, "node_modules", ".bin", "xrio")
-const { version } = JSON.parse(readFileSync(join(folder, "node_modules", "xrio", "package.json"), "utf8"))
+const { version } = JSON.parse(readFileSync(join(folder, "node_modules", name, "package.json"), "utf8"))
 
 const article = "The river runs from the mountains to the sea, past farms, towns and old stone bridges."
 const japanese = "日本の川"
@@ -58,7 +59,12 @@ const server = createServer((request, response) => {
   response.writeHead(200, { "content-type": type }).end(body)
 })
 await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve))
-const origin = `http://127.0.0.1:${server.address().port}`
+const address = server.address()
+if (address === null || typeof address === "string") {
+  process.stderr.write(`FAIL: the site listens on no port: ${address}\n`)
+  process.exit(1)
+}
+const origin = `http://127.0.0.1:${address.port}`
 
 // Home, and the folders of settings, data, cache and state the command reads by the XDG variables, in the install's folder.
 const home = join(folder, "home")

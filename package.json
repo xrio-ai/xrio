@@ -46,7 +46,8 @@
     "workspaces": {
       ".": {
         "entry": [
-          "infra/ci-runner/job-limits.mjs"
+          "infra/ci-runner/job-limits.mjs",
+          "infra/packages/command-check.mjs"
         ],
         "ignoreDependencies": [
           "@arethetypeswrong/cli",
@@ -57,7 +58,6 @@
     },
     "ignore": [
       "tests/reference/detectors/**",
-      "infra/packages/command-check.mjs",
       "infra/packages/runtime-check.mjs"
     ],
     "ignoreBinaries": [

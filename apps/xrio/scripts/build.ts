@@ -96,22 +96,27 @@ const bundle = Effect.fn("build.bundle")(function*(path: Path.Path) {
   // A bundle that still holds the workspace's module, or lacks the bundle's,
   // would start its workers from paths the package does not have.
   const modules = written.output.flatMap((file) => file.type === "chunk" ? file.moduleIds : [])
-  if (modules.includes(workspaceFilesModule) || !modules.includes(bundledFilesModule)) {
+  if (modules.includes(workspaceFilesModule)) {
     return yield* new BuildFailed({
-      reason: `the bundle holds ${workspaceFilesModule} in place of ${bundledFilesModule}`
+      reason: `the bundle holds ${workspaceFilesModule}, which it puts its own in place of`
     })
+  }
+  if (!modules.includes(bundledFilesModule)) {
+    return yield* new BuildFailed({ reason: `the bundle lacks ${bundledFilesModule}` })
   }
   return modules
 })
 
 const build = Effect.fn("build")(function*() {
-  const fs = yield* FileSystem.FileSystem
+  const fileSystem = yield* FileSystem.FileSystem
   const path = yield* Path.Path
-  for (const output of outputs) yield* fs.remove(path.join(packageFolder, output), { recursive: true, force: true })
+  for (const output of outputs) {
+    yield* fileSystem.remove(path.join(packageFolder, output), { recursive: true, force: true })
+  }
   const modules = yield* bundle(path)
   const personas = fileURLToPath(new URL("../personas", import.meta.resolve("@xrio-dev/engine")))
-  yield* fs.copy(personas, path.join(packageFolder, "personas"))
-  yield* fs.copy(WorkspaceFiles.characterMapFolder, path.join(packageFolder, "cmaps"))
+  yield* fileSystem.copy(personas, path.join(packageFolder, "personas"))
+  yield* fileSystem.copy(WorkspaceFiles.characterMapFolder, path.join(packageFolder, "cmaps"))
   yield* Console.log(`bundled ${modules.length} modules into ${path.join(packageFolder, "dist")}`)
 })
 

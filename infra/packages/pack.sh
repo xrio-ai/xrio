@@ -1,12 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # shellcheck shell=bash
-# Sourced by check-packed.sh and check-runtimes.sh: pack_package builds a
-# package from nothing, by its own build script, and packs it with pnpm, as
-# a registry would receive it, with its published exports (`publishConfig`)
-# and the versions its workspace and catalog ranges stand for, into a new
-# folder under <out dir>, and prints the packed file's path. The build's
-# output is shown only when it fails: the compiler's suggestions are no
-# problem of the package's. Nothing is published.
+# Sourced by check-packed.sh, check-runtimes.sh, check-command.sh and their
+# tests: pack_package builds a package from nothing, by its own build script,
+# and packs it with pnpm, as a registry would receive it, with its published
+# exports and command (`publishConfig`) and the versions its workspace and
+# catalog ranges stand for, into a new folder under <out dir>, and prints the
+# packed file's path. The build's output is shown only when it fails: the
+# compiler's suggestions are no problem of the package's. Nothing is
+# published.
 #
 # usage: pack_package <package directory> <out dir>
 

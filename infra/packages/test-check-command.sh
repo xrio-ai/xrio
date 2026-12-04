@@ -3,11 +3,15 @@
 # Tests check-command.sh's check of the packed xrio package's files and
 # manifest: the package, built and packed as it is, passes, and each broken
 # version of it below fails, saying what is wrong with it: a source map, a
-# source file, a test or a fixture among its files; a worker script or the
-# Persona library missing; a dependency of any kind, a script run at install,
-# or a command that is the source's rather than the bundle's. Each is the
-# packed package with its manifest, or its files, changed. And the whole
-# check refuses to run without a browser to run the command with.
+# source file, a test or a fixture among its files, nested or not; a worker
+# script, one Persona or the whole library missing; a dependency of any kind,
+# a script run at install, or a command that is the source's rather than the
+# bundle's. Each is the packed package with its manifest, or its files,
+# changed. Then the package installs and runs, on Node at its floor, under
+# each name it may be published as, `xrio` and `xrio-dev`: its command stays
+# `xrio`, and `xrio --version` and `xrio browser path` pass, while the
+# fetches fail, given a browser that is not there. And the whole check
+# refuses to run without a browser to run the command with.
 set -euo pipefail
 # So that a command substitution stops at its first failing step too, as `set -e` alone does not.
 shopt -s inherit_errexit
@@ -20,6 +24,8 @@ fail() { echo "FAIL: $*" >&2; exit 1; }
 
 # shellcheck source=pack.sh
 source "$here/pack.sh"
+# shellcheck source=program.sh
+source "$here/program.sh"
 # shellcheck source=test-packed.sh
 source "$here/test-packed.sh"
 command="$(pack_package "$root/apps/xrio" "$fixture")" || fail 'the xrio package does not pack'
@@ -29,14 +35,20 @@ bash "$here/check-command.sh" --packed "$command" > "$fixture/log" 2>&1 || {
 }
 echo "ok: the xrio package, packed as it is, passes the check"
 
+# One Persona of the Engine's library, which the package must hold.
+personas=("$root"/packages/engine/personas/*.json)
+persona="${personas[0]##*/}"
 # Each case: its name, the change to its manifest, what the check must say, and the change to its files, if any.
 cases=(
   'source-map||the package holds a file it may not: package/dist/main.js.map|touch dist/main.js.map'
   'source||the package holds a file it may not: package/src/main.ts|mkdir src && touch src/main.ts'
   'test||the package holds a file it may not: package/dist/Cli.test.js|touch dist/Cli.test.js'
   'fixture||the package holds a file it may not: package/personas/fixtures/phone.json|mkdir personas/fixtures && touch personas/fixtures/phone.json'
+  'flat-test||the package holds a file it may not: package/dist/test.js|touch dist/test.js'
+  'flat-fixture||the package holds a file it may not: package/personas/test-phone.json|touch personas/test-phone.json'
   'worker-missing||the package lacks package/dist/Worker.js|rm dist/Worker.js'
-  'personas-missing||the package holds no Persona|rm -r personas'
+  "persona-missing||the package lacks package/personas/$persona|rm personas/$persona"
+  "personas-missing||the package lacks package/personas/$persona|rm -r personas"
   'dependency|manifest.dependencies = { effect: "4.1.4" }|the package declares dependencies: effect|'
   'peer-dependency|manifest.peerDependencies = { effect: "4.1.4" }|the package declares peerDependencies: effect|'
   'optional-dependency|manifest.optionalDependencies = { "@napi-rs/canvas": "1.0.13" }|the package declares optionalDependencies: @napi-rs/canvas|'
@@ -52,6 +64,22 @@ for case in "${cases[@]}"; do
   fi
   says "$name" "$fixture/$name.log" "$expected" "the check of the xrio package packed broken"
   echo "ok: $name fails the check, which says: $expected"
+done
+
+# Installed and run on Node at its floor, under each name the package may be published as. The browser is a
+# path no browser is at: `xrio browser path` only names it, and each fetch fails, which shows the check runs them.
+floor="$(node_floor "$root/apps/xrio")"
+for name in xrio xrio-dev; do
+  named="$(repacked "$command" "named-$name" "manifest.name = '$name'")"
+  if XRIO_BROWSER_PATH="$fixture/no-browser" bash "$here/check-command.sh" --installed "$named" "node@runtime:$floor" \
+    > "$fixture/named-$name.log" 2>&1; then
+    cat "$fixture/named-$name.log"
+    fail "the xrio package named $name passes the check with no browser"
+  fi
+  for expected in "ok: xrio --version" "ok: xrio browser path" "FAIL: xrio fetch of an article, in http mode"; do
+    says "named-$name" "$fixture/named-$name.log" "$expected" "the xrio package installed as $name"
+  done
+  echo "ok: the xrio package installed as $name runs xrio --version and xrio browser path, and tries each fetch"
 done
 
 # Without a browser, the whole check stops before it packs anything.
