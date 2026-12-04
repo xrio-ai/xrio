@@ -43,7 +43,7 @@ import { fileURLToPath } from "node:url"
 import { type Plugin, rolldown } from "rolldown"
 import { pinFileName } from "../src/PinnedBuild.ts"
 import * as BundledFiles from "./BundledFiles.ts"
-import { writePin } from "./PinnedBuildWriter.ts"
+import { readPin, writePin } from "./PinnedBuildWriter.ts"
 import { noticesFileName, writeThirdPartyNotices } from "./ThirdPartyNotices.ts"
 
 /** The bundler failed, or its output is not the bundle this build makes. */
@@ -126,6 +126,9 @@ const bundle = Effect.fn("build.bundle")(function*(path: Path.Path) {
 const build = Effect.fn("build")(function*(input: { readonly releaseList: Option.Option<string> }) {
   const fileSystem = yield* FileSystem.FileSystem
   const path = yield* Path.Path
+  // Read and checked first, so that a list among the outputs is read before they are removed, and a list that
+  // cannot be pinned leaves the earlier build as it was.
+  const pin = yield* Effect.transposeOption(Option.map(input.releaseList, readPin))
   for (const output of outputs) {
     yield* fileSystem.remove(path.join(packageFolder, output), { recursive: true, force: true })
   }
@@ -134,9 +137,9 @@ const build = Effect.fn("build")(function*(input: { readonly releaseList: Option
   yield* fileSystem.copy(personaLibraryFolder, path.join(packageFolder, "personas"))
   yield* fileSystem.copy(WorkspaceFiles.characterMapFolder, path.join(packageFolder, "cmaps"))
   yield* Console.log(`bundled ${modules.length} modules into ${path.join(packageFolder, "dist")}`)
-  if (Option.isSome(input.releaseList)) {
-    const { version } = yield* writePin(input.releaseList.value, path.join(packageFolder, pinFileName))
-    yield* Console.log(`pinned Xrio Browser ${version} in ${path.join(packageFolder, pinFileName)}`)
+  if (Option.isSome(pin)) {
+    yield* writePin(pin.value, path.join(packageFolder, pinFileName))
+    yield* Console.log(`pinned Xrio Browser ${pin.value.version} in ${path.join(packageFolder, pinFileName)}`)
   }
 })
 

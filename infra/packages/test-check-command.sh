@@ -29,8 +29,11 @@ here="$(cd "$(dirname "$0")" && pwd)"
 root="$(cd "$here/../.." && pwd)"
 fixture="$(mktemp -d)"
 readonly here root fixture
-# The pin a build given a release list leaves in the package's folder, which the source's command would read too.
-trap 'rm -rf "$fixture"; rm -f "$root/apps/xrio/pinned-build.json"' EXIT
+# The pin a build given a release list leaves in the package's folder, which the source's command would read too,
+# and the list put among the build's outputs below, should the build not have removed it.
+list="$root/apps/xrio/personas/releases.json"
+readonly list
+trap 'rm -rf "$fixture"; rm -f "$root/apps/xrio/pinned-build.json" "$list"' EXIT
 fail() { echo "FAIL: $*" >&2; exit 1; }
 
 # shellcheck source=pack.sh
@@ -41,7 +44,10 @@ source "$here/program.sh"
 source "$here/test-packed.sh"
 # Built with a release list, the package holds the pin of the list's first build, and passes the check. The list
 # is one of the Persona library's version, which the build checks this release runs; the pin it must hold is the
-# first build's version, and per platform its identifier and SHA-256, with its location database's.
+# first build's version, and per platform its identifier and SHA-256, with its location database's. The list lies
+# in personas/, among the outputs the build removes before it writes them again, so that the build must have read
+# it before then.
+mkdir -p "${list%/*}"
 node -e "
   const { readdirSync, readFileSync, writeFileSync } = require('node:fs')
   const [personas, list, pin] = process.argv.slice(1)
@@ -55,8 +61,8 @@ node -e "
   writeFileSync(list, JSON.stringify({ builds: [first, earlier] }))
   writeFileSync(pin, JSON.stringify({ version, downloads: { 'linux-x64': { build: download.build, sha256: download.sha256 } },
     locationDatabase: { sha256: database.sha256, size: database.size, buildEpoch: database.buildEpoch } }))
-" "$root/packages/engine/personas" "$fixture/releases.json" "$fixture/expected-pin.json"
-pinned="$(pack_package "$root/apps/xrio" "$fixture" --release-list "$fixture/releases.json")" ||
+" "$root/packages/engine/personas" "$list" "$fixture/expected-pin.json"
+pinned="$(pack_package "$root/apps/xrio" "$fixture" --release-list "$list")" ||
   fail 'the xrio package does not pack with a release list'
 bash "$here/check-command.sh" --packed "$pinned" > "$fixture/pinned.log" 2>&1 || {
   cat "$fixture/pinned.log"

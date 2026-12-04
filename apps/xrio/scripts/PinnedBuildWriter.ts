@@ -33,9 +33,9 @@ const decodeBuild = Schema.decodeUnknownResult(PinnableBuild)
 
 /**
  * Why `url`, a download's URL in the build to pin, may not be pinned, or
- * none: it must be an `https` URL without a user name or password
- * (`ReleaseList.releaseUrlProblem`), written exactly as the URL Standard's
- * parser writes it back. Such a URL names its scheme and host itself, so
+ * none: it must be an `https` URL without a user name or password, as
+ * `ReleaseList.releaseUrlProblem` asks of an `https` one, written exactly as
+ * the URL Standard's parser writes it back. Such a URL names its scheme and host itself, so
  * `xrio browser install` reads it alike, and takes it, whatever address
  * the list is served from, as the Engine reads a list's address
  * (`ReleaseList.ReleaseListUrl`): a URL relative to the list, or of plain
@@ -45,7 +45,8 @@ const decodeBuild = Schema.decodeUnknownResult(PinnableBuild)
 const downloadUrlProblem = (url: string): string | undefined => {
   const parsed = URL.parse(url)
   if (parsed === null || parsed.href !== url) return "is not written as the URL Standard's parser writes it back"
-  return parsed.protocol === "https:" ? ReleaseList.releaseUrlProblem(parsed) : "is not an https URL"
+  if (parsed.protocol !== "https:") return "is not an https URL"
+  return parsed.username === "" && parsed.password === "" ? undefined : "has a user name or password"
 }
 
 /**
@@ -93,19 +94,24 @@ const pinOf = (text: string): Result.Result<PinnedBuild.PinnedBuild, string> => 
 /** The systems a platform of the list may be of, as Node names them (`process.platform`). */
 const systems: ReadonlyArray<NodeJS.Platform> = ["linux", "darwin", "win32"]
 
-/** The processors a platform of the list may be for, as Node names them (`process.arch`). */
-const processors: ReadonlyArray<NodeJS.Architecture> = [
-  "arm",
-  "arm64",
-  "ia32",
-  "loong64",
-  "mips",
-  "mipsel",
-  "ppc64",
-  "riscv64",
-  "s390x",
-  "x64"
-]
+/**
+ * The processors a platform of the list may be for, as Node names them
+ * (`process.arch`): every one, which the compiler holds the record to.
+ */
+const processors = Object.keys(
+  {
+    arm: true,
+    arm64: true,
+    ia32: true,
+    loong64: true,
+    mips: true,
+    mipsel: true,
+    ppc64: true,
+    riscv64: true,
+    s390x: true,
+    x64: true
+  } satisfies Record<NodeJS.Architecture, true>
+)
 
 /**
  * The system of `platform`, where it is a platform as `ReleaseList.thisPlatform`
@@ -117,15 +123,16 @@ const systemOf = (platform: string): NodeJS.Platform | undefined =>
   systems.find((system) => processors.some((processor) => platform === `${system}-${processor}`))
 
 /**
- * Writes the pin of the release list at `listFile` (`pinOf`) to `pinFile`,
- * a file that must not exist, and gives it. The list must be within the
- * length the Engine reads (`ReleaseList.maxListBytes`), and each platform
- * of its first build one Node names (`systemOf`). A first build this release
- * of `xrio` does not run on one of its platforms
+ * The pin of the release list at `listFile` (`pinOf`), read whole and
+ * checked before anything is written, so that the package's build takes it
+ * before removing its outputs, among which the list may be. The list must be
+ * within the length the Engine reads (`ReleaseList.maxListBytes`), and each
+ * platform of its first build one Node names (`systemOf`). A first build this
+ * release of `xrio` does not run on one of its platforms
  * (`SessionPool.runnableBuilds`) is refused, since `xrio browser install`
  * would refuse to install it there.
  */
-export const writePin = Effect.fn("PinnedBuildWriter.writePin")(function*(listFile: string, pinFile: string) {
+export const readPin = Effect.fn("PinnedBuildWriter.readPin")(function*(listFile: string) {
   const fileSystem = yield* FileSystem.FileSystem
   const bytes = yield* fileSystem.readFile(listFile).pipe(
     Effect.mapError((error) => notWritten(`The release list cannot be read: ${error.message}`))
@@ -160,9 +167,17 @@ export const writePin = Effect.fn("PinnedBuildWriter.writePin")(function*(listFi
       )
     }
   }
+  return pin.success
+})
+
+/** Writes `pin`, as `readPin` gives it, to `pinFile`, a file that must not exist. */
+export const writePin = Effect.fn("PinnedBuildWriter.writePin")(function*(
+  pin: PinnedBuild.PinnedBuild,
+  pinFile: string
+) {
+  const fileSystem = yield* FileSystem.FileSystem
   // A new file only, so that no pin of an earlier build is written over unseen.
-  yield* fileSystem.writeFileString(pinFile, `${JSON.stringify(pin.success, null, 2)}\n`, { flag: "wx" }).pipe(
+  yield* fileSystem.writeFileString(pinFile, `${JSON.stringify(pin, null, 2)}\n`, { flag: "wx" }).pipe(
     Effect.mapError((error) => notWritten(`${pinFile} cannot be written: ${error.message}`))
   )
-  return pin.success
 })

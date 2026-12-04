@@ -5,7 +5,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
 import { ReleaseList, SessionPool } from "@xrio-dev/engine"
 import { Effect, Exit, FileSystem, Option, Result, Schema } from "effect"
-import { writePin } from "../scripts/PinnedBuildWriter.ts"
+import { readPin, writePin } from "../scripts/PinnedBuildWriter.ts"
 import * as PinnedBuild from "../src/PinnedBuild.ts"
 
 /** The version of Xrio Browser the Persona library is for, the one build this release runs on Linux. */
@@ -71,7 +71,11 @@ const withFirst = (fields: Record<string, unknown>) => ({
   builds: [{ ...written.builds[0], ...fields }, ...written.builds.slice(1)]
 })
 
-/** `writePin` run on `list`, written as a file, into a folder of its own: its exit, and the pin's file. */
+/**
+ * The pin of `list`, written as a file, read (`readPin`) and written
+ * (`writePin`) as the package's build does, into a folder of its own: its
+ * exit, and the pin's file.
+ */
 const pinFrom = (list: unknown) =>
   Effect.gen(function*() {
     const fileSystem = yield* FileSystem.FileSystem
@@ -79,21 +83,24 @@ const pinFrom = (list: unknown) =>
     const listFile = `${folder}/releases.json`
     yield* fileSystem.writeFileString(listFile, typeof list === "string" ? list : JSON.stringify(list))
     const pinFile = `${folder}/${PinnedBuild.pinFileName}`
-    const exit = yield* Effect.exit(writePin(listFile, pinFile))
+    const exit = yield* Effect.exit(Effect.flatMap(readPin(listFile), (pin) => writePin(pin, pinFile)))
     return { exit, pinFile }
   })
 
 /** The pin in `pinFile`, as `xrio browser install` reads it. */
-const readPin = (pinFile: string) => PinnedBuild.read().pipe(Effect.provideService(PinnedBuild.PinFile, pinFile))
+const readBack = (pinFile: string) => PinnedBuild.read().pipe(Effect.provideService(PinnedBuild.PinFile, pinFile))
 
-describe("PinnedBuildWriter.writePin", () => {
+/** `text` padded with blanks to `bytes` bytes, as the Engine measures a list. */
+const paddedTo = (text: string, bytes: number) => `${text}${" ".repeat(bytes - Buffer.byteLength(text))}`
+
+describe("PinnedBuildWriter", () => {
   it.effect(
     "pins the list's first build, which xrio browser install then reads and finds in that list, field for field",
     () =>
       Effect.gen(function*() {
         const { exit, pinFile } = yield* pinFrom(written)
         assert.isTrue(Exit.isSuccess(exit))
-        const pin = Option.getOrThrow(yield* readPin(pinFile))
+        const pin = Option.getOrThrow(yield* readBack(pinFile))
         const [first] = written.builds
         assert.deepStrictEqual(pin, {
           version: library,
@@ -123,7 +130,7 @@ describe("PinnedBuildWriter.writePin", () => {
       const { locationDatabase: _, ...first } = written.builds[0] ?? {}
       const { exit, pinFile } = yield* pinFrom({ builds: [first] })
       assert.isTrue(Exit.isSuccess(exit))
-      const pin = Option.getOrThrow(yield* readPin(pinFile))
+      const pin = Option.getOrThrow(yield* readBack(pinFile))
       assert.isFalse(Object.hasOwn(pin, "locationDatabase"))
       assert.deepStrictEqual(Object.keys(pin.downloads).toSorted(), ["linux-arm64", "linux-x64"])
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
@@ -170,7 +177,7 @@ describe("PinnedBuildWriter.writePin", () => {
         "is not written as the URL Standard's parser writes it back"
       ],
       ["with its host in capitals", "https://Releases.example/a.tar.xz", "is not written as the URL Standard's parser"],
-      ["with a user name", "https://user@releases.example/a.tar.xz", "Expected a URL without a user name or password"]
+      ["with a user name", "https://user@releases.example/a.tar.xz", "has a user name or password"]
     ].flatMap(([form = "", url = "", reason = ""]) => [
       [
         `a first build with a download URL ${form}`,
@@ -185,7 +192,7 @@ describe("PinnedBuildWriter.writePin", () => {
     ]),
     [
       "a list past the length the Engine reads",
-      `${JSON.stringify(written)}${" ".repeat(ReleaseList.maxListBytes - JSON.stringify(written).length + 1)}`,
+      paddedTo(JSON.stringify(written), ReleaseList.maxListBytes + 1),
       `bytes long, past the ${ReleaseList.maxListBytes} the Engine reads`
     ]
   ]
@@ -203,10 +210,9 @@ describe("PinnedBuildWriter.writePin", () => {
 
   it.effect("reads a list of the length the Engine reads, to its last byte", () =>
     Effect.gen(function*() {
-      const text = JSON.stringify(written)
-      const { exit, pinFile } = yield* pinFrom(`${text}${" ".repeat(ReleaseList.maxListBytes - text.length)}`)
+      const { exit, pinFile } = yield* pinFrom(paddedTo(JSON.stringify(written), ReleaseList.maxListBytes))
       assert.isTrue(Exit.isSuccess(exit))
-      assert.strictEqual(Option.getOrThrow(yield* readPin(pinFile)).version, library)
+      assert.strictEqual(Option.getOrThrow(yield* readBack(pinFile)).version, library)
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
   it.effect("pins an earlier build of its major for a macOS download, which this release runs there", () =>
@@ -217,7 +223,19 @@ describe("PinnedBuildWriter.writePin", () => {
       })
       const { exit, pinFile } = yield* pinFrom(macOnly)
       assert.isTrue(Exit.isSuccess(exit))
-      assert.strictEqual(Option.getOrThrow(yield* readPin(pinFile)).version, older)
+      assert.strictEqual(Option.getOrThrow(yield* readBack(pinFile)).version, older)
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("takes the pin whole when it reads the list, so that a list removed after is still pinned", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const folder = yield* fileSystem.makeTempDirectoryScoped()
+      const [listFile, pinFile] = [`${folder}/releases.json`, `${folder}/${PinnedBuild.pinFileName}`]
+      yield* fileSystem.writeFileString(listFile, JSON.stringify(written))
+      const pin = yield* readPin(listFile)
+      yield* fileSystem.remove(listFile)
+      yield* writePin(pin, pinFile)
+      assert.strictEqual(Option.getOrThrow(yield* readBack(pinFile)).version, library)
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
   it.effect("writes over no pin there already, and leaves it as it was", () =>
@@ -227,7 +245,7 @@ describe("PinnedBuildWriter.writePin", () => {
       const [listFile, pinFile] = [`${folder}/releases.json`, `${folder}/${PinnedBuild.pinFileName}`]
       yield* fileSystem.writeFileString(listFile, JSON.stringify(written))
       yield* fileSystem.writeFileString(pinFile, "earlier\n")
-      const exit = yield* Effect.exit(writePin(listFile, pinFile))
+      const exit = yield* Effect.exit(Effect.flatMap(readPin(listFile), (pin) => writePin(pin, pinFile)))
       assert.isTrue(Exit.isFailure(exit))
       if (Exit.isFailure(exit)) assert.include(String(exit.cause), `${pinFile} cannot be written`)
       assert.strictEqual(yield* fileSystem.readFileString(pinFile), "earlier\n")

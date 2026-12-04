@@ -1586,8 +1586,8 @@ describe.skipIf(process.platform === "win32")("xrio browser install", () => {
       assert.strictEqual(noPin.code, notInstalled)
       assert.strictEqual(
         noPin.stderr,
-        "xrio: This release of xrio pins no build of Xrio Browser, as a release run from its source does not: install "
-          + "the newest build it runs with xrio browser update\n"
+        "xrio: This release of xrio pins no build of Xrio Browser, as xrio run from a checkout with no pin written "
+          + "does not: install the newest build it runs with xrio browser update\n"
       )
       const elsewhere = platform === "linux-x64" ? "darwin-arm64" : "linux-x64"
       const otherPlatform = yield* install(

@@ -244,8 +244,8 @@ const runInstall = Effect.fn("xrio.browser.install")(function*(input: {
   const pin = yield* PinnedBuild.read().pipe(Effect.catch((error) => notDone(error.message)))
   if (Option.isNone(pin)) {
     return yield* notDone(
-      "This release of xrio pins no build of Xrio Browser, as a release run from its source does not: install the "
-        + "newest build it runs with xrio browser update"
+      "This release of xrio pins no build of Xrio Browser, as xrio run from a checkout with no pin written does not: "
+        + "install the newest build it runs with xrio browser update"
     )
   }
   const { version } = pin.value
