@@ -70,6 +70,9 @@ const standIn = (
 const makeOwners = (calls: Libproc) => ProcessSockets.makeOwners(user, Effect.succeed(calls))
 
 describe("ProcessSockets.makeOwners", () => {
+  // libproc gives an IPv4 socket's ends in IPv4 form, as "SocketCalls.libproc
+  // on macOS" reads them on macOS 27.2.1; Node names an IPv4 peer in IPv6 form
+  // on a socket that listens on IPv6 as well.
   it.effect("finds the user of a socket one of its processes holds, an IPv4 end asked for in IPv6 form too", () =>
     Effect.gen(function*() {
       const { calls } = standIn([[10, []], [11, [browserEnd(50001), browserEnd(50002)]]])
@@ -78,6 +81,9 @@ describe("ProcessSockets.makeOwners", () => {
       assert.strictEqual(yield* owners.ownerOf({ host: "::ffff:127.0.0.1", port: 50002 }, relay), user)
     }))
 
+  // The system answers for no process of another user, as observed on macOS
+  // 27.2.1. One listed as the user's and then not answered stands for a
+  // process that ended in between, a race only a stand-in can give.
   it.effect("passes over a process the system does not answer for", () =>
     Effect.gen(function*() {
       const { calls, read } = standIn([[10, undefined], [11, [browserEnd(50001)]]])
@@ -86,6 +92,10 @@ describe("ProcessSockets.makeOwners", () => {
       assert.deepStrictEqual(read, [10, 11, process.pid])
     }))
 
+  // The system gives a freed process id to a new process; that happening
+  // between the list and the reads is a race only a stand-in can give. Another
+  // user's process answers only an Engine run as the superuser, which no test
+  // runs as.
   it.effect("takes no socket from a process its id no longer names, or that is another user's", () =>
     Effect.gen(function*() {
       // Process 10 is replaced while its sockets are read; process 11 is
@@ -105,6 +115,10 @@ describe("ProcessSockets.makeOwners", () => {
       assert.strictEqual(yield* owners.ownerOf(client(50002), relay), user)
     }))
 
+  // A socket whose connection the other end reset keeps its ends in the closed
+  // state, as "SocketCalls.libproc on macOS" reads one on macOS 27.2.1; a new
+  // connection given the same ends meanwhile is a race only a stand-in can
+  // give.
   it.effect("never takes a socket in the closed state, as a reset one is, for a connection with its ends", () =>
     Effect.gen(function*() {
       // Process 10 holds a socket reset earlier, whose ends another user's
@@ -121,6 +135,8 @@ describe("ProcessSockets.makeOwners", () => {
       assert.strictEqual(yield* owners.ownerOf(client(50002), relay), user)
     }))
 
+  // A process ending while its sockets are read is a race only a stand-in
+  // can give.
   it.effect("passes over a process that ends while its sockets are read", () =>
     Effect.gen(function*() {
       const { calls } = standIn(
@@ -132,6 +148,9 @@ describe("ProcessSockets.makeOwners", () => {
       assert.strictEqual((yield* Effect.flip(owners.ownerOf(client(50001), relay)))._tag, "OwnerUnknown")
     }))
 
+  // The Engine's process holds the server's end of each connection, the
+  // client's ends reversed, as "SocketCalls.libproc on macOS" reads both ends
+  // of one loopback connection on macOS 27.2.1.
   it.effect("matches a socket by both its ends, and never takes the Engine's own end of the connection for it", () =>
     Effect.gen(function*() {
       const { calls } = standIn([[10, [
@@ -145,6 +164,8 @@ describe("ProcessSockets.makeOwners", () => {
       assert.deepStrictEqual(error._tag, "OwnerUnknown")
     }))
 
+  // As for another user's connection, which "ProcessSockets.makeOwners on
+  // macOS" shows with a process of nobody.
   it.effect("cannot read the user of a socket no process of the user holds, and says so", () =>
     Effect.gen(function*() {
       const { calls } = standIn([[10, [browserEnd(50002)]]], [engineEnd(50001, TcpState.established)])
@@ -153,6 +174,9 @@ describe("ProcessSockets.makeOwners", () => {
       assert.deepStrictEqual(error, new OwnerUnknown({ reason: `no process of user ${user} holds it` }))
     }))
 
+  // The Engine's end of a connection its client reset reads as closed, as
+  // "ProcessSockets.makeOwners on macOS" shows; a socket of the same ends
+  // still held is a race only a stand-in can give.
   it.effect("says a connection was closed when the Engine's end shows it reset, whether a process holds a socket of its ends or not", () =>
     Effect.gen(function*() {
       for (const held of [[], [browserEnd(50001)]]) {
@@ -163,6 +187,9 @@ describe("ProcessSockets.makeOwners", () => {
       }
     }))
 
+  // The Engine's end then waits for its own close, as
+  // "ProcessSockets.makeOwners on macOS" shows for a client that closed before
+  // its lookup.
   it.effect("cannot read the user of a connection its client closed or shut for sending, and says so", () =>
     Effect.gen(function*() {
       const { calls } = standIn([[10, []]], [engineEnd(50001, TcpState.closeWait)])
@@ -175,6 +202,8 @@ describe("ProcessSockets.makeOwners", () => {
       )
     }))
 
+  // The Engine runs as the browser's user, so its own process is among those
+  // the search reads, in whatever order the system lists them.
   it.effect("takes a socket found only with the Engine's end of its connection listed by a read after it", () =>
     Effect.gen(function*() {
       // The Engine's process is read first, before the process that holds
@@ -191,6 +220,8 @@ describe("ProcessSockets.makeOwners", () => {
       )
     }))
 
+  // Chrome for Testing's network process holds all of a browser's connections
+  // to the Relay, as observed on macOS 27.2.1.
   it.effect("reads first the process that held the last socket found", () =>
     Effect.gen(function*() {
       const { calls, read } = standIn([[10, []], [11, []], [12, [browserEnd(50001), browserEnd(50002)]]])
@@ -202,6 +233,7 @@ describe("ProcessSockets.makeOwners", () => {
       assert.deepStrictEqual(read, [12, process.pid])
     }))
 
+  // Counts the calls, which only a stand-in can.
   it.effect("searches once for every lookup waiting, reading each process once however many it serves", () =>
     Effect.gen(function*() {
       const processes = [10, 11, 12, 13]
@@ -221,6 +253,8 @@ describe("ProcessSockets.makeOwners", () => {
       assert.deepStrictEqual(read, [...processes, process.pid, ...processes, process.pid])
     }))
 
+  // As "ProcessSockets.makeOwners without libproc" shows on macOS with a path
+  // that does not exist.
   it.effect("cannot read a user when the system's library cannot be opened, and says why", () =>
     Effect.gen(function*() {
       const owners = yield* ProcessSockets.makeOwners(
@@ -244,6 +278,8 @@ describe("ProcessSockets.makeOwners", () => {
       assert.deepStrictEqual(yield* Effect.flip(ProcessSockets.makeOwners(user, Effect.fail(missing))), missing)
     }))
 
+  // A fallback not observed: macOS listed the user's processes, and answered
+  // without failing, in every run.
   it.effect("cannot read a user when the system does not list its processes, or a call fails", () =>
     Effect.gen(function*() {
       const unlisted = yield* makeOwners({
