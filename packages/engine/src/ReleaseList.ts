@@ -155,8 +155,9 @@ export const verifiedText = (
 
 /**
  * The list `served`, the bytes of a served list, holds, or why it is none
- * this release of `xrio` uses: its text (`textOf`), whose own text
- * (`verifiedText`) is read as a list.
+ * this release of `xrio` uses: the bytes read as UTF-8 (`textOf`), the
+ * list's text taken out once its signature verifies (`verifiedText`), and
+ * that text decoded as a list.
  */
 export const opened = (
   served: Uint8Array,

@@ -206,9 +206,9 @@ const runUpdate = Effect.fn("xrio.browser.update")(function*(input: {
 
 const update = Command.make("update", { config: configFlag, settings: settingsFlags }, runUpdate).pipe(
   Command.withDescription(
-    "Install the newest security build of Xrio Browser on the release list, signed by a key this release of xrio "
-      + "trusts, that this release runs, verified by its SHA-256, when the browser xrio runs is older, is one this release is not made for, or is "
-      + "none; xrio runs it from the next Engine that starts where no setting names a browser"
+    "Install the newest security build of Xrio Browser this release of xrio runs, from a release list signed by a "
+      + "key this release trusts, verified by its SHA-256, when the browser xrio runs is older, is one this release is "
+      + "not made for, or is none; xrio runs it from the next Engine that starts where no setting names a browser"
   )
 )
 

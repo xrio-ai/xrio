@@ -186,6 +186,16 @@ const noted = (note: string) => ({ version: "156.0.8078.70", security: true, not
 /** As many signatures as a list carries, each as long as any: as the Engine's bound on a list's length is measured. */
 const fullySigned = Array.from({ length: ReleaseKeys.maxSignatures }, () => testKey.sign(""))
 
+/**
+ * An earlier list signed by the test key whose U+FFFD's three bytes are one
+ * byte that breaks UTF-8: read leniently, it is the text signed.
+ */
+const brokenUtf8 = (() => {
+  const served = Buffer.from(signedList({ issuedAt: 1, builds: [noted("\ufffd")] }))
+  const at = served.indexOf(Buffer.from("\ufffd"))
+  return Buffer.concat([served.subarray(0, at), Buffer.of(0xff), served.subarray(at + 3)])
+})()
+
 /** An earlier list of one build (`noted`). */
 const listOf = (note: string) => ({ issuedAt: 1, builds: [noted(note)] })
 
@@ -476,7 +486,7 @@ layer(Layer.merge(NodeServices.layer, trustingTestKey), { excludeTestServices: t
       make: (folder: string) => ReadonlyArray<WriteOptions["archives"][number]>,
       options:
         & Partial<Omit<WriteOptions, "archives" | "copiesIn" | "locationDatabase" | "previous">>
-        & { readonly previous?: string } = {},
+        & { readonly previous?: string | Uint8Array } = {},
       database: (folder: string) => string = databaseIn
     ) =>
       Effect.gen(function*() {
@@ -490,7 +500,7 @@ layer(Layer.merge(NodeServices.layer, trustingTestKey), { excludeTestServices: t
             security: true,
             copiesIn: at,
             ...options,
-            previous: options.previous === undefined ? undefined : Buffer.from(options.previous)
+            previous: typeof options.previous === "string" ? Buffer.from(options.previous) : options.previous
           })
         )
         return error.message
@@ -613,6 +623,11 @@ layer(Layer.merge(NodeServices.layer, trustingTestKey), { excludeTestServices: t
           "unsigned, as a list was written before lists were signed",
           JSON.stringify({ issuedAt: 1, builds: [] }),
           "The earlier list cannot be used: it is no signed release list"
+        ],
+        [
+          "signed, with a byte that breaks UTF-8 in place of its U+FFFD, which a lenient read takes for the text signed",
+          brokenUtf8,
+          "The earlier list cannot be used: it is not UTF-8 text"
         ],
         [
           "signed by a key this release does not trust",
@@ -864,6 +879,15 @@ layer(Layer.merge(NodeServices.layer, trustingTestKey), { excludeTestServices: t
         )
       }))
 
+    it.effect("refuses an earlier list it cannot use before it reads any archive", () =>
+      Effect.gen(function*() {
+        // An archive that is not there, which reading it would fail on.
+        const message = yield* refusal((at) => [{ platform: "linux-x64", path: `${at}/missing.tar.xz` }], {
+          previous: brokenUtf8
+        })
+        assert.strictEqual(message, "The earlier list cannot be used: it is not UTF-8 text")
+      }))
+
     it.effect("adds a build to a list just short of the length the Engine reads that still fits", () =>
       Effect.gen(function*() {
         const path = archiveIn(yield* folder, "a.tar.xz")
@@ -871,6 +895,35 @@ layer(Layer.merge(NodeServices.layer, trustingTestKey), { excludeTestServices: t
         assert.isAtMost(Buffer.byteLength(ReleaseList.servedText(text, fullySigned)), ReleaseList.maxListBytes)
         assert.deepStrictEqual(decodeList(text).builds.map((build) => build.version), [version, "156.0.8078.70"])
       }))
+
+    // One run of the command, a Node process of its own, which reads its --previous file as bytes.
+    it.effect(
+      "refuses, as a command, an earlier list whose bytes break UTF-8, before it reads any archive",
+      () =>
+        Effect.gen(function*() {
+          const at = yield* folder
+          writeFileSync(`${at}/previous.json`, brokenUtf8)
+          databaseIn(at)
+          const ran = spawnSync(process.execPath, [
+            script,
+            "--downloads-at",
+            "https://releases.example/b/",
+            "--security",
+            "yes",
+            "--location-database",
+            databaseName,
+            "--previous",
+            `${at}/previous.json`,
+            "--out",
+            `${at}/releases.json`,
+            "linux-x64=missing.tar.xz"
+          ], { cwd: at, encoding: "utf8" })
+          assert.strictEqual(ran.status, 1, ran.stderr)
+          assert.include(ran.stderr, "write-release-list: The earlier list cannot be used: it is not UTF-8 text")
+          assert.sameMembers(readdirSync(at), ["previous.json", databaseName])
+        }),
+      { timeout: 30_000 }
+    )
 
     // Five runs of the command, each a Node process of its own: about 3 s alone, longer beside a whole suite.
     it.effect(
