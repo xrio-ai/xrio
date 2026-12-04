@@ -62,6 +62,17 @@ done <<<"$moved"
 for tool in gn autoninja; do
   command -v "$tool" >/dev/null || die "$tool not found: put depot_tools on PATH"
 done
+# A build outside Google takes the macOS SDK of the Xcode that DEVELOPER_DIR
+# or xcode-select names, whichever version that is. A newer SDK changes which
+# system interfaces the browser compiles against, so builds take the one the
+# release names for its official builds.
+if building_for_mac; then
+  official=$(sed -n 's/^ *mac_sdk_official_version = "\([0-9.]*\)"$/\1/p' "$src/build/config/mac/mac_sdk.gni")
+  [[ -n $official ]] || die "build/config/mac/mac_sdk.gni names no official macOS SDK version"
+  sdk=$(xcrun --sdk macosx --show-sdk-version) || die "xcrun finds no macOS SDK: install Xcode"
+  [[ $sdk == "$official" ]] ||
+    die "the selected Xcode's macOS SDK is $sdk, and $version builds with $official: select an Xcode that has it, as with DEVELOPER_DIR=/Applications/<Xcode>.app/Contents/Developer"
+fi
 
 inputs_before=$(browser_input_hash "$variant")
 source_before=$(source_revisions "$src")
@@ -140,8 +151,9 @@ if $chrome_requested || $persona_requested || $native_requested; then
   require_unchanged_xrio_copy "$src"
   diff -r -q "$browser_dir/xrio" "$src/xrio" >/dev/null || die "the copied source differs from the repository: build again"
 fi
+chrome=$(chrome_executable "$src/$out")
 if $chrome_requested; then
-  [[ -x "$src/$out/chrome" ]] || die "the build produced no executable chrome"
+  [[ -x $chrome ]] || die "the build produced no executable ${chrome#"$src/$out/"}"
   chrome_build_record "$src" "$src/$out" "$variant" >"$src/$out/XRIO_CHROME_BUILD.txt.new"
   mv "$src/$out/XRIO_CHROME_BUILD.txt.new" "$src/$out/XRIO_CHROME_BUILD.txt"
 fi
@@ -155,6 +167,6 @@ if $native_requested; then
 fi
 minutes=$(( ($(date +%s) - started + 59) / 60 ))
 echo "== $(date -u +%FT%TZ) built ${targets[*]} in $out in $minutes minutes"
-if [[ -x $src/$out/chrome ]]; then
-  "$src/$out/chrome" --version
+if [[ -x $chrome ]]; then
+  "$chrome" --version
 fi

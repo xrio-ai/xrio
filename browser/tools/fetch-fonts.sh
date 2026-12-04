@@ -40,10 +40,25 @@ put_in_place() {
   rm -f "$1"
 }
 
+# The name tar is given to extract one member. bsdtar, macOS's tar, reads it
+# as a pattern, so that a variable font's name such as Ubuntu[wdth,wght].ttf
+# names another member, or none; escaped, it names itself. GNU tar takes the
+# name as it is.
+tar_reads_patterns=false
+if [[ $(tar --version 2>/dev/null) == *bsdtar* ]]; then tar_reads_patterns=true; fi
+tar_member() {
+  if $tar_reads_patterns; then
+    printf '%s\n' "$1" | sed 's/[][*?\\]/\\&/g'
+  else
+    printf '%s\n' "$1"
+  fi
+}
+
 # Prints a file of a Debian package's data archive, which needs zstd when
 # the package compresses its data with it, as Ubuntu's do.
 deb_member() {
-  local deb=$1 member=$2 data
+  local deb=$1 member data
+  member=$(tar_member "$2")
   data=$(ar t "$deb" | grep -m1 '^data\.tar') || return 1
   case $data in
     data.tar.zst)
@@ -73,7 +88,7 @@ cached() {
       "") cp "$download" "$part" || { rm -f "$part"; die "could not copy $download"; } ;;
       *) case $url in
         *.zip) unzip -p "$download" "$member" >"$part" ;;
-        *.tar.gz) tar -xzOf "$download" "$member" >"$part" ;;
+        *.tar.gz) tar -xzOf "$download" "$(tar_member "$member")" >"$part" ;;
         *.deb) deb_member "$download" "$member" >"$part" ;;
         *) rm -f "$part"; die "sources.txt names a member of $url, which is not a .zip, .tar.gz or .deb" ;;
       esac || { rm -f "$part" "$download"; die "$url has no $member, or is not a valid archive; its download is removed"; } ;;
@@ -96,13 +111,16 @@ cached() {
 # ubuntu-26.04/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf.
 file_name='[A-Za-z0-9][][A-Za-z0-9._,+-]*'
 name_pattern="^($file_name|[a-z0-9][a-z0-9.-]*(/$file_name)+)\$"
-declare -A listed=()
+# The names installed, one per line, kept in a file rather than an associative
+# array, which macOS's Bash 3.2 does not have. No name holds a newline.
+listed=$(mktemp) || die "could not create a temporary file"
+trap 'rm -f "$listed"' EXIT
 while read -r name sha256 url member || [[ -n ${name:-} ]]; do
   [[ -z $name || $name == \#* ]] && continue
   [[ $name =~ $name_pattern ]] || die "sources.txt lists '$name', which is not a file name or a font set's path"
   [[ $sha256 =~ ^[0-9a-f]{64}$ && ( $url == https://* || $url =~ ^file:$file_name$ ) ]] ||
     die "sources.txt has a malformed line for $name"
-  listed[$name]=1
+  printf '%s\n' "$name" >>"$listed"
   file=$(cached "$name" "$sha256" "$url" "${member:-}")
   # Only a changed file is written, so its modification time says when the
   # font last changed.
@@ -111,9 +129,19 @@ while read -r name sha256 url member || [[ -n ${name:-} ]]; do
     cp "$file" "$fonts/$name"
   fi
 done <"$browser_dir/fonts/sources.txt"
-while IFS= read -r -d '' installed; do
-  [[ -n ${listed[${installed#"$fonts"/}]:-} ]] || rm -f "$installed"
+LC_ALL=C sort -u -o "$listed" "$listed" || die "could not sort the names sources.txt lists"
+installed=''
+while IFS= read -r -d '' path; do
+  name=${path#"$fonts"/}
+  # No name the list allows holds a newline, so a file whose name does is
+  # unlisted; every other name is one line of what comm compares below.
+  if [[ $name == *$'\n'* ]]; then rm -f "$path"; else installed+=$name$'\n'; fi
 done < <(find "$fonts" -mindepth 1 \( -type f -o -type l \) -print0)
+unlisted=$(LC_ALL=C sort <<<"$installed" | LC_ALL=C comm -13 "$listed" -) ||
+  die "could not compare $fonts with sources.txt"
+while IFS= read -r name; do
+  if [[ -n $name ]]; then rm -f "$fonts/$name"; fi
+done <<<"$unlisted"
 # What removing unlisted files emptied goes too.
 find "$fonts" -mindepth 1 -type d -empty -delete
-echo "== installed ${#listed[@]} font and license files in $fonts"
+echo "== installed $(wc -l <"$listed" | tr -d ' ') font and license files in $fonts"

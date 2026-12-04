@@ -20,10 +20,13 @@ version=$(pinned_version)
 IFS=. read -r major minor build patch <<<"$version"
 printf 'MAJOR=%s\nMINOR=%s\nBUILD=%s\nPATCH=%s\n' \
   "$major" "$minor" "$build" "$patch" >"$src/chrome/VERSION"
+# The SDK a release builds with on macOS, as Chromium's file declares it.
+mkdir -p "$src/build/config/mac"
+printf '  mac_sdk_official_version = "26.5"\n' >"$src/build/config/mac/mac_sdk.gni"
 git -C "$src" init -q
 git -C "$src" config user.name "Build test"
 git -C "$src" config user.email "test@example.invalid"
-git -C "$src" add chrome/VERSION
+git -C "$src" add chrome/VERSION build/config/mac/mac_sdk.gni
 git -C "$src" commit -q -m "Release fixture"
 git -C "$src" tag "$version"
 git -C "$src" switch -q -c xrio
@@ -32,6 +35,13 @@ cat >"$work/bin/gn" <<'EOF'
 #!/usr/bin/env bash
 exit 0
 EOF
+# The selected Xcode's SDK, XRIO_TEST_SDK or the release's.
+cat >"$work/bin/xcrun" <<'EOF'
+#!/usr/bin/env bash
+[[ $* == "--sdk macosx --show-sdk-version" ]] || exit 1
+echo "${XRIO_TEST_SDK:-26.5}"
+EOF
+chmod +x "$work/bin/xcrun"
 # A process's CPU and disk priority: its niceness, and its I/O class where
 # Linux has one.
 priority() {
@@ -50,8 +60,25 @@ priority $$ >"$XRIO_TEST_PRIORITY"
 for target in "$@"; do
   case $target in
     chrome)
-      printf '#!/usr/bin/env bash\nprintf "Chromium %%s\\n" "%s"\n' "$XRIO_TEST_VERSION" >"$out/chrome"
-      chmod +x "$out/chrome"
+      # On macOS, an app bundle whose executable loads the framework beside
+      # it, through the link a framework keeps to its current version, here
+      # one of two that hold the same files; and a resource with a link to it.
+      if [[ $(uname -s) == Darwin ]]; then
+        app=$out/Chromium.app/Contents
+        framework="$app/Frameworks/Chromium Framework.framework/Versions"
+        mkdir -p "$app/MacOS" "$app/Resources" "$framework/1" "$framework/2"
+        for number in 1 2; do
+          printf '%s\n' "${XRIO_TEST_FRAMEWORK:-framework}" >"$framework/$number/Chromium Framework"
+        done
+        ln -sfn "${XRIO_TEST_CURRENT:-1}" "$framework/Current"
+        printf 'Resource\n' >"$app/Resources/fixture.pak"
+        ln -sfn fixture.pak "$app/Resources/current.pak"
+        executable=$app/MacOS/Chromium
+      else
+        executable=$out/chrome
+      fi
+      printf '#!/usr/bin/env bash\nprintf "Chromium %%s\\n" "%s"\n' "$XRIO_TEST_VERSION" >"$executable"
+      chmod +x "$executable"
       ;;
     xrio/common:xrio_persona_validator_fixture)
       : >"$out/xrio_persona_validator_fixture"
@@ -89,12 +116,19 @@ hash_variant() {
 }
 
 check_chrome_record() {
-  local variant=$1
+  local variant=$1 identity
+  if building_for_mac; then
+    # shellcheck disable=SC2016 # Expanded by the inner shell.
+    identity="chrome_app $(bash -c 'source "$1"; directory_sha256 "$2"' bash "$work/browser/tools/common.sh" \
+      "$src/out/xrio-$variant/Chromium.app")"
+  else
+    identity="chrome $(sha256sum <"$src/out/xrio-$variant/chrome" | cut -d' ' -f1)"
+  fi
   {
     echo "inputs $(hash_variant "$variant")"
     echo "variant $variant"
     echo "source $(git -C "$src" rev-parse HEAD)"
-    echo "chrome $(sha256sum <"$src/out/xrio-$variant/chrome" | cut -d' ' -f1)"
+    echo "$identity"
   } >"$work/chrome-expected.txt"
   diff -u "$work/chrome-expected.txt" "$src/out/xrio-$variant/XRIO_CHROME_BUILD.txt"
 }
@@ -137,6 +171,63 @@ for variant in release dcheck; do
   diff -u "$work/priority-expected.txt" "$XRIO_TEST_PRIORITY" || die "the build ran at a lower priority than it was started with"
 done
 
+# What a build does on macOS, on every system: a stand-in uname says the build
+# runs there, and stand-ins for sha256sum and readlink cannot read a file or
+# link of the bundle whose path ends as XRIO_TEST_UNREADABLE says.
+mkdir "$work/macos"
+cat >"$work/macos/uname" <<EOF
+#!/usr/bin/env bash
+if [[ \$* == -s ]]; then echo Darwin; else exec "$(command -v uname)" "\$@"; fi
+EOF
+for tool in sha256sum readlink; do
+  cat >"$work/macos/$tool" <<EOF
+#!/usr/bin/env bash
+for argument; do
+  if [[ -n \${XRIO_TEST_UNREADABLE:-} && \$argument == *"\$XRIO_TEST_UNREADABLE" ]]; then
+    echo "$tool: \$argument: Permission denied" >&2
+    exit 1
+  fi
+done
+exec "$(command -v "$tool")" "\$@"
+EOF
+done
+chmod +x "$work/macos"/*
+(
+  export PATH="$work/macos:$PATH"
+  record=$src/out/xrio-release/XRIO_CHROME_BUILD.txt
+  build_chrome() { "$work/browser/tools/build.sh" "$src" release chrome >"$work/build.log" 2>&1; }
+  build_chrome || { cat "$work/build.log" >&2; exit 1; }
+  check_chrome_record release
+  [[ $(tail -n 1 "$record") == "chrome_app "* ]] || die "a build on macOS did not record its app bundle"
+  # The browser's code is in the bundle's framework, not in its executable,
+  # and the framework's current version is a link: a change to either alone
+  # changes the record.
+  before=$(tail -n 1 "$record")
+  XRIO_TEST_FRAMEWORK=changed build_chrome || { cat "$work/build.log" >&2; exit 1; }
+  check_chrome_record release
+  [[ $(tail -n 1 "$record") != "$before" ]] || die "a change to the app bundle's framework left the browser's record as it was"
+  XRIO_TEST_CURRENT=2 build_chrome || { cat "$work/build.log" >&2; exit 1; }
+  check_chrome_record release
+  [[ $(tail -n 1 "$record") != "$before" ]] || die "a link moved in the app bundle left the browser's record as it was"
+  # A file or link of the bundle that cannot be read leaves no record.
+  for unreadable in /fixture.pak /current.pak; do
+    if XRIO_TEST_UNREADABLE=$unreadable build_chrome; then
+      die "a build whose bundle has a file or link it cannot read ($unreadable) succeeded"
+    fi
+    grep -qF "Permission denied" "$work/build.log" || { cat "$work/build.log" >&2; die "the unreadable $unreadable was not read"; }
+    [[ ! -e $record ]] || die "a build whose bundle has a file or link it cannot read ($unreadable) wrote the browser's record"
+  done
+  # An Xcode whose SDK is not the release's stops the build before it
+  # compiles.
+  rm -f "$XRIO_TEST_TARGETS"
+  if XRIO_TEST_SDK=27.2 build_chrome; then
+    die "a build with another macOS SDK than the release's succeeded"
+  fi
+  grep -qF "the selected Xcode's macOS SDK is 27.2, and $version builds with 26.5" "$work/build.log" ||
+    { cat "$work/build.log" >&2; die "another macOS SDK was not reported"; }
+  [[ ! -e $XRIO_TEST_TARGETS ]] || die "a build with another macOS SDK compiled"
+)
+
 # A font the list no longer names is removed, and one whose checksum differs
 # from the list's stops the build before it compiles.
 touch "$src/out/xrio-release/xrio_fonts/Unlisted.ttf"
@@ -170,17 +261,23 @@ grep -qF "https://example.invalid/Packed.zip has no Packed.ttf, or is not a vali
 [[ ! -e $packed ]] || die "a download that is not an archive stayed in the cache"
 # A Linux font set's files install below its directory, laid out as listed:
 # a file of a Debian package's data archive, and a file beside sources.txt.
+# The packaged file's name holds brackets, as variable fonts' names do, beside
+# a file that the name, read as a pattern, would match instead.
+packaged='Packaged[wght].ttf'
 mkdir -p "$work/deb/usr/share/fonts/truetype/fixture"
-printf 'Packaged font\n' >"$work/deb/usr/share/fonts/truetype/fixture/Packaged.ttf"
+printf 'Packaged font\n' >"$work/deb/usr/share/fonts/truetype/fixture/$packaged"
+printf 'Another font\n' >"$work/deb/usr/share/fonts/truetype/fixture/Packagedw.ttf"
 tar -C "$work/deb" -cJf "$work/data.tar.xz" ./usr
 printf '2.0\n' >"$work/debian-binary"
-(cd "$work" && ar rc fixture.deb debian-binary data.tar.xz)
+# S writes no symbol table, which a package has none of: macOS's ar puts one
+# first in the BSD format, and then cannot read the archive's members back.
+(cd "$work" && ar rcS fixture.deb debian-binary data.tar.xz)
 cp "$work/fixture.deb" "$work/font-cache/downloads/$(printf %s https://example.invalid/fixture.deb | sha256sum | cut -c1-32)"
 printf 'Set configuration\n' >"$work/browser/fonts/fixture.fonts.conf"
 cp "$work/sources.txt" "$work/browser/fonts/sources.txt"
-printf 'fixture-1/usr/share/fonts/truetype/fixture/Packaged.ttf %s https://example.invalid/fixture.deb %s\n' \
-  "$(sha256sum <"$work/deb/usr/share/fonts/truetype/fixture/Packaged.ttf" | cut -d' ' -f1)" \
-  ./usr/share/fonts/truetype/fixture/Packaged.ttf >>"$work/browser/fonts/sources.txt"
+printf 'fixture-1/usr/share/fonts/truetype/fixture/%s %s https://example.invalid/fixture.deb %s\n' "$packaged" \
+  "$(sha256sum <"$work/deb/usr/share/fonts/truetype/fixture/$packaged" | cut -d' ' -f1)" \
+  "./usr/share/fonts/truetype/fixture/$packaged" >>"$work/browser/fonts/sources.txt"
 printf 'fixture-1/etc/fonts/fonts.conf %s file:fixture.fonts.conf\n' \
   "$(sha256sum <"$work/browser/fonts/fixture.fonts.conf" | cut -d' ' -f1)" >>"$work/browser/fonts/sources.txt"
 # Ubuntu's packages compress their data with zstd. The build host has it and
@@ -190,7 +287,7 @@ if command -v zstd >/dev/null; then
   mkdir -p "$work/deb-zst/usr/share/fonts/truetype/fixture"
   printf 'Font from a zstd package\n' >"$work/deb-zst/usr/share/fonts/truetype/fixture/Zstd.ttf"
   tar -C "$work/deb-zst" -cf - ./usr | zstd -q -o "$work/data.tar.zst"
-  (cd "$work" && ar rc fixture-zst.deb debian-binary data.tar.zst)
+  (cd "$work" && ar rcS fixture-zst.deb debian-binary data.tar.zst)
   cp "$work/fixture-zst.deb" \
     "$work/font-cache/downloads/$(printf %s https://example.invalid/fixture-zst.deb | sha256sum | cut -c1-32)"
   printf 'fixture-1/usr/share/fonts/truetype/fixture/Zstd.ttf %s https://example.invalid/fixture-zst.deb %s\n' \
@@ -198,8 +295,8 @@ if command -v zstd >/dev/null; then
     ./usr/share/fonts/truetype/fixture/Zstd.ttf >>"$work/browser/fonts/sources.txt"
 fi
 "$work/browser/tools/build.sh" "$src" release chrome >"$work/build.log" 2>&1 || { cat "$work/build.log" >&2; exit 1; }
-cmp -s "$work/deb/usr/share/fonts/truetype/fixture/Packaged.ttf" \
-  "$src/out/xrio-release/xrio_fonts/fixture-1/usr/share/fonts/truetype/fixture/Packaged.ttf" ||
+cmp -s "$work/deb/usr/share/fonts/truetype/fixture/$packaged" \
+  "$src/out/xrio-release/xrio_fonts/fixture-1/usr/share/fonts/truetype/fixture/$packaged" ||
   die "the build did not install a font set's packaged file"
 if command -v zstd >/dev/null; then
   cmp -s "$work/deb-zst/usr/share/fonts/truetype/fixture/Zstd.ttf" \

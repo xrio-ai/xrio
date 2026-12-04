@@ -42,10 +42,21 @@ class BrowserInputsTest(unittest.TestCase):
         subprocess.run(["git", "-C", str(self.root), "-c", "user.name=Fixture",
                         "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false",
                         "commit", "-qm", "Browser input fixture"], check=True)
-        for binary in ("chrome", "content_unittests", "xrio_persona_validator_fixture"):
+        for binary in ("chrome", "content_unittests", "xrio_persona_validator_fixture",
+                       "Chromium.app/Contents/MacOS/Chromium"):
             executable = self.root / binary
+            executable.parent.mkdir(parents=True, exist_ok=True)
             executable.write_text("#!/bin/sh\nexit 0\n")
             executable.chmod(0o755)
+
+    def system(self, name):
+        """An environment in which `uname -s` says the build runs on `name`."""
+        tools = self.root / f"uname-{name}"
+        tools.mkdir(exist_ok=True)
+        uname = tools / "uname"
+        uname.write_text(f'#!/bin/sh\n[ "$*" = -s ] && echo {name} && exit 0\nexec {shutil.which("uname")} "$@"\n')
+        uname.chmod(0o755)
+        return {**os.environ, "PATH": f"{tools}:{os.environ['PATH']}"}
 
     def hash(self, variant="release", **kwargs):
         return subprocess.run(
@@ -214,23 +225,33 @@ class BrowserInputsTest(unittest.TestCase):
         self.add_dependency("third_party/alpha", ["first.patch"])
         command = ["bash", "-c", 'source "$1"; chrome_build_record "$2" "$2" release',
                    "fixture", str(self.browser / "tools/common.sh"), str(self.root)]
-        result = subprocess.run(command, capture_output=True, text=True, check=False)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn(f"\nsource {source}\ndependency third_party/alpha {revision}\nchrome ", result.stdout)
+        # On macOS the record names the app bundle instead of the executable.
+        for system, identity in (("Linux", "chrome"), ("Darwin", "chrome_app")):
+            with self.subTest(system=system):
+                result = subprocess.run(command, capture_output=True, text=True, check=False,
+                                        env=self.system(system))
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(f"\nsource {source}\ndependency third_party/alpha {revision}\n{identity} ",
+                              result.stdout)
 
     def test_record_writers_propagate_hash_failure_without_errexit(self):
-        for writer in ("browser_native_tests_record", "chrome_build_record", "persona_validator_build_record"):
-            with self.subTest(writer=writer):
-                version = self.browser / "chromium_version.txt"
-                version.write_text("154.0.8037.97\n")
-                command = ["bash", "-c", 'source "$1"; "$2" "$3" "$3" release',
-                           "fixture", str(self.browser / "tools/common.sh"), writer, str(self.root)]
-                complete = subprocess.run(command, capture_output=True, text=True, check=False)
-                self.assertEqual(complete.returncode, 0, complete.stderr)
-                self.assertTrue(complete.stdout.startswith("inputs 6289c7d0ff8d2974\nvariant release\n"))
-                version.unlink()
-                result = subprocess.run(command, capture_output=True, text=True, check=False)
-                self.assert_refused(result)
+        writers = ("browser_native_tests_record", "chrome_build_record", "persona_validator_build_record")
+        for system in ("Linux", "Darwin"):
+            for writer in writers:
+                with self.subTest(system=system, writer=writer):
+                    version = self.browser / "chromium_version.txt"
+                    version.write_text("154.0.8037.97\n")
+                    command = ["bash", "-c", 'source "$1"; "$2" "$3" "$3" release',
+                               "fixture", str(self.browser / "tools/common.sh"), writer, str(self.root)]
+                    environment = self.system(system)
+                    complete = subprocess.run(command, capture_output=True, text=True, check=False,
+                                              env=environment)
+                    self.assertEqual(complete.returncode, 0, complete.stderr)
+                    self.assertTrue(complete.stdout.startswith("inputs 6289c7d0ff8d2974\nvariant release\n"))
+                    version.unlink()
+                    result = subprocess.run(command, capture_output=True, text=True, check=False,
+                                            env=environment)
+                    self.assert_refused(result)
 
 
 if __name__ == "__main__":
