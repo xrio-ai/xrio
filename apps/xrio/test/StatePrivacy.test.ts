@@ -5,7 +5,7 @@ import { AccessList, Storage } from "@xrio-dev/engine"
 import { systemPath } from "@xrio-dev/engine/test/Paths"
 import { Effect, FileSystem, Layer, Redacted } from "effect"
 import { execFileSync } from "node:child_process"
-import { chmodSync, mkdirSync, readFileSync, statSync } from "node:fs"
+import { chmodSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs"
 import { join, win32 } from "node:path"
 import * as EngineRecord from "../src/EngineRecord.ts"
 import * as KeyFile from "../src/KeyFile.ts"
@@ -101,6 +101,37 @@ describe("the Engine's private files", () => {
       if (onWindows) assert.include(refused.reason, `${users} (Users)`)
       assert.strictEqual(readFileSync(file, "utf8"), kept)
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("refuses, as an Engine starts, a key file other users could read, rather than make it private and keep its key", () =>
+    Effect.gen(function*() {
+      const given = join(yield* folder, "state")
+      const directory = yield* Storage.openStateDirectory(given)
+      yield* KeyFile.ensure(directory)
+      const file = join(directory, KeyFile.fileName)
+      openToReading(file)
+      // As xrio serve starts: the state directory opened, then the key file ensured.
+      const refused = yield* Effect.flip(
+        Effect.flatMap(Storage.openStateDirectory(given), (opened) => KeyFile.ensure(opened))
+      )
+      assert.include(refused.reason, "other users may read")
+      assert.isFalse(yield* isPrivate(file))
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect.runIf(onWindows)(
+    "refuses to hold builds in a folder one of whose builds' files others may change",
+    () =>
+      Effect.gen(function*() {
+        const browsers = yield* Storage.openStateDirectory(join(yield* folder, "browsers"), { refuseShared: true })
+        const build = join(browsers, "156.0.8078.80")
+        mkdirSync(build)
+        const library = join(build, "chrome.dll")
+        writeFileSync(library, "")
+        openToChanging(library)
+        const refused = yield* Effect.flip(Storage.openStateDirectory(browsers, { refuseShared: true }))
+        assert.include(refused.reason, `${library} within it: others may change it`)
+        assert.isFalse(yield* isPrivate(library))
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
+  )
 
   it.effect("refuses an Engine's record other users may change, since it decides where the key goes", () =>
     Effect.gen(function*() {

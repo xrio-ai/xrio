@@ -1740,14 +1740,13 @@ const onWindows = process.platform === "win32"
 /**
  * Makes the folder `directory` readable, writable and searchable by this
  * user only: mode `0700`, or on Windows an access list that gives only this
- * user and the system any right, and its owner none, and, unless `within`
- * is false, each entry within it only what the folder passes on, since
- * there a folder's list keeps no account from a file it may open by its
- * full path (`AccessList.ensurePrivate`).
+ * user and the system any right, and its owner none, unless its own list
+ * already does (`AccessList.ensurePrivate`). What it holds is not judged:
+ * `openStateDirectory` judges all the state directory holds.
  */
-const restrictFolder = (fileSystem: FileSystem.FileSystem, directory: string, within: boolean) =>
+const restrictFolder = (fileSystem: FileSystem.FileSystem, directory: string) =>
   onWindows
-    ? AccessList.ensurePrivate(directory, { within }).pipe(
+    ? AccessList.ensurePrivate(directory, { within: false }).pipe(
       Effect.mapError(AccessList.asPlatformError("Storage", "restrictFolder"))
     )
     : fileSystem.chmod(directory, privateDirectory)
@@ -1770,8 +1769,9 @@ const restrictFile = (fileSystem: FileSystem.FileSystem, file: string) =>
 export const makePrivateDirectory = Effect.fn("Storage.makePrivateDirectory")(function*(directory: string) {
   const fileSystem = yield* FileSystem.FileSystem
   yield* fileSystem.makeDirectory(directory, { recursive: true, mode: privateDirectory })
-  // Only the folder itself: one of the state directory, which `openStateDirectory` made private with all it holds.
-  yield* restrictFolder(fileSystem, directory, false)
+  // Only the folder itself: one within the state directory, which `openStateDirectory` checked with all it holds,
+  // or a build's folder just made, which holds nothing yet.
+  yield* restrictFolder(fileSystem, directory)
 })
 
 /** How `openStateDirectory` and `findStateDirectory` check the state directory. */
@@ -1901,16 +1901,18 @@ export const systemPath = Effect.fn("Storage.systemPath")(function*(path: string
  * written without it. The folder is then made readable, writable and
  * searchable by this user only (`restrictFolder`): on Windows, by an access
  * list that gives this user and the system every right, an owner other
- * than this user only the reading of the list, and no one else any, and by
- * giving each entry within it only what the folder passes on, where one has
- * grants of its own, since there any account may open a file by its full
- * path through a folder it cannot list.
+ * than this user only the reading of the list, and no one else any. There
+ * any account may open a file by its full path through a folder it cannot
+ * list, so an entry within that another account may read or change, by a
+ * grant of its own, is refused, naming it, and left as it is, since it may
+ * already have been read, as Linux refuses a key file others may read.
  *
  * On Windows the owner is not read, since no program Windows ships gives it
  * as an identifier fit to compare in less than about a second, so a folder
  * another user made, and what they put in it before this user named it, is
- * not refused as Linux refuses it. Once the folder is opened, its owner can
- * no longer read it, or what it holds, or change their lists, whoever it is.
+ * not refused as Linux refuses it. Once the folder is opened, an owner
+ * other than this user can no longer read it, or what it holds, or change
+ * their lists; this user keeps its own grant.
  */
 export const openStateDirectory = Effect.fn("Storage.openStateDirectory")(function*(
   directory: string,
@@ -1932,7 +1934,11 @@ export const openStateDirectory = Effect.fn("Storage.openStateDirectory")(functi
   const info = yield* checkOwnFolder(resolved, options)
   if (info === undefined) return yield* new StorageUnavailable({ path: resolved, reason: "it was gone once resolved" })
   if (options.refuseShared === true) yield* refuseShared(resolved, info.mode)
-  yield* restrictFolder(fileSystem, resolved, true).pipe(Effect.mapError(unavailable(resolved)))
+  yield* (onWindows
+    ? AccessList.ensurePrivate(resolved).pipe(
+      Effect.mapError((error) => new StorageUnavailable({ path: error.path, reason: error.reason }))
+    )
+    : restrictFolder(fileSystem, resolved).pipe(Effect.mapError(unavailable(resolved))))
   return resolved
 })
 
