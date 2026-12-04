@@ -210,9 +210,26 @@ echo "An uncommitted line" >>"$fixture_ignored/README.md"
 reject "an ignored repository no gitlink leads to with uncommitted changes" "$fixture_ignored has uncommitted changes"
 git -C "$fixture_ignored" checkout -q README.md
 # A followed upstream file whose blob the release does not hold: as a new
-# Chromium version leaves one until someone reads what follows it.
+# Chromium version leaves one until someone reads what follows it. Such a
+# version can change the installer module too, held here by a patch the
+# series names: refused for the upstream file, before the module runs.
 printf '. chrome/VERSION %040d xrio/fixture.cc\n' 0 >"$work/repo/browser/followed_upstream.txt"
-reject "a followed upstream file that changed" "browser/followed_upstream.txt differs from"
+cat >>"$fixture_src/$installer" <<'PY'
+import os
+import pathlib
+pathlib.Path(os.environ["XRIO_FIXTURE_INSTALLER_RAN"]).write_text("ran")
+PY
+git -C "$fixture_src" add "$installer"
+commit "An installer change of a new version"
+git -C "$fixture_src" format-patch --stdout -1 >"$work/repo/browser/patches/installer.patch"
+printf 'fixture.patch\ninstaller.patch\n' >"$work/repo/browser/patches/series"
+XRIO_FIXTURE_INSTALLER_RAN=$work/installer-ran reject "a followed upstream file that changed" \
+  "browser/followed_upstream.txt differs from"
+[[ ! -e $work/installer-ran ]] || { echo "Staging ran the installer module before the check of followed upstream files" >&2; exit 1; }
+git -C "$fixture_src" reset -q --hard HEAD~1
+rm "$work/repo/browser/patches/installer.patch"
+printf 'fixture.patch\n' >"$work/repo/browser/patches/series"
+cmp -s "$work/installer.py" "$fixture_src/$installer" || { echo "The fixture's installer module was not restored" >&2; exit 1; }
 printf '. chrome/VERSION %s xrio/fixture.cc\n' "$(git -C "$fixture_src" rev-parse "$(cat "$repo/browser/chromium_version.txt"):chrome/VERSION")" >"$work/repo/browser/followed_upstream.txt"
 reject "a followed upstream file's check passed" "native Persona build record is missing or stale"
 printf '# Fixture list: no entries\n' >"$work/repo/browser/followed_upstream.txt"

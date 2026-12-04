@@ -87,7 +87,8 @@ entries=$(native_tests)
 # each patched dependency on its xrio branch, and each branch holding its
 # series' patches, no more and no fewer, compared by content (git patch-id),
 # src's from the release tag, each patched dependency's from the revision the
-# release pins it at.
+# release pins it at; and the upstream files our code follows unchanged since
+# someone last read them.
 check_checkout() {
   local repository directory base patches branch_ids repo_ids path
   local repositories=(.)
@@ -107,6 +108,11 @@ check_checkout() {
     [[ $branch_ids == "$repo_ids" ]] ||
       die "the xrio branch of $directory does not hold exactly the patches of $patches"
   done
+  # What our code copies from upstream changes only with a new Chromium
+  # version, which this makes someone read before the version reaches CI. It
+  # runs before listing, so that a new version's changed installer module is
+  # refused for this, not for how listing fails on it.
+  bash "$browser_dir/tools/check-followed-upstream.sh" "$src"
 }
 # Listing runs the checkout's installer module and gn on its build files, so
 # the checkout is checked first; and again once the fingerprint below is
@@ -186,9 +192,6 @@ verified=$(fingerprint)
 if [[ -f $browser_dir/fonts/sources.txt ]]; then check_fonts; fi
 
 check_checkout
-# What our code copies from upstream changes only with a new Chromium version,
-# which this makes someone read before the version reaches CI.
-bash "$browser_dir/tools/check-followed-upstream.sh" "$src"
 # The build has our C++ code as it is here, and is newer than src's last
 # commit; a patched dependency's revision is checked through chrome's build
 # record below.
