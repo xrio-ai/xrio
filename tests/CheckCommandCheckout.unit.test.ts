@@ -20,9 +20,11 @@ const copiedInto = (root: string) => {
 
 /** Runs the copy at `copy` with `GITHUB_ACTIONS` as `actions` says, none of this process's own. */
 const run = (copy: string, actions: string | undefined) => {
-  const env = { ...process.env, GITHUB_ACTIONS: actions }
-  if (actions === undefined) delete env["GITHUB_ACTIONS"]
-  return spawnSync("bash", [copy], { encoding: "utf8", env })
+  const { GITHUB_ACTIONS: _, ...others } = process.env
+  return spawnSync("bash", [copy], {
+    encoding: "utf8",
+    env: actions === undefined ? others : { ...others, GITHUB_ACTIONS: actions }
+  })
 }
 
 describe("test-check-command.sh outside a Git checkout", () => {
