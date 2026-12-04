@@ -99,7 +99,14 @@ export const Build = Schema.Struct({
    * each holds is read by what installs it, so that the check keeps working
    * whatever a download comes to hold.
    */
-  downloads: Schema.Record(Schema.String, Schema.Unknown)
+  downloads: Schema.Record(Schema.String, Schema.Unknown),
+  /**
+   * The location database its release is tested with, read where it is used
+   * (`locationDatabaseOf`), as a download is: so one that does not read as
+   * `LocationDatabaseDownload` stops only its own fetch, never the list or
+   * the browser's install.
+   */
+  locationDatabase: Schema.optionalKey(Schema.Unknown)
 })
 export type Build = typeof Build.Type
 
@@ -338,6 +345,12 @@ export interface Usable {
   readonly url: URL
 }
 
+/** A build's location database as `xrio browser update` fetches it: what the list gives, and its URL. */
+export interface UsableDatabase {
+  readonly database: LocationDatabaseDownload
+  readonly url: URL
+}
+
 /**
  * The download for `platform` of the security build `version` of `list`,
  * the list at `listUrl`, as `xrio browser update` can use it, or why it
@@ -360,13 +373,41 @@ export const downloadOf = (
 const decodeIdentified = Schema.decodeUnknownOption(Schema.Struct({ build: BuildIdentifier }))
 
 /**
+ * What `judge` makes of the first build of `version` in `list` whose
+ * download for `platform` holds the build identified as `build`, and that it
+ * takes, or why none: the reason of the first it refused, where no later one
+ * is taken, or else `none`. So a rebuild of the version, and a record of that
+ * identifier that cannot be used, are passed over alike.
+ */
+const firstOfBuild = <A>(
+  list: ReleaseList,
+  version: string,
+  build: string,
+  platform: string,
+  judge: (listed: Build, record: unknown) => Result.Result<A, string>,
+  none: string
+): Result.Result<A, string> => {
+  let refused: Result.Result<A, string> | undefined
+  for (const listed of list.builds) {
+    if (listed.version !== version || !Object.hasOwn(listed.downloads, platform)) continue
+    const record = listed.downloads[platform]
+    const identified = decodeIdentified(record)
+    if (Option.isNone(identified) || identified.value.build !== build) continue
+    const judged = judge(listed, record)
+    if (Result.isSuccess(judged)) return judged
+    refused ??= judged
+  }
+  return refused ?? Result.fail(none)
+}
+
+/**
  * The download for `platform` of the build of `version` whose identifier is
  * `build` in `list`, the list at `listUrl`, as `xrio browser install` can
  * use it, or why it cannot: the first such download that can be used, as
  * `usableOf` judges each for the install and the update alike, of a
  * security build or not, past any rebuild of the version and past a record
  * of that identifier that cannot be used, whose reason is given where no
- * later one can.
+ * later one can (`firstOfBuild`).
  */
 export const downloadOfBuild = (
   list: ReleaseList,
@@ -374,18 +415,64 @@ export const downloadOfBuild = (
   version: string,
   build: string,
   platform: string
-): Result.Result<Usable, string> => {
-  let refused: Result.Result<Usable, string> | undefined
-  for (const listed of list.builds) {
-    if (listed.version !== version || !Object.hasOwn(listed.downloads, platform)) continue
-    const record = listed.downloads[platform]
-    const identified = decodeIdentified(record)
-    if (Option.isNone(identified) || identified.value.build !== build) continue
-    const usable = usableOf(record, listUrl, platform)
-    if (Result.isSuccess(usable)) return usable
-    refused ??= usable
-  }
-  return refused ?? Result.fail(`the release list gives no download of its build ${build} for ${platform}`)
+): Result.Result<Usable, string> =>
+  firstOfBuild(
+    list,
+    version,
+    build,
+    platform,
+    (_, record) => usableOf(record, listUrl, platform),
+    `the release list gives no download of its build ${build} for ${platform}`
+  )
+
+/**
+ * The location database of the build of `version` whose download for
+ * `platform` holds the build identified as `build`, in `list`, the list at
+ * `listUrl`, as `xrio browser update` can fetch it, or why it cannot: found
+ * as `downloadOfBuild` finds the build (`firstOfBuild`), read as
+ * `LocationDatabaseDownload`, and its URL held to the rule a download's is
+ * (`urlOf`). A build its release gives no database is told as such.
+ */
+export const locationDatabaseOf = (
+  list: ReleaseList,
+  listUrl: URL,
+  version: string,
+  build: string,
+  platform: string
+): Result.Result<UsableDatabase, string> =>
+  firstOfBuild(
+    list,
+    version,
+    build,
+    platform,
+    (listed) => {
+      if (listed.locationDatabase === undefined) {
+        return Result.fail(
+          "the release list gives its build no location database"
+        )
+      }
+      const decoded = Schema.decodeUnknownResult(LocationDatabaseDownload)(listed.locationDatabase)
+      if (Result.isFailure(decoded)) {
+        return Result.fail(`its location database cannot be read: ${decoded.failure.message}`)
+      }
+      return Result.map(urlOf(decoded.success.url, listUrl, "its location database"), (url) => ({
+        database: decoded.success,
+        url
+      }))
+    },
+    `the release list gives no download of its build ${build} for ${platform}`
+  )
+
+/**
+ * `url`, the URL of `what`, read against `listUrl`'s when it is relative and
+ * held to the rule for a download's first request (`hopProblem`), as
+ * `openDownload` holds it, or why it cannot be used.
+ */
+const urlOf = (url: string, listUrl: URL, what: string): Result.Result<URL, string> => {
+  const parsed = URL.parse(url, listUrl.href)
+  if (parsed === null) return Result.fail(`${what}'s URL is no URL`)
+  const problem = hopProblem(parsed, listUrl)
+  return problem === undefined ? Result.succeed(parsed) : Result.fail(`${what}'s URL cannot be used: ${problem}`)
 }
 
 /**
@@ -399,12 +486,7 @@ const usableOf = (record: unknown, listUrl: URL, platform: string): Result.Resul
   if (Result.isFailure(decoded)) {
     return Result.fail(`its download for ${platform} cannot be read: ${decoded.failure.message}`)
   }
-  const url = URL.parse(decoded.success.url, listUrl.href)
-  if (url === null) return Result.fail("its download's URL is no URL")
-  const problem = hopProblem(url, listUrl)
-  return problem === undefined
-    ? Result.succeed({ download: decoded.success, url })
-    : Result.fail(`its download's URL cannot be used: ${problem}`)
+  return Result.map(urlOf(decoded.success.url, listUrl, "its download"), (url) => ({ download: decoded.success, url }))
 }
 
 /**

@@ -414,7 +414,7 @@ const save = Effect.fn("BrowserBuilds.save")(function*(
             yield chunk
           }
         },
-        // Made already, by `install`, in a step a stop does not cut.
+        // Made already, by `download`, in a step a stop does not cut.
         createWriteStream(file, { flags: "r+" }),
         { signal }
       )
@@ -432,6 +432,55 @@ const save = Effect.fn("BrowserBuilds.save")(function*(
   // A body cut short past its length can end as a whole pipeline does.
   if (tooLong) return yield* problem(`it is longer than the ${size} bytes the list gives`)
   return saved
+})
+
+/** What a download must be, as the list gives it: its length in bytes, and its SHA-256. */
+export interface Expected {
+  readonly size: number
+  readonly sha256: string
+}
+
+/**
+ * Downloads `url`, which the list at `listUrl` named, into `file`, which it
+ * makes new and only this user's, and verifies it: the one rule for what a
+ * verified download is, for a build's archive and the location database
+ * alike. The download is asked for as `ReleaseList.openDownload` asks, saved
+ * held to the length `expected` gives and given up once it has sent nothing
+ * for `quiet` (`save`), and then its length and SHA-256 must be `expected`'s.
+ * Only then does it succeed, `file` holding the bytes verified. Whatever
+ * fails, or stops it once `file` is made, `file` is removed; a `file` there
+ * already is refused, and left as it is.
+ */
+export const download = Effect.fn("BrowserBuilds.download")(function*(
+  url: URL,
+  listUrl: URL,
+  file: string,
+  expected: Expected,
+  quiet: Duration.Duration = quietLimit
+) {
+  const fileSystem = yield* FileSystem.FileSystem
+  const fetched = Effect.gen(function*() {
+    const saved = yield* Effect.scoped(
+      Effect.flatMap(
+        ReleaseList.openDownload(url, listUrl, ReleaseList.defaultMaxWait),
+        (response) => save(response, file, expected.size, quiet)
+      )
+    ).pipe(Effect.catchTag("ReleaseUnavailable", (error) => Effect.fail(problem(error.reason))))
+    if (saved.bytes !== expected.size) {
+      return yield* problem(`it is ${saved.bytes} bytes long, where the list gives ${expected.size}`)
+    }
+    return yield* saved.sha256 === expected.sha256
+      ? Effect.void
+      : Effect.fail(problem("its SHA-256 is not the one the list gives"))
+  })
+  // The file made, and its removal on any failure set, as one step a stop does not cut, so that a stop leaves no
+  // file of its own; the download itself can still be stopped.
+  return yield* Effect.uninterruptibleMask((restore) =>
+    Effect.andThen(
+      fileSystem.writeFile(file, new Uint8Array(), { flag: "wx", mode: 0o600 }),
+      restore(fetched).pipe(Effect.onError(() => Effect.ignore(fileSystem.remove(file, { force: true }))))
+    )
+  ).pipe(Effect.catchTag("PlatformError", (error) => Effect.fail(problem(error.message))))
 })
 
 /**
@@ -905,7 +954,7 @@ export const install = Effect.fn("BrowserBuilds.install")(function*(
   options: InstallOptions = {}
 ) {
   const fileSystem = yield* FileSystem.FileSystem
-  const { download, url } = usable
+  const { download: listed, url } = usable
   const defaultFile = currentName(runnable)
   if (defaultFile === undefined) {
     return yield* problem(`Xrio Browser ${version} was not installed: this release of xrio is made for no version`)
@@ -916,9 +965,9 @@ export const install = Effect.fn("BrowserBuilds.install")(function*(
   const unpacked = joinedAsWritten(resolved, scratchName("installing"))
   const record: FolderRecord = {
     version,
-    build: download.build,
-    sha256: download.sha256,
-    executable: download.executable
+    build: listed.build,
+    sha256: listed.sha256,
+    executable: listed.executable
   }
   const folderOf = (name: string) => joinedAsWritten(resolved, name)
   // Each of this install's own, whole, a folder in it unpacked without its user's write permission among them.
@@ -930,19 +979,7 @@ export const install = Effect.fn("BrowserBuilds.install")(function*(
     )
   }
   return yield* Effect.gen(function*() {
-    // The archive's file, new and only this user's, made in a step a stop does not cut, so that what a stop leaves
-    // is a file the cleanup finds; the download itself can still be stopped.
-    yield* Effect.uninterruptible(fileSystem.writeFile(archive, new Uint8Array(), { flag: "wx", mode: 0o600 }))
-    const saved = yield* Effect.scoped(
-      Effect.flatMap(
-        ReleaseList.openDownload(url, listUrl, ReleaseList.defaultMaxWait),
-        (response) => save(response, archive, download.size, options.quietLimit ?? quietLimit)
-      )
-    ).pipe(Effect.catchTag("ReleaseUnavailable", (error) => Effect.fail(problem(error.reason))))
-    if (saved.bytes !== download.size) {
-      return yield* problem(`it is ${saved.bytes} bytes long, where the list gives ${download.size}`)
-    }
-    if (saved.sha256 !== download.sha256) return yield* problem("its SHA-256 is not the one the list gives")
+    yield* download(url, listUrl, archive, listed, options.quietLimit)
     // Made in a step a stop does not cut, so that what a stop leaves is a folder the cleanup finds.
     yield* Effect.uninterruptible(Storage.makePrivateDirectory(unpacked)).pipe(
       Effect.mapError((error) => problem(error.message))
@@ -953,7 +990,7 @@ export const install = Effect.fn("BrowserBuilds.install")(function*(
       catch: (error) => problem(`it could not be unpacked: ${error instanceof Error ? error.message : String(error)}`)
     })
     const executable = yield* insideFolder(
-      joinedAsWritten(unpacked, download.executable),
+      joinedAsWritten(unpacked, listed.executable),
       top,
       "its archive holds no executable where the list says"
     )
@@ -990,7 +1027,7 @@ export const install = Effect.fn("BrowserBuilds.install")(function*(
           yield* pointTo(resolved, defaultFile, name, record)
           published = true
           return {
-            executablePath: joinedAsWritten(folder, download.executable),
+            executablePath: joinedAsWritten(folder, listed.executable),
             current: version,
             madeCurrentByAnother: false
           }
