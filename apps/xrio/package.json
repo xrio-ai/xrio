@@ -8,25 +8,39 @@
   "bin": {
     "xrio": "./src/main.ts"
   },
-  "dependencies": {
-    "@effect/platform-node": "catalog:",
-    "@xrio-dev/driver": "workspace:*",
-    "@xrio-dev/engine": "workspace:*",
-    "effect": "catalog:",
-    "semver": "catalog:",
-    "xrio-contract": "workspace:*",
-    "xrio-sdk": "workspace:*",
-    "yaml": "catalog:"
+  "files": [
+    "dist",
+    "personas",
+    "cmaps",
+    "skill",
+    "THIRD_PARTY_NOTICES.txt"
+  ],
+  "scripts": {
+    "build": "node scripts/build.ts"
   },
   "devDependencies": {
+    "@effect/platform-node": "catalog:",
     "@effect/vitest": "catalog:",
     "@types/node": "catalog:",
     "@types/semver": "catalog:",
     "@xrio-dev/content": "workspace:*",
+    "@xrio-dev/driver": "workspace:*",
+    "@xrio-dev/engine": "workspace:*",
     "ajv": "catalog:",
-    "vitest": "catalog:"
+    "effect": "catalog:",
+    "rolldown": "catalog:",
+    "semver": "catalog:",
+    "vitest": "catalog:",
+    "xrio-contract": "workspace:*",
+    "xrio-sdk": "workspace:*",
+    "yaml": "catalog:"
   },
   "engines": {
     "node": "^24.22.1 || >=26.12.1"
+  },
+  "publishConfig": {
+    "bin": {
+      "xrio": "./dist/main.js"
+    }
   }
 }

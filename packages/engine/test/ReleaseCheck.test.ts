@@ -20,9 +20,9 @@ import {
 import { TestClock } from "effect/testing"
 import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
-import { fileURLToPath } from "node:url"
 import type { ReleaseCheckState } from "xrio-contract"
 import * as Engine from "../src/Engine.ts"
+import { personaLibraryFolder } from "../src/Files.ts"
 import * as PersonaLibrary from "../src/PersonaLibrary.ts"
 import * as ReleaseCheck from "../src/ReleaseCheck.ts"
 import * as ReleaseList from "../src/ReleaseList.ts"
@@ -1511,9 +1511,7 @@ describe("ReleaseCheck", () => {
       const proxy = yield* makeFakeProxy()
       // Xrio Browser, as the release check reads only for it, of the one version the Persona library is for.
       const versions = new Set(
-        (yield* PersonaLibrary.read(fileURLToPath(new URL("../personas", import.meta.url)))).map(([, entry]) =>
-          entry.device.browserVersion
-        )
+        (yield* PersonaLibrary.read(personaLibraryFolder)).map(([, entry]) => entry.device.browserVersion)
       )
       assert.strictEqual(versions.size, 1)
       const [libraryVersion = ""] = versions
@@ -1560,9 +1558,7 @@ describe("ReleaseCheck", () => {
       Effect.gen(function*() {
         const fileSystem = yield* FileSystem.FileSystem
         const [libraryVersion = ""] = new Set(
-          (yield* PersonaLibrary.read(fileURLToPath(new URL("../personas", import.meta.url)))).map(([, entry]) =>
-            entry.device.browserVersion
-          )
+          (yield* PersonaLibrary.read(personaLibraryFolder)).map(([, entry]) => entry.device.browserVersion)
         )
         // A list that cannot be read, so that no read is ever known.
         const server = yield* serveReleases(() => [500, {}, "no"])

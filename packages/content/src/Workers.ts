@@ -18,6 +18,7 @@ import { type ChildProcess, spawn as spawnProcess } from "node:child_process"
 import { fileURLToPath } from "node:url"
 import type { ResolvedMode } from "xrio-contract"
 import { PageTooLarge, type ReadFailure, UnreadableContent, UnreadablePdf } from "./Errors.ts"
+import { workerScript } from "./Files.ts"
 import { budgetPassed } from "./MemoryBudget.ts"
 import type { FormatOptions, RenderedPage, RenderOptions, Source } from "./Reading.ts"
 import { ContentRpcs } from "./Rpcs.ts"
@@ -198,7 +199,7 @@ const writableLimitKiB = (memoryMiB: number) => (2 * memoryMiB + 1536) * 1024
  */
 export const workerCommand = (
   options: WorkersOptions,
-  script: URL = new URL("./Worker.ts", import.meta.url)
+  script: URL = workerScript
 ): { readonly file: string; readonly args: ReadonlyArray<string> } => {
   const heapMb = options.heapMb ?? options.memoryMiB
   const node = [

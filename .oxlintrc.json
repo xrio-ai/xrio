@@ -104,6 +104,7 @@
     ".tsbuild/**",
     "apps/*/.tsbuild/**",
     "packages/*/.tsbuild/**",
+    "apps/*/dist/**",
     "packages/*/dist/**",
     "tests/.tsbuild/**",
     "packages/driver/src/generated/**",

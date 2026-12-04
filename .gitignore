@@ -7,6 +7,11 @@
 # Dependencies and build output
 node_modules/
 /packages/*/dist/
+# The xrio package's build (apps/xrio/scripts/build.ts)
+/apps/xrio/dist/
+/apps/xrio/personas/
+/apps/xrio/cmaps/
+/apps/xrio/THIRD_PARTY_NOTICES.txt
 /sdks/*/dist/
 /.tsbuild/
 /apps/*/.tsbuild/

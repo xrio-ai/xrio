@@ -15,11 +15,11 @@ import {
 import { Context, Duration, Effect, Exit, Fiber, Layer, Option, Schema, Scope, Semaphore } from "effect"
 import { randomBytes } from "node:crypto"
 import { availableParallelism, totalmem } from "node:os"
-import { fileURLToPath } from "node:url"
 import type { CountryCode, PersonaId, PersonaOs } from "xrio-contract"
 import * as BrowserHealth from "./BrowserHealth.ts"
 import { countryCodeOf } from "./Country.ts"
 import * as ExitIp from "./ExitIp.ts"
+import { personaLibraryFolder } from "./Files.ts"
 import { type Location, LocationDatabase } from "./LocationDatabase.ts"
 import * as PersonaLibrary from "./PersonaLibrary.ts"
 import {
@@ -588,9 +588,6 @@ export const refuseMacosOnLinux = Effect.fn("SessionPool.refuseMacosOnLinux")(fu
 
 const nowhere: Location = { country: undefined, city: undefined, timezone: undefined }
 
-// The library's entries, beside the Engine's sources.
-const personasDirectory = fileURLToPath(new URL("../personas", import.meta.url))
-
 /**
  * Whether Xrio Browser presents Personas on `platform`, and so runs only the
  * browser version its Persona library is for: on Linux.
@@ -606,7 +603,7 @@ export const presentsPersonasOn = (platform: NodeJS.Platform): boolean => platfo
  */
 export const personaLibraryVersion = Effect.fn("SessionPool.personaLibraryVersion")(function*() {
   const versions = new Set(
-    (yield* PersonaLibrary.read(personasDirectory)).map(([, entry]) => entry.device.browserVersion)
+    (yield* PersonaLibrary.read(personaLibraryFolder)).map(([, entry]) => entry.device.browserVersion)
   )
   const [only] = versions
   return versions.size === 1 && only !== undefined ? Option.some(only) : Option.none<string>()
@@ -652,7 +649,7 @@ const methodNotFound = -32601
  */
 export const isXrioBrowser = Effect.fn("SessionPool.isXrioBrowser")(
   function*(connection: Connection.Connection, timeout?: Duration.Input) {
-    const probe = PersonaLibrary.complete(yield* PersonaLibrary.anyDevice(personasDirectory), "en-US", "light", {
+    const probe = PersonaLibrary.complete(yield* PersonaLibrary.anyDevice(personaLibraryFolder), "en-US", "light", {
       unloadBucket: 0,
       unloadRolloutPercent: 80
     })
@@ -793,7 +790,7 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
     // Xrio Browser applies Personas on Linux, each of which must then pass
     // the library's checks for the version it runs.
     const library = xrioBrowser && presentsPersonasOn(process.platform)
-      ? yield* PersonaLibrary.load(personasDirectory, browserVersion)
+      ? yield* PersonaLibrary.load(personaLibraryFolder, browserVersion)
       : undefined
     // One per connection, since it owns the browser's auto-attach there.
     // Not traced, nor is its event fiber, which sets up and supervises the

@@ -5,9 +5,15 @@
 // Xrio never asks it to; both stay in those processes, whose output is
 // discarded.
 import { Effect, Option, Schema } from "effect"
-import { fileURLToPath } from "node:url"
 import { getDocument, type PDFDocumentProxy } from "pdfjs-dist/legacy/build/pdf.mjs"
+// pdf.js's worker module, loaded here, where it makes its handler a global
+// that pdf.js reads before anything else: otherwise pdf.js imports it in
+// Node by a path it builds from its own file's place, which the `xrio`
+// package's bundle, holding pdf.js inside one of its own files, does not have.
+// oxlint-disable-next-line import/no-unassigned-import -- the global the module sets on loading is what it is for.
+import "pdfjs-dist/legacy/build/pdf.worker.mjs"
 import { UnreadablePdf } from "./Errors.ts"
+import { characterMapFolder } from "./Files.ts"
 import { htmlOf, type PdfPage, type TextRun } from "./PdfLayout.ts"
 
 // What V8 says when it is refused the memory for an `ArrayBuffer`, as under
@@ -69,16 +75,6 @@ const notRead = (error: unknown) =>
     detail: error instanceof Error ? error.message : String(error)
   })
 
-// The character maps in pdf.js's package, under Adobe's BSD-style license,
-// which turn the codes of a font without its own map, as many Chinese,
-// Japanese and Korean PDFs use, into text. Its standard fonts, which only
-// draw text, are not read: pdf.js places a font the PDF names without
-// embedding it by the metrics it has built in.
-// The folder ends with `/` on every platform: pdf.js takes no other ending,
-// though `fileURLToPath` ends a Windows folder with `\`, and Windows reads a
-// path that mixes the two.
-const cMapUrl = `${fileURLToPath(new URL("../../cmaps", import.meta.resolve("pdfjs-dist/legacy/build/pdf.mjs")))}/`
-
 /**
  * What the PDF says of itself, as pdf.js reports it: its information
  * dictionary's title and its catalog's language, each `null` when the PDF
@@ -133,7 +129,10 @@ export const readPdfText = Effect.fn("PdfReading.readPdfText")(function*(data: U
       try: () =>
         getDocument({
           data,
-          cMapUrl,
+          // The character maps alone: pdf.js's standard fonts, which only
+          // draw text, are not read, as it places a font the PDF names
+          // without embedding it by the metrics it has built in.
+          cMapUrl: characterMapFolder,
           cMapPacked: true,
           // Fonts are never loaded as faces: nothing is drawn, so nothing of
           // a font is needed but its text.

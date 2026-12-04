@@ -4,6 +4,7 @@ import { assert } from "@effect/vitest"
 import { Browser, type Connection } from "@xrio-dev/driver"
 import { Effect, FileSystem, Path, Schedule } from "effect"
 import { pathToFileURL } from "node:url"
+import { personaLibraryFolder } from "../src/Files.ts"
 import * as PersonaLibrary from "../src/PersonaLibrary.ts"
 import { timeScale } from "./TimeScale.ts"
 
@@ -311,8 +312,7 @@ browser.stdio[4].on("data", pipeMessages((raw, text) => {
  */
 export const isXrioBrowser = (connection: Connection.Connection) =>
   Effect.gen(function*() {
-    const path = yield* Path.Path
-    const [first] = yield* PersonaLibrary.read(path.join(import.meta.dirname, "..", "personas"))
+    const [first] = yield* PersonaLibrary.read(personaLibraryFolder)
     const persona = first === undefined
       ? undefined
       : PersonaLibrary.complete(first[1].device, "en-US", "light", { unloadBucket: 0, unloadRolloutPercent: 80 })
