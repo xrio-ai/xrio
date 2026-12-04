@@ -276,10 +276,12 @@ export class SessionPool extends Context.Service<SessionPool, {
   readonly refuseCountry: (country: CountryCode | undefined) => Effect.Effect<void, CountryUnavailable>
   /**
    * Refuses `os`, when one is asked for, where no Session could present it,
-   * as `fresh` would: by what the pool found as its browser started, whether
-   * it is Xrio Browser and which operating systems its Persona library's
-   * devices have. So a caller can refuse once, before any page starts, a
-   * request whose pages all ask for it. The module's `checkOs` refuses what a caller
+   * as `fresh` would: by the machine alone, macOS on Linux whatever the
+   * browser or its library, and any other system on macOS and Windows; and
+   * otherwise by what the pool found as its browser started, whether it is
+   * Xrio Browser and which operating systems its Persona library's devices
+   * have. So a caller can refuse once, before any page starts, a request
+   * whose pages all ask for it. The module's `checkOs` refuses what a caller
    * with no pool yet can know.
    */
   readonly refuseOs: (os: PersonaOs | undefined) => Effect.Effect<void, OsUnavailable>

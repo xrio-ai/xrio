@@ -604,8 +604,9 @@ export class Fetcher extends Context.Service<Fetcher, {
    * Refuses, with `InvalidRequest`, a request of several URLs whose pages
    * share what none of them could be fetched with, before any starts, so
    * that the request is refused as a whole, not on each page: an option the
-   * Fetcher cannot carry out, or macOS on Linux (`checkPageOptions`), a country no Session can
-   * leave from, headed Mode where a headed Session cannot start, an
+   * Fetcher cannot carry out or macOS on Linux, both refused by
+   * `checkPageOptions`, a country no Session can leave from, headed Mode
+   * where a headed Session cannot start, an
    * operating system no Session here can present, and a referer a browser
    * that is not Xrio Browser cannot send, in that order. Each is refused as a Fetch of one of
    * its pages would refuse it, from what the Session Pool found as it
