@@ -64,10 +64,11 @@ const listOf = (read: Result.Result<ReleaseList.Verified, string>) => Result.map
 const oneOf = <const Values extends ReadonlyArray<string>>(values: Values) => Arbitrary.schema(Schema.Literals(values))
 
 /**
- * One part of a URL: one of `clean`, or, about one time in eight, one of
- * `odd`, forms that make a URL not whole, the forms found so far among
- * them. So most URLs made of these parts are whole, and a property on
- * whole URLs asserts in most cases.
+ * One part of a URL: one of `clean`, or, about one time in seven or eight,
+ * as the runner leans its draws toward their bounds, one of `odd`, forms
+ * that make a URL not whole, the forms found so far among them. So about a
+ * third of the URLs made of these parts are whole, and a property on whole
+ * URLs asserts in hundreds of a run's cases.
  */
 const urlPart = (clean: ReadonlyArray<string>, odd: ReadonlyArray<string>) =>
   Arbitrary.all([
@@ -162,7 +163,7 @@ describe("ReleaseList", () => {
   })
 
   it.prop(
-    "takes every https URL with no user name or password written as the parser writes it back, and each reads as itself against any address",
+    "takes every URL made of whole parts, and each reads as itself against any address",
     [WholeUrlText, UrlText],
     ([url, address]) => {
       assert.strictEqual(ReleaseList.wholeUrlProblem(url), undefined, url)
@@ -185,9 +186,9 @@ describe("ReleaseList", () => {
     { arbitrary: { runs: 2_000 } }
   )
 
-  it.effect("makes URLs of which most are whole and some are not, so that both properties assert", () =>
+  it.effect("makes URLs of which many are whole and many are not, so that both properties assert", () =>
     Effect.gen(function*() {
-      const urls = yield* Arbitrary.sampleEffect(UrlText, { count: 200, seed: 1775 })
+      const urls = yield* Arbitrary.sampleEffect(UrlText, { count: 200, seed: 1 })
       const taken = urls.filter((url) => ReleaseList.wholeUrlProblem(url) === undefined).length
       assert.isAtLeast(taken, 50)
       assert.isAtLeast(urls.length - taken, 20)
