@@ -24,8 +24,10 @@
 // 6. the list is written by write-release-list.ts, and uploaded as the
 //    list's unsigned text with the files release-files.sh gathers, the
 //    location database's credit among them, by a step that gives the upload
-//    the run's commit and the tag of the release the list was written on;
-// 7. one release run at a time, whatever its tag, and none cancelled.
+//    the run's commit and the release the list was written on;
+// 7. one release run at a time, whatever its tag, and none in progress
+//    cancelled. GitHub keeps one run waiting in a group: a newer one replaces
+//    it, which then made no draft, so its tag is pushed again.
 // Each rule fails here when an edit below breaks it.
 import { readFileSync } from "node:fs"
 import { fileURLToPath } from "node:url"
@@ -99,7 +101,7 @@ const problems = (text) => {
   // 7. One run at a time.
   const concurrency = workflow.concurrency ?? {}
   if (concurrency.group !== "release" || concurrency["cancel-in-progress"] !== false) {
-    found.push("7: release runs are not one at a time, whatever their tag, with none cancelled")
+    found.push("7: release runs are not one at a time, whatever their tag, with none in progress cancelled")
   }
 
   // 2. Permissions.
@@ -181,7 +183,7 @@ const problems = (text) => {
     found.push("6: not every gathered file is uploaded")
   }
   if (upload.length !== 1 || !upload[0].run.includes("\"$TAG\" \"$GITHUB_SHA\" \"$(<\"$RUNNER_TEMP/earlier\")\"")) {
-    found.push("6: the upload is not given the run's commit and the earlier release's tag")
+    found.push("6: the upload is not given the run's commit and the release the list was written on")
   }
   return found
 }

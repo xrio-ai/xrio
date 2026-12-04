@@ -29,8 +29,11 @@ on:
 permissions: {}
 
 # One release run at a time, whatever its tag, so that two runs never both
-# find no draft waiting. A second run of a tag makes no second draft: the
-# upload refuses a tag that has a release already.
+# find no draft waiting, and none in progress is cancelled. GitHub keeps one
+# run waiting in a group: a newer one replaces it, which then made nothing,
+# so its tag is pushed again once the draft before it is published or
+# removed. A second run of a tag makes no second draft: the upload refuses a
+# tag that has a release already.
 concurrency:
   group: release
   cancel-in-progress: false
@@ -74,7 +77,7 @@ jobs:
             cat "$RUNNER_TEMP/release/SHA256SUMS"
             echo SHA256SUMS
           } >>"$GITHUB_OUTPUT"
-      # Its release's tag goes in earlier, which is empty with no release published.
+      # Its release's tag and the list's id go in earlier, empty with no release published.
       - name: Fetch the list of the newest published release
         env:
           GITHUB_TOKEN: ${{ github.token }}

@@ -46,18 +46,64 @@ field() { # <name>
   json 'const found = value[args[0]]; return typeof found === "string" || typeof found === "number" ? found : undefined' "$1"
 }
 
-# The commit the tag <tag> of <owner/name> names now, through an annotated
-# tag's object where it is one.
+# The commit the tag <tag> of <owner/name> names now, through each annotated
+# tag's object where a tag names another, up to eight deep.
 tag_commit() { # <owner/name> <tag>
-  local ref kind sha
-  ref=$(github --fail-with-body "$api/repos/$1/git/ref/tags/$2") || return 1
-  kind=$(json 'return value.object?.type' <<<"$ref") || return 1
-  sha=$(json 'return value.object?.sha' <<<"$ref") || return 1
-  if [[ $kind == tag ]]; then
-    ref=$(github --fail-with-body "$api/repos/$1/git/tags/$sha") || return 1
-    kind=$(json 'return value.object?.type' <<<"$ref") || return 1
-    sha=$(json 'return value.object?.sha' <<<"$ref") || return 1
-  fi
-  [[ $kind == commit ]] || return 1
-  echo "$sha"
+  local answer kind sha depth
+  answer=$(github --fail-with-body "$api/repos/$1/git/ref/tags/$2") || return 1
+  for ((depth = 0; depth < 8; depth++)); do
+    kind=$(json 'return value.object?.type' <<<"$answer") || return 1
+    sha=$(json 'return value.object?.sha' <<<"$answer") || return 1
+    case $kind in
+      commit)
+        echo "$sha"
+        return 0
+        ;;
+      tag) answer=$(github --fail-with-body "$api/repos/$1/git/tags/$sha") || return 1 ;;
+      *) return 1 ;;
+    esac
+  done
+  return 1
+}
+
+# The newest published release of a browser tag, read from every page of
+# the releases, as "<tag> <the id of its release-list.json, or none>";
+# nothing with none published. Newest is by when it was published: GitHub's
+# own latest release is a setting a person may leave off when publishing,
+# and a draft or another tag's release is never one. Each list is written
+# on the one published before it, so this is the list the next is written on.
+newest_browser_release() { # <owner/name>
+  local answers page found count newest
+  answers=$(mktemp)
+  page=1
+  newest=
+  while :; do
+    github --fail-with-body --output "$answers" "$api/repos/$1/releases?per_page=100&page=$page" || {
+      rm -f "$answers"
+      return 1
+    }
+    # The page's length, then its newest published browser release, if any,
+    # as "<when published> <tag> <list's id>".
+    found=$(json '
+      if (!Array.isArray(value)) return undefined
+      const published = value.filter((release) =>
+        release.draft === false && typeof release.published_at === "string"
+        && /^browser-[0-9]/u.test(release.tag_name ?? "")
+      )
+      const lines = published.map((release) => {
+        const lists = (release.assets ?? []).filter((asset) => asset.name === "release-list.json")
+        return [release.published_at, release.tag_name, lists.length === 1 ? lists[0].id : "none"].join(" ")
+      })
+      return [value.length, ...lines].join("\n")
+    ' <"$answers") || {
+      rm -f "$answers"
+      return 1
+    }
+    count=$(head -n 1 <<<"$found")
+    newest=$(printf '%s\n%s\n' "$newest" "$(tail -n +2 <<<"$found")" | LC_ALL=C sort | tail -n 1)
+    ((count == 100)) || break
+    page=$((page + 1))
+  done
+  rm -f "$answers"
+  [[ -z $newest ]] || echo "${newest#* }"
 }

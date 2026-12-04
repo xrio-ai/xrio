@@ -16,12 +16,13 @@ mkdir "$work/bin"
 cp "$here/fixtures/curl.sh" "$work/bin/curl"
 chmod +x "$work/bin/curl"
 printf '{"list": "the signed list", "signatures": []}\n' >"$work/served.json"
-release() { # <asset names...>: the newest release's answer, with these assets
+# A release as GitHub lists it: a tag, whether it is a draft, when it was
+# published, and its files, the <n>th file's id <base> + <n>.
+release() { # <tag> <draft> <published at> <base> <file names...>
   node -e '
-    const assets = process.argv.slice(1).map((name, i) => ({
-      name, url: "https://api.example/repos/o/r/releases/assets/" + (i + 1)
-    }))
-    console.log(JSON.stringify({ tag_name: "browser-149.0.7700.1", draft: false, assets }))
+    const [tag, draft, publishedAt, base, ...names] = process.argv.slice(1)
+    const assets = names.map((name, i) => ({ name, id: Number(base) + i }))
+    console.log(JSON.stringify({ tag_name: tag, draft: draft === "true", published_at: publishedAt || null, assets }))
   ' "$@"
 }
 run() {
@@ -52,23 +53,30 @@ run || {
 [[ ! -e $work/earlier.json && ! -s $work/stdout ]] || fail "Something was written with no release published"
 token_kept "no release published"
 
-# The newest release's release-list.json, as served, among its other files.
-FAKE_LATEST=$(release SHA256SUMS release-list.json xrio-browser-149.0.7700.1-linux-x64.tar.xz) run || {
+# The newest published browser release's release-list.json, as served,
+# among its other files: by when it was published, not by its place.
+older=$(release browser-149.0.7700.1 false 2026-11-01T10:00:00Z 10 SHA256SUMS release-list.json)
+newer=$(release browser-149.0.7700.2 false 2026-11-08T10:00:00Z 20 SHA256SUMS release-list.json)
+draft=$(release browser-149.0.7700.3 true "" 30 release-list.json)
+other=$(release notes-1 false 2026-12-01T10:00:00Z 40 release-list.json)
+FAKE_RELEASES="[$draft, $other, $older, $newer]" run || {
   cat "$work/stderr" >&2
   fail "The earlier list was not fetched"
 }
 cmp -s "$work/served.json" "$work/earlier.json" || fail "The list written is not the one served"
-[[ $(<"$work/stdout") == browser-149.0.7700.1 ]] || fail "The tag of the list's release was not printed"
-grep -qxF "https://api.example/repos/o/r/releases/assets/2" "$work/log/calls" || fail "Another file than the list was downloaded"
+[[ $(<"$work/stdout") == "browser-149.0.7700.2 21" ]] || fail "The newest release's tag and list were not printed"
+grep -qxF "https://api.example/repos/o/r/releases/assets/21" "$work/log/calls" || fail "Another file than the newest list was downloaded"
 grep -qxF "Accept: application/octet-stream" "$work/log/calls" || fail "The list was not asked for as a file"
 token_kept "a list fetched"
 
 # A newest release without a list, or a failed answer, writes no list.
-FAKE_LATEST=$(release SHA256SUMS) refused "has no release-list.json" "a release without a list"
-FAKE_LATEST=$(release release-list.json release-list.json) refused "has no release-list.json" "a release with two lists"
-FAKE_LATEST_STATUS=500 refused "answered with HTTP 500" "a server error"
-FAKE_LATEST=$(release release-list.json) FAKE_ASSET_FAILS=1 refused "cannot be downloaded" "a failed download"
-token_kept "a server error"
+FAKE_RELEASES="[$older, $(release browser-149.0.7700.2 false 2026-11-08T10:00:00Z 20 SHA256SUMS)]" \
+  refused "browser-149.0.7700.2, has no release-list.json" "a newest release without a list"
+FAKE_RELEASES="[$(release browser-149.0.7700.2 false 2026-11-08T10:00:00Z 20 release-list.json release-list.json)]" \
+  refused "has no release-list.json" "a release with two lists"
+FAKE_PAGES_FAIL=1 refused "cannot be read" "a page that cannot be read"
+token_kept "a page that cannot be read"
+FAKE_RELEASES="[$newer]" FAKE_ASSET_FAILS=1 refused "cannot be downloaded" "a failed download"
 
 # An out file that exists is never written over.
 touch "$work/earlier.json"

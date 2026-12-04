@@ -7,12 +7,12 @@
 # call's after a line "--". Nothing reaches the network. It answers from:
 # - FAKE_RELEASES, the first page of releases, [] by default, or from
 #   FAKE_RELEASES_DIR, whose page-<n>.json is page n, [] where there is none;
+#   FAKE_PAGES_FAIL, set when asking for a page fails;
 # - FAKE_DRAFT, whether the release it makes is a draft, true by default;
 # - FAKE_FAILS, a file whose upload fails;
-# - FAKE_LATEST, the newest published release, none by default, and
-#   FAKE_LATEST_STATUS, an HTTP status that asking for it fails with;
 # - FAKE_TAG_SHAS, the commits the tag names at each read in turn, the last
-#   from then on, and FAKE_TAG_ANNOTATED, set when the tag is annotated;
+#   from then on, and FAKE_TAG_ANNOTATED, the number of annotated tags, 1 or
+#   2, between the tag's ref and its commit;
 # - FAKE_ASSET, the file an asset's download gives, and FAKE_ASSET_FAILS,
 #   set when the download fails.
 set -euo pipefail
@@ -42,6 +42,10 @@ answer() {
 }
 case "$method $url" in
   "GET "*/releases\?per_page=100\&page=*)
+    if [[ -n ${FAKE_PAGES_FAIL:-} ]]; then
+      echo '{"message": "Server Error"}' | answer
+      exit 22
+    fi
     page=${url##*page=}
     if [[ -n ${FAKE_RELEASES_DIR:-} ]]; then
       if [[ -f $FAKE_RELEASES_DIR/page-$page.json ]]; then answer <"$FAKE_RELEASES_DIR/page-$page.json"; else echo '[]' | answer; fi
@@ -49,19 +53,6 @@ case "$method $url" in
       printf '%s\n' "${FAKE_RELEASES:-[]}" | answer
     else
       echo '[]' | answer
-    fi
-    ;;
-  "GET "*/releases/latest)
-    # Asked with --write-out '%{http_code}', as a 404 is an answer.
-    if [[ -n ${FAKE_LATEST_STATUS:-} ]]; then
-      echo '{"message": "Server Error"}' | answer
-      printf '%s' "$FAKE_LATEST_STATUS"
-    elif [[ -z ${FAKE_LATEST:-} ]]; then
-      echo '{"message": "Not Found", "status": "404"}' | answer
-      printf 404
-    else
-      printf '%s\n' "$FAKE_LATEST" | answer
-      printf 200
     fi
     ;;
   "GET "*/git/ref/tags/*)
@@ -77,6 +68,13 @@ case "$method $url" in
     fi
     ;;
   "GET "*/git/tags/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa)
+    if [[ ${FAKE_TAG_ANNOTATED:-} == 2 ]]; then
+      echo '{"object": {"type": "tag", "sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}}' | answer
+    else
+      printf '{"object": {"type": "commit", "sha": "%s"}}\n' "$(<"$FAKE_LOG/tag-object")" | answer
+    fi
+    ;;
+  "GET "*/git/tags/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb)
     printf '{"object": {"type": "commit", "sha": "%s"}}\n' "$(<"$FAKE_LOG/tag-object")" | answer
     ;;
   "GET https://api.example/repos/o/r/releases/assets/"*)

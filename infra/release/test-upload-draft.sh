@@ -22,31 +22,45 @@ chmod +x "$work/bin/curl"
 printf 'archive' >"$work/files/xrio-browser-150.0.7800.12-linux-x64.tar.xz"
 printf 'sums' >"$work/files/SHA256SUMS"
 printf 'The notes, with "quotes" and a\nsecond line.\n' >"$work/notes.md"
-# A page of <count> published releases of other tags, each with <bytes> of notes.
-page() { # <file> <count> <bytes> [<extra release as JSON>]
+# A published browser release as GitHub lists it: browser-149.0.7700.<n>,
+# published <n> minutes after a fixed time, with its list's id 1000 + <n>.
+published() { # <n> [<bytes of notes>]
   node -e '
-    const [count, bytes, extra] = [Number(process.argv[1]), Number(process.argv[2]), process.argv[3]]
-    const releases = Array.from({ length: count }, (_, i) => ({
-      tag_name: "browser-149.0.7700." + i, draft: false, body: "n".repeat(bytes)
+    const [n, bytes] = [Number(process.argv[1]), Number(process.argv[2])]
+    console.log(JSON.stringify({
+      tag_name: "browser-149.0.7700." + n, draft: false,
+      published_at: new Date(Date.UTC(2026, 10, 1) + n * 60_000).toISOString().replace(".000", ""),
+      body: "n".repeat(bytes), assets: [{ name: "SHA256SUMS", id: 2000 + n }, { name: "release-list.json", id: 1000 + n }]
     }))
-    if (extra) releases.push(JSON.parse(extra))
-    console.log(JSON.stringify(releases))
-  ' "$2" "$3" "${4:-}" >"$1"
+  ' "$1" "${2:-0}"
 }
-run() { # [<earlier tag>]
+# A page of the published releases <first> to <first> + <count> - 1, each
+# with <bytes> of notes, and any releases given as JSON after them.
+page() { # <file> <first> <count> <bytes> [<release as JSON>...]
+  local file=$1 first=$2 count=$3 bytes=$4 n
+  shift 4
+  {
+    for ((n = first; n < first + count; n++)); do published "$n" "$bytes"; done
+    printf '%s\n' "$@"
+  } | node -e '
+    const lines = require("node:fs").readFileSync(0, "utf8").split("\n").filter(Boolean)
+    console.log("[" + lines.join(",") + "]")
+  ' >"$file"
+}
+run() { # [<earlier release, as "<tag> <list id>">]
   rm -rf "$work/log"
   mkdir "$work/log"
   PATH=$work/bin:$PATH FAKE_LOG=$work/log GITHUB_TOKEN=$token GITHUB_API_URL=https://api.example \
     bash "$here/upload-draft.sh" o/r "$tag" "$commit" "${1:-}" "$work/notes.md" \
     "$work/files/xrio-browser-150.0.7800.12-linux-x64.tar.xz" "$work/files/SHA256SUMS" >"$work/stdout" 2>"$work/stderr"
 }
-passes() { # <the case> [<earlier tag>]
+passes() { # <the case> [<earlier release>]
   run "${2:-}" || {
     cat "$work/stderr" >&2
     fail "Refused: $1"
   }
 }
-refused() { # <what the refusal says> <the case> [<earlier tag>]
+refused() { # <what the refusal says> <the case> [<earlier release>]
   if run "${3:-}"; then fail "Not refused: $2"; fi
   grep -qF -- "$1" "$work/stderr" || {
     cat "$work/stderr" >&2
@@ -80,20 +94,24 @@ cmp -s "$work/expected" "$work/log/uploaded" || fail "The files were not uploade
 [[ $(wc -l <"$work/log/tag-reads") -eq 2 ]] || fail "The tag was not read before the draft and after the upload"
 grep -qF 'publishes: https://github.com/o/r/releases/tag/untagged-1' "$work/stdout" || fail "The draft's address was not printed"
 
-# An annotated tag is read through its object.
+# An annotated tag is read through its object, and through a second where
+# it names another annotated tag.
 FAKE_TAG_ANNOTATED=1 passes "an annotated tag"
+FAKE_TAG_ANNOTATED=2 passes "an annotated tag of an annotated tag"
 
 # A list of releases larger than any one argument may be, over pages: the
 # first a hundred releases with 2 KB of notes each, over 128 KiB in all.
-page "$work/pages/page-1.json" 100 2048
-page "$work/pages/page-2.json" 3 10
+# The newest of them, on the second page, is the one the list was written on.
+page "$work/pages/page-1.json" 0 100 2048
+page "$work/pages/page-2.json" 100 3 10
 (($(wc -c <"$work/pages/page-1.json") > 131072)) || fail "The first page is not over 128 KiB"
-FAKE_RELEASES_DIR=$work/pages passes "a first page over 128 KiB"
+FAKE_RELEASES_DIR=$work/pages passes "a first page over 128 KiB" "browser-149.0.7700.102 1102"
 grep -qF "page=2" "$work/log/calls" || fail "The second page was not read"
 
 # A draft of the tag on the second page gets no second.
-page "$work/pages/page-2.json" 3 10 "{\"tag_name\": \"$tag\", \"draft\": true}"
-FAKE_RELEASES_DIR=$work/pages refused "has a release already" "a draft of the tag on the second page"
+page "$work/pages/page-2.json" 100 3 10 "{\"tag_name\": \"$tag\", \"draft\": true}"
+FAKE_RELEASES_DIR=$work/pages refused "has a release already" "a draft of the tag on the second page" \
+  "browser-149.0.7700.102 1102"
 no_draft "a draft of the tag on the second page"
 FAKE_RELEASES="[{\"tag_name\": \"$tag\", \"draft\": false}]" refused "has a release already" "a published release of the tag"
 
@@ -104,21 +122,35 @@ FAKE_RELEASES='[{"tag_name": "browser-149.0.7700.1", "draft": true}]' refused \
 no_draft "another tag's draft"
 FAKE_RELEASES='[{"tag_name": "notes-1", "draft": true}]' passes "a draft of a tag that is no browser build's"
 
-# The list is written on the newest published release, which must still be
-# the newest when the draft is made.
-latest='{"tag_name": "browser-149.0.7700.1", "draft": false}'
-FAKE_LATEST=$latest passes "a list written on the newest release" browser-149.0.7700.1
-FAKE_LATEST=$latest refused "the newest published release is browser-149.0.7700.1, not none" "a release published since"
+# The list is written on the newest published browser release, by when it
+# was published, which must still be the newest, with the same list, when
+# the draft is made.
+one=$(published 1)
+two=$(published 2)
+FAKE_RELEASES="[$two, $one]" passes "a list written on the newest release" "browser-149.0.7700.2 1002"
+FAKE_RELEASES="[$one, $two]" passes "the newest found whatever the order" "browser-149.0.7700.2 1002"
+# GitHub's own latest may stay the earlier one when the later is published:
+# it is not read.
+FAKE_RELEASES="[$two, $one]" refused "are browser-149.0.7700.2 1002, not browser-149.0.7700.1 1001" \
+  "a later release published without being made latest" "browser-149.0.7700.1 1001"
+no_draft "a later release published without being made latest"
+FAKE_RELEASES="[$one]" refused "are browser-149.0.7700.1 1001, not none" "a release published since"
 no_draft "a release published since"
-refused "the newest published release is none, not browser-149.0.7700.1" "an earlier release no longer published" \
-  browser-149.0.7700.1
-FAKE_LATEST_STATUS=500 refused "answered with HTTP 500" "a server error"
+refused "are none, not browser-149.0.7700.1 1001" "an earlier release no longer published" "browser-149.0.7700.1 1001"
+# Its list replaced under the same tag is another file.
+FAKE_RELEASES="[$two]" refused "are browser-149.0.7700.2 1002, not browser-149.0.7700.2 999" \
+  "the newest release's list replaced" "browser-149.0.7700.2 999"
+# Drafts, and releases of other tags, are never the newest.
+FAKE_RELEASES="[$one, {\"tag_name\": \"notes-9\", \"draft\": false, \"published_at\": \"2027-01-01T00:00:00Z\"}]" \
+  passes "a later release of another tag" "browser-149.0.7700.1 1001"
+FAKE_PAGES_FAIL=1 refused "cannot be listed" "a page that cannot be read"
 
 # A tag moved before the draft is made, or during the upload.
 FAKE_TAG_SHAS=$moved refused "$tag names $moved before the draft is made" "a tag moved before the draft"
 no_draft "a tag moved before the draft"
 FAKE_TAG_SHAS="$commit $moved" refused "$tag names $moved after the upload: remove the draft" "a tag moved during the upload"
 FAKE_TAG_ANNOTATED=1 FAKE_TAG_SHAS=$moved refused "names $moved before the draft is made" "an annotated tag moved"
+FAKE_TAG_ANNOTATED=2 FAKE_TAG_SHAS=$moved refused "names $moved before the draft is made" "a nested annotated tag moved"
 
 # A release GitHub made otherwise than as a draft is named.
 FAKE_DRAFT=false refused "is not a draft" "a release that is not a draft"

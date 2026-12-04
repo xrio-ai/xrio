@@ -5,8 +5,9 @@
 #   GITHUB_TOKEN=... upload-draft.sh <owner/name> <tag> <commit> <earlier> <notes> <file>...
 #
 # <commit> is the commit the files were checked against, which the tag must
-# name; <earlier> is the tag of the published release whose list the new
-# list was written on, as earlier-list.sh printed it, or "" for none.
+# name; <earlier> is the published release whose list the new list was
+# written on, as earlier-list.sh printed it, its tag and the list's id, or
+# "" for none.
 #
 # The release stays a draft: publishing it is a person's step, once they
 # have read it. Each release's list is written on top of the list before
@@ -16,8 +17,10 @@
 # - another browser-* tag's draft, not yet published or removed: published
 #   after this one, its list would leave out this one's build, and published
 #   before it, this one's list would leave out its build;
-# - a newest published release other than <earlier>, as when one was
-#   published since the list was written;
+# - a newest published browser release other than <earlier>, as
+#   newest_browser_release in github-api.sh reads it, or whose list is
+#   another file than <earlier>'s, as when one was published, or its list
+#   replaced, since the list was written;
 # - a tag that no longer names <commit>, read before the draft is made and
 #   again once the files are uploaded, as when the tag was moved during the
 #   run; a tag moved after that is a person's to see before publishing.
@@ -46,21 +49,21 @@ source "$(dirname "$0")/github-api.sh"
 github_needs "$repository"
 [[ $tag =~ ^[A-Za-z0-9_.-]+$ ]] || die "the tag $tag is not of letters, digits, dots, dashes and underscores"
 [[ $commit =~ ^[0-9a-f]{40}$ ]] || die "$commit is not a commit's full SHA-1"
-[[ -z $earlier || $earlier =~ ^[A-Za-z0-9_.-]+$ ]] || die "the earlier tag $earlier is not of letters, digits, dots, dashes and underscores"
+[[ -z $earlier || $earlier =~ ^[A-Za-z0-9_.-]+\ [0-9]+$ ]] || die "the earlier release $earlier is not its tag and its list's id"
 [[ -f $notes ]] || die "$notes is not a file"
 for file in "$@"; do
   [[ -f $file && ! -L $file ]] || die "$file is not a regular file"
   [[ ${file##*/} =~ ^[A-Za-z0-9_.-]+$ ]] || die "${file##*/} is not named with letters, digits, dots, dashes and underscores alone"
 done
 
-# Each answer, and the request for the draft, in turn.
-page_file=$(mktemp)
-trap 'rm -f "$page_file"' EXIT
+releases_page=$(mktemp)
+draft_request=$(mktemp)
+trap 'rm -f "$releases_page" "$draft_request"' EXIT
 # Every page of the releases, drafts among them, which GitHub lists only to
 # those who can write: a page shorter than a hundred is the last.
 page=1
 while :; do
-  github --fail-with-body --output "$page_file" "$api/repos/$repository/releases?per_page=100&page=$page" ||
+  github --fail-with-body --output "$releases_page" "$api/repos/$repository/releases?per_page=100&page=$page" ||
     die "the releases of $repository cannot be listed"
   found=$(json '
     if (!Array.isArray(value)) return undefined
@@ -68,7 +71,7 @@ while :; do
     const same = value.find((release) => release.tag_name === tag)
     const pending = value.find((release) => release.draft === true && release.tag_name?.startsWith("browser-"))
     return [value.length, same ? "same" : pending ? "pending " + pending.tag_name : "none"].join(" ")
-  ' "$tag" <"$page_file") || die "the releases of $repository cannot be read"
+  ' "$tag" <"$releases_page") || die "the releases of $repository cannot be read"
   read -r count what pending <<<"$found"
   [[ $what != same ]] || die "$tag has a release already, draft or not: remove it, or tag the build again"
   [[ $what != pending ]] ||
@@ -77,15 +80,9 @@ while :; do
   page=$((page + 1))
 done
 
-status=$(github --output "$page_file" --write-out '%{http_code}' "$api/repos/$repository/releases/latest") ||
-  die "the newest release of $repository cannot be asked for"
-case $status in
-  404) newest= ;;
-  200) newest=$(field tag_name <"$page_file") || die "the newest release of $repository names no tag" ;;
-  *) die "asking for the newest release of $repository was answered with HTTP $status" ;;
-esac
+newest=$(newest_browser_release "$repository") || die "the releases of $repository cannot be read"
 [[ $newest == "$earlier" ]] ||
-  die "the newest published release is ${newest:-none}, not ${earlier:-none}, whose list this one was written on: run the release again"
+  die "the newest published release and its list are ${newest:-none}, not ${earlier:-none}, which this list was written on: run the release again"
 
 named_now() { # <when>
   local named
@@ -99,8 +96,8 @@ node -e '
   const [tag, notes] = process.argv.slice(1)
   const body = require("node:fs").readFileSync(notes, "utf8").replace(/\n+$/u, "")
   console.log(JSON.stringify({ tag_name: tag, name: tag, body, draft: true, prerelease: false }))
-' "$tag" "$notes" >"$page_file"
-release=$(github --fail-with-body -X POST --data-binary "@$page_file" "$api/repos/$repository/releases") ||
+' "$tag" "$notes" >"$draft_request"
+release=$(github --fail-with-body -X POST --data-binary "@$draft_request" "$api/repos/$repository/releases") ||
   die "the draft of $tag cannot be made"
 id=$(field id <<<"$release") || die "GitHub's answer names no release"
 json 'return value.draft === true ? "draft" : undefined' <<<"$release" >/dev/null ||
