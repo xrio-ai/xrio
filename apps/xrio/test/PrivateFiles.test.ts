@@ -1,0 +1,111 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import * as NodeServices from "@effect/platform-node/NodeServices"
+import { assert, describe, it } from "@effect/vitest"
+import { AccessList, Storage } from "@xrio-dev/engine"
+import { systemPath } from "@xrio-dev/engine/test/Paths"
+import { Effect, FileSystem, Layer, Redacted } from "effect"
+import { execFileSync } from "node:child_process"
+import { chmodSync, mkdirSync, readFileSync, statSync } from "node:fs"
+import { join, win32 } from "node:path"
+import * as EngineRecord from "../src/EngineRecord.ts"
+import * as KeyFile from "../src/KeyFile.ts"
+
+/**
+ * The state directory, its database, the key file and the Engine's record
+ * are this user's alone on every system: by their modes, and on Windows,
+ * which keeps none, by their access lists. Each case opens an entry to
+ * other users the way a user would on its system, by a mode or by a grant
+ * to the Users group, and sees it refused or made private again.
+ */
+
+const onWindows = process.platform === "win32"
+
+/** The Users group, every account of the machine. */
+const users = "S-1-5-32-545"
+
+/** Runs Windows' own `icacls` with `args`. */
+const icacls = (...args: Array<string>) =>
+  execFileSync(win32.join(process.env["SystemRoot"] ?? "C:\\Windows", "System32", "icacls.exe"), args, {
+    windowsHide: true,
+    stdio: "ignore"
+  })
+
+/** Lets every user of the machine read `path`, and what a folder there holds. */
+const openToReading = (path: string) => {
+  if (onWindows) icacls(path, "/grant", `*${users}:(OI)(CI)(R)`)
+  else chmodSync(path, statSync(path).isDirectory() ? 0o755 : 0o644)
+}
+
+/** Lets every user of the machine change `path`, and what a folder there holds. */
+const openToChanging = (path: string) => {
+  if (onWindows) icacls(path, "/grant", `*${users}:(OI)(CI)(M)`)
+  else chmodSync(path, statSync(path).isDirectory() ? 0o777 : 0o666)
+}
+
+/** Whether only this user may read or change `path`: by its mode, or on Windows its access list. */
+const isPrivate = (path: string) =>
+  onWindows
+    ? Effect.map(AccessList.privacyProblem(path), (problem) => problem === undefined)
+    : Effect.succeed((statSync(path).mode & 0o077) === 0)
+
+/** A new folder, resolved as the system reads it, removed when the scope closes. */
+const folder = Effect.flatMap(
+  Effect.flatMap(FileSystem.FileSystem, (fileSystem) => fileSystem.makeTempDirectoryScoped()),
+  systemPath
+)
+
+describe("the Engine's private files", () => {
+  it.effect("makes a state directory other users may read private, and the database Storage keeps there", () =>
+    Effect.gen(function*() {
+      const given = join(yield* folder, "state")
+      mkdirSync(given)
+      openToReading(given)
+      assert.isFalse(yield* isPrivate(given))
+      const directory = yield* Storage.openStateDirectory(given)
+      assert.isTrue(yield* isPrivate(directory))
+      if (onWindows) assert.isTrue(AccessList.keepsOwnerOut(yield* AccessList.read(directory)))
+      yield* Layer.build(Storage.layer(directory))
+      assert.isTrue(yield* isPrivate(join(directory, Storage.databaseFile)))
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("refuses a folder other users may change, as found and as opened to hold builds, and leaves it so", () =>
+    Effect.gen(function*() {
+      const shared = join(yield* folder, "browsers")
+      mkdirSync(shared)
+      openToChanging(shared)
+      const found = yield* Effect.flip(Storage.findOwnFolder(shared))
+      assert.include(found.reason, "so what it holds may not be this user's")
+      if (onWindows) assert.include(found.reason, `${users} (Users)`)
+      const opened = yield* Effect.flip(Storage.openStateDirectory(shared, { refuseShared: true }))
+      assert.strictEqual(opened.reason, found.reason)
+      assert.isFalse(yield* isPrivate(shared))
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("reads a key file only this user may read, and refuses one other users may read, keeping it", () =>
+    Effect.gen(function*() {
+      const directory = yield* Storage.openStateDirectory(join(yield* folder, "state"))
+      const key = yield* KeyFile.ensure(directory)
+      assert.strictEqual(Redacted.value(yield* KeyFile.read(directory)), Redacted.value(key))
+      const file = join(directory, KeyFile.fileName)
+      const kept = readFileSync(file, "utf8")
+      openToReading(file)
+      const refused = yield* Effect.flip(KeyFile.read(directory))
+      assert.strictEqual(refused.path, file)
+      assert.include(refused.reason, "other users may read")
+      if (onWindows) assert.include(refused.reason, `${users} (Users)`)
+      assert.strictEqual(readFileSync(file, "utf8"), kept)
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("refuses an Engine's record other users may change, since it decides where the key goes", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const directory = yield* Storage.openStateDirectory(join(yield* folder, "state"))
+      yield* EngineRecord.hold(directory)
+      const file = join(directory, EngineRecord.recordFileName)
+      yield* fileSystem.writeFileString(file, JSON.stringify({ pid: 4242, url: "http://127.0.0.1:43517" }))
+      openToChanging(file)
+      const refused = yield* Effect.flip(EngineRecord.look(directory))
+      assert.strictEqual(refused.path, file)
+      assert.include(refused.reason, "others may change it")
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+})
