@@ -185,6 +185,15 @@ const attempt = <A>(call: () => A) =>
  *   Engine's own end is in a state no connection being checked is in, and
  *   says so").
  *
+ * A stated limit: the Engine's end is found among its sockets by the
+ * connection's two ends, not by the descriptor of the socket the Relay
+ * accepted. A whole read lists that socket, since the Relay holds it open
+ * until the check ends, and on macOS 27.2.1 its record read as a TCP socket
+ * with its ends after a reset too. That macOS writes its record so in every
+ * state it can reach, for as long as it can still give queued data, was not
+ * shown; should it not, another socket of the Engine's with the same ends,
+ * one whose connection is gone, would stand for it.
+ *
  * A lookup that finds its socket reads a few processes' sockets, a fraction
  * of a millisecond; one that does not reads every process of the user's. One
  * search serves every lookup waiting when it starts, so that connections of
