@@ -18,7 +18,8 @@
 //    failure through, nor continue-on-error on any step, and has a literal
 //    name that is not a required check's;
 // 4. each part and check set a time limit, and the longest part's with
-//    check's own is at most 45 minutes;
+//    check's own is at most 55 minutes: 30 for a part's tests, 20 for the
+//    server's turns its steps wait for, and 5 for check;
 // 5. a pull request's runs share a group that cancels the run a push
 //    supersedes, and each push to main is a group of its own commit, so that
 //    no newer run cancels it: a group keeps one pending run and a newer one
@@ -50,7 +51,7 @@ const checkName = `\${{ (${condition}) && 'check' || 'check (not run)' }}`
 // results, joined by spaces.
 const resultsExpression = "${{ join(needs.*.result, ' ') }}"
 const requiredChecks = new Set(["check", "dcheck"])
-const longestCheckMinutes = 45
+const longestCheckMinutes = 55
 // What GitHub gives a job for a part that did not succeed. A part that timed
 // out is given cancelled, since GitHub cancels it.
 const ends = ["failure", "cancelled", "skipped"]
@@ -323,14 +324,14 @@ const edits = [
   },
   {
     name: "a part with no time limit",
-    from: "    timeout-minutes: 30\n",
+    from: "    timeout-minutes: 50\n",
     to: "",
     problem: "time limit"
   },
   {
     name: "a part longer than a check may take",
-    from: "    timeout-minutes: 30\n",
-    to: "    timeout-minutes: 45\n",
+    from: "    timeout-minutes: 50\n",
+    to: "    timeout-minutes: 55\n",
     problem: "time limit"
   },
   {

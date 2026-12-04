@@ -36,6 +36,15 @@ cleanup() {
 }
 trap cleanup EXIT
 fail() { echo "FAIL: $*" >&2; exit 1; }
+# Every run of the wrapper here takes its turns from turns of the test's own,
+# two of them, never the server's.
+export XRIO_TURN_SCRIPT=$here/turn.sh XRIO_TURNS=$fixture/turns XRIO_TURN_COUNT=2 RUNNER_TEMP=$fixture/runner-temp
+mkdir "$RUNNER_TEMP"
+(
+  # shellcheck source=turn.sh
+  source "$XRIO_TURN_SCRIPT"
+  turn_prepare
+)
 # The state `ps` gives process $1, such as S, R or Z, or nothing once it is gone.
 state_of() {
   local state
@@ -169,4 +178,42 @@ refused() {
 refused XRIO_MEMORY_CHECK=fixture XRIO_MEMORY_CEILING=12288
 refused XRIO_MEMORY_CHECK=fixture XRIO_MEMORY_CEILING=
 refused XRIO_MEMORY_CEILING=none
+
+# The command runs in its turns, and holds none of them itself, so that
+# nothing it leaves running keeps them.
+rm -f "$RUNNER_TEMP/xrio-turn-waited"
+XRIO_SUITE_TURNS=2 bash "$here/run-browser-tests.sh" bash -c '
+  ! ls -l /proc/$$/fd | grep -q /slots/ || exit 3
+  for k in 1 2; do exec {f}<"$1/slots/$k"; ! flock -n "$f" || exit 4; done' command "$XRIO_TURNS" \
+  > "$fixture/turn.log" 2>&1 || { cat "$fixture/turn.log"; fail "the command did not run in its two turns, holding none itself"; }
+grep -qx 'Took turns 1 2 of 2 after [0-9]* s.' "$fixture/turn.log" || { cat "$fixture/turn.log"; fail 'the step did not say which turns it took'; }
+# While the turns are taken, the step waits, saying why, and gives up once
+# the job's steps have waited the bound together, saying so in a line of its
+# own; the command does not run.
+(
+  # shellcheck source=turn.sh
+  source "$XRIO_TURN_SCRIPT"
+  turn_try 2 "$(date +%s%N)" || exit 1
+  touch "$fixture/turns-taken"
+  while [[ -e $fixture/turns-taken ]]; do sleep 0.1; done
+) &
+own "$!"
+for _ in {1..100}; do [[ -e $fixture/turns-taken ]] && break; sleep 0.1; done
+[[ -e $fixture/turns-taken ]] || fail 'the test could not take the turns'
+echo $((20 * 60 - 3)) > "$RUNNER_TEMP/xrio-turn-waited"
+status=0
+bash "$here/run-browser-tests.sh" touch "$fixture/ran" > "$fixture/turn.log" 2>&1 || status=$?
+rm -f "$fixture/turns-taken"
+[[ $status == 1 && ! -e $fixture/ran ]] || { cat "$fixture/turn.log"; fail "a step that waited past the bound ran or did not fail, with $status"; }
+grep -qx 'Waiting for a turn of the server.s: all 2 turns are taken.' "$fixture/turn.log" || { cat "$fixture/turn.log"; fail 'the waiting step did not say why'; }
+grep -qx "::error::This job waited 20 minutes for the server's turns and gives up: all 2 turns are taken." "$fixture/turn.log" ||
+  { cat "$fixture/turn.log"; fail 'the step that gave up did not say so in a line of its own'; }
+# A count of turns but 1 or 2 is refused; a runner without the deployed
+# turn.sh runs the command without a turn, and says so.
+status=0
+XRIO_SUITE_TURNS=3 bash "$here/run-browser-tests.sh" touch "$fixture/ran" > "$fixture/turn.log" 2>&1 || status=$?
+[[ $status == 2 && ! -e $fixture/ran ]] || fail "three turns were not refused, got $status"
+XRIO_TURN_SCRIPT=$fixture/none bash "$here/run-browser-tests.sh" touch "$fixture/ran" > "$fixture/turn.log" 2>&1
+[[ -e $fixture/ran ]] || fail 'a runner without turns did not run the command'
+grep -q '^::warning::This runner has no turns' "$fixture/turn.log" || fail 'a runner without turns did not say so'
 echo 'CI test command wrapper tests passed.'

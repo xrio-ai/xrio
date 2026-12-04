@@ -1,0 +1,137 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
+# Tests turn.sh's turns in a folder of its own, with three turns: what it
+# gives, in what order, and that a runner, which opens nothing there for
+# writing, takes turns all the same from a folder and files it cannot write.
+# Each holder is a process of the test's own, which holds its turns until the
+# test removes its file.
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+work=$(mktemp -d)
+holders=()
+cleanup() {
+  rm -f "$work"/hold-*
+  if ((${#holders[@]})); then wait "${holders[@]}" 2>/dev/null || true; fi
+  chmod -R u+w "$work"
+  rm -rf "$work"
+}
+trap cleanup EXIT
+fail() { echo "FAIL: $*" >&2; exit 1; }
+export XRIO_TURNS=$work/turns XRIO_TURN_COUNT=3
+# shellcheck source=turn.sh
+source "$here/turn.sh"
+turn_prepare
+for k in 1 2 3; do [[ -f $turn_dir/slots/$k ]] || fail "turn $k was not made"; done
+[[ ! -e $turn_dir/slots/4 && -f $turn_dir/queue.lock && -d $turn_dir/queue ]] || fail "the folder is not as turn_prepare makes it"
+
+# Waits up to 30 s for $@ to succeed.
+wait_until() {
+  for _ in {1..300}; do
+    "$@" && return 0
+    sleep 0.1
+  done
+  fail "timed out waiting for: $*"
+}
+# Starts a process named $1 that takes $2 turns, as a runner when $3 is
+# "runner" or as a run of the server's otherwise, and holds them until the
+# test removes hold-$1; it writes them, or why it got none, to took-$1.
+hold() {
+  local name=$1 needed=$2 kind=$3
+  touch "$work/hold-$name"
+  (
+    asked=$(date +%s%N) ticket=''
+    if [[ $kind != runner ]]; then
+      turn_ask "$name" "a test's run" || exit 1
+      asked=$turn_asked ticket=$turn_ticket
+    fi
+    until turn_try "$needed" "$asked" "$ticket"; do
+      echo "waits: $turn_why" >"$work/why-$name"
+      [[ -e $work/hold-$name ]] || exit 0
+      sleep 0.1
+    done
+    echo "${turn_numbers[*]}" >"$work/took-$name"
+    while [[ -e $work/hold-$name ]]; do sleep 0.1; done
+  ) &
+  holders+=("$!")
+}
+took() { [[ -s $work/took-$1 ]]; }
+waits() { [[ $(cat "$work/why-$1" 2>/dev/null) == "waits: $2" ]]; }
+free() { rm -f "$work/hold-$1"; }
+
+# Turns are given until all are taken, and the next waits for one to end.
+hold first 1 server
+wait_until took first
+hold second 2 runner
+wait_until took second
+[[ $(<"$work/took-first") == 1 && $(<"$work/took-second") == "2 3" ]] || fail "the turns given were $(cat "$work"/took-*)"
+hold third 1 runner
+wait_until waits third "all 3 turns are taken"
+free first
+wait_until took third
+echo "Count: three turns given, and a fourth ask waited for one to end"
+free second
+free third
+wait "${holders[@]}"
+holders=()
+rm -f "$work"/took-* "$work"/why-*
+
+# In the order asked: a run of the server's that asked first and waits for
+# two turns keeps a runner that asked after it waiting, though one turn is
+# free.
+hold holder 2 server
+wait_until took holder
+hold waiting 2 server
+wait_until waits waiting "all 3 turns are taken"
+hold late 1 runner
+wait_until waits late "1 run asked before this one"
+took late && fail "a runner that asked after a waiting run took a turn before it"
+free holder
+wait_until took waiting
+free waiting
+wait_until took late
+echo "Order: a runner that asked after a waiting run waited behind it"
+free late
+wait "${holders[@]}"
+holders=()
+rm -f "$work"/took-* "$work"/why-*
+
+# A ticket whose run ended without removing it keeps no one waiting; the
+# server's runs remove it, and a runner leaves it there.
+: >"$turn_dir/queue/1000000000000000000-ended"
+asked=$(date +%s%N)
+turn_try 1 "$asked" || fail "a runner waited for an ended run's ticket: $turn_why"
+turn_release
+[[ -e $turn_dir/queue/1000000000000000000-ended ]] || fail "a runner removed a ticket"
+turn_ask own "a test's run"
+turn_try 1 "$turn_asked" "$turn_ticket" || fail "a run of the server's waited for an ended run's ticket: $turn_why"
+turn_release
+[[ ! -e $turn_dir/queue/1000000000000000000-ended && ! -e $turn_ticket ]] || fail "the server's run did not remove the ended ticket and its own"
+exec {turn_ticket_lock}<&-
+echo "Ended runs: an ended run's ticket kept no one waiting, and only the server's runs removed it"
+
+# No turn is given while one is held for a container that was not removed.
+: >"$turn_dir/slots/2.held"
+turn_try 1 "$(date +%s%N)" && fail "a turn was given while one was held"
+[[ $turn_why == "a turn is held for a container that could not be removed" ]] || fail "it waited because $turn_why"
+rm "$turn_dir/slots/2.held"
+echo "Held: no turn was given while one was held"
+
+# More turns than there are, or none, are refused.
+turn_try 4 "$(date +%s%N)" && fail "four turns were given of three"
+turn_try 0 "$(date +%s%N)" && fail "no turns were given as a turn"
+
+# A runner opens nothing in the folder for writing: with the folder and its
+# files read-only, as the runners' mount gives them, a runner still takes
+# turns, and the lock it takes keeps a run of the server's from them.
+chmod -R a-w "$turn_dir"
+hold reader 3 runner
+wait_until took reader
+[[ $(<"$work/took-reader") == "1 2 3" ]] || fail "a runner took $(<"$work/took-reader") from a read-only folder"
+exec {fd}<"$turn_dir/slots/1"
+flock -n "$fd" && fail "a lock taken through a file opened for reading did not hold the turn"
+exec {fd}<&-
+free reader
+wait "${holders[@]}"
+holders=()
+echo "Read-only: a runner took and held turns from a folder it could not write"
+echo "Turn tests passed."

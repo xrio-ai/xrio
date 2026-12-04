@@ -40,11 +40,9 @@ runner_busy() {
 }
 
 # The longest a runner's job may run, in minutes: at least the longest
-# timeout-minutes in .github/workflows/ci.yml, which test-deploy.sh checks this
-# covers. A run that started before the check ran as parts, and a rerun of
-# one, which runs its own commit's workflow, still run it as one job of up to
-# 45 minutes, which a deploy must not cut short.
-readonly longest_job_minutes=45
+# timeout-minutes in .github/workflows/ci.yml, 50, which test-deploy.sh checks
+# this covers.
+readonly longest_job_minutes=50
 
 # Waits until the runner named $1 has finished the job it is running, asking
 # every 30 seconds, for up to `longest_job_minutes`. A runner still busy then,

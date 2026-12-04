@@ -1,0 +1,130 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# shellcheck shell=bash
+# shellcheck disable=SC2034 # turn_why, turn_numbers and turn_asked are for its callers.
+#
+# The turns in which the build server's whole test suites start: CI's jobs'
+# and the test runs' it starts for developers. One implementation for both:
+# deploy.sh puts this file on the server beside the runners' other files; the
+# runners read it, and the turns' folder, through read-only mounts; and the
+# server's test runs source the same copy. Sourced.
+#
+# A fixed count of turns, not the server's load, lets suites in: each holds
+# its turns while it runs, and a suite that asks while all are taken waits
+# for one to end, in the order the suites asked. Suites that waited for the
+# load to drop all started as it dropped, and the load rose again under them.
+#
+# The folder, $turn_dir, holds:
+#
+#   slots/1 to slots/<turn_count>  a turn each, held by a lock on the file
+#   slots/<n>.held                 while there, no turn is given: the server
+#                                  writes it when a run's container could not
+#                                  be removed
+#   queue/<when>-<name>            a run of the server's waiting for its turn,
+#                                  locked by that run, <when> being the time
+#                                  it asked in nanoseconds, 19 digits
+#   queue.lock                     every turn is given under its lock
+#
+# Only the server writes there: `turn_prepare` makes the files, and a run of
+# its own asks with `turn_ask`. A runner opens nothing there for writing,
+# since a lock can be taken on a file opened for reading, so it asks with
+# nothing but the time it started waiting, and a turn goes to it once no run
+# that asked before that still waits. The server never acts on a name a
+# runner could have made.
+
+# How many turns there are: how many suites run at once. A browser suite
+# takes two.
+turn_count=${XRIO_TURN_COUNT:-6}
+turn_dir=${XRIO_TURNS:-$HOME/xrio/turns}
+
+# Makes the folder's files that are missing, on the server.
+turn_prepare() {
+  local k
+  mkdir -p "$turn_dir/slots" "$turn_dir/queue" || return 1
+  [[ -e $turn_dir/queue.lock ]] || : >"$turn_dir/queue.lock" || return 1
+  for ((k = 1; k <= turn_count; k++)); do
+    [[ -e $turn_dir/slots/$k ]] || : >"$turn_dir/slots/$k" || return 1
+  done
+}
+
+# Asks for a turn for a run of the server's, named $1 and described by $2:
+# makes its ticket, locked by the descriptor `turn_ticket_lock` until the run
+# closes it or ends, and sets `turn_asked` and `turn_ticket`.
+turn_ask() {
+  local queue_lock
+  exec {queue_lock}<"$turn_dir/queue.lock" || return 1
+  flock "$queue_lock"
+  turn_asked=$(date +%s%N)
+  turn_ticket=$turn_dir/queue/$turn_asked-$1
+  if ! exec {turn_ticket_lock}>"$turn_ticket"; then
+    exec {queue_lock}<&-
+    return 1
+  fi
+  flock "$turn_ticket_lock"
+  echo "$2" >&"$turn_ticket_lock"
+  exec {queue_lock}<&-
+}
+
+# Makes one try for $1 turns for a run that asked at $2, in nanoseconds; $3,
+# for a run of the server's, is its ticket, which a turn given removes. On
+# success it holds the turns by the descriptors in `turn_locks`, their numbers
+# in `turn_numbers`, until `turn_release` or the end of the process and of
+# every process that inherited them. Otherwise it fails, with why in
+# `turn_why`.
+turn_try() {
+  local needed=$1 asked=$2 ticket=${3:-} queue_lock other when fd k ahead=0
+  turn_locks=() turn_numbers=()
+  if ! [[ $needed =~ ^[1-9][0-9]*$ ]] || ((needed > turn_count)); then
+    turn_why="$needed turns asked of $turn_count"
+    return 1
+  fi
+  if ! exec {queue_lock}<"$turn_dir/queue.lock"; then
+    turn_why="$turn_dir holds no turns"
+    return 1
+  fi
+  flock "$queue_lock"
+  for other in "$turn_dir"/queue/[0-9]*; do
+    [[ -e $other && $other != "$ticket" ]] || continue
+    when=${other##*/}
+    when=${when%%-*}
+    if ! [[ $when =~ ^[0-9]{19}$ ]] || ((10#$when >= 10#$asked)); then continue; fi
+    exec {fd}<"$other" || continue
+    if flock -n "$fd"; then
+      # Ended without removing its ticket; the server's own runs remove it.
+      if [[ -n $ticket ]]; then rm -f -- "$other"; fi
+    else
+      ahead=$((ahead + 1))
+    fi
+    exec {fd}<&-
+  done
+  if ((ahead > 0)); then
+    turn_why="$ahead $( ((ahead == 1)) && echo run || echo runs) asked before this one"
+  elif compgen -G "$turn_dir/slots/*.held" >/dev/null; then
+    turn_why="a turn is held for a container that could not be removed"
+  else
+    for ((k = 1; k <= turn_count && ${#turn_numbers[@]} < needed; k++)); do
+      exec {fd}<"$turn_dir/slots/$k" || continue
+      if flock -n "$fd"; then
+        turn_locks+=("$fd") turn_numbers+=("$k")
+      else
+        exec {fd}<&-
+      fi
+    done
+    if ((${#turn_numbers[@]} == needed)); then
+      if [[ -n $ticket ]]; then rm -f -- "$ticket"; fi
+      exec {queue_lock}<&-
+      return 0
+    fi
+    # Too few free: none is kept, so that the turns go in order.
+    turn_release
+    turn_why="all $turn_count turns are taken"
+  fi
+  exec {queue_lock}<&-
+  return 1
+}
+
+# Gives back the turns this process holds by `turn_locks`.
+turn_release() {
+  local fd
+  for fd in "${turn_locks[@]}"; do exec {fd}<&-; done
+  turn_locks=() turn_numbers=()
+}

@@ -39,7 +39,7 @@ jobs:
       github.event_name != 'pull_request' ||
       (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)
     runs-on: [self-hosted, linux, x64, xrio-bench]
-    timeout-minutes: 30
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -89,6 +89,7 @@ jobs:
       # a part that runs no browser suite.
       - run: bash infra/ci-runner/test-cleanup-browsers.sh
       - run: bash infra/ci-runner/test-run-browser-tests.sh
+      - run: bash infra/ci-runner/test-turn.sh
       - run: bash browser/tools/test-build-targets.sh
       - run: bash browser/tools/test-run-container.sh
       - run: python3 -B browser/tools/test-browser-inputs.py
@@ -120,7 +121,7 @@ jobs:
       github.event_name != 'pull_request' ||
       (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)
     runs-on: [self-hosted, linux, x64, xrio-bench]
-    timeout-minutes: 30
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -138,6 +139,7 @@ jobs:
       # a time (vitest.config.ts), and a suite grown too heavy fails here.
       - run: exec bash infra/ci-runner/run-browser-tests.sh pnpm test:integration
         env:
+          XRIO_SUITE_TURNS: 2
           XRIO_LOCATION_DATABASE: /opt/xrio/dbip-city-lite.mmdb
           XRIO_MEMORY_CHECK: integration
       # The Python SDK's tests, each run against a real Engine, xrio serve
@@ -160,7 +162,7 @@ jobs:
       github.event_name != 'pull_request' ||
       (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)
     runs-on: [self-hosted, linux, x64, xrio-bench]
-    timeout-minutes: 30
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -173,6 +175,8 @@ jobs:
       - name: Find this commit's build of Xrio Browser and the reference browser
         run: bash infra/ci-runner/find-browsers.sh
       - run: exec bash infra/ci-runner/run-browser-tests.sh pnpm test:parity
+        env:
+          XRIO_SUITE_TURNS: 2
       # The parity harness, in a network namespace with loopback alone, so
       # that no browser reaches outside the host. Its report is kept either way.
       - name: Compare Xrio Browser with Chrome for Testing
@@ -199,7 +203,7 @@ jobs:
       github.event_name != 'pull_request' ||
       (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)
     runs-on: [self-hosted, linux, x64, xrio-bench]
-    timeout-minutes: 30
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -222,6 +226,7 @@ jobs:
       # (infra/ci-runner/check-memory.py).
       - run: exec bash infra/ci-runner/run-browser-tests.sh pnpm test:persona
         env:
+          XRIO_SUITE_TURNS: 2
           XRIO_MEMORY_CHECK: persona
       # The xrio package, packed, installed with npm on each Node it is checked
       # on and run from there with this commit's browser, as a user runs it.
@@ -236,8 +241,10 @@ jobs:
   # GitHub shows a skipped job's name expression unevaluated, and evaluated it
   # would read "check (not run)": either way a draft's run, recorded after the
   # run for the same commit marked ready, or a fork's, can never stand for the
-  # required check. Its own limit, with the parts' 30 minutes, bounds the
-  # check's jobs' running time at 35 minutes; the time a job waits for a free
+  # required check. Its own limit, with the parts' 50 minutes, bounds the
+  # check's jobs' running time at 55 minutes: each part's 30 minutes of tests,
+  # and the 20 its steps may wait together for the server's turns
+  # (infra/ci-runner/run-browser-tests.sh); the time a job waits for a free
   # runner is not bounded, as the one job's was not.
   check:
     name: >-
@@ -275,7 +282,7 @@ jobs:
       github.event_name == 'pull_request' &&
       github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft
     runs-on: [self-hosted, linux, x64, xrio-bench]
-    timeout-minutes: 30
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -333,11 +340,14 @@ jobs:
       - if: steps.inputs.outputs.changed == 'true'
         id: parity
         run: exec bash infra/ci-runner/run-browser-tests.sh pnpm test:parity
+        env:
+          XRIO_SUITE_TURNS: 2
       # Its memory is checked, as in the check's persona part.
       - if: steps.inputs.outputs.changed == 'true'
         id: persona
         run: exec bash infra/ci-runner/run-browser-tests.sh pnpm test:persona
         env:
+          XRIO_SUITE_TURNS: 2
           XRIO_MEMORY_CHECK: persona
       # Fails the job on a native fatal assertion in any browser the parity or
       # Persona suite started, whether its tests passed or not. Each suite that
