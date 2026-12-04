@@ -77,6 +77,9 @@ const failure = (files: Files, modules: (root: string) => ReadonlyArray<string>,
     return result._tag === "Failure" ? result.failure : undefined
   })
 
+/** A package under Apache-2.0, with its license and `files`, as a host of embedded code. */
+const host = (name: string, files: Files) => stored(name, "1.0.0", "Apache-2.0", { LICENSE: "Apache\n", ...files })
+
 const rule = "=".repeat(80)
 
 /** The first line of each package's notice, in the order the file lists them. */
@@ -97,7 +100,8 @@ describe("writeThirdPartyNotices", () => {
           // The same version of b-lib, shipping the same files, in a folder of npm's layout too.
           "node_modules/b-lib/package.json": manifest("b-lib", "1.0.0", "MIT"),
           "node_modules/b-lib/LICENSE": mit,
-          "node_modules/b-lib/README.md": "# b\n"
+          "node_modules/b-lib/README.md": "# b\n",
+          "node_modules/b-lib/index.js": "export {}\n"
         },
         (root) => [
           storedModule(root, "b-lib", "1.0.0"),
@@ -180,6 +184,82 @@ describe("writeThirdPartyNotices", () => {
       assert.notInclude(text, "fonts")
     }))
 
+  it.effect("reads a folder named as a license or a notice for the files directly in it, as REUSE's LICENSES", () =>
+    Effect.gen(function*() {
+      const { result, text } = yield* notices(
+        {
+          ...stored("reused", "1.0.0", "MIT", {
+            LICENSE: "MIT\n",
+            NOTICE: "A notice\n",
+            "LICENSES/MIT.txt": "The MIT text\n",
+            "LICENSES/deeper/Other.txt": "Not read\n"
+          }),
+          // A package that keeps its license text in LICENSES alone, as REUSE lays it out.
+          ...stored("only-reuse", "1.0.0", "MIT", { "LICENSES/MIT.txt": "MIT, REUSE's\n" })
+        },
+        (root) => [storedModule(root, "reused", "1.0.0"), storedModule(root, "only-reuse", "1.0.0")]
+      )
+      assert.strictEqual(result._tag, "Success")
+      const files = (text ?? "").split("\n").filter((line) => line.startsWith("---- "))
+      assert.deepStrictEqual(files, [
+        "---- LICENSES/MIT.txt ----",
+        "---- LICENSE ----",
+        "---- LICENSES/MIT.txt ----",
+        "---- NOTICE ----"
+      ])
+      assert.notInclude(text, "Not read")
+    }))
+
+  it.effect("lists a package a dependency's build embeds, as its source map names it, with the text kept for it", () =>
+    Effect.gen(function*() {
+      const map = JSON.stringify({
+        version: 3,
+        sources: ["webpack://host/./node_modules/core-js/internals/a.js", "webpack://host/./src/own.js", null],
+        mappings: ""
+      })
+      const { result, text } = yield* notices(
+        {
+          ...host("host", {
+            "build/main.js": "export {}\n//# sourceMappingURL=main.js.map\n",
+            "build/main.js.map": map
+          }),
+          // The map in the module's own comment.
+          ...host("inline", {
+            "main.js": `export {}\n//# sourceMappingURL=data:application/json;base64,${
+              Buffer.from(map).toString("base64")
+            }\n`
+          }),
+          // A map the package does not ship, which cannot be read.
+          ...host("unmapped", { "main.js": "export {}\n//# sourceMappingURL=main.js.map\n" })
+        },
+        (root) => [
+          storedModule(root, "host", "1.0.0", "build/main.js"),
+          storedModule(root, "inline", "1.0.0", "main.js"),
+          storedModule(root, "unmapped", "1.0.0", "main.js")
+        ]
+      )
+      assert.strictEqual(result._tag, "Success")
+      assert.deepStrictEqual(listedIn(text), [
+        "core-js, embedded in host 1.0.0",
+        "core-js, embedded in inline 1.0.0",
+        "host 1.0.0",
+        "inline 1.0.0",
+        "unmapped 1.0.0"
+      ])
+      assert.include(
+        text,
+        "core-js, embedded in host 1.0.0\nLicense: MIT\n\n---- LICENSE ----\n\nCopyright (c) 2013–2025 Denis Pushkarev (zloirock.ru)\n"
+      )
+      const failed = yield* failure(
+        host("padded", {
+          "main.js": "export {}\n//# sourceMappingURL=main.js.map\n",
+          "main.js.map": JSON.stringify({ sources: ["../node_modules/@pad/left/index.js"] })
+        }),
+        (root) => [storedModule(root, "padded", "1.0.0", "main.js")]
+      )
+      assert.include(failed?.message, "padded 1.0.0 embeds @pad/left, whose license text this repository does not keep")
+    }))
+
   it.effect("lists each version of a package apart, in the order of their numbers", () =>
     Effect.gen(function*() {
       const versions = ["10.0.0", "9.1.0", "4.5.0"]
@@ -199,7 +279,8 @@ describe("writeThirdPartyNotices", () => {
         ...stored("forked", "1.0.0", "MIT", { LICENSE: "MIT\n" }),
         "node_modules/forked/package.json": manifest("forked", "1.0.0", "MIT"),
         "node_modules/forked/LICENSE": "MIT\n",
-        "node_modules/forked/NOTICE": "The fork's notice\n"
+        "node_modules/forked/NOTICE": "The fork's notice\n",
+        "node_modules/forked/index.js": "export {}\n"
       }
       const both = [
         (root: string) => storedModule(root, "forked", "1.0.0"),
@@ -218,6 +299,8 @@ describe("writeThirdPartyNotices", () => {
         {
           "node_modules/outer/package.json": manifest("outer", "1.0.0", "ISC"),
           "node_modules/outer/LICENSE": "ISC outer\n",
+          "node_modules/outer/index.js": "export {}\n",
+          "node_modules/outer/node_modules/@inner/lib/index.js": "export {}\n",
           "node_modules/outer/node_modules/@inner/lib/package.json": manifest("@inner/lib", "3.0.0", "BSD-3-Clause"),
           "node_modules/outer/node_modules/@inner/lib/COPYING": "BSD inner\n"
         },
@@ -462,16 +545,19 @@ describe("the xrio command's dependencies", () => {
       yield* fileSystem.copyFile(join(repositoryRoot, "pnpm-workspace.yaml"), join(root, "pnpm-workspace.yaml"))
       yield* fileSystem.writeFileString(join(root, "package.json"), manifest("bundled", "0.0.0", "AGPL-3.0-only"))
       const folders = productionPackages()
+      // pdf.js's legacy builds, which the content package reads PDFs with, embed core-js.
+      const pdfjs = folders.find((folder) => manifestOf(folder).name === "pdfjs-dist") ?? ""
+      const legacy = ["pdf.mjs", "pdf.worker.mjs"].map((file) => join(pdfjs, "legacy/build", file))
       yield* writeThirdPartyNotices({
         packageFolder: root,
-        modules: folders.map((folder) => join(folder, "package.json"))
+        modules: [...folders.map((folder) => join(folder, "package.json")), ...legacy]
       })
       const listed = listedIn(yield* fileSystem.readFileString(join(root, noticesFileName)))
       const expected = folders.map((folder) => {
         const { name, version } = manifestOf(folder)
         return `${name} ${version}`
       })
-      assert.sameMembers(listed, [...new Set(expected)])
+      assert.sameMembers(listed, [...new Set(expected), `core-js, embedded in pdfjs-dist ${manifestOf(pdfjs).version}`])
       // The packages the bundle is known to hold, so that a lookup that found
       // too few fails here too.
       for (const name of ["effect", "pdfjs-dist", "@photostructure/tz-lookup", "linkedom", "yaml"]) {
