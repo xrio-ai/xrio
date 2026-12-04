@@ -2,16 +2,22 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Packs the xrio package as pack.sh says, its build bundling the command with
 # everything it runs, and checks it as a user would install and run it:
+# - its LICENSE and NOTICE at its root have text, and its character maps'
+#   LICENSE is the one pdf.js ships with them;
 # - its packed files are each one the list below allows, and none else: the
 #   manifest and the notices; in dist/, the command and the two worker
 #   scripts it starts by path, and chunks named with rolldown's hash; the
 #   Persona library, file for file as the Engine holds it; pdf.js's character
-#   maps and their license; the skill file; and the pin of the build of Xrio
-#   Browser it installs, which a build given a release list writes. So a
-#   source, a source map, a test, a fixture or another file from outside the
-#   package fails, unless it lies in one of those places under one of those
-#   names: a stray file named as a chunk or as a character map is what this
-#   list cannot tell from the build's own;
+#   maps and their license, Adobe's, and none of pdf.js's other data, which
+#   pdf.js reads only from a folder the Engine never names to it: not its
+#   standard fonts, which only draw text, partly under the GPL, nor its ICC
+#   profile or its wasm/ folder, which convert colors, decode images and run
+#   a PDF's scripts, none of which reading a PDF's text needs; the skill
+#   file; and the pin of the build of Xrio Browser it installs, which a build
+#   given a release list writes. So a source, a source map, a test, a fixture
+#   or another file from outside the package fails, unless it lies in one of
+#   those places under one of those names: a stray file named as a chunk or
+#   as a character map is what this list cannot tell from the build's own;
 # - the location database's notice gives DB-IP's credit and its license's
 #   link, which a release gives with the database;
 # - no string of its code, and no line of its skill file, names a path of
@@ -44,6 +50,8 @@ readonly here root
 source "$here/pack.sh"
 # shellcheck source=program.sh
 source "$here/program.sh"
+# shellcheck source=license-files.sh
+source "$here/license-files.sh"
 
 # The files the package may hold, as patterns of their paths in the packed
 # file; and those it must hold, each one also a file it may hold, by its path
@@ -80,6 +88,12 @@ credit=(
   'https://creativecommons.org/licenses/by/4.0/'
 )
 readonly allowed required credit
+# The license of pdf.js's character maps, as the content package's pdf.js ships it.
+adobe_license="$(node -e '
+  const { dirname, join } = require("node:path")
+  console.log(join(dirname(require.resolve("pdfjs-dist/package.json", { paths: [process.argv[1]] })), "cmaps", "LICENSE"))
+' "$root/packages/content")"
+readonly adobe_license
 
 # Checks the files, the manifest and the code's strings of the packed file
 # <tarball>, saying each problem it finds; returns 1 if it found one.
@@ -97,6 +111,14 @@ check_packed() {
   for file in "${required[@]}"; do
     grep -qxF "$file" <<< "$listing" || { echo "the package lacks $file" >&2; problems=1; }
   done
+  check_license_files "$tarball" || problems=1
+  # The character maps' license is Adobe's, whose whole notice a copy of the
+  # maps must carry: the package's must be, byte for byte, the one pdf.js
+  # ships beside the maps the build copies.
+  if grep -qxF package/cmaps/LICENSE <<< "$listing" && ! cmp -s <(tar -xzOf "$tarball" package/cmaps/LICENSE) "$adobe_license"; then
+    echo "the package's cmaps/LICENSE is not $adobe_license" >&2
+    problems=1
+  fi
   if grep -qxF package/LOCATION_DATABASE_NOTICE.txt <<< "$listing"; then
     notice="$(tar -xzOf "$tarball" package/LOCATION_DATABASE_NOTICE.txt)" || notice=""
     for line in "${credit[@]}"; do
