@@ -25,6 +25,9 @@
 #        check-packed.sh --packed <packed file>...
 #        check-packed.sh --packed-from <package directory> <packed file>
 set -euo pipefail
+# So that `cd` in a command substitution prints nothing of its own: with
+# CDPATH set, a relative directory it finds there is printed before `pwd`'s.
+unset CDPATH
 here="$(cd "$(dirname "$0")" && pwd)"
 # Without links, as package_folder reads each package directory.
 root="$(cd "$here/../.." && pwd -P)"

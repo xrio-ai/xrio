@@ -42,7 +42,9 @@ interface Project {
 /**
  * The `[project]` table of the pyproject.toml whose text is `text`, as
  * Python's own TOML reader, `tomllib`, reads it, so that it is read as pip
- * and the build read it; an empty table when it has none.
+ * and the build read it; an empty table when it has none. It needs a
+ * `python3` of 3.11 or later on PATH, the first with `tomllib`; an older one
+ * fails these tests with Python's `ModuleNotFoundError`.
  */
 const projectTable = (text: string): Project =>
   JSON.parse(
@@ -92,8 +94,8 @@ describe("the packages' names", () => {
     assert.includeMembers(others.map(([folder]) => folder), ["packages/content", "packages/driver", "packages/engine"])
     assert.deepStrictEqual(others.filter(([, manifest]) => manifest.private !== true).map(([folder]) => folder), [])
     assert.deepStrictEqual(
-      others
-        .filter(([folder]) => /^(apps|packages)\//u.test(folder))
+      released()
+        .filter(([folder]) => npmNames[folder] === undefined)
         .filter(([, manifest]) => !manifest.name?.startsWith(`${unpublishedScope}/`))
         .map(([folder]) => folder),
       []
@@ -135,7 +137,8 @@ describe("the packages' versions", () => {
     assert.deepStrictEqual(versions, versions.map(([folder]) => [folder, first] as const))
   })
 
-  it("move together as Changesets versions them: one fixed group names every released package, and each name in a group is a package's", () => {
+  // One fixed group of Changesets' configuration names every released package, and each name in a group is a package's.
+  it("move together as Changesets versions them", () => {
     const { fixed }: { readonly fixed: ReadonlyArray<ReadonlyArray<string>> } = JSON.parse(
       readFileSync(new URL(".changeset/config.json", root), "utf8")
     )

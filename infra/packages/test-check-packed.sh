@@ -13,14 +13,17 @@
 # sees: by an entry that is a link, a file of a kind it may not hold, an
 # entry outside its package folder, or a header whose size the check cannot
 # read; by a license other than MIT, a name no package of the workspace has,
-# a name the packages are not published under, as names-check.mjs reads
-# `tests/PackageNames.ts`'s list, or, checked against its folder, the SDK's
-# name, a dependency at another version than the workspace installs, or one
-# whose license is not on the list; by an import of a package it does not declare,
+# a dependency at another version than the workspace installs, or one whose
+# license is not on the list; by an import of a package it does not declare,
 # of a development dependency, of a file outside it, or in a declaration's
 # import type; by each loader the lint rules refuse, under a comment that
 # turns one of those rules off, or all, too, since the check's copy follows
-# none; and by code oxlint does not lint. Then the SDK, packed as it is,
+# none; and by code oxlint does not lint. Its name is held to
+# `tests/PackageNames.ts`'s list, as names-check.mjs reads it: packed as
+# `xrio-engine`, a name no package is published under, it fails; checked
+# against its folder, given by the link pnpm makes to it in the SDK's
+# node_modules, by a full path or by relative ones with CDPATH set, it
+# passes, and packed as `xrio-sdk`, it fails. Then the SDK, packed as it is,
 # passes the check, and a program's types pass against it, and fail against
 # one whose `./effect` names another entry's types, which publint and attw
 # both take; and a contract that needs a later Node than the SDK's floor,
@@ -138,6 +141,13 @@ bash "$here/check-packed.sh" --packed-from "$root/packages/sdk/node_modules/xrio
   fail 'the contract, checked against the link to its folder, fails the check'
 }
 echo 'ok: the contract, checked against the link to its folder, passes the check'
+# The same, by paths relative to the repository's root, with CDPATH naming the folder they start in.
+(cd "$root" && CDPATH=. bash infra/packages/check-packed.sh --packed-from packages/sdk/node_modules/xrio-contract \
+  "$contract") > "$fixture/linked-cdpath.log" 2>&1 || {
+  cat "$fixture/linked-cdpath.log"
+  fail 'the contract, checked against the link to its folder by relative paths with CDPATH set, fails the check'
+}
+echo 'ok: the contract, checked against the link to its folder by relative paths with CDPATH set, passes the check'
 misnamed="$(repacked "$contract" misnamed "manifest.name = 'xrio-sdk'")"
 if bash "$here/check-packed.sh" --packed-from "$root/packages/contract" "$misnamed" > "$fixture/misnamed.log" 2>&1; then
   cat "$fixture/misnamed.log"
