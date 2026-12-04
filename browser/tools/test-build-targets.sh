@@ -20,10 +20,13 @@ version=$(pinned_version)
 IFS=. read -r major minor build patch <<<"$version"
 printf 'MAJOR=%s\nMINOR=%s\nBUILD=%s\nPATCH=%s\n' \
   "$major" "$minor" "$build" "$patch" >"$src/chrome/VERSION"
+# The SDK a release builds with on macOS, as Chromium's file declares it.
+mkdir -p "$src/build/config/mac"
+printf '  mac_sdk_official_version = "26.5"\n' >"$src/build/config/mac/mac_sdk.gni"
 git -C "$src" init -q
 git -C "$src" config user.name "Build test"
 git -C "$src" config user.email "test@example.invalid"
-git -C "$src" add chrome/VERSION
+git -C "$src" add chrome/VERSION build/config/mac/mac_sdk.gni
 git -C "$src" commit -q -m "Release fixture"
 git -C "$src" tag "$version"
 git -C "$src" switch -q -c xrio
@@ -32,6 +35,13 @@ cat >"$work/bin/gn" <<'EOF'
 #!/usr/bin/env bash
 exit 0
 EOF
+# The selected Xcode's SDK, XRIO_TEST_SDK or the release's.
+cat >"$work/bin/xcrun" <<'EOF'
+#!/usr/bin/env bash
+[[ $* == "--sdk macosx --show-sdk-version" ]]
+echo "${XRIO_TEST_SDK:-26.5}"
+EOF
+chmod +x "$work/bin/xcrun"
 # A process's CPU and disk priority: its niceness, and its I/O class where
 # Linux has one.
 priority() {
@@ -157,8 +167,16 @@ for variant in release dcheck; do
 done
 
 # On macOS the browser's code is in the bundle's framework, not in its
-# executable, so a change there alone changes the record.
+# executable, so a change there alone changes the record. An Xcode whose SDK
+# is not the release's stops the build before it compiles.
 if [[ $(uname -s) == Darwin ]]; then
+  rm -f "$XRIO_TEST_TARGETS"
+  if XRIO_TEST_SDK=27.2 "$work/browser/tools/build.sh" "$src" release chrome >"$work/build.log" 2>&1; then
+    die "a build with another macOS SDK than the release's succeeded"
+  fi
+  grep -qF "the selected Xcode's macOS SDK is 27.2, and $version builds with 26.5" "$work/build.log" ||
+    { cat "$work/build.log" >&2; die "another macOS SDK was not reported"; }
+  [[ ! -e $XRIO_TEST_TARGETS ]] || die "a build with another macOS SDK compiled"
   before=$(tail -n 1 "$src/out/xrio-release/XRIO_CHROME_BUILD.txt")
   XRIO_TEST_FRAMEWORK=changed "$work/browser/tools/build.sh" "$src" release chrome >"$work/build.log" 2>&1 ||
     { cat "$work/build.log" >&2; exit 1; }

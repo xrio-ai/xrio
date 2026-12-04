@@ -62,6 +62,17 @@ done <<<"$moved"
 for tool in gn autoninja; do
   command -v "$tool" >/dev/null || die "$tool not found: put depot_tools on PATH"
 done
+# A build outside Google takes the macOS SDK of the Xcode that DEVELOPER_DIR
+# or xcode-select names, whichever version that is. A newer SDK changes which
+# system interfaces the browser compiles against, so builds take the one the
+# release names for its official builds.
+if building_for_mac; then
+  official=$(sed -n 's/^ *mac_sdk_official_version = "\([0-9.]*\)"$/\1/p' "$src/build/config/mac/mac_sdk.gni")
+  [[ -n $official ]] || die "build/config/mac/mac_sdk.gni names no official macOS SDK version"
+  sdk=$(xcrun --sdk macosx --show-sdk-version) || die "xcrun finds no macOS SDK: install Xcode"
+  [[ $sdk == "$official" ]] ||
+    die "the selected Xcode's macOS SDK is $sdk, and $version builds with $official: select an Xcode that has it, as with DEVELOPER_DIR=/Applications/<Xcode>.app/Contents/Developer"
+fi
 
 inputs_before=$(browser_input_hash "$variant")
 source_before=$(source_revisions "$src")
