@@ -11,7 +11,6 @@
  */
 import { LocationDatabase, type ReleaseList, Storage } from "@xrio-dev/engine"
 import { Duration, Effect, FileSystem, Option, Result, Schema } from "effect"
-import { randomBytes } from "node:crypto"
 import { basename, dirname } from "node:path"
 import { gunzip } from "node:zlib"
 import { joinedAsWritten } from "./Folders.ts"
@@ -123,16 +122,6 @@ const gunzipped = Effect.fn("LocationDatabaseFetch.gunzipped")(function*(packed:
   })
 })
 
-/** Writes `bytes` to `file`, a new file only this user can read, synced to the disk before it returns. */
-const writeSynced = Effect.fn("LocationDatabaseFetch.writeSynced")(function*(file: string, bytes: Uint8Array) {
-  const fileSystem = yield* FileSystem.FileSystem
-  yield* Effect.scoped(Effect.gen(function*() {
-    const handle = yield* fileSystem.open(file, { flag: "wx", mode: 0o600 })
-    yield* handle.writeAll(bytes)
-    yield* handle.sync
-  }))
-})
-
 /** What `fetchInto` did: the database there was as new as the release's, or it put the release's in place. */
 interface Outcome {
   readonly _tag: "AsNew" | "Installed"
@@ -188,8 +177,7 @@ export const fetchInto = Effect.fn("LocationDatabaseFetch.fetchInto")(function*(
   const before = asNew(yield* onDisk(target), database.buildEpoch)
   if (Option.isSome(before)) return { _tag: "AsNew", buildEpoch: before.value } satisfies Outcome
   // A name of this fetch's own beside the file, which the Engine never reads.
-  const scratch = (what: string) =>
-    joinedAsWritten(folder, `.${basename(file)}-${what}-${randomBytes(6).toString("hex")}`)
+  const scratch = (what: string) => joinedAsWritten(folder, OwnFiles.scratchName(`${basename(file)}-${what}`))
   const packed = scratch("download")
   const unpacked = scratch("unpacked")
   const record = scratch("record")
@@ -203,8 +191,8 @@ export const fetchInto = Effect.fn("LocationDatabaseFetch.fetchInto")(function*(
         `its metadata gives a build time of ${built.success}, where the list gives ${database.buildEpoch}`
       )
     }
-    yield* writeSynced(unpacked, bytes)
-    yield* writeSynced(
+    yield* OwnFiles.writeSynced(unpacked, bytes)
+    yield* OwnFiles.writeSynced(
       record,
       new TextEncoder().encode(`${JSON.stringify({ sha256: VerifiedDownload.sha256Of(bytes) })}\n`)
     )

@@ -360,25 +360,6 @@ const unpack = Effect.fn("BrowserBuilds.unpack")(function*(archive: string, fold
  */
 const besideName = (version: string) => `${version}-${randomBytes(6).toString("hex")}`
 
-/** A name for a file or folder of one install's own, beside the builds, which no build's version takes. */
-const scratchName = (what: string) => `.${what}-${randomBytes(6).toString("hex")}`
-
-/** Writes `text` to `file`, a new file only this user can read, and syncs it to the disk before it returns. */
-const writeSynced = Effect.fn("BrowserBuilds.writeSynced")(function*(file: string, text: string) {
-  return yield* Effect.tryPromise({
-    try: async () => {
-      const handle = await open(file, "wx", 0o600)
-      try {
-        await handle.writeFile(text)
-        await handle.sync()
-      } finally {
-        await handle.close()
-      }
-    },
-    catch: (error) => problem(`${file} could not be written: ${error instanceof Error ? error.message : String(error)}`)
-  })
-})
-
 /** Syncs `folder`'s entries, as a rename in it, to the disk, as far as the system allows: a failure leaves it as it is. */
 const syncFolder = Effect.fn("BrowserBuilds.syncFolder")(function*(folder: string) {
   yield* Effect.tryPromise({
@@ -517,7 +498,7 @@ const pointTo = Effect.fn("BrowserBuilds.pointTo")(function*(
   record: FolderRecord
 ) {
   const fileSystem = yield* FileSystem.FileSystem
-  const pointer = joinedAsWritten(resolved, scratchName("current"))
+  const pointer = joinedAsWritten(resolved, OwnFiles.scratchName("current"))
   const { executable, version } = record
   const text = JSON.stringify({
     version,
@@ -527,7 +508,7 @@ const pointTo = Effect.fn("BrowserBuilds.pointTo")(function*(
     executable
   })
   yield* Effect.andThen(
-    writeSynced(pointer, `${text}\n`),
+    OwnFiles.writeSynced(pointer, new TextEncoder().encode(`${text}\n`)),
     fileSystem.rename(pointer, joinedAsWritten(resolved, defaultFile))
   ).pipe(Effect.ensuring(Effect.ignore(fileSystem.remove(pointer, { force: true }))))
   yield* syncFolder(resolved)
@@ -654,8 +635,8 @@ export const install = Effect.fn("BrowserBuilds.install")(function*(
   }
   // Resolved once: refused if others may write in it, before it is made private.
   const resolved = yield* openForBuilds(directory)
-  const archive = joinedAsWritten(resolved, scratchName("download"))
-  const unpacked = joinedAsWritten(resolved, scratchName("installing"))
+  const archive = joinedAsWritten(resolved, OwnFiles.scratchName("download"))
+  const unpacked = joinedAsWritten(resolved, OwnFiles.scratchName("installing"))
   const record: FolderRecord = {
     version,
     build: listed.build,
@@ -694,7 +675,10 @@ export const install = Effect.fn("BrowserBuilds.install")(function*(
     if (says !== version) return yield* problem(`its browser says it is ${says}, where the list gives ${version}`)
     yield* startsAs(executable, version, options.startTimeout ?? startTimeout)
     yield* fileSystem.chmod(unpacked, 0o700)
-    yield* writeSynced(joinedAsWritten(unpacked, recordName), `${JSON.stringify(record)}\n`)
+    yield* OwnFiles.writeSynced(
+      joinedAsWritten(unpacked, recordName),
+      new TextEncoder().encode(`${JSON.stringify(record)}\n`)
+    )
     return yield* OwnFiles.whileLocked(
       resolved,
       ".lock",

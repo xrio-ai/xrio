@@ -4,7 +4,8 @@
  * of Xrio Browser or the location database: read so that nothing another
  * account could put in their place holds up a command (`readOwn`), and the
  * lock that lets one command at a time put something in place
- * (`whileLocked`).
+ * (`whileLocked`); and the scratch files a command writes there before it
+ * puts them in place (`scratchName`, `writeSynced`).
  */
 import { Clock, Duration, Effect, FileSystem, Option, Schema } from "effect"
 import { randomBytes } from "node:crypto"
@@ -61,6 +62,24 @@ export const readOwn = Effect.fn("OwnFiles.readOwn")(function*(file: string) {
     }
     return Option.some(buffer.subarray(0, bytesRead).toString("utf8"))
   }).pipe(Effect.ensuring(Effect.ignore(Effect.tryPromise(() => handle.close()))))
+})
+
+/**
+ * A name for a file or folder of one command's own, `.<what>-<token>`,
+ * beside what it installs: its leading dot keeps it apart from a build's
+ * folder and from the location database, which the Engine reads, and its
+ * token from another command's.
+ */
+export const scratchName = (what: string) => `.${what}-${randomBytes(6).toString("hex")}`
+
+/** Writes `bytes` to `file`, a new file only this user can read, synced to the disk before it returns. */
+export const writeSynced = Effect.fn("OwnFiles.writeSynced")(function*(file: string, bytes: Uint8Array) {
+  const fileSystem = yield* FileSystem.FileSystem
+  yield* Effect.scoped(Effect.gen(function*() {
+    const handle = yield* fileSystem.open(file, { flag: "wx", mode: 0o600 })
+    yield* handle.writeAll(bytes)
+    yield* handle.sync
+  })).pipe(Effect.mapError((error) => problem(`${file} could not be written: ${error.message}`)))
 })
 
 /**
