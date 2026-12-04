@@ -41,10 +41,10 @@
 # Engine that xrio starts detached outlives xrio. The runner's own services,
 # and programs the image starts, hold sockets off loopback too, and open new
 # ones during a run, some with their parent ended, as Firefox's launcher ends
-# once it has started the browser; those run from the system's folders, and
-# are listed, and fail nothing. So a process of the job's whose parent has
-# ended and that runs a program from the system's folders is not seen as the
-# job's.
+# once it has started the browser; those run from outside the job's folders,
+# and are listed, and fail nothing. So a process of the job's whose parent has
+# ended and that runs a program from outside the job's folders is not seen as
+# the job's.
 #
 # The sampler stops a process of the job's that it finds off loopback at
 # once, so that the socket is reachable for about a sample's interval and

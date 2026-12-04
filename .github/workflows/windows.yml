@@ -38,17 +38,18 @@ concurrency:
 # before it ended with, so that one run lists every failure, and the job
 # fails if any step did.
 #
-# A test may take 20 s rather than Vitest's default of 5 s: a hosted runner
-# has four processors, where our own runners share 96, and three tests that
-# pass there ran past 5 s here, each in one run of three. A test that sets its
-# own limit keeps it.
+# A test may take 20 s rather than Vitest's default of 5 s: while the
+# repository is private, a hosted runner has two processors and 8 GiB of
+# memory, where our own runners share 96 processors, and three tests that pass
+# there ran past 5 s here, each in one run of three. A test that sets its own
+# limit keeps it.
 #
-# The files each step leaves out fail on Windows today, each for the cause
-# named above it, and come off the list as Windows support for that cause
-# lands. vitest-except.mjs fails a step whose list names a file it would not
-# run. Each command that runs tests comes right after the listener watch's
-# check, which fails the step unless the watch still samples, so that no tests
-# start unwatched.
+# The files each step leaves out fail on Windows or on these runners today,
+# some only sometimes, each for the cause named above it, and come off the
+# list once that cause is gone. vitest-except.mjs fails a step whose list
+# names a file it would not run. Each command that runs tests comes right
+# after the listener watch's check, which fails the step unless the watch
+# still samples, so that no tests start unwatched.
 jobs:
   engine:
     name: Windows, the Engine's tests
@@ -71,8 +72,8 @@ jobs:
         with:
           persist-credentials: false
       # The listeners before, and a sampler that reads them each second until
-      # the last step, which fails the job if one of its processes held a
-      # socket off loopback.
+      # the step that stops the watch, which fails the job if the watch saw
+      # one of its processes hold a socket off loopback.
       - name: Start the listener watch
         shell: pwsh
         run: infra/ci-runner/watch-listeners.ps1 start "$env:RUNNER_TEMP\listeners"
@@ -101,11 +102,19 @@ jobs:
             packages/engine/test/Cache.ratio.test.ts
             # The hosted runner's size: a warning that the Content workers could
             # take more than half its memory comes before the log line read;
-            # past their own time limits, of two minutes, on its four
+            # past their own time limits, of two minutes, on its two
             # processors.
             packages/engine/test/ReleaseCheck.test.ts
             packages/engine/test/JobQueueGrowth.test.ts
             packages/engine/test/Playbook.ratio.test.ts
+            # A test clock moved a minute at a time, with 10 ms of real time
+            # between: a webhook's try whose request has not reached the
+            # stand-in receiver by then runs out of its time limit on the
+            # test clock, so the receiver can count fewer than the eight
+            # tries the test waits for, and it passes only sometimes. It
+            # comes off once the test no longer depends on real time between
+            # steps.
+            packages/engine/test/EngineWebhooks.test.ts
             # Archives packed with tar -J, which Windows' tar does not make.
             packages/engine/test/ReleaseListWriter.test.ts
           )
