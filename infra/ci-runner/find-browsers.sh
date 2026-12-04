@@ -39,11 +39,20 @@ fi
 builds=${1:-/opt/xrio/builds}
 references=${2:-/opt/chrome-for-testing}
 
+# What each variant's build is called, how it is staged, and the line its
+# STAGED.txt must hold: a release build staged before variants were recorded
+# has none, though no stage of that age is unpacked from its archive.
+case $variant in
+  release) name=build stage=infra/ci-runner/stage-browser.sh staged_variant='' ;;
+  dcheck) name="DCHECK build" stage="infra/ci-runner/stage-browser.sh --variant dcheck" staged_variant="variant dcheck" ;;
+  *)
+    echo "find-browsers.sh: CI finds release and dcheck builds, not '$variant'" >&2
+    exit 2
+    ;;
+esac
 inputs=$(infra/ci-runner/browser-inputs.sh . "$variant")
 build=$builds/$inputs
-name=build stage=infra/ci-runner/stage-browser.sh
-if [[ $variant == dcheck ]]; then name="DCHECK build" stage="$stage --variant dcheck"; fi
-if [[ ! -f $build/STAGED.txt ]] || { [[ $variant == dcheck ]] && ! grep -qx "variant dcheck" "$build/STAGED.txt"; }; then
+if [[ ! -f $build/STAGED.txt ]] || { [[ -n $staged_variant ]] && ! grep -qxF "$staged_variant" "$build/STAGED.txt"; }; then
   echo "::error::No $name of Xrio Browser is staged for this commit's browser/ (inputs $inputs). Build the $variant variant on the build server, then run $stage."
   exit 1
 fi

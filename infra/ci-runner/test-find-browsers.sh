@@ -31,9 +31,13 @@ stage() {
   printf '#!/usr/bin/env bash\necho "Google Chrome for Testing %s"\n' "${1:-$version}" >"$reference"
   chmod +x "$reference"
 }
+# Run as CI's parts run it: with no variant for the release build, and with
+# --variant dcheck for the DCHECK one.
 find_browsers() {
+  local options=()
+  if [[ $variant == dcheck ]]; then options=(--variant dcheck); fi
   : >"$work/env"
-  (cd "$repo" && GITHUB_ENV=$work/env bash infra/ci-runner/find-browsers.sh --variant "$variant" \
+  (cd "$repo" && GITHUB_ENV=$work/env bash infra/ci-runner/find-browsers.sh "${options[@]}" \
     "$work/builds" "$work/references") >"$work/find.log" 2>&1
 }
 fails() {
@@ -107,4 +111,12 @@ stage
 rm "$build/xrio_persona_validator_fixture"
 fails "a DCHECK build with no validator fixture"
 
-echo "find-browsers.sh: both browsers named, and each one missing, a build not unpacked from its archive, or a reference of another version, fails the step and names none; the DCHECK build named alone, and held to the same checks"
+# A variant CI does not stage.
+stage
+if (cd "$repo" && GITHUB_ENV=$work/env bash infra/ci-runner/find-browsers.sh --variant asan "$work/builds" \
+  "$work/references") >"$work/find.log" 2>&1; then
+  fail "find-browsers.sh succeeded with --variant asan"
+fi
+grep -qF "CI finds release and dcheck builds, not 'asan'" "$work/find.log" || fail "find-browsers.sh did not refuse --variant asan"
+
+echo "find-browsers.sh: both browsers named, and each one missing, a build not unpacked from its archive, or a reference of another version, fails the step and names none; the DCHECK build named alone, and held to the same checks; any other variant refused"

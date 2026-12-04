@@ -42,19 +42,19 @@
 # nothing itself. The Persona library is the repository's as it was when the
 # build was staged, which a later commit of the same browser inputs may
 # change without staging again: CI's Engine reads the library beside its own
-# sources, the commit's, not the stage's. A file an
-# earlier build left in <out-dir> is not staged, and a build that made a
-# pseudo-locale's pack is refused. Each staged font is linked from one shared
-# copy, with the bytes the archive holds. Beside the archive's files goes the
-# test-only native Persona fixture, as built, when the repository includes
-# its source. A build goes under a new name, never over one a job may be
-# using; a stage of these inputs that was not unpacked from an archive is
-# refused, to be removed and staged again. The newest hundred of each
-# variant stay, about 100 GB in all: more than twice the most staged so far
-# while one browser pull request was open, with up to four browser branches
-# staging. Main's release build, which record-main-inputs.sh names, stays
-# however old it is. After retention, shared font files that no stage links
-# are removed, with linking and removal both holding <ci-dir>/fonts.lock.
+# sources, the commit's, not the stage's. A file an earlier build left in
+# <out-dir> is not staged, and a build that made a pseudo-locale's pack is
+# refused. Each staged font is linked from one shared copy, with the bytes
+# the archive holds. Beside the archive's files goes the test-only native
+# Persona fixture, as built, when the repository includes its source. A
+# build goes under a new name, never over one a job may be using; a stage of
+# these inputs that was not unpacked from an archive is refused, to be
+# removed and staged again. The newest hundred of each variant stay, about
+# 100 GB in all: more than twice the most staged so far while one browser
+# pull request was open, with up to four browser branches staging. Main's
+# release build, which record-main-inputs.sh names, stays however old it is.
+# After retention, shared font files that no stage links are removed, with
+# linking and removal both holding <ci-dir>/fonts.lock.
 set -euo pipefail
 
 readonly usage="usage: stage-browser.sh [--variant <variant>] <repo-dir> <out-dir> [<ci-dir>]"
@@ -259,7 +259,7 @@ readonly fonts_lock=$ci/fonts.lock
 chmod 755 "$ci" "$builds"
 
 # The line a stage's STAGED.txt holds once it was unpacked from the build's
-# archive, which find-browsers.sh and CI's DCHECK part look for.
+# archive, which find-browsers.sh looks for, for both variants.
 readonly unpacked='unpacked from its archive, build '
 if [[ -d $builds/$inputs ]]; then
   cat "$builds/$inputs/STAGED.txt"

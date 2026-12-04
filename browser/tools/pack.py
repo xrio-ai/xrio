@@ -29,17 +29,18 @@ its inputs, as infra/ci-runner/browser-inputs.sh hashes them for VARIANT,
 must be REPO's, its variant VARIANT, its chrome the one recorded there; no
 file of OUT the archive takes may be newer than the record or change while
 it is copied, and the record must read the same once every file is
-copied. So an output directory with a chrome left
-from another version or other patches is refused, and so is one that a
-build started while it packs changes.
+copied. So an output directory with a chrome left from another version or
+other patches is refused, and so is one that a build started while it
+packs changes.
 
 The archive's xrio-build.json gives the build's Chromium version, its
 variant, by which the release list's writer refuses a DCHECK build's
 archive, those inputs, and the archive's identifier: a hash of those inputs
 and of everything else the archive ships, each file's path, mode and bytes,
-the Persona library among them, but not of xrio-build.json itself. So any change to what a user gets or what it was built
-from, a rebuild of one Chromium version or a library corrected for it, gives
-another identifier, and two packings of one build give the same.
+the Persona library among them, but not of xrio-build.json itself. So any
+change to the files it ships or to what they were built from, a rebuild of
+one Chromium version or a library corrected for it, gives another
+identifier, and two packings of one build give the same.
 
 The archive holds the files Chromium's installer installs in Chrome's own
 folder, its binaries and resources, as its InstallerConfig, in SRC's
