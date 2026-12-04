@@ -863,6 +863,13 @@ const runsAsItIs = /^\s*(?:PRAGMA\s+wal_checkpoint\b|BEGIN\b|COMMIT\b|END\b|ROLL
  * statement runs once the version has passed this Engine's own. A stream is
  * read whole within its transaction: none of the Engine's modules streams.
  *
+ * In a transaction Storage began, whose `BEGIN` read the version already
+ * (`leaseAndBegin`), `inOwnTransaction` is `trust`, and a statement runs as
+ * it is while that transaction is open. Once SQLite has ended it, as it
+ * does by itself on some failures, such as a full disk, a statement the
+ * transaction's effect still runs is checked as one outside a transaction
+ * is, rather than written at once and kept whatever the transaction's end.
+ *
  * Two kinds of statement run as they are, unchecked (`runsAsItIs`). A
  * checkpoint of the write-ahead log (`PRAGMA wal_checkpoint`): SQLite cannot
  * run one in a transaction, and it writes no row, only copies into the
@@ -874,7 +881,8 @@ const runsAsItIs = /^\s*(?:PRAGMA\s+wal_checkpoint\b|BEGIN\b|COMMIT\b|END\b|ROLL
 const checkedConnection = (
   connection: Connection.Connection,
   isTransaction: () => boolean,
-  check: (connection: Connection.Connection) => Effect.Effect<void, SqlError>
+  check: (connection: Connection.Connection) => Effect.Effect<void, SqlError>,
+  inOwnTransaction: "check" | "trust"
 ): Connection.Connection => {
   const end = <A>(exit: Exit.Exit<A, SqlError>) =>
     !isTransaction()
@@ -888,7 +896,7 @@ const checkedConnection = (
     runsAsItIs.test(sql)
       ? statement
       : isTransaction()
-      ? Effect.andThen(check(connection), statement)
+      ? inOwnTransaction === "trust" ? statement : Effect.andThen(check(connection), statement)
       : Effect.uninterruptibleMask((restore) =>
         unprepared(connection, "BEGIN").pipe(
           Effect.andThen(Effect.exit(restore(Effect.andThen(check(connection), statement)))),
@@ -973,7 +981,9 @@ const lockWaitsOffTheThread = Effect.fnUntraced(function*(
   })
   const version = yield* versionCheck(known)
   const check = checking ? version.check : () => Effect.void
-  const checked = checking ? checkedConnection(connection, isTransaction, check) : connection
+  const checked = checking ? checkedConnection(connection, isTransaction, check, "check") : connection
+  // The connection a transaction of Storage's own lends its statements.
+  const inTransaction = checking ? checkedConnection(connection, isTransaction, check, "trust") : connection
   // A statement outside a transaction borrows the connection for each try,
   // and runs as its version check says (`checkedConnection`); one inside a
   // transaction runs on the transaction's connection, which the client
@@ -1018,7 +1028,9 @@ const lockWaitsOffTheThread = Effect.fnUntraced(function*(
       yield* inTime
       yield* unprepared(leased, statement)
       yield* check(leased).pipe(Effect.tapError(() => ifTransactionOpen(leased, "ROLLBACK")))
-      return leased
+      // The client's one connection, as each statement of the transaction
+      // gets it (`checkedConnection`).
+      return inTransaction
     }))
   // In place of the client's own transactions, which would wait for the
   // lock holding the lease. They run these statements as Effect's client

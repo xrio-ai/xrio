@@ -1600,6 +1600,23 @@ describe("Storage, beside a newer Engine", () => {
       assert.deepStrictEqual(versionsRefused(again), { found: refusal.found, known: refusal.known })
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
+  it.effect("refuses a statement of a transaction that SQLite ended, once a newer Engine has migrated the database, and writes nothing", () =>
+    Effect.gen(function*() {
+      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const storage = yield* open(directory)
+      yield* storage.sql`CREATE TABLE notes (value TEXT NOT NULL)`
+      const error = yield* storage.sql.withTransaction(Effect.gen(function*() {
+        yield* storage.sql`INSERT INTO notes (value) VALUES ('in the transaction')`
+        // SQLite ends a transaction by itself on some failures, as on a full
+        // disk; a ROLLBACK ends it as they do, and lets the migration run.
+        yield* storage.sql`ROLLBACK`
+        yield* migrateAsNewer(directory)
+        yield* storage.sql`INSERT INTO notes (value) VALUES ('after')`
+      })).pipe(Effect.flip)
+      assert.deepStrictEqual(versionsRefused(error), { found: refusal.found, known: refusal.known })
+      assert.deepStrictEqual(readAsNewer(directory, "SELECT value FROM notes"), [])
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
   it.effect("refuses to open a database a newer Engine migrated, saying which versions", () =>
     Effect.gen(function*() {
       const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
