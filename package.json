@@ -47,6 +47,7 @@
       ".": {
         "entry": [
           "infra/ci-runner/job-limits.mjs",
+          "infra/packages/boundary-check.mjs",
           "infra/packages/command-check.mjs"
         ],
         "ignoreDependencies": [

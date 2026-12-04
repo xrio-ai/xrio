@@ -96,71 +96,23 @@ import {
 import { tmpdir } from "node:os"
 import { basename, dirname, join, parse as parsePath, relative, resolve } from "node:path"
 import { assert, describe, it } from "vitest"
-import { parse } from "yaml"
+import {
+  bareName,
+  installedLicense,
+  jsonText,
+  lintConfiguration,
+  lintedByOxlint,
+  type Manifest,
+  mitOverride,
+  offTheList,
+  packageTexts,
+  readManifest,
+  workspace
+} from "./Boundary.ts"
+import { isPackedFile, packedRules } from "./PackedBoundary.ts"
 import { builtOutputFolders, dependencyFields, isOwnFile } from "./Plugin.ts"
 
 const root = join(import.meta.dirname, "..")
-
-/**
- * The licenses an MIT package's dependencies from outside the workspace may
- * have: each lets any program embed it. A license is added here only as a
- * decision, in a reviewed change. A dependency of the workspace's own must
- * be MIT, as the contract and the SDKs are, so that no other license enters
- * them by a package of ours.
- */
-const allowed: ReadonlySet<string> = new Set(["MIT", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "ISC"])
-
-/** A package's manifest, as far as the test reads it. */
-interface Manifest {
-  readonly name?: string
-  readonly license?: string
-  readonly [field: string]: unknown
-}
-
-const readManifest = (directory: string): Manifest => JSON.parse(jsonText(join(directory, "package.json")))
-
-/** The workspace's packages, by their folder: every folder `pnpm-workspace.yaml`'s `packages` names that holds one. */
-const workspace = (): ReadonlyArray<{ readonly directory: string; readonly manifest: Manifest }> => {
-  const read: unknown = parse(readFileSync(join(root, "pnpm-workspace.yaml"), "utf8"))
-  const listed: unknown = typeof read === "object" && read !== null && "packages" in read ? read.packages : []
-  const packages = Array.isArray(listed) ? listed.filter((glob): glob is string => typeof glob === "string") : []
-  return packages.flatMap((glob) => {
-    const folders = glob.endsWith("/*")
-      ? readdirSync(join(root, glob.slice(0, -2))).map((name) => join(root, glob.slice(0, -2), name))
-      : [join(root, glob)]
-    return folders.filter((folder) => existsSync(join(folder, "package.json"))).map((directory) => ({
-      directory,
-      manifest: readManifest(directory)
-    }))
-  })
-}
-
-/** The license the dependency `name` of the package in `directory` declares, as installed for it. */
-const installedLicense = (directory: string, name: string): string | undefined => {
-  const installed = join(directory, "node_modules", name)
-  return existsSync(installed) ? readManifest(realpathSync(installed)).license : undefined
-}
-
-/**
- * Each dependency `manifest` declares whose license, as `licenseOf` reads it,
- * is not one it may have, with that license, or none when it declares none:
- * MIT for one of the workspace's own (`isOurs`), and one on the list for any
- * other.
- */
-const offTheList = (
-  manifest: Manifest,
-  licenseOf: (name: string) => string | undefined,
-  isOurs: (name: string) => boolean
-) =>
-  dependencyFields.flatMap((field) => {
-    const declared = manifest[field]
-    if (typeof declared !== "object" || declared === null) return []
-    return Object.keys(declared).flatMap((name) => {
-      const license = licenseOf(name)
-      const taken = license !== undefined && (isOurs(name) ? license === "MIT" : allowed.has(license))
-      return taken ? [] : [{ field, name, license: license ?? "none" }]
-    })
-  })
 
 const mitPackages = () => workspace().filter(({ manifest }) => manifest.license === "MIT")
 
@@ -221,9 +173,6 @@ const withoutMessages = (value: unknown): unknown => {
 const boundaryPlugins = ["import", "typescript"]
 const boundaryJsPlugin = "./lint/Plugin.ts"
 
-/** A rule's name after its plugin's prefix, if it has one. */
-const bareName = (rule: string): string => rule.slice(rule.lastIndexOf("/") + 1)
-
 const boundaryNames: ReadonlySet<string> = new Set(boundaryRules.map(bareName))
 
 /** The folder of a package, relative to the workspace's root, as the lint configuration's globs name it. */
@@ -260,18 +209,11 @@ const configuresLinting = (name: string): boolean => /^\.oxlintrc(\.|$)|^oxlint\
 
 /**
  * The files oxlint lints, from the root, as `pnpm lint` runs it, with any
- * arguments added: oxlint's own list, after every ignore file and pattern it
- * follows, the root's `.gitignore` and `.eslintignore`, nested ones and the
- * configuration's `ignorePatterns`, each read as oxlint reads it, so that the
- * test keeps no reading of its own to hold in step.
+ * options added, after every ignore file and pattern it follows: the root's
+ * `.gitignore` and `.eslintignore`, nested ones and the configuration's
+ * `ignorePatterns`.
  */
-const lintedByOxlint = (...added: ReadonlyArray<string>): ReadonlySet<string> =>
-  new Set(
-    execFileSync(join(root, "node_modules", ".bin", "oxlint"), ["--debug=files", ...added], {
-      cwd: root,
-      encoding: "utf8"
-    }).split(/\r?\n/u).filter((line) => line !== "")
-  )
+const lintedFromRoot = (...added: ReadonlyArray<string>): ReadonlySet<string> => lintedByOxlint(root, added)
 
 /** The folders at a package's root that hold no source of its own: its dependencies and its built output. */
 const notOwnSource: ReadonlySet<string> = new Set(["node_modules", ...builtOutputFolders])
@@ -437,18 +379,20 @@ const nonTsFiles = (directory: string): ReadonlyArray<string> =>
 
 /**
  * The kinds of file an MIT package may hold: `.ts` sources, `.json` and
- * `.jsonc` manifests and configurations, and any `LICENSE`, `NOTICE`,
- * `README.md` or `CHANGELOG.md`, the last of which the release tooling writes
- * into each package's folder. Any other kind fails the test, but a
+ * `.jsonc` manifests and configurations, and the texts the packed package may
+ * hold too (`packageTexts`). Any other kind fails the test, but a
  * `<name>.license` file beside a file of the package of one of these kinds
- * named `<name>` (`isSidecar`). A `LICENSE`, `NOTICE`, `README.md`,
- * `CHANGELOG.md` or `.license` file whose text is a configuration's, or a
- * `package.json` with none of `configurationKeys` but `files`, is not taken
- * as a configuration by its name or keys. One that a script of the package
- * names, or that a reference names, is read all the same, and a held
- * configuration's `extends` of one fails (`followExtends`).
+ * named `<name>` (`isSidecar`). One of those texts or a `.license` file
+ * whose text is a configuration's, or a `package.json` with none of
+ * `configurationKeys` but `files`, is not taken as a configuration by its
+ * name or keys. One that a script of the package names, or that a reference
+ * names, is read all the same, and a held configuration's `extends` of one
+ * fails (`followExtends`).
  */
-const allowedKinds = /(?:^|\/)(?:[^/]+\.(?:ts|jsonc?)|LICENSE|NOTICE|README\.md|CHANGELOG\.md)$/u
+const allowedKinds = new RegExp(
+  `(?:^|/)(?:[^/]+\\.(?:ts|jsonc?)|${packageTexts.map((name) => name.replaceAll(".", "\\.")).join("|")})$`,
+  "u"
+)
 
 /**
  * The files of the package in `directory`, relative to it: those git lists,
@@ -780,14 +724,6 @@ const configurationKeys = [
  * The JSON file at `path`, parsed after any byte-order mark.
  */
 const readJson = (path: string): unknown => JSON.parse(jsonText(path))
-
-/**
- * The text of the file at `path`, without a byte-order mark, which the
- * compiler passes over in a configuration and in a manifest, as
- * `lint/Compiler.test.ts`'s case "reads a configuration, and a package's
- * manifest, that begin with a byte-order mark" shows.
- */
-const jsonText = (path: string): string => readFileSync(path, "utf8").replace(/^\uFEFF/u, "")
 
 /** The real path of `file`, or `file` itself where nothing is there. */
 const realOf = (file: string): string => existsSync(file) ? realpathSync(file) : file
@@ -1161,18 +1097,21 @@ const setsBoundary = ({ rules }: Override): boolean =>
  * What in the lint configuration `config` leaves the files of the MIT
  * package in `folder` outside the boundary's rules, each said in a line;
  * none when every rule holds them. The rules hold them when the root turns
- * their plugins on, an override for the package's files sets each as an
- * error, and nothing turns one off: no override that sets one excludes the
- * files, and no later override that reaches them sets one or sets plugins.
+ * their plugins on, the override for the package's files that both checks
+ * take (`mitOverride`), whose rules the check of the packed files runs, sets
+ * each as an error, and nothing turns one off: no override that sets one
+ * excludes the files, and no later override that reaches them sets one or
+ * sets plugins.
  * Which files oxlint skips, by any ignore file or pattern, the test asks
  * oxlint itself.
  */
 const looseRules = (config: unknown, folder: string): ReadonlyArray<string> => {
   const plugins = strings(fieldOf(config, "plugins"))
   const overrides = overridesOf(config)
-  const covering = overrides.findIndex((override) =>
-    override.files.includes(`${folder}/**`) && holdsTheBoundary(override)
-  )
+  const taken = mitOverride(config, folder)
+  const listed = fieldOf(config, "overrides")
+  const covering = taken === undefined || !Array.isArray(listed) ? -1 : listed.indexOf(taken)
+  const holds = overrides[covering] !== undefined && holdsTheBoundary(overrides[covering])
   return [
     ...boundaryPlugins.filter((plugin) => !plugins.includes(plugin)).map((plugin) =>
       `the root does not turn ${plugin} on`
@@ -1183,7 +1122,12 @@ const looseRules = (config: unknown, folder: string): ReadonlyArray<string> => {
     ...(strings(fieldOf(config, "jsPlugins")).includes(boundaryJsPlugin)
       ? []
       : [`the root loads no ${boundaryJsPlugin}`]),
-    ...(covering === -1 ? [`no override sets every rule of the boundary as an error for ${folder}/**`] : []),
+    ...(covering === -1 ? [`no override sets xrio/declared-imports for ${folder}/**`] : []),
+    ...(covering !== -1 && !holds
+      ? [
+        `the override that sets xrio/declared-imports for ${folder}/**, which both checks take, does not set every rule of the boundary as an error`
+      ]
+      : []),
     ...Object.keys(overrides[covering]?.rules ?? {}).filter((rule) =>
       boundaryNames.has(bareName(rule)) && !boundaryRules.some((own) => own === rule)
     ).map((rule) => `the boundary's override also sets ${rule}, which oxlint takes for one of its rules`),
@@ -1222,12 +1166,8 @@ const configurationToChange = (): Record<string, unknown> => {
   return typeof config === "object" && config !== null ? { ...config } : {}
 }
 
-/** The override of a configuration being changed that sets the boundary's own rule. */
-const boundaryOverrideIn = (config: unknown): Record<string, unknown> =>
-  overridesIn(config).find((override) => "xrio/declared-imports" in rulesIn(override)) ?? {}
-
-/** The repository's lint configuration, parsed. */
-const lintConfiguration = (): unknown => JSON.parse(readFileSync(join(root, ".oxlintrc.json"), "utf8"))
+/** The override of a configuration being changed that holds the SDK to the boundary, as both checks take it. */
+const boundaryOverrideIn = (config: unknown): Record<string, unknown> => mitOverride(config, "packages/sdk") ?? {}
 
 /**
  * A new temporary folder reached through a symbolic link, as macOS's
@@ -1291,7 +1231,7 @@ describe("The license boundary", () => {
   it("holds every MIT package's files to the rules that refuse an undeclared import and the loaders no import names", {
     timeout: compilerTimeout
   }, () => {
-    const linted = lintedByOxlint()
+    const linted = lintedFromRoot()
     const starts = [join(root, "tsconfig.json"), ...repositoryConfigurations(root)]
     assert.deepStrictEqual(repositoryLinks(root), [], "a link in the repository that the walk would not follow")
     assert.deepStrictEqual(unreadAtRoot(root), [], "a configuration file at the root that the test does not read")
@@ -1307,7 +1247,9 @@ describe("The license boundary", () => {
       assert.deepStrictEqual(
         unexpectedFiles(directory),
         [],
-        `${manifest.name}: an MIT package holds only .ts, .json and .jsonc files, LICENSE, NOTICE, README.md and CHANGELOG.md, and a <name>.license file beside any of these named <name>`
+        `${manifest.name}: an MIT package holds only .ts, .json and .jsonc files, ${
+          packageTexts.join(", ")
+        }, and a <name>.license file beside any of these named <name>`
       )
       assert.deepStrictEqual(
         configurationFindings(directory, manifest, starts),
@@ -1473,6 +1415,61 @@ describe("The license boundary", () => {
       assert.deepStrictEqual(lintedFiles(folder).toSorted(), ["src/.hidden/b.mts", "src/deep/a.ts", "src/g.vue"])
     } finally {
       rmSync(folder, { recursive: true })
+    }
+  })
+
+  it("takes the same texts beside an MIT package's code as the check of its packed files", () => {
+    // The texts each check takes, and names near them that neither may, so that a check that took one text more or
+    // less, or read a name by a pattern of its own, would differ from the other.
+    const names = [...packageTexts, "COPYING", "LICENCE", "LICENSE.md", "license", "NOTICE.txt", "README", "AUTHORS"]
+    const takenBySource = names.filter((name) => allowedKinds.test(name))
+    assert.deepStrictEqual(takenBySource, [...packageTexts])
+    assert.deepStrictEqual(names.filter((name) => isPackedFile(name)), takenBySource)
+  })
+
+  it("takes the same override for an MIT package as the check of its packed files", () => {
+    // Each configuration, and whether the test holds each package under it. Wherever the test holds one, the check of
+    // its packed files must run every rule of the boundary for it, from the override the test holds.
+    const configurations: ReadonlyArray<
+      readonly [string, (config: Record<string, unknown>) => void, Readonly<Record<string, boolean>>]
+    > = [
+      ["the configuration as it is", () => undefined, { "packages/contract": true, "packages/sdk": true }],
+      ["the override split in two, one for each package", (config) => {
+        const own = mitOverride(config, "packages/sdk")
+        config.overrides = overridesIn(config).flatMap((override) =>
+          override === own
+            ? [{ ...override, files: ["packages/contract/**"] }, { ...override, files: ["packages/sdk/**"] }]
+            : [override]
+        )
+      }, { "packages/contract": true, "packages/sdk": true }],
+      ["an override before it for the SDK that sets the boundary's own rule alone", (config) => {
+        config.overrides = [
+          { files: ["packages/sdk/**"], rules: { "xrio/declared-imports": "error" } },
+          ...overridesIn(config)
+        ]
+      }, { "packages/contract": true, "packages/sdk": false }],
+      ["no override for the SDK's files", (config) => {
+        const own = mitOverride(config, "packages/sdk")
+        config.overrides = overridesIn(config).map((override) =>
+          override === own ? { ...override, files: ["packages/contract/**"] } : override
+        )
+      }, { "packages/contract": true, "packages/sdk": false }]
+    ]
+    for (const [name, change, held] of configurations) {
+      const config = structuredClone(configurationToChange())
+      change(config)
+      for (const [folder, holds] of Object.entries(held)) {
+        assert.strictEqual(looseRules(config, folder).length === 0, holds, `${name}: ${folder}`)
+        const packed = packedRules(config, folder)
+        if (holds) {
+          assert.includeMembers(Object.keys(packed ?? {}), [...boundaryRules], `${name}: ${folder}`)
+          assert.deepStrictEqual(
+            { ...packed, "xrio/declared-imports": undefined },
+            { ...rulesIn(mitOverride(config, folder)), "xrio/declared-imports": undefined },
+            `${name}: ${folder}`
+          )
+        }
+      }
     }
   })
 
@@ -2422,9 +2419,9 @@ describe("The license boundary", () => {
     timeout: compilerTimeout
   }, () => {
     const sdk = join(root, "packages", "sdk")
-    assert.deepStrictEqual(skippedFiles(sdk, lintedByOxlint()), [])
+    assert.deepStrictEqual(skippedFiles(sdk, lintedFromRoot()), [])
     assert.deepStrictEqual(
-      skippedFiles(sdk, lintedByOxlint("--ignore-pattern=packages/sdk/src/index.ts")),
+      skippedFiles(sdk, lintedFromRoot("--ignore-pattern=packages/sdk/src/index.ts")),
       ["packages/sdk/src/index.ts"],
       "a file an ignore pattern skips"
     )
@@ -2434,7 +2431,7 @@ describe("The license boundary", () => {
     try {
       writeFileSync(join(root, ignoreFile), "packages/sdk/src/index.ts\n")
       assert.deepStrictEqual(
-        skippedFiles(sdk, lintedByOxlint(`--ignore-path=${ignoreFile}`)),
+        skippedFiles(sdk, lintedFromRoot(`--ignore-path=${ignoreFile}`)),
         ["packages/sdk/src/index.ts"],
         "a file an ignore file skips"
       )
