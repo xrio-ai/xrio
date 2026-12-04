@@ -52,40 +52,6 @@ const decodeRecord = Schema.decodeUnknownOption(Schema.fromJsonString(Record))
 /** The file beside `file` that records what a fetch put there (`Record`). */
 const recordOf = (file: string) => joinedAsWritten(dirname(file), `.${basename(file)}.json`)
 
-/**
- * Whether an account other than this user's may change what `info`, a
- * folder's, holds: it is another user's, others may write in it, or its group
- * may and that group is not this user's own, as a group of its own that many
- * systems give each user, with a umask of 002, is taken to be. For a folder
- * above the database's, `sticky` lets its sticky bit stand for none, since
- * there no other account may rename or remove a folder of this user's, as in
- * `/tmp`. Never where the system gives no owners, as on Windows.
- */
-const othersMayChange = (info: FileSystem.File.Info, sticky: boolean) => {
-  const user = process.geteuid?.()
-  const group = process.getegid?.()
-  if (user === undefined || Option.isNone(info.uid)) return false
-  if (sticky && (info.mode & 0o1000) !== 0) return false
-  if (info.uid.value !== user && !(sticky && info.uid.value === 0)) return true
-  return (info.mode & 0o002) !== 0
-    || ((info.mode & 0o020) !== 0 && (Option.isNone(info.gid) || info.gid.value !== group))
-}
-
-/**
- * The first folder above `folder`, a path as the system resolves it, that an
- * account other than this user's may change (`othersMayChange`), so that it
- * could put another folder in `folder`'s place, if any. The system's own
- * folders, which root owns, are not such folders.
- */
-const changeableAbove = Effect.fn("LocationDatabaseFetch.changeableAbove")(function*(folder: string) {
-  const fileSystem = yield* FileSystem.FileSystem
-  for (let above = dirname(folder);; above = dirname(above)) {
-    const info = yield* Effect.option(fileSystem.stat(above))
-    if (Option.isSome(info) && othersMayChange(info.value, true)) return Option.some(above)
-    if (dirname(above) === above) return Option.none<string>()
-  }
-})
-
 /** The database at a file, as a fetch judges it: when it was built, and how it stands to the record beside it. */
 interface OnDisk {
   /** When it was built, in whole seconds since 1970 UTC (`LocationDatabase.builtAt`). */
@@ -136,15 +102,13 @@ const onDisk = Effect.fn("LocationDatabaseFetch.onDisk")(function*(file: string)
  *
  * A file whose record says another, as one a fetch put there and that was
  * cut short or changed since, is replaced whatever its build time: the
- * default place is `xrio`'s. Without `trustsUnrecorded`, as where another
- * account could have put a file there, a file no fetch put there is replaced
- * too.
+ * default place is `xrio`'s.
  */
-const asNew = (found: Option.Option<OnDisk>, buildEpoch: number, trustsUnrecorded: boolean): Option.Option<number> => {
-  const kept = Option.filter(found, (it) =>
-    it.record === "Same"
-      ? it.buildEpoch >= buildEpoch
-      : trustsUnrecorded && it.record === "None" && it.buildEpoch > buildEpoch)
+const asNew = (found: Option.Option<OnDisk>, buildEpoch: number): Option.Option<number> => {
+  const kept = Option.filter(
+    found,
+    (it) => it.record === "Same" ? it.buildEpoch >= buildEpoch : it.record === "None" && it.buildEpoch > buildEpoch
+  )
   return Option.map(kept, (it) => it.buildEpoch)
 }
 
@@ -181,20 +145,20 @@ interface Outcome {
  * at `file`, unless the database there is as new (`asNew`): one missing,
  * older, cut short, or that the Engine does not open is replaced.
  *
- * `file`'s folder is opened as the state directory is
- * (`Storage.openStateDirectory`): made, with any folder above it that is
- * missing, refused when it is another user's, and made private, so that no
- * other account can change a file there while this fetch works on it. A
- * folder of this user's that others could write in, as one made under a
- * umask of 002, is made private rather than refused, since that is the
- * system's default for many users; what it held then is not trusted: its
- * record is removed, and the release's database replaces any file but one
- * another fetch puts there, with its record, once the folder is private. A folder above it that another account
- * may change (`changeableAbove`) is refused, since that account could put
- * another folder in its place. The download goes into a new file only this
- * user can read, there, and is verified against the list's length and SHA-256
+ * `file`'s folder is opened as the browser directory is
+ * (`Storage.openStateDirectory` with `refuseShared`): made, with any folder
+ * above it that is missing; refused when it is another user's, or other users
+ * may write in it, before anything in it is changed, so that the fetch never
+ * makes what it holds private, and so trusted; and made private, so that no
+ * other account can change a file there while this fetch works on it. The
+ * folders above it are not checked, as those above the state directory and
+ * the browser directory are not: where these folders sit is the user's
+ * choice, and one above that another account may rename or replace is not
+ * refused. The download goes into a new file only this user can read, there,
+ * and is verified against the list's length and SHA-256
  * (`VerifiedDownload.download`); the bytes then unpacked are read once and
- * verified again (`VerifiedDownload.readVerified`). They must unpack as
+ * verified again (`VerifiedDownload.readVerified`), and are the ones it
+ * returns: the downloaded file is read nowhere else. They must unpack as
  * gzip, open as the Engine opens a database, and state the build time the
  * list gives, so that the next fetch, which compares that time, does not
  * download it again.
@@ -213,27 +177,11 @@ export const fetchInto = Effect.fn("LocationDatabaseFetch.fetchInto")(function*(
 ) {
   const fileSystem = yield* FileSystem.FileSystem
   const { database, url } = usable
-  // Read before it is made private: what another account may have put there while it could is not trusted.
-  const was = yield* Effect.option(fileSystem.stat(dirname(file)))
-  const wasShared = Option.isSome(was) && othersMayChange(was.value, false)
-  const folder = yield* Storage.openStateDirectory(dirname(file)).pipe(
+  const folder = yield* Storage.openStateDirectory(dirname(file), { refuseShared: true }).pipe(
     Effect.mapError((error) => notFetched(`its folder ${error.path} cannot hold it: ${error.reason}`))
   )
-  const above = yield* changeableAbove(folder)
-  if (Option.isSome(above)) {
-    return yield* notFetched(
-      `its folder ${folder} is inside ${above.value}, which another account may change, so that what is there is `
-        + "not sure to be what this fetch verified: name the location database elsewhere"
-    )
-  }
   const target = joinedAsWritten(folder, basename(file))
-  // A record another account could have written says nothing: only a fetch's since the folder was made private does.
-  if (wasShared) {
-    yield* fileSystem.remove(recordOf(target), { force: true }).pipe(
-      Effect.mapError((error) => notFetched(`its record could not be removed: ${error.message}`))
-    )
-  }
-  const before = asNew(yield* onDisk(target), database.buildEpoch, !wasShared)
+  const before = asNew(yield* onDisk(target), database.buildEpoch)
   if (Option.isSome(before)) return { _tag: "AsNew", buildEpoch: before.value } satisfies Outcome
   // A name of this fetch's own beside the file, which the Engine never reads.
   const scratch = (what: string) =>
@@ -262,10 +210,12 @@ export const fetchInto = Effect.fn("LocationDatabaseFetch.fetchInto")(function*(
       lockWait,
       "another xrio browser update is putting a location database",
       Effect.gen(function*() {
-        const now = asNew(yield* onDisk(target), database.buildEpoch, !wasShared)
+        const now = asNew(yield* onDisk(target), database.buildEpoch)
         if (Option.isSome(now)) return { _tag: "AsNew", buildEpoch: now.value } satisfies Outcome
-        // The record, then the database: where the database's rename fails or is cut off, the record names a file
-        // the old database is not, so a later fetch replaces it, and the old one is in place as this fetch says.
+        // The record, then the database: where the database's rename fails or is cut off, the old database is in
+        // place as this fetch says, and the record names a file it is not, so the next fetch replaces it, however new,
+        // with the database the list gives the release that runs that fetch, verified: one that release was tested
+        // with.
         yield* Effect.uninterruptible(
           Effect.andThen(fileSystem.rename(record, recordOf(target)), fileSystem.rename(unpacked, target))
         )

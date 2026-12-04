@@ -1185,7 +1185,10 @@ const databaseSetUp = Effect.gen(function*() {
       Effect.map((names) => names.toSorted())
     )
   const writeOnDisk = (bytes: Uint8Array) =>
-    Effect.andThen(fileSystem.makeDirectory(dirname(file), { recursive: true }), fileSystem.writeFile(file, bytes))
+    Effect.andThen(
+      fileSystem.makeDirectory(dirname(file), { recursive: true, mode: 0o700 }),
+      fileSystem.writeFile(file, bytes)
+    )
   return { home, directory, file, update, files, writeOnDisk }
 })
 
@@ -1368,7 +1371,7 @@ describe.skipIf(process.platform === "win32")("xrio browser update's location da
         // Put in place as the database is asked for, after this update found none there.
         const asked = () => writeFileSync(file, meanwhile)
         const { close, list } = yield* releases([{ version: library, archive, database: { packed, asked } }])
-        yield* fileSystem.makeDirectory(dirname(file), { recursive: true })
+        yield* fileSystem.makeDirectory(dirname(file), { recursive: true, mode: 0o700 })
         const ran = yield* update(list)
         assert.strictEqual(ran.code, 0, ran.stderr)
         if (kept) {
@@ -1394,63 +1397,38 @@ describe.skipIf(process.platform === "win32")("xrio browser update's location da
       const { list } = yield* releases([{ version: library, archive: yield* archiveOf(library), database: { packed } }])
       const { file, update } = yield* databaseSetUp
       yield* fileSystem.makeDirectory(dirname(file), { recursive: true })
-      yield* fileSystem.chmod(dirname(file), 0o777)
+      yield* fileSystem.chmod(dirname(file), 0o755)
       const ran = yield* update(list)
       assert.strictEqual(ran.code, 0, ran.stderr)
       assert.strictEqual((yield* fileSystem.stat(dirname(file))).mode & 0o777, 0o700)
       assert.deepStrictEqual(yield* fileSystem.readFile(file), new Uint8Array(bytes))
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
-  it.effect("refuses a database's folder inside one another account may change, before downloading anything", () =>
+  it.effect("refuses a database's folder other users may write in, and changes nothing of it", () =>
     Effect.gen(function*() {
       const fileSystem = yield* FileSystem.FileSystem
       const { packed } = databaseOf()
-      const { asked, list } = yield* releases([{
-        version: library,
-        archive: yield* archiveOf(library),
-        database: { packed }
-      }])
-      const { directory, file, update } = yield* databaseSetUp
-      // The folder above the database's, open to every account and not sticky: another could put a folder in place of
-      // the database's.
-      const above = dirname(dirname(file))
-      yield* fileSystem.makeDirectory(above, { recursive: true })
-      yield* fileSystem.chmod(above, 0o777)
-      const ran = yield* update(list)
-      assert.strictEqual(ran.code, databaseNotFetched, ran.stderr)
-      assert.strictEqual(ran.stdout, installedLine(directory, library))
-      assert.include(ran.stderr, `its folder ${dirname(file)} is inside ${above}, which another account may change`)
-      assert.deepStrictEqual(databaseAsks(asked), [])
-      assert.isFalse(yield* fileSystem.exists(file))
-    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
-
-  it.effect("replaces a database and its record that its folder held while other accounts could write in it", () =>
-    Effect.gen(function*() {
-      const fileSystem = yield* FileSystem.FileSystem
-      const { bytes, packed } = databaseOf()
       const archive = yield* archiveOf(library)
-      // As another account could have left them: one of the release's build time, with a record that says it is
-      // whole; and one built later, with none, as a user's own would be.
-      for (const [epoch, recorded] of [[buildEpoch, true], [buildEpoch + day, false]] as const) {
+      // Open to every account, and to its group, as a folder made under a umask of 002 is.
+      for (const mode of [0o777, 0o775]) {
         const { asked, close, list } = yield* releases([{ version: library, archive, database: { packed } }])
-        const { file, update } = yield* databaseSetUp
-        const planted = Buffer.from(
-          maxMindDb([["93.184.216.0/24", { city: { names: { en: "Planted" } } }]], { buildEpoch: epoch })
-        )
-        yield* fileSystem.makeDirectory(dirname(file), { recursive: true })
-        yield* fileSystem.writeFile(file, planted)
-        if (recorded) {
-          yield* fileSystem.writeFileString(
-            `${dirname(file)}/.dbip-city-lite.mmdb.json`,
-            `${JSON.stringify({ sha256: sha256(planted) })}\n`
-          )
-        }
-        yield* fileSystem.chmod(dirname(file), 0o777)
+        const { directory, file, files, update, writeOnDisk } = yield* databaseSetUp
+        const old = databaseOf(buildEpoch - day).bytes
+        yield* writeOnDisk(old)
+        yield* fileSystem.chmod(dirname(file), mode)
         const ran = yield* update(list)
-        assert.strictEqual(ran.code, 0, ran.stderr)
-        assert.include(ran.stdout, `Installed the location database of Xrio Browser ${library}'s release`)
-        assert.deepStrictEqual(yield* fileSystem.readFile(file), new Uint8Array(bytes))
-        assert.strictEqual(databaseAsks(asked).length, 1)
+        assert.strictEqual(ran.code, databaseNotFetched, ran.stderr)
+        assert.strictEqual(ran.stdout, installedLine(directory, library))
+        assert.include(
+          ran.stderr,
+          `xrio: The location database was not fetched, and ${file} is as it was: its folder ${
+            dirname(file)
+          } cannot hold it: other users may write in it`
+        )
+        assert.deepStrictEqual(databaseAsks(asked), [])
+        assert.strictEqual((yield* fileSystem.stat(dirname(file))).mode & 0o777, mode)
+        assert.deepStrictEqual(yield* fileSystem.readFile(file), old)
+        assert.deepStrictEqual(yield* files(), ["dbip-city-lite.mmdb"])
         close()
       }
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
