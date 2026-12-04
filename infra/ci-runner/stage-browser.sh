@@ -82,11 +82,36 @@ native_tests() {
   done <"$list"
 }
 entries=$(native_tests)
+
+# The checkout holds exactly its patches, with nothing uncommitted: src and
+# each patched dependency on its xrio branch, and each branch holding its
+# series' patches, no more and no fewer, compared by content (git patch-id),
+# src's from the release tag, each patched dependency's from the revision the
+# release pins it at.
+check_checkout() {
+  local repository directory base patches branch_ids repo_ids path
+  local repositories=(.)
+  require_no_import_in_progress "$src"
+  require_patched_checkout "$src" "$version"
+  while IFS= read -r path; do
+    if [[ -n $path ]]; then repositories+=("$path"); fi
+  done <<<"$dependencies"
+  for repository in "${repositories[@]}"; do
+    directory=$(repository_dir "$src" "$repository")
+    base=$(repository_base "$src" "$version" "$repository")
+    patches=$(repository_patches "$repository")
+    branch_ids=$(git -C "$directory" log --reverse --format=%H "$base..xrio" |
+      while read -r commit; do git -C "$directory" show "$commit" | git patch-id --stable | cut -d' ' -f1; done)
+    repo_ids=$(grep -v -e '^#' -e '^$' "$patches/series" |
+      while read -r patch; do git patch-id --stable <"$patches/$patch" | cut -d' ' -f1; done)
+    [[ $branch_ids == "$repo_ids" ]] ||
+      die "the xrio branch of $directory does not hold exactly the patches of $patches"
+  done
+}
 # Listing runs the checkout's installer module and gn on its build files, so
-# the checkout is held to its patches with nothing uncommitted first; it is
-# again once the fingerprint below is taken, which holds what it checked.
-require_no_import_in_progress "$src"
-require_patched_checkout "$src" "$version"
+# the checkout is checked first; and again once the fingerprint below is
+# taken, which holds what was checked.
+check_checkout
 # Listed once, before the fingerprint, which holds the listed files.
 shipped=$(python3 -B "$browser_dir/tools/pack.py" --list "$src" "$out") ||
   die "the files of the build a user's archive takes cannot be listed"
@@ -160,32 +185,13 @@ verified=$(fingerprint)
 # after this check is caught when the fingerprint is taken again.
 if [[ -f $browser_dir/fonts/sources.txt ]]; then check_fonts; fi
 
-require_no_import_in_progress "$src"
-require_patched_checkout "$src" "$version"
+check_checkout
 # What our code copies from upstream changes only with a new Chromium version,
 # which this makes someone read before the version reaches CI.
 bash "$browser_dir/tools/check-followed-upstream.sh" "$src"
-
-# Each repository's branch holds its series' patches, no more and no fewer,
-# compared by content (git patch-id): src's from the release tag, each patched
-# dependency's from the revision the release pins it at. The build has our
-# C++ code as it is here, and is newer than src's last commit; a patched
-# dependency's revision is checked through chrome's build record below.
-repositories=(.)
-while IFS= read -r path; do
-  if [[ -n $path ]]; then repositories+=("$path"); fi
-done <<<"$dependencies"
-for repository in "${repositories[@]}"; do
-  directory=$(repository_dir "$src" "$repository")
-  base=$(repository_base "$src" "$version" "$repository")
-  patches=$(repository_patches "$repository")
-  branch_ids=$(git -C "$directory" log --reverse --format=%H "$base..xrio" |
-    while read -r commit; do git -C "$directory" show "$commit" | git patch-id --stable | cut -d' ' -f1; done)
-  repo_ids=$(grep -v -e '^#' -e '^$' "$patches/series" |
-    while read -r patch; do git patch-id --stable <"$patches/$patch" | cut -d' ' -f1; done)
-  [[ $branch_ids == "$repo_ids" ]] ||
-    die "the xrio branch of $directory does not hold exactly the patches of $patches"
-done
+# The build has our C++ code as it is here, and is newer than src's last
+# commit; a patched dependency's revision is checked through chrome's build
+# record below.
 diff -r -q "$browser_dir/xrio" "$src/xrio" >/dev/null || die "$src/xrio differs from $browser_dir/xrio: build again"
 [[ -x $out/chrome ]] || die "$out has no chrome"
 (($(stat -c %Y "$out/chrome") >= $(git -C "$src" log -1 --format=%ct refs/heads/xrio))) ||

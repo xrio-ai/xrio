@@ -57,13 +57,13 @@ later do with AppArmor, the archive's browser does not start until an
 AppArmor profile allows it, which `xrio browser apparmor-profile` writes for
 the browser xrio runs, with the two commands an administrator runs to
 install and load it. A pseudo-locale's pack the build made refuses the
-build: Chromium makes them to test its translations, Google Chrome's Linux package ships none, and
-it is the build that leaves them out, with enable_pseudolocales set to
-false, not the list. To those files it adds Xrio's own, as XRIO_OWN names
-them: libffmpeg.so only if gn names it too, and the fonts of xrio_fonts
-exactly as browser/fonts/sources.txt lists them, with their checksums,
-which build.sh holds that folder to. Nothing else of the output directory
-goes in.
+build: Chromium makes them to test its translations, Google Chrome's Linux
+package ships none, and it is the build that leaves them out, with
+enable_pseudolocales set to false, not the list. To those files it adds
+Xrio's own, as XRIO_OWN names them: libffmpeg.so only if gn names it too,
+and the fonts of xrio_fonts exactly as browser/fonts/sources.txt lists
+them, with their checksums, which build.sh holds that folder to. Nothing
+else of the output directory goes in.
 
 Every file is copied once, hashed as it is copied, and every check reads
 that copy, which is what goes into the archive: a file changed in OUT or

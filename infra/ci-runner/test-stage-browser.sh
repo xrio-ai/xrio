@@ -148,7 +148,15 @@ pathlib.Path(os.environ["XRIO_FIXTURE_INSTALLER_RAN"]).write_text("ran")
 PY
 XRIO_FIXTURE_INSTALLER_RAN=$work/installer-ran reject "a checkout whose installer module was changed" "has uncommitted changes"
 [[ ! -e $work/installer-ran ]] || { echo "Staging ran the installer module of a checkout it refuses" >&2; exit 1; }
-cp "$work/installer.py" "$fixture_src/$installer"
+# The same change committed on the xrio branch, as one not yet exported to
+# the patch series: refused, before anything of the checkout runs, too.
+git -C "$fixture_src" add "$installer"
+commit "An installer change no patch holds"
+XRIO_FIXTURE_INSTALLER_RAN=$work/installer-ran reject "a committed installer change no patch holds" \
+  "does not hold exactly the patches of"
+[[ ! -e $work/installer-ran ]] || { echo "Staging ran the installer module of a branch it refuses" >&2; exit 1; }
+git -C "$fixture_src" reset -q --hard HEAD~1
+cmp -s "$work/installer.py" "$fixture_src/$installer" || { echo "The fixture's installer module was not restored" >&2; exit 1; }
 # Patches to the dependency: staged only from its xrio branch holding exactly
 # them, built after its last commit; and no other dependency off its revision.
 dependency_base=$(git -C "$fixture_dependency" rev-parse HEAD)
