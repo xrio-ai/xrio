@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""Pack a Linux release build of Xrio Browser into the archive that
-`xrio browser update` downloads and unpacks.
+"""Pack a Linux build of Xrio Browser into the archive that `xrio browser
+update` downloads and unpacks.
 
     pack.py [--variant VARIANT] SRC REPO OUT ARCHIVE
     pack.py --list SRC OUT
@@ -24,19 +24,20 @@ pseudo-locale pack. The rest, the inputs, chrome's checksum and each file's
 time, are the packing's. Staging lists the files to hold them to its own
 checks while it runs the build's native tests, before it packs the build.
 
-The build is the one build.sh recorded last in OUT/XRIO_CHROME_BUILD.txt: its
-inputs, as infra/ci-runner/browser-inputs.sh hashes them for VARIANT, must
-be REPO's, its variant VARIANT, its chrome the one recorded there; no file of OUT the archive takes may be newer
-than the record or change while it is copied, and the record must read the
-same once every file is copied. So an output directory with a chrome left
+The build is the one build.sh recorded last in OUT/XRIO_CHROME_BUILD.txt:
+its inputs, as infra/ci-runner/browser-inputs.sh hashes them for VARIANT,
+must be REPO's, its variant VARIANT, its chrome the one recorded there; no
+file of OUT the archive takes may be newer than the record or change while
+it is copied, and the record must read the same once every file is
+copied. So an output directory with a chrome left
 from another version or other patches is refused, and so is one that a
 build started while it packs changes.
 
 The archive's xrio-build.json gives the build's Chromium version, its
 variant, by which the release list's writer refuses a DCHECK build's
-archive, those inputs, and the archive's identifier: a hash of those inputs and of
-everything the archive ships, each file's path, mode and bytes, the Persona
-library among them. So any change to what a user gets or what it was built
+archive, those inputs, and the archive's identifier: a hash of those inputs
+and of everything else the archive ships, each file's path, mode and bytes,
+the Persona library among them, but not of xrio-build.json itself. So any change to what a user gets or what it was built
 from, a rebuild of one Chromium version or a library corrected for it, gives
 another identifier, and two packings of one build give the same.
 
@@ -354,7 +355,7 @@ class Record:
         return self.file.modified
 
 
-def read_record(out, variant="release"):
+def read_record(out, variant):
     """build.sh's record of the last build of chrome in OUT, whose lines are
     each a name and a value, naming its inputs and chrome's SHA-256 once
     each: a build of VARIANT, or of any variant when VARIANT is None."""

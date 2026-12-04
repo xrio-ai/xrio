@@ -2,9 +2,11 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Runs find-browsers.sh against folders of its own that stand in for the
 # runner's staged builds and Chrome for Testing: with both browsers it names
-# the three, and with any one missing, a build not unpacked from its archive,
-# or a reference of another version, it fails and names none, so that no part runs its suites with a browser
-# missing, which would skip the tests that need it.
+# the three, and with any one missing, a build not unpacked from its
+# archive, or a reference of another version, it fails and names none, so
+# that no part runs its suites with a browser missing, which would skip the
+# tests that need it. With --variant dcheck it names the DCHECK build alone,
+# held to the same checks.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../.." && pwd)
@@ -13,16 +15,17 @@ trap 'rm -rf "$work"' EXIT
 fail() { echo "FAIL: $*" >&2; cat "$work/find.log" >&2 2>/dev/null || true; exit 1; }
 
 inputs=$(cd "$repo" && infra/ci-runner/browser-inputs.sh .)
+dcheck_inputs=$(cd "$repo" && infra/ci-runner/browser-inputs.sh . dcheck)
 version=$(<"$repo/browser/chromium_version.txt")
-build=$work/builds/$inputs
 reference=$work/references/$version/chrome-linux64/chrome
 
-# A staged build with its validator fixture, and a reference that reports
-# the given version.
+# A build of the variant $variant staged as staging stages one, with its
+# validator fixture, and a reference that reports the given version.
+variant=release build=$work/builds/$inputs
 stage() {
   rm -rf "$work/builds" "$work/references"
   mkdir -p "$build" "$(dirname "$reference")"
-  printf 'inputs %s\nunpacked from its archive, build 0123456789abcdef\n' "$inputs" >"$build/STAGED.txt"
+  printf 'variant %s\nunpacked from its archive, build 0123456789abcdef\n' "$variant" >"$build/STAGED.txt"
   printf '#!/usr/bin/env bash\n' >"$build/xrio_persona_validator_fixture"
   chmod +x "$build/xrio_persona_validator_fixture"
   printf '#!/usr/bin/env bash\necho "Google Chrome for Testing %s"\n' "${1:-$version}" >"$reference"
@@ -30,13 +33,19 @@ stage() {
 }
 find_browsers() {
   : >"$work/env"
-  (cd "$repo" && GITHUB_ENV=$work/env bash infra/ci-runner/find-browsers.sh "$work/builds" "$work/references") \
-    >"$work/find.log" 2>&1
+  (cd "$repo" && GITHUB_ENV=$work/env bash infra/ci-runner/find-browsers.sh --variant "$variant" \
+    "$work/builds" "$work/references") >"$work/find.log" 2>&1
 }
 fails() {
   if find_browsers; then fail "find-browsers.sh succeeded with $1"; fi
   [[ ! -s $work/env ]] || fail "find-browsers.sh named a browser with $1: $(<"$work/env")"
   grep -qF "::error::" "$work/find.log" || fail "find-browsers.sh gave no error with $1"
+}
+# A stage refused with the instruction to stage it again.
+fails_restaging() {
+  fails "$1"
+  grep -qF "stage it again with infra/ci-runner/stage-browser.sh$2." "$work/find.log" ||
+    fail "find-browsers.sh did not say to stage the build again with $1"
 }
 
 stage
@@ -52,7 +61,7 @@ fails "no build staged"
 
 stage
 echo "inputs $inputs" >"$build/STAGED.txt"
-fails "a build staged by copying its files, not unpacked from its archive"
+fails_restaging "a build staged by copying its files, not unpacked from its archive" ""
 
 stage
 rm "$build/xrio_persona_validator_fixture"
@@ -72,4 +81,30 @@ if (cd "$repo" && env -u GITHUB_ENV bash infra/ci-runner/find-browsers.sh "$work
   fail "find-browsers.sh succeeded with no GITHUB_ENV"
 fi
 
-echo "find-browsers.sh: both browsers named, and each one missing, a build not unpacked from its archive, or a reference of another version, fails the step and names none"
+# The DCHECK build, under its own inputs, with no reference needed.
+variant=dcheck build=$work/builds/$dcheck_inputs
+stage
+rm "$reference"
+find_browsers || fail "find-browsers.sh --variant dcheck failed with its build staged"
+expected="XRIO_BROWSER_PATH=$build/chrome
+XRIO_BROWSER_VARIANT=dcheck
+XRIO_PERSONA_VALIDATOR_PATH=$build/xrio_persona_validator_fixture"
+[[ $(<"$work/env") == "$expected" ]] || fail "find-browsers.sh --variant dcheck named $(<"$work/env"), not $expected"
+
+stage
+rm "$build/STAGED.txt"
+fails "no DCHECK build staged"
+
+stage
+printf 'variant release\nunpacked from its archive, build 0123456789abcdef\n' >"$build/STAGED.txt"
+fails "a stage under the DCHECK inputs that is not a DCHECK build"
+
+stage
+printf 'variant dcheck\n' >"$build/STAGED.txt"
+fails_restaging "a DCHECK build staged by copying its files, not unpacked from its archive" " --variant dcheck"
+
+stage
+rm "$build/xrio_persona_validator_fixture"
+fails "a DCHECK build with no validator fixture"
+
+echo "find-browsers.sh: both browsers named, and each one missing, a build not unpacked from its archive, or a reference of another version, fails the step and names none; the DCHECK build named alone, and held to the same checks"

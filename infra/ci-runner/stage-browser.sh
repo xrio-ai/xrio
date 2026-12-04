@@ -34,11 +34,15 @@
 # browser/tools/pack.py, which needs depot_tools' gn on PATH, and stages the
 # archive unpacked, as xrio browser install unpacks it. A DCHECK build is
 # packed the same way, though no user gets one. So a stage holds the files
-# Chromium's own Linux installer ships (chrome/installer/linux/common/
-# installer.py) that this build made, as gn names them, with libffmpeg.so,
-# which our build keeps apart, the fonts Sessions present, the Persona
-# library and the archive's xrio-build.json, with its binaries as pack.py
-# strips them, byte for byte; staging strips nothing itself. A file an
+# Chromium's own Linux installer ships
+# (chrome/installer/linux/common/installer.py) that this build made, as gn
+# names them, with libffmpeg.so, which our build keeps apart, the fonts
+# Sessions present, the Persona library and the archive's xrio-build.json,
+# with its binaries as pack.py strips them, byte for byte; staging strips
+# nothing itself. The Persona library is the repository's as it was when the
+# build was staged, which a later commit of the same browser inputs may
+# change without staging again: CI's Engine reads the library beside its own
+# sources, the commit's, not the stage's. A file an
 # earlier build left in <out-dir> is not staged, and a build that made a
 # pseudo-locale's pack is refused. Each staged font is linked from one shared
 # copy, with the bytes the archive holds. Beside the archive's files goes the
