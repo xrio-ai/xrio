@@ -202,6 +202,25 @@ interface Unkept {
 }
 
 /**
+ * What one write of an `Unkept` did: why its list was refused, if it was,
+ * and how the write of its claim failed, if it did.
+ */
+interface Kept {
+  readonly refusal: string | undefined
+  readonly failed: Option.Option<SqlError | Schema.SchemaError>
+}
+
+/**
+ * What is left to keep of `unkept` once its write did `kept`: nothing, once
+ * its claim is kept; otherwise its claim, with its list unless that list was
+ * refused, which is never held.
+ */
+const leftOf = (unkept: Unkept, { failed, refusal }: Kept): Option.Option<Unkept> =>
+  Option.isNone(failed)
+    ? Option.none()
+    : Option.some(refusal === undefined ? unkept : { claim: unkept.claim, read: Option.none() })
+
+/**
  * What one turn leaves the next, held by `run` across them, a failed turn's
  * included: the warning in force while a read is under way or not yet kept,
  * a result read and not yet kept, and the claim whose read this Engine
@@ -267,8 +286,11 @@ const warnOf = (found: ReleaseList.Found | undefined, browser: RunningBrowser, c
  * with nothing read by then, the list kept before is told.
  *
  * Each look goes by the newest list kept that this release reads
- * (`VerifiedLists.seen`), checked again with its own keys and its
- * downloads judged by its own rules, whichever Engine read it.
+ * (`VerifiedLists.newestKept`), checked again with its own keys and its
+ * downloads judged by its own rules, whichever Engine read it. A look that
+ * finds that list kept for this release's keys takes no lock; one that keeps
+ * it for them waits for another Engine's lock as any write does
+ * (`Storage.lockWait`).
  *
  * An Engine that finds another's read under way warns at once of what was
  * read before, and looks again every `pendingLook` until that read is kept
@@ -284,71 +306,57 @@ const turn = Effect.fn("ReleaseCheck.turn")(function*(
 ) {
   const { sql } = yield* Storage
   /**
-   * Keeps `unkept` in one write: the list, unless another Engine kept a
-   * later one meanwhile (`VerifiedLists.keepNewer`), which is warned of; and
-   * the claim, only as its own, which a clock moved back by a day can take
-   * over. Gives why the list was not kept, if it was not; a write that fails
-   * gives the refusal beside its error, since a later list kept before by
-   * another Engine refuses the read whether or not the write then lands.
+   * Keeps `unkept` in one transaction: the list, unless another Engine kept
+   * a later one meanwhile (`VerifiedLists.keepNewer`), which is warned of;
+   * and the claim, only as its own, which a clock moved back by a day can
+   * take over. Gives why the list was refused, if it was, and how the
+   * claim's write failed, if it did (`Kept`): that write is a savepoint of
+   * its own, so that its failure leaves the refusal, and what was kept of
+   * the list, standing. A failure of the rest fails it, with nothing kept
+   * and nothing refused.
    */
   const keep = ({ claim, read }: Unkept) =>
-    Effect.suspend(() => {
-      let refusal: string | undefined
-      return sql.withTransaction(
-        Effect.flatMap(
-          Option.match(read, {
-            onNone: () => Effect.succeed(undefined),
-            onSome: (verified) => VerifiedLists.keepNewer(list, verified)
-          }),
-          (earlier) => {
-            refusal = earlier
-            return Effect.as(
-              sql`UPDATE release_checks SET read_claim = checked_at WHERE list = ${key} AND checked_at = ${claim}`,
-              earlier
-            )
-          }
-        )
+    sql.withTransaction(Effect.gen(function*() {
+      const refusal = Option.isSome(read) ? yield* VerifiedLists.keepNewer(list, read.value) : undefined
+      const failed = yield* sql.withTransaction(
+        sql`UPDATE release_checks SET read_claim = checked_at WHERE list = ${key} AND checked_at = ${claim}`
       ).pipe(
-        Effect.mapError((error) => ({ error, refusal })),
-        Effect.tap((earlier) => earlier === undefined ? Effect.void : unread(earlier))
+        Effect.as(Option.none<SqlError>()),
+        Effect.catch((error) => Effect.succeed(Option.some(error)))
       )
-    })
+      return { refusal, failed } satisfies Kept
+    })).pipe(Effect.tap(({ refusal }) => refusal === undefined ? Effect.void : unread(refusal)))
   /**
-   * Keeps `unkept`, or holds it to keep at the next turn, with a warning,
-   * when the database refuses it, and gives whether its list was refused for
-   * a later one kept meanwhile (`keep`). A list so refused is never held:
-   * only its claim is.
+   * Keeps `unkept`, or holds what is left of it to keep at the next turn
+   * (`leftOf`), with a warning, when the database refuses it, and gives
+   * whether its list was refused for a later one kept meanwhile (`keep`).
    */
   const keepOrHold = (unkept: Unkept) =>
     keep(unkept).pipe(
-      Effect.map((earlier) => ({ held: Option.none<Unkept>(), refused: earlier !== undefined })),
-      Effect.catch(({ error, refusal }) =>
-        Effect.as(
-          Effect.andThen(
-            refusal === undefined ? Effect.void : unread(refusal),
-            Effect.logWarning("The release check could not keep what it read yet, and keeps it at its next turn").pipe(
-              Effect.annotateLogs({ reason: reasonOf(error) })
-            )
-          ),
-          {
-            held: Option.some(refusal === undefined ? unkept : { claim: unkept.claim, read: Option.none() }),
-            refused: refusal !== undefined
-          }
+      Effect.catch((error) => Effect.succeed<Kept>({ refusal: undefined, failed: Option.some(error) })),
+      Effect.tap((kept) =>
+        Effect.andThen(
+          Option.match(kept.failed, {
+            onNone: () => Effect.void,
+            onSome: (error) =>
+              Effect.logWarning("The release check could not keep what it read yet, and keeps it at its next turn")
+                .pipe(Effect.annotateLogs({ reason: reasonOf(error) }))
+          }),
+          Effect.sync(() => {
+            carried.unkept = leftOf(unkept, kept)
+          })
         )
       ),
-      Effect.tap(({ held }) =>
-        Effect.sync(() => {
-          carried.unkept = held
-        })
-      )
+      Effect.map(({ refusal }) => refusal !== undefined)
     )
   const known = knownOf(sql, key)
   // A result held from an earlier turn, kept whole once begun: a refusal now fails the turn, so that `run`
-  // waits longer each time.
+  // waits longer each time, holding what is left of it.
   const held = carried.unkept
   if (Option.isSome(held)) {
-    yield* Effect.uninterruptible(keep(held.value)).pipe(Effect.mapError(({ error }) => error))
-    carried.unkept = Option.none()
+    const kept = yield* Effect.uninterruptible(keep(held.value))
+    carried.unkept = leftOf(held.value, kept)
+    if (Option.isSome(kept.failed)) return yield* Effect.fail(kept.failed.value)
   }
   /**
    * A look at the row, which a close can interrupt, and what it finds of
@@ -369,7 +377,7 @@ const turn = Effect.fn("ReleaseCheck.turn")(function*(
   const now = yield* Clock.currentTimeMillis
   const earlier = yield* lookAndRecord(now)
   // After the claim's row, so that a claim found kept has its list kept too.
-  const kept = yield* VerifiedLists.seen(list)
+  const kept = yield* VerifiedLists.newestKept(list)
   // None where no list is known yet, of which nothing is told.
   const before = foundOf(kept, list, platform)
   /** What this Engine tells of a read: what it names, or what the list kept before names where it read nothing. */
@@ -378,20 +386,21 @@ const turn = Effect.fn("ReleaseCheck.turn")(function*(
   /**
    * What is told once `read` has been kept or held (`keepOrHold`): the list
    * read, where it was neither refused nor empty; otherwise the newest list
-   * kept now (`VerifiedLists.seen`), which another Engine may have kept
+   * kept now (`VerifiedLists.newestKept`), which another Engine may have kept
    * while this one read, or, where the database gives none, the list kept
    * before.
    */
   const toldAfter = (read: Option.Option<ReleaseList.Verified>, refused: boolean) =>
     Option.isSome(read) && !refused
       ? Effect.succeed(toldOf(read))
-      : VerifiedLists.seen(list).pipe(
+      : VerifiedLists.newestKept(list).pipe(
         Effect.map((newest) => foundOf(newest, list, platform) ?? before),
         Effect.orElseSucceed(() => before)
       )
   // Made only when the row shows one is due, so that a turn that can send nothing makes no claim, and warns
-  // from what was read before while the database refuses writes. The same rule is the statement's WHERE,
-  // which decides between Engines that find a claim due at once: change both together.
+  // from what was read before while the database refuses writes, once the first look has kept that list for this
+  // release's keys, or given up waiting for the lock to (`VerifiedLists.newestKept`). The same rule is the
+  // statement's WHERE, which decides between Engines that find a claim due at once: change both together.
   const due = earlier === undefined || now - earlier.checked_at >= claimApartMs
     || earlier.checked_at - now >= Duration.toMillis(interval)
   /**
@@ -408,8 +417,8 @@ const turn = Effect.fn("ReleaseCheck.turn")(function*(
       ),
       Effect.flatMap((read) =>
         (Option.isNone(read) ? Effect.succeed(false) : keep({ claim: now, read }).pipe(
-          Effect.map((refusal) => refusal !== undefined),
-          Effect.catch(({ refusal }) => Effect.succeed(refusal !== undefined))
+          Effect.map(({ refusal }) => refusal !== undefined),
+          Effect.orElseSucceed(() => false)
         )).pipe(Effect.flatMap((refused) => toldAfter(read, refused)))
       ),
       Effect.flatMap((found) => warnOf(found, browser, carried)),
@@ -479,7 +488,7 @@ const turn = Effect.fn("ReleaseCheck.turn")(function*(
       const read = yield* restore(Fiber.join(reading)).pipe(Effect.onInterrupt(() => ownReadAsItCloses(reading)))
       // Told once kept, or held, so that a close after the keep still tells it; or, where a later list another Engine
       // kept meanwhile refused it, that list, the newest kept.
-      const { refused } = yield* keepOrHold({ claim: now, read })
+      const refused = yield* keepOrHold({ claim: now, read })
       yield* warnOf(yield* toldAfter(read, refused), browser, carried)
       return true
     })
@@ -493,7 +502,7 @@ const turn = Effect.fn("ReleaseCheck.turn")(function*(
   // Another Engine's read under way, as the look that gave `row` found it and recorded it.
   const pending = !readOwn && row !== undefined && underWayAt(row, due ? after : now)
   // After the row, as at the first look.
-  const found = due ? foundOf(yield* VerifiedLists.seen(list), list, platform) : before
+  const found = due ? foundOf(yield* VerifiedLists.newestKept(list), list, platform) : before
   yield* warnOf(found ?? before, browser, carried)
   if (pending) return Duration.toMillis(pendingLook)
   // Nothing more to wait for, and the next day's warning is given again.
@@ -505,9 +514,12 @@ const turn = Effect.fn("ReleaseCheck.turn")(function*(
 /**
  * What a closing Engine does while another's read, of the claim `claim`, is
  * under way: it looks every `closingLook`, for up to `closingGrace`, and
- * warns of that read's result once it is kept. Each look is a read, which
- * the database's log lets through another Engine's lock, behind this
- * Engine's own last statements.
+ * warns of that read's result once it is kept. Each look reads, which the
+ * database's log lets through another Engine's lock, behind this Engine's
+ * own last statements; but the look that finds the result kept also keeps
+ * that list for this release's keys where they do not hold it
+ * (`VerifiedLists.newestKept`), which waits for another Engine's lock as any
+ * write does, up to `Storage.lockWait`, and so can end past the grace.
  */
 const lookAsItCloses = Effect.fn("ReleaseCheck.lookAsItCloses")(
   function*(
@@ -524,7 +536,7 @@ const lookAsItCloses = Effect.fn("ReleaseCheck.lookAsItCloses")(
       yield* Effect.sleep(closingLook)
       const row = yield* knownOf(sql, VerifiedLists.keyOf(list))
       kept = row?.read_claim === claim
-      if (kept) yield* warnOf(foundOf(yield* VerifiedLists.seen(list), list, platform), browser, carried)
+      if (kept) yield* warnOf(foundOf(yield* VerifiedLists.newestKept(list), list, platform), browser, carried)
     }
   },
   // A database that fails as the Engine closes leaves the warning to the next Engine.

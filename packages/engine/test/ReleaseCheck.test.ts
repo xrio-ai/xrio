@@ -1786,6 +1786,35 @@ describe("ReleaseCheck", () => {
     }).pipe(Effect.scoped, Effect.provide(layer))
   })
 
+  it.effect("warns from no list it read and refused, though keeping the later list for its own key then fails", () => {
+    const { layer, logged } = warnings()
+    return Effect.gen(function*() {
+      const other = makeTestKey()
+      const { server, storage } = yield* setUp(() => [200, json, list, 300])
+      const url = `${server.origin}/releases.json`
+      yield* checking(storage, url)
+      yield* eventually(() => server.received.length === 1)
+      // While it reads, a release of another key keeps a list issued at 2, which names .99 and both keys signed;
+      // and the database refuses the test key's own row, where the check keeps that list for its release.
+      const both = signedList(naming(2, "156.0.8078.99"), [testKey, other])
+      const read = Result.getOrThrow(ReleaseList.opened(Buffer.from(both), [other.trusted]))
+      yield* withStorage(storage, (sql) =>
+        Effect.andThen(
+          VerifiedLists.keepNewer(urlOf(url), read).pipe(trusting([other])),
+          sql.unsafe(
+            `CREATE TRIGGER held BEFORE INSERT ON release_lists WHEN NEW.key = '${testKey.trusted.id}' `
+              + "BEGIN SELECT RAISE(ABORT, 'held'); END"
+          )
+        ))
+      yield* eventually(() => logged.length === 2)
+      yield* settle
+      assert.deepStrictEqual(logged, [
+        "The release check could not read the release list",
+        "A newer security build of Xrio Browser, 156.0.8078.99, is available: this Engine runs 156.0.8078.80"
+      ])
+    }).pipe(Effect.scoped, Effect.provide(layer))
+  })
+
   it.effect("refuses its own read where another kept a later list while it read, and warns from that one", () => {
     const { layer, logged, reasons } = warnings()
     return Effect.gen(function*() {
