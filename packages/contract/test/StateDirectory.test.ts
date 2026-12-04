@@ -208,7 +208,8 @@ describe("The default state directory", () => {
   ], ([characters]) => {
     const each = characters.join("")
     // Node gives a path from the current drive's root, or from two separators with no share after them, the root
-    // `\` or `/`, and a share's path its server and name as its root.
+    // `\` or `/`, and a share's path its server and name as its root. A share's path of extended length,
+    // `\\?\UNC\server`, differs from Node on purpose, as the lists above pin, and this alphabet cannot spell `UNC`.
     const { root } = win32.parse(each)
     const qualified = /^[A-Za-z]:[\\/]/.test(root) || (/^[\\/]{2}/.test(root) && root.length > 2)
     assert.strictEqual(isFullyQualifiedOn("win32", each), qualified, each)

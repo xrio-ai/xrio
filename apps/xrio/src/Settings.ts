@@ -1662,34 +1662,34 @@ export const settingsFlags = {
 export type SettingsFlags = Command.Command.Config.Infer<typeof settingsFlags>
 
 /**
- * The variables whose values `xrio config show` shows, or builds a value it
- * shows from: each setting's that is no secret; the config file's; and the
- * home folder's and the folders' the default paths are made of, XDG's and,
- * on Windows, `USERPROFILE` and `LOCALAPPDATA`. A secret the file names, as
- * `proxy`, `otlpHeaders` or `webhookSecret` does, may be in none of them,
- * or it would be shown there.
+ * The variables whose values `xrio config show` shows on `platform`, or
+ * builds a value it shows from: each setting's that is no secret; the
+ * config file's; and the home folder's and the folders' the default paths
+ * are made of, XDG's and, on Windows, `USERPROFILE` and `LOCALAPPDATA`. A
+ * secret the file names, as `proxy`, `otlpHeaders` or `webhookSecret` does,
+ * may be in none of them, or it would be shown there. Elsewhere the browser
+ * is given `USERPROFILE` and `LOCALAPPDATA`, which refuses them for that.
  */
-const shownVariables = () =>
+const shownVariables = (platform: NodeJS.Platform) =>
   new Set([
     ...allSettings.flatMap(({ names }) => names.secret || names.variable === undefined ? [] : [names.variable]),
     "XRIO_CONFIG",
     "HOME",
-    "USERPROFILE",
     "XDG_CONFIG_HOME",
     "XDG_CACHE_HOME",
     "XDG_DATA_HOME",
-    "LOCALAPPDATA"
+    ...(platform === "win32" ? ["USERPROFILE", "LOCALAPPDATA"] : [])
   ])
 
 /**
- * Whether `variable` is one `xrio config show` shows (`shownVariables`), as
- * `platform` reads a variable's name: on Windows whatever its case, as the
- * default folders read `LOCALAPPDATA` there.
+ * Whether `variable` is one `xrio config show` shows on `platform`
+ * (`shownVariables`), as `platform` reads a variable's name: on Windows
+ * whatever its case, as the default folders read `LOCALAPPDATA` there.
  */
 const isShown = (platform: NodeJS.Platform, variable: string) =>
   platform === "win32"
-    ? [...shownVariables()].some((each) => each.toUpperCase() === variable.toUpperCase())
-    : shownVariables().has(variable)
+    ? [...shownVariables(platform)].some((each) => each.toUpperCase() === variable.toUpperCase())
+    : shownVariables(platform).has(variable)
 
 /**
  * Each setting's key in `xrio.yaml` and its kind (`Kind`): which of them a

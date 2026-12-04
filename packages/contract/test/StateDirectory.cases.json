@@ -546,6 +546,15 @@
       "localAppData": "\\\\.\\unc\\server\\share",
       "path": "\\\\.\\unc\\server\\share\\xrio\\State",
       "madeFrom": "LOCALAPPDATA"
+    },
+    {
+      "name": "Windows, LOCALAPPDATA a device path ending in UNC and a line feed, read as JavaScript reads it",
+      "platform": "win32",
+      "home": "C:\\Users\\u",
+      "dataHome": null,
+      "localAppData": "\\\\?\\UNC\n",
+      "path": "\\\\?\\UNC\n\\xrio\\State",
+      "madeFrom": "LOCALAPPDATA"
     }
   ]
 }

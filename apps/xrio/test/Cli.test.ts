@@ -1632,8 +1632,9 @@ describe("xrio's settings", () => {
       // name.
       const refusedNames = {
         XDG_DATA_HOME: "a variable xrio reads for another setting or a default it shows",
-        LOCALAPPDATA: "a variable xrio reads for another setting or a default it shows",
-        USERPROFILE: "a variable xrio reads for another setting or a default it shows",
+        // Off Windows no default is made from these, and the browser is given them.
+        LOCALAPPDATA: "a variable the browser is given",
+        USERPROFILE: "a variable the browser is given",
         XRIO_HOST: "one of xrio's own variables",
         NODE_OPTIONS: "a variable an Engine a client starts is not given",
         LC_WEBHOOK_SECRET: "a variable the browser is given",
@@ -1782,9 +1783,7 @@ describe("xrio's settings", () => {
           "HOME",
           "XDG_DATA_HOME",
           "XDG_CACHE_HOME",
-          "XRIO_CONFIG",
-          "LOCALAPPDATA",
-          "USERPROFILE"
+          "XRIO_CONFIG"
         ]
       ) {
         const file = yield* configFile(`proxy: \${${variable}}\n`)
@@ -1818,6 +1817,31 @@ describe("xrio's settings", () => {
       })
       assert.notInclude(elsewhere.stderr, "a variable xrio reads for another setting")
       assert.notInclude(elsewhere.stdout + elsewhere.stderr, "secret-password")
+      // Both of Windows' folder variables are its default folders' there, and elsewhere the browser's alone.
+      for (const variable of ["USERPROFILE", "LOCALAPPDATA"]) {
+        const named = yield* configFile(`proxy: \${${variable}}\n`)
+        for (
+          const [where, why] of [
+            [place, "a variable xrio reads for another setting"],
+            [
+              { ...place, workingDirectory: "/work", platform: "linux", home: "/home/u" },
+              "a variable the browser is given"
+            ]
+          ] as const
+        ) {
+          const refused = yield* xrio(["config", "show", "--config", named], {
+            env: { [variable]: proxy },
+            place: where
+          })
+          assert.strictEqual(refused.code, usageError, `${variable} on ${where.platform}`)
+          assert.include(
+            refused.stderr,
+            `proxy in ${named} names ${variable}, ${why}`,
+            `${variable} on ${where.platform}`
+          )
+          assert.notInclude(refused.stdout + refused.stderr, "secret-password")
+        }
+      }
     }).pipe(Effect.scoped))
 
   it.effect("refuses a proxy the file holds itself, or a variable it names that is unset, without showing either", () =>

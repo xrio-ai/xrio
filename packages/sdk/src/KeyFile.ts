@@ -99,23 +99,22 @@ const checkedGiven = (directory: string): Result.Result<string, InvalidOptions> 
 }
 
 /**
- * The state directory whose key file a client reads when it is given
- * neither a key nor a state directory, found as `xrio serve` finds its own:
- * the one `XRIO_STATE_DIRECTORY` names when it is set and not empty;
- * otherwise the contract's default (`defaultStateDirectory` of
- * `xrio-contract`): `xrio` in `~/Library/Application Support` on macOS;
- * `xrio\State` in `LOCALAPPDATA` on Windows, or in `AppData\Local` in the
- * home folder when that is unset, empty or not fully qualified; and on any
- * other system in `XDG_DATA_HOME`, or in `~/.local/share` when that is
- * unset, empty or relative. Joined as written, as the Engine joins it, so
- * that on Linux and macOS a `..` after a symbolic link goes up from where
- * the link leads, as it does for the Engine. It
- * cannot be found, as the Engine refuses to start, when it would be made
- * from a home folder that is not an absolute path, or from a folder whose
- * name holds U+FFFD, or when the path holds what the Engine refuses in one
- * (`usablePath`): an `InvalidOptions` naming why, instead. A state directory
- * that an Engine's `xrio.yaml` or `--state-directory` names is not found
- * here: give it to the client.
+ * The state directory whose key file a client reads when it is given neither a
+ * key nor a state directory, found as `xrio serve` finds its own: the one
+ * `XRIO_STATE_DIRECTORY` names when it is set and not empty; otherwise the
+ * contract's default (`defaultStateDirectory` of `xrio-contract`): `xrio` in
+ * `~/Library/Application Support` on macOS; `xrio\State` in `LOCALAPPDATA` on
+ * Windows, or in `AppData\Local` in the home folder when that is unset, empty
+ * or not fully qualified; and on any other system in `XDG_DATA_HOME`, or in
+ * `~/.local/share` when that is unset, empty or relative. Joined as written, as
+ * the Engine joins it, so that on Linux and macOS a `..` after a symbolic link
+ * goes up from where the link leads, as it does for the Engine. It cannot be
+ * found, as the Engine refuses to start, when it would be made from a home
+ * folder that is not an absolute path, or from a folder whose name holds
+ * U+FFFD, or when the path holds what the Engine refuses in one (`usablePath`):
+ * an `InvalidOptions` naming why, instead. A state directory that an Engine's
+ * `xrio.yaml` or `--state-directory` names is not found here: give it to the
+ * client.
  */
 export const defaultStateDirectory = (place: Place): Result.Result<string, InvalidOptions> => {
   const named = place.env[stateDirectoryVariable]
@@ -174,9 +173,10 @@ export const defaultStateDirectoryOn = Effect.fn("KeyFile.defaultStateDirectoryO
  * not take as a path (`usablePath`), an empty one among them. Its name is
  * joined to the directory as written, as the Engine opens its state
  * directory, so that on Linux and macOS a `..` after a symbolic link goes
- * up from where the link leads, as it does for the Engine. A relative directory, given or named by `XRIO_STATE_DIRECTORY`,
- * is read from the client's working directory, where `xrio serve` reads one
- * from its own: the two agree only when both start in the same folder.
+ * up from where the link leads, as it does for the Engine. A relative
+ * directory, given or named by `XRIO_STATE_DIRECTORY`, is read from the
+ * client's working directory, where `xrio serve` reads one from its own:
+ * the two agree only when both start in the same folder.
  */
 export const pathOf = Effect.fn("KeyFile.pathOf")(function*(stateDirectory: string | undefined) {
   const directory = stateDirectory === undefined

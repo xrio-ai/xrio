@@ -179,16 +179,17 @@ def _is_absolute_on(platform: str, path: str) -> bool:
 _FULLY_QUALIFIED_ON_WINDOWS = re.compile(
     r"[A-Za-z]:[\\/]"
     r"|[\\/]{2}[?.][\\/][Uu][Nn][Cc][\\/]+[^\\/]+[\\/]+[^\\/]+"
-    r"|[\\/]{2}(?![?.][\\/][Uu][Nn][Cc](?:[\\/]|$))[^\\/]+[\\/]+[^\\/]+"
+    r"|[\\/]{2}(?![?.][\\/][Uu][Nn][Cc](?:[\\/]|\Z))[^\\/]+[\\/]+[^\\/]+"
 )
 r"""A path that names one place on Windows whatever the current drive: from a drive's root, or a share's.
 
 The contract's ``isFullyQualifiedOn``: a drive's letter, a colon and a
 separator, or a share's server and name after two separators, or after
-``\\?\UNC\`` in a path of extended length, so that a name joined to it is
-a folder in it and not the share's own name, or a device's name, as
-``\\?\C:\``. A drive-relative ``C:folder`` or ``\folder`` is not, nor
-``\\server`` or ``\\?\UNC\server`` alone.
+``\\?\UNC\`` or ``\\.\UNC\`` in a path of extended length, so that a
+name joined to it is a folder in it and not the share's own name, or a
+device's name, as ``\\?\C:\``. A drive-relative ``C:folder`` or
+``\folder`` is not, nor ``\\server`` or ``\\?\UNC\server`` alone. Its
+end is ``\Z``, as JavaScript's ``$`` is, never before a final line feed.
 """
 
 
