@@ -24,7 +24,6 @@ import type {
 } from "../src/Fetcher.ts"
 import * as Guard from "../src/Guard.ts"
 import * as Mapper from "../src/Mapper.ts"
-import * as RobotsTxt from "../src/RobotsTxt.ts"
 import * as RobotsTxts from "../src/RobotsTxts.ts"
 import { withMonotonicTime } from "./WallClock.ts"
 
@@ -841,20 +840,14 @@ describe("Mapper", () => {
     () =>
       Effect.gen(function*() {
         // As above, three other origins whose files let go of the start URL's once kept. Read again, as /again is
-        // judged, its file has rules that each take a little to match, against the 4,000 long URLs listed by then, so
-        // that on the machines measured matching them all takes past the Map's time; it disallows /private, listed
-        // after them, which is left out whether or not it was matched by then.
+        // judged, its file allows the 4,000 long URLs listed by then and disallows /private, listed after them.
         const others = ["a", "b", "c"].map((name) => `https://${name}.example.com`)
         const rules = Array.from({ length: 36_000 }, (_, rule) => `Allow:/${rule}*`).join("\n")
-        const slowRules = Array.from({ length: 26_000 }, (_, rule) => `Disallow:/*z${rule}`).join("\n")
-        const later = encode(`User-agent: *\nDisallow: /private\n${slowRules}\n`)
-        // Within the bytes a robots.txt is read to, so that every rule is read.
-        assert.isAtMost(later.length, RobotsTxt.maxBytes)
         const many = Array.from({ length: 4_000 }, (_, url) => at(`/${url}/${"p".repeat(2_000)}`))
         const site: Record<string, Answer> = {
           [at("/robots.txt")]: {
             first: robots("User-agent: *\nAllow: /\n"),
-            later: { status: 200, body: later }
+            later: robots("User-agent: *\nDisallow: /private\n")
           },
           [at("/sitemap.xml")]: urlset(
             ...many.map((url) => entry(url)),
@@ -865,23 +858,30 @@ describe("Mapper", () => {
         }
         for (const other of others) site[`${other}/robots.txt`] = robots(`User-agent: *\n${rules}\n`)
         const { fetcher } = standIn(site)
-        // The Map's monotonic clock stands still until the start URL's file, read again, is kept: it runs from its
-        // first reading once the stand-in has handed that file over, which is the robots.txt store's as it keeps the
-        // file, in the one step that then unlists what the file disallows. So the file is read within the Map's time
-        // however long the machine took to get there, and the time its matching takes is counted. A sleep on the
-        // clock that ends after the file is handed over waits for it to run, so that the Map's timer, which reads it
-        // as it wakes, cannot read it first; nothing sleeps between the hand-over and the keeping.
+        // The Map's monotonic clock stands still until the start URL's file, read again, is kept, and from then on
+        // moves 1 ms at each reading until the Map's time is over, where it stays. Its first reading once the
+        // stand-in has handed that file over is the robots.txt store's as it keeps the file, in the one step that then
+        // asks the time before each listed URL it matches, so the time ends after the same URLs on every machine,
+        // however long the machine took to get there. A sleep on the clock that ends after the file is handed over
+        // waits for it to run, so that the Map's timer, which reads it as it wakes, cannot read it first; nothing
+        // sleeps between the hand-over and the keeping. What this gives up: the case reads no time on the machine's
+        // clock, so it does not check that this Map answers promptly in real time while it matches a file read near
+        // its end. It asserts what that rests on instead: the time asked before each URL, and the rest unlisted
+        // without being matched once it is over.
+        const timeoutMs = 2_000
         const live = yield* Clock.Clock
         const heldAt = live.monotonicTimeNanosUnsafe()
         const running = Deferred.makeUnsafe<void>()
         let handedOver = false
-        let heldForNanos: bigint | undefined
+        let readings: number | undefined
         const monotonic = () => {
-          if (heldForNanos === undefined && handedOver) {
-            heldForNanos = live.monotonicTimeNanosUnsafe() - heldAt
+          if (readings === undefined) {
+            if (!handedOver) return heldAt
+            readings = 0
             Deferred.doneUnsafe(running, Effect.void)
           }
-          return heldForNanos === undefined ? heldAt : live.monotonicTimeNanosUnsafe() - heldForNanos
+          readings = Math.min(readings + 1, timeoutMs)
+          return heldAt + BigInt(readings) * 1_000_000n
         }
         const sleep: Clock.Clock["sleep"] = (duration) =>
           Effect.andThen(
@@ -902,14 +902,18 @@ describe("Mapper", () => {
                 : fetcher.fetchFile(url, options)
             )
         }
-        const response = yield* mapWith(holding, { sources: "sitemaps", limit: 10_000, timeoutMs: 2_000 }).pipe(
+        const response = yield* mapWith(holding, { sources: "sitemaps", limit: 10_000, timeoutMs }).pipe(
           Effect.provideService(Clock.Clock, clock)
         )
-        const tookMs = Number(monotonic() - heldAt) / 1_000_000
-        // The clock ran, so the file was kept again, and the bound on the time below counts what the Map did after.
-        assert.isDefined(heldForNanos)
-        assert.notInclude(response.data.urls.map(({ url }): string => url), at("/private"))
-        assert.isBelow(tookMs, 2_400)
+        const urls = new Set(response.data.urls.map(({ url }): string => url))
+        assert.strictEqual(response.data.ended, "timeout")
+        assert.isFalse(urls.has(at("/private")))
+        // The long URLs still listed are the first ones, matched before the time ended; the file allows every one of
+        // them, so those after were unlisted without being matched.
+        const matched = many.filter((url) => urls.has(url))
+        assert.isAbove(matched.length, 0)
+        assert.isBelow(matched.length, many.length)
+        assert.deepStrictEqual(matched, many.slice(0, matched.length))
       }),
     { timeout: 120_000 }
   )
