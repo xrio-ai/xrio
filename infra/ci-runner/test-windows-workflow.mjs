@@ -143,12 +143,12 @@ expect(
 const group = "windows-${{ github.event_name == 'pull_request' "
   + "&& (github.event.action != 'labeled' || github.event.label.name == 'windows') "
   + "&& github.ref || github.event_name == 'pull_request' && github.run_id || github.sha }}"
-const concurrency = (workflow) => [
-  ...(oneLine(workflow.concurrency?.group) === group ? [] : [
-    `concurrency: the group is ${JSON.stringify(workflow.concurrency?.group)}`
+const concurrency = (candidate) => [
+  ...(oneLine(candidate.concurrency?.group) === group ? [] : [
+    `concurrency: the group is ${JSON.stringify(candidate.concurrency?.group)}`
   ]),
-  ...(workflow.concurrency?.["cancel-in-progress"] === "${{ github.event_name == 'pull_request' }}" ? [] : [
-    `concurrency: cancel-in-progress is ${JSON.stringify(workflow.concurrency?.["cancel-in-progress"])}`
+  ...(candidate.concurrency?.["cancel-in-progress"] === "${{ github.event_name == 'pull_request' }}" ? [] : [
+    `concurrency: cancel-in-progress is ${JSON.stringify(candidate.concurrency?.["cancel-in-progress"])}`
   ])
 ]
 failures.push(...concurrency(workflow))
