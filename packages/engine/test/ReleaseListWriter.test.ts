@@ -23,7 +23,7 @@ import { fileURLToPath } from "node:url"
 import { gzipSync } from "node:zlib"
 import {
   archiveOf,
-  copyArchive,
+  copyFile,
   listedUrlProblem,
   readCopy,
   readLocationDatabase,
@@ -132,9 +132,18 @@ const ofOneLength = (a: string, b: string) => {
 /** The name of the location database's file, as DB-IP names this month's. */
 const databaseName = "dbip-city-lite-2026-12.mmdb.gz"
 
-/** A location database of city records, as DB-IP publishes one: a MaxMind DB file compressed with gzip. */
+/**
+ * A location database as DB-IP publishes DB-IP Lite City: a MaxMind DB file
+ * of city records, of its database type, compressed with gzip; otherwise as
+ * `options` say.
+ */
 const databaseBytes = (options: DatabaseOptions = {}) =>
-  gzipSync(maxMindDb([["203.0.113.0/24", { city: { names: { en: "Berlin" } } }]], options))
+  gzipSync(
+    maxMindDb([["203.0.113.0/24", { city: { names: { en: "Berlin" } } }]], {
+      databaseType: "DBIP-City-Lite",
+      ...options
+    })
+  )
 
 /** A location database, `name` in `folder`, of `bytes`: one of city records by default (`databaseBytes`). */
 const databaseIn = (folder: string, name = databaseName, bytes: Uint8Array = databaseBytes()) => {
@@ -397,7 +406,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("ReleaseListWriter, on 
       const at = yield* folder
       const path = archiveIn(at, "browser.tar.xz")
       const bytes = readFileSync(path)
-      const copied = yield* copyArchive(path, at)
+      const copied = yield* copyFile(path, at)
       // Another build put at the path once the archive is copied, as a staging step that replaces it would.
       renameSync(archiveIn(at, "replacement.tar.xz", { build: rebuilt }), path)
       const read = yield* readCopy(copied, "linux-x64", "https://releases.example/downloads/")
@@ -419,7 +428,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("ReleaseListWriter, on 
       const bytes = readFileSync(path)
       const written = new Date("2026-12-01T12:00:00.000Z")
       utimesSync(path, written, written)
-      const copied = yield* copyArchive(path, at)
+      const copied = yield* copyFile(path, at)
       // Another build written over the file itself, as `cp` writes, with the first's length and write time, so that
       // nothing of the file tells the two apart.
       const replacement = readFileSync(other)
@@ -643,9 +652,17 @@ layer(NodeServices.layer, { excludeTestServices: true })("ReleaseListWriter, on 
       [
         "a database of countries",
         databaseBytes({ databaseType: "DBIP-Country-Lite" }),
-        "is a database of type DBIP-Country-Lite, not of city records"
+        "is a database of type DBIP-Country-Lite, not DB-IP Lite City (DBIP-City-Lite)"
       ],
-      ["a database of no IP version", databaseBytes({ ipVersion: 5 }), "'s metadata gives no IP version, 4 or 6"]
+      // A user's own file, which no release may pass on.
+      [
+        "MaxMind's GeoLite2 City",
+        databaseBytes({ databaseType: "GeoLite2-City" }),
+        "is a database of type GeoLite2-City, not DB-IP Lite City (DBIP-City-Lite)"
+      ],
+      ["a database of no IP version", databaseBytes({ ipVersion: 5 }), "'s metadata cannot be read"],
+      ["a database whose metadata names no type", databaseBytes({ databaseType: null }), "'s metadata cannot be read"],
+      ["a database whose type is a number", databaseBytes({ databaseType: 7 }), "'s metadata cannot be read"]
     ] as const
   )("refuses a location database that is %s", ([, bytes, why]) =>
     Effect.gen(function*() {
@@ -654,19 +671,15 @@ layer(NodeServices.layer, { excludeTestServices: true })("ReleaseListWriter, on 
       assert.include(message, `${databaseName}${why.startsWith("'") ? "" : " "}${why}`)
     }))
 
-  it.effect("takes any MaxMind DB file of city records, MaxMind's as DB-IP's, and its build time", () =>
+  it.effect("takes DB-IP Lite City of IPv4 alone too, with its own build time", () =>
     Effect.gen(function*() {
       const at = yield* folder
-      const copied = yield* copyArchive(
-        databaseIn(
-          at,
-          "GeoLite2-City.mmdb.gz",
-          databaseBytes({ databaseType: "GeoLite2-City", ipVersion: 4, buildEpoch: 1_764_547_200 })
-        ),
+      const copied = yield* copyFile(
+        databaseIn(at, databaseName, databaseBytes({ ipVersion: 4, buildEpoch: 1_764_547_200 })),
         at
       )
       const read = yield* readLocationDatabase(copied, "https://releases.example/downloads/")
-      assert.strictEqual(read.url, "https://releases.example/downloads/GeoLite2-City.mmdb.gz")
+      assert.strictEqual(read.url, `https://releases.example/downloads/${databaseName}`)
       assert.strictEqual(read.buildEpoch, 1_764_547_200)
     }).pipe(Effect.scoped))
 
@@ -674,7 +687,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("ReleaseListWriter, on 
     Effect.gen(function*() {
       const at = yield* folder
       const path = databaseIn(at)
-      const copied = yield* copyArchive(path, at)
+      const copied = yield* copyFile(path, at)
       renameSync(databaseIn(`${at}/other`, databaseName, databaseBytes({ buildEpoch: buildEpoch + 86_400 })), path)
       const read = yield* readLocationDatabase(copied, "https://releases.example/downloads/")
       const bytes = databaseBytes()
@@ -704,6 +717,24 @@ layer(NodeServices.layer, { excludeTestServices: true })("ReleaseListWriter, on 
         "names the database's URL for an archive",
         earlierWith({ downloads: { "linux-x64": { url: databaseUrl, build: second } } }),
         `The earlier list names ${databaseUrl} already, for 156.0.8078.70, as another file`
+      ],
+      // A field of another type hides none of the others.
+      [
+        "names the database's URL for a database whose SHA-256 is null",
+        earlierWith({ locationDatabase: { url: databaseUrl, sha256: null } }),
+        `The earlier list names ${databaseUrl} already, for 156.0.8078.70, as another file`
+      ],
+      [
+        "names the database's URL for an archive whose identifier is a number",
+        earlierWith({ downloads: { "linux-x64": { url: databaseUrl, build: 5 } } }),
+        `The earlier list names ${databaseUrl} already, for 156.0.8078.70, as another file`
+      ],
+      [
+        "names an archive's URL for an archive whose SHA-256 is a number",
+        earlierWith({
+          downloads: { "linux-x64": { url: "https://releases.example/downloads/a.tar.xz", build: second, sha256: 3 } }
+        }),
+        "The earlier list names https://releases.example/downloads/a.tar.xz already, for 156.0.8078.70"
       ],
       [
         "names an archive's URL for its database",

@@ -72,4 +72,21 @@ if "${run[@]}" bash "$here/fetch-location-database.sh" --download >"$work/stdout
   fail "--download without a file was taken"
 fi
 grep -q -- "--download needs a file" "$work/stderr" || fail "--download without a file: $(<"$work/stderr")"
+
+# Refused before anything is downloaded: --download as the database's own file, however written, or as a folder.
+refused() {
+  local why=$1
+  shift
+  rm -f "$work/served"
+  if "${run[@]}" bash "$here/fetch-location-database.sh" "$@" >"$work/stdout" 2>"$work/stderr"; then
+    fail "$* was taken"
+  fi
+  grep -q -- "$why" "$work/stderr" || fail "$*: $(<"$work/stderr")"
+  [[ ! -e $work/served ]] || fail "$*: the database was downloaded"
+}
+refused "names the database's own file" --download "$home/db.mmdb" "$home/db.mmdb"
+refused "names the database's own file" --download "$home/release/../db.mmdb" "$home/db.mmdb"
+ln -s "$home" "$work/home-link"
+refused "names the database's own file" --download "$work/home-link/db.mmdb" "$home/db.mmdb"
+refused "names a folder" --download "$home/release" "$home/db.mmdb"
 echo "fetch-location-database.sh saves where the xrio command looks, and keeps the download where asked."

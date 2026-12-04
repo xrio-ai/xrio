@@ -154,7 +154,7 @@ export const BuildIdentifier = Schema.String.check(
   Schema.isPattern(/^[0-9a-f]{16}$/u, { message: "Expected a build identifier of 16 lowercase hexadecimal digits" })
 )
 
-/** An archive's SHA-256: 64 lowercase hexadecimal digits. */
+/** A downloaded file's SHA-256, an archive's or the location database's: 64 lowercase hexadecimal digits. */
 export const Sha256 = Schema.String.check(
   Schema.isPattern(/^[0-9a-f]{64}$/u, { message: "Expected a SHA-256 of 64 lowercase hexadecimal digits" })
 )
@@ -182,8 +182,9 @@ export type Download = typeof Download.Type
  * The location database a build's release was tested with, as a build of
  * the list gives it under `locationDatabase`: DB-IP Lite City, the file DB-IP
  * publishes, a MaxMind DB file compressed with gzip, unchanged, so that it
- * can be checked against DB-IP's own. It goes beside the build, not inside
- * its archive or the `xrio` package, which it would more than double.
+ * can be checked against DB-IP's own. It goes beside the build as a file of
+ * its own, not inside the browser's archive or the `xrio` package, so that a
+ * release refreshes it without changing either.
  */
 export const LocationDatabaseDownload = Schema.Struct({
   /** Where the file is: a URL, read against the list's own when it is relative. */

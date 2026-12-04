@@ -88,17 +88,18 @@ interface ArchiveRead {
 }
 
 /**
- * An archive as the writer reads it: the file it was given, by which it is
- * named and downloaded, and the writer's own copy of it, from which every
- * field of its download is read (`copyArchive`).
+ * A file as the writer reads it, an archive or the location database: the
+ * file it was given, by which it is named and downloaded, and the writer's
+ * own copy of it, from which every field of its download is read
+ * (`copyFile`).
  */
-export interface CopiedArchive {
+export interface CopiedFile {
   readonly path: string
   readonly copy: string
 }
 
 /**
- * Copies the archive at `path` into a folder of its own, made in `folder`
+ * Copies the file at `path` into a folder of its own, made in `folder`
  * for this copy alone and removed with it when the scope closes. Whatever
  * is done to `path` afterward, the copy's bytes stay those every field is
  * read from, so that the list never pairs one build's identifier with
@@ -106,15 +107,15 @@ export interface CopiedArchive {
  * list may give a SHA-256 of no file that is served, which a download is
  * refused by before it is used.
  */
-export const copyArchive = Effect.fn("ReleaseListWriter.copyArchive")(function*(path: string, folder: string) {
+export const copyFile = Effect.fn("ReleaseListWriter.copyFile")(function*(path: string, folder: string) {
   const fileSystem = yield* FileSystem.FileSystem
   const copy = yield* Effect.gen(function*() {
     // Made by `mkdtemp`, so that only this user may open it.
     const own = yield* fileSystem.makeTempDirectoryScoped({ directory: folder, prefix: ".release-list-" })
-    yield* fileSystem.copyFile(path, `${own}/archive`)
-    return `${own}/archive`
+    yield* fileSystem.copyFile(path, `${own}/file`)
+    return `${own}/file`
   }).pipe(Effect.mapError((error) => problem(`${path} cannot be copied into ${folder}: ${error.message}`)))
-  return { path, copy } satisfies CopiedArchive
+  return { path, copy } satisfies CopiedFile
 })
 
 /** All of `stream`'s bytes, joined. */
@@ -131,7 +132,7 @@ const collected = (stream: Stream.Stream<Uint8Array, PlatformError.PlatformError
  * not what a folder of that name holds (`--no-recursion`).
  */
 const tar = Effect.fn("ReleaseListWriter.tar")(function*(
-  archive: CopiedArchive,
+  archive: CopiedFile,
   args: ReadonlyArray<string>,
   refused: string,
   limit?: number
@@ -172,13 +173,13 @@ const elfMachine = (head: Buffer): number | undefined =>
 /**
  * What `archive`, an archive for `platform`, gives its download in the list:
  * its URL, its file's name in `downloadsAt`; and, all read from its copy
- * (`copyArchive`), so that each is of the same bytes, its length and
+ * (`copyFile`), so that each is of the same bytes, its length and
  * SHA-256, its build's version and identifier, from its `xrio-build.json`,
  * and its executable, which must be one file at its place in the archive
  * that its user may run, built for the archive's platform (`platforms`).
  */
 export const readCopy = Effect.fn("ReleaseListWriter.readCopy")(function*(
-  archive: CopiedArchive,
+  archive: CopiedFile,
   platform: string,
   downloadsAt: string
 ) {
@@ -220,7 +221,7 @@ export const readCopy = Effect.fn("ReleaseListWriter.readCopy")(function*(
 const downloadUrl = (path: string, downloadsAt: string) => new URL(encodeURIComponent(basename(path)), downloadsAt).href
 
 /** The SHA-256 and length of `file`'s copy, read in one pass. */
-const digestOf = Effect.fn("ReleaseListWriter.digestOf")(function*(file: CopiedArchive) {
+const digestOf = Effect.fn("ReleaseListWriter.digestOf")(function*(file: CopiedFile) {
   const fileSystem = yield* FileSystem.FileSystem
   const hash = createHash("sha256")
   let size = 0
@@ -238,21 +239,43 @@ const digestOf = Effect.fn("ReleaseListWriter.digestOf")(function*(file: CopiedA
 
 /**
  * The longest a location database may be unpacked, in bytes: DB-IP Lite City
- * of 2026-12 is 125,263,009, and a file that unpacks past ten times as much is
- * not one.
+ * of 2026-12 is 125,263,009, and a file that unpacks past 1 GiB, over eight
+ * times as much, is not one.
  */
 const maxDatabaseBytes = 1024 * 1024 * 1024
+
+/**
+ * The database type DB-IP Lite City's metadata states. A release ships DB-IP's
+ * database alone, whose license lets it be passed on with its credit; any
+ * other, as MaxMind's, is the user's own to obtain under its own terms.
+ */
+const dbIpCityLite = "DBIP-City-Lite"
+
+/**
+ * What the writer reads of a database's metadata, as the MaxMind DB reader
+ * gives it, which checks none of it: the database's type, its IP version, 4
+ * or 6 as the Engine opens a database, and when it was built, which the
+ * reader gives as a date, an invalid one where the metadata gives no number.
+ */
+const DatabaseMetadata = Schema.Struct({
+  databaseType: Schema.String,
+  ipVersion: Schema.Literals([4, 6]),
+  buildEpoch: Schema.Date
+})
+
+const decodeMetadata = Schema.decodeUnknownEffect(DatabaseMetadata)
 
 /**
  * What the location database at `file`'s copy gives the list
  * (`ReleaseList.LocationDatabaseDownload`): its URL, its file's name in
  * `downloadsAt`; and, all read from the copy, its length and SHA-256, and its
- * build time from its metadata. The file must be a MaxMind DB file of city
- * records, as the Engine opens one, compressed with gzip, as DB-IP publishes
- * it: so a list never names a file that `xrio` could not use.
+ * build time from its metadata. The file must be DB-IP Lite City, a MaxMind
+ * DB file of city records the Engine opens, compressed with gzip, as DB-IP
+ * publishes it: so a list never names a file that `xrio` could not use, nor
+ * one a release may not pass on.
  */
 export const readLocationDatabase = Effect.fn("ReleaseListWriter.readLocationDatabase")(function*(
-  file: CopiedArchive,
+  file: CopiedFile,
   downloadsAt: string
 ) {
   const fileSystem = yield* FileSystem.FileSystem
@@ -269,11 +292,11 @@ export const readLocationDatabase = Effect.fn("ReleaseListWriter.readLocationDat
     try: () => new Reader<Response>(bytes),
     catch: (cause) => problem(`${path} holds no MaxMind DB file: ${messageOf(cause)}`)
   })
-  const { buildEpoch, databaseType, ipVersion } = reader.metadata
-  if (ipVersion !== 4 && ipVersion !== 6) return yield* problem(`${path}'s metadata gives no IP version, 4 or 6`)
-  // DB-IP's is DBIP-City-Lite, MaxMind's GeoLite2-City: a country database has no city or timezone to give.
-  if (!databaseType.includes("City")) {
-    return yield* problem(`${path} is a database of type ${databaseType}, not of city records`)
+  const { buildEpoch, databaseType } = yield* decodeMetadata(reader.metadata).pipe(
+    Effect.mapError((error) => problem(`${path}'s metadata cannot be read: ${error.message}`))
+  )
+  if (databaseType !== dbIpCityLite) {
+    return yield* problem(`${path} is a database of type ${databaseType}, not DB-IP Lite City (${dbIpCityLite})`)
   }
   const seconds = buildEpoch.getTime() / 1000
   if (!Number.isSafeInteger(seconds) || seconds < 0) return yield* problem(`${path}'s metadata gives no build time`)
@@ -300,7 +323,7 @@ const readDatabase = Effect.fn("ReleaseListWriter.readDatabase")(function*(
   downloadsAt: string,
   copiesIn: string
 ) {
-  return yield* readLocationDatabase(yield* copyArchive(path, copiesIn), downloadsAt)
+  return yield* readLocationDatabase(yield* copyFile(path, copiesIn), downloadsAt)
 }, Effect.scoped)
 
 /** What `archive` gives its download in the list (`readCopy`), read from a copy made in `copiesIn` and removed after. */
@@ -309,7 +332,7 @@ const readArchive = Effect.fn("ReleaseListWriter.readArchive")(function*(
   downloadsAt: string,
   copiesIn: string
 ) {
-  return yield* readCopy(yield* copyArchive(archive.path, copiesIn), archive.platform, downloadsAt)
+  return yield* readCopy(yield* copyFile(archive.path, copiesIn), archive.platform, downloadsAt)
 }, Effect.scoped)
 
 /**
@@ -328,13 +351,14 @@ const decodeList = Schema.decodeUnknownResult(ReleaseList.ReleaseList)
 /**
  * What the writer reads of a download the earlier list gives, a build's
  * archive's or its location database's: its URL, identifier and SHA-256,
- * where it gives them.
+ * each whatever it holds, so that one field of another type, as a SHA-256 of
+ * `null`, never hides the others from the comparison (`listedProblem`).
  */
 const decodeListed = Schema.decodeUnknownOption(
   Schema.Struct({
-    url: Schema.optionalKey(Schema.String),
-    build: Schema.optionalKey(Schema.String),
-    sha256: Schema.optionalKey(Schema.String)
+    url: Schema.optionalKey(Schema.Unknown),
+    build: Schema.optionalKey(Schema.Unknown),
+    sha256: Schema.optionalKey(Schema.Unknown)
   })
 )
 
@@ -394,12 +418,14 @@ const listedProblem = (
     for (const { isDatabase, record } of records) {
       const listed = Option.getOrUndefined(decodeListed(record))
       if (listed === undefined) continue
-      const urlProblem = listed.url === undefined ? undefined : listedUrlProblem(listed.url)
+      // A URL that is no text names no file a request is sent for, as the Engine reads a download.
+      const listedUrl = typeof listed.url === "string" ? listed.url : undefined
+      const urlProblem = listedUrl === undefined ? undefined : listedUrlProblem(listedUrl)
       if (urlProblem !== undefined) {
         return `The earlier list gives ${build.version} a download whose URL ${urlProblem}, which this writer cannot `
-          + "compare with these archives' URLs"
+          + "compare with this build's URLs"
       }
-      const request = listed.url === undefined ? undefined : requestOf(new URL(listed.url))
+      const request = listedUrl === undefined ? undefined : requestOf(new URL(listedUrl))
       if (request === databaseRequest && !(isDatabase && listed.sha256 === database.sha256)) {
         return `The earlier list names ${database.url} already, for ${build.version}, as another file: `
           + "name the location database otherwise"
@@ -495,9 +521,9 @@ export interface WriteOptions {
   /** The text of the list it is added to, if any. */
   readonly previous?: string | undefined
   /**
-   * The folder where each archive is copied, one at a time, in a folder of
-   * its own that is removed once it is read (`copyArchive`): with room for
-   * the largest archive.
+   * The folder where each archive and the location database are copied, one
+   * at a time, each in a folder of its own that is removed once it is read
+   * (`copyFile`): with room for the largest of them.
    */
   readonly copiesIn: string
 }

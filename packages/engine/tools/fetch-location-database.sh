@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 #
 # Downloads DB-IP Lite City, the location database Xrio uses by default, for
-# development and tests. Xrio itself never downloads it.
+# development, tests and each release. The Engine itself never downloads it.
 #
 # Usage: fetch-location-database.sh [--download <file.mmdb.gz>] [file]
 #
@@ -17,7 +17,8 @@
 # With --download, the file DB-IP publishes, compressed with gzip, is also
 # kept as it came, at the path given, replaced the same way: a release lists
 # that file beside its build of Xrio Browser, with its SHA-256, so that it
-# can be checked against DB-IP's own (scripts/write-release-list.ts).
+# can be checked against DB-IP's own (scripts/write-release-list.ts). It must
+# name a file other than the database, and no folder.
 #
 # DB-IP publishes the database each month at https://db-ip.com under the
 # Creative Commons Attribution 4.0 International License.
@@ -45,6 +46,22 @@ fi
 file=${1:-$cache/xrio/dbip-city-lite.mmdb}
 directory=$(dirname "$file")
 mkdir -p "$directory"
+
+# The path `$1` names, its folder's links resolved, or nothing when that
+# folder does not exist yet, so that it names no file there is now.
+resolved() {
+  local folder
+  folder=$(cd "$(dirname "$1")" 2>/dev/null && pwd -P) || return 0
+  printf '%s/%s' "$folder" "$(basename "$1")"
+}
+
+if [[ -n $download ]]; then
+  [[ ! -d $download ]] || die "--download names a folder: name the file to keep"
+  # The database is moved into place last, so one path for both would keep the database alone.
+  if [[ $(resolved "$download") == "$(resolved "$file")" || $download -ef $file ]]; then
+    die "--download names the database's own file: name another"
+  fi
+fi
 
 # Downloaded next to the file, so that moving it into place is atomic.
 partial=$(mktemp "$directory/.dbip-city-lite.XXXXXX")

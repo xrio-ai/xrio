@@ -23,8 +23,11 @@ export type Entry = readonly [network: string, record: Value]
 export interface WriteOptions {
   /** The IP version of the tree, 4 or 6, which the metadata states; 6 if not given. Any other number is written to the metadata only. */
   readonly ipVersion?: number
-  /** The type of database the metadata states: `Xrio-Test-City` if not given. */
-  readonly databaseType?: string
+  /**
+   * The type of database the metadata states: `Xrio-Test-City` if not given;
+   * a number in its place, or none with `null`, as a malformed file has it.
+   */
+  readonly databaseType?: string | number | null
   /** When the metadata says the database was built, in seconds since 1970 UTC: `buildEpoch` if not given. */
   readonly buildEpoch?: number
 }
@@ -153,11 +156,12 @@ export const maxMindDb = (entries: ReadonlyArray<Entry>, options: WriteOptions =
     }
   }
 
+  const databaseType = options.databaseType === undefined ? "Xrio-Test-City" : options.databaseType
   const metadata = encode({
     node_count: nodeCount,
     record_size: 24,
     ip_version: ipVersion,
-    database_type: options.databaseType ?? "Xrio-Test-City",
+    ...(databaseType === null ? {} : { database_type: databaseType }),
     languages: ["en"],
     binary_format_major_version: 2,
     binary_format_minor_version: 0,
