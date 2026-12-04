@@ -10,10 +10,13 @@ import { createSecureContext } from "node:tls"
 import { lowDiskRefusal } from "../reference/Allowed.ts"
 import { answerWithin } from "../reference/Probe.ts"
 import { openRegularPage } from "../RegularPage.ts"
+import { imageOnlyPdf } from "./ImageOnlyPdf.ts"
 import { browserEventBound, browserExitBound, closeBrowser, launch, type Launched } from "./Launch.ts"
 import { concurrentTests } from "./Scheduling.ts"
 
 const manifestIdentifier = "ceofaddefefcbblgcgnibnonglccbfja"
+/** The ScreenAI library's component, which Chrome's PDF viewer asks for to read text in images. */
+const screenAiIdentifier = "mfhmdacoffpmifoibamicehhklffanao"
 const UpdateRequest = Schema.fromJsonString(Schema.Struct({
   request: Schema.Struct({ apps: Schema.Array(Schema.Struct({ appid: Schema.String, version: Schema.String })) })
 }))
@@ -163,6 +166,29 @@ const serve = Effect.fn("ComponentUpdate.serve")(function*() {
           summarizer:await Summarizer.availability()
         }))().finally(()=>window.completed=true);
       </script>`)
+    } else if (request.url === "/pdf") {
+      pageRequests++
+      // The page asks the viewer as a scripting embedder does: the first
+      // message makes the page the viewer's embedder, and the viewer holds it
+      // until the document has loaded; then it selects all and reads the text.
+      response.writeHead(200, { "content-type": "text/html" }).end(`<!doctype html>
+        <embed id="pdf" src="/image.pdf" type="application/pdf" width="600" height="800">
+        <script>
+        window.pdfText=new Promise(resolve=>{
+          const viewer=document.getElementById('pdf');
+          let replies=0;
+          addEventListener('message',message=>{
+            if (message.data?.type!=='getSelectedTextReply') return;
+            if (++replies===1) {
+              setTimeout(()=>{viewer.postMessage({type:'selectAll'});viewer.postMessage({type:'getSelectedText'});},3000);
+            } else resolve(message.data.selectedText);
+          });
+          viewer.postMessage({type:'getSelectedText'});
+        });
+      </script>`)
+    } else if (request.url === "/image.pdf") {
+      pageRequests++
+      response.writeHead(200, { "content-type": "application/pdf" }).end(imageOnlyPdf())
     } else {
       pageRequests++
       response.writeHead(200, { "content-type": "text/html" }).end("<!doctype html><title>Local page</title>")
@@ -184,26 +210,33 @@ const serve = Effect.fn("ComponentUpdate.serve")(function*() {
         server.close(() => resume(Effect.void))
       })
   )
-  const readManifestRequests = Effect.fn("ComponentUpdate.manifestRequests")(function*() {
-    const receivedManifests: Array<{ elapsedMs: number; version: string }> = []
-    for (const received of requests) {
+  const readRequestsFor = Effect.fn("ComponentUpdate.requestsFor")(function*(identifier: string) {
+    const received: Array<{ elapsedMs: number; version: string }> = []
+    for (const request of requests) {
       // Every updater request must match the pinned protocol. Unexpected
       // bodies intentionally fail instead of becoming false silence.
-      const payload = yield* Schema.decodeEffect(UpdateRequest)(received.body)
+      const payload = yield* Schema.decodeEffect(UpdateRequest)(request.body)
       for (const app of payload.request.apps) {
-        if (app.appid === manifestIdentifier) {
-          receivedManifests.push({ elapsedMs: received.elapsedMs, version: app.version })
+        if (app.appid === identifier) {
+          received.push({ elapsedMs: request.elapsedMs, version: app.version })
         }
       }
     }
-    return receivedManifests
+    return received
   })
+  const readManifestRequests = () => readRequestsFor(manifestIdentifier)
   const trust = `--ignore-certificate-errors-spki-list=${fixturePublicKeyHash}`
   const updaterContacts = () => ({ requests: requests.length, googleConnections, failedHandshakes })
   return {
     url: `https://127.0.0.1:${port}/`,
     /** Names the fixture as the user's own update server. */
     switches: [`--component-updater=url-source=https://127.0.0.1:${port}/update`, trust],
+    /**
+     * Names the fixture as the user's own update server, whose first
+     * scheduled check comes 10 seconds after the first component registers
+     * instead of a minute.
+     */
+    fastSwitches: [`--component-updater=url-source=https://127.0.0.1:${port}/update,fast-update`, trust],
     /** Puts the fixture in the place of Google's update server, by its name, and names it as the user's own. */
     googleAsOwnServer: [
       `--host-resolver-rules=MAP ${googleUpdateHost} 127.0.0.1:${port}`,
@@ -225,6 +258,8 @@ const serve = Effect.fn("ComponentUpdate.serve")(function*() {
         return contacts.requests + contacts.googleConnections + contacts.failedHandshakes > 0 ? contacts : undefined
       })),
     manifestRequests: readManifestRequests,
+    /** Each request that asked for the component `identifier`, with when it came and the version it named. */
+    requestsFor: readRequestsFor,
     firstManifestRequest: () => until(readManifestRequests().pipe(Effect.map((received) => received[0]))),
     pageRequests: () => pageRequests
   }
@@ -261,6 +296,25 @@ const askModels = Effect.fn("ComponentUpdate.askModels")(function*(executablePat
   )
   yield* closeBrowser(browser)
   return answers
+}, Effect.scoped)
+
+/**
+ * The text a page reads of an image-only PDF it embeds, through the viewer's
+ * scripting messages, in the browser at `executablePath`, launched as the
+ * Engine launches with Google's update server in a fixture's place.
+ */
+const readPdfText = Effect.fn("ComponentUpdate.readPdfText")(function*(executablePath: string | undefined) {
+  assert.isDefined(executablePath, "the browser is named")
+  const fixture = yield* serve()
+  const browser = yield* launch(fixture.googleSwitches, undefined, {}, Browser.requestSettings, executablePath)
+  const page = yield* openRegularPage(browser, `${fixture.url}pdf`)
+  const reading = yield* page.send(
+    "Runtime.evaluate",
+    { expression: "window.pdfText", awaitPromise: true, returnByValue: true },
+    { timeout: Duration.toMillis(browserEventBound) }
+  )
+  yield* closeBrowser(browser)
+  return yield* Schema.decodeUnknownEffect(Schema.String)(reading.result.value)
 }, Effect.scoped)
 
 /**
@@ -496,6 +550,52 @@ layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTes
       yield* connection.send("Browser.close").pipe(Effect.ignore)
       assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout(browserExitBound)), 0)
     }))
+  it.effect(
+    "an image-only PDF asks no update server for ScreenAI, not even the user's own",
+    () =>
+      Effect.gen(function*() {
+        // Chrome's PDF viewer asks for the ScreenAI library to read the text in
+        // a page that holds only images, and the next scheduled check asks the
+        // update server for it. With the user's own server named, the model's
+        // manifest is checked on demand and again by that scheduled check,
+        // which shows the check ran.
+        const fixture = yield* serve()
+        const browser = yield* launch(fixture.fastSwitches, yield* profileWithRoom())
+        yield* openRegularPage(browser, `${fixture.url}image.pdf`)
+        // Long enough for the viewer to load the document and ask for the
+        // library; the build before this change asked within it.
+        yield* Effect.sleep("5 seconds")
+        yield* openRegularPage(browser, `${fixture.url}availability`)
+        // The fast schedule's first check comes 10 seconds after the first
+        // component registers.
+        yield* Effect.sleep(observation)
+        const asked = {
+          screenAi: yield* fixture.requestsFor(screenAiIdentifier),
+          manifest: (yield* fixture.manifestRequests()).length
+        }
+        assert.deepEqual(asked.screenAi, [], JSON.stringify(asked))
+        assert.isAtLeast(asked.manifest, 2, "the manifest was checked on demand and by the scheduled check")
+        yield* closeBrowser(browser)
+      }),
+    { timeout: 120_000 }
+  )
+  it.effect(
+    "a page reads an image-only PDF's text as in Chrome for Testing when Google's update server cannot be reached",
+    () =>
+      Effect.gen(function*() {
+        // Chrome finds the text in such a page only with the ScreenAI library,
+        // which it cannot download here; Xrio Browser never downloads it. As in
+        // the model case, only Xrio Browser's answer is read where CI names no
+        // Chrome for Testing.
+        const reference = process.env["XRIO_REFERENCE_PATH"]
+        const texts = {
+          xrio: yield* readPdfText(process.env["XRIO_BROWSER_PATH"]),
+          ...(reference === undefined ? {} : { chromeForTesting: yield* readPdfText(reference) })
+        }
+        assert.deepEqual(texts, { xrio: "", ...(reference === undefined ? {} : { chromeForTesting: "" }) })
+      }),
+    { timeout: 120_000 }
+  )
   it.effect("with no server of the user's own, local speech recognition asks Google's update server for nothing", () =>
     Effect.gen(function*() {
       // The case above, with Google's server in the fixture's place: with the
