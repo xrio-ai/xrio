@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
+import { Storage } from "@xrio-dev/engine"
 import { systemPath } from "@xrio-dev/engine/test/Paths"
 import { Duration, Effect, Fiber, FileSystem } from "effect"
 import { randomBytes } from "node:crypto"
@@ -156,6 +157,16 @@ const settle = (delay: Duration.Input = Duration.zero) =>
     }))
   )
 
+/**
+ * A new state directory, removed when the scope closes, opened as an Engine
+ * opens it before it holds one, so that the lock and the record it makes
+ * are private as an Engine's are, on Windows by what the folder passes on.
+ */
+const openedStateDirectory = Effect.flatMap(
+  Effect.flatMap(FileSystem.FileSystem, (fileSystem) => fileSystem.makeTempDirectoryScoped()),
+  (folder) => Storage.openStateDirectory(folder)
+)
+
 describe("PrivateFile.read, interrupted", () => {
   it.live(
     "ends at once when its caller gives up while the open is still under way, and closes the handle that comes later",
@@ -222,7 +233,7 @@ describe("Finder.findOrStart, on a file system slow to open", () => {
     "ends its wait by its deadline when a look takes all the time left, not a look's pause later",
     () =>
       Effect.gen(function*() {
-        const directory = yield* systemPath(yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped())
+        const directory = yield* openedStateDirectory
         // An Engine of this process's own holds the state directory, with a record, so that each look reads the
         // record, whose open waits `openDelay`: longer than the whole wait.
         yield* EngineRecord.hold(directory)
@@ -245,7 +256,7 @@ describe("EngineRecord.holder, on a file system slow to open", () => {
     "gives up the record of an Engine found holding the lock once its read outlasts its wait, saying so",
     () =>
       Effect.gen(function*() {
-        const directory = yield* systemPath(yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped())
+        const directory = yield* openedStateDirectory
         yield* EngineRecord.hold(directory)
         yield* EngineRecord.publish(directory, { pid: process.pid, url: "http://127.0.0.1:2" })
         opens.slow = true
@@ -267,7 +278,7 @@ describe("xrio serve, refused, on a file system slow to open", () => {
     () =>
       Effect.gen(function*() {
         const fileSystem = yield* FileSystem.FileSystem
-        const directory = yield* systemPath(yield* fileSystem.makeTempDirectoryScoped())
+        const directory = yield* openedStateDirectory
         yield* EngineRecord.hold(directory)
         yield* EngineRecord.publish(directory, { pid: process.pid, url: "http://127.0.0.1:2" })
         yield* fileSystem.writeFileString(
