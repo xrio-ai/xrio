@@ -5,7 +5,7 @@ import { createHash } from "node:crypto"
  * The browser's file inside each build's folder, as the packing tool lays
  * out an archive and `xrio browser update` unpacks it.
  */
-export const buildExecutable = "chrome"
+const buildExecutable = "chrome"
 
 /** What the profile names: one file, or each build's in a browser directory, each as the system reads its path. */
 export type Attachment =
@@ -17,19 +17,6 @@ export interface Installed {
   readonly version: string
   /** Its executable, as the system reads its path. */
   readonly executablePath: string
-}
-
-/** What a browser directory holds of builds, as the system reads their paths. */
-export interface Contents {
-  /** The build xrio runs by default, if one is installed. */
-  readonly installed?: Installed | undefined
-  /**
-   * Every other build's folder, one folder down, but those `xrio browser
-   * update` is still installing, whose names start with a dot, with the
-   * file its `buildExecutable` resolves to, as the system reads it, links
-   * followed, or undefined where none is there.
-   */
-  readonly others: ReadonlyArray<{ readonly folder: string; readonly executablePath: string | undefined }>
 }
 
 /**
@@ -134,38 +121,27 @@ const profileOf = (path: string) => {
 }
 
 /**
- * What the profile for a browser directory does not cover, each named with
- * what to do: the build xrio runs now, and any other build there, which an
- * Engine started before an update may still run, whose browser does not
- * resolve to `buildExecutable` one folder down, as one whose `chrome` is a
- * link elsewhere; and a build a later `xrio browser update` would install
- * whose browser does not either, which on a host that restricts user
+ * What the profile for a browser directory covers and does not, as comments:
+ * `buildExecutable` one folder down; the build this release of xrio runs,
+ * `installed`, judged by its browser as the system resolves it, and named,
+ * with what to do, where the profile does not cover it; no other build, since
+ * another release of xrio installs and runs its own, which its own command
+ * checks; and a build a later `xrio browser update` would install whose
+ * browser does not resolve there, which on a host that restricts user
  * namespaces it cannot install, since it starts each build before making it
- * current and the profile does not cover that build. With no apostrophe of
- * their own, as `why`.
+ * current. With no apostrophe of their own, as `why`.
  */
-const notCovered = (attachment: Attachment, contents: Contents): ReadonlyArray<string> => {
+const coverage = (attachment: Attachment, installed: Installed | undefined): ReadonlyArray<string> => {
   if (attachment._tag === "File") return []
-  const { installed } = contents
   const now = installed === undefined || covers(attachment, installed.executablePath) ? [] : [
-    `The build xrio runs now, ${installed.version}, is not covered, since its browser does not resolve to `
-    + `${buildExecutable} one folder down: ${profileOf(installed.executablePath)}.`
+    `The build this release of xrio runs, ${installed.version}, is not covered, since its browser does not resolve `
+    + `to ${buildExecutable} one folder down: ${profileOf(installed.executablePath)}.`
   ]
-  const others = contents.others.flatMap(({ executablePath, folder }) => {
-    if (executablePath !== undefined && covers(attachment, executablePath)) return []
-    const opening = `The build in ${nameable(folder) ?? "a folder whose path holds a control or format character"}`
-    return [
-      executablePath === undefined
-        ? `${opening} has no browser at ${buildExecutable} at its top, so this profile does not cover it either: if an `
-          + "Engine still runs it, run xrio browser apparmor-profile with --browser naming its browser, for a profile "
-          + "of its own."
-        : `${opening} has its browser at ${buildExecutable} resolve elsewhere, so this profile does not cover it `
-          + `either: if an Engine still runs it, ${profileOf(executablePath)}.`
-    ]
-  })
   return [
+    `This profile covers ${buildExecutable} one folder inside the browser directory. Only the build this release of `
+    + "xrio runs is checked here: builds that another release of xrio installed or points at are not examined, and a "
+    + "browser that fails to start under another release is checked by that release of xrio browser apparmor-profile.",
     ...now,
-    ...others,
     `A build whose browser does not resolve to ${buildExecutable} at the top of its folder, as from a release list `
     + `that names its browser elsewhere in its archive, or an archive whose ${buildExecutable} is a link elsewhere, `
     + "is not covered, so on a host that restricts user namespaces xrio browser update cannot install one: it starts "
@@ -182,7 +158,7 @@ const notCovered = (attachment: Attachment, contents: Contents): ReadonlyArray<s
  * administrator's choice. With no apostrophe, so that a shell that reads no
  * comments, as an interactive zsh by default, opens no quote in them.
  */
-const why = (attachment: Attachment, contents: Contents): ReadonlyArray<string> => [
+const why = (attachment: Attachment, installed: Installed | undefined): ReadonlyArray<string> => [
   "The sandbox of Xrio Browser needs unprivileged user namespaces. A host that restricts them with AppArmor, as "
   + "Ubuntu 23.10 and later do, lets a program have them only where a profile allows it. This profile allows user "
   + "namespaces, and nothing else, to "
@@ -190,7 +166,7 @@ const why = (attachment: Attachment, contents: Contents): ReadonlyArray<string> 
     ? "the file of this browser alone."
     : "the browser of each build in this browser directory, the folders xrio browser update installs builds in and "
       + "starts a new build in, one level down and no deeper."),
-  ...notCovered(attachment, contents),
+  ...coverage(attachment, installed),
   "A profile gives user namespaces to whatever file is at the path it names, so any user who can write that file, "
   + "or rename or replace a folder on the way to it, can give them to a program of their own. To give them to no "
   + "such program, unpack the archive where only root can write the browser, its folder and every folder above "
@@ -202,17 +178,17 @@ const why = (attachment: Attachment, contents: Contents): ReadonlyArray<string> 
 ]
 
 /**
- * What `xrio browser apparmor-profile` writes for `attachment`, given what
- * the browser directory holds of builds, `contents`, for its profile: `why`, as
+ * What `xrio browser apparmor-profile` writes for `attachment`, given the
+ * build this release runs from the browser directory, `installed`, if any: `why`, as
  * shell comments, then the two commands that install the profile and load
  * it. The whole runs as a script, and pasted into bash. Undefined for a path
  * `quoted` refuses.
  */
-export const instructions = (attachment: Attachment, contents: Contents = { others: [] }): string | undefined => {
+export const instructions = (attachment: Attachment, installed?: Installed): string | undefined => {
   const text = profile(attachment)
   const file = profileFile(attachment)
   return text === undefined ? undefined : [
-    ...why(attachment, contents).map((paragraph) => `# ${paragraph}`),
+    ...why(attachment, installed).map((paragraph) => `# ${paragraph}`),
     `sudo tee ${file} > /dev/null <<'EOF'`,
     text,
     "EOF",

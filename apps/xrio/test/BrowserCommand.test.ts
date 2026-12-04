@@ -1217,7 +1217,7 @@ describe.runIf(process.platform === "linux")("xrio browser apparmor-profile", ()
       assert.strictEqual(attachmentOf(ran.stdout), builds)
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
-  it.effect("names the build xrio runs where the browser directory's profile does not cover it, and what to do", () =>
+  it.effect("judges the build this release runs by its resolved browser, both ways, and names no other build", () =>
     Effect.gen(function*() {
       const fileSystem = yield* FileSystem.FileSystem
       const scratch = realpathSync(yield* fileSystem.makeTempDirectoryScoped())
@@ -1236,9 +1236,9 @@ describe.runIf(process.platform === "linux")("xrio browser apparmor-profile", ()
       assert.strictEqual(elsewhere.code, 0, elsewhere.stderr)
       assert.include(
         elsewhere.stdout,
-        `# The build xrio runs now, ${library}, is not covered, since its browser does not resolve to chrome one folder `
-          + "down: run "
-          + `xrio browser apparmor-profile --browser '${directory}/${library}/bin/chrome' for a profile of its own.`
+        `# The build this release of xrio runs, ${library}, is not covered, since its browser does not resolve to chrome `
+          + `one folder down: run xrio browser apparmor-profile --browser '${directory}/${library}/bin/chrome' for a `
+          + "profile of its own."
       )
       // Its browser at the top of its folder, as the packing tool lays it out: covered, so not named.
       yield* fileSystem.rename(`${directory}/${library}/bin/chrome`, `${directory}/${library}/chrome`)
@@ -1248,25 +1248,19 @@ describe.runIf(process.platform === "linux")("xrio browser apparmor-profile", ()
       )
       const covered = yield* xrio(args, { connection, env })
       assert.strictEqual(covered.code, 0, covered.stderr)
-      assert.notInclude(covered.stdout, "The build xrio runs now")
-      assert.include(covered.stdout, "xrio browser update cannot install one")
-      // An earlier build left beside it whose browser is not at its top, which an Engine may still run: named.
-      yield* fileSystem.makeDirectory(`${directory}/${older}/bin`, { recursive: true, mode: 0o700 })
-      yield* fileSystem.writeFileString(`${directory}/${older}/bin/chrome`, browserScript(older), { mode: 0o755 })
+      assert.notInclude(covered.stdout, "is not covered, since")
+      assert.include(covered.stdout, "# This profile covers chrome one folder inside the browser directory.")
+      // Earlier builds beside it, one with its browser at bin/chrome alone, one whose chrome links there: another
+      // release's to judge, so neither is named.
+      for (const [earlier, linked] of [[older, false], [`${older}-linked`, true]] as const) {
+        yield* fileSystem.makeDirectory(`${directory}/${earlier}/bin`, { recursive: true, mode: 0o700 })
+        yield* fileSystem.writeFileString(`${directory}/${earlier}/bin/chrome`, browserScript(older), { mode: 0o755 })
+        if (linked) yield* fileSystem.symlink("bin/chrome", `${directory}/${earlier}/chrome`)
+      }
       const beside = yield* xrio(args, { connection, env })
       assert.strictEqual(beside.code, 0, beside.stderr)
-      assert.include(beside.stdout, `# The build in '${directory}/${older}' has no browser at chrome at its top`)
-      assert.notInclude(beside.stdout, `The build in '${directory}/${library}'`)
-      // One whose chrome is a link to its bin/chrome: AppArmor matches that file, which the profile does not cover.
-      yield* fileSystem.symlink("bin/chrome", `${directory}/${older}/chrome`)
-      const linked = yield* xrio(args, { connection, env })
-      assert.strictEqual(linked.code, 0, linked.stderr)
-      assert.include(
-        linked.stdout,
-        `# The build in '${directory}/${older}' has its browser at chrome resolve elsewhere, so this profile does not `
-          + `cover it either: if an Engine still runs it, run xrio browser apparmor-profile --browser `
-          + `'${directory}/${older}/bin/chrome' for a profile of its own.`
-      )
+      assert.notInclude(beside.stdout, older)
+      assert.notInclude(beside.stdout, "is not covered, since")
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
   it.effect("gives two browser directories two profiles, each named in the file the output writes", () =>
