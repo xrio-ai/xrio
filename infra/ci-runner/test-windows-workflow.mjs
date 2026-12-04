@@ -26,20 +26,22 @@
 // 6. the Engine's job makes the two local standard accounts before any step
 //    that runs tests, and no other job makes them; make-windows-accounts.ps1
 //    masks each password before anything uses it; each file that holds the
-//    cases with another account runs as the runner's account and again as the
-//    standard account, in steps that run whatever came before, may not fail
-//    and still pass, and leave out none of those files, with no name filter
-//    that leaves out one of those cases or that the rule cannot read; the
-//    rule is shown failing on copies of the job without the accounts, with
-//    them made after the tests, with a file of those cases left out, without
-//    the run as the standard account, with that run turned off or allowed to
-//    fail, with a name filter that leaves out a case or that bash would
-//    expand, and without the Engine's tests as the runner's account, and on a
-//    copy of the script that masks a password after its first use.
+//    cases with another account, which a list here names and the rule checks
+//    against the files, runs as the runner's account and again as the
+//    standard account, in steps that no condition turns off, of which each
+//    after the first runs whatever the one before it ended with, that may not
+//    fail and still pass, and that leave out neither file, in their left_out
+//    lists or after --except; each line that runs them is read as bash and
+//    Vitest's own parser read it, and its name filter, in any spelling, must
+//    match the full name of each such case as Vitest joins it, with " > ";
+//    the rule is shown failing on copies of the job that break each of these,
+//    passing on filters that keep the cases, and failing on a copy of the
+//    script that masks a password after its first use.
 import { execFileSync } from "node:child_process"
 import { readFileSync } from "node:fs"
 import { win32 } from "node:path"
 import { fileURLToPath } from "node:url"
+import { parseCLI } from "vitest/node"
 import { parse } from "yaml"
 import { idsToDeselect } from "./pytest-except.mjs"
 import { filesToRun } from "./vitest-except.mjs"
@@ -69,7 +71,7 @@ const same = (a, b) => JSON.stringify(a) === JSON.stringify(b)
     "D:\\a\\x",
     ["D:/a/x/a/test/One.test.ts", "D:\\a\\x\\a\\test\\Two.test.ts"],
     [],
-    win32.relative
+    (from, to) => win32.relative(from, to)
   )
   expect(same(windows.run, ["a/test/One.test.ts", "a/test/Two.test.ts"]), `a Windows path: ${JSON.stringify(windows)}`)
   const stale = filesToRun(root, listed, ["a/test/Gone.test.ts"])
@@ -270,8 +272,9 @@ const outOfLoop = (run) => {
 
 // 6. The accounts, and the cases that need them.
 const makesAccounts = (step) => typeof step.run === "string" && step.run.includes("make-windows-accounts.ps1")
-// The cases that need another account, each as its describe block and its
-// own name, which make its full name as Vitest's -t filter reads it, by file.
+// The cases that need another account, by file, each as its describe block
+// and its own name, which Vitest joins with " > " into the full name its name
+// filter is matched against.
 const crossAccountCases = {
   "packages/engine/test/Relay.test.ts": [
     ["Relay users on Windows", "closes a connection of another account's process unread, with no answer"]
@@ -291,37 +294,57 @@ for (const [file, cases] of Object.entries(crossAccountCases)) {
     )
   }
 }
-// Whether a command line names `file`, or a folder that holds it, among its words.
-const covers = (line, file) =>
-  line.split(/\s+/).map((word) => word.replace(/^["']|["']$/g, "")).some((word) =>
-    word === file || (word.endsWith("/") && file.startsWith(word))
-  )
-// The patterns of the name filters a command line gives Vitest, or undefined
-// for a filter written in a form this does not read.
-const nameFilters = (line) => {
-  const filters = []
-  for (const match of line.matchAll(/(?:^|\s)(?:-t|--testNamePattern)(?=[\s=])(?:=|\s+)(\S*)/g)) {
-    const quoted = line.slice(match.index + match[0].length - match[1].length).match(/^(?:"([^"]*)"|'([^']*)')/)
-    // In double quotes bash expands $, a backtick and a backslash, so such a
-    // pattern is not the one written.
-    if (quoted !== null && (quoted[1] === undefined || !/[$`\\]/.test(quoted[1]))) filters.push(quoted[1] ?? quoted[2])
-    else if (quoted !== null) return undefined
-    else if (/^[^"'$\\]+$/.test(match[1])) filters.push(match[1])
-    else return undefined
+// A command line's words as bash gives them to the program, or undefined for
+// a line with a word this does not read: one holding $, a backtick or a
+// backslash outside single quotes, which bash would expand, but for the
+// left-out list's own "${left_out[@]}", given back as it is written.
+const shellWords = (line) => {
+  const words = []
+  for (const [word] of line.matchAll(/(?:[^\s"']+|"[^"]*"|'[^']*')+/g)) {
+    if (word === "\"${left_out[@]}\"") {
+      words.push(word)
+      continue
+    }
+    let text = ""
+    for (const [part] of word.matchAll(/[^"']+|"[^"]*"|'[^']*'/g)) {
+      if (part.startsWith("'")) text += part.slice(1, -1)
+      else if (/[$`\\]/.test(part)) return undefined
+      else text += part.startsWith("\"") ? part.slice(1, -1) : part
+    }
+    words.push(text)
   }
-  return filters
+  return words
 }
-// The problems with a command line that runs `file`: a name filter that
-// would leave out one of its cases with another account.
-const filterProblems = (where, line, file) => {
-  const filters = nameFilters(line)
-  if (filters === undefined) return [`accounts: ${where} filters names in a form the rule does not read`]
-  return crossAccountCases[file].flatMap(([block, name]) =>
-    filters.filter((filter) => !new RegExp(filter).test(`${block} ${name}`)).map((filter) =>
-      `accounts: ${where} filters by ${JSON.stringify(filter)}, which leaves out "${name}"`
+// Whether a path Vitest is given, or a folder of the left-out list, names
+// `file` or a folder that holds it.
+const reaches = (path, file) => path === file || (path.endsWith("/") && file.startsWith(path))
+// What a line that runs vitest-except.mjs gives Vitest: the paths it runs
+// from, the name filter, read by Vitest's own parser so that every way of
+// writing it is read as Vitest reads it, and the files it names to leave out;
+// or the reason the rule cannot read it.
+const vitestRun = (line) => {
+  const words = shellWords(line)
+  if (words === undefined) return { unread: "holds a word that bash would expand" }
+  const at = words.findIndex((word) => word.endsWith("vitest-except.mjs"))
+  const except = words.indexOf("--except")
+  const selection = words.slice(at + 1, except === -1 ? undefined : except)
+  const excepted = except === -1 ? [] : words.slice(except + 1)
+  if (selection.some((word) => word === "\"${left_out[@]}\"")) return { unread: "gives Vitest the left-out list" }
+  const { filter, options } = parseCLI(["vitest", "run", ...selection])
+  const pattern = options.testNamePattern
+  if (pattern !== undefined && typeof pattern !== "string") return { unread: "gives Vitest more than one name filter" }
+  return { paths: filter, pattern, excepted: excepted.filter((word) => word !== "\"${left_out[@]}\"") }
+}
+// The problems with a line's name filter for `file`: one that would leave
+// out one of its cases with another account.
+const filterProblems = (where, pattern, file) =>
+  pattern === undefined ?
+    [] :
+    crossAccountCases[file].flatMap(([block, name]) =>
+      new RegExp(pattern).test(`${block} > ${name}`)
+        ? []
+        : [`accounts: ${where} filters names by ${JSON.stringify(pattern)}, which leaves out "${name}"`]
     )
-  )
-}
 const ranAlways = "${{ !cancelled() }}"
 // Whether a step runs tests as the standard account.
 const asStandard = (step) => typeof step.run === "string" && step.run.includes("run-as-account.ps1")
@@ -332,27 +355,38 @@ const accountProblems = (id, job) => {
   const problems = []
   if (job["continue-on-error"] !== undefined) problems.push(`accounts: ${id} may fail and still pass`)
   const testing = steps.filter((step) => typeof step.run === "string" && runsTests.test(step.run))
-  const lines = { runner: new Set(), standard: new Set() }
-  for (const step of testing) {
+  const ran = { runner: new Set(), standard: new Set() }
+  testing.forEach((step, index) => {
     const where = `${id}'s step "${step.name}"`
     if (steps.indexOf(step) < made) problems.push(`accounts: ${where} runs tests before the accounts are made`)
-    if (step.if !== undefined && oneLine(step.if) !== ranAlways) {
-      problems.push(`accounts: ${where} runs only if ${JSON.stringify(step.if)}`)
+    // The first step that runs tests runs once the steps before it passed;
+    // each after it runs whatever the one before it ended with.
+    if (index === 0 ? step.if !== undefined && oneLine(step.if) !== ranAlways : oneLine(step.if) !== ranAlways) {
+      problems.push(`accounts: ${where} runs only if ${JSON.stringify(step.if ?? "the steps before it passed")}`)
     }
     if (step["continue-on-error"] !== undefined) problems.push(`accounts: ${where} may fail and still pass`)
     for (const file of ownerCheckFiles.filter((each) => leftOut(step).includes(each))) {
       problems.push(`accounts: ${where} leaves out ${file}`)
     }
     for (const line of meaningful(step.run).filter((each) => runsTests.test(each))) {
-      for (const file of ownerCheckFiles.filter((each) => covers(line, each))) {
-        lines[line.includes("run-as-account.ps1") ? "standard" : "runner"].add(file)
-        problems.push(...filterProblems(where, line, file))
+      const run = vitestRun(line)
+      if (run.unread !== undefined) {
+        problems.push(`accounts: ${where} runs tests on a line the rule cannot read: it ${run.unread}`)
+        continue
+      }
+      for (const file of ownerCheckFiles) {
+        if (run.excepted.some((path) => reaches(path, file))) {
+          problems.push(`accounts: ${where} leaves out ${file} after --except`)
+        } else if (run.paths.some((path) => reaches(path, file))) {
+          ran[asStandard({ run: line }) ? "standard" : "runner"].add(file)
+          problems.push(...filterProblems(where, run.pattern, file))
+        }
       }
     }
-  }
+  })
   for (const file of ownerCheckFiles) {
-    if (!lines.runner.has(file)) problems.push(`accounts: ${id} does not run ${file} as the runner's account`)
-    if (!lines.standard.has(file)) problems.push(`accounts: ${id} does not run ${file} as the standard account`)
+    if (!ran.runner.has(file)) problems.push(`accounts: ${id} does not run ${file} as the runner's account`)
+    if (!ran.standard.has(file)) problems.push(`accounts: ${id} does not run ${file} as the standard account`)
   }
   return problems
 }
@@ -402,12 +436,52 @@ for (const [id, job] of jobs.filter(([name]) => name !== "engine")) {
     [
       "no run as the standard account",
       edited(engine ?? { steps: [] }, (run) => run.replaceAll(/^.*run-as-account\.ps1.*$/gm, ""))
+    ],
+    [
+      "a name filter spelled --test-name-pattern that leaves out the cases with another account",
+      edited(engine ?? { steps: [] }, (run) =>
+        run.replace(
+          " packages/engine/test/TcpTable.test.ts",
+          " --test-name-pattern \"finds the account of a connection from this process\" packages/engine/test/TcpTable.test.ts"
+        ))
+    ],
+    [
+      "a name filter that matches the case's name only as joined with a space",
+      edited(engine ?? { steps: [] }, (run) => run.replace("-t \"Relay users\"", "-t \"Windows closes a connection\""))
+    ],
+    [
+      "the run as the standard account run only if the Engine's tests passed",
+      stepEdited((step) => Object.fromEntries(Object.entries(step).filter(([key]) => key !== "if")))
+    ],
+    ["the job allowed to fail", { ...engine, "continue-on-error": true }],
+    [
+      "Relay.test.ts named after --except",
+      edited(
+        engine ?? { steps: [] },
+        (run) =>
+          run.replace(" --except \"${left_out[@]}\"", " --except \"${left_out[@]}\" packages/engine/test/Relay.test.ts")
+      )
     ]
   ]
   for (const [name, copy] of copies) {
     expect(
       engine !== undefined && made !== -1 && !same(copy, engine) && accountProblems(name, copy).length > 0,
       `accounts: the rule does not find ${name}`
+    )
+  }
+  // A filter that keeps the case, written as Vitest joins a full name, and by
+  // another spelling, is no problem.
+  const keeps = [
+    "-t \"^Relay users on Windows > closes a connection of another account\"",
+    "--testNamePattern=\"Relay users\"",
+    "--test-name-pattern 'Relay users'"
+  ]
+  for (const filter of keeps) {
+    const copy = edited(engine ?? { steps: [] }, (run) => run.replace("-t \"Relay users\"", filter))
+    const problems = accountProblems(filter, copy)
+    expect(
+      engine !== undefined && !same(copy, engine) && problems.length === 0,
+      `accounts: the rule finds a problem in ${filter}, which keeps the case: ${problems.join("; ")}`
     )
   }
 }
