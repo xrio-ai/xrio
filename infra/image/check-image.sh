@@ -38,13 +38,13 @@ fail() {
 }
 
 # Starts a container of the image, detached, under the profile, with the
-# options given, and prints its ID.
+# options given, and sets started to its ID. Not in a command substitution,
+# whose subshell would keep the ID from the list the trap removes.
+started=''
 start() {
-  local id
-  id="$(docker run --detach --name "$prefix-${#containers[@]}" --security-opt "seccomp=$here/seccomp.json" \
+  started="$(docker run --detach --name "$prefix-${#containers[@]}" --security-opt "seccomp=$here/seccomp.json" \
     --shm-size 2g "$@")"
-  containers+=("$id")
-  echo "$id"
+  containers+=("$started")
 }
 
 # Prints what a run of the command given prints, in a container of the image
@@ -64,7 +64,8 @@ in_image 'for tool in prlimit tar Xvfb tini node xrio; do
 done' || fail "a tool is missing"
 
 # Without a server's key: the Engine must refuse 0.0.0.0, and end.
-refused="$(start "$image")"
+start "$image"
+refused=$started
 status="$(timeout 60 docker wait "$refused")" || fail "xrio serve without a server's key had not ended after 60 s"
 [[ $status != 0 ]] || fail "xrio serve started on 0.0.0.0 without a server's key"
 docker logs "$refused" 2>&1 | grep -q XRIO_API_KEY ||
@@ -75,7 +76,8 @@ docker logs "$refused" 2>&1 | grep -q XRIO_API_KEY ||
 # shellcheck disable=SC2016 # expanded in the container
 XRIO_API_KEY="$(in_image 'xrio key new "$HOME/key" > /dev/null && cat "$HOME/key"')"
 export XRIO_API_KEY
-serving="$(start --env XRIO_API_KEY --ulimit core=-1 "$image")"
+start --env XRIO_API_KEY --ulimit core=-1 "$image"
+serving=$started
 for _ in $(seq 60); do
   docker logs "$serving" 2> /dev/null | grep -q '^http://0\.0\.0\.0:8080' && break
   [[ $(docker inspect --format '{{.State.Running}}' "$serving") == true ]] ||
@@ -85,12 +87,14 @@ done
 docker logs "$serving" 2> /dev/null | grep -q '^http://0\.0\.0\.0:8080' ||
   fail "xrio serve did not say it listens on 0.0.0.0:8080 within 60 s: $(docker logs "$serving" 2>&1)"
 
-# The Engine is tini's one child, tini being the container's first process.
-engine="$(docker exec "$serving" cat /proc/1/task/1/children)"
-engine="${engine%% }"
-[[ $engine =~ ^[0-9]+$ ]] || fail "the container's first process has children '$engine', not the Engine alone"
-docker exec "$serving" cat "/proc/$engine/cmdline" | tr '\0' ' ' | grep -q 'xrio serve' ||
-  fail "process $engine is not xrio serve"
+# The Engine is the child of tini, the container's first process, that runs
+# xrio serve; tini's other children are what the browser leaves to it, as its
+# crash handler.
+engine=''
+for child in $(docker exec "$serving" cat /proc/1/task/1/children); do
+  [[ $(docker exec "$serving" cat "/proc/$child/cmdline" | tr '\0' ' ') == *"/xrio serve "* ]] && engine=$child
+done
+[[ -n $engine ]] || fail "no child of the container's first process runs xrio serve"
 uid="$(docker exec "$serving" awk '/^Uid:/ { print $2 }' "/proc/$engine/status")"
 [[ $uid == "${user%%:*}" ]] || fail "the Engine runs as user $uid, not the image's ${user%%:*}"
 core="$(docker exec "$serving" awk '/^Max core file size/ { print $5, $6 }' "/proc/$engine/limits")"

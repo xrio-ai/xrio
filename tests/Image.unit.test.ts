@@ -19,6 +19,7 @@
  *   sets Ubuntu's snapshot, after it does, so that a build installs the same
  *   versions whenever it runs.
  */
+import { Schema } from "effect"
 import { readFileSync } from "node:fs"
 import { fileURLToPath } from "node:url"
 import { assert, describe, it } from "vitest"
@@ -39,14 +40,11 @@ const instructionsOf = (text: string): ReadonlyArray<string> =>
     .map((line) => line.trim())
     .filter((line) => line !== "")
 
-/** One stage of a Dockerfile: what it starts from, its name if it has one, and its instructions after its FROM. */
-interface Stage {
-  readonly from: string
-  readonly name: string | undefined
-  readonly instructions: ReadonlyArray<string>
-}
-
-/** A Dockerfile's stages, in order, and the arguments it declares before its first FROM, with their defaults. */
+/**
+ * A Dockerfile's stages, in order, each with what it starts from, its name
+ * if it has one, and its instructions after its FROM; and the arguments it
+ * declares before its first FROM, with their defaults.
+ */
 const stagesOf = (text: string) => {
   const globalArguments = new Map<string, string>()
   const stages: Array<{ from: string; name: string | undefined; instructions: Array<string> }> = []
@@ -64,8 +62,20 @@ const stagesOf = (text: string) => {
     const argument = /^ARG\s+([A-Z_]+)=(\S+)$/u.exec(instruction)
     if (argument !== null) globalArguments.set(argument[1] ?? "", argument[2] ?? "")
   }
-  return { globalArguments, stages: stages as ReadonlyArray<Stage> }
+  return { globalArguments, stages }
 }
+
+/** What the test reads of a seccomp profile: its default action and its rules. */
+const Profile = Schema.fromJsonString(
+  Schema.Struct({ defaultAction: Schema.String, syscalls: Schema.Array(Schema.Record(Schema.String, Schema.Unknown)) })
+)
+
+/** Whether `instruction` writes `UBUNTU_SNAPSHOT` into apt's configuration, as its first command. */
+const setsSnapshot = (instruction: string) =>
+  /^RUN\s+printf 'APT::Snapshot "%s";\\n' "\$\{UBUNTU_SNAPSHOT\}" > \/etc\/apt\/apt\.conf\.d\//u.test(instruction)
+
+/** Whether `instruction` runs apt or apt-get, by name or from a bin directory. */
+const runsApt = (instruction: string) => /(^|[^\w/-]|\/s?bin\/)apt(-get)?\s/u.test(instruction)
 
 const dockerfile = read("infra/image/Dockerfile")
 const { globalArguments, stages } = stagesOf(dockerfile)
@@ -76,15 +86,12 @@ describe("The image's seccomp profile", () => {
   })
 
   it("allows clone and unshare whatever their flags, in its last rule, and refuses what no rule allows", () => {
-    const profile = JSON.parse(read("infra/image/seccomp.json")) as {
-      defaultAction: string
-      syscalls: ReadonlyArray<Record<string, unknown>>
-    }
+    const profile = Schema.decodeUnknownSync(Profile)(read("infra/image/seccomp.json"))
     assert.strictEqual(profile.defaultAction, "SCMP_ACT_ERRNO")
     const last = profile.syscalls.at(-1)
     assert.deepStrictEqual(last?.["names"], ["clone", "unshare"])
     assert.strictEqual(last?.["action"], "SCMP_ACT_ALLOW")
-    assert.deepStrictEqual(Object.keys(last ?? {}).sort(), ["action", "comment", "names"])
+    assert.deepStrictEqual(Object.keys(last ?? {}).toSorted(), ["action", "comment", "names"])
   })
 })
 
@@ -99,7 +106,9 @@ describe("The image's Dockerfile", () => {
   })
 
   it("sets no setting that opens the Engine or holds a secret", () => {
-    const set = stages.flatMap((stage) => stage.instructions).filter((instruction) => /^(ENV|ARG)\s/iu.test(instruction))
+    const set = stages.flatMap((stage) => stage.instructions).filter((instruction) =>
+      /^(ENV|ARG)\s/iu.test(instruction)
+    )
     for (
       const name of [
         "XRIO_API_KEY",
@@ -124,9 +133,6 @@ describe("The image's Dockerfile", () => {
   })
 
   it("runs apt only in stages of the one that sets Ubuntu's snapshot, after it is set", () => {
-    const setsSnapshot = (instruction: string) =>
-      /^RUN\s+printf 'APT::Snapshot "%s";\\n' "\$\{UBUNTU_SNAPSHOT\}" > \/etc\/apt\/apt\.conf\.d\//u.test(instruction)
-    const runsApt = (instruction: string) => /(^|[^\w/-])apt(-get)?\s/u.test(instruction)
     const base = stages.find((stage) => stage.instructions.some(setsSnapshot))
     assert.isDefined(base, "no stage sets the snapshot")
     for (const stage of stages) {
