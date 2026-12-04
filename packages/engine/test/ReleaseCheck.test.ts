@@ -1118,14 +1118,14 @@ describe("ReleaseCheck", () => {
       const ours = yield* opened(Storage.layer(directory))
       // A newer Engine, migrating the database in a transaction of its own,
       // which holds the write lock from its start, as a migration's does.
-      const newer = new DatabaseSync(join(directory, Storage.databaseFile))
-      yield* Effect.addFinalizer(() => Effect.sync(() => newer.close()))
-      newer.exec("BEGIN IMMEDIATE")
+      const newerEngine = new DatabaseSync(join(directory, Storage.databaseFile))
+      yield* Effect.addFinalizer(() => Effect.sync(() => newerEngine.close()))
+      newerEngine.exec("BEGIN IMMEDIATE")
       const server = yield* serveReleases(() => [200, json, list])
       const { clock } = yield* checkingOn(ours, server)
       // The look before the claim read the database; the claim met the lock.
       yield* eventually(() => clock.reads > 0)
-      newer.exec(`ALTER TABLE jobs ADD COLUMN newer INTEGER; PRAGMA user_version = ${refusal.found}; COMMIT`)
+      newerEngine.exec(`ALTER TABLE jobs ADD COLUMN newer INTEGER; PRAGMA user_version = ${refusal.found}; COMMIT`)
       yield* eventually(() => logged.length === 1)
       assert.deepStrictEqual(logged, ["The release check could not use its database, and tries again later"])
       // Refused for the version, not for the lock.
