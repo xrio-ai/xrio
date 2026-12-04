@@ -294,6 +294,37 @@ describe("ReleaseList", () => {
     })
   })
 
+  it("finds a version's download by its build identifier past a record of it that cannot be used", () => {
+    const listUrl = new URL("https://releases.test/browsers/list.json")
+    const pinned = "1".repeat(16)
+    const download = { url: "b.tar.gz", sha256: "0".repeat(64), size: 1, executable: "chrome", build: pinned }
+    const refused = { ...download, url: "ftp://a/b" }
+    // A build of 156.0.8078.95 for each record, in order, as its download for linux-x64.
+    const found = (...records: ReadonlyArray<unknown>) =>
+      ReleaseList.downloadOfBuild(
+        {
+          builds: records.map((record) => ({
+            version: "156.0.8078.95",
+            security: false,
+            downloads: { "linux-x64": record }
+          }))
+        },
+        listUrl,
+        "156.0.8078.95",
+        pinned,
+        "linux-x64"
+      )
+    // A record of another identifier, and one of the pinned identifier the install cannot use, before a usable one.
+    const usable = found({ ...download, build: "2".repeat(16) }, refused, download)
+    assert.deepStrictEqual(Result.map(usable, ({ download: { url } }) => url), Result.succeed("b.tar.gz"))
+    // An unusable record alone gives its own reason, not that there is none.
+    assert.include(Option.getOrElse(Result.getFailure(found(refused)), () => ""), "Expected an https URL")
+    assert.deepStrictEqual(
+      Result.getFailure(found({ ...download, build: "2".repeat(16) })),
+      Option.some(`the release list gives no download of its build ${pinned} for linux-x64`)
+    )
+  })
+
   it("finds the security builds for a platform", () => {
     const { versions } = ReleaseList.foundIn(
       {

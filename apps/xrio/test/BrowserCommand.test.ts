@@ -1649,16 +1649,16 @@ describe.skipIf(process.platform === "win32")("xrio browser install", () => {
       assert.strictEqual(ran.stdout, "")
       assert.deepStrictEqual(yield* contents(), [library, defaultFile])
       assert.strictEqual(yield* currentFile(), before)
-      // A directory that is missing, as are folders above it, is not left made; one others may read keeps its mode.
+      // A directory that was missing, under a missing folder, may be left made, empty; one others may read may be
+      // left private; nothing of the download is left in either.
       const scratch = yield* fileSystem.makeTempDirectoryScoped()
       const missing = yield* install(`${scratch}/above/browsers`, list, pin)
       assert.strictEqual(missing.stderr, why)
-      assert.deepStrictEqual(yield* fileSystem.readDirectory(scratch), [])
+      assert.deepStrictEqual(yield* fileSystem.readDirectory(`${scratch}/above/browsers`), [])
       mkdirSync(`${scratch}/readable`, { mode: 0o755 })
       chmodSync(`${scratch}/readable`, 0o755)
       const readable = yield* install(`${scratch}/readable`, list, pin)
       assert.strictEqual(readable.stderr, why)
-      assert.strictEqual(statSync(`${scratch}/readable`).mode & 0o777, 0o755)
       assert.deepStrictEqual(yield* fileSystem.readDirectory(`${scratch}/readable`), [])
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
@@ -1750,6 +1750,34 @@ describe.skipIf(process.platform === "win32")("xrio browser install", () => {
       assert.strictEqual(asked.length, 4)
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
+  it.effect("trusts no copy of the pinned build in a folder other users may enter, as the default or on disk", () =>
+    Effect.gen(function*() {
+      const archive = yield* archiveOf(library)
+      const identity = { build: pinnedBuild, sha256: sha256(archive) }
+      const pin = yield* pinOf(library, { [platform]: identity })
+      for (const named of [true, false]) {
+        const { contents, currentFile, directory } = yield* setUp
+        const { asked, close, list } = yield* releases([{ version: library, archive, build: pinnedBuild }])
+        // The pinned build, with its record, in a folder a group may write in, as the default or as no default.
+        installedBefore(directory, library, identity)
+        chmodSync(`${directory}/${library}`, 0o770)
+        if (!named) rmSync(`${directory}/${defaultFile}`)
+        const ran = yield* install(directory, list, pin)
+        assert.strictEqual(ran.code, 0, ran.stderr)
+        assert.deepStrictEqual(asked, ["/releases.json", `/${library}.tar.gz`], `named: ${named}`)
+        const folder = String(JSON.parse(yield* currentFile()).folder)
+        assert.strictEqual(
+          ran.stdout,
+          `Installed Xrio Browser ${library}, the build this release pins, at ${realpathSync(directory)}/${folder}/`
+            + `chrome${named ? ", in place of a copy of it in a folder other users may enter" : ""}; xrio runs it `
+            + "from the next Engine that starts\n"
+        )
+        assert.strictEqual(statSync(`${directory}/${folder}`).mode & 0o777, 0o700)
+        assert.deepStrictEqual(yield* contents(), [library, folder, defaultFile].toSorted())
+        close()
+      }
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
   it.effect("replaces a default whose executable is gone, with no setting naming a browser", () =>
     Effect.gen(function*() {
       const archive = yield* archiveOf(library)
@@ -1787,8 +1815,8 @@ describe.skipIf(process.platform === "win32")("xrio browser install", () => {
       assert.strictEqual(ran.code, 0, ran.stderr)
       assert.strictEqual(
         ran.stdout,
-        `Xrio Browser ${library}, the build this release pins, which another xrio browser install made the default `
-          + `meanwhile, is at ${realpathSync(directory)}/${library}/chrome\n`
+        `Xrio Browser ${library}, the build this release pins, which another xrio browser install or update made the `
+          + `default meanwhile, is at ${realpathSync(directory)}/${library}/chrome\n`
       )
       assert.deepStrictEqual(yield* contents(), [library, defaultFile])
       assert.deepStrictEqual(JSON.parse(yield* currentFile()), { version: library, ...identity, executable: "chrome" })

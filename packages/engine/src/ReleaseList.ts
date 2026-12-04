@@ -232,10 +232,11 @@ const decodeIdentified = Schema.decodeUnknownOption(Schema.Struct({ build: Build
 /**
  * The download for `platform` of the build of `version` whose identifier is
  * `build` in `list`, the list at `listUrl`, as `xrio browser install` can
- * use it, or why it cannot: the first such download the update can use
- * (`usableOf`), of a security build or not, past any rebuild of the version
- * and past a record of that identifier that cannot be used, whose reason is
- * given where no later one can.
+ * use it, or why it cannot: the first such download that can be used, as
+ * `usableOf` judges each for the install and the update alike, of a
+ * security build or not, past any rebuild of the version and past a record
+ * of that identifier that cannot be used, whose reason is given where no
+ * later one can.
  */
 export const downloadOfBuild = (
   list: ReleaseList,
