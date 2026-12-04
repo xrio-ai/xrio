@@ -11,6 +11,7 @@ import { randomBytes } from "node:crypto"
 import { constants } from "node:fs"
 import { open } from "node:fs/promises"
 import { joinedAsWritten } from "./Folders.ts"
+import { codeOf } from "./PrivateFile.ts"
 
 /** One of these files cannot be read or made, or a lock cannot be had, and why. */
 class OwnFileProblem extends Schema.TaggedError<OwnFileProblem>()("OwnFileProblem", { message: Schema.String }) {}
@@ -19,10 +20,6 @@ const problem = (message: string) => new OwnFileProblem({ message })
 
 /** The most `readOwn` reads of a file: each one `xrio` writes beside what it installs is a few hundred bytes. */
 const ownFileLimit = 64 * 1024
-
-/** The error code Node gives a failed call, if any, such as `ENOENT`. */
-const codeOf = (error: unknown) =>
-  error instanceof Error && "code" in error && typeof error.code === "string" ? error.code : undefined
 
 /** Why a call failed, in words. */
 const reasonOf = (error: unknown) => error instanceof Error ? error.message : String(error)
@@ -161,8 +158,8 @@ export const whileLocked = <A, E, R>(
     const lock = joinedAsWritten(directory, name)
     const takeover = joinedAsWritten(directory, `${name}.takeover`)
     // The process's id first, which tells whether its holder still runs, and where it can be looked for, since
-    // only there can that be told: a browser directory may be shared with another machine, or with a container
-    // of a PID namespace of its own.
+    // only there can that be told: a folder may be shared with another machine, or with a container of a PID
+    // namespace of its own.
     const place = yield* lockPlace
     const mine = `${process.pid}\n${Option.getOrElse(place, () => "")}\n${randomBytes(8).toString("hex")}\n`
     const holderOf = (file: string) =>

@@ -1387,7 +1387,7 @@ describe.skipIf(process.platform === "win32")("xrio browser update's location da
       }
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
-  it.effect("makes the database's folder private before it puts anything there", () =>
+  it.effect("makes the database's folder private", () =>
     Effect.gen(function*() {
       const fileSystem = yield* FileSystem.FileSystem
       const { bytes, packed } = databaseOf()
@@ -1399,6 +1399,101 @@ describe.skipIf(process.platform === "win32")("xrio browser update's location da
       assert.strictEqual(ran.code, 0, ran.stderr)
       assert.strictEqual((yield* fileSystem.stat(dirname(file))).mode & 0o777, 0o700)
       assert.deepStrictEqual(yield* fileSystem.readFile(file), new Uint8Array(bytes))
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("refuses a database's folder inside one another account may change, before downloading anything", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const { packed } = databaseOf()
+      const { asked, list } = yield* releases([{
+        version: library,
+        archive: yield* archiveOf(library),
+        database: { packed }
+      }])
+      const { directory, file, update } = yield* databaseSetUp
+      // The folder above the database's, open to every account and not sticky: another could put a folder in place of
+      // the database's.
+      const above = dirname(dirname(file))
+      yield* fileSystem.makeDirectory(above, { recursive: true })
+      yield* fileSystem.chmod(above, 0o777)
+      const ran = yield* update(list)
+      assert.strictEqual(ran.code, databaseNotFetched, ran.stderr)
+      assert.strictEqual(ran.stdout, installedLine(directory, library))
+      assert.include(ran.stderr, `its folder ${dirname(file)} is inside ${above}, which another account may change`)
+      assert.deepStrictEqual(databaseAsks(asked), [])
+      assert.isFalse(yield* fileSystem.exists(file))
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("replaces a database and its record that its folder held while other accounts could write in it", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const { bytes, packed } = databaseOf()
+      const archive = yield* archiveOf(library)
+      // As another account could have left them: one of the release's build time, with a record that says it is
+      // whole; and one built later, with none, as a user's own would be.
+      for (const [epoch, recorded] of [[buildEpoch, true], [buildEpoch + day, false]] as const) {
+        const { asked, close, list } = yield* releases([{ version: library, archive, database: { packed } }])
+        const { file, update } = yield* databaseSetUp
+        const planted = Buffer.from(
+          maxMindDb([["93.184.216.0/24", { city: { names: { en: "Planted" } } }]], { buildEpoch: epoch })
+        )
+        yield* fileSystem.makeDirectory(dirname(file), { recursive: true })
+        yield* fileSystem.writeFile(file, planted)
+        if (recorded) {
+          yield* fileSystem.writeFileString(
+            `${dirname(file)}/.dbip-city-lite.mmdb.json`,
+            `${JSON.stringify({ sha256: sha256(planted) })}\n`
+          )
+        }
+        yield* fileSystem.chmod(dirname(file), 0o777)
+        const ran = yield* update(list)
+        assert.strictEqual(ran.code, 0, ran.stderr)
+        assert.include(ran.stdout, `Installed the location database of Xrio Browser ${library}'s release`)
+        assert.deepStrictEqual(yield* fileSystem.readFile(file), new Uint8Array(bytes))
+        assert.strictEqual(databaseAsks(asked).length, 1)
+        close()
+      }
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("replaces a newer database it put there that was cut short since, whatever its build time", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const archive = yield* archiveOf(library)
+      const newer = databaseOf(buildEpoch + day)
+      const { bytes, packed } = databaseOf()
+      const { file, update } = yield* databaseSetUp
+      const first = yield* releases([{
+        version: library,
+        archive,
+        database: { packed: newer.packed, buildEpoch: buildEpoch + day }
+      }])
+      assert.strictEqual((yield* update(first.list)).code, 0)
+      yield* fileSystem.writeFile(file, newer.bytes.subarray(0, newer.bytes.length - 1))
+      const second = yield* releases([{ version: library, archive, database: { packed } }])
+      const ran = yield* update(second.list)
+      assert.strictEqual(ran.code, 0, ran.stderr)
+      assert.include(
+        ran.stdout,
+        `Installed the location database of Xrio Browser ${library}'s release, built 2025-10-04`
+      )
+      assert.deepStrictEqual(yield* fileSystem.readFile(file), new Uint8Array(bytes))
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("keeps the database there, as it says, when its record cannot be put in place", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const { packed } = databaseOf()
+      const { list } = yield* releases([{ version: library, archive: yield* archiveOf(library), database: { packed } }])
+      const { file, update, writeOnDisk } = yield* databaseSetUp
+      const old = databaseOf(buildEpoch - day).bytes
+      yield* writeOnDisk(old)
+      // A folder holding a file where the record goes, which no rename of a file replaces.
+      yield* fileSystem.makeDirectory(`${dirname(file)}/.dbip-city-lite.mmdb.json`)
+      yield* fileSystem.writeFileString(`${dirname(file)}/.dbip-city-lite.mmdb.json/kept`, "")
+      const ran = yield* update(list)
+      assert.strictEqual(ran.code, databaseNotFetched, ran.stderr)
+      assert.include(ran.stderr, `xrio: The location database was not fetched, and ${file} is as it was: `)
+      assert.deepStrictEqual(yield* fileSystem.readFile(file), old)
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
   it.effect("fetches the database of the default build a setting names as the browser", () =>

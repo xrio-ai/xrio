@@ -17,7 +17,7 @@ class DownloadProblem extends Schema.TaggedError<DownloadProblem>()("DownloadPro
 const problem = (message: string) => new DownloadProblem({ message })
 
 /** The SHA-256 of `bytes`, as the list writes one: 64 lowercase hexadecimal digits. */
-const sha256Of = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex")
+export const sha256Of = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex")
 
 /** How long a download may send nothing before it is given up, by default. */
 const quietLimit = Duration.seconds(60)
@@ -88,9 +88,10 @@ export interface Expected {
  * makes new and only this user's, and verifies it: the one rule for what a
  * verified download is, for a build's archive and the location database
  * alike. Only a folder no other account may write in keeps `file` as it was
- * verified, as its caller's is. The download is asked for as `ReleaseList.openDownload` asks, saved
- * held to the length `expected` gives and given up once it has sent nothing
- * for `quiet` (`save`), and then its length and SHA-256 must be `expected`'s.
+ * verified, as its caller's is. The download is asked for as
+ * `ReleaseList.openDownload` asks, saved held to the length `expected` gives
+ * and given up once it has sent nothing for `quiet` (`save`), and then its
+ * length and SHA-256 must be `expected`'s.
  * Only then does it succeed, `file` holding the bytes verified. Whatever
  * fails, or stops it once `file` is made, `file` is removed; a `file` there
  * already is refused, and left as it is.

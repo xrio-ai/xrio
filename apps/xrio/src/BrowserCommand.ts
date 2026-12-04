@@ -203,11 +203,11 @@ const updateDatabase = Effect.fn("xrio.browser.updateDatabase")(function*(input:
  * elsewhere its patches are made for another major version; with none on the
  * list, it says so, and fails. Where the build installed already stands for
  * the one chosen, as new and one this release runs
- * (`ReleaseList.standsFor`), it downloads nothing, and says that a setting
+ * (`ReleaseList.standsFor`), it downloads no build, and says that a setting
  * naming another browser wins over it. Where the list names a newer security
  * build, or, with no browser to compare with, any, but no build this release
- * runs qualifies by its version, the newest of them is refused before
- * anything is downloaded, naming the release of `xrio` it needs; a build
+ * runs qualifies by its version, the newest of them is refused before any
+ * build is downloaded, naming the release of `xrio` it needs; a build
  * that qualifies is chosen whatever its download, which may then fail its
  * check. The list is read as the release check reads it, against the lists
  * the state directory keeps (`readNewerList`). A setting that cannot be
@@ -261,7 +261,7 @@ const runUpdate = Effect.fn("xrio.browser.update")(function*(input: {
    * did where another install made one current meanwhile, so that a browser
    * a setting names no longer stands in for the default.
    */
-  const database = (madeDefault: boolean) =>
+  const databaseStep = (madeDefault: boolean) =>
     updateDatabase({
       reads,
       directory,
@@ -273,13 +273,13 @@ const runUpdate = Effect.fn("xrio.browser.update")(function*(input: {
     })
   /** Says `line`, what the browser's step did, then takes the database's step. */
   const thenDatabase = (line: string, madeDefault: boolean) =>
-    Effect.andThen(writeOwnOutput(line), database(madeDefault))
+    Effect.andThen(writeOwnOutput(line), databaseStep(madeDefault))
   /**
    * Says `message`, why the browser's step installed nothing, then takes the
    * database's step for the build kept, and ends with `notUpdated`.
    */
   const failedThenDatabase = (message: string) =>
-    Effect.andThen(Effect.andThen(warn(message), database(false)), Effect.fail(new Exit({ code: notUpdated })))
+    Effect.andThen(Effect.andThen(warn(message), databaseStep(false)), Effect.fail(new Exit({ code: notUpdated })))
   const next = ReleaseList.nextBuild(ReleaseList.foundIn(list, listUrl, platform), running, runnable)
   if (next === undefined) {
     // Never up to date where this release is not made for it: an Engine of this release refuses it where Sessions
@@ -299,7 +299,7 @@ const runUpdate = Effect.fn("xrio.browser.update")(function*(input: {
     )
   }
   if (next._tag === "NeedsRelease") {
-    // Refused before anything is downloaded, measured against what this release is made for.
+    // Refused before any build is downloaded, measured against what this release is made for.
     if (next.reason === "Unknown") {
       return yield* failedThenDatabase(
         `Xrio Browser ${next.version} needs the release of xrio made for it: this release's Persona library is not `
@@ -321,7 +321,7 @@ const runUpdate = Effect.fn("xrio.browser.update")(function*(input: {
   }
   // A build installed already counts only where this release runs it, as an Engine would refuse another.
   if (Option.isSome(installed) && ReleaseList.standsFor(runnable, installed.value.version, next.version)) {
-    // Installed already: nothing to download.
+    // Installed already: no build to download.
     return yield* thenDatabase(
       `Xrio Browser ${installed.value.version} is installed already, at `
         + `${printableLine(installed.value.executablePath)}${wins}`,
@@ -355,8 +355,8 @@ const update = Command.make("update", { config: configFlag, settings: settingsFl
     "Install the newest security build of Xrio Browser this release of xrio runs, from a release list signed by a "
       + "key this release trusts, verified by its SHA-256, when the browser xrio runs is older, is one this release is "
       + "not made for, or is none; xrio runs it from the next Engine that starts where no setting names a browser. "
-      + "Where no setting names the location database, fetch the one the list gives that build, verified the same "
-      + "way, unless the one in its default place is as new"
+      + "Where no setting names the location database, fetch the one the list gives the build xrio then runs by "
+      + "default, verified the same way, unless the one in its default place is as new"
   )
 )
 
