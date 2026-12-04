@@ -24,7 +24,8 @@ import { readFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { assert, describe, it } from "vitest"
-import { isCheckout, trackedFiles, withCheckout } from "./GitCheckout.ts"
+import { skipsOutsideCheckout, trackedFiles, withCheckout } from "./GitCheckout.ts"
+import { type OwnLicense, sourceLicense } from "./LicenseLines.ts"
 
 /** The repository's root, above this file's folder. */
 const root = fileURLToPath(new URL("../", import.meta.url))
@@ -41,7 +42,7 @@ const copyrightLine = `Copyright (c) 2026 ${holder}`
 /** A package Xrio publishes: its folder, the license it declares, and the manifest that declares it. */
 interface Distribution {
   readonly folder: string
-  readonly license: "AGPL-3.0-only" | "MIT"
+  readonly license: OwnLicense
   readonly manifest: "package.json" | "pyproject.toml"
 }
 
@@ -112,16 +113,6 @@ const bundledWorkspacePackages = (folder: string, from: string): ReadonlyArray<s
   return [...reached]
 }
 
-/**
- * The license a source file's SPDX line states, among the first lines of its
- * header, where the license lines' test holds it to be: after a shebang, or
- * inside a block comment, too.
- */
-const spdxLicense = (text: string): string | undefined =>
-  text.split("\n").slice(0, 5).map((line) => /SPDX-License-Identifier: ([\w.+-]+)/.exec(line)?.[1]).find((
-    license
-  ) => license !== undefined)
-
 /** The copyright line among the first lines of a source file's header, without its comment's marks. */
 const copyrightOf = (text: string): string | undefined =>
   text.split("\n").slice(0, 5).map((line) => /^\W*(Copyright .*?)\s*$/.exec(line)?.[1]).find((line) =>
@@ -158,7 +149,7 @@ const bundledNoticeFaults = (folder: string, from: string): Array<string> => {
     const license = readManifest(join(folder, packageFolder)).license
     return files.filter((file) => file.startsWith(`${packageFolder}/src/`)).flatMap((file) => {
       const text = readFileSync(join(folder, file), "utf8")
-      const stated = spdxLicense(text)
+      const stated = sourceLicense(file, text)
       if (stated === undefined || stated === license) return []
       const copyright = copyrightOf(text)
       if (copyright === undefined) return [`${file}: states ${stated}, but names no copyright holder`]
@@ -226,8 +217,7 @@ const bsdText = (licenseTextPassages.get("BSD-3-Clause") ?? []).join("\n").repla
 )
 
 describe("the xrio package's NOTICE", () => {
-  // Skipped only outside CI, where a copy may lack Git's data, as the license lines' test is.
-  it.skipIf(!isCheckout(root) && process.env["GITHUB_ACTIONS"] !== "true")(
+  it.skipIf(skipsOutsideCheckout(root))(
     "holds the copyright line and license text of each bundled file under another project's license",
     () => {
       assert.deepStrictEqual(bundledNoticeFaults(root, "apps/xrio"), [])
@@ -250,7 +240,7 @@ describe("the xrio package's NOTICE", () => {
         "Their license is BSD-3-Clause, in words this part does not hold.",
         rule,
         "Copyright 2019 Other Authors",
-        "Under ISC, whose text the test cannot tell."
+        "Under HPND-sell-variant, whose text the test cannot tell."
       ].join("\n"),
       "apps/xrio/src/main.ts": "#!/usr/bin/env node\n// SPDX-License-Identifier: AGPL-3.0-only\n",
       "packages/engine/package.json": fixtureManifest("engine", "AGPL-3.0-only", {
@@ -258,7 +248,8 @@ describe("the xrio package's NOTICE", () => {
       }),
       "packages/engine/src/named.ts": bsdSource("2022 Named Authors"),
       "packages/engine/src/textless.ts": bsdSource("2021 Textless Authors"),
-      "packages/engine/src/other.ts": "// SPDX-License-Identifier: ISC\n// Copyright 2019 Other Authors\n",
+      "packages/engine/src/other.ts":
+        "// SPDX-License-Identifier: HPND-sell-variant\n// Copyright 2019 Other Authors\n",
       "packages/engine/src/block.ts":
         "/**\n * SPDX-License-Identifier: BSD-3-Clause\n * Copyright 2018 Block Authors\n */\n",
       "packages/engine/src/shebang.ts": `#!/usr/bin/env node\n${bsdSource("2017 Shebang Authors")}`,
@@ -275,7 +266,7 @@ describe("the xrio package's NOTICE", () => {
       "packages/driver/src/deep.ts: states BSD-3-Clause, but apps/xrio/NOTICE lacks \"Copyright 2025 Deep Authors\"",
       "packages/engine/src/block.ts: states BSD-3-Clause, but apps/xrio/NOTICE lacks \"Copyright 2018 Block Authors\"",
       "packages/engine/src/holderless.ts: states BSD-3-Clause, but names no copyright holder",
-      "packages/engine/src/other.ts: states ISC, whose text this test cannot tell; add its passages",
+      "packages/engine/src/other.ts: states HPND-sell-variant, whose text this test cannot tell; add its passages",
       "packages/engine/src/shebang.ts: states BSD-3-Clause, but apps/xrio/NOTICE lacks \"Copyright 2017 Shebang Authors\"",
       "packages/engine/src/textless.ts: states BSD-3-Clause, but the part of apps/xrio/NOTICE with \"Copyright 2021 Textless Authors\" lacks that license's text",
       "packages/engine/src/unnamed.ts: states BSD-3-Clause, but apps/xrio/NOTICE lacks \"Copyright 2023 Unnamed Authors\""

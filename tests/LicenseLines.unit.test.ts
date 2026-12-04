@@ -32,161 +32,14 @@
 import { Schema } from "effect"
 import { execFileSync } from "node:child_process"
 import { readFileSync } from "node:fs"
-import { basename, dirname, extname, join } from "node:path"
+import { basename, dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { assert, describe, it } from "vitest"
-import { isCheckout, trackedFiles, withCheckout } from "./GitCheckout.ts"
+import { skipsOutsideCheckout, trackedFiles, withCheckout } from "./GitCheckout.ts"
+import { isLicense, kindOf, ownLicenses, statedLicense } from "./LicenseLines.ts"
 
 /** The repository's root, above this file's folder. */
 const root = fileURLToPath(new URL("../", import.meta.url))
-
-/**
- * The license expressions this repository's files and patches state, each
- * for its reason. A line or a trailer that states any other fails, so that a
- * new license is added here, with its reason, when it first comes.
- */
-const licenses: ReadonlySet<string> = new Set([
-  // Xrio's own code, but for the packages the next names.
-  "AGPL-3.0-only",
-  // The contract and the SDKs, which an application that uses Xrio imports.
-  "MIT",
-  // Code taken in from projects under that license, Chromium's among them,
-  // and the patches that keep the license of the code they change.
-  "BSD-3-Clause",
-  // fontconfig's configuration files, which keep fontconfig's license.
-  "HPND-sell-variant"
-])
-
-/** Whether `expression`, an SPDX line's or a `License:` trailer's, states one of `licenses`. */
-const isLicense = (expression: string): boolean => licenses.has(expression)
-
-/** The licenses of `licenses` that Xrio's own code carries; any other is another project's. */
-const ownLicenses: ReadonlySet<string> = new Set(["AGPL-3.0-only", "MIT"])
-
-/**
- * The patterns that find a file's SPDX line in a language's comments, each
- * capturing the line's license expression.
- */
-interface CommentSyntax {
-  /** A line that only opens a block comment, after which the SPDX line may stand bare. */
-  readonly opener: RegExp | undefined
-  /** The SPDX line as a comment of its own, in each form the language has. */
-  readonly ownComments: ReadonlyArray<RegExp>
-  /** The SPDX line inside a block comment an earlier line opened. */
-  readonly inBlock: RegExp | undefined
-  /** Whether a markup document's declarations may come before the line. */
-  readonly declarations: boolean
-}
-
-/** `text`, with each character a regular expression gives a meaning escaped. */
-const literal = (text: string) => text.replace(/[\\^$.*+?()[\]{}|/]/g, "\\$&")
-
-/** The SPDX line's marker and its license expression, which the patterns capture. */
-const marker = "SPDX-License-Identifier: (.*?)\\s*"
-
-/**
- * The syntax of a language whose comments run from `lineMark` to the line's
- * end, or from `block.open` to `block.close`, a block's own lines starting
- * with `block.innerMark` or nothing, and whose documents may start with
- * `declarations`. An opener may repeat its inner mark, as `/**` does.
- */
-const commentSyntax = (marks: {
-  readonly lineMark?: string
-  readonly block?: { readonly open: string; readonly close: string; readonly innerMark?: string }
-  readonly declarations?: boolean
-}): CommentSyntax => {
-  const { block, lineMark } = marks
-  const lineComments = lineMark === undefined ? [] : [new RegExp(`^\\s*${literal(lineMark)}\\s*${marker}$`)]
-  const declarations = marks.declarations ?? false
-  if (block === undefined) return { opener: undefined, ownComments: lineComments, inBlock: undefined, declarations }
-  const inner = block.innerMark === undefined ? "" : literal(block.innerMark)
-  const open = `${literal(block.open)}${inner === "" ? "" : `${inner}*`}`
-  const close = `(?:${literal(block.close)}\\s*)?`
-  return {
-    opener: new RegExp(`^\\s*${open}\\s*$`),
-    ownComments: [...lineComments, new RegExp(`^\\s*${open}\\s*${marker}${close}$`)],
-    inBlock: new RegExp(`^\\s*${inner === "" ? "" : `(?:${inner}\\s*)?`}${marker}${close}$`),
-    declarations
-  }
-}
-
-/** The comments of C, C++, JavaScript and TypeScript: `//`, and block comments from `/*`, whose lines may start with `*`. */
-const cComments = commentSyntax({ lineMark: "//", block: { open: "/*", close: "*/", innerMark: "*" } })
-
-/** CSS's comments: block comments from `/*` only, as C's. */
-const cssComments = commentSyntax({ block: { open: "/*", close: "*/", innerMark: "*" } })
-
-/** The comments of the shells, Python, GN, the DevTools protocol's PDL, TOML, YAML and the settings files: `#`. */
-const hashComments = commentSyntax({ lineMark: "#" })
-
-/** The comments of HTML and XML: `<!--` to `-->`, after the document's declarations. */
-const markupComments = commentSyntax({ block: { open: "<!--", close: "-->" }, declarations: true })
-
-/**
- * The extensions of source files, code and configuration in a language of its
- * own, each with its language's comments.
- */
-const sourceExtensions: ReadonlyMap<string, CommentSyntax> = new Map([
-  [".cc", cComments],
-  [".conf", markupComments],
-  [".css", cssComments],
-  [".gn", hashComments],
-  [".h", cComments],
-  [".html", markupComments],
-  [".inc", cComments],
-  [".js", cComments],
-  [".mjs", cComments],
-  [".pdl", hashComments],
-  [".py", hashComments],
-  [".sh", hashComments],
-  [".toml", hashComments],
-  [".ts", cComments],
-  [".yaml", hashComments],
-  [".yml", hashComments]
-])
-
-/**
- * The names of source files with no extension of the list above, Git's and
- * the tools' settings, each with its comments.
- */
-const sourceNames: ReadonlyMap<string, CommentSyntax> = new Map([
-  [".env.example", hashComments],
-  [".gitattributes", hashComments],
-  [".gitignore", hashComments],
-  [".shellcheckrc", hashComments],
-  ["Dockerfile", hashComments]
-])
-
-/**
- * The extensions of files that are not source: documents (`.md`), data and
- * test fixtures (`.aff`, `.bdic`, `.db`, `.dic`, `.json`, `.pem`, `.typed`),
- * license texts (`.license`), and lists a tool reads line by line (`.packages`,
- * `.txt`), as `browser/fonts/sources.txt`, which the browser's build reads as
- * one of its inputs. A browser patch, `.patch`, states its license in its own
- * trailer instead.
- */
-const otherExtensions: ReadonlySet<string> = new Set([
-  ".aff",
-  ".bdic",
-  ".db",
-  ".dic",
-  ".json",
-  ".license",
-  ".md",
-  ".packages",
-  ".patch",
-  ".pem",
-  ".txt",
-  ".typed"
-])
-
-/**
- * The names of files that are not source and have no extension of the list
- * above: license texts and notices, the browser patches' `series`, which
- * `export.sh` writes and `import.sh` reads as a list, and `.node-version`,
- * which version managers read whole as one value.
- */
-const otherNames: ReadonlySet<string> = new Set([".node-version", "LICENSE", "NOTICE", "series"])
 
 /**
  * Files that need no SPDX line, by their paths from the repository's root:
@@ -250,33 +103,6 @@ const copiedDetectorFiles = (folder: string, tracked: ReadonlySet<string>): Read
       .filter((file) => listed.includes(licenseOf(file)) && tracked.has(join(manifestFolder, licenseOf(file))))
       .map((file) => join(manifestFolder, file))
   )
-}
-
-/** A markup document's declaration, which may come before its SPDX line: an XML declaration or a document type. */
-const declaration = /^(?:<\?xml\b.*\?>|<!doctype\b[^>]*>)\s*$/i
-
-/**
- * The license the file whose text is `text`, written in a language whose
- * comments are `comments`, states in the SPDX line it starts with, when it
- * starts with one: the first line that is neither a shebang on the first
- * line, a declaration where the language has them, nor a line that only
- * opens a comment, is one, stating a license of `licenses`. It may stand
- * without a comment's mark only inside a block comment a line before it
- * opened, and only a mark of the file's own language makes a comment, so
- * that a page's or a program's own text that names the marker is no SPDX
- * line.
- */
-const statedLicense = (text: string, comments: CommentSyntax): string | undefined => {
-  const { declarations, inBlock, opener, ownComments } = comments
-  const lines = text.split("\n")
-  const first = lines.findIndex((line, index) =>
-    !(index === 0 && line.startsWith("#!")) && !(declarations && declaration.test(line)) && opener?.test(line) !== true
-  )
-  const line = lines[first] ?? ""
-  const opened = opener !== undefined && lines.slice(0, first).some((before) => opener.test(before))
-  const expression = ownComments.map((pattern) => pattern.exec(line)?.[1]).find((found) => found !== undefined) ??
-    (opened ? inBlock?.exec(line)?.[1] : undefined)
-  return expression !== undefined && isLicense(expression) ? expression : undefined
 }
 
 /**
@@ -366,20 +192,6 @@ const browserPatches = (folder: string, tracked: ReadonlyArray<string>): Readonl
 }
 
 /**
- * Whether the file at `file`, whose text is `text`, is source, given as its
- * language's comments, needs no line, or is of a kind this test does not
- * know. A file with neither a known name nor a known extension is source
- * when it starts with a shebang, and read as a shell's, with `#` comments.
- */
-const kindOf = (file: string, text: string): CommentSyntax | "other" | "unknown" => {
-  const name = basename(file)
-  const comments = sourceNames.get(name) ?? sourceExtensions.get(extname(name))
-  if (comments !== undefined) return comments
-  if (otherNames.has(name) || otherExtensions.has(extname(name))) return "other"
-  return text.startsWith("#!") ? hashComments : "unknown"
-}
-
-/**
  * What the checkout at `folder` lacks, one line for each file that breaks
  * the rules above, by its path from it: each file Git tracks there, in Git's
  * order, then each patch a `series` names that Git does not track, then each
@@ -456,9 +268,7 @@ const patch = (message: string, diff = " context\n+added\n") =>
   ].join("\n")
 
 describe("license lines", () => {
-  // Skipped only outside CI, where a copy may lack Git's data: in CI, a Git
-  // that cannot read the checkout fails the case rather than skipping it.
-  it.skipIf(!isCheckout(root) && process.env["GITHUB_ACTIONS"] !== "true")(
+  it.skipIf(skipsOutsideCheckout(root))(
     "are in every source file and every browser patch of the repository",
     () => {
       assert.deepStrictEqual(licenseLineFaults(root), [])

@@ -9,10 +9,18 @@ import { dirname, join } from "node:path"
  * without Git's data, as a test run on another machine may make, has no list
  * of the files the repository holds.
  */
-export const isCheckout = (folder: string): boolean => {
+const isCheckout = (folder: string): boolean => {
   const top = spawnSync("git", ["rev-parse", "--show-toplevel"], { cwd: folder, encoding: "utf8" })
   return top.status === 0 && realpathSync(top.stdout.trim()) === realpathSync(folder)
 }
+
+/**
+ * Whether a test of the files the checkout at `folder` tracks skips: only
+ * outside CI, where a copy may lack Git's data. In CI, a Git that cannot read
+ * the checkout fails the test rather than skipping it.
+ */
+export const skipsOutsideCheckout = (folder: string): boolean =>
+  !isCheckout(folder) && process.env["GITHUB_ACTIONS"] !== "true"
 
 /**
  * The files Git tracks in the checkout at `folder`, by their paths from it.

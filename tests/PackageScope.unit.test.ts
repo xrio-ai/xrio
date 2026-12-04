@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { assert, describe, it } from "vitest"
-import { isCheckout, trackedFiles, withCheckout } from "./GitCheckout.ts"
+import { skipsOutsideCheckout, trackedFiles, withCheckout } from "./GitCheckout.ts"
 
 /** The repository's root, above this file's folder. */
 const root = fileURLToPath(new URL("../", import.meta.url))
@@ -25,9 +25,7 @@ describe("the workspace's package names", () => {
   // The npm scope `@xrio` is another's: a name of ours inside it could one day
   // resolve to a package of theirs. The packages that are published take
   // unscoped names, and those that are not, the scope `@xrio-dev`.
-  // Skipped only outside CI, where a copy may lack Git's data: in CI, a Git
-  // that cannot read the checkout fails the case rather than skipping it.
-  it.skipIf(!isCheckout(root) && process.env["GITHUB_ACTIONS"] !== "true")(
+  it.skipIf(skipsOutsideCheckout(root))(
     "leave the scope @xrio nowhere in the repository",
     () => {
       assert.deepStrictEqual(holdingOldScope(root), [])
