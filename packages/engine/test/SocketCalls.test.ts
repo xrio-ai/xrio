@@ -216,7 +216,9 @@ describe.runIf(process.platform === "darwin")("SocketCalls.libproc on macOS", ()
       const accepted = yield* server.acceptedFrom(port)
       const clientEnd = { local: { host: "127.0.0.1", port }, remote: { host: "127.0.0.1", port: server.port } }
       const serverEnd = { local: clientEnd.remote, remote: clientEnd.local }
-      const sockets = () => libproc.tcpSocketsOf(process.pid) ?? []
+      const sockets = () => libproc.tcpSocketsOf(process.pid)?.sockets ?? []
+      // Every socket this process holds stays open while it is read.
+      assert.isTrue(libproc.tcpSocketsOf(process.pid)?.whole)
       assert.deepInclude(sockets(), { ...clientEnd, state: SocketCalls.TcpState.established })
       assert.deepInclude(sockets(), { ...serverEnd, state: SocketCalls.TcpState.established })
       // Once the client has closed its end, the server's waits for its own close.
@@ -239,7 +241,7 @@ describe.runIf(process.platform === "darwin")("SocketCalls.libproc on macOS", ()
       here.resetAndDestroy()
       // The reset arrives at once on the loopback, but not before this call returns.
       const stateOf = Effect.sync(() =>
-        libproc.tcpSocketsOf(process.pid)?.find((socket) =>
+        libproc.tcpSocketsOf(process.pid)?.sockets.find((socket) =>
           socket.local.port === serverEnd.local.port && socket.remote.port === serverEnd.remote.port
         )
       )

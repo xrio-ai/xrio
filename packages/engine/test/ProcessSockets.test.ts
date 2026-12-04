@@ -40,12 +40,14 @@ const engineEnds = Array.from({ length: 10 }, (_, index) => engineEnd(50001 + in
  * `own`; with the processes whose sockets were read, in order, this one
  * among them, and how many times the user's processes were listed. Each
  * process is the user's, started at its id's time, unless `identityOf` says
- * otherwise for the `nth` time its identity is read, counted from 0.
+ * otherwise for the `nth` time its identity is read, counted from 0. Every
+ * read is whole, but those of the processes `cutShort` names.
  */
 const standIn = (
   processes: ReadonlyArray<readonly [number, ReadonlyArray<TcpSocket> | undefined]>,
   own: ReadonlyArray<TcpSocket> = engineEnds,
-  identityOf: (pid: number, nth: number) => ProcessIdentity | undefined = (pid) => ({ user, started: pid })
+  identityOf: (pid: number, nth: number) => ProcessIdentity | undefined = (pid) => ({ user, started: pid }),
+  cutShort: ReadonlyArray<number> = []
 ) => {
   const read: Array<number> = []
   const identities = new Map<number, number>()
@@ -57,7 +59,8 @@ const standIn = (
     },
     tcpSocketsOf: (pid) => {
       read.push(pid)
-      return pid === process.pid ? own : processes.find(([listedPid]) => listedPid === pid)?.[1]
+      const sockets = pid === process.pid ? own : processes.find(([listedPid]) => listedPid === pid)?.[1]
+      return sockets === undefined ? undefined : { sockets, whole: !cutShort.includes(pid) }
     },
     processOf: (pid) => {
       const nth = identities.get(pid) ?? 0
@@ -136,8 +139,6 @@ describe("ProcessSockets.makeOwners", () => {
       assert.strictEqual(yield* owners.ownerOf(client(50002), relay), user)
     }))
 
-  // A process ending while its sockets are read is a race only a stand-in
-  // can give.
   // A connection in TIME-WAIT may be reopened by a new connection with the
   // same ends (RFC 1122, 4.2.2.13), another user's among them; a socket a
   // process still holds in that state is a case only a stand-in can give.
@@ -173,6 +174,24 @@ describe("ProcessSockets.makeOwners", () => {
       }
     }))
 
+  // A read of the Engine's process that is not whole, as when a socket
+  // closes between the list of its descriptors and the read of its record,
+  // is a race only a stand-in can give.
+  it.effect("cannot tell a connection's socket when the read of the Engine's own sockets is not whole, and says so", () =>
+    Effect.gen(function*() {
+      const { calls } = standIn([[10, [browserEnd(50001)]]], engineEnds, undefined, [process.pid])
+      const owners = yield* makeOwners(calls)
+      assert.deepStrictEqual(
+        yield* Effect.flip(owners.ownerOf(client(50001), relay)),
+        new OwnerUnknown({ reason: "the Engine's own sockets could not all be read" })
+      )
+      // A read of the holder's that is not whole still finds what it read.
+      const { calls: holderCut } = standIn([[10, [browserEnd(50001)]]], engineEnds, undefined, [10])
+      assert.strictEqual(yield* (yield* makeOwners(holderCut)).ownerOf(client(50001), relay), user)
+    }))
+
+  // A process ending while its sockets are read is a race only a stand-in
+  // can give.
   it.effect("passes over a process that ends while its sockets are read", () =>
     Effect.gen(function*() {
       const { calls } = standIn(
@@ -320,7 +339,7 @@ describe("ProcessSockets.makeOwners", () => {
     Effect.gen(function*() {
       const unlisted = yield* makeOwners({
         processesOf: () => undefined,
-        tcpSocketsOf: () => [],
+        tcpSocketsOf: () => ({ sockets: [], whole: true }),
         processOf: () => ({ user, started: 0 })
       })
       assert.deepStrictEqual(

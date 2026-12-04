@@ -19,8 +19,8 @@ const isEnd = (local: Endpoint, remote: Endpoint) => {
     socket.local.host === localHost && socket.remote.host === remoteHost
 }
 
-/** The TCP sockets a process held while it was the same process of `user`'s. */
-type Held = { readonly user: number; readonly sockets: ReadonlyArray<TcpSocket> } | undefined
+/** The TCP sockets a process held while it was the same process of `user`'s, and whether all were read. */
+type Held = { readonly user: number; readonly sockets: ReadonlyArray<TcpSocket>; readonly whole: boolean } | undefined
 
 /**
  * The sockets `pid` holds, with the user of the process that held them. Its
@@ -33,10 +33,10 @@ type Held = { readonly user: number; readonly sockets: ReadonlyArray<TcpSocket> 
 const heldBy = (libproc: Libproc, pid: number): Held => {
   const before = libproc.processOf(pid)
   if (before === undefined) return undefined
-  const sockets = libproc.tcpSocketsOf(pid)
+  const held = libproc.tcpSocketsOf(pid)
   const after = libproc.processOf(pid)
-  if (sockets === undefined || after === undefined) return undefined
-  return after.user === before.user && after.started === before.started ? { user: before.user, sockets } : undefined
+  if (held === undefined || after === undefined) return undefined
+  return after.user === before.user && after.started === before.started ? { user: before.user, ...held } : undefined
 }
 
 /** A process read in a search, and when: the reads of one search are numbered in their order. */
@@ -58,9 +58,10 @@ interface Search {
   /**
    * The Engine's own ends at `local` of connections to `remote`, as a read
    * later than the read numbered `after` lists them: the search's read of
-   * the Engine's process when it is later, and a new one when it is not.
+   * the Engine's process when it is later, and a new one when it is not;
+   * undefined when that read is not whole, so that an end may be missing.
    */
-  readonly ownEndsOf: (local: Endpoint, remote: Endpoint, after: number) => ReadonlyArray<TcpSocket>
+  readonly ownEndsOf: (local: Endpoint, remote: Endpoint, after: number) => ReadonlyArray<TcpSocket> | undefined
 }
 
 const searchOf = (libproc: Libproc, user: number, pids: ReadonlyArray<number>): Search => {
@@ -72,10 +73,12 @@ const searchOf = (libproc: Libproc, user: number, pids: ReadonlyArray<number>): 
     return read
   }
   const holderOf = (local: Endpoint, remote: Endpoint) => {
-    // A reset socket keeps its ends but leaves its port free, and the system
-    // lets a new connection take over the ends of one waiting in TIME_WAIT,
-    // so a socket of another connection, another user's, can have the same
-    // ends as one in either state: neither is ever this connection's.
+    // A reset socket keeps its ends but leaves its port free, so a socket of
+    // another connection, another user's, can have the same ends. A socket
+    // in TIME_WAIT has no connection left, and TCP's rules let a new one take
+    // over its ends in some cases (RFC 1122, 4.2.2.13); whether macOS ever
+    // does for a socket a process still holds was not seen. Neither is ever
+    // this connection's.
     const isEndOf = isEnd(local, remote)
     const matches = (socket: TcpSocket) =>
       socket.state !== TcpState.closed && socket.state !== TcpState.timeWait && isEndOf(socket)
@@ -88,6 +91,7 @@ const searchOf = (libproc: Libproc, user: number, pids: ReadonlyArray<number>): 
   const ownEndsOf = (local: Endpoint, remote: Endpoint, after: number) => {
     const known = reads.get(process.pid)
     const read = known !== undefined && known.order > after ? known : readNow(process.pid)
+    if (read.held !== undefined && !read.held.whole) return undefined
     return read.held?.sockets.filter(isEnd(local, remote)) ?? []
   }
   return { holderOf, ownEndsOf }
@@ -129,6 +133,9 @@ const attempt = <A>(call: () => A) =>
  * ends: should it hold two, as when an earlier connection of the same ends
  * was reset and its socket is not yet closed, which of them the socket found
  * belongs to cannot be told, and the lookup fails with {@link OwnerUnknown}.
+ * Nor can it be told when the read of the Engine's own sockets is not whole,
+ * since the one it holds for this connection may be the one missing, so the
+ * lookup fails with {@link OwnerUnknown} then too.
  * A lookup fails with {@link ConnectionClosed} when the Engine's one end
  * shows the connection reset. A connection the client closed, or only
  * shut for sending, which leaves the Engine's end waiting for its own close,
@@ -175,6 +182,9 @@ export const makeOwners = Effect.fn("ProcessSockets.makeOwners")(
       // The Engine holds the other end, unread, until the lookup ends: read
       // after the socket found, it shows that socket is this connection's.
       const ownEnds = yield* attempt(() => found.ownEndsOf(server, client, holder?.order ?? -1))
+      if (ownEnds === undefined) {
+        return yield* new OwnerUnknown({ reason: "the Engine's own sockets could not all be read" })
+      }
       if (ownEnds.length > 1) {
         return yield* new OwnerUnknown({ reason: "the Engine holds more than one socket with the connection's ends" })
       }

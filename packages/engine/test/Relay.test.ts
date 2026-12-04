@@ -1675,8 +1675,9 @@ describe("Relay on a Node without node:ffi", () => {
 
 describe("Relay on Node's node:ffi", () => {
   // Built as an Engine builds it, in a process of its own started with no
-  // option, which on macOS and Windows loads node:ffi and opens the system's
-  // libraries; Linux loads neither.
+  // option; its standard error is read while the Relay is built, which on
+  // macOS loads node:ffi, and on Linux does not. That the system's library
+  // then answers is what the macOS check's own tests show.
   it.effect.runIf(FfiProcess.hasFfi)(
     "starts, and writes no warning that node:ffi is experimental",
     () =>

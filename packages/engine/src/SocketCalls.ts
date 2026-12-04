@@ -44,6 +44,19 @@ export interface ProcessIdentity {
   readonly started: number
 }
 
+/** The TCP sockets a process holds, as `Libproc.tcpSocketsOf` reads them. */
+export interface HeldSockets {
+  readonly sockets: ReadonlyArray<TcpSocket>
+  /**
+   * Whether the record of every socket the process held when its
+   * descriptors were listed was read whole. A socket closed between the list
+   * and its record's read gives a record cut short, or none, and so does a
+   * read the system cuts short, so that a socket the process still holds may
+   * be missing from `sockets`.
+   */
+  readonly whole: boolean
+}
+
 /** On macOS, the calls of `libproc`, the system's interface to its processes, that list a user's sockets. */
 export interface Libproc {
   /**
@@ -57,7 +70,7 @@ export interface Libproc {
    * when it is another user's, since the system answers only for the
    * caller's own user's processes, unless the caller is the superuser.
    */
-  readonly tcpSocketsOf: (pid: number) => ReadonlyArray<TcpSocket> | undefined
+  readonly tcpSocketsOf: (pid: number) => HeldSockets | undefined
   /**
    * The process that `pid` names now, or undefined when none does or the
    * system does not answer for it, which, as for `tcpSocketsOf`, it does
@@ -286,7 +299,7 @@ export const libproc = Effect.fn("SocketCalls.libproc")(function*(path: string =
     }
   }
 
-  const tcpSocketsOf = (pid: number): ReadonlyArray<TcpSocket> | undefined => {
+  const tcpSocketsOf = (pid: number): HeldSockets | undefined => {
     let bytes: number
     for (;;) {
       bytes = functions.proc_pidinfo(pid, PROC_PIDLISTFDS, 0n, descriptors, descriptors.length)
@@ -295,15 +308,18 @@ export const libproc = Effect.fn("SocketCalls.libproc")(function*(path: string =
       descriptors = Buffer.alloc(descriptors.length * 2)
     }
     const sockets: Array<TcpSocket> = []
+    let whole = true
     for (let at = 0; at + FDINFO_SIZE <= bytes; at += FDINFO_SIZE) {
       if (descriptors.readUInt32LE(at + 4) !== PROX_FDTYPE_SOCKET) continue
       const fd = descriptors.readInt32LE(at)
-      // A descriptor closed since the list was read gives less, or nothing.
+      // A descriptor closed since the list was read gives less, or nothing;
+      // any other socket's record is whole, whatever its kind.
       const read = functions.proc_pidfdinfo(pid, fd, PROC_PIDFDSOCKETINFO, socket, SOCKET_FDINFO_SIZE)
+      if (read < SOCKET_FDINFO_SIZE) whole = false
       const found = parseSocket(socket.subarray(0, Math.max(read, 0)))
       if (found !== undefined) sockets.push(found)
     }
-    return sockets
+    return { sockets, whole }
   }
 
   const processOf = (pid: number): ProcessIdentity | undefined => {
