@@ -1,19 +1,27 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
 import { Schema } from "effect"
-import { instructions, profile, profileFile, refusedOn, unreadablePath } from "../src/AppArmorProfile.ts"
+import {
+  covers,
+  instructions,
+  profile,
+  profileFile,
+  profileName,
+  refusedOn,
+  unreadablePath
+} from "../src/AppArmorProfile.ts"
 
-/** The profile for `attachment`, as AppArmor reads its file. */
-const expected = (attachment: string) =>
+/** The profile named `name` for `attachment`, as AppArmor reads its file. */
+const expected = (name: string, attachment: string) =>
   [
     "abi <abi/4.0>,",
     "include <tunables/global>",
     "",
-    `profile xrio-browser ${attachment} flags=(unconfined) {`,
+    `profile ${name} ${attachment} flags=(unconfined) {`,
     "  userns,",
     "",
     "  # Site-specific additions and overrides. See local/README for details.",
-    "  include if exists <local/xrio-browser>",
+    `  include if exists <local/${name}>`,
     "}"
   ].join("\n")
 
@@ -21,21 +29,61 @@ const expected = (attachment: string) =>
 const unquoted = (quoted: string) => quoted.slice(1, -1).replace(/\\(.)/gu, "$1")
 
 /** The quoted path a profile attaches to. */
-const attachmentOf = (text: string) => /^profile xrio-browser (".*") flags=/mu.exec(text)?.[1] ?? ""
+const attachmentOf = (text: string) => /^profile xrio-browser-[0-9a-f]{12} (".*") flags=/mu.exec(text)?.[1] ?? ""
 
 describe("AppArmorProfile", () => {
   it("gives a named browser's file user namespaces alone, in the form of Chrome's own packaged profile", () => {
-    assert.strictEqual(
-      profile({ _tag: "File", path: "/opt/xrio browser/chrome" }),
-      expected("\"/opt/xrio browser/chrome\"")
-    )
+    const file = { _tag: "File", path: "/opt/xrio browser/chrome" } as const
+    assert.strictEqual(profile(file), expected(profileName(file), "\"/opt/xrio browser/chrome\""))
   })
 
   it("names the browser of each folder one level inside a browser directory", () => {
-    assert.strictEqual(
-      profile({ _tag: "Builds", directory: "/home/u/.cache/xrio/browsers" }),
-      expected("\"/home/u/.cache/xrio/browsers/*/chrome\"")
+    const builds = { _tag: "Builds", directory: "/home/u/.cache/xrio/browsers" } as const
+    assert.strictEqual(profile(builds), expected(profileName(builds), "\"/home/u/.cache/xrio/browsers/*/chrome\""))
+  })
+
+  it("names each profile, and its file, for the path it is for, so that one for another path is not replaced", () => {
+    const first = { _tag: "Builds", directory: "/home/a/.cache/xrio/browsers" } as const
+    const second = { _tag: "Builds", directory: "/home/b/.cache/xrio/browsers" } as const
+    assert.match(profileName(first), /^xrio-browser-[0-9a-f]{12}$/u)
+    assert.notStrictEqual(profileName(first), profileName(second))
+    assert.notStrictEqual(profileName(first), profileName({ _tag: "File", path: "/opt/xrio-browser/chrome" }))
+    // The same path, the same name, so that the command run again replaces its own profile.
+    assert.strictEqual(profileName(first), profileName({ _tag: "Builds", directory: first.directory }))
+    assert.strictEqual(profileFile(first), `/etc/apparmor.d/${profileName(first)}`)
+  })
+
+  it("covers a build one folder down in a browser directory, its browser at chrome, and no other file", () => {
+    const builds = { _tag: "Builds", directory: "/home/u/browsers" } as const
+    assert.isTrue(covers(builds, "/home/u/browsers/156.0.8078.80/chrome"))
+    assert.isTrue(covers(builds, "/home/u/browsers/.installing-0123456789abcdef/chrome"))
+    assert.isFalse(covers(builds, "/home/u/browsers/156.0.8078.80/bin/chrome"))
+    assert.isFalse(covers(builds, "/home/u/browsers/chrome"))
+    assert.isFalse(covers(builds, "/home/u/browsers/156.0.8078.80/chromium"))
+    assert.isFalse(covers(builds, "/home/u/browsers-old/156.0.8078.80/chrome"))
+    assert.isTrue(covers({ _tag: "File", path: "/opt/x/chrome" }, "/opt/x/chrome"))
+    assert.isFalse(covers({ _tag: "File", path: "/opt/x/chrome" }, "/opt/y/chrome"))
+  })
+
+  it("names the build xrio runs where the profile does not cover it, with the command for its own, and a later one", () => {
+    const builds = { _tag: "Builds", directory: "/home/u/browsers" } as const
+    const elsewhere = instructions(builds, {
+      version: "156.0.8078.80",
+      executablePath: "/home/u/browsers/156.0.8078.80/bin/it's chrome"
+    }) ?? ""
+    assert.include(
+      elsewhere,
+      "# The build xrio runs now, 156.0.8078.80, is not covered, since its browser is not chrome one folder down: run "
+        + "xrio browser apparmor-profile --browser '/home/u/browsers/156.0.8078.80/bin/it'\\''s chrome' for a profile of its "
+        + "own."
     )
+    const covered =
+      instructions(builds, { version: "156.0.8078.80", executablePath: "/home/u/browsers/156.0.8078.80/chrome" }) ?? ""
+    assert.notInclude(covered, "The build xrio runs now")
+    // Of a later build, whatever is installed now; nothing of either for a named browser.
+    for (const text of [elsewhere, covered]) assert.include(text, "A build that xrio browser update installs later")
+    const file = instructions({ _tag: "File", path: "/opt/x/chrome" }) ?? ""
+    assert.notInclude(file, "is not covered")
   })
 
   it("escapes what AppArmor reads as a pattern, a variable or a quote's end, in a file's path and a directory's", () => {
@@ -90,26 +138,37 @@ describe("AppArmorProfile", () => {
   })
 
   it("writes why as comments, then the two commands that install and load the profile, ready for a shell", () => {
-    const text = instructions({ _tag: "File", path: "/opt/xrio-browser/chrome" }) ?? ""
+    const file = { _tag: "File", path: "/opt/xrio-browser/chrome" } as const
+    const text = instructions(file) ?? ""
     const lines = text.split("\n")
-    const install = lines.indexOf(`sudo tee ${profileFile} > /dev/null <<'EOF'`)
+    const install = lines.indexOf(`sudo tee ${profileFile(file)} > /dev/null <<'EOF'`)
     assert.isAbove(install, 0)
     for (const line of lines.slice(0, install)) assert.match(line, /^# /u)
-    assert.strictEqual(lines.slice(install + 1, -2).join("\n"), expected("\"/opt/xrio-browser/chrome\""))
-    assert.deepStrictEqual(lines.slice(-2), ["EOF", `sudo apparmor_parser -r ${profileFile}`])
+    // The comments name the file the commands write.
+    assert.include(lines[install - 1], `installs the profile as ${profileFile(file)}`)
+    assert.strictEqual(
+      lines.slice(install + 1, -2).join("\n"),
+      expected(profileName(file), "\"/opt/xrio-browser/chrome\"")
+    )
+    assert.deepStrictEqual(lines.slice(-2), ["EOF", `sudo apparmor_parser -r ${profileFile(file)}`])
   })
 
   it("says that whoever can write the path, or a folder on the way to it, gets user namespaces, and what to do", () => {
     for (
       const text of [
         instructions({ _tag: "File", path: "/opt/xrio-browser/chrome" }) ?? "",
-        instructions({ _tag: "Builds", directory: "/home/u/.cache/xrio/browsers" }) ?? ""
+        instructions({ _tag: "Builds", directory: "/home/u/.cache/xrio/browsers" }) ?? "",
+        instructions({ _tag: "Builds", directory: "/home/u/b" }, { version: "1.0.0.0", executablePath: "/x/it's" }) ??
+          ""
       ]
     ) {
       assert.include(text, "or rename or replace a folder on the way to it, can give them to a program of their own")
       assert.include(text, "only root can write the browser, its folder and every folder above them")
-      // No apostrophe in a comment, which a shell that reads no comments would take for a quote.
-      for (const line of text.split("\n").filter((each) => each.startsWith("# "))) assert.notInclude(line, "'", line)
+      // Quotes in pairs in each comment, which a shell that reads no comments would take for quotes.
+      for (const line of text.split("\n").filter((each) => each.startsWith("# "))) {
+        // A backslash's apostrophe, as in a path quoted for a shell, is the character itself.
+        assert.strictEqual(line.replaceAll("\\'", "").split("'").length % 2, 1, line)
+      }
       // Never the flag, nor lifting the restriction for the whole host.
       assert.notInclude(text, "no-sandbox")
       assert.notInclude(text, "apparmor_restrict_unprivileged_userns")

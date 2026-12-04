@@ -235,7 +235,9 @@ const path = Command.make("path", {
  * load it (`AppArmorProfile.instructions`). It changes nothing itself and
  * asks no Engine. A browser a setting names gets a profile for its one file;
  * with none named, the profile covers each build of the browser directory,
- * the ones `xrio browser update` installs, so that it can install the next.
+ * the ones `xrio browser update` installs, so that it can install the next,
+ * and names the build xrio runs where that profile does not cover it
+ * (`AppArmorProfile.covers`).
  * Each path is read as the system reads it (`Storage.systemPath`), each link
  * followed and each `..` read where the path has reached, since AppArmor
  * attaches a profile to the file a program runs from, as the Engine and
@@ -257,27 +259,32 @@ const runAppArmorProfile = Effect.fn("xrio.browser.apparmorProfile")(function*(i
     Storage.systemPath(written).pipe(
       Effect.catch((error) => refuse(`${error.path} cannot be read as the system reads it: ${error.reason}`))
     )
+  /** Writes the profile for `attachment`, or refuses a path it cannot name. */
+  const write = (attachment: AppArmorProfile.Attachment, installed?: AppArmorProfile.Installed) => {
+    const text = AppArmorProfile.instructions(attachment, installed)
+    return text === undefined ? refuse(AppArmorProfile.unreadablePath(attachment)) : writeOutput(text)
+  }
   const { reads } = yield* readSettings(input.config, input.settings).pipe(
     Effect.catch((problem) => refuse(problem.message))
   )
   // An installed build stands for no setting: its profile is the browser directory's, which covers the next build too.
   const named = reads.browser.source._tag === "Default" ? Option.none() : reads.browser.value
-  const attachment: AppArmorProfile.Attachment = Option.isSome(named)
-    ? {
-      _tag: "File",
-      path: yield* systemPath(
-        yield* browserFileOf(named.value).pipe(Effect.catch((problem) => refuse(problem.message)))
-      )
-    }
-    : {
-      _tag: "Builds",
-      directory: yield* systemPath(
-        yield* browserDirectoryOf(reads.browserDirectory.value).pipe(Effect.catch((problem) => refuse(problem.message)))
-      )
-    }
-  const text = AppArmorProfile.instructions(attachment)
-  if (text === undefined) return yield* refuse(AppArmorProfile.unreadablePath(attachment))
-  return yield* writeOutput(text)
+  if (Option.isSome(named)) {
+    const file = yield* systemPath(
+      yield* browserFileOf(named.value).pipe(Effect.catch((problem) => refuse(problem.message)))
+    )
+    return yield* write({ _tag: "File", path: file })
+  }
+  const directory = yield* browserDirectoryOf(reads.browserDirectory.value).pipe(
+    Effect.catch((problem) => refuse(problem.message))
+  )
+  // The build xrio runs now, as `readSettings` found it, which it had refused already where it cannot be used.
+  const installed = yield* SessionPool.runnableBuilds(process.platform).pipe(
+    Effect.flatMap((runnable) => BrowserBuilds.current(directory, runnable)),
+    Effect.map(Option.getOrUndefined),
+    Effect.orElseSucceed(() => undefined)
+  )
+  return yield* write({ _tag: "Builds", directory: yield* systemPath(directory) }, installed)
 })
 
 const apparmorProfile = Command.make(

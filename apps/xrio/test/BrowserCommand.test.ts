@@ -1168,7 +1168,7 @@ describe.skipIf(process.platform === "win32")("xrio browser path", () => {
 })
 
 /** The quoted path a profile `xrio browser apparmor-profile` wrote attaches to. */
-const attachmentOf = (text: string) => /^profile xrio-browser (".*") flags=/mu.exec(text)?.[1]
+const attachmentOf = (text: string) => /^profile xrio-browser-[0-9a-f]{12} (".*") flags=/mu.exec(text)?.[1]
 
 describe.runIf(process.platform === "linux")("xrio browser apparmor-profile", () => {
   // A connection that fails the test if asked, so that each run shows it looks for no Engine.
@@ -1190,7 +1190,7 @@ describe.runIf(process.platform === "linux")("xrio browser apparmor-profile", ()
         assert.strictEqual(ran.code, 0, ran.stderr)
         assert.strictEqual(ran.stderr, "")
         assert.strictEqual(attachmentOf(ran.stdout), `"${realpathSync(browser)}"`)
-        assert.match(ran.stdout, /^sudo apparmor_parser -r \/etc\/apparmor\.d\/xrio-browser\n$/mu)
+        assert.match(ran.stdout, /^sudo apparmor_parser -r \/etc\/apparmor\.d\/xrio-browser-[0-9a-f]{12}\n$/mu)
       }
       // It changes nothing: the browser directory, which no command made, is still not there.
       assert.isFalse(yield* fileSystem.exists(directory))
@@ -1215,6 +1215,63 @@ describe.runIf(process.platform === "linux")("xrio browser apparmor-profile", ()
       const ran = yield* xrio(args, { connection, env })
       assert.strictEqual(ran.code, 0, ran.stderr)
       assert.strictEqual(attachmentOf(ran.stdout), builds)
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("names the build xrio runs where the browser directory's profile does not cover it, and what to do", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const scratch = realpathSync(yield* fileSystem.makeTempDirectoryScoped())
+      const directory = `${scratch}/browsers`
+      const env = { XRIO_BROWSER_PATH: undefined }
+      const args = ["browser", "apparmor-profile", "--browser-directory", directory]
+      // A build installed from a list that named its browser `bin/chrome`, current, as xrio browser update leaves it.
+      yield* fileSystem.makeDirectory(`${directory}/${library}/bin`, { recursive: true, mode: 0o700 })
+      yield* fileSystem.chmod(directory, 0o700)
+      yield* fileSystem.writeFileString(`${directory}/${library}/bin/chrome`, browserScript(library), { mode: 0o755 })
+      yield* fileSystem.writeFileString(
+        `${directory}/${defaultFile}`,
+        `${JSON.stringify({ version: library, executable: "bin/chrome" })}\n`
+      )
+      const elsewhere = yield* xrio(args, { connection, env })
+      assert.strictEqual(elsewhere.code, 0, elsewhere.stderr)
+      assert.include(
+        elsewhere.stdout,
+        `# The build xrio runs now, ${library}, is not covered, since its browser is not chrome one folder down: run `
+          + `xrio browser apparmor-profile --browser '${directory}/${library}/bin/chrome' for a profile of its own.`
+      )
+      // Its browser at the top of its folder, as the packing tool lays it out: covered, so not named.
+      yield* fileSystem.rename(`${directory}/${library}/bin/chrome`, `${directory}/${library}/chrome`)
+      yield* fileSystem.writeFileString(
+        `${directory}/${defaultFile}`,
+        `${JSON.stringify({ version: library, executable: "chrome" })}\n`
+      )
+      const covered = yield* xrio(args, { connection, env })
+      assert.strictEqual(covered.code, 0, covered.stderr)
+      assert.notInclude(covered.stdout, "The build xrio runs now")
+      assert.include(covered.stdout, "# A build that xrio browser update installs later from a release list")
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("gives two browser directories two profiles, each named in the file the output writes", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const scratch = realpathSync(yield* fileSystem.makeTempDirectoryScoped())
+      const env = { XRIO_BROWSER_PATH: undefined }
+      const written = yield* Effect.forEach(
+        ["first", "second"],
+        (user) =>
+          xrio(["browser", "apparmor-profile", "--browser-directory", `${scratch}/${user}/browsers`], {
+            connection,
+            env
+          })
+      )
+      const names = written.map((ran) => {
+        assert.strictEqual(ran.code, 0, ran.stderr)
+        const name = /^profile (xrio-browser-[0-9a-f]{12}) /mu.exec(ran.stdout)?.[1] ?? ""
+        assert.include(ran.stdout, `sudo tee /etc/apparmor.d/${name} > /dev/null`)
+        assert.include(ran.stdout, `sudo apparmor_parser -r /etc/apparmor.d/${name}\n`)
+        return name
+      })
+      assert.notStrictEqual(names[0], names[1])
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
   it.effect("reads a `..` after a link where the path has reached, as the system does, in both forms", () =>

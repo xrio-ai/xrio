@@ -1,10 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-
-/** The profile's name, and its file's in `/etc/apparmor.d`. */
-const profileName = "xrio-browser"
-
-/** Where an administrator installs the profile. */
-export const profileFile = `/etc/apparmor.d/${profileName}`
+import { createHash } from "node:crypto"
 
 /**
  * The browser's file inside each build's folder, as the packing tool lays
@@ -12,10 +7,17 @@ export const profileFile = `/etc/apparmor.d/${profileName}`
  */
 const buildExecutable = "chrome"
 
-/** What the profile names: one file, or each build's in a browser directory. */
+/** What the profile names: one file, or each build's in a browser directory, each as the system reads its path. */
 export type Attachment =
   | { readonly _tag: "File"; readonly path: string }
   | { readonly _tag: "Builds"; readonly directory: string }
+
+/** The build `xrio browser update` installed in the browser directory, which xrio runs by default. */
+export interface Installed {
+  readonly version: string
+  /** Its executable, as the system reads its path. */
+  readonly executablePath: string
+}
 
 /**
  * The characters an AppArmor path takes as a pattern or a variable, or that
@@ -30,7 +32,7 @@ const patternCharacters = /[*?[\]{}^\\"@]/gu
  * around them shows. AppArmor can name a path that holds one, by an escape,
  * but the administrator, who reads the path before running the commands as
  * root, would not see the path the profile names, so no profile is written
- * for it.
+ * for it, and no such path is written in its comments.
  */
 // oxlint-disable-next-line no-control-regex -- the control characters are what it finds.
 const unreadable = /[\u0000-\u001f\u007f-\u009f\u2028\u2029\p{Cf}]/u
@@ -42,6 +44,22 @@ const unreadable = /[\u0000-\u001f\u007f-\u009f\u2028\u2029\p{Cf}]/u
  */
 const quoted = (path: string): string | undefined =>
   unreadable.test(path) ? undefined : `"${path.replace(patternCharacters, (found) => `\\${found}`)}"`
+
+/** The path an attachment is for: the file, or the browser directory. */
+const pathOf = (attachment: Attachment) => attachment._tag === "File" ? attachment.path : attachment.directory
+
+/**
+ * The profile's name, which is also its file's in `/etc/apparmor.d`:
+ * `xrio-browser-` and the first 12 hexadecimal digits of the SHA-256 of the
+ * path it is for, so that the profile for one user's browser directory, or
+ * one browser, does not replace another's, and the same path gives the same
+ * name again, so that the command run again replaces its own profile.
+ */
+export const profileName = (attachment: Attachment): string =>
+  `xrio-browser-${createHash("sha256").update(pathOf(attachment)).digest("hex").slice(0, 12)}`
+
+/** Where an administrator installs the profile for `attachment`. */
+export const profileFile = (attachment: Attachment): string => `/etc/apparmor.d/${profileName(attachment)}`
 
 /**
  * The path the profile attaches to, as AppArmor reads it: the file itself,
@@ -57,6 +75,15 @@ const attachmentPath = (attachment: Attachment): string | undefined => {
   return directory === undefined ? undefined : `${directory.slice(0, -1)}/*/${buildExecutable}"`
 }
 
+/** Whether the profile for `attachment` covers the browser at `executablePath`, as the system reads both paths. */
+export const covers = (attachment: Attachment, executablePath: string): boolean => {
+  if (attachment._tag === "File") return executablePath === attachment.path
+  const inside = attachment.directory.endsWith("/") ? attachment.directory : `${attachment.directory}/`
+  if (!executablePath.startsWith(inside)) return false
+  const [folder, file, ...deeper] = executablePath.slice(inside.length).split("/")
+  return folder !== undefined && folder !== "" && file === buildExecutable && deeper.length === 0
+}
+
 /**
  * Xrio Browser's AppArmor profile for `attachment`: user namespaces and
  * nothing else, unconfined otherwise, as Chrome's own packaged profile
@@ -65,17 +92,46 @@ const attachmentPath = (attachment: Attachment): string | undefined => {
  */
 export const profile = (attachment: Attachment): string | undefined => {
   const path = attachmentPath(attachment)
+  const name = profileName(attachment)
   return path === undefined ? undefined : [
     "abi <abi/4.0>,",
     "include <tunables/global>",
     "",
-    `profile ${profileName} ${path} flags=(unconfined) {`,
+    `profile ${name} ${path} flags=(unconfined) {`,
     "  userns,",
     "",
     "  # Site-specific additions and overrides. See local/README for details.",
-    `  include if exists <local/${profileName}>`,
+    `  include if exists <local/${name}>`,
     "}"
   ].join("\n")
+}
+
+/** `text` as one word in a POSIX shell: in single quotes, each of its own written as `'\''`, so that quotes pair. */
+const shellQuoted = (text: string) => `'${text.replaceAll("'", "'\\''")}'`
+
+/**
+ * What the profile for a browser directory does not cover: a build a later
+ * `xrio browser update` installs from a release list that names its browser
+ * elsewhere in its archive, and, where it is so, the build xrio runs now,
+ * `installed`, named with what to do. With no apostrophe, as `why`.
+ */
+const notCovered = (attachment: Attachment, installed: Installed | undefined): ReadonlyArray<string> => {
+  if (attachment._tag === "File") return []
+  const now = installed === undefined || covers(attachment, installed.executablePath) ? [] : [
+    `The build xrio runs now, ${installed.version}, is not covered, since its browser is not ${buildExecutable} `
+    + `one folder down: ${
+      unreadable.test(installed.executablePath)
+        ? "its path holds a control or format character, so xrio writes no profile for it"
+        : `run xrio browser apparmor-profile --browser ${
+          shellQuoted(installed.executablePath)
+        } for a profile of its own`
+    }.`
+  ]
+  return [
+    ...now,
+    `A build that xrio browser update installs later from a release list that names its browser anywhere but `
+    + `${buildExecutable} at the top of its archive is not covered either: run this command again once it is installed.`
+  ]
 }
 
 /**
@@ -86,7 +142,7 @@ export const profile = (attachment: Attachment): string | undefined => {
  * administrator's choice. With no apostrophe, so that a shell that reads no
  * comments, as an interactive zsh by default, opens no quote in them.
  */
-const why = (attachment: Attachment): ReadonlyArray<string> => [
+const why = (attachment: Attachment, installed: Installed | undefined): ReadonlyArray<string> => [
   "The sandbox of Xrio Browser needs unprivileged user namespaces. A host that restricts them with AppArmor, as "
   + "Ubuntu 23.10 and later do, lets a program have them only where a profile allows it. This profile allows user "
   + "namespaces, and nothing else, to "
@@ -94,29 +150,33 @@ const why = (attachment: Attachment): ReadonlyArray<string> => [
     ? "the file of this browser alone."
     : "the browser of each build in this browser directory, the folders xrio browser update installs builds in and "
       + "starts a new build in, one level down and no deeper."),
+  ...notCovered(attachment, installed),
   "A profile gives user namespaces to whatever file is at the path it names, so any user who can write that file, "
   + "or rename or replace a folder on the way to it, can give them to a program of their own. To give them to no "
   + "such program, unpack the archive where only root can write the browser, its folder and every folder above "
   + "them, as in a new folder under /opt; name its browser with --browser, XRIO_BROWSER_PATH or browser in "
   + "xrio.yaml; run this command again for it; and update that browser yourself, since xrio browser update installs "
   + "only in the browser directory.",
-  "An administrator installs and loads the profile with these two commands:"
+  `An administrator installs the profile as ${profileFile(attachment)}, named for the path it is for so that it `
+  + "replaces no profile for another, and loads it, with these two commands:"
 ]
 
 /**
- * What `xrio browser apparmor-profile` writes for `attachment`: `why`, as
+ * What `xrio browser apparmor-profile` writes for `attachment`, given the
+ * build xrio runs from the browser directory, `installed`, if any: `why`, as
  * shell comments, then the two commands that install the profile and load
  * it. The whole runs as a script, and pasted into bash. Undefined for a path
  * `quoted` refuses.
  */
-export const instructions = (attachment: Attachment): string | undefined => {
+export const instructions = (attachment: Attachment, installed?: Installed): string | undefined => {
   const text = profile(attachment)
+  const file = profileFile(attachment)
   return text === undefined ? undefined : [
-    ...why(attachment).map((paragraph) => `# ${paragraph}`),
-    `sudo tee ${profileFile} > /dev/null <<'EOF'`,
+    ...why(attachment, installed).map((paragraph) => `# ${paragraph}`),
+    `sudo tee ${file} > /dev/null <<'EOF'`,
     text,
     "EOF",
-    `sudo apparmor_parser -r ${profileFile}`
+    `sudo apparmor_parser -r ${file}`
   ].join("\n")
 }
 
