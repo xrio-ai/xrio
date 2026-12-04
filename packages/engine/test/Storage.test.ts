@@ -1610,7 +1610,7 @@ describe("Storage, beside a newer Engine", () => {
         // SQLite ends a transaction by itself on some failures, as on a full
         // disk; a ROLLBACK ends it as they do, and lets the migration run.
         yield* storage.sql`ROLLBACK`
-        yield* migrateAsNewer(directory)
+        yield* migrateAsNewer(directory).pipe(Effect.orDie)
         yield* storage.sql`INSERT INTO notes (value) VALUES ('after')`
       })).pipe(Effect.flip)
       assert.deepStrictEqual(versionsRefused(error), { found: refusal.found, known: refusal.known })

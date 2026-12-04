@@ -776,7 +776,8 @@ const unprepared = (connection: Connection.Connection, statement: string) =>
  * The database is at a version of its schema this Engine does not know: an
  * Engine of a newer release, sharing the state directory, migrated it after
  * this one opened it. This Engine then reads and writes nothing more there,
- * so that none of the newer one's rows is written over or misread.
+ * so that none of the newer one's rows is written over or misread. Found as
+ * the database opens, it is `migrate`'s to report, as `MigrationFailed`.
  */
 export class NewerDatabase extends Schema.TaggedError<NewerDatabase>()("NewerDatabase", {
   /** The version the database is at. */
@@ -983,7 +984,7 @@ const lockWaitsOffTheThread = Effect.fnUntraced(function*(
   const check = checking ? version.check : () => Effect.void
   const checked = checking ? checkedConnection(connection, isTransaction, check, "check") : connection
   // The connection a transaction of Storage's own lends its statements.
-  const inTransaction = checking ? checkedConnection(connection, isTransaction, check, "trust") : connection
+  const ownTransactions = checking ? checkedConnection(connection, isTransaction, check, "trust") : connection
   // A statement outside a transaction borrows the connection for each try,
   // and runs as its version check says (`checkedConnection`); one inside a
   // transaction runs on the transaction's connection, which the client
@@ -1030,7 +1031,7 @@ const lockWaitsOffTheThread = Effect.fnUntraced(function*(
       yield* check(leased).pipe(Effect.tapError(() => ifTransactionOpen(leased, "ROLLBACK")))
       // The client's one connection, as each statement of the transaction
       // gets it (`checkedConnection`).
-      return inTransaction
+      return ownTransactions
     }))
   // In place of the client's own transactions, which would wait for the
   // lock holding the lease. They run these statements as Effect's client
