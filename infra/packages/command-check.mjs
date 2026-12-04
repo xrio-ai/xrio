@@ -31,13 +31,13 @@ import { promisify } from "node:util"
 import { pdfOf } from "../../packages/content/test/Pdfs.ts"
 import { maxMindDb } from "../../packages/engine/test/MaxMindDb.ts"
 
-const [folder, name, browser] = process.argv.slice(2)
-if (folder === undefined || name === undefined || browser === undefined) {
+const [folder, packageName, browser] = process.argv.slice(2)
+if (folder === undefined || packageName === undefined || browser === undefined) {
   process.stderr.write("usage: node command-check.mjs <folder of the install> <package name> <browser>\n")
   process.exit(2)
 }
 const executable = join(folder, "node_modules", ".bin", "xrio")
-const { version } = JSON.parse(readFileSync(join(folder, "node_modules", name, "package.json"), "utf8"))
+const { version } = JSON.parse(readFileSync(join(folder, "node_modules", packageName, "package.json"), "utf8"))
 
 const article = "The river runs from the mountains to the sea, past farms, towns and old stone bridges."
 const japanese = "日本の川"
