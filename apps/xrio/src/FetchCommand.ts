@@ -117,7 +117,8 @@ export const startProblem = (
 ): string => {
   switch (error._tag) {
     case "BrowserLaunchError":
-      // Its message names the browser's path; the browser's own lines are `startOutput`.
+      // Its message may name the browser's path, and names none where the cause is the host's, as for a sandbox the
+      // host's restriction stops; the browser's own lines are `startOutput`.
       return error.message
     case "LocationDatabaseUnavailable":
       // The system's reason comes last. The line's first `word:` starts the cut of a URL's secrets in `xrio`'s

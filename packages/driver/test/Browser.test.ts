@@ -16,6 +16,7 @@ import {
   noUsableSandboxScript,
   procWith,
   restrictedHost,
+  statusWithSeccomp,
   unrestrictedHost
 } from "./RestrictedHost.ts"
 import { browserScript, standInBrowser } from "./StandInBrowser.ts"
@@ -390,10 +391,8 @@ layer(NodeServices.layer, { excludeTestServices: true })("launch", (it) => {
         const error = yield* Effect.flip(onHost(restrictedHost, Browser.launch({ ...options, executablePath })))
         // Named though Chromium's line is further back than the lines a launch error keeps.
         assert.strictEqual(error.message, Browser.userNamespacesRestricted)
-        assert.include(error.message, "xrio browser apparmor-profile")
-        assert.notInclude(error.message, executablePath)
-        assert.notInclude(error.stderr, noUsableSandboxKept)
-        assert.notInclude(error.stderr, "no-sandbox.")
+        // None of the browser's lines, its stack and registers naming its path, beside a message that names the cause.
+        assert.strictEqual(error.stderr, "")
       })
   )
 
@@ -403,13 +402,26 @@ layer(NodeServices.layer, { excludeTestServices: true })("launch", (it) => {
       const other = yield* browserScript("echo 'something else' >&2\nexit 1")
       const failed = yield* Effect.flip(onHost(restrictedHost, Browser.launch({ ...options, executablePath: other })))
       assert.strictEqual(failed.message, `The browser at ${other} did not answer after starting: it exited with 1`)
-      // The line, and any sign missing: user namespaces off another way, a process in a container's profile, or no
-      // restriction.
+      // A line that only holds the words, as a loader's error naming a folder so called would, is not Chromium's.
+      const loaderLine =
+        "/opt/No usable sandbox!/chrome: error while loading shared libraries: libnss3.so: cannot open "
+        + "shared object file: No such file or directory"
+      const loader = yield* browserScript(`printf '%s\\n' '${loaderLine}' >&2\nexit 127`)
+      const unloaded = yield* Effect.flip(
+        onHost(restrictedHost, Browser.launch({ ...options, executablePath: loader }))
+      )
+      assert.deepStrictEqual([unloaded.message, unloaded.stderr], [
+        `The browser at ${loader} did not answer after starting: it exited with 127`,
+        loaderLine
+      ])
+      // The line, and any sign missing: user namespaces off another way, a process in a container's profile or under a
+      // seccomp filter, or no restriction.
       const refused = yield* browserScript(noUsableSandboxScript)
       for (
         const signs of [
           { ...restrictedHost, "sys/user/max_user_namespaces": "0\n" },
           { ...restrictedHost, "self/attr/apparmor/current": "docker-default (enforce)\n" },
+          { ...restrictedHost, "self/status": statusWithSeccomp(2) },
           unrestrictedHost
         ]
       ) {

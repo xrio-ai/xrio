@@ -91,15 +91,21 @@ export interface HostSigns {
   readonly "sys/user/max_user_namespaces"?: string | undefined
   readonly "self/attr/current"?: string | undefined
   readonly "self/attr/apparmor/current"?: string | undefined
+  readonly "self/status"?: string | undefined
 }
 
-/** The signs as Ubuntu 24.04 gave them, its restriction on, read from an unconfined process. */
+/** A process's `status`, as Linux writes it, cut to the lines around its seccomp mode, `mode`. */
+export const statusWithSeccomp = (mode: number) =>
+  `Name:\tnode\nNoNewPrivs:\t0\nSeccomp:\t${mode}\nSeccomp_filters:\t${mode === 2 ? 1 : 0}\n`
+
+/** The signs as Ubuntu 24.04 gives them, its restriction on, read from an unconfined process under no seccomp filter. */
 export const restrictedHost: HostSigns = {
   "sys/kernel/apparmor_restrict_unprivileged_userns": "1\n",
   "sys/kernel/unprivileged_userns_clone": "1\n",
   "sys/user/max_user_namespaces": "28076\n",
   "self/attr/current": "unconfined\n",
-  "self/attr/apparmor/current": "unconfined\n"
+  "self/attr/apparmor/current": "unconfined\n",
+  "self/status": statusWithSeccomp(0)
 }
 
 /** A host without the restriction: a kernel with no setting for it, as Ubuntu 22.04's 5.15 has none. */

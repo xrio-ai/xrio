@@ -28,14 +28,18 @@ const read = Effect.fnUntraced(function*(file: string) {
  * - user namespaces are not turned off another way, which no profile lifts:
  *   `user.max_user_namespaces` is above 0, and Debian's
  *   `kernel.unprivileged_userns_clone`, where the kernel has it, is not 0;
- * - this process is unconfined, as AppArmor names it, so the browser it
- *   starts is too, and the restriction is what meets the browser. A process
- *   in a profile of its own, as in a container on such a host, is held by
- *   that profile, and its own seccomp, instead.
+ * - this process is unconfined, as AppArmor names it, so that the browser it
+ *   starts is unconfined too until a profile names the browser's path, and
+ *   the restriction is what meets the browser. A process in a profile of
+ *   its own, as in a container on such a host, is held by that profile
+ *   instead;
+ * - this process runs under no seccomp filter, which the browser it starts
+ *   would inherit and no AppArmor profile lifts, as a systemd service's
+ *   `RestrictNamespaces=` refuses user namespaces with one.
  *
- * The kernel reads a process's AppArmor label from `attr/apparmor/current`
- * where other security modules stack with AppArmor, and from
- * `attr/current` before them.
+ * Linux gives a process's AppArmor label in `attr/apparmor/current` where
+ * other security modules stack with AppArmor, and in `attr/current` before
+ * them; and its seccomp mode on the `Seccomp:` line of `status`, 0 for none.
  */
 export const restrictedByAppArmor = Effect.fn("UserNamespaces.restrictedByAppArmor")(function*() {
   if ((yield* read("sys/kernel/apparmor_restrict_unprivileged_userns")) !== "1") return false
@@ -43,5 +47,7 @@ export const restrictedByAppArmor = Effect.fn("UserNamespaces.restrictedByAppArm
   if (most === undefined || !/^[1-9][0-9]*$/u.test(most)) return false
   if ((yield* read("sys/kernel/unprivileged_userns_clone")) === "0") return false
   const label = (yield* read("self/attr/apparmor/current")) ?? (yield* read("self/attr/current"))
-  return label === "unconfined"
+  if (label !== "unconfined") return false
+  const status = yield* read("self/status")
+  return status !== undefined && /^Seccomp:\s*0$/mu.test(status)
 })

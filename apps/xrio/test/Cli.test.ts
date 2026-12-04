@@ -155,51 +155,56 @@ const startingCommands = [
   ["serve", "--port", String(unusedPort)]
 ]
 
+/**
+ * Runs each of `startingCommands` on a host whose `/proc` holds `signs`,
+ * with a browser that runs `script`, and checks what holds for each: it
+ * ends with `engineUnavailable`, writes the line `printed`, logs Chromium's
+ * line cut after its first sentence, at debug alone, and never writes
+ * `no-sandbox`. Gives the error's message of `xrio fetch --in-process
+ * --json`, which writes no `no-sandbox` either.
+ */
+const startedOn = (signs: HostSigns, script: string, printed: string) =>
+  Effect.gen(function*() {
+    const browser = yield* browserScript(script)
+    for (const command of startingCommands) {
+      const ran = yield* onHost(signs, browser, command)
+      const named = command.join(" ")
+      assert.strictEqual(ran.code, engineUnavailable, named)
+      assert.include(ran.stderr.split("\n"), printed, named)
+      // Logged wherever it is among the browser's lines, further back than those printed too.
+      assert.strictEqual(browserLogged(ran.stderr).includes(noUsableSandboxKept), command.includes("debug"), named)
+      assert.notInclude(ran.stderr, "no-sandbox", named)
+    }
+    const json = yield* onHost(signs, browser, ["fetch", "https://example.com/", "--in-process", "--json"])
+    assert.notInclude(json.stdout + json.stderr, "no-sandbox")
+    return (yield* Schema.decodeUnknownEffect(Schema.fromJsonString(ErrorBody))(json.stdout.trim())).error.message
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
+
 describe("xrio on a host whose browser's sandbox cannot start", () => {
   it.effect.skipIf(process.platform !== "linux")(
     "says the host restricts user namespaces, and what prints the profile, as the browser ends as it did",
     () =>
       Effect.gen(function*() {
-        const browser = yield* browserScript(noUsableSandboxScript)
-        for (const command of startingCommands) {
-          const ran = yield* onHost(restrictedHost, browser, command)
-          assert.strictEqual(ran.code, engineUnavailable, command.join(" "))
-          assert.include(ran.stderr.split("\n"), `xrio: ${Browser.userNamespacesRestricted}`, command.join(" "))
-          // Logged, cut, though it is further back than the lines printed.
-          assert.strictEqual(
-            browserLogged(ran.stderr).includes(noUsableSandboxKept),
-            command.includes("debug"),
-            command.join(" ")
-          )
-          assert.notInclude(ran.stderr, "no-sandbox", command.join(" "))
-        }
-        const json = yield* onHost(restrictedHost, browser, ["fetch", "https://example.com/", "--in-process", "--json"])
-        const body = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(ErrorBody))(json.stdout.trim())
-        assert.isTrue(body.error.message.startsWith(Browser.userNamespacesRestricted), body.error.message)
-        assert.notInclude(json.stdout + json.stderr, "no-sandbox")
-      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
+        const message = yield* startedOn(
+          restrictedHost,
+          noUsableSandboxScript,
+          `xrio: ${Browser.userNamespacesRestricted}`
+        )
+        // The message alone: none of the browser's lines, whose stack names its path.
+        assert.strictEqual(message, Browser.userNamespacesRestricted)
+      })
   )
 
   it.effect("prints and logs Chromium's line for a sandbox it cannot start up to its first sentence", () =>
     Effect.gen(function*() {
       // The line last, among the lines xrio prints, on a host without the restriction.
-      const browser = yield* browserScript(`printf '%s\\n' '${noUsableSandboxOutput[0]}' >&2\nexit 1`)
-      for (const command of startingCommands) {
-        const ran = yield* onHost(unrestrictedHost, browser, command)
-        assert.strictEqual(ran.code, engineUnavailable, command.join(" "))
-        assert.include(ran.stderr.split("\n"), noUsableSandboxKept, command.join(" "))
-        assert.strictEqual(
-          browserLogged(ran.stderr).includes(noUsableSandboxKept),
-          command.includes("debug"),
-          command.join(" ")
-        )
-        assert.notInclude(ran.stderr, "no-sandbox", command.join(" "))
-      }
-      const json = yield* onHost(unrestrictedHost, browser, ["fetch", "https://example.com/", "--in-process", "--json"])
-      const body = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(ErrorBody))(json.stdout.trim())
-      assert.include(body.error.message.split("\n"), noUsableSandboxKept)
-      assert.notInclude(json.stdout + json.stderr, "no-sandbox")
-    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+      const message = yield* startedOn(
+        unrestrictedHost,
+        `printf '%s\\n' '${noUsableSandboxOutput[0]}' >&2\nexit 1`,
+        noUsableSandboxKept
+      )
+      assert.include(message.split("\n"), noUsableSandboxKept)
+    }))
 })
 
 describe("xrio fetch, refusing what it can before the browser starts", () => {
