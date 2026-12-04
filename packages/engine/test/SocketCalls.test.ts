@@ -2,6 +2,11 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
 import { Effect, Option, Schedule, Schema } from "effect"
+import { createSocket as createUdpSocket, type Socket as UdpSocket } from "node:dgram"
+import { mkdtempSync, rmSync } from "node:fs"
+import { connect, createServer, type Server, type Socket } from "node:net"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import { addressOfBytes } from "../src/Address.ts"
 import * as SocketCalls from "../src/SocketCalls.ts"
 import * as FfiProcess from "./FfiProcess.ts"
@@ -206,6 +211,44 @@ describe.runIf(process.platform === "darwin")("SocketCalls.libproc on macOS", ()
       // launchd, the superuser's: the system does not answer for another user's process.
       if (user !== 0) assert.isUndefined(libproc.processOf(1))
     }))
+
+  // A record cut short is taken as a socket closed meanwhile, which refuses
+  // every connection checked beside it, so the records of sockets of other
+  // kinds must come whole.
+  it.live("reads this process's sockets whole while it holds sockets of other kinds", () =>
+    Effect.gen(function*() {
+      const libproc = yield* SocketCalls.libproc()
+      yield* Effect.acquireRelease(
+        Effect.callback<UdpSocket>((resume) => {
+          const udp = createUdpSocket("udp4")
+          udp.bind(0, "127.0.0.1", () => resume(Effect.succeed(udp)))
+        }),
+        (udp) => Effect.sync(() => udp.close())
+      )
+      const folder = yield* Effect.acquireRelease(
+        Effect.sync(() => mkdtempSync(join(tmpdir(), "xrio-sockets-"))),
+        (made) => Effect.sync(() => rmSync(made, { recursive: true, force: true }))
+      )
+      const path = join(folder, "unix")
+      const unixServer = yield* Effect.acquireRelease(
+        Effect.callback<Server>((resume) => {
+          const listening = createServer((accepted) => accepted.on("error", () => accepted.destroy()))
+          listening.listen(path, () => resume(Effect.succeed(listening)))
+        }),
+        (listening) =>
+          Effect.callback<void>((resume) => {
+            listening.close(() => resume(Effect.void))
+          })
+      )
+      yield* Effect.acquireRelease(
+        Effect.callback<Socket>((resume) => {
+          const unix = connect(path, () => resume(Effect.succeed(unix)))
+        }),
+        (unix) => Effect.sync(() => unix.destroy())
+      )
+      assert.isTrue(unixServer.listening)
+      assert.isTrue(libproc.tcpSocketsOf(process.pid)?.whole)
+    }).pipe(Effect.scoped))
 
   it.live("reads both ends of a loopback connection this process holds, and their states", () =>
     Effect.gen(function*() {
