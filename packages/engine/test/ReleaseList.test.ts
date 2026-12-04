@@ -78,6 +78,80 @@ describe("ReleaseList", () => {
     assert.strictEqual(Result.isSuccess(decodeUrl(url)), taken)
   })
 
+  // Pieces of URLs, the forms found so far among them, so that the texts they make are often taken.
+  const urlPiece = Schema.Literals([
+    "https:",
+    "http:",
+    "file:",
+    "/",
+    "//",
+    "\\",
+    "..",
+    ".",
+    "./",
+    "releases.example",
+    "RELEASES.example",
+    "base.invalid",
+    ":443",
+    ":8443",
+    "downloads",
+    "a.tar.xz",
+    "?",
+    "?a=1",
+    "#",
+    "#b",
+    "%2e",
+    "%2E",
+    "@",
+    "user",
+    ":secret",
+    " "
+  ])
+
+  it.prop(
+    "takes a download's URL as whole only where it is https, with no user name or password, and reads as its own text against any address",
+    [Schema.Array(urlPiece), Schema.Array(urlPiece)],
+    ([pieces, addressPieces]) => {
+      const url = pieces.join("")
+      if (ReleaseList.wholeUrlProblem(url) !== undefined) return
+      const parsed = URL.parse(url)
+      assert.strictEqual(parsed?.href, url)
+      assert.strictEqual(parsed?.protocol, "https:")
+      assert.strictEqual(`${parsed?.username}${parsed?.password}`, "")
+      for (
+        const address of [
+          "https://releases.example/releases.json",
+          "https://other.example/a/b/",
+          "http://127.0.0.1:8080/list.json",
+          "file:///lists/releases.json",
+          `https://${addressPieces.join("")}`
+        ]
+      ) {
+        const base = URL.parse(address)
+        if (base !== null) assert.strictEqual(URL.parse(url, base.href)?.href, url, address)
+      }
+    }
+  )
+
+  it.each(
+    [
+      ["https://releases.example/downloads/a.tar.xz", undefined],
+      ["./downloads/a.tar.xz", "is no absolute URL"],
+      ["http://releases.example/downloads/a.tar.xz", "is not an https URL"],
+      ["http://127.0.0.1:8081/a.tar.xz", "is not an https URL"],
+      ["https://user@releases.example/a.tar.xz", "has a user name or password"],
+      ["https://user:secret@releases.example/a.tar.xz", "has a user name or password"],
+      ["https://:secret@releases.example/a.tar.xz", "has a user name or password"],
+      ["https://RELEASES.example:443/downloads/a.tar.xz", "is not written as the URL Standard's parser writes it back"],
+      ["https:/downloads/a.tar.xz", "is not written as the URL Standard's parser writes it back"],
+      ["https:downloads/a.tar.xz", "is not written as the URL Standard's parser writes it back"],
+      ["https:/base.invalid/../downloads/a.tar.xz", "is not written as the URL Standard's parser writes it back"],
+      ["https://releases.example/a.tar.xz ", "is not written as the URL Standard's parser writes it back"]
+    ] as const
+  )("reads %s as a whole download URL, or why not: %s", (url, why) => {
+    assert.strictEqual(ReleaseList.wholeUrlProblem(url), why)
+  })
+
   it.prop(
     "orders versions as their numbers do, major first",
     [Version, Version],
@@ -576,6 +650,19 @@ describe("ReleaseList", () => {
         )
         assert.deepStrictEqual(read, Result.succeed(noted))
         assert.deepStrictEqual(listOf(ReleaseList.opened(served, [testKey.trusted])), Result.succeed(list))
+      }
+    )
+
+    it.prop(
+      "measures any text, as a writer bounds it, at the length it is served with as many signatures as a list carries",
+      [Note],
+      ([note]) => {
+        const noted = JSON.stringify({ ...list, note })
+        const signatures = Array.from({ length: ReleaseKeys.maxSignatures }, () => testKey.sign(noted))
+        assert.strictEqual(
+          ReleaseList.fullySignedLength(noted),
+          Buffer.byteLength(ReleaseList.servedText(noted, signatures))
+        )
       }
     )
 

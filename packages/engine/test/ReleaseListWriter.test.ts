@@ -24,7 +24,6 @@ import { gzipSync } from "node:zlib"
 import {
   archiveOf,
   copyFile,
-  listedUrlProblem,
   readCopy,
   readLocationDatabase,
   releaseList,
@@ -231,57 +230,6 @@ describe("ReleaseListWriter", () => {
     ([platform, path]) => {
       const archive = archiveOf(`${platform}=${path}`)
       assert.deepStrictEqual(Result.isSuccess(archive) ? archive.success : archive.failure, { platform, path })
-    }
-  )
-
-  // Pieces of URLs, the forms found so far among them, so that the texts they make are often taken.
-  const urlPiece = Schema.Literals([
-    "https:",
-    "http:",
-    "file:",
-    "/",
-    "//",
-    "\\",
-    "..",
-    ".",
-    "./",
-    "releases.example",
-    "RELEASES.example",
-    "base.invalid",
-    ":443",
-    ":8443",
-    "downloads",
-    "a.tar.xz",
-    "?",
-    "?a=1",
-    "#",
-    "#b",
-    "%2e",
-    "%2E",
-    "@",
-    "user",
-    " "
-  ])
-
-  it.prop(
-    "takes a download's URL only where it reads alike against any address, as its own text",
-    [Schema.Array(urlPiece), Schema.Array(urlPiece)],
-    ([pieces, addressPieces]) => {
-      const url = pieces.join("")
-      if (listedUrlProblem(url) !== undefined) return
-      assert.strictEqual(URL.parse(url)?.href, url)
-      for (
-        const address of [
-          "https://releases.example/releases.json",
-          "https://other.example/a/b/",
-          "http://127.0.0.1:8080/list.json",
-          "file:///lists/releases.json",
-          `https://${addressPieces.join("")}`
-        ]
-      ) {
-        const base = URL.parse(address)
-        if (base !== null) assert.strictEqual(URL.parse(url, base.href)?.href, url, address)
-      }
     }
   )
 
@@ -702,7 +650,9 @@ layer(Layer.merge(NodeServices.layer, trustingTestKey), { excludeTestServices: t
           ],
           ["https:/downloads/a.tar.xz", "is not written as the URL Standard's parser writes it back"],
           ["https:downloads/a.tar.xz", "is not written as the URL Standard's parser writes it back"],
-          ["https:/base.invalid/../downloads/a.tar.xz", "is not written as the URL Standard's parser writes it back"]
+          ["https:/base.invalid/../downloads/a.tar.xz", "is not written as the URL Standard's parser writes it back"],
+          // Of another file, so that only the rule on a whole URL refuses it.
+          ["https://user:secret@releases.example/downloads/b.tar.xz", "has a user name or password"]
         ].map(([url, why]) =>
           [
             `a list with a download's URL that cannot be compared, ${url}`,

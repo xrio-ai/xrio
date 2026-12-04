@@ -364,11 +364,6 @@ const EarlierList = Schema.StructWithRest(
 
 const decodeEarlier = Schema.decodeUnknownResult(Schema.fromJsonString(EarlierList))
 
-/** As many signatures as a list carries, each as long as any: what a list's length is measured with, signed. */
-const fullySigned: ReadonlyArray<ReleaseKeys.Signature> = Array.from(
-  { length: ReleaseKeys.maxSignatures },
-  () => ({ key: "0".repeat(16), signature: `${"A".repeat(86)}==` })
-)
 const decodeList = Schema.decodeUnknownResult(ReleaseList.ReleaseList)
 
 /**
@@ -389,24 +384,6 @@ const decodeListed = Schema.decodeUnknownOption(
 const decodeWithDatabase = Schema.decodeUnknownOption(Schema.Struct({ locationDatabase: Schema.Unknown }))
 
 /**
- * Why `url`, a download's URL as the earlier list gives it, cannot be
- * compared with these archives' URLs, or none: it must be an `https` URL
- * written exactly as the URL Standard's parser writes it back. Such a URL
- * names its scheme and host itself, so it reads alike against whatever
- * address the list is served from, and is read here against none. Every
- * other text, as `./a.tar.xz`, `https:/a.tar.xz` or a host in capitals,
- * is refused rather than resolved, since the writer does not have the
- * list's address the Engine resolves it against. The reason never quotes
- * the URL, which may hold a credential.
- */
-export const listedUrlProblem = (url: string): string | undefined => {
-  const parsed = URL.parse(url)
-  if (parsed === null) return "is no absolute URL"
-  if (parsed.protocol !== "https:") return "is not an https URL"
-  return parsed.href === url ? undefined : "is not written as the URL Standard's parser writes it back"
-}
-
-/**
  * What the Engine requests for `url`, a whole URL: its scheme, its host and
  * port, and the target it sends, its path and query. So an empty query and
  * a fragment, which no request sends, make no other.
@@ -421,7 +398,7 @@ const requestOf = (url: URL) => `${url.protocol}//${url.host}${url.pathname}${ur
  * database's URL may be listed already for an earlier build's database of
  * the same SHA-256 alone, as when two releases of one month share DB-IP's
  * file. A list that gives a download a URL this writer cannot compare
- * (`listedUrlProblem`) is refused too. `databases` holds each earlier build's
+ * (`ReleaseList.wholeUrlProblem`) is refused too. `databases` holds each earlier build's
  * location database as the list's text gives it, by the build's place, none
  * where it gives none, since the Engine's reading of a list leaves it out.
  */
@@ -443,10 +420,10 @@ const listedProblem = (
       if (listed === undefined) continue
       // A URL that is no text names no file a request is sent for, as the Engine reads a download.
       const listedUrl = typeof listed.url === "string" ? listed.url : undefined
-      const urlProblem = listedUrl === undefined ? undefined : listedUrlProblem(listedUrl)
+      const urlProblem = listedUrl === undefined ? undefined : ReleaseList.wholeUrlProblem(listedUrl)
       if (urlProblem !== undefined) {
-        return `The earlier list gives ${build.version} a download whose URL ${urlProblem}, which this writer cannot `
-          + "compare with this build's URLs"
+        return `The earlier list gives ${build.version} a download whose URL ${urlProblem}: this writer compares `
+          + "only https URLs without a user name or password, written as the URL Standard's parser writes them back"
       }
       const request = listedUrl === undefined ? undefined : requestOf(new URL(listedUrl))
       if (request === databaseRequest && !(isDatabase && listed.sha256 === database.sha256)) {
@@ -484,7 +461,7 @@ const listedProblem = (
  *   that an Engine that has read that list takes this one as the later.
  * - The list, once signed, must stay within the length the Engine reads
  *   (`ReleaseList.maxListBytes`), with as many signatures as a list carries
- *   (`ReleaseKeys.maxSignatures`).
+ *   (`ReleaseList.fullySignedLength`).
  */
 const withBuild = (
   previous: string | undefined,
@@ -533,7 +510,7 @@ const withBuild = (
   const text = `${
     JSON.stringify({ ...earlier.success, issuedAt: now, builds: [build, ...earlier.success.builds] }, null, 2)
   }\n`
-  const bytes = Buffer.byteLength(ReleaseList.servedText(text, fullySigned))
+  const bytes = ReleaseList.fullySignedLength(text)
   return bytes > ReleaseList.maxListBytes
     ? Result.fail(`The list would be ${bytes} bytes long, past the ${ReleaseList.maxListBytes} the Engine reads`)
     : Result.succeed(text)

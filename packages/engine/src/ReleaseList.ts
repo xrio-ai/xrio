@@ -32,6 +32,25 @@ export const releaseUrlProblem = (url: URL): string | undefined => {
   return "Expected an https URL, or an http one to this machine's loopback address"
 }
 
+/**
+ * Why `url`, a download's URL as a list's writer or the pin's writer reads
+ * it, is not a whole URL, or none when it is: an `https` URL without a user
+ * name or password, as `releaseUrlProblem` asks of one, and written exactly
+ * as the URL Standard's parser writes it back. Such a URL names its scheme
+ * and host itself, so it reads as itself against whatever address the list
+ * is served from, and the writers, which do not have that address, read it
+ * against none. Every other text, as `./a.tar.xz`, `https:/a.tar.xz` or a
+ * host in capitals, is refused rather than resolved. The reason, worded to
+ * follow "the URL", never quotes the URL, which may hold a credential.
+ */
+export const wholeUrlProblem = (url: string): string | undefined => {
+  const parsed = URL.parse(url)
+  if (parsed === null) return "is no absolute URL"
+  if (parsed.protocol !== "https:") return "is not an https URL"
+  if (parsed.username !== "" || parsed.password !== "") return "has a user name or password"
+  return parsed.href === url ? undefined : "is not written as the URL Standard's parser writes it back"
+}
+
 const releaseListUrlFilter = Schema.makeFilter((value: string) => {
   if (value !== value.trim()) return "Expected a URL without surrounding whitespace"
   const url = URL.parse(value)
@@ -658,6 +677,20 @@ export const openDownload = Effect.fn("ReleaseList.openDownload")(function*(
  * not one.
  */
 export const maxListBytes = 1024 * 1024
+
+/** As many signatures as a list may carry, each as long as one is. */
+const fullySigned: ReadonlyArray<ReleaseKeys.Signature> = Array.from(
+  { length: ReleaseKeys.maxSignatures },
+  () => ({ key: "0".repeat(16), signature: `${"A".repeat(86)}==` })
+)
+
+/**
+ * How many bytes the list whose text is `text` takes as it is served
+ * (`servedText`) with as many signatures as a list may carry: the length a
+ * writer holds to `maxListBytes` before the list is signed, so that no
+ * signing of it makes it longer than the Engine reads.
+ */
+export const fullySignedLength = (text: string): number => Buffer.byteLength(servedText(text, fullySigned))
 
 /** How long the list may take to answer by default, and again to send its answer. */
 export const defaultMaxWait: Duration.Input = "30 seconds"
