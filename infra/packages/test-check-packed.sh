@@ -13,7 +13,8 @@
 # sees: by an entry that is a link, a file of a kind it may not hold, an
 # entry outside its package folder, or a header whose size the check cannot
 # read; by a license other than MIT, a name no package of the workspace has,
-# a dependency at another version than the workspace installs, or one whose
+# a name the packages are not published under, as names-check.mjs reads
+# `tests/PackageNames.ts`'s list, a dependency at another version than the workspace installs, or one whose
 # license is not on the list; by an import of a package it does not declare,
 # of a development dependency, of a file outside it, or in a declaration's
 # import type; by each loader the lint rules refuse, under a comment that
@@ -126,6 +127,8 @@ fails_check unread-size "$fixture/unread-size.tgz" "the archive's header at byte
 # Its manifest.
 broken_contract not-mit "manifest.license = 'AGPL-3.0-only'" '' 'xrio-contract: its license is AGPL-3.0-only, not MIT'
 broken_contract not-ours "manifest.name = 'xrio-elsewhere'" '' 'xrio-elsewhere: no package of the workspace has this name'
+broken_contract unlisted-name "manifest.name = 'xrio-engine'" '' \
+  'the package is named xrio-engine, which is not a name it may be published under: xrio-dev, xrio-contract, xrio-sdk'
 broken_contract other-version "manifest.peerDependencies = { effect: 'file:../engine' }" '' \
   'xrio-contract: its peerDependencies give effect as "file:../engine", while the workspace installs'
 broken_contract dependency-off-the-list "manifest.dependencies = { '@xrio-dev/engine': '0.0.0' }" '' \

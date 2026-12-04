@@ -11,9 +11,11 @@
 # holds each, an MIT package, to the license boundary as packed: its
 # archive's entries, its dependencies' versions and licenses, and the lint
 # rules that refuse an import it does not declare, as
-# `lint/PackedBoundary.ts` says. Each package is built and packed as pack.sh
-# says. Nothing is published. With --packed, it checks the packed files
-# named instead, as its test does to files it has broken.
+# `lint/PackedBoundary.ts` says. names-check.mjs holds its name to the names
+# the packages are published under, and to its folder's. Each package is
+# built and packed as pack.sh says. Nothing is published. With --packed, it
+# checks the packed files named instead, as its test does to files it has
+# broken, each against the names alone, since no folder is given.
 #
 # usage: check-packed.sh <package directory>...
 #        check-packed.sh --packed <packed file>...
@@ -26,7 +28,11 @@ source "$here/pack.sh"
 # shellcheck source=license-files.sh
 source "$here/license-files.sh"
 
-# Every check, whatever the first finds, so that a failure shows every problem.
+# Every check of the packed file <packed>, packed from <folder>, from the
+# repository's root, if given, whatever the first finds, so that a failure
+# shows every problem.
+#
+# usage: check <packed> [<folder>]
 failed=0
 check() {
   echo "== $(basename "$1")"
@@ -34,6 +40,7 @@ check() {
   "$root/node_modules/.bin/attw" --profile esm-only "$1" || failed=1
   check_license_files "$1" || failed=1
   node "$here/boundary-check.mjs" "$1" || failed=1
+  node "$here/names-check.mjs" "$@" || failed=1
 }
 
 if [[ ${1-} == --packed ]]; then
@@ -47,6 +54,7 @@ readonly out
 trap 'rm -rf "$out"' EXIT
 for package in "$@"; do
   packed="$(pack_package "$package" "$out")"
-  check "$packed"
+  folder="$(cd "$package" && pwd)"
+  check "$packed" "${folder#"$root"/}"
 done
 exit "$failed"

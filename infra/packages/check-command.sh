@@ -13,6 +13,8 @@
 #   from the build's own;
 # - its manifest declares no dependency of any kind and no install script,
 #   and its command is the bundle's;
+# - its name is the one the package is published under, `xrio-dev`, as
+#   names-check.mjs reads it from `tests/PackageNames.ts`'s list;
 # - npm installs it, into a folder of its own, on each Node it is checked on:
 #   Node at the floor its `engines` names, and the newest Node 26, 26.14.0,
 #   published on 2026-11-30, each downloaded by pnpm at that exact version,
@@ -99,6 +101,7 @@ check_packed() {
       process.exit(problems.length === 0 ? 0 : 1)
     })
   ' || problems=1
+  node "$here/names-check.mjs" "$tarball" apps/xrio || problems=1
   return "$problems"
 }
 
