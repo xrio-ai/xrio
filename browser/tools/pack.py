@@ -22,7 +22,10 @@ this build, with their modes, binaries stripped; none of what it adds to a
 desktop, as icons, a wrapper script or a menu entry. Of those, it leaves out
 the setuid sandbox, which an archive a user unpacks cannot install with its
 owner and mode, and what LEFT_OUT names. To them it adds Xrio's own, as
-XRIO_OWN names them. Nothing else of the output directory goes in.
+XRIO_OWN names them. Nothing else of the output directory goes in. So on a
+host that restricts unprivileged user namespaces, as Ubuntu 23.10 and later
+do with AppArmor, the archive's browser does not start until the host's
+AppArmor profile allows it.
 
 Every file is copied once, hashed as it is copied, and every check reads
 that copy, which is what goes into the archive: a file changed in OUT or
