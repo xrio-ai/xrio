@@ -8,11 +8,14 @@ import { existsSync, readFileSync, realpathSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import {
+  embeddedPackages,
   LicenseNotAllowed,
   noticesFileName,
   NoticesProblem,
   packageFolderOf,
+  packageNameOf,
   patchSelectorOf,
+  sourceMapReferenceOf,
   writeThirdPartyNotices
 } from "../scripts/ThirdPartyNotices.ts"
 
@@ -210,46 +213,61 @@ describe("writeThirdPartyNotices", () => {
       assert.notInclude(text, "Not read")
     }))
 
-  it.effect("lists a package a dependency's build embeds, as its source map names it, with the text kept for it", () =>
+  it.effect("lists a package a dependency's build embeds, as its source map names it, with the text kept for that version", () =>
     Effect.gen(function*() {
+      const kept = embeddedPackages.find((embedded) => embedded.name === "core-js")
+      assert.isDefined(kept, "no text is kept for core-js")
       const map = JSON.stringify({
         version: 3,
         sources: ["webpack://host/./node_modules/core-js/internals/a.js", "webpack://host/./src/own.js", null],
         mappings: ""
       })
-      const { result, text } = yield* notices(
-        {
-          ...host("host", {
-            "build/main.js": "export {}\n//# sourceMappingURL=main.js.map\n",
-            "build/main.js.map": map
-          }),
-          // The map in the module's own comment.
-          ...host("inline", {
-            "main.js": `export {}\n//# sourceMappingURL=data:application/json;base64,${
-              Buffer.from(map).toString("base64")
-            }\n`
-          }),
-          // A map the package does not ship, which cannot be read.
-          ...host("unmapped", { "main.js": "export {}\n//# sourceMappingURL=main.js.map\n" })
-        },
-        (root) => [
-          storedModule(root, "host", "1.0.0", "build/main.js"),
-          storedModule(root, "inline", "1.0.0", "main.js"),
-          storedModule(root, "unmapped", "1.0.0", "main.js")
-        ]
+      /** The host of the kept text at `version`, whose module `build/main.js` ends in `comment`. */
+      const embedding = (version: string, comment: string, files: Files = {}) => ({
+        files: stored(kept.host, version, "Apache-2.0", {
+          LICENSE: "Apache\n",
+          "build/main.js": `export {}\n${comment}\n`,
+          ...files
+        }),
+        modules: (root: string) => [storedModule(root, kept.host, version, "build/main.js")]
+      })
+      const listedHost = `${kept.host} ${kept.hostVersion}`
+      const coreJs = `core-js ${kept.version}, embedded in ${listedHost}`
+      const forms: ReadonlyArray<readonly [comment: string, files: Files]> = [
+        ["//# sourceMappingURL=main.js.map", { "build/main.js.map": map }],
+        // The map in the module's own comment, as rolldown writes it, with its charset.
+        [`//# sourceMappingURL=data:application/json;charset=utf-8;base64,${Buffer.from(map).toString("base64")}`, {}]
+      ]
+      for (const [comment, files] of forms) {
+        const { files: all, modules } = embedding(kept.hostVersion, comment, files)
+        const { result, text } = yield* notices(all, modules)
+        assert.strictEqual(result._tag, "Success")
+        assert.deepStrictEqual(listedIn(text), [coreJs, listedHost])
+        assert.include(
+          text,
+          `${coreJs}\nLicense: MIT\n\n---- LICENSE ----\n\nCopyright (c) 2013–2025 Denis Pushkarev (zloirock.ru)\n`
+        )
+      }
+      // A map the package does not ship, which cannot be read.
+      const unmapped = yield* notices(
+        host("unmapped", { "main.js": "export {}\n//# sourceMappingURL=main.js.map\n" }),
+        (root) => [storedModule(root, "unmapped", "1.0.0", "main.js")]
       )
-      assert.strictEqual(result._tag, "Success")
-      assert.deepStrictEqual(listedIn(text), [
-        "core-js, embedded in host 1.0.0",
-        "core-js, embedded in inline 1.0.0",
-        "host 1.0.0",
-        "inline 1.0.0",
-        "unmapped 1.0.0"
-      ])
+      assert.deepStrictEqual(listedIn(unmapped.text), ["unmapped 1.0.0"])
+      // Another version of the host may embed another version, whose copyright lines differ.
+      const otherVersion = embedding("0.0.1", "//# sourceMappingURL=main.js.map", { "build/main.js.map": map })
+      const otherFailed = yield* failure(otherVersion.files, otherVersion.modules)
       assert.include(
-        text,
-        "core-js, embedded in host 1.0.0\nLicense: MIT\n\n---- LICENSE ----\n\nCopyright (c) 2013–2025 Denis Pushkarev (zloirock.ru)\n"
+        otherFailed?.message,
+        `${kept.host} 0.0.1 embeds core-js, whose license text this repository keeps only as ${listedHost} embeds it`
       )
+      // A map in a data URL that holds no JSON in base64, which cannot be read.
+      const unreadable = embedding(
+        kept.hostVersion,
+        `//# sourceMappingURL=data:application/json,${encodeURIComponent(map)}`
+      )
+      const unreadableFailed = yield* failure(unreadable.files, unreadable.modules)
+      assert.include(unreadableFailed?.message, "names its source map in a data URL that holds no JSON in base64")
       const failed = yield* failure(
         host("padded", {
           "main.js": "export {}\n//# sourceMappingURL=main.js.map\n",
@@ -361,6 +379,8 @@ describe("writeThirdPartyNotices", () => {
         // A notice is no license.
         [stored("silent", "1.0.0", "MIT", { NOTICE: "A notice\n" }), noLicenseText],
         [stored("silent", "1.0.0", "MIT", { LICENSE: " \n\n", NOTICE: "A notice\n" }), noLicenseText],
+        // Nor is a notice in a folder of license texts.
+        [stored("silent", "1.0.0", "MIT", { "LICENSES/NOTICE.txt": "A notice\n" }), noLicenseText],
         // A license in a folder inside the package is that folder's.
         [stored("silent", "1.0.0", "MIT", { "lib/LICENSE": "MIT\n" }), noLicenseText],
         [
@@ -463,7 +483,9 @@ describe("packageFolderOf", () => {
       const separator = windows ? "\\" : "/"
       const start = windows ? "C:" : ""
       const folder = [start, ...prefix, "node_modules", ...(scoped ? [scope] : []), name].join(separator)
-      assert.strictEqual(packageFolderOf([folder, ...inside].join(separator)), folder)
+      const found = packageFolderOf([folder, ...inside].join(separator))
+      assert.strictEqual(found, folder)
+      assert.strictEqual(packageNameOf(found ?? ""), scoped ? `${scope}/${name}` : name)
     }
   )
 
@@ -475,6 +497,78 @@ describe("packageFolderOf", () => {
     assert.isUndefined(packageFolderOf(`/${inside.join("/")}/node_modules/${scope}/index.js`))
     assert.isUndefined(packageFolderOf(`/${inside.join("/")}/node_modules/${inside[0]}`))
   })
+})
+
+/** A module's text before its comment, with no `=`, so with no `sourceMappingURL=` of its own. */
+const ModuleText = Schema.String.check(Schema.isPattern(/^[^=]*$/))
+/** The forms of the comment, a line's or a block's, `@` being the older one. */
+const Comment = Schema.Literals(["//#", "//@", "/*#"])
+type Comment = typeof Comment.Type
+/** A source map's JSON, which may hold any text. */
+const MapContent = Schema.Record(Schema.String, Schema.String)
+/** Up to three parameters of a media type, as `charset=utf-8`. */
+const Parameters = Schema.Array(Schema.String.check(Schema.isPattern(/^[a-z][a-z0-9-]{0,8}=[a-z0-9-]{1,8}$/))).check(
+  Schema.isMaxLength(3)
+)
+/** A media type other than JSON's. */
+const MediaType = Schema.String.check(Schema.isPattern(/^(?:text|image|application)\/[a-z]{1,8}$/))
+/** A URL's scheme other than `data`. */
+const Scheme = Schema.String.check(Schema.isPattern(/^[a-z][a-z0-9+.-]{0,8}$/))
+
+/** `text` ending in a comment of the form `comment` that names `url`, after an earlier one that names another map. */
+const withComment = (text: string, comment: Comment, url: string) =>
+  `//# sourceMappingURL=earlier.js.map\n${text}\n${comment} sourceMappingURL=${url}${comment === "/*#" ? " */" : ""}\n`
+
+describe("sourceMapReferenceOf", () => {
+  it.prop(
+    "reads the last comment's relative path as a file beside the module",
+    [ModuleText, Comment, Inside],
+    ([text, comment, inside]) => {
+      const path = inside.join("/")
+      assert.deepStrictEqual(sourceMapReferenceOf(withComment(text, comment, path)), { _tag: "File", path })
+    }
+  )
+
+  it.prop(
+    "reads a data URL of JSON in base64 as the map itself, whatever parameters its media type has",
+    [ModuleText, Comment, MapContent, Parameters, Schema.Boolean],
+    ([text, comment, content, parameters, upper]) => {
+      const json = JSON.stringify(content)
+      const mediaType = upper ? "APPLICATION/JSON" : "application/json"
+      const url = `data:${mediaType}${parameters.map((parameter) => `;${parameter}`).join("")};base64,${
+        Buffer.from(json).toString("base64")
+      }`
+      assert.deepStrictEqual(sourceMapReferenceOf(withComment(text, comment, url)), { _tag: "Inline", json })
+    }
+  )
+
+  it.prop(
+    "takes any other data URL as unreadable, JSON written without base64 or another media type in base64",
+    [ModuleText, Comment, MapContent, Parameters, MediaType],
+    ([text, comment, content, parameters, mediaType]) => {
+      const json = JSON.stringify(content)
+      const withParameters = parameters.map((parameter) => `;${parameter}`).join("")
+      for (
+        const url of [
+          `data:application/json${withParameters},${encodeURIComponent(json)}`,
+          `data:${mediaType}${withParameters};base64,${Buffer.from(json).toString("base64")}`
+        ]
+      ) {
+        assert.deepStrictEqual(sourceMapReferenceOf(withComment(text, comment, url)), { _tag: "Unreadable", url })
+      }
+    }
+  )
+
+  it.prop(
+    "finds nothing in a module that names no map, or names one by an absolute path or another scheme",
+    [ModuleText, Comment, Inside, Scheme],
+    ([text, comment, inside, scheme]) => {
+      const path = inside.join("/")
+      assert.isUndefined(sourceMapReferenceOf(text))
+      assert.isUndefined(sourceMapReferenceOf(withComment(text, comment, `/${path}`)))
+      if (scheme !== "data") assert.isUndefined(sourceMapReferenceOf(withComment(text, comment, `${scheme}://${path}`)))
+    }
+  )
 })
 
 describe("patchSelectorOf", () => {
@@ -545,9 +639,12 @@ describe("the xrio command's dependencies", () => {
       yield* fileSystem.copyFile(join(repositoryRoot, "pnpm-workspace.yaml"), join(root, "pnpm-workspace.yaml"))
       yield* fileSystem.writeFileString(join(root, "package.json"), manifest("bundled", "0.0.0", "AGPL-3.0-only"))
       const folders = productionPackages()
-      // pdf.js's legacy builds, which the content package reads PDFs with, embed core-js.
+      // pdf.js's legacy builds, which the content package reads PDFs with,
+      // embed core-js, at the version whose text is kept for them.
       const pdfjs = folders.find((folder) => manifestOf(folder).name === "pdfjs-dist") ?? ""
       const legacy = ["pdf.mjs", "pdf.worker.mjs"].map((file) => join(pdfjs, "legacy/build", file))
+      const coreJs = embeddedPackages.find((embedded) => embedded.name === "core-js" && embedded.host === "pdfjs-dist")
+      for (const file of legacy) assert.include(readFileSync(file, "utf8"), `version: '${coreJs?.version}'`)
       yield* writeThirdPartyNotices({
         packageFolder: root,
         modules: [...folders.map((folder) => join(folder, "package.json")), ...legacy]
@@ -557,7 +654,10 @@ describe("the xrio command's dependencies", () => {
         const { name, version } = manifestOf(folder)
         return `${name} ${version}`
       })
-      assert.sameMembers(listed, [...new Set(expected), `core-js, embedded in pdfjs-dist ${manifestOf(pdfjs).version}`])
+      assert.sameMembers(listed, [
+        ...new Set(expected),
+        `core-js ${coreJs?.version}, embedded in pdfjs-dist ${manifestOf(pdfjs).version}`
+      ])
       // The packages the bundle is known to hold, so that a lookup that found
       // too few fails here too.
       for (const name of ["effect", "pdfjs-dist", "@photostructure/tz-lookup", "linkedom", "yaml"]) {

@@ -4,9 +4,8 @@
  * of every dependency whose code the bundle holds, and of every package of
  * the workspace it holds under a license other than its own, written into
  * one file at the package's root, `THIRD_PARTY_NOTICES.txt`, which is packed
- * with it. It is written for the
- * `xrio` package's build, to be called after the bundler has written its
- * files and before the package is packed.
+ * with it. It is written for the `xrio` package's build, to be called after
+ * the bundler has written its files and before the package is packed.
  */
 import { Effect, FileSystem, Path, Schema } from "effect"
 import { fileURLToPath } from "node:url"
@@ -34,17 +33,32 @@ const allowedLicenses: ReadonlySet<string> = new Set([
   "CC0-1.0"
 ])
 
-/**
- * The packages that installed packages carry inside their own files, as their
- * own builds bundled them, each with the license it declares. None of them is
- * installed, so its license text cannot be read from `node_modules`: this
- * repository keeps it in `embedded/<name>/LICENSE` beside this module,
- * copied from the package's own npm release. pdf.js's legacy builds embed
- * core-js, whose text is 3.51.0's, the version they embed.
- */
-const embeddedLicenses: ReadonlyMap<string, string> = new Map([["core-js", "MIT"]])
+/** A package that an installed package carries inside its own files, as its own build bundled it. */
+interface EmbeddedPackage {
+  readonly name: string
+  /** The version the host embeds, read from the host's files, whose license text this repository keeps. */
+  readonly version: string
+  readonly license: string
+  /** The package that embeds it, and the one version of it whose files were read for `version`. */
+  readonly host: string
+  readonly hostVersion: string
+}
 
-/** Where this repository keeps the license texts of `embeddedLicenses`. */
+/**
+ * The packages installed packages embed, each with the license it declares.
+ * None of them is installed, so its license text cannot be read from
+ * `node_modules`: this repository keeps it in `embedded/<name>@<version>/LICENSE`
+ * beside this module, copied from that version's npm release. Each is kept for
+ * one version of its host only, since another version of the host may embed
+ * another version, whose copyright lines differ: a host at any other version
+ * fails until its files are read again and the text kept for what it embeds.
+ * pdf.js's legacy builds embed core-js, whose version they record as `3.51.0`.
+ */
+export const embeddedPackages: ReadonlyArray<EmbeddedPackage> = [
+  { name: "core-js", version: "3.51.0", license: "MIT", host: "pdfjs-dist", hostVersion: "6.5.438" }
+]
+
+/** Where this repository keeps the license texts of `embeddedPackages`. */
 const embeddedFolder = fileURLToPath(new URL("embedded", import.meta.url))
 
 /** A bundled package declares a license that is not on the list of those a bundled package may have. */
@@ -84,9 +98,9 @@ const decodeSourceMap = Schema.decodeUnknownEffect(Schema.fromJsonString(SourceM
 /** One bundled package, as its notice names it. */
 interface BundledPackage {
   readonly name: string
-  /** Its version, or, for a package another embeds, the package that embeds it, by name and version. */
   readonly version: string
-  readonly embedded: boolean
+  /** For a package another embeds, the package that embeds it, by name and version. */
+  readonly embeddedIn: string | undefined
   readonly license: string
   /** Its license and notice files, each by its path from the package's root, with its text as the package ships it. */
   readonly files: ReadonlyArray<readonly [path: string, text: string]>
@@ -115,7 +129,7 @@ export const packageFolderOf = (moduleId: string): string | undefined => {
 }
 
 /** The name of the package at `folder`, as `packageFolderOf` gives it: its last part, with its scope's before it. */
-const packageNameOf = (folder: string): string => {
+export const packageNameOf = (folder: string): string => {
   const parts = folder.split(/[\\/]/)
   const name = parts.at(-1) ?? ""
   const scope = parts.at(-2) ?? ""
@@ -154,6 +168,16 @@ const isCode = (fileName: string): boolean => /\.(?:[cm]?[jt]sx?|json|map)$/i.te
  */
 const isLicenseOrNotice = (fileName: string): boolean =>
   !isCode(fileName) && (isLicenseFile(fileName) || /notice/i.test(fileName))
+
+/**
+ * Whether a license or notice file, by its path from the package's root, is a
+ * license text: one named as a license file, or one in a folder so named, as
+ * REUSE's `LICENSES/MIT.txt`, but for a notice there, as `LICENSES/NOTICE.txt`.
+ */
+const isLicenseText = (file: string): boolean => {
+  const [name = "", folder] = file.split(/[\\/]/).toReversed()
+  return isLicenseFile(name) || (folder !== undefined && isLicenseFile(folder) && !/notice/i.test(name))
+}
 
 /** The first of `folders` that holds a file named `fileName`. */
 const firstHolding = Effect.fn("ThirdPartyNotices.firstHolding")(function*(
@@ -301,10 +325,45 @@ const licenseAndNoticeFiles = Effect.fn("ThirdPartyNotices.licenseAndNoticeFiles
   return found.flat()
 })
 
+/** Where a module's source map is, as its `sourceMappingURL` comment names it. */
+export type SourceMapReference =
+  /** The map is the comment's own data, this JSON. */
+  | { readonly _tag: "Inline"; readonly json: string }
+  /** The map is the file at this path from the module's folder. */
+  | { readonly _tag: "File"; readonly path: string }
+  /** The comment holds a `data:` URL of another form, whose map cannot be read. */
+  | { readonly _tag: "Unreadable"; readonly url: string }
+
+/** A `data:` URL of JSON in base64, with any parameters of its media type, as the `charset=utf-8` that bundlers write. */
+const inlineMap = /^data:application\/json(?:;[^;,]*)*;base64,/i
+
 /**
- * The text of the source map `module` names in its last `sourceMappingURL`
- * comment, a file beside it or the comment's own data; nothing when it names
- * none, or a file it does not ship, or a map elsewhere, which is not read.
+ * Where the source map is that `text`, a module's, names after its last
+ * `sourceMappingURL=`, up to the first whitespace: a `data:` URL of JSON in
+ * base64 is the map itself, whatever parameters its media type has; any
+ * other `data:` URL is unreadable; a relative path is a file beside the
+ * module. Nothing for a module that names none, or names a map elsewhere, by
+ * an absolute path or a URL of another scheme, which is not read.
+ */
+export const sourceMapReferenceOf = (text: string): SourceMapReference | undefined => {
+  const comment = "sourceMappingURL="
+  const at = text.lastIndexOf(comment)
+  if (at === -1) return undefined
+  const url = text.slice(at + comment.length).split(/\s/, 1)[0] ?? ""
+  const inline = inlineMap.exec(url)
+  if (inline !== null) {
+    return { _tag: "Inline", json: Buffer.from(url.slice(inline[0].length), "base64").toString("utf8") }
+  }
+  if (/^data:/i.test(url)) return { _tag: "Unreadable", url }
+  if (url === "" || /^[a-z][a-z0-9+.-]*:/i.test(url) || url.startsWith("/")) return undefined
+  return { _tag: "File", path: url }
+}
+
+/**
+ * The text of the source map `module` names, as `sourceMapReferenceOf` reads
+ * it: the comment's own data, or a file beside it; nothing when it names
+ * none, or a file it does not ship, or a map elsewhere. Fails on a `data:`
+ * URL it cannot read, since what that map names would go unlisted.
  */
 const sourceMapOf = Effect.fn("ThirdPartyNotices.sourceMapOf")(function*(module: string) {
   const fileSystem = yield* FileSystem.FileSystem
@@ -312,14 +371,15 @@ const sourceMapOf = Effect.fn("ThirdPartyNotices.sourceMapOf")(function*(module:
   const text = yield* fileSystem.readFileString(module).pipe(
     Effect.mapError((error) => new NoticesProblem({ message: `${module} cannot be read: ${error.message}` }))
   )
-  const comment = "sourceMappingURL="
-  const at = text.lastIndexOf(comment)
-  if (at === -1) return undefined
-  const url = text.slice(at + comment.length).split(/\s/, 1)[0] ?? ""
-  const inline = "data:application/json;base64,"
-  if (url.startsWith(inline)) return Buffer.from(url.slice(inline.length), "base64").toString("utf8")
-  if (url === "" || /^[a-z][a-z0-9+.-]*:/i.test(url) || url.startsWith("/")) return undefined
-  const file = path.join(path.dirname(module), url)
+  const reference = sourceMapReferenceOf(text)
+  if (reference === undefined) return undefined
+  if (reference._tag === "Inline") return reference.json
+  if (reference._tag === "Unreadable") {
+    return yield* new NoticesProblem({
+      message: `${module} names its source map in a data URL that holds no JSON in base64, which cannot be read`
+    })
+  }
+  const file = path.join(path.dirname(module), reference.path)
   const shipped = yield* fileSystem.exists(file).pipe(
     Effect.mapError((error) => new NoticesProblem({ message: `${file} cannot be looked up: ${error.message}` }))
   )
@@ -338,7 +398,9 @@ const embeddedIn = Effect.fn("ThirdPartyNotices.embeddedIn")(function*(module: s
   const map = yield* sourceMapOf(module)
   if (map === undefined) return []
   const { sources } = yield* decodeSourceMap(map).pipe(
-    Effect.mapError(() => new NoticesProblem({ message: `the source map of ${module} cannot be read as one` }))
+    Effect.mapError((error) =>
+      new NoticesProblem({ message: `the source map of ${module} cannot be read as one: ${error.message}` })
+    )
   )
   return sources.flatMap((source) => {
     const folder = source === null ? undefined : packageFolderOf(source)
@@ -347,22 +409,31 @@ const embeddedIn = Effect.fn("ThirdPartyNotices.embeddedIn")(function*(module: s
   })
 })
 
-/** The notice of `name`, which the package `host` embeds, from the license text this repository keeps for it. */
+/**
+ * The notice of `name`, which the package `host` embeds, from the license text
+ * this repository keeps for it as that version of `host` embeds it.
+ */
 const readEmbedded = Effect.fn("ThirdPartyNotices.readEmbedded")(function*(name: string, host: BundledPackage) {
   const path = yield* Path.Path
-  const license = embeddedLicenses.get(name)
-  if (license === undefined) {
+  const kept = embeddedPackages.filter((embedded) => embedded.name === name && embedded.host === host.name)
+  const embedded = kept.find((candidate) => candidate.hostVersion === host.version)
+  if (embedded === undefined) {
+    const keptFor = kept.map((candidate) => `${candidate.host} ${candidate.hostVersion}`).join(", ")
     return yield* new NoticesProblem({
-      message:
-        `${host.name} ${host.version} embeds ${name}, whose license text this repository does not keep: add it to embeddedLicenses`
+      message: `${host.name} ${host.version} embeds ${name}, whose license text this repository ${
+        kept.length === 0 ? "does not keep" : `keeps only as ${keptFor} embeds it`
+      }: read which version of ${name} it embeds, and keep that version's text in embeddedPackages`
     })
   }
-  const [, text] = yield* fileText(embeddedFolder, path.join(embeddedFolder, name, "LICENSE"))
+  const [, text] = yield* fileText(
+    embeddedFolder,
+    path.join(embeddedFolder, `${embedded.name}@${embedded.version}`, "LICENSE")
+  )
   return {
     name,
-    version: `${host.name} ${host.version}`,
-    embedded: true,
-    license,
+    version: embedded.version,
+    embeddedIn: `${host.name} ${host.version}`,
+    license: embedded.license,
     files: [["LICENSE", text]],
     patch: undefined
   } satisfies BundledPackage
@@ -386,7 +457,7 @@ const readPackage = Effect.fn("ThirdPartyNotices.readPackage")(function*(
   }
   if (!allowedLicenses.has(license)) return yield* new LicenseNotAllowed({ packageName: name, version, license })
   const rootFiles = yield* licenseAndNoticeFiles(folder, folder)
-  const licenseText = rootFiles.some(([file, text]) => isLicenseFile(file) && text.trim() !== "")
+  const licenseText = rootFiles.some(([file, text]) => isLicenseText(file) && text.trim() !== "")
   if (!licenseText) {
     return yield* new NoticesProblem({
       message:
@@ -399,7 +470,7 @@ const readPackage = Effect.fn("ThirdPartyNotices.readPackage")(function*(
   return {
     name,
     version,
-    embedded: false,
+    embeddedIn: undefined,
     license,
     files: [...rootFiles, ...innerFiles.flat()],
     patch
@@ -429,7 +500,9 @@ const noticesText = (packages: ReadonlyArray<BundledPackage>): string => {
   const notices = packages.map((bundled) =>
     [
       rule,
-      bundled.embedded ? `${bundled.name}, embedded in ${bundled.version}` : `${bundled.name} ${bundled.version}`,
+      `${bundled.name} ${bundled.version}${
+        bundled.embeddedIn === undefined ? "" : `, embedded in ${bundled.embeddedIn}`
+      }`,
       `License: ${bundled.license}`,
       ...(bundled.patch === undefined
         ? []
@@ -459,8 +532,9 @@ const noticesText = (packages: ReadonlyArray<BundledPackage>): string => {
  * does (`patchedDependencies` in `pnpm-workspace.yaml`). Two copies of one
  * version that ship different files are each listed. A package that a
  * dependency's module embeds, as its source map's `sources` name it under a
- * `node_modules` folder, is listed too, with the license text this repository
- * keeps for it (`embeddedLicenses`).
+ * `node_modules` folder, is listed too, with the version and the license text
+ * this repository keeps for it as that version of the dependency embeds it
+ * (`embeddedPackages`).
  *
  * A module under a `node_modules` folder is a dependency's. Any other is the
  * workspace's own, and its package, the nearest folder above it with a
@@ -474,7 +548,8 @@ const noticesText = (packages: ReadonlyArray<BundledPackage>): string => {
  * declares a license other than those allowed (`LicenseNotAllowed`), or
  * declares none, ships no license file with text at its root, or cannot be
  * read, or when a module embeds a package whose license text this repository
- * does not keep (`NoticesProblem`).
+ * does not keep for that version of the module's package, or names its source
+ * map in a `data:` URL that cannot be read (`NoticesProblem`).
  */
 export const writeThirdPartyNotices = Effect.fn("ThirdPartyNotices.write")(function*(options: {
   readonly packageFolder: string
