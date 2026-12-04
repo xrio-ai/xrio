@@ -122,7 +122,6 @@ export const profile = (attachment: Attachment): string | undefined => {
 /** `text` as one word in a POSIX shell: in single quotes, each of its own written as `'\''`, so that quotes pair. */
 const shellQuoted = (text: string) => `'${text.replaceAll("'", "'\\''")}'`
 
-/** `path` named in a comment, quoted for a shell, or, holding an `unreadable` character, said to hold one. */
 /** `path` quoted for a shell, to name it in a comment, or undefined for one holding an `unreadable` character. */
 const nameable = (path: string) => unreadable.test(path) ? undefined : shellQuoted(path)
 
@@ -154,13 +153,13 @@ const notCovered = (attachment: Attachment, contents: Contents): ReadonlyArray<s
   ]
   const others = contents.others.flatMap(({ executablePath, folder }) => {
     if (executablePath !== undefined && covers(attachment, executablePath)) return []
-    const build = `The build in ${nameable(folder) ?? "a folder whose path holds a control or format character"}`
+    const opening = `The build in ${nameable(folder) ?? "a folder whose path holds a control or format character"}`
     return [
       executablePath === undefined
-        ? `${build} has no browser at ${buildExecutable} at its top, so this profile does not cover it either: if an `
+        ? `${opening} has no browser at ${buildExecutable} at its top, so this profile does not cover it either: if an `
           + "Engine still runs it, run xrio browser apparmor-profile with --browser naming its browser, for a profile "
           + "of its own."
-        : `${build} has its browser at ${buildExecutable} resolve elsewhere, so this profile does not cover it `
+        : `${opening} has its browser at ${buildExecutable} resolve elsewhere, so this profile does not cover it `
           + `either: if an Engine still runs it, ${profileOf(executablePath)}.`
     ]
   })
