@@ -14,6 +14,9 @@ const countryCode = Schema.decodeSync(CountryCode)
 const whyNoBuildTime = (bytes: Uint8Array) =>
   Result.getFailure(LocationDatabase.builtAt(bytes)).pipe(Option.getOrElse(() => ""))
 
+/** Why `bytes` are no location database (`LocationDatabase.facts`), or nothing where they are one. */
+const refusal = (bytes: Uint8Array) => Result.getFailure(LocationDatabase.facts(bytes)).pipe(Option.getOrUndefined)
+
 /** A city as DB-IP Lite City records it: coordinates, but no timezone. */
 const dbIpCity = (country: string, city: string, latitude: number, longitude: number) => ({
   city: { names: { en: city } },
@@ -173,6 +176,43 @@ layer(NodeServices.layer, { excludeTestServices: true })("LocationDatabase", (it
       const text = yield* temporaryFile(new TextEncoder().encode("not a database"))
       assert.include((yield* Effect.flip(LocationDatabase.open(text))).reason, "not a MaxMind DB file")
       assert.include((yield* Effect.flip(openWith([], { ipVersion: 5 }))).reason, "no IP version")
+    }))
+
+  it.effect("reads what a database's metadata says of it, whatever its type and build time", () =>
+    Effect.sync(() => {
+      assert.deepStrictEqual(
+        LocationDatabase.facts(maxMindDb(entries, { databaseType: "DBIP-City-Lite" })),
+        Result.succeed({ databaseType: "DBIP-City-Lite", ipVersion: 6, buildEpoch })
+      )
+      assert.deepStrictEqual(
+        LocationDatabase.facts(maxMindDb([], { ipVersion: 4, buildEpoch: 0 })),
+        Result.succeed({ databaseType: "Xrio-Test-City", ipVersion: 4, buildEpoch: 0 })
+      )
+      // A type that is no text, a build time the reader reads as no whole number of seconds, and one it reads as 0.
+      const cases: ReadonlyArray<readonly [WriteOptions, Partial<LocationDatabase.Facts>]> = [
+        [{ databaseType: null }, { databaseType: undefined }],
+        [{ databaseType: 7 }, { databaseType: undefined }],
+        [{ buildEpoch: "soon" }, { buildEpoch: undefined }],
+        [{ buildEpoch: 1.5 }, { buildEpoch: undefined }],
+        [{ buildEpoch: "" }, { buildEpoch: 0 }]
+      ]
+      for (const [options, expected] of cases) {
+        const read = LocationDatabase.facts(maxMindDb([], options))
+        assert.isTrue(Result.isSuccess(read), JSON.stringify(options))
+        if (Result.isSuccess(read)) assert.deepInclude(read.success, expected, JSON.stringify(options))
+      }
+    }))
+
+  it.effect("refuses bytes past the bound before it reads them, and bytes of no database the Engine opens", () =>
+    Effect.sync(() => {
+      // Zeros, which take no memory until they are read: refused by their length alone, not as no MaxMind DB file.
+      assert.deepStrictEqual(refusal(new Uint8Array(LocationDatabase.maxBytes + 1)), { _tag: "TooLong" })
+      assert.strictEqual(
+        whyNoBuildTime(new Uint8Array(LocationDatabase.maxBytes + 1)),
+        `longer than the ${LocationDatabase.maxBytes} bytes a location database may be`
+      )
+      assert.strictEqual(refusal(new TextEncoder().encode("not a database"))?._tag, "NotMaxMindDb")
+      assert.deepStrictEqual(refusal(maxMindDb([], { ipVersion: 5 })), { _tag: "NoIpVersion" })
     }))
 
   it.effect("gives when a database it opens was built, by the rule it opens one by, and refuses any other", () =>

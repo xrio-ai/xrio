@@ -26,14 +26,6 @@ class LocationDatabaseNotFetched extends Schema.TaggedError<LocationDatabaseNotF
 
 const notFetched = (message: string) => new LocationDatabaseNotFetched({ message })
 
-/**
- * The longest a location database may be unpacked, in bytes: DB-IP Lite City
- * of 2026-12 is 125,263,009, and a file that unpacks past 1 GiB, over eight
- * times as much, is not one. The release's file is verified by its SHA-256
- * before it is unpacked, so this bounds only a list that names another.
- */
-const maxDatabaseBytes = 1024 * 1024 * 1024
-
 /** How long a fetch waits for another to put its database in place before it gives up. */
 const lockWait = Duration.seconds(30)
 
@@ -66,13 +58,13 @@ interface OnDisk {
 
 /**
  * The database at `file` (`OnDisk`), where it is a file no longer than
- * `maxDatabaseBytes` that the Engine opens; none where it is missing or is
- * not, so that it is replaced.
+ * `LocationDatabase.maxBytes` that the Engine opens; none where it is
+ * missing or is not, so that it is replaced.
  */
 const onDisk = Effect.fn("LocationDatabaseFetch.onDisk")(function*(file: string) {
   const fileSystem = yield* FileSystem.FileSystem
   const info = yield* Effect.option(fileSystem.stat(file))
-  if (Option.isNone(info) || info.value.type !== "File" || Number(info.value.size) > maxDatabaseBytes) {
+  if (Option.isNone(info) || info.value.type !== "File" || Number(info.value.size) > LocationDatabase.maxBytes) {
     return Option.none<OnDisk>()
   }
   const bytes = yield* Effect.option(fileSystem.readFile(file))
@@ -112,12 +104,20 @@ const asNew = (found: Option.Option<OnDisk>, buildEpoch: number): Option.Option<
   return Option.map(kept, (it) => it.buildEpoch)
 }
 
-/** `packed` unpacked as gzip, refused past `maxDatabaseBytes`. */
+/**
+ * `packed` unpacked as gzip, refused past `LocationDatabase.maxBytes`. The
+ * release's file is verified by its SHA-256 before it is unpacked, so this
+ * bounds only a list that names another.
+ */
 const gunzipped = Effect.fn("LocationDatabaseFetch.gunzipped")(function*(packed: Uint8Array) {
   return yield* Effect.tryPromise({
     try: () =>
       new Promise<Buffer>((resolve, reject) =>
-        gunzip(packed, { maxOutputLength: maxDatabaseBytes }, (error, bytes) => error ? reject(error) : resolve(bytes))
+        gunzip(
+          packed,
+          { maxOutputLength: LocationDatabase.maxBytes },
+          (error, bytes) => error ? reject(error) : resolve(bytes)
+        )
       ),
     catch: (cause) => notFetched(`it is no gzip file that can be unpacked: ${messageOf(cause)}`)
   })

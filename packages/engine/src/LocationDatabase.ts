@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import timezoneAt from "@photostructure/tz-lookup"
-import { Context, Effect, FileSystem, Layer, Option, Result, Schema } from "effect"
+import { Context, Effect, FileSystem, Layer, Match, Option, Result, Schema } from "effect"
 import { Reader, type Response } from "mmdb-lib"
 import type { CountryCode } from "xrio-contract"
 import { canonicalAddress } from "./Address.ts"
@@ -103,38 +103,97 @@ const locationOf = (record: DatabaseRecord): Location => {
 const messageOf = (cause: unknown) => cause instanceof Error ? cause.message : String(cause)
 
 /**
- * `bytes` read as a location database the Engine opens, or why they are
- * none: a MaxMind DB file whose metadata gives an IP version of 4 or 6. The
- * reader uses Buffer's methods; the bytes are wrapped, not copied.
+ * The longest a location database may be, in bytes: DB-IP Lite City of
+ * 2026-12 is 125,263,009, and a file past 1 GiB, over eight times as much, is
+ * not one. What unpacks or reads one for `facts` stops at it.
  */
-const readerOf = (bytes: Uint8Array): Result.Result<Reader<Response>, string> => {
+export const maxBytes = 1024 * 1024 * 1024
+
+/** What a location database's metadata says of it (`facts`). */
+export interface Facts {
+  /** Its type, as `DBIP-City-Lite` or `GeoLite2-City`, or undefined where the metadata gives no text for it. */
+  readonly databaseType: string | undefined
+  /** The IP version of the addresses it holds: 6 for a database that holds IPv4 addresses too. */
+  readonly ipVersion: 4 | 6
+  /**
+   * When it was built, in whole seconds since 1970 UTC, or undefined where
+   * the metadata's value is no whole number of seconds. The reader reads the
+   * value as a number, so one that is no number, as an empty string, is 0.
+   */
+  readonly buildEpoch: number | undefined
+}
+
+/** Why bytes are no location database (`facts`), each told in words by `whyNot`. */
+export type NotADatabase =
+  | { readonly _tag: "TooLong" }
+  | { readonly _tag: "NotMaxMindDb"; readonly cause: string }
+  | { readonly _tag: "NoIpVersion" }
+
+/** `refusal` in words, as a reason that follows the database's name or path. */
+const whyNot = (refusal: NotADatabase): string =>
+  Match.valueTags(refusal, {
+    TooLong: () => `longer than the ${maxBytes} bytes a location database may be`,
+    NotMaxMindDb: ({ cause }) => `not a MaxMind DB file: ${cause}`,
+    NoIpVersion: () => "its metadata gives no IP version, 4 or 6"
+  })
+
+/**
+ * `bytes` read as a location database the Engine opens, with the IP version
+ * its metadata gives, or why they are none: a MaxMind DB file whose metadata
+ * gives an IP version of 4 or 6. The reader uses Buffer's methods; the bytes
+ * are wrapped, not copied.
+ */
+const readerOf = (
+  bytes: Uint8Array
+): Result.Result<{ readonly reader: Reader<Response>; readonly ipVersion: 4 | 6 }, NotADatabase> => {
   let reader: Reader<Response>
   try {
     reader = new Reader<Response>(Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength))
   } catch (cause) {
-    return Result.fail(`not a MaxMind DB file: ${messageOf(cause)}`)
+    return Result.fail({ _tag: "NotMaxMindDb", cause: messageOf(cause) })
   }
   const { ipVersion } = reader.metadata
   return ipVersion === 4 || ipVersion === 6
-    ? Result.succeed(reader)
-    : Result.fail("its metadata gives no IP version, 4 or 6")
+    ? Result.succeed({ reader, ipVersion })
+    : Result.fail({ _tag: "NoIpVersion" })
+}
+
+const decodeText = Schema.decodeUnknownOption(Schema.String)
+
+/**
+ * What the location database `bytes` hold says of itself (`Facts`), where
+ * they are one the Engine opens (`open`) of `maxBytes` at most, or why they
+ * are none (`NotADatabase`). Its records are not read. This is the one rule
+ * for what a location database is: each caller then holds the facts to its
+ * own bar, as `builtAt` does.
+ */
+export const facts = (bytes: Uint8Array): Result.Result<Facts, NotADatabase> => {
+  if (bytes.byteLength > maxBytes) return Result.fail({ _tag: "TooLong" })
+  return Result.map(readerOf(bytes), ({ ipVersion, reader }) => {
+    const { buildEpoch, databaseType } = reader.metadata
+    // The reader gives the metadata's value read as a number, as a date: one that is no number is read as 0 or NaN.
+    const seconds = buildEpoch.getTime() / 1000
+    return {
+      databaseType: Option.getOrUndefined(decodeText(databaseType)),
+      ipVersion,
+      buildEpoch: Number.isSafeInteger(seconds) ? seconds : undefined
+    }
+  })
 }
 
 /**
  * When the location database `bytes` hold was built, in whole seconds since
  * 1970 UTC, as its metadata gives it (`build_epoch`), where the bytes are one
- * the Engine opens (`open`), or why not: so that `xrio browser update` tells
+ * the Engine opens (`facts`), or why not: so that `xrio browser update` tells
  * a database on disk older than its release's by the rule the Engine opens
  * one by.
  */
 export const builtAt = (bytes: Uint8Array): Result.Result<number, string> =>
-  Result.flatMap(readerOf(bytes), (reader) => {
-    // The reader gives the metadata's value read as a number, as a date: one that is no number is read as 0 or NaN.
-    const seconds = reader.metadata.buildEpoch.getTime() / 1000
-    return Number.isSafeInteger(seconds) && seconds > 0
-      ? Result.succeed(seconds)
-      : Result.fail("its metadata gives no build time")
-  })
+  Result.flatMap(Result.mapError(facts(bytes), whyNot), ({ buildEpoch }) =>
+    // Its bar: a time after 1970, which the fetch compares with the release's.
+    buildEpoch !== undefined && buildEpoch > 0
+      ? Result.succeed(buildEpoch)
+      : Result.fail("its metadata gives no build time"))
 
 /**
  * Opens the location database at `path`: a MaxMind DB file with city
@@ -146,9 +205,8 @@ export const open = Effect.fn("LocationDatabase.open")(function*(path: string) {
   const unavailable = (reason: string) => new LocationDatabaseUnavailable({ path, reason })
   const bytes = yield* fileSystem.readFile(path).pipe(Effect.mapError((error) => unavailable(error.message)))
   const read = readerOf(bytes)
-  if (Result.isFailure(read)) return yield* unavailable(read.failure)
-  const reader = read.success
-  const { ipVersion } = reader.metadata
+  if (Result.isFailure(read)) return yield* unavailable(whyNot(read.failure))
+  const { ipVersion, reader } = read.success
 
   const lookup = Effect.fn("LocationDatabase.lookup")(function*(address: string) {
     const unknown = (reason: string) => new LocationUnknown({ address, reason })
