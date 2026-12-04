@@ -38,7 +38,7 @@ EOF
 # The selected Xcode's SDK, XRIO_TEST_SDK or the release's.
 cat >"$work/bin/xcrun" <<'EOF'
 #!/usr/bin/env bash
-[[ $* == "--sdk macosx --show-sdk-version" ]]
+[[ $* == "--sdk macosx --show-sdk-version" ]] || exit 1
 echo "${XRIO_TEST_SDK:-26.5}"
 EOF
 chmod +x "$work/bin/xcrun"
@@ -61,13 +61,18 @@ for target in "$@"; do
   case $target in
     chrome)
       # On macOS, an app bundle whose executable loads the framework beside
-      # it, through the link a framework keeps to its current version.
+      # it, through the link a framework keeps to its current version, here
+      # one of two that hold the same files; and a resource with a link to it.
       if [[ $(uname -s) == Darwin ]]; then
         app=$out/Chromium.app/Contents
         framework="$app/Frameworks/Chromium Framework.framework/Versions"
-        mkdir -p "$app/MacOS" "$framework/1"
-        printf '%s\n' "${XRIO_TEST_FRAMEWORK:-framework}" >"$framework/1/Chromium Framework"
-        ln -sfn 1 "$framework/Current"
+        mkdir -p "$app/MacOS" "$app/Resources" "$framework/1" "$framework/2"
+        for number in 1 2; do
+          printf '%s\n' "${XRIO_TEST_FRAMEWORK:-framework}" >"$framework/$number/Chromium Framework"
+        done
+        ln -sfn "${XRIO_TEST_CURRENT:-1}" "$framework/Current"
+        printf 'Resource\n' >"$app/Resources/fixture.pak"
+        ln -sfn fixture.pak "$app/Resources/current.pak"
         executable=$app/MacOS/Chromium
       else
         executable=$out/chrome
@@ -112,7 +117,7 @@ hash_variant() {
 
 check_chrome_record() {
   local variant=$1 identity
-  if [[ $(uname -s) == Darwin ]]; then
+  if building_for_mac; then
     # shellcheck disable=SC2016 # Expanded by the inner shell.
     identity="chrome_app $(bash -c 'source "$1"; directory_sha256 "$2"' bash "$work/browser/tools/common.sh" \
       "$src/out/xrio-$variant/Chromium.app")"
@@ -166,24 +171,62 @@ for variant in release dcheck; do
   diff -u "$work/priority-expected.txt" "$XRIO_TEST_PRIORITY" || die "the build ran at a lower priority than it was started with"
 done
 
-# On macOS the browser's code is in the bundle's framework, not in its
-# executable, so a change there alone changes the record. An Xcode whose SDK
-# is not the release's stops the build before it compiles.
-if [[ $(uname -s) == Darwin ]]; then
+# What a build does on macOS, on every system: a stand-in uname says the build
+# runs there, and stand-ins for sha256sum and readlink cannot read a file or
+# link of the bundle whose path ends as XRIO_TEST_UNREADABLE says.
+mkdir "$work/macos"
+cat >"$work/macos/uname" <<EOF
+#!/usr/bin/env bash
+if [[ \$* == -s ]]; then echo Darwin; else exec "$(command -v uname)" "\$@"; fi
+EOF
+for tool in sha256sum readlink; do
+  cat >"$work/macos/$tool" <<EOF
+#!/usr/bin/env bash
+for argument; do
+  if [[ -n \${XRIO_TEST_UNREADABLE:-} && \$argument == *"\$XRIO_TEST_UNREADABLE" ]]; then
+    echo "$tool: \$argument: Permission denied" >&2
+    exit 1
+  fi
+done
+exec "$(command -v "$tool")" "\$@"
+EOF
+done
+chmod +x "$work/macos"/*
+(
+  export PATH="$work/macos:$PATH"
+  record=$src/out/xrio-release/XRIO_CHROME_BUILD.txt
+  build_chrome() { "$work/browser/tools/build.sh" "$src" release chrome >"$work/build.log" 2>&1; }
+  build_chrome || { cat "$work/build.log" >&2; exit 1; }
+  check_chrome_record release
+  [[ $(tail -n 1 "$record") == "chrome_app "* ]] || die "a build on macOS did not record its app bundle"
+  # The browser's code is in the bundle's framework, not in its executable,
+  # and the framework's current version is a link: a change to either alone
+  # changes the record.
+  before=$(tail -n 1 "$record")
+  XRIO_TEST_FRAMEWORK=changed build_chrome || { cat "$work/build.log" >&2; exit 1; }
+  check_chrome_record release
+  [[ $(tail -n 1 "$record") != "$before" ]] || die "a change to the app bundle's framework left the browser's record as it was"
+  XRIO_TEST_CURRENT=2 build_chrome || { cat "$work/build.log" >&2; exit 1; }
+  check_chrome_record release
+  [[ $(tail -n 1 "$record") != "$before" ]] || die "a link moved in the app bundle left the browser's record as it was"
+  # A file or link of the bundle that cannot be read leaves no record.
+  for unreadable in /fixture.pak /current.pak; do
+    if XRIO_TEST_UNREADABLE=$unreadable build_chrome; then
+      die "a build whose bundle has a file or link it cannot read ($unreadable) succeeded"
+    fi
+    grep -qF "Permission denied" "$work/build.log" || { cat "$work/build.log" >&2; die "the unreadable $unreadable was not read"; }
+    [[ ! -e $record ]] || die "a build whose bundle has a file or link it cannot read ($unreadable) wrote the browser's record"
+  done
+  # An Xcode whose SDK is not the release's stops the build before it
+  # compiles.
   rm -f "$XRIO_TEST_TARGETS"
-  if XRIO_TEST_SDK=27.2 "$work/browser/tools/build.sh" "$src" release chrome >"$work/build.log" 2>&1; then
+  if XRIO_TEST_SDK=27.2 build_chrome; then
     die "a build with another macOS SDK than the release's succeeded"
   fi
   grep -qF "the selected Xcode's macOS SDK is 27.2, and $version builds with 26.5" "$work/build.log" ||
     { cat "$work/build.log" >&2; die "another macOS SDK was not reported"; }
   [[ ! -e $XRIO_TEST_TARGETS ]] || die "a build with another macOS SDK compiled"
-  before=$(tail -n 1 "$src/out/xrio-release/XRIO_CHROME_BUILD.txt")
-  XRIO_TEST_FRAMEWORK=changed "$work/browser/tools/build.sh" "$src" release chrome >"$work/build.log" 2>&1 ||
-    { cat "$work/build.log" >&2; exit 1; }
-  check_chrome_record release
-  [[ $(tail -n 1 "$src/out/xrio-release/XRIO_CHROME_BUILD.txt") != "$before" ]] ||
-    die "a change to the app bundle's framework left the browser's record as it was"
-fi
+)
 
 # A font the list no longer names is removed, and one whose checksum differs
 # from the list's stops the build before it compiles.

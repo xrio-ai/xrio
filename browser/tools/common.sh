@@ -486,17 +486,20 @@ chrome_executable() {
   fi
 }
 
-# One checksum for every file and symbolic link in a directory, by path, so
-# that a change to any of them changes it.
+# One checksum for a directory: each file's path and content, and each
+# symbolic link's path and target, so that a change to any of them changes
+# it. Modes are left out. A file or link that cannot be read fails it, rather
+# than leaving the file out of the checksum.
 directory_sha256() (
   set -o pipefail
+  local files links
   cd "$1" || exit
-  {
-    find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum
-    find . -type l -print0 | LC_ALL=C sort -z | while IFS= read -r -d '' link; do
-      printf 'link %s -> %s\n' "$link" "$(readlink "$link")"
-    done
-  } | sha256sum | cut -d' ' -f1
+  files=$(find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum) || exit
+  links=$(find . -type l -print0 | LC_ALL=C sort -z | while IFS= read -r -d '' link; do
+    target=$(readlink "$link") || exit
+    printf 'link %s -> %s\n' "$link" "$target"
+  done) || exit
+  printf '%s\n%s\n' "$files" "$links" | sha256sum | cut -d' ' -f1
 )
 
 # Identifies the completed browser. Only a build that requests chrome writes

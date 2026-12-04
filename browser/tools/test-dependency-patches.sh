@@ -33,6 +33,9 @@ mkdir -p "$src/chrome" "$src/third_party/plain" "$src/third_party/absent"
 IFS=. read -r major minor build patch <<<"$version"
 printf 'MAJOR=%s\nMINOR=%s\nBUILD=%s\nPATCH=%s\n' "$major" "$minor" "$build" "$patch" >"$src/chrome/VERSION"
 echo "A file of src's own." >"$src/third_party/plain/README.md"
+# The SDK a release builds with on macOS, as Chromium's file declares it.
+mkdir -p "$src/build/config/mac"
+printf '  mac_sdk_official_version = "26.5"\n' >"$src/build/config/mac/mac_sdk.gni"
 git -C "$src" init -q
 for repo in "$src" "$src/third_party/dep" "$src/third_party/other"; do
   git init -q "$repo"
@@ -53,7 +56,7 @@ done
 # Chromium's checkouts ignore what a dependency's own work tree holds; only a
 # dependency's HEAD shows in src's status.
 git -C "$src" config diff.ignoreSubmodules dirty
-git -C "$src" add chrome/VERSION third_party/plain third_party/dep third_party/other 2>/dev/null
+git -C "$src" add chrome/VERSION build/config/mac/mac_sdk.gni third_party/plain third_party/dep third_party/other 2>/dev/null
 git -C "$src" update-index --add --cacheinfo "160000,$(git -C "$src/third_party/dep" rev-parse HEAD),third_party/absent"
 git -C "$src" commit -q -m "Release fixture"
 git -C "$src" tag "$version"
@@ -84,6 +87,8 @@ SH
 for tool in gn autoninja; do
   printf '#!/usr/bin/env bash\n# SPDX-License-Identifier: AGPL-3.0-only\nexit 0\n' >"$work/bin/$tool"
 done
+# On macOS, build.sh checks the selected Xcode's SDK against the release's.
+printf '#!/usr/bin/env bash\n# SPDX-License-Identifier: AGPL-3.0-only\necho 26.5\n' >"$work/bin/xcrun"
 chmod +x "$work/bin"/*
 export PATH="$work/bin:$PATH" XRIO_TEST_SRC=$src XRIO_TEST_VERSION=$version
 
