@@ -637,13 +637,24 @@ describe("ReleaseList", () => {
       }
     })
 
-    it.effect("is checked against no key in this release, which reads no list until the project's keys are made", () =>
+    it.effect("is checked against this release's two keys, the signing key and the one held apart, and no other", () =>
       Effect.gen(function*() {
+        // Written out again, so that a change to the keys this release trusts is made here too, on purpose.
+        const halves = ["Sx/czZ5APbBQEFfdMhh7+zaZR4lgYrqo7P4KaAdJUCs=", "Dhm8N1wtDclfYaAOVFaheeKHcqIXSYkyDLi/RnfhgA0="]
+        const trusted = yield* ReleaseKeys.Trusted
+        assert.deepStrictEqual(
+          trusted.map(({ id, publicKey }) => ({
+            id,
+            raw: Buffer.from(publicKey.export({ format: "jwk" }).x ?? "", "base64url").toString("base64")
+          })),
+          halves.map((raw) => ({
+            id: createHash("sha256").update(Buffer.from(raw, "base64")).digest("hex").slice(0, 16),
+            raw
+          }))
+        )
         const { origin } = yield* serveReleases(() => [200, {}, signedList(list)])
         const error = yield* Effect.flip(ReleaseList.read(urlOf(`${origin}/releases.json`)))
-        assert.strictEqual(error.reason, "its signature is refused: this release of xrio trusts no key to sign it yet")
-        // No key until the project's keys are made: only the change that adds them changes this.
-        assert.deepStrictEqual(yield* ReleaseKeys.Trusted, [])
+        assert.strictEqual(error.reason, "its signature is refused: it is signed by no key this release of xrio trusts")
       }).pipe(Effect.scoped))
   })
 })
