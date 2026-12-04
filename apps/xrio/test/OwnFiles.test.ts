@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
-import { Effect, FileSystem } from "effect"
+import { Duration, Effect, FileSystem } from "effect"
 import { vi } from "vitest"
 import { joinedAsWritten } from "../src/Folders.ts"
 import * as OwnFiles from "../src/OwnFiles.ts"
@@ -34,7 +34,7 @@ vi.mock("node:fs/promises", async (original) => {
   }
 })
 
-layer(NodeServices.layer, { excludeTestServices: true })("OwnFiles.writeSynced", (it) => {
+layer(NodeServices.layer, { excludeTestServices: true })("OwnFiles", (it) => {
   it.effect("writes the bytes to a new file only this user can read, and refuses a file already there", () =>
     Effect.gen(function*() {
       const fileSystem = yield* FileSystem.FileSystem
@@ -53,9 +53,34 @@ layer(NodeServices.layer, { excludeTestServices: true })("OwnFiles.writeSynced",
       const file = joinedAsWritten(yield* fileSystem.makeTempDirectoryScoped(), OwnFiles.scratchName("record"))
       closing.failsFor = file
       // A failure the caller's handling sees: neither a success nor a defect.
+      const failedBefore = closing.failed
       const failure = yield* Effect.flip(OwnFiles.writeSynced(file, new TextEncoder().encode("held\n")))
-      assert.strictEqual(closing.failed, 1)
+      assert.strictEqual(closing.failed, failedBefore + 1)
       assert.strictEqual(failure._tag, "OwnFileProblem")
       assert.strictEqual(failure.message, `${file} could not be written: EIO: i/o error, close`)
+    }))
+
+  it.effect("takes no lock whose file cannot be closed: it fails, runs nothing, and leaves no lock behind", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const folder = yield* fileSystem.makeTempDirectoryScoped()
+      const lock = joinedAsWritten(folder, ".lock")
+      const holding = (publish: Effect.Effect<string>) =>
+        OwnFiles.whileLocked(folder, ".lock", Duration.seconds(1), "another holder is busy", publish)
+      closing.failsFor = lock
+      const failedBefore = closing.failed
+      let published = false
+      // A failure the install's, the select's and the fetch's handling sees: neither a success nor a defect.
+      const failure = yield* Effect.flip(holding(Effect.sync(() => {
+        published = true
+        return "published"
+      })))
+      assert.strictEqual(closing.failed, failedBefore + 1)
+      assert.strictEqual(failure._tag, "OwnFileProblem")
+      assert.strictEqual(failure.message, `${lock} could not be made: EIO: i/o error, close`)
+      assert.isFalse(published)
+      assert.isFalse(yield* fileSystem.exists(lock))
+      // So the next holder takes it at once.
+      assert.strictEqual(yield* holding(Effect.succeed("published")), "published")
     }))
 })

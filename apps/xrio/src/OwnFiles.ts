@@ -10,7 +10,7 @@
 import { Clock, Duration, Effect, FileSystem, Option, Schema } from "effect"
 import { randomBytes } from "node:crypto"
 import { constants } from "node:fs"
-import { open } from "node:fs/promises"
+import { type FileHandle, open } from "node:fs/promises"
 import { joinedAsWritten } from "./Folders.ts"
 import { codeOf } from "./PrivateFile.ts"
 
@@ -73,24 +73,29 @@ export const readOwn = Effect.fn("OwnFiles.readOwn")(function*(file: string) {
 export const scratchName = (what: string) => `.${what}-${randomBytes(6).toString("hex")}`
 
 /**
+ * Writes `bytes` to the new file `handle` holds, syncs it to the disk, and
+ * closes it. A file that cannot be closed fails it as a write does, since a
+ * disk over a network may report a full quota only then, so that the caller
+ * goes on as for any failed write. Through Node's own file handle: Effect's
+ * file system turns a failed close into a defect, which no caller's handling
+ * of failures sees.
+ */
+const writeAndClose = async (handle: FileHandle, bytes: Uint8Array) => {
+  try {
+    await handle.writeFile(bytes)
+    await handle.sync()
+  } finally {
+    await handle.close()
+  }
+}
+
+/**
  * Writes `bytes` to `file`, a new file only this user can read, synced to the
- * disk before it returns. A file that cannot be closed fails it as a write
- * does, since a disk over a network may report a full quota only then, so
- * that the caller goes on as for any failed write. Through Node's own file
- * handle: Effect's file system turns a failed close into a defect, which no
- * caller's handling of failures sees.
+ * disk and closed before it returns (`writeAndClose`).
  */
 export const writeSynced = Effect.fn("OwnFiles.writeSynced")(function*(file: string, bytes: Uint8Array) {
   yield* Effect.tryPromise({
-    try: async () => {
-      const handle = await open(file, "wx", 0o600)
-      try {
-        await handle.writeFile(bytes)
-        await handle.sync()
-      } finally {
-        await handle.close()
-      }
-    },
+    try: async () => writeAndClose(await open(file, "wx", 0o600), bytes),
     catch: (error) => problem(`${file} could not be written: ${reasonOf(error)}`)
   })
 })
@@ -127,26 +132,27 @@ const isRunning = (pid: number) => {
 /**
  * Makes `file` holding `text` where no file is, or gives false where one
  * is: the step each lock is taken by. A file it made whose text could not
- * all be written, as on a full disk, it removes before it fails, since only
- * a file that holds its marker whole is one its holder lets go of.
+ * all be written, synced and closed (`writeAndClose`), as on a full disk, it
+ * removes before it fails, since only a file that holds its marker whole is
+ * one its holder lets go of.
  */
 const made = Effect.fn("OwnFiles.made")(function*(file: string, text: string) {
   const fileSystem = yield* FileSystem.FileSystem
-  return yield* Effect.scoped(Effect.gen(function*() {
-    const handle = yield* fileSystem.open(file, { flag: "wx", mode: 0o600 })
-    // Made by this holder, so removed where its marker is not all written. Synced before the scope closes the
-    // file, which it does with no typed failure, so that a write the disk refuses only later, as on a full quota
-    // over a network, fails here, while the file can still be removed.
-    yield* Effect.andThen(handle.writeAll(new TextEncoder().encode(text)), handle.sync).pipe(
-      Effect.onError(() => Effect.ignore(fileSystem.remove(file, { force: true })))
-    )
-    return true
-  })).pipe(
-    Effect.catchTag("PlatformError", (error) =>
-      error.reason._tag === "AlreadyExists"
-        ? Effect.succeed(false)
-        : Effect.fail(problem(`${file} could not be made: ${error.message}`)))
-  )
+  const opened = yield* Effect.tryPromise({
+    try: () =>
+      open(file, "wx", 0o600).then(
+        Option.some,
+        (error: unknown) => codeOf(error) === "EEXIST" ? Option.none() : Promise.reject(error)
+      ),
+    catch: (error) => problem(`${file} could not be made: ${reasonOf(error)}`)
+  })
+  if (Option.isNone(opened)) return false
+  // Made by this holder, so removed where its marker is not all written, or its close fails.
+  yield* Effect.tryPromise({
+    try: () => writeAndClose(opened.value, new TextEncoder().encode(text)),
+    catch: (error) => problem(`${file} could not be made: ${reasonOf(error)}`)
+  }).pipe(Effect.onError(() => Effect.ignore(fileSystem.remove(file, { force: true }))))
+  return true
 })
 
 /**
