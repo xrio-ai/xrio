@@ -31,6 +31,7 @@ import * as Stopwatch from "../src/Stopwatch.ts"
 import * as Storage from "../src/Storage.ts"
 import { named, request } from "./CacheKeys.ts"
 import { removals } from "./CacheLog.ts"
+import { migrateAsNewer, readAsNewer } from "./NewerEngine.ts"
 import { floorFor } from "./SmallDisk.ts"
 import { hour, stepWallClockBack, withWallTime } from "./WallClock.ts"
 
@@ -231,6 +232,25 @@ describe("Cache", () => {
       assert.strictEqual(yield* loads, 2)
       assert.strictEqual(fourth.meta.ageMs, minute)
       assert.deepStrictEqual(fourth.data, third.data)
+    })))
+
+  it.effect("reads and keeps nothing once a newer Engine has migrated the database, and loads live", () =>
+    run(Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const { directory, fetch, loads } = yield* setUp()
+      yield* fetch({ maxAgeMs: 10 * minute })
+      const files = yield* fileSystem.readDirectory(`${directory}/cache`)
+      const rows = readAsNewer(directory, "SELECT key, stored_at, expires_at FROM cache_entries")
+      assert.lengthOf(rows, 1)
+      yield* migrateAsNewer(directory)
+      yield* TestClock.adjust(minute)
+      // Neither the cached result is read, nor the live one kept.
+      const { value: live, messages } = yield* logging(fetch({ maxAgeMs: 10 * minute }))
+      assert.isFalse(live.meta.cached)
+      assert.strictEqual(yield* loads, 2)
+      assert.isNotEmpty(messages)
+      assert.deepStrictEqual(yield* fileSystem.readDirectory(`${directory}/cache`), files)
+      assert.deepStrictEqual(readAsNewer(directory, "SELECT key, stored_at, expires_at FROM cache_entries"), rows)
     })))
 
   it.effect("takes a result as old as each request allows, so a shorter maximum age loads live", () =>

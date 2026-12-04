@@ -14,12 +14,13 @@ import {
   Ref,
   Schema,
   Scope,
-  Semaphore
+  Semaphore,
+  Stream
 } from "effect"
 import * as Reactivity from "effect/reactivity/Reactivity"
 import * as SqlClient from "effect/sql/SqlClient"
 import type * as Connection from "effect/sql/SqlConnection"
-import { LockTimeoutError, SqlError } from "effect/sql/SqlError"
+import { LockTimeoutError, SqlError, UnknownError } from "effect/sql/SqlError"
 import * as Statement from "effect/sql/Statement"
 import { statfsSync, statSync } from "node:fs"
 import { realpath } from "node:fs/promises"
@@ -521,6 +522,9 @@ export const inTransaction =
 
 const failed = (reason: string) => new MigrationFailed({ reason })
 
+const newerReason = (found: number, known: number) =>
+  `it is at version ${found}, from a newer Engine; this one knows ${known}`
+
 /**
  * Brings the database to the version of the last of `steps` by running, in
  * order, each step after its version. All of them run in one transaction, so
@@ -537,9 +541,7 @@ export const migrate = Effect.fn("Storage.migrate")(function*(steps: ReadonlyArr
       Effect.mapError((error) => failed(`its version could not be read: ${reasonOf(error)}`))
     )
     // Running an older Engine on it must not undo or misread a newer one's work.
-    if (version > steps.length) {
-      return yield* failed(`it is at version ${version}, from a newer Engine; this one knows ${steps.length}`)
-    }
+    if (version > steps.length) return yield* failed(newerReason(version, steps.length))
     for (const [index, step] of steps.entries()) {
       if (index < version) continue
       yield* step.pipe(Effect.mapError((error) => failed(`step ${index + 1} failed: ${reasonOf(error)}`)))
@@ -548,7 +550,12 @@ export const migrate = Effect.fn("Storage.migrate")(function*(steps: ReadonlyArr
     yield* sql.unsafe(`PRAGMA user_version = ${steps.length}`)
     return steps.length - version
   })).pipe(
-    Effect.catchTag("SqlError", (error) => Effect.fail(failed(reasonOf(error))))
+    // Storage's own client refuses the transaction itself once it reads the
+    // newer version (`NewerDatabase`), before the check above.
+    Effect.catchTag("SqlError", (error) => {
+      const newer = newerOf(error)
+      return Effect.fail(failed(newer === undefined ? reasonOf(error) : newerReason(newer.found, newer.known)))
+    })
   )
 })
 
@@ -765,6 +772,169 @@ const open = (make: typeof SqliteClient.make, filename: string) =>
 const unprepared = (connection: Connection.Connection, statement: string) =>
   Effect.asVoid(connection.executeUnprepared(statement, [], undefined))
 
+/**
+ * The database is at a version of its schema this Engine does not know: an
+ * Engine of a newer release, sharing the state directory, migrated it after
+ * this one opened it. This Engine then reads and writes nothing more there,
+ * so that none of the newer one's rows is written over or misread. Found as
+ * the database opens, it is `migrate`'s to report, as `MigrationFailed`.
+ */
+export class NewerDatabase extends Schema.TaggedError<NewerDatabase>()("NewerDatabase", {
+  /** The version the database is at. */
+  found: Schema.Int,
+  /** The newest version this Engine knows: the number of its schema's steps. */
+  known: Schema.Int
+}) {
+  override get message() {
+    return `The database is at version ${this.found} of its schema, from a newer release of xrio, and this ` +
+      `Engine knows ${this.known}, so it reads and writes nothing more there: stop this older xrio, or start it ` +
+      "again on the newer release"
+  }
+}
+
+/** The `NewerDatabase` that Storage refused `error`'s statement for, if it did. */
+export const newerOf = (error: SqlError): NewerDatabase | undefined => {
+  const cause: unknown = error.reason.cause
+  return cause instanceof NewerDatabase ? cause : undefined
+}
+
+/**
+ * How Storage checks the database's version before each statement it runs
+ * for the Engine (`check`): it reads `PRAGMA user_version`, which SQLite
+ * keeps in the database's header, on `connection`, and refuses the
+ * statement, as a `SqlError` whose cause is a `NewerDatabase`, when the
+ * version has passed `known`. The first refusal once the database is open
+ * (`opened`) is logged as an error, so that the Engine says why it stopped;
+ * one as it opens is `migrate`'s to report. A log line that fails is
+ * dropped.
+ */
+const versionCheck = Effect.fnUntraced(function*(known: number) {
+  const state = yield* Ref.make<"opening" | "open" | "told">("opening")
+  const refuse = (newer: NewerDatabase) =>
+    Ref.modify(state, (was) => [was === "open", was === "open" ? "told" : was] as const).pipe(
+      Effect.flatMap((tell) =>
+        tell
+          ? Effect.logError(newer.message).pipe(
+            Effect.annotateLogs({ found: newer.found, known: newer.known }),
+            Effect.ignoreCause
+          )
+          : Effect.void
+      ),
+      Effect.andThen(Effect.fail(
+        new SqlError({
+          reason: new UnknownError({ message: "Storage refused the statement", cause: newer, operation: "execute" })
+        })
+      ))
+    )
+  const check = (connection: Connection.Connection): Effect.Effect<void, SqlError> =>
+    connection.execute("PRAGMA user_version", [], undefined).pipe(
+      Effect.flatMap((rows) =>
+        Schema.decodeUnknownEffect(UserVersion)(rows).pipe(
+          Effect.mapError((cause) =>
+            new SqlError({
+              reason: new UnknownError({
+                message: "The database's version could not be read",
+                cause,
+                operation: "execute"
+              })
+            })
+          )
+        )
+      ),
+      Effect.flatMap(([{ user_version: found }]) =>
+        found <= known ? Effect.void : refuse(new NewerDatabase({ found, known }))
+      )
+    )
+  return { check, opened: Ref.set(state, "open") }
+})
+
+// What `checkedConnection` runs as it is: a checkpoint of the log, and a
+// statement that begins or ends a transaction or a savepoint.
+const runsAsItIs = /^\s*(?:PRAGMA\s+wal_checkpoint\b|BEGIN\b|COMMIT\b|END\b|ROLLBACK\b|SAVEPOINT\b|RELEASE\b)/i
+
+/**
+ * `connection` with each statement run after `check` of the database's
+ * version (`versionCheck`), in one transaction with it: the one open, if
+ * any; otherwise a deferred one of its own, begun before the check and
+ * committed after the statement, whose snapshot the check's read fixes. A
+ * statement that writes after another Engine committed since that read,
+ * such as a step of its schema, is refused by SQLite with
+ * `SQLITE_BUSY_SNAPSHOT`, which Storage tries again as a lock (`isLocked`),
+ * and the next try's check reads the version that Engine left. So no
+ * statement runs once the version has passed this Engine's own. A stream is
+ * read whole within its transaction: none of the Engine's modules streams.
+ *
+ * In a transaction Storage began, whose `BEGIN` read the version already
+ * (`leaseAndBegin`), `inOwnTransaction` is `trust`, and a statement runs as
+ * it is while that transaction is open. Once SQLite has ended it, as it
+ * does by itself on some failures, such as a full disk, a statement the
+ * transaction's effect still runs is checked as one outside a transaction
+ * is, in a transaction of its own that commits it, rather than written
+ * unchecked; and a nested transaction's `SAVEPOINT`, which begins a
+ * transaction of its own then, is followed by the check, as any statement
+ * that begins one is.
+ *
+ * Two kinds of statement run as they are (`runsAsItIs`). A checkpoint of
+ * the write-ahead log (`PRAGMA wal_checkpoint`), unchecked: SQLite cannot
+ * run one in a transaction, and it writes no row, only copies into the
+ * database pages another connection committed. And a statement that begins
+ * or ends a transaction or a savepoint, which cannot run inside another
+ * transaction: one that began a transaction, as a `BEGIN`, or a `SAVEPOINT`
+ * with no transaction open, is followed by the check, in that transaction,
+ * which is rolled back when the check refuses it; a later statement in it
+ * reads the version first too, as in any open transaction, but in one of
+ * Storage's own (`inOwnTransaction`).
+ */
+const checkedConnection = (
+  connection: Connection.Connection,
+  isTransaction: () => boolean,
+  check: (connection: Connection.Connection) => Effect.Effect<void, SqlError>,
+  inOwnTransaction: "check" | "trust"
+): Connection.Connection => {
+  const end = <A>(exit: Exit.Exit<A, SqlError>) =>
+    !isTransaction()
+      ? Effect.void
+      : Exit.isFailure(exit)
+      ? unprepared(connection, "ROLLBACK")
+      : unprepared(connection, "COMMIT").pipe(
+        Effect.tapError(() => isTransaction() ? unprepared(connection, "ROLLBACK") : Effect.void)
+      )
+  // A statement that began a transaction, as a `BEGIN`, or a `SAVEPOINT`
+  // with none open, is followed by the check, in the transaction it began,
+  // which is rolled back when the check refuses it.
+  const checkWhatItBegan = <A>(statement: Effect.Effect<A, SqlError>) =>
+    isTransaction() ? statement : Effect.tap(
+      statement,
+      () =>
+        isTransaction()
+          ? check(connection).pipe(
+            Effect.tapError(() => isTransaction() ? unprepared(connection, "ROLLBACK") : Effect.void)
+          )
+          : Effect.void
+    )
+  const run = <A>(sql: string, statement: Effect.Effect<A, SqlError>): Effect.Effect<A, SqlError> =>
+    runsAsItIs.test(sql)
+      ? checkWhatItBegan(statement)
+      : isTransaction()
+      ? inOwnTransaction === "trust" ? statement : Effect.andThen(check(connection), statement)
+      : Effect.uninterruptibleMask((restore) =>
+        unprepared(connection, "BEGIN").pipe(
+          Effect.andThen(Effect.exit(restore(Effect.andThen(check(connection), statement)))),
+          Effect.flatMap((exit) => Effect.andThen(end(exit), exit))
+        )
+      )
+  return {
+    execute: (sql, params, transformRows) => run(sql, connection.execute(sql, params, transformRows)),
+    executeRaw: (sql, params) => run(sql, connection.executeRaw(sql, params)),
+    executeStream: (sql, params, transformRows) =>
+      Stream.unwrap(Effect.map(run(sql, connection.execute(sql, params, transformRows)), Stream.fromIterable)),
+    executeValues: (sql, params) => run(sql, connection.executeValues(sql, params)),
+    executeValuesUnprepared: (sql, params) => run(sql, connection.executeValuesUnprepared(sql, params)),
+    executeUnprepared: (sql, params, transformRows) =>
+      run(sql, connection.executeUnprepared(sql, params, transformRows))
+  }
+}
+
 // What every span of Storage's statements carries, as Effect's SQLite client sets it.
 const spanAttributes: ReadonlyArray<readonly [string, unknown]> = [["db.system.name", "sqlite"]]
 
@@ -808,7 +978,14 @@ const beginImmediate = "BEGIN IMMEDIATE"
  * coming for one that came after the cut (`Fetcher.recordWithin`), and one
  * whose transaction began by then can still commit after it.
  */
-const lockWaitsOffTheThread = Effect.fnUntraced(function*(filename: string, client: SqlClient.SqlClient) {
+const lockWaitsOffTheThread = Effect.fnUntraced(function*(
+  filename: string,
+  client: SqlClient.SqlClient,
+  known: number
+) {
+  // A database in memory is this connection's alone: no other Engine can
+  // move its version, so it is not checked.
+  const checking = filename !== ":memory:"
   const connection = yield* client.reserve.pipe(Effect.mapError(unavailable(filename)))
   const isTransaction = transactionOpen(connection)
   if (isTransaction === undefined) {
@@ -822,21 +999,31 @@ const lockWaitsOffTheThread = Effect.fnUntraced(function*(filename: string, clie
     semaphore: yield* Semaphore.make(1),
     isTransaction
   })
-  // A statement outside a transaction borrows the connection for each try;
-  // one inside a transaction runs on the transaction's connection, which
-  // the client lends it without the borrower.
+  const version = yield* versionCheck(known)
+  const check = checking ? version.check : () => Effect.void
+  const checked = checking ? checkedConnection(connection, isTransaction, check, "check") : connection
+  // The connection a transaction of Storage's own lends its statements.
+  const ownTransactions = checking ? checkedConnection(connection, isTransaction, check, "trust") : connection
+  // A statement outside a transaction borrows the connection for each try,
+  // and runs as its version check says (`checkedConnection`); one inside a
+  // transaction runs on the transaction's connection, which the client
+  // lends it without the borrower, after its `BEGIN` checked the version.
   const borrower: Connection.Borrower = <A, E, R>(run: (connection: Connection.Connection) => Effect.Effect<A, E, R>) =>
     retryingOnLock<A, E | SqlError, R>(
-      (inTime) => acquirers.borrower((borrowed) => Effect.andThen(inTime, run(borrowed))),
+      (inTime) => acquirers.borrower(() => Effect.andThen(inTime, run(checked))),
       failedLocked,
       asItIs,
       beforeCutoff
     )
   const sql = yield* SqlClient.make({
     driver: client.driver,
-    acquirer: acquirers.acquirer,
+    // A connection leased rather than borrowed is checked as a borrowed one
+    // is: the client reserves one, as the release check's claim takes it,
+    // with `transactionAcquirer`, whose transactions `withTransaction` below
+    // replaces.
+    acquirer: Effect.as(acquirers.acquirer, checked),
     borrower,
-    transactionAcquirer: acquirers.transactionAcquirer,
+    transactionAcquirer: Effect.as(acquirers.transactionAcquirer, checked),
     compiler: Statement.makeCompilerSqlite(),
     spanAttributes
   })
@@ -850,14 +1037,21 @@ const lockWaitsOffTheThread = Effect.fnUntraced(function*(filename: string, clie
   // other statements run while it sleeps; then it holds the lease until it
   // ends, as the client's own transactions do. Only the wait for the lease
   // and the sleeps can be interrupted: a `BEGIN` that SQLite took always
-  // reaches the transaction, whose end rolls it back.
+  // reaches the transaction, whose end rolls it back. The version is read
+  // once it has begun: a `BEGIN IMMEDIATE` holds the write lock, so no other
+  // Engine can move it before the `COMMIT`; under a deferred `BEGIN`, a
+  // write after another Engine's commit is refused by SQLite
+  // (`SQLITE_BUSY_SNAPSHOT`, as `checkedConnection` says).
   const leaseAndBegin = (restore: Interruptible) => (inTime: Effect.Effect<void, SqlError>) =>
     inScopeOfItsOwn(Effect.gen(function*() {
       const statement = (yield* SqlClient.BeginTransaction) ?? beginImmediate
       const leased = yield* restore(acquirers.transactionAcquirer)
       yield* inTime
       yield* unprepared(leased, statement)
-      return leased
+      yield* check(leased).pipe(Effect.tapError(() => ifTransactionOpen(leased, "ROLLBACK")))
+      // The client's one connection, as each statement of the transaction
+      // gets it (`checkedConnection`).
+      return ownTransactions
     }))
   // In place of the client's own transactions, which would wait for the
   // lock holding the lease. They run these statements as Effect's client
@@ -875,7 +1069,15 @@ const lockWaitsOffTheThread = Effect.fnUntraced(function*(filename: string, clie
     rollback: (leased) => ifTransactionOpen(leased, "ROLLBACK"),
     rollbackSavepoint: (leased, id) => ifTransactionOpen(leased, `ROLLBACK TO SAVEPOINT effect_sql_${id}`)
   })
-  return Object.assign(sql, { withTransaction })
+  // What only Storage itself runs, unchecked, on the connection as a
+  // statement outside a transaction borrows it: its settings, set as the
+  // database opens, before `migrate` reports a newer version as its own.
+  const unchecked = <A, E, R>(run: (connection: Connection.Connection) => Effect.Effect<A, E, R>) =>
+    retryingOnLock<A, E | SqlError, R>(
+      (inTime) => acquirers.borrower((borrowed) => Effect.andThen(inTime, run(borrowed))),
+      failedLocked
+    )
+  return { sql: Object.assign(sql, { withTransaction }), unchecked, opened: version.opened }
 })
 
 /**
@@ -903,13 +1105,16 @@ const connect = Effect.fn("Storage.connect")(function*(filename: string, steps: 
     // Such as a Node built without SQLite.
     catch: (cause) => new StorageUnavailable({ path: filename, reason: `SQLite cannot be loaded: ${String(cause)}` })
   })
-  const sql = yield* open(make, filename).pipe(
+  const { sql, unchecked, opened } = yield* open(make, filename).pipe(
     Effect.mapError(unavailable(filename)),
-    Effect.flatMap((client) => lockWaitsOffTheThread(filename, client)),
+    Effect.flatMap((client) => lockWaitsOffTheThread(filename, client, steps.length)),
     Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make)
   )
-  yield* sql`PRAGMA secure_delete = ON`.pipe(Effect.mapError(unavailable(filename)))
+  yield* unchecked((connection) => unprepared(connection, "PRAGMA secure_delete = ON")).pipe(
+    Effect.mapError(unavailable(filename))
+  )
   yield* migrate(steps).pipe(Effect.provideService(SqlClient.SqlClient, sql))
+  yield* opened
   // A passive checkpoint never waits for another connection, and says how
   // many pages the log holds. Only a log that holds some is truncated: a
   // truncating checkpoint needs other connections to be done with the log,
@@ -1687,13 +1892,19 @@ const prepare = Effect.fn("Storage.prepare")(function*(given: string) {
  * it closes; after an Engine stops without closing it, when it next opens.
  * What the file system or the disk keeps of earlier copies of the files is
  * beyond it. Closing the Layer closes the database.
+ *
+ * The database's schema is that of `steps`, the Engine's own unless a test
+ * of the schema gives others, such as those of a newer Engine. Once another
+ * Engine on the state directory has brought the database past them, every
+ * statement is refused with `NewerDatabase` (`checkedConnection`).
  */
 export const layer = (
-  directory: string
+  directory: string,
+  steps: ReadonlyArray<Migration> = migrations
 ): Layer.Layer<Storage | StateDirectory, StorageUnavailable | MigrationFailed, FileSystem.FileSystem | Path.Path> =>
   Layer.unwrap(Effect.map(prepare(directory), (opened) =>
     Layer.merge(
-      Layer.effect(Storage, connect(opened.file, migrations)),
+      Layer.effect(Storage, connect(opened.file, steps)),
       Layer.succeed(StateDirectory, StateDirectory.of({ path: opened.directory }))
     )))
 
