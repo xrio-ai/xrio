@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Holds ci.yml's required check to its parts, and its runs to their
-// concurrency groups. The check runs as parts side by side, the workflow's jobs but check and dcheck, and the job named check, the
-// one the repository's rules require, must succeed only when every part
+// concurrency groups. The check runs as parts side by side, the workflow's
+// jobs but check and dcheck, and the job named check, the one the
+// repository's rules require, must succeed only when every part
 // succeeded, and fail when any part failed, was cancelled, timed out or was
 // skipped: GitHub counts a skipped job as passing a required check, and
 // cancels a job that reaches its timeout-minutes, so the job that needs it
@@ -30,9 +31,10 @@
 //    XRIO_MEMORY_CEILING none, so that a process the kernel ends there fails
 //    the step as a kill, and XRIO_SUITE_TURNS 2, so that it takes two of the
 //    server's turns, as the suite that needs most CPU; and that step holds no
-//    if, which could skip it for some runs, and no other variable. Its run is compared with its line
-//    breaks kept, since bash ends a command at one, and every step that runs
-//    pnpm check or pnpm run check counts as one of the static part's checks.
+//    if, which could skip it for some runs, and no other variable. Its run
+//    is compared with its line breaks kept, since bash ends a command at
+//    one, and every step that runs pnpm check or pnpm run check counts as
+//    one of the static part's checks.
 // Each edit below must fail with the problem it is written to cause.
 import { execFileSync } from "node:child_process"
 import { readFileSync } from "node:fs"

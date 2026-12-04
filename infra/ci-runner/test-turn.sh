@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-only
 # Tests turn.sh's turns in a folder of its own, with three turns: what it
-# gives, in what order, and that a runner, which opens nothing there for
-# writing, takes turns all the same from a folder and files it cannot write.
+# gives, in what order, the reservation of a suite that needs two, the bound
+# on the wait for the queue's lock, and that a runner, which opens nothing
+# there for writing, takes turns and the reservation all the same from a
+# folder and files it cannot write.
 # Each holder is a process of the test's own, which holds its turns until the
 # test removes its file.
 set -euo pipefail
@@ -22,7 +24,8 @@ export XRIO_TURNS=$work/turns XRIO_TURN_COUNT=3
 source "$here/turn.sh"
 turn_prepare
 for k in 1 2 3; do [[ -f $turn_dir/slots/$k ]] || fail "turn $k was not made"; done
-[[ ! -e $turn_dir/slots/4 && -f $turn_dir/queue.lock && -d $turn_dir/queue ]] || fail "the folder is not as turn_prepare makes it"
+[[ ! -e $turn_dir/slots/4 && -f $turn_dir/queue.lock && -d $turn_dir/queue && -f $turn_dir/reserve ]] ||
+  fail "the folder is not as turn_prepare makes it"
 
 # Waits up to 30 s for $@ to succeed.
 wait_until() {
@@ -76,12 +79,12 @@ holders=()
 rm -f "$work"/took-* "$work"/why-*
 
 # In the order asked: a run of the server's that asked first and waits for
-# two turns keeps a runner that asked after it waiting, though one turn is
-# free.
+# two turns, holding the one that was free, keeps a runner that asked after it
+# waiting, and says how many it holds of those it needs.
 hold holder 2 server
 wait_until took holder
 hold waiting 2 server
-wait_until waits waiting "all 3 turns are taken"
+wait_until waits waiting "it holds 1 of the 2 turns it needs, and the next to end go to it"
 hold late 1 runner
 wait_until waits late "1 run asked before this one"
 took late && fail "a runner that asked after a waiting run took a turn before it"
@@ -94,6 +97,46 @@ free late
 wait "${holders[@]}"
 holders=()
 rm -f "$work"/took-* "$work"/why-*
+
+# The reservation: a runner that needs two turns while all are taken holds
+# it, and a runner of one turn that asks after it gets no turn until the
+# first has both, though each turn that ends is free to whichever asks first.
+hold a 1 runner
+hold b 1 runner
+hold c 1 runner
+wait_until took a
+wait_until took b
+wait_until took c
+hold pair 2 runner
+wait_until waits pair "all 3 turns are taken"
+hold single 1 runner
+wait_until waits single "a suite that needs more turns than were free holds the reservation"
+free a
+wait_until waits pair "it holds 1 of the 2 turns it needs, and the next to end go to it"
+took single && fail "a runner of one turn took a turn while a runner of two held the reservation"
+free b
+wait_until took pair
+took single && fail "a runner of one turn took a turn before the runner of two had both"
+free c
+wait_until took single
+echo "Reservation: a runner of two turns took both before a runner of one that asked after it"
+free pair
+free single
+wait "${holders[@]}"
+holders=()
+rm -f "$work"/took-* "$work"/why-*
+
+# A caller with a bound of its own waits for the queue's lock no longer than
+# turn_lock_seconds, and says why it got no turn.
+exec {queue}<"$turn_dir/queue.lock"
+flock "$queue"
+(
+  turn_lock_seconds=1
+  turn_try 1 "$(date +%s%N)" && exit 1
+  [[ $turn_why == "the turns' queue stayed locked" ]] || exit 2
+) || fail "a try waited past turn_lock_seconds for the queue's lock, or did not say so: $?"
+exec {queue}<&-
+echo "Lock bound: a try gave up waiting for the queue's lock at turn_lock_seconds"
 
 # A ticket whose run ended without removing it keeps no one waiting; the
 # server's runs remove it, and a runner leaves it there.
@@ -130,8 +173,14 @@ wait_until took reader
 exec {fd}<"$turn_dir/slots/1"
 flock -n "$fd" && fail "a lock taken through a file opened for reading did not hold the turn"
 exec {fd}<&-
+hold short 2 runner
+wait_until waits short "all 3 turns are taken"
+exec {fd}<"$turn_dir/reserve"
+flock -n "$fd" && fail "a reservation taken through a file opened for reading did not hold"
+exec {fd}<&-
+free short
 free reader
 wait "${holders[@]}"
 holders=()
-echo "Read-only: a runner took and held turns from a folder it could not write"
+echo "Read-only: a runner took and held turns, and the reservation, from a folder it could not write"
 echo "Turn tests passed."

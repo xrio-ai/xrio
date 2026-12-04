@@ -208,6 +208,42 @@ rm -f "$fixture/turns-taken"
 grep -qx 'Waiting for a turn of the server.s: all 2 turns are taken.' "$fixture/turn.log" || { cat "$fixture/turn.log"; fail 'the waiting step did not say why'; }
 grep -qx "::error::This job waited 20 minutes for the server's turns and gives up: all 2 turns are taken." "$fixture/turn.log" ||
   { cat "$fixture/turn.log"; fail 'the step that gave up did not say so in a line of its own'; }
+# No command starts after the bound: with a second of it left, a step that
+# finds the turns taken, which end while it sleeps, gives up and does not run
+# its command.
+turns_taken() {
+  (
+    # shellcheck source=turn.sh
+    source "$XRIO_TURN_SCRIPT"
+    turn_try 2 "$(date +%s%N)" || exit 1
+    touch "$fixture/turns-taken"
+    while [[ -e $fixture/turns-taken ]]; do sleep 0.05; done
+  ) &
+  own "$!"
+  for _ in {1..100}; do [[ -e $fixture/turns-taken ]] && break; sleep 0.1; done
+  [[ -e $fixture/turns-taken ]] || fail 'the test could not take the turns'
+}
+turns_taken
+echo $((20 * 60 - 1)) > "$RUNNER_TEMP/xrio-turn-waited"
+status=0
+timeout 30 bash "$here/run-browser-tests.sh" touch "$fixture/ran" > "$fixture/turn.log" 2>&1 &
+step=$!
+for _ in {1..100}; do grep -q '^Waiting for a turn' "$fixture/turn.log" && break; sleep 0.05; done
+rm -f "$fixture/turns-taken"
+wait "$step" || status=$?
+[[ $status == 1 && ! -e $fixture/ran ]] || { cat "$fixture/turn.log"; fail "a step whose turns were free only after the bound ran or did not fail, with $status"; }
+grep -q '^::error::This job waited 20 minutes' "$fixture/turn.log" || { cat "$fixture/turn.log"; fail 'the step past the bound did not say it gave up'; }
+# Nor does a step wait past the bound for the queue's lock: it gives up at
+# the bound and says why, in its own line.
+exec {queue}<"$XRIO_TURNS/queue.lock"
+flock "$queue"
+echo $((20 * 60 - 2)) > "$RUNNER_TEMP/xrio-turn-waited"
+status=0
+timeout 30 bash "$here/run-browser-tests.sh" touch "$fixture/ran" > "$fixture/turn.log" 2>&1 || status=$?
+exec {queue}<&-
+[[ $status == 1 && ! -e $fixture/ran ]] || { cat "$fixture/turn.log"; fail "a step waited past the bound for the queue's lock, or ran, with $status"; }
+grep -qx "::error::This job waited 20 minutes for the server's turns and gives up: the turns' queue stayed locked." "$fixture/turn.log" ||
+  { cat "$fixture/turn.log"; fail 'the step that waited for the lock did not say why it gave up'; }
 # A count of turns but 1 or 2 is refused; a runner without the deployed
 # turn.sh runs the command without a turn, and says so.
 status=0

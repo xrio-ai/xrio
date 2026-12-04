@@ -27,11 +27,13 @@ readonly labels=xrio-bench
 # The browser build and the location database the integration tests use,
 # mounted read-only at /opt/xrio (stage-browser.sh).
 readonly ci_dir="$HOME/xrio/ci"
-# This directory as deployed, whose turn.sh the runners' jobs take their turns
-# with, and the turns' folder (turn.sh), both mounted read-only: a job runs a
-# pull request's code, and changes neither.
-deployed_dir="$(cd "$(dirname "$0")" && pwd)"
-readonly deployed_dir
+# The deployed turn.sh, which the runners' jobs take their turns with, and the
+# turns' folder (turn.sh), each mounted read-only, and nothing else of this
+# directory: a job runs a pull request's code, and changes neither. A deploy
+# replaces turn.sh by a new file, which a runner sees once it is started
+# again, as the deploy starts every runner again.
+turn_script="$(cd "$(dirname "$0")" && pwd)/turn.sh"
+readonly turn_script
 seccomp="$(cd "$(dirname "$0")" && pwd)/seccomp.json"
 readonly seccomp
 # The Docker version whose default profile seccomp.json is.
@@ -94,7 +96,7 @@ case "${1:-}" in
       --volume "$state_volume:/state" \
       --volume "$ci_dir:/opt/xrio:ro" \
       --volume "$turn_dir:/opt/xrio-turns:ro" \
-      --volume "$deployed_dir:/opt/xrio-ci-runner:ro" \
+      --volume "$turn_script:/opt/xrio-ci-runner/turn.sh:ro" \
       "$image" >/dev/null
     docker ps --filter "name=^$container\$" --format '{{.Names}} {{.Status}}'
     ;;

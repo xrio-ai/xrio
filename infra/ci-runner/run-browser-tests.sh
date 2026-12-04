@@ -18,13 +18,13 @@
 #
 # The command runs in a turn of the server's (turn.sh), which it takes first
 # and holds until it ends: one turn, or XRIO_SUITE_TURNS of them, 1 or 2, as
-# the static part's pnpm check takes. The runner reads the turns, and the copy of turn.sh
-# deployed beside them, through read-only mounts (remote.sh). A job's steps
-# together wait at most turn_wait_minutes for their turns; a step that would
-# wait longer fails, saying so in a line of its own, and the job's
-# timeout-minutes is its tests' time plus that bound. A runner without the
-# mounts, as one started before them, runs the command without a turn and
-# says so.
+# the static part's pnpm check takes. The runner reads the turns, and the
+# deployed turn.sh, through read-only mounts (remote.sh). A job's steps
+# together wait at most turn_wait_minutes for their turns, and no command
+# starts after that; a step that would wait longer fails, saying so in a line
+# of its own, and the job's timeout-minutes is its tests' time plus that
+# bound. A runner without the mounts, as one started before them, runs the
+# command without a turn and says so.
 set -euo pipefail
 
 if [[ ${GITHUB_ACTIONS:-} != true || ! -f /.dockerenv ]]; then
@@ -96,16 +96,23 @@ if [[ -f $turn_script ]]; then
   asked=$(date +%s%N)
   started=$SECONDS
   said=''
-  until turn_try "$suite_turns" "$asked"; do
-    if ((waited + SECONDS - started >= turn_wait_minutes * 60)); then
-      echo $((waited + SECONDS - started)) >"$waited_file"
-      echo "::error::This job waited $turn_wait_minutes minutes for the server's turns and gives up: $turn_why." >&2
-      exit 1
-    fi
+  turn_why='its earlier steps waited the whole bound'
+  # Each try, and the wait for the queue's lock within it, starts only while
+  # the bound has time left, and that wait is held to the time left, so that
+  # no command starts after the bound.
+  while left=$((turn_wait_minutes * 60 - waited - (SECONDS - started))) && ((left > 0)); do
+    turn_lock_seconds=$left
+    if turn_try "$suite_turns" "$asked"; then break; fi
     if [[ $turn_why != "$said" ]]; then echo "Waiting for a turn of the server's: $turn_why."; fi
     said=$turn_why
-    sleep 2
+    left=$((turn_wait_minutes * 60 - waited - (SECONDS - started)))
+    sleep $((left < 2 ? (left > 0 ? left : 0) : 2))
   done
+  if ((left <= 0)); then
+    echo $((waited + SECONDS - started)) >"$waited_file"
+    echo "::error::This job waited $turn_wait_minutes minutes for the server's turns and gives up: $turn_why." >&2
+    exit 1
+  fi
   echo $((waited + SECONDS - started)) >"$waited_file"
   echo "Took $( ((suite_turns == 1)) && echo "turn ${turn_numbers[*]}" || echo "turns ${turn_numbers[*]}") of $turn_count after $((SECONDS - started)) s."
 else

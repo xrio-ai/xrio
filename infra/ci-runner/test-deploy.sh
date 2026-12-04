@@ -153,16 +153,25 @@ starts=$(grep -c . <<<"$runs" || true)
   fail "A runner was started without the limits and /tmp of limits.sh"
 ! grep -q -F -- "--cpus" <<<"$runs" || fail "A runner was started with a CPU limit"
 # Each runner reads the server's turns, and the deployed turn.sh that takes
-# them, through read-only mounts, since its jobs run a pull request's code;
-# the turns are made before the runners start.
+# them, through read-only mounts, and nothing else of the deployed directory,
+# since its jobs run a pull request's code; the turns are made before the
+# runners start.
 server=$(cd "$work/server" && pwd)
-mounts="--volume $server/xrio/turns:/opt/xrio-turns:ro --volume $server/xrio/infra/ci-runner:/opt/xrio-ci-runner:ro"
-(( $(grep -c -F -- "$mounts" <<<"$runs" || true) == starts )) ||
-  fail "A runner was started without the turns and turn.sh mounted read-only"
+expected_mounts="$(printf '%s\n' \
+  "--volume xrio-ci-runner-N-state:/state" \
+  "--volume $server/xrio/ci:/opt/xrio:ro" \
+  "--volume $server/xrio/turns:/opt/xrio-turns:ro" \
+  "--volume $server/xrio/infra/ci-runner/turn.sh:/opt/xrio-ci-runner/turn.sh:ro" | sort)"
+while read -r run; do
+  mounts=$(grep -oE -- '--volume [^ ]+' <<<"$run" | sed -E 's/^--volume xrio-ci-runner-[0-9]+-state:/--volume xrio-ci-runner-N-state:/' | sort)
+  [[ $mounts == "$expected_mounts" ]] ||
+    fail "A runner was started with other mounts than its state, the build, the turns and turn.sh, each read-only but its state: $mounts"
+done <<<"$runs"
 for k in 1 2 3 4 5 6 7 8; do
   [[ -f $work/server/xrio/turns/slots/$k ]] || fail "The deployment did not make turn $k"
 done
-[[ -f $work/server/xrio/turns/queue.lock && -d $work/server/xrio/turns/queue ]] || fail "The deployment did not make the turns' queue"
+[[ -f $work/server/xrio/turns/queue.lock && -d $work/server/xrio/turns/queue && -f $work/server/xrio/turns/reserve ]] ||
+  fail "The deployment did not make the turns' queue and reservation"
 
 # The deploy's wait for a busy runner covers the longest job ci.yml allows:
 # every job sets its timeout-minutes as a positive whole number, since one
@@ -181,10 +190,8 @@ wait_minutes=$(sed -nE 's/^readonly longest_job_minutes=([0-9]+)$/\1/p' "$repo/i
 [[ -n $wait_minutes ]] || fail "Could not read the deploy's wait"
 (( wait_minutes >= longest_minutes )) ||
   fail "The deploy waits $wait_minutes minutes for a busy runner, less than a job's $longest_minutes"
-# A runner busy with a job of 40 minutes, 80 asks, longer than any part of
-# the check but shorter than the one job that a run started before the parts,
-# or a rerun of one, may still run, is waited for until it is idle, and only
-# then replaced.
+# A runner busy with a job of 40 minutes, 80 asks, shorter than the deploy's
+# wait, is waited for until it is idle, and only then replaced.
 echo 80 >"$work/state/busy-fixture-host-1"
 : >"$log"
 deploy || fail "The deployment with a busy runner failed"
