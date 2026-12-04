@@ -3,9 +3,10 @@
  * The release lists a state directory has verified, each as it was served:
  * for each list, by the request that reads it, the newest list each key
  * signed, of the keys an Engine verified it by, and the list read last,
- * whatever key verified it. An Engine, or `xrio browser update`, goes by the
- * newest of those its own release's keys verify, checked again with those
- * keys, and reads its downloads by its own rules. So Engines of releases
+ * whatever key verified it. An Engine, `xrio browser update` or
+ * `xrio browser install` goes by the newest of those its own release's keys
+ * verify, checked again with those keys, and reads its downloads by its own
+ * rules. So Engines of releases
  * that trust other keys, or judge a download otherwise, can share one state
  * directory, and none of them goes by a list, or a judgment of a download,
  * that its own release would not make. A list another release read, signed
@@ -242,7 +243,7 @@ export const keepNewer = Effect.fn("VerifiedLists.keepNewer")(function*(
 /**
  * Reads the list at `list` (`ReleaseList.read`) and keeps it (`keepNewer`),
  * refusing it where it was issued before the newest this release reads, as
- * `xrio browser update` goes by it.
+ * `xrio browser update` and `xrio browser install` go by it.
  */
 export const readNewer = Effect.fn("VerifiedLists.readNewer")(function*(list: ReleaseList.ReleaseListUrl) {
   const read = yield* ReleaseList.read(list)

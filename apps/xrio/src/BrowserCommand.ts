@@ -129,14 +129,15 @@ const stillWins = (browser: Reads["browser"]) =>
  * anything is downloaded, naming the release of `xrio` it needs; a build
  * that qualifies is chosen whatever its download, which may then fail its
  * check. The list is read as the release check reads it, against the lists
- * the state directory keeps (`readNewerList`). A setting that cannot be used, a named browser that
- * does not say its version among them, or no list to go by, ends it with
- * code 2 (`usageError`). It ends with `notUpdated`, the build `xrio` ran
- * kept, where the Persona library cannot be read, the list cannot be read
- * or was issued before the newest kept, the state directory cannot read or
- * keep the lists, the list names no build this release runs where it needs
- * one, the build the list gives in its place is one this release is not
- * made for, or a build cannot be downloaded, verified or installed.
+ * the state directory keeps (`readNewerList`). A setting that cannot be
+ * used, a named browser that does not say its version among them, or no list
+ * to go by, ends it with code 2 (`usageError`). It ends with `notUpdated`,
+ * the build `xrio` ran kept, where the Persona library cannot be read, the
+ * list cannot be read or was issued before the newest kept, the state
+ * directory cannot read or keep the lists, the list names no build this
+ * release runs where it needs one, the build the list gives in its place is
+ * one this release is not made for, or a build cannot be downloaded,
+ * verified or installed.
  */
 const runUpdate = Effect.fn("xrio.browser.update")(function*(input: {
   readonly config: Option.Option<string>
@@ -251,22 +252,23 @@ const update = Command.make("update", { config: configFlag, settings: settingsFl
  * (`PinnedBuild.isPinned`). Where the default is that build already, it
  * downloads nothing, and says so. Where a folder of the browser directory
  * holds it, as one installed before and no longer the default, it makes that
- * folder the default (`BrowserBuilds.select`), downloading nothing. Otherwise
- * it installs it from the release list (`BrowserBuilds.install`), read as
- * the release check reads it, against the lists the state directory keeps
- * (`readNewerList`): the list's download of the pinned identifier, taken only where its SHA-256 is the
- * pin's (`PinnedBuild.downloadIn`), verified against that SHA-256 and the
- * list's length before anything of it is used. Any other default, a newer
- * build `xrio browser update` installed among them, is replaced, its folder
- * kept; under the lock, a default another install made the pinned build
- * meanwhile is kept. A setting naming the browser `xrio` runs still wins
- * over the default, and it says so; the default it resolves to is not read,
- * so that one that cannot be run is replaced. A setting that cannot be used,
- * or no list to go by where it downloads, ends it with code 2
- * (`usageError`): a build already installed needs no list. Where it cannot
- * make the pinned build the default, it ends with `notInstalled`, every
- * build and the default as they were, and nothing of the download left; the
- * browser directory may be left made, or private (`BrowserBuilds.install`).
+ * folder the default (`BrowserBuilds.select`), downloading nothing.
+ * Otherwise it installs it from the release list (`BrowserBuilds.install`),
+ * read as the release check reads it, against the lists the state directory
+ * keeps (`readNewerList`): the list's download of the pinned identifier,
+ * taken only where its SHA-256 is the pin's (`PinnedBuild.downloadIn`),
+ * verified against that SHA-256 and the list's length before anything of it
+ * is used. Any other default, a newer build `xrio browser update` installed
+ * among them, is replaced, its folder kept; under the lock, a default
+ * another install made the pinned build meanwhile is kept. A setting naming
+ * the browser `xrio` runs still wins over the default, and it says so; the
+ * default it resolves to is not read, so that one that cannot be run is
+ * replaced. A setting that cannot be used, or no list to go by where it
+ * downloads, ends it with code 2 (`usageError`): a build already installed
+ * needs no list. Where it cannot make the pinned build the default, it ends
+ * with `notInstalled`, every build and the default as they were, and nothing
+ * of the download left; the browser directory may be left made, or private
+ * (`BrowserBuilds.install`).
  */
 const runInstall = Effect.fn("xrio.browser.install")(function*(input: {
   readonly config: Option.Option<string>
@@ -357,8 +359,9 @@ const meanwhile = (version: string, executablePath: string, wins: string) =>
 
 const install = Command.make("install", { config: configFlag, settings: settingsFlags }, runInstall).pipe(
   Command.withDescription(
-    "Install the build of Xrio Browser this release of xrio pins, from the release list, verified by its SHA-256 "
-      + "and length; xrio runs it from the next Engine that starts where no setting names a browser"
+    "Install the build of Xrio Browser this release of xrio pins, from a release list signed by a key this release "
+      + "trusts, verified by its SHA-256 and length; xrio runs it from the next Engine that starts where no setting "
+      + "names a browser"
   )
 )
 
