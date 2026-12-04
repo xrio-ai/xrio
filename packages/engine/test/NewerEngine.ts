@@ -10,7 +10,7 @@ import * as Storage from "../src/Storage.ts"
  * The schema of an Engine of a newer release: this one's steps, and one
  * more, which adds a column to the jobs, as a later step might.
  */
-export const newerSteps: ReadonlyArray<Storage.Migration> = [
+const newerSteps: ReadonlyArray<Storage.Migration> = [
   ...Storage.migrations,
   Effect.gen(function*() {
     const sql = yield* SqlClient.SqlClient
