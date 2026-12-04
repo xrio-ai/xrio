@@ -306,7 +306,8 @@ jobs:
       - if: steps.inputs.outputs.changed == 'true'
         run: pnpm install --frozen-lockfile
       # The DCHECK build of this commit's browser/, staged under the hash of
-      # its inputs beside the release build.
+      # its inputs beside the release build, unpacked from its archive as the
+      # release build is.
       - name: Find this commit's DCHECK build of Xrio Browser
         if: steps.inputs.outputs.changed == 'true'
         run: |
@@ -317,6 +318,10 @@ jobs:
             exit 1
           fi
           cat "$build/STAGED.txt"
+          if ! grep -qE '^unpacked from its archive, build [0-9a-f]{16}$' "$build/STAGED.txt"; then
+            echo "::error::The DCHECK build staged for this commit's browser/ (inputs $inputs) was not unpacked from its archive. Remove its stage on the build server when no job uses it, and stage it again with infra/ci-runner/stage-browser.sh --variant dcheck."
+            exit 1
+          fi
           echo "XRIO_BROWSER_PATH=$build/chrome" >>"$GITHUB_ENV"
           echo "XRIO_BROWSER_VARIANT=dcheck" >>"$GITHUB_ENV"
           test -x "$build/xrio_persona_validator_fixture"

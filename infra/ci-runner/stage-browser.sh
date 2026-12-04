@@ -27,18 +27,25 @@
 # against the unstripped output directory, and a failure, or a filter with no
 # passing test, refuses the build. Runtime skips are counted separately. It is
 # staged in <ci-dir>/builds/<hash>, the hash of what the variant is made from
-# (browser-inputs.sh), which CI looks for, with the variant and the native
-# tests' results in its STAGED.txt. Of the build's own files, it copies the
-# ones a user's archive of it takes, as browser/tools/pack.py --list names
-# them, which needs depot_tools' gn on PATH: the files Chromium's own Linux
-# installer ships (chrome/installer/linux/common/installer.py) that this
-# build made, as gn names them, with libffmpeg.so, which our build keeps
-# apart. So a file an earlier build left in <out-dir> is not staged, and a
-# build that made a pseudo-locale's pack is refused. With them go the fonts
-# Sessions present, checked against browser/fonts/sources.txt and linked from
-# one shared copy, and the test-only native Persona fixture when the
-# repository includes its source. Binaries are stripped. A build goes under a
-# new name, never over one a job may be using. The newest hundred of each
+# (browser-inputs.sh), which CI looks for, with the variant, the native
+# tests' results and the archive's build identifier in its STAGED.txt.
+#
+# What CI tests is what a user's archive holds: staging packs the build with
+# browser/tools/pack.py, which needs depot_tools' gn on PATH, and stages the
+# archive unpacked, as xrio browser install unpacks it. A DCHECK build is
+# packed the same way, though no user gets one. So a stage holds the files
+# Chromium's own Linux installer ships (chrome/installer/linux/common/
+# installer.py) that this build made, as gn names them, with libffmpeg.so,
+# which our build keeps apart, the fonts Sessions present, the Persona
+# library and the archive's xrio-build.json, with its binaries as pack.py
+# strips them, byte for byte; staging strips nothing itself. A file an
+# earlier build left in <out-dir> is not staged, and a build that made a
+# pseudo-locale's pack is refused. Each staged font is linked from one shared
+# copy, with the bytes the archive holds. Beside the archive's files goes the
+# test-only native Persona fixture, as built, when the repository includes
+# its source. A build goes under a new name, never over one a job may be
+# using; a stage of these inputs that was not unpacked from an archive is
+# refused, to be removed and staged again. The newest hundred of each
 # variant stay, about 100 GB in all: more than twice the most staged so far
 # while one browser pull request was open, with up to four browser branches
 # staging. Main's release build, which record-main-inputs.sh names, stays
@@ -142,9 +149,9 @@ check_fonts() {
     die "$out/xrio_fonts holds files browser/fonts/sources.txt does not list: build again"
 }
 
-# What a staged build holds, relative to the output directory: the files a
-# user's archive takes from the build, and the native Persona fixture and its
-# record when the repository has its source, and the fonts.
+# What a stage takes from the output directory, relative to it: the files of
+# the build its archive takes, the native Persona fixture and its record when
+# the repository has its source, and the fonts.
 artifacts() {
   if [[ -f $browser_dir/xrio/common/persona.cc ]]; then
     printf '%s\n' xrio_persona_validator_fixture XRIO_PERSONA_VALIDATOR_BUILD.txt
@@ -153,11 +160,12 @@ artifacts() {
   if [[ -f $browser_dir/fonts/sources.txt ]]; then echo xrio_fonts; fi
 }
 
-# What staging checks, taken before its first check and again once the build
-# is copied: the inputs, the Chromium revision, and every artifact, build
-# record and listed test binary, each by its checksum. A build that finishes
-# meanwhile, or new inputs, would otherwise be staged under the hash checked
-# with the earlier tests' results.
+# What staging checks, taken once the checkout is checked and the build's
+# files listed, and again once the build is staged: the inputs, the Chromium
+# revision, and every artifact, build record and listed test binary, each by
+# its checksum. A build that finishes meanwhile, or new inputs, would
+# otherwise be staged under the hash checked with the earlier tests'
+# results.
 fingerprint() {
   local file current_inputs path dependency
   current_inputs=$(bash "$here/browser-inputs.sh" "$repo" "$variant") || return
@@ -246,8 +254,13 @@ builds=$ci/builds
 readonly fonts_lock=$ci/fonts.lock
 chmod 755 "$ci" "$builds"
 
+# The line a stage's STAGED.txt holds once it was unpacked from the build's
+# archive, which find-browsers.sh and CI's DCHECK part look for.
+readonly unpacked='unpacked from its archive, build '
 if [[ -d $builds/$inputs ]]; then
   cat "$builds/$inputs/STAGED.txt"
+  grep -qE "^${unpacked}[0-9a-f]{16}\$" "$builds/$inputs/STAGED.txt" ||
+    die "the build staged for these inputs was not unpacked from its archive: remove $builds/$inputs when no job uses it, and stage again"
   if [[ -n $entries ]]; then
     grep -qxF 'native tests: runtime skips counted' "$builds/$inputs/STAGED.txt" ||
       die "the build staged for these inputs has no runtime-skip check: remove $builds/$inputs when no job uses it, and stage again"
@@ -314,18 +327,19 @@ PY
 done <<<"$entries"
 
 # The fonts take a few hundred MB and change rarely, so each staged build
-# links one copy of each, kept in <ci-dir>/fonts under its checksum, instead
-# of holding its own. The copies are read-only, as a write through one
-# build's link would change every build's font. A Linux font set's files keep
-# their paths below xrio_fonts.
+# links one copy of each, kept in <ci-dir>/fonts under its checksum, in place
+# of the one unpacked from its archive. The copies are read-only, as a write
+# through one build's link would change every build's font. A Linux font
+# set's files keep their paths below xrio_fonts.
 link_fonts() (
-  local font sha256 part name
+  local font sha256 part fonts=()
   # A copy this staging writes or reuses has one link until this staging
   # links it; pruning must not remove it in that interval.
   flock -x 9
-  mkdir -p "$ci/fonts" "$next/xrio_fonts"
-  while IFS= read -r -d '' font; do
-    name=${font#"$out/xrio_fonts/"}
+  mkdir -p "$ci/fonts"
+  # Listed whole first, as each is replaced by its link below.
+  mapfile -d '' fonts < <(find "$next/xrio_fonts" -mindepth 1 -type f -print0)
+  for font in "${fonts[@]}"; do
     sha256=$(sha256sum <"$font" | cut -d' ' -f1)
     if [[ ! -f $ci/fonts/$sha256 ]]; then
       # An interrupted copy must not leave partial bytes under the checksum.
@@ -343,27 +357,23 @@ link_fonts() (
     # the build: link it only if it is the font it is named after.
     [[ $(sha256sum <"$ci/fonts/$sha256" | cut -d' ' -f1) == "$sha256" ]] ||
       die "$ci/fonts/$sha256 is not the font it is named after; remove it and stage again"
-    mkdir -p "$(dirname "$next/xrio_fonts/$name")"
-    ln "$ci/fonts/$sha256" "$next/xrio_fonts/$name"
-  done < <(find "$out/xrio_fonts" -mindepth 1 -type f -print0)
+    rm "$font"
+    ln "$ci/fonts/$sha256" "$font"
+  done
 ) 9>"$fonts_lock"
 
-# Copies one file of the build, or its fonts, stripping binaries; a missing
-# one stops the staging.
-copy() {
-  local file=$1
-  [[ -e $out/$file ]] || die "$out has no $file"
-  mkdir -p "$(dirname "$next/$file")"
-  if [[ $file == xrio_fonts ]]; then
-    link_fonts
-  elif [[ $file == chrome || $file == chrome_crashpad_handler || $file == xrio_persona_validator_fixture || $file == *.so || $file == *.so.* ]]; then
-    strip --strip-unneeded -o "$next/$file" "$out/$file"
-  else
-    cp "$out/$file" "$next/$file"
-  fi
-}
-
-while read -r file; do copy "$file"; done < <(artifacts)
+# The build's archive, packed and checked by pack.py, and unpacked into the
+# stage, then removed.
+archive=$next/.archive.tar.xz
+python3 -B "$browser_dir/tools/pack.py" --variant "$variant" "$src" "$repo" "$out" "$archive" ||
+  die "the build cannot be packed, so it is not staged"
+tar -xf "$archive" -C "$next"
+rm "$archive"
+build=$(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["build"])' "$next/xrio-build.json")
+if [[ -d $next/xrio_fonts ]]; then link_fonts; fi
+if [[ -f $browser_dir/xrio/common/persona.cc ]]; then
+  cp "$out/xrio_persona_validator_fixture" "$out/XRIO_PERSONA_VALIDATOR_BUILD.txt" "$next/"
+fi
 
 {
   "$next/chrome" --version
@@ -374,6 +384,7 @@ while read -r file; do copy "$file"; done < <(artifacts)
     if [[ -n $path ]]; then echo "xrio branch of $path at $(git -C "$src/$path" rev-parse refs/heads/xrio)"; fi
   done <<<"$dependencies"
   echo "staged $(date -u +%FT%TZ) from $out"
+  echo "$unpacked$build"
   if [[ -s $tests ]]; then
     echo "native tests: runtime skips counted"
     cat "$tests"

@@ -5,7 +5,8 @@
 #
 # - The build of Xrio Browser made from this commit's browser/, which the
 #   build server stages under the hash of its inputs and mounts read-only
-#   (stage-browser.sh), and its Persona validator fixture.
+#   (stage-browser.sh), unpacked from its archive, so that the suites run the
+#   bytes a user gets, and its Persona validator fixture.
 # - Chrome for Testing of the same Chromium version, in the runner image,
 #   which the parity harness compares Xrio Browser with, and which some
 #   integration tests start in its place.
@@ -34,6 +35,10 @@ if [[ ! -f $build/STAGED.txt ]]; then
   exit 1
 fi
 cat "$build/STAGED.txt"
+if ! grep -qE '^unpacked from its archive, build [0-9a-f]{16}$' "$build/STAGED.txt"; then
+  echo "::error::The build staged for this commit's browser/ (inputs $inputs) was not unpacked from its archive, as a user gets it. Remove its stage on the build server when no job uses it, and stage it again with infra/ci-runner/stage-browser.sh."
+  exit 1
+fi
 if [[ ! -x $build/xrio_persona_validator_fixture ]]; then
   echo "::error::The build staged for this commit's browser/ (inputs $inputs) has no Persona validator fixture. Stage it again with infra/ci-runner/stage-browser.sh."
   exit 1

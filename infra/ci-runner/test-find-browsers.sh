@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Runs find-browsers.sh against folders of its own that stand in for the
 # runner's staged builds and Chrome for Testing: with both browsers it names
-# the three, and with any one missing, or a reference of another version, it
-# fails and names none, so that no part runs its suites with a browser
+# the three, and with any one missing, a build not unpacked from its archive,
+# or a reference of another version, it fails and names none, so that no part runs its suites with a browser
 # missing, which would skip the tests that need it.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
@@ -22,7 +22,7 @@ reference=$work/references/$version/chrome-linux64/chrome
 stage() {
   rm -rf "$work/builds" "$work/references"
   mkdir -p "$build" "$(dirname "$reference")"
-  echo "inputs $inputs" >"$build/STAGED.txt"
+  printf 'inputs %s\nunpacked from its archive, build 0123456789abcdef\n' "$inputs" >"$build/STAGED.txt"
   printf '#!/usr/bin/env bash\n' >"$build/xrio_persona_validator_fixture"
   chmod +x "$build/xrio_persona_validator_fixture"
   printf '#!/usr/bin/env bash\necho "Google Chrome for Testing %s"\n' "${1:-$version}" >"$reference"
@@ -51,6 +51,10 @@ rm "$build/STAGED.txt"
 fails "no build staged"
 
 stage
+echo "inputs $inputs" >"$build/STAGED.txt"
+fails "a build staged by copying its files, not unpacked from its archive"
+
+stage
 rm "$build/xrio_persona_validator_fixture"
 fails "no validator fixture"
 
@@ -68,4 +72,4 @@ if (cd "$repo" && env -u GITHUB_ENV bash infra/ci-runner/find-browsers.sh "$work
   fail "find-browsers.sh succeeded with no GITHUB_ENV"
 fi
 
-echo "find-browsers.sh: both browsers named, and each one missing, or of another version, fails the step and names none"
+echo "find-browsers.sh: both browsers named, and each one missing, a build not unpacked from its archive, or a reference of another version, fails the step and names none"

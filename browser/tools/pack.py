@@ -2,13 +2,17 @@
 """Pack a Linux release build of Xrio Browser into the archive that
 `xrio browser update` downloads and unpacks.
 
-    pack.py SRC REPO OUT ARCHIVE
+    pack.py [--variant VARIANT] SRC REPO OUT ARCHIVE
     pack.py --list SRC OUT
 
 SRC is the src directory of the Chromium checkout the build was made from,
 with depot_tools' gn on PATH; REPO the copy of this repository whose
-browser/ it was made from; OUT the build's output directory, release
-variant; ARCHIVE the .tar.xz to write, which must not exist.
+browser/ it was made from; OUT the build's output directory; ARCHIVE the
+.tar.xz to write, which must not exist. VARIANT is release, the default, or
+dcheck, the browser/args file the build was made with: no user gets a
+DCHECK build, but infra/ci-runner/stage-browser.sh stages each build CI
+tests as it unpacks it from its archive, so that pack.py alone decides what
+a stage holds and how its binaries are stripped.
 
 With --list, it prints the files of OUT the archive takes from the build
 itself, the installer's and libffmpeg.so, one path in OUT per line, for a
@@ -17,20 +21,20 @@ the checks below runs those of the choice alone: build.sh's record names
 inputs and a chrome, its settings are no newer than it, the files the
 installer requires are among what the build made, and the build made no
 pseudo-locale pack. The rest, the inputs, chrome's checksum and each file's
-time, are the packing's, and infra/ci-runner/stage-browser.sh, which stages
-the listed files for CI so that a stage holds what a user's archive holds,
-holds a build to its own.
+time, are the packing's. Staging lists the files to hold them to its own
+checks while it runs the build's native tests, before it packs the build.
 
 The build is the one build.sh recorded last in OUT/XRIO_CHROME_BUILD.txt: its
-inputs, as infra/ci-runner/browser-inputs.sh hashes them, must be REPO's, its
-chrome the one recorded there; no file of OUT the archive takes may be newer
+inputs, as infra/ci-runner/browser-inputs.sh hashes them for VARIANT, must
+be REPO's, its variant VARIANT, its chrome the one recorded there; no file of OUT the archive takes may be newer
 than the record or change while it is copied, and the record must read the
 same once every file is copied. So an output directory with a chrome left
 from another version or other patches is refused, and so is one that a
 build started while it packs changes.
 
-The archive's xrio-build.json gives the build's Chromium version, those
-inputs, and the archive's identifier: a hash of those inputs and of
+The archive's xrio-build.json gives the build's Chromium version, its
+variant, by which the release list's writer refuses a DCHECK build's
+archive, those inputs, and the archive's identifier: a hash of those inputs and of
 everything the archive ships, each file's path, mode and bytes, the Persona
 library among them. So any change to what a user gets or what it was built
 from, a rebuild of one Chromium version or a library corrected for it, gives
@@ -109,7 +113,7 @@ XRIO_OWN = {
     "libffmpeg.so": "FFmpeg, which the build keeps in a library of its own beside chrome",
     f"{FONTS}/": "the fonts Sessions present, as browser/fonts/sources.txt lists them",
     f"{PERSONAS}/": "the Persona library for the build's Chromium version",
-    BUILD_FILE: "the build's version, identifier and inputs",
+    BUILD_FILE: "the build's version, identifier, variant and inputs",
 }
 
 # Chromium's Linux installer depends on this locale's pack (its BUILD.gn's
@@ -350,10 +354,10 @@ class Record:
         return self.file.modified
 
 
-def read_record(out, release=True):
+def read_record(out, variant="release"):
     """build.sh's record of the last build of chrome in OUT, whose lines are
     each a name and a value, naming its inputs and chrome's SHA-256 once
-    each: a release build's, unless RELEASE is false."""
+    each: a build of VARIANT, or of any variant when VARIANT is None."""
     path = out / "XRIO_CHROME_BUILD.txt"
     try:
         with open(path, "rb") as file:
@@ -365,11 +369,11 @@ def read_record(out, release=True):
     for line in text.decode(errors="replace").splitlines():
         name, _, value = line.partition(" ")
         fields.setdefault(name, []).append(value)
-    inputs, chrome, variant = (fields.get(name, []) for name in ("inputs", "chrome", "variant"))
+    inputs, chrome, variants = (fields.get(name, []) for name in ("inputs", "chrome", "variant"))
     if not (len(inputs) == len(chrome) == 1 and re.fullmatch(r"[0-9a-f]{16}", inputs[0]) and SHA256.fullmatch(chrome[0])):
         raise PackError(f"{path} names no inputs or no chrome: build chrome with build.sh")
-    if release and variant != ["release"]:
-        raise PackError(f"{path} is of a {' '.join(variant) or 'unnamed'} build, not a release one")
+    if variant is not None and variants != [variant]:
+        raise PackError(f"{path} is of a {' '.join(variants) or 'unnamed'} build, not a {variant} one")
     return Record(inputs[0], chrome[0], text, file_identity(stat))
 
 
@@ -394,10 +398,10 @@ def check_graph(out, written):
             raise PackError(f"{out / name} is newer than the build's record: build again, and pack or stage the build once it has ended")
 
 
-def inputs_of(repo):
-    """The hash of what a release build of REPO is made from."""
+def inputs_of(repo, variant):
+    """The hash of what a build of REPO's VARIANT is made from."""
     result = subprocess.run(
-        ["bash", str(repo / "infra/ci-runner/browser-inputs.sh"), str(repo), "release"],
+        ["bash", str(repo / "infra/ci-runner/browser-inputs.sh"), str(repo), variant],
         capture_output=True,
         text=True,
     )
@@ -515,7 +519,7 @@ def copy_and_check(files, tree, repo, out, record, version):
         name: copy_hashed(file.source, tree / name, record.written if file.source.is_relative_to(out) else None)
         for name, file in files.items()
     }
-    if read_record(out) != record:
+    if read_record(out, variant=None) != record:
         raise PackError(f"{out}'s build record changed while it was packed: pack once no build runs there")
     hashes = {name: copy.sha256 for name, copy in copied.items()}
     if hashes["chrome"] != record.chrome:
@@ -633,16 +637,17 @@ def publish(partial, archive):
         raise PackError(f"{archive} exists already") from None
 
 
-def pack(src, repo, out, archive):
-    """Packs the build in OUT into ARCHIVE: the archive's identifier, the
-    sizes of its files by their paths in it, and chrome's as it was built."""
+def pack(src, repo, out, archive, variant="release"):
+    """Packs the build of VARIANT in OUT into ARCHIVE: the archive's
+    identifier, the sizes of its files by their paths in it, and chrome's as
+    it was built."""
     if archive.exists():
         raise PackError(f"{archive} exists already")
     version = (repo / "browser/chromium_version.txt").read_text().strip()
     if not VERSION.fullmatch(version):
         raise PackError(f"browser/chromium_version.txt holds '{version}', not a version")
-    record = read_record(out)
-    inputs = inputs_of(repo)
+    record = read_record(out, variant)
+    inputs = inputs_of(repo, variant)
     if record.inputs != inputs:
         raise PackError(f"{out} holds a build of the inputs {record.inputs}, not {repo}'s {inputs}: build again")
     check_graph(out, record.written)
@@ -653,7 +658,7 @@ def pack(src, repo, out, archive):
         built = copy_and_check(files, tree, repo, out, record, version)
         modes = {name: file.mode for name, file in files.items()}
         build = payload_identifier(inputs, tree, modes)
-        build_file = {"version": version, "build": build, "inputs": inputs}
+        build_file = {"version": version, "build": build, "variant": variant, "inputs": inputs}
         (tree / BUILD_FILE).write_text(json.dumps(build_file, indent=2) + "\n")
         modes[BUILD_FILE] = REGULAR
         partial = Path(scratch) / "archive.tar.xz"
@@ -666,7 +671,7 @@ def pack(src, repo, out, archive):
 def build_paths(src, out):
     """The paths in OUT of the files the archive takes from the build itself,
     sorted, for a build of any variant: what --list prints."""
-    check_graph(out, read_record(out, release=False).written)
+    check_graph(out, read_record(out, variant=None).written)
     files = build_files(installer_of(src), out, runtime_deps(src, out))
     return sorted(file.source.relative_to(out).as_posix() for file in files.values())
 
@@ -687,7 +692,13 @@ def main(arguments):
             return 1
         print("\n".join(paths))
         return 0
-    parser = argparse.ArgumentParser(description="Pack a Linux release build of Xrio Browser.")
+    parser = argparse.ArgumentParser(description="Pack a Linux build of Xrio Browser.")
+    parser.add_argument(
+        "--variant",
+        choices=("release", "dcheck"),
+        default="release",
+        help="the browser/args file the build was made with",
+    )
     parser.add_argument("src", type=Path, help="the src directory of the Chromium checkout, with gn on PATH")
     parser.add_argument("repo", type=Path, help="the copy of this repository the build was made from")
     parser.add_argument("out", type=Path, help="the build's output directory")
@@ -695,7 +706,7 @@ def main(arguments):
     options = parser.parse_args(arguments)
     out = options.out.resolve()
     try:
-        build, sizes, built = pack(options.src.resolve(), options.repo.resolve(), out, options.archive)
+        build, sizes, built = pack(options.src.resolve(), options.repo.resolve(), out, options.archive, options.variant)
     except (PackError, OSError) as error:
         print(f"pack.py: {error}", file=sys.stderr)
         return 1

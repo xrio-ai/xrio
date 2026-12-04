@@ -62,6 +62,8 @@ interface Contents {
   readonly version?: string
   /** Its build's identifier: `first` by default. */
   readonly build?: string
+  /** Its build's variant: `release` by default. */
+  readonly variant?: string
   /** The text of its `xrio-build.json`, in place of one that names its build, or none. */
   readonly buildFile?: string | null
   /** Its `xrio-build.json` as a folder holding one of that name, in place of the file. */
@@ -87,7 +89,12 @@ const archiveIn = (folder: string, name: string, contents: Contents = {}) => {
   const entries = ["resources.pak"]
   writeFileSync(`${tree}/resources.pak`, `resources of ${name}`)
   const buildFile = contents.buildFile === undefined
-    ? JSON.stringify({ version: contents.version ?? version, build: contents.build ?? first, inputs: "1".repeat(64) })
+    ? JSON.stringify({
+      version: contents.version ?? version,
+      build: contents.build ?? first,
+      variant: contents.variant ?? "release",
+      inputs: "1".repeat(64)
+    })
     : contents.buildFile
   if (buildFile !== null) {
     const inFolder = contents.buildFileInFolder === true
@@ -502,6 +509,20 @@ layer(Layer.merge(NodeServices.layer, trustingTestKey), { excludeTestServices: t
           "an archive whose xrio-build.json names no identifier",
           (at: string) => [one(at, "linux-x64", "a.tar.xz", { build: "0123456789ABCDEF" })],
           "'s xrio-build.json cannot be read: Expected a build identifier of 16 lowercase hexadecimal digits"
+        ],
+        [
+          "a DCHECK build's archive, which CI alone tests",
+          (at: string) => [one(at, "linux-x64", "a.tar.xz", { variant: "dcheck" })],
+          "a.tar.xz is the archive of a dcheck build, which CI alone tests: list a release build's"
+        ],
+        [
+          "an archive whose xrio-build.json names no variant",
+          (at: string) => [
+            one(at, "linux-x64", "a.tar.xz", {
+              buildFile: JSON.stringify({ version, build: first, inputs: "1".repeat(64) })
+            })
+          ],
+          "'s xrio-build.json cannot be read"
         ],
         [
           "an archive whose xrio-build.json is no JSON",

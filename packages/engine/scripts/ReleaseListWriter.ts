@@ -42,8 +42,16 @@ const noArchives = (platform: string) =>
 /** The file at the top of each archive that names its build: its version and identifier, among others. */
 const buildFileName = "xrio-build.json"
 
-/** What an archive's `xrio-build.json` gives that the list takes. */
-const BuildFile = Schema.Struct({ version: ReleaseList.BuildVersion, build: ReleaseList.BuildIdentifier })
+/**
+ * What an archive's `xrio-build.json` gives that the list takes, and the
+ * variant of its build: CI stages DCHECK builds from archives too, which no
+ * user may be given.
+ */
+const BuildFile = Schema.Struct({
+  version: ReleaseList.BuildVersion,
+  build: ReleaseList.BuildIdentifier,
+  variant: Schema.String
+})
 
 const decodeBuildFile = Schema.decodeUnknownEffect(Schema.fromJsonString(BuildFile))
 
@@ -176,8 +184,9 @@ const elfMachine = (head: Buffer): number | undefined =>
  * its URL, its file's name in `downloadsAt`; and, all read from its copy
  * (`copyFile`), so that each is of the same bytes, its length and
  * SHA-256, its build's version and identifier, from its `xrio-build.json`,
- * and its executable, which must be one file at its place in the archive
- * that its user may run, built for the archive's platform (`platforms`).
+ * which must name a release build, and its executable, which must be one
+ * file at its place in the archive that its user may run, built for the
+ * archive's platform (`platforms`).
  */
 export const readCopy = Effect.fn("ReleaseListWriter.readCopy")(function*(
   archive: CopiedFile,
@@ -197,6 +206,11 @@ export const readCopy = Effect.fn("ReleaseListWriter.readCopy")(function*(
           : problem(`${path}'s ${buildFileName} cannot be read: ${error.message}`)
       )
     )
+  if (buildFile.variant !== "release") {
+    return yield* problem(
+      `${path} is the archive of a ${buildFile.variant} build, which CI alone tests: list a release build's`
+    )
+  }
   // One line, as `-rwxr-xr-x 0/0 ... chrome`: a file, its user may run, listed once.
   const listed = (yield* tar(archive, ["-tv", executable], `${path} holds no ${executable}`)).toString("utf8")
     .trim().split("\n")
