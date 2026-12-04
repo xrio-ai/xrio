@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
-import { Effect, Schema } from "effect"
+import { Effect, Schedule, Schema } from "effect"
 import { addressOfBytes } from "../src/Address.ts"
 import * as SocketCalls from "../src/SocketCalls.ts"
 import { connectFromHere, holdingServer } from "./LoopbackClients.ts"
@@ -45,6 +45,10 @@ const socketRecord = (socket: WrittenSocket, fill = 0) => {
   return record
 }
 
+/** Whether an address would be written as IPv4: four bytes, or sixteen whose first twelve are zeros. */
+const leadingZeros = (address: ReadonlyArray<number>) =>
+  address.length === 4 || address.slice(0, 12).every((byte) => byte === 0)
+
 const endOf = ([address, port]: readonly [ReadonlyArray<number>, number]) => ({
   host: addressOfBytes(Uint8Array.from(address)),
   port
@@ -79,17 +83,39 @@ describe("SocketCalls.parseSocket", () => {
   )
 
   it.prop(
-    "reads nothing from a record of another kind of socket, of neither family, or cut short",
+    "reads a socket without a family, as a reset one is, by its ends: IPv4 where both hold twelve zeros first",
+    [
+      Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 255 })).check(
+        Schema.makeFilter((families) => (families & 0x3) === 0)
+      ),
+      Schema.Union([
+        Schema.Struct({ local: Schema.Tuple([ipv4, portNumber]), remote: Schema.Tuple([ipv4, portNumber]) }),
+        Schema.Struct({ local: Schema.Tuple([ipv6, portNumber]), remote: Schema.Tuple([ipv6, portNumber]) })
+      ]),
+      int32
+    ],
+    ([families, ends, state]) => {
+      const ipv4Form = leadingZeros(ends.local[0]) && leadingZeros(ends.remote[0])
+      const asRead = ([address, port]: readonly [ReadonlyArray<number>, number]) =>
+        endOf([ipv4Form ? address.slice(-4) : address, port])
+      assert.deepStrictEqual(SocketCalls.parseSocket(socketRecord({ kind: 2, families, state, ...ends })), {
+        local: asRead(ends.local),
+        remote: asRead(ends.remote),
+        state
+      })
+    }
+  )
+
+  it.prop(
+    "reads nothing from a record of another kind of socket, or cut short",
     [
       int32,
-      octet,
       Schema.Tuple([ipv4, portNumber]),
       Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: recordSize - 1 }))
     ],
-    ([kind, families, end, length]) => {
+    ([kind, end, length]) => {
       const socket = { kind: 2, families: 0x1, local: end, remote: end, state: 4 }
       if (kind !== 2) assert.isUndefined(SocketCalls.parseSocket(socketRecord({ ...socket, kind })))
-      if ((families & 0x3) === 0) assert.isUndefined(SocketCalls.parseSocket(socketRecord({ ...socket, families })))
       assert.isUndefined(SocketCalls.parseSocket(socketRecord(socket).subarray(0, length)))
     }
   )
@@ -140,6 +166,8 @@ describe.runIf(process.platform === "darwin")("SocketCalls.libproc on macOS", ()
       assert.strictEqual(identity?.user, user)
       const started = (Date.now() - process.uptime() * 1000) * 1000
       assert.approximately(identity?.started ?? 0, started, 5_000_000)
+      // launchd, the superuser's: the system does not answer for another user's process.
+      if (user !== 0) assert.isUndefined(libproc.processOf(1))
     }))
 
   it.live("reads both ends of a loopback connection this process holds, and their states", () =>
@@ -161,5 +189,30 @@ describe.runIf(process.platform === "darwin")("SocketCalls.libproc on macOS", ()
         accepted.resume()
       })
       assert.deepInclude(sockets(), { ...serverEnd, state: SocketCalls.TcpState.closeWait })
+    }))
+
+  it.live("reads the server's end of a connection the client reset as closed, with its ends", () =>
+    Effect.gen(function*() {
+      const libproc = yield* SocketCalls.libproc()
+      const server = yield* holdingServer
+      const here = yield* connectFromHere(server.port)
+      const port = here.localPort ?? 0
+      yield* server.acceptedFrom(port)
+      const serverEnd = { local: { host: "127.0.0.1", port: server.port }, remote: { host: "127.0.0.1", port } }
+      here.resetAndDestroy()
+      // The reset arrives at once on the loopback, but not before this call returns.
+      const stateOf = Effect.sync(() =>
+        libproc.tcpSocketsOf(process.pid)?.find((socket) =>
+          socket.local.port === serverEnd.local.port && socket.remote.port === serverEnd.remote.port
+        )
+      )
+      const reset = yield* stateOf.pipe(
+        Effect.repeat({
+          until: (socket) => socket?.state !== SocketCalls.TcpState.established,
+          schedule: Schedule.spaced("10 millis"),
+          times: 100
+        })
+      )
+      assert.deepStrictEqual(reset, { ...serverEnd, state: SocketCalls.TcpState.closed })
     }))
 })

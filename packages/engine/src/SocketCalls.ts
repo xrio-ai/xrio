@@ -21,7 +21,7 @@ export interface TcpSocket {
 
 /** The states of a TCP socket's end that the Relay tells apart, numbered as BSD's `netinet/tcp_fsm.h` numbers them. */
 export const TcpState = {
-  /** Closed: for a connection's end, the other end reset it. */
+  /** Closed: for a connection's end, the other end reset it; the system keeps its ends but not their family. */
   closed: 0,
   established: 4,
   /** The other end has closed the connection, and this one not yet. */
@@ -54,8 +54,10 @@ export interface Libproc {
    */
   readonly tcpSocketsOf: (pid: number) => ReadonlyArray<TcpSocket> | undefined
   /**
-   * The process that `pid` names now, or undefined when none does. The
-   * system answers this for any user's process.
+   * The process that `pid` names now, or undefined when none does or the
+   * system does not answer for it, which, as for `tcpSocketsOf`, it does
+   * only for the caller's own user's processes, unless the caller is the
+   * superuser.
    */
   readonly processOf: (pid: number) => ProcessIdentity | undefined
 }
@@ -138,30 +140,37 @@ const PROCESS_USER = 20
 const STARTED_SECONDS = 120
 const STARTED_MICROSECONDS = 128
 
-/** An end's address: sixteen bytes for IPv6, of which IPv4 takes the last four. */
-const addressAt = (record: DataView, at: number, ipv4: boolean) => {
-  const bytes = new Uint8Array(record.buffer, record.byteOffset + at, 16)
-  return addressOfBytes(ipv4 ? bytes.subarray(12) : bytes)
-}
+/** An end's sixteen bytes: an IPv6 address, or an IPv4 one in the last four. */
+const addressBytesAt = (record: DataView, at: number) => new Uint8Array(record.buffer, record.byteOffset + at, 16)
+
+/** Whether an end's bytes hold IPv4's four bytes after twelve zeros, as the system writes an IPv4 end. */
+const holdsIpv4 = (bytes: Uint8Array) => bytes.subarray(0, 12).every((byte) => byte === 0)
 
 const viewOf = (record: Uint8Array) => new DataView(record.buffer, record.byteOffset, record.byteLength)
 
 /**
  * The TCP socket a `socket_fdinfo` record describes, as
  * `proc_pidfdinfo` writes it with PROC_PIDFDSOCKETINFO; undefined for a
- * record of another kind of socket, of a family other than IPv4 or IPv6, or
- * shorter than the record.
+ * record of another kind of socket, or shorter than the record. The record
+ * names its ends' family, IPv4 or IPv6, but for a connection the other end
+ * has reset: the system then clears the family and keeps the ends, so the
+ * family is read from them, IPv4 where both hold twelve zeros before their
+ * last four bytes. Of an IPv6 end of that form, `::1` among them, such a
+ * record reads as IPv4, which matters only for a reset connection's ends.
  */
 export const parseSocket = (record: Uint8Array): TcpSocket | undefined => {
   if (record.byteLength < SOCKET_FDINFO_SIZE) return undefined
   const view = viewOf(record)
   if (view.getInt32(SOCKET_KIND, true) !== SOCKINFO_TCP) return undefined
   const families = view.getUint8(ADDRESS_FAMILIES)
-  if ((families & (INI_IPV4 | INI_IPV6)) === 0) return undefined
-  const ipv4 = (families & INI_IPV4) !== 0
+  const local = addressBytesAt(view, LOCAL_ADDRESS)
+  const remote = addressBytesAt(view, REMOTE_ADDRESS)
+  const ipv4 = (families & INI_IPV4) !== 0 ||
+    ((families & INI_IPV6) === 0 && holdsIpv4(local) && holdsIpv4(remote))
+  const addressOf = (bytes: Uint8Array) => addressOfBytes(ipv4 ? bytes.subarray(12) : bytes)
   return {
-    local: { host: addressAt(view, LOCAL_ADDRESS, ipv4), port: view.getUint16(LOCAL_PORT) },
-    remote: { host: addressAt(view, REMOTE_ADDRESS, ipv4), port: view.getUint16(REMOTE_PORT) },
+    local: { host: addressOf(local), port: view.getUint16(LOCAL_PORT) },
+    remote: { host: addressOf(remote), port: view.getUint16(REMOTE_PORT) },
     state: view.getInt32(TCP_STATE, true)
   }
 }

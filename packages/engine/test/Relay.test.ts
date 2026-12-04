@@ -1627,13 +1627,30 @@ describe.runIf(process.platform === "darwin")("Relay users on macOS", () => {
       })
   )
 
-  it.live("closes a connection unread, with no answer, when the system's process records cannot be read", () =>
-    Effect.gen(function*() {
-      for (const entry of yield* assertRefused({ libproc: "/nonexistent/libproc.dylib" })) {
-        assert.strictEqual(entry.message, "The Relay refused connections whose user could not be read")
-        assert.include(String(entry.annotations["reason"]), "/nonexistent/libproc.dylib could not be opened")
-      }
-    }))
+  // Node 26.1 added node:ffi, through which the Relay reads them; loading it tells whether this Node has it.
+  const hasFfi = process.getBuiltinModule("node:ffi") !== undefined
+
+  it.live.runIf(hasFfi)(
+    "closes a connection unread, with no answer, when the system's process records cannot be read",
+    () =>
+      Effect.gen(function*() {
+        for (const entry of yield* assertRefused({ libproc: "/nonexistent/libproc.dylib" })) {
+          assert.strictEqual(entry.message, "The Relay refused connections whose user could not be read")
+          assert.include(String(entry.annotations["reason"]), "/nonexistent/libproc.dylib could not be opened")
+        }
+      })
+  )
+
+  it.live.runIf(!hasFfi)(
+    "closes every connection unread, with no answer, on a Node without node:ffi",
+    () =>
+      Effect.gen(function*() {
+        for (const entry of yield* assertRefused({})) {
+          assert.strictEqual(entry.message, "The Relay refused connections whose user could not be read")
+          assert.include(String(entry.annotations["reason"]), "has no node:ffi, which Node 26.1 added")
+        }
+      })
+  )
 })
 
 describe("Relay ports", () => {

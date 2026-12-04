@@ -606,13 +606,12 @@ export const make = Effect.fn("Relay.make")(function*(options: RelayOptions = {}
   // the last time, this one included, so that another user cannot fill the
   // log by connecting again and again. There are three kinds: each user, of
   // which a machine has few; each reason a connection's user cannot be read,
-  // a table that cannot be read or a connection the tables do not list on
-  // Linux, and on macOS process records that cannot be read or a connection
+  // on Linux a table that cannot be read or a connection the tables do not
+  // list, and on macOS process records that cannot be read or a connection
   // no process of the browser's user holds; and connections closed before
-  // their check. The interval is counted in
-  // milliseconds on the monotonic clock, so that a step of the wall clock,
-  // as from a time sync, neither holds the next line back nor lets it come
-  // early.
+  // their check. The interval is counted in milliseconds on the monotonic
+  // clock, so that a step of the wall clock, as from a time sync, neither
+  // holds the next line back nor lets it come early.
   const refusals = new Map<string, { nextLog: Monotonic.Moment; refused: number }>()
   const logRefusal = Effect.fn("Relay.logRefusal")(
     function*(

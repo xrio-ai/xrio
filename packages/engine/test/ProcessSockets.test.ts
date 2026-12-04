@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
-import { Effect } from "effect"
+import { Effect, Schedule } from "effect"
 import { fileURLToPath } from "node:url"
 import * as ProcessSockets from "../src/ProcessSockets.ts"
 import * as SocketCalls from "../src/SocketCalls.ts"
@@ -29,6 +29,9 @@ const browserEnd = (port: number): TcpSocket => ({
 /** The Engine's own end of a connection from `port`, in `state`. */
 const engineEnd = (port: number, state: number): TcpSocket => ({ local: relay, remote: client(port), state })
 
+/** The Engine's ends of connections from ports 50001 to 50010, as yet open. */
+const engineEnds = Array.from({ length: 10 }, (_, index) => engineEnd(50001 + index, TcpState.established))
+
 /**
  * Calls that list `processes` as the user's, in that order, each holding its
  * sockets, or refused when they are undefined, and this process holding
@@ -39,7 +42,7 @@ const engineEnd = (port: number, state: number): TcpSocket => ({ local: relay, r
  */
 const standIn = (
   processes: ReadonlyArray<readonly [number, ReadonlyArray<TcpSocket> | undefined]>,
-  own: ReadonlyArray<TcpSocket> = [],
+  own: ReadonlyArray<TcpSocket> = engineEnds,
   identityOf: (pid: number, nth: number) => ProcessIdentity | undefined = (pid) => ({ user, started: pid })
 ) => {
   const read: Array<number> = []
@@ -79,7 +82,7 @@ describe("ProcessSockets.makeOwners", () => {
       const { calls, read } = standIn([[10, undefined], [11, [browserEnd(50001)]]])
       const owners = yield* makeOwners(calls)
       assert.strictEqual(yield* owners.ownerOf(client(50001), relay), user)
-      assert.deepStrictEqual(read, [10, 11])
+      assert.deepStrictEqual(read, [10, 11, process.pid])
     }))
 
   it.effect("takes no socket from a process its id no longer names, or that is another user's", () =>
@@ -89,7 +92,7 @@ describe("ProcessSockets.makeOwners", () => {
       // holds the socket and is the user's.
       const { calls } = standIn(
         [[10, [browserEnd(50001)]], [11, [browserEnd(50001)]], [12, [browserEnd(50002)]]],
-        [engineEnd(50001, TcpState.established)],
+        engineEnds,
         (pid, nth) =>
           pid === 10 ? { user, started: nth } : pid === 11 ? { user: user + 1, started: pid } : { user, started: pid }
       )
@@ -133,14 +136,42 @@ describe("ProcessSockets.makeOwners", () => {
       assert.deepStrictEqual(error, new OwnerUnknown({ reason: `no process of user ${user} holds it` }))
     }))
 
-  it.effect("says a connection was closed when no process holds its socket and the Engine's end shows it closed", () =>
+  it.effect("says a connection was closed when the Engine's end shows it reset, whether a process holds a socket of its ends or not", () =>
     Effect.gen(function*() {
-      for (const state of [TcpState.closeWait, TcpState.closed]) {
-        const { calls } = standIn([[10, []]], [engineEnd(50001, state)])
+      for (const held of [[], [browserEnd(50001)]]) {
+        const { calls } = standIn([[10, held]], [engineEnd(50001, TcpState.closed)])
         const owners = yield* makeOwners(calls)
         const error = yield* Effect.flip(owners.ownerOf(client(50001), relay))
-        assert.strictEqual(error._tag, "ConnectionClosed", `state ${state}`)
+        assert.strictEqual(error._tag, "ConnectionClosed", `${held.length} held`)
       }
+    }))
+
+  it.effect("cannot read the user of a connection its client closed or shut for sending, and says so", () =>
+    Effect.gen(function*() {
+      const { calls } = standIn([[10, []]], [engineEnd(50001, TcpState.closeWait)])
+      const owners = yield* makeOwners(calls)
+      assert.deepStrictEqual(
+        yield* Effect.flip(owners.ownerOf(client(50001), relay)),
+        new OwnerUnknown({
+          reason: `no process of user ${user} holds it, and its client's end has closed or stopped sending`
+        })
+      )
+    }))
+
+  it.effect("takes a socket found only with the Engine's end of its connection listed by a read after it", () =>
+    Effect.gen(function*() {
+      // The Engine's process is read first, before the process that holds
+      // the socket, so it is read again after.
+      const { calls, read } = standIn([[process.pid, engineEnds], [10, [browserEnd(50001)]]])
+      const owners = yield* makeOwners(calls)
+      assert.strictEqual(yield* owners.ownerOf(client(50001), relay), user)
+      assert.deepStrictEqual(read, [process.pid, 10, process.pid])
+      // Without the Engine's end listed, the socket found is not taken.
+      const { calls: unlisted } = standIn([[10, [browserEnd(50001)]]], [])
+      assert.deepStrictEqual(
+        yield* Effect.flip((yield* makeOwners(unlisted)).ownerOf(client(50001), relay)),
+        new OwnerUnknown({ reason: "the Engine's own end of the connection is not listed" })
+      )
     }))
 
   it.effect("reads first the process that held the last socket found", () =>
@@ -148,10 +179,10 @@ describe("ProcessSockets.makeOwners", () => {
       const { calls, read } = standIn([[10, []], [11, []], [12, [browserEnd(50001), browserEnd(50002)]]])
       const owners = yield* makeOwners(calls)
       yield* owners.ownerOf(client(50001), relay)
-      assert.deepStrictEqual(read, [10, 11, 12])
+      assert.deepStrictEqual(read, [10, 11, 12, process.pid])
       read.length = 0
       yield* owners.ownerOf(client(50002), relay)
-      assert.deepStrictEqual(read, [12])
+      assert.deepStrictEqual(read, [12, process.pid])
     }))
 
   it.effect("searches once for every lookup waiting, reading each process once however many it serves", () =>
@@ -261,7 +292,7 @@ describe.runIf(process.platform === "darwin")("ProcessSockets.makeOwners on macO
       })
     }))
 
-  it.live("says a connection was closed at the client's end before its lookup", () =>
+  it.live("cannot read the user of a connection its client closed before its lookup, and says so", () =>
     Effect.gen(function*() {
       const server = yield* holdingServer
       const found = yield* owners
@@ -275,7 +306,30 @@ describe.runIf(process.platform === "darwin")("ProcessSockets.makeOwners on macO
         accepted.once("end", () => resume(Effect.void))
         accepted.resume()
       })
-      const error = yield* Effect.flip(found.ownerOf(client(port), { host: "127.0.0.1", port: server.port }))
+      assert.deepStrictEqual(
+        yield* Effect.flip(found.ownerOf(client(port), { host: "127.0.0.1", port: server.port })),
+        new OwnerUnknown({
+          reason: `no process of user ${ownUser} holds it, and its client's end has closed or stopped sending`
+        })
+      )
+    }))
+
+  it.live("says a connection was closed when its client reset it before its lookup", () =>
+    Effect.gen(function*() {
+      const server = yield* holdingServer
+      const found = yield* owners
+      const here = yield* connectFromHere(server.port)
+      const port = here.localPort ?? 0
+      yield* server.acceptedFrom(port)
+      here.resetAndDestroy()
+      // The reset arrives at once on the loopback, but not before this call returns.
+      const error = yield* Effect.flip(found.ownerOf(client(port), { host: "127.0.0.1", port: server.port })).pipe(
+        Effect.repeat({
+          until: (failure) => failure._tag === "ConnectionClosed",
+          schedule: Schedule.spaced("10 millis"),
+          times: 100
+        })
+      )
       assert.strictEqual(error._tag, "ConnectionClosed")
     }))
 })
