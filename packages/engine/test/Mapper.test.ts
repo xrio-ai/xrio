@@ -836,7 +836,7 @@ describe("Mapper", () => {
   )
 
   it.live(
-    "answers within its time, and gives no URL a robots.txt read again near its end disallows, however many it lists",
+    "ends its time in the middle of matching a robots.txt read again near its end, matches nothing past it, and gives no URL that file disallows, however many it lists",
     () =>
       Effect.gen(function*() {
         // As above, three other origins whose files let go of the start URL's once kept. Read again, as /again is
