@@ -18,12 +18,11 @@
  */
 import { Schema } from "effect"
 import { execFileSync } from "node:child_process"
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
-import { tmpdir } from "node:os"
+import { readFileSync } from "node:fs"
 import { basename, dirname, extname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { assert, describe, it } from "vitest"
-import { isCheckout, trackedFiles } from "./TrackedFiles.ts"
+import { isCheckout, trackedFiles, withCheckout } from "./GitCheckout.ts"
 
 /** The repository's root, above this file's folder. */
 const root = fileURLToPath(new URL("../", import.meta.url))
@@ -177,17 +176,30 @@ const commitMessage = (text: string): string | undefined => {
 }
 
 /**
- * Whether the patch whose text is `text` has a `License:` trailer with a
- * license expression, as `git interpret-trailers --parse` reads the trailers
- * of its commit message, which is how `export.sh` reads them.
+ * The trailers `export.sh` asks of every patch's commit message, each by its
+ * name with what its value must be: `License:` a license expression, and
+ * `Verified-By:` the tests that show the patch still works, in any words.
  */
-const hasLicenseTrailer = (text: string): boolean => {
+const requiredTrailers: ReadonlyArray<readonly [name: string, value: RegExp]> = [
+  ["License", licenseExpression],
+  ["Verified-By", /\S/]
+]
+
+/**
+ * The names of the required trailers that the patch whose text is `text`
+ * lacks, as `git interpret-trailers --parse` reads the trailers of its commit
+ * message, which is how `export.sh` reads them.
+ */
+const missingTrailers = (text: string): Array<string> => {
   const message = commitMessage(text)
-  if (message === undefined) return false
-  const trailers = execFileSync("git", ["interpret-trailers", "--parse"], { input: message, encoding: "utf8" })
-  return trailers.split("\n").some((line) =>
-    line.startsWith("License: ") && licenseExpression.test(line.slice("License: ".length))
-  )
+  const trailers = message === undefined
+    ? []
+    : execFileSync("git", ["interpret-trailers", "--parse"], { input: message, encoding: "utf8" }).split("\n")
+  return requiredTrailers
+    .filter(([name, value]) =>
+      !trailers.some((line) => line.startsWith(`${name}: `) && value.test(line.slice(`${name}: `.length)))
+    )
+    .map(([name]) => name)
 }
 
 /**
@@ -238,7 +250,7 @@ const licenseLineFaults = (folder: string): Array<string> => {
   return files.flatMap((file) => {
     const text = readFileSync(join(folder, file), "latin1")
     if (patches.has(file)) {
-      return hasLicenseTrailer(text) ? [] : [`${file}: no License: trailer in its commit message`]
+      return missingTrailers(text).map((name) => `${file}: no ${name}: trailer in its commit message`)
     }
     if (generatedFiles.has(file) || copied.has(file)) return []
     const kind = kindOf(file, text)
@@ -282,86 +294,79 @@ describe("license lines", () => {
   )
 
   it("are found at a tracked file's start and in a patch's trailers, and nowhere else", () => {
-    const folder = mkdtempSync(join(tmpdir(), "license-lines-"))
-    try {
-      const write = (file: string, text: string) => {
-        mkdirSync(dirname(join(folder, file)), { recursive: true })
-        writeFileSync(join(folder, file), text)
-      }
-      execFileSync("git", ["init", "-q"], { cwd: folder })
-      write("src/stated.ts", "// SPDX-License-Identifier: AGPL-3.0-only\nexport const a = 1\n")
-      write("src/unstated.ts", "export const a = 1\n")
-      write("src/empty.ts", "// SPDX-License-Identifier: \nexport const a = 1\n")
-      write("src/reminder.ts", "// TODO: add SPDX-License-Identifier: AGPL-3.0-only\nexport const a = 1\n")
-      write("src/after-code.ts", "export const a = 1\n\n// SPDX-License-Identifier: MIT\n")
-      write("src/comment.css", "/* SPDX-License-Identifier: (MIT OR Apache-2.0) */\n")
-      write("src/block.h", "/*\n * SPDX-License-Identifier: BSD-3-Clause\n */\n")
-      write("src/declared.html", "<!doctype html>\n<!-- SPDX-License-Identifier: MIT -->\n")
-      write(
-        "src/fonts.conf",
-        "<?xml version=\"1.0\"?>\n<!DOCTYPE fontconfig>\n<!--\n\tSPDX-License-Identifier: MIT\n-->\n"
-      )
-      write("tools/stated", "#!/usr/bin/env bash\n# SPDX-License-Identifier: AGPL-3.0-only\n")
-      write("tools/unstated", "#!/usr/bin/env bash\necho\n")
-      write("Dockerfile", "FROM scratch\n")
-      write(".gitignore", "node_modules/\n")
-      write(".node-version", "26\n")
-      write("notes.md", "No line is needed here.\n")
-      write("data.unknown", "A kind the test does not know.\n")
-      write("pnpm-lock.yaml", "lockfileVersion: '9.0'\n")
-      write(
-        detectorManifest,
-        JSON.stringify({
-          files: {
-            "copied/LICENSE": {},
-            "copied/lib.js": {},
-            "unlicensed/lib.js": {},
-            "untracked-license/LICENSE": {},
-            "untracked-license/lib.js": {}
-          }
-        })
-      )
-      write("tests/reference/detectors/copied/LICENSE", "MIT License\n")
-      write("tests/reference/detectors/copied/lib.js", "export const copied = 1\n")
-      write("tests/reference/detectors/copied/capture.js", "import \"./lib.js\"\n")
-      write("tests/reference/detectors/unlicensed/lib.js", "export const copied = 1\n")
-      write("tests/reference/detectors/untracked-license/lib.js", "export const copied = 1\n")
-      const trailers = "License: AGPL-3.0-only\nVerified-By: a test"
-      write("browser/patches/Stated.patch", patch(`Why.\n\n${trailers}\n`))
-      write("browser/patches/Unspaced.patch", patch("Why.\n\nLicense:BSD-3-Clause\nVerified-By: a test\n"))
-      write("browser/patches/third_party/angle/Stated.patch", patch("Why.\n\nLicense: BSD-3-Clause\n"))
-      write("browser/patches/Unstated.patch", patch("Why.\n\nVerified-By: a test\n"))
-      write("browser/patches/Not-a-trailer.patch", patch(`${trailers}\n\nWhy, after it.\n`))
-      write("browser/patches/After-prose.patch", patch("Why.\nLicense: BSD-3-Clause\n"))
-      write("browser/patches/In-the-diff.patch", patch("Why.\n", ` ${trailers}\n+License: MIT\n`))
-      write("browser/patches/Listed.txt", patch("Why.\n\nVerified-By: a test\n"))
-      write("browser/patches/Unlisted.txt", "Notes, which no series names.\n")
-      write("browser/patches/series", "# The order.\n\nStated.patch\nListed.txt\nMissing.patch\n")
-      // Added whatever ignore files the machine's Git settings name.
-      execFileSync("git", ["add", "--force", "."], { cwd: folder })
-      write("src/untracked.ts", "export const a = 1\n")
-      write("tests/reference/detectors/untracked-license/LICENSE", "MIT License\n")
-      assert.deepStrictEqual(licenseLineFaults(folder).toSorted(), [
-        ".gitignore: does not start with an SPDX-License-Identifier line",
-        "Dockerfile: does not start with an SPDX-License-Identifier line",
-        "browser/patches/After-prose.patch: no License: trailer in its commit message",
-        "browser/patches/In-the-diff.patch: no License: trailer in its commit message",
-        "browser/patches/Listed.txt: no License: trailer in its commit message",
-        "browser/patches/Missing.patch: named by its series, but not in the repository",
-        "browser/patches/Not-a-trailer.patch: no License: trailer in its commit message",
-        "browser/patches/Unstated.patch: no License: trailer in its commit message",
-        "data.unknown: of a kind this test does not know; add its extension or name to a list",
-        "src/after-code.ts: does not start with an SPDX-License-Identifier line",
-        "src/empty.ts: does not start with an SPDX-License-Identifier line",
-        "src/reminder.ts: does not start with an SPDX-License-Identifier line",
-        "src/unstated.ts: does not start with an SPDX-License-Identifier line",
-        "tests/reference/detectors/copied/capture.js: does not start with an SPDX-License-Identifier line",
-        "tests/reference/detectors/unlicensed/lib.js: does not start with an SPDX-License-Identifier line",
-        "tests/reference/detectors/untracked-license/lib.js: does not start with an SPDX-License-Identifier line",
-        "tools/unstated: does not start with an SPDX-License-Identifier line"
-      ])
-    } finally {
-      rmSync(folder, { recursive: true, force: true })
+    const trailers = "License: AGPL-3.0-only\nVerified-By: a test"
+    const tracked = {
+      "src/stated.ts": "// SPDX-License-Identifier: AGPL-3.0-only\nexport const a = 1\n",
+      "src/unstated.ts": "export const a = 1\n",
+      "src/empty.ts": "// SPDX-License-Identifier: \nexport const a = 1\n",
+      "src/reminder.ts": "// TODO: add SPDX-License-Identifier: AGPL-3.0-only\nexport const a = 1\n",
+      "src/after-code.ts": "export const a = 1\n\n// SPDX-License-Identifier: MIT\n",
+      "src/comment.css": "/* SPDX-License-Identifier: (MIT OR Apache-2.0) */\n",
+      "src/block.h": "/*\n * SPDX-License-Identifier: BSD-3-Clause\n */\n",
+      "src/declared.html": "<!doctype html>\n<!-- SPDX-License-Identifier: MIT -->\n",
+      "src/fonts.conf": "<?xml version=\"1.0\"?>\n<!DOCTYPE fontconfig>\n<!--\n\tSPDX-License-Identifier: MIT\n-->\n",
+      "tools/stated": "#!/usr/bin/env bash\n# SPDX-License-Identifier: AGPL-3.0-only\n",
+      "tools/unstated": "#!/usr/bin/env bash\necho\n",
+      "Dockerfile": "FROM scratch\n",
+      ".gitignore": "node_modules/\n",
+      ".node-version": "26\n",
+      "notes.md": "No line is needed here.\n",
+      "data.unknown": "A kind the test does not know.\n",
+      "pnpm-lock.yaml": "lockfileVersion: '9.0'\n",
+      [detectorManifest]: JSON.stringify({
+        files: {
+          "copied/LICENSE": {},
+          "copied/lib.js": {},
+          "unlicensed/lib.js": {},
+          "untracked-license/LICENSE": {},
+          "untracked-license/lib.js": {}
+        }
+      }),
+      "tests/reference/detectors/copied/LICENSE": "MIT License\n",
+      "tests/reference/detectors/copied/lib.js": "export const copied = 1\n",
+      "tests/reference/detectors/copied/capture.js": "import \"./lib.js\"\n",
+      "tests/reference/detectors/unlicensed/lib.js": "export const copied = 1\n",
+      "tests/reference/detectors/untracked-license/lib.js": "export const copied = 1\n",
+      "browser/patches/Stated.patch": patch(`Why.\n\n${trailers}\n`),
+      "browser/patches/Unspaced.patch": patch("Why.\n\nLicense:BSD-3-Clause\nVerified-By:a test\n"),
+      "browser/patches/third_party/angle/Stated.patch": patch("Why.\n\nLicense: BSD-3-Clause\nVerified-By: a test\n"),
+      "browser/patches/Unlicensed.patch": patch("Why.\n\nVerified-By: a test\n"),
+      "browser/patches/Unverified.patch": patch("Why.\n\nLicense: AGPL-3.0-only\n"),
+      "browser/patches/Verified-by-nothing.patch": patch("Why.\n\nLicense: AGPL-3.0-only\nVerified-By: \n"),
+      "browser/patches/Not-a-trailer.patch": patch(`${trailers}\n\nWhy, after it.\n`),
+      "browser/patches/After-prose.patch": patch("Why.\nLicense: BSD-3-Clause\nVerified-By: a test\n"),
+      "browser/patches/In-the-diff.patch": patch("Why.\n", ` ${trailers}\n+License: MIT\n`),
+      "browser/patches/Listed.txt": patch("Why.\n\nVerified-By: a test\n"),
+      "browser/patches/Unlisted.txt": "Notes, which no series names.\n",
+      "browser/patches/series": "# The order.\n\nStated.patch\nListed.txt\nMissing.patch\n"
     }
+    const untracked = {
+      "src/untracked.ts": "export const a = 1\n",
+      "tests/reference/detectors/untracked-license/LICENSE": "MIT License\n"
+    }
+    assert.deepStrictEqual(withCheckout(tracked, untracked, licenseLineFaults).toSorted(), [
+      ".gitignore: does not start with an SPDX-License-Identifier line",
+      "Dockerfile: does not start with an SPDX-License-Identifier line",
+      "browser/patches/After-prose.patch: no License: trailer in its commit message",
+      "browser/patches/After-prose.patch: no Verified-By: trailer in its commit message",
+      "browser/patches/In-the-diff.patch: no License: trailer in its commit message",
+      "browser/patches/In-the-diff.patch: no Verified-By: trailer in its commit message",
+      "browser/patches/Listed.txt: no License: trailer in its commit message",
+      "browser/patches/Missing.patch: named by its series, but not in the repository",
+      "browser/patches/Not-a-trailer.patch: no License: trailer in its commit message",
+      "browser/patches/Not-a-trailer.patch: no Verified-By: trailer in its commit message",
+      "browser/patches/Unlicensed.patch: no License: trailer in its commit message",
+      "browser/patches/Unverified.patch: no Verified-By: trailer in its commit message",
+      "browser/patches/Verified-by-nothing.patch: no Verified-By: trailer in its commit message",
+      "data.unknown: of a kind this test does not know; add its extension or name to a list",
+      "src/after-code.ts: does not start with an SPDX-License-Identifier line",
+      "src/empty.ts: does not start with an SPDX-License-Identifier line",
+      "src/reminder.ts: does not start with an SPDX-License-Identifier line",
+      "src/unstated.ts: does not start with an SPDX-License-Identifier line",
+      "tests/reference/detectors/copied/capture.js: does not start with an SPDX-License-Identifier line",
+      "tests/reference/detectors/unlicensed/lib.js: does not start with an SPDX-License-Identifier line",
+      "tests/reference/detectors/untracked-license/lib.js: does not start with an SPDX-License-Identifier line",
+      "tools/unstated: does not start with an SPDX-License-Identifier line"
+    ])
   })
 })

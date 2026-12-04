@@ -1,11 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { execFileSync } from "node:child_process"
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
-import { tmpdir } from "node:os"
-import { dirname, join } from "node:path"
+import { readFileSync } from "node:fs"
+import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { assert, describe, it } from "vitest"
-import { isCheckout, trackedFiles } from "./TrackedFiles.ts"
+import { isCheckout, trackedFiles, withCheckout } from "./GitCheckout.ts"
 
 /** The repository's root, above this file's folder. */
 const root = fileURLToPath(new URL("../", import.meta.url))
@@ -37,22 +35,11 @@ describe("the workspace's package names", () => {
   )
 
   it("are found in any tracked file, one in a nested build folder's name included, and not in an untracked one", () => {
-    const folder = mkdtempSync(join(tmpdir(), "package-scope-"))
-    try {
-      const write = (file: string, text: string) => {
-        mkdirSync(dirname(join(folder, file)), { recursive: true })
-        writeFileSync(join(folder, file), text)
-      }
-      execFileSync("git", ["init", "-q"], { cwd: folder })
-      write("packages/sdk/test/fixtures/dist/consumer.mjs", `import { createClient } from "${oldScope}sdk"\n`)
-      write("package.json", `{ "name": "xrio-sdk" }\n`)
-      // Added whatever ignore files the machine's Git settings name, as a
-      // global one listing `dist/` would keep the fixture out.
-      execFileSync("git", ["add", "--force", "."], { cwd: folder })
-      write("untracked.mjs", `import "${oldScope}engine"\n`)
-      assert.deepStrictEqual(holdingOldScope(folder), ["packages/sdk/test/fixtures/dist/consumer.mjs"])
-    } finally {
-      rmSync(folder, { recursive: true, force: true })
+    const tracked = {
+      "packages/sdk/test/fixtures/dist/consumer.mjs": `import { createClient } from "${oldScope}sdk"\n`,
+      "package.json": `{ "name": "xrio-sdk" }\n`
     }
+    const found = withCheckout(tracked, { "untracked.mjs": `import "${oldScope}engine"\n` }, holdingOldScope)
+    assert.deepStrictEqual(found, ["packages/sdk/test/fixtures/dist/consumer.mjs"])
   })
 })
