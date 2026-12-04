@@ -304,7 +304,7 @@ describe.runIf(process.platform === "darwin")("SocketCalls.libproc on macOS", ()
 
 // Where a row of Windows' TCP table with owning modules holds its fields, by
 // family: its size, then each end's address and port, its state, its owning
-// process and when its socket was made. The state is not read.
+// process and when its socket was made.
 const rowLayouts = {
   IPv4: { size: 160, local: [4, 8], remote: [12, 16], state: 0, pid: 20, made: 24 },
   IPv6: { size: 192, local: [0, 20], remote: [24, 44], state: 48, pid: 52, made: 56 }

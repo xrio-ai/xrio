@@ -46,9 +46,8 @@ const attempt = <A>(call: () => A) =>
   })
 
 /**
- * The account whose connections a Session's port accepts, `account` or else
- * the one the Engine runs as, and who made the sockets of connections, as
- * Windows' TCP table and its processes' records tell, through `calls`.
+ * What {@link makeOwners} gives: the account whose connections a Session's
+ * port accepts, and the lookup of who made the sockets of connections.
  */
 interface AccountCheck {
   readonly account: string | undefined
