@@ -309,15 +309,16 @@ layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTes
     "with no server of the user's own, the on-device model is unavailable at once on a disk with room",
     () =>
       Effect.gen(function*() {
+        // CI's parity job names Chrome for Testing, and its DCHECK job, which
+        // runs these cases on the DCHECK build, does not: there only Xrio
+        // Browser's answers are read.
         const reference = process.env["XRIO_REFERENCE_PATH"]
-        assert.isDefined(reference, "Chrome for Testing is named in XRIO_REFERENCE_PATH")
-        if (reference === undefined) return
         // Chrome on such a disk waits for a manifest it cannot download; a
         // browser that can never install the model answers as one without the
         // disk for it. Chrome for Testing reports unlimited disk, so it waits.
         const answers = {
           xrio: yield* askModels(process.env["XRIO_BROWSER_PATH"]),
-          chromeForTesting: yield* askModels(reference)
+          ...(reference === undefined ? {} : { chromeForTesting: yield* askModels(reference) })
         }
         // `Proofreader`'s session is refused by its feature's own check first,
         // since its runtime feature stands in for the trial on the page's side
@@ -328,9 +329,11 @@ layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTes
             availability: "unavailable",
             create: model === "Proofreader" ? proofreaderRefusal : lowDiskRefusal
           }])),
-          chromeForTesting: Object.fromEntries(
-            modelInterfaces.map((model) => [model, { availability: "pending", create: "pending" }])
-          )
+          ...(reference === undefined ? {} : {
+            chromeForTesting: Object.fromEntries(
+              modelInterfaces.map((model) => [model, { availability: "pending", create: "pending" }])
+            )
+          })
         })
       }),
     { timeout: 180_000 }
