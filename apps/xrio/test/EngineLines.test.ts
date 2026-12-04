@@ -9,16 +9,20 @@ import * as Finder from "../src/Finder.ts"
 import { failToStart, warn, writeOwnOutput } from "../src/Output.ts"
 
 /**
- * Every line `xrio status`, `xrio stop`, a refused `xrio serve` and
- * `xrio mcp` add or change that writes a path, a reason the system or Storage gives, a
- * configuration key or another caller's value, at least one row each, the table the
- * project asked for: made by a search of this change's diff for every line
- * that puts a value into text and goes to one of the writers, `failToStart`
- * (through `endWith` and the commands' `refuse` and `refused`), `writeOwnOutput`,
- * `warn`, for `xrio mcp`'s line, and a config file's `SettingProblem`. Each row's line is built from values that
- * hold a `#`, a `?` and a URL with a user name and a password, and written by
- * the writer it goes out by: it must keep what the row names, the line's last
- * part among its rows, and hold neither the query nor the password.
+ * Every line `xrio status`, `xrio stop`, a refused `xrio serve`, `xrio mcp`,
+ * and `xrio browser update` and `xrio browser install` on a state directory
+ * that cannot be used, write that holds a path, a reason the system or Storage
+ * gives, a configuration key or another caller's value, at least one row each,
+ * the table the project asked for: made by a search for every line that puts
+ * a value into text and goes to one of the writers, `failToStart` (through
+ * `endWith` and the commands' `refuse` and `refused`), `writeOwnOutput`,
+ * `warn`, for the lines of `xrio mcp` and `xrio browser`, and a config file's
+ * `SettingProblem`. Each row's line is built from values that hold a `#`, a
+ * `?` and a URL with a user name and a password, and written by the writer it
+ * goes out by: it must keep what the row names, the line's last part among
+ * its rows, and hold neither the query nor the password. A migration's
+ * refusal has no row: its reason, Storage's own words and SQLite's, is
+ * written whole (`storageLine`).
  */
 
 /** A state directory whose path holds a URL with a user name and password, a query and a fragment. */
@@ -84,7 +88,7 @@ const onStderr = (line: string) => written(failToStart(line, "r", false, 3)).pip
 /** A line that goes to standard output through `writeOwnOutput`. */
 const onStdout = (line: string) => written(writeOwnOutput(line)).pipe(Effect.map((out) => out.stdout))
 
-/** A line that goes to standard error through `warn`, as `xrio mcp` names an Engine it starts. */
+/** A line that goes to standard error through `warn`, as `xrio mcp` names an Engine it starts and `xrio browser` says why it stopped. */
 const onStderrWarned = (line: string) => written(warn(line)).pipe(Effect.map((out) => out.stderr))
 
 /** A config file's refusal of `text`, as `xrio` writes it, through `failToStart`. */
@@ -100,7 +104,11 @@ const recordProblem = { _tag: "EngineRecordUnavailable", path: `${path}/engine.j
 /** Each row: the line's name, the line as it is written, and what it must keep, its last part among a line's rows. */
 const rows: ReadonlyArray<readonly [name: string, written: Effect.Effect<string, unknown>, keeps: string]> = [
   // xrio status and xrio stop
-  ["the state directory cannot be used", onStderr(Lines.unusableFolder(path, reason)), "cannot be used:"],
+  [
+    "the state directory cannot be used",
+    onStderr(Lines.storageLine(new Storage.StorageUnavailable({ path, reason }), "Find")),
+    "cannot be used:"
+  ],
   ["the state directory does not exist", onStderr(Lines.missingFolder(path)), ", which does not exist"],
   ["no Engine holds it", onStderr(Lines.noEngine(path)), "No Engine runs on"],
   ["whether one holds it could not be told", onStderr(Lines.notTold(path, wait)), "could not be told within 10s"],
@@ -287,6 +295,12 @@ const rows: ReadonlyArray<readonly [name: string, written: Effect.Effect<string,
     onStderr(startProblem(new Storage.StorageUnavailable({ path, reason }), reads)),
     "; --state-directory names where to keep it"
   ],
+  // xrio browser update and xrio browser install
+  [
+    "the release lists kept cannot be read",
+    onStderrWarned(Lines.storageLine(new Storage.StorageUnavailable({ path, reason }), "ReadReleaseLists")),
+    "; --state-directory names where they are kept"
+  ],
   // A config file's refusals, which every command that reads one gives
   ["a config file's unknown key", configRefusal(`"${key}": 0\n`), "is no setting of xrio's"],
   ["a config file's unknown key in a group", configRefusal(`siteLimits:\n  "${key}": 0\n`), "siteLimits."],
@@ -304,7 +318,7 @@ const rows: ReadonlyArray<readonly [name: string, written: Effect.Effect<string,
   ["a config file that is no mapping", configRefusal("- 1\n"), "it must be a mapping of settings to their values"]
 ]
 
-describe("the lines of xrio status, xrio stop, a refused xrio serve and xrio mcp", () => {
+describe("the lines of xrio status, xrio stop, a refused xrio serve, xrio mcp and xrio browser", () => {
   for (const [name, line, keeps] of rows) {
     it.effect(`keep what they give and leave out a URL's secrets: ${name}`, () =>
       Effect.gen(function*() {
@@ -314,4 +328,39 @@ describe("the lines of xrio status, xrio stop, a refused xrio serve and xrio mcp
         assert.notInclude(text, "sample-token", text)
       }))
   }
+})
+
+describe("the state directory's refusals, as every command says them", () => {
+  const folder = new Storage.StorageUnavailable({ path: "/var/xrio/state", reason: "permission denied" })
+  const database = new Storage.MigrationFailed({ reason: "it is at version 9, from a newer Engine; this one knows 8" })
+
+  it("word each use's refusal of the folder, and the database's alike in every use", () => {
+    assert.strictEqual(
+      Lines.storageLine(folder, "Find"),
+      "The state directory /var/xrio/state cannot be used: permission denied"
+    )
+    assert.strictEqual(
+      Lines.storageLine(folder, "KeepState"),
+      "The Engine's state cannot be kept at /var/xrio/state: permission denied; --state-directory names where to keep it"
+    )
+    assert.strictEqual(
+      Lines.storageLine(folder, "ReadReleaseLists"),
+      "The release lists read before cannot be read at /var/xrio/state: permission denied; --state-directory names "
+        + "where they are kept"
+    )
+    for (const use of ["Find", "KeepState", "ReadReleaseLists"] as const) {
+      assert.strictEqual(
+        Lines.storageLine(database, use),
+        "The state directory's database cannot be used: it is at version 9, from a newer Engine; this one knows 8",
+        use
+      )
+    }
+  })
+
+  it("are what an Engine that starts here, and a command that finds one, say", () => {
+    for (const problem of [folder, database]) {
+      assert.strictEqual(startProblem(problem, reads), Lines.storageLine(problem, "KeepState"), problem._tag)
+    }
+    assert.strictEqual(Lines.notFoundLine(folder), Lines.storageLine(folder, "Find"))
+  })
 })

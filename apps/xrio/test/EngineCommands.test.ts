@@ -3,6 +3,7 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
+import { Storage } from "@xrio-dev/engine"
 import { systemPath } from "@xrio-dev/engine/test/Paths"
 import { listen } from "@xrio-dev/engine/test/Servers"
 import { Effect, FileSystem, Redacted, Schema } from "effect"
@@ -15,7 +16,7 @@ import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { vi } from "vitest"
 import { EngineOutdated, EngineProofRequest, EngineStopRequest, toErrorBody } from "xrio-contract"
-import { runningLine, stoppedLine } from "../src/EngineLines.ts"
+import { runningLine, stoppedLine, storageLine } from "../src/EngineLines.ts"
 import * as EngineProof from "../src/EngineProof.ts"
 import * as EngineRecord from "../src/EngineRecord.ts"
 import { engineNotRunning, engineUnavailable, exitCodes } from "../src/ExitCode.ts"
@@ -395,6 +396,19 @@ describe("xrio status and xrio stop", () => {
         assert.strictEqual(ran.stdout, "", command)
       }
       assert.isFalse(yield* fileSystem.exists(missing))
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("say a state directory that is a file cannot be used, in the words shared for finding an Engine", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const file = join(yield* stateDirectory, "state")
+      yield* fileSystem.writeFileString(file, "")
+      const line = storageLine(new Storage.StorageUnavailable({ path: file, reason: "it is not a folder" }), "Find")
+      for (const command of ["status", "stop"]) {
+        const ran = yield* xrio([command], { env: { XRIO_STATE_DIRECTORY: file } })
+        assert.strictEqual(ran.code, engineUnavailable, command)
+        assert.strictEqual(ran.stderr, `xrio: ${line}\n`, command)
+      }
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
   it.effect("say no Engine runs on a state directory no Engine holds", () =>

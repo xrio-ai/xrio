@@ -42,8 +42,16 @@ const noArchives = (platform: string) =>
 /** The file at the top of each archive that names its build: its version and identifier, among others. */
 const buildFileName = "xrio-build.json"
 
-/** What an archive's `xrio-build.json` gives that the list takes. */
-const BuildFile = Schema.Struct({ version: ReleaseList.BuildVersion, build: ReleaseList.BuildIdentifier })
+/**
+ * What an archive's `xrio-build.json` gives that the list takes, and the
+ * variant of its build: CI stages DCHECK builds from archives too, which no
+ * user may be given.
+ */
+const BuildFile = Schema.Struct({
+  version: ReleaseList.BuildVersion,
+  build: ReleaseList.BuildIdentifier,
+  variant: Schema.String
+})
 
 const decodeBuildFile = Schema.decodeUnknownEffect(Schema.fromJsonString(BuildFile))
 
@@ -176,8 +184,9 @@ const elfMachine = (head: Buffer): number | undefined =>
  * its URL, its file's name in `downloadsAt`; and, all read from its copy
  * (`copyFile`), so that each is of the same bytes, its length and
  * SHA-256, its build's version and identifier, from its `xrio-build.json`,
- * and its executable, which must be one file at its place in the archive
- * that its user may run, built for the archive's platform (`platforms`).
+ * which must name a release build, and its executable, which must be one
+ * file at its place in the archive that its user may run, built for the
+ * archive's platform (`platforms`).
  */
 export const readCopy = Effect.fn("ReleaseListWriter.readCopy")(function*(
   archive: CopiedFile,
@@ -197,6 +206,11 @@ export const readCopy = Effect.fn("ReleaseListWriter.readCopy")(function*(
           : problem(`${path}'s ${buildFileName} cannot be read: ${error.message}`)
       )
     )
+  if (buildFile.variant !== "release") {
+    return yield* problem(
+      `${path} is the archive of a ${buildFile.variant} build, which CI alone tests: list a release build's`
+    )
+  }
   // One line, as `-rwxr-xr-x 0/0 ... chrome`: a file, its user may run, listed once.
   const listed = (yield* tar(archive, ["-tv", executable], `${path} holds no ${executable}`)).toString("utf8")
     .trim().split("\n")
@@ -364,11 +378,6 @@ const EarlierList = Schema.StructWithRest(
 
 const decodeEarlier = Schema.decodeUnknownResult(Schema.fromJsonString(EarlierList))
 
-/** As many signatures as a list carries, each as long as any: what a list's length is measured with, signed. */
-const fullySigned: ReadonlyArray<ReleaseKeys.Signature> = Array.from(
-  { length: ReleaseKeys.maxSignatures },
-  () => ({ key: "0".repeat(16), signature: `${"A".repeat(86)}==` })
-)
 const decodeList = Schema.decodeUnknownResult(ReleaseList.ReleaseList)
 
 /**
@@ -385,27 +394,6 @@ const decodeListed = Schema.decodeUnknownOption(
   })
 )
 
-/** What the writer reads of an earlier build's location database, where it gives one. */
-const decodeWithDatabase = Schema.decodeUnknownOption(Schema.Struct({ locationDatabase: Schema.Unknown }))
-
-/**
- * Why `url`, a download's URL as the earlier list gives it, cannot be
- * compared with these archives' URLs, or none: it must be an `https` URL
- * written exactly as the URL Standard's parser writes it back. Such a URL
- * names its scheme and host itself, so it reads alike against whatever
- * address the list is served from, and is read here against none. Every
- * other text, as `./a.tar.xz`, `https:/a.tar.xz` or a host in capitals,
- * is refused rather than resolved, since the writer does not have the
- * list's address the Engine resolves it against. The reason never quotes
- * the URL, which may hold a credential.
- */
-export const listedUrlProblem = (url: string): string | undefined => {
-  const parsed = URL.parse(url)
-  if (parsed === null) return "is no absolute URL"
-  if (parsed.protocol !== "https:") return "is not an https URL"
-  return parsed.href === url ? undefined : "is not written as the URL Standard's parser writes it back"
-}
-
 /**
  * What the Engine requests for `url`, a whole URL: its scheme, its host and
  * port, and the target it sends, its path and query. So an empty query and
@@ -421,19 +409,18 @@ const requestOf = (url: URL) => `${url.protocol}//${url.host}${url.pathname}${ur
  * database's URL may be listed already for an earlier build's database of
  * the same SHA-256 alone, as when two releases of one month share DB-IP's
  * file. A list that gives a download a URL this writer cannot compare
- * (`listedUrlProblem`) is refused too. `databases` holds each earlier build's
- * location database as the list's text gives it, by the build's place, none
- * where it gives none, since the Engine's reading of a list leaves it out.
+ * (`ReleaseList.wholeUrlProblem`) is refused too. Each earlier build's
+ * location database is read as the list gives it, unchecked, as its
+ * downloads are.
  */
 const listedProblem = (
   list: ReleaseList.ReleaseList,
-  databases: ReadonlyArray<unknown>,
   archives: ReadonlyArray<ArchiveRead>,
   database: ReleaseList.LocationDatabaseDownload
 ): string | undefined => {
   const databaseRequest = requestOf(new URL(database.url))
-  for (const [index, build] of list.builds.entries()) {
-    const listedDatabase = databases[index]
+  for (const build of list.builds) {
+    const listedDatabase = build.locationDatabase
     const records = [
       ...Object.values(build.downloads).map((record) => ({ record, isDatabase: false })),
       ...(listedDatabase === undefined ? [] : [{ record: listedDatabase, isDatabase: true }])
@@ -443,10 +430,10 @@ const listedProblem = (
       if (listed === undefined) continue
       // A URL that is no text names no file a request is sent for, as the Engine reads a download.
       const listedUrl = typeof listed.url === "string" ? listed.url : undefined
-      const urlProblem = listedUrl === undefined ? undefined : listedUrlProblem(listedUrl)
+      const urlProblem = listedUrl === undefined ? undefined : ReleaseList.wholeUrlProblem(listedUrl)
       if (urlProblem !== undefined) {
-        return `The earlier list gives ${build.version} a download whose URL ${urlProblem}, which this writer cannot `
-          + "compare with this build's URLs"
+        return `The earlier list gives ${build.version} a download whose URL ${urlProblem}: this writer compares `
+          + "only https URLs without a user name or password, written as the URL Standard's parser writes them back"
       }
       const request = listedUrl === undefined ? undefined : requestOf(new URL(listedUrl))
       if (request === databaseRequest && !(isDatabase && listed.sha256 === database.sha256)) {
@@ -484,7 +471,7 @@ const listedProblem = (
  *   that an Engine that has read that list takes this one as the later.
  * - The list, once signed, must stay within the length the Engine reads
  *   (`ReleaseList.maxListBytes`), with as many signatures as a list carries
- *   (`ReleaseKeys.maxSignatures`).
+ *   (`ReleaseList.fullySignedLength`).
  */
 const withBuild = (
   previous: string | undefined,
@@ -513,10 +500,7 @@ const withBuild = (
   if (Result.isFailure(earlier)) return Result.fail(`The earlier list is no release list: ${earlier.failure.message}`)
   const list = decodeList(earlier.success)
   if (Result.isFailure(list)) return Result.fail(`The earlier list is no release list: ${list.failure.message}`)
-  const databases = earlier.success.builds.map((build) =>
-    Option.match(decodeWithDatabase(build), { onNone: () => undefined, onSome: (some) => some.locationDatabase })
-  )
-  const listed = listedProblem(list.success, databases, archives, database)
+  const listed = listedProblem(list.success, archives, database)
   if (listed !== undefined) return Result.fail(listed)
   if (now <= list.success.issuedAt) {
     return Result.fail(
@@ -533,7 +517,7 @@ const withBuild = (
   const text = `${
     JSON.stringify({ ...earlier.success, issuedAt: now, builds: [build, ...earlier.success.builds] }, null, 2)
   }\n`
-  const bytes = Buffer.byteLength(ReleaseList.servedText(text, fullySigned))
+  const bytes = ReleaseList.fullySignedLength(text)
   return bytes > ReleaseList.maxListBytes
     ? Result.fail(`The list would be ${bytes} bytes long, past the ${ReleaseList.maxListBytes} the Engine reads`)
     : Result.succeed(text)

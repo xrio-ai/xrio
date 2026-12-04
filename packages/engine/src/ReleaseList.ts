@@ -32,6 +32,25 @@ export const releaseUrlProblem = (url: URL): string | undefined => {
   return "Expected an https URL, or an http one to this machine's loopback address"
 }
 
+/**
+ * Why `url`, a download's URL as a list's writer or the pin's writer reads
+ * it, is not a whole URL, or none when it is: an `https` URL without a user
+ * name or password, as `releaseUrlProblem` asks of one, and written exactly
+ * as the URL Standard's parser writes it back. Such a URL names its scheme
+ * and host itself, so it reads as itself against whatever address the list
+ * is served from, and the writers, which do not have that address, read it
+ * against none. Every other text, as `./a.tar.xz`, `https:/a.tar.xz` or a
+ * host in capitals, is refused rather than resolved. The reason, worded to
+ * follow "the URL", never quotes the URL, which may hold a credential.
+ */
+export const wholeUrlProblem = (url: string): string | undefined => {
+  const parsed = URL.parse(url)
+  if (parsed === null) return "is no absolute URL"
+  if (parsed.protocol !== "https:") return "is not an https URL"
+  if (parsed.username !== "" || parsed.password !== "") return "has a user name or password"
+  return parsed.href === url ? undefined : "is not written as the URL Standard's parser writes it back"
+}
+
 const releaseListUrlFilter = Schema.makeFilter((value: string) => {
   if (value !== value.trim()) return "Expected a URL without surrounding whitespace"
   const url = URL.parse(value)
@@ -80,7 +99,14 @@ export const Build = Schema.Struct({
    * each holds is read by what installs it, so that the check keeps working
    * whatever a download comes to hold.
    */
-  downloads: Schema.Record(Schema.String, Schema.Unknown)
+  downloads: Schema.Record(Schema.String, Schema.Unknown),
+  /**
+   * The location database its release is tested with, read where it is used
+   * (`locationDatabaseOf`), as a download is: so one that does not read as
+   * `LocationDatabaseDownload` stops only its own fetch, never the list or
+   * the browser's install.
+   */
+  locationDatabase: Schema.optionalKey(Schema.Unknown)
 })
 export type Build = typeof Build.Type
 
@@ -319,6 +345,12 @@ export interface Usable {
   readonly url: URL
 }
 
+/** A build's location database as `xrio browser update` fetches it: what the list gives, and its URL. */
+export interface UsableDatabase {
+  readonly database: LocationDatabaseDownload
+  readonly url: URL
+}
+
 /**
  * The download for `platform` of the security build `version` of `list`,
  * the list at `listUrl`, as `xrio browser update` can use it, or why it
@@ -341,13 +373,41 @@ export const downloadOf = (
 const decodeIdentified = Schema.decodeUnknownOption(Schema.Struct({ build: BuildIdentifier }))
 
 /**
+ * What `judge` makes of the first build of `version` in `list` whose
+ * download for `platform` holds the build identified as `build`, and that it
+ * takes, or why none: the reason of the first it refused, where no later one
+ * is taken, or else `none`. So a rebuild of the version, and a record of that
+ * identifier that cannot be used, are passed over alike.
+ */
+const firstOfBuild = <A>(
+  list: ReleaseList,
+  version: string,
+  build: string,
+  platform: string,
+  judge: (listed: Build, record: unknown) => Result.Result<A, string>,
+  none: string
+): Result.Result<A, string> => {
+  let refused: Result.Result<A, string> | undefined
+  for (const listed of list.builds) {
+    if (listed.version !== version || !Object.hasOwn(listed.downloads, platform)) continue
+    const record = listed.downloads[platform]
+    const identified = decodeIdentified(record)
+    if (Option.isNone(identified) || identified.value.build !== build) continue
+    const judged = judge(listed, record)
+    if (Result.isSuccess(judged)) return judged
+    refused ??= judged
+  }
+  return refused ?? Result.fail(none)
+}
+
+/**
  * The download for `platform` of the build of `version` whose identifier is
  * `build` in `list`, the list at `listUrl`, as `xrio browser install` can
  * use it, or why it cannot: the first such download that can be used, as
  * `usableOf` judges each for the install and the update alike, of a
  * security build or not, past any rebuild of the version and past a record
  * of that identifier that cannot be used, whose reason is given where no
- * later one can.
+ * later one can (`firstOfBuild`).
  */
 export const downloadOfBuild = (
   list: ReleaseList,
@@ -355,18 +415,64 @@ export const downloadOfBuild = (
   version: string,
   build: string,
   platform: string
-): Result.Result<Usable, string> => {
-  let refused: Result.Result<Usable, string> | undefined
-  for (const listed of list.builds) {
-    if (listed.version !== version || !Object.hasOwn(listed.downloads, platform)) continue
-    const record = listed.downloads[platform]
-    const identified = decodeIdentified(record)
-    if (Option.isNone(identified) || identified.value.build !== build) continue
-    const usable = usableOf(record, listUrl, platform)
-    if (Result.isSuccess(usable)) return usable
-    refused ??= usable
-  }
-  return refused ?? Result.fail(`the release list gives no download of its build ${build} for ${platform}`)
+): Result.Result<Usable, string> =>
+  firstOfBuild(
+    list,
+    version,
+    build,
+    platform,
+    (_, record) => usableOf(record, listUrl, platform),
+    `the release list gives no download of its build ${build} for ${platform}`
+  )
+
+/**
+ * The location database of the build of `version` whose download for
+ * `platform` holds the build identified as `build`, in `list`, the list at
+ * `listUrl`, as `xrio browser update` can fetch it, or why it cannot: found
+ * as `downloadOfBuild` finds the build (`firstOfBuild`), read as
+ * `LocationDatabaseDownload`, and its URL held to the rule a download's is
+ * (`urlOf`). A build its release gives no database is told as such.
+ */
+export const locationDatabaseOf = (
+  list: ReleaseList,
+  listUrl: URL,
+  version: string,
+  build: string,
+  platform: string
+): Result.Result<UsableDatabase, string> =>
+  firstOfBuild(
+    list,
+    version,
+    build,
+    platform,
+    (listed) => {
+      if (listed.locationDatabase === undefined) {
+        return Result.fail(
+          "the release list gives its build no location database"
+        )
+      }
+      const decoded = Schema.decodeUnknownResult(LocationDatabaseDownload)(listed.locationDatabase)
+      if (Result.isFailure(decoded)) {
+        return Result.fail(`its location database cannot be read: ${decoded.failure.message}`)
+      }
+      return Result.map(urlOf(decoded.success.url, listUrl, "its location database"), (url) => ({
+        database: decoded.success,
+        url
+      }))
+    },
+    `the release list gives no download of its build ${build} for ${platform}`
+  )
+
+/**
+ * `url`, the URL of `what`, read against `listUrl`'s when it is relative and
+ * held to the rule for a download's first request (`hopProblem`), as
+ * `openDownload` holds it, or why it cannot be used.
+ */
+const urlOf = (url: string, listUrl: URL, what: string): Result.Result<URL, string> => {
+  const parsed = URL.parse(url, listUrl.href)
+  if (parsed === null) return Result.fail(`${what}'s URL is no URL`)
+  const problem = hopProblem(parsed, listUrl)
+  return problem === undefined ? Result.succeed(parsed) : Result.fail(`${what}'s URL cannot be used: ${problem}`)
 }
 
 /**
@@ -380,12 +486,7 @@ const usableOf = (record: unknown, listUrl: URL, platform: string): Result.Resul
   if (Result.isFailure(decoded)) {
     return Result.fail(`its download for ${platform} cannot be read: ${decoded.failure.message}`)
   }
-  const url = URL.parse(decoded.success.url, listUrl.href)
-  if (url === null) return Result.fail("its download's URL is no URL")
-  const problem = hopProblem(url, listUrl)
-  return problem === undefined
-    ? Result.succeed({ download: decoded.success, url })
-    : Result.fail(`its download's URL cannot be used: ${problem}`)
+  return Result.map(urlOf(decoded.success.url, listUrl, "its download"), (url) => ({ download: decoded.success, url }))
 }
 
 /**
@@ -611,13 +712,13 @@ const hopProblem = (next: URL, previous: URL): string | undefined =>
 const maxRedirects = 5
 
 /**
- * Asks for a build's archive at `url`, which the list at `from` named,
- * following up to `maxRedirects` redirects: the response of 200 it ends at,
- * open until the scope closes. Each hop, the first among them, is held to
- * `hopProblem` against the URL before it. Each redirect's request is closed
- * before the next is sent. The wait for each answer is bounded by `maxWait`.
- * What the archive holds is the caller's to verify, against the list's
- * SHA-256.
+ * Asks for a download at `url`, a build's archive or its location database,
+ * which the list at `from` named, following up to `maxRedirects` redirects:
+ * the response of 200 it ends at, open until the scope closes. Each hop, the
+ * first among them, is held to `hopProblem` against the URL before it. Each
+ * redirect's request is closed before the next is sent. The wait for each
+ * answer is bounded by `maxWait`. What the download holds is the caller's to
+ * verify, against the list's SHA-256.
  */
 export const openDownload = Effect.fn("ReleaseList.openDownload")(function*(
   url: URL,
@@ -658,6 +759,20 @@ export const openDownload = Effect.fn("ReleaseList.openDownload")(function*(
  * not one.
  */
 export const maxListBytes = 1024 * 1024
+
+/** As many signatures as a list may carry, each as long as one is. */
+const fullySigned: ReadonlyArray<ReleaseKeys.Signature> = Array.from(
+  { length: ReleaseKeys.maxSignatures },
+  () => ({ key: "0".repeat(16), signature: `${"A".repeat(86)}==` })
+)
+
+/**
+ * How many bytes the list whose text is `text` takes as it is served
+ * (`servedText`) with as many signatures as a list may carry: the length a
+ * writer holds to `maxListBytes` before the list is signed, so that no
+ * signing of it makes it longer than the Engine reads.
+ */
+export const fullySignedLength = (text: string): number => Buffer.byteLength(servedText(text, fullySigned))
 
 /** How long the list may take to answer by default, and again to send its answer. */
 export const defaultMaxWait: Duration.Input = "30 seconds"

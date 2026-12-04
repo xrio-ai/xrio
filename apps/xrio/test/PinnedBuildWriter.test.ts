@@ -3,7 +3,7 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
-import { ReleaseKeys, ReleaseList, SessionPool } from "@xrio-dev/engine"
+import { ReleaseList, SessionPool } from "@xrio-dev/engine"
 import { Effect, Exit, FileSystem, Option, Result, Schema } from "effect"
 import { pinOfListFile, writePin } from "../scripts/PinnedBuildWriter.ts"
 import * as PinnedBuild from "../src/PinnedBuild.ts"
@@ -97,15 +97,8 @@ const pinFrom = (list: unknown) =>
 /** The pin in `pinFile`, as `xrio browser install` reads it. */
 const readBack = (pinFile: string) => PinnedBuild.read().pipe(Effect.provideService(PinnedBuild.PinFile, pinFile))
 
-/** As many signatures as a list carries, each as long as any, as the list is measured served. */
-const fullySigned = Array.from(
-  { length: ReleaseKeys.maxSignatures },
-  () => ({ key: "0".repeat(16), signature: `${"A".repeat(86)}==` })
-)
-
-/** `text` padded with blanks so that, served with `fullySigned`, it is `bytes` bytes long. */
-const servedAs = (text: string, bytes: number) =>
-  `${text}${" ".repeat(bytes - Buffer.byteLength(ReleaseList.servedText(text, fullySigned)))}`
+/** `text` padded with blanks so that, served with as many signatures as a list carries, it is `bytes` bytes long. */
+const servedAs = (text: string, bytes: number) => `${text}${" ".repeat(bytes - ReleaseList.fullySignedLength(text))}`
 
 describe("PinnedBuildWriter", () => {
   it.effect(
@@ -194,7 +187,7 @@ describe("PinnedBuildWriter", () => {
     ...[
       ["of plain http", "http://releases.example/downloads/a.tar.xz", "is not an https URL"],
       ["of plain http to this machine", "http://127.0.0.1:8081/a.tar.xz", "is not an https URL"],
-      ["relative to the list", "a.tar.xz", "is not written as the URL Standard's parser writes it back"],
+      ["relative to the list", "a.tar.xz", "is no absolute URL"],
       [
         "with no host of its own",
         "https:/downloads/a.tar.xz",

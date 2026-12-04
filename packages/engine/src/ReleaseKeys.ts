@@ -57,11 +57,19 @@ export const trustedKey = (raw: string): Result.Result<TrustedKey, string> => {
 }
 
 /**
- * The keys this release of `xrio` trusts to sign the list: the key that
- * signs it and one held apart to replace it. None until the project's keys
- * are made, so that this release reads no list as one until then.
+ * The keys this release of `xrio` trusts to sign the list, as their public
+ * halves: the key that signs it, and one whose private half is kept apart
+ * from the repository and its workflows, so that, if the first is lost or
+ * exposed, a list can still be signed by a key that never shared a place
+ * with it. A half that is no key is left out, and the test of this set then
+ * fails.
  */
-const releaseKeys: ReadonlyArray<TrustedKey> = []
+const releaseKeys: ReadonlyArray<TrustedKey> = [
+  // Signs the list.
+  "Sx/czZ5APbBQEFfdMhh7+zaZR4lgYrqo7P4KaAdJUCs=",
+  // Held apart to replace it.
+  "Dhm8N1wtDclfYaAOVFaheeKHcqIXSYkyDLi/RnfhgA0="
+].flatMap((raw) => Result.match(trustedKey(raw), { onSuccess: (key) => [key], onFailure: () => [] }))
 
 /**
  * The keys a list must be signed by, one of them at least: this release's

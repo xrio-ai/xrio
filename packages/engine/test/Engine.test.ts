@@ -9,8 +9,11 @@ import { maxBatchPageResultBytes } from "xrio-contract"
 import * as Engine from "../src/Engine.ts"
 import * as Fetcher from "../src/Fetcher.ts"
 import type * as Playbook from "../src/Playbook.ts"
+import * as ReleaseList from "../src/ReleaseList.ts"
 import * as CacheKeyProcess from "./CacheKeyProcess.ts"
 import { refusal } from "./NewerEngine.ts"
+import { serveReleases } from "./ReleaseServer.ts"
+import { signedList, trusting } from "./ReleaseSigning.ts"
 
 /**
  * Starts the Engine with `jobs`, `rates` and `maxBodyMiB` and gives why it
@@ -139,6 +142,49 @@ describe("Engine.layer", () => {
         assert.strictEqual(error._tag, "StorageUnavailable", JSON.stringify(jobs))
       }
     }))
+})
+
+describe("Engine.layer's location database", () => {
+  it.effect("fails to start with none, downloading nothing, though its release list gives one", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const folder = yield* fileSystem.makeTempDirectoryScoped()
+      // Every path answered, the list among them, which gives a build's database at the server.
+      const { origin, received } = yield* serveReleases((path) =>
+        path === "/releases.json"
+          ? [
+            200,
+            {},
+            signedList({
+              issuedAt: 1,
+              builds: [{
+                version: "156.0.8078.95",
+                security: true,
+                downloads: {},
+                locationDatabase: { url: "dbip-city-lite.mmdb.gz", sha256: "a".repeat(64), size: 1, buildEpoch: 1 }
+              }]
+            })
+          ]
+          : [200, {}, "database"]
+      )
+      const error = yield* Effect.flip(Effect.provide(
+        Effect.void,
+        Engine.layer({
+          browser: {
+            executablePath: "/nonexistent/browser",
+            screen: { width: 1, height: 1 },
+            environment: Browser.environmentFrom(process.env)
+          },
+          locationDatabase: `${folder}/dbip-city-lite.mmdb`,
+          stateDirectory: `${folder}/state`,
+          allow: [],
+          releaseCheck: { list: Schema.decodeUnknownSync(ReleaseList.ReleaseListUrl)(`${origin}/releases.json`) }
+        })
+      ))
+      assert.strictEqual(error._tag, "LocationDatabaseUnavailable")
+      assert.deepStrictEqual(received, [])
+      assert.isFalse(yield* fileSystem.exists(`${folder}/dbip-city-lite.mmdb`))
+    }).pipe(Effect.scoped, trusting(), Effect.provide(NodeServices.layer)))
 })
 
 describe("Engine.layer's floor of free space", () => {

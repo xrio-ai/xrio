@@ -3,12 +3,16 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
-import { Effect, Schema } from "effect"
+import { Effect, Option, Result, Schema } from "effect"
 import { CountryCode } from "xrio-contract"
 import * as LocationDatabase from "../src/LocationDatabase.ts"
-import { type Entry, maxMindDb, temporaryFile, type WriteOptions } from "./MaxMindDb.ts"
+import { buildEpoch, type Entry, maxMindDb, temporaryFile, type WriteOptions } from "./MaxMindDb.ts"
 
 const countryCode = Schema.decodeSync(CountryCode)
+
+/** Why `bytes` give no build time (`LocationDatabase.builtAt`), or nothing where they give one. */
+const whyNoBuildTime = (bytes: Uint8Array) =>
+  Result.getFailure(LocationDatabase.builtAt(bytes)).pipe(Option.getOrElse(() => ""))
 
 /** A city as DB-IP Lite City records it: coordinates, but no timezone. */
 const dbIpCity = (country: string, city: string, latitude: number, longitude: number) => ({
@@ -169,6 +173,24 @@ layer(NodeServices.layer, { excludeTestServices: true })("LocationDatabase", (it
       const text = yield* temporaryFile(new TextEncoder().encode("not a database"))
       assert.include((yield* Effect.flip(LocationDatabase.open(text))).reason, "not a MaxMind DB file")
       assert.include((yield* Effect.flip(openWith([], { ipVersion: 5 }))).reason, "no IP version")
+    }))
+
+  it.effect("gives when a database it opens was built, by the rule it opens one by, and refuses any other", () =>
+    Effect.sync(() => {
+      assert.deepStrictEqual(LocationDatabase.builtAt(maxMindDb(entries)), Result.succeed(buildEpoch))
+      assert.deepStrictEqual(
+        LocationDatabase.builtAt(maxMindDb([], { ipVersion: 4, buildEpoch: 1 })),
+        Result.succeed(1)
+      )
+      assert.include(whyNoBuildTime(new TextEncoder().encode("not a database")), "not a MaxMind DB file")
+      assert.strictEqual(whyNoBuildTime(maxMindDb([], { ipVersion: 5 })), "its metadata gives no IP version, 4 or 6")
+      for (const epoch of ["", "soon", 0]) {
+        assert.strictEqual(
+          whyNoBuildTime(maxMindDb([], { buildEpoch: epoch })),
+          "its metadata gives no build time",
+          String(epoch)
+        )
+      }
     }))
 
   it.effect.prop(

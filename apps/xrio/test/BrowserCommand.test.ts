@@ -3,7 +3,8 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
-import { ReleaseList, SessionPool } from "@xrio-dev/engine"
+import { ReleaseList, SessionPool, Storage } from "@xrio-dev/engine"
+import { buildEpoch, maxMindDb } from "@xrio-dev/engine/test/MaxMindDb"
 import { migrateAsNewer, refusal } from "@xrio-dev/engine/test/NewerEngine"
 import { makeTestKey, signedList, testKey, trusting } from "@xrio-dev/engine/test/ReleaseSigning"
 import { Duration, Effect, FileSystem, Option, Result, Schema } from "effect"
@@ -20,10 +21,14 @@ import {
   writeFileSync
 } from "node:fs"
 import { createServer } from "node:http"
+import { dirname } from "node:path"
+import { gzipSync } from "node:zlib"
 import { ErrorBody } from "xrio-contract"
 import * as BrowserBuilds from "../src/BrowserBuilds.ts"
 import { EngineConnection } from "../src/EngineConnection.ts"
-import { notInstalled, notUpdated, usageError } from "../src/ExitCode.ts"
+import { storageLine } from "../src/EngineLines.ts"
+import { databaseNotFetched, notInstalled, notUpdated, usageError } from "../src/ExitCode.ts"
+import * as OwnFiles from "../src/OwnFiles.ts"
 import { nameTheBrowser } from "../src/Settings.ts"
 import { withVariable } from "./ProcessVariable.ts"
 import { xrio } from "./Xrio.ts"
@@ -56,7 +61,7 @@ const releaseRuns = await Effect.runPromise(
 
 /** Where this process's ids are looked for, as a lock's marker gives it, if that can be told here (on Linux). */
 const place = Option.getOrUndefined(
-  await Effect.runPromise(BrowserBuilds.lockPlace.pipe(Effect.provide(NodeServices.layer)))
+  await Effect.runPromise(OwnFiles.lockPlace.pipe(Effect.provide(NodeServices.layer)))
 )
 
 /** What `value` gives, or none where it throws, as reading a file a sandbox keeps from the tests does. */
@@ -190,7 +195,28 @@ interface Served {
   readonly asked?: () => void
   /** Sends the archive's first half and then nothing, holding the answer open. */
   readonly stalls?: boolean
+  /** The location database the list gives the build, if any. */
+  readonly database?: ServedDatabase
 }
+
+/** What the server sends for a build's location database, and what the list gives of it. */
+interface ServedDatabase {
+  /** The file the list describes, a MaxMind DB file compressed with gzip: its length and SHA-256. */
+  readonly packed: Buffer
+  /** What the server sends instead, if anything. */
+  readonly sent?: Buffer
+  /** The database's file on the server, beside the list: `dbip-city-lite.mmdb.gz` by default. */
+  readonly file?: string
+  /** The build time the list gives: the test database's (`buildEpoch`) by default. */
+  readonly buildEpoch?: number
+  /** What the list gives in place of the entry, as one that cannot be read. */
+  readonly entry?: unknown
+  /** Run as the database is asked for, before the server answers. */
+  readonly asked?: () => void
+}
+
+/** The file a served database is at, beside the list. */
+const databaseFileOf = (database: ServedDatabase) => database.file ?? "dbip-city-lite.mmdb.gz"
 
 /** The file a served archive is at, beside the list. */
 const fileOf = (served: Served) => served.file ?? `${served.version}.tar.gz`
@@ -214,7 +240,15 @@ const listText = (builds: ReadonlyArray<Served>) =>
           executable: served.executable ?? "chrome",
           build: served.build ?? listedBuild
         }
-      }
+      },
+      ...(served.database === undefined ? {} : {
+        locationDatabase: served.database.entry ?? {
+          url: databaseFileOf(served.database),
+          sha256: sha256(served.database.packed),
+          size: served.database.packed.length,
+          buildEpoch: served.database.buildEpoch ?? buildEpoch
+        }
+      })
     }))
   })
 
@@ -233,6 +267,15 @@ const releases = (builds: ReadonlyArray<Served>, signed: (text: string) => strin
         if (req.url === "/releases.json") {
           res.writeHead(200, { "content-type": "application/json" })
           res.end(signed(listText(builds)))
+          return
+        }
+        const database = builds.findLast((each) =>
+          each.database !== undefined && req.url === `/${databaseFileOf(each.database)}`
+        )?.database
+        if (database !== undefined) {
+          database.asked?.()
+          res.writeHead(200, { "content-type": "application/gzip" })
+          res.end(database.sent ?? database.packed)
           return
         }
         const served = builds.findLast((each) => req.url === `/${fileOf(each)}`)
@@ -259,8 +302,16 @@ const releases = (builds: ReadonlyArray<Served>, signed: (text: string) => strin
   )
 
 /**
+ * A location database a setting names, so that `xrio browser update` leaves
+ * the database alone, as for a user's own file: the tests of its database's
+ * step name none.
+ */
+const ownDatabase = { XRIO_LOCATION_DATABASE: "/nonexistent/xrio/own.mmdb" }
+
+/**
  * A browser directory and a stand-in browser of `older` for a test, and
- * `xrio browser update` run against `list` with them.
+ * `xrio browser update` run against `list` with them, with a location
+ * database of the user's own (`ownDatabase`).
  */
 const setUp = Effect.gen(function*() {
   const fileSystem = yield* FileSystem.FileSystem
@@ -270,7 +321,7 @@ const setUp = Effect.gen(function*() {
   const directory = `${scratch}/browsers`
   const update = (list: string, ...extra: ReadonlyArray<string>) =>
     xrio(["browser", "update", "--release-list", list, "--browser-directory", directory, ...extra], {
-      env: { XRIO_BROWSER_PATH: undefined }
+      env: { XRIO_BROWSER_PATH: undefined, ...ownDatabase }
     })
   // What is in the browser directory, beside the builds, after an update: nothing of a download's left.
   const contents = () =>
@@ -298,7 +349,7 @@ describe.skipIf(process.platform === "win32")("xrio browser update", () => {
       const ran = yield* withVariable(
         "PATH",
         `${first}:${second}:${process.env["PATH"] ?? ""}`,
-        xrio([...args, "--browser", "xrio-update-browser"], { env: { XRIO_BROWSER_PATH: undefined } })
+        xrio([...args, "--browser", "xrio-update-browser"], { env: { XRIO_BROWSER_PATH: undefined, ...ownDatabase } })
       )
       // Refused for the first file, which the Engine would fail to start on too, not run past to the second.
       assert.strictEqual(ran.code, usageError, ran.stderr)
@@ -536,14 +587,15 @@ describe.skipIf(process.platform === "win32")("xrio browser update", () => {
       const { contents, update } = yield* setUp
       const ran = yield* update(list, "--state-directory", stateFile)
       assert.strictEqual(ran.code, notUpdated, ran.stderr)
-      assert.match(
+      assert.strictEqual(
         ran.stderr,
-        new RegExp(
-          `^xrio: The release lists read before cannot be read at ${stateFile}: .+; --state-directory names `
-            + "where they are kept\\n$",
-          "u"
-        )
+        `xrio: The release lists read before cannot be read at ${stateFile}: it is not a folder; `
+          + "--state-directory names where they are kept\n"
       )
+      // In the words every command reads for its state directory's refusals.
+      const reason = "it is not a folder"
+      const line = storageLine(new Storage.StorageUnavailable({ path: stateFile, reason }), "ReadReleaseLists")
+      assert.strictEqual(ran.stderr, `xrio: ${line}\n`)
       assert.deepStrictEqual(asked, [])
       assert.deepStrictEqual(yield* contents(), [])
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
@@ -561,6 +613,9 @@ describe.skipIf(process.platform === "win32")("xrio browser update", () => {
         `xrio: The state directory's database cannot be used: it is at version ${refusal.found}, from a newer Engine; `
           + `this one knows ${refusal.known}\n`
       )
+      const reason = `it is at version ${refusal.found}, from a newer Engine; this one knows ${refusal.known}`
+      const line = storageLine(new Storage.MigrationFailed({ reason }), "ReadReleaseLists")
+      assert.strictEqual(ran.stderr, `xrio: ${line}\n`)
       assert.deepStrictEqual(asked, [])
       assert.deepStrictEqual(yield* contents(), [])
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
@@ -977,7 +1032,7 @@ describe.skipIf(process.platform === "win32")("xrio browser update", () => {
           const { list } = yield* releases([{ version: library, archive }])
           const ran = yield* xrio(
             ["browser", "update", "--release-list", list, "--browser-directory", directory, "--browser", browser],
-            { env: { XRIO_BROWSER_PATH: undefined } }
+            { env: { XRIO_BROWSER_PATH: undefined, ...ownDatabase } }
           )
           assert.strictEqual(ran.code, 0, ran.stderr)
           assert.include(ran.stdout, expected, scheme)
@@ -1091,6 +1146,436 @@ describe.skipIf(process.platform === "win32")("xrio browser update", () => {
       assert.notStrictEqual(named.folder, library)
       assert.strictEqual((yield* fileSystem.stat(`${directory}/${named.folder}/chrome`)).mode & 0o100, 0o100)
       assert.include(ran.stdout, `${realpathSync(directory)}/${named.folder}/chrome`)
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+})
+
+/**
+ * Where the location database is by default for a user whose home folder is
+ * `home`, with no XDG variable set: in `~/Library/Caches/xrio` on macOS, and
+ * in `~/.cache/xrio` on Linux.
+ */
+const defaultDatabaseIn = (home: string) =>
+  process.platform === "darwin"
+    ? `${home}/Library/Caches/xrio/dbip-city-lite.mmdb`
+    : `${home}/.cache/xrio/dbip-city-lite.mmdb`
+
+/** A test's location database built at `epoch`, and the file a release gives of it, compressed with gzip. */
+const databaseOf = (epoch = buildEpoch) => {
+  const bytes = Buffer.from(maxMindDb([], { buildEpoch: epoch }))
+  return { bytes, packed: gzipSync(bytes) }
+}
+
+/** A day of seconds, which a test's database is built earlier or later by. */
+const day = 86_400
+
+/**
+ * A home folder of the test's own, with no location database named, and
+ * `xrio browser update` run against `list` there, so that the database's
+ * default place is in it (`defaultDatabaseIn`), as `file`; `files` gives
+ * what that place's folder holds.
+ */
+const databaseSetUp = Effect.gen(function*() {
+  const fileSystem = yield* FileSystem.FileSystem
+  const home = realpathSync(yield* fileSystem.makeTempDirectoryScoped())
+  const directory = `${home}/browsers`
+  const file = defaultDatabaseIn(home)
+  const update = (list: string, ...extra: ReadonlyArray<string>) =>
+    xrio(["browser", "update", "--release-list", list, "--browser-directory", directory, ...extra], {
+      env: { XRIO_BROWSER_PATH: undefined, XRIO_LOCATION_DATABASE: undefined, XDG_CACHE_HOME: undefined },
+      place: { workingDirectory: home, platform: process.platform, home }
+    })
+  const files = () =>
+    fileSystem.exists(dirname(file)).pipe(
+      Effect.flatMap((there) => there ? fileSystem.readDirectory(dirname(file)) : Effect.succeed([])),
+      Effect.map((names) => names.toSorted())
+    )
+  const writeOnDisk = (bytes: Uint8Array) =>
+    Effect.andThen(
+      fileSystem.makeDirectory(dirname(file), { recursive: true, mode: 0o700 }),
+      fileSystem.writeFile(file, bytes)
+    )
+  return { home, directory, file, update, files, writeOnDisk }
+})
+
+/** The line `xrio browser update` says once it has installed `version` in `directory` for no older browser. */
+const installedLine = (directory: string, version: string) =>
+  `Installed Xrio Browser ${version} at ${directory}/${version}/chrome; xrio runs it from the next Engine that starts\n`
+
+/** The requests among `asked` for the location database's file. */
+const databaseAsks = (asked: ReadonlyArray<string>) => asked.filter((path) => path === "/dbip-city-lite.mmdb.gz")
+
+describe.skipIf(process.platform === "win32")("xrio browser update's location database", () => {
+  it.effect("fetches the release's database where none is, verified, and finds it as new the next time", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const { bytes, packed } = databaseOf()
+      const { asked, list } = yield* releases([{
+        version: library,
+        archive: yield* archiveOf(library),
+        database: { packed }
+      }])
+      const { directory, file, files, update } = yield* databaseSetUp
+      const ran = yield* update(list)
+      assert.strictEqual(ran.code, 0, ran.stderr)
+      assert.strictEqual(
+        ran.stdout,
+        installedLine(directory, library)
+          + `Installed the location database of Xrio Browser ${library}'s release, built 2025-10-04, at ${file}\n`
+      )
+      assert.strictEqual(ran.stderr, "")
+      // Unpacked, with its record, and nothing of the download left beside it.
+      assert.deepStrictEqual(yield* fileSystem.readFile(file), new Uint8Array(bytes))
+      assert.deepStrictEqual(yield* files(), [".dbip-city-lite.mmdb.json", "dbip-city-lite.mmdb"])
+      const again = yield* update(list)
+      assert.strictEqual(again.code, 0, again.stderr)
+      assert.strictEqual(
+        again.stdout,
+        `Xrio Browser ${library} is up to date: the release list names no newer security build for ${platform} that `
+          + `this release runs\nThe location database at ${file}, built 2025-10-04, is as new as the one of Xrio `
+          + `Browser ${library}'s release\n`
+      )
+      assert.strictEqual(databaseAsks(asked).length, 1)
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("replaces an older database and one the Engine cannot open, and keeps a newer one, downloading nothing", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const { bytes, packed } = databaseOf()
+      const archive = yield* archiveOf(library)
+      for (
+        const [onDisk, replaced] of [
+          [databaseOf(buildEpoch - day).bytes, true],
+          [new TextEncoder().encode("not a database"), true],
+          [databaseOf(buildEpoch + day).bytes, false]
+        ] as const
+      ) {
+        const { asked, close, list } = yield* releases([{ version: library, archive, database: { packed } }])
+        const { file, files, update, writeOnDisk } = yield* databaseSetUp
+        yield* writeOnDisk(onDisk)
+        const ran = yield* update(list)
+        assert.strictEqual(ran.code, 0, ran.stderr)
+        if (replaced) {
+          assert.include(ran.stdout, `Installed the location database of Xrio Browser ${library}'s release`)
+          assert.deepStrictEqual(yield* fileSystem.readFile(file), new Uint8Array(bytes))
+          assert.strictEqual(databaseAsks(asked).length, 1)
+        } else {
+          assert.include(ran.stdout, `The location database at ${file}, built 2025-10-05, is as new as the one of`)
+          assert.deepStrictEqual(yield* fileSystem.readFile(file), onDisk)
+          assert.deepStrictEqual(databaseAsks(asked), [])
+        }
+        assert.deepStrictEqual(
+          yield* files(),
+          replaced ? [".dbip-city-lite.mmdb.json", "dbip-city-lite.mmdb"] : ["dbip-city-lite.mmdb"]
+        )
+        close()
+      }
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("keeps the database there when a download fails its checks, or holds another than the list says", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const { packed } = databaseOf()
+      const altered = Buffer.from(packed)
+      altered[altered.length - 10] = (altered[altered.length - 10] ?? 0) ^ 0xff
+      const notGzip = Buffer.from("not gzip")
+      const notDatabase = gzipSync("not a database")
+      const archive = yield* archiveOf(library)
+      const old = databaseOf(buildEpoch - day).bytes
+      for (
+        const [database, why] of [
+          [{ packed, sent: altered }, "its SHA-256 is not the one the list gives"],
+          [
+            { packed, sent: packed.subarray(0, 10) },
+            `it is 10 bytes long, where the list gives ${packed.length}`
+          ],
+          [{ packed: notGzip }, "it is no gzip file that can be unpacked: "],
+          [{ packed: notDatabase }, "it holds no database the Engine opens: not a MaxMind DB file"],
+          [
+            { packed, buildEpoch: buildEpoch + 1 },
+            `its metadata gives a build time of ${buildEpoch}, where the list gives ${buildEpoch + 1}`
+          ]
+        ] as const
+      ) {
+        const { close, list } = yield* releases([{ version: library, archive, database }])
+        const { directory, file, files, update, writeOnDisk } = yield* databaseSetUp
+        yield* writeOnDisk(old)
+        const ran = yield* update(list)
+        assert.strictEqual(ran.code, databaseNotFetched, why)
+        // The browser's outcome stands, said before the database's.
+        assert.strictEqual(ran.stdout, installedLine(directory, library))
+        assert.include(ran.stderr, `xrio: The location database was not fetched, and ${file} is as it was: ${why}`)
+        assert.deepStrictEqual(yield* fileSystem.readFile(file), old)
+        assert.deepStrictEqual(yield* files(), ["dbip-city-lite.mmdb"])
+        close()
+      }
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("fails, the browser installed, where the list gives the build no database it can use", () =>
+    Effect.gen(function*() {
+      const archive = yield* archiveOf(library)
+      const { packed } = databaseOf()
+      const entry = { url: "dbip-city-lite.mmdb.gz", sha256: sha256(packed), size: packed.length, buildEpoch }
+      for (
+        const [database, why] of [
+          [undefined, "the release list gives its build no location database"],
+          [{ packed, entry: { ...entry, size: "many" } }, "its location database cannot be read: "],
+          [
+            { packed, entry: { ...entry, url: "ftp://releases.test/dbip-city-lite.mmdb.gz" } },
+            "its location database's URL cannot be used: Expected an https URL"
+          ]
+        ] as const
+      ) {
+        const { asked, close, list } = yield* releases([{
+          version: library,
+          archive,
+          ...(database === undefined ? {} : { database })
+        }])
+        const { directory, files, update } = yield* databaseSetUp
+        const ran = yield* update(list)
+        assert.strictEqual(ran.code, databaseNotFetched, why)
+        assert.strictEqual(ran.stdout, installedLine(directory, library))
+        assert.include(ran.stderr, why)
+        assert.deepStrictEqual(databaseAsks(asked), [])
+        assert.deepStrictEqual(yield* files(), [])
+        close()
+      }
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("replaces a database of the release's build time that was cut short since it put it there", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const { bytes, packed } = databaseOf()
+      const { asked, list } = yield* releases([{
+        version: library,
+        archive: yield* archiveOf(library),
+        database: { packed }
+      }])
+      const { file, update } = yield* databaseSetUp
+      assert.strictEqual((yield* update(list)).code, 0)
+      // One byte short, its metadata still read, and its build time the release's.
+      yield* fileSystem.writeFile(file, bytes.subarray(0, bytes.length - 1))
+      const again = yield* update(list)
+      assert.strictEqual(again.code, 0, again.stderr)
+      assert.include(again.stdout, `Installed the location database of Xrio Browser ${library}'s release`)
+      assert.deepStrictEqual(yield* fileSystem.readFile(file), new Uint8Array(bytes))
+      assert.strictEqual(databaseAsks(asked).length, 2)
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("keeps a newer database another update put in place while it downloaded, and replaces an older one", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const { bytes, packed } = databaseOf()
+      const archive = yield* archiveOf(library)
+      for (
+        const [meanwhile, kept] of [[databaseOf(buildEpoch + day).bytes, true], [
+          databaseOf(buildEpoch - day).bytes,
+          false
+        ]] as const
+      ) {
+        const { file, files, update } = yield* databaseSetUp
+        // Put in place as the database is asked for, after this update found none there.
+        const asked = () => writeFileSync(file, meanwhile)
+        const { close, list } = yield* releases([{ version: library, archive, database: { packed, asked } }])
+        yield* fileSystem.makeDirectory(dirname(file), { recursive: true, mode: 0o700 })
+        const ran = yield* update(list)
+        assert.strictEqual(ran.code, 0, ran.stderr)
+        if (kept) {
+          assert.include(ran.stdout, `The location database at ${file}, built 2025-10-05, is as new as the one of`)
+          assert.deepStrictEqual(yield* fileSystem.readFile(file), meanwhile)
+        } else {
+          assert.include(ran.stdout, `Installed the location database of Xrio Browser ${library}'s release`)
+          assert.deepStrictEqual(yield* fileSystem.readFile(file), new Uint8Array(bytes))
+        }
+        // Nothing of this update's own is left, its lock among it.
+        assert.deepStrictEqual(
+          yield* files(),
+          kept ? ["dbip-city-lite.mmdb"] : [".dbip-city-lite.mmdb.json", "dbip-city-lite.mmdb"]
+        )
+        close()
+      }
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("makes the database's folder private", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const { bytes, packed } = databaseOf()
+      const { list } = yield* releases([{ version: library, archive: yield* archiveOf(library), database: { packed } }])
+      const { file, update } = yield* databaseSetUp
+      yield* fileSystem.makeDirectory(dirname(file), { recursive: true })
+      yield* fileSystem.chmod(dirname(file), 0o755)
+      const ran = yield* update(list)
+      assert.strictEqual(ran.code, 0, ran.stderr)
+      assert.strictEqual((yield* fileSystem.stat(dirname(file))).mode & 0o777, 0o700)
+      assert.deepStrictEqual(yield* fileSystem.readFile(file), new Uint8Array(bytes))
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("refuses a database's folder other users may write in, and changes nothing of it", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const { packed } = databaseOf()
+      const archive = yield* archiveOf(library)
+      // Open to every account, and to its group, as a folder made under a umask of 002 is.
+      for (const mode of [0o777, 0o775]) {
+        const { asked, close, list } = yield* releases([{ version: library, archive, database: { packed } }])
+        const { directory, file, files, update, writeOnDisk } = yield* databaseSetUp
+        const old = databaseOf(buildEpoch - day).bytes
+        yield* writeOnDisk(old)
+        yield* fileSystem.chmod(dirname(file), mode)
+        const ran = yield* update(list)
+        assert.strictEqual(ran.code, databaseNotFetched, ran.stderr)
+        assert.strictEqual(ran.stdout, installedLine(directory, library))
+        assert.include(
+          ran.stderr,
+          `xrio: The location database was not fetched, and ${file} is as it was: its folder ${
+            dirname(file)
+          } cannot hold it: other users may write in it`
+        )
+        assert.deepStrictEqual(databaseAsks(asked), [])
+        assert.strictEqual((yield* fileSystem.stat(dirname(file))).mode & 0o777, mode)
+        assert.deepStrictEqual(yield* fileSystem.readFile(file), old)
+        assert.deepStrictEqual(yield* files(), ["dbip-city-lite.mmdb"])
+        close()
+      }
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("replaces a newer database it put there that was cut short since, whatever its build time", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const archive = yield* archiveOf(library)
+      const newer = databaseOf(buildEpoch + day)
+      const { bytes, packed } = databaseOf()
+      const { file, update } = yield* databaseSetUp
+      const first = yield* releases([{
+        version: library,
+        archive,
+        database: { packed: newer.packed, buildEpoch: buildEpoch + day }
+      }])
+      assert.strictEqual((yield* update(first.list)).code, 0)
+      yield* fileSystem.writeFile(file, newer.bytes.subarray(0, newer.bytes.length - 1))
+      const second = yield* releases([{ version: library, archive, database: { packed } }])
+      const ran = yield* update(second.list)
+      assert.strictEqual(ran.code, 0, ran.stderr)
+      assert.include(
+        ran.stdout,
+        `Installed the location database of Xrio Browser ${library}'s release, built 2025-10-04`
+      )
+      assert.deepStrictEqual(yield* fileSystem.readFile(file), new Uint8Array(bytes))
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("keeps the database there, as it says, when its record cannot be put in place", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const { packed } = databaseOf()
+      const { list } = yield* releases([{ version: library, archive: yield* archiveOf(library), database: { packed } }])
+      const { file, update, writeOnDisk } = yield* databaseSetUp
+      const old = databaseOf(buildEpoch - day).bytes
+      yield* writeOnDisk(old)
+      // A folder holding a file where the record goes, which no rename of a file replaces.
+      yield* fileSystem.makeDirectory(`${dirname(file)}/.dbip-city-lite.mmdb.json`)
+      yield* fileSystem.writeFileString(`${dirname(file)}/.dbip-city-lite.mmdb.json/kept`, "")
+      const ran = yield* update(list)
+      assert.strictEqual(ran.code, databaseNotFetched, ran.stderr)
+      assert.include(ran.stderr, `xrio: The location database was not fetched, and ${file} is as it was: `)
+      assert.deepStrictEqual(yield* fileSystem.readFile(file), old)
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("fetches the database of the default build a setting names as the browser", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const { bytes, packed } = databaseOf()
+      const { list } = yield* releases([{ version: library, archive: yield* archiveOf(library), database: { packed } }])
+      const { directory, file, update } = yield* databaseSetUp
+      assert.strictEqual((yield* update(list)).code, 0)
+      yield* fileSystem.remove(file)
+      // The default build's executable, named, which this update finds up to date and installs nothing for.
+      const ran = yield* update(list, "--browser", `${directory}/${library}/chrome`)
+      assert.strictEqual(ran.code, 0, ran.stderr)
+      assert.include(ran.stdout, `Installed the location database of Xrio Browser ${library}'s release`)
+      assert.deepStrictEqual(yield* fileSystem.readFile(file), new Uint8Array(bytes))
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect.skipIf(!oneVersion)(
+    "fetches the kept build's database where the newest build needs a newer release of xrio",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const { bytes, packed } = databaseOf()
+        const archive = yield* archiveOf(library)
+        const { file, update } = yield* databaseSetUp
+        const first = yield* releases([{ version: library, archive, database: { packed } }])
+        assert.strictEqual((yield* update(first.list)).code, 0)
+        yield* fileSystem.remove(file)
+        const second = yield* releases([
+          { version: library, archive, database: { packed } },
+          { version: later, archive: yield* archiveOf(later) }
+        ])
+        const ran = yield* update(second.list)
+        // The browser's step fails as before, and the build it keeps gets its database.
+        assert.strictEqual(ran.code, notUpdated, ran.stderr)
+        assert.include(ran.stderr, `xrio: Xrio Browser ${later} needs a newer release of xrio`)
+        assert.include(ran.stdout, `Installed the location database of Xrio Browser ${library}'s release`)
+        assert.deepStrictEqual(yield* fileSystem.readFile(file), new Uint8Array(bytes))
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
+  )
+
+  it.effect("leaves a database a setting names alone, fetching nothing", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const { packed } = databaseOf()
+      const { asked, list } = yield* releases([{
+        version: library,
+        archive: yield* archiveOf(library),
+        database: { packed }
+      }])
+      const { directory, files, home, update } = yield* databaseSetUp
+      const ran = yield* update(list, "--location-database", `${home}/own.mmdb`)
+      assert.strictEqual(ran.code, 0, ran.stderr)
+      assert.strictEqual(ran.stdout, installedLine(directory, library))
+      assert.strictEqual(ran.stderr, "")
+      assert.deepStrictEqual(databaseAsks(asked), [])
+      assert.isFalse(yield* fileSystem.exists(`${home}/own.mmdb`))
+      assert.deepStrictEqual(yield* files(), [])
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("fetches nothing, saying why, where no installed build stands for the browser xrio runs", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const { packed } = databaseOf()
+      const archive = yield* archiveOf(library)
+      // A browser a setting names, as new as the list's build, so that the update installs none.
+      const named = yield* databaseSetUp
+      const browser = `${named.home}/chrome-${library}`
+      yield* fileSystem.writeFileString(browser, browserScript(library), { mode: 0o755 })
+      const first = yield* releases([{ version: library, archive, database: { packed } }])
+      const ran = yield* named.update(first.list, "--browser", browser)
+      assert.strictEqual(ran.code, 0, ran.stderr)
+      assert.strictEqual(
+        ran.stderr,
+        "xrio: The location database was not fetched: --browser names the browser xrio runs, which is not the build "
+          + "this release runs by default, and this update installed none, so no build's database stands for it\n"
+      )
+      assert.deepStrictEqual(databaseAsks(first.asked), [])
+      // A default build whose identifier is not known, as one installed before identifiers were recorded.
+      const unknown = yield* databaseSetUp
+      yield* fileSystem.makeDirectory(`${unknown.directory}/${library}`, { recursive: true })
+      yield* fileSystem.chmod(unknown.directory, 0o700)
+      yield* fileSystem.writeFileString(`${unknown.directory}/${library}/chrome`, browserScript(library), {
+        mode: 0o755
+      })
+      yield* fileSystem.writeFileString(
+        `${unknown.directory}/${defaultFile}`,
+        JSON.stringify({ version: library, executable: "chrome" })
+      )
+      const second = yield* releases([{ version: library, archive, database: { packed } }])
+      const again = yield* unknown.update(second.list)
+      assert.strictEqual(again.code, 0, again.stderr)
+      assert.strictEqual(
+        again.stderr,
+        `xrio: The location database was not fetched: the identifier of Xrio Browser ${library}, installed, is not `
+          + "known, as its default file or its folder's record does not give it\n"
+      )
+      assert.deepStrictEqual(databaseAsks(second.asked), [])
+      assert.deepStrictEqual(yield* unknown.files(), [])
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 })
 

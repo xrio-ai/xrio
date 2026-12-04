@@ -39,7 +39,7 @@ jobs:
       github.event_name != 'pull_request' ||
       (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)
     runs-on: [self-hosted, linux, x64, xrio-bench]
-    timeout-minutes: 30
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -60,6 +60,7 @@ jobs:
         env:
           XRIO_MEMORY_CHECK: pnpm check
           XRIO_MEMORY_CEILING: none
+          XRIO_SUITE_TURNS: 2
       # The Python SDK's format, lint and types, on the oldest Python it
       # supports, and its package, each archive installed on that Python and
       # on the newest; its tests need the browser, and run in the integration
@@ -89,6 +90,7 @@ jobs:
       # a part that runs no browser suite.
       - run: bash infra/ci-runner/test-cleanup-browsers.sh
       - run: bash infra/ci-runner/test-run-browser-tests.sh
+      - run: bash infra/ci-runner/test-turn.sh
       - run: bash browser/tools/test-build-targets.sh
       - run: bash browser/tools/test-run-container.sh
       - run: python3 -B browser/tools/test-browser-inputs.py
@@ -120,7 +122,7 @@ jobs:
       github.event_name != 'pull_request' ||
       (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)
     runs-on: [self-hosted, linux, x64, xrio-bench]
-    timeout-minutes: 30
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -160,7 +162,7 @@ jobs:
       github.event_name != 'pull_request' ||
       (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)
     runs-on: [self-hosted, linux, x64, xrio-bench]
-    timeout-minutes: 30
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -199,7 +201,7 @@ jobs:
       github.event_name != 'pull_request' ||
       (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)
     runs-on: [self-hosted, linux, x64, xrio-bench]
-    timeout-minutes: 30
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -236,8 +238,10 @@ jobs:
   # GitHub shows a skipped job's name expression unevaluated, and evaluated it
   # would read "check (not run)": either way a draft's run, recorded after the
   # run for the same commit marked ready, or a fork's, can never stand for the
-  # required check. Its own limit, with the parts' 30 minutes, bounds the
-  # check's jobs' running time at 35 minutes; the time a job waits for a free
+  # required check. Its own limit, with the parts' 50 minutes, bounds the
+  # check's jobs' running time at 55 minutes: each part's 30 minutes of tests,
+  # and the 20 its steps may wait together for the server's turns
+  # (infra/ci-runner/run-browser-tests.sh); the time a job waits for a free
   # runner is not bounded, as the one job's was not.
   check:
     name: >-
@@ -275,7 +279,7 @@ jobs:
       github.event_name == 'pull_request' &&
       github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft
     runs-on: [self-hosted, linux, x64, xrio-bench]
-    timeout-minutes: 30
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -302,21 +306,11 @@ jobs:
       - if: steps.inputs.outputs.changed == 'true'
         run: pnpm install --frozen-lockfile
       # The DCHECK build of this commit's browser/, staged under the hash of
-      # its inputs beside the release build.
+      # its inputs beside the release build, unpacked from its archive as the
+      # release build is.
       - name: Find this commit's DCHECK build of Xrio Browser
         if: steps.inputs.outputs.changed == 'true'
-        run: |
-          inputs=$(infra/ci-runner/browser-inputs.sh . dcheck)
-          build=/opt/xrio/builds/$inputs
-          if [[ ! -f $build/STAGED.txt ]] || ! grep -qx "variant dcheck" "$build/STAGED.txt"; then
-            echo "::error::No DCHECK build of Xrio Browser is staged for this commit's browser/ (inputs $inputs). Build the dcheck variant on the build server, then run infra/ci-runner/stage-browser.sh --variant dcheck."
-            exit 1
-          fi
-          cat "$build/STAGED.txt"
-          echo "XRIO_BROWSER_PATH=$build/chrome" >>"$GITHUB_ENV"
-          echo "XRIO_BROWSER_VARIANT=dcheck" >>"$GITHUB_ENV"
-          test -x "$build/xrio_persona_validator_fixture"
-          echo "XRIO_PERSONA_VALIDATOR_PATH=$build/xrio_persona_validator_fixture" >>"$GITHUB_ENV"
+        run: bash infra/ci-runner/find-browsers.sh --variant dcheck
       # A renderer or GPU process that fails a native assertion dies, and the
       # tests can still pass. So each browser's stderr, all its processes'
       # lines, goes to a file of its own here, which a later step checks.

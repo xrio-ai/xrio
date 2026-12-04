@@ -29,8 +29,11 @@ import * as ConnectUdp from "./ConnectUdp.ts"
 import * as DnsOverHttps from "./DnsOverHttps.ts"
 import { checkedLookup, ForbiddenDestination, Guard, resolveChecked, systemResolve, unbracket } from "./Guard.ts"
 import * as Monotonic from "./Monotonic.ts"
+import * as ProcessSockets from "./ProcessSockets.ts"
+import * as SocketCalls from "./SocketCalls.ts"
 import * as SocketTable from "./SocketTable.ts"
 import * as Socks5 from "./Socks5.ts"
+import * as TcpTable from "./TcpTable.ts"
 import * as Telemetry from "./Telemetry.ts"
 import * as UdpAssociation from "./UdpAssociation.ts"
 import * as UrlNaming from "./UrlNaming.ts"
@@ -54,6 +57,9 @@ export type Route =
 export class InvalidProxySource extends Schema.TaggedError<InvalidProxySource>()("InvalidProxySource", {
   reason: Schema.String
 }) {}
+
+/** Why a Relay does not start on a Node it cannot check connections' users on, as {@link make} says. */
+export { NodeWithoutFfi } from "./SocketCalls.ts"
 
 /** The Relay could not listen for a Session. */
 export class RelayUnavailable extends Schema.TaggedError<RelayUnavailable>()("RelayUnavailable", {
@@ -119,16 +125,37 @@ export interface RelayOptions {
    */
   readonly udpAddresses?: UdpAssociation.LocalAddresses
   /**
-   * On Linux, the operating-system user, by its number, whose connections
-   * alone a Session's port accepts: the user the browser runs as. Defaults
-   * to the Engine's own, which the browser it starts runs as.
+   * On Linux and macOS, the operating-system user, by its number, whose
+   * connections alone a Session's port accepts: the user the browser runs
+   * as. Defaults to the Engine's own, which the browser it starts runs as.
+   * On macOS, the system tells an Engine that is not the superuser only of
+   * its own user's processes, so there any other user admits no connection.
    */
   readonly browserUser?: number
+  /**
+   * On Windows, the account, by its security identifier, as `S-1-5-21-...`,
+   * whose connections alone a Session's port accepts: the account the
+   * browser runs as. Defaults to the Engine's own, which the browser it
+   * starts runs as.
+   */
+  readonly browserAccount?: string
   /**
    * On Linux, the directory that lists the machine's TCP sockets with their
    * users, `/proc/net` by default. A test names one of its own.
    */
   readonly socketTables?: string
+  /**
+   * On macOS, the library that lists processes and the sockets they hold,
+   * `/usr/lib/libproc.dylib` by default. A test names one that cannot be
+   * opened.
+   */
+  readonly libproc?: string
+  /**
+   * On Windows, the library that lists TCP connections with the processes
+   * that made them, `iphlpapi.dll` by default. A test names one that cannot
+   * be opened.
+   */
+  readonly ipHelper?: string
 }
 
 /**
@@ -573,7 +600,42 @@ const asSent = (headers: RawHeaders): Record<string, string> | undefined => {
   return ordered
 }
 
-/** Builds the Relay, which applies the Guard to every request. */
+/**
+ * The user whose connections alone a Session's port accepts, and the way to
+ * read the user of a connection's socket, on the systems that tell: Linux and
+ * Windows by the process that made it, macOS by a process that holds it.
+ * Elsewhere `owners` is undefined, and the port accepts any connection.
+ */
+const userCheck = Effect.fn("Relay.userCheck")(function*(options: RelayOptions) {
+  const browserUser = options.browserUser ?? process.getuid?.()
+  switch (process.platform) {
+    case "linux":
+      return { browserUser, owners: yield* SocketTable.makeOwners(options.socketTables) }
+    case "darwin":
+      return {
+        browserUser,
+        owners: browserUser === undefined
+          ? undefined
+          : yield* ProcessSockets.makeOwners(browserUser, SocketCalls.libproc(options.libproc))
+      }
+    case "win32": {
+      const { account, owners } = yield* TcpTable.makeOwners(
+        options.browserAccount,
+        SocketCalls.windows(options.ipHelper)
+      )
+      return { browserUser: account, owners }
+    }
+    default:
+      return { browserUser, owners: undefined }
+  }
+})
+
+/**
+ * Builds the Relay, which applies the Guard to every request. Fails with
+ * `NodeWithoutFfi` where the check of a connection's user needs Node's
+ * `node:ffi` and this Node has none, as on macOS and Windows: a Relay there
+ * would serve no Session.
+ */
 export const make = Effect.fn("Relay.make")(function*(options: RelayOptions = {}) {
   const guard = yield* Guard
   const resolve = options.resolve ?? systemResolve
@@ -582,22 +644,31 @@ export const make = Effect.fn("Relay.make")(function*(options: RelayOptions = {}
   const nameResolver = options.nameResolver === undefined
     ? undefined
     : DnsOverHttps.nameResolverAt(options.nameResolver, options.nameResolverCertificates)
-  // Only Linux tells who holds a connection's socket.
-  const owners: SocketTable.Owners | undefined = process.platform === "linux"
-    ? yield* SocketTable.makeOwners(options.socketTables)
-    : undefined
-  const browserUser = options.browserUser ?? process.getuid?.()
+  // The user whose connections alone a Session's port accepts, and the way to
+  // read the user of a connection's socket, which Linux, macOS and Windows give.
+  const { browserUser, owners } = yield* userCheck(options)
 
   // Logs a refused connection, at most once a refusal log interval for
   // each `kind`, with how many connections of that kind were refused since
   // the last time, this one included, so that another user cannot fill the
   // log by connecting again and again. There are three kinds: each user, of
   // which a machine has few; each reason a connection's user cannot be read,
-  // a table that cannot be read or a connection the tables do not list; and
-  // connections closed before their check. The interval is counted in
-  // milliseconds on the monotonic clock, so that a step of the wall clock,
-  // as from a time sync, neither holds the next line back nor lets it come
-  // early.
+  // on Linux a table that cannot be read or a connection the tables do not
+  // list, on macOS process records that cannot be read, the user's
+  // processes not listed, a connection no process of the browser's user
+  // holds, one whose client end has closed or stopped sending, the Engine's
+  // own end of the connection not listed or in a state no connection being
+  // checked is in, the Engine holding more than one socket with the
+  // connection's ends, and the Engine's own sockets not all read; on
+  // Windows a table that cannot be read, a connection it does not list,
+  // either end listed more than once, the Engine's own end not listed,
+  // listed as another process's or in a state no connection being checked
+  // is in, the client's end in a state no connecting client's socket is in,
+  // a row with no time, a maker that has ended or whose account cannot be
+  // read, and an id that names a process started since; and connections
+  // closed before their check. The interval is counted in milliseconds on
+  // the monotonic clock, so that a step of the wall clock, as from a time
+  // sync, neither holds the next line back nor lets it come early.
   const refusals = new Map<string, { nextLog: Monotonic.Moment; refused: number }>()
   const logRefusal = Effect.fn("Relay.logRefusal")(
     function*(
@@ -621,8 +692,10 @@ export const make = Effect.fn("Relay.make")(function*(options: RelayOptions = {}
   )
 
   // Whether a Session's port admits the connection from `client` to `server`,
-  // its own end: whether it is the browser's own user's, which only Linux
-  // tells, by its socket tables. A connection whose user cannot be read is not.
+  // its own end: whether it is the browser's own user's, which Linux tells by
+  // its socket tables, macOS by the sockets the user's processes hold, and
+  // Windows by its TCP table and the account of the process that made the
+  // socket. A connection whose user cannot be read is not.
   const admits = owners === undefined ? undefined : Effect.fn("Relay.admits")(
     function*(client: Endpoint, server: Endpoint) {
       const user = yield* owners.ownerOf(client, server)
@@ -633,7 +706,9 @@ export const make = Effect.fn("Relay.make")(function*(options: RelayOptions = {}
     Effect.catchTags({
       // The browser closes connections it no longer needs, some before their
       // check. This needs no one's attention, since no answer sent on such a
-      // connection can reach anyone.
+      // connection can reach anyone. On macOS only a reset comes here: a
+      // close, which the check cannot tell from another user's, is warned of
+      // as a connection whose user cannot be read.
       ConnectionClosed: () =>
         logRefusal("closed", "Info", "The Relay refused connections closed before their check", {}).pipe(
           Effect.as(false)
@@ -1265,14 +1340,15 @@ export const make = Effect.fn("Relay.make")(function*(options: RelayOptions = {}
     // unread, with no answer, so that nothing another process sends is read.
     // Node applies its limits on the time a request's head and body may take
     // to arrive only to connections an HTTP server accepts itself, so these
-    // have none, and a long upload is not cut short. On Linux they are the
-    // browser's own; elsewhere they are any local process's, which could
-    // already use the Session's Route. Node's HTTP server also turns Nagle's
-    // algorithm off on the connections it accepts, as Chrome does on its own
-    // connections to a site, so it is turned off here. With it on, a small
-    // write sent while an earlier one is still unacknowledged, such as an
-    // answer's body after its head, can be held until that acknowledgement,
-    // which the browser's end may delay by 40 ms or more, as Linux does.
+    // have none, and a long upload is not cut short. On Linux, macOS and
+    // Windows they are the browser's own; elsewhere they are any local
+    // process's, which could already use the Session's Route. Node's HTTP
+    // server also turns Nagle's algorithm off on the connections it accepts,
+    // as Chrome does on its own connections to a site, so it is turned off
+    // here. With it on, a small write sent while an earlier one is still
+    // unacknowledged, such as an answer's body after its head, can be held
+    // until that acknowledgement, which the browser's end may delay by 40 ms
+    // or more, as Linux does.
     const listener = createListener({ pauseOnConnect: true, noDelay: true }, (socket) => {
       track(socket)
       if (admits === undefined) {
