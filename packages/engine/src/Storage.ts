@@ -489,6 +489,24 @@ export const migrations: ReadonlyArray<Migration> = [
       given_up_at INTEGER CHECK (given_up_at > 0),
       unreadable INTEGER NOT NULL DEFAULT 0 CHECK (unreadable IN (0, 1))
     ) STRICT`
+  }),
+  // 19. The release lists the state directory has verified (`VerifiedLists`), each as it was served: for each list, by
+  // the target its request asks for, the greatest list each key verified, by the key's identifier; and, with `*` as its
+  // key, an inbox, the list read last, whatever key verified it. Which list is greater is read from the signed lists
+  // alone, never kept beside them. Each Engine checks those its release's keys verify again, and judges their downloads
+  // by its own rules, so that Engines of releases that trust other keys, or judge a download otherwise, can share the
+  // state directory. What steps 12 and 13 kept of a list, judged by the Engine that read it and signed by no key, is
+  // dropped: no Engine that reads it opens the database at this version, and a row knows no list until its next read.
+  Effect.gen(function*() {
+    const sql = yield* SqlClient.SqlClient
+    yield* sql`CREATE TABLE release_lists (
+      list TEXT NOT NULL,
+      key TEXT NOT NULL,
+      served TEXT NOT NULL,
+      PRIMARY KEY (list, key)
+    ) STRICT`
+    yield* sql`ALTER TABLE release_checks DROP COLUMN security_versions`
+    yield* sql`ALTER TABLE release_checks DROP COLUMN found_by_platform`
   })
 ]
 

@@ -14,6 +14,7 @@ import {
   Layer,
   Logger,
   References,
+  Result,
   Scheduler,
   Schema
 } from "effect"
@@ -27,10 +28,11 @@ import * as PersonaLibrary from "../src/PersonaLibrary.ts"
 import * as ReleaseCheck from "../src/ReleaseCheck.ts"
 import * as ReleaseList from "../src/ReleaseList.ts"
 import * as Storage from "../src/Storage.ts"
+import * as VerifiedLists from "../src/VerifiedLists.ts"
 import { maxMindDb, temporaryFile } from "./MaxMindDb.ts"
 import { migrateAsNewer, readAsNewer, refusal } from "./NewerEngine.ts"
 import { type Answer, listOf, serveReleases } from "./ReleaseServer.ts"
-import { signedList, trusting } from "./ReleaseSigning.ts"
+import { makeTestKey, signedList, type TestKey, testKey, trusting } from "./ReleaseSigning.ts"
 import { makeFakeProxy } from "./Servers.ts"
 import { makeStandInBrowser } from "./StandInBrowser.ts"
 
@@ -60,8 +62,30 @@ const running: ReleaseCheck.RunningBrowser = {
   runnable: { madeFor: "156.0.8078.80", alone: false }
 }
 
-/** What a read kept names for the tests' platform, `versions` among its security builds, none installable, as JSON. */
-const keptFor = (versions: ReadonlyArray<string>) => JSON.stringify({ "linux-x64": { versions, installable: [] } })
+/**
+ * Keeps, as a read of the list at `url` by a release that trusts `key`, the
+ * test key by default, keeps it (`VerifiedLists.keepNewer`), a list signed
+ * by that key that names `versions` among its security builds for the
+ * tests' platform, none installable, issued at `issuedAt`: by default before
+ * the tests' lists, as a list read on an earlier day. It fails the test
+ * where the list is refused.
+ */
+const keepList = (url: string, versions: ReadonlyArray<string>, issuedAt = 0, key: TestKey = testKey) =>
+  Effect.gen(function*() {
+    const text = JSON.stringify({
+      issuedAt,
+      builds: versions.map((version) => ({ version, security: true, downloads: { "linux-x64": {} } }))
+    })
+    const read = Result.getOrThrow(ReleaseList.opened(Buffer.from(signedList(text, [key])), [key.trusted]))
+    const refused = yield* VerifiedLists.keepNewer(urlOf(url), read).pipe(trusting([key]))
+    if (refused !== undefined) assert.fail(`the list to keep was refused: ${refused}`)
+  })
+
+/** A list issued at `issuedAt` that names the security build `version` alone, for the tests' platform. */
+const naming = (issuedAt: number, version: string) => ({
+  issuedAt,
+  builds: [{ version, security: true, downloads: { "linux-x64": {} } }]
+})
 
 /** A browser like `running` of `version`. */
 const runningAt = (version: string): ReleaseCheck.RunningBrowser => ({ ...running, version })
@@ -129,29 +153,31 @@ const sharedStorage = opened(Storage.layerMemory)
 
 /**
  * The check of the list at `url`, run in the background on `storage` until
- * the test ends: in the test's scope, so that it stops before its database
- * and its list do, as the Engine's does.
+ * the test ends, by a release that trusts `keys`, the test key by default:
+ * in the test's scope, so that it stops before its database and its list
+ * do, as the Engine's does.
  */
 const checking = (
   storage: Layer.Layer<Storage.Storage>,
   url: string,
   browser = running,
   platform = "linux-x64",
-  report?: (state: ReleaseCheckState) => Effect.Effect<void>
+  report?: (state: ReleaseCheckState) => Effect.Effect<void>,
+  keys: ReadonlyArray<TestKey> = [testKey]
 ) =>
   Effect.gen(function*() {
     const fiber = yield* Effect.forkScoped(
-      ReleaseCheck.run({ list: urlOf(url) }, browser, platform, report).pipe(trusting(), Effect.provide(storage))
+      ReleaseCheck.run({ list: urlOf(url) }, browser, platform, report).pipe(trusting(keys), Effect.provide(storage))
     )
     // Stopped first as the test ends, the test clock moved through the closing grace, as a closing Engine's time passes.
     yield* Effect.addFinalizer(() => stop(fiber))
     return fiber
   })
 
-/** Runs `use` with the SQL client of `storage`'s database. */
+/** Runs `use` with the SQL client of `storage`'s database, and that database as its Storage. */
 const withStorage = <A, E>(
   storage: Layer.Layer<Storage.Storage>,
-  use: (sql: Storage.Storage["Service"]["sql"]) => Effect.Effect<A, E>
+  use: (sql: Storage.Storage["Service"]["sql"]) => Effect.Effect<A, E, Storage.Storage>
 ) => Effect.flatMap(Storage.Storage, ({ sql }) => use(sql)).pipe(Effect.provide(storage))
 
 /**
@@ -272,11 +298,15 @@ const setUp = (answer: (path: string) => Answer = () => [200, json, list]) =>
 /** A day and the database's longest wait for its lock: the least time between two claims, as `ReleaseCheck` counts it. */
 const claimApart = Duration.sum(ReleaseCheck.interval, Storage.lockWait)
 
-/** As another Engine keeps today's result, .95, for the claim under way. */
-const keepTodays = (storage: Layer.Layer<Storage.Storage>) =>
+/** As another Engine keeps today's result of the list at `url`, .95, for the claim under way. */
+const keepTodays = (storage: Layer.Layer<Storage.Storage>, url: string) =>
   withStorage(
     storage,
-    (sql) => sql`UPDATE release_checks SET read_claim = checked_at, found_by_platform = ${keptFor(["156.0.8078.95"])}`
+    (sql) =>
+      Effect.andThen(
+        keepList(url, ["156.0.8078.95"], 1),
+        sql`UPDATE release_checks SET read_claim = checked_at`
+      )
   )
 
 /** The warning of yesterday's build, .90, to an Engine running .80. */
@@ -585,8 +615,10 @@ describe("ReleaseCheck", () => {
       yield* withStorage(
         storage,
         (sql) =>
-          sql`INSERT INTO release_checks (list, checked_at, read_claim, found_by_platform)
-          VALUES (${url}, 1, 1, ${keptFor([])})`
+          Effect.andThen(
+            keepList(url, []),
+            sql`INSERT INTO release_checks (list, checked_at, read_claim) VALUES (${url}, 1, 1)`
+          )
       )
       yield* checking(storage, url)
       yield* settle
@@ -634,10 +666,12 @@ describe("ReleaseCheck", () => {
       yield* withStorage(
         storage,
         (sql) =>
-          sql`INSERT INTO release_checks (list, checked_at, read_claim, found_by_platform)
-          VALUES (${url}, ${-Duration.toMillis(claimApart)}, ${-Duration.toMillis(claimApart)}, ${
-            keptFor(["156.0.8078.95"])
-          })`
+          Effect.andThen(
+            keepList(url, ["156.0.8078.95"]),
+            sql`INSERT INTO release_checks (list, checked_at, read_claim) VALUES (${url}, ${-Duration.toMillis(
+              claimApart
+            )}, ${-Duration.toMillis(claimApart)})`
+          )
       )
       yield* checking(storage, url, newest)
       yield* eventually(() => server.received.length === 1)
@@ -679,10 +713,12 @@ describe("ReleaseCheck", () => {
       yield* withStorage(
         storage,
         (sql) =>
-          sql`INSERT INTO release_checks (list, checked_at, read_claim, found_by_platform)
-          VALUES (${url}, ${-Duration.toMillis(claimApart)}, ${-Duration.toMillis(claimApart)}, ${
-            keptFor(["156.0.8078.90"])
-          })`
+          Effect.andThen(
+            keepList(url, ["156.0.8078.90"]),
+            sql`INSERT INTO release_checks (list, checked_at, read_claim) VALUES (${url}, ${-Duration.toMillis(
+              claimApart
+            )}, ${-Duration.toMillis(claimApart)})`
+          )
       )
       yield* checking(storage, url)
       yield* eventually(() => server.received.length === 1)
@@ -692,9 +728,10 @@ describe("ReleaseCheck", () => {
         (sql) => sql`CREATE TRIGGER held BEFORE UPDATE ON release_checks BEGIN SELECT RAISE(ABORT, 'held'); END`
       )
       yield* eventually(() => logged.length === 2)
+      // Told once its write is refused, from what it read.
       assert.deepStrictEqual(logged, [
-        newer,
-        "The release check could not keep what it read yet, and keeps it at its next turn"
+        "The release check could not keep what it read yet, and keeps it at its next turn",
+        newer
       ])
       // Still refused at its next turn, which fails, as any failure of the database does, and waits a minute:
       // it tells nothing of yesterday's .90.
@@ -762,8 +799,10 @@ describe("ReleaseCheck", () => {
       yield* withStorage(storage, (sql) =>
         Effect.gen(function*() {
           // Today's claim, whose read named .95, by another Engine; and a lock that refuses every write.
-          yield* sql`INSERT INTO release_checks (list, checked_at, read_claim, found_by_platform)
-          VALUES (${url}, 0, 0, ${keptFor(["156.0.8078.95"])})`
+          yield* Effect.andThen(
+            keepList(url, ["156.0.8078.95"]),
+            sql`INSERT INTO release_checks (list, checked_at, read_claim) VALUES (${url}, 0, 0)`
+          )
           yield* sql`CREATE TRIGGER held BEFORE UPDATE ON release_checks BEGIN SELECT RAISE(ABORT, 'held'); END`
           yield* sql`CREATE TRIGGER held_insert BEFORE INSERT ON release_checks BEGIN SELECT RAISE(ABORT, 'held'); END`
         }))
@@ -783,16 +822,18 @@ describe("ReleaseCheck", () => {
       const url = `${server.origin}/releases.json`
       const first = yield* checking(storage, url)
       yield* eventually(() => server.received.length === 1)
-      // This Engine's connection held, as by a transaction of its own, past the answer.
+      // This Engine's connection held, as by a transaction of its own, past the answer: what it read is told once
+      // it is kept, against the newest list kept then.
       const release = yield* holdConnection(storage)
-      yield* eventually(() => logged.length === 1)
-      assert.deepStrictEqual(logged, [newer])
+      yield* pause(400)
+      assert.deepStrictEqual(logged, [])
       // It closes while its write waits: the stop waits for the write, which lands once the connection is free.
       const stopping = yield* Effect.forkChild(Fiber.interrupt(first))
       yield* settle
       assert.isUndefined(stopping.pollUnsafe())
       yield* release
       yield* Fiber.join(stopping)
+      assert.deepStrictEqual(logged, [newer])
       yield* checking(storage, url, runningAt("156.0.8078.70"))
       yield* eventually(() => logged.length === 2)
       assert.strictEqual(
@@ -811,10 +852,12 @@ describe("ReleaseCheck", () => {
       yield* withStorage(
         storage,
         (sql) =>
-          sql`INSERT INTO release_checks (list, checked_at, read_claim, found_by_platform)
-          VALUES (${url}, ${-Duration.toMillis(claimApart)}, ${-Duration.toMillis(claimApart)}, ${
-            keptFor(["156.0.8078.90"])
-          })`
+          Effect.andThen(
+            keepList(url, ["156.0.8078.90"]),
+            sql`INSERT INTO release_checks (list, checked_at, read_claim) VALUES (${url}, ${-Duration.toMillis(
+              claimApart
+            )}, ${-Duration.toMillis(claimApart)})`
+          )
       )
       const first = yield* checking(storage, url)
       yield* eventually(() => server.received.length === 1)
@@ -872,10 +915,12 @@ describe("ReleaseCheck", () => {
       yield* withStorage(storage, (sql) =>
         Effect.gen(function*() {
           // Yesterday's claim, whose read named .95, and a lock that refuses every write.
-          yield* sql`INSERT INTO release_checks (list, checked_at, read_claim, found_by_platform)
-          VALUES (${url}, ${-Duration.toMillis(claimApart)}, ${-Duration.toMillis(claimApart)}, ${
-            keptFor(["156.0.8078.95"])
-          })`
+          yield* Effect.andThen(
+            keepList(url, ["156.0.8078.95"]),
+            sql`INSERT INTO release_checks (list, checked_at, read_claim) VALUES (${url}, ${-Duration.toMillis(
+              claimApart
+            )}, ${-Duration.toMillis(claimApart)})`
+          )
           yield* sql`CREATE TRIGGER held BEFORE UPDATE ON release_checks BEGIN SELECT RAISE(ABORT, 'held'); END`
         }))
       yield* checking(storage, url)
@@ -999,8 +1044,12 @@ describe("ReleaseCheck", () => {
             // yesterday's result named .90.
             const now = yield* Clock.currentTimeMillis
             yield* withStorage(storage, (sql) =>
-              sql`INSERT INTO release_checks (list, checked_at, read_claim, found_by_platform)
-                VALUES (${url}, ${now}, ${now - Duration.toMillis(claimApart)}, ${keptFor(["156.0.8078.90"])})`)
+              Effect.andThen(
+                keepList(url, ["156.0.8078.90"]),
+                sql`INSERT INTO release_checks (list, checked_at, read_claim) VALUES (${url}, ${now}, ${
+                  now - Duration.toMillis(claimApart)
+                })`
+              ))
             const fiber = yield* Effect.forkChild(
               ReleaseCheck.run({ list: urlOf(url) }, running, "linux-x64").pipe(
                 trusting(),
@@ -1012,7 +1061,7 @@ describe("ReleaseCheck", () => {
               yield* Effect.yieldNow
             }
             // As the close begins, the other Engine keeps today's result, .95.
-            yield* stop(fiber, keepTodays(storage))
+            yield* stop(fiber, keepTodays(storage, url))
             assert.isTrue(
               !logged.includes(yesterdays) || logged.includes(newer),
               `a close at step ${steps} told .90 and not .95: ${JSON.stringify(logged)}`
@@ -1042,8 +1091,12 @@ describe("ReleaseCheck", () => {
             // yesterday's result named .90.
             const now = yield* Clock.currentTimeMillis
             yield* withStorage(storage, (sql) =>
-              sql`INSERT INTO release_checks (list, checked_at, read_claim, found_by_platform)
-                VALUES (${url}, ${now}, ${now - Duration.toMillis(claimApart)}, ${keptFor(["156.0.8078.90"])})`)
+              Effect.andThen(
+                keepList(url, ["156.0.8078.90"]),
+                sql`INSERT INTO release_checks (list, checked_at, read_claim) VALUES (${url}, ${now}, ${
+                  now - Duration.toMillis(claimApart)
+                })`
+              ))
             const fiber = yield* Effect.forkChild(
               ReleaseCheck.run({ list: urlOf(url) }, running, "linux-x64").pipe(
                 trusting(),
@@ -1052,9 +1105,7 @@ describe("ReleaseCheck", () => {
               )
             )
             // Its first turn, which finds the read under way and tells .90, then the end of its wait for the next.
-            yield* eventually(() =>
-              logged.length === 1
-            )
+            yield* eventually(() => logged.length === 1)
             yield* settle
             // The clock moved from a fiber of its own, so that a close can come in the waiter's first steps after
             // its wait ends, as it goes into its next turn.
@@ -1062,7 +1113,7 @@ describe("ReleaseCheck", () => {
             for (let step = 0; step < steps; step++) {
               yield* Effect.yieldNow
             }
-            yield* stop(fiber, keepTodays(storage))
+            yield* stop(fiber, keepTodays(storage, url))
             assert.include(
               logged,
               newer,
@@ -1090,8 +1141,10 @@ describe("ReleaseCheck", () => {
             // read's result, which moves the claim the read came of, is let through.
             yield* withStorage(storage, (sql) =>
               Effect.andThen(
-                sql`INSERT INTO release_checks (list, checked_at, read_claim, found_by_platform)
-                  VALUES (${url}, ${yesterday}, ${yesterday}, ${keptFor(["156.0.8078.90"])})`,
+                Effect.andThen(
+                  keepList(url, ["156.0.8078.90"]),
+                  sql`INSERT INTO release_checks (list, checked_at, read_claim) VALUES (${url}, ${yesterday}, ${yesterday})`
+                ),
                 sql`CREATE TRIGGER lost BEFORE UPDATE ON release_checks
                 WHEN NEW.checked_at <> OLD.checked_at AND NEW.read_claim IS OLD.read_claim BEGIN
                   UPDATE release_checks SET checked_at = NEW.checked_at WHERE list = OLD.list;
@@ -1107,7 +1160,7 @@ describe("ReleaseCheck", () => {
             )
             for (let step = 0; step < steps; step++) yield* Effect.yieldNow
             // As the close begins, the other Engine keeps today's result, .95.
-            yield* stop(fiber, keepTodays(storage))
+            yield* stop(fiber, keepTodays(storage, url))
             assert.isTrue(
               !logged.includes(yesterdays) || logged.includes(newer),
               `a close at step ${steps} told .90 and not .95: ${JSON.stringify(logged)}`
@@ -1302,10 +1355,12 @@ describe("ReleaseCheck", () => {
       yield* withStorage(
         storage,
         (sql) =>
-          sql`INSERT INTO release_checks (list, checked_at, read_claim, found_by_platform)
-          VALUES (${url}, ${-Duration.toMillis(claimApart)}, ${-Duration.toMillis(claimApart)}, ${
-            keptFor(["156.0.8078.95"])
-          })`
+          Effect.andThen(
+            keepList(url, ["156.0.8078.95"]),
+            sql`INSERT INTO release_checks (list, checked_at, read_claim) VALUES (${url}, ${-Duration.toMillis(
+              claimApart
+            )}, ${-Duration.toMillis(claimApart)})`
+          )
       )
       const first = yield* checking(storage, url)
       yield* eventually(() => server.received.length === 1)
@@ -1639,4 +1694,248 @@ describe("ReleaseCheck", () => {
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
     { timeout: 30_000 }
   )
+
+  it.effect("goes by the lists its own release's keys verify, on a state directory a release of another key shares", () => {
+    const { layer, logged } = warnings()
+    return Effect.gen(function*() {
+      const other = makeTestKey()
+      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      // Each release's Engines on a connection of their own, as Engines of two releases on one state directory.
+      const [ours, theirs] = [yield* opened(Storage.layer(directory)), yield* opened(Storage.layer(directory))]
+      // The first day's list names .95, signed by both keys; the next day's, issued later, names .99, signed by the
+      // other key alone.
+      const answers: Array<Answer> = [[200, json, signedList(naming(1, "156.0.8078.95"), [testKey, other])]]
+      const server = yield* serveReleases(() =>
+        answers.shift() ?? [200, json, signedList(naming(2, "156.0.8078.99"), [other])]
+      )
+      const url = `${server.origin}/releases.json`
+      const theirNewer = "A newer security build of Xrio Browser, 156.0.8078.99, is available: this Engine runs "
+        + "156.0.8078.80"
+      yield* Effect.scoped(Effect.gen(function*() {
+        // A release that trusts the test key alone reads the first day's list.
+        yield* checking(ours, url)
+        yield* eventually(() => logged.length === 1)
+        // A release that trusts the other key alone, the same day, sends no request: it goes by that list, which
+        // its key signed too.
+        yield* checking(theirs, url, running, "linux-x64", undefined, [other])
+        yield* eventually(() => logged.length === 2)
+      }))
+      assert.deepStrictEqual(logged, [newer, newer])
+      // The next day, the other release reads the list its key alone signed, and goes by it.
+      yield* TestClock.adjust(claimApart)
+      yield* checking(theirs, url, running, "linux-x64", undefined, [other])
+      yield* eventually(() => logged.length === 3)
+      // The first release does not read that list, and goes by the one its own key signed.
+      yield* checking(ours, url)
+      yield* eventually(() => logged.length === 4)
+      assert.deepStrictEqual(logged, [newer, newer, theirNewer, newer])
+      assert.lengthOf(server.received, 2)
+    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(layer, NodeServices.layer)))
+  })
+
+  it.effect("warns from the newest list kept, not the one it looked at first, when its read is refused as earlier", () => {
+    const { layer, logged } = warnings()
+    return Effect.gen(function*() {
+      const { server, storage } = yield* setUp(() => [200, json, list, 300])
+      const url = `${server.origin}/releases.json`
+      // Yesterday's list, issued at 2, which names .90: the day's list, issued at 1, is earlier.
+      yield* withStorage(
+        storage,
+        (sql) =>
+          Effect.andThen(
+            keepList(url, ["156.0.8078.90"], 2),
+            sql`INSERT INTO release_checks (list, checked_at, read_claim) VALUES (${url}, ${-Duration.toMillis(
+              claimApart
+            )}, ${-Duration.toMillis(claimApart)})`
+          )
+      )
+      yield* checking(storage, url)
+      yield* eventually(() => server.received.length === 1)
+      // While it reads, another keeps a list issued at 3, which names .99.
+      yield* keepList(url, ["156.0.8078.99"], 3).pipe(Effect.provide(storage))
+      yield* eventually(() => logged.length === 2)
+      yield* settle
+      assert.deepStrictEqual(logged, [
+        "The release check could not read the release list",
+        "A newer security build of Xrio Browser, 156.0.8078.99, is available: this Engine runs 156.0.8078.80"
+      ])
+    }).pipe(Effect.scoped, Effect.provide(layer))
+  })
+
+  // A write that ends its transaction, as on a full disk, as well as one that ends its statement.
+  it.effect.each([["ABORT"], ["ROLLBACK"]] as const)(
+    "warns from no list it read and refused, though the write of its claim then fails with %s",
+    ([how]) => {
+      const { layer, logged } = warnings()
+      return Effect.gen(function*() {
+        const { server, storage } = yield* setUp(() => [200, json, list, 300])
+        const url = `${server.origin}/releases.json`
+        yield* checking(storage, url)
+        yield* eventually(() => server.received.length === 1)
+        // While it reads, another keeps a list issued at 2, which names .99, and the claim's write is refused.
+        yield* withStorage(storage, (sql) =>
+          Effect.andThen(
+            keepList(url, ["156.0.8078.99"], 2),
+            sql.unsafe(`CREATE TRIGGER held BEFORE UPDATE ON release_checks BEGIN SELECT RAISE(${how}, 'held'); END`)
+          ))
+        yield* eventually(() => logged.length === 3)
+        yield* settle
+        assert.deepStrictEqual(logged, [
+          "The release check could not read the release list",
+          "The release check could not keep what it read yet, and keeps it at its next turn",
+          "A newer security build of Xrio Browser, 156.0.8078.99, is available: this Engine runs 156.0.8078.80"
+        ])
+        assert.notInclude(logged, newer)
+      }).pipe(Effect.scoped, Effect.provide(layer))
+    }
+  )
+
+  // A refusal holds whatever a write beside it does. The list in the inbox, which the test key's row is refused, is not
+  // gone by, as the check could not keep it.
+  it.effect.each([["ABORT"], ["ROLLBACK"]] as const)(
+    "warns from no list it read and refused, though raising its key's list to the inbox's then fails with %s",
+    ([how]) => {
+      const { layer, logged } = warnings()
+      return Effect.gen(function*() {
+        const other = makeTestKey()
+        const { server, storage } = yield* setUp(() => [200, json, list, 300])
+        const url = `${server.origin}/releases.json`
+        yield* checking(storage, url)
+        yield* eventually(() => server.received.length === 1)
+        // While it reads, another Engine of its release keeps a list issued at 2, which names .99; a release of
+        // another key keeps one issued at 3, which names .100 and both keys signed; and the database refuses the test
+        // key's row, which the check would raise to that one.
+        const both = signedList(naming(3, "156.0.8078.100"), [testKey, other])
+        const read = Result.getOrThrow(ReleaseList.opened(Buffer.from(both), [other.trusted]))
+        yield* withStorage(storage, (sql) =>
+          Effect.all([
+            keepList(url, ["156.0.8078.99"], 2),
+            VerifiedLists.keepNewer(urlOf(url), read).pipe(trusting([other])),
+            sql.unsafe(
+              `CREATE TRIGGER held BEFORE INSERT ON release_lists WHEN NEW.key = '${testKey.trusted.id}' `
+                + `BEGIN SELECT RAISE(${how}, 'held'); END`
+            )
+          ]))
+        yield* eventually(() => logged.length === 2)
+        yield* settle
+        assert.deepStrictEqual(logged, [
+          "The release check could not read the release list",
+          "A newer security build of Xrio Browser, 156.0.8078.99, is available: this Engine runs 156.0.8078.80"
+        ])
+      }).pipe(Effect.scoped, Effect.provide(layer))
+    }
+  )
+
+  // What is told comes from a look after the claim is written; where that look fails, nothing new is told.
+  it.effect("tells nothing of a read it could not compare with what is kept, as the database's reads fail", () => {
+    const { layer, logged } = warnings()
+    return Effect.gen(function*() {
+      const { server, storage } = yield* setUp(() => [200, json, list, 300])
+      const url = `${server.origin}/releases.json`
+      yield* checking(storage, url)
+      yield* eventually(() => server.received.length === 1)
+      // While it reads, the table of the lists kept goes, so that every read of it fails.
+      yield* withStorage(storage, (sql) => sql`DROP TABLE release_lists`)
+      yield* eventually(() => logged.length >= 1)
+      yield* settle
+      assert.deepStrictEqual(logged, [
+        "The release check could not keep what it read yet, and keeps it at its next turn"
+      ])
+    }).pipe(Effect.scoped, Effect.provide(layer))
+  })
+
+  it.effect("tells nothing, as it closes, of a read it could not compare with what is kept", () => {
+    const { layer, logged } = warnings()
+    return Effect.gen(function*() {
+      const { server, storage } = yield* setUp(() => [200, json, list, 300])
+      const url = `${server.origin}/releases.json`
+      const fiber = yield* checking(storage, url)
+      yield* eventually(() => server.received.length === 1)
+      yield* withStorage(storage, (sql) => sql`DROP TABLE release_lists`)
+      // As `xrio fetch` ends before the list has answered.
+      yield* Fiber.interrupt(fiber)
+      assert.deepStrictEqual(logged, [])
+    }).pipe(Effect.scoped, Effect.provide(layer))
+  })
+
+  it.effect("tells a later list another kept while its claim was written, in place of its own read", () => {
+    const { layer, logged } = warnings()
+    return Effect.gen(function*() {
+      const { server, storage } = yield* setUp(() => [200, json, list, 300])
+      const url = `${server.origin}/releases.json`
+      yield* checking(storage, url)
+      yield* eventually(() => server.received.length === 1)
+      // As another Engine keeps a list issued at 2, which names .99, as the claim is written.
+      const later = signedList(naming(2, "156.0.8078.99"))
+      yield* withStorage(storage, (sql) =>
+        sql.unsafe(
+          "CREATE TRIGGER meanwhile AFTER UPDATE ON release_checks BEGIN "
+            + "INSERT OR REPLACE INTO release_lists (list, key, served) VALUES "
+            + `('${VerifiedLists.keyOf(urlOf(url))}', '${testKey.trusted.id}', '${later.replaceAll("'", "''")}'); END`
+        ))
+      yield* eventually(() => logged.length >= 1)
+      yield* settle
+      assert.deepStrictEqual(logged, [
+        "A newer security build of Xrio Browser, 156.0.8078.99, is available: this Engine runs 156.0.8078.80"
+      ])
+    }).pipe(Effect.scoped, Effect.provide(layer))
+  })
+
+  it.effect("refuses its own read where another kept a later list while it read, and warns from that one", () => {
+    const { layer, logged, reasons } = warnings()
+    return Effect.gen(function*() {
+      // The day's list, issued at 1, which names .95, answered after 300 ms of the live clock.
+      const { server, storage } = yield* setUp(() => [200, json, list, 300])
+      const url = `${server.origin}/releases.json`
+      yield* checking(storage, url)
+      yield* eventually(() => server.received.length === 1)
+      // Meanwhile another, as `xrio browser update` does, keeps a list issued later, which names .90 alone.
+      yield* keepList(url, ["156.0.8078.90"], 2).pipe(Effect.provide(storage))
+      yield* eventually(() => logged.length === 2)
+      assert.deepStrictEqual(logged, ["The release check could not read the release list", yesterdays])
+      assert.strictEqual(
+        reasons[0],
+        "it was issued at 1970-01-01T00:00:00.001Z, before the list issued at 1970-01-01T00:00:00.002Z that was read "
+          + "here earlier"
+      )
+    }).pipe(Effect.scoped, Effect.provide(layer))
+  })
+
+  it.effect("refuses a list issued before the newest it kept, still warns from that one, and does so after a restart", () => {
+    const { layer, logged, reasons } = warnings()
+    return Effect.gen(function*() {
+      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      // First a list issued at 2 that names .95; from then on one issued at 1 that names .90 alone, as an earlier
+      // list served again.
+      const later = signedList({
+        issuedAt: 2,
+        builds: [{ version: "156.0.8078.95", security: true, downloads: { "linux-x64": {} } }]
+      })
+      const earlier = signedList({
+        issuedAt: 1,
+        builds: [{ version: "156.0.8078.90", security: true, downloads: { "linux-x64": {} } }]
+      })
+      const answers: Array<Answer> = [[200, json, later]]
+      const server = yield* serveReleases(() => answers.shift() ?? [200, json, earlier])
+      const url = `${server.origin}/releases.json`
+      const refused = "The release check could not read the release list"
+      const reason = "it was issued at 1970-01-01T00:00:00.001Z, before the list issued at 1970-01-01T00:00:00.002Z "
+        + "that was read here earlier"
+      yield* Effect.scoped(Effect.gen(function*() {
+        yield* checking(yield* opened(Storage.layer(directory)), url)
+        yield* eventually(() => logged.length === 1)
+        yield* TestClock.adjust(claimApart)
+        yield* eventually(() => logged.length === 3)
+      }))
+      assert.deepStrictEqual(logged, [newer, refused, newer])
+      assert.strictEqual(reasons[1], reason)
+      // Another Engine on the state directory, as after a restart, the next day.
+      yield* TestClock.adjust(claimApart)
+      yield* checking(yield* opened(Storage.layer(directory)), url)
+      yield* eventually(() => logged.length === 5)
+      assert.deepStrictEqual(logged.slice(3), [refused, newer])
+      assert.strictEqual(reasons[3], reason)
+      assert.lengthOf(server.received, 3)
+    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(layer, NodeServices.layer)))
+  })
 })
