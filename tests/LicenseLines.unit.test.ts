@@ -11,10 +11,14 @@
  * and the `License:` trailer each state one of the licenses this repository
  * carries.
  *
- * A file or a patch that states a license of another project's, and a file
- * copied in from another project, is named in the repository's `NOTICE`, by
- * its path or by a folder that holds it; and every path `NOTICE` names is in
- * the repository, so that the list says what the repository holds.
+ * A file or a patch that states a license of another project's, a detector
+ * the detectors' manifest lists as copied in, a `LICENSE` that is not one of
+ * Xrio's own, and each file of another project's that states no license of
+ * its own, which this test lists by hand, is named in the repository's
+ * `NOTICE`, by its path or by a folder that holds it; and every path
+ * `NOTICE` names is in the repository, so that the list says what the
+ * repository holds. What the test cannot know is a file copied in that
+ * states Xrio's license or none and is not on its list.
  *
  * Each file Git tracks is either a source file, which needs the line, or
  * another kind the test names, which does not. Source is code, configuration
@@ -52,6 +56,9 @@ const licenses: ReadonlySet<string> = new Set([
   // fontconfig's configuration files, which keep fontconfig's license.
   "HPND-sell-variant"
 ])
+
+/** Whether `expression`, an SPDX line's or a `License:` trailer's, states one of `licenses`. */
+const isLicense = (expression: string): boolean => licenses.has(expression)
 
 /** The licenses of `licenses` that Xrio's own code carries; any other is another project's. */
 const ownLicenses: ReadonlySet<string> = new Set(["AGPL-3.0-only", "MIT"])
@@ -188,6 +195,32 @@ const otherNames: ReadonlySet<string> = new Set([".node-version", "LICENSE", "NO
 const generatedFiles: ReadonlySet<string> = new Set(["pnpm-lock.yaml", "sdks/python/uv.lock"])
 
 /**
+ * The `LICENSE` files of Xrio's own, by their paths from the root: the
+ * repository's, and that of each package Xrio publishes. Any other is
+ * another project's.
+ */
+const ownLicenseFiles: ReadonlySet<string> = new Set([
+  "LICENSE",
+  "apps/xrio/LICENSE",
+  "packages/contract/LICENSE",
+  "packages/sdk/LICENSE",
+  "sdks/python/LICENSE"
+])
+
+/**
+ * The files of other projects' that state no license in an SPDX line, by
+ * their paths from the root, each with what it is: JSON, which holds no
+ * comment. A path here that is not in the repository fails, so that the
+ * list stays true.
+ */
+const unmarkedFromOtherProjects: ReadonlyMap<string, string> = new Map([
+  ["infra/ci-runner/seccomp.json", "Docker's default seccomp profile, with one rule added"],
+  ["packages/driver/protocol/browser_protocol.json", "converted from Chromium's protocol definition"],
+  ["packages/driver/protocol/js_protocol.json", "converted from V8's protocol definition"],
+  ["packages/engine/dawn/gpu_info.json", "Dawn's GPU table, its license in a field of its own"]
+])
+
+/**
  * The manifest of the detectors the parity harness serves, copied in from
  * their projects. It lists each copied file, by its path from its own folder.
  */
@@ -243,7 +276,7 @@ const statedLicense = (text: string, comments: CommentSyntax): string | undefine
   const opened = opener !== undefined && lines.slice(0, first).some((before) => opener.test(before))
   const expression = ownComments.map((pattern) => pattern.exec(line)?.[1]).find((found) => found !== undefined) ??
     (opened ? inBlock?.exec(line)?.[1] : undefined)
-  return expression !== undefined && licenses.has(expression) ? expression : undefined
+  return expression !== undefined && isLicense(expression) ? expression : undefined
 }
 
 /**
@@ -271,7 +304,7 @@ const commitMessage = (text: string): string | undefined => {
  * `Verified-By:` the tests that show the patch still works, in any words.
  */
 const requiredTrailers: ReadonlyArray<readonly [name: string, isValue: (value: string) => boolean]> = [
-  ["License", (value) => licenses.has(value)],
+  ["License", isLicense],
   ["Verified-By", (value) => value.trim() !== ""]
 ]
 
@@ -350,9 +383,14 @@ const kindOf = (file: string, text: string): CommentSyntax | "other" | "unknown"
  * What the checkout at `folder` lacks, one line for each file that breaks
  * the rules above, by its path from it: each file Git tracks there, in Git's
  * order, then each patch a `series` names that Git does not track, then each
- * path its `NOTICE` names that is not in it.
+ * file of `unmarked`, the files of other projects' that state no license,
+ * that is not in it or that `NOTICE` does not name, then each path its
+ * `NOTICE` names that is not in it.
  */
-const licenseLineFaults = (folder: string): Array<string> => {
+const licenseLineFaults = (
+  folder: string,
+  unmarked: ReadonlyMap<string, string> = unmarkedFromOtherProjects
+): Array<string> => {
   const files = trackedFiles(folder)
   const tracked = new Set(files)
   const copied = copiedDetectorFiles(folder, tracked)
@@ -366,6 +404,9 @@ const licenseLineFaults = (folder: string): Array<string> => {
   const untrackedPatches = [...patches]
     .filter((patch) => !tracked.has(patch))
     .map((patch) => `${patch}: named by its series, but not in the repository`)
+  const unmarkedFaults = [...unmarked].flatMap(([file, what]) =>
+    tracked.has(file) ? unnamed(file, what) : [`${file}: listed as another project's, but not in the repository`]
+  )
   const unknownPaths = named
     .filter((path) => path.endsWith("/") ? !files.some((file) => file.startsWith(path)) : !tracked.has(path))
     .map((path) => `NOTICE: names ${path}, which is not in the repository`)
@@ -374,9 +415,12 @@ const licenseLineFaults = (folder: string): Array<string> => {
     if (patches.has(file)) {
       const trailers = trailersOf(text)
       return missingTrailers(trailers).map((name) => `${file}: no ${name}: trailer in its commit message`)
-        .concat(stating(file, trailerValue(trailers, "License", (value) => licenses.has(value))))
+        .concat(stating(file, trailerValue(trailers, "License", isLicense)))
     }
     if (copied.has(file)) return unnamed(file, "copied from another project")
+    if (basename(file) === "LICENSE" && !ownLicenseFiles.has(file)) {
+      return unnamed(file, "the license text of another project's")
+    }
     if (generatedFiles.has(file)) return []
     const kind = kindOf(file, text)
     if (kind === "unknown") {
@@ -387,7 +431,7 @@ const licenseLineFaults = (folder: string): Array<string> => {
     return license === undefined
       ? [`${file}: does not start with an SPDX-License-Identifier line`]
       : stating(file, license)
-  }).concat(untrackedPatches, unknownPaths)
+  }).concat(untrackedPatches, unmarkedFaults, unknownPaths)
 }
 
 /** A patch as `export.sh` writes one, with `message` as its commit message's body. */
@@ -495,7 +539,8 @@ describe("license lines", () => {
       "src/untracked.ts": "export const a = 1\n",
       "tests/reference/detectors/untracked-license/LICENSE": "MIT License\n"
     }
-    assert.deepStrictEqual(withCheckout(tracked, untracked, licenseLineFaults).toSorted(), [
+    const faults = withCheckout(tracked, untracked, (folder) => licenseLineFaults(folder, new Map()))
+    assert.deepStrictEqual(faults.toSorted(), [
       ".gitignore: does not start with an SPDX-License-Identifier line",
       "Dockerfile: does not start with an SPDX-License-Identifier line",
       "browser/patches/After-prose.patch: no License: trailer in its commit message",
@@ -553,6 +598,12 @@ describe("license lines", () => {
       "tests/reference/detectors/copied/lib.js": "export const copied = 1\n",
       "browser/patches/Own.patch": patch("Why.\n\nLicense: AGPL-3.0-only\nVerified-By: a test\n"),
       "browser/patches/Carried.patch": patch("Why.\n\nLicense: BSD-3-Clause\nVerified-By: a test\n"),
+      "LICENSE": "Xrio's own.\n",
+      "packages/sdk/LICENSE": "Xrio's own too.\n",
+      "vendor/inner/LICENSE": "Named by its folder.\n",
+      "third/LICENSE": "Another project's, named nowhere.\n",
+      "data/named.json": "{}\n",
+      "data/unnamed.json": "{}\n",
       "NOTICE": [
         "Material from other projects:",
         "",
@@ -561,19 +612,28 @@ describe("license lines", () => {
         "  - src/indented.h: not an entry, as it does not start the line.",
         "- src/near: a path no file has, though a file's starts with it.",
         "- gone/: a folder that holds nothing.",
-        "- src/own.ts: a file of Xrio's own, which may be named too."
+        "- src/own.ts: a file of Xrio's own, which may be named too.",
+        "- data/named.json: data of another project's, which states no license."
       ].join("\n")
     }
-    assert.deepStrictEqual(withCheckout(tracked, {}, licenseLineFaults).toSorted(), [
+    const unmarked = new Map([
+      ["data/named.json", "data named in NOTICE"],
+      ["data/unnamed.json", "data NOTICE does not name"],
+      ["data/gone.json", "data the repository does not hold"]
+    ])
+    assert.deepStrictEqual(withCheckout(tracked, {}, (folder) => licenseLineFaults(folder, unmarked)).toSorted(), [
       "NOTICE: names gone/, which is not in the repository",
       "NOTICE: names src/near, which is not in the repository",
       "browser/patches/Carried.patch: states BSD-3-Clause, another project's, but NOTICE names neither it nor a folder that holds it",
+      "data/gone.json: listed as another project's, but not in the repository",
+      "data/unnamed.json: data NOTICE does not name, but NOTICE names neither it nor a folder that holds it",
       "src/fonts.conf: states HPND-sell-variant, another project's, but NOTICE names neither it nor a folder that holds it",
       "src/indented.h: states BSD-3-Clause, another project's, but NOTICE names neither it nor a folder that holds it",
       "src/near.h: states BSD-3-Clause, another project's, but NOTICE names neither it nor a folder that holds it",
       "src/unnamed.h: states BSD-3-Clause, another project's, but NOTICE names neither it nor a folder that holds it",
       "tests/reference/detectors/copied/LICENSE: copied from another project, but NOTICE names neither it nor a folder that holds it",
-      "tests/reference/detectors/copied/lib.js: copied from another project, but NOTICE names neither it nor a folder that holds it"
+      "tests/reference/detectors/copied/lib.js: copied from another project, but NOTICE names neither it nor a folder that holds it",
+      "third/LICENSE: the license text of another project's, but NOTICE names neither it nor a folder that holds it"
     ])
   })
 })

@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # shellcheck shell=bash
-# Sourced by check-packed.sh, and by each check of a packed npm package:
+# Sourced by check-packed.sh, which checks the contract and the SDK as packed:
 # check_license_files fails when the packed file lacks its LICENSE or its
 # NOTICE at its root, or holds either without text, and says which. npm
 # packs a package's LICENSE whatever its manifest's `files` names, but a
