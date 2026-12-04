@@ -4,12 +4,13 @@
  * archives, one per platform, as the packing tool makes them, to the list of
  * the builds before it, as the Engine reads a list (`ReleaseList`).
  */
-import { Effect, FileSystem, Option, PlatformError, Result, Schema, Stream } from "effect"
+import { Clock, Effect, FileSystem, Option, PlatformError, Result, Schema, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { Reader, type Response } from "mmdb-lib"
 import { createHash } from "node:crypto"
 import { basename } from "node:path"
 import { gunzip } from "node:zlib"
+import * as ReleaseKeys from "../src/ReleaseKeys.ts"
 import * as ReleaseList from "../src/ReleaseList.ts"
 
 /** A release list cannot be written, and why. */
@@ -362,6 +363,12 @@ const EarlierList = Schema.StructWithRest(
 )
 
 const decodeEarlier = Schema.decodeUnknownResult(Schema.fromJsonString(EarlierList))
+
+/** As many signatures as a list carries, each as long as any: what a list's length is measured with, signed. */
+const fullySigned: ReadonlyArray<ReleaseKeys.Signature> = Array.from(
+  { length: ReleaseKeys.maxSignatures },
+  () => ({ key: "0".repeat(16), signature: `${"A".repeat(86)}==` })
+)
 const decodeList = Schema.decodeUnknownResult(ReleaseList.ReleaseList)
 
 /**
@@ -473,14 +480,18 @@ const listedProblem = (
  *   URLs, nor the database's URL for another file (`listedProblem`).
  * - The build gives `database`, the location database its release is tested
  *   with, as its `locationDatabase`, at a URL none of its archives has.
- * - The list must stay within the length the Engine reads
- *   (`ReleaseList.maxListBytes`).
+ * - `issuedAt` is `now`, which must be later than the earlier list's, so
+ *   that an Engine that has read that list takes this one as the later.
+ * - The list, once signed, must stay within the length the Engine reads
+ *   (`ReleaseList.maxListBytes`), with as many signatures as a list carries
+ *   (`ReleaseKeys.maxSignatures`).
  */
 const withBuild = (
   previous: string | undefined,
   archives: ReadonlyArray<ArchiveRead>,
   database: ReleaseList.LocationDatabaseDownload,
-  security: boolean
+  security: boolean,
+  now: number
 ): Result.Result<string, string> => {
   const [first] = archives
   if (first === undefined) return Result.fail("Name at least one archive")
@@ -498,7 +509,7 @@ const withBuild = (
   if (archives.some(({ download }) => download.url === database.url)) {
     return Result.fail("Name the location database and the archives by different file names")
   }
-  const earlier = previous === undefined ? Result.succeed({ builds: [] }) : decodeEarlier(previous)
+  const earlier = previous === undefined ? Result.succeed({ issuedAt: 0, builds: [] }) : decodeEarlier(previous)
   if (Result.isFailure(earlier)) return Result.fail(`The earlier list is no release list: ${earlier.failure.message}`)
   const list = decodeList(earlier.success)
   if (Result.isFailure(list)) return Result.fail(`The earlier list is no release list: ${list.failure.message}`)
@@ -507,14 +518,22 @@ const withBuild = (
   )
   const listed = listedProblem(list.success, databases, archives, database)
   if (listed !== undefined) return Result.fail(listed)
+  if (now <= list.success.issuedAt) {
+    return Result.fail(
+      `The earlier list was issued at ${new Date(list.success.issuedAt).toISOString()}, not before this one, at `
+        + `${new Date(now).toISOString()}: check this machine's clock`
+    )
+  }
   const build = {
     version: first.version,
     security,
     downloads: Object.fromEntries(archives.map(({ download, platform }) => [platform, download])),
     locationDatabase: database
   }
-  const text = `${JSON.stringify({ ...earlier.success, builds: [build, ...earlier.success.builds] }, null, 2)}\n`
-  const bytes = Buffer.byteLength(text)
+  const text = `${
+    JSON.stringify({ ...earlier.success, issuedAt: now, builds: [build, ...earlier.success.builds] }, null, 2)
+  }\n`
+  const bytes = Buffer.byteLength(ReleaseList.servedText(text, fullySigned))
   return bytes > ReleaseList.maxListBytes
     ? Result.fail(`The list would be ${bytes} bytes long, past the ${ReleaseList.maxListBytes} the Engine reads`)
     : Result.succeed(text)
@@ -534,8 +553,8 @@ export interface WriteOptions {
   readonly downloadsAt: string
   /** Whether the build fixes a security issue, as each weekly Chromium update does. */
   readonly security: boolean
-  /** The text of the list it is added to, if any. */
-  readonly previous?: string | undefined
+  /** The bytes of the list it is added to, as it is served, signed (`ReleaseList.verifiedText`), if any. */
+  readonly previous?: Uint8Array | undefined
   /**
    * The folder where each archive and the location database are copied, one
    * at a time, each in a folder of its own that is removed once it is read
@@ -545,19 +564,27 @@ export interface WriteOptions {
 }
 
 /**
- * The text of the release list `options` give (`withBuild`): each archive
- * and the location database read from a copy of it (`readArchive`,
- * `readDatabase`), and the build they hold, with its database, added to the
- * earlier list.
+ * The text of the release list `options` give (`withBuild`), issued now, to
+ * be signed: each archive and the location database read from a copy of it
+ * (`readArchive`, `readDatabase`), and the build they hold, with its
+ * database, added to the earlier list, whose signature must verify by a key
+ * this release trusts (`ReleaseKeys.Trusted`).
  */
 export const releaseList = Effect.fn("ReleaseListWriter.releaseList")(function*(options: WriteOptions) {
   const atProblem = downloadsAtProblem(options.downloadsAt)
   if (atProblem !== undefined) return yield* problem(`The downloads' folder cannot be used: ${atProblem}`)
+  // As the Engine reads it, so that a list no Engine of this release would take is never signed again; before any
+  // archive is copied, so that a wrong list fails at once.
+  const keys = yield* ReleaseKeys.Trusted
+  const previous = options.previous === undefined
+    ? Result.succeed(undefined)
+    : Result.flatMap(ReleaseList.textOf(options.previous), (served) => ReleaseList.verifiedText(served, keys))
+  if (Result.isFailure(previous)) return yield* problem(`The earlier list cannot be used: ${previous.failure}`)
   const archives = yield* Effect.forEach(
     options.archives,
     (archive) => readArchive(archive, options.downloadsAt, options.copiesIn)
   )
   const database = yield* readDatabase(options.locationDatabase, options.downloadsAt, options.copiesIn)
-  const text = withBuild(options.previous, archives, database, options.security)
+  const text = withBuild(previous.success, archives, database, options.security, yield* Clock.currentTimeMillis)
   return Result.isSuccess(text) ? text.success : yield* problem(text.failure)
 })

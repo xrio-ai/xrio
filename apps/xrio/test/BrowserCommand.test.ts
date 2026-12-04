@@ -4,6 +4,7 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
 import { ReleaseList, SessionPool } from "@xrio-dev/engine"
+import { makeTestKey, signedList, testKey, trusting } from "@xrio-dev/engine/test/ReleaseSigning"
 import { Duration, Effect, FileSystem, Option, Result, Schema } from "effect"
 import { execFileSync, spawnSync } from "node:child_process"
 import { createHash } from "node:crypto"
@@ -194,30 +195,39 @@ interface Served {
 const fileOf = (served: Served) => served.file ?? `${served.version}.tar.gz`
 
 /**
- * A server on 127.0.0.1, until the scope closes, whose `/releases.json`
- * names one build for this platform for each of `builds`, a security build
- * unless it says otherwise, each archive at its file (`fileOf`), relative to
- * the list, with each path it was asked for.
+ * The text of a list that names one build for this platform for each of
+ * `builds`, a security build unless it says otherwise, each archive at its
+ * file (`fileOf`), relative to the list (`releases`).
  */
-const releases = (builds: ReadonlyArray<Served>) =>
+const listText = (builds: ReadonlyArray<Served>) =>
+  JSON.stringify({
+    issuedAt: 1,
+    builds: builds.map((served) => ({
+      version: served.version,
+      security: served.security ?? true,
+      downloads: {
+        [served.platform ?? platform]: {
+          url: served.url ?? fileOf(served),
+          sha256: served.sha256 ?? sha256(served.archive),
+          size: served.archive.length,
+          executable: served.executable ?? "chrome",
+          build: served.build ?? listedBuild
+        }
+      }
+    }))
+  })
+
+/**
+ * A server on 127.0.0.1, until the scope closes, whose `/releases.json`
+ * is the list of `builds` (`listText`), with each path it was asked for.
+ * The list is signed by the tests' key, which the tests' runs of `xrio`
+ * trust; `signed` gives what is served in its place.
+ */
+const releases = (builds: ReadonlyArray<Served>, signed: (text: string) => string = signedList) =>
   Effect.acquireRelease(
     Effect.callback<{ readonly list: string; readonly asked: Array<string>; readonly close: () => void }>((resume) => {
       const asked: Array<string> = []
-      const list = JSON.stringify({
-        builds: builds.map((served) => ({
-          version: served.version,
-          security: served.security ?? true,
-          downloads: {
-            [served.platform ?? platform]: {
-              url: served.url ?? fileOf(served),
-              sha256: served.sha256 ?? sha256(served.archive),
-              size: served.archive.length,
-              executable: served.executable ?? "chrome",
-              build: served.build ?? listedBuild
-            }
-          }
-        }))
-      })
+      const list = signed(listText(builds))
       const server = createServer((req, res) => {
         asked.push(req.url ?? "")
         if (req.url === "/releases.json") {
@@ -351,6 +361,41 @@ describe.skipIf(process.platform === "win32")("xrio browser update", () => {
         )
         assert.deepStrictEqual(asked, ["/releases.json"])
         assert.deepStrictEqual(yield* contents(), [])
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
+  )
+
+  it.effect(
+    "refuses, before downloading anything, a list unsigned, signed by another key, or changed after it was signed",
+    () =>
+      Effect.gen(function*() {
+        const archive = yield* archiveOf(library)
+        // Another archive of the version, as one put in the place of the build signed for: its list's SHA-256 is its
+        // own, and its signature the one made for the build's list.
+        const changed = yield* archiveOf(library, { script: "#!/bin/sh\necho changed\n" })
+        const original = listText([{ version: library, archive }])
+        for (
+          const [served, signed, why] of [
+            [archive, (text: string) => text, "it is no signed release list: "],
+            [
+              archive,
+              (text: string) => signedList(text, [makeTestKey()]),
+              "its signature is refused: it is signed by no key this release of xrio trusts"
+            ],
+            [
+              changed,
+              (text: string) => ReleaseList.servedText(text, [testKey.sign(original)]),
+              "its signature is refused: its signature does not verify"
+            ]
+          ] as const
+        ) {
+          const { asked, list } = yield* releases([{ version: library, archive: served }], signed)
+          const { browser, contents, update } = yield* setUp
+          const ran = yield* update(list, "--browser", browser)
+          assert.strictEqual(ran.code, notUpdated, ran.stderr)
+          assert.include(ran.stderr, `xrio: The release list cannot be read: ${why}`)
+          assert.deepStrictEqual(asked, ["/releases.json"])
+          assert.deepStrictEqual(yield* contents(), [])
+        }
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
   )
 
@@ -983,7 +1028,7 @@ describe.skipIf(process.platform === "win32")("xrio browser update", () => {
 const usableOf = (list: string, version: string) =>
   Effect.gen(function*() {
     const listUrl = new URL(list)
-    const read = yield* ReleaseList.read(Schema.decodeUnknownSync(ReleaseList.ReleaseListUrl)(list))
+    const read = yield* ReleaseList.read(Schema.decodeUnknownSync(ReleaseList.ReleaseListUrl)(list)).pipe(trusting())
     const usable = ReleaseList.downloadOf(read, listUrl, version, platform)
     assert.isTrue(Result.isSuccess(usable))
     const runnable = yield* SessionPool.runnableBuilds(process.platform)
@@ -1621,6 +1666,46 @@ describe.skipIf(process.platform === "win32")("xrio browser install", () => {
         close()
       }
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect(
+    "refuses, before downloading anything, a list unsigned, signed by another key, or changed after it was signed",
+    () =>
+      Effect.gen(function*() {
+        const archive = yield* archiveOf(library)
+        const pin = yield* pinOf(library, { [platform]: { build: pinnedBuild, sha256: sha256(archive) } })
+        // Another archive of the pinned build, as one put in its place: its list's SHA-256 is its own, and its
+        // signature the one made for the pinned build's list.
+        const changed = yield* archiveOf(library, { script: `${browserScript(library)}// changed\n` })
+        const original = listText([{ version: library, archive, build: pinnedBuild }])
+        for (
+          const [served, signed, why] of [
+            [archive, (text: string) => text, "it is no signed release list: "],
+            [
+              archive,
+              (text: string) => signedList(text, [makeTestKey()]),
+              "its signature is refused: it is signed by no key this release of xrio trusts"
+            ],
+            [
+              changed,
+              (text: string) => ReleaseList.servedText(text, [testKey.sign(original)]),
+              "its signature is refused: its signature does not verify"
+            ]
+          ] as const
+        ) {
+          const { asked, close, list } = yield* releases(
+            [{ version: library, archive: served, build: pinnedBuild }],
+            signed
+          )
+          const { contents, directory } = yield* setUp
+          const ran = yield* install(directory, list, pin)
+          assert.strictEqual(ran.code, notInstalled, ran.stderr)
+          assert.include(ran.stderr, `xrio: The release list cannot be read: ${why}`)
+          assert.deepStrictEqual(asked, ["/releases.json"])
+          assert.deepStrictEqual(yield* contents(), [])
+          close()
+        }
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
+  )
 
   it.effect("installs the pinned build where it is not a security build", () =>
     Effect.gen(function*() {

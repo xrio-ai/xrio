@@ -6,9 +6,11 @@
  * its user in it.
  */
 import { type Duration, Effect, Exit, Option, Result, Schema, Scope } from "effect"
+import { isUtf8 } from "node:buffer"
 import { type ClientRequest, type IncomingMessage, request as httpRequest } from "node:http"
 import { request as httpsRequest } from "node:https"
 import { BuildVersion as ContractBuildVersion } from "xrio-contract"
+import * as ReleaseKeys from "./ReleaseKeys.ts"
 
 /**
  * Whether `hostname`, as the URL Standard writes a URL's host, is this
@@ -83,11 +85,90 @@ export const Build = Schema.Struct({
 export type Build = typeof Build.Type
 
 /**
- * The release list. Fields it gains later, such as a build's signature, are
- * read by the Engine that knows them and left alone by one that does not.
+ * The release list, as its signed text holds it (`Signed`). Fields it gains
+ * later are read by the Engine that knows them and left alone by one that
+ * does not.
  */
-export const ReleaseList = Schema.Struct({ builds: Schema.Array(Build) })
+export const ReleaseList = Schema.Struct({
+  /**
+   * When the list was written, in milliseconds since the Unix epoch, so
+   * that an Engine can tell an earlier list from a later one: up to the
+   * latest time a `Date` holds, so that each can be written as a date.
+   */
+  issuedAt: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 8_640_000_000_000_000 })),
+  builds: Schema.Array(Build)
+})
 export type ReleaseList = typeof ReleaseList.Type
+
+/**
+ * The release list as it is served: its text, the list's JSON as one
+ * string, and the signatures of that string's bytes beside it. The Engine
+ * checks the signatures over those bytes and then reads that same string,
+ * so that what it checks is what it uses, with no form of the list to
+ * rebuild.
+ */
+const Signed = Schema.Struct({
+  list: Schema.String,
+  signatures: Schema.Array(ReleaseKeys.Signature).check(
+    Schema.isMaxLength(ReleaseKeys.maxSignatures, {
+      message: `Expected at most ${ReleaseKeys.maxSignatures} signatures`
+    })
+  )
+})
+
+const decodeSigned = Schema.decodeUnknownResult(Schema.fromJsonString(Signed))
+const decodeListText = Schema.decodeUnknownResult(Schema.fromJsonString(ReleaseList))
+
+/**
+ * The release list as it is served, `text` as `list` and `signatures` beside
+ * it: the form `opened` reads.
+ */
+export const servedText = (text: string, signatures: ReadonlyArray<ReleaseKeys.Signature>): string =>
+  `${JSON.stringify({ list: text, signatures })}\n`
+
+/**
+ * `served`, bytes of a served list, as text, or why they are none: UTF-8
+ * that no byte breaks, since a broken sequence would be read as U+FFFD and
+ * other bytes than those signed would give the text read.
+ */
+export const textOf = (served: Uint8Array): Result.Result<string, string> =>
+  isUtf8(served) ? Result.succeed(Buffer.from(served).toString("utf8")) : Result.fail("it is not UTF-8 text")
+
+/**
+ * The text of the list `served` holds, its checks passed, or why it is none
+ * this release of `xrio` takes: it must be signed by one of `keys`
+ * (`ReleaseKeys.signatureProblem`), over its bytes as UTF-8, and be text
+ * that UTF-8 holds as it is, so that those bytes are the text read.
+ */
+export const verifiedText = (
+  served: string,
+  keys: ReadonlyArray<ReleaseKeys.TrustedKey>
+): Result.Result<string, string> => {
+  const signed = decodeSigned(served)
+  if (Result.isFailure(signed)) return Result.fail(`it is no signed release list: ${signed.failure.message}`)
+  const { list: text, signatures } = signed.success
+  // A lone surrogate has no UTF-8 of its own: Node would sign and check another character in its place.
+  if (!text.isWellFormed()) return Result.fail("its list is not text that UTF-8 can hold")
+  const problem = ReleaseKeys.signatureProblem(Buffer.from(text, "utf8"), signatures, keys)
+  return problem === undefined ? Result.succeed(text) : Result.fail(`its signature is refused: ${problem}`)
+}
+
+/**
+ * The list `served`, the bytes of a served list, holds, or why it is none
+ * this release of `xrio` uses: the bytes read as UTF-8 (`textOf`), the
+ * list's text taken out once its signature verifies (`verifiedText`), and
+ * that text decoded as a list.
+ */
+export const opened = (
+  served: Uint8Array,
+  keys: ReadonlyArray<ReleaseKeys.TrustedKey>
+): Result.Result<ReleaseList, string> =>
+  textOf(served).pipe(
+    Result.flatMap((text) => verifiedText(text, keys)),
+    Result.flatMap((text) =>
+      Result.mapError(decodeListText(text), (error) => `it is no release list: ${error.message}`)
+    )
+  )
 
 /** This machine's platform, as the list names a download's: such as `linux-x64`. */
 export const thisPlatform = (): string => `${process.platform}-${process.arch}`
@@ -589,13 +670,13 @@ const bodyOf = (response: IncomingMessage, maxBytes: number) =>
     return Effect.sync(() => response.destroy())
   })
 
-const decodeList = Schema.decodeUnknownEffect(Schema.fromJsonString(ReleaseList))
-
 /**
  * Reads the release list at `url`, within `maxWait`, the default if not
  * given, for its answer to begin and again for it to end. It is read where
  * it is named: a redirect is refused, so that the server cannot have the
  * request carry back anything of its own, such as an identifier in a path.
+ * A list not signed by a key this release trusts (`ReleaseKeys.Trusted`) is
+ * none (`opened`).
  */
 export const read = Effect.fn("ReleaseList.read")(
   function*(url: ReleaseListUrl, maxWait: Duration.Input = defaultMaxWait) {
@@ -617,9 +698,8 @@ export const read = Effect.fn("ReleaseList.read")(
       })
     )
     // The schema's own message, which names the field and never the list's URL.
-    return yield* decodeList(body.toString("utf8")).pipe(
-      Effect.mapError((error) => unavailable(`its answer is no release list: ${error.message}`))
-    )
+    const signed = opened(body, yield* ReleaseKeys.Trusted)
+    return Result.isSuccess(signed) ? signed.success : yield* unavailable(signed.failure)
   },
   Effect.scoped
 )

@@ -22,6 +22,7 @@
     "./test/Servers": "./test/Servers.ts",
     "./test/Signals": "./test/Signals.ts",
     "./test/ReleaseServer": "./test/ReleaseServer.ts",
+    "./test/ReleaseSigning": "./test/ReleaseSigning.ts",
     "./test/StandInBrowser": "./test/StandInBrowser.ts",
     "./test/TimeScale": "./test/TimeScale.ts",
     "./test/WebhookReceiver": "./test/WebhookReceiver.ts"

@@ -15,8 +15,12 @@
  * one at a time, into a new folder beside `--out` that is removed once the
  * copy is read, so that every field of its download is of the same bytes:
  * that folder needs room for the largest file. The build goes first in the
- * list, before every build of `--previous`, kept as it was. `--out` must not
- * exist. Nothing is downloaded or uploaded.
+ * list, before every build of `--previous`, kept as it was. `--previous` is
+ * the list as it is served, signed, and its signature must verify by a key
+ * this release trusts, so that a list changed since it was signed is never
+ * signed again. `--out`, which must not exist, gets the list's text, issued
+ * now, which is signed before it is served. Nothing is downloaded or
+ * uploaded.
  *
  * On Linux, each download's executable is `chrome` at the archive's top. A
  * Linux build's executable must stay there, where an AppArmor profile for a
@@ -49,7 +53,7 @@ const run = Effect.fn("writeReleaseList")(function*(input: {
       : Effect.fail(new ReleaseListProblem({ message: `${argument}: ${archive.failure}` }))
   })
   const previous = Option.isSome(input.previous)
-    ? yield* fileSystem.readFileString(input.previous.value).pipe(
+    ? yield* fileSystem.readFile(input.previous.value).pipe(
       Effect.mapError((error) =>
         new ReleaseListProblem({ message: `The earlier list cannot be read: ${error.message}` })
       )
@@ -87,9 +91,11 @@ const command = Command.make("write-release-list", {
   ),
   previous: Flag.File("previous", { mustExist: true }).pipe(
     Flag.optional,
-    Flag.withDescription("The release list the build is added to")
+    Flag.withDescription("The release list the build is added to, as it is served, signed")
   ),
-  out: Flag.File("out").pipe(Flag.withDescription("The release list to write, a file that does not exist")),
+  out: Flag.File("out").pipe(
+    Flag.withDescription("The release list's text to write, to be signed, a file that does not exist")
+  ),
   archives: Argument.String("archive").pipe(
     Argument.variadic({ min: 1 }),
     Argument.withDescription("Each archive of the build, as <platform>=<file>, such as linux-x64=browser.tar.xz")
