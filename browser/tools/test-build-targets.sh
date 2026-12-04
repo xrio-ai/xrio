@@ -50,8 +50,20 @@ priority $$ >"$XRIO_TEST_PRIORITY"
 for target in "$@"; do
   case $target in
     chrome)
-      printf '#!/usr/bin/env bash\nprintf "Chromium %%s\\n" "%s"\n' "$XRIO_TEST_VERSION" >"$out/chrome"
-      chmod +x "$out/chrome"
+      # On macOS, an app bundle whose executable loads the framework beside
+      # it, through the link a framework keeps to its current version.
+      if [[ $(uname -s) == Darwin ]]; then
+        app=$out/Chromium.app/Contents
+        framework="$app/Frameworks/Chromium Framework.framework/Versions"
+        mkdir -p "$app/MacOS" "$framework/1"
+        printf '%s\n' "${XRIO_TEST_FRAMEWORK:-framework}" >"$framework/1/Chromium Framework"
+        ln -sfn 1 "$framework/Current"
+        executable=$app/MacOS/Chromium
+      else
+        executable=$out/chrome
+      fi
+      printf '#!/usr/bin/env bash\nprintf "Chromium %%s\\n" "%s"\n' "$XRIO_TEST_VERSION" >"$executable"
+      chmod +x "$executable"
       ;;
     xrio/common:xrio_persona_validator_fixture)
       : >"$out/xrio_persona_validator_fixture"
@@ -89,12 +101,19 @@ hash_variant() {
 }
 
 check_chrome_record() {
-  local variant=$1
+  local variant=$1 identity
+  if [[ $(uname -s) == Darwin ]]; then
+    # shellcheck disable=SC2016 # Expanded by the inner shell.
+    identity="chrome_app $(bash -c 'source "$1"; directory_sha256 "$2"' bash "$work/browser/tools/common.sh" \
+      "$src/out/xrio-$variant/Chromium.app")"
+  else
+    identity="chrome $(sha256sum <"$src/out/xrio-$variant/chrome" | cut -d' ' -f1)"
+  fi
   {
     echo "inputs $(hash_variant "$variant")"
     echo "variant $variant"
     echo "source $(git -C "$src" rev-parse HEAD)"
-    echo "chrome $(sha256sum <"$src/out/xrio-$variant/chrome" | cut -d' ' -f1)"
+    echo "$identity"
   } >"$work/chrome-expected.txt"
   diff -u "$work/chrome-expected.txt" "$src/out/xrio-$variant/XRIO_CHROME_BUILD.txt"
 }
@@ -137,6 +156,17 @@ for variant in release dcheck; do
   diff -u "$work/priority-expected.txt" "$XRIO_TEST_PRIORITY" || die "the build ran at a lower priority than it was started with"
 done
 
+# On macOS the browser's code is in the bundle's framework, not in its
+# executable, so a change there alone changes the record.
+if [[ $(uname -s) == Darwin ]]; then
+  before=$(tail -n 1 "$src/out/xrio-release/XRIO_CHROME_BUILD.txt")
+  XRIO_TEST_FRAMEWORK=changed "$work/browser/tools/build.sh" "$src" release chrome >"$work/build.log" 2>&1 ||
+    { cat "$work/build.log" >&2; exit 1; }
+  check_chrome_record release
+  [[ $(tail -n 1 "$src/out/xrio-release/XRIO_CHROME_BUILD.txt") != "$before" ]] ||
+    die "a change to the app bundle's framework left the browser's record as it was"
+fi
+
 # A font the list no longer names is removed, and one whose checksum differs
 # from the list's stops the build before it compiles.
 touch "$src/out/xrio-release/xrio_fonts/Unlisted.ttf"
@@ -174,7 +204,9 @@ mkdir -p "$work/deb/usr/share/fonts/truetype/fixture"
 printf 'Packaged font\n' >"$work/deb/usr/share/fonts/truetype/fixture/Packaged.ttf"
 tar -C "$work/deb" -cJf "$work/data.tar.xz" ./usr
 printf '2.0\n' >"$work/debian-binary"
-(cd "$work" && ar rc fixture.deb debian-binary data.tar.xz)
+# S writes no symbol table, which a package has none of: macOS's ar puts one
+# first in the BSD format, and then cannot read the archive's members back.
+(cd "$work" && ar rcS fixture.deb debian-binary data.tar.xz)
 cp "$work/fixture.deb" "$work/font-cache/downloads/$(printf %s https://example.invalid/fixture.deb | sha256sum | cut -c1-32)"
 printf 'Set configuration\n' >"$work/browser/fonts/fixture.fonts.conf"
 cp "$work/sources.txt" "$work/browser/fonts/sources.txt"
@@ -190,7 +222,7 @@ if command -v zstd >/dev/null; then
   mkdir -p "$work/deb-zst/usr/share/fonts/truetype/fixture"
   printf 'Font from a zstd package\n' >"$work/deb-zst/usr/share/fonts/truetype/fixture/Zstd.ttf"
   tar -C "$work/deb-zst" -cf - ./usr | zstd -q -o "$work/data.tar.zst"
-  (cd "$work" && ar rc fixture-zst.deb debian-binary data.tar.zst)
+  (cd "$work" && ar rcS fixture-zst.deb debian-binary data.tar.zst)
   cp "$work/fixture-zst.deb" \
     "$work/font-cache/downloads/$(printf %s https://example.invalid/fixture-zst.deb | sha256sum | cut -c1-32)"
   printf 'fixture-1/usr/share/fonts/truetype/fixture/Zstd.ttf %s https://example.invalid/fixture-zst.deb %s\n' \

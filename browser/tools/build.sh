@@ -140,8 +140,9 @@ if $chrome_requested || $persona_requested || $native_requested; then
   require_unchanged_xrio_copy "$src"
   diff -r -q "$browser_dir/xrio" "$src/xrio" >/dev/null || die "the copied source differs from the repository: build again"
 fi
+chrome=$(chrome_executable "$src/$out")
 if $chrome_requested; then
-  [[ -x "$src/$out/chrome" ]] || die "the build produced no executable chrome"
+  [[ -x $chrome ]] || die "the build produced no executable ${chrome#"$src/$out/"}"
   chrome_build_record "$src" "$src/$out" "$variant" >"$src/$out/XRIO_CHROME_BUILD.txt.new"
   mv "$src/$out/XRIO_CHROME_BUILD.txt.new" "$src/$out/XRIO_CHROME_BUILD.txt"
 fi
@@ -155,6 +156,6 @@ if $native_requested; then
 fi
 minutes=$(( ($(date +%s) - started + 59) / 60 ))
 echo "== $(date -u +%FT%TZ) built ${targets[*]} in $out in $minutes minutes"
-if [[ -x $src/$out/chrome ]]; then
-  "$src/$out/chrome" --version
+if [[ -x $chrome ]]; then
+  "$chrome" --version
 fi

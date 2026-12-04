@@ -470,17 +470,53 @@ browser_native_tests_record() {
   done
 }
 
-# Identifies the completed browser executable. Only a build that requests chrome
-# writes this record; a partial target build removes an earlier record instead of
-# leaving a browser from different inputs.
+# Builds are for the operating system they run on: GN's default, which no
+# file in args/ changes. These name what the chrome target writes there.
+building_for_mac() {
+  [[ $(uname -s) == Darwin ]]
+}
+
+# The browser's executable in a build's output directory. On macOS the chrome
+# target writes an app bundle, named after the unbranded product.
+chrome_executable() {
+  if building_for_mac; then
+    echo "$1/Chromium.app/Contents/MacOS/Chromium"
+  else
+    echo "$1/chrome"
+  fi
+}
+
+# One checksum for every file and symbolic link in a directory, by path, so
+# that a change to any of them changes it.
+directory_sha256() (
+  set -o pipefail
+  cd "$1" || exit
+  {
+    find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum
+    find . -type l -print0 | LC_ALL=C sort -z | while IFS= read -r -d '' link; do
+      printf 'link %s -> %s\n' "$link" "$(readlink "$link")"
+    done
+  } | sha256sum | cut -d' ' -f1
+)
+
+# Identifies the completed browser. Only a build that requests chrome writes
+# this record; a partial target build removes an earlier record instead of
+# leaving a browser from different inputs. On macOS the app bundle's
+# executable only loads the framework inside the bundle, where the browser's
+# code is, so the whole bundle identifies the browser.
 chrome_build_record() {
-  local src=$1 out=$2 variant=$3 input_hash revisions
+  local src=$1 out=$2 variant=$3 input_hash revisions identity
   input_hash=$(browser_input_hash "$variant") || return
   revisions=$(source_revisions "$src") || return
+  if building_for_mac; then
+    identity="chrome_app $(directory_sha256 "$out/Chromium.app")" || return
+  else
+    identity="chrome $(sha256sum <"$out/chrome" | cut -d' ' -f1)" || return
+  fi
   echo "inputs $input_hash"
   echo "variant $variant"
   echo "$revisions"
-  echo "chrome $(sha256sum <"$out/chrome" | cut -d' ' -f1)"
+  echo "$identity"
 }
 
 # Identifies the completed generated codec fixture. Only build.sh writes this
