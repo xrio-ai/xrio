@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 /**
  * Every source file of the repository's own starts with an
- * `SPDX-License-Identifier` line, and every patch to the browser states its
- * license in a `License:` trailer. `browser/tools/export.sh` refuses to
- * export a commit without that trailer, but a patch edited by hand reaches
- * the repository without passing it; this test, which `pnpm check` runs on
- * every pull request, holds both.
+ * `SPDX-License-Identifier` line, and every patch to the browser ends with a
+ * `License:` trailer, which states its license, and a `Verified-By:` trailer,
+ * which names the tests that show it works. `browser/tools/export.sh` refuses
+ * to export a commit without either trailer, but a patch edited by hand
+ * reaches the repository without passing it; this test, which `pnpm check`
+ * runs on every pull request, holds the line and both trailers.
  *
  * Each file Git tracks is either a source file, which needs the line, or
  * another kind the test names, which does not. Source is code, configuration
@@ -125,35 +126,88 @@ const copiedDetectorFiles = (folder: string, tracked: ReadonlySet<string>): Read
   )
 }
 
+/** The operators of an SPDX license expression, which no license's identifier may be. */
+const operators: ReadonlySet<string> = new Set(["AND", "OR", "WITH"])
+
+/** A license's identifier, or an exception's, as `AGPL-3.0-only`, `GPL-2.0+` or `LicenseRef-Ours`. */
+const identifier = /^[A-Za-z0-9][A-Za-z0-9.+-]*$/
+
 /**
- * An SPDX license expression: identifiers joined by `AND`, `OR` or `WITH`,
- * any of them in parentheses, as `AGPL-3.0-only` or `(MIT OR Apache-2.0)`.
+ * Whether `expression` is an SPDX license expression: licenses joined by
+ * `AND` or `OR`, each an identifier, an identifier `WITH` an exception's, or
+ * an expression in parentheses, as `AGPL-3.0-only` or
+ * `(MIT OR Apache-2.0) AND BSD-3-Clause`. A parenthesis left open or never
+ * opened, an operator with nothing on one side and two licenses with no
+ * operator between them are not.
  */
-const licenseExpression = /^\(*[A-Za-z0-9][A-Za-z0-9.+-]*\)*(?: (?:AND|OR|WITH) \(*[A-Za-z0-9][A-Za-z0-9.+-]*\)*)*$/
+const isLicenseExpression = (expression: string): boolean => {
+  const tokens = expression.match(/[()]|[^\s()]+/g) ?? []
+  let next = 0
+  const takeIdentifier = (): boolean => {
+    const token = tokens[next]
+    if (token === undefined || !identifier.test(token) || operators.has(token)) return false
+    next += 1
+    return true
+  }
+  const takeLicense = (): boolean => {
+    if (tokens[next] === "(") {
+      next += 1
+      if (!takeExpression() || tokens[next] !== ")") return false
+      next += 1
+      return true
+    }
+    if (!takeIdentifier()) return false
+    if (tokens[next] !== "WITH") return true
+    next += 1
+    return takeIdentifier()
+  }
+  const takeExpression = (): boolean => {
+    if (!takeLicense()) return false
+    while (tokens[next] === "AND" || tokens[next] === "OR") {
+      next += 1
+      if (!takeLicense()) return false
+    }
+    return true
+  }
+  return takeExpression() && next === tokens.length
+}
+
+/** A line that only opens a block comment, as `/*`, `/**` or `<!--`. */
+const commentOpener = /^\s*(?:\/\*+|<!--)\s*$/
 
 /**
  * A line that may come before a file's SPDX line: an XML declaration, a
  * document type, or a line that only opens a comment. A shebang may too, as
  * the first line.
  */
-const preamble = /^(?:<\?xml\b.*\?>|<!doctype\b[^>]*>|\s*(?:\/\*+|<!--))\s*$/i
+const preamble = /^(?:<\?xml\b.*\?>|<!doctype\b[^>]*>)\s*$/i
 
 /**
- * The SPDX line: the marker and its license expression, after nothing but a
- * comment's mark, and before nothing but the end of a block comment.
+ * The SPDX line as a comment of its own: the marker and its license
+ * expression, after a comment's mark, and before nothing but the end of a
+ * block comment.
  */
-const spdxLine = /^\s*(?:(?:\/\/|#|\/\*+|\*|<!--)\s*)?SPDX-License-Identifier: (.*?)\s*(?:\*\/|-->)?\s*$/
+const commentedSpdxLine = /^\s*(?:\/\/|#|\/\*+|\*|<!--)\s*SPDX-License-Identifier: (.*?)\s*(?:\*\/|-->)?\s*$/
+
+/** The SPDX line inside a block comment opened on an earlier line: the marker and its license expression alone. */
+const bareSpdxLine = /^\s*SPDX-License-Identifier: (.*?)\s*$/
 
 /**
  * Whether the file whose text is `text` starts with its SPDX line: the first
- * line that is neither a shebang on the first line nor of the `preamble` is
- * one, with a license expression.
+ * line that is neither a shebang on the first line, of the `preamble` nor a
+ * `commentOpener` is one, with a license expression. It may be bare only
+ * inside a comment a line before it opened, so that a page's or a program's
+ * own text that names the marker is no SPDX line.
  */
 const startsWithSpdxLine = (text: string): boolean => {
   const lines = text.split("\n")
-  const first = lines.findIndex((line, index) => !(index === 0 && line.startsWith("#!")) && !preamble.test(line))
-  const expression = spdxLine.exec(lines[first] ?? "")?.[1]
-  return expression !== undefined && licenseExpression.test(expression)
+  const first = lines.findIndex((line, index) =>
+    !(index === 0 && line.startsWith("#!")) && !preamble.test(line) && !commentOpener.test(line)
+  )
+  const line = lines[first] ?? ""
+  const inComment = lines.slice(0, first).some((before) => commentOpener.test(before))
+  const expression = commentedSpdxLine.exec(line)?.[1] ?? (inComment ? bareSpdxLine.exec(line)?.[1] : undefined)
+  return expression !== undefined && isLicenseExpression(expression)
 }
 
 /**
@@ -180,9 +234,9 @@ const commitMessage = (text: string): string | undefined => {
  * name with what its value must be: `License:` a license expression, and
  * `Verified-By:` the tests that show the patch still works, in any words.
  */
-const requiredTrailers: ReadonlyArray<readonly [name: string, value: RegExp]> = [
-  ["License", licenseExpression],
-  ["Verified-By", /\S/]
+const requiredTrailers: ReadonlyArray<readonly [name: string, isValue: (value: string) => boolean]> = [
+  ["License", isLicenseExpression],
+  ["Verified-By", (value) => value.trim() !== ""]
 ]
 
 /**
@@ -196,8 +250,8 @@ const missingTrailers = (text: string): Array<string> => {
     ? []
     : execFileSync("git", ["interpret-trailers", "--parse"], { input: message, encoding: "utf8" }).split("\n")
   return requiredTrailers
-    .filter(([name, value]) =>
-      !trailers.some((line) => line.startsWith(`${name}: `) && value.test(line.slice(`${name}: `.length)))
+    .filter(([name, isValue]) =>
+      !trailers.some((line) => line.startsWith(`${name}: `) && isValue(line.slice(`${name}: `.length)))
     )
     .map(([name]) => name)
 }
@@ -302,6 +356,13 @@ describe("license lines", () => {
       "src/reminder.ts": "// TODO: add SPDX-License-Identifier: AGPL-3.0-only\nexport const a = 1\n",
       "src/after-code.ts": "export const a = 1\n\n// SPDX-License-Identifier: MIT\n",
       "src/comment.css": "/* SPDX-License-Identifier: (MIT OR Apache-2.0) */\n",
+      "src/compound.ts": "// SPDX-License-Identifier: (MIT OR Apache-2.0) AND BSD-3-Clause\n",
+      "src/exception.ts": "// SPDX-License-Identifier: GPL-2.0-only WITH Classpath-exception-2.0\n",
+      "src/unclosed.ts": "// SPDX-License-Identifier: (MIT OR Apache-2.0\n",
+      "src/unopened.ts": "// SPDX-License-Identifier: MIT OR Apache-2.0)\n",
+      "src/dangling.ts": "// SPDX-License-Identifier: MIT OR\n",
+      "src/unjoined.ts": "// SPDX-License-Identifier: MIT Apache-2.0\n",
+      "src/bare.html": "<!doctype html>\nSPDX-License-Identifier: MIT\n",
       "src/block.h": "/*\n * SPDX-License-Identifier: BSD-3-Clause\n */\n",
       "src/declared.html": "<!doctype html>\n<!-- SPDX-License-Identifier: MIT -->\n",
       "src/fonts.conf": "<?xml version=\"1.0\"?>\n<!DOCTYPE fontconfig>\n<!--\n\tSPDX-License-Identifier: MIT\n-->\n",
@@ -331,6 +392,7 @@ describe("license lines", () => {
       "browser/patches/Unspaced.patch": patch("Why.\n\nLicense:BSD-3-Clause\nVerified-By:a test\n"),
       "browser/patches/third_party/angle/Stated.patch": patch("Why.\n\nLicense: BSD-3-Clause\nVerified-By: a test\n"),
       "browser/patches/Unlicensed.patch": patch("Why.\n\nVerified-By: a test\n"),
+      "browser/patches/Unclosed.patch": patch("Why.\n\nLicense: (MIT OR Apache-2.0\nVerified-By: a test\n"),
       "browser/patches/Unverified.patch": patch("Why.\n\nLicense: AGPL-3.0-only\n"),
       "browser/patches/Verified-by-nothing.patch": patch("Why.\n\nLicense: AGPL-3.0-only\nVerified-By: \n"),
       "browser/patches/Not-a-trailer.patch": patch(`${trailers}\n\nWhy, after it.\n`),
@@ -355,13 +417,19 @@ describe("license lines", () => {
       "browser/patches/Missing.patch: named by its series, but not in the repository",
       "browser/patches/Not-a-trailer.patch: no License: trailer in its commit message",
       "browser/patches/Not-a-trailer.patch: no Verified-By: trailer in its commit message",
+      "browser/patches/Unclosed.patch: no License: trailer in its commit message",
       "browser/patches/Unlicensed.patch: no License: trailer in its commit message",
       "browser/patches/Unverified.patch: no Verified-By: trailer in its commit message",
       "browser/patches/Verified-by-nothing.patch: no Verified-By: trailer in its commit message",
       "data.unknown: of a kind this test does not know; add its extension or name to a list",
       "src/after-code.ts: does not start with an SPDX-License-Identifier line",
+      "src/bare.html: does not start with an SPDX-License-Identifier line",
+      "src/dangling.ts: does not start with an SPDX-License-Identifier line",
       "src/empty.ts: does not start with an SPDX-License-Identifier line",
       "src/reminder.ts: does not start with an SPDX-License-Identifier line",
+      "src/unclosed.ts: does not start with an SPDX-License-Identifier line",
+      "src/unjoined.ts: does not start with an SPDX-License-Identifier line",
+      "src/unopened.ts: does not start with an SPDX-License-Identifier line",
       "src/unstated.ts: does not start with an SPDX-License-Identifier line",
       "tests/reference/detectors/copied/capture.js: does not start with an SPDX-License-Identifier line",
       "tests/reference/detectors/unlicensed/lib.js: does not start with an SPDX-License-Identifier line",
