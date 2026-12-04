@@ -34,6 +34,9 @@
 # never its ID, since an image that has no name and was built on would be
 # deleted with the layers above it.
 set -euo pipefail
+# So that `cd` takes a relative folder from the working directory, and prints
+# nothing of its own, whatever CDPATH the caller's shell set.
+unset CDPATH
 here="$(cd "$(dirname "$0")" && pwd)"
 root="$(cd "$here/../.." && pwd)"
 readonly here root

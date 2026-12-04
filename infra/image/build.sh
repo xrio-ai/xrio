@@ -27,6 +27,9 @@
 # legacy builder, the one the image has been built with, gives --cpu-shares,
 # as --cpu-shares 2, to the containers its steps run in.
 set -euo pipefail
+# So that `cd` takes a relative folder from the working directory, and prints
+# nothing of its own, whatever CDPATH the caller's shell set.
+unset CDPATH
 here="$(cd "$(dirname "$0")" && pwd)"
 root="$(cd "$here/../.." && pwd)"
 readonly here root
