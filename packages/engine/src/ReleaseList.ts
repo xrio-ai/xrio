@@ -144,6 +144,17 @@ export const executableProblem = (executable: string): string | undefined =>
 export const Executable = Schema.String.check(Schema.makeFilter((executable: string) => executableProblem(executable)))
 
 /**
+ * A build's identifier, as its archive's `xrio-build.json` gives it: 16
+ * lowercase hexadecimal digits, a hash of what the build was made from and of
+ * every other file its archive holds. So a rebuild of one version, as with a
+ * corrected Persona library, has an identifier of its own, and so does each
+ * platform's archive of one build.
+ */
+export const BuildIdentifier = Schema.String.check(
+  Schema.isPattern(/^[0-9a-f]{16}$/u, { message: "Expected a build identifier of 16 lowercase hexadecimal digits" })
+)
+
+/**
  * One build's download for one platform, as this release of `xrio` reads
  * it to install the build: a build whose download does not read so is still
  * told of, and not installed.
@@ -158,7 +169,9 @@ export const Download = Schema.Struct({
   /** The archive's length in bytes, past which a download is stopped. */
   size: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER })),
   /** The browser's executable inside the archive, a path relative to its top. */
-  executable: Executable
+  executable: Executable,
+  /** The identifier of the build the archive holds, the archive's own (`BuildIdentifier`). */
+  build: BuildIdentifier
 })
 export type Download = typeof Download.Type
 
@@ -488,9 +501,12 @@ export const openDownload = Effect.fn("ReleaseList.openDownload")(function*(
   }
 })
 
-// A list of every build for years, with its downloads, takes a few hundred
-// kilobytes; a longer answer is not one.
-const maxListBytes = 1024 * 1024
+/**
+ * The longest release list read, in bytes: a list of every build for years,
+ * with its downloads, takes a few hundred kilobytes, and a longer answer is
+ * not one.
+ */
+export const maxListBytes = 1024 * 1024
 
 /** How long the list may take to answer by default, and again to send its answer. */
 export const defaultMaxWait: Duration.Input = "30 seconds"
