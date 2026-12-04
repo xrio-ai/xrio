@@ -162,7 +162,6 @@ describe("SocketCalls.parseProcess", () => {
   )
 })
 
-// The system's own records, which only macOS writes.
 describe.runIf(FfiProcess.hasFfi)("SocketCalls on Node's node:ffi", () => {
   it.effect("loads node:ffi without the warning Node prints as a program first loads it", () =>
     Effect.gen(function*() {
@@ -198,6 +197,7 @@ describe.runIf(FfiProcess.hasFfi)("SocketCalls on Node's node:ffi", () => {
     }).pipe(Effect.provide(NodeServices.layer)), 30_000)
 })
 
+// The system's own records, which only macOS writes.
 describe.runIf(process.platform === "darwin")("SocketCalls.libproc on macOS", () => {
   it.live("lists this process among its user's, with its user and when it started", () =>
     Effect.gen(function*() {
