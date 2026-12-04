@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { Effect, Schema } from "effect"
+import { Console, Effect, Path, Schema } from "effect"
 import { createHash } from "node:crypto"
-import { generatePersonaJsonSchema, UnsupportedPersonaSchema } from "xrio-contract"
+import { generatePersonaJsonSchema, Persona, UnsupportedPersonaSchema } from "xrio-contract"
+import { decodeGeneratorMode, writeOrCheckGeneratedFiles } from "./GeneratedFiles.ts"
 import { type NativePattern, nativePattern } from "./NativePattern.ts"
 
 /** Generated AGPL native transport types and codecs, without resource admission. */
@@ -660,4 +661,22 @@ std::string_view PersonaSchemaIdentity() { return "${schemaIdentity}"; }
 }  // namespace xrio
 `
   return { header, source, schemaIdentity } satisfies NativePersonaArtifacts
+})
+
+/**
+ * Writes `persona.h` and `persona.cc` into `directory` from the Persona schema; given `--check`, writes
+ * nothing and fails when either differs from what it would write, so that a hand edit fails CI.
+ */
+export const runPersonaGeneration = Effect.fn("PersonaNativeGeneration.run")(function*(
+  argumentsValues: ReadonlyArray<string>,
+  directory: string
+) {
+  const mode = yield* decodeGeneratorMode(argumentsValues)
+  const path = yield* Path.Path
+  const artifacts = yield* generatePersonaNative(Persona)
+  yield* writeOrCheckGeneratedFiles(mode, [
+    { path: path.join(directory, "persona.h"), content: artifacts.header },
+    { path: path.join(directory, "persona.cc"), content: artifacts.source }
+  ], "pnpm --filter @xrio-dev/driver generate:persona")
+  return yield* Console.log(`Native Persona definition ${artifacts.schemaIdentity}`)
 })

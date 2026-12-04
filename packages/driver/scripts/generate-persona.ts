@@ -1,33 +1,19 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+/**
+ * Writes the browser's native Persona definition from the Persona schema, or, with `--check`,
+ * fails when the committed files differ from what it would write:
+ *
+ *   node scripts/generate-persona.ts [--check]
+ */
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime"
 import * as NodeServices from "@effect/platform-node/NodeServices"
-import { Console, Effect, FileSystem, Schema } from "effect"
+import { Effect } from "effect"
 import { fileURLToPath } from "node:url"
-import { Persona } from "xrio-contract"
-import { generatePersonaNative } from "./PersonaNativeGeneration.ts"
+import { runPersonaGeneration } from "./PersonaNativeGeneration.ts"
 
-class GeneratedPersonaMismatch
-  extends Schema.TaggedError<GeneratedPersonaMismatch>()("GeneratedPersonaMismatch", { path: Schema.String })
-{}
-
-const generate = Effect.fn("PersonaNativeGeneration.write")(function*() {
-  const argumentsValues = yield* Schema.decodeUnknownEffect(
-    Schema.Array(Schema.Literal("--check")).check(Schema.isMaxLength(1))
-  )(process.argv.slice(2))
-  const artifacts = yield* generatePersonaNative(Persona)
-  const fs = yield* FileSystem.FileSystem
-  const directory = fileURLToPath(new URL("../../../browser/xrio/common/", import.meta.url))
-  if (argumentsValues.length === 0) yield* fs.makeDirectory(directory, { recursive: true })
-  const files: ReadonlyArray<readonly [string, string]> = [["persona.h", artifacts.header], [
-    "persona.cc",
-    artifacts.source
-  ]]
-  for (const [name, content] of files) {
-    const path = `${directory}${name}`
-    if (argumentsValues.length === 0) yield* fs.writeFileString(path, content)
-    else if ((yield* fs.readFileString(path)) !== content) return yield* new GeneratedPersonaMismatch({ path })
-  }
-  return yield* Console.log(`Native Persona definition ${artifacts.schemaIdentity}`)
-})
-
-NodeRuntime.runMain(generate().pipe(Effect.provide(NodeServices.layer)))
+NodeRuntime.runMain(
+  runPersonaGeneration(
+    process.argv.slice(2),
+    fileURLToPath(new URL("../../../browser/xrio/common/", import.meta.url))
+  ).pipe(Effect.provide(NodeServices.layer))
+)
