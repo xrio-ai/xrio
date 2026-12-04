@@ -1943,15 +1943,19 @@ export const openStateDirectory = Effect.fn("Storage.openStateDirectory")(functi
  * it: by its mode, or on Windows by its access list (`AccessList.problemOf`).
  */
 const refuseShared = Effect.fn("Storage.refuseShared")(function*(resolved: string, mode: number) {
-  const remedy = "so what it holds may not be this user's: make it writable by this user alone"
-  if (!onWindows) {
-    if ((mode & 0o022) === 0) return
-    return yield* new StorageUnavailable({ path: resolved, reason: `other users may write in it, ${remedy}` })
+  const problem = onWindows
+    ? yield* AccessList.privacyProblem(resolved, { othersMayRead: true }).pipe(
+      Effect.mapError((error) => new StorageUnavailable({ path: resolved, reason: error.reason }))
+    )
+    : (mode & 0o022) === 0
+    ? undefined
+    : "other users may write in it"
+  if (problem !== undefined) {
+    yield* new StorageUnavailable({
+      path: resolved,
+      reason: `${problem}, so what it holds may not be this user's: make it writable by this user alone`
+    })
   }
-  const problem = yield* AccessList.privacyProblem(resolved, { othersMayRead: true }).pipe(
-    Effect.mapError((error) => new StorageUnavailable({ path: resolved, reason: error.reason }))
-  )
-  if (problem !== undefined) return yield* new StorageUnavailable({ path: resolved, reason: `${problem}, ${remedy}` })
 })
 
 /**

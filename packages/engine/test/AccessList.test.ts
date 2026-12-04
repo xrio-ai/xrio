@@ -127,14 +127,15 @@ describe("AccessList.problemOf", () => {
 /** Runs `icacls` with `args`, as a user would, to give an entry a list the module did not set. */
 const icacls = (...args: Array<string>) => execFileSync("icacls.exe", args, { windowsHide: true, stdio: "ignore" })
 
-describe.runIf(process.platform === "win32")("AccessList on Windows", () => {
-  const withFolder = <A, E>(use: (folder: string) => Effect.Effect<A, E>) =>
-    Effect.acquireUseRelease(
-      Effect.sync(() => mkdtempSync(join(tmpdir(), "access-list-"))),
-      use,
-      (folder) => Effect.sync(() => rmSync(folder, { recursive: true, force: true }))
-    )
+/** Runs `use` with a new folder of the user's temporary folder, removed after. */
+const withFolder = <A, E>(use: (folder: string) => Effect.Effect<A, E>) =>
+  Effect.acquireUseRelease(
+    Effect.sync(() => mkdtempSync(join(tmpdir(), "access-list-"))),
+    use,
+    (folder) => Effect.sync(() => rmSync(folder, { recursive: true, force: true }))
+  )
 
+describe.runIf(process.platform === "win32")("AccessList on Windows", () => {
   it.effect("makes a folder private, and what it holds with it, whatever it had", () =>
     withFolder((parent) =>
       Effect.gen(function*() {

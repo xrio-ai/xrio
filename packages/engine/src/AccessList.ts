@@ -308,7 +308,7 @@ export const read = Effect.fn("AccessList.read")(function*(path: string) {
         catch: (cause) => new AccessListUnavailable({ path, reason: reasonOf(cause) })
       })
     }))
-  const lines = text.replace(/^﻿/u, "").split(/\r?\n/u)
+  const lines = text.replace(/^\uFEFF/u, "").split(/\r?\n/u)
   const list = parse(lines[1] ?? "")
   if (list === undefined) {
     return yield* new AccessListUnavailable({ path, reason: "its access list holds an entry xrio does not read" })
@@ -353,11 +353,12 @@ export const privacyProblem = Effect.fn("AccessList.privacyProblem")(function*(
 })
 
 /**
- * The list `makePrivate` gives a folder for `user`: the user and the system
+ * The list `makePrivate` gives a folder for the user whose security
+ * identifier is `identifier`: the user and the system
  * may do anything with it and what it holds, the owner may only read the
  * list, whoever it is, and nothing above the folder is passed on to it.
  */
-export const privateList = (user: string) => `D:PAI(A;OICI;FA;;;${user})(A;OICI;FA;;;SY)(A;OICI;RC;;;OW)`
+export const privateList = (identifier: string) => `D:PAI(A;OICI;FA;;;${identifier})(A;OICI;FA;;;SY)(A;OICI;RC;;;OW)`
 
 /**
  * Gives the folder at `folder`, as the system resolves it, `privateList`'s
@@ -369,8 +370,8 @@ export const privateList = (user: string) => `D:PAI(A;OICI;FA;;;${user})(A;OICI;
 export const makePrivate = Effect.fn("AccessList.makePrivate")(function*(folder: string) {
   const name = basename(folder)
   if (name === "") return yield* new AccessListUnavailable({ path: folder, reason: "it is the root of a drive" })
-  const text = `﻿${name}\r\n${privateList(yield* user)}\r\n`
-  yield* withScratch(folder, (scratch) =>
+  const text = `\uFEFF${name}\r\n${privateList(yield* user)}\r\n`
+  return yield* withScratch(folder, (scratch) =>
     Effect.gen(function*() {
       const saved = join(scratch, "list")
       yield* Effect.tryPromise({
