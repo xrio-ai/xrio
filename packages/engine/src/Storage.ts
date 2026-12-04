@@ -869,15 +869,20 @@ const runsAsItIs = /^\s*(?:PRAGMA\s+wal_checkpoint\b|BEGIN\b|COMMIT\b|END\b|ROLL
  * it is while that transaction is open. Once SQLite has ended it, as it
  * does by itself on some failures, such as a full disk, a statement the
  * transaction's effect still runs is checked as one outside a transaction
- * is, rather than written at once and kept whatever the transaction's end.
+ * is, rather than written at once and kept whatever the transaction's end;
+ * and a nested transaction's `SAVEPOINT`, which begins a transaction of its
+ * own then, is followed by the check, as any statement that begins one is.
  *
- * Two kinds of statement run as they are, unchecked (`runsAsItIs`). A
- * checkpoint of the write-ahead log (`PRAGMA wal_checkpoint`): SQLite cannot
+ * Two kinds of statement run as they are (`runsAsItIs`). A checkpoint of
+ * the write-ahead log (`PRAGMA wal_checkpoint`), unchecked: SQLite cannot
  * run one in a transaction, and it writes no row, only copies into the
  * database pages another connection committed. And a statement that begins
  * or ends a transaction or a savepoint, which cannot run inside another
- * transaction: once it has begun one, each statement in it reads the version
- * first, as in any open transaction.
+ * transaction: one that began a transaction, as a `BEGIN`, or a `SAVEPOINT`
+ * with no transaction open, is followed by the check, in that transaction,
+ * which is rolled back when the check refuses it; a later statement in it
+ * reads the version first too, as in any open transaction, but in one of
+ * Storage's own (`inOwnTransaction`).
  */
 const checkedConnection = (
   connection: Connection.Connection,
@@ -893,9 +898,22 @@ const checkedConnection = (
       : unprepared(connection, "COMMIT").pipe(
         Effect.tapError(() => isTransaction() ? unprepared(connection, "ROLLBACK") : Effect.void)
       )
+  // A statement that began a transaction, as a `BEGIN`, or a `SAVEPOINT`
+  // with none open, is followed by the check, in the transaction it began,
+  // which is rolled back when the check refuses it.
+  const checkWhatItBegan = <A>(statement: Effect.Effect<A, SqlError>) =>
+    isTransaction() ? statement : Effect.tap(
+      statement,
+      () =>
+        isTransaction()
+          ? check(connection).pipe(
+            Effect.tapError(() => isTransaction() ? unprepared(connection, "ROLLBACK") : Effect.void)
+          )
+          : Effect.void
+    )
   const run = <A>(sql: string, statement: Effect.Effect<A, SqlError>): Effect.Effect<A, SqlError> =>
     runsAsItIs.test(sql)
-      ? statement
+      ? checkWhatItBegan(statement)
       : isTransaction()
       ? inOwnTransaction === "trust" ? statement : Effect.andThen(check(connection), statement)
       : Effect.uninterruptibleMask((restore) =>
@@ -1021,7 +1039,8 @@ const lockWaitsOffTheThread = Effect.fnUntraced(function*(
   // reaches the transaction, whose end rolls it back. The version is read
   // once it has begun: a `BEGIN IMMEDIATE` holds the write lock, so no other
   // Engine can move it before the `COMMIT`; under a deferred `BEGIN`, a
-  // write after another Engine's commit is refused (`checkedConnection`).
+  // write after another Engine's commit is refused by SQLite
+  // (`SQLITE_BUSY_SNAPSHOT`, as `checkedConnection` says).
   const leaseAndBegin = (restore: Interruptible) => (inTime: Effect.Effect<void, SqlError>) =>
     inScopeOfItsOwn(Effect.gen(function*() {
       const statement = (yield* SqlClient.BeginTransaction) ?? beginImmediate

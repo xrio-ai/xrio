@@ -1569,11 +1569,12 @@ describe("Storage, beside a newer Engine", () => {
         assert.deepStrictEqual(versionsRefused(error), { found: refusal.found, known: refusal.known }, what)
         assert.include(Storage.reasonOf(error), refusal.message, what)
       }
-      // A transaction begun by a statement of its own: each statement in it is checked.
-      yield* storage.sql`BEGIN IMMEDIATE`
-      const inside = yield* Effect.flip(storage.sql`INSERT INTO notes (value) VALUES ('begun')`)
-      assert.deepStrictEqual(versionsRefused(inside), { found: refusal.found, known: refusal.known })
-      yield* storage.sql`ROLLBACK`
+      // A transaction begun by a statement of its own is refused as it
+      // begins, and rolled back, so that the next statement begins none.
+      const begun = yield* Effect.flip(storage.sql`BEGIN IMMEDIATE`)
+      assert.deepStrictEqual(versionsRefused(begun), { found: refusal.found, known: refusal.known })
+      const after = yield* Effect.flip(storage.sql`INSERT INTO notes (value) VALUES ('begun')`)
+      assert.deepStrictEqual(versionsRefused(after), { found: refusal.found, known: refusal.known })
       assert.deepStrictEqual(readAsNewer(directory, "SELECT value FROM notes"), [{ value: "before" }])
       const messages = yield* logged.messages
       assert.strictEqual(messages.length, 1, JSON.stringify(messages))
@@ -1612,6 +1613,21 @@ describe("Storage, beside a newer Engine", () => {
         yield* storage.sql`ROLLBACK`
         yield* migrateAsNewer(directory).pipe(Effect.orDie)
         yield* storage.sql`INSERT INTO notes (value) VALUES ('after')`
+      })).pipe(Effect.flip)
+      assert.deepStrictEqual(versionsRefused(error), { found: refusal.found, known: refusal.known })
+      assert.deepStrictEqual(readAsNewer(directory, "SELECT value FROM notes"), [])
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("refuses a nested transaction's statement once SQLite ended the transaction around it and a newer Engine has migrated the database, and writes nothing", () =>
+    Effect.gen(function*() {
+      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const storage = yield* open(directory)
+      yield* storage.sql`CREATE TABLE notes (value TEXT NOT NULL)`
+      const error = yield* storage.sql.withTransaction(Effect.gen(function*() {
+        yield* storage.sql`ROLLBACK`
+        yield* migrateAsNewer(directory).pipe(Effect.orDie)
+        // A nested transaction's SAVEPOINT, with no transaction open, begins one of its own.
+        yield* storage.sql.withTransaction(storage.sql`INSERT INTO notes (value) VALUES ('nested')`)
       })).pipe(Effect.flip)
       assert.deepStrictEqual(versionsRefused(error), { found: refusal.found, known: refusal.known })
       assert.deepStrictEqual(readAsNewer(directory, "SELECT value FROM notes"), [])
