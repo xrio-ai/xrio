@@ -37,9 +37,10 @@ source "$here/pack.sh"
 # shellcheck source=program.sh
 source "$here/program.sh"
 
-# Each file the package may hold, as a pattern of its path in the packed
-# file; and those it must hold: the command, the two worker scripts it starts
-# by path, the character maps' license and the skill file, with each Persona
+# The files the package may hold, as patterns of their paths in the packed
+# file; and those it must hold, each one also a file it may hold, by its path
+# as written, not as a pattern: the command, the two worker scripts it starts
+# by path, the character maps' license and the skill file, and each Persona
 # of the Engine's library, added below.
 allowed=(
   'package/package\.json'
@@ -60,10 +61,7 @@ required=(
   package/cmaps/LICENSE
   package/skill/SKILL.md
 )
-for persona in "$root"/packages/engine/personas/*.json; do
-  allowed+=("package/personas/${persona##*/}")
-  required+=("package/personas/${persona##*/}")
-done
+for persona in "$root"/packages/engine/personas/*.json; do required+=("package/personas/${persona##*/}"); done
 readonly allowed required
 
 # Checks the files and the manifest of the packed file <tarball>, saying each
@@ -75,6 +73,7 @@ check_packed() {
     # A folder's own entry, which pnpm's pack writes none of and tar does.
     [[ $file != */ ]] || continue
     for pattern in "${allowed[@]}"; do [[ $file =~ ^$pattern$ ]] && continue 2; done
+    for pattern in "${required[@]}"; do [[ $file == "$pattern" ]] && continue 2; done
     echo "the package holds a file it may not: $file" >&2
     problems=1
   done <<< "$listing"
@@ -138,7 +137,8 @@ readonly browser out
 trap 'rm -rf "$out"' EXIT
 runtimes=("node@runtime:$(node_floor "$root/apps/xrio")" "node@runtime:26.14.0")
 if [[ ${1-} == --installed ]]; then
-  archive=$2
+  # By its full path, since npm reads it from the install's own folder.
+  archive="$(cd "$(dirname "$2")" && pwd)/$(basename "$2")"
   shift 2
   (($# == 0)) || runtimes=("$@")
 else

@@ -101,7 +101,7 @@ const bundle = Effect.fn("build.bundle")(function*(path: Path.Path) {
   const modules = written.output.flatMap((file) => file.type === "chunk" ? file.moduleIds : [])
   if (modules.includes(workspaceFilesModule)) {
     return yield* new BuildFailed({
-      reason: `the bundle holds ${workspaceFilesModule}, which it puts its own in place of`
+      reason: `the bundle holds ${workspaceFilesModule}, which the build replaces with ${bundledFilesModule}`
     })
   }
   if (!modules.includes(bundledFilesModule)) {

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Effect, FileSystem, Path } from "effect"
+import { personaLibraryFolder } from "../src/Files.ts"
 import { load } from "../src/PersonaLibrary.ts"
 
 /**
@@ -11,6 +12,6 @@ export const pinnedLibrary = Effect.gen(function*() {
   const path = yield* Path.Path
   const repository = path.join(import.meta.dirname, "..", "..", "..")
   const version = (yield* fs.readFileString(path.join(repository, "browser", "chromium_version.txt"))).trim()
-  const entries = yield* load(path.join(import.meta.dirname, "..", "personas"), version)
+  const entries = yield* load(personaLibraryFolder, version)
   return { entries, version }
 })

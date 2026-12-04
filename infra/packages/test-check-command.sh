@@ -4,14 +4,15 @@
 # manifest: the package, built and packed as it is, passes, and each broken
 # version of it below fails, saying what is wrong with it: a source map, a
 # source file, a test or a fixture among its files, nested or not; a worker
-# script, one Persona or the whole library missing; a dependency of any kind,
-# a script run at install, or a command that is the source's rather than the
-# bundle's. Each is the packed package with its manifest, or its files,
-# changed. Then the package installs and runs, on Node at its floor, under
-# each name it may be published as, `xrio` and `xrio-dev`: its command stays
-# `xrio`, and `xrio --version` and `xrio browser path` pass, while the
-# fetches fail, given a browser that is not there. And the whole check
-# refuses to run without a browser to run the command with.
+# script, one Persona or the whole library missing, or a file beside a
+# Persona named like one; a dependency of any kind, a script run at install,
+# or a command that is the source's rather than the bundle's. Each is the
+# packed package with its manifest, or its files, changed. Then the package
+# installs and runs, on Node at its floor, under each name it may be
+# published as, `xrio` and `xrio-dev`, the second given by a relative path:
+# its command stays `xrio`, and `xrio --version` and `xrio browser path`
+# pass, while the fetches fail, given a browser that is not there. And the
+# whole check refuses to run without a browser to run the command with.
 set -euo pipefail
 # So that a command substitution stops at its first failing step too, as `set -e` alone does not.
 shopt -s inherit_errexit
@@ -48,6 +49,7 @@ cases=(
   'flat-fixture||the package holds a file it may not: package/personas/test-phone.json|touch personas/test-phone.json'
   'worker-missing||the package lacks package/dist/Worker.js|rm dist/Worker.js'
   "persona-missing||the package lacks package/personas/$persona|rm personas/$persona"
+  "persona-lookalike||the package holds a file it may not: package/personas/${persona%.json}-json|touch personas/${persona%.json}-json"
   "personas-missing||the package lacks package/personas/$persona|rm -r personas"
   'dependency|manifest.dependencies = { effect: "4.1.4" }|the package declares dependencies: effect|'
   'peer-dependency|manifest.peerDependencies = { effect: "4.1.4" }|the package declares peerDependencies: effect|'
@@ -68,11 +70,14 @@ done
 
 # Installed and run on Node at its floor, under each name the package may be published as. The browser is a
 # path no browser is at: `xrio browser path` only names it, and each fetch fails, which shows the check runs them.
+# The packed file is given by its full path for `xrio`, and by a path relative to the folder the check starts in
+# for `xrio-dev`, which npm would read from the install's own folder unless the check made it full.
 floor="$(node_floor "$root/apps/xrio")"
 for name in xrio xrio-dev; do
   named="$(repacked "$command" "named-$name" "manifest.name = '$name'")"
-  if XRIO_BROWSER_PATH="$fixture/no-browser" bash "$here/check-command.sh" --installed "$named" "node@runtime:$floor" \
-    > "$fixture/named-$name.log" 2>&1; then
+  [[ $name == xrio ]] || named="named-$name.tgz"
+  if (cd "$fixture" && XRIO_BROWSER_PATH="$fixture/no-browser" bash "$here/check-command.sh" --installed "$named" \
+    "node@runtime:$floor") > "$fixture/named-$name.log" 2>&1; then
     cat "$fixture/named-$name.log"
     fail "the xrio package named $name passes the check with no browser"
   fi
