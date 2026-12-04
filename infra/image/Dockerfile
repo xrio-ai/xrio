@@ -87,6 +87,9 @@ COPY --from=node /opt/node/bin/node /usr/local/bin/node
 COPY --from=node /opt/xrio /opt/xrio
 COPY --from=browser /opt/xrio/browser /opt/xrio/browser
 COPY --from=browser /opt/xrio/dbip-city-lite.mmdb /opt/xrio/dbip-city-lite.mmdb
+# The location database's credit, which its license asks to go wherever it
+# does, from the package that carries it.
+COPY --from=node /opt/xrio/lib/node_modules/xrio-dev/LOCATION_DATABASE_NOTICE.txt /licenses/LOCATION_DATABASE_NOTICE.txt
 # Executable in the build context, whose modes COPY keeps.
 COPY start.sh /usr/local/bin/xrio-start
 

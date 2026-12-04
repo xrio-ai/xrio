@@ -8,6 +8,8 @@
 # - the image runs as a user named by a number other than 0, root's, so that
 #   a runtime can tell it is not root;
 # - prlimit, tar, Xvfb, tini, node and xrio are on its PATH;
+# - /licenses/LOCATION_DATABASE_NOTICE.txt gives the location database's
+#   credit, DB-IP's line and its license's link;
 # - xrio serve, on 0.0.0.0 as the image sets it, refuses to start without a
 #   server's key, in a container whose core size limit is 1 byte, so that
 #   the key alone can stop it;
@@ -74,6 +76,15 @@ user="$(docker image inspect --format '{{.Config.User}}' "$image")"
 in_image 'for tool in prlimit tar Xvfb tini node xrio; do
   command -v "$tool" > /dev/null || { echo "$tool is not on PATH"; exit 1; }
 done' || fail "a tool is missing"
+
+# The location database's credit, as the package check holds it in the
+# package: DB-IP's line and the license's link.
+# shellcheck disable=SC2016 # expanded in the container
+in_image 'notice=/licenses/LOCATION_DATABASE_NOTICE.txt
+[ -f "$notice" ] || { echo "the image has no $notice"; exit 1; }
+for line in "IP Geolocation by DB-IP (https://db-ip.com)" "https://creativecommons.org/licenses/by/4.0/"; do
+  grep -qF "$line" "$notice" || { echo "$notice does not give: $line"; exit 1; }
+done' || fail "the location database's credit is missing"
 
 # A server's key, given to a container from the environment alone, as the
 # Engine reads it, so that no process list shows it.
