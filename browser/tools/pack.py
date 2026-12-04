@@ -45,20 +45,20 @@ record. So a file an earlier build left in OUT, which the installer would
 find there, stays out, and an output directory with such files packs as
 one without them; and settings written again since the build, as
 `build.sh --gen-only` writes them, which may name such a file, are refused.
-A pseudo-locale's pack the build made is refused too: Chromium makes them
-to test its translations, Chrome ships none, and the build is the place to
-leave them out, with enable_pseudolocales = false.
 Of those files, it leaves out what LEFT_OUT names and the setuid sandbox,
 which an archive a user unpacks cannot install with its owner and mode. So
 on a host that restricts unprivileged user namespaces, as Ubuntu 23.10 and
 later do with AppArmor, the archive's browser does not start until an
 AppArmor profile allows it, which `xrio browser apparmor-profile` writes for
 the browser xrio runs, with the two commands an administrator runs to
-install and load it. To those files it adds Xrio's own, as
-XRIO_OWN names them: libffmpeg.so only if gn names it too, and the fonts of
-xrio_fonts exactly as browser/fonts/sources.txt lists them, with their
-checksums, which build.sh holds that folder to. Nothing else of the output
-directory goes in.
+install and load it. A pseudo-locale's pack the build made refuses the
+build: Chromium makes them to test its translations, Chrome ships none, and
+it is the build that leaves them out, with enable_pseudolocales set to
+false, not the list. To those files it adds Xrio's own, as XRIO_OWN names
+them: libffmpeg.so only if gn names it too, and the fonts of xrio_fonts
+exactly as browser/fonts/sources.txt lists them, with their checksums,
+which build.sh holds that folder to. Nothing else of the output directory
+goes in.
 
 Every file is copied once, hashed as it is copied, and every check reads
 that copy, which is what goes into the archive: a file changed in OUT or
