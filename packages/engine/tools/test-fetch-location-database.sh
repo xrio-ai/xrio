@@ -73,6 +73,26 @@ if "${run[@]}" bash "$here/fetch-location-database.sh" --download >"$work/stdout
 fi
 grep -q -- "--download needs a file" "$work/stderr" || fail "--download without a file: $(<"$work/stderr")"
 
+# Under a umask that lets the group write, as many systems set: each folder the script makes, for the database or the
+# kept file, above them too, is this user's alone, as `xrio browser update` asks of the database's; a folder already
+# there is left as it is.
+mode_of() {
+  stat -c %a "$1" 2>/dev/null || stat -f %Lp "$1"
+}
+home=$(mktemp -d "$work/home.XXXXXX")
+mkdir -m 775 "$home/.cache"
+chmod 775 "$home"
+(umask 002 && env -i HOME="$home" PATH="$work/bin:$PATH" XRIO_TEST_SYSTEM=Linux XRIO_TEST_SERVED="$work/served" \
+  bash "$here/fetch-location-database.sh" --download "$home/release/dbip/kept.mmdb.gz" \
+  >"$work/stdout" 2>"$work/stderr") || fail "under a umask of 002: the script failed"
+[[ $(<"$home/.cache/xrio/dbip-city-lite.mmdb") == database ]] || fail "under a umask of 002: the database is not saved"
+for made in .cache/xrio release release/dbip; do
+  [[ $(mode_of "$home/$made") == 700 ]] || fail "under a umask of 002: $made, which the script made, is $(mode_of "$home/$made")"
+done
+for kept in "" .cache; do
+  [[ $(mode_of "$home/$kept") == 775 ]] || fail "under a umask of 002: ~/$kept, which was there, is $(mode_of "$home/$kept")"
+done
+
 # Refused before anything is downloaded: --download as the database's own file, by its path or through a link, or as a
 # folder. A CDPATH the caller sets reaches the script.
 refused() {

@@ -22,6 +22,11 @@
 #
 # Neither path may hold a `.` or `..` folder: both are taken as written.
 #
+# A folder it makes for either file is this user's alone, as the xrio
+# command makes its own, whatever the umask: `xrio browser update` refuses a
+# database's folder that others may write in. A folder already there is left
+# as it is.
+#
 # DB-IP publishes the database each month at https://db-ip.com under the
 # Creative Commons Attribution 4.0 International License.
 set -euo pipefail
@@ -81,8 +86,13 @@ if [[ -n $download ]]; then
   fi
   [[ $kept_at != "$file_at"/* ]] || die "--download names a file inside the database's own path: name another"
 fi
+# Makes the folder `$1` and any folder above it that is missing, each this user's alone.
+make_folder() {
+  (umask 077 && mkdir -p -- "$1")
+}
+
 directory=$(dirname "$file")
-mkdir -p "$directory"
+make_folder "$directory"
 
 # Downloaded next to the file, so that moving it into place is atomic.
 partial=$(mktemp "$directory/.dbip-city-lite.XXXXXX")
@@ -113,7 +123,7 @@ done
 gzip --decompress --stdout "$partial.gz" >"$partial" || die "the download from $url is damaged"
 chmod 644 "$partial"
 if [[ -n $download ]]; then
-  mkdir -p "$(dirname "$download")"
+  make_folder "$(dirname "$download")"
   # Copied next to its place first, so that moving it there is atomic too.
   kept=$(mktemp "$(dirname "$download")/.dbip-city-lite.XXXXXX")
   if ! { cp "$partial.gz" "$kept" && chmod 644 "$kept" && mv -f "$kept" "$download"; }; then
