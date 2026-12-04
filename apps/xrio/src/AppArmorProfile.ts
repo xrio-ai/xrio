@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 /** The profile's name, and its file's in `/etc/apparmor.d`. */
-export const profileName = "xrio-browser"
+const profileName = "xrio-browser"
 
 /** Where an administrator installs the profile. */
 export const profileFile = `/etc/apparmor.d/${profileName}`
@@ -10,7 +10,7 @@ export const profileFile = `/etc/apparmor.d/${profileName}`
  * The browser's file inside each build's folder, as the packing tool lays
  * out an archive and `xrio browser update` unpacks it.
  */
-export const buildExecutable = "chrome"
+const buildExecutable = "chrome"
 
 /** What the profile names: one file, or each build's in a browser directory. */
 export type Attachment =
