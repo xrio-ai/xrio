@@ -38,6 +38,11 @@ concurrency:
 # before it ended with, so that one run lists every failure, and the job
 # fails if any step did.
 #
+# A test may take 20 s rather than Vitest's default of 5 s: a hosted runner
+# has four processors, where our own runners share 96, and three tests that
+# pass there ran past 5 s here, each in one run of three. A test that sets its
+# own limit keeps it.
+#
 # The files each step leaves out fail on Windows today, each for the cause
 # named above it, and come off the list as Windows support for that cause
 # lands. vitest-except.mjs fails a step whose list names a file it would not
@@ -94,16 +99,15 @@ jobs:
             packages/engine/test/Cache.ratio.test.ts
             # The hosted runner's size: a warning that the Content workers could
             # take more than half its memory comes before the log line read;
-            # past their time limit on its four processors, in every run or,
-            # for RobotsTxts's heap estimate, in one of three.
+            # past their own time limits, of two minutes, on its four
+            # processors.
             packages/engine/test/ReleaseCheck.test.ts
             packages/engine/test/JobQueueGrowth.test.ts
             packages/engine/test/Playbook.ratio.test.ts
-            packages/engine/test/RobotsTxts.test.ts
             # Archives packed with tar -J, which Windows' tar does not make.
             packages/engine/test/ReleaseListWriter.test.ts
           )
-          node infra/ci-runner/vitest-except.mjs --project unit --project ratios packages/engine/ --except "${left_out[@]}"
+          node infra/ci-runner/vitest-except.mjs --project unit --project ratios --testTimeout=20000 packages/engine/ --except "${left_out[@]}"
       - name: Stop the listener watch
         if: always()
         shell: pwsh
@@ -180,14 +184,11 @@ jobs:
             apps/xrio/test/CdpEndpoint.test.ts
             apps/xrio/test/EngineCommandsWait.test.ts
             apps/xrio/test/McpCommand.test.ts
-            # Past its time limit on a hosted runner's four processors, in one
-            # run of three.
-            apps/xrio/test/McpSessions.test.ts
           )
-          node infra/ci-runner/vitest-except.mjs --project unit apps/xrio/ --except "${left_out[@]}"
+          node infra/ci-runner/vitest-except.mjs --project unit --testTimeout=20000 apps/xrio/ --except "${left_out[@]}"
       - name: Test the contract
         if: ${{ !cancelled() }}
-        run: node infra/ci-runner/vitest-except.mjs --project unit packages/contract/
+        run: node infra/ci-runner/vitest-except.mjs --project unit --testTimeout=20000 packages/contract/
       - name: Test the TypeScript SDK
         if: ${{ !cancelled() }}
         run: |
@@ -196,7 +197,7 @@ jobs:
             # keep, and a symbolic link to it is followed.
             packages/sdk/test/KeyFile.test.ts
           )
-          node infra/ci-runner/vitest-except.mjs --project unit packages/sdk/ --except "${left_out[@]}"
+          node infra/ci-runner/vitest-except.mjs --project unit --testTimeout=20000 packages/sdk/ --except "${left_out[@]}"
       # The Python SDK's tests that need no Engine: without a browser the
       # others are skipped, which a CI that is not empty would make failures.
       - name: Test the Python SDK on Python 3.10 and 3.15, without an Engine

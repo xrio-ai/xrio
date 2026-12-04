@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Runs the test files Vitest would run for the projects and folder given, but
+// Runs the test files Vitest would run for the options and folder given, but
 // for those named after --except, which the Windows jobs leave out until
 // Windows can run them. Vitest's own --exclude reaches only the root
 // configuration, not its projects, so the files to run are listed first and
@@ -7,7 +7,11 @@
 // here, so that a name that no longer reaches a file fails rather than leaves
 // a list that only looks shorter.
 //
-// usage: node infra/ci-runner/vitest-except.mjs --project <name>... <folder> [--except <file>...]
+// usage: node infra/ci-runner/vitest-except.mjs <vitest option>... <folder> [--except <file>...]
+//
+// The folder is the last argument before --except; the Vitest options before
+// it, such as --project unit or --testTimeout=20000, go to both the listing
+// and the run.
 //
 // Vitest is started as node runs this, by its own entry, so that nothing
 // depends on how a shell starts node_modules/.bin's scripts on Windows.
@@ -46,6 +50,7 @@ const main = (argv) => {
   const at = argv.indexOf("--except")
   const selection = at === -1 ? argv : argv.slice(0, at)
   const excepted = at === -1 ? [] : argv.slice(at + 1)
+  const options = selection.slice(0, -1)
   const vitest = fileURLToPath(new URL("../../node_modules/vitest/vitest.mjs", import.meta.url))
   const root = process.cwd()
   const folder = mkdtempSync(join(tmpdir(), "vitest-except-"))
@@ -63,10 +68,7 @@ const main = (argv) => {
     for (const problem of problems) process.stderr.write(`vitest-except: ${problem}\n`)
     if (problems.length > 0) return 1
     process.stdout.write(`Running ${run.length} of ${listed.length} files, ${excepted.length} left out\n`)
-    const projects = selection.filter((argument, index) =>
-      argument === "--project" || selection[index - 1] === "--project"
-    )
-    const tests = spawnSync(process.execPath, [vitest, "run", ...projects, ...run], { stdio: "inherit" })
+    const tests = spawnSync(process.execPath, [vitest, "run", ...options, ...run], { stdio: "inherit" })
     return tests.status ?? 1
   } finally {
     rmSync(folder, { recursive: true, force: true })

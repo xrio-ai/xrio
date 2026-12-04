@@ -25,12 +25,17 @@
 # process's parent id after the parent ends, and may give that id to a new
 # process, so a chain of parents ends at an id no process has, or at a
 # process that started after its child, which cannot be its parent. A process
-# whose chain ends so, and that started after the watch did, is the job's too:
-# the job's own processes outlive their parents, as an Engine that xrio starts
-# detached outlives xrio. The runner's own services, and programs the image
-# starts, hold sockets off loopback too, and open new ones during a run; those
-# are listed, and fail nothing; one that the runner starts during the run with
-# its chain broken would be counted as the job's, and fail it.
+# whose chain ends so is the job's too when it started after the watch did and
+# runs a program from a folder of the job's: the runner's temporary folder,
+# where the jobs install Node and Python, the workspace, or the user's
+# temporary folder. The job's own processes outlive their parents, as an
+# Engine that xrio starts detached outlives xrio. The runner's own services,
+# and programs the image starts, hold sockets off loopback too, and open new
+# ones during a run, some with their parent ended, as Firefox's launcher ends
+# once it has started the browser; those run from the system's folders, and
+# are listed, and fail nothing. So a process of the job's whose parent has
+# ended and that runs a program from the system's folders is not seen as the
+# job's.
 #
 # The sampler stops a process of the job's that it finds off loopback at once,
 # by its id, so that the socket is reachable for at most a second, and the
@@ -58,19 +63,35 @@ function Test-OffLoopback([string]$Socket) {
   $address -notin $loopback
 }
 
-# Every process, by its id: its parent's id and when it started.
+# Every process, by its id: its parent's id, when it started, and its program.
 function Get-ProcessTable {
   $table = @{}
   Get-CimInstance Win32_Process | ForEach-Object {
-    $table[[int]$_.ProcessId] = @{ Parent = [int]$_.ParentProcessId; Started = $_.CreationDate }
+    $table[[int]$_.ProcessId] = @{
+      Parent = [int]$_.ParentProcessId
+      Started = $_.CreationDate
+      Program = $_.ExecutablePath
+    }
   }
   $table
 }
 
+# The folders of the job's, each ending in its separator, so that a folder is
+# not taken for another whose name starts with its name.
+$jobFolders = @($env:RUNNER_TEMP, $env:GITHUB_WORKSPACE, [IO.Path]::GetTempPath()) |
+  Where-Object { $_ } |
+  ForEach-Object { [IO.Path]::GetFullPath($_).TrimEnd("\") + "\" }
+
+function Test-JobProgram([string]$Program) {
+  if (-not $Program) { return $false }
+  $full = [IO.Path]::GetFullPath($Program)
+  @($jobFolders | Where-Object { $full.StartsWith($_, [StringComparison]::OrdinalIgnoreCase) }).Count -gt 0
+}
+
 # Whether process $Id is the job's: it descends from process $Worker, by the
 # parents $Processes gives, or its chain of parents breaks, at an id no process
-# has or at a parent that started after its child, and it started after
-# $Since.
+# has or at a parent that started after its child, it started after $Since,
+# and it runs a program from a folder of the job's.
 function Test-Job([int]$Id, [int]$Worker, [hashtable]$Processes, [datetime]$Since) {
   $first = $Processes[$Id]
   $seen = @{}
@@ -80,7 +101,7 @@ function Test-Job([int]$Id, [int]$Worker, [hashtable]$Processes, [datetime]$Sinc
     $process = $Processes[$Id]
     $parent = $process.Parent
     if (-not $Processes.ContainsKey($parent) -or $Processes[$parent].Started -gt $process.Started) {
-      return $null -ne $first -and $first.Started -gt $Since
+      return $null -ne $first -and $first.Started -gt $Since -and (Test-JobProgram $first.Program)
     }
     $Id = $parent
   }

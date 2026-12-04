@@ -39,7 +39,11 @@ for tool in "$@"; do
       archive=uv-x86_64-pc-windows-msvc.zip
       fetch "https://github.com/astral-sh/uv/releases/download/$uv_version/$archive" "$archive" "$uv_sha256"
       unzip -q "$RUNNER_TEMP/$archive" -d "$RUNNER_TEMP/uv"
-      "$RUNNER_TEMP/uv/uv.exe" python install "${python_versions[@]}"
+      # The Pythons go in the runner's temporary folder, where the listener
+      # watch takes a program whose parent has ended for one of the job's.
+      pythons=$(cygpath -w "$RUNNER_TEMP/python")
+      echo "UV_PYTHON_INSTALL_DIR=$pythons" >>"$GITHUB_ENV"
+      UV_PYTHON_INSTALL_DIR=$pythons "$RUNNER_TEMP/uv/uv.exe" python install "${python_versions[@]}"
       cygpath -w "$RUNNER_TEMP/uv" >>"$GITHUB_PATH"
       ;;
     *)
