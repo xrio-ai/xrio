@@ -4,9 +4,11 @@
 # check_license_files fails when the packed file lacks its LICENSE or its
 # NOTICE at its root, or holds either without text, and says which. npm
 # packs a package's LICENSE whatever its manifest's `files` names, but a
-# NOTICE only when `files` names it, so a package can lose its NOTICE by
-# that list alone. What each file says is held in the repository, by
-# tests/Notices.unit.test.ts; this holds that the packed file carries them.
+# manifest whose `files` lists what it packs, as the contract's and the
+# SDK's do, packs a NOTICE only when it names it, so such a package can lose
+# its NOTICE by that list alone. What each file says is held in the
+# repository, by tests/Notices.unit.test.ts; this holds that the packed file
+# carries them.
 #
 # usage: check_license_files <packed file>
 
