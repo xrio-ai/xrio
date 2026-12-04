@@ -218,7 +218,11 @@ export const runProtocolGeneration = Effect.fn("ProtocolGeneration.run")(functio
   )
   const domains = protocols.flatMap((protocol) => protocol.domains).toSorted(byName)
   const content = generate(domains)
-  yield* writeOrCheckGeneratedFiles(mode, [{ path: output, content }], "pnpm --filter @xrio-dev/driver generate:protocol")
+  yield* writeOrCheckGeneratedFiles(
+    mode,
+    [{ path: output, content }],
+    "pnpm --filter @xrio-dev/driver generate:protocol"
+  )
   if (mode === "check") return yield* Console.log(`${output} matches its definitions`)
   const commands = domains.reduce((total, domain) => total + (domain.commands?.length ?? 0), 0)
   const events = domains.reduce((total, domain) => total + (domain.events?.length ?? 0), 0)

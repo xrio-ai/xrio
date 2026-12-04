@@ -266,8 +266,12 @@ layer(NodeServices.layer, { excludeTestServices: true })("runPersonaGeneration",
       // Read as text, the file would lose the mark and equal what the generator writes.
       ["a byte order mark in persona.h", "persona.h", (text: string) => `\uFEFF${text}`],
       ["a byte order mark in persona.cc", "persona.cc", (text: string) => `\uFEFF${text}`],
-      ["persona.cc's license line", "persona.cc", (text: string) =>
-        text.replace("// SPDX-License-Identifier: AGPL-3.0-only\n", "// SPDX-License-Identifier: MIT\n")]
+      [
+        "persona.cc's license line",
+        "persona.cc",
+        (text: string) =>
+          text.replace("// SPDX-License-Identifier: AGPL-3.0-only\n", "// SPDX-License-Identifier: MIT\n")
+      ]
     ] as const
   )("with --check, fails on %s and writes nothing", ([, file, edit]) =>
     Effect.gen(function*() {

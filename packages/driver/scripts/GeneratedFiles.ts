@@ -48,13 +48,18 @@ export const writeOrCheckGeneratedFiles = Effect.fn("GeneratedFiles.writeOrCheck
 ) {
   const fileSystem = yield* FileSystem.FileSystem
   const path = yield* Path.Path
-  for (const file of files) {
-    if (mode === "write") {
-      yield* fileSystem.makeDirectory(path.dirname(file.path), { recursive: true })
-      yield* fileSystem.writeFileString(file.path, file.content)
-    } else if (!Buffer.from(yield* fileSystem.readFile(file.path)).equals(Buffer.from(file.content, "utf8"))) {
-      // Compared as bytes: reading the file as text would drop a byte order mark the generator never writes.
-      return yield* new GeneratedFileMismatch({ path: file.path, command })
-    }
-  }
+  const write = (file: GeneratedFile) =>
+    fileSystem.makeDirectory(path.dirname(file.path), { recursive: true }).pipe(
+      Effect.andThen(fileSystem.writeFileString(file.path, file.content))
+    )
+  // Compared as bytes: reading the file as text would drop a byte order mark the generator never writes.
+  const check = (file: GeneratedFile) =>
+    fileSystem.readFile(file.path).pipe(
+      Effect.flatMap((committed) =>
+        Buffer.from(committed).equals(Buffer.from(file.content, "utf8"))
+          ? Effect.void
+          : Effect.fail(new GeneratedFileMismatch({ path: file.path, command }))
+      )
+    )
+  return yield* Effect.forEach(files, mode === "write" ? write : check, { discard: true })
 })
