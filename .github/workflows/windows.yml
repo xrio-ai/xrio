@@ -94,10 +94,12 @@ jobs:
             packages/engine/test/Cache.ratio.test.ts
             # The hosted runner's size: a warning that the Content workers could
             # take more than half its memory comes before the log line read;
-            # past their time limit on its four processors.
+            # past their time limit on its four processors, in every run or,
+            # for RobotsTxts's heap estimate, in one of three.
             packages/engine/test/ReleaseCheck.test.ts
             packages/engine/test/JobQueueGrowth.test.ts
             packages/engine/test/Playbook.ratio.test.ts
+            packages/engine/test/RobotsTxts.test.ts
           )
           node infra/ci-runner/vitest-except.mjs --project unit --project ratios packages/engine/ --except "${left_out[@]}"
       - name: Stop the listener watch
