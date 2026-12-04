@@ -9,11 +9,19 @@
 #                                        as the baseline, and a sampler
 #                                        started that adds to the record each
 #                                        second the sockets off loopback that
-#                                        the baseline does not hold
+#                                        the baseline does not hold; fails
+#                                        unless the sampler has sampled
+#   watch-listeners.ps1 check <record>   fails unless the sampler still runs
+#                                        and has sampled within 15 s, so that
+#                                        a step that runs it first runs no
+#                                        tests unwatched
 #   watch-listeners.ps1 stop <record>    the sampler stopped, one last sample,
 #                                        and what was seen; fails if a socket
 #                                        off loopback was the job's, or if the
-#                                        sampler did not sample until the stop
+#                                        sampler had ended before the stop
+#
+# Dot-sourced (". watch-listeners.ps1"), it defines its functions and does
+# nothing else, for test-watch-listeners.ps1.
 #
 # Off loopback is any address but 127.0.0.1 and ::1. Windows sends the rest of
 # 127.0.0.0/8 to loopback too, so a socket there is reachable from nowhere,
@@ -37,23 +45,38 @@
 # ended and that runs a program from the system's folders is not seen as the
 # job's.
 #
-# The sampler stops a process of the job's that it finds off loopback at once,
-# by its id, so that the socket is reachable for at most a second, and the
-# stop then fails the job. A socket that opens and closes between two samples,
-# a second apart, is not seen.
-param(
-  [Parameter(Mandatory)][ValidateSet("start", "stop", "sample")][string]$Command,
-  [Parameter(Mandatory)][string]$Record
-)
+# The sampler stops a process of the job's that it finds off loopback at
+# once, so that the socket is reachable for about a sample's interval and
+# reading, a second or two, and the stop then fails the job. It stops the
+# process it classified and no other: the one whose id it read, and whose
+# start is the one the process table gave. A socket that opens and closes
+# between two samples is not seen.
+#
+# A sample that cannot read the sockets or the processes ends the sampler, and
+# writes no beat, so that the next check and the stop fail. Tests that a step
+# starts before such a failure run to their end unwatched, and the job then
+# fails; the steps after it run none.
+param([string]$Command, [string]$Record)
 $ErrorActionPreference = "Stop"
 
 $loopback = @("127.0.0.1", "::1")
 
-# Every TCP listener and UDP endpoint, as "<protocol> <address>:<port> pid <pid>".
+# Every TCP listener and UDP endpoint, as "<protocol> <address>:<port> pid
+# <pid>". Each cmdlet fails when it finds no socket of its kind, which is a
+# reading too, of none; any other failure is thrown.
 function Get-Sockets {
-  @(Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue | ForEach-Object {
+  $read = {
+    param([scriptblock]$Query)
+    try {
+      @(& $Query)
+    } catch [Microsoft.PowerShell.Cmdletization.Cim.CimJobException] {
+      if ($_.CategoryInfo.Category -ne "ObjectNotFound") { throw }
+      @()
+    }
+  }
+  @(& $read { Get-NetTCPConnection -State Listen -ErrorAction Stop } | ForEach-Object {
       "tcp $($_.LocalAddress):$($_.LocalPort) pid $($_.OwningProcess)"
-    }) + @(Get-NetUDPEndpoint -ErrorAction SilentlyContinue | ForEach-Object {
+    }) + @(& $read { Get-NetUDPEndpoint -ErrorAction Stop } | ForEach-Object {
       "udp $($_.LocalAddress):$($_.LocalPort) pid $($_.OwningProcess)"
     })
 }
@@ -66,7 +89,7 @@ function Test-OffLoopback([string]$Socket) {
 # Every process, by its id: its parent's id, when it started, and its program.
 function Get-ProcessTable {
   $table = @{}
-  Get-CimInstance Win32_Process | ForEach-Object {
+  Get-CimInstance Win32_Process -ErrorAction Stop | ForEach-Object {
     $table[[int]$_.ProcessId] = @{
       Parent = [int]$_.ParentProcessId
       Started = $_.CreationDate
@@ -108,6 +131,26 @@ function Test-Job([int]$Id, [int]$Worker, [hashtable]$Processes, [datetime]$Sinc
   $Id -eq $Worker
 }
 
+# Stops process $Id if it is still the process that started at $Started, and
+# says whether it did. The process is opened once, and its start read and its
+# stop made through that handle, so that a process given the id after the
+# first one ended is neither compared nor stopped. A table's start and the
+# system's differ below a millisecond, in how each rounds it.
+function Stop-SameProcess([int]$Id, [datetime]$Started) {
+  $process = Get-Process -Id $Id -ErrorAction SilentlyContinue
+  if (-not $process) { return $false }
+  try {
+    if ([math]::Abs(($process.StartTime - $Started).TotalMilliseconds) -ge 1) { return $false }
+    $process.Kill()
+    $true
+  } catch [InvalidOperationException] {
+    # It ended after it was opened.
+    $false
+  } finally {
+    $process.Dispose()
+  }
+}
+
 # The sockets off loopback that the baseline does not hold, each with its
 # process's name and whether it is the job's, as lines for the record; with
 # -Stop, each process of the job's among them is stopped.
@@ -120,11 +163,16 @@ function Get-NewSockets([string[]]$Baseline, [int]$Worker, [datetime]$Since, [sw
     $name = (Get-Process -Id $id -ErrorAction SilentlyContinue).ProcessName
     if (Test-Job $id $Worker $processes $Since) {
       "job $socket $name"
-      if ($Stop) { Stop-Process -Id $id -Force -ErrorAction SilentlyContinue }
+      if ($Stop -and $processes.ContainsKey($id)) { Stop-SameProcess $id $processes[$id].Started | Out-Null }
     } else {
       "other $socket $name"
     }
   }
+}
+
+if ($MyInvocation.InvocationName -eq ".") { return }
+if ($Command -notin @("start", "check", "stop", "sample") -or -not $Record) {
+  throw "usage: watch-listeners.ps1 start|check|stop <record>"
 }
 
 $baselineFile = "$Record.baseline"
@@ -132,6 +180,15 @@ $workerFile = "$Record.worker"
 $sinceFile = "$Record.since"
 $samplerFile = "$Record.sampler"
 $beatFile = "$Record.beat"
+
+# The sampler's process, if it still runs: the process of the id it was
+# started with, whose command line is still the sampler's, so that a process
+# that took a freed id is not taken for it.
+function Get-Sampler {
+  $sampler = [int](Get-Content $samplerFile)
+  $process = Get-CimInstance Win32_Process -Filter "ProcessId = $sampler"
+  if ($process -and $process.CommandLine -like "*watch-listeners.ps1*sample*$Record*") { $sampler }
+}
 
 switch ($Command) {
   "start" {
@@ -173,28 +230,35 @@ switch ($Command) {
     $since = [datetime]::Parse((Get-Content $sinceFile), $null, "RoundtripKind")
     $beats = 0
     while ($true) {
+      # A sample that fails throws before its beat, and ends the sampler.
       Get-NewSockets $baseline $worker $since -Stop | Add-Content $Record
       $beats += 1
-      Set-Content $beatFile $beats
+      Set-Content $beatFile "$beats $((Get-Date).ToString('o'))"
       Start-Sleep -Seconds 1
     }
   }
+  "check" {
+    $beat = (Get-Content $beatFile -ErrorAction SilentlyContinue) -split " "
+    $last = if ($beat.Count -eq 2) { [datetime]::Parse($beat[1], $null, "RoundtripKind") }
+    if (-not (Get-Sampler) -or -not $last -or ((Get-Date) - $last).TotalSeconds -gt 15) {
+      "::error::The listener watch: its sampler has ended or stopped sampling, so no tests run unwatched"
+      exit 1
+    }
+    "The listener watch samples: $($beat[0]) samples, the last at $($beat[1])"
+  }
   "stop" {
     $failed = @()
-    $sampler = [int](Get-Content $samplerFile)
-    # Stopped by the id it was started with, after checking that this id is
-    # still the sampler and not a process that took a freed id.
-    $process = Get-CimInstance Win32_Process -Filter "ProcessId = $sampler"
-    if ($process -and $process.CommandLine -like "*watch-listeners.ps1*sample*") {
+    $sampler = Get-Sampler
+    if ($sampler) {
       Stop-Process -Id $sampler
     } else {
-      $failed += "the sampler, process $sampler, had ended before the stop, so the run was not watched to its end"
+      $failed += "the sampler had ended before the stop, so the run was not watched to its end"
     }
     $baseline = @(Get-Content $baselineFile)
     $worker = [int](Get-Content $workerFile)
     $since = [datetime]::Parse((Get-Content $sinceFile), $null, "RoundtripKind")
     Get-NewSockets $baseline $worker $since -Stop | Add-Content $Record
-    "The sampler sampled $(Get-Content $beatFile -ErrorAction SilentlyContinue) times"
+    "The sampler's last beat: $(Get-Content $beatFile -ErrorAction SilentlyContinue)"
     $after = @(Get-Sockets)
     "The listeners after, $($after.Count):"
     $after | Sort-Object

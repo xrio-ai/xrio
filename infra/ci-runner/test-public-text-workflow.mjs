@@ -68,7 +68,7 @@ const path = fileURLToPath(new URL("../../.github/workflows/public-text.yml", im
 const expectedEntries = new Map([
   ["ci.yml", "100644 877423f2665aea16a5645dbed66f477286971002"],
   ["public-text.yml", "100644 d6f694156121e7f576e1e86bc1802045efeaa743"],
-  ["windows.yml", "100644 5d3c422c559782f7c806774156fc399fe660cc16"]
+  ["windows.yml", "100644 e891a7057b3322f1ef0e8c8d2a52ebcae4aeb640"]
 ])
 // The longest the job may run, in minutes.
 const maxMinutes = 5
