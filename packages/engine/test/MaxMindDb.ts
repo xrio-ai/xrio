@@ -23,7 +23,20 @@ export type Entry = readonly [network: string, record: Value]
 export interface WriteOptions {
   /** The IP version of the tree, 4 or 6, which the metadata states; 6 if not given. Any other number is written to the metadata only. */
   readonly ipVersion?: number
+  /**
+   * The type of database the metadata states: `Xrio-Test-City` if not given;
+   * a number in its place, or none with `null`, as a malformed file has it.
+   */
+  readonly databaseType?: string | number | null
+  /**
+   * When the metadata says the database was built, in seconds since 1970 UTC:
+   * `buildEpoch` if not given; a string in its place, as a malformed file has it.
+   */
+  readonly buildEpoch?: number | string
 }
+
+/** When a test's database was built, as its metadata says, unless its options say otherwise: 2025-10-04 UTC. */
+export const buildEpoch = 1_759_536_000
 
 // The data types this writer uses; the extended ones (above 7) are written
 // after a control byte of type 0.
@@ -146,15 +159,16 @@ export const maxMindDb = (entries: ReadonlyArray<Entry>, options: WriteOptions =
     }
   }
 
+  const databaseType = options.databaseType === undefined ? "Xrio-Test-City" : options.databaseType
   const metadata = encode({
     node_count: nodeCount,
     record_size: 24,
     ip_version: ipVersion,
-    database_type: "Xrio-Test-City",
+    ...(databaseType === null ? {} : { database_type: databaseType }),
     languages: ["en"],
     binary_format_major_version: 2,
     binary_format_minor_version: 0,
-    build_epoch: 1_759_536_000,
+    build_epoch: options.buildEpoch ?? buildEpoch,
     description: { en: "A location database for tests" }
   })
   const marker = Uint8Array.from([0xab, 0xcd, 0xef, ...new TextEncoder().encode("MaxMind.com")])

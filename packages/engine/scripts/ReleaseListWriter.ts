@@ -6,8 +6,10 @@
  */
 import { Effect, FileSystem, Option, PlatformError, Result, Schema, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
+import { Reader, type Response } from "mmdb-lib"
 import { createHash } from "node:crypto"
 import { basename } from "node:path"
+import { gunzip } from "node:zlib"
 import * as ReleaseList from "../src/ReleaseList.ts"
 
 /** A release list cannot be written, and why. */
@@ -86,17 +88,18 @@ interface ArchiveRead {
 }
 
 /**
- * An archive as the writer reads it: the file it was given, by which it is
- * named and downloaded, and the writer's own copy of it, from which every
- * field of its download is read (`copyArchive`).
+ * A file as the writer reads it, an archive or the location database: the
+ * file it was given, by which it is named and downloaded, and the writer's
+ * own copy of it, from which every field of its download is read
+ * (`copyFile`).
  */
-export interface CopiedArchive {
+export interface CopiedFile {
   readonly path: string
   readonly copy: string
 }
 
 /**
- * Copies the archive at `path` into a folder of its own, made in `folder`
+ * Copies the file at `path` into a folder of its own, made in `folder`
  * for this copy alone and removed with it when the scope closes. Whatever
  * is done to `path` afterward, the copy's bytes stay those every field is
  * read from, so that the list never pairs one build's identifier with
@@ -104,15 +107,15 @@ export interface CopiedArchive {
  * list may give a SHA-256 of no file that is served, which a download is
  * refused by before it is used.
  */
-export const copyArchive = Effect.fn("ReleaseListWriter.copyArchive")(function*(path: string, folder: string) {
+export const copyFile = Effect.fn("ReleaseListWriter.copyFile")(function*(path: string, folder: string) {
   const fileSystem = yield* FileSystem.FileSystem
   const copy = yield* Effect.gen(function*() {
     // Made by `mkdtemp`, so that only this user may open it.
     const own = yield* fileSystem.makeTempDirectoryScoped({ directory: folder, prefix: ".release-list-" })
-    yield* fileSystem.copyFile(path, `${own}/archive`)
-    return `${own}/archive`
+    yield* fileSystem.copyFile(path, `${own}/file`)
+    return `${own}/file`
   }).pipe(Effect.mapError((error) => problem(`${path} cannot be copied into ${folder}: ${error.message}`)))
-  return { path, copy } satisfies CopiedArchive
+  return { path, copy } satisfies CopiedFile
 })
 
 /** All of `stream`'s bytes, joined. */
@@ -129,7 +132,7 @@ const collected = (stream: Stream.Stream<Uint8Array, PlatformError.PlatformError
  * not what a folder of that name holds (`--no-recursion`).
  */
 const tar = Effect.fn("ReleaseListWriter.tar")(function*(
-  archive: CopiedArchive,
+  archive: CopiedFile,
   args: ReadonlyArray<string>,
   refused: string,
   limit?: number
@@ -170,17 +173,16 @@ const elfMachine = (head: Buffer): number | undefined =>
 /**
  * What `archive`, an archive for `platform`, gives its download in the list:
  * its URL, its file's name in `downloadsAt`; and, all read from its copy
- * (`copyArchive`), so that each is of the same bytes, its length and
+ * (`copyFile`), so that each is of the same bytes, its length and
  * SHA-256, its build's version and identifier, from its `xrio-build.json`,
  * and its executable, which must be one file at its place in the archive
  * that its user may run, built for the archive's platform (`platforms`).
  */
 export const readCopy = Effect.fn("ReleaseListWriter.readCopy")(function*(
-  archive: CopiedArchive,
+  archive: CopiedFile,
   platform: string,
   downloadsAt: string
 ) {
-  const fileSystem = yield* FileSystem.FileSystem
   const { path } = archive
   const layout = layoutOf(platform)
   if (layout === undefined) return yield* problem(noArchives(platform))
@@ -204,20 +206,10 @@ export const readCopy = Effect.fn("ReleaseListWriter.readCopy")(function*(
   if (machine !== layout.machine) {
     return yield* problem(`${path}'s ${executable} is not built for ${platform}`)
   }
-  const hash = createHash("sha256")
-  let size = 0
-  yield* fileSystem.stream(archive.copy).pipe(
-    Stream.runForEach((chunk) =>
-      Effect.sync(() => {
-        size += chunk.length
-        hash.update(chunk)
-      })
-    ),
-    Effect.mapError((error) => problem(`${path} cannot be read: ${error.message}`))
-  )
+  const { sha256, size } = yield* digestOf(archive)
   const download: ReleaseList.Download = {
-    url: new URL(encodeURIComponent(basename(path)), downloadsAt).href,
-    sha256: hash.digest("hex"),
+    url: downloadUrl(path, downloadsAt),
+    sha256,
     size,
     executable,
     build: buildFile.build
@@ -225,13 +217,138 @@ export const readCopy = Effect.fn("ReleaseListWriter.readCopy")(function*(
   return { platform, version: buildFile.version, download } satisfies ArchiveRead
 })
 
+/** The URL a file given as `path` is downloaded from: its name in the folder `downloadsAt` names. */
+const downloadUrl = (path: string, downloadsAt: string) => new URL(encodeURIComponent(basename(path)), downloadsAt).href
+
+/** The SHA-256 and length of `file`'s copy, read in one pass. */
+const digestOf = Effect.fn("ReleaseListWriter.digestOf")(function*(file: CopiedFile) {
+  const fileSystem = yield* FileSystem.FileSystem
+  const hash = createHash("sha256")
+  let size = 0
+  yield* fileSystem.stream(file.copy).pipe(
+    Stream.runForEach((chunk) =>
+      Effect.sync(() => {
+        size += chunk.length
+        hash.update(chunk)
+      })
+    ),
+    Effect.mapError((error) => problem(`${file.path} cannot be read: ${error.message}`))
+  )
+  return { sha256: hash.digest("hex"), size }
+})
+
+/**
+ * The longest a location database may be unpacked, in bytes: DB-IP Lite City
+ * of 2026-12 is 125,263,009, and a file that unpacks past 1 GiB, over eight
+ * times as much, is not one.
+ */
+const maxDatabaseBytes = 1024 * 1024 * 1024
+
+/**
+ * The database type DB-IP Lite City's metadata states. A release ships DB-IP's
+ * database alone, whose license lets it be passed on with its credit; any
+ * other, as MaxMind's, is the user's own to obtain under its own terms. The
+ * type is what the file says of itself: it keeps another kind of database
+ * out of a list by mistake, and proves nothing of where the bytes came from.
+ */
+const dbIpCityLite = "DBIP-City-Lite"
+
+/**
+ * What the writer reads of a database's metadata, as the MaxMind DB reader
+ * gives it, which checks none of it: the database's type, its IP version, 4
+ * or 6 as the Engine opens a database, and when it was built, which the
+ * reader gives as a date of the metadata's value read as a number, so that a
+ * value that is not one, as an empty string, is read as 0.
+ */
+const DatabaseMetadata = Schema.Struct({
+  databaseType: Schema.String,
+  ipVersion: Schema.Literals([4, 6]),
+  buildEpoch: Schema.Date
+})
+
+const decodeMetadata = Schema.decodeUnknownEffect(DatabaseMetadata)
+
+/**
+ * The earliest build time a listed database may state, in seconds since 1970
+ * UTC: 2000-01-01. A time before it names no database a release would ship,
+ * as 0, which the reader gives for a value that is no number.
+ */
+const earliestBuild = 946_684_800
+
+/**
+ * What the location database at `file`'s copy gives the list
+ * (`ReleaseList.LocationDatabaseDownload`): its URL, its file's name in
+ * `downloadsAt`; and, all read from the copy, its length and SHA-256, and its
+ * build time from its metadata. The file must unpack as gzip into a MaxMind
+ * DB file that opens, whose metadata states DB-IP Lite City's type
+ * (`dbIpCityLite`) and a build time from 2000 on (`earliestBuild`): so a
+ * list names no file cut short, nor another kind of database by mistake. Its
+ * records are not read. That the bytes are DB-IP's own is the release's to
+ * make sure of, by downloading them from DB-IP with
+ * `tools/fetch-location-database.sh --download`.
+ */
+export const readLocationDatabase = Effect.fn("ReleaseListWriter.readLocationDatabase")(function*(
+  file: CopiedFile,
+  downloadsAt: string
+) {
+  const fileSystem = yield* FileSystem.FileSystem
+  const { path } = file
+  const packed = yield* fileSystem.readFile(file.copy).pipe(
+    Effect.mapError((error) => problem(`${path} cannot be read: ${error.message}`))
+  )
+  // gzip checks its own checksum, so a file cut short is refused here.
+  const bytes = yield* Effect.tryPromise({
+    try: () => gunzipped(packed),
+    catch: (cause) => problem(`${path} is no gzip file that can be unpacked: ${messageOf(cause)}`)
+  })
+  const reader = yield* Effect.try({
+    try: () => new Reader<Response>(bytes),
+    catch: (cause) => problem(`${path} holds no MaxMind DB file: ${messageOf(cause)}`)
+  })
+  const { buildEpoch, databaseType } = yield* decodeMetadata(reader.metadata).pipe(
+    Effect.mapError((error) => problem(`${path}'s metadata cannot be read: ${error.message}`))
+  )
+  if (databaseType !== dbIpCityLite) {
+    return yield* problem(`${path} is a database of type ${databaseType}, not DB-IP Lite City (${dbIpCityLite})`)
+  }
+  const seconds = buildEpoch.getTime() / 1000
+  if (!Number.isSafeInteger(seconds)) return yield* problem(`${path}'s metadata gives no build time`)
+  if (seconds < earliestBuild) {
+    return yield* problem(`${path}'s metadata gives a build time before 2000, ${buildEpoch.toISOString()}`)
+  }
+  const { sha256, size } = yield* digestOf(file)
+  return {
+    url: downloadUrl(path, downloadsAt),
+    sha256,
+    size,
+    buildEpoch: seconds
+  } satisfies ReleaseList.LocationDatabaseDownload
+})
+
+/** `packed` unpacked as gzip, refused past `maxDatabaseBytes`. */
+const gunzipped = (packed: Uint8Array) =>
+  new Promise<Buffer>((resolve, reject) =>
+    gunzip(packed, { maxOutputLength: maxDatabaseBytes }, (error, bytes) => error ? reject(error) : resolve(bytes))
+  )
+
+const messageOf = (cause: unknown) => cause instanceof Error ? cause.message : String(cause)
+
+/** What the location database at `path` gives the list (`readLocationDatabase`), read from a copy made in `copiesIn`. */
+const readDatabase = Effect.fn("ReleaseListWriter.readDatabase")(function*(
+  path: string,
+  downloadsAt: string,
+  copiesIn: string
+) {
+  return yield* readLocationDatabase(yield* copyFile(path, copiesIn), downloadsAt)
+}, Effect.scoped)
+
 /** What `archive` gives its download in the list (`readCopy`), read from a copy made in `copiesIn` and removed after. */
 const readArchive = Effect.fn("ReleaseListWriter.readArchive")(function*(
   archive: Archive,
   downloadsAt: string,
   copiesIn: string
 ) {
-  return yield* readCopy(yield* copyArchive(archive.path, copiesIn), archive.platform, downloadsAt)
+  return yield* readCopy(yield* copyFile(archive.path, copiesIn), archive.platform, downloadsAt)
 }, Effect.scoped)
 
 /**
@@ -247,10 +364,22 @@ const EarlierList = Schema.StructWithRest(
 const decodeEarlier = Schema.decodeUnknownResult(Schema.fromJsonString(EarlierList))
 const decodeList = Schema.decodeUnknownResult(ReleaseList.ReleaseList)
 
-/** What the writer reads of a download the earlier list gives: its URL and identifier, where it gives them. */
+/**
+ * What the writer reads of a download the earlier list gives, a build's
+ * archive's or its location database's: its URL, identifier and SHA-256,
+ * each whatever it holds, so that one field of another type, as a SHA-256 of
+ * `null`, never hides the others from the comparison (`listedProblem`).
+ */
 const decodeListed = Schema.decodeUnknownOption(
-  Schema.Struct({ url: Schema.optionalKey(Schema.String), build: Schema.optionalKey(Schema.String) })
+  Schema.Struct({
+    url: Schema.optionalKey(Schema.Unknown),
+    build: Schema.optionalKey(Schema.Unknown),
+    sha256: Schema.optionalKey(Schema.Unknown)
+  })
 )
+
+/** What the writer reads of an earlier build's location database, where it gives one. */
+const decodeWithDatabase = Schema.decodeUnknownOption(Schema.Struct({ locationDatabase: Schema.Unknown }))
 
 /**
  * Why `url`, a download's URL as the earlier list gives it, cannot be
@@ -278,24 +407,45 @@ export const listedUrlProblem = (url: string): string | undefined => {
 const requestOf = (url: URL) => `${url.protocol}//${url.host}${url.pathname}${url.search}`
 
 /**
- * Why `archives` cannot be added to `list`, or none: one of their
- * identifiers is listed already, or one of their URLs is requested as a
- * download listed already is (`requestOf`), since a request can serve one
- * archive, and each archive has an identifier of its own. A list that gives
- * a download a URL this writer cannot compare (`listedUrlProblem`) is
- * refused too.
+ * Why `archives` and `database` cannot be added to `list`, or none: one of
+ * the archives' identifiers is listed already, or one of their URLs is
+ * requested as a download listed already is (`requestOf`), since a request
+ * can serve one file, and each archive has an identifier of its own. The
+ * database's URL may be listed already for an earlier build's database of
+ * the same SHA-256 alone, as when two releases of one month share DB-IP's
+ * file. A list that gives a download a URL this writer cannot compare
+ * (`listedUrlProblem`) is refused too. `databases` holds each earlier build's
+ * location database as the list's text gives it, by the build's place, none
+ * where it gives none, since the Engine's reading of a list leaves it out.
  */
-const listedProblem = (list: ReleaseList.ReleaseList, archives: ReadonlyArray<ArchiveRead>): string | undefined => {
-  for (const build of list.builds) {
-    for (const download of Object.values(build.downloads)) {
-      const listed = Option.getOrUndefined(decodeListed(download))
+const listedProblem = (
+  list: ReleaseList.ReleaseList,
+  databases: ReadonlyArray<unknown>,
+  archives: ReadonlyArray<ArchiveRead>,
+  database: ReleaseList.LocationDatabaseDownload
+): string | undefined => {
+  const databaseRequest = requestOf(new URL(database.url))
+  for (const [index, build] of list.builds.entries()) {
+    const listedDatabase = databases[index]
+    const records = [
+      ...Object.values(build.downloads).map((record) => ({ record, isDatabase: false })),
+      ...(listedDatabase === undefined ? [] : [{ record: listedDatabase, isDatabase: true }])
+    ]
+    for (const { isDatabase, record } of records) {
+      const listed = Option.getOrUndefined(decodeListed(record))
       if (listed === undefined) continue
-      const urlProblem = listed.url === undefined ? undefined : listedUrlProblem(listed.url)
+      // A URL that is no text names no file a request is sent for, as the Engine reads a download.
+      const listedUrl = typeof listed.url === "string" ? listed.url : undefined
+      const urlProblem = listedUrl === undefined ? undefined : listedUrlProblem(listedUrl)
       if (urlProblem !== undefined) {
         return `The earlier list gives ${build.version} a download whose URL ${urlProblem}, which this writer cannot `
-          + "compare with these archives' URLs"
+          + "compare with this build's URLs"
       }
-      const request = listed.url === undefined ? undefined : requestOf(new URL(listed.url))
+      const request = listedUrl === undefined ? undefined : requestOf(new URL(listedUrl))
+      if (request === databaseRequest && !(isDatabase && listed.sha256 === database.sha256)) {
+        return `The earlier list names ${database.url} already, for ${build.version}, as another file: `
+          + "name the location database otherwise"
+      }
       const same = archives.find(({ download: { build: identifier, url } }) =>
         listed.build === identifier || request === requestOf(new URL(url))
       )
@@ -320,13 +470,16 @@ const listedProblem = (list: ReleaseList.ReleaseList, archives: ReadonlyArray<Ar
  * - Every earlier build is kept as it was, with every field of it and of the
  *   list, those the Engine does not read yet among them; the list must be
  *   one the Engine reads, and name none of these archives' identifiers or
- *   URLs (`listedProblem`).
+ *   URLs, nor the database's URL for another file (`listedProblem`).
+ * - The build gives `database`, the location database its release is tested
+ *   with, as its `locationDatabase`, at a URL none of its archives has.
  * - The list must stay within the length the Engine reads
  *   (`ReleaseList.maxListBytes`).
  */
 const withBuild = (
   previous: string | undefined,
   archives: ReadonlyArray<ArchiveRead>,
+  database: ReleaseList.LocationDatabaseDownload,
   security: boolean
 ): Result.Result<string, string> => {
   const [first] = archives
@@ -342,16 +495,23 @@ const withBuild = (
   if (new Set(archives.map(({ download }) => download.url)).size !== archives.length) {
     return Result.fail("Name archives of different file names")
   }
+  if (archives.some(({ download }) => download.url === database.url)) {
+    return Result.fail("Name the location database and the archives by different file names")
+  }
   const earlier = previous === undefined ? Result.succeed({ builds: [] }) : decodeEarlier(previous)
   if (Result.isFailure(earlier)) return Result.fail(`The earlier list is no release list: ${earlier.failure.message}`)
   const list = decodeList(earlier.success)
   if (Result.isFailure(list)) return Result.fail(`The earlier list is no release list: ${list.failure.message}`)
-  const listed = listedProblem(list.success, archives)
+  const databases = earlier.success.builds.map((build) =>
+    Option.match(decodeWithDatabase(build), { onNone: () => undefined, onSome: (some) => some.locationDatabase })
+  )
+  const listed = listedProblem(list.success, databases, archives, database)
   if (listed !== undefined) return Result.fail(listed)
   const build = {
     version: first.version,
     security,
-    downloads: Object.fromEntries(archives.map(({ download, platform }) => [platform, download]))
+    downloads: Object.fromEntries(archives.map(({ download, platform }) => [platform, download])),
+    locationDatabase: database
   }
   const text = `${JSON.stringify({ ...earlier.success, builds: [build, ...earlier.success.builds] }, null, 2)}\n`
   const bytes = Buffer.byteLength(text)
@@ -364,24 +524,31 @@ const withBuild = (
 export interface WriteOptions {
   /** The build's archives, one per platform. */
   readonly archives: ReadonlyArray<Archive>
-  /** The URL of the folder its archives are downloaded from, ending in `/` (`downloadsAtProblem`). */
+  /**
+   * The location database its release is tested with, DB-IP Lite City as
+   * DB-IP publishes it, a gzip file (`readLocationDatabase`), downloaded
+   * from the same folder as the archives.
+   */
+  readonly locationDatabase: string
+  /** The URL of the folder its archives and its location database are downloaded from, ending in `/` (`downloadsAtProblem`). */
   readonly downloadsAt: string
   /** Whether the build fixes a security issue, as each weekly Chromium update does. */
   readonly security: boolean
   /** The text of the list it is added to, if any. */
   readonly previous?: string | undefined
   /**
-   * The folder where each archive is copied, one at a time, in a folder of
-   * its own that is removed once it is read (`copyArchive`): with room for
-   * the largest archive.
+   * The folder where each archive and the location database are copied, one
+   * at a time, each in a folder of its own that is removed once it is read
+   * (`copyFile`): with room for the largest of them.
    */
   readonly copiesIn: string
 }
 
 /**
  * The text of the release list `options` give (`withBuild`): each archive
- * read from a copy of it (`readArchive`), and the build they hold added to
- * the earlier list.
+ * and the location database read from a copy of it (`readArchive`,
+ * `readDatabase`), and the build they hold, with its database, added to the
+ * earlier list.
  */
 export const releaseList = Effect.fn("ReleaseListWriter.releaseList")(function*(options: WriteOptions) {
   const atProblem = downloadsAtProblem(options.downloadsAt)
@@ -390,6 +557,7 @@ export const releaseList = Effect.fn("ReleaseListWriter.releaseList")(function*(
     options.archives,
     (archive) => readArchive(archive, options.downloadsAt, options.copiesIn)
   )
-  const text = withBuild(options.previous, archives, options.security)
+  const database = yield* readDatabase(options.locationDatabase, options.downloadsAt, options.copiesIn)
+  const text = withBuild(options.previous, archives, database, options.security)
   return Result.isSuccess(text) ? text.success : yield* problem(text.failure)
 })

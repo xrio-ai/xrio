@@ -2,9 +2,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 #
 # Downloads DB-IP Lite City, the location database Xrio uses by default, for
-# development and tests. Xrio itself never downloads it.
+# development, tests and each release. The Engine itself never downloads it.
 #
-# Usage: fetch-location-database.sh [file]
+# Usage: fetch-location-database.sh [--download <file.mmdb.gz>] [file]
 #
 # The file is, if not given, xrio/dbip-city-lite.mmdb in the system's folder
 # for an application's caches, where the xrio command looks by default:
@@ -14,9 +14,19 @@
 # downloaded whole. Tests that use the database find it through
 # XRIO_LOCATION_DATABASE.
 #
+# With --download, the file DB-IP publishes, compressed with gzip, is also
+# kept as it came, at the path given, replaced the same way: a release lists
+# that file beside its build of Xrio Browser, with its SHA-256, so that it
+# can be checked against DB-IP's own (scripts/write-release-list.ts). It must
+# name a file other than the database, and no folder.
+#
+# Neither path may hold a `.` or `..` folder: both are taken as written.
+#
 # DB-IP publishes the database each month at https://db-ip.com under the
 # Creative Commons Attribution 4.0 International License.
 set -euo pipefail
+# A relative folder is the working directory's, whatever the caller's shell searches.
+unset CDPATH
 
 die() {
   echo "error: $*" >&2
@@ -30,13 +40,54 @@ elif [[ ${XDG_CACHE_HOME:-} == /* ]]; then
 else
   cache=$HOME/.cache
 fi
+download=
+if [[ ${1:-} == --download ]]; then
+  [[ -n ${2:-} ]] || die "--download needs a file"
+  download=$2
+  shift 2
+fi
+(($# <= 1)) || die "usage: fetch-location-database.sh [--download <file.mmdb.gz>] [file]"
 file=${1:-$cache/xrio/dbip-city-lite.mmdb}
+# After a folder that does not exist yet, a `..` names a file only once `mkdir -p` has made that folder, so the checks
+# below could not tell which file such a path names before it is made.
+for path in "$file" ${download:+"$download"}; do
+  if [[ /$path/ == */./* || /$path/ == */../* ]]; then
+    die "$path holds a . or .. folder: write the path without one"
+  fi
+done
+[[ ! -d $file ]] || die "$file is a folder: name the database's file"
+
+# The absolute path `$1` names: the folders of it that exist with their links
+# resolved, as the system follows them, and the rest as written, which holds
+# no `.` or `..` and no link to follow.
+resolved() {
+  local head=$1 tail='' folder
+  until [[ -d $(dirname -- "$head") ]]; do
+    tail=/$(basename -- "$head")$tail
+    head=$(dirname -- "$head")
+  done
+  folder=$(cd -P -- "$(dirname -- "$head")" >/dev/null && pwd -P) || return 1
+  printf '%s/%s%s' "${folder%/}" "$(basename -- "$head")" "$tail"
+}
+
+if [[ -n $download ]]; then
+  [[ ! -d $download ]] || die "--download names a folder: name the file to keep"
+  kept_at=$(resolved "$download") || die "cannot tell where --download's file is"
+  file_at=$(resolved "$file") || die "cannot tell where $file is"
+  # The database is moved into place last, so one path for both would keep the database alone; and a file kept
+  # inside the database's path would make that path a folder.
+  if [[ $kept_at == "$file_at" || $download -ef $file ]]; then
+    die "--download names the database's own file: name another"
+  fi
+  [[ $kept_at != "$file_at"/* ]] || die "--download names a file inside the database's own path: name another"
+fi
 directory=$(dirname "$file")
 mkdir -p "$directory"
 
 # Downloaded next to the file, so that moving it into place is atomic.
 partial=$(mktemp "$directory/.dbip-city-lite.XXXXXX")
-trap 'rm -f "$partial" "$partial.gz"' EXIT
+kept=
+trap 'rm -f "$partial" "$partial.gz" ${kept:+"$kept"}' EXIT
 
 year=$(date -u +%Y)
 month=$((10#$(date -u +%m)))
@@ -61,8 +112,18 @@ done
 # gzip checks its own checksum, so a download cut short fails here.
 gzip --decompress --stdout "$partial.gz" >"$partial" || die "the download from $url is damaged"
 chmod 644 "$partial"
+if [[ -n $download ]]; then
+  mkdir -p "$(dirname "$download")"
+  # Copied next to its place first, so that moving it there is atomic too.
+  kept=$(mktemp "$(dirname "$download")/.dbip-city-lite.XXXXXX")
+  if ! { cp "$partial.gz" "$kept" && chmod 644 "$kept" && mv -f "$kept" "$download"; }; then
+    die "could not keep the download at $download"
+  fi
+  kept=
+fi
 mv -f "$partial" "$file"
 
 echo "Saved DB-IP Lite City $edition to $file ($(du -h "$file" | cut -f1 | tr -d ' '))."
+[[ -z $download ]] || echo "Kept the file DB-IP publishes, as it came, at $download."
 echo "IP geolocation by DB-IP (https://db-ip.com), licensed under CC BY 4.0."
 echo "Run the tests that use it with: XRIO_LOCATION_DATABASE=$file"

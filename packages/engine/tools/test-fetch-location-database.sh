@@ -3,8 +3,10 @@
 #
 # Checks where fetch-location-database.sh saves DB-IP Lite City when given no
 # file: the folder for an application's caches that the xrio command reads by
-# default, on macOS and on Linux with each kind of XDG_CACHE_HOME. A stand-in
-# uname reports the system, and a stand-in curl serves a small database.
+# default, on macOS and on Linux with each kind of XDG_CACHE_HOME; and that
+# --download keeps the file served as it came. A stand-in uname reports the
+# system, and a stand-in curl serves a small database, a copy of which it
+# leaves in $XRIO_TEST_SERVED.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 work=$(mktemp -d)
@@ -29,6 +31,7 @@ while (($# > 1)); do
   shift
 done
 printf 'database' | gzip >"$output"
+cp "$output" "$XRIO_TEST_SERVED"
 printf 200
 EOF
 chmod +x "$work/bin/uname" "$work/bin/curl"
@@ -39,7 +42,7 @@ chmod +x "$work/bin/uname" "$work/bin/curl"
 check() {
   local system=$1 cache_home=$2 expected=$3 home
   home=$(mktemp -d "$work/home.XXXXXX")
-  local environment=(HOME="$home" PATH="$work/bin:$PATH" XRIO_TEST_SYSTEM="$system")
+  local environment=(HOME="$home" PATH="$work/bin:$PATH" XRIO_TEST_SYSTEM="$system" XRIO_TEST_SERVED="$work/served")
   [[ $cache_home == unset ]] || environment+=(XDG_CACHE_HOME="$cache_home")
   (cd "$home" && env -i "${environment[@]}" bash "$here/fetch-location-database.sh" >"$work/stdout" 2>"$work/stderr") ||
     fail "$system with XDG_CACHE_HOME=$cache_home: the script failed"
@@ -56,4 +59,53 @@ check Linux "$work/elsewhere" "$work/elsewhere/xrio/dbip-city-lite.mmdb"
 check Linux unset '.cache/xrio/dbip-city-lite.mmdb'
 check Linux '' '.cache/xrio/dbip-city-lite.mmdb'
 check Linux cache '.cache/xrio/dbip-city-lite.mmdb'
-echo "fetch-location-database.sh saves where the xrio command looks."
+
+# --download keeps the gzip file served, byte for byte, beside the database it unpacks.
+home=$(mktemp -d "$work/home.XXXXXX")
+run=(env -i HOME="$home" PATH="$work/bin:$PATH" XRIO_TEST_SYSTEM=Linux XRIO_TEST_SERVED="$work/served")
+"${run[@]}" bash "$here/fetch-location-database.sh" --download "$home/release/dbip.mmdb.gz" "$home/db.mmdb" \
+  >"$work/stdout" 2>"$work/stderr" || fail "with --download: the script failed"
+cmp -s "$work/served" "$home/release/dbip.mmdb.gz" || fail "with --download: the kept file is not the one served"
+[[ $(<"$home/db.mmdb") == database ]] || fail "with --download: the database is not saved"
+[[ -z $(find "$home" -name '.dbip-city-lite.*') ]] || fail "with --download: a partial file is left"
+if "${run[@]}" bash "$here/fetch-location-database.sh" --download >"$work/stdout" 2>"$work/stderr"; then
+  fail "--download without a file was taken"
+fi
+grep -q -- "--download needs a file" "$work/stderr" || fail "--download without a file: $(<"$work/stderr")"
+
+# Refused before anything is downloaded: --download as the database's own file, by its path or through a link, or as a
+# folder. A CDPATH the caller sets reaches the script.
+refused() {
+  local why=$1
+  shift
+  rm -f "$work/served"
+  if "${run[@]}" ${CDPATH:+"CDPATH=$CDPATH"} bash "$here/fetch-location-database.sh" "$@" >"$work/stdout" \
+    2>"$work/stderr"; then
+    fail "$* was taken"
+  fi
+  grep -q -- "$why" "$work/stderr" || fail "$*: $(<"$work/stderr")"
+  [[ ! -e $work/served ]] || fail "$*: the database was downloaded"
+}
+refused "names the database's own file" --download "$home/db.mmdb" "$home/db.mmdb"
+ln -s "$home" "$work/home-link"
+refused "names the database's own file" --download "$work/home-link/db.mmdb" "$home/db.mmdb"
+refused "names a folder" --download "$home/release" "$home/db.mmdb"
+# On a first fetch, with neither file there yet: through a link; relative paths with CDPATH set, which a `cd` would
+# search; and a file inside the database's own path.
+ln -s "$home/release" "$work/release-link"
+refused "names the database's own file" --download "$work/release-link/fresh.mmdb" "$home/release/fresh.mmdb"
+(cd "$home" && CDPATH=$home refused "names the database's own file" --download release/fresh.mmdb "$home/release/fresh.mmdb")
+(cd "$home" && refused "inside the database's own path" --download fresh.mmdb/original.mmdb.gz fresh.mmdb)
+refused "is a folder" "$home/release"
+[[ ! -e $home/fresh.mmdb && ! -e $home/release/fresh.mmdb ]] || fail "a refused run made a file or a folder"
+# A `.` or `..` folder in either path, in an empty folder: through `staging` once made, the first would keep both
+# files at db.mmdb, and the second make db.mmdb a folder.
+empty=$(mktemp -d "$work/empty.XXXXXX")
+dots="holds a . or .. folder: write the path without one"
+(cd "$empty" && refused "$dots" --download staging/../db.mmdb db.mmdb)
+(cd "$empty" && refused "$dots" --download staging/../db.mmdb/original.mmdb.gz db.mmdb)
+(cd "$empty" && refused "$dots" --download kept.mmdb.gz staging/../db.mmdb)
+(cd "$empty" && refused "$dots" --download ./kept.mmdb.gz db.mmdb)
+(cd "$empty" && refused "$dots" staging/.)
+[[ -z $(ls -A "$empty") ]] || fail "a refused run made a file or a folder: $(ls -A "$empty")"
+echo "fetch-location-database.sh saves where the xrio command looks, and keeps the download where asked."
