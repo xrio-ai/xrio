@@ -44,9 +44,9 @@ concurrency:
 # there ran past 5 s here, each in one run of three. A test that sets its own
 # limit keeps it.
 #
-# The files each step leaves out fail on Windows today, each for the cause
-# named above it, and come off the list as Windows support for that cause
-# lands. vitest-except.mjs fails a step whose list names a file it would not
+# The files each step leaves out fail on Windows or on these runners today,
+# some only sometimes, each for the cause named above it, and come off the
+# list once that cause is gone. vitest-except.mjs fails a step whose list names a file it would not
 # run. Each command that runs tests comes right after the listener watch's
 # check, which fails the step unless the watch still samples, so that no tests
 # start unwatched.
@@ -72,8 +72,8 @@ jobs:
         with:
           persist-credentials: false
       # The listeners before, and a sampler that reads them each second until
-      # the step that stops the watch, which fails the job if one of its
-      # processes held a socket off loopback.
+      # the step that stops the watch, which fails the job if the watch saw
+      # one of its processes hold a socket off loopback.
       - name: Start the listener watch
         shell: pwsh
         run: infra/ci-runner/watch-listeners.ps1 start "$env:RUNNER_TEMP\listeners"
@@ -107,10 +107,13 @@ jobs:
             packages/engine/test/ReleaseCheck.test.ts
             packages/engine/test/JobQueueGrowth.test.ts
             packages/engine/test/Playbook.ratio.test.ts
-            # A test clock moved a step at a time, with 10 ms of real time
-            # between for a stand-in receiver to answer, which the runner does
-            # not always give it: the webhook's eight tries are not all made
-            # within the steps the test allows, so it passes only sometimes.
+            # A test clock moved a minute at a time, with 10 ms of real time
+            # between: a webhook's try whose request has not reached the
+            # stand-in receiver by then runs out of its time limit on the
+            # test clock, so the receiver can count fewer than the eight
+            # tries the test waits for, and it passes only sometimes. It
+            # comes off once the test no longer depends on real time between
+            # steps.
             packages/engine/test/EngineWebhooks.test.ts
             # Archives packed with tar -J, which Windows' tar does not make.
             packages/engine/test/ReleaseListWriter.test.ts

@@ -138,8 +138,9 @@ expect(
   same(workflow.on?.pull_request?.types, ["opened", "synchronize", "reopened", "ready_for_review", "labeled"]),
   `events: ${JSON.stringify(workflow.on)}`
 )
-// A pull request's run is in the group of its branch, unless another label
-// started it, when it is in a group of its own; a push's is in its commit's.
+// A pull request's run is in the group of its merge ref, unless another
+// label started it, when it is in a group of its own; a push's, and a start
+// by hand's, is in its commit's.
 const group = "windows-${{ github.event_name == 'pull_request' "
   + "&& (github.event.action != 'labeled' || github.event.label.name == 'windows') "
   + "&& github.ref || github.event_name == 'pull_request' && github.run_id || github.sha }}"
@@ -152,6 +153,9 @@ const concurrency = (candidate) => [
   ])
 ]
 failures.push(...concurrency(workflow))
+// A group that names the label but puts a run another label started in the
+// pull request's group, which a rule that only looked for the label's clause
+// would pass.
 {
   const loose = "windows-${{ github.event_name == 'pull_request' && github.ref "
     + "|| github.event.label.name == 'windows' && github.run_id || github.sha }}"
