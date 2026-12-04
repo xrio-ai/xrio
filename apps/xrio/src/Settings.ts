@@ -47,6 +47,7 @@ import * as BrowserBuilds from "./BrowserBuilds.ts"
 import { ConfigFile, type FileRole, type Key, keyText, load, Place, roleNames, SettingProblem } from "./ConfigFile.ts"
 import {
   defaultBrowserDirectory,
+  defaultFolderVariables,
   defaultLocationDatabase,
   defaultStateDirectory,
   inHome,
@@ -1663,22 +1664,18 @@ export type SettingsFlags = Command.Command.Config.Infer<typeof settingsFlags>
 
 /**
  * The variables whose values `xrio config show` shows on `platform`, or
- * builds a value it shows from: each setting's that is no secret; the
- * config file's; and the home folder's and the folders' the default paths
- * are made of, XDG's and, on Windows, `USERPROFILE` and `LOCALAPPDATA`. A
- * secret the file names, as `proxy`, `otlpHeaders` or `webhookSecret` does,
- * may be in none of them, or it would be shown there. Elsewhere the browser
- * is given `USERPROFILE` and `LOCALAPPDATA`, which refuses them for that.
+ * builds a value it shows from: each setting's that is no secret,
+ * `XRIO_CONFIG`, and those the home folder and the default folders are read
+ * from there (`defaultFolderVariables`). A secret the file names, as
+ * `proxy`, `otlpHeaders` or `webhookSecret` does, may be in none of them, or
+ * it would be shown there. A folder's variable that `platform` does not
+ * read is still refused, as a variable the browser is given.
  */
 const shownVariables = (platform: NodeJS.Platform) =>
   new Set([
     ...allSettings.flatMap(({ names }) => names.secret || names.variable === undefined ? [] : [names.variable]),
     "XRIO_CONFIG",
-    "HOME",
-    "XDG_CONFIG_HOME",
-    "XDG_CACHE_HOME",
-    "XDG_DATA_HOME",
-    ...(platform === "win32" ? ["USERPROFILE", "LOCALAPPDATA"] : [])
+    ...defaultFolderVariables(platform)
   ])
 
 /**

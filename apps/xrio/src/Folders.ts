@@ -222,3 +222,21 @@ export const userConfigFiles = (
     : xdgFolder({ variable: "XDG_CONFIG_HOME", fallback: ".config" }, platform, home).pipe(
       Effect.map((settings) => [joinedAsWrittenOn(platform, settings, "xrio", "xrio.yaml")])
     )
+
+/**
+ * The variables the home folder and the default folders above are read
+ * from on `platform`: the home folder's (`homeVariableOf`), and those the
+ * folders are read from. macOS reads none of the latter, since its folders
+ * are all in the home folder. Windows reads `LOCALAPPDATA` for the
+ * state directory and the folder for caches, and `XDG_CONFIG_HOME` for the
+ * config file. Any other system reads `XDG_DATA_HOME`, `XDG_CACHE_HOME`
+ * and `XDG_CONFIG_HOME`.
+ */
+export const defaultFolderVariables = (platform: NodeJS.Platform): ReadonlyArray<string> => [
+  homeVariableOf(platform),
+  ...(platform === "darwin"
+    ? []
+    : platform === "win32"
+    ? [localAppDataVariable, "XDG_CONFIG_HOME"]
+    : ["XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_CONFIG_HOME"])
+]

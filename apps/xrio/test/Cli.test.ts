@@ -1629,10 +1629,12 @@ describe("xrio's settings", () => {
       assert.include(bareRan.stderr, `webhookSecret in ${bareFile} names a variable that is unset or empty`)
       assert.notInclude(bareRan.stdout + bareRan.stderr, bare)
       // Nor does any other refusal of the variable the key names, each of which the proxy's and the collector's
-      // name.
+      // name. Each is refused as Linux reads it, whatever system runs the test, since which variables the default
+      // folders are made of depends on the system, as the proxy's test for Windows has it.
+      const linux = { workingDirectory: "/work/here", platform: "linux", home: "/home/someone" } as const
       const refusedNames = {
         XDG_DATA_HOME: "a variable xrio reads for another setting or a default it shows",
-        // Off Windows no default is made from these, and the browser is given them.
+        // On Linux no default is made from these, and the browser is given them.
         LOCALAPPDATA: "a variable the browser is given",
         USERPROFILE: "a variable the browser is given",
         XRIO_HOST: "one of xrio's own variables",
@@ -1644,7 +1646,10 @@ describe("xrio's settings", () => {
         const refusedFile = yield* configFile(`webhookSecret: \${${variable}}\n`)
         // NODE_OPTIONS holds one that Node takes, since the command's own Node reads it too.
         const value = variable === "NODE_OPTIONS" ? "--max-old-space-size=4096" : secret
-        const ran = yield* xrio(["config", "show", "--config", refusedFile], { env: { [variable]: value } })
+        const ran = yield* xrio(["config", "show", "--config", refusedFile], {
+          env: { [variable]: value },
+          place: linux
+        })
         assert.strictEqual(ran.code, usageError, variable)
         assert.include(ran.stderr, `webhookSecret in ${refusedFile} names ${why}`, variable)
         assert.notInclude(ran.stdout + ran.stderr, variable)
@@ -1776,7 +1781,9 @@ describe("xrio's settings", () => {
   it.effect("refuses a proxy the file names by another setting's variable, which xrio config show would show", () =>
     Effect.gen(function*() {
       const proxy = "http://user-session-abc:secret-password@127.0.0.1:8000"
-      // Another setting's variable, or one a default path xrio shows is made of.
+      // Another setting's variable, or one a default path xrio shows is made of on Linux, whatever system runs the
+      // test: Windows makes its default paths of other variables, as the test below has it.
+      const place = { workingDirectory: "/work/here", platform: "linux", home: "/home/someone" } as const
       for (
         const variable of [
           "XRIO_BROWSER_PATH",
@@ -1793,7 +1800,7 @@ describe("xrio's settings", () => {
             ["fetch", "https://example.com/", "--config", file, ...noBrowser]
           ]
         ) {
-          const ran = yield* xrio(args, { env: { [variable]: proxy } })
+          const ran = yield* xrio(args, { env: { [variable]: proxy }, place })
           assert.strictEqual(ran.code, usageError, `${variable}: ${args.join(" ")}`)
           assert.include(ran.stderr, `proxy in ${file} names ${variable}, a variable xrio reads for another setting`)
           assert.notInclude(ran.stdout + ran.stderr, "secret-password")
@@ -1801,45 +1808,66 @@ describe("xrio's settings", () => {
       }
     }).pipe(Effect.scoped))
 
-  it.effect("refuses on Windows a proxy named by a default folder's variable in any case, as Windows reads its name", () =>
+  it.effect("refuses a secret named by a folder's variable as each system reads it, the browser's where none is read", () =>
     Effect.gen(function*() {
+      // The rule, every variable against every system. "xrio": the system makes the home folder or a default folder
+      // `xrio config show` shows of it, so a secret setting that names it is refused as a variable xrio reads.
+      // "browser": the system reads no folder from it, and it is refused as a variable the browser is given, which
+      // all of these are. Windows reads a variable's name in any case, so `LocalAppData` and `UserProfile` are its
+      // own there, and elsewhere names of no folder's.
+      const rule = [
+        // variable, Linux, macOS, Windows
+        ["HOME", "xrio", "xrio", "browser"],
+        ["USERPROFILE", "browser", "browser", "xrio"],
+        ["UserProfile", "browser", "browser", "xrio"],
+        ["XRIO_CONFIG", "xrio", "xrio", "xrio"],
+        ["XDG_DATA_HOME", "xrio", "browser", "browser"],
+        ["XDG_CACHE_HOME", "xrio", "browser", "browser"],
+        ["XDG_CONFIG_HOME", "xrio", "browser", "xrio"],
+        ["LOCALAPPDATA", "browser", "browser", "xrio"],
+        ["LocalAppData", "browser", "browser", "xrio"]
+      ] as const
+      const places = [
+        { workingDirectory: "/work", platform: "linux", home: "/home/u" },
+        { workingDirectory: "/work", platform: "darwin", home: "/Users/u" },
+        { workingDirectory: "C:\\work", platform: "win32", home: "C:\\Users\\u" }
+      ] as const
+      const why = {
+        xrio: "a variable xrio reads for another setting or a default it shows",
+        browser: "a variable the browser is given"
+      }
+      // The home folder is read by Node's `os.homedir` before `xrio` starts, which the place stands in for here, and
+      // `XRIO_CONFIG` names a file: the others are read for a folder, which a value holding U+FFFD shows, since a
+      // folder made of it is refused with the variable's name.
+      const folders = new Set(["XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "LOCALAPPDATA", "LocalAppData"])
+      const noFolders = {
+        XRIO_CONFIG: undefined,
+        XRIO_STATE_DIRECTORY: undefined,
+        XRIO_BROWSER_DIRECTORY: undefined,
+        XRIO_LOCATION_DATABASE: undefined,
+        XDG_DATA_HOME: undefined,
+        XDG_CACHE_HOME: undefined,
+        XDG_CONFIG_HOME: undefined,
+        LOCALAPPDATA: undefined
+      }
       const proxy = "http://user-session-abc:secret-password@127.0.0.1:8000"
-      const file = yield* configFile("proxy: ${LocalAppData}\n")
-      const place = { workingDirectory: "C:\\work", platform: "win32", home: "C:\\Users\\u" } as const
-      const ran = yield* xrio(["config", "show", "--config", file], { env: { LocalAppData: proxy }, place })
-      assert.strictEqual(ran.code, usageError)
-      assert.include(ran.stderr, `proxy in ${file} names LocalAppData, a variable xrio reads for another setting`)
-      assert.notInclude(ran.stdout + ran.stderr, "secret-password")
-      // Elsewhere a variable's name is read in its own case, and LocalAppData is no folder's variable.
-      const elsewhere = yield* xrio(["config", "show", "--config", file], {
-        env: { LocalAppData: proxy },
-        place: { ...place, workingDirectory: "/work", platform: "linux", home: "/home/u" }
-      })
-      assert.notInclude(elsewhere.stderr, "a variable xrio reads for another setting")
-      assert.notInclude(elsewhere.stdout + elsewhere.stderr, "secret-password")
-      // Both of Windows' folder variables are its default folders' there, and elsewhere the browser's alone.
-      for (const variable of ["USERPROFILE", "LOCALAPPDATA"]) {
+      for (const [variable, ...bySystem] of rule) {
         const named = yield* configFile(`proxy: \${${variable}}\n`)
-        for (
-          const [where, why] of [
-            [place, "a variable xrio reads for another setting"],
-            [
-              { ...place, workingDirectory: "/work", platform: "linux", home: "/home/u" },
-              "a variable the browser is given"
-            ]
-          ] as const
-        ) {
-          const refused = yield* xrio(["config", "show", "--config", named], {
-            env: { [variable]: proxy },
-            place: where
-          })
-          assert.strictEqual(refused.code, usageError, `${variable} on ${where.platform}`)
-          assert.include(
-            refused.stderr,
-            `proxy in ${named} names ${variable}, ${why}`,
-            `${variable} on ${where.platform}`
-          )
-          assert.notInclude(refused.stdout + refused.stderr, "secret-password")
+        for (const [index, place] of places.entries()) {
+          const reads = bySystem[index]!
+          const on = `${variable} on ${place.platform}`
+          const refused = yield* xrio(["config", "show", "--config", named], { env: { [variable]: proxy }, place })
+          assert.strictEqual(refused.code, usageError, on)
+          assert.include(refused.stderr, `proxy in ${named} names ${variable}, ${why[reads]}`, on)
+          assert.notInclude(refused.stdout + refused.stderr, "secret-password", on)
+          if (folders.has(variable)) {
+            const root = place.platform === "win32" ? "C:\\" : "/"
+            const unreadable = yield* xrio(["config", "show"], {
+              env: { ...noFolders, [variable]: `${root}a${replacementCharacter}b` },
+              place
+            })
+            assert.strictEqual(unreadable.stderr.includes(`holds U+FFFD`), reads === "xrio", on)
+          }
         }
       }
     }).pipe(Effect.scoped))

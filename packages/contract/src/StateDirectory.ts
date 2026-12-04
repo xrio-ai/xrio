@@ -168,8 +168,8 @@ export const isAbsoluteOn = (platform: string, path: string): boolean =>
 /**
  * A path from a drive's root, or from a share's server and name after two
  * separators, as `\\server\share` and a device's `\\?\C:\` are; a
- * share's path of extended length, `\\?\UNC\` or `\\.\UNC\`, with its
- * server and name after `UNC`.
+ * share's device path, `\\?\UNC\`, of extended length, or `\\.\UNC\`, with
+ * its server and name after `UNC`.
  */
 const fullyQualifiedOnWindows =
   /^(?:[A-Za-z]:[\\/]|[\\/]{2}[?.][\\/][Uu][Nn][Cc][\\/]+[^\\/]+[\\/]+[^\\/]+|[\\/]{2}(?![?.][\\/][Uu][Nn][Cc](?:[\\/]|$))[^\\/]+[\\/]+[^\\/]+)/
@@ -179,7 +179,7 @@ const fullyQualifiedOnWindows =
  * directory and the current drive: on Windows, one that starts with a
  * drive's letter, a colon and a separator, or with a share's server and
  * name, after two separators as in `\\server\share`, or after
- * `\\?\UNC\` in a path of extended length, so that a name joined to it
+ * `\\?\UNC\` or `\\.\UNC\` in a device path, so that a name joined to it
  * is a folder in it and not the share's own name, or with a device's name,
  * as `\\?\C:\`; elsewhere, an absolute one. So on Windows `\folder`,
  * from the current drive's root, `C:folder`, from the drive's own working

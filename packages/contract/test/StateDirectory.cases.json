@@ -539,7 +539,7 @@
       "madeFrom": "LOCALAPPDATA"
     },
     {
-      "name": "Windows, LOCALAPPDATA a share, in a device path of extended length",
+      "name": "Windows, LOCALAPPDATA a share, in a device path not of extended length",
       "platform": "win32",
       "home": "C:\\Users\\u",
       "dataHome": null,

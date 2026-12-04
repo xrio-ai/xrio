@@ -185,11 +185,12 @@ r"""A path that names one place on Windows whatever the current drive: from a dr
 
 The contract's ``isFullyQualifiedOn``: a drive's letter, a colon and a
 separator, or a share's server and name after two separators, or after
-``\\?\UNC\`` or ``\\.\UNC\`` in a path of extended length, so that a
-name joined to it is a folder in it and not the share's own name, or a
-device's name, as ``\\?\C:\``. A drive-relative ``C:folder`` or
-``\folder`` is not, nor ``\\server`` or ``\\?\UNC\server`` alone. Its
-end is ``\Z``, as JavaScript's ``$`` is, never before a final line feed.
+``\\?\UNC\`` or ``\\.\UNC\`` in a device path, so that a name joined to
+it is a folder in it and not the share's own name, or a device's name, as
+``\\?\C:\``. A drive-relative ``C:folder`` or ``\folder`` is not, nor
+``\\server`` or ``\\?\UNC\server`` alone. The lookahead in its last
+branch ends at ``\Z``, as JavaScript's ``$`` does, never before a final
+line feed.
 """
 
 
