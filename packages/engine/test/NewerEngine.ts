@@ -112,3 +112,23 @@ export const findNewer = (directory: string, storage: Storage.Storage["Service"]
     yield* Effect.flip(storage.sql`SELECT 1`)
     yield* storage.newer.found
   })
+
+/** Waits `ms` on the machine's clock, whatever clock the test runs on. */
+const waitReally = (ms: number) => Effect.promise(() => new Promise<void>((resolve) => setTimeout(resolve, ms)))
+
+/**
+ * The count of `statements` once it has stopped changing: read 50 ms apart
+ * on the machine's clock until two reads agree, so that work the test clock
+ * woke, which reads the file system as well as the database, has run.
+ */
+export const settledCount = (statements: Effect.Effect<number>) =>
+  Effect.gen(function*() {
+    let last = yield* statements
+    for (let reads = 0; reads < 200; reads++) {
+      yield* waitReally(50)
+      const now = yield* statements
+      if (now === last) return now
+      last = now
+    }
+    return last
+  })

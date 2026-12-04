@@ -31,7 +31,7 @@ import * as Stopwatch from "../src/Stopwatch.ts"
 import * as Storage from "../src/Storage.ts"
 import { named, request } from "./CacheKeys.ts"
 import { removals } from "./CacheLog.ts"
-import { countingStatements, findNewer, migrateAsNewer, readAsNewer } from "./NewerEngine.ts"
+import { countingStatements, findNewer, migrateAsNewer, readAsNewer, settledCount } from "./NewerEngine.ts"
 import { floorFor } from "./SmallDisk.ts"
 import { hour, stepWallClockBack, withWallTime } from "./WallClock.ts"
 
@@ -262,16 +262,16 @@ describe("Cache", () => {
         Layer.provide(Layer.succeed(Storage.Storage, counted.storage)),
         Layer.build
       )
-      // Its first removal, as it opens, and then its next an hour on.
+      // Its first removal, as it opens, and then its next an hour on, each counted once it has ended.
       yield* TestClock.adjust(minute)
-      const first = yield* counted.statements
+      const first = yield* settledCount(counted.statements)
       assert.isAbove(first, 0)
       yield* TestClock.adjust(hour)
-      const second = yield* counted.statements
+      const second = yield* settledCount(counted.statements)
       assert.isAbove(second, first)
       yield* findNewer(directory, storage)
       yield* TestClock.adjust(3 * hour)
-      assert.strictEqual(yield* counted.statements, second)
+      assert.strictEqual(yield* settledCount(counted.statements), second)
     })))
 
   it.effect("takes a result as old as each request allows, so a shorter maximum age loads live", () =>
