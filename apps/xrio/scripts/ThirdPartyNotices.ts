@@ -425,6 +425,10 @@ const readEmbedded = Effect.fn("ThirdPartyNotices.readEmbedded")(function*(name:
       }: read which version of ${name} it embeds, and keep that version's text in embeddedPackages`
     })
   }
+  // A kept text is held to the list every other package is.
+  if (!allowedLicenses.has(embedded.license)) {
+    return yield* new LicenseNotAllowed({ packageName: name, version: embedded.version, license: embedded.license })
+  }
   const [, text] = yield* fileText(
     embeddedFolder,
     path.join(embeddedFolder, `${embedded.name}@${embedded.version}`, "LICENSE")
