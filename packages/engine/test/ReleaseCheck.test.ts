@@ -506,7 +506,7 @@ describe("ReleaseCheck", () => {
       yield* settle
       assert.lengthOf(server.received, 0)
       assert.deepStrictEqual(readAsNewer(directory, "SELECT list FROM release_checks"), [])
-    }).pipe(Effect.scoped, Effect.provide(layer), Effect.provide(NodeServices.layer))
+    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(layer, NodeServices.layer)))
   })
 
   it.effect("waits twice as long after each failure of its database in a row, up to a day", () => {

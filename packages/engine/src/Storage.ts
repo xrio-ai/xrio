@@ -815,7 +815,7 @@ const versionCheck = Effect.fnUntraced(function*(known: number) {
         tell
           ? Effect.logError(newer.message).pipe(
             Effect.annotateLogs({ found: newer.found, known: newer.known }),
-            Effect.catchCause(() => Effect.void)
+            Effect.ignoreCause
           )
           : Effect.void
       ),
@@ -877,9 +877,7 @@ const checkedConnection = (
       : Exit.isFailure(exit)
       ? unprepared(connection, "ROLLBACK")
       : unprepared(connection, "COMMIT").pipe(
-        Effect.catch((error) =>
-          Effect.andThen(isTransaction() ? unprepared(connection, "ROLLBACK") : Effect.void, Effect.fail(error))
-        )
+        Effect.tapError(() => isTransaction() ? unprepared(connection, "ROLLBACK") : Effect.void)
       )
   const run = <A>(sql: string, statement: Effect.Effect<A, SqlError>): Effect.Effect<A, SqlError> =>
     checkpointStatement.test(sql)

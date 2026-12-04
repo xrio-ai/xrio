@@ -51,7 +51,7 @@ export const assertRefusedForNewer = <A, E>(exit: Exit.Exit<A, E>, what: string)
   if (Exit.isFailure(exit)) {
     const error = Option.getOrUndefined(Cause.findErrorOption(exit.cause))
     assert.include(
-      error !== undefined && typeof error === "object" && "reason" in error ? String(error.reason) : "",
+      typeof error === "object" && error !== null && "reason" in error ? String(error.reason) : "",
       refusal.message,
       `${what}'s error does not say why`
     )
