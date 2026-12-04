@@ -7,6 +7,8 @@ system ELF file given a symbol table, so that stripping can be seen. The
 readers of ELF section headers and of browser/fonts/sources.txt are also
 checked on generated input."""
 
+import contextlib
+import errno
 import hashlib
 import importlib.util
 import io
@@ -19,6 +21,7 @@ import subprocess
 import tarfile
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 
@@ -135,15 +138,32 @@ def sha256(data):
 
 class Fixture:
     """An output directory with build.sh's record of its chrome, a copy of
-    this repository's browser/ and of what else packing reads, and an
-    installer module, in a temporary folder."""
+    this repository's browser/ and of what else packing reads, and a
+    checkout's src with its installer module, in a temporary folder; and
+    first on PATH a stand-in for gn, which names the files of RUNTIME_DEPS
+    as `gn desc` names chrome's runtime dependencies."""
 
     def __init__(self, root):
         self.root = root
-        self.out = root / "out"
+        self.src = root / "src"
+        self.out = root / "src/out/Release"
         self.repo = root / "repo"
-        self.installer = root / "installer.py"
-        self.installer.write_text(INSTALLER)
+        self.installer = self.src / "chrome/installer/linux/common/installer.py"
+        self.write(self.installer, INSTALLER.encode())
+        self.deps = root / "runtime_deps.txt"
+        self.write_deps(RUNTIME_DEPS)
+        tools = root / "gn-tools"
+        self.write(
+            tools / "gn",
+            (
+                "#!/bin/sh\n"
+                '[ "$*" = "desc out/Release //chrome:chrome runtime_deps" ] && [ "$PWD" = '
+                f"'{self.src}' ] || {{ echo \"unexpected: $*\" >&2; exit 1; }}\n"
+                f"exec cat '{self.deps}'\n"
+            ).encode(),
+        )
+        (tools / "gn").chmod(0o755)
+        self.path = f"{tools}:{os.environ['PATH']}"
         shutil.copytree(REPOSITORY / "browser", self.repo / "browser")
         self.write(self.repo / "infra/ci-runner/browser-inputs.sh", (REPOSITORY / "infra/ci-runner/browser-inputs.sh").read_bytes())
         for name in ("chrome", "chrome_crashpad_handler", "libffmpeg.so", "libvulkan.so.1", "lib/libc++.so",
@@ -163,6 +183,9 @@ class Fixture:
         for name in ("desktop-a.json", "laptop-b.json"):
             self.write_persona(name, VERSION)
         self.record()
+
+    def write_deps(self, lines):
+        self.write(self.deps, ("\n".join(lines) + "\n").encode())
 
     @staticmethod
     def write(path, data):
@@ -201,7 +224,7 @@ class Fixture:
 
     def pack(self, name="browser.tar.xz"):
         archive = self.root / name
-        pack.pack(self.installer, self.repo, self.out, archive)
+        pack.pack(self.src, self.repo, self.out, archive)
         return archive
 
     def said(self, archive):
@@ -209,6 +232,17 @@ class Fixture:
         with tarfile.open(archive, "r:xz") as tar:
             return json.load(tar.extractfile("xrio-build.json"))
 
+
+# What gn names as chrome's runtime dependencies in the fixture's output
+# directory, as it does: executables with ./, the source tree's files with
+# ../../, and files of other targets chrome loads, the Vulkan test library
+# among them.
+RUNTIME_DEPS = [
+    "./chrome", "./chrome_crashpad_handler", "./libffmpeg.so", "./libvulkan.so.1", "./lib/libc++.so",
+    "./libVkICD_mock_icd.so", "resources.pak", "icudtl.dat", "locales/en-US.pak", "locales/fr.pak",
+    "vk_swiftshader_icd.json", "default_apps/external_extensions.json", "default_apps/libhelper.so",
+    "gen/version.h", "../../third_party/test_fonts/font.ttf", "../../chrome/VERSION",
+]
 
 # What the stand-in installer installs in Chrome's folder from the fixture's
 # output directory, with no setuid sandbox, by the names it installs them
@@ -239,6 +273,9 @@ class PackTest(unittest.TestCase):
         self.addCleanup(self.folder.cleanup)
         self.root = Path(self.folder.name)
         self.fixture = Fixture(self.root)
+        path = os.environ["PATH"]
+        os.environ["PATH"] = self.fixture.path
+        self.addCleanup(os.environ.__setitem__, "PATH", path)
 
     def test_the_list_is_the_installers_without_what_it_leaves_out_with_xrios_own(self):
         self.assertEqual(set(pack.LEFT_OUT), {"chrome-management-service"})
@@ -280,7 +317,7 @@ class PackTest(unittest.TestCase):
         said = self.fixture.said(archive)
         self.assertEqual(set(said), {"version", "build", "inputs"})
         self.assertEqual((said["version"], said["inputs"]), (VERSION, self.fixture.inputs()))
-        lines = "".join(
+        lines = f"inputs {said['inputs']}\n" + "".join(
             f"{modes[name]:o} {sha256((unpacked / name).read_bytes())} {name}\n" for name in sorted(modes)
         )
         self.assertEqual(said["build"], sha256(lines.encode())[:16])
@@ -316,6 +353,8 @@ class PackTest(unittest.TestCase):
         self.assertNotEqual(first.read_bytes(), second.read_bytes())
         self.assertEqual(self.fixture.said(second)["inputs"], self.fixture.inputs())
         self.assertNotEqual(self.fixture.said(first)["inputs"], self.fixture.said(second)["inputs"])
+        # The same files, built from other inputs, are another build.
+        self.assertNotEqual(self.fixture.said(first)["build"], self.fixture.said(second)["build"])
 
     def test_refuses_a_chrome_other_than_the_recorded_one(self):
         unstripped_elf(self.fixture.out / "chrome.new")
@@ -414,6 +453,34 @@ class PackTest(unittest.TestCase):
             self.fixture.pack()
         self.assertEqual(set(self.root.iterdir()), before)
 
+    def test_packs_a_folder_with_files_an_earlier_build_left_as_one_without(self):
+        first = self.fixture.pack("first.tar.xz")
+        # Each as old as the build, so that only gn tells them from its own:
+        # an optional artifact, a locale pack the installer lists by what
+        # the folder holds, a file in a folder artifact and one no list names.
+        unstripped_elf(self.fixture.out / "libqt6_shim.so")
+        for name in ("locales/xx-XL.pak", "default_apps/old.json", "PrivacySandboxAttestationsPreloaded/manifest.json"):
+            Fixture.write(self.fixture.out / name, b"left by an earlier build")
+        for name in ("libqt6_shim.so", "locales/xx-XL.pak", "default_apps/old.json",
+                     "PrivacySandboxAttestationsPreloaded/manifest.json"):
+            os.utime(self.fixture.out / name, (1_000_000_000, 1_000_000_000))
+        second = self.fixture.pack("second.tar.xz")
+        self.assertEqual(first.read_bytes(), second.read_bytes())
+
+    def test_refuses_a_required_artifact_this_build_does_not_make(self):
+        self.fixture.write_deps([line for line in RUNTIME_DEPS if line != "icudtl.dat"])
+        with self.assertRaisesRegex(pack.PackError, "icudtl.dat, which Chromium's installer requires, is not a file this build makes"):
+            self.fixture.pack()
+
+    def test_refuses_a_libffmpeg_this_build_does_not_make(self):
+        self.fixture.write_deps([line for line in RUNTIME_DEPS if line != "./libffmpeg.so"])
+        with self.assertRaisesRegex(pack.PackError, "no libffmpeg.so"):
+            self.fixture.pack()
+
+    def test_refuses_when_gn_cannot_name_chromes_runtime_dependencies(self):
+        (self.root / "gn-tools/gn").write_text("#!/bin/sh\necho 'ERROR at //chrome/BUILD.gn' >&2\nexit 1\n")
+        with self.assertRaisesRegex(pack.PackError, "gn desc of chrome's runtime dependencies failed"):
+            self.fixture.pack()
 
     def test_refuses_a_file_built_after_its_record(self):
         os.utime(self.fixture.out / "resources.pak", (4_000_000_000, 4_000_000_000))
@@ -433,12 +500,25 @@ class PackTest(unittest.TestCase):
         os.utime(pipe, (1_000_000_000, 1_000_000_000))
 
         def rebuild():
-            with open(pipe, "wb"):
+            # Opened once the packing opens it to read, for 60 seconds at
+            # most, so that a packing that never reads it leaves no thread.
+            deadline = time.monotonic() + 60
+            while True:
+                try:
+                    end = os.open(pipe, os.O_WRONLY | os.O_NONBLOCK)
+                    break
+                except OSError as error:
+                    if error.errno != errno.ENXIO or time.monotonic() > deadline:
+                        return
+                    time.sleep(0.01)
+            try:
                 record.write_text(record.read_text().replace(f"source {'0' * 40}", f"source {'1' * 40}"))
+            finally:
+                os.close(end)
 
         builder = threading.Thread(target=rebuild)
         builder.start()
-        self.addCleanup(builder.join)
+        self.addCleanup(builder.join, 70)
         before = set(self.root.iterdir())
         with self.assertRaisesRegex(pack.PackError, "build record changed while it was packed"):
             self.fixture.pack()
@@ -469,6 +549,25 @@ class PackTest(unittest.TestCase):
         with tarfile.open(archive, "r:xz") as tar:
             packed = tuple(tar.extractfile(name).read() for name in ("xrio_fonts/Anton-Regular.ttf", "personas/laptop-b.json"))
         self.assertEqual(packed, original)
+
+    def test_reports_chrome_as_it_was_built_whatever_replaces_it_after(self):
+        # A stand-in for strip, which runs once every file is copied, makes
+        # chrome longer where packing took it, then strips as strip does.
+        real = shutil.which("strip")
+        tools = self.root / "tools"
+        tools.mkdir()
+        chrome = self.fixture.out / "chrome"
+        built = chrome.stat().st_size
+        (tools / "strip").write_text(f"#!/bin/sh\nprintf 'a later build' >> '{chrome}'\nexec '{real}' \"$@\"\n")
+        (tools / "strip").chmod(0o755)
+        os.environ["PATH"] = f"{tools}:{os.environ['PATH']}"
+        printed = io.StringIO()
+        archive = self.root / "browser.tar.xz"
+        with contextlib.redirect_stdout(printed):
+            status = pack.main([str(self.fixture.src), str(self.fixture.repo), str(self.fixture.out), str(archive)])
+        self.assertEqual(status, 0)
+        self.assertGreater(chrome.stat().st_size, built)
+        self.assertIn(f"chrome: {built} bytes as built, ", printed.getvalue())
 
 
 def archive_of(path, files):

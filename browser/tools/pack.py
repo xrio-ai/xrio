@@ -2,12 +2,12 @@
 """Pack a Linux release build of Xrio Browser into the archive that
 `xrio browser update` downloads and unpacks.
 
-    pack.py INSTALLER REPO OUT ARCHIVE
+    pack.py SRC REPO OUT ARCHIVE
 
-INSTALLER is Chromium's Linux installer, chrome/installer/linux/common/
-installer.py in the checkout the build was made from; REPO the copy of this
-repository whose browser/ it was made from; OUT the build's output directory,
-release variant; ARCHIVE the .tar.xz to write, which must not exist.
+SRC is the src directory of the Chromium checkout the build was made from,
+with depot_tools' gn on PATH; REPO the copy of this repository whose
+browser/ it was made from; OUT the build's output directory, release
+variant; ARCHIVE the .tar.xz to write, which must not exist.
 
 The build is the one build.sh recorded last in OUT/XRIO_CHROME_BUILD.txt: its
 inputs, as infra/ci-runner/browser-inputs.sh hashes them, must be REPO's, its
@@ -18,16 +18,21 @@ from another version or other patches is refused, and so is one that a
 build started while it packs changes.
 
 The archive's xrio-build.json gives the build's Chromium version, those
-inputs, and the archive's identifier: a hash of everything the archive
-ships, each file's path, mode and bytes, the Persona library among them. So
-any change to what a user gets, a rebuild of one Chromium version or a
-library corrected for it, gives another identifier, and two packings of one
-build give the same.
+inputs, and the archive's identifier: a hash of those inputs and of
+everything the archive ships, each file's path, mode and bytes, the Persona
+library among them. So any change to what a user gets or what it was built
+from, a rebuild of one Chromium version or a library corrected for it, gives
+another identifier, and two packings of one build give the same.
 
 The archive holds the files Chromium's installer installs in Chrome's own
-folder, its binaries and resources, as its InstallerConfig lists them for
-this build, with their modes, binaries stripped; none of what it adds to a
-desktop, as icons, a wrapper script or a menu entry. Of those, it leaves out
+folder, its binaries and resources, as its InstallerConfig, in SRC's
+chrome/installer/linux/common/installer.py, lists them for this build, with
+their modes, binaries stripped; none of what it adds to a desktop, as icons,
+a wrapper script or a menu entry. A file of OUT goes in only if this build
+makes it: if `gn desc OUT //chrome:chrome runtime_deps` names it among what
+chrome needs to run. So a file an earlier build left in OUT, which the
+installer would find there, stays out, and an output directory with such
+files packs as one without them. Of those, it leaves out
 the setuid sandbox, which an archive a user unpacks cannot install with its
 owner and mode, and what LEFT_OUT names. To them it adds Xrio's own, as
 XRIO_OWN names them. Nothing else of the output directory goes in. So on a
@@ -121,14 +126,39 @@ def load_installer(path):
     return module
 
 
-def installer_files(installer, out):
+def runtime_deps(src, out):
+    """The files of OUT that the build graph in SRC makes for chrome to run,
+    as `gn desc` names them, by their paths in OUT: what it names in the
+    source tree, as ../../, is none of them."""
+    try:
+        result = subprocess.run(
+            ["gn", "desc", os.path.relpath(out, src), "//chrome:chrome", "runtime_deps"],
+            cwd=src,
+            capture_output=True,
+            text=True,
+        )
+    except FileNotFoundError:
+        raise PackError("gn is not on PATH: put depot_tools on it") from None
+    if result.returncode != 0:
+        raise PackError(f"gn desc of chrome's runtime dependencies failed: {result.stdout.strip()} {result.stderr.strip()}")
+    made = set()
+    for line in result.stdout.splitlines():
+        path = PurePosixPath(line.strip())
+        if line.strip() and not line.strip().startswith("../"):
+            made.add(str(path))
+    return made
+
+
+def installer_files(installer, out, made):
     """What the installer installs in Chrome's folder for the build in OUT,
     as its InstallerConfig lists it for an unbranded build, without the
-    setuid sandbox and what LEFT_OUT names: the archive path of each file,
-    and its File. An optional artifact the build lacks is left out; a
-    required one it lacks is an error, as for the installer. A binary the
-    installer takes as its stripped copy, NAME.stripped, which only its own
-    targets build, is taken as NAME and stripped here."""
+    setuid sandbox and what LEFT_OUT names, and of it only what MADE, the
+    files this build makes, names: the archive path of each file, and its
+    File. An optional artifact the build lacks or did not make is left out,
+    and so is a locale pack it did not make, which the installer lists by
+    what OUT holds; a required one it lacks or did not make is an error. A
+    binary the installer takes as its stripped copy, NAME.stripped, which
+    only its own targets build, is taken as NAME and stripped here."""
     config = installer.InstallerConfig(
         output_dir=out,
         staging_dir=Path("."),
@@ -152,21 +182,27 @@ def installer_files(installer, out):
             source = source[: -len(".stripped")]
             strip = True
         path = out / source
+        listed_by_folder = destination.parts[0] == "locales"
         if not path.exists():
             if artifact.is_optional:
                 continue
             raise PackError(f"{out} has no {source}, which Chromium's installer requires")
         if artifact.artifact_type == installer.ArtifactType.DIRECTORY:
             # As the installer sets them: a library executable, any other file
-            # readable.
-            for found in sorted(p for p in path.rglob("*") if p.is_file()):
+            # readable. Of what this build made alone.
+            taken = [p for p in sorted(path.rglob("*")) if p.is_file() and p.relative_to(out).as_posix() in made]
+            if not taken and not artifact.is_optional:
+                raise PackError(f"{source}, which Chromium's installer requires, holds nothing this build makes")
+            for found in taken:
                 name = found.name
                 library = name.endswith(".so") or ".so." in name
                 files[str(destination / found.relative_to(path).as_posix())] = File(
                     found, EXECUTABLE if library else REGULAR
                 )
-        else:
+        elif source in made:
             files[str(destination)] = File(path, artifact.mode, strip)
+        elif not artifact.is_optional and not listed_by_folder:
+            raise PackError(f"{source}, which Chromium's installer requires, is not a file this build makes")
     if REQUIRED_LOCALE not in files:
         raise PackError(f"{out} has no {REQUIRED_LOCALE}, which Chromium's installer requires")
     return files
@@ -212,12 +248,12 @@ def persona_files(repo):
     return {f"{PERSONAS}/{path.name}": File(path, REGULAR) for path in entries}
 
 
-def plan(installer, repo, out):
+def plan(installer, repo, out, made):
     """Every file the archive holds but the build file, by its path in it:
     the installer's, then Xrio's own."""
-    files = installer_files(installer, out)
+    files = installer_files(installer, out, made)
     ffmpeg = out / "libffmpeg.so"
-    if not ffmpeg.is_file():
+    if not ffmpeg.is_file() or "libffmpeg.so" not in made:
         raise PackError(f"{out} has no libffmpeg.so, which a component build of FFmpeg needs beside chrome")
     files["libffmpeg.so"] = File(ffmpeg, EXECUTABLE, strip=True)
     files.update(font_files(out))
@@ -225,23 +261,45 @@ def plan(installer, repo, out):
     return files
 
 
+@dataclass(frozen=True)
+class Record:
+    """build.sh's record of the last build of chrome in an output directory:
+    the inputs and chrome's SHA-256 it names, and its text and file, by
+    which it is told from a record written since."""
+
+    inputs: str
+    chrome: str
+    text: bytes
+    file: tuple
+
+    @property
+    def written(self):
+        """When build.sh wrote it, in nanoseconds: once the build had ended,
+        after every file it built."""
+        return self.file[3]
+
+
 def read_record(out):
-    """build.sh's record of the last build of chrome in OUT: its fields by
-    name, each line a name and a value."""
+    """build.sh's record of the last build of chrome in OUT, whose lines are
+    each a name and a value: a release build's, naming its inputs and
+    chrome's SHA-256 once each."""
     path = out / "XRIO_CHROME_BUILD.txt"
-    if not path.is_file():
-        raise PackError(f"{out} has no XRIO_CHROME_BUILD.txt: build chrome with build.sh")
-    record = {}
-    for line in path.read_text().splitlines():
+    try:
+        with open(path, "rb") as file:
+            stat = os.fstat(file.fileno())
+            text = file.read()
+    except FileNotFoundError:
+        raise PackError(f"{out} has no XRIO_CHROME_BUILD.txt: build chrome with build.sh") from None
+    fields = {}
+    for line in text.decode(errors="replace").splitlines():
         name, _, value = line.partition(" ")
-        record.setdefault(name, value)
-    if not re.fullmatch(r"[0-9a-f]{16}", record.get("inputs", "")) or not SHA256.fullmatch(record.get("chrome", "")):
+        fields.setdefault(name, []).append(value)
+    inputs, chrome, variant = (fields.get(name, []) for name in ("inputs", "chrome", "variant"))
+    if not (len(inputs) == len(chrome) == 1 and re.fullmatch(r"[0-9a-f]{16}", inputs[0]) and SHA256.fullmatch(chrome[0])):
         raise PackError(f"{path} names no inputs or no chrome: build chrome with build.sh")
-    if record.get("variant") != "release":
-        raise PackError(f"{path} is of a {record.get('variant')} build, not a release one")
-    # build.sh writes it once the build has ended, after every file it built.
-    record["written"] = path.stat().st_mtime_ns
-    return record
+    if variant != ["release"]:
+        raise PackError(f"{path} is of a {' '.join(variant) or 'unnamed'} build, not a release one")
+    return Record(inputs[0], chrome[0], text, file_identity(stat))
 
 
 def inputs_of(repo):
@@ -310,27 +368,29 @@ def has_symbol_table_in(path):
         return has_symbol_table(read)
 
 
-def identity(stat):
-    """What tells a file's content changed: its file, size and time."""
+def file_identity(stat):
+    """What tells a file changed: which file it is, its size and its time."""
     return (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns)
 
 
 def copy_hashed(source, target, built_before=None):
-    """Copies SOURCE to TARGET: the SHA-256 of what it copied. With
-    BUILT_BEFORE, a time in nanoseconds, SOURCE must be no newer, and the
-    same file, size and time after the copy as before it."""
+    """Copies SOURCE to TARGET: the SHA-256 and the length of what it
+    copied. With BUILT_BEFORE, a time in nanoseconds, SOURCE must be no
+    newer, and the same file, size and time after the copy as before it."""
     target.parent.mkdir(parents=True, exist_ok=True)
     digest = hashlib.sha256()
+    length = 0
     with open(source, "rb") as reading, open(target, "xb") as writing:
         before = os.fstat(reading.fileno())
         if built_before is not None and before.st_mtime_ns > built_before:
             raise PackError(f"{source} is newer than the build's record: build again, and pack once it has ended")
         for block in iter(lambda: reading.read(1 << 20), b""):
             digest.update(block)
+            length += len(block)
             writing.write(block)
-    if built_before is not None and identity(os.stat(source)) != identity(before):
+    if built_before is not None and file_identity(os.stat(source)) != file_identity(before):
         raise PackError(f"{source} changed while it was packed: pack once no build runs in its directory")
-    return digest.hexdigest()
+    return digest.hexdigest(), length
 
 
 def strip_in_place(path, name):
@@ -350,18 +410,20 @@ def copy_and_check(files, tree, repo, out, record, version):
     copies: those of OUT were built no later than its record, which is still
     as it was read, chrome is the one the record names, the fonts are those
     sources.txt lists with their checksums, and every Persona library entry
-    is for VERSION. Then strips the binaries."""
+    is for VERSION. Then strips the binaries. Gives the length of chrome as
+    it was copied, before it was stripped."""
     copied = {
-        name: copy_hashed(file.source, tree / name, record["written"] if file.source.is_relative_to(out) else None)
+        name: copy_hashed(file.source, tree / name, record.written if file.source.is_relative_to(out) else None)
         for name, file in files.items()
     }
     if read_record(out) != record:
         raise PackError(f"{out}'s build record changed while it was packed: pack once no build runs there")
-    if copied["chrome"] != record["chrome"]:
+    hashes = {name: sha256 for name, (sha256, _) in copied.items()}
+    if hashes["chrome"] != record.chrome:
         raise PackError("chrome is not the one build.sh recorded: build chrome with build.sh")
     with open(repo / "browser/fonts/sources.txt") as sources:
         listed = read_sources(sources)
-    found = {name[len(FONTS) + 1 :]: sha256 for name, sha256 in copied.items() if name.startswith(f"{FONTS}/")}
+    found = {name[len(FONTS) + 1 :]: sha256 for name, sha256 in hashes.items() if name.startswith(f"{FONTS}/")}
     if set(found) != set(listed):
         missing, extra = sorted(set(listed) - set(found)), sorted(set(found) - set(listed))
         raise PackError(f"{FONTS} differs from browser/fonts/sources.txt: missing {missing}, not listed {extra}")
@@ -370,18 +432,19 @@ def copy_and_check(files, tree, repo, out, record, version):
             raise PackError(f"{FONTS}/{name} differs from its checksum in browser/fonts/sources.txt")
     for name in sorted(n for n in files if n.startswith(f"{PERSONAS}/")):
         with open(tree / name) as copy:
-            said = json.load(copy).get("device", {}).get("browserVersion")
-        if said != version:
-            raise PackError(f"{name} is for browser version {said}, not the build's {version}")
+            entry_version = json.load(copy).get("device", {}).get("browserVersion")
+        if entry_version != version:
+            raise PackError(f"{name} is for browser version {entry_version}, not the build's {version}")
     for name, file in sorted(files.items()):
         if file.strip:
             strip_in_place(tree / name, name)
+    return copied["chrome"][1]
 
 
-def payload_identifier(tree, modes):
-    """The identifier of what TREE ships: a hash of each file's path, mode
-    and bytes, in sorted order."""
-    digest = hashlib.sha256()
+def payload_identifier(inputs, tree, modes):
+    """The identifier of a build of INPUTS that ships TREE: a hash of the
+    inputs, then of each file's path, mode and bytes, in sorted order."""
+    digest = hashlib.sha256(f"inputs {inputs}\n".encode())
     for name in sorted(modes):
         file = hashlib.sha256()
         with open(tree / name, "rb") as content:
@@ -471,9 +534,9 @@ def publish(partial, archive):
         raise PackError(f"{archive} exists already") from None
 
 
-def pack(installer_path, repo, out, archive):
-    """Packs the build in OUT into ARCHIVE: the archive's identifier, and
-    the sizes of its files by their paths in it."""
+def pack(src, repo, out, archive):
+    """Packs the build in OUT into ARCHIVE: the archive's identifier, the
+    sizes of its files by their paths in it, and chrome's as it was built."""
     if archive.exists():
         raise PackError(f"{archive} exists already")
     version = (repo / "browser/chromium_version.txt").read_text().strip()
@@ -481,41 +544,42 @@ def pack(installer_path, repo, out, archive):
         raise PackError(f"browser/chromium_version.txt holds '{version}', not a version")
     record = read_record(out)
     inputs = inputs_of(repo)
-    if record["inputs"] != inputs:
-        raise PackError(f"{out} holds a build of the inputs {record['inputs']}, not {repo}'s {inputs}: build again")
-    files = plan(load_installer(installer_path), repo, out)
+    if record.inputs != inputs:
+        raise PackError(f"{out} holds a build of the inputs {record.inputs}, not {repo}'s {inputs}: build again")
+    installer = load_installer(src / "chrome/installer/linux/common/installer.py")
+    files = plan(installer, repo, out, runtime_deps(src, out))
     # Beside the archive, which may be large, and gone however packing ends.
     with tempfile.TemporaryDirectory(prefix=".packing-", dir=archive.parent) as scratch:
         tree = Path(scratch) / "tree"
-        copy_and_check(files, tree, repo, out, record, version)
+        built = copy_and_check(files, tree, repo, out, record, version)
         modes = {name: file.mode for name, file in files.items()}
-        build = payload_identifier(tree, modes)
-        said = {"version": version, "build": build, "inputs": inputs}
-        (tree / BUILD_FILE).write_text(json.dumps(said, indent=2) + "\n")
+        build = payload_identifier(inputs, tree, modes)
+        build_file = {"version": version, "build": build, "inputs": inputs}
+        (tree / BUILD_FILE).write_text(json.dumps(build_file, indent=2) + "\n")
         modes[BUILD_FILE] = REGULAR
         partial = Path(scratch) / "archive.tar.xz"
         write(partial, tree, modes)
         sizes = check(partial, modes)
         publish(partial, archive)
-    return build, sizes
+    return build, sizes, built
 
 
 def main(arguments):
     parser = argparse.ArgumentParser(description="Pack a Linux release build of Xrio Browser.")
-    parser.add_argument("installer", type=Path, help="chrome/installer/linux/common/installer.py of the checkout")
+    parser.add_argument("src", type=Path, help="the src directory of the Chromium checkout, with gn on PATH")
     parser.add_argument("repo", type=Path, help="the copy of this repository the build was made from")
     parser.add_argument("out", type=Path, help="the build's output directory")
     parser.add_argument("archive", type=Path, help="the .tar.xz to write")
     options = parser.parse_args(arguments)
     out = options.out.resolve()
     try:
-        build, sizes = pack(options.installer, options.repo.resolve(), out, options.archive)
+        build, sizes, built = pack(options.src.resolve(), options.repo.resolve(), out, options.archive)
     except (PackError, OSError) as error:
         print(f"pack.py: {error}", file=sys.stderr)
         return 1
     print(f"archive {options.archive}: build {build}, {options.archive.stat().st_size} bytes")
     print(f"unpacked: {sum(sizes.values())} bytes in {len(sizes)} files")
-    print(f"chrome: {(out / 'chrome').stat().st_size} bytes as built, {sizes['chrome']} stripped")
+    print(f"chrome: {built} bytes as built, {sizes['chrome']} stripped")
     return 0
 
 
