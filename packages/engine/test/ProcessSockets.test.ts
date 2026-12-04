@@ -104,6 +104,22 @@ describe("ProcessSockets.makeOwners", () => {
       assert.strictEqual(yield* owners.ownerOf(client(50002), relay), user)
     }))
 
+  it.effect("never takes a socket in the closed state, as a reset one is, for a connection with its ends", () =>
+    Effect.gen(function*() {
+      // Process 10 holds a socket reset earlier, whose ends another user's
+      // new connection has taken; process 11 holds a live one with other ends.
+      const { calls } = standIn([
+        [10, [{ ...browserEnd(50001), state: TcpState.closed }]],
+        [11, [browserEnd(50002)]]
+      ])
+      const owners = yield* makeOwners(calls)
+      assert.deepStrictEqual(
+        yield* Effect.flip(owners.ownerOf(client(50001), relay)),
+        new OwnerUnknown({ reason: `no process of user ${user} holds it` })
+      )
+      assert.strictEqual(yield* owners.ownerOf(client(50002), relay), user)
+    }))
+
   it.effect("passes over a process that ends while its sockets are read", () =>
     Effect.gen(function*() {
       const { calls } = standIn(

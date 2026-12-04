@@ -67,7 +67,11 @@ const searchOf = (libproc: Libproc, user: number, pids: ReadonlyArray<number>): 
     return read
   }
   const holderOf = (local: Endpoint, remote: Endpoint) => {
-    const matches = isEnd(local, remote)
+    // A reset socket keeps its ends but leaves its port free, so a socket of
+    // another connection, another user's, can have the same ends: one in the
+    // closed state is never this connection's.
+    const isEndOf = isEnd(local, remote)
+    const matches = (socket: TcpSocket) => socket.state !== TcpState.closed && isEndOf(socket)
     for (const pid of pids) {
       const read = reads.get(pid) ?? readNow(pid)
       if (read.held !== undefined && read.held.user === user && read.held.sockets.some(matches)) return read
@@ -98,10 +102,10 @@ const attempt = <A>(call: () => A) =>
  * holds. So a lookup finds a socket's user only when a process of `user`
  * holds it, and fails with {@link OwnerUnknown} for any other socket, whose
  * user it cannot read, as for a socket Linux's tables do not list. Unlike
- * Linux's tables,
- * this names who holds a socket, not who made it: the two differ only for a
- * socket a process of another user hands to one of `user`'s, which that
- * process must accept.
+ * Linux's tables, this names who holds a socket, not who made it: the two
+ * differ only for a socket a process of another user hands to one of
+ * `user`'s, which that process must accept. A socket in the closed state, as
+ * one its connection's other end reset, is never taken for a connection's.
  *
  * A lookup that finds its socket reads a few processes' sockets, a fraction
  * of a millisecond; one that does not reads every process of the user's. One
