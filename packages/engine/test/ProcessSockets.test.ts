@@ -207,10 +207,8 @@ describe("ProcessSockets.makeOwners", () => {
     }))
 
   // A read of a process's sockets that is not whole, as when a socket closes
-  // between the list of its descriptors and the read of its record, is a
-  // race only a stand-in can give; the browser's network process, which
-  // opens and closes sockets all the time, gave such reads on macOS 27.2.1
-  // at 8 and 24 Fetches at once.
+  // between the list of its descriptors and the read of its record, is a race
+  // that in a test only a stand-in gives on demand.
   it.effect("cannot tell a connection's socket when the read of the Engine's own sockets is not whole, and says so", () =>
     Effect.gen(function*() {
       const { calls } = standIn([[10, [browserEnd(50001)]]], engineEnds, undefined, [process.pid])
@@ -221,6 +219,9 @@ describe("ProcessSockets.makeOwners", () => {
       )
     }))
 
+  // The browser's network process, which opens and closes sockets all the
+  // time, gave reads that were not whole on macOS 27.2.1, at 8 and at 24
+  // Fetches at once; here a stand-in gives one on demand.
   it.effect("takes a socket found in a read of its holder's that is not whole, whose own record was read whole", () =>
     Effect.gen(function*() {
       const { calls } = standIn([[10, [browserEnd(50001)]]], engineEnds, undefined, [10])

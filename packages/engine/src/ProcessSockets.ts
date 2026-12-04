@@ -153,10 +153,9 @@ const attempt = <A>(call: () => A) =>
  * - A socket in a state no connecting client's socket is in, as closed after
  *   a reset, which keeps its ends but leaves its port free, or TIME_WAIT,
  *   whose ends TCP's rules let a new connection take over in some cases: not
- *   taken ("never takes a socket in the closed
- *   state, as a reset one is, for a connection with its ends", "takes a
- *   socket for a connection's only in a state a connecting client's socket is
- *   in").
+ *   taken ("never takes a socket in the closed state, as a reset one is, for
+ *   a connection with its ends", "takes a socket for a connection's only in a
+ *   state a connecting client's socket is in").
  * - No process of `user` holds a socket that is taken: {@link OwnerUnknown},
  *   as for another user's connection ("cannot read the user of a socket no
  *   process of the user holds, and says so"), and with its own reason when

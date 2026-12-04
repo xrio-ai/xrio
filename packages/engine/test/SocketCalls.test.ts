@@ -212,9 +212,10 @@ describe.runIf(process.platform === "darwin")("SocketCalls.libproc on macOS", ()
       if (user !== 0) assert.isUndefined(libproc.processOf(1))
     }))
 
-  // A record cut short is taken as a socket closed meanwhile, which refuses
-  // every connection checked beside it, so the records of sockets of other
-  // kinds must come whole.
+  // A record cut short is taken as a socket closed meanwhile, and in a read
+  // of the Engine's own sockets, as this process's are, it refuses every
+  // connection checked beside it, so the records of sockets of other kinds
+  // must come whole.
   it.live("reads this process's sockets whole while it holds sockets of other kinds", () =>
     Effect.gen(function*() {
       const libproc = yield* SocketCalls.libproc()
