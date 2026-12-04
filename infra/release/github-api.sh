@@ -47,11 +47,12 @@ field() { # <name>
 }
 
 # The commit the tag <tag> of <owner/name> names now, through each annotated
-# tag's object where a tag names another, up to eight deep.
+# tag's object where a tag names another, up to eight tag objects deep.
 tag_commit() { # <owner/name> <tag>
-  local answer kind sha depth
+  local answer kind sha objects
   answer=$(github --fail-with-body "$api/repos/$1/git/ref/tags/$2") || return 1
-  for ((depth = 0; depth < 8; depth++)); do
+  # objects counts the tag objects read so far.
+  for ((objects = 0; ; objects++)); do
     kind=$(json 'return value.object?.type' <<<"$answer") || return 1
     sha=$(json 'return value.object?.sha' <<<"$answer") || return 1
     case $kind in
@@ -59,51 +60,65 @@ tag_commit() { # <owner/name> <tag>
         echo "$sha"
         return 0
         ;;
-      tag) answer=$(github --fail-with-body "$api/repos/$1/git/tags/$sha") || return 1 ;;
+      tag)
+        ((objects < 8)) || return 1
+        answer=$(github --fail-with-body "$api/repos/$1/git/tags/$sha") || return 1
+        ;;
       *) return 1 ;;
     esac
   done
-  return 1
 }
 
-# The newest published release of a browser tag, read from every page of
-# the releases, as "<tag> <the id of its release-list.json, or none>";
-# nothing with none published. Newest is by when it was published: GitHub's
-# own latest release is a setting a person may leave off when publishing,
-# and a draft or another tag's release is never one. Each list is written
-# on the one published before it, so this is the list the next is written on.
-newest_browser_release() { # <owner/name>
-  local answers page found count newest
-  answers=$(mktemp)
+# Reads every page of the releases of <owner/name> once, drafts among them,
+# which GitHub lists only to those who can write, and prints two lines:
+# - "same" when <tag> has a release, draft or not; otherwise "pending
+#   <the draft's tag>" when another browser tag has a draft; otherwise "none";
+# - the newest published browser release, as "<tag> <the id of its
+#   release-list.json, or none>", or nothing with none published.
+# A browser tag starts with browser- and a digit, as the release workflow's
+# trigger has them. Newest is by when it was published: GitHub's own latest
+# release is a setting a person may leave off when publishing, and a draft
+# or another tag's release is never one. Each list is written on the one
+# published before it, so this is the list the next is written on.
+browser_releases() { # <owner/name> [<tag>]
+  local releases_page page found count state page_state newest
+  releases_page=$(mktemp)
   page=1
+  state=none
   newest=
   while :; do
-    github --fail-with-body --output "$answers" "$api/repos/$1/releases?per_page=100&page=$page" || {
-      rm -f "$answers"
+    github --fail-with-body --output "$releases_page" "$api/repos/$1/releases?per_page=100&page=$page" || {
+      rm -f "$releases_page"
       return 1
     }
-    # The page's length, then its newest published browser release, if any,
-    # as "<when published> <tag> <list's id>".
+    # The page's length; "same", "pending <tag>" or "none" for the page; then
+    # each published browser release, as "<when published> <tag> <list's id>".
     found=$(json '
       if (!Array.isArray(value)) return undefined
-      const published = value.filter((release) =>
-        release.draft === false && typeof release.published_at === "string"
-        && /^browser-[0-9]/u.test(release.tag_name ?? "")
-      )
-      const lines = published.map((release) => {
-        const lists = (release.assets ?? []).filter((asset) => asset.name === "release-list.json")
-        return [release.published_at, release.tag_name, lists.length === 1 ? lists[0].id : "none"].join(" ")
-      })
-      return [value.length, ...lines].join("\n")
-    ' <"$answers") || {
-      rm -f "$answers"
+      const [tag] = args
+      const browser = value.filter((release) => /^browser-[0-9]/u.test(release.tag_name ?? ""))
+      const same = tag !== "" && value.some((release) => release.tag_name === tag)
+      const pending = browser.find((release) => release.draft === true)
+      const state = same ? "same" : pending ? "pending " + pending.tag_name : "none"
+      const lines = browser
+        .filter((release) => release.draft === false && typeof release.published_at === "string")
+        .map((release) => {
+          const lists = (release.assets ?? []).filter((asset) => asset.name === "release-list.json")
+          return [release.published_at, release.tag_name, lists.length === 1 ? lists[0].id : "none"].join(" ")
+        })
+      return [value.length, state, ...lines].join("\n")
+    ' "${2-}" <"$releases_page") || {
+      rm -f "$releases_page"
       return 1
     }
     count=$(head -n 1 <<<"$found")
-    newest=$(printf '%s\n%s\n' "$newest" "$(tail -n +2 <<<"$found")" | LC_ALL=C sort | tail -n 1)
+    page_state=$(sed -n 2p <<<"$found")
+    [[ $state == same || $page_state == none ]] || state=$page_state
+    newest=$(printf '%s\n%s\n' "$newest" "$(tail -n +3 <<<"$found")" | LC_ALL=C sort | tail -n 1)
     ((count == 100)) || break
     page=$((page + 1))
   done
-  rm -f "$answers"
+  rm -f "$releases_page"
+  echo "$state"
   [[ -z $newest ]] || echo "${newest#* }"
 }

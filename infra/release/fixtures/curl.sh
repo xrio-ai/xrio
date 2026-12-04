@@ -7,12 +7,15 @@
 # call's after a line "--". Nothing reaches the network. It answers from:
 # - FAKE_RELEASES, the first page of releases, [] by default, or from
 #   FAKE_RELEASES_DIR, whose page-<n>.json is page n, [] where there is none;
-#   FAKE_PAGES_FAIL, set when asking for a page fails;
+#   FAKE_RELEASES_LATER, when set, the first page once a draft is made, as
+#   when a release is published or its list replaced during the upload;
+#   FAKE_PAGES_FAIL, set when asking for a page fails, or "later" when it
+#   fails only once a draft is made;
 # - FAKE_DRAFT, whether the release it makes is a draft, true by default;
 # - FAKE_FAILS, a file whose upload fails;
 # - FAKE_TAG_SHAS, the commits the tag names at each read in turn, the last
-#   from then on, and FAKE_TAG_ANNOTATED, the number of annotated tags, 1 or
-#   2, between the tag's ref and its commit;
+#   from then on, and FAKE_TAG_ANNOTATED, the number of annotated tag objects
+#   between the tag's ref and its commit, none by default;
 # - FAKE_ASSET, the file an asset's download gives, and FAKE_ASSET_FAILS,
 #   set when the download fails.
 set -euo pipefail
@@ -40,14 +43,28 @@ url=${!#}
 answer() {
   if [[ -n $output ]]; then cat >"$output"; else cat; fi
 }
+# The <n>th annotated tag object's SHA-1.
+tag_object() { # <n>
+  printf 'a%039d' "$1"
+}
+# The answer for a ref or a tag object that names <type> <sha>.
+names() { # <type> <sha>
+  printf '{"object": {"type": "%s", "sha": "%s"}}\n' "$1" "$2" | answer
+}
+drafted=
+[[ ! -e $FAKE_LOG/request ]] || drafted=1
+pages_fail=${FAKE_PAGES_FAIL:-}
+[[ $pages_fail != later ]] || pages_fail=$drafted
 case "$method $url" in
   "GET "*/releases\?per_page=100\&page=*)
-    if [[ -n ${FAKE_PAGES_FAIL:-} ]]; then
+    if [[ -n $pages_fail ]]; then
       echo '{"message": "Server Error"}' | answer
       exit 22
     fi
     page=${url##*page=}
-    if [[ -n ${FAKE_RELEASES_DIR:-} ]]; then
+    if [[ -n ${FAKE_RELEASES_LATER:-} && -n $drafted ]]; then
+      if [[ $page == 1 ]]; then printf '%s\n' "$FAKE_RELEASES_LATER" | answer; else echo '[]' | answer; fi
+    elif [[ -n ${FAKE_RELEASES_DIR:-} ]]; then
       if [[ -f $FAKE_RELEASES_DIR/page-$page.json ]]; then answer <"$FAKE_RELEASES_DIR/page-$page.json"; else echo '[]' | answer; fi
     elif [[ $page == 1 ]]; then
       printf '%s\n' "${FAKE_RELEASES:-[]}" | answer
@@ -60,22 +77,12 @@ case "$method $url" in
     reads=$(wc -l <"$FAKE_LOG/tag-reads")
     read -r -a shas <<<"${FAKE_TAG_SHAS:-cccccccccccccccccccccccccccccccccccccccc}"
     sha=${shas[$((reads <= ${#shas[@]} ? reads - 1 : ${#shas[@]} - 1))]}
-    if [[ -n ${FAKE_TAG_ANNOTATED:-} ]]; then
-      echo "$sha" >"$FAKE_LOG/tag-object"
-      echo '{"object": {"type": "tag", "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}' | answer
-    else
-      printf '{"object": {"type": "commit", "sha": "%s"}}\n' "$sha" | answer
-    fi
+    echo "$sha" >"$FAKE_LOG/tag-commit"
+    if ((${FAKE_TAG_ANNOTATED:-0} > 0)); then names tag "$(tag_object 1)"; else names commit "$sha"; fi
     ;;
-  "GET "*/git/tags/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa)
-    if [[ ${FAKE_TAG_ANNOTATED:-} == 2 ]]; then
-      echo '{"object": {"type": "tag", "sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}}' | answer
-    else
-      printf '{"object": {"type": "commit", "sha": "%s"}}\n' "$(<"$FAKE_LOG/tag-object")" | answer
-    fi
-    ;;
-  "GET "*/git/tags/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb)
-    printf '{"object": {"type": "commit", "sha": "%s"}}\n' "$(<"$FAKE_LOG/tag-object")" | answer
+  "GET "*/git/tags/a[0-9]*)
+    n=$((10#${url##*/a}))
+    if ((n < FAKE_TAG_ANNOTATED)); then names tag "$(tag_object $((n + 1)))"; else names commit "$(<"$FAKE_LOG/tag-commit")"; fi
     ;;
   "GET https://api.example/repos/o/r/releases/assets/"*)
     if [[ -n ${FAKE_ASSET_FAILS:-} ]]; then

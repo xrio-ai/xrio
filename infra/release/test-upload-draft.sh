@@ -23,16 +23,18 @@ printf 'archive' >"$work/files/xrio-browser-150.0.7800.12-linux-x64.tar.xz"
 printf 'sums' >"$work/files/SHA256SUMS"
 printf 'The notes, with "quotes" and a\nsecond line.\n' >"$work/notes.md"
 # A published browser release as GitHub lists it: browser-149.0.7700.<n>,
-# published <n> minutes after a fixed time, with its list's id 1000 + <n>.
-published() { # <n> [<bytes of notes>]
+# published <n> minutes after a fixed time, with its list's id 1000 + <n>
+# unless another is given.
+published() { # <n> [<bytes of notes>] [<list's id>]
   node -e '
     const [n, bytes] = [Number(process.argv[1]), Number(process.argv[2])]
+    const list = Number(process.argv[3] || 1000 + n)
     console.log(JSON.stringify({
       tag_name: "browser-149.0.7700." + n, draft: false,
       published_at: new Date(Date.UTC(2026, 10, 1) + n * 60_000).toISOString().replace(".000", ""),
-      body: "n".repeat(bytes), assets: [{ name: "SHA256SUMS", id: 2000 + n }, { name: "release-list.json", id: 1000 + n }]
+      body: "n".repeat(bytes), assets: [{ name: "SHA256SUMS", id: 2000 + n }, { name: "release-list.json", id: list }]
     }))
-  ' "$1" "${2:-0}"
+  ' "$1" "${2:-0}" "${3:-}"
 }
 # A page of the published releases <first> to <first> + <count> - 1, each
 # with <bytes> of notes, and any releases given as JSON after them.
@@ -94,10 +96,14 @@ cmp -s "$work/expected" "$work/log/uploaded" || fail "The files were not uploade
 [[ $(wc -l <"$work/log/tag-reads") -eq 2 ]] || fail "The tag was not read before the draft and after the upload"
 grep -qF 'publishes: https://github.com/o/r/releases/tag/untagged-1' "$work/stdout" || fail "The draft's address was not printed"
 
-# An annotated tag is read through its object, and through a second where
-# it names another annotated tag.
+# An annotated tag is read through its object, and through each where it
+# names another annotated tag, up to eight tag objects; nine are refused.
 FAKE_TAG_ANNOTATED=1 passes "an annotated tag"
 FAKE_TAG_ANNOTATED=2 passes "an annotated tag of an annotated tag"
+FAKE_TAG_ANNOTATED=8 passes "a chain of eight annotated tags"
+FAKE_TAG_ANNOTATED=9 refused "the commit $tag names cannot be read before the draft is made" \
+  "a chain of nine annotated tags"
+no_draft "a chain of nine annotated tags"
 
 # A list of releases larger than any one argument may be, over pages: the
 # first a hundred releases with 2 KB of notes each, over 128 KiB in all.
@@ -113,6 +119,11 @@ page "$work/pages/page-2.json" 100 3 10 "{\"tag_name\": \"$tag\", \"draft\": tru
 FAKE_RELEASES_DIR=$work/pages refused "has a release already" "a draft of the tag on the second page" \
   "browser-149.0.7700.102 1102"
 no_draft "a draft of the tag on the second page"
+# Nor does one on the first page, the second holding none.
+page "$work/pages/page-1.json" 0 99 10 "{\"tag_name\": \"$tag\", \"draft\": true}"
+page "$work/pages/page-2.json" 100 3 10
+FAKE_RELEASES_DIR=$work/pages refused "has a release already" "a draft of the tag on the first of two pages" \
+  "browser-149.0.7700.102 1102"
 FAKE_RELEASES="[{\"tag_name\": \"$tag\", \"draft\": false}]" refused "has a release already" "a published release of the tag"
 
 # Another tag's draft, not yet published or removed, stops the run, so
@@ -120,7 +131,7 @@ FAKE_RELEASES="[{\"tag_name\": \"$tag\", \"draft\": false}]" refused "has a rele
 FAKE_RELEASES='[{"tag_name": "browser-149.0.7700.1", "draft": true}]' refused \
   "browser-149.0.7700.1 has a draft release not yet published" "another tag's draft"
 no_draft "another tag's draft"
-FAKE_RELEASES='[{"tag_name": "notes-1", "draft": true}]' passes "a draft of a tag that is no browser build's"
+FAKE_RELEASES='[{"tag_name": "browser-notes", "draft": true}]' passes "a draft of a tag that is no browser build's"
 
 # The list is written on the newest published browser release, by when it
 # was published, which must still be the newest, with the same list, when
@@ -143,7 +154,26 @@ FAKE_RELEASES="[$two]" refused "are browser-149.0.7700.2 1002, not browser-149.0
 # Drafts, and releases of other tags, are never the newest.
 FAKE_RELEASES="[$one, {\"tag_name\": \"notes-9\", \"draft\": false, \"published_at\": \"2027-01-01T00:00:00Z\"}]" \
   passes "a later release of another tag" "browser-149.0.7700.1 1001"
-FAKE_PAGES_FAIL=1 refused "cannot be listed" "a page that cannot be read"
+FAKE_PAGES_FAIL=1 refused "cannot be read" "a page that cannot be read"
+no_draft "a page that cannot be read"
+
+# The newest release is read again once the files are uploaded, when the
+# releases list the draft too: a release published, or its list replaced,
+# during the upload fails the run while the draft is still a draft.
+draft="{\"tag_name\": \"$tag\", \"draft\": true, \"published_at\": null}"
+FAKE_RELEASES="[$two]" FAKE_RELEASES_LATER="[$draft, $two]" \
+  passes "the draft listed after the upload" "browser-149.0.7700.2 1002"
+[[ $(grep -c "page=1\$" "$work/log/calls") -eq 2 ]] || fail "The releases were not read before the draft and after the upload"
+after="which this list was written on: remove the draft https://github.com/o/r/releases/tag/untagged-1"
+FAKE_RELEASES="[$two]" FAKE_RELEASES_LATER="[$draft, $(published 2 0 1099)]" \
+  refused "are browser-149.0.7700.2 1099, not browser-149.0.7700.2 1002, $after" \
+  "the newest release's list replaced during the upload" "browser-149.0.7700.2 1002"
+FAKE_RELEASES="[$two]" FAKE_RELEASES_LATER="[$draft, $(published 3), $two]" \
+  refused "are browser-149.0.7700.3 1003, not browser-149.0.7700.2 1002, $after" \
+  "a release published during the upload" "browser-149.0.7700.2 1002"
+FAKE_RELEASES="[$two]" FAKE_PAGES_FAIL=later \
+  refused "cannot be read after the upload: remove the draft" "a page that cannot be read after the upload" \
+  "browser-149.0.7700.2 1002"
 
 # A tag moved before the draft is made, or during the upload.
 FAKE_TAG_SHAS=$moved refused "$tag names $moved before the draft is made" "a tag moved before the draft"

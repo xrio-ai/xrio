@@ -6,15 +6,15 @@
 #
 #   GITHUB_TOKEN=... earlier-list.sh <owner/name> <out>
 #
-# The newest is newest_browser_release's in github-api.sh: by when it was
+# The newest is browser_releases' in github-api.sh: by when it was
 # published, of the browser tags' releases, drafts never among them. It
 # writes the list to <out>, a file that must not exist, and prints that
 # release's tag and the list's id as GitHub keeps the file, which
-# upload-draft.sh checks are still the newest's before it makes a draft;
-# with no release published, as before the first, it writes and prints
-# nothing. A newest release without release-list.json fails, so that no
-# list is written without the builds of the lists before it, and so does a
-# download that fails, leaving nothing at <out>.
+# upload-draft.sh checks are still the newest's before it makes a draft and
+# again after the upload; with no release published, as before the first,
+# it writes and prints nothing. A newest release without release-list.json
+# fails, so that no list is written without the builds of the lists before
+# it, and so does a download that fails, leaving nothing at <out>.
 set -euo pipefail
 
 die() {
@@ -30,7 +30,8 @@ source "$(dirname "$0")/github-api.sh"
 github_needs "$repository"
 [[ ! -e $out && ! -L $out ]] || die "$out exists already: name a new file"
 
-newest=$(newest_browser_release "$repository") || die "the releases of $repository cannot be read"
+releases=$(browser_releases "$repository") || die "the releases of $repository cannot be read"
+newest=$(sed -n 2p <<<"$releases")
 [[ -n $newest ]] || exit 0
 read -r tag list <<<"$newest"
 [[ $list != none ]] || die "the newest release of $repository, $tag, has no release-list.json: write no list without its builds"

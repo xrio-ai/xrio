@@ -18,12 +18,14 @@
 #   after this one, its list would leave out this one's build, and published
 #   before it, this one's list would leave out its build;
 # - a newest published browser release other than <earlier>, as
-#   newest_browser_release in github-api.sh reads it, or whose list is
-#   another file than <earlier>'s, as when one was published, or its list
-#   replaced, since the list was written;
-# - a tag that no longer names <commit>, read before the draft is made and
-#   again once the files are uploaded, as when the tag was moved during the
-#   run; a tag moved after that is a person's to see before publishing.
+#   browser_releases in github-api.sh reads it, or whose list is another
+#   file than <earlier>'s, as when one was published, or its list replaced,
+#   since the list was written;
+# - a tag that no longer names <commit>.
+# It reads the newest release and the tag before the draft is made and
+# again once the files are uploaded, so that a change during the run fails
+# it while the draft is still a draft; a change after that is a person's to
+# see before publishing.
 # Each file is uploaded under its own name, which must be of letters,
 # digits, dots, dashes and underscores alone, as GitHub keeps it. It prints
 # the draft's address.
@@ -56,39 +58,29 @@ for file in "$@"; do
   [[ ${file##*/} =~ ^[A-Za-z0-9_.-]+$ ]] || die "${file##*/} is not named with letters, digits, dots, dashes and underscores alone"
 done
 
-releases_page=$(mktemp)
 draft_request=$(mktemp)
-trap 'rm -f "$releases_page" "$draft_request"' EXIT
-# Every page of the releases, drafts among them, which GitHub lists only to
-# those who can write: a page shorter than a hundred is the last.
-page=1
-while :; do
-  github --fail-with-body --output "$releases_page" "$api/repos/$repository/releases?per_page=100&page=$page" ||
-    die "the releases of $repository cannot be listed"
-  found=$(json '
-    if (!Array.isArray(value)) return undefined
-    const [tag] = args
-    const same = value.find((release) => release.tag_name === tag)
-    const pending = value.find((release) => release.draft === true && release.tag_name?.startsWith("browser-"))
-    return [value.length, same ? "same" : pending ? "pending " + pending.tag_name : "none"].join(" ")
-  ' "$tag" <"$releases_page") || die "the releases of $repository cannot be read"
-  read -r count what pending <<<"$found"
-  [[ $what != same ]] || die "$tag has a release already, draft or not: remove it, or tag the build again"
-  [[ $what != pending ]] ||
-    die "$pending has a draft release not yet published or removed: publish or remove it first, so that each list holds the builds before it"
-  ((count == 100)) || break
-  page=$((page + 1))
-done
+trap 'rm -f "$draft_request"' EXIT
 
-newest=$(newest_browser_release "$repository") || die "the releases of $repository cannot be read"
-[[ $newest == "$earlier" ]] ||
-  die "the newest published release and its list are ${newest:-none}, not ${earlier:-none}, which this list was written on: run the release again"
-
+# The newest published browser release, in <releases> as browser_releases
+# printed them, must still be <earlier>, with the same list.
+still_newest() { # <releases> <what to do otherwise>
+  local newest
+  newest=$(sed -n 2p <<<"$1")
+  [[ $newest == "$earlier" ]] ||
+    die "the newest published release and its list are ${newest:-none}, not ${earlier:-none}, which this list was written on: $2"
+}
 named_now() { # <when>
   local named
   named=$(tag_commit "$repository" "$tag") || die "the commit $tag names cannot be read $1"
   [[ $named == "$commit" ]] || die "$tag names $named $1, not $commit, the commit the files were checked against"
 }
+
+releases=$(browser_releases "$repository" "$tag") || die "the releases of $repository cannot be read"
+read -r what pending <<<"$releases"
+[[ $what != same ]] || die "$tag has a release already, draft or not: remove it, or tag the build again"
+[[ $what != pending ]] ||
+  die "$pending has a draft release not yet published or removed: publish or remove it first, so that each list holds the builds before it"
+still_newest "$releases" "run the release again"
 named_now "before the draft is made"
 
 # The request goes in a file: curl's standard input carries the token.
@@ -114,4 +106,7 @@ for file in "$@"; do
   echo "Uploaded ${file##*/}"
 done
 named_now "after the upload: remove the draft $address"
+releases=$(browser_releases "$repository" "$tag") ||
+  die "the releases of $repository cannot be read after the upload: remove the draft $address"
+still_newest "$releases" "remove the draft $address, then run the release again"
 echo "The draft release of $tag, which a person publishes: $address"
