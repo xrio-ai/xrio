@@ -17,7 +17,15 @@ const [major = 0, minor = 0, build = 0, patch = 0] = library.split(".").map(Numb
 /** A build older than the library's version, of its major version: one this release runs on macOS, not on Linux. */
 const older = `${major}.${minor}.${build - 1}.${patch}`
 
-const listUrl = new URL("https://releases.example/xrio/releases.json")
+/**
+ * Addresses a list may be served from, as the Engine takes one: the pin must
+ * be found in the list alike from each, a mirror on this machine among them.
+ */
+const listUrls = [
+  new URL("https://releases.example/xrio/releases.json"),
+  new URL("https://mirror.example/other/path/releases.json"),
+  new URL("http://127.0.0.1:8080/releases.json")
+]
 const decodeList = Schema.decodeUnknownSync(ReleaseList.ReleaseList)
 
 /** A download as the release list's writer writes one, for the archive `name` of the build `identifier`. */
@@ -95,19 +103,22 @@ describe("PinnedBuildWriter.writePin", () => {
           },
           locationDatabase: { sha256: "c".repeat(64), size: 21_473_164, buildEpoch: 1_764_547_200 }
         })
-        // The pin and the list agree where install looks: each platform's download, found by the pin.
+        // The pin and the list agree where install looks: each platform's download, found by the pin, wherever the
+        // list is served from.
         const list = decodeList(written)
         for (const [platform, listed] of Object.entries(first?.downloads ?? {})) {
           const pinned = PinnedBuild.pinnedFor(pin, platform)
           assert.isDefined(pinned, platform)
           if (pinned === undefined) continue
-          const usable = PinnedBuild.downloadIn(list, listUrl, pin.version, pinned, platform)
-          assert.deepStrictEqual(Result.isSuccess(usable) ? usable.success.download : usable.failure, listed)
+          for (const listUrl of listUrls) {
+            const usable = PinnedBuild.downloadIn(list, listUrl, pin.version, pinned, platform)
+            assert.deepStrictEqual(Result.isSuccess(usable) ? usable.success.download : usable.failure, listed)
+          }
         }
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
   )
 
-  it.effect("pins no location database for a first build that gives none, as a pin written before builds gave one", () =>
+  it.effect("pins no location database for a first build that gives none, as a list written by hand may", () =>
     Effect.gen(function*() {
       const { locationDatabase: _, ...first } = written.builds[0] ?? {}
       const { exit, pinFile } = yield* pinFrom({ builds: [first] })
@@ -142,10 +153,40 @@ describe("PinnedBuildWriter.writePin", () => {
       withFirst({ version: older }),
       `The release list's first build, ${older}, is not one this release of xrio runs on linux-`
     ],
+    ...["plan9-x64", "linux-x86_64", "linux-", "linux"].map((platform) =>
+      [
+        `a first build with a download for ${platform}, a platform Node never names`,
+        withFirst({ downloads: { [platform]: download("a.tar.xz", "0123456789abcdef", "a") } }),
+        `has a download for ${platform}, which is not a platform as Node names one`
+      ] as const
+    ),
+    ...[
+      ["of plain http", "http://releases.example/downloads/a.tar.xz", "is not an https URL"],
+      ["of plain http to this machine", "http://127.0.0.1:8081/a.tar.xz", "is not an https URL"],
+      ["relative to the list", "a.tar.xz", "is not written as the URL Standard's parser writes it back"],
+      [
+        "with no host of its own",
+        "https:/downloads/a.tar.xz",
+        "is not written as the URL Standard's parser writes it back"
+      ],
+      ["with its host in capitals", "https://Releases.example/a.tar.xz", "is not written as the URL Standard's parser"],
+      ["with a user name", "https://user@releases.example/a.tar.xz", "Expected a URL without a user name or password"]
+    ].flatMap(([form = "", url = "", reason = ""]) => [
+      [
+        `a first build with a download URL ${form}`,
+        withFirst({ downloads: { "linux-x64": { ...download("a.tar.xz", "0123456789abcdef", "a"), url } } }),
+        `the URL of its download for linux-x64 ${reason}`
+      ] as const,
+      [
+        `a first build with a location database URL ${form}`,
+        withFirst({ locationDatabase: { ...database("c"), url } }),
+        `the URL of its location database ${reason}`
+      ] as const
+    ]),
     [
-      "a first build with a download for a platform of no system Node names",
-      withFirst({ downloads: { "plan9-x64": download("a.tar.xz", "0123456789abcdef", "a") } }),
-      "a platform of no system Node names"
+      "a list past the length the Engine reads",
+      `${JSON.stringify(written)}${" ".repeat(ReleaseList.maxListBytes - JSON.stringify(written).length + 1)}`,
+      `bytes long, past the ${ReleaseList.maxListBytes} the Engine reads`
     ]
   ]
 
@@ -160,7 +201,15 @@ describe("PinnedBuildWriter.writePin", () => {
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
   }
 
-  it.effect("runs the first build's platforms as the release does: an earlier build of its major is refused on Linux alone", () =>
+  it.effect("reads a list of the length the Engine reads, to its last byte", () =>
+    Effect.gen(function*() {
+      const text = JSON.stringify(written)
+      const { exit, pinFile } = yield* pinFrom(`${text}${" ".repeat(ReleaseList.maxListBytes - text.length)}`)
+      assert.isTrue(Exit.isSuccess(exit))
+      assert.strictEqual(Option.getOrThrow(yield* readPin(pinFile)).version, library)
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("pins an earlier build of its major for a macOS download, which this release runs there", () =>
     Effect.gen(function*() {
       const macOnly = withFirst({
         version: older,

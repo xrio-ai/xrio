@@ -25,7 +25,8 @@
  * - `pinned-build.json`, with `--release-list`, the build of Xrio Browser
  *   this release pins: the list's first build, the one its writer added for
  *   this release (`PinnedBuildWriter.ts`). Without it, the package pins no
- *   build, as a release run from its source pins none.
+ *   build, and neither does the checkout it is built in, from which `xrio`
+ *   reads the same file when run from its source.
  *
  * Every output is removed first, so that nothing of an earlier build is
  * packed.

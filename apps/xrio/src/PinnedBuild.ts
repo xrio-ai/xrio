@@ -10,7 +10,7 @@
  * the list says later.
  */
 import { ReleaseList } from "@xrio-dev/engine"
-import { Context, Effect, FileSystem, Option, Result, Schema } from "effect"
+import { Context, Effect, FileSystem, Option, Result, Schema, Struct } from "effect"
 import { fileURLToPath } from "node:url"
 
 /** One platform's archive of the pinned build: the identifier of the build it holds, and its SHA-256. */
@@ -20,19 +20,20 @@ export const PinnedDownload = Schema.Struct({
 })
 export type PinnedDownload = typeof PinnedDownload.Type
 
-const { buildEpoch, sha256, size } = ReleaseList.LocationDatabaseDownload.fields
-
 /**
  * The location database the pinned build's release is tested with: its
  * SHA-256, length and build time, as the list gives them. Not its URL, which
  * is the list's to give, as an archive's is.
  */
-const PinnedDatabase = Schema.Struct({ sha256, size, buildEpoch })
+const PinnedDatabase = Schema.Struct(
+  Struct.pick(ReleaseList.LocationDatabaseDownload.fields, ["sha256", "size", "buildEpoch"])
+)
 
 /**
  * The pinned build: its version, its archive for each platform, by Node's
  * platform name, as the list names it, and its location database, where its
- * build in the list gives one. A pin written before builds gave one has none.
+ * build in the list gives one. A list whose first build gives none, as one
+ * written by hand, gives a pin with none.
  */
 export const PinnedBuild = Schema.Struct({
   version: ReleaseList.BuildVersion,
@@ -60,8 +61,8 @@ const decodePin = Schema.decodeUnknownEffect(Schema.fromJsonString(PinnedBuild))
 
 /**
  * This release's pin, from the file `PinFile` names: none where there is no
- * such file, as for `xrio` run from its source, which no package's build
- * pinned; refused where the file cannot be read or holds no pin.
+ * such file, as for `xrio` run from a checkout where no build was given a
+ * release list; refused where the file cannot be read or holds no pin.
  */
 export const read = Effect.fn("PinnedBuild.read")(function*() {
   const fileSystem = yield* FileSystem.FileSystem

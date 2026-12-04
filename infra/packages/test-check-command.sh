@@ -1,24 +1,26 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-only
 # Tests check-command.sh's check of the packed xrio package's files and
-# manifest: the package, built and packed as it is, passes, and each broken
-# version of it below fails, saying what is wrong with it: a source map, a
-# source file, a test or a fixture among its files, nested or not; the
-# third-party notices, a worker script, one Persona or the whole library
-# missing, or a file beside a Persona named like one; the location
-# database's notice missing, or without DB-IP's credit or its license's link;
-# a string of the code, in a template or in quotes, or a line of the skill
-# file, that names a script or a folder of the repository, with Windows'
-# separators in a raw template, a separator written twice, or a file at its
-# top from its root, through a `..` too, though a comment that names one
-# passes; code that does not parse; a dependency of any kind, a script run at
-# install, a command that is the source's rather than the bundle's, or a name
-# other than `xrio-dev`, the one it is published under. Each is the packed
-# package with its manifest, or its files, changed. And the package as it is
-# fails where it cannot be unpacked to be read. Then the package installs and
-# runs, on Node at its floor, as `xrio-dev`, given by a relative path: its
-# command is `xrio`, and `xrio --version` and `xrio browser path` pass, while
-# the fetches fail, given a browser that is not there. And the whole check
+# manifest: the package, built with a release list and packed, passes and
+# holds the pin of the list's first build; built and packed as it is, it
+# holds no pin and passes; and each broken version of it below fails, saying
+# what is wrong with it: a source map, a source file, a test or a fixture
+# among its files, nested or not; the third-party notices, a worker script,
+# one Persona or the whole library missing, or a file beside a Persona named
+# like one; the location database's notice missing, or without DB-IP's
+# credit or its license's link; a string of the code, in a template or in
+# quotes, or a line of the skill file, that names a script or a folder of the
+# repository, with Windows' separators in a raw template, a separator written
+# twice, or a file at its top from its root, through a `..` too, though a
+# comment that names one passes; code that does not parse; a dependency of
+# any kind, a script run at install, a command that is the source's rather
+# than the bundle's, or a name other than `xrio-dev`, the one it is published
+# under. Each is the packed package with its manifest, or its files, changed.
+# And the package as it is fails where it cannot be unpacked to be read. Then
+# the package installs and runs, on Node at its floor, as `xrio-dev`, given
+# by a relative path: its command is `xrio`, and `xrio --version` and `xrio
+# browser path` pass, while the fetches fail, given a browser that is not
+# there. And the whole check
 # refuses to run without a browser to run the command with.
 set -euo pipefail
 # So that a command substitution stops at its first failing step too, as `set -e` alone does not.
@@ -27,7 +29,8 @@ here="$(cd "$(dirname "$0")" && pwd)"
 root="$(cd "$here/../.." && pwd)"
 fixture="$(mktemp -d)"
 readonly here root fixture
-trap 'rm -rf "$fixture"' EXIT
+# The pin a build given a release list leaves in the package's folder, which the source's command would read too.
+trap 'rm -rf "$fixture"; rm -f "$root/apps/xrio/pinned-build.json"' EXIT
 fail() { echo "FAIL: $*" >&2; exit 1; }
 
 # shellcheck source=pack.sh
@@ -36,7 +39,45 @@ source "$here/pack.sh"
 source "$here/program.sh"
 # shellcheck source=test-packed.sh
 source "$here/test-packed.sh"
+# Built with a release list, the package holds the pin of the list's first build, and passes the check. The list
+# is one of the Persona library's version, which the build checks this release runs; the pin it must hold is the
+# first build's version, and per platform its identifier and SHA-256, with its location database's.
+node -e "
+  const { readdirSync, readFileSync, writeFileSync } = require('node:fs')
+  const [personas, list, pin] = process.argv.slice(1)
+  const [version] = readdirSync(personas).filter((name) => name.endsWith('.json'))
+    .map((name) => JSON.parse(readFileSync(personas + '/' + name, 'utf8')).device.browserVersion)
+  const download = { url: 'https://releases.example/a.tar.xz', sha256: 'a'.repeat(64), size: 10, executable: 'chrome',
+    build: '0123456789abcdef' }
+  const database = { url: 'https://releases.example/d.mmdb.gz', sha256: 'c'.repeat(64), size: 20, buildEpoch: 1764547200 }
+  const first = { version, security: true, downloads: { 'linux-x64': download }, locationDatabase: database }
+  const earlier = { ...first, version: '1.0.0.0', downloads: { 'linux-x64': { ...download, sha256: 'b'.repeat(64) } } }
+  writeFileSync(list, JSON.stringify({ builds: [first, earlier] }))
+  writeFileSync(pin, JSON.stringify({ version, downloads: { 'linux-x64': { build: download.build, sha256: download.sha256 } },
+    locationDatabase: { sha256: database.sha256, size: database.size, buildEpoch: database.buildEpoch } }))
+" "$root/packages/engine/personas" "$fixture/releases.json" "$fixture/expected-pin.json"
+pinned="$(pack_package "$root/apps/xrio" "$fixture" --release-list "$fixture/releases.json")" ||
+  fail 'the xrio package does not pack with a release list'
+bash "$here/check-command.sh" --packed "$pinned" > "$fixture/pinned.log" 2>&1 || {
+  cat "$fixture/pinned.log"
+  fail 'the xrio package, packed with a release list, fails the check'
+}
+tar -xzOf "$pinned" package/pinned-build.json > "$fixture/packed-pin.json" || fail 'the xrio package packed with a release list holds no pin'
+node -e "
+  const { deepStrictEqual } = require('node:assert')
+  const { readFileSync } = require('node:fs')
+  const [packed, expected] = process.argv.slice(1).map((file) => JSON.parse(readFileSync(file, 'utf8')))
+  deepStrictEqual(packed, expected)
+" "$fixture/packed-pin.json" "$fixture/expected-pin.json" || fail 'the packed pin is not the first build of the release list'
+echo "ok: the xrio package, packed with a release list, holds the pin of its first build and passes the check"
+
+# Built with none, as below, it removes that pin and holds none.
 command="$(pack_package "$root/apps/xrio" "$fixture")" || fail 'the xrio package does not pack'
+# The whole listing first, so that no reader stops early and leaves tar writing to a closed pipe.
+listing="$(tar -tzf "$command")" || fail 'the xrio package, packed with no release list, cannot be read'
+[[ $'\n'$listing$'\n' != *$'\n'package/pinned-build.json$'\n'* ]] ||
+  fail 'the xrio package, packed with no release list, holds a pin'
+echo "ok: the xrio package, packed with no release list, holds no pin"
 bash "$here/check-command.sh" --packed "$command" > "$fixture/log" 2>&1 || {
   cat "$fixture/log"
   fail 'the xrio package, packed as it is, fails the check'

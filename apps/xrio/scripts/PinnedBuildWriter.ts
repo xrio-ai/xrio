@@ -27,9 +27,26 @@ const PinnableBuild = Schema.Struct({
 /** The list's builds as its text gives them, with the fields the Engine's reading of a build leaves out. */
 const ListedBuilds = Schema.Struct({ builds: Schema.Array(Schema.Unknown) })
 
-const decodeList = Schema.decodeUnknownResult(Schema.fromJsonString(ReleaseList.ReleaseList))
 const decodeBuilds = Schema.decodeUnknownResult(Schema.fromJsonString(ListedBuilds))
+const decodeList = Schema.decodeUnknownResult(ReleaseList.ReleaseList)
 const decodeBuild = Schema.decodeUnknownResult(PinnableBuild)
+
+/**
+ * Why `url`, a download's URL in the build to pin, may not be pinned, or
+ * none: it must be an `https` URL without a user name or password
+ * (`ReleaseList.releaseUrlProblem`), written exactly as the URL Standard's
+ * parser writes it back. Such a URL names its scheme and host itself, so
+ * `xrio browser install` reads it alike, and takes it, whatever address
+ * the list is served from, as the Engine reads a list's address
+ * (`ReleaseList.ReleaseListUrl`): a URL relative to the list, or of plain
+ * http, which `install` takes only from a list on this machine, would make
+ * the pin depend on where the list is.
+ */
+const downloadUrlProblem = (url: string): string | undefined => {
+  const parsed = URL.parse(url)
+  if (parsed === null || parsed.href !== url) return "is not written as the URL Standard's parser writes it back"
+  return parsed.protocol === "https:" ? ReleaseList.releaseUrlProblem(parsed) : "is not an https URL"
+}
 
 /**
  * The pin of the release list `text`: its first build, the one the list's
@@ -38,10 +55,11 @@ const decodeBuild = Schema.decodeUnknownResult(PinnableBuild)
  * database's SHA-256, length and build time where it gives one. Or why there
  * is none: the text is no list the Engine reads, it names no build, or its
  * first build has no download, a download `xrio browser install` cannot
- * read, or a location database that cannot be read.
+ * read, a location database that cannot be read, or a URL of either that
+ * cannot be pinned (`downloadUrlProblem`).
  */
 const pinOf = (text: string): Result.Result<PinnedBuild.PinnedBuild, string> => {
-  const listed = Result.flatMap(decodeList(text), () => decodeBuilds(text))
+  const listed = Result.flatMap(decodeBuilds(text), (builds) => Result.map(decodeList(builds), () => builds))
   if (Result.isFailure(listed)) return Result.fail(`it is no release list: ${listed.failure.message}`)
   const [first] = listed.success.builds
   if (first === undefined) return Result.fail("it names no build")
@@ -49,6 +67,14 @@ const pinOf = (text: string): Result.Result<PinnedBuild.PinnedBuild, string> => 
   if (Result.isFailure(pinnable)) return Result.fail(`its first build cannot be pinned: ${pinnable.failure.message}`)
   const { downloads, locationDatabase, version } = pinnable.success
   if (Object.keys(downloads).length === 0) return Result.fail(`its first build, ${version}, has no download`)
+  const urls = [
+    ...Object.entries(downloads).map(([platform, { url }]) => [`its download for ${platform}`, url] as const),
+    ...(locationDatabase === undefined ? [] : [["its location database", locationDatabase.url] as const])
+  ]
+  for (const [what, url] of urls) {
+    const problem = downloadUrlProblem(url)
+    if (problem !== undefined) return Result.fail(`the URL of ${what} ${problem}`)
+  }
   return Result.succeed({
     version,
     downloads: Object.fromEntries(
@@ -64,42 +90,73 @@ const pinOf = (text: string): Result.Result<PinnedBuild.PinnedBuild, string> => 
   })
 }
 
-/** The systems a platform of the list may be of, as Node names them, a platform being one joined with a processor. */
+/** The systems a platform of the list may be of, as Node names them (`process.platform`). */
 const systems: ReadonlyArray<NodeJS.Platform> = ["linux", "darwin", "win32"]
 
-/** The system of `platform`, as `ReleaseList.thisPlatform` writes one, if Node names it. */
+/** The processors a platform of the list may be for, as Node names them (`process.arch`). */
+const processors: ReadonlyArray<NodeJS.Architecture> = [
+  "arm",
+  "arm64",
+  "ia32",
+  "loong64",
+  "mips",
+  "mipsel",
+  "ppc64",
+  "riscv64",
+  "s390x",
+  "x64"
+]
+
+/**
+ * The system of `platform`, where it is a platform as `ReleaseList.thisPlatform`
+ * writes one: a system and a processor Node names, joined by a dash. A name
+ * Node never gives, as `linux-x86_64`, is one `xrio browser install` would
+ * never look up.
+ */
 const systemOf = (platform: string): NodeJS.Platform | undefined =>
-  systems.find((system) => platform.startsWith(`${system}-`))
+  systems.find((system) => processors.some((processor) => platform === `${system}-${processor}`))
 
 /**
  * Writes the pin of the release list at `listFile` (`pinOf`) to `pinFile`,
- * a file that must not exist, and gives it. A first build this release of
- * `xrio` does not run on one of its platforms (`SessionPool.runnableBuilds`)
- * is refused, since `xrio browser install` would refuse to install it there.
+ * a file that must not exist, and gives it. The list must be within the
+ * length the Engine reads (`ReleaseList.maxListBytes`), and each platform
+ * of its first build one Node names (`systemOf`). A first build this release
+ * of `xrio` does not run on one of its platforms
+ * (`SessionPool.runnableBuilds`) is refused, since `xrio browser install`
+ * would refuse to install it there.
  */
 export const writePin = Effect.fn("PinnedBuildWriter.writePin")(function*(listFile: string, pinFile: string) {
   const fileSystem = yield* FileSystem.FileSystem
-  const text = yield* fileSystem.readFileString(listFile).pipe(
+  const bytes = yield* fileSystem.readFile(listFile).pipe(
     Effect.mapError((error) => notWritten(`The release list cannot be read: ${error.message}`))
   )
-  const pin = pinOf(text)
+  if (bytes.length > ReleaseList.maxListBytes) {
+    return yield* notWritten(
+      `The release list is ${bytes.length} bytes long, past the ${ReleaseList.maxListBytes} the Engine reads`
+    )
+  }
+  // Read as the Engine reads a list's answer.
+  const pin = pinOf(Buffer.from(bytes).toString("utf8"))
   if (Result.isFailure(pin)) return yield* notWritten(`The release list cannot be pinned: ${pin.failure}`)
   const { downloads, version } = pin.success
+  const platformsOf = new Map<NodeJS.Platform, Array<string>>()
   for (const platform of Object.keys(downloads)) {
     const system = systemOf(platform)
     if (system === undefined) {
       return yield* notWritten(
-        `The release list's first build has a download for ${platform}, a platform of no system`
-          + ` Node names: expected ${systems.map((known) => `${known}-<processor>`).join(", ")}`
+        `The release list's first build has a download for ${platform}, which is not a platform as Node names one: `
+          + `expected <system>-<processor>, of ${systems.join(", ")} and ${processors.join(", ")}`
       )
     }
+    platformsOf.set(system, [...(platformsOf.get(system) ?? []), platform])
+  }
+  for (const [system, platforms] of platformsOf) {
     const runnable = yield* SessionPool.runnableBuilds(system).pipe(
       Effect.mapError((error) => notWritten(`What this release of xrio runs cannot be told: ${error.message}`))
     )
     if (!ReleaseList.runs(runnable, version)) {
       return yield* notWritten(
-        `The release list's first build, ${version}, is not one this release of xrio runs on `
-          + platform
+        `The release list's first build, ${version}, is not one this release of xrio runs on ${platforms.join(", ")}`
       )
     }
   }
