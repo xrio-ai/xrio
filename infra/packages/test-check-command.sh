@@ -59,7 +59,7 @@ node -e "
   const database = { url: 'https://releases.example/d.mmdb.gz', sha256: 'c'.repeat(64), size: 20, buildEpoch: 1764547200 }
   const first = { version, security: true, downloads: { 'linux-x64': download }, locationDatabase: database }
   const earlier = { ...first, version: '1.0.0.0', downloads: { 'linux-x64': { ...download, sha256: 'b'.repeat(64) } } }
-  writeFileSync(list, JSON.stringify({ builds: [first, earlier] }))
+  writeFileSync(list, JSON.stringify({ issuedAt: Date.UTC(2026, 11, 4), builds: [first, earlier] }))
   writeFileSync(pin, JSON.stringify({ version, downloads: { 'linux-x64': { build: download.build, sha256: download.sha256 } },
     locationDatabase: { sha256: database.sha256, size: database.size, buildEpoch: database.buildEpoch } }))
 " "$root/packages/engine/personas" "$list" "$fixture/expected-pin.json"
@@ -83,7 +83,7 @@ echo "ok: the xrio package, packed with a release list, holds the pin of its fir
 for given in "--release-list|$in_dist" "--release-list|dist/releases.json" "--release-list=../xrio/dist/releases.json|"; do
   IFS='|' read -r flag path <<< "$given"
   mkdir -p "${in_dist%/*}"
-  printf '{"builds":[]}\n' > "$in_dist"
+  printf '{"issuedAt":0,"builds":[]}\n' > "$in_dist"
   arguments=("$flag")
   [[ -z $path ]] || arguments+=("$path")
   if pack_package "$root/apps/xrio" "$fixture" "${arguments[@]}" > "$fixture/in-dist.log" 2>&1; then

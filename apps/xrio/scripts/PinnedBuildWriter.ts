@@ -2,9 +2,12 @@
 /**
  * The pin's writer: writes the build of Xrio Browser a release of `xrio`
  * pins (`PinnedBuild`) from the release list of that release, which the
- * package's build is given (`build.ts --release-list`).
+ * package's build is given (`build.ts --release-list`): the list's text as
+ * the list's writer writes it, the text that is signed before it is served.
+ * It reads that text, not the list as served, since a signature it does not
+ * check would vouch for nothing, and the release's own list is what it pins.
  */
-import { ReleaseList, SessionPool } from "@xrio-dev/engine"
+import { ReleaseKeys, ReleaseList, SessionPool } from "@xrio-dev/engine"
 import { Effect, FileSystem, Result, Schema } from "effect"
 import type * as PinnedBuild from "../src/PinnedBuild.ts"
 
@@ -27,7 +30,8 @@ const PinnableBuild = Schema.Struct({
 /** The list's builds as its text gives them, with the fields the Engine's reading of a build leaves out. */
 const ListedBuilds = Schema.Struct({ builds: Schema.Array(Schema.Unknown) })
 
-const decodeBuilds = Schema.decodeUnknownResult(Schema.fromJsonString(ListedBuilds))
+const decodeJson = Schema.decodeUnknownResult(Schema.fromJsonString(Schema.Unknown))
+const decodeBuilds = Schema.decodeUnknownResult(ListedBuilds)
 const decodeList = Schema.decodeUnknownResult(ReleaseList.ReleaseList)
 const decodeBuild = Schema.decodeUnknownResult(PinnableBuild)
 
@@ -60,7 +64,10 @@ const downloadUrlProblem = (url: string): string | undefined => {
  * cannot be pinned (`downloadUrlProblem`).
  */
 const pinOf = (text: string): Result.Result<PinnedBuild.PinnedBuild, string> => {
-  const listed = Result.flatMap(decodeBuilds(text), (builds) => Result.map(decodeList(builds), () => builds))
+  const listed = Result.flatMap(
+    decodeJson(text),
+    (parsed) => Result.flatMap(decodeList(parsed), () => decodeBuilds(parsed))
+  )
   if (Result.isFailure(listed)) return Result.fail(`it is no release list: ${listed.failure.message}`)
   const [first] = listed.success.builds
   if (first === undefined) return Result.fail("it names no build")
@@ -123,12 +130,23 @@ const systemOf = (platform: string): NodeJS.Platform | undefined =>
   systems.find((system) => processors.some((processor) => platform === `${system}-${processor}`))
 
 /**
+ * As many signatures as a list carries, each as long as any: what a list's
+ * length is measured with, as it will be served, signed.
+ */
+const fullySigned: ReadonlyArray<ReleaseKeys.Signature> = Array.from(
+  { length: ReleaseKeys.maxSignatures },
+  () => ({ key: "0".repeat(16), signature: `${"A".repeat(86)}==` })
+)
+
+/**
  * The pin of the release list at `listFile` (`pinOf`), read whole and
  * checked before anything is written, so that the package's build takes it
- * before removing its outputs, among which the list may be. The list must be
- * within the length the Engine reads (`ReleaseList.maxListBytes`), and each
- * platform of its first build one Node names (`systemOf`). A first build this
- * release of `xrio` does not run on one of its platforms
+ * before removing its outputs, among which the list may be. The list's bytes
+ * must be UTF-8 as they stand (`ReleaseList.textOf`), as the Engine reads a
+ * list, and the list, served with as many signatures as a list carries,
+ * within the length the Engine reads (`ReleaseList.maxListBytes`). Each
+ * platform of its first build must be one Node names (`systemOf`). A first
+ * build this release of `xrio` does not run on one of its platforms
  * (`SessionPool.runnableBuilds`) is refused, since `xrio browser install`
  * would refuse to install it there.
  */
@@ -137,13 +155,16 @@ export const pinOfListFile = Effect.fn("PinnedBuildWriter.pinOfListFile")(functi
   const bytes = yield* fileSystem.readFile(listFile).pipe(
     Effect.mapError((error) => notWritten(`The release list cannot be read: ${error.message}`))
   )
-  if (bytes.length > ReleaseList.maxListBytes) {
+  const text = ReleaseList.textOf(bytes)
+  if (Result.isFailure(text)) return yield* notWritten(`The release list cannot be read: ${text.failure}`)
+  const served = Buffer.byteLength(ReleaseList.servedText(text.success, fullySigned))
+  if (served > ReleaseList.maxListBytes) {
     return yield* notWritten(
-      `The release list is ${bytes.length} bytes long, past the ${ReleaseList.maxListBytes} the Engine reads`
+      `The release list would be ${served} bytes long as served, signed, past the ${ReleaseList.maxListBytes} the `
+        + "Engine reads"
     )
   }
-  // Read as the Engine reads a list's answer.
-  const pin = pinOf(Buffer.from(bytes).toString("utf8"))
+  const pin = pinOf(text.success)
   if (Result.isFailure(pin)) return yield* notWritten(`The release list cannot be pinned: ${pin.failure}`)
   const { downloads, version } = pin.success
   const platformsOf = new Map<NodeJS.Platform, Array<string>>()

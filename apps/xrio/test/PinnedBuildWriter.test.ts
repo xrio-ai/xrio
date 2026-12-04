@@ -3,7 +3,7 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
-import { ReleaseList, SessionPool } from "@xrio-dev/engine"
+import { ReleaseKeys, ReleaseList, SessionPool } from "@xrio-dev/engine"
 import { Effect, Exit, FileSystem, Option, Result, Schema } from "effect"
 import { pinOfListFile, writePin } from "../scripts/PinnedBuildWriter.ts"
 import * as PinnedBuild from "../src/PinnedBuild.ts"
@@ -46,7 +46,11 @@ const database = (digit: string) => ({
 })
 
 /** A release list as its writer writes one: this release's build first, with an archive for two platforms, then an earlier one. */
+/** When the fixtures' lists were written, as the list's writer gives a list its `issuedAt`. */
+const issuedAt = Date.UTC(2026, 11, 4)
+
 const written = {
+  issuedAt,
   builds: [
     {
       version: library,
@@ -68,6 +72,7 @@ const written = {
 
 /** The first build of `written`, with `fields` in place of its own: a list `written` changed in its build to pin. */
 const withFirst = (fields: Record<string, unknown>) => ({
+  issuedAt,
   builds: [{ ...written.builds[0], ...fields }, ...written.builds.slice(1)]
 })
 
@@ -81,7 +86,9 @@ const pinFrom = (list: unknown) =>
     const fileSystem = yield* FileSystem.FileSystem
     const folder = yield* fileSystem.makeTempDirectoryScoped()
     const listFile = `${folder}/releases.json`
-    yield* fileSystem.writeFileString(listFile, typeof list === "string" ? list : JSON.stringify(list))
+    yield* list instanceof Uint8Array
+      ? fileSystem.writeFile(listFile, list)
+      : fileSystem.writeFileString(listFile, typeof list === "string" ? list : JSON.stringify(list))
     const pinFile = `${folder}/${PinnedBuild.pinFileName}`
     const exit = yield* Effect.exit(Effect.flatMap(pinOfListFile(listFile), (pin) => writePin(pin, pinFile)))
     return { exit, pinFile }
@@ -91,7 +98,15 @@ const pinFrom = (list: unknown) =>
 const readBack = (pinFile: string) => PinnedBuild.read().pipe(Effect.provideService(PinnedBuild.PinFile, pinFile))
 
 /** `text` padded with blanks to `bytes` bytes, as the Engine measures a list. */
-const paddedTo = (text: string, bytes: number) => `${text}${" ".repeat(bytes - Buffer.byteLength(text))}`
+/** As many signatures as a list carries, each as long as any, as the list is measured served. */
+const fullySigned = Array.from(
+  { length: ReleaseKeys.maxSignatures },
+  () => ({ key: "0".repeat(16), signature: `${"A".repeat(86)}==` })
+)
+
+/** `text` padded with blanks so that, served with `fullySigned`, it is `bytes` bytes long. */
+const servedAs = (text: string, bytes: number) =>
+  `${text}${" ".repeat(bytes - Buffer.byteLength(ReleaseList.servedText(text, fullySigned)))}`
 
 describe("PinnedBuildWriter", () => {
   it.effect(
@@ -128,7 +143,7 @@ describe("PinnedBuildWriter", () => {
   it.effect("pins no location database for a first build that gives none, as a list written by hand may", () =>
     Effect.gen(function*() {
       const { locationDatabase: _, ...first } = written.builds[0] ?? {}
-      const { exit, pinFile } = yield* pinFrom({ builds: [first] })
+      const { exit, pinFile } = yield* pinFrom({ issuedAt, builds: [first] })
       assert.isTrue(Exit.isSuccess(exit))
       const pin = Option.getOrThrow(yield* readBack(pinFile))
       assert.isFalse(Object.hasOwn(pin, "locationDatabase"))
@@ -138,7 +153,13 @@ describe("PinnedBuildWriter", () => {
   const refusals: ReadonlyArray<readonly [string, unknown, string]> = [
     ["text that is no JSON", "{", "it is no release list"],
     ["a list the Engine does not read", { builds: [{ version: library, downloads: {} }] }, "it is no release list"],
-    ["a list of no build", { builds: [] }, "it names no build"],
+    ["a list of no build", { issuedAt, builds: [] }, "it names no build"],
+    ["a list with no time it was written", { builds: written.builds }, "it is no release list"],
+    [
+      "a list whose bytes break UTF-8",
+      Buffer.concat([Buffer.from(JSON.stringify(written).slice(0, -1)), Buffer.from([0xff]), Buffer.from("}")]),
+      "The release list cannot be read: it is not UTF-8 text"
+    ],
     ["a first build with no download", withFirst({ downloads: {} }), `its first build, ${library}, has no download`],
     [
       "a first build with a download install cannot read",
@@ -192,8 +213,8 @@ describe("PinnedBuildWriter", () => {
     ]),
     [
       "a list past the length the Engine reads",
-      paddedTo(JSON.stringify(written), ReleaseList.maxListBytes + 1),
-      `bytes long, past the ${ReleaseList.maxListBytes} the Engine reads`
+      servedAs(JSON.stringify(written), ReleaseList.maxListBytes + 1),
+      `bytes long as served, signed, past the ${ReleaseList.maxListBytes} the Engine reads`
     ]
   ]
 
@@ -208,9 +229,9 @@ describe("PinnedBuildWriter", () => {
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
   }
 
-  it.effect("reads a list of the length the Engine reads, to its last byte", () =>
+  it.effect("reads a list of the length the Engine reads once it is served, signed, to its last byte", () =>
     Effect.gen(function*() {
-      const { exit, pinFile } = yield* pinFrom(paddedTo(JSON.stringify(written), ReleaseList.maxListBytes))
+      const { exit, pinFile } = yield* pinFrom(servedAs(JSON.stringify(written), ReleaseList.maxListBytes))
       assert.isTrue(Exit.isSuccess(exit))
       assert.strictEqual(Option.getOrThrow(yield* readBack(pinFile)).version, library)
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
