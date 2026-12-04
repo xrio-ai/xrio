@@ -26,6 +26,7 @@ import * as ReleaseCheck from "../src/ReleaseCheck.ts"
 import * as ReleaseList from "../src/ReleaseList.ts"
 import * as Storage from "../src/Storage.ts"
 import { maxMindDb, temporaryFile } from "./MaxMindDb.ts"
+import { migrateAsNewer, readAsNewer } from "./NewerEngine.ts"
 import { type Answer, listOf, serveReleases } from "./ReleaseServer.ts"
 import { makeFakeProxy } from "./Servers.ts"
 import { makeStandInBrowser } from "./StandInBrowser.ts"
@@ -490,6 +491,22 @@ describe("ReleaseCheck", () => {
       assert.deepStrictEqual(logged[1], newer)
       assert.lengthOf(server.received, 1)
     }).pipe(Effect.scoped, Effect.provide(layer))
+  })
+
+  it.effect("claims nothing, and so sends nothing, once a newer Engine has migrated the database", () => {
+    const { layer, logged } = warnings()
+    return Effect.gen(function*() {
+      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const server = yield* serveReleases(() => [200, json, list])
+      const storage = yield* opened(Storage.layer(directory))
+      yield* migrateAsNewer(directory)
+      yield* checking(storage, `${server.origin}/releases.json`)
+      yield* eventually(() => logged.length === 1)
+      assert.deepStrictEqual(logged, ["The release check could not use its database, and tries again later"])
+      yield* settle
+      assert.lengthOf(server.received, 0)
+      assert.deepStrictEqual(readAsNewer(directory, "SELECT list FROM release_checks"), [])
+    }).pipe(Effect.scoped, Effect.provide(layer), Effect.provide(NodeServices.layer))
   })
 
   it.effect("waits twice as long after each failure of its database in a row, up to a day", () => {

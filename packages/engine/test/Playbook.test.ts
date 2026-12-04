@@ -28,6 +28,7 @@ import { ResolvedMode, Verdict } from "xrio-contract"
 import * as Playbook from "../src/Playbook.ts"
 import * as Site from "../src/Site.ts"
 import * as Storage from "../src/Storage.ts"
+import { assertRefusedForNewer, migrateAsNewer, readAsNewer } from "./NewerEngine.ts"
 import { messageOf, openPlaybooks } from "./Playbooks.ts"
 import { floorFor, setRoom } from "./SmallDisk.ts"
 
@@ -368,6 +369,24 @@ describe("Playbooks", () => {
       yield* later("1 minute")
       assert.deepStrictEqual(yield* keptOf(storage, acme), { attempts: 0, sites: 0 })
     }).pipe(Effect.scoped))
+
+  it.effect("records, resets and reads nothing once a newer Engine has migrated the database", () =>
+    Effect.gen(function*() {
+      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const storage = yield* Storage.layer(directory).pipe(Layer.build, Effect.map(Context.get(Storage.Storage)))
+      const service = yield* openPlaybooks(storage)
+      yield* recordAll(service, acme, "http", ["ok"])
+      yield* migrateAsNewer(directory)
+      assertRefusedForNewer(
+        yield* Effect.exit(service.record({ site: acme, mode: "headless", verdict: "ok" })),
+        "A recording"
+      )
+      assertRefusedForNewer(yield* Effect.exit(service.reset(acme)), "A reset")
+      assertRefusedForNewer(yield* Effect.exit(service.show(acme)), "A read")
+      assert.deepStrictEqual(readAsNewer(directory, "SELECT site, mode, verdict FROM playbook_attempts"), [
+        { site: acme, mode: "http", verdict: "ok" }
+      ])
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
   it.effect("never waits for another Engine's write lock in a look that finds nothing to forget", () =>
     Effect.gen(function*() {

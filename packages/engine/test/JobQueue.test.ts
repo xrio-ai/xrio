@@ -39,6 +39,7 @@ import * as Politeness from "../src/Politeness.ts"
 import { maxSiteBytes, Site } from "../src/Site.ts"
 import * as Stopwatch from "../src/Stopwatch.ts"
 import * as Storage from "../src/Storage.ts"
+import { assertRefusedForNewer, migrateAsNewer, readAsNewer } from "./NewerEngine.ts"
 import { capRoomAt, floorFor, roomUnderCap, setRoom } from "./SmallDisk.ts"
 import { hour, steppedBy } from "./WallClock.ts"
 
@@ -5787,6 +5788,47 @@ layer(NodeServices.layer, { excludeTestServices: true })("JobQueue, two Engines 
       const job = yield* first.submit(Echo, Array.from({ length: 40 }, (_, index) => `word ${index}`))
       yield* eventsOf(first, job).pipe(Effect.timeout("4 seconds"))
       assert.isTrue((yield* everyItem(first, Echo, job)).every((item) => item.status === "succeeded"))
+    }).pipe(Effect.scoped))
+
+  it.effect("writes nothing once a newer Engine has migrated the database, and leaves the item it ran to that Engine's lease", () =>
+    Effect.gen(function*() {
+      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const started = yield* Deferred.make<void>()
+      const release = yield* Deferred.make<void>()
+      const warnings: Array<string> = []
+      const logger = Logger.make(({ logLevel, message }) => {
+        if (logLevel === "Warn") warnings.push(String(Array.isArray(message) ? message[0] : message))
+      })
+      const queue = yield* openQueue(yield* diskStorage(directory), {
+        handlers: [
+          JobQueue.handle(Echo, (word) =>
+            word === "hold"
+              ? Deferred.succeed(started, undefined).pipe(Effect.andThen(Deferred.await(release)), Effect.as("HELD"))
+              : echo(word))
+        ],
+        concurrency: 1
+      }).pipe(Effect.provide(Logger.layer([logger])))
+      const job = yield* queue.submit(Echo, ["hold", "next"])
+      yield* Deferred.await(started).pipe(Effect.timeout("4 seconds"))
+      yield* migrateAsNewer(directory)
+      // Its outcome, and then the error that would take its place, are refused.
+      yield* Deferred.succeed(release, undefined)
+      for (let wait = 0; warnings.length === 0 && wait < 400; wait++) yield* Effect.sleep("10 millis")
+      assert.isNotEmpty(warnings, "the item's end was never refused")
+      assertRefusedForNewer(yield* Effect.exit(queue.submit(Echo, ["after"])), "A submit")
+      assertRefusedForNewer(yield* Effect.exit(queue.cancel(job)), "A cancel")
+      assertRefusedForNewer(yield* Effect.exit(queue.get(job)), "A read")
+      // The item is still running under this Engine's lease, which runs out
+      // for the newer Engine to start it again, and the next is still queued.
+      assert.deepStrictEqual(
+        readAsNewer(directory, "SELECT position, status, attempts, outcome FROM job_items ORDER BY position"),
+        [
+          { position: 0, status: "running", attempts: 1, outcome: null },
+          { position: 1, status: "queued", attempts: 0, outcome: null }
+        ]
+      )
+      assert.deepStrictEqual(readAsNewer(directory, "SELECT status FROM jobs"), [{ status: "running" }])
+      assert.deepStrictEqual(readAsNewer(directory, "SELECT type FROM job_events"), [])
     }).pipe(Effect.scoped))
 
   it.effect("runs a job one submits and the other follows, each seeing what the other changed", () =>
