@@ -859,10 +859,12 @@ describe("Mapper", () => {
         for (const other of others) site[`${other}/robots.txt`] = robots(`User-agent: *\n${rules}\n`)
         const { fetcher } = standIn(site)
         // The Map's monotonic clock stands still until the start URL's file, read again, is kept, and from then on
-        // moves 1 ms at each reading until the Map's time is over, where it stays. Its first reading once the
-        // stand-in has handed that file over is the robots.txt store's as it keeps the file, in the one step that then
-        // asks the time before each listed URL it matches, so the time ends after the same URLs on every machine,
-        // however long the machine took to get there. A sleep on the clock that ends after the file is handed over
+        // moves 1 ms at each reading until it is 1 ms past the Map's time, where it stays: past it, since the time
+        // limit's own start is read to the microsecond, so the time it counts can be a fraction over the Map's
+        // 2,000 ms, which a clock stopped at 2,000 would never reach. Its first reading once the stand-in has handed
+        // that file over is the robots.txt store's as it keeps the file, in the one step that then asks the time
+        // before each listed URL it matches, so the time ends after the same URLs on every machine, however long
+        // the machine took to get there. A sleep on the clock that ends after the file is handed over
         // waits for it to run, so that the Map's timer, which reads it as it wakes, cannot read it first; nothing
         // sleeps between the hand-over and the keeping. What this gives up: the case reads no time on the machine's
         // clock, so it does not check that this Map answers promptly in real time while it matches a file read near
@@ -880,7 +882,7 @@ describe("Mapper", () => {
             readings = 0
             Deferred.doneUnsafe(running, Effect.void)
           }
-          readings = Math.min(readings + 1, timeoutMs)
+          readings = Math.min(readings + 1, timeoutMs + 1)
           return heldAt + BigInt(readings) * 1_000_000n
         }
         const sleep: Clock.Clock["sleep"] = (duration) =>
