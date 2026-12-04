@@ -7,22 +7,25 @@
 # before the build, as a file or a link, pack_package refuses it and leaves
 # it there; and each broken version of it below fails, saying what is wrong
 # with it: a source map, a source file, a test or a fixture among its files,
-# nested or not; the third-party notices, a worker script, one Persona or the
-# whole library missing, or a file beside a Persona named like one; the
-# location database's notice missing, or without DB-IP's credit or its
-# license's link; a string of the code, in a template or in quotes, or a line
-# of the skill file, that names a script or a folder of the repository, with
-# Windows' separators in a raw template, a separator written twice, or a file
-# at its top from its root, through a `..` too, though a comment that names
-# one passes; code that does not parse; a dependency of any kind, a script
-# run at install, a command that is the source's rather than the bundle's,
-# or a name other than `xrio-dev`, the one it is published under. Each is the
-# packed package with its manifest, or its files, changed. And the package
-# as it is fails where it cannot be unpacked to be read. Then the package
-# installs and runs, on Node at its floor, as `xrio-dev`, given by a relative
-# path: its command is `xrio`, and `xrio --version` and `xrio browser path`
-# pass, while the fetches fail, given a browser that is not there. And the
-# whole check
+# nested or not; the third-party notices, a worker script, the character
+# maps' license, the LICENSE or the NOTICE, one Persona or the whole library
+# missing, or a file beside a Persona named like one; the NOTICE without its
+# text, or the character maps' license without it or with Adobe's copyright
+# lines alone; a folder of pdf.js's data that the package leaves out, its
+# standard fonts, its ICC profile or its WebAssembly decoders; the location
+# database's notice missing, or without DB-IP's credit or its license's link;
+# a string of the code, in a template or in quotes, or a line of the skill
+# file, that names a script or a folder of the repository, with Windows'
+# separators in a raw template, a separator written twice, or a file at its
+# top from its root, through a `..` too, though a comment that names one
+# passes; code that does not parse; a dependency of any kind, a script run at
+# install, a command that is the source's rather than the bundle's, or a name
+# other than `xrio-dev`, the one it is published under. Each is the packed
+# package with its manifest, or its files, changed. And the package as it is
+# fails where it cannot be unpacked to be read. Then the package installs and
+# runs, on Node at its floor, as `xrio-dev`, given by a relative path: its
+# command is `xrio`, and `xrio --version` and `xrio browser path` pass, while
+# the fetches fail, given a browser that is not there. And the whole check
 # refuses to run without a browser to run the command with.
 set -euo pipefail
 # So that a command substitution stops at its first failing step too, as `set -e` alone does not.
@@ -38,6 +41,15 @@ in_dist="$root/apps/xrio/dist/releases.json"
 readonly list in_dist
 trap 'rm -rf "$fixture"; rm -f "$root/apps/xrio/pinned-build.json" "$list" "$in_dist"' EXIT
 fail() { echo "FAIL: $*" >&2; exit 1; }
+
+# The check reads the repository's paths from Git's list of its files, which a copy without Git's data, as one a
+# test run on another machine makes, does not have. Outside CI, such a copy skips this test, saying so; CI runs it in
+# a checkout, where a Git that cannot list the files fails it.
+top="$(git -C "$root" rev-parse --show-toplevel 2> /dev/null)" || top=""
+if [[ $top != "$(cd "$root" && pwd -P)" && ${GITHUB_ACTIONS:-} != true ]]; then
+  echo "skipped: $root is no Git checkout, whose list of files the check of the repository's paths reads; CI runs this test in one"
+  exit 0
+fi
 
 # shellcheck source=pack.sh
 source "$here/pack.sh"
@@ -152,6 +164,15 @@ cases=(
   'flat-fixture||the package holds a file it may not: package/personas/test-phone.json|touch personas/test-phone.json'
   'notices-missing||the package lacks package/THIRD_PARTY_NOTICES.txt|rm THIRD_PARTY_NOTICES.txt'
   'worker-missing||the package lacks package/dist/Worker.js|rm dist/Worker.js'
+  'cmaps-license-missing||the package lacks package/cmaps/LICENSE|rm cmaps/LICENSE'
+  "cmaps-license-empty||the package's cmaps/LICENSE is not|: > cmaps/LICENSE"
+  "cmaps-license-copyright-only||the package's cmaps/LICENSE is not|grep -m 3 Copyright cmaps/LICENSE > copyright && mv copyright cmaps/LICENSE"
+  'license-missing||holds no LICENSE at its root|rm LICENSE'
+  'notice-missing||holds no NOTICE at its root|rm NOTICE'
+  'notice-empty||holds a NOTICE without text|: > NOTICE'
+  'standard-fonts||the package holds a file it may not: package/standard_fonts/LiberationSans-Regular.ttf|mkdir standard_fonts && touch standard_fonts/LiberationSans-Regular.ttf'
+  'icc-profile||the package holds a file it may not: package/iccs/CGATS001Compat-v2-micro.icc|mkdir iccs && touch iccs/CGATS001Compat-v2-micro.icc'
+  'wasm-decoder||the package holds a file it may not: package/wasm/openjpeg.wasm|mkdir wasm && touch wasm/openjpeg.wasm'
   "persona-missing||the package lacks package/personas/$persona|rm personas/$persona"
   "persona-lookalike||the package holds a file it may not: package/personas/${persona%.json}-json|touch personas/${persona%.json}-json"
   "personas-missing||the package lacks package/personas/$persona|rm -r personas"

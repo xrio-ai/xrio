@@ -15,6 +15,16 @@
 # XRIO_MEMORY_CEILING set to none as well, it fails the step on an oom or an
 # oom_kill alone, for a step whose peak the ceiling does not fit; any other
 # value of it, an empty one included, is refused.
+#
+# The command runs in a turn of the server's (turn.sh), which it takes first
+# and holds until it ends: one turn, or XRIO_SUITE_TURNS of them, 1 or 2, as
+# the static part's pnpm check takes. The runner reads the turns, and the
+# deployed turn.sh, through read-only mounts (remote.sh). A job's steps
+# together wait at most turn_wait_minutes for their turns, and no command
+# starts after that; a step that would wait longer fails, saying so in a line
+# of its own, and the job's timeout-minutes is its tests' time plus that
+# bound. A runner without the mounts, as one started before them, runs the
+# command without a turn and says so.
 set -euo pipefail
 
 if [[ ${GITHUB_ACTIONS:-} != true || ! -f /.dockerenv ]]; then
@@ -66,11 +76,83 @@ cancel() {
   exit 130
 }
 trap 'cancel' INT TERM
+
+readonly turn_wait_minutes=20
+readonly turn_script=${XRIO_TURN_SCRIPT:-/opt/xrio-ci-runner/turn.sh}
+suite_turns=${XRIO_SUITE_TURNS:-1}
+if [[ $suite_turns != 1 && $suite_turns != 2 ]]; then
+  echo "XRIO_SUITE_TURNS must be 1 or 2, not '$suite_turns'." >&2
+  exit 2
+fi
+turn_locks=()
+if [[ -f $turn_script ]]; then
+  export XRIO_TURNS=${XRIO_TURNS:-/opt/xrio-turns}
+  # shellcheck source=turn.sh
+  source "$turn_script"
+  # What the job's earlier steps waited, in whole seconds: each step passes
+  # its wait on rounded down, so a job's three wrapped steps can wait up to
+  # about 3 s more than the bound in all.
+  waited_file=${RUNNER_TEMP:-/tmp}/xrio-turn-waited
+  waited=$(cat "$waited_file" 2>/dev/null || echo 0)
+  [[ $waited =~ ^[0-9]+$ ]] || waited=0
+  asked=$(date +%s%N)
+  # This step's own wait is held to the bound in microseconds: whole seconds
+  # would let it take its turns up to a second after the bound.
+  started=${EPOCHREALTIME/[.,]/}
+  deadline=$((started + (turn_wait_minutes * 60 - waited) * 1000000))
+  # Microseconds left of the bound, and a count of them as seconds.
+  left_now() { left=$((deadline - ${EPOCHREALTIME/[.,]/})); }
+  as_seconds() { printf '%d.%06d' $(($1 / 1000000)) $(($1 % 1000000)); }
+  said=''
+  taken=0
+  turn_why='its earlier steps waited the whole bound'
+  # Each try, and the wait for the queue's lock within it, starts only while
+  # the bound has time left, and that wait is held to the time left. A try
+  # that started in time can still end after the bound on a slow machine, so
+  # the bound is read again once the turns are taken, and turns taken after
+  # it are given back: no step is given its turns after the bound. What the
+  # step does from then until its command starts (the log lines, and the
+  # memory recorder's start) is its own running, inside the 30 minutes its
+  # job keeps for the tests; the bound is not read again before the command.
+  while left_now && ((left > 0)); do
+    turn_lock_seconds=$(as_seconds "$left")
+    if turn_try "$suite_turns" "$asked"; then
+      left_now
+      if ((left > 0)); then
+        taken=1
+      else
+        turn_release
+        turn_why='its turns came only after the bound'
+      fi
+      break
+    fi
+    if [[ $turn_why != "$said" ]]; then echo "Waiting for a turn of the server's: $turn_why."; fi
+    said=$turn_why
+    left_now
+    if ((left >= 2000000)); then sleep 2; elif ((left > 0)); then sleep "$(as_seconds "$left")"; fi
+  done
+  waited_now=$((waited + (${EPOCHREALTIME/[.,]/} - started) / 1000000))
+  echo "$waited_now" >"$waited_file"
+  if ((!taken)); then
+    echo "::error::This job waited $turn_wait_minutes minutes for the server's turns and gives up: $turn_why." >&2
+    exit 1
+  fi
+  echo "Took $( ((suite_turns == 1)) && echo "turn ${turn_numbers[*]}" || echo "turns ${turn_numbers[*]}") of $turn_count after $((waited_now - waited)) s."
+else
+  echo "::warning::This runner has no turns of the server's ($turn_script): the command runs without one."
+fi
+# Runs its arguments without this wrapper's turns, so that nothing the
+# command leaves running holds them.
+without_turns() {
+  local fd
+  for fd in "${turn_locks[@]}"; do exec {fd}<&-; done
+  exec "$@"
+}
 if [[ -n $memory_check ]]; then
   memory=$(mktemp -d)
   # The container's own cgroup. The record reads its starting counts, then
   # creates started, which the command waits for.
-  python3 "$here/../../browser/tools/asan_resources.py" /sys/fs/cgroup "$memory_check" "$memory/resources.tsv" "$memory" &
+  without_turns python3 "$here/../../browser/tools/asan_resources.py" /sys/fs/cgroup "$memory_check" "$memory/resources.tsv" "$memory" &
   recorder=$!
   until [[ -e $memory/started ]] || ! kill -0 "$recorder" 2>/dev/null; do sleep 0.05; done
   if [[ ! -e $memory/started ]]; then
@@ -78,7 +160,7 @@ if [[ -n $memory_check ]]; then
     exit 1
   fi
 fi
-setsid -- "$@" &
+without_turns setsid -- "$@" &
 command_process=$!
 status=0
 wait "$command_process" || status=$?

@@ -1,13 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { ReleaseList, SessionPool, Storage } from "@xrio-dev/engine"
+import { ReleaseList, SessionPool, Storage, VerifiedLists } from "@xrio-dev/engine"
 import { Effect, Option, Result } from "effect"
 import { Command, Flag } from "effect/cli"
 import { randomUUID } from "node:crypto"
+import { realpath } from "node:fs/promises"
 import { InvalidRequest } from "xrio-contract"
 import * as AppArmorProfile from "./AppArmorProfile.ts"
 import * as BrowserBuilds from "./BrowserBuilds.ts"
 import { configFlag } from "./ConfigFile.ts"
-import { Exit, notInstalled, notUpdated, usageError } from "./ExitCode.ts"
+import { storageLine } from "./EngineLines.ts"
+import { databaseNotFetched, Exit, notInstalled, notUpdated, usageError } from "./ExitCode.ts"
+import * as LocationDatabaseFetch from "./LocationDatabaseFetch.ts"
 import { failWith, jsonLine, printableLine, warn, writeOutput, writeOwnOutput } from "./Output.ts"
 import * as PinnedBuild from "./PinnedBuild.ts"
 import {
@@ -33,6 +36,35 @@ const failed = (error: { readonly message: string }) => stop(error.message, notU
  * `notInstalled`.
  */
 const notDone = (message: string) => stop(message, notInstalled)
+
+/**
+ * The release list at `address`, read as the release check reads it,
+ * against the lists the state directory at `stateDirectory` keeps
+ * (`VerifiedLists.readNewer`): one earlier than the list this release goes
+ * by, issued before it or at once with a lesser signed text, is refused, and
+ * one taken is kept there in its turn. Each way it fails is said, in these
+ * words, by `fail`, which ends the command: the list cannot be read or is
+ * earlier than the one this release goes by, or the state directory cannot
+ * read or keep the lists.
+ */
+const readNewerList = <E, R>(
+  address: ReleaseList.ReleaseListUrl,
+  stateDirectory: string,
+  fail: (message: string) => Effect.Effect<never, E, R>
+) =>
+  VerifiedLists.readNewer(address).pipe(
+    Effect.provide(Storage.layer(stateDirectory)),
+    Effect.map(({ list }) => list),
+    Effect.catch((error) =>
+      fail(
+        error._tag === "ReleaseUnavailable"
+          ? `The release list cannot be read: ${error.reason}`
+          : error._tag === "StorageUnavailable" || error._tag === "MigrationFailed"
+          ? storageLine(error, "ReadReleaseLists")
+          : `The release lists read before cannot be read or kept: ${Storage.reasonOf(error)}`
+      )
+    )
+  )
 
 /**
  * What `xrio browser install` and `xrio browser update` read first: the
@@ -71,6 +103,84 @@ const stillWins = (browser: Reads["browser"]) =>
     ? ""
     : `; ${describeSource(browser.names, browser.source)} still names the browser xrio runs, which wins over it`
 
+/** Says on standard error why `xrio browser update` fetched no location database, and goes on. */
+const skipped = (why: string) => warn(`The location database was not fetched: ${why}`)
+
+/** A database's build time, in whole seconds since 1970 UTC, as its day: such as `2025-10-04`. */
+const dayOf = (seconds: number) => new Date(seconds * 1000).toISOString().slice(0, 10)
+
+/** `path` as the system resolves it, links followed, or none where it cannot be resolved. */
+const resolvedPath = (path: string) =>
+  Effect.tryPromise(() => realpath(path)).pipe(Effect.option, Effect.map(Option.getOrUndefined))
+
+/**
+ * The step `xrio browser update` takes once the browser's has ended,
+ * installing a build or not: where no setting names the location database,
+ * it fetches the one the release list `list`, at `listUrl`, gives the build
+ * this release now runs by default (`BrowserBuilds.current`), found by that
+ * build's version and identifier (`ReleaseList.locationDatabaseOf`), into
+ * the setting's default place, unless the database there is as new
+ * (`LocationDatabaseFetch.fetchInto`). A file a setting names is the user's
+ * own, and left alone. Where no installed build stands for the browser
+ * `xrio` runs, it says why on standard error and fetches nothing: no build
+ * is installed for this release, its identifier is not known, as of a build
+ * installed before identifiers were recorded or whose folder's record names
+ * another, or a setting names a browser other than that build, its file as
+ * the system resolves it, and this update installed none (`namedBrowser`,
+ * the file the setting names, given only then). Where the list gives that
+ * build no database it can read, or the fetch fails, it says why and ends
+ * with `databaseNotFetched`, the database there before kept.
+ */
+const updateDatabase = Effect.fn("xrio.browser.updateDatabase")(function*(input: {
+  readonly reads: Reads
+  readonly directory: string
+  readonly runnable: ReleaseList.Runnable
+  readonly list: ReleaseList.ReleaseList
+  readonly listUrl: URL
+  readonly platform: string
+  readonly namedBrowser: string | undefined
+}) {
+  const setting = input.reads.locationDatabase
+  if (setting.source._tag !== "Default") return yield* Effect.void
+  const file = setting.value
+  const now = yield* BrowserBuilds.current(input.directory, input.runnable).pipe(Effect.result)
+  const found = Result.isSuccess(now) ? Option.getOrUndefined(now.success) : undefined
+  // A setting may name the default build's own executable, which then stands for it.
+  if (
+    input.namedBrowser !== undefined
+    && (found === undefined || (yield* resolvedPath(input.namedBrowser)) !== found.executablePath)
+  ) {
+    return yield* skipped(
+      `${describeSource(input.reads.browser.names, input.reads.browser.source)} names the browser xrio runs, which is `
+        + "not the build this release runs by default, and this update installed none, so no build's database stands "
+        + "for it"
+    )
+  }
+  if (Result.isFailure(now)) return yield* skipped(now.failure.message)
+  if (found === undefined) return yield* skipped("no build of Xrio Browser is installed for this release")
+  const { build, version } = found
+  if (build === undefined) {
+    return yield* skipped(
+      `the identifier of Xrio Browser ${version}, installed, is not known, as its default file or its folder's record `
+        + "does not give it"
+    )
+  }
+  const notFetched = (why: string) =>
+    stop(`The location database was not fetched, and ${printableLine(file)} is as it was: ${why}`, databaseNotFetched)
+  const usable = ReleaseList.locationDatabaseOf(input.list, input.listUrl, version, build, input.platform)
+  if (Result.isFailure(usable)) return yield* notFetched(usable.failure)
+  const outcome = yield* LocationDatabaseFetch.fetchInto(file, usable.success, input.listUrl).pipe(
+    Effect.catch((error) => notFetched(error.message))
+  )
+  return yield* writeOwnOutput(
+    outcome._tag === "Installed"
+      ? `Installed the location database of Xrio Browser ${version}'s release, built ${dayOf(outcome.buildEpoch)}, at `
+        + printableLine(file)
+      : `The location database at ${printableLine(file)}, built ${dayOf(outcome.buildEpoch)}, is as new as the one of `
+        + `Xrio Browser ${version}'s release`
+  )
+})
+
 /**
  * `xrio browser update`'s handler: installs the build of Xrio Browser that
  * `ReleaseList.nextBuild` chooses from the release list for this platform,
@@ -90,19 +200,27 @@ const stillWins = (browser: Reads["browser"]) =>
  * elsewhere its patches are made for another major version; with none on the
  * list, it says so, and fails. Where the build installed already stands for
  * the one chosen, as new and one this release runs
- * (`ReleaseList.standsFor`), it downloads nothing, and says that a setting
+ * (`ReleaseList.standsFor`), it downloads no build, and says that a setting
  * naming another browser wins over it. Where the list names a newer security
  * build, or, with no browser to compare with, any, but no build this release
- * runs qualifies by its version, the newest of them is refused before
- * anything is downloaded, naming the release of `xrio` it needs; a build
+ * runs qualifies by its version, the newest of them is refused before any
+ * build is downloaded, naming the release of `xrio` it needs; a build
  * that qualifies is chosen whatever its download, which may then fail its
- * check. A setting that cannot be used, a named browser that does not say
- * its version among them, or no list to go by, ends it with code 2
- * (`usageError`). It ends with `notUpdated`, the build `xrio` ran kept,
- * where the Persona library cannot be read, the list cannot be read, the
- * list names no build this release runs where it needs one, the build the
- * list gives in its place is one this release is not made for, or a build
- * cannot be downloaded, verified or installed.
+ * check. The list is read as the release check reads it, against the lists
+ * the state directory keeps (`readNewerList`). A setting that cannot be
+ * used, a named browser that does not say its version among them, or no list
+ * to go by, ends it with code 2 (`usageError`). It ends with `notUpdated`,
+ * the build `xrio` ran kept, where the Persona library cannot be read, the
+ * list cannot be read or is earlier than the one this release goes by, the
+ * state directory cannot read or keep the lists, the list names no build
+ * this release runs where it needs one, the build the list gives in its
+ * place is one this release is not made for, or a build cannot be
+ * downloaded, verified or installed. Once the list is read and the browser's
+ * step has said what it did, or why it installed nothing, it fetches the
+ * location database the list gives the build this release then runs by
+ * default (`updateDatabase`), where no setting names one, so that a build
+ * kept is not left without its database: it ends with `databaseNotFetched`
+ * where that fails, and otherwise as the browser's step ended.
  */
 const runUpdate = Effect.fn("xrio.browser.update")(function*(input: {
   readonly config: Option.Option<string>
@@ -122,44 +240,67 @@ const runUpdate = Effect.fn("xrio.browser.update")(function*(input: {
     // which `BrowserBuilds.install`, where the update reaches it, refuses before anything is downloaded.
     Effect.catch((error) => Option.isSome(named) ? Effect.succeedNone : failed(error))
   )
+  // The file the browser a setting names is, as the Engine launches it.
+  const namedFile = Option.isSome(named)
+    ? yield* browserFileOf(named.value).pipe(Effect.catch((error) => stop(error.message, usageError)))
+    : undefined
   // None where no browser is named and none installed for this release: the update then installs its first.
-  const running = Option.isSome(named)
+  const running = namedFile !== undefined
     // A setting that cannot be used, as one naming no browser that says its version.
-    ? yield* browserFileOf(named.value).pipe(
-      Effect.flatMap(BrowserBuilds.versionOf),
-      Effect.catch((error) => stop(error.message, usageError))
-    )
+    ? yield* BrowserBuilds.versionOf(namedFile).pipe(Effect.catch((error) => stop(error.message, usageError)))
     : Option.getOrUndefined(Option.map(installed, ({ version }) => version))
   const wins = stillWins(reads.browser)
-  const list = yield* ReleaseList.read(address).pipe(
-    Effect.catch((error) => stop(`The release list cannot be read: ${error.reason}`, notUpdated))
-  )
+  const list = yield* readNewerList(address, reads.stateDirectory.value, (message) => stop(message, notUpdated))
   const platform = ReleaseList.thisPlatform()
+  /**
+   * The database's step (`updateDatabase`), once the browser's has ended:
+   * `madeDefault` says whether this update made a build the default, as it
+   * did where another install made one current meanwhile, so that a browser
+   * a setting names no longer stands in for the default.
+   */
+  const databaseStep = (madeDefault: boolean) =>
+    updateDatabase({
+      reads,
+      directory,
+      runnable,
+      list,
+      listUrl,
+      platform,
+      namedBrowser: madeDefault ? undefined : namedFile
+    })
+  /** Says `line`, what the browser's step did, then takes the database's step. */
+  const thenDatabase = (line: string, madeDefault: boolean) =>
+    Effect.andThen(writeOwnOutput(line), databaseStep(madeDefault))
+  /**
+   * Says `message`, why the browser's step installed nothing, then takes the
+   * database's step for the build kept, and ends with `notUpdated`.
+   */
+  const failedThenDatabase = (message: string) =>
+    Effect.andThen(Effect.andThen(warn(message), databaseStep(false)), Effect.fail(new Exit({ code: notUpdated })))
   const next = ReleaseList.nextBuild(ReleaseList.foundIn(list, listUrl, platform), running, runnable)
   if (next === undefined) {
     // Never up to date where this release is not made for it: an Engine of this release refuses it where Sessions
     // present Personas, and elsewhere its patches are made for another major version.
     if (running === undefined || !ReleaseList.runs(runnable, running)) {
-      return yield* stop(
+      return yield* failedThenDatabase(
         (running === undefined
           ? "No build of Xrio Browser is installed for this release of xrio"
           : `Xrio Browser ${running} is not a build this release of xrio is made for`)
-          + `, and the release list names no security build for ${platform} that it is made for`,
-        notUpdated
+          + `, and the release list names no security build for ${platform} that it is made for`
       )
     }
-    return yield* writeOwnOutput(
+    return yield* thenDatabase(
       `Xrio Browser ${running} is up to date: the release list names no newer security build for ${platform} `
-        + "that this release runs"
+        + "that this release runs",
+      false
     )
   }
   if (next._tag === "NeedsRelease") {
-    // Refused before anything is downloaded, measured against what this release is made for.
+    // Refused before any build is downloaded, measured against what this release is made for.
     if (next.reason === "Unknown") {
-      return yield* stop(
+      return yield* failedThenDatabase(
         `Xrio Browser ${next.version} needs the release of xrio made for it: this release's Persona library is not `
-          + "for one version, so no build is one it runs",
-        notUpdated
+          + "for one version, so no build is one it runs"
       )
     }
     const { madeFor } = next
@@ -170,37 +311,39 @@ const runUpdate = Effect.fn("xrio.browser.update")(function*(input: {
       ? `it is of an earlier major version than this release, made for Xrio Browser ${madeFor}, runs`
       : `this release runs Xrio Browser ${madeFor} alone, where its Sessions present Personas, and the release made `
         + `for ${next.version} carries the Persona library for it`
-    return yield* stop(
+    return yield* failedThenDatabase(
       `Xrio Browser ${next.version} needs ${next.release === "earlier" ? "an earlier" : "a newer"} release of xrio: `
-        + why,
-      notUpdated
+        + why
     )
   }
   // A build installed already counts only where this release runs it, as an Engine would refuse another.
   if (Option.isSome(installed) && ReleaseList.standsFor(runnable, installed.value.version, next.version)) {
-    // Installed already: nothing to download.
-    return yield* writeOwnOutput(
+    // Installed already: no build to download.
+    return yield* thenDatabase(
       `Xrio Browser ${installed.value.version} is installed already, at `
-        + `${printableLine(installed.value.executablePath)}${wins}`
+        + `${printableLine(installed.value.executablePath)}${wins}`,
+      false
     )
   }
   const usable = ReleaseList.downloadOf(list, listUrl, next.version, platform)
   if (Result.isFailure(usable)) {
-    return yield* stop(`Xrio Browser ${next.version} cannot be installed: ${usable.failure}`, notUpdated)
+    return yield* failedThenDatabase(`Xrio Browser ${next.version} cannot be installed: ${usable.failure}`)
   }
   const done = yield* BrowserBuilds.install(directory, next.version, usable.success, listUrl, runnable).pipe(
-    Effect.catch(failed)
+    Effect.catch((error) => failedThenDatabase(error.message))
   )
   if (done.madeCurrentByAnother) {
-    return yield* writeOwnOutput(
+    return yield* thenDatabase(
       `Xrio Browser ${done.current}, which another xrio browser install or update installed meanwhile, is as new, at `
-        + `${printableLine(done.executablePath)}${wins}`
+        + `${printableLine(done.executablePath)}${wins}`,
+      true
     )
   }
-  return yield* writeOwnOutput(
+  return yield* thenDatabase(
     `Installed Xrio Browser ${next.version}${running === undefined ? "" : `, which replaces ${running},`} at `
       + printableLine(done.executablePath)
-      + (wins === "" ? "; xrio runs it from the next Engine that starts" : wins)
+      + (wins === "" ? "; xrio runs it from the next Engine that starts" : wins),
+    true
   )
 })
 
@@ -208,7 +351,9 @@ const update = Command.make("update", { config: configFlag, settings: settingsFl
   Command.withDescription(
     "Install the newest security build of Xrio Browser this release of xrio runs, from a release list signed by a "
       + "key this release trusts, verified by its SHA-256, when the browser xrio runs is older, is one this release is "
-      + "not made for, or is none; xrio runs it from the next Engine that starts where no setting names a browser"
+      + "not made for, or is none; xrio runs it from the next Engine that starts where no setting names a browser. "
+      + "Where no setting names the location database, fetch the one the list gives the build xrio then runs by "
+      + "default, verified the same way, unless the one in its default place is as new"
   )
 )
 
@@ -219,21 +364,23 @@ const update = Command.make("update", { config: configFlag, settings: settingsFl
  * (`PinnedBuild.isPinned`). Where the default is that build already, it
  * downloads nothing, and says so. Where a folder of the browser directory
  * holds it, as one installed before and no longer the default, it makes that
- * folder the default (`BrowserBuilds.select`), downloading nothing. Otherwise
- * it installs it from the release list (`BrowserBuilds.install`): the list's
- * download of the pinned identifier, taken only where its SHA-256 is the
- * pin's (`PinnedBuild.downloadIn`), verified against that SHA-256 and the
- * list's length before anything of it is used. Any other default, a newer
- * build `xrio browser update` installed among them, is replaced, its folder
- * kept; under the lock, a default another install made the pinned build
- * meanwhile is kept. A setting naming the browser `xrio` runs still wins
- * over the default, and it says so; the default it resolves to is not read,
- * so that one that cannot be run is replaced. A setting that cannot be used,
- * or no list to go by where it downloads, ends it with code 2
- * (`usageError`): a build already installed needs no list. Where it cannot
- * make the pinned build the default, it ends with `notInstalled`, every
- * build and the default as they were, and nothing of the download left; the
- * browser directory may be left made, or private (`BrowserBuilds.install`).
+ * folder the default (`BrowserBuilds.select`), downloading nothing.
+ * Otherwise it installs it from the release list (`BrowserBuilds.install`),
+ * read as the release check reads it, against the lists the state directory
+ * keeps (`readNewerList`): the list's download of the pinned identifier,
+ * taken only where its SHA-256 is the pin's (`PinnedBuild.downloadIn`),
+ * verified against that SHA-256 and the list's length before anything of it
+ * is used. Any other default, a newer build `xrio browser update` installed
+ * among them, is replaced, its folder kept; under the lock, a default
+ * another install made the pinned build meanwhile is kept. A setting naming
+ * the browser `xrio` runs still wins over the default, and it says so; the
+ * default it resolves to is not read, so that one that cannot be run is
+ * replaced. A setting that cannot be used, or no list to go by where it
+ * downloads, ends it with code 2 (`usageError`): a build already installed
+ * needs no list. Where it cannot make the pinned build the default, it ends
+ * with `notInstalled`, every build and the default as they were, and nothing
+ * of the download left; the browser directory may be left made, or private
+ * (`BrowserBuilds.install`).
  */
 const runInstall = Effect.fn("xrio.browser.install")(function*(input: {
   readonly config: Option.Option<string>
@@ -301,9 +448,7 @@ const runInstall = Effect.fn("xrio.browser.install")(function*(input: {
   // Asked for only here, so that a build already on disk is made the default with no list named.
   const address = yield* requireListAddress
   const listUrl = new URL(address)
-  const list = yield* ReleaseList.read(address).pipe(
-    Effect.catch((error) => notDone(`The release list cannot be read: ${error.reason}`))
-  )
+  const list = yield* readNewerList(address, reads.stateDirectory.value, notDone)
   const usable = PinnedBuild.downloadIn(list, listUrl, version, pinned, platform)
   if (Result.isFailure(usable)) {
     return yield* notDone(`Xrio Browser ${version} cannot be installed: ${usable.failure}`)
@@ -326,8 +471,9 @@ const meanwhile = (version: string, executablePath: string, wins: string) =>
 
 const install = Command.make("install", { config: configFlag, settings: settingsFlags }, runInstall).pipe(
   Command.withDescription(
-    "Install the build of Xrio Browser this release of xrio pins, from the release list, verified by its SHA-256 "
-      + "and length; xrio runs it from the next Engine that starts where no setting names a browser"
+    "Install the build of Xrio Browser this release of xrio pins, from a release list signed by a key this release "
+      + "trusts, verified by its SHA-256 and length; xrio runs it from the next Engine that starts where no setting "
+      + "names a browser"
   )
 )
 

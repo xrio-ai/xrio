@@ -4,6 +4,7 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
 import { Effect, FileSystem, Path, Schema } from "effect"
+import { createHash } from "node:crypto"
 import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -16,6 +17,7 @@ import {
   packageNameOf,
   patchSelectorOf,
   sourceMapReferenceOf,
+  sourceTrees,
   writeThirdPartyNotices
 } from "../scripts/ThirdPartyNotices.ts"
 
@@ -89,6 +91,12 @@ const rule = "=".repeat(80)
 const listedIn = (text: string | undefined) =>
   (text ?? "").split(`${rule}\n`).slice(1).map((notice) => notice.split("\n")[0] ?? "")
 
+/** The copyright lines of `source`'s header, the comments it starts with. */
+const headerCopyrightLines = (source: string): ReadonlyArray<string> =>
+  (/^(?:\s*(?:\/\*[\s\S]*?\*\/|\/\/[^\n]*))*/.exec(source)?.[0] ?? "").split("\n").flatMap((line) =>
+    /Copyright .*/.exec(line) ?? []
+  )
+
 describe("writeThirdPartyNotices", () => {
   it.effect("writes each package once, by name, with its license and its license and notice files as it ships them", () =>
     Effect.gen(function*() {
@@ -122,7 +130,8 @@ describe("writeThirdPartyNotices", () => {
           "This package bundles code from the packages below, each under its own",
           "license. Each is listed with the license it declares and the license and",
           "notice files it ships, at its root and in each of its folders that bundled",
-          "code comes from.",
+          "code comes from. Code that one of them embeds from another project is",
+          "listed as embedded in it, with that project's license.",
           "",
           rule,
           "@scope/a 2.0.0",
@@ -217,9 +226,10 @@ describe("writeThirdPartyNotices", () => {
     Effect.gen(function*() {
       const kept = embeddedPackages.find((embedded) => embedded.name === "core-js")
       assert.isDefined(kept, "no text is kept for core-js")
+      // As pdf.js's legacy builds name core-js and their own code.
       const map = JSON.stringify({
         version: 3,
-        sources: ["webpack://host/./node_modules/core-js/internals/a.js", "webpack://host/./src/own.js", null],
+        sources: ["webpack://pdf.js/./node_modules/core-js/internals/a.js", "webpack://pdf.js/./src/own.js", null],
         mappings: ""
       })
       /** The host of the kept text at `version`, whose module `build/main.js` ends in `comment`. */
@@ -331,6 +341,137 @@ describe("writeThirdPartyNotices", () => {
       const strayed = sibling({ sources: ["../../../../../../../src/stray.ts"] })
       const failed = yield* failure(strayed.files, strayed.modules)
       assert.include(failed?.message, "names ../../../../../../../src/stray.ts, which is in no package")
+    }))
+
+  it.effect("lists another project's code that a dependency embeds from its own tree, with its license, and fails on a file it does not name", () =>
+    Effect.gen(function*() {
+      const tree = sourceTrees.find((candidate) => candidate.host === "pdfjs-dist")
+      assert.isDefined(tree, "pdf.js's source tree is not named")
+      const external = `${tree.root}./external/`
+      /** The host at `version`, whose module `build/worker.mjs` has a map naming `sources`, with `files`. */
+      const embedding = (version: string, sources: ReadonlyArray<string>, files: Files = {}) => ({
+        files: stored(tree.host, version, "Apache-2.0", {
+          LICENSE: "Apache\n",
+          "wasm/LICENSE_PDFJS_QCMS": "MIT License, as pdf.js.qcms gives it\n",
+          "build/worker.mjs": "export {}\n//# sourceMappingURL=worker.mjs.map\n",
+          "build/worker.mjs.map": JSON.stringify({ sources }),
+          ...files
+        }),
+        modules: (root: string) => [storedModule(root, tree.host, version, "build/worker.mjs")]
+      })
+      const named = embedding(tree.hostVersion, [
+        `${external}qcms/qcms.js`,
+        `${external}brotli/decode.js`,
+        `${external}qcms/qcms_utils.js`,
+        // pdf.js's own code, and webpack's runtime, which need no notice of their own.
+        `${tree.root}./src/core/worker.js`,
+        `${tree.root}webpack/bootstrap`
+      ])
+      const { result, text } = yield* notices(named.files, named.modules)
+      assert.strictEqual(result._tag, "Success")
+      const listedHost = `${tree.host} ${tree.hostVersion}`
+      const brotli = `brotli, embedded in ${listedHost} as external/brotli/decode.js`
+      const qcms = `pdf.js.qcms, embedded in ${listedHost} as external/qcms/qcms.js`
+      const qcmsUtils = `pdf.js, embedded in ${listedHost} as external/qcms/qcms_utils.js`
+      assert.deepStrictEqual(listedIn(text), [brotli, qcmsUtils, qcms, listedHost])
+      // Brotli's text, which pdf.js ships none of, whole, as this repository
+      // keeps it, after the copyright line of the file's header. The kept text
+      // is pdf.js 6.5.438's external/brotli/LICENSE_BROTLI, byte for byte: its
+      // Git blob id is that file's at the tag.
+      const brotliText = readFileSync(
+        fileURLToPath(new URL("../scripts/embedded/pdfjs-dist@6.5.438/brotli/LICENSE", import.meta.url)),
+        "utf8"
+      )
+      const blob = Buffer.from(brotliText)
+      assert.strictEqual(
+        createHash("sha1").update(Buffer.concat([Buffer.from(`blob ${blob.length}\0`), blob])).digest("hex"),
+        "0fe2422fa83ecbf70e2a7d6823ec3ce30baa9a97"
+      )
+      assert.include(
+        text,
+        `${brotli}\nLicense: MIT\nCopyright 2017 Google Inc. All Rights Reserved.\n\n---- brotli/LICENSE ----\n\n${brotliText.trimEnd()}\n`
+      )
+      // pdf.js's own file there, with its header's copyright line and pdf.js's license.
+      assert.include(
+        text,
+        `${qcmsUtils}\nLicense: Apache-2.0\nCopyright 2025 Mozilla Foundation\n\n---- LICENSE ----\n\nApache\n`
+      )
+      // The glue's, as the host ships it.
+      assert.include(
+        text,
+        `${qcms}\nLicense: MIT\n\n---- wasm/LICENSE_PDFJS_QCMS ----\n\nMIT License, as pdf.js.qcms gives it\n`
+      )
+      // The host's own, with the copyright lines of its own code's headers,
+      // each one file's with that file.
+      assert.include(
+        text,
+        [
+          listedHost,
+          "License: Apache-2.0",
+          "Copyright 2012-2026 Mozilla Foundation",
+          "Copyright 1996-2003 Glyph & Cog, LLC (src/core/flate_stream.js)",
+          "Copyright 2014 Opera Software ASA (src/shared/murmurhash3.js)",
+          "",
+          "---- LICENSE ----",
+          ""
+        ].join("\n")
+      )
+      // A map that names the host's files under another namespace than its
+      // tree's, as a later build may, or one of them beside the tree's: what
+      // they are cannot be read, so the build fails rather than list none.
+      const moved = (source: string) => `webpack:///${source.slice(tree.root.length)}`
+      const movedCases = [
+        [`${external}brotli/decode.js`, `${tree.root}./src/core/worker.js`].map(moved),
+        [`${external}brotli/decode.js`, moved(`${external}qcms/qcms.js`)]
+      ]
+      for (const sources of movedCases) {
+        const movedOut = embedding(tree.hostVersion, sources)
+        const movedFailed = yield* failure(movedOut.files, movedOut.modules)
+        assert.include(
+          movedFailed?.message,
+          `names ${
+            sources.find((source) => !source.startsWith(tree.root))
+          }, which is in no package and not under ${tree.root}, where sourceTrees names ${tree.host}'s files`
+        )
+      }
+      // A file of pdf.js's tree outside its own code that the list does not
+      // name, in its external folder or in any other, whose project and
+      // license nothing says.
+      for (const stray of [`${external}quickjs/quickjs-eval.js`, `${tree.root}./third_party/some-decoder.js`]) {
+        const unnamed = embedding(tree.hostVersion, [stray])
+        const unnamedFailed = yield* failure(unnamed.files, unnamed.modules)
+        assert.include(
+          unnamedFailed?.message,
+          `${listedHost} embeds ${stray}, which is outside its own code and not named as another project's`
+        )
+      }
+      // Another version of the host, whose files may be others, under other licenses.
+      const otherVersion = embedding("0.0.1", [`${external}brotli/decode.js`])
+      const otherFailed = yield* failure(otherVersion.files, otherVersion.modules)
+      assert.include(
+        otherFailed?.message,
+        `${tree.host} 0.0.1 embeds ${external}brotli/decode.js, which is outside its own code and named only as ${listedHost} embeds it`
+      )
+      // A license text the host ships with no text in it.
+      const blank = embedding(tree.hostVersion, [`${external}qcms/qcms.js`], { "wasm/LICENSE_PDFJS_QCMS": " \n\t\n" })
+      const blankFailed = yield* failure(blank.files, blank.modules)
+      assert.include(
+        blankFailed?.message,
+        `the license text of pdf.js.qcms, embedded in ${listedHost}, wasm/LICENSE_PDFJS_QCMS, holds no text`
+      )
+      // A license text the host is said to ship, and does not.
+      const unshipped = embedding(tree.hostVersion, [`${external}jbig2/jbig2.js`])
+      const unshippedFailed = yield* failure(unshipped.files, unshipped.modules)
+      assert.include(unshippedFailed?.message, "LICENSE_PDFJS_JBIG2 cannot be read")
+      // Another package's file of the same name, which is that package's own.
+      const elsewhere = yield* notices(
+        host("other", {
+          "main.js": "export {}\n//# sourceMappingURL=main.js.map\n",
+          "main.js.map": JSON.stringify({ sources: [`${external}brotli/decode.js`] })
+        }),
+        (root) => [storedModule(root, "other", "1.0.0", "main.js")]
+      )
+      assert.deepStrictEqual(listedIn(elsewhere.text), ["other 1.0.0"])
     }))
 
   it.effect("lists each version of a package apart, in the order of their numbers", () =>
@@ -750,7 +891,8 @@ describe("the xrio command's dependencies", () => {
         packageFolder: root,
         modules: [...folders.map((folder) => join(folder, "package.json")), ...codeFiles]
       })
-      const listed = listedIn(yield* fileSystem.readFileString(join(root, noticesFileName)))
+      const text = yield* fileSystem.readFileString(join(root, noticesFileName))
+      const listed = listedIn(text)
       const installed = new Set(folders.map((folder) => {
         const { name, version } = manifestOf(folder)
         return `${name} ${version}`
@@ -760,11 +902,98 @@ describe("the xrio command's dependencies", () => {
           ? [`${kept.name} ${kept.version}, embedded in ${kept.host} ${kept.hostVersion}`]
           : []
       )
-      assert.sameMembers(listed, [...installed, ...embedded])
+      // Every file each named tree embeds, so that a file named that no
+      // build embeds fails here.
+      const works = sourceTrees.flatMap((tree) =>
+        installed.has(`${tree.host} ${tree.hostVersion}`)
+          ? Object.entries(tree.embedded).map(([file, work]) =>
+            `${work.name}, embedded in ${tree.host} ${tree.hostVersion} as ${file.replace(/^\.\//, "")}`
+          )
+          : []
+      )
+      assert.sameMembers(listed, [...installed, ...embedded, ...works])
       assert.includeMembers(embedded, [
         `core-js ${coreJs?.version}, embedded in pdfjs-dist ${manifestOf(pdfjs).version}`,
         "tldts-core 7.5.4, embedded in tldts 7.5.4"
       ])
+      // pdf.js's worker, which the content package reads PDFs with, embeds
+      // these from its external folder. Each notice holds the copyright lines
+      // of the file's header, as the worker's map holds the file, and its
+      // license: Brotli's MIT text, kept; the MIT text of pdf.js.qcms and the
+      // BSD-2-Clause text of pdf.js.openjpeg, as pdfjs-dist ships them; and for
+      // pdf.js.jbig2, pdf.js's own Apache-2.0 notice of it, which points to the
+      // Apache-2.0 text that pdfjs-dist's LICENSE, in pdf.js's notices, holds.
+      const pdfjsVersion = manifestOf(pdfjs).version
+      const workerMap = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Struct({
+        sources: Schema.Array(Schema.String),
+        sourcesContent: Schema.Array(Schema.String)
+      })))(readFileSync(join(pdfjs, "legacy/build/pdf.worker.mjs.map"), "utf8"))
+      const noticeOf = (heading: string) =>
+        text.split(`${rule}\n`).find((part) => part.startsWith(`${heading}\n`)) ?? ""
+      const pdfjsWorks = [
+        ["brotli", "external/brotli/decode.js", "by the Brotli Authors."],
+        ["pdf.js.qcms", "external/qcms/qcms.js", "Permission is hereby granted, free of charge"],
+        ["pdf.js", "external/qcms/qcms_utils.js", "TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION"],
+        ["pdf.js.jbig2", "external/jbig2/jbig2.js", "Licensed under the Apache License, Version 2.0"],
+        ["pdf.js.openjpeg", "external/openjpeg/openjpeg.js", "Copyright (c) 2024, Mozilla Foundation"]
+      ] as const
+      for (const [name, file, words] of pdfjsWorks) {
+        const notice = noticeOf(`${name}, embedded in pdfjs-dist ${pdfjsVersion} as ${file}`)
+        assert.include(notice, words, `${name}'s notice lacks its license`)
+        const source = workerMap.sourcesContent[workerMap.sources.indexOf(`webpack://pdf.js/./${file}`)] ?? ""
+        assert.isNotEmpty(source, `the worker's map holds no ${file}`)
+        for (const line of headerCopyrightLines(source)) {
+          assert.include(notice, `\n${line}\n`, `${file}'s ${line} is not kept`)
+        }
+      }
+      assert.include(noticeOf(`pdfjs-dist ${pdfjsVersion}`), "Version 2.0, January 2004")
+      // Each copyright line of the header of each file of a named tree's own
+      // code, in every map of its host's code files the bundle may hold, which
+      // the bundle drops with its comments, is in the host's notice: as the
+      // header gives it, or with its file, or within the years a line of the
+      // same holder spans. So a later version of the host whose files name
+      // another holder, or a later year, fails here.
+      const SourceMap = Schema.fromJsonString(Schema.Struct({
+        sources: Schema.Array(Schema.NullOr(Schema.String)),
+        sourcesContent: Schema.optionalKey(Schema.Array(Schema.NullOr(Schema.String)))
+      }))
+      for (const tree of sourceTrees) {
+        const hostFolder = folders.find((folder) => manifestOf(folder).name === tree.host)
+        if (hostFolder === undefined) continue
+        const hostNotice = noticeOf(`${tree.host} ${manifestOf(hostFolder).version}`).split("\n")
+        // The lines between the notice's license and its files.
+        const printed = hostNotice.slice(2, hostNotice.indexOf(""))
+        const named = (line: string, file: string) =>
+          printed.some((candidate) => {
+            if (candidate === line || candidate === `${line} (${file})`) return true
+            const span = /^Copyright (\d{4})-(\d{4}) (.+)$/.exec(candidate)
+            const single = /^Copyright (\d{4}) (.+)$/.exec(line)
+            if (span === null || single === null) return false
+            const [, from = "", to = "", holder] = span
+            const [, year = "", lineHolder] = single
+            return lineHolder === holder && from <= year && year <= to
+          })
+        let ownFiles = 0
+        for (const codeFile of codeFiles.filter((file) => file.startsWith(`${hostFolder}/`))) {
+          const reference = sourceMapReferenceOf(readFileSync(codeFile, "utf8"))
+          if (reference === undefined || reference._tag === "Unreadable") continue
+          const map = Schema.decodeUnknownSync(SourceMap)(
+            reference._tag === "Inline" ? reference.json : readFileSync(join(dirname(codeFile), reference.path), "utf8")
+          )
+          map.sources.forEach((source, index) => {
+            const file = source?.startsWith(tree.root) ? source.slice(tree.root.length) : ""
+            if (!tree.own.some((folder) => file.startsWith(folder))) return
+            const content = map.sourcesContent?.[index] ?? ""
+            assert.isNotEmpty(content, `${codeFile}'s map holds no ${source}`)
+            ownFiles += 1
+            for (const line of headerCopyrightLines(content)) {
+              const path = file.replace(/^\.\//, "")
+              assert.isTrue(named(line, path), `${tree.host}'s notice does not name ${line}, of ${path}`)
+            }
+          })
+        }
+        assert.isAbove(ownFiles, 100, `the maps of ${tree.host} name too few files of its own code`)
+      }
       // The packages the bundle is known to hold, so that a lookup that found
       // too few fails here too.
       for (const name of ["effect", "pdfjs-dist", "@photostructure/tz-lookup", "linkedom", "yaml"]) {

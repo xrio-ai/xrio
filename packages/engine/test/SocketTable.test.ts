@@ -4,6 +4,7 @@ import { assert, describe, it, layer } from "@effect/vitest"
 import { Deferred, Effect, Fiber, FileSystem, Schema, Tracer } from "effect"
 import { endianness } from "node:os"
 import { addressOfBytes, type Endpoint } from "../src/Address.ts"
+import * as SocketOwners from "../src/SocketOwners.ts"
 import * as SocketTable from "../src/SocketTable.ts"
 import { header, tableOf, type Written } from "./SocketTables.ts"
 
@@ -211,7 +212,7 @@ layer(NodeServices.layer)("SocketTable.makeOwners", (it) => {
         ],
         (owner) =>
           Effect.map(Effect.flip(owner), (error) => {
-            assert.instanceOf(error, SocketTable.OwnerUnknown)
+            assert.instanceOf(error, SocketOwners.OwnerUnknown)
             return error.reason
           })
       )
@@ -219,7 +220,7 @@ layer(NodeServices.layer)("SocketTable.makeOwners", (it) => {
       assert.include(reasons[1], `${directory}/missing/tcp could not be read`)
       // The table lists the connection with no process holding it: closed before its check.
       const closed = yield* Effect.flip(owners.ownerOf({ host: "127.0.0.1", port: 54256 }, relay))
-      assert.instanceOf(closed, SocketTable.ConnectionClosed)
+      assert.instanceOf(closed, SocketOwners.ConnectionClosed)
     }))
 })
 

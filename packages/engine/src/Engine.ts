@@ -602,6 +602,7 @@ export type EngineUnavailable =
   | Storage.StorageUnavailable
   | Storage.MigrationFailed
   | Relay.InvalidProxySource
+  | Relay.NodeWithoutFfi
   | SessionPool.CountryUnavailable
   | LocationDatabase.LocationDatabaseUnavailable
   | Browser.BrowserLaunchError

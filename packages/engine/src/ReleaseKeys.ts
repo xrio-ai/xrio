@@ -57,11 +57,19 @@ export const trustedKey = (raw: string): Result.Result<TrustedKey, string> => {
 }
 
 /**
- * The keys this release of `xrio` trusts to sign the list: the key that
- * signs it and one held apart to replace it. None until the project's keys
- * are made, so that this release reads no list as one until then.
+ * The keys this release of `xrio` trusts to sign the list, as their public
+ * halves: the key that signs it, and one whose private half is kept apart
+ * from the repository and its workflows, so that, if the first is lost or
+ * exposed, a list can still be signed by a key that never shared a place
+ * with it. A half that is no key is left out, and the test of this set then
+ * fails.
  */
-const releaseKeys: ReadonlyArray<TrustedKey> = []
+const releaseKeys: ReadonlyArray<TrustedKey> = [
+  // Signs the list.
+  "Sx/czZ5APbBQEFfdMhh7+zaZR4lgYrqo7P4KaAdJUCs=",
+  // Held apart to replace it.
+  "Dhm8N1wtDclfYaAOVFaheeKHcqIXSYkyDLi/RnfhgA0="
+].flatMap((raw) => Result.match(trustedKey(raw), { onSuccess: (key) => [key], onFailure: () => [] }))
 
 /**
  * The keys a list must be signed by, one of them at least: this release's
@@ -72,27 +80,27 @@ export const Trusted = Context.Reference<ReadonlyArray<TrustedKey>>("xrio/engine
 })
 
 /**
- * Why `signed` is not signed by one of `keys`, or none: one of
- * `signatures` must be made by a key of `keys` and verify over its bytes.
- * Signatures by a key not among them are passed over, so that a list can be
- * signed by a key this release does not know beside one it does, as while
- * one key replaces another.
+ * The identifiers of the keys of `keys` whose signatures among `signatures`
+ * verify over `signed`, at least one, or why there is none. Signatures by a
+ * key not among them are passed over, so that a list can be signed by a key
+ * this release does not know beside one it does, as while one key replaces
+ * another. Each key that verifies is named, so that what it signed can be
+ * kept as that key's (`VerifiedLists`).
  */
-export const signatureProblem = (
+export const signersOf = (
   signed: Uint8Array,
   signatures: ReadonlyArray<Signature>,
   keys: ReadonlyArray<TrustedKey>
-): string | undefined => {
-  if (keys.length === 0) return "this release of xrio trusts no key to sign it yet"
-  if (signatures.length === 0) return "it is not signed"
+): Result.Result<ReadonlyArray<string>, string> => {
+  if (keys.length === 0) return Result.fail("this release of xrio trusts no key to sign it yet")
+  if (signatures.length === 0) return Result.fail("it is not signed")
   const byTrusted = signatures.flatMap(({ key, signature }) => {
     const trusted = keys.find(({ id }) => id === key)
     return trusted === undefined ? [] : [{ trusted, signature }]
   })
-  if (byTrusted.length === 0) return "it is signed by no key this release of xrio trusts"
-  return byTrusted.some(({ signature, trusted }) =>
-      verify(null, signed, trusted.publicKey, Buffer.from(signature, "base64"))
-    )
-    ? undefined
-    : "its signature does not verify"
+  if (byTrusted.length === 0) return Result.fail("it is signed by no key this release of xrio trusts")
+  const signers = byTrusted.flatMap(({ signature, trusted }) =>
+    verify(null, signed, trusted.publicKey, Buffer.from(signature, "base64")) ? [trusted.id] : []
+  )
+  return signers.length === 0 ? Result.fail("its signature does not verify") : Result.succeed([...new Set(signers)])
 }

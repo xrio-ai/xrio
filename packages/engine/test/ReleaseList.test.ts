@@ -53,9 +53,99 @@ const Bytes = Arbitrary.array(Arbitrary.schema(Schema.Int.check(Schema.isBetween
   maxLength: 34
 })
 
+/** Why `result` failed, or nothing where it succeeded. */
+const failureOf = (result: Result.Result<unknown, string>) => Option.getOrElse(Result.getFailure(result), () => "")
+
 /** Why `served` is no list this release uses, trusting `keys`, the test key by default; none if it is one. */
 const whyRefused = (served: string, keys = [testKey]) =>
   Option.getOrUndefined(Result.getFailure(ReleaseList.opened(Buffer.from(served), keys.map(({ trusted }) => trusted))))
+
+/** The list a read gives, if any. */
+const listOf = (read: Result.Result<ReleaseList.Verified, string>) => Result.map(read, (verified) => verified.list)
+
+/** One of `values`. */
+const oneOf = <const Values extends ReadonlyArray<string>>(values: Values) => Arbitrary.schema(Schema.Literals(values))
+
+/**
+ * One part of a URL: one of `clean`, or, about one time in seven or eight,
+ * as the runner leans its draws toward their bounds, one of `odd`, forms
+ * that make a URL not whole, the forms found so far among them. So about a
+ * third of the URLs made of these parts are whole, and a property on whole
+ * URLs asserts in hundreds of a run's cases.
+ */
+const urlPart = (clean: ReadonlyArray<string>, odd: ReadonlyArray<string>) =>
+  Arbitrary.all([
+    oneOf(clean),
+    oneOf(odd),
+    Arbitrary.schema(Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 7 })))
+  ])
+    .pipe(Arbitrary.map(([cleanPart, oddPart, draw]): string => draw === 0 ? oddPart : cleanPart))
+
+/** The parts of whole URLs. */
+const whole = {
+  host: ["releases.example", "a.example", "127.0.0.1", "[::1]", "xn--bcher-kva.example"],
+  port: ["", ":8443", ":1"],
+  segment: ["downloads", "a.tar.xz", "v1", "a%20b", "~x", ""],
+  query: ["", "?a=1", "?a=b&c=d"],
+  fragment: ["", "#b"]
+} as const
+
+/** The text of a URL from its parts: its scheme and slashes, user name, host, port, the slash before its path, the path's segments, query and fragment. */
+const textOfParts = (
+  [start, userInfo, host, port, slash, segments, query, fragment]: readonly [
+    string,
+    string,
+    string,
+    string,
+    string,
+    ReadonlyArray<string>,
+    string,
+    string
+  ]
+) => `${start}${userInfo}${host}${port}${slash}${segments.join("/")}${query}${fragment}`
+
+/** URLs made of `whole`'s parts, with an odd part among them now and then (`urlPart`). */
+const UrlText = Arbitrary.all([
+  urlPart(["https://"], ["http://", "file://", "https:/", "https:", "", " https://", "HTTPS://"]),
+  urlPart([""], ["user@", "user:secret@", ":secret@", "@"]),
+  urlPart(whole.host, ["RELEASES.example", "releases.example.", "base.invalid\\", ""]),
+  urlPart(whole.port, [":443", ":08443", ":"]),
+  urlPart(["/"], ["", "\\", "//"]),
+  Arbitrary.array(urlPart(whole.segment, ["..", ".", "%2e", "%2E", ".%2e", "\\", " ", "a b"]), { maxLength: 4 }),
+  urlPart(whole.query, ["?", "? "]),
+  urlPart(whole.fragment, ["#", "# "])
+]).pipe(Arbitrary.map(textOfParts))
+
+/** Whole URLs alone, made of `whole`'s parts. */
+const WholeUrlText = Arbitrary.all([
+  oneOf(whole.host),
+  oneOf(whole.port),
+  Arbitrary.array(oneOf(whole.segment), { maxLength: 4 }),
+  oneOf(whole.query),
+  oneOf(whole.fragment)
+]).pipe(
+  Arbitrary.map(([host, port, segments, query, fragment]) =>
+    textOfParts(["https://", "", host, port, "/", segments, query, fragment])
+  )
+)
+
+/** The addresses a list may be served from that a download's URL is read against, and `address`, where it parses. */
+const listAddresses = (address: string) =>
+  [
+    "https://releases.example/releases.json",
+    "https://other.example/a/b/",
+    "http://127.0.0.1:8080/list.json",
+    "file:///lists/releases.json",
+    address
+  ].flatMap((text) => {
+    const parsed = URL.parse(text)
+    return parsed === null ? [] : [parsed]
+  })
+
+/** Asserts that `url` reads as itself against each of `addresses`. */
+const readsAsItself = (url: string, addresses: ReadonlyArray<URL>) => {
+  for (const address of addresses) assert.strictEqual(URL.parse(url, address.href)?.href, url, address.href)
+}
 
 describe("ReleaseList", () => {
   it.each(
@@ -73,6 +163,59 @@ describe("ReleaseList", () => {
     ] as const
   )("takes %s as a release list's address: %s", (url, taken) => {
     assert.strictEqual(Result.isSuccess(decodeUrl(url)), taken)
+  })
+
+  it.prop(
+    "takes every URL made of whole parts, and each reads as itself against any address",
+    [WholeUrlText, UrlText],
+    ([url, address]) => {
+      assert.strictEqual(ReleaseList.wholeUrlProblem(url), undefined, url)
+      readsAsItself(url, listAddresses(address))
+    }
+  )
+
+  it.prop(
+    "takes a download's URL as whole only where it is https, with no user name or password, and reads as its own text against any address",
+    [UrlText, UrlText],
+    ([url, address]) => {
+      if (ReleaseList.wholeUrlProblem(url) !== undefined) return
+      const parsed = URL.parse(url)
+      assert.strictEqual(parsed?.href, url)
+      assert.strictEqual(parsed?.protocol, "https:")
+      assert.strictEqual(`${parsed?.username}${parsed?.password}`, "")
+      readsAsItself(url, listAddresses(address))
+    },
+    // Many, since a form not found yet may need two odd parts at once, and each case takes microseconds.
+    { arbitrary: { runs: 2_000 } }
+  )
+
+  it.effect("makes URLs of which many are whole and many are not, so that both properties assert", () =>
+    Effect.gen(function*() {
+      const urls = yield* Arbitrary.sampleEffect(UrlText, { count: 200, seed: 1 })
+      const taken = urls.filter((url) => ReleaseList.wholeUrlProblem(url) === undefined).length
+      assert.isAtLeast(taken, 50)
+      assert.isAtLeast(urls.length - taken, 20)
+    }))
+
+  it.each(
+    [
+      ["https://releases.example/downloads/a.tar.xz", undefined],
+      ["./downloads/a.tar.xz", "is no absolute URL"],
+      ["http://releases.example/downloads/a.tar.xz", "is not an https URL"],
+      ["http://127.0.0.1:8081/a.tar.xz", "is not an https URL"],
+      ["https://user@releases.example/a.tar.xz", "has a user name or password"],
+      ["https://user:secret@releases.example/a.tar.xz", "has a user name or password"],
+      ["https://:secret@releases.example/a.tar.xz", "has a user name or password"],
+      ["https://RELEASES.example:443/downloads/a.tar.xz", "is not written as the URL Standard's parser writes it back"],
+      ["https:/downloads/a.tar.xz", "is not written as the URL Standard's parser writes it back"],
+      ["https:downloads/a.tar.xz", "is not written as the URL Standard's parser writes it back"],
+      ["https:/base.invalid/../downloads/a.tar.xz", "is not written as the URL Standard's parser writes it back"],
+      ["https://releases.example/a.tar.xz ", "is not written as the URL Standard's parser writes it back"],
+      ["https://releases.example", "is not written as the URL Standard's parser writes it back"],
+      ["https://user@Releases.example/a.tar.xz", "has a user name or password"]
+    ] as const
+  )("reads %s as a whole download URL, or why not: %s", (url, why) => {
+    assert.strictEqual(ReleaseList.wholeUrlProblem(url), why)
   })
 
   it.prop(
@@ -187,7 +330,7 @@ describe("ReleaseList", () => {
     assert.isUndefined(ReleaseList.newestNewer(found, "157.0.8100.9"))
   })
 
-  it("finds what a list of many builds and platforms within its bound names for each, in one pass", () => {
+  it("finds what a list of many builds and platforms within its bound names for one, in one pass", () => {
     // 3,000 security builds, each with a record for ten platforms that no update can use, well within the list's
     // 1 MiB bound: a scan of every build for each platform's every version read them some millions of times, and
     // took seconds on the Engine's thread.
@@ -208,10 +351,13 @@ describe("ReleaseList", () => {
         return Reflect.get(target, key, receiver)
       }
     })
-    const all = ReleaseList.foundForEach({ issuedAt: 1, builds: counted }, new URL("https://releases.test/list.json"))
-    assert.deepStrictEqual(Object.keys(all).toSorted(), platforms)
-    assert.lengthOf(all["platform-0"]?.versions ?? [], 3_000)
-    assert.deepStrictEqual(all["platform-9"]?.installable, [])
+    const found = ReleaseList.foundIn(
+      { issuedAt: 1, builds: counted },
+      new URL("https://releases.test/list.json"),
+      "platform-9"
+    )
+    assert.lengthOf(found.versions, 3_000)
+    assert.deepStrictEqual(found.installable, [])
     // One pass: each build read once.
     assert.strictEqual(reads, builds.length)
   })
@@ -351,6 +497,59 @@ describe("ReleaseList", () => {
     )
   })
 
+  it("finds a build's location database by its download's identifier, past a rebuild, or why it cannot", () => {
+    const listUrl = new URL("https://releases.test/browsers/list.json")
+    const pinned = "1".repeat(16)
+    const download = { url: "b.tar.gz", sha256: "0".repeat(64), size: 1, executable: "chrome", build: pinned }
+    const database = { url: "dbip-city-lite.mmdb.gz", sha256: "a".repeat(64), size: 2, buildEpoch: 1_759_536_000 }
+    // A build of 156.0.8078.95 for each pair, in order: its download for linux-x64 and its database, if any.
+    const found = (...builds: ReadonlyArray<readonly [download: unknown, database?: unknown]>) =>
+      ReleaseList.locationDatabaseOf(
+        {
+          issuedAt: 1,
+          builds: builds.map(([record, locationDatabase]) => ({
+            version: "156.0.8078.95",
+            security: true,
+            downloads: { "linux-x64": record },
+            ...(locationDatabase === undefined ? {} : { locationDatabase })
+          }))
+        },
+        listUrl,
+        "156.0.8078.95",
+        pinned,
+        "linux-x64"
+      )
+    // A rebuild's database, and one of the build that cannot be used, are passed over for the build's own.
+    assert.deepStrictEqual(
+      found([{ ...download, build: "2".repeat(16) }, { ...database, size: 3 }], [download, { url: 5 }], [
+        download,
+        database
+      ]),
+      Result.succeed({ database, url: new URL("https://releases.test/browsers/dbip-city-lite.mmdb.gz") })
+    )
+    assert.strictEqual(failureOf(found([download])), "the release list gives its build no location database")
+    assert.include(
+      failureOf(found([download, { ...database, buildEpoch: -1 }])),
+      "its location database cannot be read: "
+    )
+    assert.include(
+      failureOf(found([download, { ...database, url: "http://127.0.0.1/db.mmdb.gz" }])),
+      "its location database's URL cannot be used: Expected no URL of another host to lead to plain http"
+    )
+    assert.strictEqual(
+      failureOf(found([{ ...download, build: "2".repeat(16) }, database])),
+      `the release list gives no download of its build ${pinned} for linux-x64`
+    )
+    // Decoding a list keeps a build's database, which a list's schema would otherwise drop.
+    assert.deepStrictEqual(
+      Schema.decodeUnknownSync(ReleaseList.ReleaseList)({
+        issuedAt: 1,
+        builds: [{ version: "156.0.8078.95", security: true, downloads: {}, locationDatabase: database }]
+      }).builds[0]?.locationDatabase,
+      database
+    )
+  })
+
   it("finds the security builds for a platform", () => {
     const { versions } = ReleaseList.foundIn(
       {
@@ -380,7 +579,7 @@ describe("ReleaseList", () => {
   it.effect("reads a list, ignoring the fields it does not know and what a download holds", () =>
     Effect.gen(function*() {
       const { origin } = yield* serveReleases(() => [200, {}, signedList({ ...list, signedBy: "someone" })])
-      assert.deepStrictEqual(yield* ReleaseList.read(urlOf(`${origin}/releases.json`)), list)
+      assert.deepStrictEqual((yield* ReleaseList.read(urlOf(`${origin}/releases.json`))).list, list)
     }).pipe(Effect.scoped, trusting()))
 
   it.effect("refuses a redirect, which could have the request carry back something of the server's own", () =>
@@ -405,7 +604,7 @@ describe("ReleaseList", () => {
         const body = signedList(list)
         // Begun at 600 ms and ended 600 ms later, past one wait of 1 second in all and within each of the two.
         const { origin } = yield* serveReleases(() => ({ body, beginsAfterMs: 600, endsAfterMs: 600 }))
-        assert.deepStrictEqual(yield* ReleaseList.read(urlOf(`${origin}/releases.json`), "1 second"), list)
+        assert.deepStrictEqual((yield* ReleaseList.read(urlOf(`${origin}/releases.json`), "1 second")).list, list)
         // Begun at once and ended after its wait, or never, or ended late while it sends a little every 300 ms:
         // given up when its wait to end is over, which counts from its start, not from the last that came.
         const late = [{ endsAfterMs: 1_500 }, { endsAfterMs: "never" }, { endsAfterMs: 1_500, everyMs: 300 }] as const
@@ -508,9 +707,12 @@ describe("ReleaseList", () => {
     const text = JSON.stringify(list)
 
     it("reads a list signed by a key it trusts, beside one it does not, as while one key replaces another", () => {
-      assert.deepStrictEqual(ReleaseList.opened(Buffer.from(signedList(list)), [testKey.trusted]), Result.succeed(list))
       assert.deepStrictEqual(
-        ReleaseList.opened(Buffer.from(signedList(list, [other, testKey])), [testKey.trusted]),
+        listOf(ReleaseList.opened(Buffer.from(signedList(list)), [testKey.trusted])),
+        Result.succeed(list)
+      )
+      assert.deepStrictEqual(
+        listOf(ReleaseList.opened(Buffer.from(signedList(list, [other, testKey])), [testKey.trusted])),
         Result.succeed(list)
       )
       assert.isUndefined(whyRefused(signedList(list, [other]), [testKey, other]))
@@ -566,7 +768,20 @@ describe("ReleaseList", () => {
           (decoded) => ReleaseList.verifiedText(decoded, [testKey.trusted])
         )
         assert.deepStrictEqual(read, Result.succeed(noted))
-        assert.deepStrictEqual(ReleaseList.opened(served, [testKey.trusted]), Result.succeed(list))
+        assert.deepStrictEqual(listOf(ReleaseList.opened(served, [testKey.trusted])), Result.succeed(list))
+      }
+    )
+
+    it.prop(
+      "measures any text, as a writer bounds it, at the length it is served with as many signatures as a list carries",
+      [Note],
+      ([note]) => {
+        const noted = JSON.stringify({ ...list, note })
+        const signatures = Array.from({ length: ReleaseKeys.maxSignatures }, () => testKey.sign(noted))
+        assert.strictEqual(
+          ReleaseList.fullySignedLength(noted),
+          Buffer.byteLength(ReleaseList.servedText(noted, signatures))
+        )
       }
     )
 
@@ -628,14 +843,24 @@ describe("ReleaseList", () => {
       }
     })
 
-    it.effect("is checked against no key in this release, which reads no list until the project's keys are made", () =>
+    it.effect("is checked against this release's two keys, the signing key and the one held apart, and no other", () =>
       Effect.gen(function*() {
+        // Written out again, so that a change to the keys this release trusts is made here too, on purpose.
+        const halves = ["Sx/czZ5APbBQEFfdMhh7+zaZR4lgYrqo7P4KaAdJUCs=", "Dhm8N1wtDclfYaAOVFaheeKHcqIXSYkyDLi/RnfhgA0="]
+        const trusted = yield* ReleaseKeys.Trusted
+        assert.deepStrictEqual(
+          trusted.map(({ id, publicKey }) => ({
+            id,
+            raw: Buffer.from(publicKey.export({ format: "jwk" }).x ?? "", "base64url").toString("base64")
+          })),
+          halves.map((raw) => ({
+            id: createHash("sha256").update(Buffer.from(raw, "base64")).digest("hex").slice(0, 16),
+            raw
+          }))
+        )
         const { origin } = yield* serveReleases(() => [200, {}, signedList(list)])
         const error = yield* Effect.flip(ReleaseList.read(urlOf(`${origin}/releases.json`)))
-        assert.strictEqual(error.reason, "its signature is refused: this release of xrio trusts no key to sign it yet")
-        // No key until the release check keeps the list it read and refuses an earlier one: only that change, or the
-        // one that adds the project's keys, changes this.
-        assert.deepStrictEqual(yield* ReleaseKeys.Trusted, [])
+        assert.strictEqual(error.reason, "its signature is refused: it is signed by no key this release of xrio trusts")
       }).pipe(Effect.scoped))
   })
 })

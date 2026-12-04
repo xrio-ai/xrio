@@ -2,24 +2,27 @@
 /**
  * The lines `xrio status`, `xrio stop`, a refused `xrio serve`, `xrio mcp`,
  * and `xrio fetch`, `xrio batch` and `xrio job` as they find or start one,
- * write about an Engine and its state directory, each given what it names as
- * it came: every path and value in them, a state directory, a reason the
- * system or Storage gives, which may quote a path again, is cut by itself
- * through `valueCut`, as `xrio config show` writes a path, so that a URL's
- * secrets it may hold are left out, and a URL in a value does not take what
- * the line gives after it, the process, the URL, the reason or the hint. The
- * writers then clean each line as a whole (`failToStart`, `writeOwnOutput`,
- * and `warn` for `xrio mcp`'s). `EngineLines.test.ts` holds every line here to
- * that, at least one row each. Stated limits, of `valueCut` and of the
- * writers' cleaning (`failToStart`, `writeOwnOutput` and `warn`), and not of
- * these lines, each cutting more than it needs and never less: `valueCut` cuts
- * a reason from a quoted path's URL to the reason's end, so a reason's own
- * words after such a path, as "which does not exist", may go; and where a
- * value holds a `#` or a `?` with no scheme before it, as a folder `C#` or a
- * key `a#b` does, `valueCut` leaves it whole and the line's cleaning then
- * reads the line's own `word:` as a scheme, so a hint or a reason after it may
- * be lost. Neither keeps a secret; what `valueCut` itself reads of a URL, and
- * does not, its own comment says.
+ * write about an Engine and its state directory, and `xrio browser update` and
+ * `xrio browser install` about the release lists kept there, each given what
+ * it names as it came: every path and value in them, a state directory, a
+ * reason the system or Storage gives, which may quote a path again, is cut by
+ * itself through `valueCut`, as `xrio config show` writes a path, so that a
+ * URL's secrets it may hold are left out, and a URL in a value does not take
+ * what the line gives after it, the process, the URL, the reason or the hint;
+ * but for the reason of a database whose migration failed, which `storageLine`
+ * gives whole. The writers then clean each line as a whole (`failToStart`,
+ * `writeOwnOutput`, and `warn` for `xrio mcp`'s and `xrio browser`'s).
+ * `EngineLines.test.ts` holds every line here to that, at least one row each,
+ * but for that refusal of a migration, whose reason is not cut. Stated limits,
+ * of `valueCut` and of the writers' cleaning (`failToStart`, `writeOwnOutput`
+ * and `warn`), and not of these lines, each cutting more than it needs and
+ * never less: `valueCut` cuts a reason from a quoted path's URL to the
+ * reason's end, so a reason's own words after such a path, as "which does not
+ * exist", may go; and where a value holds a `#` or a `?` with no scheme before
+ * it, as a folder `C#` or a key `a#b` does, `valueCut` leaves it whole and the
+ * line's cleaning then reads the line's own `word:` as a scheme, so a hint or
+ * a reason after it may be lost. Neither keeps a secret; what `valueCut`
+ * itself reads of a URL, and does not, its own comment says.
  *
  * @module
  */
@@ -42,9 +45,45 @@ import { fileProblem, printableLine, sentence, valueCut } from "./Output.ts"
 /** A file of the Engine's, its key file, its lock or its record, that cannot be used, as a sentence. */
 export const fileLine = (error: Parameters<typeof fileProblem>[0]) => sentence(fileProblem(error))
 
-/** The state directory the settings name cannot be looked at. */
-export const unusableFolder = (path: string, reason: string) =>
-  `The state directory ${valueCut(path)} cannot be used: ${valueCut(reason)}`
+/**
+ * What a command was doing with the state directory when its Storage
+ * refused, which names the refusal's words (`storageLine`): `Find`, looking
+ * for an Engine there, as `xrio status`, `xrio stop` and a command that finds
+ * or starts one, as `xrio batch` and `xrio job`, do; `KeepState`, starting an
+ * Engine in this process, which keeps its state there, as `xrio serve` does,
+ * and `xrio fetch` where it runs its own Engine; and `ReadReleaseLists`, reading the release lists kept
+ * there, as `xrio browser update` and `xrio browser install` do.
+ */
+export type StateUse = "Find" | "KeepState" | "ReadReleaseLists"
+
+/**
+ * Why the state directory's Storage could not be used, as a sentence, in the
+ * words of what the command was doing there (`StateUse`). Every command that
+ * says such a refusal takes its words from here, and a test holds each
+ * command's message to them. Storage that cannot be used, its folder or a
+ * database SQLite could not open (`StorageUnavailable`), names its path and
+ * the system's reason, each cut by itself (`valueCut`), so that a URL in the
+ * path does not take the reason or the hint after it. A database whose
+ * migration failed (`MigrationFailed`), one a newer Engine migrated or whose
+ * step failed, gives its reason, Storage's own words and SQLite's, whole, in
+ * every use alike.
+ */
+export const storageLine = (problem: Storage.StorageUnavailable | Storage.MigrationFailed, use: StateUse): string => {
+  if (problem._tag === "MigrationFailed") return `The state directory's database cannot be used: ${problem.reason}`
+  const path = valueCut(problem.path)
+  const reason = valueCut(problem.reason)
+  switch (use) {
+    case "Find":
+      return `The state directory ${path} cannot be used: ${reason}`
+    case "KeepState":
+      return `The Engine's state cannot be kept at ${path}: ${reason}; --state-directory names where to keep it`
+    case "ReadReleaseLists":
+      return `The release lists read before cannot be read at ${path}: ${reason}; `
+        + "--state-directory names where they are kept"
+    default:
+      return use satisfies never
+  }
+}
 
 /** The state directory the settings name does not exist, so no Engine can hold it. */
 export const missingFolder = (path: string) => `No Engine runs on ${valueCut(path)}, which does not exist`
@@ -274,5 +313,5 @@ export const notFoundLine = (
     : problem._tag === "EngineNotFound"
     ? `No Engine could be found or started on ${valueCut(problem.stateDirectory)}: ${valueCut(problem.reason)}`
     : problem._tag === "StorageUnavailable"
-    ? unusableFolder(problem.path, problem.reason)
+    ? storageLine(problem, "Find")
     : fileLine(problem)

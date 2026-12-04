@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Holds ci.yml's required check to its parts, and its runs to their
-// concurrency groups. The check runs as parts side by side, the workflow's jobs but check and dcheck, and the job named check, the
-// one the repository's rules require, must succeed only when every part
+// concurrency groups. The check runs as parts side by side, the workflow's
+// jobs but check and dcheck, and the job named check, the one the
+// repository's rules require, must succeed only when every part
 // succeeded, and fail when any part failed, was cancelled, timed out or was
 // skipped: GitHub counts a skipped job as passing a required check, and
 // cancels a job that reaches its timeout-minutes, so the job that needs it
@@ -18,7 +19,8 @@
 //    failure through, nor continue-on-error on any step, and has a literal
 //    name that is not a required check's;
 // 4. each part and check set a time limit, and the longest part's with
-//    check's own is at most 45 minutes;
+//    check's own is at most 55 minutes: 30 for a part's tests, 20 for the
+//    server's turns its steps wait for, and 5 for check;
 // 5. a pull request's runs share a group that cancels the run a push
 //    supersedes, and each push to main is a group of its own commit, so that
 //    no newer run cancels it: a group keeps one pending run and a newer one
@@ -27,10 +29,12 @@
 // 6. the static part runs pnpm check in one step, under the wrapper that
 //    records its memory, with XRIO_MEMORY_CHECK naming the step and
 //    XRIO_MEMORY_CEILING none, so that a process the kernel ends there fails
-//    the step as a kill; and that step holds no if, which could skip it for
-//    some runs, and no other variable. Its run is compared with its line
-//    breaks kept, since bash ends a command at one, and every step that runs
-//    pnpm check or pnpm run check counts as one of the static part's checks.
+//    the step as a kill, and XRIO_SUITE_TURNS 2, so that it takes two of the
+//    server's turns, as the suite that needs most CPU; and that step holds no
+//    if, which could skip it for some runs, and no other variable. Its run
+//    is compared with its line breaks kept, since bash ends a command at
+//    one, and every step that runs pnpm check or pnpm run check counts as
+//    one of the static part's checks.
 // Each edit below must fail with the problem it is written to cause.
 import { execFileSync } from "node:child_process"
 import { readFileSync } from "node:fs"
@@ -50,7 +54,7 @@ const checkName = `\${{ (${condition}) && 'check' || 'check (not run)' }}`
 // results, joined by spaces.
 const resultsExpression = "${{ join(needs.*.result, ' ') }}"
 const requiredChecks = new Set(["check", "dcheck"])
-const longestCheckMinutes = 45
+const longestCheckMinutes = 55
 // What GitHub gives a job for a part that did not succeed. A part that timed
 // out is given cancelled, since GitHub cancels it.
 const ends = ["failure", "cancelled", "skipped"]
@@ -74,7 +78,8 @@ const runsCheck = /\bpnpm\s+(?:run\s+)?check(?![\w:-])/
 const memoryCheck = "XRIO_MEMORY_CHECK"
 const memoryCeiling = "XRIO_MEMORY_CEILING"
 const recordedStepKeys = new Set(["name", "run", "env"])
-const recordedEnvKeys = new Set([memoryCheck, memoryCeiling])
+const suiteTurns = "XRIO_SUITE_TURNS"
+const recordedEnvKeys = new Set([memoryCheck, memoryCeiling, suiteTurns])
 
 // The keys the workflow, check, its step and each part may hold. A key not
 // listed, such as continue-on-error, a step's if, or defaults and env, which
@@ -212,11 +217,11 @@ const problems = (text) => {
   if (
     checkSteps.length !== 1 || recorded.run.replace(/\n$/, "") !== recordedCheck
     || typeof recordName !== "string" || recordName.trim() === "" || /[\t\n]/.test(recordName)
-    || recorded.env?.[memoryCeiling] !== "none"
+    || recorded.env?.[memoryCeiling] !== "none" || recorded.env?.[suiteTurns] !== 2
   ) {
     found.push(
       `memory record: the static part's pnpm check steps are ${JSON.stringify(checkSteps)}, not one step `
-        + `that runs ${recordedCheck} with a step name in ${memoryCheck} and ${memoryCeiling}: none`
+        + `that runs ${recordedCheck} with a step name in ${memoryCheck}, ${memoryCeiling}: none and ${suiteTurns}: 2`
     )
   }
   // Nothing else on that step: an if could skip it for some runs, and another
@@ -323,14 +328,14 @@ const edits = [
   },
   {
     name: "a part with no time limit",
-    from: "    timeout-minutes: 30\n",
+    from: "    timeout-minutes: 50\n",
     to: "",
     problem: "time limit"
   },
   {
     name: "a part longer than a check may take",
-    from: "    timeout-minutes: 30\n",
-    to: "    timeout-minutes: 45\n",
+    from: "    timeout-minutes: 50\n",
+    to: "    timeout-minutes: 55\n",
     problem: "time limit"
   },
   {
@@ -338,6 +343,12 @@ const edits = [
     from: "    timeout-minutes: 5\n",
     to: "    timeout-minutes: 20\n",
     problem: "time limit"
+  },
+  {
+    name: "the static part's pnpm check in one turn",
+    from: "          XRIO_SUITE_TURNS: 2\n",
+    to: "",
+    problem: "memory record"
   },
   {
     name: "every push to main in one group",
