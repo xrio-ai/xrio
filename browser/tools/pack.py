@@ -10,11 +10,19 @@ repository whose browser/ it was made from; OUT the build's output directory,
 release variant; ARCHIVE the .tar.xz to write, which must not exist.
 
 The build is the one build.sh recorded last in OUT/XRIO_CHROME_BUILD.txt: its
-inputs, as infra/ci-runner/browser-inputs.sh hashes them, must be REPO's, and
-its chrome the one recorded there. So an output directory with a chrome left
-from another version or other patches is refused, and the archive names the
-build it holds: the inputs hash is the build's identifier, which tells a
-rebuild of one Chromium version from the build it replaces.
+inputs, as infra/ci-runner/browser-inputs.sh hashes them, must be REPO's, its
+chrome the one recorded there; no file of OUT the archive takes may be newer
+than the record or change while it is copied, and the record must read the
+same once every file is copied. So an output directory with a chrome left
+from another version or other patches is refused, and so is one that a
+build started while it packs changes.
+
+The archive's xrio-build.json gives the build's Chromium version, those
+inputs, and the archive's identifier: a hash of everything the archive
+ships, each file's path, mode and bytes, the Persona library among them. So
+any change to what a user gets, a rebuild of one Chromium version or a
+library corrected for it, gives another identifier, and two packings of one
+build give the same.
 
 The archive holds the files Chromium's installer installs in Chrome's own
 folder, its binaries and resources, as its InstallerConfig lists them for
@@ -70,7 +78,7 @@ XRIO_OWN = {
     "libffmpeg.so": "FFmpeg, which the build keeps in a library of its own beside chrome",
     f"{FONTS}/": "the fonts Sessions present, as browser/fonts/sources.txt lists them",
     f"{PERSONAS}/": "the Persona library for the build's Chromium version",
-    BUILD_FILE: "the build's version and identifier",
+    BUILD_FILE: "the build's version, identifier and inputs",
 }
 
 # Chromium's Linux installer depends on this locale's pack (its BUILD.gn's
@@ -231,6 +239,8 @@ def read_record(out):
         raise PackError(f"{path} names no inputs or no chrome: build chrome with build.sh")
     if record.get("variant") != "release":
         raise PackError(f"{path} is of a {record.get('variant')} build, not a release one")
+    # build.sh writes it once the build has ended, after every file it built.
+    record["written"] = path.stat().st_mtime_ns
     return record
 
 
@@ -247,13 +257,17 @@ def inputs_of(repo):
 
 
 SHT_SYMTAB = 2
+# More sections than any binary of Chromium's has by far; a count past it is
+# no section table's.
+MOST_SECTIONS = 1 << 16
 
 
 def has_symbol_table(read):
     """Whether the ELF file whose bytes READ(offset, length) gives has a
     symbol table, which `strip` removes, read as its header says, of either
     class and byte order: none when it has no section header table. None
-    for a file that is not ELF."""
+    for a file that is not ELF; refused for one whose section header table
+    is cut short or counts more sections than MOST_SECTIONS."""
     header = read(0, 64)
     if len(header) < 52 or header[:4] != b"\x7fELF" or header[4] not in (1, 2) or header[5] not in (1, 2):
         return None
@@ -261,7 +275,7 @@ def has_symbol_table(read):
     wide = header[4] == 2
     if wide:
         if len(header) < 64:
-            return None
+            raise PackError("an ELF file's header is cut short")
         shoff, = struct.unpack_from(order + "Q", header, 0x28)
         shentsize, shnum = struct.unpack_from(order + "HH", header, 0x3A)
     else:
@@ -274,13 +288,15 @@ def has_symbol_table(read):
         # size gives their number.
         first = read(shoff, shentsize)
         if len(first) < shentsize:
-            return None
+            raise PackError("an ELF file's section header table is cut short")
         shnum, = struct.unpack_from(order + ("Q" if wide else "I"), first, 0x20 if wide else 0x14)
+        if shnum > MOST_SECTIONS:
+            raise PackError(f"an ELF file counts {shnum} sections, more than {MOST_SECTIONS}")
         table = first + read(shoff + shentsize, shentsize * (shnum - 1)) if shnum else b""
     else:
         table = read(shoff, shentsize * shnum)
     if len(table) < shentsize * shnum:
-        return None
+        raise PackError("an ELF file's section header table is cut short")
     return any(struct.unpack_from(order + "I", table, index * shentsize + 4)[0] == SHT_SYMTAB for index in range(shnum))
 
 
@@ -294,14 +310,26 @@ def has_symbol_table_in(path):
         return has_symbol_table(read)
 
 
-def copy_hashed(source, target):
-    """Copies SOURCE to TARGET: the SHA-256 of what it copied."""
+def identity(stat):
+    """What tells a file's content changed: its file, size and time."""
+    return (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns)
+
+
+def copy_hashed(source, target, built_before=None):
+    """Copies SOURCE to TARGET: the SHA-256 of what it copied. With
+    BUILT_BEFORE, a time in nanoseconds, SOURCE must be no newer, and the
+    same file, size and time after the copy as before it."""
     target.parent.mkdir(parents=True, exist_ok=True)
     digest = hashlib.sha256()
     with open(source, "rb") as reading, open(target, "xb") as writing:
+        before = os.fstat(reading.fileno())
+        if built_before is not None and before.st_mtime_ns > built_before:
+            raise PackError(f"{source} is newer than the build's record: build again, and pack once it has ended")
         for block in iter(lambda: reading.read(1 << 20), b""):
             digest.update(block)
             writing.write(block)
+    if built_before is not None and identity(os.stat(source)) != identity(before):
+        raise PackError(f"{source} changed while it was packed: pack once no build runs in its directory")
     return digest.hexdigest()
 
 
@@ -317,12 +345,18 @@ def strip_in_place(path, name):
         raise PackError(f"{name} is no ELF file without a symbol table once stripped")
 
 
-def copy_and_check(files, tree, repo, record, version):
+def copy_and_check(files, tree, repo, out, record, version):
     """Copies FILES into TREE, by their archive paths, and checks the
-    copies: chrome is the one the build's record names, the fonts are those
+    copies: those of OUT were built no later than its record, which is still
+    as it was read, chrome is the one the record names, the fonts are those
     sources.txt lists with their checksums, and every Persona library entry
     is for VERSION. Then strips the binaries."""
-    copied = {name: copy_hashed(file.source, tree / name) for name, file in files.items()}
+    copied = {
+        name: copy_hashed(file.source, tree / name, record["written"] if file.source.is_relative_to(out) else None)
+        for name, file in files.items()
+    }
+    if read_record(out) != record:
+        raise PackError(f"{out}'s build record changed while it was packed: pack once no build runs there")
     if copied["chrome"] != record["chrome"]:
         raise PackError("chrome is not the one build.sh recorded: build chrome with build.sh")
     with open(repo / "browser/fonts/sources.txt") as sources:
@@ -342,6 +376,19 @@ def copy_and_check(files, tree, repo, record, version):
     for name, file in sorted(files.items()):
         if file.strip:
             strip_in_place(tree / name, name)
+
+
+def payload_identifier(tree, modes):
+    """The identifier of what TREE ships: a hash of each file's path, mode
+    and bytes, in sorted order."""
+    digest = hashlib.sha256()
+    for name in sorted(modes):
+        file = hashlib.sha256()
+        with open(tree / name, "rb") as content:
+            for block in iter(lambda: content.read(1 << 20), b""):
+                file.update(block)
+        digest.update(f"{modes[name]:o} {file.hexdigest()} {name}\n".encode())
+    return digest.hexdigest()[:16]
 
 
 def tar_entry(name, kind, mode, size=0):
@@ -425,8 +472,8 @@ def publish(partial, archive):
 
 
 def pack(installer_path, repo, out, archive):
-    """Packs the build in OUT into ARCHIVE: the build's identifier, and the
-    sizes of the archive's files by their paths in it."""
+    """Packs the build in OUT into ARCHIVE: the archive's identifier, and
+    the sizes of its files by their paths in it."""
     if archive.exists():
         raise PackError(f"{archive} exists already")
     version = (repo / "browser/chromium_version.txt").read_text().strip()
@@ -440,14 +487,17 @@ def pack(installer_path, repo, out, archive):
     # Beside the archive, which may be large, and gone however packing ends.
     with tempfile.TemporaryDirectory(prefix=".packing-", dir=archive.parent) as scratch:
         tree = Path(scratch) / "tree"
-        copy_and_check(files, tree, repo, record, version)
-        (tree / BUILD_FILE).write_text(json.dumps({"version": version, "build": inputs}, indent=2) + "\n")
-        modes = {name: file.mode for name, file in files.items()} | {BUILD_FILE: REGULAR}
+        copy_and_check(files, tree, repo, out, record, version)
+        modes = {name: file.mode for name, file in files.items()}
+        build = payload_identifier(tree, modes)
+        said = {"version": version, "build": build, "inputs": inputs}
+        (tree / BUILD_FILE).write_text(json.dumps(said, indent=2) + "\n")
+        modes[BUILD_FILE] = REGULAR
         partial = Path(scratch) / "archive.tar.xz"
         write(partial, tree, modes)
         sizes = check(partial, modes)
         publish(partial, archive)
-    return inputs, sizes
+    return build, sizes
 
 
 def main(arguments):
@@ -459,11 +509,11 @@ def main(arguments):
     options = parser.parse_args(arguments)
     out = options.out.resolve()
     try:
-        inputs, sizes = pack(options.installer, options.repo.resolve(), out, options.archive)
+        build, sizes = pack(options.installer, options.repo.resolve(), out, options.archive)
     except (PackError, OSError) as error:
         print(f"pack.py: {error}", file=sys.stderr)
         return 1
-    print(f"archive {options.archive}: build {inputs}, {options.archive.stat().st_size} bytes")
+    print(f"archive {options.archive}: build {build}, {options.archive.stat().st_size} bytes")
     print(f"unpacked: {sum(sizes.values())} bytes in {len(sizes)} files")
     print(f"chrome: {(out / 'chrome').stat().st_size} bytes as built, {sizes['chrome']} stripped")
     return 0

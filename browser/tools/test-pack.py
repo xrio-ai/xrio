@@ -18,6 +18,7 @@ import struct
 import subprocess
 import tarfile
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 
@@ -188,14 +189,25 @@ class Fixture:
         lines = ["# The fonts", ""] + [f"{name} {sha256(data)} https://example.com/{name}" for name, data in fonts.items()]
         self.write(self.repo / "browser/fonts/sources.txt", ("\n".join(lines) + "\n").encode())
 
-    def write_persona(self, name, version):
-        entry = {"device": {"browserVersion": version}, "weight": 1}
+    def rebuilt(self, name, data):
+        """Writes NAME in the output directory, then the record, as a build
+        that made it would."""
+        self.write(self.out / name, data)
+        self.record()
+
+    def write_persona(self, name, version, weight=1):
+        entry = {"device": {"browserVersion": version}, "weight": weight}
         self.write(self.repo / "packages/engine/personas" / name, json.dumps(entry).encode())
 
     def pack(self, name="browser.tar.xz"):
         archive = self.root / name
         pack.pack(self.installer, self.repo, self.out, archive)
         return archive
+
+    def said(self, archive):
+        """What the archive's build file says."""
+        with tarfile.open(archive, "r:xz") as tar:
+            return json.load(tar.extractfile("xrio-build.json"))
 
 
 # What the stand-in installer installs in Chrome's folder from the fixture's
@@ -259,11 +271,26 @@ class PackTest(unittest.TestCase):
                 self.assertEqual(member.mode, 0o755 if name in executable else 0o644)
                 self.assertEqual((member.uid, member.gid, member.uname, member.gname, member.mtime), (0, 0, "", "", 0))
 
-    def test_names_the_build_by_its_recorded_inputs(self):
+    def test_names_the_version_the_recorded_inputs_and_an_identifier_of_what_it_ships(self):
         archive = self.fixture.pack()
+        unpacked = self.root / "unpacked"
         with tarfile.open(archive, "r:xz") as tar:
-            said = json.load(tar.extractfile("xrio-build.json"))
-        self.assertEqual(said, {"version": VERSION, "build": self.fixture.inputs()})
+            tar.extractall(unpacked)
+            modes = {member.name: member.mode for member in tar if member.isfile() and member.name != "xrio-build.json"}
+        said = self.fixture.said(archive)
+        self.assertEqual(set(said), {"version", "build", "inputs"})
+        self.assertEqual((said["version"], said["inputs"]), (VERSION, self.fixture.inputs()))
+        lines = "".join(
+            f"{modes[name]:o} {sha256((unpacked / name).read_bytes())} {name}\n" for name in sorted(modes)
+        )
+        self.assertEqual(said["build"], sha256(lines.encode())[:16])
+
+    def test_a_library_changed_for_one_build_gives_another_identifier(self):
+        first = self.fixture.said(self.fixture.pack("first.tar.xz"))
+        self.fixture.write_persona("laptop-b.json", VERSION, weight=2)
+        second = self.fixture.said(self.fixture.pack("second.tar.xz"))
+        self.assertEqual((first["version"], first["inputs"]), (second["version"], second["inputs"]))
+        self.assertNotEqual(first["build"], second["build"])
 
     def test_carries_the_persona_library_as_it_is(self):
         archive = self.fixture.pack()
@@ -274,9 +301,9 @@ class PackTest(unittest.TestCase):
     def test_two_packings_of_one_build_are_the_same_byte_for_byte(self):
         first = self.fixture.pack("first.tar.xz")
         # Newer dates and another order of creation change nothing.
-        os.utime(self.fixture.out / "resources.pak", (2_000_000_000, 2_000_000_000))
+        os.utime(self.fixture.out / "resources.pak", (1_000_000_000, 1_000_000_000))
         (self.fixture.out / "locales/fr.pak").unlink()
-        Fixture.write(self.fixture.out / "locales/fr.pak", b"fr")
+        self.fixture.rebuilt("locales/fr.pak", b"fr")
         second = self.fixture.pack("second.tar.xz")
         self.assertEqual(first.read_bytes(), second.read_bytes())
 
@@ -287,13 +314,15 @@ class PackTest(unittest.TestCase):
         self.fixture.record()
         second = self.fixture.pack("second.tar.xz")
         self.assertNotEqual(first.read_bytes(), second.read_bytes())
-        with tarfile.open(second, "r:xz") as tar:
-            self.assertEqual(json.load(tar.extractfile("xrio-build.json"))["build"], self.fixture.inputs())
+        self.assertEqual(self.fixture.said(second)["inputs"], self.fixture.inputs())
+        self.assertNotEqual(self.fixture.said(first)["inputs"], self.fixture.said(second)["inputs"])
 
     def test_refuses_a_chrome_other_than_the_recorded_one(self):
         unstripped_elf(self.fixture.out / "chrome.new")
         with open(self.fixture.out / "chrome.new", "ab") as chrome:
             chrome.write(b"another build")
+        # As old as the record, so that only its checksum tells it apart.
+        os.utime(self.fixture.out / "chrome.new", (1_000_000_000, 1_000_000_000))
         os.replace(self.fixture.out / "chrome.new", self.fixture.out / "chrome")
         with self.assertRaisesRegex(pack.PackError, "chrome is not the one build.sh recorded"):
             self.fixture.pack()
@@ -301,9 +330,11 @@ class PackTest(unittest.TestCase):
     def test_refuses_a_build_of_other_inputs_than_the_repositorys(self):
         # A version moved on in the repository, with the output directory
         # still holding the build of the version before.
-        (self.fixture.repo / "browser/chromium_version.txt").write_text("156.0.8078.81\n")
-        self.fixture.write_persona("desktop-a.json", "156.0.8078.81")
-        self.fixture.write_persona("laptop-b.json", "156.0.8078.81")
+        *rest, patch = VERSION.split(".")
+        moved = ".".join([*rest, str(int(patch) + 1)])
+        (self.fixture.repo / "browser/chromium_version.txt").write_text(f"{moved}\n")
+        self.fixture.write_persona("desktop-a.json", moved)
+        self.fixture.write_persona("laptop-b.json", moved)
         with self.assertRaisesRegex(pack.PackError, "holds a build of the inputs .*: build again"):
             self.fixture.pack()
 
@@ -337,12 +368,12 @@ class PackTest(unittest.TestCase):
             self.fixture.pack()
 
     def test_refuses_a_font_that_differs_from_its_checksum(self):
-        Fixture.write(self.fixture.out / "xrio_fonts/Anton-Regular.ttf", b"changed")
+        self.fixture.rebuilt("xrio_fonts/Anton-Regular.ttf", b"changed")
         with self.assertRaisesRegex(pack.PackError, "Anton-Regular.ttf differs from its checksum"):
             self.fixture.pack()
 
     def test_refuses_fonts_the_sources_do_not_list(self):
-        Fixture.write(self.fixture.out / "xrio_fonts/Extra.ttf", b"extra")
+        self.fixture.rebuilt("xrio_fonts/Extra.ttf", b"extra")
         with self.assertRaisesRegex(pack.PackError, r"not listed \['Extra.ttf'\]"):
             self.fixture.pack()
 
@@ -377,10 +408,67 @@ class PackTest(unittest.TestCase):
         # stripped, so the check of the written archive refuses it.
         (self.fixture.out / "default_apps/libhelper.so").unlink()
         unstripped_elf(self.fixture.out / "default_apps/libhelper.so")
+        self.fixture.record()
         before = set(self.root.iterdir())
         with self.assertRaisesRegex(pack.PackError, r"symbol table: \['default_apps/libhelper.so'\]"):
             self.fixture.pack()
         self.assertEqual(set(self.root.iterdir()), before)
+
+
+    def test_refuses_a_file_built_after_its_record(self):
+        os.utime(self.fixture.out / "resources.pak", (4_000_000_000, 4_000_000_000))
+        before = set(self.root.iterdir())
+        with self.assertRaisesRegex(pack.PackError, "resources.pak is newer than the build's record"):
+            self.fixture.pack()
+        self.assertEqual(set(self.root.iterdir()), before)
+
+    def test_refuses_a_build_whose_record_changes_while_it_packs(self):
+        # resources.pak is a pipe, which this test's thread opens as the
+        # packing reads it, then writes a new record, as a build started in
+        # the directory would, before it gives the pipe's end.
+        record = self.fixture.out / "XRIO_CHROME_BUILD.txt"
+        pipe = self.fixture.out / "resources.pak"
+        pipe.unlink()
+        os.mkfifo(pipe)
+        os.utime(pipe, (1_000_000_000, 1_000_000_000))
+
+        def rebuild():
+            with open(pipe, "wb"):
+                record.write_text(record.read_text().replace(f"source {'0' * 40}", f"source {'1' * 40}"))
+
+        builder = threading.Thread(target=rebuild)
+        builder.start()
+        self.addCleanup(builder.join)
+        before = set(self.root.iterdir())
+        with self.assertRaisesRegex(pack.PackError, "build record changed while it was packed"):
+            self.fixture.pack()
+        self.assertEqual(set(self.root.iterdir()), before)
+
+    def test_archives_the_bytes_it_checked_whatever_changes_after(self):
+        # A stand-in for strip, which runs once every file is copied and
+        # checked, changes a font and a library entry where packing took
+        # them, then strips as strip does.
+        real = shutil.which("strip")
+        tools = self.root / "tools"
+        tools.mkdir()
+        font = self.fixture.out / "xrio_fonts/Anton-Regular.ttf"
+        entry = self.fixture.repo / "packages/engine/personas/laptop-b.json"
+        original = font.read_bytes(), entry.read_bytes()
+        (tools / "strip").write_text(
+            "#!/bin/sh\n"
+            f"printf changed > '{font}'\n"
+            f"printf '{{\"device\": {{\"browserVersion\": \"1.0.0.0\"}}}}' > '{entry}'\n"
+            f"exec '{real}' \"$@\"\n"
+        )
+        (tools / "strip").chmod(0o755)
+        path = os.environ["PATH"]
+        os.environ["PATH"] = f"{tools}:{path}"
+        self.addCleanup(os.environ.__setitem__, "PATH", path)
+        archive = self.fixture.pack()
+        self.assertNotEqual((font.read_bytes(), entry.read_bytes()), original)
+        with tarfile.open(archive, "r:xz") as tar:
+            packed = tuple(tar.extractfile(name).read() for name in ("xrio_fonts/Anton-Regular.ttf", "personas/laptop-b.json"))
+        self.assertEqual(packed, original)
 
 
 def archive_of(path, files):
@@ -489,6 +577,36 @@ class SymbolTableTest(unittest.TestCase):
                             pack.check(archive, ["binary"])
                     else:
                         self.assertEqual(pack.check(archive, ["binary"]), {"binary": len(data)})
+
+    def test_both_readers_refuse_a_section_table_cut_short_or_counted_past_any_binarys(self):
+        chance = random.Random(2026)
+        cases = 0
+        with tempfile.TemporaryDirectory() as folder:
+            while cases < 40:
+                data, _ = generated_elf(chance)
+                wide = data[4] == 2
+                order = "<" if data[5] == 1 else ">"
+                offset, = struct.unpack_from(order + ("Q" if wide else "I"), data, 0x28 if wide else 0x20)
+                if offset == 0:
+                    continue
+                cases += 1
+                if cases % 2:
+                    # Cut inside its section header table.
+                    data = data[: chance.randrange(offset, len(data))]
+                else:
+                    # Its count in the first section, past any binary's.
+                    data = bytearray(data)
+                    struct.pack_into(order + "HH", data, 0x3A if wide else 0x2E, 64 if wide else 40, 0)
+                    struct.pack_into(order + ("Q" if wide else "I"), data, offset + (0x20 if wide else 0x14), 1 << 40 if wide else 1 << 30)
+                    data = bytes(data)
+                path = Path(folder) / f"elf-{cases}"
+                path.write_bytes(data)
+                with self.subTest(case=cases):
+                    with self.assertRaisesRegex(pack.PackError, "cut short|more than"):
+                        pack.has_symbol_table_in(path)
+                    archive = archive_of(Path(folder) / f"elf-{cases}.tar.xz", {"binary": data})
+                    with self.assertRaisesRegex(pack.PackError, "cut short|more than"):
+                        pack.check(archive, ["binary"])
 
     def test_a_file_that_is_not_elf_is_none(self):
         chance = random.Random(56)
