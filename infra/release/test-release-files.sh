@@ -39,9 +39,10 @@ packed() {
   archive "$linux" "$version" "$inputs"
   archive "$mac" "$version" "$inputs"
   printf 'database' | gzip >"$database"
+  echo yes >"$work/packed/security"
 }
 run() {
-  bash "$here/release-files.sh" "$work/repo" "$work/packed" "$work/out" "$work/notes.md" \
+  bash "$here/release-files.sh" "$work/repo" "$version" "$work/packed" "$work/out" "$work/notes.md" \
     >"$work/stdout" 2>"$work/stderr"
 }
 refused() { # <what the refusal says> <the case>
@@ -54,8 +55,9 @@ refused() { # <what the refusal says> <the case>
 
 # A release's files: each archive and the database copied, SHA256SUMS of the
 # archives alone, the database's credit beside it, the release's text with
-# the credit's line, and each archive printed with its platform, as the
-# list's writer takes it.
+# the credit's line, and the list writer's arguments for the build printed:
+# whether it fixes a security issue, the database, and each archive with
+# its platform. The security file is not among the release's files.
 packed
 run || {
   cat "$work/stderr" >&2
@@ -72,8 +74,13 @@ grep -qF "$credit" "$work/notes.md" || fail "The release's text does not give th
 grep -qF "dbip-city-lite-2026-12.mmdb.gz" "$work/notes.md" || fail "The release's text does not name the database"
 grep -qF "Xrio Browser $version" "$work/notes.md" || fail "The release's text does not name the version"
 [[ $(find "$work/out" -type f | wc -l) -eq 5 ]] || fail "The release's files are not the five expected"
-printf '%s\n' "darwin-arm64=$work/out/${mac##*/}" "linux-x64=$work/out/${linux##*/}" >"$work/expected"
-cmp -s "$work/expected" "$work/stdout" || fail "The archives were not printed as <platform>=<path>"
+printf '%s\n' --security yes --location-database "$work/out/${database##*/}" \
+  "darwin-arm64=$work/out/${mac##*/}" "linux-x64=$work/out/${linux##*/}" >"$work/expected"
+cmp -s "$work/expected" "$work/stdout" || fail "The list writer's arguments were not printed"
+packed
+echo no >"$work/packed/security"
+run || fail "A build that fixes no security issue was refused"
+head -2 "$work/stdout" | paste -sd' ' | grep -qxF -- "--security no" || fail "security's no was not printed"
 
 # An out folder or a text that exists is never written into.
 packed
@@ -100,10 +107,18 @@ packed
 archive "$linux" "150.0.7800.13" "$inputs"
 refused "holds a build of version 150.0.7800.13" "a build of another version than named"
 
-# Archives of two versions.
+# An archive of another version than the release's.
 packed
 mv "$mac" "$work/packed/xrio-browser-150.0.7800.13-darwin-arm64.tar.xz"
-refused "a release holds one build" "archives of two versions"
+refused "is neither an archive of $version" "an archive of another version"
+
+# No security file, or one that says neither yes nor no.
+packed
+rm "$work/packed/security"
+refused "holds no file security" "no security file"
+packed
+echo maybe >"$work/packed/security"
+refused "security says neither yes nor no" "a security file that says maybe"
 
 # An archive with no build file, or a build file of another shape.
 packed

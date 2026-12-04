@@ -11,11 +11,8 @@
 # digits, dots, dashes and underscores alone, as GitHub keeps it. It prints
 # the draft's address.
 #
-# It talks to GitHub's REST API with curl, which the runner's image has.
-# The token reaches curl as a header read from its standard input, never as
-# an argument, so that no process listing or log shows it; nothing printed
-# holds it. GITHUB_API_URL names the API, as in GitHub Actions; by default
-# https://api.github.com.
+# It talks to GitHub's REST API through github-api.sh, which keeps the token
+# out of curl's arguments; nothing printed holds it.
 set -euo pipefail
 
 die() {
@@ -36,30 +33,13 @@ for file in "$@"; do
   [[ -f $file && ! -L $file ]] || die "$file is not a regular file"
   [[ ${file##*/} =~ ^[A-Za-z0-9_.-]+$ ]] || die "${file##*/} is not named with letters, digits, dots, dashes and underscores alone"
 done
-api=${GITHUB_API_URL:-https://api.github.com}
-
-# curl with the token's header from standard input; its other arguments as
-# given. It fails on an HTTP error, printing GitHub's answer, which never
-# holds the token.
-github() {
-  printf 'Authorization: Bearer %s\nAccept: application/vnd.github+json\nX-GitHub-Api-Version: 2022-11-28\n' \
-    "$GITHUB_TOKEN" | curl --silent --show-error --fail-with-body --header @- "$@"
-}
-# The field <name> of the JSON object on standard input, which must be a string or a number.
-field() {
-  node -e '
-    let text = ""
-    process.stdin.on("data", (chunk) => (text += chunk)).on("end", () => {
-      const value = JSON.parse(text)[process.argv[1]]
-      if (typeof value !== "string" && typeof value !== "number") process.exit(1)
-      console.log(value)
-    })
-  ' "$1"
-}
+# shellcheck source=github-api.sh
+source "$(dirname "$0")/github-api.sh"
 
 # The newest hundred releases, drafts among them, which GitHub lists only to
 # those who can write: enough to find a release of a tag made for one build.
-releases=$(github "$api/repos/$repository/releases?per_page=100") || die "the releases of $repository cannot be listed"
+releases=$(github --fail-with-body "$api/repos/$repository/releases?per_page=100") ||
+  die "the releases of $repository cannot be listed"
 taken=$(node -e '
   const tag = process.argv[1]
   const releases = JSON.parse(process.argv[2])
@@ -71,7 +51,7 @@ request=$(node -e '
   const [tag, notes] = process.argv.slice(1)
   console.log(JSON.stringify({ tag_name: tag, name: tag, body: notes, draft: true, prerelease: false }))
 ' "$tag" "$(<"$notes")")
-release=$(github -X POST --data-binary "$request" "$api/repos/$repository/releases") ||
+release=$(github --fail-with-body -X POST --data-binary "$request" "$api/repos/$repository/releases") ||
   die "the draft of $tag cannot be made"
 id=$(field id <<<"$release") || die "GitHub's answer names no release"
 node -e 'process.exit(JSON.parse(process.argv[1]).draft === true ? 0 : 1)' "$release" ||
@@ -81,8 +61,9 @@ address=$(field html_url <<<"$release") || die "GitHub's answer names no address
 # The answer's upload address is a template, ending in {?name,label}.
 uploads=${uploads%%\{*}
 
+# Each file is streamed, not read whole into memory as --data-binary would.
 for file in "$@"; do
-  github -X POST --header "Content-Type: application/octet-stream" --data-binary "@$file" \
+  github --fail-with-body -X POST --header "Content-Type: application/octet-stream" --upload-file "$file" \
     "$uploads?name=${file##*/}" >/dev/null || die "${file##*/} was not uploaded to the draft $id"
   echo "Uploaded ${file##*/}"
 done

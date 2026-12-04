@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-only
-# Checks upload-draft.sh against a stand-in for curl that answers as
-# GitHub's REST API does and records each call: its arguments, and what it
-# read from its standard input. Nothing reaches the network.
+# Checks upload-draft.sh against fixtures/curl, a stand-in for curl that
+# answers as GitHub's REST API does and records each call: its arguments,
+# and what it read from its standard input. Nothing reaches the network.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 work=$(mktemp -d)
@@ -15,41 +15,7 @@ fail() {
   exit 1
 }
 mkdir "$work/bin" "$work/files"
-# The stand-in. FAKE_RELEASES is the list of releases it gives, FAKE_DRAFT
-# whether the release it makes is a draft, FAKE_FAILS a file whose upload
-# fails. Each call's arguments go to calls, one per line, and its standard
-# input to input, each call's after a line "--".
-cat >"$work/bin/curl" <<'STANDIN'
-#!/usr/bin/env bash
-set -euo pipefail
-{ echo "--"; printf '%s\n' "$@"; } >>"$FAKE_LOG/calls"
-{ echo "--"; cat; } >>"$FAKE_LOG/input"
-method=GET body=
-for ((i = 1; i <= $#; i++)); do
-  case ${!i} in
-    -X) j=$((i + 1)); method=${!j} ;;
-    --data-binary) j=$((i + 1)); body=${!j} ;;
-  esac
-done
-url=${!#}
-case "$method $url" in
-  "GET "*/releases\?per_page=100) printf '%s\n' "${FAKE_RELEASES:-[]}" ;;
-  "POST "*/releases)
-    printf '%s\n' "$body" >"$FAKE_LOG/request"
-    printf '{"id": 7, "draft": %s, "html_url": "https://github.com/o/r/releases/tag/untagged-1", "upload_url": "https://uploads.example/repos/o/r/releases/7/assets{?name,label}"}\n' "${FAKE_DRAFT:-true}"
-    ;;
-  "POST https://uploads.example/repos/o/r/releases/7/assets?name="*)
-    name=${url##*name=}
-    if [[ $name == "${FAKE_FAILS:-}" ]]; then
-      echo '{"message": "Validation Failed"}'
-      exit 22
-    fi
-    echo "$name" >>"$FAKE_LOG/uploaded"
-    echo '{}'
-    ;;
-  *) echo "the stand-in has no answer for $method $url" >&2; exit 2 ;;
-esac
-STANDIN
+cp "$here/fixtures/curl" "$work/bin/curl"
 chmod +x "$work/bin/curl"
 printf 'archive' >"$work/files/xrio-browser-150.0.7800.12-linux-x64.tar.xz"
 printf 'sums' >"$work/files/SHA256SUMS"
