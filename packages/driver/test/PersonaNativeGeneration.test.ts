@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { assert, it } from "@effect/vitest"
-import { Effect, Schema } from "effect"
+import * as NodeServices from "@effect/platform-node/NodeServices"
+import { assert, it, layer } from "@effect/vitest"
+import { Effect, FileSystem, Path, Schema } from "effect"
 import { readFileSync } from "node:fs"
+import { fileURLToPath } from "node:url"
 import { Persona } from "xrio-contract"
+import { GeneratedFileMismatch } from "../scripts/GeneratedFiles.ts"
 import { nativePattern } from "../scripts/NativePattern.ts"
-import { generatePersonaNative } from "../scripts/PersonaNativeGeneration.ts"
+import { generatePersonaNative, runPersonaGeneration } from "../scripts/PersonaNativeGeneration.ts"
 
 it.effect("refuses unbounded native string patterns instead of narrowing their meaning", () =>
   Effect.gen(function*() {
@@ -232,3 +235,92 @@ it.effect.each(["^\u{1F600}$", "^a\u0085$", "^\u0007$", "^\uFFFE$"])(
       assert.include(error.construct, "Basic Multilingual Plane")
     })
 )
+
+const committedDirectory = fileURLToPath(new URL("../../../browser/xrio/common/", import.meta.url))
+
+/**
+ * A copy of the committed `persona.h` and `persona.cc` in a folder of the test's own, with `edit` applied to
+ * the copy of `file`, so that a case can change either without touching the repository.
+ */
+const copyOfNativeDefinition = Effect.fn("copyOfNativeDefinition")(function*(
+  file: "persona.h" | "persona.cc",
+  edit: (text: string) => string
+) {
+  const fileSystem = yield* FileSystem.FileSystem
+  const path = yield* Path.Path
+  const directory = yield* fileSystem.makeTempDirectoryScoped({ prefix: "xrio-persona-" })
+  for (const name of ["persona.h", "persona.cc"]) {
+    const text = yield* fileSystem.readFileString(path.join(committedDirectory, name))
+    if (name === file && edit(text) === text) return yield* Effect.die(`the edit of ${file} changed nothing`)
+    yield* fileSystem.writeFileString(path.join(directory, name), name === file ? edit(text) : text)
+  }
+  return { directory, output: path.join(directory, file) }
+})
+
+layer(NodeServices.layer, { excludeTestServices: true })("runPersonaGeneration", (it) => {
+  it.effect("finds the committed native definition equal to what the Persona schema generates", () =>
+    runPersonaGeneration(["--check"], committedDirectory))
+
+  it.effect.each(
+    [
+      // Read as text, the file would lose the mark and equal what the generator writes.
+      ["a byte order mark in persona.h", "persona.h", (text: string) => `\uFEFF${text}`],
+      ["a byte order mark in persona.cc", "persona.cc", (text: string) => `\uFEFF${text}`],
+      [
+        "persona.cc's license line",
+        "persona.cc",
+        (text: string) =>
+          text.replace("// SPDX-License-Identifier: AGPL-3.0-only\n", "// SPDX-License-Identifier: MIT\n")
+      ]
+    ] as const
+  )("with --check, fails on %s and writes nothing", ([, file, edit]) =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const { directory, output } = yield* copyOfNativeDefinition(file, edit)
+      const before = yield* fileSystem.readFile(output)
+      const error = yield* Effect.flip(runPersonaGeneration(["--check"], directory))
+      assert.instanceOf(error, GeneratedFileMismatch)
+      assert.strictEqual(error.path, output)
+      assert.include(error.message, "generate:persona")
+      assert.deepStrictEqual(yield* fileSystem.readFile(output), before)
+    }))
+
+  it.effect("without --check, writes the native definition the Persona schema generates", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const path = yield* Path.Path
+      const { directory } = yield* copyOfNativeDefinition("persona.h", (text) => `${text}// edited\n`)
+      yield* runPersonaGeneration([], directory)
+      for (const name of ["persona.h", "persona.cc"]) {
+        assert.deepStrictEqual(
+          yield* fileSystem.readFile(path.join(directory, name)),
+          yield* fileSystem.readFile(path.join(committedDirectory, name))
+        )
+      }
+    }))
+
+  it.effect("without --check, makes the folder of the native definition when it is missing", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const path = yield* Path.Path
+      const directory = path.join(yield* fileSystem.makeTempDirectoryScoped({ prefix: "xrio-persona-" }), "common")
+      yield* runPersonaGeneration([], directory)
+      for (const name of ["persona.h", "persona.cc"]) {
+        assert.deepStrictEqual(
+          yield* fileSystem.readFile(path.join(directory, name)),
+          yield* fileSystem.readFile(path.join(committedDirectory, name))
+        )
+      }
+    }))
+
+  it.effect("refuses any argument but --check, and writes nothing", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const { directory, output } = yield* copyOfNativeDefinition("persona.h", (text) => `${text}// edited\n`)
+      const edited = yield* fileSystem.readFile(output)
+      for (const argumentsValues of [["--chek"], ["--check", "--check"]]) {
+        assert.instanceOf(yield* Effect.flip(runPersonaGeneration(argumentsValues, directory)), Schema.SchemaError)
+      }
+      assert.deepStrictEqual(yield* fileSystem.readFile(output), edited)
+    }))
+})

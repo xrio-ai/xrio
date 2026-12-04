@@ -10,7 +10,7 @@
  * `src/generated/protocol.ts`, which is committed and never edited by hand.
  */
 import { Console, Effect, FileSystem, Path, Schema } from "effect"
-import { Buffer } from "node:buffer"
+import { decodeGeneratorMode, writeOrCheckGeneratedFiles } from "./GeneratedFiles.ts"
 
 // The protocol definition, validated so that the generator below can rely on
 // its shape.
@@ -197,15 +197,6 @@ const generate = (domains: ReadonlyArray<DomainDefinition>): string => {
 const byName = (a: DomainDefinition, b: DomainDefinition): number =>
   a.domain < b.domain ? -1 : a.domain > b.domain ? 1 : 0
 
-/** The committed protocol types differ from what the generator writes from their definitions. */
-class GeneratedProtocolMismatch
-  extends Schema.TaggedError<GeneratedProtocolMismatch>()("GeneratedProtocolMismatch", { path: Schema.String })
-{
-  override get message(): string {
-    return `${this.path} differs from what its definitions generate: run pnpm --filter @xrio-dev/driver generate:protocol`
-  }
-}
-
 /**
  * Writes `src/generated/protocol.ts` under `packageDirectory` from the definitions in its `protocol/`;
  * given `--check`, writes nothing and fails when the file differs from what it would write, so that a
@@ -215,9 +206,7 @@ export const runProtocolGeneration = Effect.fn("ProtocolGeneration.run")(functio
   argumentsValues: ReadonlyArray<string>,
   packageDirectory: string
 ) {
-  const check = (yield* Schema.decodeUnknownEffect(
-    Schema.Array(Schema.Literal("--check")).check(Schema.isMaxLength(1))
-  )(argumentsValues)).length === 1
+  const mode = yield* decodeGeneratorMode(argumentsValues)
   const fileSystem = yield* FileSystem.FileSystem
   const path = yield* Path.Path
   const output = path.join(packageDirectory, "src", "generated", "protocol.ts")
@@ -229,14 +218,12 @@ export const runProtocolGeneration = Effect.fn("ProtocolGeneration.run")(functio
   )
   const domains = protocols.flatMap((protocol) => protocol.domains).toSorted(byName)
   const content = generate(domains)
-  if (check) {
-    // Compared as bytes: reading the file as text would drop a byte order mark the generator never writes.
-    if (!Buffer.from(yield* fileSystem.readFile(output)).equals(Buffer.from(content, "utf8"))) {
-      return yield* new GeneratedProtocolMismatch({ path: output })
-    }
-    return yield* Console.log(`${output} matches its definitions`)
-  }
-  yield* fileSystem.writeFileString(output, content)
+  yield* writeOrCheckGeneratedFiles(
+    mode,
+    [{ path: output, content }],
+    "pnpm --filter @xrio-dev/driver generate:protocol"
+  )
+  if (mode === "check") return yield* Console.log(`${output} matches its definitions`)
   const commands = domains.reduce((total, domain) => total + (domain.commands?.length ?? 0), 0)
   const events = domains.reduce((total, domain) => total + (domain.events?.length ?? 0), 0)
   return yield* Console.log(`Wrote ${output}: ${domains.length} domains, ${commands} commands, ${events} events`)
