@@ -5,7 +5,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
 import { Effect, Exit, FileSystem, Path } from "effect"
 import { fileURLToPath } from "node:url"
-import { GeneratedProtocolMismatch, runProtocolGeneration } from "../scripts/ProtocolGeneration.ts"
+import { runProtocolGeneration } from "../scripts/ProtocolGeneration.ts"
 
 const packageDirectory = fileURLToPath(new URL("..", import.meta.url))
 const definitions = ["browser_protocol.json", "js_protocol.json", "xrio_protocol.json"]
@@ -34,8 +34,8 @@ const expectMismatch = Effect.fn("expectMismatch")(function*(directory: string, 
   const fileSystem = yield* FileSystem.FileSystem
   const before = yield* fileSystem.readFile(output)
   const error = yield* Effect.flip(runProtocolGeneration(["--check"], directory))
-  assert.instanceOf(error, GeneratedProtocolMismatch)
-  assert.strictEqual(error.path, output)
+  assert.strictEqual(error._tag, "GeneratedProtocolMismatch")
+  assert.strictEqual(error._tag === "GeneratedProtocolMismatch" ? error.path : undefined, output)
   assert.include(error.message, output)
   assert.deepStrictEqual(yield* fileSystem.readFile(output), before)
 })
