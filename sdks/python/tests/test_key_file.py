@@ -283,7 +283,7 @@ def test_on_windows_with_no_userprofile_takes_the_profiles_folder_node_takes(mon
         check=True,
     ).stdout
     monkeypatch.delenv("XRIO_STATE_DIRECTORY", raising=False)
-    monkeypatch.delenv("USERPROFILE")
+    monkeypatch.delenv("USERPROFILE", raising=False)
     monkeypatch.delenv("LOCALAPPDATA", raising=False)
     assert node
     assert default_state_directory() == f"{node}\\AppData\\Local\\xrio\\State"

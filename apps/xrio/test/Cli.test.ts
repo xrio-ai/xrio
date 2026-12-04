@@ -12,7 +12,7 @@ import { spawnSync } from "node:child_process"
 import { dirname } from "node:path"
 import { DatabaseSync } from "node:sqlite"
 import { fileURLToPath } from "node:url"
-import { ErrorBody, makeEngineKey, webhookSecretForm } from "xrio-contract"
+import { ErrorBody, isFullyQualifiedOn, makeEngineKey, webhookSecretForm } from "xrio-contract"
 import { givesWizardValue } from "../src/Cli.ts"
 import {
   engineNotRunning,
@@ -1827,36 +1827,51 @@ describe("xrio's settings", () => {
         ["LOCALAPPDATA", "browser", "browser", "xrio"],
         ["LocalAppData", "browser", "browser", "xrio"]
       ] as const
+      // Each place's home is an empty folder the test makes, where the system running it takes that folder's path as
+      // the place's system does, and otherwise a fixed path, which names no folder there: no config file of the
+      // machine's is read, as when XDG_CONFIG_HOME is unset.
+      const empty = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const placeOn = (platform: NodeJS.Platform, workingDirectory: string, home: string) => ({
+        workingDirectory,
+        platform,
+        home: isFullyQualifiedOn(platform, empty) ? empty : home
+      })
       const places = [
-        { workingDirectory: "/work", platform: "linux", home: "/home/u" },
-        { workingDirectory: "/work", platform: "darwin", home: "/Users/u" },
-        { workingDirectory: "C:\\work", platform: "win32", home: "C:\\Users\\u" }
-      ] as const
+        placeOn("linux", "/work", "/home/u"),
+        placeOn("darwin", "/work", "/Users/u"),
+        placeOn("win32", "C:\\work", "C:\\Users\\u")
+      ]
       const why = {
         xrio: "a variable xrio reads for another setting or a default it shows",
         browser: "a variable the browser is given"
       }
       // The home folder is read by Node's `os.homedir` before `xrio` starts, which the place stands in for here, and
       // `XRIO_CONFIG` names a file: the others are read for a folder, which a value holding U+FFFD shows, since a
-      // folder made of it is refused with the variable's name.
+      // folder made of it is refused with the variable's name, on Windows in the case the system's own variable has.
       const folders = new Set(["XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "LOCALAPPDATA", "LocalAppData"])
-      const noFolders = {
-        XRIO_CONFIG: undefined,
-        XRIO_STATE_DIRECTORY: undefined,
-        XRIO_BROWSER_DIRECTORY: undefined,
-        XRIO_LOCATION_DATABASE: undefined,
-        XDG_DATA_HOME: undefined,
-        XDG_CACHE_HOME: undefined,
-        XDG_CONFIG_HOME: undefined,
-        LOCALAPPDATA: undefined
-      }
+      // None of these is passed on from the machine running the test, whatever the case of its name there, so that
+      // the variable a row sets is the only one of them a Windows place can read.
+      const folderNames = new Set([...folders].map((name) => name.toUpperCase()))
+      const noFolders = Object.fromEntries(
+        [
+          ...Object.keys(process.env).filter((name) => folderNames.has(name.toUpperCase())),
+          ...folderNames,
+          "XRIO_CONFIG",
+          "XRIO_STATE_DIRECTORY",
+          "XRIO_BROWSER_DIRECTORY",
+          "XRIO_LOCATION_DATABASE"
+        ].map((name) => [name, undefined])
+      )
       const proxy = "http://user-session-abc:secret-password@127.0.0.1:8000"
       for (const [variable, ...bySystem] of rule) {
         const named = yield* configFile(`proxy: \${${variable}}\n`)
         for (const [index, place] of places.entries()) {
           const reads = bySystem[index]!
           const on = `${variable} on ${place.platform}`
-          const refused = yield* xrio(["config", "show", "--config", named], { env: { [variable]: proxy }, place })
+          const refused = yield* xrio(["config", "show", "--config", named], {
+            env: { ...noFolders, [variable]: proxy },
+            place
+          })
           assert.strictEqual(refused.code, usageError, on)
           assert.include(refused.stderr, `proxy in ${named} names ${variable}, ${why[reads]}`, on)
           assert.notInclude(refused.stdout + refused.stderr, "secret-password", on)
@@ -1866,11 +1881,15 @@ describe("xrio's settings", () => {
               env: { ...noFolders, [variable]: `${root}a${replacementCharacter}b` },
               place
             })
-            assert.strictEqual(unreadable.stderr.includes(`holds U+FFFD`), reads === "xrio", on)
+            assert.strictEqual(
+              unreadable.stderr.toUpperCase().includes(`${variable.toUpperCase()} HOLDS U+FFFD`),
+              reads === "xrio",
+              on
+            )
           }
         }
       }
-    }).pipe(Effect.scoped))
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
   it.effect("refuses a proxy the file holds itself, or a variable it names that is unset, without showing either", () =>
     Effect.gen(function*() {
