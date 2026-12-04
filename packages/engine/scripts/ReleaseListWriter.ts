@@ -101,7 +101,7 @@ export interface CopiedArchive {
  * is done to `path` afterward, the copy's bytes stay those every field is
  * read from, so that the list never pairs one build's identifier with
  * another's SHA-256 or length. Where `path` changes during the copy, the
- * list gives a SHA-256 of no file that is served, which a download is
+ * list may give a SHA-256 of no file that is served, which a download is
  * refused by before it is used.
  */
 export const copyArchive = Effect.fn("ReleaseListWriter.copyArchive")(function*(path: string, folder: string) {
@@ -253,44 +253,51 @@ const decodeListed = Schema.decodeUnknownOption(
 )
 
 /**
- * What the Engine requests for `url`, a download's URL as a list gives it:
- * its scheme, its host and port, and the target it sends, its path and
- * query, as the URL Standard writes them. So the host's case, a default
- * port, an empty query and a fragment, which no request sends, make no
- * other. None for a URL that is not whole, with its scheme and host written
- * out: one the Engine reads against the list's own address, which the
- * writer does not have, as `./a.tar.xz`, or `https:/a.tar.xz` and
- * `https:a.tar.xz` in a list served over `https`.
+ * Why `url`, a download's URL as the earlier list gives it, cannot be
+ * compared with these archives' URLs, or none: it must be an `https` URL
+ * written exactly as the URL Standard's parser writes it back. Such a URL
+ * names its scheme and host itself, so it reads alike against whatever
+ * address the list is served from, and is read here against none. Every
+ * other text, as `./a.tar.xz`, `https:/a.tar.xz` or a host in capitals,
+ * is refused rather than resolved, since the writer does not have the
+ * list's address the Engine resolves it against. The reason never quotes
+ * the URL, which may hold a credential.
  */
-const requestOf = (url: string): string | undefined => {
+export const listedUrlProblem = (url: string): string | undefined => {
   const parsed = URL.parse(url)
-  // Whole when an address of its own scheme, the one that can change how it reads, leaves it as it is.
-  if (parsed === null || URL.parse(url, `${parsed.protocol}//base.invalid/folder/`)?.href !== parsed.href) {
-    return undefined
-  }
-  return `${parsed.protocol}//${parsed.host}${parsed.pathname}${parsed.search}`
+  if (parsed === null) return "is no absolute URL"
+  if (parsed.protocol !== "https:") return "is not an https URL"
+  return parsed.href === url ? undefined : "is not written as the URL Standard's parser writes it back"
 }
+
+/**
+ * What the Engine requests for `url`, a whole URL: its scheme, its host and
+ * port, and the target it sends, its path and query. So an empty query and
+ * a fragment, which no request sends, make no other.
+ */
+const requestOf = (url: URL) => `${url.protocol}//${url.host}${url.pathname}${url.search}`
 
 /**
  * Why `archives` cannot be added to `list`, or none: one of their
  * identifiers is listed already, or one of their URLs is requested as a
  * download listed already is (`requestOf`), since a request can serve one
  * archive, and each archive has an identifier of its own. A list that gives
- * a download a URL that is not whole is refused too, as what it requests
- * cannot be told: the writer writes each URL whole.
+ * a download a URL this writer cannot compare (`listedUrlProblem`) is
+ * refused too.
  */
 const listedProblem = (list: ReleaseList.ReleaseList, archives: ReadonlyArray<ArchiveRead>): string | undefined => {
   for (const build of list.builds) {
     for (const download of Object.values(build.downloads)) {
       const listed = Option.getOrUndefined(decodeListed(download))
       if (listed === undefined) continue
-      const request = listed.url === undefined ? undefined : requestOf(listed.url)
-      if (listed.url !== undefined && request === undefined) {
-        return `The earlier list gives ${build.version} a download whose URL is not whole, with its scheme and host `
-          + "written out, which this writer cannot compare with these archives' URLs"
+      const urlProblem = listed.url === undefined ? undefined : listedUrlProblem(listed.url)
+      if (urlProblem !== undefined) {
+        return `The earlier list gives ${build.version} a download whose URL ${urlProblem}, which this writer cannot `
+          + "compare with these archives' URLs"
       }
+      const request = listed.url === undefined ? undefined : requestOf(new URL(listed.url))
       const same = archives.find(({ download: { build: identifier, url } }) =>
-        listed.build === identifier || (request !== undefined && request === requestOf(url))
+        listed.build === identifier || request === requestOf(new URL(url))
       )
       if (same === undefined) continue
       return listed.build === same.download.build

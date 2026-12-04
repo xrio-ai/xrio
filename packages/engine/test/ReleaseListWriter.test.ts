@@ -7,6 +7,7 @@ import { Effect, FileSystem, Result, Schema } from "effect"
 import { execFileSync, spawnSync } from "node:child_process"
 import { createHash } from "node:crypto"
 import {
+  appendFileSync,
   mkdirSync,
   readdirSync,
   readFileSync,
@@ -19,7 +20,14 @@ import {
 import type { IncomingMessage } from "node:http"
 import { dirname } from "node:path"
 import { fileURLToPath } from "node:url"
-import { archiveOf, copyArchive, readCopy, releaseList, type WriteOptions } from "../scripts/ReleaseListWriter.ts"
+import {
+  archiveOf,
+  copyArchive,
+  listedUrlProblem,
+  readCopy,
+  releaseList,
+  type WriteOptions
+} from "../scripts/ReleaseListWriter.ts"
 import * as ReleaseList from "../src/ReleaseList.ts"
 import { serveReleases } from "./ReleaseServer.ts"
 
@@ -105,6 +113,19 @@ const archiveIn = (folder: string, name: string, contents: Contents = {}) => {
   return archive
 }
 
+/**
+ * Makes the archives at `a` and `b` one length: the shorter gets zero bytes
+ * at its end up to the other's length, which xz reads as stream padding,
+ * since every xz stream's length, and so their difference, is a multiple of
+ * four.
+ */
+const ofOneLength = (a: string, b: string) => {
+  const [lengthOfA, lengthOfB] = [statSync(a).size, statSync(b).size]
+  const [shorter, by] = lengthOfA < lengthOfB ? [a, lengthOfB - lengthOfA] : [b, lengthOfA - lengthOfB]
+  assert.strictEqual(by % 4, 0)
+  appendFileSync(shorter, Buffer.alloc(by))
+}
+
 /** The whole body of `response`. */
 const bodyOf = (response: IncomingMessage) =>
   Effect.promise(async () => Buffer.concat(await response.toArray()) as Uint8Array)
@@ -143,6 +164,57 @@ describe("ReleaseListWriter", () => {
     ([platform, path]) => {
       const archive = archiveOf(`${platform}=${path}`)
       assert.deepStrictEqual(Result.isSuccess(archive) ? archive.success : archive.failure, { platform, path })
+    }
+  )
+
+  // Pieces of URLs, the forms found so far among them, so that the texts they make are often taken.
+  const urlPiece = Schema.Literals([
+    "https:",
+    "http:",
+    "file:",
+    "/",
+    "//",
+    "\\",
+    "..",
+    ".",
+    "./",
+    "releases.example",
+    "RELEASES.example",
+    "base.invalid",
+    ":443",
+    ":8443",
+    "downloads",
+    "a.tar.xz",
+    "?",
+    "?a=1",
+    "#",
+    "#b",
+    "%2e",
+    "%2E",
+    "@",
+    "user",
+    " "
+  ])
+
+  it.prop(
+    "takes a download's URL only where it reads alike against any address, as its own text",
+    [Schema.Array(urlPiece), Schema.Array(urlPiece)],
+    ([pieces, addressPieces]) => {
+      const url = pieces.join("")
+      if (listedUrlProblem(url) !== undefined) return
+      assert.strictEqual(URL.parse(url)?.href, url)
+      for (
+        const address of [
+          "https://releases.example/releases.json",
+          "https://other.example/a/b/",
+          "http://127.0.0.1:8080/list.json",
+          "file:///lists/releases.json",
+          `https://${addressPieces.join("")}`
+        ]
+      ) {
+        const base = URL.parse(address)
+        if (base !== null) assert.strictEqual(URL.parse(url, base.href)?.href, url, address)
+      }
     }
   )
 
@@ -293,17 +365,20 @@ layer(NodeServices.layer, { excludeTestServices: true })("ReleaseListWriter, on 
     Effect.gen(function*() {
       const at = yield* folder
       const path = archiveIn(at, "browser.tar.xz")
+      const other = archiveIn(`${at}/other`, "browser.tar.xz", { build: rebuilt })
+      ofOneLength(path, other)
       const bytes = readFileSync(path)
-      const written = statSync(path).mtime
+      const written = new Date("2026-12-01T12:00:00.000Z")
+      utimesSync(path, written, written)
       const copied = yield* copyArchive(path, at)
       // Another build written over the file itself, as `cp` writes, with the first's length and write time, so that
       // nothing of the file tells the two apart.
-      // Of the same name, since an archive's resources hold it: another build alone, an identifier of the same length.
-      const replacement = readFileSync(archiveIn(`${at}/other`, "browser.tar.xz", { build: rebuilt }))
-      assert.strictEqual(replacement.length, bytes.length)
+      const replacement = readFileSync(other)
       assert.notStrictEqual(sha256(replacement), sha256(bytes))
       writeFileSync(path, replacement)
       utimesSync(path, written, written)
+      const after = statSync(path)
+      assert.deepStrictEqual([after.size, after.mtime.getTime()], [bytes.length, written.getTime()])
       const read = yield* readCopy(copied, "linux-x64", "https://releases.example/downloads/")
       assert.deepStrictEqual(read.download, {
         url: "https://releases.example/downloads/browser.tar.xz",
@@ -465,8 +540,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("ReleaseListWriter, on 
         "The earlier list names https://releases.example/downloads/a.tar.xz already, for 156.0.8078.70"
       ],
       ...[
-        // The same request, as the Engine sends it: the host's case, a default port, an empty query and a fragment aside.
-        "https://RELEASES.example:443/downloads/a.tar.xz",
+        // The same request, as the Engine sends it: an empty query and a fragment aside.
         "https://releases.example/downloads/a.tar.xz?",
         "https://releases.example/downloads/a.tar.xz#archive"
       ].map((url) =>
@@ -478,18 +552,24 @@ layer(NodeServices.layer, { excludeTestServices: true })("ReleaseListWriter, on 
           "The earlier list names https://releases.example/downloads/a.tar.xz already, for 156.0.8078.70"
         ] as const
       ),
+      // Each the archive's URL as the Engine reads it from a list at https://releases.example/releases.json.
       ...[
-        "./downloads/a.tar.xz",
-        // Read against the list's address when it is of their scheme: from https://releases.example/, as the archive.
-        "https:/downloads/a.tar.xz",
-        "https:downloads/a.tar.xz"
-      ].map((url) =>
+        ["./downloads/a.tar.xz", "is no absolute URL"],
+        ["http://releases.example/downloads/a.tar.xz", "is not an https URL"],
         [
-          `a list with a download's URL relative to it, ${url}`,
+          "https://RELEASES.example:443/downloads/a.tar.xz",
+          "is not written as the URL Standard's parser writes it back"
+        ],
+        ["https:/downloads/a.tar.xz", "is not written as the URL Standard's parser writes it back"],
+        ["https:downloads/a.tar.xz", "is not written as the URL Standard's parser writes it back"],
+        ["https:/base.invalid/../downloads/a.tar.xz", "is not written as the URL Standard's parser writes it back"]
+      ].map(([url, why]) =>
+        [
+          `a list with a download's URL that cannot be compared, ${url}`,
           JSON.stringify({
             builds: [{ version: "156.0.8078.70", security: true, downloads: { "linux-x64": { url, build: second } } }]
           }),
-          "The earlier list gives 156.0.8078.70 a download whose URL is not whole"
+          `The earlier list gives 156.0.8078.70 a download whose URL ${why}`
         ] as const
       ),
       [

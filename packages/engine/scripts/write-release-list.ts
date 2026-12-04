@@ -15,11 +15,11 @@
  * every build of `--previous`, kept as it was. `--out` must not exist.
  * Nothing is downloaded or uploaded.
  *
- * On Linux, each download's executable is `chrome` at the archive's top. The
- * AppArmor profile Xrio writes for a host that restricts unprivileged user
- * namespaces covers a browser there: a `chrome` at the top of a build's own
- * folder in the browser directory. A Linux build whose executable is
- * elsewhere is not covered by that profile.
+ * On Linux, each download's executable is `chrome` at the archive's top. A
+ * Linux build's executable must stay there, where an AppArmor profile for a
+ * host that restricts unprivileged user namespaces is to cover it: a `chrome`
+ * at the top of a build's own folder in the browser directory. A build whose
+ * executable is elsewhere would not be covered by that profile.
  */
 // Imported by path: the package index also loads its Redis module, which needs
 // the `redis` client we leave out (see pnpm-workspace.yaml).
