@@ -118,21 +118,21 @@ describe("advice to run the browser without its sandbox", () => {
 
   it("is found in each switch that turns a sandbox off, and in each way of setting the restriction to 0", () => {
     const tracked = {
-      "docs/flag.md": "If the browser does not start, pass `--no-sandbox`.\n",
-      "docs/one-dash.md": "Or start it with -no-sandbox.\n",
-      "docs/upper.md": "Or with --NO-SANDBOX.\n",
-      "docs/one-layer.md":
+      "guide/flag.md": "If the browser does not start, pass `--no-sandbox`.\n",
+      "guide/one-dash.md": "Or start it with -no-sandbox.\n",
+      "guide/upper.md": "Or with --NO-SANDBOX.\n",
+      "guide/one-layer.md":
         "Or turn off one layer:\n\n```sh\nchrome --disable-gpu-sandbox --disable-setuid-sandbox\n```\n",
       "src/message.ts": "export const advice = \"start it with --no-zygote-sandbox=1\"\n",
       "scripts/start.sh": "#!/usr/bin/env bash\nexec chrome \"$@\" --disable-seccomp-filter-sandbox\n",
-      "docs/sysctl.md": "Run `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0`.\n",
-      "docs/sysctl-file.md":
+      "guide/sysctl.md": "Run `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0`.\n",
+      "guide/sysctl-file.md":
         "Write `kernel.apparmor_restrict_unprivileged_userns = 0` to `/etc/sysctl.d/60-userns.conf`.\n",
-      "docs/proc.md":
+      "guide/proc.md":
         "echo 0 | sudo tee /proc/sys/kernel/apparmor_restrict_unprivileged_userns\nprintf '0\\n' > /proc/sys/kernel/apparmor_restrict_unprivileged_userns\n",
       // The same words that are no such advice: the setting named as what restricts the namespaces, set to 1
       // or read, and switches and words that only end in or hold the word.
-      "docs/allowed.md": [
+      "guide/allowed.md": [
         "Ubuntu restricts the namespaces with `kernel.apparmor_restrict_unprivileged_userns`, which is 1;",
         "setting it to 0 would lift the restriction for every program, so the profile is the fix.",
         "sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=1",
@@ -146,7 +146,7 @@ describe("advice to run the browser without its sandbox", () => {
       "test/listed-sysctl.ts": "const lifted = \"kernel.apparmor_restrict_unprivileged_userns=0\"\n",
       "test/stale.ts": "const nothing = []\n"
     }
-    const untracked = { "docs/untracked.md": "Pass `--no-sandbox`.\n" }
+    const untracked = { "guide/untracked.md": "Pass `--no-sandbox`.\n" }
     const allowed = new Map([
       ["test/listed.ts", "a test"],
       ["test/listed-sysctl.ts", "a test of the setting"],
@@ -155,15 +155,15 @@ describe("advice to run the browser without its sandbox", () => {
     ])
     const faults = withCheckout(tracked, untracked, (folder) => sandboxAdviceFaults(folder, allowed))
     assert.deepStrictEqual(faults.toSorted(), [
-      "docs/flag.md:1: names --no-sandbox, a switch that turns the browser's sandbox off",
-      "docs/one-dash.md:1: names -no-sandbox, a switch that turns the browser's sandbox off",
-      "docs/one-layer.md:4: names --disable-gpu-sandbox, a switch that turns the browser's sandbox off",
-      "docs/one-layer.md:4: names --disable-setuid-sandbox, a switch that turns the browser's sandbox off",
-      "docs/proc.md:1: sets kernel.apparmor_restrict_unprivileged_userns to 0, for every program",
-      "docs/proc.md:2: sets kernel.apparmor_restrict_unprivileged_userns to 0, for every program",
-      "docs/sysctl-file.md:1: sets kernel.apparmor_restrict_unprivileged_userns to 0, for every program",
-      "docs/sysctl.md:1: sets kernel.apparmor_restrict_unprivileged_userns to 0, for every program",
-      "docs/upper.md:1: names --NO-SANDBOX, a switch that turns the browser's sandbox off",
+      "guide/flag.md:1: names --no-sandbox, a switch that turns the browser's sandbox off",
+      "guide/one-dash.md:1: names -no-sandbox, a switch that turns the browser's sandbox off",
+      "guide/one-layer.md:4: names --disable-gpu-sandbox, a switch that turns the browser's sandbox off",
+      "guide/one-layer.md:4: names --disable-setuid-sandbox, a switch that turns the browser's sandbox off",
+      "guide/proc.md:1: sets kernel.apparmor_restrict_unprivileged_userns to 0, for every program",
+      "guide/proc.md:2: sets kernel.apparmor_restrict_unprivileged_userns to 0, for every program",
+      "guide/sysctl-file.md:1: sets kernel.apparmor_restrict_unprivileged_userns to 0, for every program",
+      "guide/sysctl.md:1: sets kernel.apparmor_restrict_unprivileged_userns to 0, for every program",
+      "guide/upper.md:1: names --NO-SANDBOX, a switch that turns the browser's sandbox off",
       "scripts/start.sh:2: names --disable-seccomp-filter-sandbox, a switch that turns the browser's sandbox off",
       "src/message.ts:1: names --no-zygote-sandbox, a switch that turns the browser's sandbox off",
       "test/gone.ts: allowed to name a switch that turns a sandbox off, but not in the repository",
