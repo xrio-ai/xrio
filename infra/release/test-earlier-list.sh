@@ -57,7 +57,8 @@ token_kept "no release published"
 # among its other files: by when it was published, not by its place.
 older=$(release browser-149.0.7700.1 false 2026-11-01T10:00:00Z 10 SHA256SUMS release-list.json)
 newer=$(release browser-149.0.7700.2 false 2026-11-08T10:00:00Z 20 SHA256SUMS release-list.json)
-draft=$(release browser-149.0.7700.3 true "" 30 release-list.json)
+# A release made a draft again may keep the time it was published.
+draft=$(release browser-149.0.7700.3 true 2026-11-20T10:00:00Z 30 release-list.json)
 other=$(release notes-1 false 2026-12-01T10:00:00Z 40 release-list.json)
 FAKE_RELEASES="[$draft, $other, $older, $newer]" run || {
   cat "$work/stderr" >&2
