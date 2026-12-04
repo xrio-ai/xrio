@@ -1236,7 +1236,8 @@ describe.runIf(process.platform === "linux")("xrio browser apparmor-profile", ()
       assert.strictEqual(elsewhere.code, 0, elsewhere.stderr)
       assert.include(
         elsewhere.stdout,
-        `# The build xrio runs now, ${library}, is not covered, since its browser is not chrome one folder down: run `
+        `# The build xrio runs now, ${library}, is not covered, since its browser does not resolve to chrome one folder `
+          + "down: run "
           + `xrio browser apparmor-profile --browser '${directory}/${library}/bin/chrome' for a profile of its own.`
       )
       // Its browser at the top of its folder, as the packing tool lays it out: covered, so not named.
@@ -1256,6 +1257,16 @@ describe.runIf(process.platform === "linux")("xrio browser apparmor-profile", ()
       assert.strictEqual(beside.code, 0, beside.stderr)
       assert.include(beside.stdout, `# The build in '${directory}/${older}' has no browser at chrome at its top`)
       assert.notInclude(beside.stdout, `The build in '${directory}/${library}'`)
+      // One whose chrome is a link to its bin/chrome: AppArmor matches that file, which the profile does not cover.
+      yield* fileSystem.symlink("bin/chrome", `${directory}/${older}/chrome`)
+      const linked = yield* xrio(args, { connection, env })
+      assert.strictEqual(linked.code, 0, linked.stderr)
+      assert.include(
+        linked.stdout,
+        `# The build in '${directory}/${older}' has its browser at chrome resolve elsewhere, so this profile does not `
+          + `cover it either: if an Engine still runs it, run xrio browser apparmor-profile --browser `
+          + `'${directory}/${older}/bin/chrome' for a profile of its own.`
+      )
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
   it.effect("gives two browser directories two profiles, each named in the file the output writes", () =>
@@ -1328,13 +1339,19 @@ describe.runIf(process.platform === "linux")("xrio browser apparmor-profile", ()
         connection
       })
       assert.strictEqual(named.code, usageError, named.stderr)
-      assert.include(named.stderr, `${scratch}/latest is a link to ${scratch}/release-2, which does not exist`)
+      assert.include(
+        named.stderr,
+        `${scratch}/latest is a link to ${scratch}/release-2, which leads to nothing that exists`
+      )
       const builds = yield* xrio(["browser", "apparmor-profile", "--browser-directory", `${scratch}/latest/browsers`], {
         connection,
         env: { XRIO_BROWSER_PATH: undefined }
       })
       assert.strictEqual(builds.code, usageError, builds.stderr)
-      assert.include(builds.stderr, `${scratch}/latest is a link to ${scratch}/release-2, which does not exist`)
+      assert.include(
+        builds.stderr,
+        `${scratch}/latest is a link to ${scratch}/release-2, which leads to nothing that exists`
+      )
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
   it.effect("refuses a path holding a control character, for which it writes no profile, as an invalid request", () =>

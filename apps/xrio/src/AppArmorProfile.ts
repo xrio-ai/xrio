@@ -20,15 +20,16 @@ export interface Installed {
 }
 
 /** What a browser directory holds of builds, as the system reads their paths. */
-export interface Builds {
+export interface Contents {
   /** The build xrio runs by default, if one is installed. */
   readonly installed?: Installed | undefined
   /**
    * Every other build's folder, one folder down, but those `xrio browser
-   * update` is still installing, whose names start with a dot, with
-   * whether a browser is at its top (`buildExecutable`).
+   * update` is still installing, whose names start with a dot, with the
+   * file its `buildExecutable` resolves to, as the system reads it, links
+   * followed, or undefined where none is there.
    */
-  readonly others: ReadonlyArray<{ readonly folder: string; readonly hasBrowser: boolean }>
+  readonly others: ReadonlyArray<{ readonly folder: string; readonly executablePath: string | undefined }>
 }
 
 /**
@@ -122,42 +123,55 @@ export const profile = (attachment: Attachment): string | undefined => {
 const shellQuoted = (text: string) => `'${text.replaceAll("'", "'\\''")}'`
 
 /** `path` named in a comment, quoted for a shell, or, holding an `unreadable` character, said to hold one. */
-const named = (path: string, then: string) =>
-  unreadable.test(path)
+/** `path` quoted for a shell, to name it in a comment, or undefined for one holding an `unreadable` character. */
+const nameable = (path: string) => unreadable.test(path) ? undefined : shellQuoted(path)
+
+/** The command for a profile of the browser at `path` alone, or why there is none. */
+const profileOf = (path: string) => {
+  const quotedPath = nameable(path)
+  return quotedPath === undefined
     ? "its path holds a control or format character, so xrio writes no profile for it"
-    : `run xrio browser apparmor-profile --browser ${shellQuoted(path)} ${then}`
+    : `run xrio browser apparmor-profile --browser ${quotedPath} for a profile of its own`
+}
 
 /**
  * What the profile for a browser directory does not cover, each named with
- * what to do: the build xrio runs now, where its browser is not
- * `buildExecutable` one folder down; any other build there with no browser
- * at its top, which an Engine started before an update may still run; and a
- * build a later `xrio browser update` would install from a release list that
- * names its browser elsewhere, which on a host that restricts user
+ * what to do: the build xrio runs now, and any other build there, which an
+ * Engine started before an update may still run, whose browser does not
+ * resolve to `buildExecutable` one folder down, as one whose `chrome` is a
+ * link elsewhere; and a build a later `xrio browser update` would install
+ * whose browser does not either, which on a host that restricts user
  * namespaces it cannot install, since it starts each build before making it
  * current and the profile does not cover that build. With no apostrophe of
  * their own, as `why`.
  */
-const notCovered = (attachment: Attachment, builds: Builds): ReadonlyArray<string> => {
+const notCovered = (attachment: Attachment, contents: Contents): ReadonlyArray<string> => {
   if (attachment._tag === "File") return []
-  const { installed } = builds
+  const { installed } = contents
   const now = installed === undefined || covers(attachment, installed.executablePath) ? [] : [
-    `The build xrio runs now, ${installed.version}, is not covered, since its browser is not ${buildExecutable} `
-    + `one folder down: ${named(installed.executablePath, "for a profile of its own")}.`
+    `The build xrio runs now, ${installed.version}, is not covered, since its browser does not resolve to `
+    + `${buildExecutable} one folder down: ${profileOf(installed.executablePath)}.`
   ]
-  const others = builds.others.filter(({ hasBrowser }) => !hasBrowser).map(({ folder }) =>
-    `The build in ${
-      unreadable.test(folder) ? "a folder whose path holds a control or format character" : shellQuoted(folder)
-    } has no browser at ${buildExecutable} at its top, so this profile does not cover it either: if an Engine still `
-    + "runs it, run xrio browser apparmor-profile with --browser naming its browser, for a profile of its own."
-  )
+  const others = contents.others.flatMap(({ executablePath, folder }) => {
+    if (executablePath !== undefined && covers(attachment, executablePath)) return []
+    const build = `The build in ${nameable(folder) ?? "a folder whose path holds a control or format character"}`
+    return [
+      executablePath === undefined
+        ? `${build} has no browser at ${buildExecutable} at its top, so this profile does not cover it either: if an `
+          + "Engine still runs it, run xrio browser apparmor-profile with --browser naming its browser, for a profile "
+          + "of its own."
+        : `${build} has its browser at ${buildExecutable} resolve elsewhere, so this profile does not cover it `
+          + `either: if an Engine still runs it, ${profileOf(executablePath)}.`
+    ]
+  })
   return [
     ...now,
     ...others,
-    `A release list that names its browser anywhere but ${buildExecutable} at the top of its archive gives builds `
-    + "this profile does not cover, so on a host that restricts user namespaces xrio browser update cannot install "
-    + "one: it starts each build before making it current. For such a build, unpack its archive by hand where only "
-    + "root can write, name its browser with --browser, and run this command again for a profile of that file."
+    `A build whose browser does not resolve to ${buildExecutable} at the top of its folder, as from a release list `
+    + `that names its browser elsewhere in its archive, or an archive whose ${buildExecutable} is a link elsewhere, `
+    + "is not covered, so on a host that restricts user namespaces xrio browser update cannot install one: it starts "
+    + "each build before making it current. For such a build, unpack its archive by hand where only root can write, "
+    + "name its browser with --browser, and run this command again for a profile of that file."
   ]
 }
 
@@ -169,7 +183,7 @@ const notCovered = (attachment: Attachment, builds: Builds): ReadonlyArray<strin
  * administrator's choice. With no apostrophe, so that a shell that reads no
  * comments, as an interactive zsh by default, opens no quote in them.
  */
-const why = (attachment: Attachment, builds: Builds): ReadonlyArray<string> => [
+const why = (attachment: Attachment, contents: Contents): ReadonlyArray<string> => [
   "The sandbox of Xrio Browser needs unprivileged user namespaces. A host that restricts them with AppArmor, as "
   + "Ubuntu 23.10 and later do, lets a program have them only where a profile allows it. This profile allows user "
   + "namespaces, and nothing else, to "
@@ -177,7 +191,7 @@ const why = (attachment: Attachment, builds: Builds): ReadonlyArray<string> => [
     ? "the file of this browser alone."
     : "the browser of each build in this browser directory, the folders xrio browser update installs builds in and "
       + "starts a new build in, one level down and no deeper."),
-  ...notCovered(attachment, builds),
+  ...notCovered(attachment, contents),
   "A profile gives user namespaces to whatever file is at the path it names, so any user who can write that file, "
   + "or rename or replace a folder on the way to it, can give them to a program of their own. To give them to no "
   + "such program, unpack the archive where only root can write the browser, its folder and every folder above "
@@ -190,16 +204,16 @@ const why = (attachment: Attachment, builds: Builds): ReadonlyArray<string> => [
 
 /**
  * What `xrio browser apparmor-profile` writes for `attachment`, given what
- * the browser directory holds of builds, `builds`, for its profile: `why`, as
+ * the browser directory holds of builds, `contents`, for its profile: `why`, as
  * shell comments, then the two commands that install the profile and load
  * it. The whole runs as a script, and pasted into bash. Undefined for a path
  * `quoted` refuses.
  */
-export const instructions = (attachment: Attachment, builds: Builds = { others: [] }): string | undefined => {
+export const instructions = (attachment: Attachment, contents: Contents = { others: [] }): string | undefined => {
   const text = profile(attachment)
   const file = profileFile(attachment)
   return text === undefined ? undefined : [
-    ...why(attachment, builds).map((paragraph) => `# ${paragraph}`),
+    ...why(attachment, contents).map((paragraph) => `# ${paragraph}`),
     `sudo tee ${file} > /dev/null <<'EOF'`,
     text,
     "EOF",

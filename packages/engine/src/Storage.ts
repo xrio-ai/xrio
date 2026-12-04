@@ -1750,9 +1750,10 @@ const existingPart = Effect.fn("Storage.existingPart")(function*(path: string) {
  * path has reached, as `realpath(3)` reads it, then the parts not made yet,
  * as written, as `mkdir(2)` would make them. A tool that names a file before
  * it is made, as an AppArmor profile names the browser, names it so. A link
- * whose target does not exist is refused, naming its target: `realpath(3)`
- * finds no entry there, though the link is one, and once its target is made
- * the path reaches that target, which the path as written does not name.
+ * that leads to nothing that exists, itself or through a chain of links, is
+ * refused, naming what it names: `realpath(3)` finds no entry there, though
+ * the link is one, and once its target is made the path reaches that
+ * target, which the path as written does not name.
  */
 export const systemPath = Effect.fn("Storage.systemPath")(function*(path: string) {
   const paths = yield* Path.Path
@@ -1766,7 +1767,7 @@ export const systemPath = Effect.fn("Storage.systemPath")(function*(path: string
     if (Option.isSome(target)) {
       return yield* new StorageUnavailable({
         path,
-        reason: `${link} is a link to ${target.value}, which does not exist`
+        reason: `${link} is a link to ${target.value}, which leads to nothing that exists`
       })
     }
   }

@@ -73,15 +73,18 @@ describe("AppArmorProfile", () => {
     }) ?? ""
     assert.include(
       elsewhere,
-      "# The build xrio runs now, 156.0.8078.80, is not covered, since its browser is not chrome one folder down: run "
+      "# The build xrio runs now, 156.0.8078.80, is not covered, since its browser does not resolve to chrome one "
+        + "folder down: run "
         + "xrio browser apparmor-profile --browser '/home/u/browsers/156.0.8078.80/bin/it'\\''s chrome' for a profile of its "
         + "own."
     )
     const covered = instructions(builds, {
       installed: { version: "156.0.8078.80", executablePath: "/home/u/browsers/156.0.8078.80/chrome" },
       others: [
-        { folder: "/home/u/browsers/155.0.7990.1", hasBrowser: false },
-        { folder: "/home/u/browsers/155.0.7990.2", hasBrowser: true }
+        { folder: "/home/u/browsers/155.0.7990.1", executablePath: undefined },
+        { folder: "/home/u/browsers/155.0.7990.2", executablePath: "/home/u/browsers/155.0.7990.2/chrome" },
+        // Its `chrome` a link to `bin/chrome`, which AppArmor matches the profile against.
+        { folder: "/home/u/browsers/155.0.7990.3", executablePath: "/home/u/browsers/155.0.7990.3/bin/chrome" }
       ]
     }) ?? ""
     assert.notInclude(covered, "The build xrio runs now")
@@ -93,11 +96,19 @@ describe("AppArmorProfile", () => {
         + "browser, for a profile of its own."
     )
     assert.notInclude(covered, "155.0.7990.2")
+    assert.include(
+      covered,
+      "# The build in '/home/u/browsers/155.0.7990.3' has its browser at chrome resolve elsewhere, so this profile "
+        + "does not cover it either: if an Engine still runs it, run xrio browser apparmor-profile --browser "
+        + "'/home/u/browsers/155.0.7990.3/bin/chrome' for a profile of its own."
+    )
     // A later build from a list naming its browser elsewhere, which an update cannot install here, and what to do.
     for (const text of [elsewhere, covered]) {
       assert.include(
         text,
-        "so on a host that restricts user namespaces xrio browser update cannot install one: it starts each build "
+        "# A build whose browser does not resolve to chrome at the top of its folder, as from a release list that "
+          + "names its browser elsewhere in its archive, or an archive whose chrome is a link elsewhere, is not covered, "
+          + "so on a host that restricts user namespaces xrio browser update cannot install one: it starts each build "
           + "before making it current. For such a build, unpack its archive by hand where only root can write, name "
           + "its browser with --browser, and run this command again for a profile of that file."
       )
@@ -180,7 +191,7 @@ describe("AppArmorProfile", () => {
         instructions({ _tag: "Builds", directory: "/home/u/.cache/xrio/browsers" }) ?? "",
         instructions({ _tag: "Builds", directory: "/home/u/b" }, {
           installed: { version: "1.0.0.0", executablePath: "/x/it's" },
-          others: [{ folder: "/home/u/b/it's", hasBrowser: false }]
+          others: [{ folder: "/home/u/b/it's", executablePath: undefined }]
         }) ?? ""
       ]
     ) {

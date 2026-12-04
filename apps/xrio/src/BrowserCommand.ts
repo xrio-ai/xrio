@@ -231,9 +231,12 @@ const path = Command.make("path", {
 /**
  * The builds in `directory`, a browser directory as the system reads its
  * path, but `installed`, the one xrio runs, and those `xrio browser update` is
- * still installing, whose names start with a dot: each folder, with whether a
- * browser is at its top (`AppArmorProfile.buildExecutable`). A directory that
- * cannot be listed holds none this command can name.
+ * still installing, whose names start with a dot: each folder, with the file
+ * its browser, `AppArmorProfile.buildExecutable` at its top, resolves to as
+ * the system reads it (`Storage.systemPath`), as `BrowserBuilds.current`
+ * resolves the current one's, since AppArmor attaches a profile to that file.
+ * A directory that cannot be listed holds none this command can name, and a
+ * browser that is not there, or a link that leads nowhere, is none.
  */
 const otherBuilds = Effect.fn("xrio.browser.otherBuilds")(function*(
   directory: string,
@@ -251,14 +254,15 @@ const otherBuilds = Effect.fn("xrio.browser.otherBuilds")(function*(
     names.filter((name) => !name.startsWith(".") && name !== current).toSorted(),
     (name) => isA(`${inside}${name}`, "Directory")
   )
-  return yield* Effect.forEach(
-    folders,
-    (name) =>
-      Effect.map(isA(`${inside}${name}/${AppArmorProfile.buildExecutable}`, "File"), (hasBrowser) => ({
-        folder: `${inside}${name}`,
-        hasBrowser
-      }))
-  )
+  return yield* Effect.forEach(folders, (name) =>
+    Effect.gen(function*() {
+      const browser = yield* Storage.systemPath(`${inside}${name}/${AppArmorProfile.buildExecutable}`).pipe(
+        Effect.option,
+        Effect.map(Option.getOrUndefined)
+      )
+      const isFile = browser === undefined ? false : yield* isA(browser, "File")
+      return { folder: `${inside}${name}`, executablePath: isFile ? browser : undefined }
+    }))
 })
 
 /**
@@ -269,8 +273,9 @@ const otherBuilds = Effect.fn("xrio.browser.otherBuilds")(function*(
  * asks no Engine. A browser a setting names gets a profile for its one file;
  * with none named, the profile covers each build of the browser directory,
  * the ones `xrio browser update` installs, so that it can install the next,
- * and names the build xrio runs where that profile does not cover it
- * (`AppArmorProfile.covers`).
+ * and names each build there that profile does not cover
+ * (`AppArmorProfile.covers`), the one xrio runs and any other, each by the
+ * file its browser resolves to (`otherBuilds`).
  * Each path is read as the system reads it (`Storage.systemPath`), each link
  * followed and each `..` read where the path has reached, since AppArmor
  * attaches a profile to the file a program runs from, as the Engine and
@@ -293,8 +298,8 @@ const runAppArmorProfile = Effect.fn("xrio.browser.apparmorProfile")(function*(i
       Effect.catch((error) => refuse(`${error.path} cannot be read as the system reads it: ${error.reason}`))
     )
   /** Writes the profile for `attachment`, or refuses a path it cannot name. */
-  const write = (attachment: AppArmorProfile.Attachment, builds?: AppArmorProfile.Builds) => {
-    const text = AppArmorProfile.instructions(attachment, builds)
+  const write = (attachment: AppArmorProfile.Attachment, contents?: AppArmorProfile.Contents) => {
+    const text = AppArmorProfile.instructions(attachment, contents)
     return text === undefined ? refuse(AppArmorProfile.unreadablePath(attachment)) : writeOutput(text)
   }
   const { reads } = yield* readSettings(input.config, input.settings).pipe(
