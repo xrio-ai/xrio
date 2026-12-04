@@ -77,3 +77,4 @@ Keep-a-navigation-s-header-order-through-DevTools.patch
 Turn-autofill-off-in-Sessions.patch
 Ignore-Early-Hints-in-a-context-that-ignores-them.patch
 Send-none-of-Safe-Browsing-s-requests.patch
+Ask-only-a-component-server-the-user-named.patch

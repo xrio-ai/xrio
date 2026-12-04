@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
 import { runInNewContext } from "node:vm"
-import { askUserMedia, batteryState, fastestBatch } from "./Probe.ts"
+import { askOnDeviceModel, askUserMedia, batteryState, fastestBatch } from "./Probe.ts"
 
 /** Asks through the probe's own source, with `getUserMedia` answering as `answer` does. */
 const ask = (answer: () => Promise<unknown>, bound: number): Promise<unknown> =>
@@ -33,6 +33,41 @@ describe("askUserMedia", () => {
     }
     assert.strictEqual(await ask(() => Promise.resolve(stream), 1000), "allowed")
     assert.deepStrictEqual(stopped, ["audio", "video"])
+  })
+})
+
+/** An on-device model interface whose calls answer as `availability` and `create` do. */
+const model = (availability: () => unknown, create: () => unknown) => ({ availability, create })
+
+/** Asks through the probe's own source, as a page runs it. */
+const askModel = (asked: ReturnType<typeof model>, bound: number): Promise<unknown> =>
+  Promise.resolve(evaluated(askOnDeviceModel)(asked, bound))
+
+const notSupported = () => Object.assign(new Error("no model"), { name: "NotSupportedError" })
+const never = () => new Promise(() => {})
+
+describe("askOnDeviceModel", () => {
+  it("answers pending for each call that has not answered once its bound passes", async () => {
+    assert.deepStrictEqual(await askModel(model(never, never), 20), { availability: "pending", create: "pending" })
+  })
+
+  it("answers the availability, and the name and message of the error a session is refused with", async () => {
+    assert.deepStrictEqual(
+      await askModel(model(() => Promise.resolve("unavailable"), () => Promise.reject(notSupported())), 1000),
+      { availability: "unavailable", create: "NotSupportedError: no model" }
+    )
+  })
+
+  it("tells a call that throws from one that rejects, and a session from an answer", async () => {
+    assert.deepStrictEqual(
+      await askModel(
+        model(() => {
+          throw notSupported()
+        }, () => Promise.resolve({ prompt: () => "" })),
+        1000
+      ),
+      { availability: "threw NotSupportedError: no model", create: "created" }
+    )
   })
 })
 

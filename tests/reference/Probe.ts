@@ -189,6 +189,40 @@ export const askUserMedia = `(mediaDevices, constraints, bound) =>
   ])`
 
 /**
+ * What a call gives within a bound, as source text: a function of the call,
+ * a function that starts it, and a bound in milliseconds. It resolves to the
+ * call's answer as a string, or "created" for an object, to the name and
+ * message of the error it rejects with, to the same after "threw" when the
+ * call throws instead, or to "pending" once the bound passes without one.
+ */
+export const answerWithin = `(start, bound) => {
+  const describe = (error) => error.name + ": " + error.message
+  let answer
+  try {
+    answer = Promise.resolve(start())
+  } catch (error) {
+    return Promise.resolve("threw " + describe(error))
+  }
+  return Promise.race([
+    answer.then((value) => typeof value === "object" && value !== null ? "created" : String(value), describe),
+    new Promise((resolve) => setTimeout(() => resolve("pending"), bound))
+  ])
+}`
+
+/**
+ * What an interface of the on-device model answers, as source text: a
+ * function of the interface, such as `LanguageModel` or `Summarizer`, and a
+ * bound in milliseconds. It asks for the model's availability and for a
+ * session, with no user activation, each read as `answerWithin` reads a
+ * call, as when a browser waits for a model manifest it cannot download.
+ */
+export const askOnDeviceModel = `(model, bound) => {
+  const within = (start) => (${answerWithin})(start, bound)
+  return Promise.all([within(() => model.availability()), within(() => model.create())])
+    .then(([availability, create]) => ({ availability, create }))
+}`
+
+/**
  * A battery's state as the probe compares it, as source text: a function of a
  * battery manager. Whether it charges is kept, and its measurements, which a
  * host on battery changes between one browser's run and the next, are kept
@@ -490,6 +524,14 @@ const read = `async () => {
   const userMedia = inWindow
     ? { audio: await askUserMedia(n.mediaDevices, { audio: true }, 5000), video: await askUserMedia(n.mediaDevices, { video: true }, 5000) }
     : null
+  // What the on-device model answers within five seconds, in each window,
+  // through two of the interfaces that share it, asked together.
+  const askOnDeviceModel = ${askOnDeviceModel}
+  const onDeviceModel = inWindow
+    ? Object.fromEntries(await Promise.all([["languageModel", g.LanguageModel], ["summarizer", g.Summarizer]].map(
+      async ([name, model]) => [name, typeof model === "function" ? await askOnDeviceModel(model, 5000) : null]
+    )))
+    : null
   const battery = typeof n.getBattery === "function" ? await n.getBattery() : null
   const surfaceOf = (width, height) =>
     inWindow ? Object.assign(document.createElement("canvas"), { width, height }) : new OffscreenCanvas(width, height)
@@ -568,6 +610,7 @@ const read = `async () => {
     render,
     media: await readMedia(false),
     userMedia,
+    onDeviceModel,
     // Encrypted Media Extensions exist only in windows.
     keySystems: typeof n.requestMediaKeySystemAccess === "function" ? keySystems : null,
     // The settled voices, without how many there were at first and how many

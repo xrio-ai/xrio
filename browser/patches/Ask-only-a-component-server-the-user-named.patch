@@ -1,0 +1,153 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Abed Elez <107770894+AbedElez@users.noreply.github.com>
+Date: Fri, 4 Dec 2026 15:04:06 +0000
+Subject: Ask only a component server the user named
+
+The component updater asks Google's update server for every component it
+registers: at startup, on its schedule, and on demand, which a page can
+start despite --disable-component-update by asking for the on-device
+model, local speech recognition or translation, or by opening an
+image-only PDF. Those requests go through the system network context,
+outside any Session's proxy.
+
+ChromeConfigurator now gives no update or ping URL unless the user named
+a server with --component-updater=url-source=, which stays a destination
+the user configured. With no URL, update_client fails each check with
+MISSING_URLS before it makes a request and skips each ping; download
+URLs come only from a check's answer, so nothing is downloaded either.
+The extensions updater has a configurator of its own and is unchanged.
+
+With no server the on-device model can never be installed, yet its
+broker would leave every availability check and create() pending for
+good on a machine with the disk for the model, as Chrome does when
+Google's update server cannot be reached. The installer delegate now
+reports no free disk in that case, which is Chromium's own path for a
+machine short of disk: the model APIs answer "unavailable", and create()
+rejects with NotSupportedError, at once, as Chrome does on such a
+machine, so the answer no longer depends on this machine's free disk.
+A model installed earlier from a server the user named is then removed,
+as Chrome removes one when the disk runs short.
+
+License: AGPL-3.0-only
+Verified-By: tests/parity/ComponentUpdate.test.ts, "with no server of the user's own, the on-device model is unavailable at once on a disk with room"; tests/parity/ComponentUpdate.test.ts, "with no server of the user's own, nothing a page asks for reaches Google's update server"; tests/parity/ComponentUpdate.test.ts, "with no server of the user's own, a browser started without the Engine's switch makes no scheduled check"; tests/reference/Parity.test.ts, "finds nothing a page or server sees that tells Xrio Browser from Chrome of the same version, but what it allows"
+---
+ chrome/browser/component_updater/BUILD.gn         |  1 +
+ .../chrome_component_updater_configurator.cc      | 15 +++++++++++++++
+ ...ptimization_guide_on_device_model_installer.cc | 13 +++++++++++++
+ chrome/browser/optimization_guide/BUILD.gn        |  1 +
+ 4 files changed, 30 insertions(+)
+
+diff --git a/chrome/browser/component_updater/BUILD.gn b/chrome/browser/component_updater/BUILD.gn
+index b1c69ef94e4ea41b1cbcbdc05fffb4ab846fe7e8..3c8c1834aa8c52a444026dc4b55c52c97191d84c 100644
+--- a/chrome/browser/component_updater/BUILD.gn
++++ b/chrome/browser/component_updater/BUILD.gn
+@@ -187,6 +187,7 @@ source_set("impl") {
+     "//media",
+     "//services/cert_verifier/public/mojom",
+     "//services/network/public/cpp",
++    "//xrio/browser:component_update_source",
+   ]
+ 
+   if (safe_browsing_mode == 2) {
+diff --git a/chrome/browser/component_updater/chrome_component_updater_configurator.cc b/chrome/browser/component_updater/chrome_component_updater_configurator.cc
+index 744a905fa17d6f54d6e19c16292d7720d4ea5aa4..a8d127f3d8f4390f6bd3e14a95d899fb6b0c4dc6 100644
+--- a/chrome/browser/component_updater/chrome_component_updater_configurator.cc
++++ b/chrome/browser/component_updater/chrome_component_updater_configurator.cc
+@@ -46,6 +46,7 @@
+ #include "components/update_client/update_query_params.h"
+ #include "content/public/browser/browser_thread.h"
+ #include "services/network/public/cpp/shared_url_loader_factory.h"
++#include "xrio/browser/component_update_source.h"
+ 
+ #if BUILDFLAG(IS_WIN)
+ #include "base/enterprise_util.h"
+@@ -108,6 +109,8 @@ class ChromeConfigurator : public update_client::Configurator {
+ 
+   SEQUENCE_CHECKER(sequence_checker_);
+   ConfiguratorImpl configurator_impl_;
++  // Whether the user named an update server of their own.
++  const bool has_update_source_;
+   raw_ptr<PrefService, LeakedDanglingUntriaged> pref_service_;
+   std::unique_ptr<update_client::PersistedData> persisted_data_;
+   scoped_refptr<update_client::NetworkFetcherFactory> network_fetcher_factory_;
+@@ -124,6 +127,7 @@ ChromeConfigurator::ChromeConfigurator(const base::CommandLine* cmdline,
+                                        PrefService* pref_service)
+     : configurator_impl_(ComponentUpdaterCommandLineConfigPolicy(cmdline),
+                          /*require_encryption=*/false),
++      has_update_source_(xrio::HasComponentUpdateSource(*cmdline)),
+       pref_service_(pref_service),
+       persisted_data_(update_client::CreatePersistedData(
+           base::BindRepeating(
+@@ -161,11 +165,22 @@ base::TimeDelta ChromeConfigurator::UpdateDelay() const {
+ 
+ std::vector<GURL> ChromeConfigurator::UpdateUrl() const {
+   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++  // Only a server the user named is asked for components, so nothing goes
++  // to Google's update server, even for a component a page asks for. With
++  // no URL, every check fails before it makes a request.
++  if (!has_update_source_) {
++    return {};
++  }
+   return configurator_impl_.UpdateUrl();
+ }
+ 
+ std::vector<GURL> ChromeConfigurator::PingUrl() const {
+   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++  // Pings go to the update server, so with none of the user's own there
++  // is nowhere to send them.
++  if (!has_update_source_) {
++    return {};
++  }
+   return configurator_impl_.PingUrl();
+ }
+ 
+diff --git a/chrome/browser/component_updater/optimization_guide_on_device_model_installer.cc b/chrome/browser/component_updater/optimization_guide_on_device_model_installer.cc
+index dfa47fe8dadf663be7d95f451fd18a481786dcf8..e6fb7c5cc8ff9c7fac580b20098ef40bb5d27ace 100644
+--- a/chrome/browser/component_updater/optimization_guide_on_device_model_installer.cc
++++ b/chrome/browser/component_updater/optimization_guide_on_device_model_installer.cc
+@@ -16,6 +16,7 @@
+ 
+ #include "base/byte_size.h"
+ #include "base/callback_list.h"
++#include "base/command_line.h"
+ #include "base/containers/span.h"
+ #include "base/feature_list.h"
+ #include "base/files/file_path.h"
+@@ -47,6 +48,7 @@
+ #include "components/update_client/update_client_errors.h"
+ #include "content/public/browser/browser_thread.h"
+ #include "crypto/sha2.h"
++#include "xrio/browser/component_update_source.h"
+ #include "xrio/browser/model_manifest_update.h"
+ 
+ namespace component_updater {
+@@ -145,6 +147,17 @@ base::FilePath GetComponentInstallDirectory() {
+ void GetComponentFreeDiskSpace(
+     const base::FilePath& path,
+     base::OnceCallback<void(std::optional<base::ByteSize>)> callback) {
++  // With no update server of the user's own, the model can never be
++  // installed, so its broker hears what a machine without the disk for it
++  // reports. Every model API then answers "unavailable" at once, as Chrome
++  // does on such a machine, instead of waiting for a manifest that cannot
++  // come, and the answer tells a page nothing of this machine's disk.
++  if (!xrio::HasComponentUpdateSource(
++          *base::CommandLine::ForCurrentProcess())) {
++    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
++        FROM_HERE, base::BindOnce(std::move(callback), base::ByteSize()));
++    return;
++  }
+ #if BUILDFLAG(CHROME_FOR_TESTING)
+   // In Chrome for Testing, the components we will use are explicitly specified
+   // in configuration and are already on disk. Reporting max free space here
+diff --git a/chrome/browser/optimization_guide/BUILD.gn b/chrome/browser/optimization_guide/BUILD.gn
+index 768544076420c705701f7c1e2b527894eb76c988..785bce978fa2b2c9a3cc03fc616391ace75d8b39 100644
+--- a/chrome/browser/optimization_guide/BUILD.gn
++++ b/chrome/browser/optimization_guide/BUILD.gn
+@@ -122,6 +122,7 @@ source_set("optimization_guide_on_device_model_installer") {
+     "//components/update_client",
+     "//content/public/browser",
+     "//crypto",
++    "//xrio/browser:component_update_source",
+     "//xrio/browser:model_manifest_update",
+   ]
+ }

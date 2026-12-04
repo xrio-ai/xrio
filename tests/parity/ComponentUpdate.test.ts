@@ -2,12 +2,15 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
 import { Browser } from "@xrio-dev/driver"
-import { Effect, FileSystem, Schema } from "effect"
+import { Duration, Effect, FileSystem, Schema } from "effect"
 import { createHash, X509Certificate } from "node:crypto"
-import { readFileSync } from "node:fs"
+import { readFileSync, statfsSync } from "node:fs"
 import { createServer } from "node:https"
+import { createSecureContext } from "node:tls"
+import { lowDiskRefusal } from "../reference/Allowed.ts"
+import { answerWithin } from "../reference/Probe.ts"
 import { openRegularPage } from "../RegularPage.ts"
-import { browserEventBound, browserExitBound, launch } from "./Launch.ts"
+import { browserEventBound, browserExitBound, closeBrowser, launch, type Launched } from "./Launch.ts"
 import { concurrentTests } from "./Scheduling.ts"
 
 const manifestIdentifier = "ceofaddefefcbblgcgnibnonglccbfja"
@@ -21,12 +24,113 @@ const certificate = readFileSync(new URL("./fixtures/loopback-test-only.pem", im
 const fixturePublicKey = new X509Certificate(certificate).publicKey.export({ type: "spki", format: "der" })
 const fixturePublicKeyHash = createHash("sha256").update(fixturePublicKey).digest("base64")
 
+/**
+ * The host of Chromium's default update server, whose URL is
+ * `https://update.googleapis.com/service/update2/json`, with an `http://`
+ * fallback. The fixture stands in for it on both, since a mapped host keeps
+ * the fixture's port whatever the scheme.
+ */
+const googleUpdateHost = "update.googleapis.com"
+const googleUpdatePath = "/service/update2/json"
+
+/**
+ * Chrome waits for the on-device model's manifest only with more than 5 GiB
+ * free where its components go, in the user data directory; with less, it
+ * answers "unavailable" whatever its update server does.
+ */
+const modelRetainBytes = 5 * 1024 ** 3
+
+/**
+ * A user data directory, prepared as the driver prepares one, on the working
+ * directory's disk, which must have more room than the model needs: a case
+ * that reads the model's answer as the update server's doing would otherwise
+ * read the disk's.
+ */
+const profileWithRoom = Effect.fn("ComponentUpdate.profileWithRoom")(function*() {
+  const fileSystem = yield* FileSystem.FileSystem
+  const directory = yield* fileSystem.makeTempDirectoryScoped({
+    prefix: "xrio-parity-model-room-",
+    directory: process.cwd()
+  })
+  yield* Browser.prepareUserDataDir(directory)
+  const disk = yield* Effect.sync(() => statfsSync(directory))
+  const free = disk.bavail * disk.bsize
+  assert.isAbove(free, modelRetainBytes, `the profile's disk has room for the model: ${free} bytes free`)
+  return directory
+})
+
+/**
+ * How long a case watches the fixture after a page's call, and waits for the
+ * call's answer: in Chrome, each call it makes asks the update server at once.
+ */
+const observation = "15 seconds"
+
+/**
+ * What `expression` gives in `page` within `bound`, read as the parity
+ * harness's probe reads a call (`answerWithin`).
+ */
+const settle = Effect.fn("ComponentUpdate.settle")(function*(
+  page: Effect.Success<ReturnType<typeof openRegularPage>>,
+  expression: string,
+  userGesture: boolean,
+  bound: Duration.Input
+) {
+  const reading = yield* page.send(
+    "Runtime.evaluate",
+    {
+      expression: `(${answerWithin})(() => ${expression}, ${Duration.toMillis(bound)})`,
+      awaitPromise: true,
+      returnByValue: true,
+      userGesture
+    },
+    // The page's own bound gives the answer, so the call outlasts it.
+    { timeout: Duration.toMillis(bound) + Duration.toMillis(browserEventBound) }
+  )
+  return yield* Schema.decodeUnknownEffect(Schema.String)(reading.result.value)
+})
+
+/** The page interfaces that rest on the on-device model. */
+const modelInterfaces = ["LanguageModel", "Summarizer", "Writer", "Rewriter", "Proofreader"] as const
+
+/** The runtime features of the interfaces a page has only through an origin trial. */
+const trialModelFeatures = ["AIWriterAPI", "AIRewriterAPI", "AIProofreadingAPI"] as const
+
+/** What a fixture counts when the updater has made no contact with it. */
+const noContact = { requests: 0, googleConnections: 0, failedHandshakes: 0 }
+
+/** The request settings with on-device speech recognition's use of the model turned on. */
+const speechSettings: Browser.RequestSettings = {
+  ...Browser.requestSettings,
+  enabledFeatures: [...Browser.requestSettings.enabledFeatures, "OnDeviceWebSpeechGeminiNano"]
+}
+
+/** Reads `found` every 100 ms until it gives a value, for as long as `browserEventBound`. */
+const until = Effect.fn("ComponentUpdate.until")(function*<A, E, R>(found: Effect.Effect<A | undefined, E, R>) {
+  while (true) {
+    const value = yield* found
+    if (value !== undefined) return value
+    yield* Effect.sleep("100 millis")
+  }
+}, Effect.timeout(browserEventBound))
+
 const serve = Effect.fn("ComponentUpdate.serve")(function*() {
   const started = performance.now()
   const requests: Array<{ body: string; elapsedMs: number }> = []
   let pageRequests = 0
-  const server = createServer({ key: certificate, cert: certificate }, (request, response) => {
-    if (request.url?.startsWith("/update") === true) {
+  let googleConnections = 0
+  let failedHandshakes = 0
+  const context = createSecureContext({ key: certificate, cert: certificate })
+  const server = createServer({
+    key: certificate,
+    cert: certificate,
+    // Counted by the name the browser asks for, before it judges the
+    // certificate: a build that sends to Google's name may refuse this one.
+    SNICallback: (name, done) => {
+      if (name === googleUpdateHost) googleConnections++
+      done(null, context)
+    }
+  }, (request, response) => {
+    if (request.url?.startsWith("/update") === true || request.url === googleUpdatePath) {
       const chunks: Array<Buffer> = []
       request.on("data", (chunk: Buffer) => chunks.push(chunk))
       request.on("end", () => {
@@ -64,6 +168,9 @@ const serve = Effect.fn("ComponentUpdate.serve")(function*() {
       response.writeHead(200, { "content-type": "text/html" }).end("<!doctype html><title>Local page</title>")
     }
   })
+  // The updater's plain HTTP fallback to Google's host reaches this TLS
+  // server too, and fails here.
+  server.on("tlsClientError", () => failedHandshakes++)
   const port = yield* Effect.acquireRelease(
     Effect.callback<number>((resume) => {
       server.listen(0, "127.0.0.1", () => {
@@ -91,22 +198,90 @@ const serve = Effect.fn("ComponentUpdate.serve")(function*() {
     }
     return receivedManifests
   })
+  const trust = `--ignore-certificate-errors-spki-list=${fixturePublicKeyHash}`
+  const updaterContacts = () => ({ requests: requests.length, googleConnections, failedHandshakes })
   return {
     url: `https://127.0.0.1:${port}/`,
-    switches: [
-      `--component-updater=url-source=https://127.0.0.1:${port}/update`,
-      `--ignore-certificate-errors-spki-list=${fixturePublicKeyHash}`
+    /** Names the fixture as the user's own update server. */
+    switches: [`--component-updater=url-source=https://127.0.0.1:${port}/update`, trust],
+    /** Puts the fixture in the place of Google's update server, by its name, and names it as the user's own. */
+    googleAsOwnServer: [
+      `--host-resolver-rules=MAP ${googleUpdateHost} 127.0.0.1:${port}`,
+      trust,
+      `--component-updater=url-source=https://${googleUpdateHost}${googleUpdatePath}`
     ],
+    /** Puts the fixture in the place of Google's update server, by its name. */
+    googleSwitches: [`--host-resolver-rules=MAP ${googleUpdateHost} 127.0.0.1:${port}`, trust],
+    /**
+     * What the updater sent the fixture: the requests it read, the
+     * connections that named Google's host, whether or not the browser took
+     * the certificate, and the handshakes that failed, as its plain HTTP
+     * fallback's do.
+     */
+    updaterContacts,
+    firstContact: () =>
+      until(Effect.sync(() => {
+        const contacts = updaterContacts()
+        return contacts.requests + contacts.googleConnections + contacts.failedHandshakes > 0 ? contacts : undefined
+      })),
     manifestRequests: readManifestRequests,
-    firstManifestRequest: Effect.fn("ComponentUpdate.firstManifestRequest")(function*() {
-      while (true) {
-        const first = (yield* readManifestRequests())[0]
-        if (first !== undefined) return first
-        yield* Effect.sleep("100 millis")
-      }
-    }, Effect.timeout(browserEventBound)),
+    firstManifestRequest: () => until(readManifestRequests().pipe(Effect.map((received) => received[0]))),
     pageRequests: () => pageRequests
   }
+})
+
+/**
+ * What each interface of the on-device model answers in the browser at
+ * `executablePath`, launched as the Engine launches with Google's update
+ * server in a fixture's place, a profile on a disk with room, and the runtime
+ * features that stand in for the origin trial of `Writer`, `Rewriter` and
+ * `Proofreader`. The calls are asked together, so that those that wait cost
+ * one bound.
+ */
+const askModels = Effect.fn("ComponentUpdate.askModels")(function*(executablePath: string | undefined) {
+  assert.isDefined(executablePath, "the browser is named")
+  const fixture = yield* serve()
+  const browser = yield* launch(
+    [...fixture.googleSwitches, `--enable-blink-features=${trialModelFeatures.join(",")}`],
+    yield* profileWithRoom(),
+    {},
+    Browser.requestSettings,
+    executablePath
+  )
+  const page = yield* openRegularPage(browser, fixture.url)
+  const answers = yield* Effect.all(
+    Object.fromEntries(modelInterfaces.map((model) => [
+      model,
+      Effect.all({
+        availability: settle(page, `${model}.availability()`, false, browserEventBound),
+        create: settle(page, `${model}.create()`, true, browserEventBound)
+      }, { concurrency: "unbounded" })
+    ])),
+    { concurrency: "unbounded" }
+  )
+  yield* closeBrowser(browser)
+  return answers
+}, Effect.scoped)
+
+/**
+ * Opens the page that asks for the on-device model in `browser`, which names
+ * the fixture as its update server, and checks that the browser asks for the
+ * missing manifest, that the page's check waits for it, and that the browser
+ * still exits cleanly with that check pending.
+ */
+const demandsManifest = Effect.fn("ComponentUpdate.demandsManifest")(function*(
+  browser: Launched,
+  fixture: Effect.Success<ReturnType<typeof serve>>
+) {
+  const page = yield* openRegularPage(browser, `${fixture.url}availability`)
+  const reading = yield* page.send("Runtime.evaluate", { expression: "window.started", returnByValue: true })
+  assert.strictEqual(reading.result.value, true, "both page AI interfaces are exposed")
+  yield* fixture.firstManifestRequest()
+  const completion = yield* page.send("Runtime.evaluate", { expression: "window.completed", returnByValue: true })
+  assert.strictEqual(completion.result.value, false, "without a manifest, availability is still pending")
+  // The unsigned error response leaves initialization pending. Closing
+  // here also checks that its callbacks do not keep the browser alive.
+  yield* closeBrowser(browser)
 })
 
 layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTests })("Component update", (it) => {
@@ -126,25 +301,141 @@ layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTes
       assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout(browserExitBound)), 0)
       // Keep this check meaningful when run alone: the same updater fixture
       // must accept a real demand request, after checking shutdown before use.
-      const demandConnection = yield* launch(fixture.switches)
-      yield* openRegularPage(demandConnection, `${fixture.url}availability`)
-      yield* fixture.firstManifestRequest()
+      // On a disk with room, the user's own server keeps Chromium's behavior.
+      const demand = yield* launch(fixture.switches, yield* profileWithRoom())
+      yield* demandsManifest(demand, fixture)
     }), { timeout: 180_000 })
-  it.effect("page AI availability still requests a missing manifest", () =>
-    Effect.gen(function*() {
-      const fixture = yield* serve()
-      const connection = yield* launch(fixture.switches)
-      const page = yield* openRegularPage(connection, `${fixture.url}availability`)
-      const reading = yield* page.send("Runtime.evaluate", { expression: "window.started", returnByValue: true })
-      assert.strictEqual(reading.result.value, true, "both page AI interfaces are exposed")
-      yield* fixture.firstManifestRequest()
-      const completion = yield* page.send("Runtime.evaluate", { expression: "window.completed", returnByValue: true })
-      assert.strictEqual(completion.result.value, false, "without a manifest, availability is still pending")
-      // The unsigned error response leaves initialization pending. Closing
-      // here also checks that its callbacks do not keep the browser alive.
-      yield* connection.send("Browser.close").pipe(Effect.ignore)
-      assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout(browserExitBound)), 0)
-    }))
+  it.effect(
+    "with no server of the user's own, the on-device model is unavailable at once on a disk with room",
+    () =>
+      Effect.gen(function*() {
+        // CI's parity job names Chrome for Testing, and its DCHECK job, which
+        // runs these cases on the DCHECK build, does not: there only Xrio
+        // Browser's answers are read.
+        const reference = process.env["XRIO_REFERENCE_PATH"]
+        // Chrome on such a disk waits for a manifest it cannot download; a
+        // browser that can never install the model answers as one without the
+        // disk for it. Chrome for Testing reports unlimited disk, so it waits.
+        const answers = {
+          xrio: yield* askModels(process.env["XRIO_BROWSER_PATH"]),
+          ...(reference === undefined ? {} : { chromeForTesting: yield* askModels(reference) })
+        }
+        // `Proofreader`'s session is refused by its feature's own check first,
+        // since its runtime feature stands in for the trial on the page's side
+        // alone; that message is this build's, measured, and not Chrome's.
+        const proofreaderRefusal = "NotSupportedError: Model execution for this feature was not enabled."
+        assert.deepEqual(answers, {
+          xrio: Object.fromEntries(modelInterfaces.map((model) => [model, {
+            availability: "unavailable",
+            create: model === "Proofreader" ? proofreaderRefusal : lowDiskRefusal
+          }])),
+          ...(reference === undefined ? {} : {
+            chromeForTesting: Object.fromEntries(
+              modelInterfaces.map((model) => [model, { availability: "pending", create: "pending" }])
+            )
+          })
+        })
+      }),
+    { timeout: 180_000 }
+  )
+  it.effect(
+    "with no server of the user's own, nothing a page asks for reaches Google's update server",
+    () =>
+      Effect.gen(function*() {
+        // Each in a browser of its own, so that a contact is the call's. The
+        // model's answer is Chrome's on a machine short of disk; the others are
+        // Chrome's when Google's update server cannot be reached, measured in
+        // Chrome for each.
+        const calls = [
+          { expression: "LanguageModel.availability()", userGesture: false, answer: "unavailable" },
+          {
+            expression: "SpeechRecognition.available({ langs: ['en-US'], processLocally: true })",
+            userGesture: false,
+            answer: "downloadable"
+          },
+          {
+            expression: "SpeechRecognition.install({ langs: ['en-US'], processLocally: true })",
+            userGesture: true,
+            answer: "false"
+          },
+          {
+            expression: "Translator.availability({ sourceLanguage: 'en', targetLanguage: 'es' })",
+            userGesture: false,
+            answer: "downloadable"
+          },
+          {
+            expression: "Translator.create({ sourceLanguage: 'en', targetLanguage: 'es' })",
+            userGesture: true,
+            answer: "pending"
+          }
+        ]
+        const readings = yield* Effect.forEach(calls, (call) =>
+          Effect.scoped(Effect.gen(function*() {
+            const fixture = yield* serve()
+            const browser = yield* launch(fixture.googleSwitches)
+            const page = yield* openRegularPage(browser, fixture.url)
+            const asked = performance.now()
+            const answer = yield* settle(page, call.expression, call.userGesture, observation)
+            // A call that answers at once is still watched for the whole time.
+            yield* Effect.sleep(Math.max(0, Duration.toMillis(observation) - (performance.now() - asked)))
+            const contacts = fixture.updaterContacts()
+            yield* closeBrowser(browser)
+            return [call.expression, { answer, contacts }] as const
+          })))
+        assert.deepEqual(
+          Object.fromEntries(readings),
+          Object.fromEntries(calls.map((call) => [call.expression, { answer: call.answer, contacts: noContact }])),
+          // Each call's contacts, which the comparison's summary leaves out.
+          JSON.stringify(readings)
+        )
+        // The control: named as the user's own server, the same host is
+        // reached, so the silence above is not the mapping's.
+        const fixture = yield* serve()
+        const named = yield* launch(fixture.googleAsOwnServer)
+        yield* openRegularPage(named, `${fixture.url}availability`)
+        yield* fixture.firstContact()
+      }),
+    { timeout: 240_000 }
+  )
+  it.effect(
+    "with no server of the user's own, a browser started without the Engine's switch makes no scheduled check",
+    () =>
+      Effect.gen(function*() {
+        // As a user starts it, the browser registers its components at
+        // startup, and the scheduler checks them all a minute later.
+        const fixture = yield* serve()
+        const browser = yield* launch(
+          fixture.googleSwitches,
+          undefined,
+          {},
+          Browser.requestSettings,
+          undefined,
+          true,
+          undefined,
+          [
+            "--disable-component-update"
+          ]
+        )
+        yield* Effect.sleep("65 seconds")
+        assert.deepEqual(fixture.updaterContacts(), noContact)
+        yield* closeBrowser(browser)
+        // The control: the user's own server, on the same host, is checked.
+        const named = yield* launch(
+          fixture.googleAsOwnServer,
+          undefined,
+          {},
+          Browser.requestSettings,
+          undefined,
+          true,
+          undefined,
+          ["--disable-component-update"]
+        )
+        yield* Effect.sleep("65 seconds")
+        assert.isAbove(fixture.updaterContacts().googleConnections, 0, "the scheduled check reached the user's server")
+        yield* closeBrowser(named)
+      }),
+    { timeout: 240_000 }
+  )
   it.effect("an installed manifest still resolves page AI availability", () =>
     Effect.gen(function*() {
       const fileSystem = yield* FileSystem.FileSystem
@@ -180,10 +471,7 @@ layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTes
       // Removing only the synchronous hook made this wait run out without a
       // manifest request; the full patch reaches the fixture.
       const fixture = yield* serve()
-      const connection = yield* launch(fixture.switches, undefined, {}, {
-        ...Browser.requestSettings,
-        enabledFeatures: [...Browser.requestSettings.enabledFeatures, "OnDeviceWebSpeechGeminiNano"]
-      })
+      const connection = yield* launch(fixture.switches, undefined, {}, speechSettings)
       // Observe beyond the unchanged build's 148 ms startup request before
       // invoking speech, so feature enablement alone cannot satisfy demand.
       yield* Effect.sleep("2 seconds")
@@ -207,5 +495,32 @@ layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTes
       assert.strictEqual(speech.error, "language-not-supported", "no usable local model is installed")
       yield* connection.send("Browser.close").pipe(Effect.ignore)
       assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout(browserExitBound)), 0)
+    }))
+  it.effect("with no server of the user's own, local speech recognition asks Google's update server for nothing", () =>
+    Effect.gen(function*() {
+      // The case above, with Google's server in the fixture's place: with the
+      // feature on, starting local speech recognition asks for the model's
+      // manifest synchronously, and Chrome reports the language unsupported.
+      const fixture = yield* serve()
+      const browser = yield* launch(fixture.googleSwitches, undefined, {}, speechSettings)
+      const page = yield* openRegularPage(browser, `${fixture.url}speech`)
+      const result = yield* page.send("Runtime.evaluate", {
+        expression: "window.speechResult",
+        awaitPromise: true,
+        returnByValue: true
+      }).pipe(Effect.timeout(browserEventBound))
+      const speech = yield* Schema.decodeUnknownEffect(Schema.Struct({
+        started: Schema.Boolean,
+        error: Schema.String
+      }))(result.result.value)
+      yield* Effect.sleep(observation)
+      assert.deepEqual(
+        { speech, contacts: fixture.updaterContacts() },
+        {
+          speech: { started: true, error: "language-not-supported" },
+          contacts: noContact
+        }
+      )
+      yield* closeBrowser(browser)
     }))
 })
