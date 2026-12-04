@@ -332,6 +332,13 @@ const silence = (() => {
   return Buffer.concat([header, data])
 })()
 
+/**
+ * An executable's first bytes, which the echo server serves as a file to save.
+ * Chromium's Safe Browsing checks a download of every file type it does not
+ * know to be safe, an executable's among them, with Google's servers.
+ */
+const executable = Buffer.concat([Buffer.from("MZ"), Buffer.alloc(510, 0x41)])
+
 /** The leak page for a Session, served on the echo server's `port`, by name or by address alone. */
 export type LeakPage = (port: number, session: string, names: boolean) => string
 
@@ -339,7 +346,8 @@ export type LeakPage = (port: number, session: string, names: boolean) => string
  * Serves the echo server on port `port` of `address`, or a free one: it
  * records each request's peer address and its `session` and `via` query
  * parameters, and answers `/page` with the leak page, `/silence.wav` with
- * sixteen seconds of silence, and anything else with the peer.
+ * sixteen seconds of silence, `/setup.exe` with `executable` as a file to
+ * save, and anything else with the peer.
  */
 const serveOn = (
   address: string,
@@ -364,6 +372,12 @@ const serveOn = (
         if (url.pathname === "/silence.wav") {
           response.setHeader("content-type", "audio/wav")
           response.end(silence)
+          return
+        }
+        if (url.pathname === "/setup.exe") {
+          response.setHeader("content-type", "application/octet-stream")
+          response.setHeader("content-disposition", "attachment; filename=setup.exe")
+          response.end(executable)
           return
         }
         response.setHeader("access-control-allow-origin", "*")

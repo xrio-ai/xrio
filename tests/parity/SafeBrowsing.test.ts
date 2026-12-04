@@ -1,0 +1,188 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import * as NodeServices from "@effect/platform-node/NodeServices"
+import { assert, layer } from "@effect/vitest"
+import { Browser, type Page } from "@xrio-dev/driver"
+import { Effect, FileSystem } from "effect"
+import { createHash, X509Certificate } from "node:crypto"
+import { readFileSync } from "node:fs"
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http"
+import { createServer as createHttpsServer } from "node:https"
+import { openRegularPage } from "../RegularPage.ts"
+import { browserEventBound, closeBrowser, launch } from "./Launch.ts"
+import { concurrentTests } from "./Scheduling.ts"
+import { listen } from "./Server.ts"
+
+/**
+ * The hosts of Google's Safe Browsing servers: list updates and full-hash
+ * lookups, reports and pings, and the download check.
+ */
+const safeBrowsingHosts = ["safebrowsing.googleapis.com", "safebrowsing.google.com", "sb-ssl.google.com"]
+
+// This certificate and key belong only to the loopback fixture. The override
+// accepts any chain with this exact public key, for whatever host it answers,
+// which lets the fixture answer for Safe Browsing's hosts. Other certificates
+// are checked as usual. The key protects nothing and is safe to publish.
+const certificate = readFileSync(new URL("./fixtures/loopback-test-only.pem", import.meta.url))
+const publicKeyHash = createHash("sha256")
+  .update(new X509Certificate(certificate).publicKey.export({ type: "spki", format: "der" }))
+  .digest("base64")
+
+/**
+ * An executable's first bytes. Safe Browsing checks a download of every file
+ * type it does not know to be safe, an executable's among them.
+ */
+const executable = Buffer.concat([Buffer.from("MZ"), Buffer.alloc(510, 0x41)])
+
+/** The path the page itself fetches on a Safe Browsing host, which shows the host reaches the fixture. */
+const controlPath = "/control"
+
+/** A request one of Safe Browsing's hosts received. */
+interface Received {
+  readonly host: string
+  readonly method: string
+  readonly path: string
+}
+
+/** The site: a page that links to `executable`, which it serves as a file to save. */
+const site = (request: IncomingMessage, response: ServerResponse) => {
+  if (request.url === "/setup.exe") {
+    response.writeHead(200, {
+      "content-type": "application/octet-stream",
+      "content-disposition": "attachment; filename=setup.exe"
+    }).end(executable)
+    return
+  }
+  response.writeHead(200, { "content-type": "text/html" })
+    .end(`<!doctype html><title>Download</title><a id="get" href="/setup.exe">Get</a>`)
+}
+
+/**
+ * Serves `site` over HTTP on the loopback, and answers every host in
+ * `safeBrowsingHosts` with an empty reply over HTTPS on another port,
+ * recording each request. Every other name fails to resolve, so that nothing
+ * the browser asks for leaves the machine.
+ */
+const serve = Effect.fn("SafeBrowsing.serve")(function*() {
+  const received: Array<Received> = []
+  const safeBrowsing = createHttpsServer({ key: certificate, cert: certificate }, (request, response) => {
+    received.push({ host: request.headers.host ?? "", method: request.method ?? "", path: request.url ?? "" })
+    request.resume()
+    // A page's no-cors fetch reads an opaque answer whatever it is; the
+    // browser's own requests read an empty one as no verdict.
+    request.on("end", () => response.writeHead(200, { "access-control-allow-origin": "*" }).end())
+  })
+  const sitePort = yield* listen(createServer(site))
+  const safeBrowsingPort = yield* listen(safeBrowsing)
+  const mapped = safeBrowsingHosts.map((host) => `MAP ${host} 127.0.0.1:${safeBrowsingPort}`)
+  return {
+    url: `http://127.0.0.1:${sitePort}/`,
+    switches: [
+      `--host-resolver-rules=${[...mapped, "MAP * ~NOTFOUND", "EXCLUDE 127.0.0.1"].join(", ")}`,
+      `--ignore-certificate-errors-spki-list=${publicKeyHash}`
+    ],
+    received
+  }
+})
+
+/**
+ * Has `page` fetch the control path from `host`, and waits until the fixture
+ * has the request: the browser's own requests to that host would reach it
+ * too.
+ */
+const fetchControl = Effect.fn("SafeBrowsing.fetchControl")(
+  function*(page: Page.Page, received: ReadonlyArray<Received>, host: string) {
+    const evaluation = yield* page.send("Runtime.evaluate", {
+      expression: `fetch("https://${host}${controlPath}", { mode: "no-cors" }).then(() => "fetched")`,
+      awaitPromise: true,
+      returnByValue: true
+    })
+    assert.strictEqual(evaluation.result.value, "fetched", `The page could not fetch from ${host}`)
+    yield* until(() => received.some((request) => request.host === host && request.path === controlPath))
+  }
+)
+
+/** Waits until `ready` returns true, for at most the suite's `browserEventBound`. */
+const until = Effect.fn("SafeBrowsing.until")(function*(ready: () => boolean | Effect.Effect<boolean>) {
+  while (true) {
+    const answer = ready()
+    if (typeof answer === "boolean" ? answer : yield* answer) return
+    yield* Effect.sleep("100 millis")
+  }
+}, Effect.timeout(browserEventBound))
+
+/** The requests in `received` the browser made itself: all but the page's control fetches. */
+const browserRequests = (received: ReadonlyArray<Received>) =>
+  received.filter((request) => request.path !== controlPath)
+
+/**
+ * How long the browser is watched after a download completes. The download
+ * check is sent before the download completes, 16 to 18 ms after the click
+ * when measured on 2026-12-04, and its answer is waited for: this is far
+ * longer than either.
+ */
+const afterDownload = "5 seconds"
+
+/**
+ * How long the browser is watched for the database's first list update.
+ * `--safebrowsing-fast-initial-lists-update` schedules it 10 to 20 seconds
+ * after the database starts, rather than 60 to 300.
+ */
+const firstUpdateWindow = "40 seconds"
+
+layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTests })("Safe Browsing", (it) => {
+  // Safe Browsing would send a download's hashes and URLs to Google before the
+  // download completes, from the regular profile, which has no proxy, with
+  // every switch and setting the Engine uses. A Session's download never
+  // reaches the check, since headless Chrome cancels an off-the-record
+  // profile's save prompt; the no-phone-home check downloads in both.
+  it.effect("a download in the regular profile completes and asks Safe Browsing's servers nothing", () =>
+    Effect.gen(function*() {
+      const fixture = yield* serve()
+      const fileSystem = yield* FileSystem.FileSystem
+      const userDataDir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "xrio-parity-safe-browsing-" })
+      yield* Browser.prepareUserDataDir(userDataDir)
+      const connection = yield* launch(fixture.switches, userDataDir)
+      const page = yield* openRegularPage(connection, fixture.url)
+      yield* fetchControl(page, fixture.received, "sb-ssl.google.com")
+      yield* page.send("Runtime.evaluate", { expression: `document.getElementById("get").click()` })
+      // The driver's preferences put the regular profile's downloads in the
+      // user data directory.
+      const downloaded = `${userDataDir}/Downloads/setup.exe`
+      yield* until(() =>
+        fileSystem.stat(downloaded).pipe(
+          Effect.map((info) => Number(info.size) === executable.length),
+          Effect.orElseSucceed(() => false)
+        )
+      )
+      yield* Effect.sleep(afterDownload)
+      yield* closeBrowser(connection)
+      assert.deepStrictEqual(browserRequests(fixture.received), [], "Requests to Safe Browsing's servers")
+    }))
+
+  // The database asks Google for its lists on a timer, unless
+  // `--disable-background-networking` is given, as the Engine gives it. A
+  // user who starts the browser without it must get no update either.
+  it.effect(
+    "without the driver's switch against background requests, the database asks for no list update",
+    () =>
+      Effect.gen(function*() {
+        const fixture = yield* serve()
+        const connection = yield* launch(
+          [...fixture.switches, "--safebrowsing-fast-initial-lists-update"],
+          undefined,
+          {},
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          ["--disable-background-networking"]
+        )
+        yield* Effect.sleep(firstUpdateWindow)
+        const page = yield* openRegularPage(connection, fixture.url)
+        yield* fetchControl(page, fixture.received, "safebrowsing.googleapis.com")
+        yield* closeBrowser(connection)
+        assert.deepStrictEqual(browserRequests(fixture.received), [], "Requests to Safe Browsing's servers")
+      }),
+    { timeout: 180_000 }
+  )
+})
