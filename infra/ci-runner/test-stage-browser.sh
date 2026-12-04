@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-only
-# Exercises real Git, hashing and cached staging with external ELF fixtures.
-# This tests provenance rejection, not binary stripping or browser operation.
+# Exercises real Git, hashing and cached staging with external ELF fixtures,
+# a stand-in for Chromium's Linux installer module and one for gn, which names
+# the files the build made. This tests provenance rejection and what is
+# staged, not binary stripping or browser operation.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../.." && pwd)
@@ -31,8 +33,11 @@ touch "$work/chromium/.gclient"
 version=$(cat "$repo/browser/chromium_version.txt")
 IFS=. read -r major minor build patch <<<"$version"
 printf 'MAJOR=%s\nMINOR=%s\nBUILD=%s\nPATCH=%s\n' "$major" "$minor" "$build" "$patch" >"$fixture_src/chrome/VERSION"
+installer=chrome/installer/linux/common/installer.py
+mkdir -p "$fixture_src/${installer%/*}"
+cp "$repo/browser/tools/testdata/installer.py" "$fixture_src/$installer"
 git -C "$fixture_src" init -q --initial-branch=xrio
-git -C "$fixture_src" add chrome/VERSION
+git -C "$fixture_src" add chrome/VERSION "$installer"
 # commit [REPOSITORY] MESSAGE commits in src, or in the repository given.
 commit() {
   local repo=$fixture_src
@@ -75,9 +80,22 @@ git -C "$fixture_src" format-patch --stdout -1 >"$work/repo/browser/patches/fixt
 printf 'fixture.patch\n' >"$work/repo/browser/patches/series"
 cp -R "$work/repo/browser/xrio" "$fixture_src/xrio"
 mkdir -p "$fixture_out/locales"
-for file in chrome chrome_crashpad_handler xrio_persona_validator_fixture; do
+for file in chrome chrome_crashpad_handler xrio_persona_validator_fixture libffmpeg.so; do
   cp /bin/true "$fixture_out/$file"
 done
+# What gn names as chrome's runtime dependencies: the files the build made,
+# and the source tree's, which are none of them.
+printf '%s\n' ./chrome ./chrome_crashpad_handler ./libffmpeg.so resources.pak icudtl.dat locales/en-US.pak \
+  ../../chrome/VERSION >"$work/runtime_deps.txt"
+mkdir "$work/gn"
+cat >"$work/gn/gn" <<'SH'
+#!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
+[[ $* == "desc out/xrio-release //chrome:chrome runtime_deps" ]] || { echo "unexpected: gn $*" >&2; exit 1; }
+cat "$XRIO_FIXTURE_RUNTIME_DEPS"
+SH
+chmod +x "$work/gn/gn"
+export PATH="$work/gn:$PATH" XRIO_FIXTURE_RUNTIME_DEPS=$work/runtime_deps.txt
 for file in resources.pak icudtl.dat chrome_100_percent.pak chrome_200_percent.pak snapshot_blob.bin locales/en-US.pak; do
   printf 'External asset fixture\n' >"$fixture_out/$file"
 done
@@ -111,6 +129,15 @@ reject() {
   fi
   grep -qF "$2" "$work/rejection.log" || { cat "$work/rejection.log" >&2; exit 1; }
 }
+# What build.sh leaves once it has built chrome: the settings gn read, then
+# chrome's record.
+fixture_built() {
+  printf 'is_debug = false\n' >"$fixture_out/args.gn"
+  printf 'rule gn\n' >"$fixture_out/build.ninja"
+  touch -d 2026-01-01T00:00:00Z "$fixture_out/args.gn" "$fixture_out/build.ninja"
+  chrome_record >"$fixture_out/XRIO_CHROME_BUILD.txt"
+}
+fixture_built
 # Patches to the dependency: staged only from its xrio branch holding exactly
 # them, built after its last commit; and no other dependency off its revision.
 dependency_base=$(git -C "$fixture_dependency" rev-parse HEAD)
@@ -134,7 +161,7 @@ git -C "$fixture_dependency" switch -q xrio
 fixture_dependency_patch "Another dependency patch"
 reject "a dependency branch without the series' patches" "does not hold exactly the patches of $dependency_patches"
 fixture_dependency_patch
-reject "a patched dependency without chrome's build record" "XRIO_CHROME_BUILD.txt is missing or names other"
+reject "a patched dependency chrome's build record does not name" "XRIO_CHROME_BUILD.txt is missing or names other"
 chrome_record >"$fixture_out/XRIO_CHROME_BUILD.txt"
 # The patch committed again, after chrome was built, as a dependency that
 # builds into a library chrome loads leaves it: only the record shows that the
@@ -243,6 +270,8 @@ if XRIO_FIXTURE_SOURCE="$work/repo/browser/xrio/common/persona.cc" PATH="$work/t
 fi
 grep -qF "browser inputs changed during the build" "$work/native-build-race.log"
 [[ ! -e $fixture_out/XRIO_PERSONA_VALIDATOR_BUILD.txt ]]
+# That build wrote the settings again and removed chrome's record.
+fixture_built
 
 # A DCHECK build, staged whole, with native tests from a stand-in launcher.
 # It writes summary statuses with empty snippets and an independent full log.
@@ -375,8 +404,7 @@ reject_dcheck "a malformed native test line" "is not a binary and one filter"
 use_list $'content_unittests Fixture.*\ncontent_unittests Silent.*\n'
 reject_dcheck "a second entry that writes no summary after one that does" "did not pass every test of Silent.*"
 use_list "$fixture_list"
-# An optional library staging copies, which only the fingerprint guards.
-cp /bin/true "$fixture_out/libffmpeg.so"
+# A library staging copies, which only the fingerprint guards.
 for rebuilt in chrome libffmpeg.so; do
   cp "$fixture_out/$rebuilt" "$work/$rebuilt.built"
   XRIO_FIXTURE_REBUILD=$rebuilt reject_dcheck "$rebuilt rebuilt while the tests run" "changed while it was staged"
@@ -634,6 +662,30 @@ grep -qx "variant release" "$work/ci/builds/$release_inputs/STAGED.txt"
 [[ -e $work/ci/builds/$main_release ]] || { echo "Retention removed main's release stage" >&2; exit 1; }
 [[ $work/ci/builds/$release_inputs/xrio_fonts/Fixture.ttf -ef $work/ci/builds/$dcheck_inputs/xrio_fonts/Fixture.ttf ]] ||
   { echo "Two stages hold their own copies of one font" >&2; exit 1; }
+# Files an earlier build left in the output directory, which gn does not
+# name: an artifact the installer requires and one it ships if the build has
+# it, a folder only an earlier Chromium made, and a pseudo-locale's pack,
+# which the installer lists by what the folder holds. The build stages as one
+# without them.
+leftovers=(chrome_management_service libqt6_shim.so PrivacySandboxAttestationsPreloaded/manifest.json locales/en-XA.pak)
+mkdir -p "$fixture_out/PrivacySandboxAttestationsPreloaded"
+for leftover in "${leftovers[@]}"; do cp /bin/true "$fixture_out/$leftover"; done
+PATH="$work/stand-ins:$PATH" bash "$here/stage-browser.sh" "$work/repo" "$fixture_out" "$work/leftover-ci" >"$work/leftover.log"
+staged_files() { (cd "$1" && find . -type f ! -name STAGED.txt | LC_ALL=C sort); }
+[[ $(staged_files "$work/leftover-ci/builds/$release_inputs") == $(staged_files "$work/ci/builds/$release_inputs") ]] ||
+  { echo "Files an earlier build left were staged" >&2; exit 1; }
+[[ ! -e $work/leftover-ci/builds/$release_inputs/locales/en-XA.pak ]] || { echo "A pseudo-locale's pack was staged" >&2; exit 1; }
+for leftover in "${leftovers[@]}"; do rm "$fixture_out/$leftover"; done
+# A pseudo-locale's pack this build made, and settings written after it.
+cp /bin/true "$fixture_out/locales/en-XA_FEMININE.pak"
+cp "$work/runtime_deps.txt" "$work/runtime_deps.built"
+printf 'locales/en-XA_FEMININE.pak\n' >>"$work/runtime_deps.txt"
+reject "a pseudo-locale's pack the build made" "locales/en-XA_FEMININE.pak is a pseudo-locale's pack"
+mv "$work/runtime_deps.built" "$work/runtime_deps.txt"
+rm "$fixture_out/locales/en-XA_FEMININE.pak"
+touch -d 2099-01-01T00:00:00Z "$fixture_out/args.gn"
+reject "settings written again after chrome's build" "args.gn is newer than the build's record"
+touch -d 2026-01-01T00:00:00Z "$fixture_out/args.gn"
 # A build with a patched dependency, staged for real after one refusal: its
 # STAGED.txt names the dependency's branch.
 git -C "$fixture_dependency" switch -q -c xrio
@@ -655,6 +707,6 @@ git -C "$fixture_ignored" checkout -q README.md
 PATH="$work/stand-ins:$PATH" stage >"$work/dependency.log"
 grep -qx "xrio branch of third_party/fixture at $(git -C "$fixture_dependency" rev-parse xrio)" \
   "$work/ci/builds/$dependency_inputs/STAGED.txt" || { echo "STAGED.txt does not name the dependency's branch" >&2; exit 1; }
-echo "Dependency controls passed: a patched dependency off its branch, without its patches, without chrome's build record or committed after it, uncommitted, or on a branch no series patches refused; an unpatched or nested dependency, or an ignored repository no gitlink leads to, in an unpatched or a patched dependency, with uncommitted changes refused; one committed after chrome but before its record passed; a build with one staged, its branch recorded, and an untracked file in a nested dependency ignored"
-echo "Provenance controls passed: cached staging, four font rejections, six stale/missing rejections and one concurrent source rejection"
+echo "Dependency controls passed: a patched dependency off its branch, without its patches, not named by chrome's build record or committed after it, uncommitted, or on a branch no series patches refused; an unpatched or nested dependency, or an ignored repository no gitlink leads to, in an unpatched or a patched dependency, with uncommitted changes refused; one committed after chrome but before its record passed; a build with one staged, its branch recorded, and an untracked file in a nested dependency ignored"
+echo "Provenance controls passed: cached staging, four font rejections, six stale/missing rejections and one concurrent source rejection; files an earlier build left not staged, a pseudo-locale's pack the build made and settings written after the build refused"
 echo "Variant and native test controls passed: DCHECK staged with its tests, ASan, release provenance, failing, entirely skipped, empty, malformed and missing tests refused; a summary success without its log result refused; partial skips counted apart, test binaries held to their build record, a build whose browser or library changed during its tests refused, one shard whatever the environment, a stale summary never reused, cached stages held to the current list and runtime-skip marker, retention by variant, main's release stage kept by retention, as record-main-inputs.sh records it, and fonts shared between stages"
