@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Holds release.yml to the rules its header gives:
-// 1. it starts on a push of a browser-* tag alone, so that no pull request,
-//    a fork's among them, and no other event starts it;
+// 1. it starts on a push of a tag of the two forms alone, browser-<version>
+//    and browser-<version>-<n>, so that no pull request, a fork's among
+//    them, no other event and no other tag starts the self-hosted job: its
+//    patterns, read as GitHub reads them, take every tag of those forms
+//    below and none of the others;
 // 2. the workflow gives no permission, and each job names its own: files
 //    writes contents alone, to make the draft and upload to it; attest holds
 //    id-token and attestations alone, and no other job holds either;
@@ -12,11 +15,17 @@
 // 4. every action is pinned by its commit;
 // 5. no secret reaches any step, the signing key's among them: the release
 //    list is uploaded unsigned, and no run signs it before the first public
-//    release; and the job's token reaches the two steps that call GitHub's
-//    API alone, as GITHUB_TOKEN in their env, never in a command's text;
+//    release; and of the steps that name the job's token, the two that call
+//    GitHub's API alone do, as GITHUB_TOKEN in their env, never in a
+//    command's text or the workflow's or a job's env. The actions get it
+//    through their own inputs, which default to it: no test of this file can
+//    see that, and actions/checkout's persist-credentials: false keeps it out
+//    of Git's settings;
 // 6. the list is written by write-release-list.ts, and uploaded as the
 //    list's unsigned text with the files release-files.sh gathers, the
-//    location database's credit among them.
+//    location database's credit among them, by a step that gives the upload
+//    the run's commit and the tag of the release the list was written on;
+// 7. one release run at a time, whatever its tag, and none cancelled.
 // Each rule fails here when an edit below breaks it.
 import { readFileSync } from "node:fs"
 import { fileURLToPath } from "node:url"
@@ -26,6 +35,41 @@ const path = fileURLToPath(new URL("../../.github/workflows/release.yml", import
 const source = readFileSync(path, "utf8")
 const isPublic = "github.event.repository.visibility == 'public'"
 const isPrivate = "github.event.repository.visibility != 'public'"
+
+// A tag filter pattern as GitHub reads one, matched against the whole tag,
+// for the part of its syntax the workflow uses: a class in brackets, + for
+// one or more of what goes before, and literal characters. Any other
+// special character throws, so that a pattern this cannot read fails.
+const tagPattern = (pattern) => {
+  let expression = ""
+  for (let i = 0; i < pattern.length; i++) {
+    const character = pattern[i]
+    if (character === "[") {
+      const end = pattern.indexOf("]", i)
+      if (end === -1) throw new Error(`an unclosed class in ${pattern}`)
+      expression += pattern.slice(i, end + 1)
+      i = end
+    } else if (character === "+") {
+      expression += "+"
+    } else if ("*?!".includes(character)) {
+      throw new Error(`${pattern} holds ${character}, which this test does not read`)
+    } else {
+      expression += character.replace(/[.\\^$|(){}]/u, "\\$&")
+    }
+  }
+  return new RegExp(`^${expression}$`, "u")
+}
+const tagsTaken = ["browser-150.0.7800.12", "browser-1.2.3.4-2", "browser-150.0.7800.12-10"]
+const tagsLeft = [
+  "browser-150.0.7800.12-typo",
+  "browser-150.0.7800",
+  "browser-150.0.7800.12.1",
+  "browser-150a0.7800.12",
+  "browser-",
+  "browser-x",
+  "v150.0.7800.12",
+  "browser-150.0.7800.12-"
+]
 
 const problems = (text) => {
   const found = []
@@ -39,8 +83,23 @@ const problems = (text) => {
     found.push(`1: it starts on ${events.join(", ")}, not a tag's push alone`)
   }
   const push = on.push ?? {}
-  if (Object.keys(push).join() !== "tags" || JSON.stringify(push.tags) !== JSON.stringify(["browser-*"])) {
-    found.push("1: its push is not of browser-* tags alone")
+  if (Object.keys(push).join() !== "tags" || !Array.isArray(push.tags)) {
+    found.push("1: its push is not of tags alone")
+  } else {
+    try {
+      const patterns = push.tags.map((pattern) => tagPattern(String(pattern)))
+      const taken = (tag) => patterns.some((pattern) => pattern.test(tag))
+      for (const tag of tagsTaken) if (!taken(tag)) found.push(`1: the tag ${tag} does not start it`)
+      for (const tag of tagsLeft) if (taken(tag)) found.push(`1: the tag ${tag} starts it`)
+    } catch (error) {
+      found.push(`1: ${error instanceof Error ? error.message : "a pattern cannot be read"}`)
+    }
+  }
+
+  // 7. One run at a time.
+  const concurrency = workflow.concurrency ?? {}
+  if (concurrency.group !== "release" || concurrency["cancel-in-progress"] !== false) {
+    found.push("7: release runs are not one at a time, whatever their tag, with none cancelled")
   }
 
   // 2. Permissions.
@@ -121,6 +180,9 @@ const problems = (text) => {
   if (upload.length !== 1 || !upload[0].run.trim().endsWith(" \"$RUNNER_TEMP/release\"/*")) {
     found.push("6: not every gathered file is uploaded")
   }
+  if (upload.length !== 1 || !upload[0].run.includes("\"$TAG\" \"$GITHUB_SHA\" \"$(<\"$RUNNER_TEMP/earlier\")\"")) {
+    found.push("6: the upload is not given the run's commit and the earlier release's tag")
+  }
   return found
 }
 
@@ -129,7 +191,16 @@ const problems = (text) => {
 const attestPin = source.match(/actions\/attest@[0-9a-f]{40}/u)?.[0] ?? "actions/attest@"
 const edits = [
   ["1", "on:\n  push:", "on:\n  pull_request:\n  push:"],
-  ["1", "      - \"browser-*\"", "      - \"*\""],
+  ["1", "      - \"browser-[0-9]+.[0-9]+.[0-9]+.[0-9]+\"\n", "      - \"browser-*\"\n"],
+  [
+    "1",
+    "      - \"browser-[0-9]+.[0-9]+.[0-9]+.[0-9]+-[0-9]+\"",
+    "      - \"browser-[0-9]+.[0-9]+.[0-9]+.[0-9]+-[0-9a-z]+\""
+  ],
+  ["1", "      - \"browser-[0-9]+.[0-9]+.[0-9]+.[0-9]+-[0-9]+\"", "      - \"browser-[0-9]+.[0-9]+.[0-9]+.[0-9]+-\""],
+  ["1", "      - \"browser-[0-9]+.[0-9]+.[0-9]+.[0-9]+\"\n", "      - \"browser-[0-9]+.[0-9]+.[0-9]+\"\n"],
+  ["7", "  group: release\n", "  group: release-${{ github.ref }}\n"],
+  ["7", "  cancel-in-progress: false", "  cancel-in-progress: true"],
   ["1", "    tags:", "    branches: [main]\n    tags:"],
   ["2", "permissions: {}", "permissions:\n  contents: read"],
   ["2", "      contents: write\n", "      contents: write\n      packages: write\n"],
@@ -158,7 +229,9 @@ const edits = [
   ["5", "  files:\n", "  files:\n    env:\n      GITHUB_TOKEN: ${{ github.token }}\n"],
   ["5", "bash infra/release/upload-draft.sh", "GITHUB_TOKEN=${{ github.token }} bash infra/release/upload-draft.sh"],
   ["6", "release-list.unsigned.json", "list.json"],
-  ["6", "\"$RUNNER_TEMP/release\"/*", "\"$RUNNER_TEMP/release\"/*.tar.xz"]
+  ["6", "\"$RUNNER_TEMP/release\"/*", "\"$RUNNER_TEMP/release\"/*.tar.xz"],
+  ["6", "\"$TAG\" \"$GITHUB_SHA\"", "\"$TAG\" \"$(git rev-parse HEAD)\""],
+  ["6", "\"$(<\"$RUNNER_TEMP/earlier\")\" \\", "\"\" \\"]
 ]
 
 const failures = problems(source).map((problem) => `release.yml: ${problem}`)
@@ -177,5 +250,5 @@ if (failures.length > 0) {
   process.exit(1)
 }
 process.stdout.write(
-  `release.yml holds its six rules, and each of ${edits.length} edits breaks the one it is written to\n`
+  `release.yml holds its seven rules, and each of ${edits.length} edits breaks the one it is written to\n`
 )

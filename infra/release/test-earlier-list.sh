@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-only
-# Checks earlier-list.sh against fixtures/curl, a stand-in for curl that
+# Checks earlier-list.sh against fixtures/curl.sh, a stand-in for curl that
 # answers as GitHub's REST API does. Nothing reaches the network.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
@@ -13,7 +13,7 @@ fail() {
   exit 1
 }
 mkdir "$work/bin"
-cp "$here/fixtures/curl" "$work/bin/curl"
+cp "$here/fixtures/curl.sh" "$work/bin/curl"
 chmod +x "$work/bin/curl"
 printf '{"list": "the signed list", "signatures": []}\n' >"$work/served.json"
 release() { # <asset names...>: the newest release's answer, with these assets
@@ -58,7 +58,7 @@ FAKE_LATEST=$(release SHA256SUMS release-list.json xrio-browser-149.0.7700.1-lin
   fail "The earlier list was not fetched"
 }
 cmp -s "$work/served.json" "$work/earlier.json" || fail "The list written is not the one served"
-[[ $(<"$work/stdout") == "$work/earlier.json" ]] || fail "The list's path was not printed"
+[[ $(<"$work/stdout") == browser-149.0.7700.1 ]] || fail "The tag of the list's release was not printed"
 grep -qxF "https://api.example/repos/o/r/releases/assets/2" "$work/log/calls" || fail "Another file than the list was downloaded"
 grep -qxF "Accept: application/octet-stream" "$work/log/calls" || fail "The list was not asked for as a file"
 token_kept "a list fetched"
@@ -67,6 +67,7 @@ token_kept "a list fetched"
 FAKE_LATEST=$(release SHA256SUMS) refused "has no release-list.json" "a release without a list"
 FAKE_LATEST=$(release release-list.json release-list.json) refused "has no release-list.json" "a release with two lists"
 FAKE_LATEST_STATUS=500 refused "answered with HTTP 500" "a server error"
+FAKE_LATEST=$(release release-list.json) FAKE_ASSET_FAILS=1 refused "cannot be downloaded" "a failed download"
 token_kept "a server error"
 
 # An out file that exists is never written over.

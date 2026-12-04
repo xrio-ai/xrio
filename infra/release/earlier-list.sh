@@ -6,11 +6,13 @@
 #
 #   GITHUB_TOKEN=... earlier-list.sh <owner/name> <out>
 #
-# It writes the list to <out>, a file that must not exist, and prints its
-# path; with no release published, as before the first, it writes and prints
-# nothing. A newest release without release-list.json fails, so that no
-# list is written without the builds of the lists before it. Drafts are
-# never read: a draft is a release no one has published yet.
+# It writes the list to <out>, a file that must not exist, and prints the
+# tag of the release it is from, which upload-draft.sh checks is still the
+# newest before it makes a draft; with no release published, as before the
+# first, it writes and prints nothing. A newest release without
+# release-list.json fails, so that no list is written without the builds of
+# the lists before it, and so does a download that fails, leaving nothing at
+# <out>. Drafts are never read: a draft is a release no one has published.
 set -euo pipefail
 
 die() {
@@ -21,11 +23,10 @@ die() {
 (($# == 2)) || die "usage: GITHUB_TOKEN=... earlier-list.sh <owner/name> <out>"
 repository=$1
 out=$2
-[[ -n ${GITHUB_TOKEN:-} ]] || die "GITHUB_TOKEN is not set"
-[[ $repository =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || die "$repository is not <owner>/<name>"
-[[ ! -e $out && ! -L $out ]] || die "$out exists already: name a new file"
 # shellcheck source=github-api.sh
 source "$(dirname "$0")/github-api.sh"
+github_needs "$repository"
+[[ ! -e $out && ! -L $out ]] || die "$out exists already: name a new file"
 
 answer=$(mktemp)
 trap 'rm -f "$answer"' EXIT
@@ -37,12 +38,13 @@ case $status in
   200) ;;
   *) die "asking for the newest release of $repository was answered with HTTP $status" ;;
 esac
-asset=$(node -e '
-  const release = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"))
-  const lists = (release.assets ?? []).filter((asset) => asset.name === "release-list.json")
-  if (lists.length !== 1 || typeof lists[0].url !== "string") process.exit(1)
-  console.log(lists[0].url)
-' "$answer") || die "the newest release of $repository has no release-list.json: write no list without its builds"
-github --fail-with-body --location --header "Accept: application/octet-stream" --output "$out" "$asset" ||
-  die "the newest release's release-list.json cannot be downloaded"
-echo "$out"
+tag=$(field tag_name <"$answer") || die "the newest release of $repository names no tag"
+asset=$(json '
+  const lists = (value.assets ?? []).filter((asset) => asset.name === "release-list.json")
+  return lists.length === 1 && typeof lists[0].url === "string" ? lists[0].url : undefined
+' <"$answer") || die "the newest release of $repository, $tag, has no release-list.json: write no list without its builds"
+if ! github --fail --location --header "Accept: application/octet-stream" --output "$out" "$asset"; then
+  rm -f -- "$out"
+  die "the release-list.json of $tag cannot be downloaded"
+fi
+echo "$tag"

@@ -12,26 +12,36 @@ name: Release
 #
 # The workflow makes a draft release and never publishes one: a person
 # publishes the draft once they have read it and the run has passed whole.
-# The list it uploads is the list's text, not yet signed, which no Engine
-# reads. test-release-workflow.mjs holds the workflow to these rules.
+# Each release's list holds the builds of the list before it, so one draft
+# waits at a time: a run refuses while another browser tag's draft is not
+# yet published or removed. The list it uploads is the list's text, not yet
+# signed, which no Engine reads. test-release-workflow.mjs holds the
+# workflow to these rules.
 on:
   push:
+    # Each pattern is matched against the whole tag, + as one or more of
+    # what goes before it, so no other tag starts the self-hosted job.
     tags:
-      - "browser-*"
+      - "browser-[0-9]+.[0-9]+.[0-9]+.[0-9]+"
+      - "browser-[0-9]+.[0-9]+.[0-9]+.[0-9]+-[0-9]+"
 
 # Each job names the permissions it needs; the workflow gives none.
 permissions: {}
 
-# One run of a tag at a time. A second run makes no second draft: the upload
-# refuses a tag that has a release already.
+# One release run at a time, whatever its tag, so that two runs never both
+# find no draft waiting. A second run of a tag makes no second draft: the
+# upload refuses a tag that has a release already.
 concurrency:
-  group: release-${{ github.ref }}
+  group: release
   cancel-in-progress: false
 
 jobs:
   # The build's files, checked against the tagged commit, with SHA256SUMS
   # and the release list, uploaded to a draft release. It runs on our own
-  # runner, which mounts the folder the build was packed into.
+  # runner, which mounts the folder the build was packed into. The job's
+  # token goes to the two scripts that call GitHub's API, in their env, and
+  # to actions/checkout through its input, which defaults to it and which
+  # persist-credentials: false keeps out of Git's settings.
   files:
     name: the release's files, uploaded to a draft release
     runs-on: [self-hosted, linux, x64, xrio-bench]
@@ -64,6 +74,7 @@ jobs:
             cat "$RUNNER_TEMP/release/SHA256SUMS"
             echo SHA256SUMS
           } >>"$GITHUB_OUTPUT"
+      # Its release's tag goes in earlier, which is empty with no release published.
       - name: Fetch the list of the newest published release
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -82,18 +93,25 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
-        run: bash infra/release/upload-draft.sh "$GITHUB_REPOSITORY" "$TAG" "$RUNNER_TEMP/notes.md" "$RUNNER_TEMP/release"/*
+        run: |
+          bash infra/release/upload-draft.sh "$GITHUB_REPOSITORY" "$TAG" "$GITHUB_SHA" "$(<"$RUNNER_TEMP/earlier")" \
+            "$RUNNER_TEMP/notes.md" "$RUNNER_TEMP/release"/*
       # GitHub makes artifact attestations for a private repository only on a
       # plan this organization is not on, so while the repository is private
-      # the job attest does not run, and this says so.
+      # the job attest does not run, and this says so, with the visibility it
+      # read, so that a run shows the event gives one.
       - name: Say why no attestation is made
         if: github.event.repository.visibility != 'public'
-        run: echo "::notice::No attestation of the archives was made. On this organization's plan, GitHub makes artifact attestations for a public repository alone, and this one is private."
+        env:
+          VISIBILITY: ${{ github.event.repository.visibility }}
+        run: echo "::notice::No attestation of the archives was made. On this organization's plan, GitHub makes artifact attestations for a public repository alone, and this one's visibility is '$VISIBILITY'."
 
-  # An attestation of each archive's build, from SHA256SUMS alone: the job
-  # that holds the permission to sign runs nothing of the repository's. A
-  # failed attestation fails the run while the release is still a draft, so
-  # that it is not published.
+  # An attestation of each archive, from SHA256SUMS alone, made by the
+  # attesting action with its job's token: the job that holds the permission
+  # to sign runs nothing of the repository's. The attestation says which
+  # workflow and commit uploaded the archives; they were built and packed
+  # before the run. A failed attestation fails the run while the release is
+  # still a draft, so that it is not published.
   attest:
     name: an attestation of each archive
     needs: files
