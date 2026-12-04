@@ -1428,24 +1428,28 @@ const pinOf = (version: string, downloads: Record<string, { readonly build: stri
     return file
   })
 
-/** A build of `version` installed in `directory`'s `folder`, its version's by default, named by this release's default. */
-const installedBefore = (directory: string, version: string, build: string | undefined, folder = version) => {
-  mkdirSync(`${directory}/${folder}`, { recursive: true, mode: 0o700 })
-  writeFileSync(`${directory}/${folder}/chrome`, browserScript(version), { mode: 0o755 })
+/**
+ * A build of `version`, of the identifier `identifier` where one is given,
+ * installed in its version's folder in `directory`, and named by this
+ * release's default.
+ */
+const installedBefore = (directory: string, version: string, identifier: string | undefined) => {
+  mkdirSync(`${directory}/${version}`, { recursive: true, mode: 0o700 })
+  writeFileSync(`${directory}/${version}/chrome`, browserScript(version), { mode: 0o755 })
   writeFileSync(
     `${directory}/${defaultFile}`,
-    JSON.stringify({ version, ...(build === undefined ? {} : { build }), executable: "chrome" })
+    JSON.stringify({ version, ...(identifier === undefined ? {} : { build: identifier }), executable: "chrome" })
   )
 }
 
-describe.skipIf(process.platform === "win32")("xrio browser install", () => {
-  /** `xrio browser install` run against `list` in `directory`, with the release's pin read from `pinFile`. */
-  const install = (directory: string, list: string, pinFile: string | undefined, ...extra: ReadonlyArray<string>) =>
-    xrio(["browser", "install", "--release-list", list, "--browser-directory", directory, ...extra], {
-      env: { XRIO_BROWSER_PATH: undefined },
-      ...(pinFile === undefined ? {} : { pinFile })
-    })
+/** `xrio browser install` run against `list` in `directory`, with the release's pin read from `pinFile`. */
+const install = (directory: string, list: string, pinFile: string | undefined, ...extra: ReadonlyArray<string>) =>
+  xrio(["browser", "install", "--release-list", list, "--browser-directory", directory, ...extra], {
+    env: { XRIO_BROWSER_PATH: undefined },
+    ...(pinFile === undefined ? {} : { pinFile })
+  })
 
+describe.skipIf(process.platform === "win32")("xrio browser install", () => {
   it.effect("installs the pinned build, found by its identifier past a rebuild listed first, and downloads it once", () =>
     Effect.gen(function*() {
       const archive = yield* archiveOf(library)
@@ -1632,23 +1636,18 @@ describe.skipIf(process.platform === "win32")("xrio browser install", () => {
           const label = `${when}, ${other ?? "no identifier"}`
           assert.strictEqual(ran.code, 0, `${label}: ${ran.stderr}`)
           const now = JSON.parse(yield* currentFile())
-          assert.deepStrictEqual(now, {
-            version: library,
-            build: pinnedBuild,
-            folder: now.folder,
-            executable: "chrome"
-          })
-          assert.match(now.folder, new RegExp(`^${library.replaceAll(".", "\\.")}-[0-9a-f]{12}$`, "u"), label)
+          const folder = String(now.folder)
+          assert.deepStrictEqual(now, { version: library, build: pinnedBuild, folder, executable: "chrome" })
+          assert.match(folder, new RegExp(`^${library.replaceAll(".", "\\.")}-[0-9a-f]{12}$`, "u"), label)
+          const installed = `${realpathSync(directory)}/${folder}/chrome`
           assert.strictEqual(
             ran.stdout,
-            `Installed Xrio Browser ${library}, the build this release pins, at ${
-              realpathSync(directory)
-            }/${now.folder}`
-              + "/chrome; xrio runs it from the next Engine that starts\n",
+            `Installed Xrio Browser ${library}, the build this release pins, at ${installed}; xrio runs it from the `
+              + "next Engine that starts\n",
             label
           )
           // The other build's folder is kept, as an Engine may still run it.
-          assert.deepStrictEqual(yield* contents(), [library, now.folder, defaultFile].toSorted(), label)
+          assert.deepStrictEqual(yield* contents(), [library, folder, defaultFile].toSorted(), label)
           close()
         }
       }

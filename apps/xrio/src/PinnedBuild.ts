@@ -26,7 +26,7 @@ export const PinnedBuild = Schema.Struct({
 export type PinnedBuild = typeof PinnedBuild.Type
 
 /** The name of the pin's file, at the package's root. */
-export const pinFileName = "pinned-build.json"
+const pinFileName = "pinned-build.json"
 
 /**
  * The file this release's pin is read from: `pinned-build.json` at the
@@ -38,7 +38,7 @@ export const PinFile = Context.Reference<string>("xrio/xrio/PinFile", {
 })
 
 /** This release's pin cannot be read, and why. */
-export class PinProblem extends Schema.TaggedError<PinProblem>()("PinProblem", { message: Schema.String }) {}
+class PinProblem extends Schema.TaggedError<PinProblem>()("PinProblem", { message: Schema.String }) {}
 
 const decodePin = Schema.decodeUnknownEffect(Schema.fromJsonString(PinnedBuild))
 

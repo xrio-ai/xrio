@@ -26,6 +26,9 @@ const stop = (message: string, code: number) => Effect.andThen(warn(message), Ef
 /** Says why the update installed nothing, keeping the build `xrio` ran, and exits with `notUpdated`. */
 const failed = (error: { readonly message: string }) => stop(error.message, notUpdated)
 
+/** Says why the install installed nothing, the browser directory as it was, and exits with `notInstalled`. */
+const notDone = (message: string) => stop(message, notInstalled)
+
 /**
  * `xrio browser update`'s handler: installs the build of Xrio Browser that
  * `ReleaseList.nextBuild` chooses from the release list for this platform,
@@ -199,7 +202,6 @@ const runInstall = Effect.fn("xrio.browser.install")(function*(input: {
   readonly config: Option.Option<string>
   readonly settings: SettingsFlags
 }) {
-  const notDone = (message: string) => stop(message, notInstalled)
   const { reads } = yield* readSettings(input.config, input.settings).pipe(
     Effect.catch((problem) => stop(problem.message, usageError))
   )
