@@ -26,6 +26,7 @@ import * as Guard from "../src/Guard.ts"
 import * as Mapper from "../src/Mapper.ts"
 import * as RobotsTxt from "../src/RobotsTxt.ts"
 import * as RobotsTxts from "../src/RobotsTxts.ts"
+import { withMonotonicTime } from "./WallClock.ts"
 
 // A Map over a stand-in for the Fetcher, which answers from a Site written
 // out in each test, as the Fetcher answers: a page with its links, a
@@ -840,9 +841,9 @@ describe("Mapper", () => {
     () =>
       Effect.gen(function*() {
         // As above, three other origins whose files let go of the start URL's once kept. Read again, as /again is
-        // judged, its file comes slowly, with rules that each take a little to match, against the 4,000 long URLs
-        // listed by then, so that on the machines measured matching them all takes past the Map's time; it
-        // disallows /private, listed after them, which is left out whether or not it was matched by then.
+        // judged, its file has rules that each take a little to match, against the 4,000 long URLs listed by then, so
+        // that on the machines measured matching them all takes past the Map's time; it disallows /private, listed
+        // after them, which is left out whether or not it was matched by then.
         const others = ["a", "b", "c"].map((name) => `https://${name}.example.com`)
         const rules = Array.from({ length: 36_000 }, (_, rule) => `Allow:/${rule}*`).join("\n")
         const slowRules = Array.from({ length: 26_000 }, (_, rule) => `Disallow:/*z${rule}`).join("\n")
@@ -853,7 +854,7 @@ describe("Mapper", () => {
         const site: Record<string, Answer> = {
           [at("/robots.txt")]: {
             first: robots("User-agent: *\nAllow: /\n"),
-            later: { status: 200, slowBody: () => later, delayMs: 300 }
+            later: { status: 200, body: later }
           },
           [at("/sitemap.xml")]: urlset(
             ...many.map((url) => entry(url)),
@@ -864,39 +865,46 @@ describe("Mapper", () => {
         }
         for (const other of others) site[`${other}/robots.txt`] = robots(`User-agent: *\n${rules}\n`)
         const { fetcher } = standIn(site)
-        // The Map's monotonic clock stands still until the start URL's file is asked for again, and runs on from
-        // there, so that the file comes within the Map's time however long the machine took to read the sitemap and
-        // the other origins' files before; the time its matching takes is still counted.
+        // The Map's monotonic clock stands still until the start URL's file, read again, is kept: it runs from its
+        // first reading once the stand-in has handed that file over, which is the robots.txt store's as it keeps the
+        // file, in the one step that then unlists what the file disallows. So the file is read within the Map's time
+        // however long the machine took to get there, and the time its matching takes is counted. A sleep on the
+        // clock ends only once it runs, so that the Map's timer, which reads it as it wakes, cannot read it first.
         const live = yield* Clock.Clock
         const heldAt = live.monotonicTimeNanosUnsafe()
+        const running = Deferred.makeUnsafe<void>()
+        let handedOver = false
         let heldForNanos: bigint | undefined
-        const monotonic = () => heldForNanos === undefined ? heldAt : live.monotonicTimeNanosUnsafe() - heldForNanos
+        const monotonic = () => {
+          if (heldForNanos === undefined && handedOver) {
+            heldForNanos = live.monotonicTimeNanosUnsafe() - heldAt
+            Deferred.doneUnsafe(running, Effect.void)
+          }
+          return heldForNanos === undefined ? heldAt : live.monotonicTimeNanosUnsafe() - heldForNanos
+        }
         const clock: Clock.Clock = {
-          currentTimeMillisUnsafe: () => live.currentTimeMillisUnsafe(),
-          currentTimeMillis: live.currentTimeMillis,
-          currentTimeNanosUnsafe: () => live.currentTimeNanosUnsafe(),
-          currentTimeNanos: live.currentTimeNanos,
-          monotonicTimeNanosUnsafe: monotonic,
-          monotonicTimeNanos: Effect.sync(monotonic),
-          sleep: (duration) => live.sleep(duration)
+          ...withMonotonicTime(live, monotonic),
+          sleep: (duration) => Effect.andThen(live.sleep(duration), Deferred.await(running))
         }
         let robotsTxtAsked = 0
         const holding: Mapper.MapFetcher = {
           fetch: fetcher.fetch,
           fetchFile: <E = never>(url: HttpUrl, options: FileOptions & RedirectOptions<E>) =>
-            Effect.suspend(() => {
-              if (url === at("/robots.txt") && ++robotsTxtAsked === 2) {
-                heldForNanos = live.monotonicTimeNanosUnsafe() - heldAt
-              }
-              return fetcher.fetchFile(url, options)
-            })
+            Effect.suspend(() =>
+              url === at("/robots.txt") && ++robotsTxtAsked === 2
+                ? Effect.tap(fetcher.fetchFile(url, options), () =>
+                  Effect.sync(() => {
+                    handedOver = true
+                  }))
+                : fetcher.fetchFile(url, options)
+            )
         }
         const response = yield* mapWith(holding, { sources: "sitemaps", limit: 10_000, timeoutMs: 2_000 }).pipe(
           Effect.provideService(Clock.Clock, clock)
         )
         const tookMs = Number(monotonic() - heldAt) / 1_000_000
-        // Asked for again, or the clock would never have run on, and the bound on the time below would hold of nothing.
-        assert.strictEqual(robotsTxtAsked, 2)
+        // The clock ran, so the file was kept again, and the bound on the time below counts what the Map did after.
+        assert.isDefined(heldForNanos)
         assert.notInclude(response.data.urls.map(({ url }): string => url), at("/private"))
         assert.isBelow(tookMs, 2_400)
       }),
