@@ -18,15 +18,16 @@ Certificate Transparency auditing.
 
 Each of them now takes a loader that fails every request before it is
 sent, from xrio/browser/refusing_url_loader_factory: Safe Browsing's
-loader for a profile, which every request made in a profile's name takes;
-the database's and the V5 full-hash lookups', which took the system
-loader; incident reporting's; the enterprise lookup and upload services';
-and the reset report's. Each sender already handles a failed request, as
-when Google's servers cannot be reached: a download completes, with no
-verdict, at once rather than after the check's answer, which pages can
-tell only by timing. Certificate Transparency auditing stays off, its
-mode disabled wherever Certificate Transparency is on, so its member that
-only the mode read is marked [[maybe_unused]].
+loader for a profile, which its own senders take; the database's and the
+V5 full-hash lookups', which took the system loader; incident
+reporting's; the enterprise lookup and upload services'; and the reset
+report's. Each sender already handles a failed request, as when Google's
+servers cannot be reached: a download completes, with no verdict, at
+once rather than after the check's answer, which pages can tell only by
+timing. Certificate Transparency auditing, which reports to Safe
+Browsing's servers and looks timestamps up at another of Google's, stays
+off: its mode is always disabled, so its member that only the mode read
+is marked [[maybe_unused]].
 
 Safe Browsing keeps its local work: its file type policies, its dangerous
 file prompts and its database, which stays empty. Hash-prefix real-time
@@ -38,18 +39,18 @@ License: AGPL-3.0-only
 Verified-By: tests/parity/SafeBrowsing.test.ts; tests/leaks/PhoneHome.test.ts
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
- chrome/browser/profile_resetter/BUILD.gn      |  1 +
- .../reset_report_uploader_factory.cc          |  7 ++++---
- chrome/browser/safe_browsing/BUILD.gn         |  1 +
- ...e_enterprise_url_lookup_service_factory.cc |  5 ++++-
- .../cloud_binary_upload_service_factory.cc    |  5 ++++-
- .../incident_reporting_service.cc             |  5 ++++-
- .../safe_browsing/network_context_service.cc  |  7 ++++++-
- .../safe_browsing/safe_browsing_service.cc    |  7 +++++--
- .../v5_get_hash_protocol_manager_factory.cc   |  5 ++++-
- chrome/browser/ssl/sct_reporting_service.cc   | 19 +++----------------
- chrome/browser/ssl/sct_reporting_service.h    |  3 ++-
- 11 files changed, 38 insertions(+), 27 deletions(-)
+ chrome/browser/profile_resetter/BUILD.gn       |  1 +
+ .../reset_report_uploader_factory.cc           |  7 ++++---
+ chrome/browser/safe_browsing/BUILD.gn          |  1 +
+ ...me_enterprise_url_lookup_service_factory.cc |  5 ++++-
+ .../cloud_binary_upload_service_factory.cc     |  5 ++++-
+ .../incident_reporting_service.cc              |  5 ++++-
+ .../safe_browsing/network_context_service.cc   |  7 ++++++-
+ .../safe_browsing/safe_browsing_service.cc     |  7 +++++--
+ .../v5_get_hash_protocol_manager_factory.cc    |  5 ++++-
+ chrome/browser/ssl/sct_reporting_service.cc    | 18 ++----------------
+ chrome/browser/ssl/sct_reporting_service.h     |  3 ++-
+ 11 files changed, 37 insertions(+), 27 deletions(-)
 
 diff --git a/chrome/browser/profile_resetter/BUILD.gn b/chrome/browser/profile_resetter/BUILD.gn
 index 5777f7730975ef548f9bf370d6e06b871fee531b..b6f958ab27312063aacfab8bd2ee4033af47664e 100644
@@ -172,7 +173,7 @@ index 7b55ec19d0f8789b89a81ad78504d8cde6128724..f79c03bf826e632cab31076d98fc3059
      g_browser_process->profile_manager()->AddObserver(this);
  }
 diff --git a/chrome/browser/safe_browsing/network_context_service.cc b/chrome/browser/safe_browsing/network_context_service.cc
-index 63b29a0d12fbd6317d2d7ae5a425956e944696d1..a9cdde1d991a91d0d667a7a3cf54fc0d034e118a 100644
+index 63b29a0d12fbd6317d2d7ae5a425956e944696d1..1844e76bba19445aa8e792929ccd1eee223fd764 100644
 --- a/chrome/browser/safe_browsing/network_context_service.cc
 +++ b/chrome/browser/safe_browsing/network_context_service.cc
 @@ -9,6 +9,7 @@
@@ -188,8 +189,8 @@ index 63b29a0d12fbd6317d2d7ae5a425956e944696d1..a9cdde1d991a91d0d667a7a3cf54fc0d
  scoped_refptr<network::SharedURLLoaderFactory>
  NetworkContextService::GetURLLoaderFactory() {
 -  return network_context_->GetURLLoaderFactory();
-+  // Every request Safe Browsing makes in a profile's name takes its loader
-+  // here: download and file checks, real-time lookups, phishing and password
++  // Safe Browsing's own senders for a profile take their loader here:
++  // download and file checks, real-time lookups, phishing and password
 +  // reports, pings and telemetry. Each would go to Google's servers, outside
 +  // any Session's proxy, so each fails before it is sent.
 +  return xrio::CreateRefusingURLLoaderFactory();
@@ -246,10 +247,10 @@ index 2d2aed4adcfa7cb6d79b8c589670ecdcf6f48c77..fc0298f600ba10edc5b16101afdb47fa
        WebUIContentInfoSingleton::GetInstance());
  }
 diff --git a/chrome/browser/ssl/sct_reporting_service.cc b/chrome/browser/ssl/sct_reporting_service.cc
-index 790be3f7d5cf96ae7cf8a802607c50fd10776512..06dbab40eeae84e3861d7373a5d4aa9cf36958d8 100644
+index 790be3f7d5cf96ae7cf8a802607c50fd10776512..4a4dd19a1758f851c09fac104aa95bd31f575b65 100644
 --- a/chrome/browser/ssl/sct_reporting_service.cc
 +++ b/chrome/browser/ssl/sct_reporting_service.cc
-@@ -215,22 +215,9 @@ SCTReportingService::SCTReportingService(
+@@ -215,22 +215,8 @@ SCTReportingService::SCTReportingService(
  SCTReportingService::~SCTReportingService() = default;
  
  network::mojom::SCTAuditingMode SCTReportingService::GetReportingMode() {
@@ -269,9 +270,8 @@ index 790be3f7d5cf96ae7cf8a802607c50fd10776512..06dbab40eeae84e3861d7373a5d4aa9c
 -      return network::mojom::SCTAuditingMode::kHashdance;
 -    }
 -  }
-+  // Auditing sends certificates' timestamps to Google's Safe Browsing servers,
-+  // or looks them up there, so it stays off wherever Certificate Transparency
-+  // is on.
++  // Auditing reports certificates' timestamps to Google's Safe Browsing
++  // servers, or looks them up at another of Google's, so it stays off.
    return network::mojom::SCTAuditingMode::kDisabled;
  }
  
