@@ -18,7 +18,7 @@ import * as NodeRuntime from "@effect/platform-node/NodeRuntime"
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { Console, Effect, FileSystem, Option, Result } from "effect"
 import { Argument, Command, Flag } from "effect/cli"
-import { archiveOf, DownloadsAt, releaseList, ReleaseListProblem } from "./ReleaseListWriter.ts"
+import { archiveOf, releaseList, ReleaseListProblem } from "./ReleaseListWriter.ts"
 
 const run = Effect.fn("writeReleaseList")(function*(input: {
   readonly downloadsAt: string
@@ -55,8 +55,8 @@ const run = Effect.fn("writeReleaseList")(function*(input: {
 })
 
 const command = Command.make("write-release-list", {
+  // Read as given and checked by the writer, whose refusal never quotes it: the CLI's own would, credential and all.
   downloadsAt: Flag.String("downloads-at").pipe(
-    Flag.withSchema(DownloadsAt),
     Flag.withDescription("The URL of the folder the archives are downloaded from, ending in /")
   ),
   security: Flag.Literals("security", ["yes", "no"]).pipe(

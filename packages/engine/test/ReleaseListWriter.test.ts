@@ -16,9 +16,23 @@ import { serveReleases } from "./ReleaseServer.ts"
 const version = "156.0.8078.80"
 const [first, second, rebuilt] = ["0123456789abcdef", "fedcba9876543210", "00112233aabbccdd"]
 
+/** The ELF machines of the two Linux platforms: x86-64 and AArch64. */
+const [x64, arm64] = [62, 183]
+
 const urlOf = (url: string) => Schema.decodeUnknownSync(ReleaseList.ReleaseListUrl)(url)
 const decodeJson = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Unknown))
+const decodeList = Schema.decodeUnknownSync(Schema.fromJsonString(ReleaseList.ReleaseList))
 const sha256 = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex")
+
+/** The start of a 64-bit little-endian ELF executable for `machine`, as far as the writer reads one. */
+const elfFor = (machine: number) => {
+  const header = Buffer.alloc(64)
+  header.write("\u007fELF", 0, "latin1")
+  header.set([2, 1, 1], 4)
+  header.writeUInt16LE(2, 16)
+  header.writeUInt16LE(machine, 18)
+  return header
+}
 
 /** How a test's archive differs from one the packing tool makes. */
 interface Contents {
@@ -28,8 +42,16 @@ interface Contents {
   readonly build?: string
   /** The text of its `xrio-build.json`, in place of one that names its build, or none. */
   readonly buildFile?: string | null
-  /** Its `chrome`: a file its user may run by default, one that may not be run, a link, or none. */
-  readonly chrome?: "runnable" | "not runnable" | "link" | "none"
+  /** Its `xrio-build.json` as a folder holding one of that name, in place of the file. */
+  readonly buildFileInFolder?: boolean
+  /** The ELF machine its `chrome` is built for: x86-64 by default. */
+  readonly machine?: number
+  /**
+   * Its `chrome`: by default, an ELF executable its user may run; one that
+   * may not be run; a script; a link; a folder holding an executable; two
+   * executables of that name; or none.
+   */
+  readonly chrome?: "runnable" | "not runnable" | "script" | "link" | "folder" | "twice" | "none"
 }
 
 /**
@@ -46,17 +68,30 @@ const archiveIn = (folder: string, name: string, contents: Contents = {}) => {
     ? JSON.stringify({ version: contents.version ?? version, build: contents.build ?? first, inputs: "1".repeat(64) })
     : contents.buildFile
   if (buildFile !== null) {
-    writeFileSync(`${tree}/xrio-build.json`, buildFile)
-    entries.push("xrio-build.json")
+    const inFolder = contents.buildFileInFolder === true
+    if (inFolder) mkdirSync(`${tree}/xrio-build.json`)
+    const at = inFolder ? "xrio-build.json/xrio-build.json" : "xrio-build.json"
+    writeFileSync(`${tree}/${at}`, buildFile)
+    entries.push(at)
   }
   const chrome = contents.chrome ?? "runnable"
+  const elf = elfFor(contents.machine ?? x64)
   if (chrome === "link") symlinkSync("resources.pak", `${tree}/chrome`)
-  else if (chrome !== "none") {
-    writeFileSync(`${tree}/chrome`, "#!/bin/sh\n", { mode: chrome === "runnable" ? 0o755 : 0o644 })
+  else if (chrome === "folder") {
+    mkdirSync(`${tree}/chrome`)
+    writeFileSync(`${tree}/chrome/chrome`, elf, { mode: 0o755 })
+  } else if (chrome !== "none") {
+    writeFileSync(`${tree}/chrome`, chrome === "script" ? "#!/bin/sh\n" : elf, {
+      mode: chrome === "not runnable" ? 0o644 : 0o755
+    })
   }
-  if (chrome !== "none") entries.push("chrome")
+  // A folder's file alone, with no entry for the folder, as an archive may hold it.
+  if (chrome === "folder") entries.push("chrome/chrome")
+  else if (chrome !== "none") entries.push("chrome")
   const archive = `${folder}/${name}`
-  execFileSync("tar", ["-cJf", archive, "-C", tree, ...entries])
+  // Named twice, `chrome` goes in twice, each a file of its own rather than a link to the first.
+  const [options, again] = chrome === "twice" ? [["--hard-dereference"], ["chrome"]] : [[], []]
+  execFileSync("tar", [...options, "-cJf", archive, "-C", tree, ...entries, ...again])
   return archive
 }
 
@@ -78,6 +113,16 @@ const linuxList = (path: string, previous?: string): WriteOptions => ({
   previous
 })
 
+/** An earlier build whose `signature`, a field the Engine does not read yet, is `signature`. */
+const signed = (signature: string) => ({ version: "156.0.8078.70", security: true, signature, downloads: {} })
+
+/** An earlier list of one build (`signed`), `bytes` long as the writer writes a list, which the Engine's bound is on. */
+const listOfLength = (bytes: number) => {
+  const written = (signature: string) =>
+    Buffer.byteLength(`${JSON.stringify({ builds: [signed(signature)] }, null, 2)}\n`)
+  return JSON.stringify({ builds: [signed("x".repeat(bytes - written("")))] })
+}
+
 const script = fileURLToPath(new URL("../scripts/write-release-list.ts", import.meta.url))
 
 describe("ReleaseListWriter", () => {
@@ -94,10 +139,12 @@ describe("ReleaseListWriter", () => {
     [
       ["browser.tar.xz", "Expected <platform>=<archive>"],
       ["linux-x64=", "Expected <platform>=<archive>"],
-      ["=browser.tar.xz", "Expected a platform as Node names one"],
-      ["Linux-x64=browser.tar.xz", "Expected a platform as Node names one"],
-      ["darwin-arm64=browser.tar.xz", "No archive of Xrio Browser is made for darwin-arm64 yet"],
-      ["win32-x64=browser.tar.xz", "No archive of Xrio Browser is made for win32-x64 yet"]
+      ["=browser.tar.xz", "No archive of Xrio Browser is made for : expected one of linux-x64, linux-arm64"],
+      ["Linux-x64=browser.tar.xz", "No archive of Xrio Browser is made for Linux-x64"],
+      // Node names the processor x64, so no x64 machine would look for this one.
+      ["linux-amd64=browser.tar.xz", "No archive of Xrio Browser is made for linux-amd64"],
+      ["darwin-arm64=browser.tar.xz", "No archive of Xrio Browser is made for darwin-arm64"],
+      ["win32-x64=browser.tar.xz", "No archive of Xrio Browser is made for win32-x64"]
     ] as const
   )("refuses %s as an archive", (argument, why) => {
     const archive = archiveOf(argument)
@@ -112,9 +159,14 @@ layer(NodeServices.layer, { excludeTestServices: true })("ReleaseListWriter, on 
     Effect.gen(function*() {
       const at = yield* folder
       const archives = [
-        { platform: "linux-x64", name: "browser-linux-x64.tar.xz", build: first },
-        { platform: "linux-arm64", name: "browser-linux-arm64.tar.xz", build: second }
-      ].map(({ build, name, platform }) => ({ platform, name, build, path: archiveIn(at, name, { build }) }))
+        { platform: "linux-x64", name: "browser-linux-x64.tar.xz", build: first, machine: x64 },
+        { platform: "linux-arm64", name: "browser-linux-arm64.tar.xz", build: second, machine: arm64 }
+      ].map(({ build, machine, name, platform }) => ({
+        platform,
+        name,
+        build,
+        path: archiveIn(at, name, { build, machine })
+      }))
       let list = ""
       const { origin } = yield* serveReleases((path) => {
         if (path === "/releases.json") return [200, { "content-type": "application/json" }, list]
@@ -196,18 +248,13 @@ layer(NodeServices.layer, { excludeTestServices: true })("ReleaseListWriter, on 
       })
     }))
 
-  it.effect("lists a rebuild of a version before the build it replaces, so that the update installs the rebuild", () =>
+  it.effect("lists a security rebuild of a version first, so that its download is the one the update takes", () =>
     Effect.gen(function*() {
       const at = yield* folder
       const built = yield* releaseList(linuxList(archiveIn(at, "browser.tar.xz")))
       const rebuild = yield* releaseList(linuxList(archiveIn(at, "rebuild.tar.xz", { build: rebuilt }), built))
       const listUrl = new URL("https://releases.example/releases.json")
-      const usable = ReleaseList.downloadOf(
-        Schema.decodeUnknownSync(Schema.fromJsonString(ReleaseList.ReleaseList))(rebuild),
-        listUrl,
-        version,
-        "linux-x64"
-      )
+      const usable = ReleaseList.downloadOf(decodeList(rebuild), listUrl, version, "linux-x64")
       assert.strictEqual(Result.isSuccess(usable) ? usable.success.download.build : usable.failure, rebuilt)
     }))
 
@@ -228,9 +275,10 @@ layer(NodeServices.layer, { excludeTestServices: true })("ReleaseListWriter, on 
     [
       [
         "archives of two versions",
-        (
-          at: string
-        ) => [one(at, "linux-x64", "a.tar.xz"), one(at, "linux-arm64", "b.tar.xz", { version: "156.0.8078.81" })],
+        (at: string) => [
+          one(at, "linux-x64", "a.tar.xz"),
+          one(at, "linux-arm64", "b.tar.xz", { version: "156.0.8078.81", machine: arm64 })
+        ],
         `The archives are of more than one build: ${version} and 156.0.8078.81`
       ],
       [
@@ -240,13 +288,26 @@ layer(NodeServices.layer, { excludeTestServices: true })("ReleaseListWriter, on 
       ],
       [
         "two archives of one file name",
-        (at: string) => [one(at, "linux-x64", "a.tar.xz"), one(`${at}/other`, "linux-arm64", "a.tar.xz")],
+        (at: string) => [
+          one(at, "linux-x64", "a.tar.xz"),
+          one(`${at}/other`, "linux-arm64", "a.tar.xz", { machine: arm64 })
+        ],
         "Name archives of different file names"
       ],
       [
         "an archive without its xrio-build.json",
         (at: string) => [one(at, "linux-x64", "a.tar.xz", { buildFile: null })],
         "holds no xrio-build.json that can be read"
+      ],
+      [
+        "an archive whose xrio-build.json is a folder that holds one",
+        (at: string) => [one(at, "linux-x64", "a.tar.xz", { buildFileInFolder: true })],
+        "holds no xrio-build.json that can be read"
+      ],
+      [
+        "an archive whose xrio-build.json names no version",
+        (at: string) => [one(at, "linux-x64", "a.tar.xz", { buildFile: JSON.stringify({ build: first }) })],
+        "'s xrio-build.json cannot be read"
       ],
       [
         "an archive whose xrio-build.json names no identifier",
@@ -264,6 +325,16 @@ layer(NodeServices.layer, { excludeTestServices: true })("ReleaseListWriter, on 
         "holds no chrome"
       ],
       [
+        "an archive whose chrome is only a folder's file",
+        (at: string) => [one(at, "linux-x64", "a.tar.xz", { chrome: "folder" })],
+        "holds no chrome"
+      ],
+      [
+        "an archive that holds chrome twice",
+        (at: string) => [one(at, "linux-x64", "a.tar.xz", { chrome: "twice" })],
+        "holds chrome other than as one file its user may run"
+      ],
+      [
         "an archive whose chrome may not be run",
         (at: string) => [one(at, "linux-x64", "a.tar.xz", { chrome: "not runnable" })],
         "holds chrome other than as one file its user may run"
@@ -274,9 +345,19 @@ layer(NodeServices.layer, { excludeTestServices: true })("ReleaseListWriter, on 
         "holds chrome other than as one file its user may run"
       ],
       [
-        "an archive for a system without archives",
+        "an archive whose chrome is no ELF executable",
+        (at: string) => [one(at, "linux-x64", "a.tar.xz", { chrome: "script" })],
+        "'s chrome is not built for linux-x64"
+      ],
+      [
+        "an archive for x64 named as one for arm64",
+        (at: string) => [one(at, "linux-arm64", "a.tar.xz", { machine: x64 })],
+        "'s chrome is not built for linux-arm64"
+      ],
+      [
+        "an archive for a platform without archives",
         (at: string) => [one(at, "darwin-arm64", "a.tar.xz")],
-        "No archive of Xrio Browser is made for darwin-arm64 yet"
+        "No archive of Xrio Browser is made for darwin-arm64"
       ],
       ["no archive", () => [], "Name at least one archive"]
     ] as const
@@ -302,20 +383,27 @@ layer(NodeServices.layer, { excludeTestServices: true })("ReleaseListWriter, on 
 
   it.effect.each(
     [
-      ["no JSON", "{", "The earlier list is no JSON"],
+      ["no JSON", "{", "The earlier list is no release list"],
       ["no release list", JSON.stringify({ builds: [{ version: "156" }] }), "The earlier list is no release list"],
       [
         "a list that names the build already",
-        JSON.stringify({
-          builds: [{ version, security: true, downloads: { "linux-x64": { build: first } } }]
-        }),
+        JSON.stringify({ builds: [{ version, security: true, downloads: { "linux-x64": { build: first } } }] }),
         `The earlier list names the build ${first} already, of ${version}`
       ],
       [
-        "a list the build would take past the length the Engine reads",
+        "a list that names the archive's URL already, for another build",
         JSON.stringify({
-          builds: Array.from({ length: 20_000 }, () => ({ version: "1.0.0.0", security: false, downloads: {} }))
+          builds: [{
+            version: "156.0.8078.70",
+            security: true,
+            downloads: { "linux-x64": { url: "https://releases.example/downloads/a.tar.xz", build: second } }
+          }]
         }),
+        "The earlier list names https://releases.example/downloads/a.tar.xz already, for 156.0.8078.70"
+      ],
+      [
+        "a list that fits the length the Engine reads until the build is added",
+        listOfLength(ReleaseList.maxListBytes),
         `past the ${ReleaseList.maxListBytes} the Engine reads`
       ]
     ] as const
@@ -325,33 +413,64 @@ layer(NodeServices.layer, { excludeTestServices: true })("ReleaseListWriter, on 
       assert.include(message, why)
     }))
 
-  it.effect("writes the list as a command, to a new file only", () =>
+  it.effect("adds a build to a list just short of the length the Engine reads that still fits", () =>
+    Effect.gen(function*() {
+      const path = archiveIn(yield* folder, "a.tar.xz")
+      const text = yield* releaseList(linuxList(path, listOfLength(ReleaseList.maxListBytes - 2_000)))
+      assert.isAtMost(Buffer.byteLength(text), ReleaseList.maxListBytes)
+      assert.deepStrictEqual(decodeList(text).builds.map((build) => build.version), [version, "156.0.8078.70"])
+    }))
+
+  it.effect("writes the list as a command, to a new file only, and never prints the downloads' URL it refuses", () =>
     Effect.gen(function*() {
       const at = yield* folder
-      const archive = archiveIn(at, "browser-linux-x64.tar.xz")
+      // A relative name with a colon, which tar would take for another host's file if it were given the name.
+      const name = "xrio-2026-12-04T12:00:00Z-linux-x64.tar.xz"
+      archiveIn(at, name)
       const out = `${at}/releases.json`
-      const command = (...archives: ReadonlyArray<string>) =>
+      const command = (downloadsAt: string, ...archives: ReadonlyArray<string>) =>
         spawnSync(process.execPath, [
           script,
           "--downloads-at",
-          "https://releases.example/b/",
+          downloadsAt,
           "--security",
           "no",
           "--out",
           out,
           ...archives
-        ], { encoding: "utf8" })
-      const refused = command("darwin-arm64=browser.tar.xz")
-      assert.strictEqual(refused.status, 1, refused.stderr)
-      assert.include(refused.stderr, "darwin-arm64=browser.tar.xz: No archive of Xrio Browser is made for darwin-arm64")
-      const written = command(`linux-x64=${archive}`)
+        ], {
+          cwd: at,
+          encoding: "utf8"
+        })
+      const unlisted = command("https://releases.example/b/", "darwin-arm64=browser.tar.xz")
+      assert.strictEqual(unlisted.status, 1, unlisted.stderr)
+      assert.include(
+        unlisted.stderr,
+        "darwin-arm64=browser.tar.xz: No archive of Xrio Browser is made for darwin-arm64"
+      )
+      for (
+        const [downloadsAt, secret, why] of [
+          [
+            "https://user:secret-password@releases.example/b/",
+            "secret-password",
+            "Expected a URL without a user name or password"
+          ],
+          ["https://releases.example/b/?token=secret-token", "secret-token", "Expected the URL of a folder"]
+        ] as const
+      ) {
+        const refused = command(downloadsAt, `linux-x64=${name}`)
+        assert.strictEqual(refused.status, 1, refused.stderr)
+        assert.include(refused.stderr, `The downloads' folder cannot be used: ${why}`)
+        assert.notInclude(`${refused.stdout}${refused.stderr}`, secret)
+      }
+      const written = command("https://releases.example/b/", `linux-x64=${name}`)
       assert.strictEqual(written.status, 0, written.stderr)
       const list = readFileSync(out, "utf8")
-      const read = Schema.decodeUnknownSync(Schema.fromJsonString(ReleaseList.ReleaseList))(list)
-      assert.deepStrictEqual(read.builds.map((build) => ({ security: build.security, version: build.version })), [
-        { security: false, version }
-      ])
-      const again = command(`linux-x64=${archive}`)
+      assert.deepStrictEqual(
+        decodeList(list).builds.map((build) => ({ security: build.security, version: build.version })),
+        [{ security: false, version }]
+      )
+      const again = command("https://releases.example/b/", `linux-x64=${name}`)
       assert.strictEqual(again.status, 1, again.stderr)
       assert.include(again.stderr, `${out} cannot be written`)
       assert.strictEqual(readFileSync(out, "utf8"), list)

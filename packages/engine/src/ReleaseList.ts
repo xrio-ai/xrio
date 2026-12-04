@@ -146,7 +146,7 @@ export const Executable = Schema.String.check(Schema.makeFilter((executable: str
 /**
  * A build's identifier, as its archive's `xrio-build.json` gives it: 16
  * lowercase hexadecimal digits, a hash of what the build was made from and of
- * every file its archive holds. So a rebuild of one version, as with a
+ * every other file its archive holds. So a rebuild of one version, as with a
  * corrected Persona library, has an identifier of its own, and so does each
  * platform's archive of one build.
  */
