@@ -96,6 +96,15 @@ describe("startProblem", () => {
     for (const problem of [storage, migration, settings, limits]) assert.notInclude(problem, "XRIO_PROXY")
   })
 
+  it("names the Node the Engine needs where it has no node:ffi, and why", () => {
+    assert.strictEqual(
+      startProblem(new Relay.NodeWithoutFfi({ system: "macOS", version: "v24.22.1" }), input),
+      "On macOS, the Engine needs Node 26.12.1 or later, and this is Node v24.22.1: it learns which user each "
+        + "connection to a Session's port comes from through Node's node:ffi, which this Node does not have, so that "
+        + "another user of the machine cannot use a Session's proxy"
+    )
+  })
+
   it("names where a private destination or the proxy it could not use came from", () => {
     const entry = new Guard.InvalidAllowEntry({ entry: "intranet.test" })
     // The webhooks' list, by its own setting, and its entry by its place.

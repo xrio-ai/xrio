@@ -8,6 +8,7 @@ import {
   FileSystem,
   Logger,
   type LogLevel,
+  Option,
   References,
   Schedule,
   Schema,
@@ -23,6 +24,7 @@ import * as Relay from "../src/Relay.ts"
 import * as Telemetry from "../src/Telemetry.ts"
 import * as UrlNaming from "../src/UrlNaming.ts"
 import { isolated } from "./Collector.ts"
+import * as FfiProcess from "./FfiProcess.ts"
 import { canRunAs, connectFromChild } from "./LoopbackClients.ts"
 import { listenerInodes, stillListening } from "./ProcessListeners.ts"
 import {
@@ -1642,14 +1644,35 @@ describe.runIf(process.platform === "darwin")("Relay users on macOS", () => {
   )
 
   it.live.runIf(!hasFfi)(
-    "closes every connection unread, with no answer, on a Node without node:ffi",
+    "does not start on a Node without node:ffi, and names the Node it needs",
     () =>
       Effect.gen(function*() {
-        for (const entry of yield* assertRefused({})) {
-          assert.strictEqual(entry.message, "The Relay refused connections whose user could not be read")
-          assert.include(String(entry.annotations["reason"]), "has no node:ffi, which Node 26.1 added")
-        }
+        const error = yield* Effect.flip(Effect.scoped(makeRelay()))
+        assert.strictEqual(error._tag, "NodeWithoutFfi")
+        assert.include(error.message, "On macOS, the Engine needs Node 26.12.1 or later")
       })
+  )
+})
+
+describe("Relay on a Node without node:ffi", () => {
+  // Node 24 has no node:ffi, and no option to turn it off; on a newer Node,
+  // a process of its own is started with it off.
+  it.effect.runIf(process.getBuiltinModule("node:ffi") !== undefined)(
+    "does not start where the check of a connection's user needs it, and names the Node it needs",
+    () =>
+      Effect.gen(function*() {
+        const { printed, exitCode } = yield* FfiProcess.run("relay", ["--no-experimental-ffi"])
+        assert.strictEqual(exitCode, 0)
+        const ended = Option.getOrUndefined(printed)
+        if (process.platform === "darwin") {
+          assert.strictEqual(ended?._tag, "NodeWithoutFfi")
+          assert.include(ended?.message ?? "", "On macOS, the Engine needs Node 26.12.1 or later")
+        } else {
+          // Linux reads a connection's user from files, and other systems check none.
+          assert.deepStrictEqual(ended, { _tag: "Done" })
+        }
+      }).pipe(Effect.provide(NodeServices.layer)),
+    30_000
   )
 })
 

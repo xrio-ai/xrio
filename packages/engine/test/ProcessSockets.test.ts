@@ -6,6 +6,7 @@ import * as ProcessSockets from "../src/ProcessSockets.ts"
 import * as SocketCalls from "../src/SocketCalls.ts"
 import {
   type Libproc,
+  NodeWithoutFfi,
   type ProcessIdentity,
   SocketCallsUnavailable,
   type TcpSocket,
@@ -220,17 +221,27 @@ describe("ProcessSockets.makeOwners", () => {
       assert.deepStrictEqual(read, [...processes, process.pid, ...processes, process.pid])
     }))
 
-  it.effect("cannot read a user when the calls cannot be made ready, and says why", () =>
+  it.effect("cannot read a user when the system's library cannot be opened, and says why", () =>
     Effect.gen(function*() {
       const owners = yield* ProcessSockets.makeOwners(
         user,
-        Effect.fail(new SocketCallsUnavailable({ reason: "Node v24.22.1 has no node:ffi" }))
+        Effect.fail(new SocketCallsUnavailable({ reason: "/usr/lib/libproc.dylib could not be opened" }))
       )
       const error = yield* Effect.flip(owners.ownerOf(client(50001), relay))
       assert.deepStrictEqual(
         error,
-        new OwnerUnknown({ reason: "the system's process records cannot be read: Node v24.22.1 has no node:ffi" })
+        new OwnerUnknown({
+          reason: "the system's process records cannot be read: /usr/lib/libproc.dylib could not be opened"
+        })
       )
+    }))
+
+  // A Relay that cannot check a connection's user would serve no Session, so
+  // it does not start, as the Relay's tests show.
+  it.effect("fails on a Node without the calls", () =>
+    Effect.gen(function*() {
+      const missing = new NodeWithoutFfi({ system: "macOS", version: "v24.22.1" })
+      assert.deepStrictEqual(yield* Effect.flip(ProcessSockets.makeOwners(user, Effect.fail(missing))), missing)
     }))
 
   it.effect("cannot read a user when the system does not list its processes, or a call fails", () =>
@@ -368,15 +379,10 @@ describe("ProcessSockets.makeOwners without libproc", () => {
       })
   )
 
-  it.effect.runIf(!hasFfi)("cannot read a user on a Node without node:ffi, and says why", () =>
+  it.effect.runIf(!hasFfi)("fails on a Node without node:ffi", () =>
     Effect.gen(function*() {
-      const owners = yield* ProcessSockets.makeOwners(user, SocketCalls.libproc())
-      assert.deepStrictEqual(
-        yield* Effect.flip(owners.ownerOf(client(50001), relay)),
-        new OwnerUnknown({
-          reason:
-            `the system's process records cannot be read: Node ${process.version} has no node:ffi, which Node 26.1 added`
-        })
-      )
+      const error = yield* Effect.flip(ProcessSockets.makeOwners(user, SocketCalls.libproc()))
+      assert.strictEqual(error._tag, "NodeWithoutFfi")
+      assert.strictEqual(error._tag === "NodeWithoutFfi" ? error.version : "", process.version)
     }))
 })

@@ -1,7 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Effect, Result } from "effect"
 import { canonicalAddress, type Endpoint } from "./Address.ts"
-import { type Libproc, type SocketCallsUnavailable, type TcpSocket, TcpState } from "./SocketCalls.ts"
+import {
+  type Libproc,
+  type NodeWithoutFfi,
+  type SocketCallsUnavailable,
+  type TcpSocket,
+  TcpState
+} from "./SocketCalls.ts"
 import { ConnectionClosed, type Owners, OwnerUnknown, sharedRead } from "./SocketOwners.ts"
 
 /** Whether a socket is the end at `local` of a connection to `remote`. */
@@ -124,12 +130,17 @@ const attempt = <A>(call: () => A) =>
  * client's end tells the two apart, and it is another user's, so the lookup
  * fails with {@link OwnerUnknown}, saying so, as for any socket it cannot
  * read the user of.
+ *
+ * Fails with {@link NodeWithoutFfi} on a Node without the calls, which a
+ * newer Node gives. When the calls are there but the system's library cannot
+ * be opened, every lookup fails with {@link OwnerUnknown}, saying why.
  */
 export const makeOwners = Effect.fn("ProcessSockets.makeOwners")(
-  function*(user: number, calls: Effect.Effect<Libproc, SocketCallsUnavailable>) {
+  function*(user: number, calls: Effect.Effect<Libproc, NodeWithoutFfi | SocketCallsUnavailable>) {
     const own = yield* Effect.context()
     const loaded = yield* Effect.result(calls)
     if (Result.isFailure(loaded)) {
+      if (loaded.failure._tag === "NodeWithoutFfi") return yield* loaded.failure
       const unavailable = new OwnerUnknown({
         reason: `the system's process records cannot be read: ${loaded.failure.reason}`
       })

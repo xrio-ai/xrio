@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
-import { Effect, Schedule, Schema } from "effect"
+import { Effect, Option, Schedule, Schema } from "effect"
 import { addressOfBytes } from "../src/Address.ts"
 import * as SocketCalls from "../src/SocketCalls.ts"
+import * as FfiProcess from "./FfiProcess.ts"
 import { connectFromHere, holdingServer } from "./LoopbackClients.ts"
 
 const octet = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 255 }))
@@ -156,6 +158,45 @@ describe("SocketCalls.parseProcess", () => {
 })
 
 // The system's own records, which only macOS writes.
+// Loading it tells whether this Node has it: Node 26.1 added it. Node 24
+// has none, and no option to turn it off.
+const hasFfi = process.getBuiltinModule("node:ffi") !== undefined
+
+describe.runIf(hasFfi)("SocketCalls on Node's node:ffi", () => {
+  it.effect("loads node:ffi without the warning Node prints as a program first loads it", () =>
+    Effect.gen(function*() {
+      // A library that cannot be opened, so that only node:ffi loads.
+      const calls = yield* FfiProcess.run("calls")
+      assert.deepStrictEqual(
+        Option.map(calls.printed, (printed) => printed._tag),
+        Option.some("SocketCallsUnavailable")
+      )
+      assert.notInclude(calls.stderr, "ExperimentalWarning")
+      // Node does print it here, for a program that loads it otherwise.
+      const bare = yield* FfiProcess.run("bare")
+      assert.deepStrictEqual(Option.map(bare.printed, (printed) => printed._tag), Option.some("Done"))
+      assert.include(bare.stderr, "ExperimentalWarning: FFI")
+    }).pipe(Effect.provide(NodeServices.layer)), 30_000)
+
+  it.effect("puts back the function that emits Node's warnings once it has loaded node:ffi", () =>
+    Effect.gen(function*() {
+      const before = Object.getOwnPropertyDescriptor(process, "emitWarning")
+      yield* Effect.flip(SocketCalls.libproc("/nonexistent/libproc.dylib"))
+      assert.deepStrictEqual(Object.getOwnPropertyDescriptor(process, "emitWarning"), before)
+    }))
+
+  it.effect("names the Node it needs on a Node without node:ffi", () =>
+    Effect.gen(function*() {
+      const { printed } = yield* FfiProcess.run("calls", ["--no-experimental-ffi"])
+      const failed = Option.getOrUndefined(printed)
+      assert.strictEqual(failed?._tag, "NodeWithoutFfi")
+      assert.include(
+        failed?.message ?? "",
+        `the Engine needs Node 26.12.1 or later, and this is Node ${process.version}`
+      )
+    }).pipe(Effect.provide(NodeServices.layer)), 30_000)
+})
+
 describe.runIf(process.platform === "darwin")("SocketCalls.libproc on macOS", () => {
   it.live("lists this process among its user's, with its user and when it started", () =>
     Effect.gen(function*() {

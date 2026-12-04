@@ -58,6 +58,9 @@ export class InvalidProxySource extends Schema.TaggedError<InvalidProxySource>()
   reason: Schema.String
 }) {}
 
+/** Why a Relay does not start on a Node it cannot check connections' users on, as {@link make} says. */
+export { NodeWithoutFfi } from "./SocketCalls.ts"
+
 /** The Relay could not listen for a Session. */
 export class RelayUnavailable extends Schema.TaggedError<RelayUnavailable>()("RelayUnavailable", {
   reason: Schema.String
@@ -584,7 +587,12 @@ const asSent = (headers: RawHeaders): Record<string, string> | undefined => {
   return ordered
 }
 
-/** Builds the Relay, which applies the Guard to every request. */
+/**
+ * Builds the Relay, which applies the Guard to every request. Fails with
+ * `NodeWithoutFfi` where the check of a connection's user needs Node's
+ * `node:ffi` and this Node has none, as on macOS: a Relay there would serve
+ * no Session.
+ */
 export const make = Effect.fn("Relay.make")(function*(options: RelayOptions = {}) {
   const guard = yield* Guard
   const resolve = options.resolve ?? systemResolve
