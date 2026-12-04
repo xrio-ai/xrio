@@ -3,7 +3,7 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
-import { Effect, Exit, FileSystem, Path } from "effect"
+import { Effect, FileSystem, Path, Schema } from "effect"
 import { fileURLToPath } from "node:url"
 import { GeneratedFileMismatch } from "../scripts/GeneratedFiles.ts"
 import { runProtocolGeneration } from "../scripts/ProtocolGeneration.ts"
@@ -36,7 +36,7 @@ const expectMismatch = Effect.fn("expectMismatch")(function*(directory: string, 
   const before = yield* fileSystem.readFile(output)
   const error = yield* Effect.flip(runProtocolGeneration(["--check"], directory))
   assert.instanceOf(error, GeneratedFileMismatch)
-  assert.strictEqual(error instanceof GeneratedFileMismatch ? error.path : undefined, output)
+  assert.strictEqual(error.path, output)
   assert.include(error.message, output)
   assert.deepStrictEqual(yield* fileSystem.readFile(output), before)
 })
@@ -89,6 +89,16 @@ layer(NodeServices.layer, { excludeTestServices: true })("runProtocolGeneration"
       assert.strictEqual(yield* (yield* FileSystem.FileSystem).readFileString(output), yield* committedTypes)
     }))
 
+  it.effect("without --check, makes the folder of the types when it is missing", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const path = yield* Path.Path
+      const { directory, output } = yield* copyOfPackage(path.join(...generatedFile), (text) => `${text}// edited\n`)
+      yield* fileSystem.remove(path.join(directory, "src"), { recursive: true })
+      yield* runProtocolGeneration([], directory)
+      assert.strictEqual(yield* fileSystem.readFileString(output), yield* committedTypes)
+    }))
+
   it.effect("refuses any argument but --check, and writes nothing", () =>
     Effect.gen(function*() {
       const fileSystem = yield* FileSystem.FileSystem
@@ -96,7 +106,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("runProtocolGeneration"
       const { directory, output } = yield* copyOfPackage(path.join(...generatedFile), (text) => `${text}// edited\n`)
       const edited = yield* fileSystem.readFileString(output)
       for (const argumentsValues of [["--chek"], ["--check", "--check"]]) {
-        assert.isTrue(Exit.isFailure(yield* Effect.exit(runProtocolGeneration(argumentsValues, directory))))
+        assert.instanceOf(yield* Effect.flip(runProtocolGeneration(argumentsValues, directory)), Schema.SchemaError)
       }
       assert.strictEqual(yield* fileSystem.readFileString(output), edited)
     }))

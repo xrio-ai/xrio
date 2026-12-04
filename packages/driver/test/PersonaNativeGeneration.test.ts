@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, it, layer } from "@effect/vitest"
-import { Effect, Exit, FileSystem, Path, Schema } from "effect"
+import { Effect, FileSystem, Path, Schema } from "effect"
 import { readFileSync } from "node:fs"
 import { fileURLToPath } from "node:url"
 import { Persona } from "xrio-contract"
@@ -280,7 +280,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("runPersonaGeneration",
       const before = yield* fileSystem.readFile(output)
       const error = yield* Effect.flip(runPersonaGeneration(["--check"], directory))
       assert.instanceOf(error, GeneratedFileMismatch)
-      assert.strictEqual(error instanceof GeneratedFileMismatch ? error.path : undefined, output)
+      assert.strictEqual(error.path, output)
       assert.include(error.message, "generate:persona")
       assert.deepStrictEqual(yield* fileSystem.readFile(output), before)
     }))
@@ -299,13 +299,27 @@ layer(NodeServices.layer, { excludeTestServices: true })("runPersonaGeneration",
       }
     }))
 
+  it.effect("without --check, makes the folder of the native definition when it is missing", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const path = yield* Path.Path
+      const directory = path.join(yield* fileSystem.makeTempDirectoryScoped({ prefix: "xrio-persona-" }), "common")
+      yield* runPersonaGeneration([], directory)
+      for (const name of ["persona.h", "persona.cc"]) {
+        assert.deepStrictEqual(
+          yield* fileSystem.readFile(path.join(directory, name)),
+          yield* fileSystem.readFile(path.join(committedDirectory, name))
+        )
+      }
+    }))
+
   it.effect("refuses any argument but --check, and writes nothing", () =>
     Effect.gen(function*() {
       const fileSystem = yield* FileSystem.FileSystem
       const { directory, output } = yield* copyOfNativeDefinition("persona.h", (text) => `${text}// edited\n`)
       const edited = yield* fileSystem.readFile(output)
       for (const argumentsValues of [["--chek"], ["--check", "--check"]]) {
-        assert.isTrue(Exit.isFailure(yield* Effect.exit(runPersonaGeneration(argumentsValues, directory))))
+        assert.instanceOf(yield* Effect.flip(runPersonaGeneration(argumentsValues, directory)), Schema.SchemaError)
       }
       assert.deepStrictEqual(yield* fileSystem.readFile(output), edited)
     }))
