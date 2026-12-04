@@ -95,6 +95,15 @@ const modelInterfaces = ["LanguageModel", "Summarizer", "Writer", "Rewriter", "P
 /** The runtime features of the interfaces a page has only through an origin trial. */
 const trialModelFeatures = ["AIWriterAPI", "AIRewriterAPI", "AIProofreadingAPI"] as const
 
+/** What a fixture counts when the updater has made no contact with it. */
+const noContact = { requests: 0, googleConnections: 0, failedHandshakes: 0 }
+
+/** The request settings with on-device speech recognition's use of the model turned on. */
+const speechSettings: Browser.RequestSettings = {
+  ...Browser.requestSettings,
+  enabledFeatures: [...Browser.requestSettings.enabledFeatures, "OnDeviceWebSpeechGeminiNano"]
+}
+
 /** Reads `found` every 100 ms until it gives a value, for as long as `browserEventBound`. */
 const until = Effect.fn("ComponentUpdate.until")(function*<A, E, R>(found: Effect.Effect<A | undefined, E, R>) {
   while (true) {
@@ -195,6 +204,12 @@ const serve = Effect.fn("ComponentUpdate.serve")(function*() {
     url: `https://127.0.0.1:${port}/`,
     /** Names the fixture as the user's own update server. */
     switches: [`--component-updater=url-source=https://127.0.0.1:${port}/update`, trust],
+    /** Puts the fixture in the place of Google's update server, by its name, and names it as the user's own. */
+    googleAsOwnServer: [
+      `--host-resolver-rules=MAP ${googleUpdateHost} 127.0.0.1:${port}`,
+      trust,
+      `--component-updater=url-source=https://${googleUpdateHost}${googleUpdatePath}`
+    ],
     /** Puts the fixture in the place of Google's update server, by its name. */
     googleSwitches: [`--host-resolver-rules=MAP ${googleUpdateHost} 127.0.0.1:${port}`, trust],
     /**
@@ -300,8 +315,9 @@ layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTes
     () =>
       Effect.gen(function*() {
         // Each in a browser of its own, so that a contact is the call's. The
-        // answers are those Chrome gives when Google's update server cannot be
-        // reached, measured in Chrome for each.
+        // model's answer is Chrome's on a machine short of disk; the others are
+        // Chrome's when Google's update server cannot be reached, measured in
+        // Chrome for each.
         const calls = [
           { expression: "LanguageModel.availability()", userGesture: false, answer: "unavailable" },
           {
@@ -338,20 +354,16 @@ layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTes
             yield* closeBrowser(browser)
             return [call.expression, { answer, contacts }] as const
           })))
-        const none = { requests: 0, googleConnections: 0, failedHandshakes: 0 }
         assert.deepEqual(
           Object.fromEntries(readings),
-          Object.fromEntries(calls.map((call) => [call.expression, { answer: call.answer, contacts: none }])),
+          Object.fromEntries(calls.map((call) => [call.expression, { answer: call.answer, contacts: noContact }])),
           // Each call's contacts, which the comparison's summary leaves out.
           JSON.stringify(readings)
         )
         // The control: named as the user's own server, the same host is
         // reached, so the silence above is not the mapping's.
         const fixture = yield* serve()
-        const named = yield* launch([
-          ...fixture.googleSwitches,
-          `--component-updater=url-source=https://${googleUpdateHost}${googleUpdatePath}`
-        ])
+        const named = yield* launch(fixture.googleAsOwnServer)
         yield* openRegularPage(named, `${fixture.url}availability`)
         yield* fixture.firstContact()
       }),
@@ -377,11 +389,11 @@ layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTes
           ]
         )
         yield* Effect.sleep("65 seconds")
-        assert.deepEqual(fixture.updaterContacts(), { requests: 0, googleConnections: 0, failedHandshakes: 0 })
+        assert.deepEqual(fixture.updaterContacts(), noContact)
         yield* closeBrowser(browser)
         // The control: the user's own server, on the same host, is checked.
         const named = yield* launch(
-          [...fixture.googleSwitches, `--component-updater=url-source=https://${googleUpdateHost}${googleUpdatePath}`],
+          fixture.googleAsOwnServer,
           undefined,
           {},
           Browser.requestSettings,
@@ -431,10 +443,7 @@ layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTes
       // Removing only the synchronous hook made this wait run out without a
       // manifest request; the full patch reaches the fixture.
       const fixture = yield* serve()
-      const connection = yield* launch(fixture.switches, undefined, {}, {
-        ...Browser.requestSettings,
-        enabledFeatures: [...Browser.requestSettings.enabledFeatures, "OnDeviceWebSpeechGeminiNano"]
-      })
+      const connection = yield* launch(fixture.switches, undefined, {}, speechSettings)
       // Observe beyond the unchanged build's 148 ms startup request before
       // invoking speech, so feature enablement alone cannot satisfy demand.
       yield* Effect.sleep("2 seconds")
@@ -465,10 +474,7 @@ layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTes
       // feature on, starting local speech recognition asks for the model's
       // manifest synchronously, and Chrome reports the language unsupported.
       const fixture = yield* serve()
-      const browser = yield* launch(fixture.googleSwitches, undefined, {}, {
-        ...Browser.requestSettings,
-        enabledFeatures: [...Browser.requestSettings.enabledFeatures, "OnDeviceWebSpeechGeminiNano"]
-      })
+      const browser = yield* launch(fixture.googleSwitches, undefined, {}, speechSettings)
       const page = yield* openRegularPage(browser, `${fixture.url}speech`)
       const result = yield* page.send("Runtime.evaluate", {
         expression: "window.speechResult",
@@ -484,7 +490,7 @@ layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTes
         { speech, contacts: fixture.updaterContacts() },
         {
           speech: { started: true, error: "language-not-supported" },
-          contacts: { requests: 0, googleConnections: 0, failedHandshakes: 0 }
+          contacts: noContact
         }
       )
       yield* closeBrowser(browser)
