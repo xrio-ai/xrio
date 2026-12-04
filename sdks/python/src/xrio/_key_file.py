@@ -176,22 +176,70 @@ def _is_absolute_on(platform: str, path: str) -> bool:
     return path.startswith("/")
 
 
-_FULLY_QUALIFIED_ON_WINDOWS = re.compile(r"[A-Za-z]:[\\/]|[\\/]{2}")
-"""A path that names one place on Windows whatever the current drive: from a drive's letter and a separator, or a share.
+_FULLY_QUALIFIED_ON_WINDOWS = re.compile(r"[A-Za-z]:[\\/]|[\\/]{2}[^\\/]+[\\/]+[^\\/]+")
+r"""A path that names one place on Windows whatever the current drive: from a drive's root, or a share's.
 
-The contract's ``isFullyQualifiedOn``: a drive-relative ``C:folder`` or
-``\\folder`` is not, though Node's ``path`` takes the second as absolute.
+The contract's ``isFullyQualifiedOn``: a drive's letter, a colon and a
+separator, or a share's server and name after two separators, so that a
+name joined to it is a folder in it and not the share's own name. A
+drive-relative ``C:folder`` or ``\folder`` is not, nor ``\\server`` alone,
+though Node's ``path`` takes the last two as absolute.
 """
 
 
 def _as_written(platform: str, base: str, *parts: str) -> str:
     """``base`` and ``parts`` joined with ``platform``'s separator as written, not normalized, as the contract joins.
 
-    The system then reads the path as it does any other (``_resolved``), so a
-    ``..`` after a symbolic link goes up from where the link leads.
+    The system then reads the path as it does any other (``_resolved``): on
+    Linux and macOS a ``..`` after a symbolic link goes up from where the
+    link leads, where Windows reads a ``..`` by the path's text alone.
     """
     separator = _separator_of(platform)
     return separator.join([base.removesuffix(separator), *parts])
+
+
+if sys.platform == "win32":
+
+    def _profile_folder() -> str | None:
+        """The profile's folder of the account this process runs as, as Node finds it without ``USERPROFILE``.
+
+        Node's ``os.homedir`` asks Windows then, through ``GetUserProfileDirectoryW``
+        with the process's own token: so does the client, where Python's own
+        lookup would read ``HOMEDRIVE`` and ``HOMEPATH``, which may name
+        another folder. ``None`` when Windows gives none.
+        """
+        import ctypes  # noqa: PLC0415 (Windows' own libraries, loaded on Windows alone)
+        from ctypes import wintypes  # noqa: PLC0415
+
+        advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        userenv = ctypes.WinDLL("userenv", use_last_error=True)
+        kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        advapi32.OpenProcessToken.argtypes = [wintypes.HANDLE, wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE)]
+        advapi32.OpenProcessToken.restype = wintypes.BOOL
+        userenv.GetUserProfileDirectoryW.argtypes = [wintypes.HANDLE, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD)]
+        userenv.GetUserProfileDirectoryW.restype = wintypes.BOOL
+        token_query = 0x0008
+        token = wintypes.HANDLE()
+        if not advapi32.OpenProcessToken(kernel32.GetCurrentProcess(), token_query, ctypes.byref(token)):
+            return None
+        try:
+            size = wintypes.DWORD(0)
+            # The first call gives the size the folder's name needs, as Node's does.
+            userenv.GetUserProfileDirectoryW(token, None, ctypes.byref(size))
+            if size.value == 0:
+                return None
+            name = ctypes.create_unicode_buffer(size.value)
+            return name.value if userenv.GetUserProfileDirectoryW(token, name, ctypes.byref(size)) else None
+        finally:
+            kernel32.CloseHandle(token)
+
+else:
+
+    def _profile_folder() -> str | None:
+        """None: off Windows there is no profile's folder, and the account database gives the home folder."""
+        return None
 
 
 def _on_windows(home: str, local_app_data: str | None) -> StateDirectoryMade | RelativeHome | UnreadableFolder:
@@ -274,10 +322,11 @@ def default_state_directory() -> str:
         return named
     home_variable = _home_variable_of(sys.platform)
     home = os.environ.get(home_variable)
-    if home is None and sys.platform != "win32":
-        # With no HOME, the account's own home folder, as Node's and Python's lookups both take it. Not on
-        # Windows, where Node then asks the system for the profile's folder and Python reads HOMEDRIVE and
-        # HOMEPATH, which may name another.
+    if home is None and sys.platform == "win32":
+        # With no USERPROFILE, the folder Windows gives for the account's profile, as Node's lookup takes it.
+        home = _profile_folder()
+    elif home is None:
+        # With no HOME, the account's own home folder, as Node's and Python's lookups both take it.
         try:
             home = str(Path.home())
         except RuntimeError:
@@ -303,21 +352,22 @@ def default_state_directory() -> str:
         )
         raise KeyFileError(message)
     if home is None:
-        # The Engine cannot find its default either, but on Windows, where it asks the system: the client refuses
-        # rather than guess another folder.
+        # The Engine cannot find its default either.
         unfound = (
             "the account database has no home folder for this user"
             if made.variable == "HOME"
-            else ("the client does not ask Windows for the profile's folder, as the Engine does")
+            else "Windows gives no profile's folder for this account"
         )
         message = (
             f"No key was given, and the Engine's default state directory cannot be found: {made.variable} is "
             f"unset and {unfound}. Set {made.variable}, or give state_directory"
         )
         raise KeyFileError(message)
+    # A path from the current drive's root is absolute on Windows too, so there the message names what is asked.
+    usable = "a fully qualified path, with a drive or a share" if made.variable == "USERPROFILE" else "an absolute path"
     message = (
         f"No key was given, and the Engine's default state directory would be made from {made.variable}, which "
-        f"is not an absolute path: set {made.variable} to one, or give state_directory"
+        f"is not {usable}: set {made.variable} to one, or give state_directory"
     )
     raise KeyFileError(message)
 

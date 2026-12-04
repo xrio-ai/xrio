@@ -471,6 +471,45 @@
       "localAppData": "D:\ufffd",
       "path": "C:\\Users\\u\\AppData\\Local\\xrio\\State",
       "madeFrom": "USERPROFILE"
+    },
+    {
+      "name": "Windows, LOCALAPPDATA a server with no share",
+      "platform": "win32",
+      "home": "C:\\Users\\u",
+      "dataHome": null,
+      "localAppData": "\\\\fileserver",
+      "path": "C:\\Users\\u\\AppData\\Local\\xrio\\State",
+      "madeFrom": "USERPROFILE"
+    },
+    {
+      "name": "Windows, LOCALAPPDATA a server and a separator with no share",
+      "platform": "win32",
+      "home": "C:\\Users\\u",
+      "dataHome": null,
+      "localAppData": "\\\\fileserver\\",
+      "path": "C:\\Users\\u\\AppData\\Local\\xrio\\State",
+      "madeFrom": "USERPROFILE"
+    },
+    {
+      "name": "Windows, LOCALAPPDATA a share's root",
+      "platform": "win32",
+      "home": "C:\\Users\\u",
+      "dataHome": null,
+      "localAppData": "\\\\server\\share",
+      "path": "\\\\server\\share\\xrio\\State",
+      "madeFrom": "LOCALAPPDATA"
+    },
+    {
+      "name": "Windows, USERPROFILE a server with no share",
+      "platform": "win32",
+      "home": "\\\\server",
+      "dataHome": null,
+      "localAppData": null,
+      "refused": {
+        "_tag": "RelativeHome",
+        "variable": "USERPROFILE",
+        "insteadOf": "LOCALAPPDATA"
+      }
     }
   ]
 }

@@ -1632,6 +1632,8 @@ describe("xrio's settings", () => {
       // name.
       const refusedNames = {
         XDG_DATA_HOME: "a variable xrio reads for another setting or a default it shows",
+        LOCALAPPDATA: "a variable xrio reads for another setting or a default it shows",
+        USERPROFILE: "a variable xrio reads for another setting or a default it shows",
         XRIO_HOST: "one of xrio's own variables",
         NODE_OPTIONS: "a variable an Engine a client starts is not given",
         LC_WEBHOOK_SECRET: "a variable the browser is given",
@@ -1774,7 +1776,17 @@ describe("xrio's settings", () => {
     Effect.gen(function*() {
       const proxy = "http://user-session-abc:secret-password@127.0.0.1:8000"
       // Another setting's variable, or one a default path xrio shows is made of.
-      for (const variable of ["XRIO_BROWSER_PATH", "HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XRIO_CONFIG"]) {
+      for (
+        const variable of [
+          "XRIO_BROWSER_PATH",
+          "HOME",
+          "XDG_DATA_HOME",
+          "XDG_CACHE_HOME",
+          "XRIO_CONFIG",
+          "LOCALAPPDATA",
+          "USERPROFILE"
+        ]
+      ) {
         const file = yield* configFile(`proxy: \${${variable}}\n`)
         for (
           const args of [
@@ -1788,6 +1800,24 @@ describe("xrio's settings", () => {
           assert.notInclude(ran.stdout + ran.stderr, "secret-password")
         }
       }
+    }).pipe(Effect.scoped))
+
+  it.effect("refuses on Windows a proxy named by a default folder's variable in any case, as Windows reads its name", () =>
+    Effect.gen(function*() {
+      const proxy = "http://user-session-abc:secret-password@127.0.0.1:8000"
+      const file = yield* configFile("proxy: ${LocalAppData}\n")
+      const place = { workingDirectory: "C:\\work", platform: "win32", home: "C:\\Users\\u" } as const
+      const ran = yield* xrio(["config", "show", "--config", file], { env: { LocalAppData: proxy }, place })
+      assert.strictEqual(ran.code, usageError)
+      assert.include(ran.stderr, `proxy in ${file} names LocalAppData, a variable xrio reads for another setting`)
+      assert.notInclude(ran.stdout + ran.stderr, "secret-password")
+      // Elsewhere a variable's name is read in its own case, and LocalAppData is no folder's variable.
+      const elsewhere = yield* xrio(["config", "show", "--config", file], {
+        env: { LocalAppData: proxy },
+        place: { ...place, workingDirectory: "/work", platform: "linux", home: "/home/u" }
+      })
+      assert.notInclude(elsewhere.stderr, "a variable xrio reads for another setting")
+      assert.notInclude(elsewhere.stdout + elsewhere.stderr, "secret-password")
     }).pipe(Effect.scoped))
 
   it.effect("refuses a proxy the file holds itself, or a variable it names that is unset, without showing either", () =>

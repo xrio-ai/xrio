@@ -742,11 +742,12 @@ class Xrio:
                 or one given, or named by ``XRIO_STATE_DIRECTORY``, that holds a NUL character, U+FFFD, bytes that
                 are not UTF-8 or an unpaired surrogate that stands for no byte, or that is relative and read from a
                 working directory that cannot be found, or whose name holds U+FFFD or bytes that are not UTF-8; a
-                default made from a ``HOME`` that is not an absolute path, or from a ``HOME`` or ``XDG_DATA_HOME``
-                that holds U+FFFD or bytes that are not UTF-8; or one that does not exist, or resolves through a
-                link to a name that is not UTF-8. Or its key file could not be read, holds no key in the one form,
-                or is one the Engine refuses, as one other users can read; or the Engine's URL names no loopback
-                address, as the key file holds only this machine's Engine's key.
+                default made from a home folder that is not an absolute path, on Windows a fully qualified one,
+                or from a ``HOME``, ``XDG_DATA_HOME``, or on Windows ``USERPROFILE`` or ``LOCALAPPDATA``, that holds
+                U+FFFD or bytes that are not UTF-8, or with no home folder to be found; or one that does not exist,
+                or resolves through a link to a name that is not UTF-8. Or its key file could not be read, holds no
+                key in the one form, or is one the Engine refuses, as one other users can read; or the Engine's URL
+                names no loopback address, as the key file holds only this machine's Engine's key.
             ValueError: ``base_url`` is no http or https URL that names a host, as one written without its scheme
                 or one httpx cannot read, or its port is not between 1 and 65535, or it holds a user name, a
                 password, a query or a fragment; or the key given as
@@ -1232,11 +1233,12 @@ class AsyncXrio:
                 or one given, or named by ``XRIO_STATE_DIRECTORY``, that holds a NUL character, U+FFFD, bytes that
                 are not UTF-8 or an unpaired surrogate that stands for no byte, or that is relative and read from a
                 working directory that cannot be found, or whose name holds U+FFFD or bytes that are not UTF-8; a
-                default made from a ``HOME`` that is not an absolute path, or from a ``HOME`` or ``XDG_DATA_HOME``
-                that holds U+FFFD or bytes that are not UTF-8; or one that does not exist, or resolves through a
-                link to a name that is not UTF-8. Or its key file could not be read, holds no key in the one form,
-                or is one the Engine refuses, as one other users can read; or the Engine's URL names no loopback
-                address, as the key file holds only this machine's Engine's key.
+                default made from a home folder that is not an absolute path, on Windows a fully qualified one,
+                or from a ``HOME``, ``XDG_DATA_HOME``, or on Windows ``USERPROFILE`` or ``LOCALAPPDATA``, that holds
+                U+FFFD or bytes that are not UTF-8, or with no home folder to be found; or one that does not exist,
+                or resolves through a link to a name that is not UTF-8. Or its key file could not be read, holds no
+                key in the one form, or is one the Engine refuses, as one other users can read; or the Engine's URL
+                names no loopback address, as the key file holds only this machine's Engine's key.
             ValueError: ``base_url`` is no http or https URL that names a host, as one written without its scheme
                 or one httpx cannot read, or its port is not between 1 and 65535, or it holds a user name, a
                 password, a query or a fragment; or the key given as

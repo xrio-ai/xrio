@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Config, Effect, Option, Result } from "effect"
 import {
-  dataHomeVariable,
+  dataVariableOf,
   defaultStateDirectory as defaultStateDirectoryOf,
+  environmentVariable,
   homeVariableOf,
   isFullyQualifiedOn,
   joinedAsWrittenOn,
@@ -35,7 +36,10 @@ export { replacementCharacter }
 /** Why a path holding U+FFFD is refused, as a clause after it: `which stands for ...`. */
 export const notUtf8 = `which stands for ${replacementMeaning}`
 
-/** Why a folder `xrio` makes from the home folder, an XDG variable or `LOCALAPPDATA` cannot be made, as the contract defines it. */
+/**
+ * Why a folder `xrio` makes from the home folder, an XDG variable or
+ * `LOCALAPPDATA` cannot be made, as the contract defines it.
+ */
 export type { UnusableFolder }
 
 /**
@@ -84,9 +88,6 @@ const xdgFolder = (
     return value.value
   })
 
-/** The environment variable `name`, read through the program's `ConfigProvider`, or `undefined` when it is not set. */
-const variable = (name: string) => Effect.map(Config.option(Config.String(name)), Option.getOrUndefined)
-
 /**
  * Windows' folder for an application's data kept on this machine alone, as
  * the contract makes it (`localAppDataFolder` of `xrio-contract`): the one
@@ -95,7 +96,7 @@ const variable = (name: string) => Effect.map(Config.option(Config.String(name))
  */
 const localAppData = (home: string): Effect.Effect<string, UnusableFolder | Config.ConfigError> =>
   Effect.gen(function*() {
-    const made = localAppDataFolder({ home, localAppData: yield* variable(localAppDataVariable) })
+    const made = localAppDataFolder({ home, localAppData: yield* environmentVariable("win32", localAppDataVariable) })
     return Result.isSuccess(made) ? made.success.path : yield* made.failure
   })
 
@@ -132,8 +133,9 @@ const cacheFolder = (
  * `XDG_CACHE_HOME`, or in `~/.cache` when that is unset, empty or relative.
  * Joined as written (`joinedAsWritten`), as the system reads one file by its
  * path and as the script saves it. Refused when it would be made from a
- * relative `home` (`RelativeHome`), or one that holds U+FFFD
- * (`UnreadableFolder`).
+ * relative `home`, on Windows one that is not fully qualified
+ * (`RelativeHome`), or from a home, an XDG variable or `LOCALAPPDATA` that
+ * holds U+FFFD (`UnreadableFolder`).
  */
 export const defaultLocationDatabase = (
   platform: NodeJS.Platform,
@@ -147,12 +149,13 @@ export const defaultLocationDatabase = (
  * (`cacheFolder`), as a download that can be made again is: `xrio/browsers`
  * in `~/Library/Caches` on macOS; `xrio\Cache\browsers` in `LOCALAPPDATA`
  * on Windows; on Linux, and on any other system until it has its own, in
- * `XDG_CACHE_HOME`, or in `~/.cache` when that is unset, empty or relative. Nothing keeps a state directory from holding it, as
- * where `XDG_CACHE_HOME` and `XDG_DATA_HOME` are one folder, or where a
- * state directory is named in the folder for caches. Removing the Engine's
- * state deletes `engine.db`, its `-wal` and `-shm` files and `cache`, and
- * nothing else, so it keeps a browser directory unless that is `cache` or
- * inside it. Joined as written, as the location database is. Refused as the
+ * `XDG_CACHE_HOME`, or in `~/.cache` when that is unset, empty or
+ * relative. Nothing keeps a state directory from holding it, as where
+ * `XDG_CACHE_HOME` and `XDG_DATA_HOME` are one folder, or where a state
+ * directory is named in the folder for caches. Removing the Engine's state
+ * deletes `engine.db`, its `-wal` and `-shm` files and `cache`, and nothing
+ * else, so it keeps a browser directory unless that is `cache` or inside
+ * it. Joined as written, as the location database is. Refused as the
  * location database's default is (`UnusableFolder`).
  */
 export const defaultBrowserDirectory = (
@@ -183,11 +186,13 @@ export const defaultStateDirectory: (
 ) => Effect.Effect<string, UnusableFolder | Config.ConfigError> = Effect.fn("Folders.defaultStateDirectory")(
   function*(platform: NodeJS.Platform, home: string) {
     // Each system's own variable alone, so that one it does not read cannot fail the read.
+    const variable = dataVariableOf(platform)
+    const value = variable === undefined ? undefined : yield* environmentVariable(platform, variable)
     const made = defaultStateDirectoryOf({
       platform,
       home,
-      dataHome: platform === "darwin" || platform === "win32" ? undefined : yield* variable(dataHomeVariable),
-      localAppData: platform === "win32" ? yield* variable(localAppDataVariable) : undefined
+      dataHome: platform === "win32" ? undefined : value,
+      localAppData: platform === "win32" ? value : undefined
     })
     return Result.isSuccess(made) ? made.success.path : yield* made.failure
   }

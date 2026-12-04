@@ -29,9 +29,10 @@ export interface Options {
   /**
    * The state directory whose key file is read when no `key` is given: by
    * default the one `XRIO_STATE_DIRECTORY` names, or else the system's own,
-   * `xrio` in `~/Library/Application Support` on macOS and in
-   * `XDG_DATA_HOME` or `~/.local/share` elsewhere, found as `xrio serve`
-   * finds its own. One the Engine would not take, that is an empty one or
+   * `xrio` in `~/Library/Application Support` on macOS, `xrio\State` in
+   * `LOCALAPPDATA` or in `AppData\Local` in the profile's folder on
+   * Windows, and `xrio` in `XDG_DATA_HOME` or `~/.local/share` elsewhere,
+   * found as `xrio serve` finds its own. One the Engine would not take, that is an empty one or
    * one holding a NUL character, U+FFFD or an unpaired surrogate, fails
    * with `InvalidOptions`; a relative one is read from the client's working
    * directory.

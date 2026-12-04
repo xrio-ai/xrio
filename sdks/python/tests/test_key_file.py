@@ -31,7 +31,6 @@ from xrio._key_file import (
     DATA_HOME_VARIABLE,
     FILE_NAME,
     KEY_FORM,
-    LOCAL_APP_DATA_VARIABLE,
     STATE_DIRECTORY_VARIABLE,
     RelativeHome,
     StateDirectoryMade,
@@ -193,7 +192,7 @@ def test_refuses_a_default_state_directory_made_from_a_relative_home(
 ) -> None:
     monkeypatch.delenv("XRIO_STATE_DIRECTORY", raising=False)
     monkeypatch.delenv("XDG_DATA_HOME", raising=False)
-    monkeypatch.delenv(LOCAL_APP_DATA_VARIABLE, raising=False)
+    monkeypatch.delenv("LOCALAPPDATA", raising=False)
     monkeypatch.setenv(HOME_VARIABLE, home)
     with pytest.raises(KeyFileError, match=f"{HOME_VARIABLE}, which is not an absolute path"):
         default_state_directory()
@@ -215,15 +214,15 @@ def test_on_windows_the_state_directory_is_in_localappdata_and_else_in_the_profi
     monkeypatch.setenv("HOME", "C:\\Users\\other")
     monkeypatch.setenv("XDG_DATA_HOME", "D:\\data")
     monkeypatch.setenv("USERPROFILE", "C:\\Users\\u")
-    monkeypatch.setenv(LOCAL_APP_DATA_VARIABLE, "D:\\Local")
+    monkeypatch.setenv("LOCALAPPDATA", "D:\\Local")
     assert default_state_directory() == "D:\\Local\\xrio\\State"
     # Unset, empty, relative or drive-relative, it is not read, so that the folder does not move with the
     # current drive.
-    for ignored in [None, "", "Local", "D:Local", "\\Local"]:
+    for ignored in [None, "", "Local", "D:Local", "\\Local", "\\\\fileserver", "\\\\fileserver\\"]:
         if ignored is None:
-            monkeypatch.delenv(LOCAL_APP_DATA_VARIABLE)
+            monkeypatch.delenv("LOCALAPPDATA")
         else:
-            monkeypatch.setenv(LOCAL_APP_DATA_VARIABLE, ignored)
+            monkeypatch.setenv("LOCALAPPDATA", ignored)
         assert default_state_directory() == "C:\\Users\\u\\AppData\\Local\\xrio\\State", ignored
 
 
@@ -233,25 +232,48 @@ def test_on_windows_refuses_a_default_state_directory_made_from_a_profile_folder
 ) -> None:
     monkeypatch.setattr(key_file_module, "sys", _OnWindows)
     monkeypatch.delenv("XRIO_STATE_DIRECTORY", raising=False)
-    monkeypatch.delenv(LOCAL_APP_DATA_VARIABLE, raising=False)
+    monkeypatch.delenv("LOCALAPPDATA", raising=False)
     monkeypatch.setenv("HOME", "C:\\Users\\u")
     monkeypatch.setenv("USERPROFILE", home)
-    with pytest.raises(KeyFileError, match="USERPROFILE, which is not an absolute path"):
+    with pytest.raises(KeyFileError, match="USERPROFILE, which is not a fully qualified path, with a drive or a share"):
         default_state_directory()
 
 
-def test_on_windows_refuses_a_default_state_directory_with_no_profile_folder(monkeypatch: pytest.MonkeyPatch) -> None:
-    # Node then asks Windows for the profile's folder, which the client does not; Python's own lookup reads
-    # HOMEDRIVE and HOMEPATH, which may name another, so the client refuses rather than read that.
+def test_on_windows_refuses_a_default_state_directory_with_no_profile_folder_to_be_found(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # With no USERPROFILE, Node asks Windows for the profile's folder, and so does the client, never reading
+    # HOMEDRIVE and HOMEPATH, as Python's own lookup does. Off Windows the lookup finds none, as when Windows gives
+    # none.
     monkeypatch.setattr(key_file_module, "sys", _OnWindows)
+    monkeypatch.setattr(key_file_module, "_profile_folder", lambda: None)
     monkeypatch.delenv("XRIO_STATE_DIRECTORY", raising=False)
-    monkeypatch.delenv(LOCAL_APP_DATA_VARIABLE, raising=False)
+    monkeypatch.delenv("LOCALAPPDATA", raising=False)
     monkeypatch.delenv("USERPROFILE", raising=False)
     monkeypatch.setenv("HOME", "C:\\Users\\u")
     monkeypatch.setenv("HOMEDRIVE", "C:")
     monkeypatch.setenv("HOMEPATH", "\\Users\\u")
-    with pytest.raises(KeyFileError, match="USERPROFILE is unset and the client does not ask Windows"):
+    with pytest.raises(KeyFileError, match="USERPROFILE is unset and Windows gives no profile's folder"):
         default_state_directory()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="only Windows gives a profile's folder")
+def test_on_windows_with_no_userprofile_takes_the_profiles_folder_node_takes(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Node's own home folder without USERPROFILE, which it asks Windows for, beside the client's.
+    environment = {name: value for name, value in os.environ.items() if name not in ("USERPROFILE", "LOCALAPPDATA")}
+    node = subprocess.run(
+        ["node", "-e", "process.stdout.write(require('os').homedir())"],
+        env=environment,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=True,
+    ).stdout
+    monkeypatch.delenv("XRIO_STATE_DIRECTORY", raising=False)
+    monkeypatch.delenv("USERPROFILE")
+    monkeypatch.delenv("LOCALAPPDATA", raising=False)
+    assert node
+    assert default_state_directory() == f"{node}\\AppData\\Local\\xrio\\State"
 
 
 @pytest.mark.skipif(sys.platform == "darwin", reason="macOS keeps an application's data in its own folder")
@@ -548,7 +570,7 @@ def test_the_key_files_name_and_its_variables_are_the_contracts() -> None:
     assert int(constants["maxKeyFileBytes"].replace("_", "")) == _MAX_BYTES
     assert json.loads(constants["stateDirectoryVariable"]) == STATE_DIRECTORY_VARIABLE
     assert json.loads(constants["dataHomeVariable"]) == DATA_HOME_VARIABLE
-    assert json.loads(constants["localAppDataVariable"]) == LOCAL_APP_DATA_VARIABLE
+    assert json.loads(constants["localAppDataVariable"]) == key_file_module.LOCAL_APP_DATA_VARIABLE
 
 
 @pytest.mark.skipif(sys.platform == "darwin", reason="macOS keeps an application's data in its own folder")

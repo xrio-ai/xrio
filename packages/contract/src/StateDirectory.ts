@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-import { Option, Result, Schema } from "effect"
+import { Config, ConfigProvider, Effect, Option, Result, Schema } from "effect"
 
 /**
  * The key file's name in an Engine's state directory: `xrio serve` writes it
@@ -59,19 +59,33 @@ export const replacementMeaning =
 
 /**
  * `, and <insteadOf> is unset, empty or relative`, for a folder made from
- * the home folder in the place of the variable `insteadOf`, if any.
+ * the home folder in the place of the variable `insteadOf`, if any; for
+ * `LOCALAPPDATA`, `not fully qualified` in the place of `relative`, as
+ * Windows' paths are read (`isFullyQualifiedOn`).
  */
 const unsetInstead = (insteadOf: Option.Option<string>) =>
-  Option.match(insteadOf, { onNone: () => "", onSome: (variable) => `, and ${variable} is unset, empty or relative` })
+  Option.match(insteadOf, {
+    onNone: () => "",
+    onSome: (variable) =>
+      `, and ${variable} is unset, empty or ${variable === localAppDataVariable ? "not fully qualified" : "relative"}`
+  })
+
+/**
+ * What a home folder that `variable` gives must be: on Windows, where
+ * `USERPROFILE` gives it, a fully qualified path, since a path from the
+ * current drive's root is absolute there too; elsewhere an absolute one.
+ */
+const usableHome = (variable: string) =>
+  variable === "USERPROFILE" ? "a fully qualified path, with a drive or a share" : "an absolute path"
 
 /**
  * A folder would be made from the home folder, which `variable` gives,
  * `HOME` or, on Windows, `USERPROFILE` (`homeVariableOf`), and which is not
- * an absolute path, so that it would move with the working directory, or on
- * Windows with the current drive: `insteadOf` names the variable that, set
- * to an absolute path, would have been used instead, an XDG Base Directory
- * Specification's on a system that reads them, or `LOCALAPPDATA` on
- * Windows.
+ * an absolute path, or on Windows not a fully qualified one
+ * (`isFullyQualifiedOn`), so that it would move with the working directory
+ * or the current drive: `insteadOf` names the variable that, set to such a
+ * path, would have been used instead, an XDG Base Directory Specification's
+ * on a system that reads them, or `LOCALAPPDATA` on Windows.
  */
 export class RelativeHome extends Schema.TaggedError<RelativeHome>()("RelativeHome", {
   variable: Schema.String,
@@ -79,21 +93,25 @@ export class RelativeHome extends Schema.TaggedError<RelativeHome>()("RelativeHo
 }) {
   /** Why, in words, for a message that says what could not be made from it. */
   get reason(): string {
-    return `${this.variable} is not an absolute path${unsetInstead(this.insteadOf)}`
+    return `${this.variable} is not ${usableHome(this.variable)}${unsetInstead(this.insteadOf)}`
   }
 
-  /** Why, and what to do instead: set the home's variable to an absolute path, or `otherwise`, such as naming the setting. */
+  /**
+   * Why, and what to do instead: set the home's variable to a path it can
+   * be, or `otherwise`, such as naming the setting.
+   */
   advice(otherwise: string): string {
-    return `${this.reason}. Set ${this.variable} to an absolute path, or ${otherwise}`
+    return `${this.reason}. Set ${this.variable} to ${usableHome(this.variable)}, or ${otherwise}`
   }
 }
 
 /**
  * A folder would be made from `variable`, the home's (`homeVariableOf`), an
- * XDG variable or `LOCALAPPDATA`, whose value holds U+FFFD, which stands for bytes that could not be read as
- * UTF-8, so that it would name another folder than the one meant.
- * `insteadOf` names the XDG variable that `HOME` stands in for, unset, empty
- * or relative, if any, as `RelativeHome`'s does.
+ * XDG variable or `LOCALAPPDATA`, whose value holds U+FFFD, which stands
+ * for bytes that could not be read as UTF-8, so that it would name another
+ * folder than the one meant. `insteadOf` names the variable that the home
+ * folder stands in for, unset, empty or not a usable path, if any, as
+ * `RelativeHome`'s does.
  */
 export class UnreadableFolder extends Schema.TaggedError<UnreadableFolder>()("UnreadableFolder", {
   variable: Schema.String,
@@ -119,7 +137,7 @@ export interface StateDirectoryPlace {
   readonly platform: string
   /** The user's home folder. */
   readonly home: string
-  /** `XDG_DATA_HOME` as the environment gives it, `undefined` when it is not set; read on a system that reads XDG's variables alone. */
+  /** `XDG_DATA_HOME` as the environment gives it, `undefined` when it is not set; read where XDG's are read alone. */
   readonly dataHome: string | undefined
   /** `LOCALAPPDATA` as the environment gives it, `undefined` when it is not set; read on Windows alone. */
   readonly localAppData: string | undefined
@@ -150,21 +168,26 @@ export const isAbsoluteOn = (platform: string, path: string): boolean =>
 /**
  * Whether `path` names one place on `platform` whatever the working
  * directory and the current drive: on Windows, one that starts with a
- * drive's letter, a colon and a separator, or with two separators, as a
- * share's or a device's path does; elsewhere, an absolute one. So on
- * Windows `\folder`, from the current drive's root, and `C:folder`, from
- * the drive's own working directory, are not, though Node's `path` takes
- * the first as absolute.
+ * drive's letter, a colon and a separator, or with a share's server and
+ * name after two separators, as `\\server\share` and a device's
+ * `\\?\C:\` do, so that a name joined to it is a folder in it and not
+ * the share's own name; elsewhere, an absolute one. So on Windows
+ * `\folder`, from the current drive's root, `C:folder`, from the drive's
+ * own working directory, and `\\server` alone are not, though Node's
+ * `path` takes the first and the last as absolute.
  */
 export const isFullyQualifiedOn = (platform: string, path: string): boolean =>
-  platform === "win32" ? /^(?:[A-Za-z]:[\\/]|[\\/]{2})/.test(path) : path.startsWith("/")
+  platform === "win32"
+    ? /^(?:[A-Za-z]:[\\/]|[\\/]{2}[^\\/]+[\\/]+[^\\/]+)/.test(path)
+    : path.startsWith("/")
 
 /**
  * `base` and `parts` joined with `platform`'s separator as written, not
- * normalized, as the system reads a path, so that a `..` after a symbolic
- * link in `base` goes up from where the link leads; and with no second
- * separator after one `base` ends with. With no part to join, `base` as it
- * is, so that the root stays the root.
+ * normalized, so that the system reads the path as it reads any other: on
+ * Linux and macOS a `..` after a symbolic link in `base` goes up from where
+ * the link leads, where Windows reads a `..` by the path's text alone. With
+ * no second separator after one `base` ends with, and with no part to join,
+ * `base` as it is, so that the root stays the root.
  */
 export const joinedAsWrittenOn = (platform: string, base: string, ...parts: ReadonlyArray<string>): string => {
   const separator = separatorOf(platform)
@@ -172,6 +195,41 @@ export const joinedAsWrittenOn = (platform: string, base: string, ...parts: Read
     ? base
     : [base.endsWith(separator) ? base.slice(0, -separator.length) : base, ...parts].join(separator)
 }
+
+/**
+ * The variable the default state directory's folder is read from on
+ * `platform`, beside the home folder: none on macOS, `LOCALAPPDATA` on
+ * Windows, and `XDG_DATA_HOME` on any other system.
+ */
+export const dataVariableOf = (platform: string): string | undefined =>
+  platform === "darwin" ? undefined : platform === "win32" ? localAppDataVariable : dataHomeVariable
+
+/** The variable `key`, by its name as written, or `undefined` when it is not set or empty. */
+const read = (key: string) => Effect.map(Config.option(Config.String(key)), Option.getOrUndefined)
+
+/**
+ * The environment variable `name` as `platform` reads it, through the
+ * program's `ConfigProvider`, or `undefined` when it is not set or empty:
+ * by its name as written, and on Windows, for a name without `_` such as
+ * `LOCALAPPDATA`, in any case of it when the name as written is not set, as
+ * Windows, Node's `process.env` and Python read one there, so that
+ * `LocalAppData` is read as `LOCALAPPDATA`, where the provider's copy of
+ * the environment keeps each name's case. A name with `_` is read as
+ * written alone, since the provider lists the names at its root split on
+ * `_`.
+ */
+export const environmentVariable = Effect.fn("StateDirectory.environmentVariable")(
+  function*(platform: string, name: string) {
+    const written = yield* read(name)
+    if (platform !== "win32" || written !== undefined || name.includes("_")) return written
+    const provider = yield* ConfigProvider.ConfigProvider
+    const root = yield* provider.load([]).pipe(Effect.mapError((error) => new Config.ConfigError(error)))
+    const key = root?._tag === "Record"
+      ? [...root.keys].find((each) => each !== name && each.toUpperCase() === name.toUpperCase())
+      : undefined
+    return key === undefined ? undefined : yield* read(key)
+  }
+)
 
 /**
  * Windows' folder for an application's data kept on this machine alone:

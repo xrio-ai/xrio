@@ -9,19 +9,21 @@
  *
  * @module
  */
-import { Config, Effect, Option, Redacted, Result, Schema } from "effect"
+import { Effect, Redacted, Result, Schema } from "effect"
 import { constants } from "node:fs"
 import { open } from "node:fs/promises"
 import { homedir } from "node:os"
 import {
   dataHomeVariable,
+  dataVariableOf,
   defaultStateDirectory as defaultStateDirectoryOf,
   EngineKey,
   engineKeyForm,
+  environmentVariable,
+  joinedAsWrittenOn,
   keyFileName,
   localAppDataVariable,
   maxKeyFileBytes,
-  separatorOf,
   stateDirectoryVariable
 } from "xrio-contract"
 import { InvalidOptions, KeyUnavailable } from "./ClientError.ts"
@@ -58,10 +60,6 @@ const notUtf8 = "which stands for bytes that could not be read as UTF-8"
  */
 // oxlint-disable-next-line no-control-regex -- the NUL is what it finds.
 const usablePath = /^(?:[^\u0000\uFFFD\uD800-\uDFFF]|[\uD800-\uDBFF][\uDC00-\uDFFF])+$/u
-
-/** `base` and `parts` joined with `separator` as written, not normalized, as the Engine joins its folders. */
-const joinedAsWritten = (separator: string, base: string, ...parts: ReadonlyArray<string>) =>
-  [base.endsWith(separator) ? base.slice(0, -1) : base, ...parts].join(separator)
 
 /** The refusal of a state directory that cannot be found, as xrio serve refuses to start without one, and why. */
 const notFound = (reason: string) =>
@@ -137,23 +135,35 @@ export const defaultStateDirectory = (place: Place): Result.Result<string, Inval
 }
 
 /**
- * The variables the default state directory is found from on `platform`,
- * `XRIO_STATE_DIRECTORY` and the system's own folder's, `XDG_DATA_HOME` or,
- * on Windows, `LOCALAPPDATA`, by their names.
+ * The default state directory on `platform`, for a user whose home folder
+ * is `home`, as `defaultStateDirectory` finds it from the variables the
+ * program's `ConfigProvider` gives: `XRIO_STATE_DIRECTORY`, and the
+ * system's own folder's (`dataVariableOf` of `xrio-contract`), which on
+ * Windows is read whatever the case of its name, as the Engine reads it
+ * (`environmentVariable`). A provider that cannot give them fails it with
+ * `InvalidOptions`.
  */
-const variableNames = (platform: string): ReadonlyArray<string> =>
-  platform === "darwin"
-    ? [stateDirectoryVariable]
-    : [stateDirectoryVariable, platform === "win32" ? localAppDataVariable : dataHomeVariable]
-
-/**
- * The variables the default state directory is found from on `platform`
- * (`variableNames`), read through the program's `ConfigProvider`, its
- * environment's unless it gives another.
- */
-const variables = (names: ReadonlyArray<string>) =>
-  Config.all(names.map((name) => Config.map(Config.option(Config.String(name)), (value) => [name, value] as const)))
-    .pipe(Config.map((read) => Object.fromEntries(read.map(([name, value]) => [name, Option.getOrUndefined(value)]))))
+export const defaultStateDirectoryOn = Effect.fn("KeyFile.defaultStateDirectoryOn")(
+  function*(platform: string, home: string) {
+    const folder = dataVariableOf(platform)
+    const names = folder === undefined ? [stateDirectoryVariable] : [stateDirectoryVariable, folder]
+    const env = yield* Effect.forEach(
+      names,
+      (name) => Effect.map(environmentVariable(platform, name), (value) => [name, value] as const)
+    ).pipe(
+      Effect.map(Object.fromEntries<string | undefined>),
+      Effect.mapError((error) =>
+        new InvalidOptions({
+          reason: `${names.join(" and ")} cannot be read from the program's configuration: ${error.message}`
+        })
+      )
+    )
+    return yield* Result.match(defaultStateDirectory({ platform, home, env }), {
+      onSuccess: Effect.succeed,
+      onFailure: Effect.fail
+    })
+  }
+)
 
 /**
  * The key file of `stateDirectory`, or of the default state directory
@@ -168,23 +178,11 @@ const variables = (names: ReadonlyArray<string>) =>
  * from its own: the two agree only when both start in the same folder.
  */
 export const pathOf = Effect.fn("KeyFile.pathOf")(function*(stateDirectory: string | undefined) {
-  const names = variableNames(process.platform)
-  const found = stateDirectory === undefined
-    ? defaultStateDirectory({
-      platform: process.platform,
-      home: homedir(),
-      env: yield* variables(names).pipe(
-        Effect.mapError((error) =>
-          new InvalidOptions({
-            reason: `${names.join(" and ")} cannot be read from the program's configuration: ${error.message}`
-          })
-        )
-      )
-    })
-    : checkedGiven(stateDirectory)
-  const directory = yield* Result.match(found, { onSuccess: Effect.succeed, onFailure: Effect.fail })
+  const directory = stateDirectory === undefined
+    ? yield* defaultStateDirectoryOn(process.platform, homedir())
+    : yield* Result.match(checkedGiven(stateDirectory), { onSuccess: Effect.succeed, onFailure: Effect.fail })
   // Joined as written, as the Engine opens its state directory, following a link before it reads a `..`.
-  return joinedAsWritten(separatorOf(process.platform), directory, fileName)
+  return joinedAsWrittenOn(process.platform, directory, fileName)
 })
 
 /**

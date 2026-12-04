@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: MIT
 import { assert, describe, it } from "@effect/vitest"
-import { Option, Result, Schema } from "effect"
+import { ConfigProvider, Effect, Option, Result, Schema } from "effect"
 import { readFileSync } from "node:fs"
 import { join, posix, win32 } from "node:path"
 import {
   defaultStateDirectory,
+  environmentVariable,
   isAbsoluteOn,
   isFullyQualifiedOn,
   joinedAsWrittenOn,
@@ -164,20 +165,41 @@ describe("The default state directory", () => {
   })
 
   it("takes as fully qualified on Windows a path from a drive's root or a share, and not one from the current drive", () => {
-    for (const each of ["C:\\", "c:/srv", "C:\\Users\\u", "\\\\server\\share", "//server/share", "\\\\?\\C:\\srv"]) {
+    for (
+      const each of ["C:\\", "c:/srv", "C:\\Users\\u", "\\\\server\\share", "//server/share", "\\\\?\\C:\\srv"]
+    ) {
       assert.isTrue(isFullyQualifiedOn("win32", each), each)
     }
-    for (const each of ["", "C:", "C:srv", "\\", "\\srv", "/", "/srv", "srv", "1:\\srv", ":\\srv"]) {
+    for (
+      const each of [
+        "",
+        "C:",
+        "C:srv",
+        "\\",
+        "\\srv",
+        "/",
+        "/srv",
+        "srv",
+        "1:\\srv",
+        ":\\srv",
+        "\\\\server",
+        "\\\\server\\",
+        "\\\\\\srv"
+      ]
+    ) {
       assert.isFalse(isFullyQualifiedOn("win32", each), each)
     }
   })
 
-  it.prop("takes as fully qualified what Node's path takes as absolute but a path from the current drive's root", [
+  it.prop("takes as fully qualified on Windows a path whose root, as Node's path reads it, is a drive's or a share's", [
     ShortPath
   ], ([characters]) => {
     const each = characters.join("")
-    // A single separator, with no second after it, starts at the current drive's root.
-    assert.strictEqual(isFullyQualifiedOn("win32", each), win32.isAbsolute(each) && !/^[\\/](?![\\/])/.test(each), each)
+    // Node gives a path from the current drive's root, or from two separators with no share after them, the root
+    // `\` or `/`, and a share's path its server and name as its root.
+    const { root } = win32.parse(each)
+    const qualified = /^[A-Za-z]:[\\/]/.test(root) || (/^[\\/]{2}/.test(root) && root.length > 2)
+    assert.strictEqual(isFullyQualifiedOn("win32", each), qualified, each)
     assert.strictEqual(isFullyQualifiedOn("linux", each), posix.isAbsolute(each), each)
   })
 
@@ -187,5 +209,29 @@ describe("The default state directory", () => {
     assert.strictEqual(joinedAsWrittenOn("linux", "/", "xrio"), "/xrio")
     assert.strictEqual(joinedAsWrittenOn("linux", "/"), "/")
     assert.strictEqual(joinedAsWrittenOn("win32", "C:\\"), "C:\\")
+  })
+})
+
+/** `name` as `platform` reads it from `env` alone. */
+const readIn = (platform: string, name: string, env: Record<string, string>) =>
+  Effect.runSync(
+    environmentVariable(platform, name).pipe(
+      Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromEnv({ env }))
+    )
+  )
+
+describe("environmentVariable", () => {
+  it("reads a name on Windows whatever its case, its own case first, and elsewhere in its own case alone", () => {
+    assert.strictEqual(readIn("win32", "LOCALAPPDATA", { LocalAppData: "D:\\Local" }), "D:\\Local")
+    assert.strictEqual(
+      readIn("win32", "LOCALAPPDATA", { localappdata: "E:\\x", LOCALAPPDATA: "D:\\Local" }),
+      "D:\\Local"
+    )
+    assert.isUndefined(readIn("win32", "LOCALAPPDATA", {}))
+    assert.isUndefined(readIn("win32", "LOCALAPPDATA", { LOCALAPPDATA: "" }))
+    assert.isUndefined(readIn("linux", "LOCALAPPDATA", { LocalAppData: "D:\\Local" }))
+    assert.strictEqual(readIn("linux", "XDG_DATA_HOME", { XDG_DATA_HOME: "/srv" }), "/srv")
+    // A name with `_` as written alone, on Windows too.
+    assert.strictEqual(readIn("win32", "XRIO_STATE_DIRECTORY", { XRIO_STATE_DIRECTORY: "D:\\state" }), "D:\\state")
   })
 })

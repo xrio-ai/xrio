@@ -109,14 +109,14 @@ interface StateDirectoryCase {
 }
 
 /** The contract's table, which its own test holds to its shapes, read whole. */
-const stateDirectoryCases: ReadonlyArray<StateDirectoryCase> = JSON.parse(
-  readFileSync(new URL("../../contract/test/StateDirectory.cases.json", import.meta.url), "utf8")
-).cases
+const stateDirectoryCases = (): ReadonlyArray<StateDirectoryCase> =>
+  JSON.parse(readFileSync(new URL("../../contract/test/StateDirectory.cases.json", import.meta.url), "utf8")).cases
 
 describe("KeyFile.defaultStateDirectory, by the contract's table", () => {
   it("is found from each place's environment where the table makes it, and refused where it refuses", () => {
-    assert.isAbove(stateDirectoryCases.length, 40)
-    for (const each of stateDirectoryCases) {
+    const cases = stateDirectoryCases()
+    assert.isAbove(cases.length, 40)
+    for (const each of cases) {
       const env = { XDG_DATA_HOME: each.dataHome ?? undefined, LOCALAPPDATA: each.localAppData ?? undefined }
       const result = KeyFile.defaultStateDirectory({ platform: each.platform, home: each.home, env })
       if (each.path === undefined) assert.isTrue(Result.isFailure(result), each.name)
@@ -135,12 +135,40 @@ describe("KeyFile.defaultStateDirectory, by the contract's table", () => {
       "C:\\Users\\u\\AppData\\Local\\xrio\\State"
     )
     assert.deepStrictEqual(found({ platform: "win32", home: "\\Users\\u", env: {} }), {
-      refused: notFound("USERPROFILE is not an absolute path, and LOCALAPPDATA is unset, empty or relative")
+      refused: notFound(
+        "USERPROFILE is not a fully qualified path, with a drive or a share, and LOCALAPPDATA is unset, empty or not fully qualified"
+      )
     })
     assert.deepStrictEqual(found({ platform: "win32", home, env: { LOCALAPPDATA: "D:\\\uFFFD" } }), {
       refused: notFound("LOCALAPPDATA holds U+FFFD, which stands for bytes that could not be read as UTF-8")
     })
   })
+})
+
+/** The default state directory on `platform` found from `env` alone, or why there is none. */
+const foundIn = (platform: string, home: string, env: Record<string, string>) =>
+  KeyFile.defaultStateDirectoryOn(platform, home).pipe(
+    Effect.catchTag("InvalidOptions", (refused) => Effect.succeed({ refused: refused.reason })),
+    Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromEnv({ env }))
+  )
+
+describe("KeyFile.defaultStateDirectoryOn", () => {
+  it.effect("reads LOCALAPPDATA on Windows whatever the case of its name, and XDG_DATA_HOME elsewhere", () =>
+    Effect.gen(function*() {
+      const home = "C:\\Users\\u"
+      const env = { LocalAppData: "D:\\Local", XDG_DATA_HOME: "/srv/data" }
+      assert.strictEqual(yield* foundIn("win32", home, env), "D:\\Local\\xrio\\State")
+      assert.strictEqual(yield* foundIn("linux", "/home/u", env), "/srv/data/xrio")
+      assert.strictEqual(
+        yield* foundIn("darwin", "/Users/u", env),
+        "/Users/u/Library/Application Support/xrio"
+      )
+      assert.strictEqual(
+        yield* foundIn("win32", home, { XRIO_STATE_DIRECTORY: "D:\\state", LOCALAPPDATA: "D:\\Local" }),
+        "D:\\state"
+      )
+      assert.strictEqual(yield* foundIn("win32", home, {}), "C:\\Users\\u\\AppData\\Local\\xrio\\State")
+    }))
 })
 
 describe("KeyFile.defaultStateDirectory's named directory", () => {

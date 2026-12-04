@@ -93,15 +93,17 @@ interface StateDirectoryCase {
 }
 
 /** The contract's table, which its own test holds to its shapes, read whole. */
-const stateDirectoryCases: ReadonlyArray<StateDirectoryCase> = JSON.parse(
-  readFileSync(new URL("../../../packages/contract/test/StateDirectory.cases.json", import.meta.url), "utf8")
-).cases
+const stateDirectoryCases = (): ReadonlyArray<StateDirectoryCase> =>
+  JSON.parse(
+    readFileSync(new URL("../../../packages/contract/test/StateDirectory.cases.json", import.meta.url), "utf8")
+  ).cases
 
 describe("defaultStateDirectory, by the contract's table", () => {
   it.effect("is made from each place's environment as the table says, or refused as it says, on each system", () =>
     Effect.gen(function*() {
-      assert.isAbove(stateDirectoryCases.length, 40)
-      for (const each of stateDirectoryCases) {
+      const cases = stateDirectoryCases()
+      assert.isAbove(cases.length, 40)
+      for (const each of cases) {
         const env: Record<string, string> = {}
         if (each.dataHome !== null) env.XDG_DATA_HOME = each.dataHome
         if (each.localAppData !== null) env.LOCALAPPDATA = each.localAppData
@@ -160,7 +162,8 @@ describe("on Windows", () => {
 
   it.effect("they are refused from a home folder that is not fully qualified, naming USERPROFILE", () =>
     Effect.gen(function*() {
-      const reason = "USERPROFILE is not an absolute path, and LOCALAPPDATA is unset, empty or relative"
+      const reason =
+        "USERPROFILE is not a fully qualified path, with a drive or a share, and LOCALAPPDATA is unset, empty or not fully qualified"
       for (const relative of ["", "Users\\u", "\\Users\\u", "C:Users\\u"]) {
         assert.strictEqual(yield* reasonOf(defaultStateDirectory("win32", relative), {}), reason, relative)
         assert.strictEqual(yield* reasonOf(defaultBrowserDirectory("win32", relative), {}), reason, relative)
@@ -170,6 +173,25 @@ describe("on Windows", () => {
         yield* reasonOf(defaultBrowserDirectory("win32", home), { LOCALAPPDATA: "D:\\\uFFFD" }),
         "LOCALAPPDATA holds U+FFFD: U+FFFD stands for bytes that could not be read as UTF-8, so it would name "
           + "another file or folder than the one meant"
+      )
+    }))
+
+  it.effect("LOCALAPPDATA is read whatever the case of its name, as Windows reads it, and in its own case first", () =>
+    Effect.gen(function*() {
+      const env = { LocalAppData: "D:\\Local" }
+      assert.strictEqual(yield* readWith(defaultStateDirectory("win32", home), env), "D:\\Local\\xrio\\State")
+      assert.strictEqual(
+        yield* readWith(defaultBrowserDirectory("win32", home), env),
+        "D:\\Local\\xrio\\Cache\\browsers"
+      )
+      assert.strictEqual(
+        yield* readWith(defaultStateDirectory("win32", home), { localappdata: "E:\\Other", LOCALAPPDATA: "D:\\Local" }),
+        "D:\\Local\\xrio\\State"
+      )
+      // Elsewhere a name is read in its own case alone.
+      assert.strictEqual(
+        yield* readWith(defaultStateDirectory("linux", homes.linux), { xdg_data_home: "/srv/data" }),
+        "/home/u/.local/share/xrio"
       )
     }))
 

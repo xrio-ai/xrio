@@ -241,8 +241,9 @@ const signingWith = (engineSecret: string | undefined) => (asked: Asked): Answer
  * `xrio mcp` on `directory`, with `variables`, as a process of its own whose
  * standard input is closed, so that the relay ends at once once it has
  * connected, and its exit code and what it wrote. It reads an empty config
- * file of the test's own, with a home folder and XDG folders of the test's
- * own, so that no settings file of the developer's is read; and it is ended
+ * file of the test's own, with a home folder, XDG folders and Windows'
+ * folders of the test's own, so that no settings file of the developer's is
+ * read; and it is ended
  * by SIGKILL when the scope closes, if it still runs.
  */
 const mcp = (directory: string, variables: Readonly<Record<string, string>>) =>
@@ -258,9 +259,11 @@ const mcp = (directory: string, variables: Readonly<Record<string, string>>) =>
           env: {
             PATH: process.env["PATH"] ?? "",
             HOME: home,
+            USERPROFILE: home,
             XDG_CONFIG_HOME: join(home, "config"),
             XDG_CACHE_HOME: join(home, "cache"),
             XDG_DATA_HOME: join(home, "data"),
+            LOCALAPPDATA: join(home, "local"),
             XRIO_CONFIG: config,
             XRIO_STATE_DIRECTORY: directory,
             ...variables
