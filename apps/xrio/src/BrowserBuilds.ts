@@ -138,8 +138,10 @@ export interface Installed {
 /**
  * Whether `folder` is this user's alone: a folder this user owns, where the
  * system gives owners, that no other user may enter, as an install makes
- * each build's. Nothing in it can then have been put or changed by another
- * account, so a build there may be trusted as its install left it.
+ * each build's. Its permissions are read now: while they hold, no other
+ * account can put or change anything in it, so a build there is trusted as
+ * this user left it. What was done to it while they did not hold, as when
+ * its user opened it to others and closed it again, is not known.
  */
 const isOwnPrivateFolder = Effect.fn("BrowserBuilds.isOwnPrivateFolder")(function*(folder: string) {
   const fileSystem = yield* FileSystem.FileSystem
@@ -160,34 +162,59 @@ const runnableIn = Effect.fn("BrowserBuilds.runnableIn")(function*(folder: strin
   return path
 })
 
-/** The most a record is read to: one an install writes is a few hundred bytes. */
-const recordLimit = 64 * 1024
+/** The most `readOwn` reads of a file: each one `xrio` writes in the browser directory is a few hundred bytes. */
+const ownFileLimit = 64 * 1024
+
+/** The error code Node gives a failed call, if any, such as `ENOENT`. */
+const codeOf = (error: unknown) =>
+  error instanceof Error && "code" in error && typeof error.code === "string" ? error.code : undefined
+
+/** Why a call failed, in words. */
+const reasonOf = (error: unknown) => error instanceof Error ? error.message : String(error)
 
 /**
- * The record an install wrote in the build folder `folder` (`recordName`),
- * if it can be read: a file of its own there, not a link, of `recordLimit`
- * bytes at most. It is opened without waiting and not through a link, and
- * read only once the open file shows it is a regular one, so that a named
- * pipe or a device in its place, as another account could make in a folder
- * open to it, holds up no command that reads the default.
+ * The text of `file`, one of the files `xrio` writes in the browser
+ * directory (a default file, a build's record, a lock), or none where
+ * there is none. It is opened without waiting and not through a link, and
+ * read only once the open file shows it is a regular one of
+ * `ownFileLimit` bytes at most, so that a named pipe, a device, a link or a
+ * long file in its place, as another account could make in a folder open to
+ * it, or its user by mistake, holds up no command: it is refused, with why.
+ * Every read of a file in the browser directory goes through it.
  */
-const readRecord = Effect.fn("BrowserBuilds.readRecord")(function*(folder: string) {
-  const text = yield* Effect.tryPromise(async () => {
-    // Undefined where the system has no such flag, as on Windows, which has neither.
-    const flags = constants.O_RDONLY | (constants.O_NONBLOCK ?? 0) | (constants.O_NOFOLLOW ?? 0)
-    const handle = await open(joinedAsWritten(folder, recordName), flags)
-    try {
-      const info = await handle.stat()
-      if (!info.isFile() || info.size > recordLimit) return undefined
-      // One byte past the limit, so that a file grown since its size was read is refused too.
-      const buffer = Buffer.alloc(recordLimit + 1)
-      const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0)
-      return bytesRead > recordLimit ? undefined : buffer.subarray(0, bytesRead).toString("utf8")
-    } finally {
-      await handle.close()
+const readOwn = Effect.fn("BrowserBuilds.readOwn")(function*(file: string) {
+  // Undefined where the system has no such flag, as on Windows, which has neither.
+  const flags = constants.O_RDONLY | (constants.O_NONBLOCK ?? 0) | (constants.O_NOFOLLOW ?? 0)
+  const opened = yield* Effect.tryPromise({
+    try: () =>
+      open(file, flags).then(
+        Option.some,
+        (error: unknown) => codeOf(error) === "ENOENT" ? Option.none() : Promise.reject(error)
+      ),
+    catch: (error) => problem(codeOf(error) === "ELOOP" ? "it is a link" : reasonOf(error))
+  })
+  if (Option.isNone(opened)) return Option.none<string>()
+  const handle = opened.value
+  return yield* Effect.gen(function*() {
+    const info = yield* Effect.tryPromise({ try: () => handle.stat(), catch: (error) => problem(reasonOf(error)) })
+    if (!info.isFile()) return yield* problem("it is not a regular file")
+    // One byte past the limit, so that a file grown since its size was read is refused too.
+    const buffer = Buffer.alloc(ownFileLimit + 1)
+    const { bytesRead } = yield* Effect.tryPromise({
+      try: () => handle.read(buffer, 0, buffer.length, 0),
+      catch: (error) => problem(reasonOf(error))
+    })
+    if (info.size > ownFileLimit || bytesRead > ownFileLimit) {
+      return yield* problem(`it is longer than ${ownFileLimit} bytes`)
     }
-  }).pipe(Effect.option)
-  return Option.flatMap(text, (read) => read === undefined ? Option.none() : decodeRecord(read))
+    return Option.some(buffer.subarray(0, bytesRead).toString("utf8"))
+  }).pipe(Effect.ensuring(Effect.ignore(Effect.tryPromise(() => handle.close()))))
+})
+
+/** The record an install wrote in the build folder `folder` (`recordName`), where it can be read (`readOwn`). */
+const readRecord = Effect.fn("BrowserBuilds.readRecord")(function*(folder: string) {
+  const text = yield* Effect.option(readOwn(joinedAsWritten(folder, recordName)))
+  return Option.flatMap(Option.flatten(text), decodeRecord)
 })
 
 /**
@@ -208,19 +235,14 @@ export const current = Effect.fn("BrowserBuilds.current")(function*(
   runnable: ReleaseList.Runnable,
   platform: string = ReleaseList.thisPlatform()
 ) {
-  const fileSystem = yield* FileSystem.FileSystem
   const name = currentName(runnable, platform)
   if (name === undefined) return Option.none()
   const folder = yield* ownFolder(directory)
   if (Option.isNone(folder)) return Option.none()
   const file = joinedAsWritten(folder.value, name)
   const repair = "remove it, or name the browser xrio runs with --browser, XRIO_BROWSER_PATH or browser in xrio.yaml"
-  const text = yield* fileSystem.readFileString(file).pipe(
-    Effect.map(Option.some),
-    Effect.catchTag("PlatformError", (error) =>
-      error.reason._tag === "NotFound"
-        ? Effect.succeed(Option.none())
-        : Effect.fail(problem(`${file} cannot be read: ${error.message}; ${repair}`)))
+  const text = yield* readOwn(file).pipe(
+    Effect.mapError((error) => problem(`${file} cannot be read: ${error.message}; ${repair}`))
   )
   if (Option.isNone(text)) return Option.none()
   const found = yield* decodeCurrent(text.value).pipe(
@@ -260,10 +282,10 @@ export interface Found {
 
 /**
  * The record in the build folder `folder`, and its executable's path as the
- * system resolves it, where the folder is this user's alone
- * (`isOwnPrivateFolder`), so that no other account can have written the
- * record or the build, the record can be read, and its executable is a file
- * inside the folder this user may run (`runnableIn`).
+ * system resolves it, where the folder is this user's alone now
+ * (`isOwnPrivateFolder`), so that no other account can change the record or
+ * the build while that holds, the record can be read, and its executable is
+ * a file inside the folder this user may run (`runnableIn`).
  */
 const recordIn = Effect.fn("BrowserBuilds.recordIn")(function*(folder: string) {
   if (!(yield* isOwnPrivateFolder(folder))) return Option.none<Omit<Found, "name">>()
@@ -597,11 +619,12 @@ const whileLocked = <A, E, R>(directory: string, wait: Duration.Duration, publis
     const place = yield* lockPlace
     const mine = `${process.pid}\n${Option.getOrElse(place, () => "")}\n${randomBytes(8).toString("hex")}\n`
     const holderOf = (file: string) =>
-      fileSystem.readFileString(file).pipe(
-        Effect.map((text) => {
+      readOwn(file).pipe(
+        Effect.map(Option.map((text) => {
           const [pid = "", by = ""] = text.split("\n")
           return { text, pid: Number.parseInt(pid, 10), lookedUpHere: Option.isSome(place) && by === place.value }
-        }),
+        })),
+        Effect.map(Option.getOrUndefined),
         Effect.orElseSucceed(() => undefined)
       )
     /**
@@ -626,8 +649,8 @@ const whileLocked = <A, E, R>(directory: string, wait: Duration.Duration, publis
     const letGo = Effect.forEach(
       [takeover, lock],
       (file) =>
-        fileSystem.readFileString(file).pipe(
-          Effect.flatMap((held) => held === mine ? fileSystem.remove(file) : Effect.void),
+        readOwn(file).pipe(
+          Effect.flatMap((held) => Option.isSome(held) && held.value === mine ? fileSystem.remove(file) : Effect.void),
           Effect.ignore
         ),
       { discard: true }
