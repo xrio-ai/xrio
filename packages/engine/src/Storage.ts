@@ -1950,12 +1950,10 @@ const refuseShared = Effect.fn("Storage.refuseShared")(function*(resolved: strin
     : (mode & 0o022) === 0
     ? undefined
     : "other users may write in it"
-  if (problem !== undefined) {
-    yield* new StorageUnavailable({
-      path: resolved,
-      reason: `${problem}, so what it holds may not be this user's: make it writable by this user alone`
-    })
-  }
+  return problem === undefined ? undefined : yield* new StorageUnavailable({
+    path: resolved,
+    reason: `${problem}, so what it holds may not be this user's: make it writable by this user alone`
+  })
 })
 
 /**
