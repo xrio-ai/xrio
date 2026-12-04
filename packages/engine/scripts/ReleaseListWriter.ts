@@ -533,7 +533,7 @@ const withBuild = (
   const text = `${
     JSON.stringify({ ...earlier.success, issuedAt: now, builds: [build, ...earlier.success.builds] }, null, 2)
   }\n`
-  const bytes = Buffer.byteLength(ReleaseList.signedText(text, fullySigned))
+  const bytes = Buffer.byteLength(ReleaseList.servedText(text, fullySigned))
   return bytes > ReleaseList.maxListBytes
     ? Result.fail(`The list would be ${bytes} bytes long, past the ${ReleaseList.maxListBytes} the Engine reads`)
     : Result.succeed(text)
@@ -553,8 +553,8 @@ export interface WriteOptions {
   readonly downloadsAt: string
   /** Whether the build fixes a security issue, as each weekly Chromium update does. */
   readonly security: boolean
-  /** The list it is added to, as it is served, signed (`ReleaseList.signedListText`), if any. */
-  readonly previous?: string | undefined
+  /** The bytes of the list it is added to, as it is served, signed (`ReleaseList.verifiedText`), if any. */
+  readonly previous?: Uint8Array | undefined
   /**
    * The folder where each archive and the location database are copied, one
    * at a time, each in a folder of its own that is removed once it is read
@@ -573,16 +573,18 @@ export interface WriteOptions {
 export const releaseList = Effect.fn("ReleaseListWriter.releaseList")(function*(options: WriteOptions) {
   const atProblem = downloadsAtProblem(options.downloadsAt)
   if (atProblem !== undefined) return yield* problem(`The downloads' folder cannot be used: ${atProblem}`)
+  // As the Engine reads it, so that a list no Engine of this release would take is never signed again; before any
+  // archive is copied, so that a wrong list fails at once.
+  const keys = yield* ReleaseKeys.Trusted
+  const previous = options.previous === undefined
+    ? Result.succeed(undefined)
+    : Result.flatMap(ReleaseList.textOf(options.previous), (served) => ReleaseList.verifiedText(served, keys))
+  if (Result.isFailure(previous)) return yield* problem(`The earlier list cannot be used: ${previous.failure}`)
   const archives = yield* Effect.forEach(
     options.archives,
     (archive) => readArchive(archive, options.downloadsAt, options.copiesIn)
   )
   const database = yield* readDatabase(options.locationDatabase, options.downloadsAt, options.copiesIn)
-  // As the Engine reads it, so that a list no Engine of this release would take is never signed again.
-  const previous = options.previous === undefined
-    ? Result.succeed(undefined)
-    : ReleaseList.signedListText(options.previous, yield* ReleaseKeys.Trusted)
-  if (Result.isFailure(previous)) return yield* problem(`The earlier list cannot be used: ${previous.failure}`)
   const text = withBuild(previous.success, archives, database, options.security, yield* Clock.currentTimeMillis)
   return Result.isSuccess(text) ? text.success : yield* problem(text.failure)
 })

@@ -176,7 +176,7 @@ const linuxList = (path: string, previous?: string): WriteOptions => ({
   locationDatabase: databaseIn(dirname(path)),
   downloadsAt: "https://releases.example/downloads/",
   security: true,
-  previous,
+  previous: previous === undefined ? undefined : Buffer.from(previous),
   copiesIn: dirname(path)
 })
 
@@ -196,7 +196,7 @@ const listOf = (note: string) => ({ issuedAt: 1, builds: [noted(note)] })
  */
 const listOfLength = (bytes: number) => {
   const written = (note: string) =>
-    Buffer.byteLength(ReleaseList.signedText(`${JSON.stringify(listOf(note), null, 2)}\n`, fullySigned))
+    Buffer.byteLength(ReleaseList.servedText(`${JSON.stringify(listOf(note), null, 2)}\n`, fullySigned))
   return signedList(listOf("x".repeat(bytes - written(""))))
 }
 
@@ -383,7 +383,7 @@ layer(Layer.merge(NodeServices.layer, trustingTestKey), { excludeTestServices: t
           locationDatabase,
           downloadsAt: "https://releases.example/156.0.8078.80/",
           security: false,
-          previous: signedList(earlier),
+          previous: Buffer.from(signedList(earlier)),
           copiesIn: at
         })
         const bytes = readFileSync(path)
@@ -474,7 +474,9 @@ layer(Layer.merge(NodeServices.layer, trustingTestKey), { excludeTestServices: t
     /** Why `releaseList` refuses a list of the archives `make` makes in a folder, with the other options given. */
     const refusal = (
       make: (folder: string) => ReadonlyArray<WriteOptions["archives"][number]>,
-      options: Partial<Omit<WriteOptions, "archives" | "copiesIn" | "locationDatabase">> = {},
+      options:
+        & Partial<Omit<WriteOptions, "archives" | "copiesIn" | "locationDatabase" | "previous">>
+        & { readonly previous?: string } = {},
       database: (folder: string) => string = databaseIn
     ) =>
       Effect.gen(function*() {
@@ -487,7 +489,8 @@ layer(Layer.merge(NodeServices.layer, trustingTestKey), { excludeTestServices: t
             downloadsAt: "https://releases.example/downloads/",
             security: true,
             copiesIn: at,
-            ...options
+            ...options,
+            previous: options.previous === undefined ? undefined : Buffer.from(options.previous)
           })
         )
         return error.message
@@ -618,7 +621,7 @@ layer(Layer.merge(NodeServices.layer, trustingTestKey), { excludeTestServices: t
         ],
         [
           "changed after it was signed",
-          ReleaseList.signedText(JSON.stringify({ issuedAt: 2, builds: [] }), [
+          ReleaseList.servedText(JSON.stringify({ issuedAt: 2, builds: [] }), [
             testKey.sign(JSON.stringify({ issuedAt: 1, builds: [] }))
           ]),
           "The earlier list cannot be used: its signature is refused: its signature does not verify"
@@ -865,7 +868,7 @@ layer(Layer.merge(NodeServices.layer, trustingTestKey), { excludeTestServices: t
       Effect.gen(function*() {
         const path = archiveIn(yield* folder, "a.tar.xz")
         const text = yield* releaseList(linuxList(path, listOfLength(ReleaseList.maxListBytes - 2_000)))
-        assert.isAtMost(Buffer.byteLength(ReleaseList.signedText(text, fullySigned)), ReleaseList.maxListBytes)
+        assert.isAtMost(Buffer.byteLength(ReleaseList.servedText(text, fullySigned)), ReleaseList.maxListBytes)
         assert.deepStrictEqual(decodeList(text).builds.map((build) => build.version), [version, "156.0.8078.70"])
       }))
 

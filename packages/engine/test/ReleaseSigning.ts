@@ -37,7 +37,7 @@ export const testKey = makeTestKey()
  */
 export const signedList = (list: unknown, keys: ReadonlyArray<TestKey> = [testKey]): string => {
   const text = typeof list === "string" ? list : JSON.stringify(list)
-  return ReleaseList.signedText(text, keys.map((key) => key.sign(text)))
+  return ReleaseList.servedText(text, keys.map((key) => key.sign(text)))
 }
 
 /** `effect`, trusting `keys`, the test key by default, as this release's own keys. */

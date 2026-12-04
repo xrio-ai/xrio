@@ -53,7 +53,7 @@ const run = Effect.fn("writeReleaseList")(function*(input: {
       : Effect.fail(new ReleaseListProblem({ message: `${argument}: ${archive.failure}` }))
   })
   const previous = Option.isSome(input.previous)
-    ? yield* fileSystem.readFileString(input.previous.value).pipe(
+    ? yield* fileSystem.readFile(input.previous.value).pipe(
       Effect.mapError((error) =>
         new ReleaseListProblem({ message: `The earlier list cannot be read: ${error.message}` })
       )

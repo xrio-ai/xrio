@@ -383,7 +383,7 @@ describe.skipIf(process.platform === "win32")("xrio browser update", () => {
             ],
             [
               changed,
-              (text: string) => ReleaseList.signedText(text, [testKey.sign(original)]),
+              (text: string) => ReleaseList.servedText(text, [testKey.sign(original)]),
               "its signature is refused: its signature does not verify"
             ]
           ] as const
