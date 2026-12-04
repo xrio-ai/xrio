@@ -118,24 +118,24 @@ describe("PinnedBuildWriter.writePin", () => {
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
   const refusals: ReadonlyArray<readonly [string, unknown, string]> = [
-    ["text that is no JSON", "{", "It is no release list"],
-    ["a list the Engine does not read", { builds: [{ version: library, downloads: {} }] }, "It is no release list"],
-    ["a list of no build", { builds: [] }, "It names no build"],
-    ["a first build with no download", withFirst({ downloads: {} }), `Its first build, ${library}, has no download`],
+    ["text that is no JSON", "{", "it is no release list"],
+    ["a list the Engine does not read", { builds: [{ version: library, downloads: {} }] }, "it is no release list"],
+    ["a list of no build", { builds: [] }, "it names no build"],
+    ["a first build with no download", withFirst({ downloads: {} }), `its first build, ${library}, has no download`],
     [
       "a first build with a download install cannot read",
       withFirst({ downloads: { "linux-x64": { ...download("a.tar.xz", "0123456789abcdef", "a"), sha256: "A" } } }),
-      "Its first build cannot be pinned"
+      "its first build cannot be pinned"
     ],
     [
       "a first build with a download that names no build",
       withFirst({ downloads: { "linux-x64": { ...download("a.tar.xz", "0123456789abcdef", "a"), build: undefined } } }),
-      "Its first build cannot be pinned"
+      "its first build cannot be pinned"
     ],
     [
       "a first build with a location database that cannot be read",
       withFirst({ locationDatabase: { ...database("c"), buildEpoch: -1 } }),
-      "Its first build cannot be pinned"
+      "its first build cannot be pinned"
     ],
     [
       "a first build this release does not run on Linux",

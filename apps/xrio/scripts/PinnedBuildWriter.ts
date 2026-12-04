@@ -42,13 +42,13 @@ const decodeBuild = Schema.decodeUnknownResult(PinnableBuild)
  */
 const pinOf = (text: string): Result.Result<PinnedBuild.PinnedBuild, string> => {
   const listed = Result.flatMap(decodeList(text), () => decodeBuilds(text))
-  if (Result.isFailure(listed)) return Result.fail(`It is no release list: ${listed.failure.message}`)
+  if (Result.isFailure(listed)) return Result.fail(`it is no release list: ${listed.failure.message}`)
   const [first] = listed.success.builds
-  if (first === undefined) return Result.fail("It names no build")
+  if (first === undefined) return Result.fail("it names no build")
   const pinnable = decodeBuild(first)
-  if (Result.isFailure(pinnable)) return Result.fail(`Its first build cannot be pinned: ${pinnable.failure.message}`)
+  if (Result.isFailure(pinnable)) return Result.fail(`its first build cannot be pinned: ${pinnable.failure.message}`)
   const { downloads, locationDatabase, version } = pinnable.success
-  if (Object.keys(downloads).length === 0) return Result.fail(`Its first build, ${version}, has no download`)
+  if (Object.keys(downloads).length === 0) return Result.fail(`its first build, ${version}, has no download`)
   return Result.succeed({
     version,
     downloads: Object.fromEntries(
