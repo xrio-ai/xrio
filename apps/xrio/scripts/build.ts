@@ -18,9 +18,13 @@
  *   for it (`personaLibraryFolder`), to where the bundled Engine's same lookup
  *   finds it.
  * - `cmaps/`, pdf.js's character maps, with their license.
+ * - `THIRD_PARTY_NOTICES.txt`, the license and notice of every npm package
+ *   the bundle holds a module of, written from the bundle's own modules, so
+ *   that a package bundled with a license off the allowed list fails the
+ *   build.
  *
- * Every output, `THIRD_PARTY_NOTICES.txt` among them, is removed first, so
- * that nothing of an earlier build is packed.
+ * Every output is removed first, so that nothing of an earlier build is
+ * packed.
  */
 // Imported by path: the package index also loads its Redis module, which needs
 // the `redis` client we leave out (see pnpm-workspace.yaml).
@@ -32,6 +36,7 @@ import { Console, Effect, FileSystem, Path, Schema } from "effect"
 import { fileURLToPath } from "node:url"
 import { type Plugin, rolldown } from "rolldown"
 import * as BundledFiles from "./BundledFiles.ts"
+import { noticesFileName, writeThirdPartyNotices } from "./ThirdPartyNotices.ts"
 
 /** The bundler failed, or its output is not the bundle this build makes. */
 class BuildFailed extends Schema.TaggedError<BuildFailed>()("BuildFailed", { reason: Schema.String }) {}
@@ -41,7 +46,7 @@ const failed = (error: unknown) => new BuildFailed({ reason: error instanceof Er
 const packageFolder = fileURLToPath(new URL("..", import.meta.url))
 
 /** What this build writes in the package's folder, each removed before it writes. */
-const outputs = ["dist", "personas", "cmaps", "THIRD_PARTY_NOTICES.txt"] as const
+const outputs = ["dist", "personas", "cmaps", noticesFileName] as const
 
 /** The content package's module of where its files are, and the bundle's in its place. */
 const workspaceFilesModule = fileURLToPath(import.meta.resolve("@xrio-dev/content/Files"))
@@ -117,6 +122,7 @@ const build = Effect.fn("build")(function*() {
     yield* fileSystem.remove(path.join(packageFolder, output), { recursive: true, force: true })
   }
   const modules = yield* bundle(path)
+  yield* writeThirdPartyNotices({ packageFolder, modules })
   yield* fileSystem.copy(personaLibraryFolder, path.join(packageFolder, "personas"))
   yield* fileSystem.copy(WorkspaceFiles.characterMapFolder, path.join(packageFolder, "cmaps"))
   yield* Console.log(`bundled ${modules.length} modules into ${path.join(packageFolder, "dist")}`)

@@ -39,14 +39,14 @@ source "$here/program.sh"
 
 # The files the package may hold, as patterns of their paths in the packed
 # file; and those it must hold, each one also a file it may hold, by its path
-# as written, not as a pattern: the command, the two worker scripts it starts
-# by path, the character maps' license and the skill file, and each Persona
-# of the Engine's library, added below.
+# as written, not as a pattern: the manifest, the third-party notices the
+# build writes, the command, the two worker scripts it starts by path, the
+# character maps' license and the skill file, and each Persona of the
+# Engine's library, added below.
 allowed=(
   'package/package\.json'
   'package/LICENSE'
   'package/NOTICE'
-  'package/THIRD_PARTY_NOTICES\.txt'
   'package/dist/(main|Worker|MemoryWatch)\.js'
   'package/dist/[A-Za-z0-9_-]+-[A-Za-z0-9_-]{8}\.js'
   'package/cmaps/LICENSE'
@@ -55,6 +55,7 @@ allowed=(
 )
 required=(
   package/package.json
+  package/THIRD_PARTY_NOTICES.txt
   package/dist/main.js
   package/dist/Worker.js
   package/dist/MemoryWatch.js

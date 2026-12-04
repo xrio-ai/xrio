@@ -3,16 +3,17 @@
 # Tests check-command.sh's check of the packed xrio package's files and
 # manifest: the package, built and packed as it is, passes, and each broken
 # version of it below fails, saying what is wrong with it: a source map, a
-# source file, a test or a fixture among its files, nested or not; a worker
-# script, one Persona or the whole library missing, or a file beside a
-# Persona named like one; a dependency of any kind, a script run at install,
-# or a command that is the source's rather than the bundle's. Each is the
-# packed package with its manifest, or its files, changed. Then the package
-# installs and runs, on Node at its floor, under each name it may be
-# published as, `xrio` and `xrio-dev`, the second given by a relative path:
-# its command stays `xrio`, and `xrio --version` and `xrio browser path`
-# pass, while the fetches fail, given a browser that is not there. And the
-# whole check refuses to run without a browser to run the command with.
+# source file, a test or a fixture among its files, nested or not; the
+# third-party notices, a worker script, one Persona or the whole library
+# missing, or a file beside a Persona named like one; a dependency of any
+# kind, a script run at install, or a command that is the source's rather
+# than the bundle's. Each is the packed package with its manifest, or its
+# files, changed. Then the package installs and runs, on Node at its floor,
+# under each name it may be published as, `xrio` and `xrio-dev`, the second
+# given by a relative path: its command stays `xrio`, and `xrio --version`
+# and `xrio browser path` pass, while the fetches fail, given a browser that
+# is not there. And the whole check refuses to run without a browser to run
+# the command with.
 set -euo pipefail
 # So that a command substitution stops at its first failing step too, as `set -e` alone does not.
 shopt -s inherit_errexit
@@ -47,6 +48,7 @@ cases=(
   'fixture||the package holds a file it may not: package/personas/fixtures/phone.json|mkdir personas/fixtures && touch personas/fixtures/phone.json'
   'flat-test||the package holds a file it may not: package/dist/test.js|touch dist/test.js'
   'flat-fixture||the package holds a file it may not: package/personas/test-phone.json|touch personas/test-phone.json'
+  'notices-missing||the package lacks package/THIRD_PARTY_NOTICES.txt|rm THIRD_PARTY_NOTICES.txt'
   'worker-missing||the package lacks package/dist/Worker.js|rm dist/Worker.js'
   "persona-missing||the package lacks package/personas/$persona|rm personas/$persona"
   "persona-lookalike||the package holds a file it may not: package/personas/${persona%.json}-json|touch personas/${persona%.json}-json"

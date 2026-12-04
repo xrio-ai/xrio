@@ -650,25 +650,51 @@ const manifestOf = (folder: string) =>
   Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Struct({
     name: Schema.String,
     version: Schema.String,
-    dependencies: Schema.optionalKey(Schema.Record(Schema.String, Schema.String))
+    dependencies: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
+    devDependencies: Schema.optionalKey(Schema.Record(Schema.String, Schema.String))
   })))(readFileSync(join(folder, "package.json"), "utf8"))
 
 /** The repository's root, whose `pnpm-workspace.yaml` names its patches. */
 const repositoryRoot = fileURLToPath(new URL("../../..", import.meta.url))
 
 /**
+ * The packages `apps/xrio` declares that only its build and its tests use.
+ * The command declares everything it needs as a development dependency, since
+ * its build bundles them and the packed package declares none; so every other
+ * one is a package the command runs, and one added later is read here without
+ * a change to this list.
+ */
+const buildAndTestPackages = new Set([
+  // The tests' runner, and its Effect API.
+  "vitest",
+  "@effect/vitest",
+  // Types, which only the type check reads.
+  "@types/node",
+  "@types/semver",
+  // The JSON Schema validator the tests check the settings' and the MCP
+  // tools' schemas with.
+  "ajv",
+  // The bundler the build runs.
+  "rolldown"
+])
+
+/**
  * The folder of every package the xrio command needs when it runs, found as
- * Node finds them from `apps/xrio`: its dependencies, and theirs, the
- * workspace's packages included, through their own. Optional dependencies
- * are left out, as the workspace leaves pdf.js's canvas out, and so are
- * peers, which a package that uses them also declares or finds through its
- * dependent.
+ * Node finds them from `apps/xrio`: its development dependencies but those
+ * only its build and tests use, and their dependencies, the workspace's
+ * packages included, through their own. Optional dependencies are left out,
+ * as the workspace leaves pdf.js's canvas out, and so are peers, which a
+ * package that uses them also declares or finds through its dependent.
  */
 const productionPackages = (): ReadonlyArray<string> => {
+  const command = join(repositoryRoot, "apps/xrio")
   const found = new Set<string>()
   const visit = (folder: string) => {
-    const { dependencies = {} } = manifestOf(folder)
-    for (const name of Object.keys(dependencies)) {
+    const { dependencies = {}, devDependencies = {} } = manifestOf(folder)
+    const names = folder === command
+      ? Object.keys(devDependencies).filter((name) => !buildAndTestPackages.has(name))
+      : Object.keys(dependencies)
+    for (const name of names) {
       let lookup = folder
       while (!existsSync(join(lookup, "node_modules", name))) {
         assert.notStrictEqual(dirname(lookup), lookup, `${name}, a dependency of ${folder}, is not installed`)
@@ -680,7 +706,7 @@ const productionPackages = (): ReadonlyArray<string> => {
       visit(dependency)
     }
   }
-  visit(join(repositoryRoot, "apps/xrio"))
+  visit(command)
   return [...found].filter((folder) => folder.includes("/node_modules/"))
 }
 
