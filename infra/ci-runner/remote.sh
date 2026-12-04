@@ -14,6 +14,8 @@
 set -euo pipefail
 # shellcheck source=limits.sh
 source "$(dirname "$0")/limits.sh"
+# shellcheck source=turn.sh
+source "$(dirname "$0")/turn.sh"
 
 readonly image=xrio-ci-runner
 readonly usage="usage: remote.sh build | is-registered N | register N NAME | start N | retire-legacy"
@@ -25,6 +27,13 @@ readonly labels=xrio-bench
 # The browser build and the location database the integration tests use,
 # mounted read-only at /opt/xrio (stage-browser.sh).
 readonly ci_dir="$HOME/xrio/ci"
+# The deployed turn.sh, which the runners' jobs take their turns with, and the
+# turns' folder (turn.sh), each mounted read-only, and nothing else of this
+# directory: a job runs a pull request's code, and changes neither. A deploy
+# replaces turn.sh by a new file, which a runner sees once it is started
+# again, as the deploy starts every runner again.
+turn_script="$(cd "$(dirname "$0")" && pwd)/turn.sh"
+readonly turn_script
 seccomp="$(cd "$(dirname "$0")" && pwd)/seccomp.json"
 readonly seccomp
 # The Docker version whose default profile seccomp.json is.
@@ -69,6 +78,7 @@ case "${1:-}" in
   start)
     runner "${2:-}"
     mkdir -p "$ci_dir"
+    turn_prepare
     # The runner's own user in the container reads it, whatever the umask here.
     chmod 755 "$ci_dir"
     docker_version=$(docker version --format '{{.Server.Version}}')
@@ -85,6 +95,8 @@ case "${1:-}" in
       --security-opt "seccomp=$seccomp" \
       --volume "$state_volume:/state" \
       --volume "$ci_dir:/opt/xrio:ro" \
+      --volume "$turn_dir:/opt/xrio-turns:ro" \
+      --volume "$turn_script:/opt/xrio-ci-runner/turn.sh:ro" \
       "$image" >/dev/null
     docker ps --filter "name=^$container\$" --format '{{.Names}} {{.Status}}'
     ;;
