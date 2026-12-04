@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Checks a built xrio image with Docker, run as its users run it: under
 # seccomp.json, beside this script, with no other relaxation, on Docker's
-# bridge network with no port published. Fails, saying what, unless:
+# bridge network with no port published, with 2 GiB of /dev/shm and /tmp in
+# memory. Fails, saying what, unless:
 # - the image runs as a user named by a number other than 0, root's, so that
 #   a runtime can tell it is not root;
 # - prlimit, tar, Xvfb, tini, node and xrio are on its PATH;
@@ -43,7 +44,7 @@ fail() {
 started=''
 start() {
   started="$(docker run --detach --name "$prefix-${#containers[@]}" --security-opt "seccomp=$here/seccomp.json" \
-    --shm-size 2g "$@")"
+    --shm-size 2g --tmpfs /tmp "$@")"
   containers+=("$started")
 }
 
