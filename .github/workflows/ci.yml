@@ -60,8 +60,9 @@ jobs:
         env:
           XRIO_MEMORY_CHECK: pnpm check
           XRIO_MEMORY_CEILING: none
-      # The Python SDK's format, lint, types and package, on the oldest Python
-      # it supports; its tests need the browser, and run in the integration
+      # The Python SDK's format, lint and types, on the oldest Python it
+      # supports, and its package, each archive installed on that Python and
+      # on the newest; its tests need the browser, and run in the integration
       # part.
       - name: Check the Python SDK
         run: bash sdks/python/check.sh
