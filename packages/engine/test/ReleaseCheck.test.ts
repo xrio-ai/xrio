@@ -1762,58 +1762,69 @@ describe("ReleaseCheck", () => {
     }).pipe(Effect.scoped, Effect.provide(layer))
   })
 
-  it.effect("warns from no list it read and refused, though the write of its claim then fails", () => {
-    const { layer, logged } = warnings()
-    return Effect.gen(function*() {
-      const { server, storage } = yield* setUp(() => [200, json, list, 300])
-      const url = `${server.origin}/releases.json`
-      yield* checking(storage, url)
-      yield* eventually(() => server.received.length === 1)
-      // While it reads, another keeps a list issued at 2, which names .99, and the claim's write is refused.
-      yield* withStorage(storage, (sql) =>
-        Effect.andThen(
-          keepList(url, ["156.0.8078.99"], 2),
-          sql`CREATE TRIGGER held BEFORE UPDATE ON release_checks BEGIN SELECT RAISE(ABORT, 'held'); END`
-        ))
-      yield* eventually(() => logged.length === 3)
-      yield* settle
-      assert.deepStrictEqual(logged, [
-        "The release check could not read the release list",
-        "The release check could not keep what it read yet, and keeps it at its next turn",
-        "A newer security build of Xrio Browser, 156.0.8078.99, is available: this Engine runs 156.0.8078.80"
-      ])
-      assert.notInclude(logged, newer)
-    }).pipe(Effect.scoped, Effect.provide(layer))
-  })
+  // A write that ends its transaction, as on a full disk, as well as one that ends its statement.
+  it.effect.each([["ABORT"], ["ROLLBACK"]] as const)(
+    "warns from no list it read and refused, though the write of its claim then fails with %s",
+    ([how]) => {
+      const { layer, logged } = warnings()
+      return Effect.gen(function*() {
+        const { server, storage } = yield* setUp(() => [200, json, list, 300])
+        const url = `${server.origin}/releases.json`
+        yield* checking(storage, url)
+        yield* eventually(() => server.received.length === 1)
+        // While it reads, another keeps a list issued at 2, which names .99, and the claim's write is refused.
+        yield* withStorage(storage, (sql) =>
+          Effect.andThen(
+            keepList(url, ["156.0.8078.99"], 2),
+            sql.unsafe(`CREATE TRIGGER held BEFORE UPDATE ON release_checks BEGIN SELECT RAISE(${how}, 'held'); END`)
+          ))
+        yield* eventually(() => logged.length === 3)
+        yield* settle
+        assert.deepStrictEqual(logged, [
+          "The release check could not read the release list",
+          "The release check could not keep what it read yet, and keeps it at its next turn",
+          "A newer security build of Xrio Browser, 156.0.8078.99, is available: this Engine runs 156.0.8078.80"
+        ])
+        assert.notInclude(logged, newer)
+      }).pipe(Effect.scoped, Effect.provide(layer))
+    }
+  )
 
-  it.effect("warns from no list it read and refused, though keeping the later list for its own key then fails", () => {
-    const { layer, logged } = warnings()
-    return Effect.gen(function*() {
-      const other = makeTestKey()
-      const { server, storage } = yield* setUp(() => [200, json, list, 300])
-      const url = `${server.origin}/releases.json`
-      yield* checking(storage, url)
-      yield* eventually(() => server.received.length === 1)
-      // While it reads, a release of another key keeps a list issued at 2, which names .99 and both keys signed;
-      // and the database refuses the test key's own row, where the check keeps that list for its release.
-      const both = signedList(naming(2, "156.0.8078.99"), [testKey, other])
-      const read = Result.getOrThrow(ReleaseList.opened(Buffer.from(both), [other.trusted]))
-      yield* withStorage(storage, (sql) =>
-        Effect.andThen(
-          VerifiedLists.keepNewer(urlOf(url), read).pipe(trusting([other])),
-          sql.unsafe(
-            `CREATE TRIGGER held BEFORE INSERT ON release_lists WHEN NEW.key = '${testKey.trusted.id}' `
-              + "BEGIN SELECT RAISE(ABORT, 'held'); END"
-          )
-        ))
-      yield* eventually(() => logged.length === 2)
-      yield* settle
-      assert.deepStrictEqual(logged, [
-        "The release check could not read the release list",
-        "A newer security build of Xrio Browser, 156.0.8078.99, is available: this Engine runs 156.0.8078.80"
-      ])
-    }).pipe(Effect.scoped, Effect.provide(layer))
-  })
+  // A refusal holds whatever a write beside it does. The list in the inbox, which the test key's row is refused, is not
+  // gone by, as the check could not keep it.
+  it.effect.each([["ABORT"], ["ROLLBACK"]] as const)(
+    "warns from no list it read and refused, though raising its key's list to the inbox's then fails with %s",
+    ([how]) => {
+      const { layer, logged } = warnings()
+      return Effect.gen(function*() {
+        const other = makeTestKey()
+        const { server, storage } = yield* setUp(() => [200, json, list, 300])
+        const url = `${server.origin}/releases.json`
+        yield* checking(storage, url)
+        yield* eventually(() => server.received.length === 1)
+        // While it reads, another Engine of its release keeps a list issued at 2, which names .99; a release of
+        // another key keeps one issued at 3, which names .100 and both keys signed; and the database refuses the test
+        // key's row, which the check would raise to that one.
+        const both = signedList(naming(3, "156.0.8078.100"), [testKey, other])
+        const read = Result.getOrThrow(ReleaseList.opened(Buffer.from(both), [other.trusted]))
+        yield* withStorage(storage, (sql) =>
+          Effect.all([
+            keepList(url, ["156.0.8078.99"], 2),
+            VerifiedLists.keepNewer(urlOf(url), read).pipe(trusting([other])),
+            sql.unsafe(
+              `CREATE TRIGGER held BEFORE INSERT ON release_lists WHEN NEW.key = '${testKey.trusted.id}' `
+                + `BEGIN SELECT RAISE(${how}, 'held'); END`
+            )
+          ]))
+        yield* eventually(() => logged.length === 2)
+        yield* settle
+        assert.deepStrictEqual(logged, [
+          "The release check could not read the release list",
+          "A newer security build of Xrio Browser, 156.0.8078.99, is available: this Engine runs 156.0.8078.80"
+        ])
+      }).pipe(Effect.scoped, Effect.provide(layer))
+    }
+  )
 
   it.effect("refuses its own read where another kept a later list while it read, and warns from that one", () => {
     const { layer, logged, reasons } = warnings()

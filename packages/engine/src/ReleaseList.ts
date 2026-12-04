@@ -174,6 +174,8 @@ export interface Verified {
   readonly list: ReleaseList
   /** The list as it was served, whose signature verified, read as text (`textOf`). */
   readonly served: string
+  /** The list's text, as its signatures sign it. */
+  readonly text: string
   /** The identifiers of the keys this release trusts whose signatures of it verify: one at least. */
   readonly signedBy: ReadonlyArray<string>
 }
@@ -194,7 +196,7 @@ export const opened = (
       Result.flatMap(signedOf(text, keys), ({ signedBy, text: listText }) =>
         Result.match(decodeListText(listText), {
           onFailure: (error) => Result.fail(`it is no release list: ${error.message}`),
-          onSuccess: (list) => Result.succeed({ list, served: text, signedBy })
+          onSuccess: (list) => Result.succeed({ list, served: text, text: listText, signedBy })
         }))
   )
 

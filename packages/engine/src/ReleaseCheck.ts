@@ -52,8 +52,9 @@ export const interval = Duration.days(1)
  * How long a closing Engine waits for the list's answer to its own read, or
  * for another Engine's read it was waiting for to be kept, so that a short run,
  * such as one `xrio fetch`, tells and keeps what the list answers. The grace
- * is for the answer: what its own read brought is then kept in one write,
- * which the Engine's stop waits for as for any other write of the Engine's.
+ * is for the answer: what its own read brought is then kept, and its claim
+ * after it, writes the Engine's stop waits for as for any other of the
+ * Engine's.
  * The day's one request is spent when it leaves: an answer that comes after
  * the grace is not read, and an Engine that runs longer reads the list the
  * next day.
@@ -272,24 +273,25 @@ const warnOf = (found: ReleaseList.Found | undefined, browser: RunningBrowser, c
  * each other; each claim sends one request. A last claim a day or more ahead
  * of now, as after a clock moved back that far, is due again.
  *
- * The Engine that claims it reads the list and keeps it, with the claim it
- * came of, in one write (`VerifiedLists.keepNewer`), then warns of the
- * newest list kept. A result the database refuses, as while another Engine
+ * The Engine that claims it reads the list and keeps it
+ * (`VerifiedLists.keepNewer`), then the claim it came of, then warns of the
+ * list this release goes by. A result the database refuses, as while another Engine
  * holds its lock, it holds, warns from, and tries to keep at its next turn,
  * `pendingLook` later, with no request; refused again, the turn fails, and
  * `run` waits as it does for any failure of the database, holding the
- * result still. A list that cannot be read, or that was issued before the
- * newest kept that this release reads (`VerifiedLists.issuedBefore`), as
- * the turn looked before the read or as it keeps it, is warned of, and that
- * newest list stands. Should the Engine close meanwhile, it waits up to
- * `closingGrace` for the read to end, keeps it in one write, and tells it;
+ * result still. A list that cannot be read, or that is earlier than the
+ * list this release goes by (`VerifiedLists.refusalOf`), as the turn looked
+ * before the read, or before or after it keeps it, is warned of, and that
+ * list stands. Should the Engine close meanwhile, it waits up to
+ * `closingGrace` for the read to end, keeps it, and tells it;
  * with nothing read by then, the list kept before is told.
  *
- * Each look goes by the newest list kept that this release reads
- * (`VerifiedLists.newestKept`), checked again with its own keys and its
- * downloads judged by its own rules, whichever Engine read it. A look that
- * finds that list kept for this release's keys takes no lock; one that keeps
- * it for them waits for another Engine's lock as any write does
+ * Each look goes by the list this release goes by
+ * (`VerifiedLists.newestKept`): the greatest kept for its own keys, once it
+ * has raised them to the list read last where its keys verify that, checked
+ * again with its own keys and its downloads judged by its own rules,
+ * whichever Engine read it. A look with nothing to raise takes no lock; one
+ * that raises waits for another Engine's lock as any write does
  * (`Storage.lockWait`).
  *
  * An Engine that finds another's read under way warns at once of what was
@@ -306,26 +308,26 @@ const turn = Effect.fn("ReleaseCheck.turn")(function*(
 ) {
   const { sql } = yield* Storage
   /**
-   * Keeps `unkept` in one transaction: the list, unless another Engine kept
-   * a later one meanwhile (`VerifiedLists.keepNewer`), which is warned of;
-   * and the claim, only as its own, which a clock moved back by a day can
-   * take over. Gives why the list was refused, if it was, and how the
-   * claim's write failed, if it did (`Kept`): that write is a savepoint of
-   * its own, so that its failure leaves the refusal, and what was kept of
-   * the list, standing. A failure of the rest fails it, with nothing kept
-   * and nothing refused.
+   * Keeps `unkept`: the list, unless it is earlier than the list this
+   * release goes by, as when another Engine kept a later one meanwhile
+   * (`VerifiedLists.keepNewer`), which is warned of; then the claim, only as
+   * its own, which a clock moved back by a day can take over. The claim's
+   * write comes after the list's, so that a claim found kept always has its
+   * list kept. Gives why the list was refused, if it was, and how the
+   * claim's write failed, if it did (`Kept`), which leaves the refusal, and
+   * the list kept, standing. A failure of the list's write, where nothing
+   * refuses the read, fails it, with the claim not written.
    */
   const keep = ({ claim, read }: Unkept) =>
-    sql.withTransaction(Effect.gen(function*() {
+    Effect.gen(function*() {
       const refusal = Option.isSome(read) ? yield* VerifiedLists.keepNewer(list, read.value) : undefined
-      const failed = yield* sql.withTransaction(
-        sql`UPDATE release_checks SET read_claim = checked_at WHERE list = ${key} AND checked_at = ${claim}`
-      ).pipe(
+      const failed = yield* sql`UPDATE release_checks SET read_claim = checked_at
+        WHERE list = ${key} AND checked_at = ${claim}`.pipe(
         Effect.as(Option.none<SqlError>()),
         Effect.catch((error) => Effect.succeed(Option.some(error)))
       )
       return { refusal, failed } satisfies Kept
-    })).pipe(Effect.tap(({ refusal }) => refusal === undefined ? Effect.void : unread(refusal)))
+    }).pipe(Effect.tap(({ refusal }) => refusal === undefined ? Effect.void : unread(refusal)))
   /**
    * Keeps `unkept`, or holds what is left of it to keep at the next turn
    * (`leftOf`), with a warning, when the database refuses it, and gives
@@ -385,10 +387,12 @@ const turn = Effect.fn("ReleaseCheck.turn")(function*(
     Option.isSome(read) ? foundOf(read, list, platform) : before
   /**
    * What is told once `read` has been kept or held (`keepOrHold`): the list
-   * read, where it was neither refused nor empty; otherwise the newest list
-   * kept now (`VerifiedLists.newestKept`), which another Engine may have kept
-   * while this one read, or, where the database gives none, the list kept
-   * before.
+   * read, where it was neither refused nor empty; otherwise the list this
+   * release goes by now (`VerifiedLists.newestKept`), which another Engine
+   * may have kept while this one read, or, where the database gives none, the
+   * list kept before. A read whose write failed is told too: `keepNewer`
+   * compared it with what is kept after that write, and refused it there had
+   * anything later been kept, or the database could not be read to tell.
    */
   const toldAfter = (read: Option.Option<ReleaseList.Verified>, refused: boolean) =>
     Option.isSome(read) && !refused
@@ -398,15 +402,15 @@ const turn = Effect.fn("ReleaseCheck.turn")(function*(
         Effect.orElseSucceed(() => before)
       )
   // Made only when the row shows one is due, so that a turn that can send nothing makes no claim, and warns
-  // from what was read before while the database refuses writes, once the first look has kept that list for this
-  // release's keys, or given up waiting for the lock to (`VerifiedLists.newestKept`). The same rule is the
+  // from what was read before while the database refuses writes, once the first look has raised this release's
+  // keys' lists, or given up waiting for the lock to (`VerifiedLists.newestKept`). The same rule is the
   // statement's WHERE, which decides between Engines that find a claim due at once: change both together.
   const due = earlier === undefined || now - earlier.checked_at >= claimApartMs
     || earlier.checked_at - now >= Duration.toMillis(interval)
   /**
    * What its own read brought within the grace, as the Engine closes, if
-   * anything: kept in one write, and told, or, where a later list kept
-   * meanwhile refused it, that list. A database that fails as the Engine
+   * anything: kept, and told, or, where a later list kept meanwhile refused
+   * it, that list. A database that fails as the Engine
    * closes leaves what was read told and not kept.
    */
   const ownReadAsItCloses = (reading: Fiber.Fiber<Option.Option<ReleaseList.Verified>>) =>
@@ -477,7 +481,7 @@ const turn = Effect.fn("ReleaseCheck.turn")(function*(
         ReleaseList.read(list).pipe(
           // Refused where it was issued before the list kept, which a list served again would otherwise hide.
           Effect.flatMap((read) => {
-            const earlierThanKept = VerifiedLists.issuedBefore(read, kept)
+            const earlierThanKept = VerifiedLists.refusalOf(read, kept)
             return earlierThanKept === undefined
               ? Effect.succeed(Option.some(read))
               : Effect.fail(new ReleaseList.ReleaseUnavailable({ reason: earlierThanKept }))
@@ -487,7 +491,7 @@ const turn = Effect.fn("ReleaseCheck.turn")(function*(
       )
       const read = yield* restore(Fiber.join(reading)).pipe(Effect.onInterrupt(() => ownReadAsItCloses(reading)))
       // Told once kept, or held, so that a close after the keep still tells it; or, where a later list another Engine
-      // kept meanwhile refused it, that list, the newest kept.
+      // kept meanwhile refused it, the list this release goes by.
       const refused = yield* keepOrHold({ claim: now, read })
       yield* warnOf(yield* toldAfter(read, refused), browser, carried)
       return true
@@ -516,10 +520,11 @@ const turn = Effect.fn("ReleaseCheck.turn")(function*(
  * under way: it looks every `closingLook`, for up to `closingGrace`, and
  * warns of that read's result once it is kept. Each look reads, which the
  * database's log lets through another Engine's lock, behind this Engine's
- * own last statements; but the look that finds the result kept also keeps
- * that list for this release's keys where they do not hold it
- * (`VerifiedLists.newestKept`), which waits for another Engine's lock as any
- * write does, up to `Storage.lockWait`, and so can end past the grace.
+ * own last statements; but the look that finds the result kept also raises
+ * this release's keys' lists to the list read last where its keys verify
+ * that (`VerifiedLists.newestKept`), which waits for another Engine's lock
+ * as any write does, up to `Storage.lockWait`, and so can end past the
+ * grace.
  */
 const lookAsItCloses = Effect.fn("ReleaseCheck.lookAsItCloses")(
   function*(
@@ -646,8 +651,7 @@ export class ReleaseCheckStatus extends Context.Service<ReleaseCheckStatus, {
  * nothing, and lets one past its last checkpoint finish and its request
  * start, as the Engine's stop waits for a statement it has begun. It then
  * waits up to `closingGrace` for a read under way, and keeps what the
- * Engine's own read brought in one write, which can wait for the database's
- * lock. It gives what the check has found (`ReleaseCheckStatus`): `notRead`
+ * Engine's own read brought, which can wait for the database's lock. It gives what the check has found (`ReleaseCheckStatus`): `notRead`
  * until a read is known, for a browser it reads the list for, and `off` for
  * another, which it reads nothing for (`reads`). It stops as the Engine stops
  * writing (`run`).

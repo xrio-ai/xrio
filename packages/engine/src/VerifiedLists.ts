@@ -1,38 +1,36 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 /**
- * The release lists a state directory has verified, each as it was served:
- * for each list, by the request that reads it, the newest list each key
- * signed, of the keys an Engine verified it by, and the list read last,
- * whatever key verified it. An Engine, `xrio browser update` or
- * `xrio browser install` goes by the newest of those its own release's keys
- * verify, checked again with those keys, and reads its downloads by its own
- * rules. So Engines of releases
- * that trust other keys, or judge a download otherwise, can share one state
- * directory, and none of them goes by a list, or a judgment of a download,
- * that its own release would not make. A list another release read, signed
- * by a key this one trusts too, is this one's while it is the list read
- * last; once this release has looked at it (`newestKept`), it is kept for
- * its own keys too, and stays this one's. Which list is newest is judged by
- * the time each signed list says it was issued, never by anything kept
- * beside it. A list issued before the newest one this release reads is
- * refused (`issuedBefore`), so that a list served again after a later one
- * was read cannot hide a newer build.
+ * The release lists a state directory has verified, each as it was served,
+ * for each list, by the request that reads it (`keyOf`): for each key, the
+ * greatest list an Engine verified by that key; and an inbox, the list read
+ * last, whatever key verified it. A list is greater than another when it was
+ * issued later, as each signed list says, or, issued at once, when the
+ * SHA-256 of its signed text is greater (`greater`): never by anything kept
+ * beside it. An Engine, `xrio browser update` or `xrio browser install` goes
+ * by the greatest of the lists of its own release's keys, each checked again
+ * with those keys, and reads its downloads by its own rules. So Engines of
+ * releases that trust other keys, or judge a download otherwise, can share
+ * one state directory, and none of them goes by a list, or a judgment of a
+ * download, that its own release would not make. A list issued before the
+ * one a release goes by is refused (`refusalOf`), so that a list served
+ * again after a later one was read cannot hide a newer build.
  *
- * Four rules keep that so, whatever Engines and commands use the state
- * directory at once:
- * - Every path that writes a key's list reads which list is the newest that
- *   key verified, and writes it, in one transaction, which holds the
- *   database's write lock from its start (`keepNewer`, `newestKept`): so no
- *   list another Engine keeps meanwhile is written over by an earlier one.
- * - A look that writes nothing takes no lock (`newest`, and `newestKept`
- *   where the rows hold the newest list already).
- * - A refusal is returned whatever a write beside it does (`keepNewer`).
- * - Every row of a key that verified the list kept takes the number of its
- *   read, the newest, so that of two lists issued at once, the one read later
- *   stays the newer whichever rows another read replaces after it; a list
- *   kept for another key keeps the number of the read it was kept from.
+ * The rule: nothing a release goes by can become earlier, whatever the order
+ * of events. A key's list is only ever raised, to the greater of the list
+ * there and the list offered, in a short transaction that checks the list
+ * there first (`raise`), so writes in any order, interleaved or lost, never
+ * lower it: a lost write loses only a raise. The inbox is never compared as
+ * it is written, and no release goes by it: a release whose keys verify its
+ * list takes it by raising its own keys' lists to it as it looks
+ * (`newestKept`), and goes by it only once that raise is kept, so the inbox
+ * can raise what a release goes by and never lower it. A release whose keys
+ * share none with the reader's still goes by the day's read so. And a
+ * refusal holds once made, since what it was compared with only grows: a
+ * read is compared before it is kept and again after, with or without the
+ * lock (`keepNewer`).
  */
-import { Effect, Option, Result, Schema } from "effect"
+import { Effect, Exit, Option, Result, Schema } from "effect"
+import { createHash } from "node:crypto"
 import * as ReleaseKeys from "./ReleaseKeys.ts"
 import * as ReleaseList from "./ReleaseList.ts"
 import { Storage } from "./Storage.ts"
@@ -49,146 +47,149 @@ export const keyOf = (list: ReleaseList.ReleaseListUrl): string => {
 }
 
 /**
- * The `key` of the row that holds the list read last, whatever key verified
+ * The `key` of the inbox's row, the list read last, whatever key verified
  * it: no key's identifier (`ReleaseKeys.KeyId`) is written so. Its list may
  * carry signatures no release can verify beside one that some release did,
  * so it never stands in for a key's own row, which only a list an Engine
- * verified by that key replaces.
+ * verified by that key raises.
  */
-const lastRead = "*"
+const inbox = "*"
 
-const Rows = Schema.Array(Schema.Struct({ key: Schema.String, served: Schema.String, kept: Schema.Int }))
+const Rows = Schema.Array(Schema.Struct({ key: Schema.String, served: Schema.String }))
 
-const Last = Schema.Tuple([Schema.Struct({ last: Schema.Int })])
-
-/** A row kept, its list read again with this release's keys, and the number of the read it came from. */
+/** A row kept, its list read again with this release's keys. */
 interface Opened {
   readonly key: string
   readonly verified: ReleaseList.Verified
-  readonly kept: number
 }
 
 /**
- * The rows kept for `list` that a release trusting `keys` reads: those of
- * its keys, and the list read last, each read with those keys
- * (`ReleaseList.opened`); one it does not read is left out.
+ * The rows kept for `list` of `names`, keys' identifiers or the inbox's, as
+ * a release trusting `keys` reads them: each list read again with those keys
+ * (`ReleaseList.opened`). A key's row whose list that key does not verify,
+ * and a row this release does not read at all, are left out, as none.
  */
 const openedRows = Effect.fnUntraced(function*(
   list: ReleaseList.ReleaseListUrl,
-  keys: ReadonlyArray<ReleaseKeys.TrustedKey>
+  keys: ReadonlyArray<ReleaseKeys.TrustedKey>,
+  names: ReadonlyArray<string>
 ) {
+  const [first, ...rest] = names
+  if (first === undefined) return []
   const { sql } = yield* Storage
-  // At most one row for each key this release trusts, and one more.
-  const rows = yield* sql`SELECT key, served, kept FROM release_lists
-    WHERE list = ${keyOf(list)} AND ${sql.in("key", [lastRead, ...keys.map(({ id }) => id)])}`.pipe(
+  const rows = yield* sql`SELECT key, served FROM release_lists
+    WHERE list = ${keyOf(list)} AND ${sql.in("key", [first, ...rest])}`.pipe(
     Effect.flatMap(Schema.decodeUnknownEffect(Rows))
   )
-  return rows.flatMap(({ key, kept, served }): Array<Opened> => {
+  return rows.flatMap(({ key, served }): Array<Opened> => {
     const opened = ReleaseList.opened(Buffer.from(served, "utf8"), keys)
-    return Result.isSuccess(opened) ? [{ key, verified: opened.success, kept }] : []
+    return Result.isSuccess(opened) && (key === inbox || opened.success.signedBy.includes(key))
+      ? [{ key, verified: opened.success }]
+      : []
   })
 })
 
-/** Whether `a` is newer than `b`: issued later, as its signed list says, or at once and read later. */
-const newerThan = (a: Opened, b: Opened) =>
-  a.verified.list.issuedAt > b.verified.list.issuedAt
-  || (a.verified.list.issuedAt === b.verified.list.issuedAt && a.kept > b.kept)
+/** The SHA-256 of `verified`'s signed text, which orders two lists issued at once. */
+const digestOf = (verified: ReleaseList.Verified) => createHash("sha256").update(verified.text, "utf8").digest("hex")
 
-/** The newest of `rows`, by when its signed list says it was issued, and of two issued at once the one read later. */
-const newestOf = (rows: ReadonlyArray<Opened>): Opened | undefined =>
-  rows.reduce<Opened | undefined>(
-    (newest, row) => newest === undefined || newerThan(row, newest) ? row : newest,
+/**
+ * Whether `a` is greater than `b`: issued later, as each signed list says,
+ * or, issued at once, with the greater SHA-256 of its signed text. Two lists
+ * of one text are neither.
+ */
+export const greater = (a: ReleaseList.Verified, b: ReleaseList.Verified): boolean =>
+  a.list.issuedAt > b.list.issuedAt || (a.list.issuedAt === b.list.issuedAt && digestOf(a) > digestOf(b))
+
+/** The greatest of `lists`, or none where there is none. */
+const greatestOf = (lists: ReadonlyArray<ReleaseList.Verified>): ReleaseList.Verified | undefined =>
+  lists.reduce<ReleaseList.Verified | undefined>(
+    (greatest, each) => greatest === undefined || greater(each, greatest) ? each : greatest,
     undefined
   )
 
-/**
- * The keys of `verified.signedBy` whose own row, among `rows`, does not
- * hold it: none, one this release does not read, or another list.
- */
-const keysFor = (verified: ReleaseList.Verified, rows: ReadonlyArray<Opened>) =>
-  verified.signedBy.filter((key) => !rows.some((row) => row.key === key && row.verified.served === verified.served))
+/** The keys of `verified.signedBy` whose own row, among `rows`, holds a lesser list, or none. */
+const lowerFor = (verified: ReleaseList.Verified, rows: ReadonlyArray<Opened>) =>
+  verified.signedBy.filter((key) => {
+    const row = rows.find((each) => each.key === key)
+    return row === undefined || greater(verified, row.verified)
+  })
 
 /**
- * Keeps `verified`, read from `list`, as the list of each of `keys`, with
- * `kept`, the number of the read it came from. Only in a transaction that
- * read the rows it replaces first, and found none of them later than
- * `verified`.
+ * Raises the list of each key that verified `verified`
+ * (`ReleaseList.Verified.signedBy`) to it, where that key's row holds a
+ * lesser list or none, and, with `asRead`, makes it the inbox's list, which
+ * nothing is compared with. One transaction, which holds the database's write
+ * lock from its start, reads those rows again first, each checked with this
+ * release's keys, `keys`, so that a row another Engine raised meanwhile is
+ * never lowered, and a row whose list no longer verifies by its key counts as
+ * none. So every write keeps the greater of what is there and what is
+ * offered, in whatever order the writes come.
  */
-const write = Effect.fnUntraced(function*(
+const raise = Effect.fnUntraced(function*(
   list: ReleaseList.ReleaseListUrl,
   verified: ReleaseList.Verified,
-  keys: ReadonlyArray<string>,
-  kept: number
+  keys: ReadonlyArray<ReleaseKeys.TrustedKey>,
+  asRead: boolean
 ) {
-  const [first, ...rest] = keys
-  if (first === undefined) return
   const { sql } = yield* Storage
-  const row = (key: string) => ({ list: keyOf(list), key, served: verified.served, kept })
-  yield* sql`INSERT INTO release_lists ${sql.insert([row(first), ...rest.map(row)])}
-    ON CONFLICT (list, key) DO UPDATE SET served = excluded.served, kept = excluded.kept`
-})
-
-/** The number of a read after every read kept before: in the transaction that keeps it, so that no two share one. */
-const nextRead = Effect.gen(function*() {
-  const { sql } = yield* Storage
-  const [{ last }] = yield* sql`SELECT coalesce(max(kept), 0) AS last FROM release_lists`.pipe(
-    Effect.flatMap(Schema.decodeUnknownEffect(Last))
-  )
-  return last + 1
+  yield* sql.withTransaction(Effect.gen(function*() {
+    const lower = lowerFor(verified, yield* openedRows(list, keys, verified.signedBy))
+    const [first, ...rest] = asRead ? [inbox, ...lower] : lower
+    if (first === undefined) return
+    const row = (key: string) => ({ list: keyOf(list), key, served: verified.served })
+    yield* sql`INSERT INTO release_lists ${sql.insert([row(first), ...rest.map(row)])}
+      ON CONFLICT (list, key) DO UPDATE SET served = excluded.served`
+  }))
 })
 
 /**
- * Keeps `found`, the newest of `rows`, as the list of each key of this
- * release's that verified it, where that key's row does not hold it, with
- * the number of the read it came from: so that it stays the newest this
- * release reads once a later read replaces the list read last.
+ * The list a release that trusts `keys` goes by for `list`: the greatest of
+ * the lists kept for its own keys, each checked again with those keys now;
+ * none where there is none. The inbox is not among them.
  */
-const keepFor = (list: ReleaseList.ReleaseListUrl, found: Opened, rows: ReadonlyArray<Opened>) =>
-  write(list, found.verified, keysFor(found.verified, rows), found.kept)
+const greatestKept = (list: ReleaseList.ReleaseListUrl, keys: ReadonlyArray<ReleaseKeys.TrustedKey>) =>
+  Effect.map(
+    openedRows(list, keys, keys.map(({ id }) => id)),
+    (rows) => greatestOf(rows.map(({ verified }) => verified))
+  )
 
 /**
- * The newest list kept for `list` that this release reads: of the lists
- * kept for the keys it trusts (`ReleaseKeys.Trusted`), and the list read
- * last, each read with those keys now (`ReleaseList.opened`), those it does
- * not read passed over; the newest by when each signed list says it was
- * issued, and of two issued at once, the one read later. None where there is
- * none. A look alone: it writes nothing and takes no lock, as the tests read
- * the rows; the Engine looks through `newestKept`, which keeps what it finds.
+ * The list this release goes by for `list`: the greatest of the lists kept
+ * for the keys it trusts (`ReleaseKeys.Trusted`), each read with those keys
+ * now (`ReleaseList.opened`); none where there is none. A look alone, which
+ * writes nothing and takes no lock, and leaves the inbox's list aside, which
+ * a look of the Engine's takes (`newestKept`).
  */
 export const newest = Effect.fn("VerifiedLists.newest")(function*(list: ReleaseList.ReleaseListUrl) {
-  const keys = yield* ReleaseKeys.Trusted
-  if (keys.length === 0) return Option.none<ReleaseList.Verified>()
-  return Option.fromNullishOr(newestOf(yield* openedRows(list, keys))?.verified)
+  return Option.fromNullishOr(yield* greatestKept(list, yield* ReleaseKeys.Trusted))
 })
 
 /**
- * The newest list kept for `list` that this release reads (`newest`), kept
- * too as the list of each key of this release's that verifies it (`keepFor`):
- * so that a list another release read, which this one has looked at, stays
- * the newest this one reads, and the earliest it takes, once a later read
- * replaces the list read last. A look that finds it kept for those keys
- * writes nothing, and takes no lock. Otherwise the rows are read again, and
- * the newest kept for its keys, in one transaction, which waits for another
- * Engine's lock as any write does (`Storage.lockWait`), since another may
- * have kept a later list since the look. A write the database refuses is
- * passed over, the look's list given, and made at a later look.
+ * The list this release goes by for `list` (`newest`), once it has taken
+ * what it finds: the greatest of the lists kept for its keys and of the
+ * inbox's list where its keys verify that, to which it raises the list of
+ * each of its keys that verified it and holds a lesser one (`raise`). So a
+ * list another release read, of a key this one trusts, stays this one's once
+ * it has looked at it, whatever replaces the inbox after. A look that finds
+ * each such key holding it writes nothing, and takes no lock; a raise waits
+ * for another Engine's lock as any write does (`Storage.lockWait`), and is
+ * followed by a look at what is kept then, which another Engine may have
+ * raised further meanwhile. Where the raise fails, the list it would have
+ * kept is not gone by: the greatest list kept for this release's keys
+ * stands, and the raise is made at a later look.
  */
 export const newestKept = Effect.fn("VerifiedLists.newestKept")(function*(list: ReleaseList.ReleaseListUrl) {
-  const { sql } = yield* Storage
   const keys = yield* ReleaseKeys.Trusted
-  if (keys.length === 0) return Option.none<ReleaseList.Verified>()
-  const looked = yield* openedRows(list, keys)
-  const found = newestOf(looked)
-  if (found === undefined || keysFor(found.verified, looked).length === 0) {
-    return Option.fromNullishOr(found?.verified)
-  }
-  const kept = yield* sql.withTransaction(Effect.gen(function*() {
-    const rows = yield* openedRows(list, keys)
-    const newer = newestOf(rows)
-    if (newer !== undefined) yield* keepFor(list, newer, rows)
-    return newer
-  })).pipe(Effect.orElseSucceed(() => found))
-  return Option.fromNullishOr(kept?.verified)
+  const rows = yield* openedRows(list, keys, [inbox, ...keys.map(({ id }) => id)])
+  const own = rows.filter(({ key }) => key !== inbox)
+  const kept = greatestOf(own.map(({ verified }) => verified))
+  const found = greatestOf(rows.map(({ verified }) => verified))
+  if (found === undefined || lowerFor(found, own).length === 0) return Option.fromNullishOr(found)
+  const raised = yield* Effect.exit(raise(list, found, keys, false))
+  if (Exit.isFailure(raised)) return Option.fromNullishOr(kept)
+  // Read again, as another Engine may have raised them further while this one waited for the lock.
+  const after = yield* greatestKept(list, keys)
+  return Option.some(after === undefined || greater(found, after) ? found : after)
 })
 
 /** `issuedAt` as a date and time in UTC. */
@@ -196,53 +197,51 @@ const timeOf = (issuedAt: number) => new Date(issuedAt).toISOString()
 
 /**
  * Why `read`, a list just read, is not to be used in place of `kept`, the
- * newest kept (`newest`), or none: it was issued before it. A list issued at
- * the same time is taken, as the same list read again.
+ * list this release goes by, or none: `kept` is greater (`greater`), as one
+ * issued later, or issued at once with the greater signed text. The same
+ * list read again is taken.
  */
-export const issuedBefore = (
+export const refusalOf = (
   read: ReleaseList.Verified,
   kept: Option.Option<ReleaseList.Verified>
 ): string | undefined =>
-  Option.isSome(kept) && read.list.issuedAt < kept.value.list.issuedAt
+  Option.isNone(kept) || !greater(kept.value, read)
+    ? undefined
+    : read.list.issuedAt < kept.value.list.issuedAt
     ? `it was issued at ${timeOf(read.list.issuedAt)}, before the list issued at `
       + `${timeOf(kept.value.list.issuedAt)} that was read here earlier`
-    : undefined
+    : `it was issued at ${timeOf(read.list.issuedAt)}, as was another list read here earlier, which is taken in `
+      + "its place"
 
 /**
- * Keeps `read`, read from `list`, as the list read last and as the list of
- * each key of this release's that verified it
- * (`ReleaseList.Verified.signedBy`), every row with the number of this read,
- * the rows that hold it already among them. Where it was issued before the
- * newest this release reads (`newest`, `issuedBefore`), it keeps nothing of
- * it, keeps that newest one for this release's keys (`keepFor`), and gives
- * why; that write is passed over where it fails, so that the refusal stands
- * whatever it does. The look and the writes are one transaction, which holds
- * the database's write lock from its start, so that no list another Engine
- * keeps meanwhile is passed over: whatever reads `list` at once, what each
- * takes is never older than what the others kept first.
+ * Keeps `read`, read from `list`, as the list of each key of this
+ * release's that verified it (`raise`) and as the inbox's list; or gives
+ * why it is refused (`refusalOf`). It is compared with the list this
+ * release goes by before it is kept, once this release has taken what the
+ * state directory holds (`newestKept`), and again after, with no lock, so
+ * that a list another Engine kept meanwhile refuses it too. A refusal holds
+ * whatever a write beside it does: a refused read is not kept, the lists it
+ * was compared with are only ever raised, and the comparison after the write
+ * is made whether or not the write lands. A write that fails where nothing
+ * refuses the read fails it, nothing of the read kept but what landed.
  */
 export const keepNewer = Effect.fn("VerifiedLists.keepNewer")(function*(
   list: ReleaseList.ReleaseListUrl,
   read: ReleaseList.Verified
 ) {
-  const { sql } = yield* Storage
   const keys = yield* ReleaseKeys.Trusted
-  return yield* sql.withTransaction(Effect.gen(function*() {
-    const rows = yield* openedRows(list, keys)
-    const found = newestOf(rows)
-    const earlier = issuedBefore(read, Option.fromNullishOr(found?.verified))
-    if (earlier !== undefined && found !== undefined) {
-      yield* Effect.ignore(keepFor(list, found, rows))
-      return earlier
-    }
-    yield* write(list, read, [lastRead, ...read.signedBy], yield* nextRead)
-    return undefined
-  }))
+  const before = refusalOf(read, yield* newestKept(list))
+  if (before !== undefined) return before
+  const kept = yield* Effect.exit(raise(list, read, keys, true))
+  const after = refusalOf(read, Option.fromNullishOr(yield* greatestKept(list, keys)))
+  if (after !== undefined) return after
+  yield* kept
+  return undefined
 })
 
 /**
  * Reads the list at `list` (`ReleaseList.read`) and keeps it (`keepNewer`),
- * refusing it where it was issued before the newest this release reads, as
+ * refusing it where it is earlier than the list this release goes by, as
  * `xrio browser update` and `xrio browser install` go by it.
  */
 export const readNewer = Effect.fn("VerifiedLists.readNewer")(function*(list: ReleaseList.ReleaseListUrl) {

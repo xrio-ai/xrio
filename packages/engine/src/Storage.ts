@@ -492,12 +492,10 @@ export const migrations: ReadonlyArray<Migration> = [
   }),
   // 19. The release lists the state directory has verified
   // (`VerifiedLists`), each as it was served: for each list, by the target
-  // its request asks for, the newest list each key signed, by the key's
-  // identifier, of the keys an Engine verified it by; and, with `*` as its
-  // key, the list read last, whatever key verified it. `kept` numbers them in
-  // the order they were kept, so that of two lists issued at once the later
-  // kept is the newer. When each was issued is read from its signed list
-  // alone, never kept beside it. Each Engine checks those its release's keys
+  // its request asks for, the greatest list each key verified, by the key's
+  // identifier; and, with `*` as its key, an inbox, the list read last,
+  // whatever key verified it. Which list is greater is read from the signed
+  // lists alone, never kept beside them. Each Engine checks those its release's keys
   // verify again, and judges their downloads by its own rules, so that
   // Engines of releases that trust other keys, or judge a download
   // otherwise, can share the state directory. What steps 12 and 13 kept of a
@@ -510,7 +508,6 @@ export const migrations: ReadonlyArray<Migration> = [
       list TEXT NOT NULL,
       key TEXT NOT NULL,
       served TEXT NOT NULL,
-      kept INTEGER NOT NULL,
       PRIMARY KEY (list, key)
     ) STRICT`
     yield* sql`ALTER TABLE release_checks DROP COLUMN security_versions`
