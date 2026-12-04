@@ -23,6 +23,9 @@
 set -euo pipefail
 uid="$(id -u)"
 gid="$(id -g)"
+# So that `cd` takes a relative folder from the working directory, and prints
+# nothing of its own, whatever CDPATH the caller's shell set.
+unset CDPATH
 here="$(cd "$(dirname "$0")" && pwd)"
 log="$(mktemp -t xrio-leak-dns.XXXXXX)"
 readonly uid gid here log

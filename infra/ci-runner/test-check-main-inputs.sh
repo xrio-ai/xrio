@@ -2,6 +2,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Exercises the CI warning with real browser inputs and the recording script.
 set -euo pipefail
+# So that `cd` takes a relative folder from the working directory, and prints
+# nothing of its own, whatever CDPATH the caller's shell set.
+unset CDPATH
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../.." && pwd)
 work=$(mktemp -d)

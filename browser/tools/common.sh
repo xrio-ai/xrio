@@ -3,6 +3,9 @@
 #
 # Shared by the scripts in this directory, which source it. Not run on its own.
 
+# So that `cd` takes a relative folder from the working directory, and prints
+# nothing of its own, whatever CDPATH the caller's shell set.
+unset CDPATH
 # The browser/ directory of the repository, wherever it was copied to.
 browser_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 readonly browser_dir

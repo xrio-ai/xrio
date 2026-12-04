@@ -13,6 +13,9 @@
 #
 # usage: check.sh
 set -euo pipefail
+# So that `cd` takes a relative folder from the working directory, and prints
+# nothing of its own, whatever CDPATH the caller's shell set.
+unset CDPATH
 cd "$(dirname "$0")"
 # The Pythons CI tests the SDK on, the oldest and the newest of the runner
 # image's, which test-check.sh holds them to. uv never downloads one.

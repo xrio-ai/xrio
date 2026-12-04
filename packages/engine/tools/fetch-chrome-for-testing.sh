@@ -33,6 +33,9 @@ die() {
 for tool in curl sha256sum unzip; do
   command -v "$tool" >/dev/null || die "$tool not found"
 done
+# So that `cd` takes a relative folder from the working directory, and prints
+# nothing of its own, whatever CDPATH the caller's shell set.
+unset CDPATH
 here=$(cd "$(dirname "$0")" && pwd)
 checksums=$here/chrome-for-testing-checksums.txt
 version=$(<"$here/../../../browser/chromium_version.txt")

@@ -62,6 +62,9 @@ case $variant in
 esac
 out=$(cd "${2:?$usage}" && pwd)
 ci=${3:-$HOME/xrio/ci}
+# So that `cd` takes a relative folder from the working directory, and prints
+# nothing of its own, whatever CDPATH the caller's shell set.
+unset CDPATH
 here=$(cd "$(dirname "$0")" && pwd)
 
 src=$(chromium_src "$out/../..")
