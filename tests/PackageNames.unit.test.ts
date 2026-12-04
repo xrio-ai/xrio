@@ -63,8 +63,9 @@ const readProject = "import json, sys, tomllib; print(json.dumps(tomllib.loads(s
  * The `[project]` table of the pyproject.toml whose text is `text`, as
  * Python's own TOML reader, `tomllib`, reads it, so that it is read as pip
  * and the build read it; an empty table when it has none. The Python is the
- * one `newestPython` names, which uv finds, as everything else here asks uv
- * for a Python it names, and which it never downloads, as on the CI runner;
+ * one `newestPython` names, which uv finds, as the Python SDK's checks and
+ * tests ask uv for a Python they name, and which it never downloads, as on
+ * the CI runner;
  * no `python3` on PATH is read. Without uv on PATH, it fails, saying so.
  */
 const projectTable = (text: string): Project => {
