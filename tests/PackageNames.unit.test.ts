@@ -40,20 +40,48 @@ interface Project {
 }
 
 /**
+ * The newest Python the CI runner's image installs, as `<major>.<minor>`,
+ * from the versions its `PYTHON_VERSIONS` names, which the Python SDK's
+ * tests run on too.
+ */
+const newestPython = (): string => {
+  const dockerfile = readFileSync(new URL("infra/ci-runner/Dockerfile", root), "utf8")
+  const pinned = dockerfile.match(/^ARG PYTHON_VERSIONS="([^"]*)"$/mu)?.[1]
+  if (pinned === undefined) throw new Error("infra/ci-runner/Dockerfile names no PYTHON_VERSIONS")
+  const [newest] = pinned
+    .split(" ")
+    .map((version) => version.split(".").slice(0, 2).map(Number))
+    .toSorted(([major = 0, minor = 0], [otherMajor = 0, otherMinor = 0]) => otherMajor - major || otherMinor - minor)
+  if (newest === undefined) throw new Error("infra/ci-runner/Dockerfile's PYTHON_VERSIONS names no version")
+  return newest.join(".")
+}
+
+/** The program `projectTable` runs: the `[project]` table of the TOML on its standard input, as JSON. */
+const readProject = "import json, sys, tomllib; print(json.dumps(tomllib.loads(sys.stdin.read()).get('project', {})))"
+
+/**
  * The `[project]` table of the pyproject.toml whose text is `text`, as
  * Python's own TOML reader, `tomllib`, reads it, so that it is read as pip
- * and the build read it; an empty table when it has none. It needs a
- * `python3` of 3.11 or later on PATH, the first with `tomllib`; an older one
- * fails these tests with Python's `ModuleNotFoundError`.
+ * and the build read it; an empty table when it has none. The Python is the
+ * one `newestPython` names, which uv finds, as everything else here asks uv
+ * for a Python it names, and which it never downloads, as on the CI runner;
+ * no `python3` on PATH is read. Without uv on PATH, it fails, saying so.
  */
-const projectTable = (text: string): Project =>
-  JSON.parse(
-    execFileSync(
-      "python3",
-      ["-I", "-c", "import json, sys, tomllib; print(json.dumps(tomllib.loads(sys.stdin.read()).get('project', {})))"],
-      { input: text, encoding: "utf8" }
-    )
-  )
+const projectTable = (text: string): Project => {
+  const python = newestPython()
+  const run = ["run", "--no-project", "--no-python-downloads", "--python", python, "--", "python", "-I", "-c"]
+  try {
+    return JSON.parse(execFileSync("uv", [...run, readProject], { input: text, encoding: "utf8" }))
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") {
+      throw new Error(
+        `these tests read pyproject.toml with Python ${python}'s tomllib, run by uv, which is not on PATH`,
+        { cause: error }
+      )
+    }
+    throw error
+  }
+}
 
 /** The `[project]` table of the pyproject.toml in `folder`. */
 const project = (folder: string): Project =>
@@ -157,6 +185,8 @@ describe("the packages' versions", () => {
   })
 
   it("are read from a pyproject.toml's [project] table, as Python reads TOML", () => {
+    // The newest Python the runner's image installs, which has tomllib, as each from 3.11 on does.
+    assert.match(newestPython(), /^3\.(1[1-9]|[2-9]\d)$/u)
     const text = [
       "[build-system]",
       "version = \"9.9.9\"",
