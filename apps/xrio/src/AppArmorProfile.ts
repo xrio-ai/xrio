@@ -12,7 +12,7 @@ export type Attachment =
   | { readonly _tag: "File"; readonly path: string }
   | { readonly _tag: "Builds"; readonly directory: string }
 
-/** The build `xrio browser update` installed in the browser directory, which xrio runs by default. */
+/** The build `xrio browser install` or `update` installed in the browser directory, which xrio runs by default. */
 export interface Installed {
   readonly version: string
   /** Its executable, as the system reads its path. */

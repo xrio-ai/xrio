@@ -45,13 +45,15 @@ export const usageError = 2
  * command that fails for a reason of its own rather than the request's.
  */
 export const notUpdated = 1
+
 /**
- * `xrio browser install` installed nothing, and the browser directory is as
- * it was: this release pins no build of Xrio Browser, none for this
- * platform, or one it does not run; the pin, the Persona library or the
- * release list could not be read; the list gives no download of the pinned
- * build for this platform, or one whose SHA-256 is not the pin's; or the
- * build could not be downloaded, verified or installed. It is 1, as for any
+ * `xrio browser install` did not make the build this release pins the
+ * default, and the browser directory is as it was: this release pins no
+ * build of Xrio Browser, none for this platform, or one it does not run; the
+ * pin, the Persona library or the release list could not be read; the list
+ * gives no download of the pinned build for this platform, or one whose
+ * SHA-256 is not the pin's; or the build could not be downloaded, verified,
+ * installed or made the default. It is 1, as for any
  * command that fails for a reason of its own rather than the request's.
  */
 export const notInstalled = 1

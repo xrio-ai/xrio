@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 /**
- * The builds of Xrio Browser that `xrio browser install` and `xrio browser
- * update` install, in the browser directory: each in a folder of its
- * version, or of its own beside one of that version already there, and for
- * each platform and each name of
- * the builds a release runs (`ReleaseList.runsName`) a file, such as
+ * The builds of Xrio Browser that `xrio browser install` and
+ * `xrio browser update` install, in the browser directory: each in a folder
+ * of its version, or of its own beside one of that version already there,
+ * with a record of what was installed there (`recordName`), and for each
+ * platform and each name of the builds a release runs
+ * (`ReleaseList.runsName`) a file, such as
  * `current-linux-x64-156.0.8078.80.json`, which names the one the releases
  * of that name run there when no setting names a browser (`currentName`). So
  * releases that run other builds, or run on another platform, as two Macs of
@@ -17,9 +18,9 @@ import { Clock, Duration, Effect, FileSystem, Option, Schema, Stream } from "eff
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { createHash, randomBytes } from "node:crypto"
 import { createWriteStream } from "node:fs"
-import { open, realpath } from "node:fs/promises"
+import { open, realpath, rmdir } from "node:fs/promises"
 import type { IncomingMessage } from "node:http"
-import { sep } from "node:path"
+import { dirname, sep } from "node:path"
 import { pipeline } from "node:stream/promises"
 import { joinedAsWritten } from "./Folders.ts"
 
@@ -31,14 +32,16 @@ class BrowserBuildProblem extends Schema.TaggedError<BrowserBuildProblem>()("Bro
 const problem = (message: string) => new BrowserBuildProblem({ message })
 
 /**
- * The build `xrio` runs by default: its version, its build's identifier,
- * which a file written before installs recorded it lacks, the folder it is
- * in, a name in the browser directory, which is its version unless a build of
- * that version was there already, and its executable, within that folder.
+ * The build `xrio` runs by default: its version; its build's identifier and
+ * its archive's SHA-256, which a default file written before they were
+ * recorded lacks; the folder it is in, a name in the browser directory, which is its
+ * version unless a build of that version was there already; and its
+ * executable, within that folder.
  */
 const Current = Schema.Struct({
   version: ReleaseList.BuildVersion,
   build: Schema.optionalKey(ReleaseList.BuildIdentifier),
+  sha256: Schema.optionalKey(ReleaseList.Sha256),
   // One part of a path, held to the rule for each part of an executable's.
   folder: Schema.optionalKey(
     Schema.String.check(
@@ -53,6 +56,26 @@ const Current = Schema.Struct({
 })
 
 const decodeCurrent = Schema.decodeUnknownEffect(Schema.fromJsonString(Current))
+
+/**
+ * The file each install writes in its build's folder, before the folder
+ * takes its place, which says what was installed there (`FolderRecord`), so
+ * that a build of the folders can be made the default again without being
+ * downloaded (`findInstalled`). A name no build's own file takes, beside
+ * Chromium's, at the folder's top.
+ */
+const recordName = ".xrio-installed.json"
+
+/** What an install put in a build's folder: its version and identifier, its archive's SHA-256, and its executable. */
+const FolderRecord = Schema.Struct({
+  version: ReleaseList.BuildVersion,
+  build: ReleaseList.BuildIdentifier,
+  sha256: ReleaseList.Sha256,
+  executable: ReleaseList.Executable
+})
+type FolderRecord = typeof FolderRecord.Type
+
+const decodeRecord = Schema.decodeUnknownOption(Schema.fromJsonString(FolderRecord))
 
 /**
  * The name of the file in the browser directory that names the build `xrio`
@@ -96,18 +119,23 @@ const insideFolder = (path: string, folder: string, missing: string) =>
     )
   )
 
-/** A build installed as the one a release runs by default: its version, and its build's identifier where that is known. */
+/**
+ * What tells one installed build from another: its version, its build's
+ * identifier and its archive's SHA-256, the last two where a default file
+ * written before they were recorded leaves them unknown.
+ */
 export interface Installed {
   readonly version: string
   readonly build: string | undefined
+  readonly sha256: string | undefined
 }
 
 /**
  * The build installed in `directory` that this release, which runs the
  * builds `runnable` says, runs by default on `platform` (`currentName`),
- * this one by default, if any: its version, its build's identifier where
- * the file names it, and its executable's path, as the system resolves it. None when the folder is missing or names no
- * build for this release. Refused when the folder is not this user's own,
+ * this one by default, if any: what tells it apart (`Installed`) and its
+ * executable's path, as the system resolves it. None when the folder is
+ * missing or names no build for this release. Refused when the folder is not this user's own,
  * or when what it names cannot be used, with what to do.
  */
 export const current = Effect.fn("BrowserBuilds.current")(function*(
@@ -143,7 +171,63 @@ export const current = Effect.fn("BrowserBuilds.current")(function*(
     Effect.tap((path) => runnableFile(path, "its executable is not a file")),
     Effect.mapError((error) => problem(`${file} names a build that cannot be run, as ${error.message}: ${repair}`))
   )
-  return Option.some({ version: found.version, build: found.build, executablePath })
+  return Option.some({ version: found.version, build: found.build, sha256: found.sha256, executablePath })
+})
+
+/** A build found in a folder of the browser directory (`findInstalled`): the folder's name, record and executable. */
+export interface Found {
+  readonly name: string
+  readonly record: FolderRecord
+  readonly executablePath: string
+}
+
+/**
+ * The record in `folder`'s build, and its executable's path as the system
+ * resolves it, if the record can be read and its executable is a file
+ * inside the folder this user may run, as `current` checks a default's.
+ */
+const recordIn = (folder: string) =>
+  Effect.gen(function*() {
+    const fileSystem = yield* FileSystem.FileSystem
+    const text = yield* Effect.option(fileSystem.readFileString(joinedAsWritten(folder, recordName)))
+    const record = Option.flatMap(text, decodeRecord)
+    if (Option.isNone(record)) return Option.none()
+    const executablePath = yield* insideFolder(
+      joinedAsWritten(folder, record.value.executable),
+      folder,
+      "its executable is missing"
+    ).pipe(
+      Effect.tap((path) => runnableFile(path, "its executable is not a file")),
+      Effect.option
+    )
+    return Option.map(executablePath, (path) => ({ record: record.value, executablePath: path }))
+  })
+
+/**
+ * A build installed in a folder of `directory`, under any name, whose record
+ * `matches` and whose executable can be run (`recordIn`), the first by its
+ * folder's name, if any: so that a build installed before, and no longer the
+ * default, is made the default again (`select`) without being downloaded.
+ * None where the directory is missing; refused where it is not this user's
+ * own. A folder with no record, as one installed before records were
+ * written, is not found.
+ */
+export const findInstalled = Effect.fn("BrowserBuilds.findInstalled")(function*(
+  directory: string,
+  matches: (record: Installed) => boolean
+) {
+  const fileSystem = yield* FileSystem.FileSystem
+  const folder = yield* ownFolder(directory)
+  if (Option.isNone(folder)) return Option.none<Found>()
+  // A name with a leading dot is an install's own scratch, or the lock.
+  const names = (yield* fileSystem.readDirectory(folder.value).pipe(
+    Effect.orElseSucceed((): ReadonlyArray<string> => [])
+  )).filter((name) => !name.startsWith(".")).toSorted((a, b) => a.localeCompare(b, "en"))
+  for (const name of names) {
+    const found = yield* recordIn(joinedAsWritten(folder.value, name))
+    if (Option.isSome(found) && matches(found.value.record)) return Option.some({ name, ...found.value })
+  }
+  return Option.none<Found>()
 })
 
 /**
@@ -486,8 +570,8 @@ const whileLocked = <A, E, R>(directory: string, wait: Duration.Duration, publis
           }
           if ((yield* Clock.currentTimeMillis) >= deadline) {
             return yield* problem(
-              `another xrio browser install or update is installing a build in ${directory}: wait for it, or remove ${lock} and `
-                + `${takeover} if none is`
+              `another xrio browser install or update is installing a build in ${directory}: wait for it, or `
+                + `remove ${lock} and ${takeover} if none is`
             )
           }
           yield* Effect.sleep(Duration.millis(100))
@@ -547,6 +631,134 @@ export interface InstallOptions {
   readonly keeps?: ((installed: Installed) => boolean) | undefined
 }
 
+/**
+ * Opens `directory` to hold builds, as the state directory is opened
+ * (`Storage.openStateDirectory`): refused when it exists and is not this
+ * user's own, or other users may write in it, before its permissions are
+ * changed, so that an install never makes what it holds private, and so
+ * trusted; then made, with any folder above it that is missing, and made
+ * private. Gives its resolved path, and the step that undoes what opening it
+ * changed, for an install that fails: each folder it made, removed where it
+ * is still empty, deepest first, or the mode it changed, set back.
+ */
+const openForBuilds = Effect.fn("BrowserBuilds.openForBuilds")(function*(directory: string) {
+  const fileSystem = yield* FileSystem.FileSystem
+  const before = yield* Effect.option(fileSystem.stat(directory))
+  // The folders opening it makes: itself and each missing one above it, deepest first.
+  const missing: Array<string> = []
+  for (let path = directory; Option.isNone(before) && !(yield* fileSystem.exists(path)); path = dirname(path)) {
+    missing.push(path)
+    if (dirname(path) === path) break
+  }
+  const removeMissing = Effect.forEach(
+    missing,
+    (path) => Effect.tryPromise(() => rmdir(path)).pipe(Effect.ignore),
+    { discard: true }
+  )
+  const resolved = yield* Storage.openStateDirectory(directory, { refuseShared: true }).pipe(
+    Effect.onError(() => removeMissing),
+    Effect.mapError((error) => problem(`The browser directory ${error.path} cannot hold builds: ${error.reason}`))
+  )
+  const mode = Option.map(before, (info) => info.mode & 0o7777)
+  const undo = Option.isNone(mode)
+    ? removeMissing
+    : mode.value === 0o700
+    ? Effect.void
+    : Effect.ignore(fileSystem.chmod(resolved, mode.value))
+  return { resolved, undo }
+})
+
+/**
+ * Makes the build in the folder `name` of `resolved`, which `record` says,
+ * the one this release runs by default, by writing `defaultFile` beside it,
+ * synced to the disk, and renaming it into place, so that the default names
+ * the old build or the new one whole. The scratch file is removed whatever
+ * ends it.
+ */
+const pointTo = Effect.fn("BrowserBuilds.pointTo")(function*(
+  resolved: string,
+  defaultFile: string,
+  name: string,
+  record: FolderRecord
+) {
+  const fileSystem = yield* FileSystem.FileSystem
+  const pointer = joinedAsWritten(resolved, scratchName("current"))
+  const { executable, version } = record
+  const text = JSON.stringify({
+    version,
+    build: record.build,
+    sha256: record.sha256,
+    ...(name === version ? {} : { folder: name }),
+    executable
+  })
+  yield* Effect.andThen(
+    writeSynced(pointer, `${text}\n`),
+    fileSystem.rename(pointer, joinedAsWritten(resolved, defaultFile))
+  ).pipe(Effect.ensuring(Effect.ignore(fileSystem.remove(pointer, { force: true }))))
+  yield* syncFolder(resolved)
+})
+
+/** How a build found installed is made the default: how long the lock is waited for, and what it keeps. */
+export interface SelectOptions {
+  /** How long another install's lock is waited for: 30 seconds by default. */
+  readonly lockWait?: Duration.Duration | undefined
+  /** Whether the build this release runs by default, read again while the lock is held, is kept in place of it. */
+  readonly keeps: (installed: Installed) => boolean
+}
+
+/**
+ * Makes `found`, a build `findInstalled` found in `directory`, the one this
+ * release runs by default, downloading nothing. The directory is opened as an
+ * install opens it (`openForBuilds`). While this install alone holds its lock
+ * (`whileLocked`), the default is read again, and one that `options.keeps`
+ * keeps, as another install may have made it, is kept; and the folder's
+ * record is read again, and must still be `found`'s, with its executable a
+ * file inside the folder this user may run. Then the default names it
+ * (`pointTo`), as one step a stop does not cut. Whatever fails, or stops
+ * it, the default is as it was, and so is the directory. Gives the
+ * executable's path, the version `xrio` now runs, and whether another
+ * install made it current meanwhile.
+ */
+export const select = Effect.fn("BrowserBuilds.select")(function*(
+  directory: string,
+  found: Found,
+  runnable: ReleaseList.Runnable,
+  options: SelectOptions
+) {
+  const { record } = found
+  const defaultFile = currentName(runnable)
+  if (defaultFile === undefined) {
+    return yield* problem(
+      `Xrio Browser ${record.version} was not made the default: this release of xrio is made for no version`
+    )
+  }
+  const { resolved, undo } = yield* openForBuilds(directory)
+  return yield* whileLocked(
+    resolved,
+    options.lockWait ?? lockWait,
+    Effect.gen(function*() {
+      const now = yield* current(resolved, runnable).pipe(Effect.orElseSucceed(() => Option.none()))
+      if (Option.isSome(now) && options.keeps(now.value)) {
+        return { executablePath: now.value.executablePath, current: now.value.version, madeCurrentByAnother: true }
+      }
+      const again = yield* recordIn(joinedAsWritten(resolved, found.name))
+      if (Option.isNone(again) || JSON.stringify(again.value.record) !== JSON.stringify(record)) {
+        return yield* problem("its folder no longer holds it whole")
+      }
+      yield* Effect.uninterruptible(pointTo(resolved, defaultFile, found.name, record))
+      return { executablePath: again.value.executablePath, current: record.version, madeCurrentByAnother: false }
+    })
+  ).pipe(
+    Effect.catchTag("PlatformError", (error) => Effect.fail(problem(error.message))),
+    Effect.onError(() => undo),
+    Effect.mapError((error) =>
+      problem(
+        `Xrio Browser ${record.version} was not made the default, and the build xrio ran is kept: ${error.message}`
+      )
+    )
+  )
+})
+
 /** How long a build has to start and answer, as the Engine gives a browser by default. */
 const startTimeout = Duration.seconds(30)
 
@@ -556,10 +768,8 @@ const startTimeout = Duration.seconds(30)
  * build `xrio` runs by default, only once all of it has been checked:
  *
  * - The browser directory is opened as the state directory is
- *   (`Storage.openStateDirectory`), on one resolution. It is refused when it
- *   exists and is not this user's own, or other users may write in it
- *   (`refuseShared`), before its permissions are changed, so that an update
- *   never makes what it holds private, and so trusted. It is then made
+ *   (`openForBuilds`), on one resolution: refused when it exists and is not
+ *   this user's own, or other users may write in it, and otherwise made
  *   private, and every later step takes the resolved path.
  * - The archive is saved there, held to the length the list gives and
  *   hashed as it comes. Only an archive whose length and SHA-256 are the
@@ -567,17 +777,18 @@ const startTimeout = Duration.seconds(30)
  * - Its executable must resolve, links followed, to a file inside that
  *   folder that this user may run, say, asked, the version the list gives
  *   (`versionOf`), and start as the Engine starts a browser and say it again
- *   (`startsAs`).
+ *   (`startsAs`). The folder's record (`recordName`) is then written in it.
  * - Then, while this install alone holds the folder's lock
  *   (`whileLocked`), the build this release runs by default is read again:
  *   one that `options.keeps` keeps, by default a build as new or newer that
  *   this release runs (`runnable`, by `ReleaseList.standsFor`), as another
  *   install may have made it, is kept, and this one left; any other is
- *   installed over, its folder kept. Otherwise the folder takes the build's version as its name, or,
- *   where a folder of that version is there already, a name of its own
- *   beside it, and this release's default file (`currentName`), synced to
- *   the disk first, names it and its build's identifier, each by a rename, all as one step a stop does
- *   not cut. The default of a release that runs other builds, or of one on
+ *   installed over, its folder kept. Otherwise the folder takes the build's
+ *   version as its name, or, where a folder of that version is there
+ *   already, a name of its own beside it, and this release's default file
+ *   (`currentName`) names it, its build's identifier and its archive's
+ *   SHA-256 (`pointTo`), each by a rename, all as one step a stop does not
+ *   cut. The default of a release that runs other builds, or of one on
  *   another platform, is left as it is. So an install that fails or is
  *   stopped leaves `xrio` running the old build or the new one whole, never
  *   part of one. A loss of power soon after can still leave the build's own
@@ -585,7 +796,8 @@ const startTimeout = Duration.seconds(30)
  *
  * Whatever fails, or stops it, the archive and the unpacked folder are
  * deleted, and so is the folder this install placed if it never became
- * current, while the lock is still held, and the build `xrio` ran is kept.
+ * current, while the lock is still held; the build `xrio` ran is kept, and
+ * what opening the browser directory changed is undone (`openForBuilds`).
  * Every build already installed stays, a build a default file names that
  * cannot be run among them, since an Engine still running may be running
  * one. Gives the executable's path, the version `xrio` now runs, and
@@ -606,12 +818,15 @@ export const install = Effect.fn("BrowserBuilds.install")(function*(
     return yield* problem(`Xrio Browser ${version} was not installed: this release of xrio is made for no version`)
   }
   // Resolved once: refused if others may write in it, before it is made private.
-  const resolved = yield* Storage.openStateDirectory(directory, { refuseShared: true }).pipe(
-    Effect.mapError((error) => problem(`The browser directory ${error.path} cannot hold builds: ${error.reason}`))
-  )
+  const { resolved, undo } = yield* openForBuilds(directory)
   const archive = joinedAsWritten(resolved, scratchName("download"))
   const unpacked = joinedAsWritten(resolved, scratchName("installing"))
-  const pointer = joinedAsWritten(resolved, scratchName("current"))
+  const record: FolderRecord = {
+    version,
+    build: download.build,
+    sha256: download.sha256,
+    executable: download.executable
+  }
   const folderOf = (name: string) => joinedAsWritten(resolved, name)
   // Each of this install's own, whole, a folder in it unpacked without its user's write permission among them.
   const removed = (path: string) => {
@@ -655,6 +870,7 @@ export const install = Effect.fn("BrowserBuilds.install")(function*(
     )
     if (says !== version) return yield* problem(`its browser says it is ${says}, where the list gives ${version}`)
     yield* startsAs(executable, version, options.startTimeout ?? startTimeout)
+    yield* writeSynced(joinedAsWritten(unpacked, recordName), `${JSON.stringify(record)}\n`)
     return yield* whileLocked(
       resolved,
       options.lockWait ?? lockWait,
@@ -671,25 +887,13 @@ export const install = Effect.fn("BrowserBuilds.install")(function*(
         const folder = folderOf(name)
         let placed = false
         let published = false
-        // The folder's rename, the pointer's write and the switch, as one step a stop does not cut, with the record
-        // of how far it went, so that what is undone is exactly what was made.
+        // The folder's rename and the switch, as one step a stop does not cut, with the record of how far it
+        // went, so that what is undone is exactly what was made.
         return yield* Effect.uninterruptible(Effect.gen(function*() {
           yield* fileSystem.rename(unpacked, folder)
           placed = true
-          yield* writeSynced(
-            pointer,
-            `${
-              JSON.stringify({
-                version,
-                build: download.build,
-                ...(name === version ? {} : { folder: name }),
-                executable: download.executable
-              })
-            }\n`
-          )
-          yield* fileSystem.rename(pointer, joinedAsWritten(resolved, defaultFile))
+          yield* pointTo(resolved, defaultFile, name, record)
           published = true
-          yield* syncFolder(resolved)
           return {
             executablePath: joinedAsWritten(folder, download.executable),
             current: version,
@@ -707,6 +911,8 @@ export const install = Effect.fn("BrowserBuilds.install")(function*(
     Effect.mapError((error) =>
       problem(`Xrio Browser ${version} was not installed, and the build xrio ran is kept: ${error.message}`)
     ),
-    Effect.ensuring(Effect.all([removed(archive), removed(unpacked), removed(pointer)], { discard: true }))
+    Effect.ensuring(Effect.all([removed(archive), removed(unpacked)], { discard: true })),
+    // Once the scratch is gone, so that a folder this install made is empty again.
+    Effect.onError(() => undo)
   )
 })

@@ -72,12 +72,10 @@ export const pinnedFor = (pin: PinnedBuild, platform: string): PinnedDownload | 
 /**
  * The download for `platform` of the build `version` that `pinned` names,
  * in `list`, the list at `listUrl`, as `xrio browser install` can use it, or
- * why it cannot. It is the first of the list's downloads for `platform` of a
- * build of `version`, a security build or not, whose build's identifier is
- * the pin's, judged as `xrio browser update` judges a download
- * (`ReleaseList.usableOf`), and taken only where its SHA-256 is the pin's
- * too: so the archive verified before anything of it is used is the one this
- * release pins, and its length is the one the list gives.
+ * why it cannot: the list's download of the pinned build's identifier
+ * (`ReleaseList.downloadOfBuild`), taken only where its SHA-256 is the pin's
+ * too, so that the archive verified before anything of it is used is the
+ * one this release pins, and its length is the one the list gives.
  */
 export const downloadIn = (
   list: ReleaseList.ReleaseList,
@@ -86,18 +84,16 @@ export const downloadIn = (
   pinned: PinnedDownload,
   platform: string
 ): Result.Result<ReleaseList.Usable, string> => {
-  const record = list.builds
-    .filter((build) => build.version === version && Object.hasOwn(build.downloads, platform))
-    .map((build) => build.downloads[platform])
-    .find((download) =>
-      typeof download === "object" && download !== null && "build" in download && download.build === pinned.build
-    )
-  if (record === undefined) {
-    return Result.fail(`the release list gives no download of its build ${pinned.build} for ${platform}`)
-  }
-  const usable = ReleaseList.usableOf(record, listUrl, platform)
+  const usable = ReleaseList.downloadOfBuild(list, listUrl, version, pinned.build, platform)
   if (Result.isFailure(usable)) return usable
   return usable.success.download.sha256 === pinned.sha256
     ? usable
     : Result.fail(`the release list gives its build ${pinned.build} a SHA-256 other than the one this release pins`)
 }
+
+/** Whether `installed` is the build `version` that `pinned` names: of its version, identifier and SHA-256. */
+export const isPinned = (
+  installed: { readonly version: string; readonly build: string | undefined; readonly sha256: string | undefined },
+  version: string,
+  pinned: PinnedDownload
+): boolean => installed.version === version && installed.build === pinned.build && installed.sha256 === pinned.sha256

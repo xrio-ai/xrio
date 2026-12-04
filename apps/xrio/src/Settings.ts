@@ -1703,10 +1703,13 @@ const fileKeys = allSettings.map((setting) => setting.names.key)
  * Reads every setting: its flag, if given; or else its variable; or else
  * the config files (`ConfigFile.load`): the one `--config` or `XRIO_CONFIG`
  * names alone, or else the working directory's `xrio.yaml` over the user's
- * own file; or else its default.
+ * own file; or else its default. With `options.installed` false, a browser
+ * no setting names is none, rather than the build installed for this
+ * release: for `xrio browser install`, which replaces a default that cannot
+ * be run, as one whose executable is gone, and so must not fail on it.
  */
 export const readSettings = Effect.fn("Settings.read")(
-  function*(config: Option.Option<string>, flags: SettingsFlags) {
+  function*(config: Option.Option<string>, flags: SettingsFlags, options: { readonly installed?: boolean } = {}) {
     const files = yield* load(config, fileKeys, yield* Place)
     const reads = yield* Effect.all({
       ...flags,
@@ -1720,7 +1723,7 @@ export const readSettings = Effect.fn("Settings.read")(
     // A browser no setting names is the build `xrio browser update` installed last for this release, if any;
     // none where the browser directory's default cannot be made, as from a relative HOME, since nothing can be
     // installed there, or where the Persona library cannot be read, since no build is then one this release runs.
-    const browser = Option.isSome(reads.browser.value)
+    const browser = Option.isSome(reads.browser.value) || options.installed === false
       ? reads.browser
       : yield* Effect.all([
         browserDirectoryOf(reads.browserDirectory.value).pipe(Effect.option),
