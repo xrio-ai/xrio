@@ -5,7 +5,7 @@ Subject: Download no ScreenAI library
 
 Chrome's PDF viewer asks for the ScreenAI library, a closed component
 of Google's, to find the text in a page that holds only images, and
-Reading Mode asks for it as its panel opens. Either registers the
+Reading Mode can ask for it as its panel opens. Either registers the
 component with the component updater, despite
 --disable-component-update, and the updater's next scheduled check asks
 for it, from an update server the user named as from Google's.
