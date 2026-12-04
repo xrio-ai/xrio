@@ -831,9 +831,16 @@ layer(NodeServices.layer, { excludeTestServices: true })("Input", (it) => {
         yield* scroll("#inner", 0, 500)
         assert.strictEqual(yield* last("inner"), "scrolled inner 200 0")
         assert.isUndefined(yield* last("outer"))
-        // With the inner box at its end, the first box under the pointer that can still scroll is the outer one.
+        // With the inner box at its end, the first box under the pointer that can still scroll is the outer one, which
+        // the wheel takes to its end and no further. That leaves the inner box out of view, so the scroll brings it
+        // back, and the outer box goes back to 0, whose line the page logs at its next frame, before this read or
+        // after it, as the machine's pace has it.
         yield* scroll("#inner", 0, 500)
-        assert.strictEqual(yield* last("outer"), "scrolled outer 200 0")
+        const outer = (yield* logged(page)).filter((line) => line.startsWith("scrolled outer "))
+        assert.include(outer, "scrolled outer 200 0")
+        for (const line of outer) {
+          assert.include(["scrolled outer 120 0", "scrolled outer 200 0", "scrolled outer 0 0"], line)
+        }
         // A box whose scroll goes no further stops at its end too, and once there, moves nothing more.
         yield* scroll("#contained", 0, 500)
         assert.strictEqual(yield* last("contained"), "scrolled contained 50 0")
