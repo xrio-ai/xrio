@@ -71,6 +71,23 @@ const restrictionLifted: ReadonlyArray<RegExp> = [
 ]
 
 /**
+ * The advice to run without the sandbox in `text`, the file `file`'s, one
+ * line for each switch a line names that turns a sandbox off and for each
+ * line that sets the restriction's setting to 0, by the file's path and the
+ * line's number.
+ */
+const adviceIn = (file: string, text: string): Array<string> =>
+  text.split("\n").flatMap((line, index) =>
+    Array.from(line.matchAll(sandboxSwitch), ([name]) => `names ${name}, a switch that turns the browser's sandbox off`)
+      .concat(
+        restrictionLifted.some((pattern) => pattern.test(line))
+          ? ["sets kernel.apparmor_restrict_unprivileged_userns to 0, for every program"]
+          : []
+      )
+      .map((what) => `${file}:${index + 1}: ${what}`)
+  )
+
+/**
  * What the checkout at `folder` holds of advice to run without the sandbox,
  * one line for each, by its path from it and the line's number: each line of
  * a file Git tracks, in Git's order, that names a switch that turns a
@@ -80,29 +97,18 @@ const restrictionLifted: ReadonlyArray<RegExp> = [
  */
 const sandboxAdviceFaults = (folder: string, allowed: ReadonlyMap<string, string> = allowedFiles): Array<string> => {
   const files = trackedFiles(folder)
-  const advising = new Set<string>()
-  const faults = files.flatMap((file) =>
-    readFileSync(join(folder, file), "utf8").split("\n").flatMap((line, index) => {
-      const switches = [...line.matchAll(sandboxSwitch)].map(([name]) => name)
-      const lifted = restrictionLifted.some((pattern) => pattern.test(line))
-      if (switches.length > 0 || lifted) advising.add(file)
-      if (allowed.has(file)) return []
-      const at = `${file}:${index + 1}`
-      return [
-        ...switches.map((name) => `${at}: names ${name}, a switch that turns the browser's sandbox off`),
-        ...(lifted ? [`${at}: sets kernel.apparmor_restrict_unprivileged_userns to 0, for every program`] : [])
-      ]
-    })
-  )
-  const tracked = new Set(files)
-  const stale = [...allowed.keys()].flatMap((file) =>
-    !tracked.has(file)
-      ? [`${file}: allowed to name a switch that turns a sandbox off, but not in the repository`]
-      : advising.has(file)
+  const advice = new Map(files.map((file) => [file, adviceIn(file, readFileSync(join(folder, file), "utf8"))]))
+  const faults = files.flatMap((file) => allowed.has(file) ? [] : advice.get(file) ?? [])
+  const stale = [...allowed.keys()].flatMap((file) => {
+    const found = advice.get(file)
+    if (found === undefined) {
+      return [`${file}: allowed to name a switch that turns a sandbox off, but not in the repository`]
+    }
+    return found.length > 0
       ? []
       : [`${file}: allowed to name a switch that turns a sandbox off, but names none and sets nothing`]
-  )
-  return [...faults, ...stale]
+  })
+  return faults.concat(stale)
 }
 
 describe("advice to run the browser without its sandbox", () => {
@@ -115,11 +121,13 @@ describe("advice to run the browser without its sandbox", () => {
       "docs/flag.md": "If the browser does not start, pass `--no-sandbox`.\n",
       "docs/one-dash.md": "Or start it with -no-sandbox.\n",
       "docs/upper.md": "Or with --NO-SANDBOX.\n",
-      "docs/one-layer.md": "Or turn off one layer:\n\n```sh\nchrome --disable-gpu-sandbox --disable-setuid-sandbox\n```\n",
+      "docs/one-layer.md":
+        "Or turn off one layer:\n\n```sh\nchrome --disable-gpu-sandbox --disable-setuid-sandbox\n```\n",
       "src/message.ts": "export const advice = \"start it with --no-zygote-sandbox=1\"\n",
       "scripts/start.sh": "#!/usr/bin/env bash\nexec chrome \"$@\" --disable-seccomp-filter-sandbox\n",
       "docs/sysctl.md": "Run `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0`.\n",
-      "docs/sysctl-file.md": "Write `kernel.apparmor_restrict_unprivileged_userns = 0` to `/etc/sysctl.d/60-userns.conf`.\n",
+      "docs/sysctl-file.md":
+        "Write `kernel.apparmor_restrict_unprivileged_userns = 0` to `/etc/sysctl.d/60-userns.conf`.\n",
       "docs/proc.md":
         "echo 0 | sudo tee /proc/sys/kernel/apparmor_restrict_unprivileged_userns\nprintf '0\\n' > /proc/sys/kernel/apparmor_restrict_unprivileged_userns\n",
       // The same words that are no such advice: the setting named as what restricts the namespaces, set to 1
