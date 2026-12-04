@@ -1,0 +1,107 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# The xrio image, for linux/amd64: `xrio serve`, the Engine with its listener,
+# with Xrio Browser and the location database. build.sh makes its context, the
+# packed xrio package, the browser's archive and the database, and gives each
+# file's SHA-256, which the steps below check before they use it, so that the
+# image holds the files a release names and no others.
+#
+# The browser runs with its sandbox on, which needs user namespaces: the
+# container runs under seccomp.json, beside this file, which allows them.
+# Without it, Docker's default profile refuses them, and the browser does not
+# start: the image never turns the sandbox off.
+
+# Ubuntu 24.04, the release CI's runner image runs the browser's tests on,
+# pinned by digest. Move it with UBUNTU_SNAPSHOT.
+ARG BASE=ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391
+
+FROM ${BASE} AS base
+# The moment whose Ubuntu packages the image installs, from Ubuntu's snapshot
+# service, which serves Ubuntu's archive as it was then, so that a build
+# without a layer cache installs the same versions. Moving it is how the image
+# gets Ubuntu's updates.
+ARG UBUNTU_SNAPSHOT=20261203T000000Z
+# The snapshot service is reached over https, and the base image has no
+# certificates to check its server by: so the first fetch, which installs
+# them, goes without that check. apt checks every file it fetches against
+# Ubuntu's signed index whatever the transport, as it does over the plain
+# http sources the base image names, so a server that is not Ubuntu's can
+# withhold packages but not change them. Every later fetch checks the
+# server. Then Node.js's one library the base image lacks, libatomic.
+RUN printf 'APT::Snapshot "%s";\n' "${UBUNTU_SNAPSHOT}" > /etc/apt/apt.conf.d/50xrio-snapshot \
+  && apt-get -o Acquire::https::Verify-Peer=false update \
+  && apt-get -o Acquire::https::Verify-Peer=false install -y --no-install-recommends ca-certificates \
+  && apt-get update \
+  && apt-get install -y --no-install-recommends libatomic1 \
+  && rm -rf /var/lib/apt/lists/*
+
+# Node.js and the xrio package. The package declares no dependencies and no
+# install script, so npm installs its files alone; only Node itself is copied
+# into the image, without npm, which nothing there runs.
+FROM base AS node
+ARG NODE_VERSION=26.13.1
+ARG NODE_SHA256=518674de2b621728a5e4486f5fb3b7d2900bb3cc4aa97969edaa463db99f9778
+ARG XRIO_PACKAGE_SHA256
+ADD https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-x64.tar.gz /tmp/node.tar.gz
+COPY xrio.tgz /tmp/xrio.tgz
+ENV PATH=/opt/node/bin:${PATH}
+RUN set -eu; \
+  echo "${NODE_SHA256}  /tmp/node.tar.gz" | sha256sum -c -; \
+  echo "${XRIO_PACKAGE_SHA256}  /tmp/xrio.tgz" | sha256sum -c -; \
+  mkdir /opt/node; \
+  tar -xzf /tmp/node.tar.gz -C /opt/node --strip-components=1 --no-same-owner; \
+  npm install --global --prefix /opt/xrio --ignore-scripts --no-audit --no-fund /tmp/xrio.tgz; \
+  /opt/xrio/bin/xrio --version
+
+# The browser, from the archive xrio browser update installs, and the location
+# database.
+FROM base AS browser
+ARG BROWSER_ARCHIVE_SHA256
+ARG LOCATION_DATABASE_SHA256
+COPY browser.tar.xz location-database.mmdb /tmp/
+RUN set -eu; \
+  echo "${BROWSER_ARCHIVE_SHA256}  /tmp/browser.tar.xz" | sha256sum -c -; \
+  echo "${LOCATION_DATABASE_SHA256}  /tmp/location-database.mmdb" | sha256sum -c -; \
+  apt-get update; \
+  apt-get install -y --no-install-recommends xz-utils; \
+  mkdir -p /opt/xrio/browser; \
+  tar -xJf /tmp/browser.tar.xz -C /opt/xrio/browser --no-same-owner; \
+  install -m 0644 /tmp/location-database.mmdb /opt/xrio/dbip-city-lite.mmdb
+
+FROM base
+# The libraries the browser links against that the base image lacks, each
+# package named for one of them (the image's record lists which); Xvfb, which
+# gives a headed Session its screen; and tini, the container's first process,
+# which passes signals on to xrio and reaps the processes a browser leaves to
+# it, as its crash handler, which it starts detached. prlimit, from
+# util-linux, with which the Engine lowers its core size limit, and tar are
+# in the base image.
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends \
+    libasound2t64 libatk-bridge2.0-0t64 libatk1.0-0t64 libatspi2.0-0t64 libcairo2 libcups2t64 libdbus-1-3 \
+    libexpat1 libgbm1 libglib2.0-0t64 libnspr4 libnss3 libpango-1.0-0 libx11-6 libxcb1 libxcomposite1 \
+    libxdamage1 libxext6 libxfixes3 libxkbcommon0 libxrandr2 \
+    xvfb tini \
+  && rm -rf /var/lib/apt/lists/*
+
+COPY --from=node /opt/node/bin/node /usr/local/bin/node
+COPY --from=node /opt/xrio /opt/xrio
+COPY --from=browser /opt/xrio/browser /opt/xrio/browser
+COPY --from=browser /opt/xrio/dbip-city-lite.mmdb /opt/xrio/dbip-city-lite.mmdb
+
+# A user of its own, which owns its home, where the Engine keeps its state, and
+# nothing else: the browser and the database are root's, and it only reads
+# them. Named by its number, so that a runtime can tell it is not root.
+RUN groupadd --gid 10001 xrio && useradd --uid 10001 --gid 10001 --create-home --shell /usr/sbin/nologin xrio
+USER 10001:10001
+WORKDIR /home/xrio
+
+# Off loopback, the Engine listens only with a server's key, given in
+# XRIO_API_KEY when the container starts, and refuses to start without one.
+ENV PATH=/opt/xrio/bin:${PATH} \
+  XRIO_BROWSER_PATH=/opt/xrio/browser/chrome \
+  XRIO_LOCATION_DATABASE=/opt/xrio/dbip-city-lite.mmdb \
+  XRIO_HOST=0.0.0.0 \
+  XRIO_PORT=8080
+EXPOSE 8080
+ENTRYPOINT ["/usr/bin/tini", "--", "xrio"]
+CMD ["serve"]

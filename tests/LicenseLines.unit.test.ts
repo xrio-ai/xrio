@@ -68,6 +68,7 @@ const ownLicenseFiles: ReadonlySet<string> = new Set([
  */
 const unmarkedFromOtherProjects: ReadonlyMap<string, string> = new Map([
   ["infra/ci-runner/seccomp.json", "Docker's default seccomp profile, with one rule added"],
+  ["infra/image/seccomp.json", "the same profile, as the image's users run it"],
   ["packages/driver/protocol/browser_protocol.json", "converted from Chromium's protocol definition"],
   ["packages/driver/protocol/js_protocol.json", "converted from V8's protocol definition"],
   ["packages/engine/dawn/gpu_info.json", "Dawn's GPU table, its license in a field of its own"]
