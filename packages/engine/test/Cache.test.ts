@@ -31,7 +31,7 @@ import * as Stopwatch from "../src/Stopwatch.ts"
 import * as Storage from "../src/Storage.ts"
 import { named, request } from "./CacheKeys.ts"
 import { removals } from "./CacheLog.ts"
-import { migrateAsNewer, readAsNewer } from "./NewerEngine.ts"
+import { countingStatements, findNewer, migrateAsNewer, readAsNewer } from "./NewerEngine.ts"
 import { floorFor } from "./SmallDisk.ts"
 import { hour, stepWallClockBack, withWallTime } from "./WallClock.ts"
 
@@ -251,6 +251,27 @@ describe("Cache", () => {
       assert.isNotEmpty(messages)
       assert.deepStrictEqual(yield* fileSystem.readDirectory(`${directory}/cache`), files)
       assert.deepStrictEqual(readAsNewer(directory, "SELECT key, stored_at, expires_at FROM cache_entries"), rows)
+    })))
+
+  it.effect("removes nothing more once Storage finds a newer Engine's version of the database", () =>
+    run(Effect.gen(function*() {
+      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const storage = yield* Storage.layer(directory).pipe(Layer.build, Effect.map(Context.get(Storage.Storage)))
+      const counted = countingStatements(storage)
+      yield* Cache.layer(directory, { keepCachedForMs: hour }).pipe(
+        Layer.provide(Layer.succeed(Storage.Storage, counted.storage)),
+        Layer.build
+      )
+      // Its first removal, as it opens, and then its next an hour on.
+      yield* TestClock.adjust(minute)
+      const first = yield* counted.statements
+      assert.isAbove(first, 0)
+      yield* TestClock.adjust(hour)
+      const second = yield* counted.statements
+      assert.isAbove(second, first)
+      yield* findNewer(directory, storage)
+      yield* TestClock.adjust(3 * hour)
+      assert.strictEqual(yield* counted.statements, second)
     })))
 
   it.effect("takes a result as old as each request allows, so a shorter maximum age loads live", () =>
@@ -1016,7 +1037,9 @@ describe("Cache", () => {
       const removed = yield* removals
       yield* removed.logging(
         Cache.layer(directory, { keepCachedForMs: hour }).pipe(
-          Layer.provide(Layer.succeed(Storage.Storage, Storage.Storage.of({ sql: recording }))),
+          Layer.provide(
+            Layer.succeed(Storage.Storage, Storage.Storage.of({ sql: recording, newer: Storage.neverNewer }))
+          ),
           Layer.build
         )
       )
@@ -1096,7 +1119,9 @@ describe("Cache", () => {
         const removed = yield* removals
         yield* removed.logging(
           Cache.layer(directory).pipe(
-            Layer.provide(Layer.succeed(Storage.Storage, Storage.Storage.of({ sql: recording }))),
+            Layer.provide(
+              Layer.succeed(Storage.Storage, Storage.Storage.of({ sql: recording, newer: Storage.neverNewer }))
+            ),
             Layer.build
           )
         )
@@ -1657,7 +1682,9 @@ describe("Cache", () => {
       // Too little room, so the cache refuses the result in its transaction.
       const room = Effect.succeed({ fileSystem: 1_024 * 1_024 + 10, database: 0, running: 0 })
       const cache = yield* Cache.layer(directory, { floor: yield* floorFor(1_024 * 1_024, room) }).pipe(
-        Layer.provide(Layer.succeed(Storage.Storage, Storage.Storage.of({ sql: failingRollback }))),
+        Layer.provide(
+          Layer.succeed(Storage.Storage, Storage.Storage.of({ sql: failingRollback, newer: Storage.neverNewer }))
+        ),
         Layer.build,
         Effect.map(Context.get(Cache.Cache))
       )

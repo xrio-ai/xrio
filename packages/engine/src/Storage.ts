@@ -4,6 +4,7 @@ import {
   Cause,
   Clock,
   Context,
+  Deferred,
   Duration,
   Effect,
   Exit,
@@ -56,7 +57,42 @@ export class MigrationFailed extends Schema.TaggedError<MigrationFailed>()("Migr
 export class Storage extends Context.Service<Storage, {
   /** The database. A backend other than SQLite would be another dialect of the same client. */
   readonly sql: SqlClient.SqlClient
+  /** What Storage has found of a newer Engine's version of the database (`Newer`). */
+  readonly newer: Newer
 }>()("xrio/engine/Storage") {}
+
+/**
+ * What Storage has found of a newer Engine's version of its database, once
+ * open: the `NewerDatabase` of the first statement it refused for one
+ * (`checkedConnection`), after which it refuses every statement. The Engine
+ * stops its work in the background then (`untilNewer`), and its interfaces
+ * answer every request with the contract's `EngineOutdated`.
+ */
+export interface Newer {
+  /** Waits until Storage has refused a statement for a newer version, and gives what it found. */
+  readonly found: Effect.Effect<NewerDatabase>
+  /** What Storage has found so far: the newer version, once it refused a statement for one. */
+  readonly foundNow: Effect.Effect<Option.Option<NewerDatabase>>
+}
+
+/**
+ * The `Newer` of a database no other Engine can move, as one in memory,
+ * whose version is never checked: it never finds one.
+ */
+export const neverNewer: Newer = { found: Effect.never, foundNow: Effect.succeedNone }
+
+/**
+ * `work`, a module's work in the background, until Storage finds a newer
+ * Engine's version of the database (`Newer`): then `first`, while `work`
+ * still runs, so that it can say what `work` leaves, and then `work` is
+ * interrupted, since every statement it would run is refused from then on,
+ * and its failures would only be logged again each time it ran.
+ */
+export const untilNewer = <A, E, R, R2 = never>(
+  newer: Newer,
+  work: Effect.Effect<A, E, R>,
+  first: (found: NewerDatabase) => Effect.Effect<void, never, R2> = () => Effect.void
+): Effect.Effect<void, E, R | R2> => Effect.raceFirst(Effect.asVoid(work), Effect.flatMap(newer.found, first))
 
 /**
  * One step of the schema, from the version before it to its own: the first
@@ -804,22 +840,28 @@ export const newerOf = (error: SqlError): NewerDatabase | undefined => {
  * keeps in the database's header, on `connection`, and refuses the
  * statement, as a `SqlError` whose cause is a `NewerDatabase`, when the
  * version has passed `known`. The first refusal once the database is open
- * (`opened`) is logged as an error, so that the Engine says why it stopped;
- * one as it opens is `migrate`'s to report. A log line that fails is
- * dropped.
+ * (`opened`) is logged as an error, so that the Engine says why it stopped,
+ * and given to `newer`, which the Engine's stop waits on; one as it opens is
+ * `migrate`'s to report. A log line that fails is dropped.
  */
 const versionCheck = Effect.fnUntraced(function*(known: number) {
   const state = yield* Ref.make<"opening" | "open" | "told">("opening")
+  const first = yield* Deferred.make<NewerDatabase>()
+  // The finding is marked, given to `newer` and logged in one step that no
+  // interruption cuts, as of a caller gone away: marked and not given, it
+  // would never be given, and the Engine would go on answering.
   const refuse = (newer: NewerDatabase) =>
     Ref.modify(state, (was) => [was === "open", was === "open" ? "told" : was] as const).pipe(
       Effect.flatMap((tell) =>
         tell
-          ? Effect.logError(newer.message).pipe(
+          ? Deferred.succeed(first, newer).pipe(
+            Effect.andThen(Effect.logError(newer.message)),
             Effect.annotateLogs({ found: newer.found, known: newer.known }),
             Effect.ignoreCause
           )
           : Effect.void
       ),
+      Effect.uninterruptible,
       Effect.andThen(Effect.fail(
         new SqlError({
           reason: new UnknownError({ message: "Storage refused the statement", cause: newer, operation: "execute" })
@@ -845,7 +887,14 @@ const versionCheck = Effect.fnUntraced(function*(known: number) {
         found <= known ? Effect.void : refuse(new NewerDatabase({ found, known }))
       )
     )
-  return { check, opened: Ref.set(state, "open") }
+  const newer: Newer = {
+    found: Deferred.await(first),
+    foundNow: Effect.flatMap(
+      Deferred.isDone(first),
+      (done) => done ? Effect.asSome(Deferred.await(first)) : Effect.succeedNone
+    )
+  }
+  return { check, opened: Ref.set(state, "open"), newer }
 })
 
 // What `checkedConnection` runs as it is: a checkpoint of the log, and a
@@ -1077,7 +1126,12 @@ const lockWaitsOffTheThread = Effect.fnUntraced(function*(
       (inTime) => acquirers.borrower((borrowed) => Effect.andThen(inTime, run(borrowed))),
       failedLocked
     )
-  return { sql: Object.assign(sql, { withTransaction }), unchecked, opened: version.opened }
+  return {
+    sql: Object.assign(sql, { withTransaction }),
+    unchecked,
+    opened: version.opened,
+    newer: checking ? version.newer : neverNewer
+  }
 })
 
 /**
@@ -1105,7 +1159,7 @@ const connect = Effect.fn("Storage.connect")(function*(filename: string, steps: 
     // Such as a Node built without SQLite.
     catch: (cause) => new StorageUnavailable({ path: filename, reason: `SQLite cannot be loaded: ${String(cause)}` })
   })
-  const { sql, unchecked, opened } = yield* open(make, filename).pipe(
+  const { sql, unchecked, opened, newer } = yield* open(make, filename).pipe(
     Effect.mapError(unavailable(filename)),
     Effect.flatMap((client) => lockWaitsOffTheThread(filename, client, steps.length)),
     Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make)
@@ -1140,7 +1194,7 @@ const connect = Effect.fn("Storage.connect")(function*(filename: string, steps: 
     Effect.withSpan("Storage.checkpointWriteAheadLog")
   )
   yield* Effect.forkScoped(checkpointWriteAheadLog.pipe(Effect.andThen(Effect.sleep(checkpointEvery)), Effect.forever))
-  return Storage.of({ sql })
+  return Storage.of({ sql, newer })
 })
 
 /**

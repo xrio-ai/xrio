@@ -8,7 +8,15 @@
  */
 import { Duration, Effect, Option, Redacted, Schema } from "effect"
 import { request } from "node:http"
-import { EngineDescription, EngineDescriptionResponse, ReleaseCheckState } from "xrio-contract"
+import {
+  EngineDescription,
+  EngineDescriptionResponse,
+  type EngineOutdated,
+  ErrorBody,
+  errorInfo,
+  fromErrorBody,
+  ReleaseCheckState
+} from "xrio-contract"
 import * as EngineRecord from "./EngineRecord.ts"
 import type { FoundEngine } from "./Finder.ts"
 
@@ -45,6 +53,19 @@ export const ReadDescription = Schema.Struct({
 })
 export type ReadDescription = typeof ReadDescription.Type
 
+const decodeErrorBody = Schema.decodeUnknownOption(Schema.fromJsonString(ErrorBody))
+
+/** The answer `body` of a `503`, as `ask` reads it: `engine_outdated`, when it is that error, or else unreadable. */
+const outdatedOf = (body: string): Effect.Effect<Asked> =>
+  Option.match(decodeErrorBody(body), {
+    onNone: () => Effect.succeed(unreadable),
+    onSome: (answer) =>
+      fromErrorBody(answer).pipe(
+        Effect.map((error): Asked => error._tag === "EngineOutdated" ? { _tag: "Outdated", error } : unreadable),
+        Effect.orElseSucceed(() => unreadable)
+      )
+  })
+
 const decodeDescription = Schema.decodeUnknownOption(
   Schema.fromJsonString(Schema.Struct({ ...EngineDescriptionResponse.fields, data: ReadDescription }))
 )
@@ -73,13 +94,16 @@ export const describe = Effect.fn("EngineAsked.describe")(function*(engine: Foun
 
 /**
  * What came of asking the Engine what it is (`ask`): its description, read
- * as `describe` reads it; an answer that gives none this `xrio` reads, a
+ * as `describe` reads it; its `engine_outdated`, the answer of an Engine
+ * older than its state directory's database to every request, which a
+ * command ends with; an answer that gives none this `xrio` reads, a
  * status other than `200`, a body the contract's response does not decode,
  * or one past `maxDescriptionBytes`; or no answer, a connection refused or
  * ended before the answer did, or none within `describeTimeout`.
  */
 export type Asked =
   | { readonly _tag: "Read"; readonly description: ReadDescription }
+  | { readonly _tag: "Outdated"; readonly error: EngineOutdated }
   | { readonly _tag: "Unreadable" }
   | { readonly _tag: "NoAnswer" }
 
@@ -87,10 +111,22 @@ const unreadable: Asked = { _tag: "Unreadable" }
 const noAnswer: Asked = { _tag: "NoAnswer" }
 
 /**
- * `describe`'s request, sent as it says, with what came of it (`Asked`), so
- * that a command can tell an Engine that did not answer from one whose
- * answer it cannot read. A URL no Engine listens at is asked nothing, and
- * read as an answer this `xrio` cannot read.
+ * What the Engine `engine` says of itself, asked with its key within
+ * `describeTimeout`, with what came of it (`Asked`), so that a command can
+ * tell an Engine that did not answer from one whose answer it cannot read,
+ * and one older than its state directory's database from both. Sent as the
+ * look's requests are (`Finder.ask`): only to a URL an Engine listens at
+ * (`EngineRecord.isEngineUrl`), by `node:http` with an agent of its own, so
+ * that no proxy the environment names carries it, with no redirect followed,
+ * and with the key set on the request rather than among the options
+ * `NODE_DEBUG=net` writes; a URL no Engine listens at is asked nothing, and
+ * read as an answer this `xrio` cannot read. One call takes the URL and the
+ * key from the Engine the look found, after it proved it holds the key and
+ * is the record's process (`Finder.look`): so it goes only to the URL of an
+ * Engine so proven. A stated limit: this request carries the key on a new
+ * connection after the proof, since the Engine serves one request a
+ * connection, so a process that takes the Engine's port in that instant
+ * receives it and its key. `describe` gives its description alone.
  */
 export const ask = Effect.fn("EngineAsked.ask")(function*(engine: FoundEngine) {
   if (!EngineRecord.isEngineUrl(engine.url)) return unreadable
@@ -108,9 +144,9 @@ export const ask = Effect.fn("EngineAsked.ask")(function*(engine: FoundEngine) {
         }
       })
       response.on("end", () => {
-        const answer = response.statusCode === 200
-          ? decodeDescription(Buffer.concat(chunks).toString("utf8"))
-          : Option.none()
+        const body = Buffer.concat(chunks).toString("utf8")
+        if (response.statusCode === errorInfo.EngineOutdated.status) return resume(outdatedOf(body))
+        const answer = response.statusCode === 200 ? decodeDescription(body) : Option.none()
         resume(Effect.succeed(Option.match(answer, {
           onNone: () => unreadable,
           onSome: ({ data }): Asked => ({ _tag: "Read", description: data })

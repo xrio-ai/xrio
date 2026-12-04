@@ -4,6 +4,7 @@ import { listen } from "@xrio-dev/engine/test/Servers"
 import { Effect, Option, Redacted } from "effect"
 import { createServer, type IncomingMessage } from "node:http"
 import type { Socket } from "node:net"
+import { EngineOutdated, Internal, toErrorBody } from "xrio-contract"
 import * as EngineAsked from "../src/EngineAsked.ts"
 
 /** What a stand-in Engine says of itself. */
@@ -121,6 +122,22 @@ describe("EngineAsked.ask", () => {
       ) {
         const { url } = yield* answering(status, body)
         assert.deepStrictEqual(yield* EngineAsked.ask({ url, pid: 1, key, instance: "" }), { _tag: "Unreadable" })
+      }
+    }).pipe(Effect.scoped))
+
+  it.live("reads the engine_outdated of an Engine older than its state directory's database, and no other 503", () =>
+    Effect.gen(function*() {
+      const outdated = new EngineOutdated({ message: "stop this older xrio", databaseVersion: 19, knownVersion: 18 })
+      const { url } = yield* answering(503, JSON.stringify(toErrorBody(outdated, "r1")))
+      assert.deepStrictEqual(yield* EngineAsked.ask({ url, pid: 1, key, instance: "" }), {
+        _tag: "Outdated",
+        error: outdated
+      })
+      for (const body of [JSON.stringify(toErrorBody(new Internal({ message: "inside" }))), "not JSON"]) {
+        const other = yield* answering(503, body)
+        assert.deepStrictEqual(yield* EngineAsked.ask({ url: other.url, pid: 1, key, instance: "" }), {
+          _tag: "Unreadable"
+        })
       }
     }).pipe(Effect.scoped))
 

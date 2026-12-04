@@ -157,7 +157,7 @@ const measuredStorage = (directory: string) =>
     }).pipe(Effect.orDie)
     return {
       storage,
-      measured: Storage.Storage.of({ sql }),
+      measured: Storage.Storage.of({ sql, newer: Storage.neverNewer }),
       emptyLog,
       most: () => most,
       logged: () => [...logged],
@@ -305,7 +305,7 @@ const renewalsSeen = (storage: Storage.Storage["Service"]) =>
           : statement
       }
     })
-    return { storage: Storage.Storage.of({ sql }), renewed }
+    return { storage: Storage.Storage.of({ sql, newer: Storage.neverNewer }), renewed }
   })
 
 /**

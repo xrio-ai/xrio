@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Context, type Effect, type Option, Schema } from "effect"
+import type { EngineOutdated } from "xrio-contract"
 import type { XrioClient } from "xrio-sdk/effect"
 import type { Reads } from "./Settings.ts"
 
@@ -56,5 +57,8 @@ export class EngineConnection extends Context.Service<EngineConnection, {
   readonly connect: (
     reads: Reads,
     config: Option.Option<string>
-  ) => Effect.Effect<XrioClient.XrioClient["Service"], EngineNotReached | SettingsDiffer | SettingsRefused>
+  ) => Effect.Effect<
+    XrioClient.XrioClient["Service"],
+    EngineNotReached | EngineOutdated | SettingsDiffer | SettingsRefused
+  >
 }>()("xrio/xrio/EngineConnection") {}

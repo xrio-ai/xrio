@@ -4,9 +4,10 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
 import { Content } from "@xrio-dev/content"
-import { Guard, LocationDatabase, Relay, SessionPool, Telemetry } from "@xrio-dev/engine"
+import { Engine, Guard, LocationDatabase, Relay, SessionPool, Storage, Telemetry } from "@xrio-dev/engine"
 import { exportedAt, makeCollector } from "@xrio-dev/engine/test/Collector"
 import { maxMindDb, temporaryFile } from "@xrio-dev/engine/test/MaxMindDb"
+import { findNewer, refusal as newerRefusal } from "@xrio-dev/engine/test/NewerEngine"
 import {
   type Answer,
   echoing,
@@ -18,6 +19,7 @@ import {
   Context,
   Deferred,
   Effect,
+  FileSystem,
   Layer,
   Logger,
   type LogLevel,
@@ -29,7 +31,7 @@ import {
 } from "effect"
 import type { Socket as NodeSocket } from "node:net"
 import { Writable } from "node:stream"
-import { ErrorBody } from "xrio-contract"
+import { ErrorBody, toErrorBody } from "xrio-contract"
 import * as CdpEndpoint from "../src/CdpEndpoint.ts"
 import { cdpClient } from "./CdpClient.ts"
 import { type Answer as RawAnswer, answerTo, answerToEnd, connection, connectRequest, exchange } from "./RawHttp.ts"
@@ -75,11 +77,16 @@ const answering: Answer = (command, browser) =>
  * test's scope closes. Gives the lines it logs, as JSON, in `logged`: those
  * of `level` and above, the default level, Info, unless given. With
  * `telemetry`, its spans and the same lines go to that collector too, as the
- * scope closes, the test's logger beside the telemetry's.
+ * scope closes, the test's logger beside the telemetry's. With `outdated`,
+ * the Engine's `Engine.Outdated` is that Layer's.
  */
 const endpointWith = (
   answer: Answer,
-  options: { readonly telemetry?: Layer.Layer<never>; readonly level?: LogLevel.LogLevel } = {}
+  options: {
+    readonly telemetry?: Layer.Layer<never>
+    readonly level?: LogLevel.LogLevel
+    readonly outdated?: Layer.Layer<never>
+  } = {}
 ) =>
   Effect.gen(function*() {
     const browser = yield* makeStandInBrowser(answer)
@@ -108,7 +115,8 @@ const endpointWith = (
         Layer.provide(loggers),
         Layer.provide(
           options.level === undefined ? Layer.empty : Layer.succeed(References.MinimumLogLevel, options.level)
-        )
+        ),
+        Layer.provide(options.outdated ?? Layer.empty)
       )
     )
     const { url } = Context.get(built, CdpEndpoint.CdpEndpoint)
@@ -241,6 +249,52 @@ layer(NodeServices.layer, { excludeTestServices: true })("CdpEndpoint.layer", (i
       assert.strictEqual(answer.id, 1)
       assert.strictEqual(answer.result.product, "HeadlessChrome/156.0.0.0")
     }).pipe(Effect.scoped))
+
+  it.effect(
+    "closes a client's connection, and answers engine_outdated, once the Engine finds its database at a newer release's version",
+    () =>
+      Effect.gen(function*() {
+        const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+        const storage = yield* Storage.layer(directory).pipe(Layer.build, Effect.map(Context.get(Storage.Storage)))
+        const { url, port } = yield* endpointWith(answering, {
+          outdated: Engine.outdatedLayer.pipe(Layer.provide(Layer.succeed(Storage.Storage, storage)))
+        })
+        // A client connected before, which the endpoint serves, its Session started.
+        const connected = yield* cdpClient(url, key)
+        yield* findNewer(directory, storage)
+        // That client's connection is closed, saying why, and a new one is refused.
+        const closed = yield* connected.closedWith.pipe(Effect.timeout("5 seconds"))
+        assert.strictEqual(closed.code, 1011)
+        assert.match(closed.reason, /^engine_outdated: this Engine is older than its state directory's database/)
+        const answer = yield* answerTo(
+          "127.0.0.1",
+          port,
+          upgradeRequest(CdpEndpoint.path, `Host: 127.0.0.1:${port}\r\nAuthorization: Bearer ${key}\r\n`)
+        )
+        assert.strictEqual(answer.statusLine, "HTTP/1.1 503 Service Unavailable")
+        const { requestId: _, ...error } = errorOf(answer.body)
+        assert.deepStrictEqual(error, toErrorBody(Engine.outdatedOf(newerRefusal)).error)
+        // And a CONNECT the endpoint lets in, which it answers apart from its routes.
+        const connectAnswer = yield* answerToEnd(
+          "127.0.0.1",
+          port,
+          connectRequest(`Bearer ${key}`, `Host: 127.0.0.1:${port}\r\n`)
+        )
+        assert.match(connectAnswer, /^HTTP\/1\.1 503 Service Unavailable\r\n/)
+        assert.include(connectAnswer, "\"type\":\"engine_outdated\"")
+        // The REST API's three requests to stop the Engine, which this listener does not serve, are spared nowhere here.
+        for (const path of ["/v1/engine/proof", "/v1/engine/challenge", "/v1/engine/stop"]) {
+          const stopping = yield* answerTo(
+            "127.0.0.1",
+            port,
+            `POST ${path} HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nAuthorization: Bearer ${key}\r\nContent-Length: 0\r\n\r\n`
+          )
+          assert.strictEqual(stopping.statusLine, "HTTP/1.1 503 Service Unavailable", path)
+          assert.strictEqual(errorOf(stopping.body).type, "engine_outdated", path)
+        }
+      }).pipe(Effect.scoped),
+    30_000
+  )
 
   it.effect("refuses a request without the key, or with another, before anything starts", () =>
     Effect.gen(function*() {

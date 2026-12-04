@@ -3,6 +3,7 @@ import { assert, describe, it } from "@effect/vitest"
 import { Deferred, Effect, Exit, Fiber } from "effect"
 import { spawn } from "node:child_process"
 import { PassThrough, Writable } from "node:stream"
+import { EngineOutdated } from "xrio-contract"
 import { EngineNotReached, SettingsDiffer } from "../src/EngineConnection.ts"
 import { endCodeOf, foundEngineProblem, makeLineWriter, readInput, settleOutput } from "../src/McpCommand.ts"
 import type { ReadLine } from "../src/McpRelay.ts"
@@ -151,10 +152,15 @@ describe("xrio mcp's reading of standard input", () => {
 })
 
 describe("xrio mcp's refusal of an Engine it found", () => {
-  it("gives an Engine whose settings differ as refused, in the refusal's words, and one that did not answer as not reached", () => {
+  it("gives an Engine whose settings differ, or that is older than its database, as refused, in the refusal's words, and one that did not answer as not reached", () => {
     const refused = foundEngineProblem(new SettingsDiffer({ settings: ["webhookSecret"] }))
     assert.strictEqual(refused._tag, "EngineRefused")
     assert.include(refused.reason, "The running Engine runs with other settings than this command's: webhookSecret")
+    // One older than its state directory's database is refused in its engine_outdated's words.
+    const outdated = foundEngineProblem(
+      new EngineOutdated({ message: "stop this older xrio", databaseVersion: 19, knownVersion: 18 })
+    )
+    assert.deepStrictEqual(outdated._tag === "EngineRefused" ? outdated.reason : outdated._tag, "stop this older xrio")
     const unanswered = foundEngineProblem(new EngineNotReached({ reason: "The Engine did not answer" }))
     assert.deepStrictEqual(
       unanswered._tag === "EngineGone" ? [unanswered.reason, unanswered.mayHaveArrived] : unanswered._tag,

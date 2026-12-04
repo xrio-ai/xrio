@@ -28,7 +28,7 @@ import { ResolvedMode, Verdict } from "xrio-contract"
 import * as Playbook from "../src/Playbook.ts"
 import * as Site from "../src/Site.ts"
 import * as Storage from "../src/Storage.ts"
-import { assertRefusedForNewer, migrateAsNewer, readAsNewer } from "./NewerEngine.ts"
+import { assertRefusedForNewer, countingStatements, findNewer, migrateAsNewer, readAsNewer } from "./NewerEngine.ts"
 import { messageOf, openPlaybooks } from "./Playbooks.ts"
 import { floorFor, setRoom } from "./SmallDisk.ts"
 
@@ -370,6 +370,24 @@ describe("Playbooks", () => {
       assert.deepStrictEqual(yield* keptOf(storage, acme), { attempts: 0, sites: 0 })
     }).pipe(Effect.scoped))
 
+  it.effect("forgets nothing more once Storage finds a newer Engine's version of the database", () =>
+    Effect.gen(function*() {
+      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const storage = yield* Storage.layer(directory).pipe(Layer.build, Effect.map(Context.get(Storage.Storage)))
+      const counted = countingStatements(storage)
+      yield* openPlaybooks(counted.storage)
+      // Its first look for Sites to forget, as it opens, and then its next a minute on.
+      yield* later("1 second")
+      const first = yield* counted.statements
+      assert.isAbove(first, 0)
+      yield* later("1 minute")
+      const second = yield* counted.statements
+      assert.isAbove(second, first)
+      yield* findNewer(directory, storage)
+      yield* later("10 minutes")
+      assert.strictEqual(yield* counted.statements, second)
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
   it.effect("records, resets and reads nothing once a newer Engine has migrated the database", () =>
     Effect.gen(function*() {
       const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
@@ -697,7 +715,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Playbooks, on disk", (
                 })
               : Reflect.get(target, property, receiver)
         })
-        yield* openPlaybooks(Storage.Storage.of({ sql: measured }), { forgetAfterMs: 0 })
+        yield* openPlaybooks(Storage.Storage.of({ sql: measured, newer: Storage.neverNewer }), { forgetAfterMs: 0 })
         yield* Effect.repeat(
           storage.sql<{ readonly n: number }>`SELECT COUNT(*) AS n FROM playbook_sites`,
           { until: ([row]) => row?.n === 0, schedule: Schedule.spaced("20 millis") }

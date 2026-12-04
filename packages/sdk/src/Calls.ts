@@ -35,6 +35,7 @@ import {
   decodeFetchUrlsRequest,
   decodeMapRequest,
   decodeSearchRequest,
+  type EngineOutdated,
   ErrorBody,
   errorInfo,
   ErrorType,
@@ -84,8 +85,14 @@ import type {
   SearchRequest
 } from "./Requests.ts"
 
-/** The errors every request can end with, before or apart from its operation. */
-export type EveryRequestError = Unauthorized | InvalidRequest | Internal
+/**
+ * The errors every request can end with, before or apart from its
+ * operation: `EngineOutdated` once the Engine has found its database at a
+ * newer release's version, which it answers every request with until it
+ * stops, but for those that stop it; another Engine, of the newer release,
+ * may serve the request.
+ */
+export type EveryRequestError = Unauthorized | InvalidRequest | Internal | EngineOutdated
 
 /** The errors a Fetch can end with, of one URL or several. */
 export type FetchError = EveryRequestError | ForbiddenTarget | Blocked | NavigationFailed | Timeout | ActionFailed
@@ -191,7 +198,7 @@ interface Calls {
 }
 
 /** The errors of every request, by tag, as the contract's `RestApi` declares them. */
-const everyRequest = ["Unauthorized", "InvalidRequest", "Internal"] as const satisfies ReadonlyArray<
+const everyRequest = ["Unauthorized", "InvalidRequest", "Internal", "EngineOutdated"] as const satisfies ReadonlyArray<
   EveryRequestError["_tag"]
 >
 

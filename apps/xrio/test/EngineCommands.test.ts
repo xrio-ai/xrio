@@ -14,11 +14,11 @@ import type { Socket } from "node:net"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { vi } from "vitest"
-import { EngineProofRequest, EngineStopRequest } from "xrio-contract"
+import { EngineOutdated, EngineProofRequest, EngineStopRequest, toErrorBody } from "xrio-contract"
 import { runningLine, stoppedLine } from "../src/EngineLines.ts"
 import * as EngineProof from "../src/EngineProof.ts"
 import * as EngineRecord from "../src/EngineRecord.ts"
-import { engineNotRunning, engineUnavailable } from "../src/ExitCode.ts"
+import { engineNotRunning, engineUnavailable, exitCodes } from "../src/ExitCode.ts"
 import * as Finder from "../src/Finder.ts"
 import * as KeyFile from "../src/KeyFile.ts"
 import * as ProcessState from "../src/ProcessState.ts"
@@ -340,6 +340,30 @@ describe("xrio mcp with an Engine running", () => {
   )
 
   it.live(
+    "ends with engine_outdated's code and words where the Engine is older than its state directory's database",
+    () =>
+      Effect.gen(function*() {
+        const message = "The database is at version 19 of its schema, from a newer release of xrio, and this Engine " +
+          "knows 18, so it reads and writes nothing more there: stop this older xrio, or start it again on the newer " +
+          "release"
+        const outdated = new EngineOutdated({ message, databaseVersion: 19, knownVersion: 18 })
+        // With a webhook secret, which the check compares, and with none, the default.
+        for (const variables of [{ XRIO_WEBHOOK_SECRET: others }, {}]) {
+          const directory = yield* stateDirectory
+          yield* standIn(directory, (asked) =>
+            asked.keyed && asked.url === "/v1/engine"
+              ? { status: 503, body: JSON.stringify(toErrorBody(outdated, "r6")) }
+              : engineAnswer(asked))
+          const ran = yield* mcp(directory, variables)
+          assert.strictEqual(ran.code, exitCodes.engine_outdated, ran.stderr)
+          assert.strictEqual(ran.stdout, "")
+          assert.include(ran.stderr, message)
+        }
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    60_000
+  )
+
+  it.live(
     "uses an Engine that signs with its own secret, and, with none of its own, one that signs with any",
     () =>
       Effect.gen(function*() {
@@ -348,11 +372,12 @@ describe("xrio mcp with an Engine running", () => {
         const same = yield* mcp(directory, { XRIO_WEBHOOK_SECRET: engines })
         assert.strictEqual(same.code, 0, same.stderr)
         assert.include(askedFor(received), "GET /v1/engine")
-        // With no secret of its own, the Engine is used with its own settings, as before, and asked none of them.
+        // With no secret of its own, the Engine is used with its own settings, as before; it is still asked what it
+        // is, which tells of an Engine older than its database, and its settings are not compared.
         const asked = received.length
         const none = yield* mcp(directory, {})
         assert.strictEqual(none.code, 0, none.stderr)
-        assert.notInclude(askedFor(received.slice(asked)), "GET /v1/engine")
+        assert.include(askedFor(received.slice(asked)), "GET /v1/engine")
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
     60_000
   )
@@ -516,6 +541,33 @@ describe("xrio status and xrio stop", () => {
       assert.strictEqual(said, "It did not say which browser it runs or what its release check has found")
       assert.deepStrictEqual(rest, [""])
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)), 60_000)
+
+  it.live(
+    "say an Engine older than its state directory's database runs, that it is, and what to do, with engine_outdated's code",
+    () =>
+      Effect.gen(function*() {
+        const directory = yield* stateDirectory
+        const message = "The database is at version 19 of its schema, from a newer release of xrio, and this Engine " +
+          "knows 18, so it reads and writes nothing more there: stop this older xrio, or start it again on the newer " +
+          "release"
+        const outdated = new EngineOutdated({ message, databaseVersion: 19, knownVersion: 18 })
+        const { holder } = yield* standIn(
+          directory,
+          (asked) =>
+            asked.keyed && asked.url === "/v1/engine"
+              ? { status: 503, body: JSON.stringify(toErrorBody(outdated, "r7")) }
+              : engineAnswer(asked)
+        )
+        const status = yield* xrio(["status"], { env: { XRIO_STATE_DIRECTORY: directory } })
+        assert.strictEqual(status.code, exitCodes.engine_outdated, status.stderr)
+        assert.include(
+          status.stdout,
+          `An Engine runs on ${directory}: process ${holder.child.pid}, at http://127.0.0.1:`
+        )
+        assert.include(status.stderr, message)
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    60_000
+  )
 
   it.live(
     "write the state directory's path without a URL's secrets a folder of it holds, naming and stopping it",

@@ -12,6 +12,7 @@ import {
   CrawlWebhook,
   engineKeyForm,
   engineLocalScheme,
+  engineOutdatedDescription,
   engineProofLabel,
   engineStopLabel,
   errorInfo,
@@ -164,6 +165,22 @@ describe("RestApi", () => {
     assert.include(typesAt("get", "/v1/jobs/{id}/pages", 400), "invalid_request")
   })
 
+  it("gives every operation engine_outdated at 503, with what to do, but the three that stop the Engine", () => {
+    const toStop = new Set(["post /v1/engine/challenge", "post /v1/engine/proof", "post /v1/engine/stop"])
+    for (const [path, item] of Object.entries(spec.paths)) {
+      for (const method of (["get", "post", "delete"] as const).filter((each) => item[each] !== undefined)) {
+        const types = typesAt(method, path, errorInfo.EngineOutdated.status)
+        if (toStop.has(`${method} ${path}`)) assert.notInclude(types, "engine_outdated", `${method} ${path}`)
+        else assert.deepStrictEqual(types, ["engine_outdated"], `${method} ${path}`)
+      }
+    }
+    assert.strictEqual(errorInfo.EngineOutdated.status, 503)
+    assert.isFalse(errorInfo.EngineOutdated.retryable)
+    const schema = spec.components.schemas["EngineOutdatedError"]
+    assert.strictEqual(schema?.description, engineOutdatedDescription)
+    assert.include(engineOutdatedDescription, "Stop this older xrio, or start it again on the newer release")
+  })
+
   it("asks every operation but the Engine's proof, its challenge and its stop for the Engine's key as a bearer token, and those for none", () => {
     assert.deepStrictEqual(spec.components.securitySchemes, {
       bearer: {
@@ -224,9 +241,9 @@ describe("RestApi", () => {
   })
 
   it("answers a Batch's and a Crawl's submission with 202 and its events as a stream of server-sent events", () => {
-    assert.hasAllKeys(operation("post", "/v1/batch").responses, ["202", "400", "401", "500"])
+    assert.hasAllKeys(operation("post", "/v1/batch").responses, ["202", "400", "401", "500", "503"])
     // A Crawl's webhook may lead where the Engine's Guard for webhooks refuses.
-    assert.hasAllKeys(operation("post", "/v1/crawl").responses, ["202", "400", "401", "403", "500"])
+    assert.hasAllKeys(operation("post", "/v1/crawl").responses, ["202", "400", "401", "403", "500", "503"])
     assert.hasAnyKeys(operation("get", "/v1/jobs/{id}/events").responses["200"]?.content ?? {}, ["text/event-stream"])
   })
 

@@ -7,7 +7,7 @@ import { configFlag } from "./ConfigFile.ts"
 import * as EngineAsked from "./EngineAsked.ts"
 import * as Lines from "./EngineLines.ts"
 import * as EngineProof from "./EngineProof.ts"
-import { engineNotRunning, engineUnavailable, usageError } from "./ExitCode.ts"
+import { engineNotRunning, engineUnavailable, exitCodes, usageError } from "./ExitCode.ts"
 import * as Finder from "./Finder.ts"
 import { endWith, writeOwnOutput } from "./Output.ts"
 import * as ProcessState from "./ProcessState.ts"
@@ -196,7 +196,10 @@ const askStop = Effect.fn("EngineCommands.askStop")(function*(engine: Finder.Fou
  * command exits 0. A second line says which browser it runs and what its
  * release check has found, as it says of itself (`GET /v1/engine`), asked
  * with the key on a new connection after the proof, a stated limit, or that
- * it did not say, with no such answer in time, which leaves the exit code 0.
+ * it did not say, with no such answer in time, which leaves the exit code 0;
+ * or, for an Engine older than its state directory's database, which answers
+ * with `engine_outdated`, the error's own words on standard error, saying
+ * what to do, and the command exits with that error's code.
  * With none, it says so and exits with `engineNotRunning`. One that holds
  * the state directory but is not found running is waited for up to 10 s, as
  * one still starting, and then ends the command with `engineUnavailable`;
@@ -213,8 +216,11 @@ export const statusCommand = Command.make("status", engineFlags, (input) =>
     if (found._tag === "Running") {
       yield* writeOwnOutput(Lines.runningLine(opened, found.engine))
       // What the Engine says of itself, asked with the key the look found, in one call.
-      const described = yield* EngineAsked.describe(found.engine)
-      return yield* writeOwnOutput(Option.match(described, { onNone: Lines.notDescribed, onSome: Lines.describedLine }))
+      const asked = yield* EngineAsked.ask(found.engine)
+      if (asked._tag === "Outdated") return yield* endWith(asked.error.message, exitCodes.engine_outdated)
+      return yield* writeOwnOutput(
+        asked._tag === "Read" ? Lines.describedLine(asked.description) : Lines.notDescribed()
+      )
     }
     if (found._tag === "None") return yield* endWith(Lines.noEngine(opened), engineNotRunning)
     if (found._tag === "Unknown") return yield* endWith(Lines.notTold(opened, statusWait), engineUnavailable)

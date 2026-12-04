@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Content } from "@xrio-dev/content"
 import type { Browser } from "@xrio-dev/driver"
-import { Duration, Effect, type FileSystem, Layer, type Path, Schema } from "effect"
+import { Cause, Context, Duration, Effect, Exit, type FileSystem, Layer, Option, type Path, Schema } from "effect"
 import type { ChildProcessSpawner } from "effect/process"
 import { availableParallelism, totalmem } from "node:os"
 import {
   defaultJobMaxStoredBytes,
   defaultJobRetentionMs,
+  EngineOutdated,
   maxBatchPageRequestBytes,
   maxBatchPageResultBytes
 } from "xrio-contract"
@@ -607,6 +608,69 @@ export type EngineUnavailable =
   | PersonaLibrary.PersonaLibraryError
 
 /**
+ * What an Engine has found of a newer release's version of its state
+ * directory's database (`Storage.Newer`), as the contract's
+ * `EngineOutdated`, which its interfaces answer every request with from
+ * then on (`answeringOutdated`), but for those that stop it: what it has
+ * found so far (`now`), and a wait until it finds it (`found`), for what an
+ * interface keeps open, as a DevTools client's connection. An Engine gives
+ * its own (`layer`); without one, as for a test's handlers, none is found.
+ */
+export const Outdated = Context.Reference<{
+  readonly now: Effect.Effect<Option.Option<EngineOutdated>>
+  readonly found: Effect.Effect<EngineOutdated>
+}>("xrio/engine/Engine/Outdated", { defaultValue: () => ({ now: Effect.succeedNone, found: Effect.never }) })
+
+/** The contract's `EngineOutdated` for the newer version Storage found. */
+export const outdatedOf = (found: Storage.NewerDatabase): EngineOutdated =>
+  new EngineOutdated({ message: found.message, databaseVersion: found.found, knownVersion: found.known })
+
+/** `Outdated` as Storage finds it (`Storage.Newer`), as an Engine gives it (`layer`). */
+export const outdatedLayer = Layer.effect(
+  Outdated,
+  Effect.map(Storage.Storage, ({ newer }) => ({
+    now: Effect.map(newer.foundNow, Option.map(outdatedOf)),
+    found: Effect.map(newer.found, outdatedOf)
+  }))
+)
+
+/**
+ * `error`, or, once the Engine has found a newer version of its database
+ * (`Outdated`), `EngineOutdated` in its place: for a failure that comes
+ * apart from a request's own end, as a stream's after its answer began.
+ */
+export const outdatedInPlaceOf = <E>(error: E): Effect.Effect<E | EngineOutdated> =>
+  Effect.flatMap(Outdated, ({ now }) => Effect.map(now, (found) => Option.isSome(found) ? found.value : error))
+
+/**
+ * `request`, a request to the Engine, refused with `EngineOutdated` once the
+ * Engine has found a newer version of its database (`Outdated`): before it
+ * starts, and in place of whatever it ends with once one is found, its
+ * answer as its failure, as when its own statement was the first Storage
+ * refused for it, or a write of its own was refused while it still
+ * answered, as a cached result's: an older Engine cannot vouch for what it
+ * answers once a newer one serves its state. One interrupted ends so. A
+ * request whose answer reports a write it committed, as a job's submission,
+ * whose answer, the job's id, is the one way its caller can follow the job
+ * the newer Engine runs, keeps it (`commits`), so that its caller does not
+ * submit the job again.
+ */
+export const answeringOutdated = <A, E, R>(
+  request: Effect.Effect<A, E, R>,
+  options: { readonly commits?: boolean } = {}
+): Effect.Effect<A, E | EngineOutdated, R> =>
+  Effect.gen(function*() {
+    const { now } = yield* Outdated
+    const before = yield* now
+    if (Option.isSome(before)) return yield* Effect.fail(before.value)
+    const ended = yield* Effect.exit(request)
+    if (Exit.isFailure(ended) && Cause.hasInterrupts(ended.cause)) return yield* ended
+    if (Exit.isSuccess(ended) && options.commits === true) return yield* ended
+    const after = yield* now
+    return Option.isSome(after) ? yield* Effect.fail(after.value) : yield* ended
+  })
+
+/**
  * The job queue, which runs Batches and Crawls with the Fetcher under the
  * politeness limits that the Fetcher keeps to, with the job settings. A page
  * of a Site held for longer than it may wait is not kept back, so that it
@@ -678,9 +742,12 @@ const webhookSender = WebhookSender.sending.pipe(Layer.provideMerge(WebhookSende
  * also gives as `Storage.StateDirectory`. With `releaseCheck`, the release
  * check runs beside it, from once the browser has started, and stops before
  * the browser does; the Layer gives what it has found
- * (`ReleaseCheck.ReleaseCheckStatus`), `off` without it. As it starts,
- * before anything else, it warns when Node's own tracing or debugging of
- * requests is on, which records the requests it makes (`RequestTracing`).
+ * (`ReleaseCheck.ReleaseCheckStatus`), `off` without it. It gives what
+ * Storage finds of a newer release's version of the database (`Outdated`),
+ * and its work in the background stops once Storage finds one
+ * (`Storage.untilNewer`). As it starts, before anything else, it warns when
+ * Node's own tracing or debugging of requests is on, which records the
+ * requests it makes (`RequestTracing`).
  */
 export const layer = (
   options: EngineOptions
@@ -777,10 +844,11 @@ export const layer = (
           // reads the browser that pool started, and closes before it. The
           // core size limit comes first, whichever builds the pool.
           return options.releaseCheck === undefined
-            ? Layer.merge(engine, ReleaseCheck.statusOff)
-            : Layer.merge(engine, ReleaseCheck.layer(options.releaseCheck).pipe(Layer.provide(pool))).pipe(
-              Layer.provide(CoreSizeLimit.layer)
-            )
+            ? Layer.mergeAll(engine, ReleaseCheck.statusOff, outdatedLayer)
+            : Layer.mergeAll(engine, ReleaseCheck.layer(options.releaseCheck).pipe(Layer.provide(pool)), outdatedLayer)
+              .pipe(
+                Layer.provide(CoreSizeLimit.layer)
+              )
         })).pipe(Layer.provide(storage))
       )
     )

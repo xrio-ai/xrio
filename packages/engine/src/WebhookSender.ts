@@ -17,6 +17,7 @@ import {
   signWebhook
 } from "xrio-contract"
 import { Crawler } from "./Crawler.ts"
+import { type NewerDatabase, Storage, untilNewer } from "./Storage.ts"
 import { type Delivery, type Outcome, type Settled, WebhookOutbox, type WebhookOutboxFailed } from "./WebhookOutbox.ts"
 import { WebhookPost } from "./WebhookPost.ts"
 
@@ -129,9 +130,25 @@ const logFailure = (delivery: Delivery, failure: TryFailure) => {
   )
 }
 
+/**
+ * Names `delivery`, a last try that began, left to its lease as the Engine
+ * stopped writing, newer version `found`: the newer Engine counts the try as
+ * failed once the lease runs out, and gives the delivery up, whether its
+ * receiver took it or not.
+ */
+const named = (delivery: Delivery, found: NewerDatabase) =>
+  Effect.logError(
+    "A Crawl's webhook delivery was on its last try as the Engine stopped writing, so the newer Engine " +
+      "gives it up once its lease runs out"
+  ).pipe(
+    Effect.annotateLogs({ job: delivery.job, sequence: delivery.sequence, found: found.found }),
+    Effect.ignoreCause
+  )
+
 /** Builds the sender on the outbox, the webhooks' post and the Crawler. */
 export const make = Effect.fn("WebhookSender.make")(function*() {
   const outbox = yield* WebhookOutbox
+  const { newer } = yield* Storage
   const webhooks = yield* WebhookPost
   const crawler = yield* Crawler
   // One event is read and made into a body at a time, since a page's event
@@ -191,20 +208,62 @@ export const make = Effect.fn("WebhookSender.make")(function*() {
       )
     })
 
+  // The last tries that began and whose end could not be written before the
+  // Engine stopped writing, as on a lock held past the wait, left to their
+  // lease: named should it stop writing before that runs out.
+  const leftToLease = new Set<Delivery>()
+  yield* Effect.forkScoped(
+    Effect.flatMap(newer.found, (found) =>
+      Effect.flatMap(Clock.currentTimeMillis, (now) =>
+        Effect.forEach(
+          [...leftToLease].filter((delivery) => delivery.leaseEndsAt > now),
+          (delivery) => named(delivery, found),
+          { discard: true }
+        )))
+  )
+
+  // Names `delivery`, whose try began, when it was its last and its end
+  // could not be written, or the try was stopped, once the Engine has
+  // stopped writing; keeps it to be named should the Engine stop writing
+  // while its lease lasts, when its end could not be written before.
+  const nameLastTry = (delivery: Delivery, ended: "refused" | "stopped") =>
+    delivery.tries + 1 < delivery.triesAllowed ? Effect.void : Effect.flatMap(
+      newer.foundNow,
+      Option.match({
+        onNone: () =>
+          ended === "refused"
+            ? Effect.flatMap(Clock.currentTimeMillis, (now) =>
+              Effect.sync(() => {
+                for (const left of leftToLease) if (left.leaseEndsAt <= now) leftToLease.delete(left)
+                leftToLease.add(delivery)
+              }))
+            : Effect.void,
+        onSome: (found) => named(delivery, found)
+      })
+    )
+
   // Begins and sends `delivery`'s try, and settles it; `Lost` when it could
   // not begin, or its Crawl is no longer kept, which leaves its lease to run
-  // out, and counts no try.
+  // out, and counts no try. A try that began and is left to its lease, its
+  // end refused or the try stopped, is named when it was the last
+  // (`nameLastTry`).
   const sendAndSettle = (delivery: Delivery) =>
-    Effect.gen(function*() {
-      const body = yield* deliveryBody(delivery)
-      if (body._tag === "NotKept") return { _tag: "Lost" } as const
-      let outcome: Outcome = "failed"
-      if (body._tag === "Made") {
-        const endsBy = yield* outbox.begin(delivery)
-        if (Option.isNone(endsBy)) return { _tag: "Lost" } as const
-        outcome = yield* tryOnce(delivery, body.body, endsBy.value)
-      }
-      return yield* outbox.settle(delivery, outcome)
+    Effect.suspend(() => {
+      let begun = false
+      const nameIfBegun = (ended: "refused" | "stopped") =>
+        Effect.suspend(() => begun ? nameLastTry(delivery, ended) : Effect.void)
+      return Effect.gen(function*() {
+        const body = yield* deliveryBody(delivery)
+        if (body._tag === "NotKept") return { _tag: "Lost" } as const
+        let outcome: Outcome = "failed"
+        if (body._tag === "Made") {
+          const endsBy = yield* outbox.begin(delivery)
+          if (Option.isNone(endsBy)) return { _tag: "Lost" } as const
+          begun = true
+          outcome = yield* tryOnce(delivery, body.body, endsBy.value)
+        }
+        return yield* outbox.settle(delivery, outcome).pipe(Effect.tapError(() => nameIfBegun("refused")))
+      }).pipe(Effect.onInterrupt(() => nameIfBegun("stopped")))
     })
 
   const deliver = Effect.fn("WebhookSender.deliver")(function*(delivery: Delivery) {
@@ -232,10 +291,13 @@ export const make = Effect.fn("WebhookSender.make")(function*() {
  * as there is room for in flight (`maxWebhookDeliveriesInFlight`), sends
  * each beside the others, and looks again once one ends, or after
  * `webhookLookEvery`. A failure of the outbox is logged, naming no URL or
- * secret, and the next look goes on.
+ * secret, and the next look goes on. Once the Engine stops writing
+ * (`Storage.untilNewer`), it looks no more, and ends once the tries in
+ * flight have.
  */
 export const send = Effect.gen(function*() {
   const outbox = yield* WebhookOutbox
+  const { newer } = yield* Storage
   const { deliver } = yield* WebhookSender
   const running = yield* FiberSet.make<void>()
   const ended = yield* Queue.sliding<void>(1)
@@ -274,16 +336,26 @@ export const send = Effect.gen(function*() {
       )
     }
   }).pipe(Effect.withSpan("WebhookSender.look"))
-  return yield* look.pipe(
-    Effect.andThen(
-      Queue.take(ended).pipe(Effect.timeoutOrElse({ duration: webhookLookEvery, orElse: () => Effect.void }))
-    ),
-    Effect.forever
+  // It looks no more once the Engine stops writing (`untilNewer`), and waits
+  // for the tries in flight, so that one on its last try is named as its
+  // end is refused (`nameLastTry`).
+  yield* untilNewer(
+    newer,
+    look.pipe(
+      Effect.andThen(
+        Queue.take(ended).pipe(Effect.timeoutOrElse({ duration: webhookLookEvery, orElse: () => Effect.void }))
+      ),
+      Effect.forever
+    )
   )
+  return yield* FiberSet.awaitEmpty(running)
 }).pipe(Effect.scoped)
 
 /** The sender, on the outbox, the webhooks' post and the Crawler. */
 export const layer = Layer.effect(WebhookSender, make())
 
-/** Sends deliveries in the background until the layer's scope closes (`send`), on the sender and the outbox. */
+/**
+ * Sends deliveries in the background until the layer's scope closes, or the
+ * Engine stops writing (`send`), on the sender and the outbox.
+ */
 export const sending = Layer.effectDiscard(Effect.forkScoped(send))

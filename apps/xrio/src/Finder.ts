@@ -172,7 +172,7 @@ export interface Answer {
  * (`keylessPathList`), the stop with a digest made with the key in its place
  * (`EngineProof`), so that none of them gives the key to whatever answers at
  * the record's URL. A request that does carry the key, as
- * `EngineAsked.describe`'s, is sent otherwise, a stated limit.
+ * `EngineAsked.ask`'s, is sent otherwise, a stated limit.
  */
 export const ask = Effect.fn("Finder.ask")(function*(
   url: string,
