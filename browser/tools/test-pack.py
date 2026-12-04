@@ -502,9 +502,11 @@ class PackTest(unittest.TestCase):
                 graph = self.fixture.out / name
                 generated = graph.stat().st_mtime_ns
                 os.utime(graph, ns=(4_000_000_000 * 10**9, 4_000_000_000 * 10**9))
-                with self.assertRaisesRegex(pack.PackError, f"{name} is newer than the build's record"):
-                    self.fixture.pack(f"{name}.tar.xz")
-                os.utime(graph, ns=(generated, generated))
+                try:
+                    with self.assertRaisesRegex(pack.PackError, f"{name} is newer than the build's record"):
+                        self.fixture.pack(f"{name}.tar.xz")
+                finally:
+                    os.utime(graph, ns=(generated, generated))
 
     def test_refuses_a_folder_gn_has_not_generated(self):
         for name in ("args.gn", "build.ninja"):
@@ -512,10 +514,12 @@ class PackTest(unittest.TestCase):
                 graph = self.fixture.out / name
                 data = graph.read_bytes()
                 graph.unlink()
-                with self.assertRaisesRegex(pack.PackError, f"has no {name}"):
-                    self.fixture.pack(f"{name}.tar.xz")
-                Fixture.write(graph, data)
-                self.fixture.record()
+                try:
+                    with self.assertRaisesRegex(pack.PackError, f"has no {name}"):
+                        self.fixture.pack(f"{name}.tar.xz")
+                finally:
+                    Fixture.write(graph, data)
+                    self.fixture.record()
 
     def test_refuses_when_gn_cannot_name_chromes_runtime_dependencies(self):
         (self.root / "gn-tools/gn").write_text("#!/bin/sh\necho 'ERROR at //chrome/BUILD.gn' >&2\nexit 1\n")

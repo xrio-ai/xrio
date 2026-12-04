@@ -30,21 +30,23 @@ chrome/installer/linux/common/installer.py, lists them for this build, with
 their modes, binaries stripped; none of what it adds to a desktop, as icons,
 a wrapper script or a menu entry. A file the installer lists goes in only
 if this build makes it: if `gn desc OUT //chrome:chrome runtime_deps` names
-it among what chrome needs to run, read from the graph gn generated for the
-build, whose args.gn and build.ninja are no newer than the record. So a file
-an earlier build left in OUT, which the installer would find there, stays
-out, and an output directory with such files packs as one without them; and
-a graph generated again since the build, as `build.sh --gen-only` does,
-which may name such a file, is refused. Of those, it leaves out
-the setuid sandbox, which an archive a user unpacks cannot install with its
-owner and mode, and what LEFT_OUT names. To them it adds Xrio's own, as
+it among what chrome needs to run. gn answers that by evaluating SRC's
+build files again with OUT's args.gn, so it names what this build made only
+while SRC is the checkout as it was built and args.gn the build's own: it
+and build.ninja, which gn gen writes from it, must be no newer than the
+record. So a file an earlier build left in OUT, which the installer would
+find there, stays out, and an output directory with such files packs as
+one without them; and settings written again since the build, as
+`build.sh --gen-only` writes them, which may name such a file, are refused.
+Of those files, it leaves out what LEFT_OUT names and the setuid sandbox,
+which an archive a user unpacks cannot install with its owner and mode. So
+on a host that restricts unprivileged user namespaces, as Ubuntu 23.10 and
+later do with AppArmor, the archive's browser does not start until the
+host's AppArmor profile allows it. To those files it adds Xrio's own, as
 XRIO_OWN names them: libffmpeg.so only if gn names it too, and the fonts of
 xrio_fonts exactly as browser/fonts/sources.txt lists them, with their
 checksums, which build.sh holds that folder to. Nothing else of the output
-directory goes in. So on a
-host that restricts unprivileged user namespaces, as Ubuntu 23.10 and later
-do with AppArmor, the archive's browser does not start until the host's
-AppArmor profile allows it.
+directory goes in.
 
 Every file is copied once, hashed as it is copied, and every check reads
 that copy, which is what goes into the archive: a file changed in OUT or
@@ -312,15 +314,17 @@ def read_record(out):
     return Record(inputs[0], chrome[0], text, file_identity(stat))
 
 
-# What gn writes as it generates the build graph `gn desc` reads.
+# The settings build.sh writes for gn, which `gn desc` evaluates the build
+# files with, and the file gn gen writes from them, without which `gn desc`
+# takes OUT for no build directory.
 GRAPH = ("args.gn", "build.ninja")
 
 
 def check_graph(out, record):
-    """Refuses OUT's build graph unless gn generated it for the build RECORD
-    names: no file of GRAPH newer than the record. A graph generated again
-    since, by `build.sh --gen-only` or by hand, may name files that build
-    did not make, which an earlier build left there."""
+    """Refuses OUT unless its settings are the build's that RECORD names: no
+    file of GRAPH newer than the record. Settings written again since, by
+    `build.sh --gen-only` or by hand, may have gn name files that build did
+    not make, which an earlier build left there."""
     for name in GRAPH:
         try:
             generated = os.stat(out / name).st_mtime_ns
