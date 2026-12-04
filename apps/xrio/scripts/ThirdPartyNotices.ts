@@ -36,7 +36,7 @@ const allowedLicenses: ReadonlySet<string> = new Set([
 /** A package that an installed package carries inside its own files, as its own build bundled it. */
 interface EmbeddedPackage {
   readonly name: string
-  /** The version the host embeds, read from the host's files, whose license text this repository keeps. */
+  /** The version the host embeds, as the host's files show it, whose license text this repository keeps. */
   readonly version: string
   readonly license: string
   /** The package that embeds it, and the one version of it whose files were read for `version`. */
@@ -46,16 +46,21 @@ interface EmbeddedPackage {
 
 /**
  * The packages installed packages embed, each with the license it declares.
- * None of them is installed, so its license text cannot be read from
- * `node_modules`: this repository keeps it in `embedded/<name>@<version>/LICENSE`
- * beside this module, copied from that version's npm release. Each is kept for
- * one version of its host only, since another version of the host may embed
- * another version, whose copyright lines differ: a host at any other version
- * fails until its files are read again and the text kept for what it embeds.
- * pdf.js's legacy builds embed core-js, whose version they record as `3.51.0`.
+ * An embedded package need not be installed, nor installed at the version
+ * embedded, so its license text is not read from `node_modules`: this
+ * repository keeps it in `embedded/<name>@<version>/LICENSE` beside this
+ * module, copied from that version's npm release. Each is kept for one version
+ * of its host only, since another version of the host may embed another
+ * version, whose copyright lines differ: a host at any other version fails
+ * until its files are read again and the text kept for what it embeds.
+ *
+ * - pdf.js's legacy builds embed core-js, whose version they record as `3.51.0`.
+ * - tldts's builds but its ES one embed tldts-core, built from the same commit
+ *   as tldts-core 7.5.4, as the two releases' `gitHead` shows.
  */
 export const embeddedPackages: ReadonlyArray<EmbeddedPackage> = [
-  { name: "core-js", version: "3.51.0", license: "MIT", host: "pdfjs-dist", hostVersion: "6.5.438" }
+  { name: "core-js", version: "3.51.0", license: "MIT", host: "pdfjs-dist", hostVersion: "6.5.438" },
+  { name: "tldts-core", version: "7.5.4", license: "MIT", host: "tldts", hostVersion: "7.5.4" }
 ]
 
 /** Where this repository keeps the license texts of `embeddedPackages`. */
@@ -91,8 +96,11 @@ const WorkspaceSettings = Schema.Struct({
 })
 const decodeWorkspaceSettings = Schema.decodeUnknownEffect(WorkspaceSettings)
 
-/** A source map, as far as its `sources` name the files it was built from. */
-const SourceMap = Schema.Struct({ sources: Schema.Array(Schema.NullOr(Schema.String)) })
+/** A source map, as far as its `sources`, under its `sourceRoot`, name the files it was built from. */
+const SourceMap = Schema.Struct({
+  sourceRoot: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  sources: Schema.Array(Schema.NullOr(Schema.String))
+})
 const decodeSourceMap = Schema.decodeUnknownEffect(Schema.fromJsonString(SourceMap))
 
 /** One bundled package, as its notice names it. */
@@ -337,6 +345,9 @@ export type SourceMapReference =
 /** A `data:` URL of JSON in base64, with any parameters of its media type, as the `charset=utf-8` that bundlers write. */
 const inlineMap = /^data:application\/json(?:;[^;,]*)*;base64,/i
 
+/** Whether `url` starts with a scheme, as `data:` or `webpack:` does, and is no path. */
+const hasScheme = (url: string): boolean => /^[a-z][a-z0-9+.-]*:/i.test(url)
+
 /**
  * Where the source map is that `text`, a module's, names after its last
  * `sourceMappingURL=`, up to the first whitespace: a `data:` URL of JSON in
@@ -355,15 +366,17 @@ export const sourceMapReferenceOf = (text: string): SourceMapReference | undefin
     return { _tag: "Inline", json: Buffer.from(url.slice(inline[0].length), "base64").toString("utf8") }
   }
   if (/^data:/i.test(url)) return { _tag: "Unreadable", url }
-  if (url === "" || /^[a-z][a-z0-9+.-]*:/i.test(url) || url.startsWith("/")) return undefined
+  if (url === "" || hasScheme(url) || url.startsWith("/")) return undefined
   return { _tag: "File", path: url }
 }
 
 /**
  * The text of the source map `module` names, as `sourceMapReferenceOf` reads
- * it: the comment's own data, or a file beside it; nothing when it names
- * none, or a file it does not ship, or a map elsewhere. Fails on a `data:`
- * URL it cannot read, since what that map names would go unlisted.
+ * it, the comment's own data or a file beside it, with the folder its
+ * relative `sources` are read from: the map file's, or the module's for its
+ * own data. Nothing when it names none, or a file it does not ship, or a map
+ * elsewhere. Fails on a `data:` URL it cannot read, since what that map names
+ * would go unlisted.
  */
 const sourceMapOf = Effect.fn("ThirdPartyNotices.sourceMapOf")(function*(module: string) {
   const fileSystem = yield* FileSystem.FileSystem
@@ -373,7 +386,7 @@ const sourceMapOf = Effect.fn("ThirdPartyNotices.sourceMapOf")(function*(module:
   )
   const reference = sourceMapReferenceOf(text)
   if (reference === undefined) return undefined
-  if (reference._tag === "Inline") return reference.json
+  if (reference._tag === "Inline") return { text: reference.json, folder: path.dirname(module) }
   if (reference._tag === "Unreadable") {
     return yield* new NoticesProblem({
       message: `${module} names its source map in a data URL that holds no JSON in base64, which cannot be read`
@@ -384,29 +397,53 @@ const sourceMapOf = Effect.fn("ThirdPartyNotices.sourceMapOf")(function*(module:
     Effect.mapError((error) => new NoticesProblem({ message: `${file} cannot be looked up: ${error.message}` }))
   )
   if (!shipped) return undefined
-  return yield* fileSystem.readFileString(file).pipe(
+  const mapText = yield* fileSystem.readFileString(file).pipe(
     Effect.mapError((error) => new NoticesProblem({ message: `${file} cannot be read: ${error.message}` }))
   )
+  return { text: mapText, folder: path.dirname(file) }
 })
 
 /**
- * The packages a module of the package `name` embeds: those its source map's
- * `sources` name under a `node_modules` folder, other than the package itself.
- * A module without a source map embeds none that can be seen.
+ * The packages a module of the package at `host` embeds, other than that
+ * package itself, as its source map's `sources` name them under its
+ * `sourceRoot`. A source given by a path is resolved from the map's folder and
+ * read for the package it is in, so that one outside the package's folder, as
+ * a build of several packages names its siblings (`../../tldts-core/src/`), is
+ * that package's; one in no package fails, since what the module holds of it
+ * cannot be listed. A source given by a URL, as a bundler's own scheme
+ * (`webpack://`), names a package only by a `node_modules` folder in it. A
+ * module without a source map embeds none that can be seen.
  */
-const embeddedIn = Effect.fn("ThirdPartyNotices.embeddedIn")(function*(module: string, name: string) {
+const embeddedPackagesOf = Effect.fn("ThirdPartyNotices.embeddedPackagesOf")(function*(
+  module: string,
+  host: string
+) {
+  const path = yield* Path.Path
+  const name = packageNameOf(host)
   const map = yield* sourceMapOf(module)
   if (map === undefined) return []
-  const { sources } = yield* decodeSourceMap(map).pipe(
+  const { sourceRoot, sources } = yield* decodeSourceMap(map.text).pipe(
     Effect.mapError((error) =>
       new NoticesProblem({ message: `the source map of ${module} cannot be read as one: ${error.message}` })
     )
   )
-  return sources.flatMap((source) => {
-    const folder = source === null ? undefined : packageFolderOf(source)
-    const embedded = folder === undefined ? undefined : packageNameOf(folder)
-    return embedded === undefined || embedded === name ? [] : [embedded]
-  })
+  const root = sourceRoot ?? ""
+  const embedded: Array<string> = []
+  for (const source of sources) {
+    if (source === null) continue
+    const url = hasScheme(root) ? `${root}${source}` : source
+    const file = hasScheme(url) ? undefined : path.resolve(map.folder, root, source)
+    const folder = packageFolderOf(file ?? url)
+    if (folder === undefined) {
+      if (file === undefined) continue
+      return yield* new NoticesProblem({
+        message:
+          `the source map of ${module} names ${source}, which is in no package, so what the module holds of it cannot be listed`
+      })
+    }
+    if (packageNameOf(folder) !== name) embedded.push(packageNameOf(folder))
+  }
+  return embedded
 })
 
 /**
@@ -535,8 +572,9 @@ const noticesText = (packages: ReadonlyArray<BundledPackage>): string => {
  * from, as it ships them, and the workspace's patch that changes it, if one
  * does (`patchedDependencies` in `pnpm-workspace.yaml`). Two copies of one
  * version that ship different files are each listed. A package that a
- * dependency's module embeds, as its source map's `sources` name it under a
- * `node_modules` folder, is listed too, with the version and the license text
+ * dependency's module embeds, as its source map's `sources` name it by a
+ * `node_modules` folder or by a path outside the dependency's own folder, is
+ * listed too, with the version and the license text
  * this repository keeps for it as that version of the dependency embeds it
  * (`embeddedPackages`).
  *
@@ -552,8 +590,9 @@ const noticesText = (packages: ReadonlyArray<BundledPackage>): string => {
  * declares a license other than those allowed (`LicenseNotAllowed`), or
  * declares none, ships no license file with text at its root, or cannot be
  * read, or when a module embeds a package whose license text this repository
- * does not keep for that version of the module's package, or names its source
- * map in a `data:` URL that cannot be read (`NoticesProblem`).
+ * does not keep for that version of the module's package, names its source
+ * map in a `data:` URL that cannot be read, or has a map that names a source
+ * in no package (`NoticesProblem`).
  */
 export const writeThirdPartyNotices = Effect.fn("ThirdPartyNotices.write")(function*(options: {
   readonly packageFolder: string
@@ -590,7 +629,7 @@ export const writeThirdPartyNotices = Effect.fn("ThirdPartyNotices.write")(funct
     packages.set(folder, folders)
     if (dependency !== undefined) {
       const embedded = embeds.get(folder) ?? new Set<string>()
-      for (const name of yield* embeddedIn(moduleId, packageNameOf(folder))) embedded.add(name)
+      for (const name of yield* embeddedPackagesOf(moduleId, folder)) embedded.add(name)
       embeds.set(folder, embedded)
     }
   }

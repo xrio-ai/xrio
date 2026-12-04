@@ -4,7 +4,7 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
 import { Effect, FileSystem, Path, Schema } from "effect"
-import { existsSync, readFileSync, realpathSync } from "node:fs"
+import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import {
@@ -278,6 +278,61 @@ describe("writeThirdPartyNotices", () => {
       assert.include(failed?.message, "padded 1.0.0 embeds @pad/left, whose license text this repository does not keep")
     }))
 
+  it.effect("lists every package whose text is kept, embedded in its host at its version, with that text", () =>
+    Effect.gen(function*() {
+      assert.isNotEmpty(embeddedPackages)
+      for (const kept of embeddedPackages) {
+        const map = JSON.stringify({ sources: [`webpack://host/./node_modules/${kept.name}/index.js`] })
+        const { result, text } = yield* notices(
+          stored(kept.host, kept.hostVersion, "MIT", {
+            LICENSE: "MIT\n",
+            "main.js": "export {}\n//# sourceMappingURL=main.js.map\n",
+            "main.js.map": map
+          }),
+          (root) => [storedModule(root, kept.host, kept.hostVersion, "main.js")]
+        )
+        assert.strictEqual(result._tag, "Success", `${kept.name} in ${kept.host}`)
+        const notice = (text ?? "").split(`${rule}\n`).find((part) =>
+          part.startsWith(`${kept.name} ${kept.version}, embedded in ${kept.host} ${kept.hostVersion}\n`)
+        )
+        assert.include(notice, `License: ${kept.license}\n\n---- LICENSE ----\n\n`)
+        assert.match(notice ?? "", /---- LICENSE ----\n\n\S/, `${kept.name}'s kept text is empty`)
+      }
+    }))
+
+  it.effect("lists a package a build names by a path outside the dependency's folder, and fails on one in no package", () =>
+    Effect.gen(function*() {
+      const kept = embeddedPackages.find((embedded) => embedded.name === "tldts-core")
+      assert.isDefined(kept, "no text is kept for tldts-core")
+      /** The host of the kept text, whose module `dist/cjs/index.js` has the source map `map` beside it. */
+      const sibling = (map: object) => ({
+        files: stored(kept.host, kept.hostVersion, "MIT", {
+          LICENSE: "MIT\n",
+          "dist/cjs/index.js": "export {}\n//# sourceMappingURL=index.js.map\n",
+          "dist/cjs/index.js.map": JSON.stringify(map)
+        }),
+        modules: (root: string) => [storedModule(root, kept.host, kept.hostVersion, "dist/cjs/index.js")]
+      })
+      const embedded = `${kept.name} ${kept.version}, embedded in ${kept.host} ${kept.hostVersion}`
+      const maps = [
+        // As tldts's build of several packages names its sibling's sources and its own.
+        { sources: [`../../../${kept.name}/src/domain.ts`, "../../src/suffix-trie.ts", "../../index.ts"] },
+        // The same, under a sourceRoot.
+        { sourceRoot: "../../..", sources: [`${kept.name}/src/domain.ts`, `${kept.host}/index.ts`] }
+      ]
+      for (const map of maps) {
+        const { files, modules } = sibling(map)
+        const { result, text } = yield* notices(files, modules)
+        assert.strictEqual(result._tag, "Success")
+        assert.deepStrictEqual(listedIn(text), [`${kept.host} ${kept.hostVersion}`, embedded])
+        assert.include(text, `${embedded}\nLicense: MIT\n\n---- LICENSE ----\n\nCopyright (c) 2017 Thomas Parisot`)
+      }
+      // A source above every node_modules folder, which no package holds.
+      const strayed = sibling({ sources: ["../../../../../../../src/stray.ts"] })
+      const failed = yield* failure(strayed.files, strayed.modules)
+      assert.include(failed?.message, "names ../../../../../../../src/stray.ts, which is in no package")
+    }))
+
   it.effect("lists each version of a package apart, in the order of their numbers", () =>
     Effect.gen(function*() {
       const versions = ["10.0.0", "9.1.0", "4.5.0"]
@@ -510,8 +565,8 @@ const MapContent = Schema.Record(Schema.String, Schema.String)
 const Parameters = Schema.Array(Schema.String.check(Schema.isPattern(/^[a-z][a-z0-9-]{0,8}=[a-z0-9-]{1,8}$/))).check(
   Schema.isMaxLength(3)
 )
-/** A media type other than JSON's. */
-const MediaType = Schema.String.check(Schema.isPattern(/^(?:text|image|application)\/[a-z]{1,8}$/))
+/** A media type other than JSON's, of a top-level type that holds no JSON's. */
+const MediaType = Schema.String.check(Schema.isPattern(/^(?:text|image|font)\/[a-z]{1,8}$/))
 /** A URL's scheme other than `data`. */
 const Scheme = Schema.String.check(Schema.isPattern(/^[a-z][a-z0-9+.-]{0,8}$/))
 
@@ -629,6 +684,14 @@ const productionPackages = (): ReadonlyArray<string> => {
   return [...found].filter((folder) => folder.includes("/node_modules/"))
 }
 
+/** The code files in the package at `folder`, by their full paths, without its own `node_modules`. */
+const codeFilesIn = (folder: string): ReadonlyArray<string> =>
+  readdirSync(folder, { withFileTypes: true }).flatMap((entry) => {
+    const full = join(folder, entry.name)
+    if (entry.isDirectory()) return entry.name === "node_modules" ? [] : codeFilesIn(full)
+    return entry.isFile() && /\.[cm]?js$/.test(entry.name) ? [full] : []
+  })
+
 describe("the xrio command's dependencies", () => {
   it.effect("each has a license on the list and a license file, so a bundle of any of them gets its notice", () =>
     Effect.gen(function*() {
@@ -642,21 +705,39 @@ describe("the xrio command's dependencies", () => {
       // pdf.js's legacy builds, which the content package reads PDFs with,
       // embed core-js, at the version whose text is kept for them.
       const pdfjs = folders.find((folder) => manifestOf(folder).name === "pdfjs-dist") ?? ""
-      const legacy = ["pdf.mjs", "pdf.worker.mjs"].map((file) => join(pdfjs, "legacy/build", file))
       const coreJs = embeddedPackages.find((embedded) => embedded.name === "core-js" && embedded.host === "pdfjs-dist")
-      for (const file of legacy) assert.include(readFileSync(file, "utf8"), `version: '${coreJs?.version}'`)
+      for (const file of ["pdf.mjs", "pdf.worker.mjs"]) {
+        assert.include(readFileSync(join(pdfjs, "legacy/build", file), "utf8"), `version: '${coreJs?.version}'`)
+      }
+      // Every code file each of them ships, whichever a bundle holds, so that
+      // each source map among them is read for the packages it embeds; but
+      // pdf.js's viewer, in its two builds, which the bundle does not hold,
+      // since nothing imports it, and whose maps name packages it embeds at
+      // versions its files do not record. The build's own call of the writer
+      // runs over the modules the bundle really holds, so a viewer bundled one
+      // day fails the build there.
+      const viewer = ["web/pdf_viewer.mjs", "legacy/web/pdf_viewer.mjs"].map((file) => join(pdfjs, file))
+      const codeFiles = folders.flatMap((folder) => codeFilesIn(folder)).filter((file) => !viewer.includes(file))
+      assert.isAbove(codeFiles.length, 1000, "the dependencies' code files were not found")
+      assert.lengthOf(viewer.filter((file) => existsSync(file)), 2, "pdf.js's viewer is not where it was")
       yield* writeThirdPartyNotices({
         packageFolder: root,
-        modules: [...folders.map((folder) => join(folder, "package.json")), ...legacy]
+        modules: [...folders.map((folder) => join(folder, "package.json")), ...codeFiles]
       })
       const listed = listedIn(yield* fileSystem.readFileString(join(root, noticesFileName)))
-      const expected = folders.map((folder) => {
+      const installed = new Set(folders.map((folder) => {
         const { name, version } = manifestOf(folder)
         return `${name} ${version}`
-      })
-      assert.sameMembers(listed, [
-        ...new Set(expected),
-        `core-js ${coreJs?.version}, embedded in pdfjs-dist ${manifestOf(pdfjs).version}`
+      }))
+      const embedded = embeddedPackages.flatMap((kept) =>
+        installed.has(`${kept.host} ${kept.hostVersion}`)
+          ? [`${kept.name} ${kept.version}, embedded in ${kept.host} ${kept.hostVersion}`]
+          : []
+      )
+      assert.sameMembers(listed, [...installed, ...embedded])
+      assert.includeMembers(embedded, [
+        `core-js ${coreJs?.version}, embedded in pdfjs-dist ${manifestOf(pdfjs).version}`,
+        "tldts-core 7.5.4, embedded in tldts 7.5.4"
       ])
       // The packages the bundle is known to hold, so that a lookup that found
       // too few fails here too.
