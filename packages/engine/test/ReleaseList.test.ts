@@ -60,6 +60,90 @@ const whyRefused = (served: string, keys = [testKey]) =>
 /** The list a read gives, if any. */
 const listOf = (read: Result.Result<ReleaseList.Verified, string>) => Result.map(read, (verified) => verified.list)
 
+/** One of `values`. */
+const oneOf = <const Values extends ReadonlyArray<string>>(values: Values) => Arbitrary.schema(Schema.Literals(values))
+
+/**
+ * One part of a URL: one of `clean`, or, about one time in seven or eight,
+ * as the runner leans its draws toward their bounds, one of `odd`, forms
+ * that make a URL not whole, the forms found so far among them. So about a
+ * third of the URLs made of these parts are whole, and a property on whole
+ * URLs asserts in hundreds of a run's cases.
+ */
+const urlPart = (clean: ReadonlyArray<string>, odd: ReadonlyArray<string>) =>
+  Arbitrary.all([
+    oneOf(clean),
+    oneOf(odd),
+    Arbitrary.schema(Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 7 })))
+  ])
+    .pipe(Arbitrary.map(([cleanPart, oddPart, draw]): string => draw === 0 ? oddPart : cleanPart))
+
+/** The parts of whole URLs. */
+const whole = {
+  host: ["releases.example", "a.example", "127.0.0.1", "[::1]", "xn--bcher-kva.example"],
+  port: ["", ":8443", ":1"],
+  segment: ["downloads", "a.tar.xz", "v1", "a%20b", "~x", ""],
+  query: ["", "?a=1", "?a=b&c=d"],
+  fragment: ["", "#b"]
+} as const
+
+/** The text of a URL from its parts: its scheme and slashes, user name, host, port, the slash before its path, the path's segments, query and fragment. */
+const textOfParts = (
+  [start, userInfo, host, port, slash, segments, query, fragment]: readonly [
+    string,
+    string,
+    string,
+    string,
+    string,
+    ReadonlyArray<string>,
+    string,
+    string
+  ]
+) => `${start}${userInfo}${host}${port}${slash}${segments.join("/")}${query}${fragment}`
+
+/** URLs made of `whole`'s parts, with an odd part among them now and then (`urlPart`). */
+const UrlText = Arbitrary.all([
+  urlPart(["https://"], ["http://", "file://", "https:/", "https:", "", " https://", "HTTPS://"]),
+  urlPart([""], ["user@", "user:secret@", ":secret@", "@"]),
+  urlPart(whole.host, ["RELEASES.example", "releases.example.", "base.invalid\\", ""]),
+  urlPart(whole.port, [":443", ":08443", ":"]),
+  urlPart(["/"], ["", "\\", "//"]),
+  Arbitrary.array(urlPart(whole.segment, ["..", ".", "%2e", "%2E", ".%2e", "\\", " ", "a b"]), { maxLength: 4 }),
+  urlPart(whole.query, ["?", "? "]),
+  urlPart(whole.fragment, ["#", "# "])
+]).pipe(Arbitrary.map(textOfParts))
+
+/** Whole URLs alone, made of `whole`'s parts. */
+const WholeUrlText = Arbitrary.all([
+  oneOf(whole.host),
+  oneOf(whole.port),
+  Arbitrary.array(oneOf(whole.segment), { maxLength: 4 }),
+  oneOf(whole.query),
+  oneOf(whole.fragment)
+]).pipe(
+  Arbitrary.map(([host, port, segments, query, fragment]) =>
+    textOfParts(["https://", "", host, port, "/", segments, query, fragment])
+  )
+)
+
+/** The addresses a list may be served from that a download's URL is read against, and `address`, where it parses. */
+const listAddresses = (address: string) =>
+  [
+    "https://releases.example/releases.json",
+    "https://other.example/a/b/",
+    "http://127.0.0.1:8080/list.json",
+    "file:///lists/releases.json",
+    address
+  ].flatMap((text) => {
+    const parsed = URL.parse(text)
+    return parsed === null ? [] : [parsed]
+  })
+
+/** Asserts that `url` reads as itself against each of `addresses`. */
+const readsAsItself = (url: string, addresses: ReadonlyArray<URL>) => {
+  for (const address of addresses) assert.strictEqual(URL.parse(url, address.href)?.href, url, address.href)
+}
+
 describe("ReleaseList", () => {
   it.each(
     [
@@ -76,6 +160,59 @@ describe("ReleaseList", () => {
     ] as const
   )("takes %s as a release list's address: %s", (url, taken) => {
     assert.strictEqual(Result.isSuccess(decodeUrl(url)), taken)
+  })
+
+  it.prop(
+    "takes every URL made of whole parts, and each reads as itself against any address",
+    [WholeUrlText, UrlText],
+    ([url, address]) => {
+      assert.strictEqual(ReleaseList.wholeUrlProblem(url), undefined, url)
+      readsAsItself(url, listAddresses(address))
+    }
+  )
+
+  it.prop(
+    "takes a download's URL as whole only where it is https, with no user name or password, and reads as its own text against any address",
+    [UrlText, UrlText],
+    ([url, address]) => {
+      if (ReleaseList.wholeUrlProblem(url) !== undefined) return
+      const parsed = URL.parse(url)
+      assert.strictEqual(parsed?.href, url)
+      assert.strictEqual(parsed?.protocol, "https:")
+      assert.strictEqual(`${parsed?.username}${parsed?.password}`, "")
+      readsAsItself(url, listAddresses(address))
+    },
+    // Many, since a form not found yet may need two odd parts at once, and each case takes microseconds.
+    { arbitrary: { runs: 2_000 } }
+  )
+
+  it.effect("makes URLs of which many are whole and many are not, so that both properties assert", () =>
+    Effect.gen(function*() {
+      const urls = yield* Arbitrary.sampleEffect(UrlText, { count: 200, seed: 1 })
+      const taken = urls.filter((url) => ReleaseList.wholeUrlProblem(url) === undefined).length
+      assert.isAtLeast(taken, 50)
+      assert.isAtLeast(urls.length - taken, 20)
+    }))
+
+  it.each(
+    [
+      ["https://releases.example/downloads/a.tar.xz", undefined],
+      ["./downloads/a.tar.xz", "is no absolute URL"],
+      ["http://releases.example/downloads/a.tar.xz", "is not an https URL"],
+      ["http://127.0.0.1:8081/a.tar.xz", "is not an https URL"],
+      ["https://user@releases.example/a.tar.xz", "has a user name or password"],
+      ["https://user:secret@releases.example/a.tar.xz", "has a user name or password"],
+      ["https://:secret@releases.example/a.tar.xz", "has a user name or password"],
+      ["https://RELEASES.example:443/downloads/a.tar.xz", "is not written as the URL Standard's parser writes it back"],
+      ["https:/downloads/a.tar.xz", "is not written as the URL Standard's parser writes it back"],
+      ["https:downloads/a.tar.xz", "is not written as the URL Standard's parser writes it back"],
+      ["https:/base.invalid/../downloads/a.tar.xz", "is not written as the URL Standard's parser writes it back"],
+      ["https://releases.example/a.tar.xz ", "is not written as the URL Standard's parser writes it back"],
+      ["https://releases.example", "is not written as the URL Standard's parser writes it back"],
+      ["https://user@Releases.example/a.tar.xz", "has a user name or password"]
+    ] as const
+  )("reads %s as a whole download URL, or why not: %s", (url, why) => {
+    assert.strictEqual(ReleaseList.wholeUrlProblem(url), why)
   })
 
   it.prop(
@@ -576,6 +713,19 @@ describe("ReleaseList", () => {
         )
         assert.deepStrictEqual(read, Result.succeed(noted))
         assert.deepStrictEqual(listOf(ReleaseList.opened(served, [testKey.trusted])), Result.succeed(list))
+      }
+    )
+
+    it.prop(
+      "measures any text, as a writer bounds it, at the length it is served with as many signatures as a list carries",
+      [Note],
+      ([note]) => {
+        const noted = JSON.stringify({ ...list, note })
+        const signatures = Array.from({ length: ReleaseKeys.maxSignatures }, () => testKey.sign(noted))
+        assert.strictEqual(
+          ReleaseList.fullySignedLength(noted),
+          Buffer.byteLength(ReleaseList.servedText(noted, signatures))
+        )
       }
     )
 
