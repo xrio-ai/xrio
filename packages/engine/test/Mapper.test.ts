@@ -905,7 +905,8 @@ describe("Mapper", () => {
             )
         }
         // The handler that unlists on a read builds a URL of a key only to match it, so a long URL built once the
-        // time is over is one matched past it.
+        // time is over is one matched past it. This rests on that: a handler that matched on a key's text, building
+        // no URL, would count none here, and the case would not see it match past the time.
         const longUrls = new Set(many)
         let builtPastTime = 0
         const Native = globalThis.URL
