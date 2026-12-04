@@ -59,8 +59,8 @@
 # A sample that cannot read the sockets or the processes ends the sampler, and
 # writes no beat, so that the next check and the stop fail. Tests that a step
 # starts before such a failure run to their end unwatched, and the job then
-# fails; the steps after it run none. What the sampler wrote as it ended is
-# kept beside the record, and the check and the stop print it.
+# fails; the steps after it run none. The error it ended with is kept beside
+# the record, and the check and the stop print it.
 #
 # The beat is a file the sampler writes each second and each check reads. On
 # Windows a write to a file another process holds open for reading fails, as
@@ -206,11 +206,12 @@ $samplerFile = "$Record.sampler"
 $beatFile = "$Record.beat"
 $samplerErrorFile = "$Record.sampler-errors"
 
-# What the sampler wrote to its error output, as it ended, for a check or a
-# stop that finds it ended or not sampling: nothing when it wrote nothing.
+# The error the sampler ended with, as it wrote it, for a check or a stop
+# that finds it ended or not sampling: nothing when it wrote none, as when it
+# was stopped from outside.
 function Get-SamplerErrors {
   $errors = "$(Get-Content $samplerErrorFile -Raw -ErrorAction SilentlyContinue)".Trim()
-  if ($errors) { "The sampler's error output:"; $errors }
+  if ($errors) { "The sampler's error:"; $errors }
 }
 
 # Writes $Text as the beat, through a handle that lets a reader in, and tries
@@ -299,7 +300,11 @@ switch ($Command) {
     Set-Content $sinceFile $since.ToString("o")
     New-Item -ItemType File -Force $Record | Out-Null
     Remove-Item $beatFile, $samplerErrorFile -ErrorAction SilentlyContinue
-    $sampler = Start-Process pwsh -PassThru -WindowStyle Hidden -RedirectStandardError $samplerErrorFile -ArgumentList @(
+    # Started through the shell, as Start-Process does unless asked to redirect
+    # an output, so that the sampler outlives this step: started without it,
+    # as a redirection starts it, it ends with the step. It keeps its own
+    # error instead.
+    $sampler = Start-Process pwsh -PassThru -WindowStyle Hidden -ArgumentList @(
       "-NoProfile", "-NonInteractive", "-File", $PSCommandPath, "sample", $Record
     )
     Set-Content $samplerFile $sampler.Id
@@ -320,12 +325,17 @@ switch ($Command) {
     $worker = [int](Get-Content $workerFile)
     $since = [datetime]::Parse((Get-Content $sinceFile), $null, "RoundtripKind")
     $beats = 0
-    while ($true) {
-      # A sample that fails throws before its beat, and ends the sampler.
-      Get-NewSockets $baseline $worker $since -Stop | Add-Content $Record
-      $beats += 1
-      Write-Beat "$beats $((Get-Date).ToString('o'))"
-      Start-Sleep -Seconds 1
+    try {
+      while ($true) {
+        # A sample that fails throws before its beat, and ends the sampler.
+        Get-NewSockets $baseline $worker $since -Stop | Add-Content $Record
+        $beats += 1
+        Write-Beat "$beats $((Get-Date).ToString('o'))"
+        Start-Sleep -Seconds 1
+      }
+    } catch {
+      Set-Content $samplerErrorFile "$($_.Exception.GetType().FullName): $($_.Exception.Message)`n$($_.ScriptStackTrace)"
+      exit 1
     }
   }
   "check" {

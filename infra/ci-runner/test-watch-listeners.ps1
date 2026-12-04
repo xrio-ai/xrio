@@ -191,12 +191,12 @@ $result = Invoke-Watched "beat-held" {
   try { Start-Sleep -Seconds 3 } finally { $held.Dispose() }
   Start-Sleep -Seconds 1
   $printed = (& pwsh -NoProfile -NonInteractive -File $watch check $record) -join "`n"
-  if ($LASTEXITCODE -eq 0 -or $printed -notmatch "The sampler's error output:" -or $printed -notmatch "beat") {
+  if ($LASTEXITCODE -eq 0 -or $printed -notmatch "The sampler's error:" -or $printed -notmatch "beat") {
     $script:failures += "beat held: the check did not fail printing the sampler's error:`n$printed"
   }
 }
 if ($result.Code -eq 0 -or $result.Printed -notmatch "the sampler had ended before the stop" -or
-  $result.Printed -notmatch "The sampler's error output:") {
+  $result.Printed -notmatch "The sampler's error:") {
   $failures += "beat held: the stop did not fail printing the sampler's error:`n$($result.Printed)"
 }
 
