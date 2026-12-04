@@ -37,6 +37,7 @@ import * as JobQueue from "../src/JobQueue.ts"
 import * as Monotonic from "../src/Monotonic.ts"
 import { maxSiteBytes } from "../src/Site.ts"
 import * as Storage from "../src/Storage.ts"
+import { errorsLogged, migrateAsNewer, readAsNewer, refusal } from "./NewerEngine.ts"
 import { systemPath } from "./Paths.ts"
 import { hour, steppingBy } from "./WallClock.ts"
 
@@ -1532,6 +1533,78 @@ describe("Storage, beside a lock held past its wait", () => {
       assert.strictEqual((Storage.sqliteCodeOf(error) ?? 0) & 0xff, sqliteBusy)
       other.exec("ROLLBACK")
       assert.deepStrictEqual(yield* storage.sql`SELECT value FROM notes`, [])
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+})
+
+/** The versions of the `NewerDatabase` Storage refused `error`'s statement for, if it did. */
+const versionsRefused = (error: SqlError) => {
+  const newer = Storage.newerOf(error)
+  return newer === undefined ? undefined : { found: newer.found, known: newer.known }
+}
+
+describe("Storage, beside a newer Engine", () => {
+  it.effect("reads and writes nothing once a newer Engine has migrated the database, and logs why once", () =>
+    Effect.gen(function*() {
+      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const logged = errorsLogged()
+      const storage = yield* open(directory)
+      yield* storage.sql`CREATE TABLE notes (value TEXT NOT NULL)`
+      yield* storage.sql`INSERT INTO notes (value) VALUES ('before')`
+      yield* migrateAsNewer(directory)
+      const statements = {
+        "a write on its own": storage.sql`INSERT INTO notes (value) VALUES ('after')`,
+        "a transaction": storage.sql.withTransaction(
+          storage.sql`INSERT INTO notes (value) VALUES ('in a transaction')`
+        ),
+        "a read": storage.sql`SELECT value FROM notes`,
+        "a write on a reserved connection": Effect.scoped(
+          Effect.flatMap(
+            storage.sql.reserve,
+            (connection) => connection.execute("INSERT INTO notes (value) VALUES ('reserved')", [], undefined)
+          )
+        )
+      }
+      for (const [what, statement] of Object.entries(statements)) {
+        const error = yield* Effect.flip(statement.pipe(Effect.provide(logged.layer)))
+        assert.deepStrictEqual(versionsRefused(error), { found: refusal.found, known: refusal.known }, what)
+        assert.include(Storage.reasonOf(error), refusal.message, what)
+      }
+      assert.deepStrictEqual(readAsNewer(directory, "SELECT value FROM notes"), [{ value: "before" }])
+      const messages = yield* logged.messages
+      assert.strictEqual(messages.length, 1, JSON.stringify(messages))
+      assert.deepStrictEqual(messages, [refusal.message])
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("refuses a write of a transaction whose snapshot a newer Engine's migration passed, and writes nothing", () =>
+    Effect.gen(function*() {
+      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const storage = yield* open(directory)
+      yield* storage.sql`CREATE TABLE notes (value TEXT NOT NULL)`
+      // A deferred transaction, as each statement outside one runs: its
+      // check of the version fixed its snapshot before the migration.
+      const error = yield* storage.sql.withTransaction(Effect.gen(function*() {
+        yield* storage.sql`SELECT value FROM notes`
+        yield* migrateAsNewer(directory)
+        yield* storage.sql`INSERT INTO notes (value) VALUES ('after')`
+      })).pipe(Effect.provideService(SqlClient.BeginTransaction, "BEGIN DEFERRED"), Effect.flip)
+      assert.instanceOf(error, SqlError)
+      if (error instanceof SqlError) assert.isTrue(Storage.isLocked(error), Storage.reasonOf(error))
+      assert.deepStrictEqual(readAsNewer(directory, "SELECT value FROM notes"), [])
+      // Tried again, it is refused for the version.
+      const again = yield* Effect.flip(storage.sql`INSERT INTO notes (value) VALUES ('after')`)
+      assert.deepStrictEqual(versionsRefused(again), { found: refusal.found, known: refusal.known })
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("refuses to open a database a newer Engine migrated, saying which versions", () =>
+    Effect.gen(function*() {
+      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      yield* migrateAsNewer(directory)
+      const error = yield* Effect.flip(open(directory))
+      assert.instanceOf(error, Storage.MigrationFailed)
+      assert.strictEqual(
+        error.reason,
+        `it is at version ${refusal.found}, from a newer Engine; this one knows ${refusal.known}`
+      )
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 })
 
