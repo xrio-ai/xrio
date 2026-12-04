@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
 import { Arbitrary, Effect, Schema } from "effect"
-import { execFileSync } from "node:child_process"
-import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { execFileSync, spawn } from "node:child_process"
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join, win32 } from "node:path"
 import * as AccessList from "../src/AccessList.ts"
@@ -430,6 +430,11 @@ describe("AccessList.passOnProblem", () => {
       const list = parsed(`D:P${own.replace(";U)", `;${user})`)}(A;;FA;;;SY)(A;OICI;RC;;;OW)`)
       assert.include(AccessList.passOnProblem(list, user), "could not open again", own)
     }
+    // The machine's own administrator account, which a list writes as LA, as a hosted runner's lists wrote the
+    // account the jobs run as: this user only when its identifier is that account's.
+    const administrator = parsed("D:PAI(A;OICI;FA;;;LA)(A;OICI;FA;;;SY)(A;OICI;RC;;;OW)")
+    assert.isUndefined(AccessList.passOnProblem(administrator, "S-1-5-21-3844424287-2097225502-1594716964-500"))
+    assert.include(AccessList.passOnProblem(administrator, user), "could not open again")
     // Every right written as the generic right, which a file takes as all of its own.
     assert.isUndefined(AccessList.passOnProblem(parsed(`D:P(A;OICI;GA;;;${user})(A;OICI;RC;;;OW)`), user))
   })
@@ -441,6 +446,33 @@ const icacls = (...args: Array<string>) =>
     windowsHide: true,
     stdio: "ignore"
   })
+
+/**
+ * A program that changes the files of the folder its argument names until
+ * it is stopped: `k<n>.result` written, as `y`, under a partial name and
+ * renamed over its file, and another removed, every 10 ms. A change that
+ * meets another process's read of a file is let go.
+ */
+const churnScript = `
+const { renameSync, rmSync, writeFileSync } = require("node:fs")
+const { join } = require("node:path")
+const [cache] = process.argv.slice(2)
+let changes = 0
+const change = () => {
+  const file = join(cache, "k" + (changes % 5000) + ".result")
+  const partial = file + "." + changes + ".partial"
+  try {
+    writeFileSync(partial, "y")
+    renameSync(partial, file)
+    rmSync(join(cache, "k" + ((changes * 7 + 2500) % 5000) + ".result"), { force: true })
+  } catch {
+    rmSync(partial, { force: true })
+  }
+  changes++
+  setTimeout(change, 10)
+}
+change()
+`
 
 /** Runs `use` with a new folder of the user's temporary folder, removed after. */
 const withFolder = <A, E>(use: (folder: string) => Effect.Effect<A, E>): Effect.Effect<A, E> =>
@@ -611,30 +643,25 @@ describe.runIf(process.platform === "win32")("AccessList on Windows", () => {
           yield* AccessList.makePrivate(parent)
           const cache = join(parent, "cache")
           mkdirSync(cache)
-          for (let index = 0; index < 2_000; index++) writeFileSync(join(cache, `k${index}.result`), "x")
-          // As a running Engine changes what it caches, faster: a result written under a partial name and renamed over
-          // its file, and another removed. A change that meets cacls's read of the file is let go.
-          let changes = 0
-          const change = () => {
-            const file = join(cache, `k${changes % 2_000}.result`)
-            const partial = `${file}.${changes}.partial`
-            try {
-              writeFileSync(partial, "y")
-              renameSync(partial, file)
-              rmSync(join(cache, `k${(changes * 7 + 1_000) % 2_000}.result`), { force: true })
-            } catch {
-              rmSync(partial, { force: true })
-            }
-            changes++
-          }
-          yield* Effect.forkScoped(
-            Effect.sync(() => Array.from({ length: 4 }, change)).pipe(
-              Effect.andThen(Effect.sleep("15 millis")),
-              Effect.forever
-            )
+          for (let index = 0; index < 5_000; index++) writeFileSync(join(cache, `k${index}.result`), "x")
+          // Another process changes what the folder holds as a running Engine changes what it caches, faster: a result
+          // written under a partial name and renamed over its file, and another removed, about every 10 ms. At about
+          // 45 such changes a second, cacls stopped at a changed entry in 5 of 30 walks of 5,000 files on a hosted
+          // runner, so that one walk of 20 stops all but certainly, and ten in a row all but never.
+          const churn = join(parent, "churn.cjs")
+          writeFileSync(churn, churnScript)
+          const child = yield* Effect.acquireRelease(
+            Effect.sync(() => spawn(process.execPath, [churn, cache], { stdio: "ignore", windowsHide: true })),
+            (started) => Effect.sync(() => started.kill())
           )
           for (let walk = 0; walk < 20; walk++) assert.isUndefined(yield* AccessList.problemWithin(parent))
-          assert.isAbove(changes, 0)
+          // Stopped before its changes are counted, so that none is half made.
+          yield* Effect.callback<void>((resume) => {
+            child.once("exit", () => resume(Effect.void))
+            child.kill()
+          })
+          const changed = readdirSync(cache).filter((name) => readFileSync(join(cache, name), "utf8") === "y")
+          assert.isAbove(changed.length, 0)
         }).pipe(Effect.scoped)
       ),
     180_000

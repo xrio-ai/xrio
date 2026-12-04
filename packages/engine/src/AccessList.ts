@@ -166,6 +166,15 @@ const administrators: ReadonlySet<string> = new Set(["S-1-5-32-544", "LA"])
 const identifierOf = (trustee: string) => aliases[trustee] ?? trustee
 
 /**
+ * Whether `trustee` names `user`, a security identifier: as itself, or, for
+ * the machine's own administrator account, whose identifier ends in `-500`,
+ * as `LA`, the alias a list writes for that account, as a hosted runner's
+ * account is written.
+ */
+const namesUser = (trustee: string, user: string) =>
+  identifierOf(trustee) === user || (trustee === "LA" && /^S-1-5-21-\d+-\d+-\d+-500$/u.test(user))
+
+/**
  * The list `text` holds, as `cacls /S` prints it, or `undefined` when
  * it is not a list this module reads: one with an entry of a type, a flag or
  * a right it does not know, so that nothing in it is taken for less than it
@@ -310,7 +319,7 @@ const givesAll = (entry: Entry) => (entry.rights & genericAll) !== 0 || (entry.r
  */
 export const passOnProblem = (list: AccessList, user: string): string | undefined => {
   const passedOn = (list.entries ?? []).filter((entry) => entry.type === "A" && entry.passedOnWhole)
-  if (!passedOn.some((entry) => identifierOf(entry.trustee) === user && givesAll(entry))) {
+  if (!passedOn.some((entry) => namesUser(entry.trustee, user) && givesAll(entry))) {
     return "this user could not open again what is made in it, since it passes on no grant of every right to this "
       + "user to all it holds"
   }
