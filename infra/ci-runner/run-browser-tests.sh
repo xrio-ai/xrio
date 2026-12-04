@@ -17,8 +17,8 @@
 # value of it, an empty one included, is refused.
 #
 # The command runs in a turn of the server's (turn.sh), which it takes first
-# and holds until it ends: one turn, or XRIO_SUITE_TURNS of them, 1 or 2, for
-# a browser suite. The runner reads the turns, and the copy of turn.sh
+# and holds until it ends: one turn, or XRIO_SUITE_TURNS of them, 1 or 2, as
+# the static part's pnpm check takes. The runner reads the turns, and the copy of turn.sh
 # deployed beside them, through read-only mounts (remote.sh). A job's steps
 # together wait at most turn_wait_minutes for their turns; a step that would
 # wait longer fails, saying so in a line of its own, and the job's

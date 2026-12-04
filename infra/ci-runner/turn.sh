@@ -31,9 +31,11 @@
 # that asked before that still waits. The server never acts on a name a
 # runner could have made.
 
-# How many turns there are: how many suites run at once. A browser suite
-# takes two.
-turn_count=${XRIO_TURN_COUNT:-6}
+# How many turns there are. A turn stands for about 12 CPUs, a browser
+# suite's most over 10 s in CI on 2026-12-04 (10.6 to 13.4), so that the eight
+# come to the server's 96; the static part's pnpm check, at 28.8 to 29.1,
+# takes two. Suites peak at different times, and use 2 to 4 CPUs on average.
+turn_count=${XRIO_TURN_COUNT:-8}
 turn_dir=${XRIO_TURNS:-$HOME/xrio/turns}
 
 # Makes the folder's files that are missing, on the server.

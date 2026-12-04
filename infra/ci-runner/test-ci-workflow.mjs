@@ -28,8 +28,9 @@
 // 6. the static part runs pnpm check in one step, under the wrapper that
 //    records its memory, with XRIO_MEMORY_CHECK naming the step and
 //    XRIO_MEMORY_CEILING none, so that a process the kernel ends there fails
-//    the step as a kill; and that step holds no if, which could skip it for
-//    some runs, and no other variable. Its run is compared with its line
+//    the step as a kill, and XRIO_SUITE_TURNS 2, so that it takes two of the
+//    server's turns, as the suite that needs most CPU; and that step holds no
+//    if, which could skip it for some runs, and no other variable. Its run is compared with its line
 //    breaks kept, since bash ends a command at one, and every step that runs
 //    pnpm check or pnpm run check counts as one of the static part's checks.
 // Each edit below must fail with the problem it is written to cause.
@@ -75,7 +76,8 @@ const runsCheck = /\bpnpm\s+(?:run\s+)?check(?![\w:-])/
 const memoryCheck = "XRIO_MEMORY_CHECK"
 const memoryCeiling = "XRIO_MEMORY_CEILING"
 const recordedStepKeys = new Set(["name", "run", "env"])
-const recordedEnvKeys = new Set([memoryCheck, memoryCeiling])
+const suiteTurns = "XRIO_SUITE_TURNS"
+const recordedEnvKeys = new Set([memoryCheck, memoryCeiling, suiteTurns])
 
 // The keys the workflow, check, its step and each part may hold. A key not
 // listed, such as continue-on-error, a step's if, or defaults and env, which
@@ -213,11 +215,11 @@ const problems = (text) => {
   if (
     checkSteps.length !== 1 || recorded.run.replace(/\n$/, "") !== recordedCheck
     || typeof recordName !== "string" || recordName.trim() === "" || /[\t\n]/.test(recordName)
-    || recorded.env?.[memoryCeiling] !== "none"
+    || recorded.env?.[memoryCeiling] !== "none" || recorded.env?.[suiteTurns] !== 2
   ) {
     found.push(
       `memory record: the static part's pnpm check steps are ${JSON.stringify(checkSteps)}, not one step `
-        + `that runs ${recordedCheck} with a step name in ${memoryCheck} and ${memoryCeiling}: none`
+        + `that runs ${recordedCheck} with a step name in ${memoryCheck}, ${memoryCeiling}: none and ${suiteTurns}: 2`
     )
   }
   // Nothing else on that step: an if could skip it for some runs, and another
@@ -339,6 +341,12 @@ const edits = [
     from: "    timeout-minutes: 5\n",
     to: "    timeout-minutes: 20\n",
     problem: "time limit"
+  },
+  {
+    name: "the static part's pnpm check in one turn",
+    from: "          XRIO_SUITE_TURNS: 2\n",
+    to: "",
+    problem: "memory record"
   },
   {
     name: "every push to main in one group",

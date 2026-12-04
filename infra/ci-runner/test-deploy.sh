@@ -159,7 +159,7 @@ server=$(cd "$work/server" && pwd)
 mounts="--volume $server/xrio/turns:/opt/xrio-turns:ro --volume $server/xrio/infra/ci-runner:/opt/xrio-ci-runner:ro"
 (( $(grep -c -F -- "$mounts" <<<"$runs" || true) == starts )) ||
   fail "A runner was started without the turns and turn.sh mounted read-only"
-for k in 1 2 3 4 5 6; do
+for k in 1 2 3 4 5 6 7 8; do
   [[ -f $work/server/xrio/turns/slots/$k ]] || fail "The deployment did not make turn $k"
 done
 [[ -f $work/server/xrio/turns/queue.lock && -d $work/server/xrio/turns/queue ]] || fail "The deployment did not make the turns' queue"

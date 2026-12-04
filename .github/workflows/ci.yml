@@ -60,6 +60,7 @@ jobs:
         env:
           XRIO_MEMORY_CHECK: pnpm check
           XRIO_MEMORY_CEILING: none
+          XRIO_SUITE_TURNS: 2
       # The Python SDK's format, lint and types, on the oldest Python it
       # supports, and its package, each archive installed on that Python and
       # on the newest; its tests need the browser, and run in the integration
@@ -139,7 +140,6 @@ jobs:
       # a time (vitest.config.ts), and a suite grown too heavy fails here.
       - run: exec bash infra/ci-runner/run-browser-tests.sh pnpm test:integration
         env:
-          XRIO_SUITE_TURNS: 2
           XRIO_LOCATION_DATABASE: /opt/xrio/dbip-city-lite.mmdb
           XRIO_MEMORY_CHECK: integration
       # The Python SDK's tests, each run against a real Engine, xrio serve
@@ -175,8 +175,6 @@ jobs:
       - name: Find this commit's build of Xrio Browser and the reference browser
         run: bash infra/ci-runner/find-browsers.sh
       - run: exec bash infra/ci-runner/run-browser-tests.sh pnpm test:parity
-        env:
-          XRIO_SUITE_TURNS: 2
       # The parity harness, in a network namespace with loopback alone, so
       # that no browser reaches outside the host. Its report is kept either way.
       - name: Compare Xrio Browser with Chrome for Testing
@@ -226,7 +224,6 @@ jobs:
       # (infra/ci-runner/check-memory.py).
       - run: exec bash infra/ci-runner/run-browser-tests.sh pnpm test:persona
         env:
-          XRIO_SUITE_TURNS: 2
           XRIO_MEMORY_CHECK: persona
       # The xrio package, packed, installed with npm on each Node it is checked
       # on and run from there with this commit's browser, as a user runs it.
@@ -340,14 +337,11 @@ jobs:
       - if: steps.inputs.outputs.changed == 'true'
         id: parity
         run: exec bash infra/ci-runner/run-browser-tests.sh pnpm test:parity
-        env:
-          XRIO_SUITE_TURNS: 2
       # Its memory is checked, as in the check's persona part.
       - if: steps.inputs.outputs.changed == 'true'
         id: persona
         run: exec bash infra/ci-runner/run-browser-tests.sh pnpm test:persona
         env:
-          XRIO_SUITE_TURNS: 2
           XRIO_MEMORY_CHECK: persona
       # Fails the job on a native fatal assertion in any browser the parity or
       # Persona suite started, whether its tests passed or not. Each suite that
