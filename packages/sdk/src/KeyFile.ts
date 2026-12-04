@@ -19,6 +19,7 @@ import {
   EngineKey,
   engineKeyForm,
   keyFileName,
+  localAppDataVariable,
   maxKeyFileBytes,
   separatorOf,
   stateDirectoryVariable
@@ -104,9 +105,11 @@ const checkedGiven = (directory: string): Result.Result<string, InvalidOptions> 
  * neither a key nor a state directory, found as `xrio serve` finds its own:
  * the one `XRIO_STATE_DIRECTORY` names when it is set and not empty;
  * otherwise the contract's default (`defaultStateDirectory` of
- * `xrio-contract`): `xrio` in `~/Library/Application Support` on macOS,
- * and on any other system in `XDG_DATA_HOME`, or in `~/.local/share` when
- * that is unset, empty or relative. Joined as written, as the Engine joins it, so
+ * `xrio-contract`): `xrio` in `~/Library/Application Support` on macOS;
+ * `xrio\State` in `LOCALAPPDATA` on Windows, or in `AppData\Local` in the
+ * home folder when that is unset, empty or not fully qualified; and on any
+ * other system in `XDG_DATA_HOME`, or in `~/.local/share` when that is
+ * unset, empty or relative. Joined as written, as the Engine joins it, so
  * that a `..` after a symbolic link goes up from where the link leads. It
  * cannot be found, as the Engine refuses to start, when it would be made
  * from a home folder that is not an absolute path, or from a folder whose
@@ -121,7 +124,8 @@ export const defaultStateDirectory = (place: Place): Result.Result<string, Inval
   const made = defaultStateDirectoryOf({
     platform: place.platform,
     home: place.home,
-    dataHome: place.env[dataHomeVariable]
+    dataHome: place.env[dataHomeVariable],
+    localAppData: place.env[localAppDataVariable]
   })
   if (Result.isSuccess(made)) return checkedPath(made.success.path, made.success.madeFrom)
   const refusal = made.failure
@@ -133,17 +137,23 @@ export const defaultStateDirectory = (place: Place): Result.Result<string, Inval
 }
 
 /**
- * The variables the default state directory is found from, read through the
- * program's `ConfigProvider`, its environment's unless it gives another.
+ * The variables the default state directory is found from on `platform`,
+ * `XRIO_STATE_DIRECTORY` and the system's own folder's, `XDG_DATA_HOME` or,
+ * on Windows, `LOCALAPPDATA`, by their names.
  */
-const variables = Config.all({
-  [stateDirectoryVariable]: Config.option(Config.String(stateDirectoryVariable)),
-  [dataHomeVariable]: Config.option(Config.String(dataHomeVariable))
-}).pipe(
-  Config.map((read) =>
-    Object.fromEntries(Object.entries(read).map(([name, value]) => [name, Option.getOrUndefined(value)]))
-  )
-)
+const variableNames = (platform: string): ReadonlyArray<string> =>
+  platform === "darwin"
+    ? [stateDirectoryVariable]
+    : [stateDirectoryVariable, platform === "win32" ? localAppDataVariable : dataHomeVariable]
+
+/**
+ * The variables the default state directory is found from on `platform`
+ * (`variableNames`), read through the program's `ConfigProvider`, its
+ * environment's unless it gives another.
+ */
+const variables = (names: ReadonlyArray<string>) =>
+  Config.all(names.map((name) => Config.map(Config.option(Config.String(name)), (value) => [name, value] as const)))
+    .pipe(Config.map((read) => Object.fromEntries(read.map(([name, value]) => [name, Option.getOrUndefined(value)]))))
 
 /**
  * The key file of `stateDirectory`, or of the default state directory
@@ -158,15 +168,15 @@ const variables = Config.all({
  * from its own: the two agree only when both start in the same folder.
  */
 export const pathOf = Effect.fn("KeyFile.pathOf")(function*(stateDirectory: string | undefined) {
+  const names = variableNames(process.platform)
   const found = stateDirectory === undefined
     ? defaultStateDirectory({
       platform: process.platform,
       home: homedir(),
-      env: yield* variables.pipe(
+      env: yield* variables(names).pipe(
         Effect.mapError((error) =>
           new InvalidOptions({
-            reason:
-              `XRIO_STATE_DIRECTORY and XDG_DATA_HOME cannot be read from the program's configuration: ${error.message}`
+            reason: `${names.join(" and ")} cannot be read from the program's configuration: ${error.message}`
           })
         )
       )

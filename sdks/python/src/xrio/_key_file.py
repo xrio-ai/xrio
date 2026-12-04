@@ -27,6 +27,21 @@ STATE_DIRECTORY_VARIABLE: Final = "XRIO_STATE_DIRECTORY"
 DATA_HOME_VARIABLE: Final = "XDG_DATA_HOME"
 """The XDG variable the default state directory is made from where it is read, the contract's ``dataHomeVariable``."""
 
+LOCAL_APP_DATA_VARIABLE: Final = "LOCALAPPDATA"
+"""Windows' folder for data kept on this machine, the default state directory's there: ``localAppDataVariable``."""
+
+_HomeVariable = Literal["HOME", "USERPROFILE"]
+"""The variable a home folder is read from: ``USERPROFILE`` on Windows, ``HOME`` elsewhere, as Node reads it."""
+
+_FolderVariable = Literal["HOME", "USERPROFILE", "XDG_DATA_HOME", "LOCALAPPDATA"]
+"""A variable the default state directory may be made from."""
+
+
+def _home_variable_of(platform: str) -> _HomeVariable:
+    """The variable a home folder is read from on ``platform``, the contract's ``homeVariableOf``."""
+    return "USERPROFILE" if platform == "win32" else "HOME"
+
+
 KEY_FORM = (
     "32 bytes in base64url without padding: 43 characters, each a letter, a digit, - or _, the last one of "
     "A E I M Q U Y c g k o s w 0 4 8"
@@ -110,30 +125,34 @@ class StateDirectoryMade:
     """The default state directory, and the variable whose folder it was made from, as the contract makes them."""
 
     path: str
-    made_from: Literal["HOME", "XDG_DATA_HOME"]
+    made_from: _FolderVariable
 
 
 @dataclass(frozen=True)
 class RelativeHome:
-    """The default state directory would be made from a ``HOME`` that is not an absolute path, the contract's own.
+    """The default state directory would be made from a home folder that is not an absolute path, the contract's own.
 
-    ``instead_of`` names the XDG variable that, set to an absolute path, would
-    have been used instead, on a system that reads it.
+    ``variable`` names the home's variable, ``HOME``, or ``USERPROFILE`` on
+    Windows, where a home folder must also be fully qualified; ``instead_of``
+    the variable that, set to an absolute path, would have been used
+    instead: ``XDG_DATA_HOME`` on a system that reads it, ``LOCALAPPDATA`` on
+    Windows.
     """
 
-    instead_of: Literal["XDG_DATA_HOME"] | None
+    variable: _HomeVariable
+    instead_of: Literal["XDG_DATA_HOME", "LOCALAPPDATA"] | None
 
 
 @dataclass(frozen=True)
 class UnreadableFolder:
     """The default state directory would be made from a folder that holds U+FFFD, the contract's own.
 
-    ``variable`` names whose, and ``instead_of`` the XDG variable that ``HOME``
-    stands in for, if any.
+    ``variable`` names whose, and ``instead_of`` the variable that the home
+    folder stands in for, if any.
     """
 
-    variable: Literal["HOME", "XDG_DATA_HOME"]
-    instead_of: Literal["XDG_DATA_HOME"] | None
+    variable: _FolderVariable
+    instead_of: Literal["XDG_DATA_HOME", "LOCALAPPDATA"] | None
 
 
 def _separator_of(platform: str) -> str:
@@ -157,6 +176,14 @@ def _is_absolute_on(platform: str, path: str) -> bool:
     return path.startswith("/")
 
 
+_FULLY_QUALIFIED_ON_WINDOWS = re.compile(r"[A-Za-z]:[\\/]|[\\/]{2}")
+"""A path that names one place on Windows whatever the current drive: from a drive's letter and a separator, or a share.
+
+The contract's ``isFullyQualifiedOn``: a drive-relative ``C:folder`` or
+``\\folder`` is not, though Node's ``path`` takes the second as absolute.
+"""
+
+
 def _as_written(platform: str, base: str, *parts: str) -> str:
     """``base`` and ``parts`` joined with ``platform``'s separator as written, not normalized, as the contract joins.
 
@@ -167,25 +194,33 @@ def _as_written(platform: str, base: str, *parts: str) -> str:
     return separator.join([base.removesuffix(separator), *parts])
 
 
-def default_state_directory_of(
-    platform: str, home: str, data_home: str | None
-) -> StateDirectoryMade | RelativeHome | UnreadableFolder:
-    """The default state directory made from a place, the contract's ``defaultStateDirectory``.
+def _on_windows(home: str, local_app_data: str | None) -> StateDirectoryMade | RelativeHome | UnreadableFolder:
+    r"""The default state directory on Windows, the contract's: ``xrio\State`` in its ``localAppDataFolder``.
 
-    ``xrio`` in ``~/Library/Application Support`` on macOS; on any other
-    system, in ``data_home`` (``XDG_DATA_HOME``), or in ``~/.local/share``
-    when that is unset, empty or relative. A pure function of what it is
-    given, the system as ``sys.platform`` names it and each folder as Node
-    reads it, so that the contract's table of cases holds it to the Engine's
-    rule.
+    The folder ``local_app_data`` (``LOCALAPPDATA``) names when it is fully
+    qualified, or ``AppData\Local`` in the home folder when it is unset,
+    empty or not, so that the folder does not move with the current drive.
     """
+    if local_app_data is not None and _FULLY_QUALIFIED_ON_WINDOWS.match(local_app_data):
+        if _REPLACEMENT_CHARACTER in local_app_data:
+            return UnreadableFolder(LOCAL_APP_DATA_VARIABLE, None)
+        return StateDirectoryMade(_as_written("win32", local_app_data, "xrio", "State"), LOCAL_APP_DATA_VARIABLE)
+    if not _FULLY_QUALIFIED_ON_WINDOWS.match(home):
+        return RelativeHome("USERPROFILE", LOCAL_APP_DATA_VARIABLE)
+    if _REPLACEMENT_CHARACTER in home:
+        return UnreadableFolder("USERPROFILE", LOCAL_APP_DATA_VARIABLE)
+    return StateDirectoryMade(_as_written("win32", home, "AppData", "Local", "xrio", "State"), "USERPROFILE")
+
+
+def _elsewhere(platform: str, home: str, data_home: str | None) -> StateDirectoryMade | RelativeHome | UnreadableFolder:
+    """The default state directory off Windows, the contract's: ``xrio`` in macOS's folder or ``XDG_DATA_HOME``'s."""
     if platform != "darwin" and data_home is not None and _is_absolute_on(platform, data_home):
         if _REPLACEMENT_CHARACTER in data_home:
             return UnreadableFolder(DATA_HOME_VARIABLE, None)
         return StateDirectoryMade(_as_written(platform, data_home, "xrio"), DATA_HOME_VARIABLE)
     instead_of: Literal["XDG_DATA_HOME"] | None = None if platform == "darwin" else DATA_HOME_VARIABLE
     if not _is_absolute_on(platform, home):
-        return RelativeHome(instead_of)
+        return RelativeHome("HOME", instead_of)
     if _REPLACEMENT_CHARACTER in home:
         return UnreadableFolder("HOME", instead_of)
     if platform == "darwin":
@@ -193,44 +228,70 @@ def default_state_directory_of(
     return StateDirectoryMade(_as_written(platform, home, ".local", "share", "xrio"), "HOME")
 
 
-def default_state_directory() -> str:
-    """Where the Engine keeps its state unless told otherwise, as ``xrio`` finds it, written as it is made.
+def default_state_directory_of(
+    platform: str, home: str, data_home: str | None, local_app_data: str | None
+) -> StateDirectoryMade | RelativeHome | UnreadableFolder:
+    r"""The default state directory made from a place, the contract's ``defaultStateDirectory``.
 
-    ``XRIO_STATE_DIRECTORY`` when it is set; otherwise ``xrio`` in the
+    ``xrio`` in ``~/Library/Application Support`` on macOS; ``xrio\State``
+    in ``local_app_data`` (``LOCALAPPDATA``) on Windows, or in
+    ``AppData\Local`` in the home folder when that is unset, empty or not
+    fully qualified; on any other system, ``xrio`` in ``data_home``
+    (``XDG_DATA_HOME``), or in ``~/.local/share`` when that is unset, empty
+    or relative. A pure function of what it is given, the system as
+    ``sys.platform`` names it and each folder as Node reads it, so that the
+    contract's table of cases holds it to the Engine's rule.
+    """
+    if platform == "win32":
+        return _on_windows(home, local_app_data)
+    return _elsewhere(platform, home, data_home)
+
+
+def default_state_directory() -> str:
+    r"""Where the Engine keeps its state unless told otherwise, as ``xrio`` finds it, written as it is made.
+
+    ``XRIO_STATE_DIRECTORY`` when it is set; otherwise the default in the
     system's folder for an application's data, by the contract's rule
     (``default_state_directory_of``), each folder read as Node reads its bytes:
-    ``~/Library/Application Support`` on macOS, and elsewhere
-    ``XDG_DATA_HOME``, or ``~/.local/share`` when that is unset, empty or
-    relative. Neither ``--state-directory`` nor the config file's
+    ``xrio`` in ``~/Library/Application Support`` on macOS; ``xrio\State``
+    in ``LOCALAPPDATA`` on Windows, or in ``AppData\Local`` in the home
+    folder, which ``USERPROFILE`` names there, when that is unset, empty or
+    not fully qualified; and elsewhere ``xrio`` in ``XDG_DATA_HOME``, or in
+    ``~/.local/share`` when that is unset, empty or relative. Neither ``--state-directory`` nor the config file's
     ``stateDirectory`` is read: give such a directory as ``state_directory``.
 
     Returns:
         The state directory's path, as written.
 
     Raises:
-        KeyFileError: The folder would be made from a ``HOME`` that is set but
-            is not an absolute path, or from a ``HOME`` or ``XDG_DATA_HOME``
-            that holds U+FFFD or bytes that are not UTF-8, which ``xrio``
-            refuses too, or no home folder can be found.
+        KeyFileError: The folder would be made from a home folder that is set
+            but is not an absolute path, or from a folder that holds U+FFFD or
+            bytes that are not UTF-8, which ``xrio`` refuses too, or no home
+            folder can be found.
     """
     named = os.environ.get(STATE_DIRECTORY_VARIABLE)
     if named:
         return named
-    # With no HOME, the account's own home folder, as Node's and Python's lookups both take it.
-    home = os.environ.get("HOME")
-    if home is None:
+    home_variable = _home_variable_of(sys.platform)
+    home = os.environ.get(home_variable)
+    if home is None and sys.platform != "win32":
+        # With no HOME, the account's own home folder, as Node's and Python's lookups both take it. Not on
+        # Windows, where Node then asks the system for the profile's folder and Python reads HOMEDRIVE and
+        # HOMEPATH, which may name another.
         try:
             home = str(Path.home())
         except RuntimeError:
             # No HOME, and no entry of this user's in the account database, as in some containers.
             home = None
-    data = os.environ.get(DATA_HOME_VARIABLE)
-    # No home folder is read as an empty one, which is no absolute path: the default is then made from an
-    # absolute XDG_DATA_HOME, or refused for want of a home below.
+    data = os.environ.get(DATA_HOME_VARIABLE) if sys.platform not in ("darwin", "win32") else None
+    local_app_data = os.environ.get(LOCAL_APP_DATA_VARIABLE) if sys.platform == "win32" else None
+    # No home folder is read as an empty one, which is no absolute path: the default is then made from the
+    # system's own variable when it names a folder, or refused for want of a home below.
     made = default_state_directory_of(
         sys.platform,
         "" if home is None else _as_node_reads(home, sys.platform),
         None if data is None else _as_node_reads(data, sys.platform),
+        None if local_app_data is None else _as_node_reads(local_app_data, sys.platform),
     )
     if isinstance(made, StateDirectoryMade):
         return _as_the_system_writes(made.path, sys.platform)
@@ -242,15 +303,21 @@ def default_state_directory() -> str:
         )
         raise KeyFileError(message)
     if home is None:
-        # The Engine cannot find its default either.
+        # The Engine cannot find its default either, but on Windows, where it asks the system: the client refuses
+        # rather than guess another folder.
+        unfound = (
+            "the account database has no home folder for this user"
+            if made.variable == "HOME"
+            else ("the client does not ask Windows for the profile's folder, as the Engine does")
+        )
         message = (
-            "No key was given, and the Engine's default state directory cannot be found: HOME is unset and the "
-            "account database has no home folder for this user. Set HOME, or give state_directory"
+            f"No key was given, and the Engine's default state directory cannot be found: {made.variable} is "
+            f"unset and {unfound}. Set {made.variable}, or give state_directory"
         )
         raise KeyFileError(message)
     message = (
-        "No key was given, and the Engine's default state directory would be made from HOME, which is not "
-        "an absolute path: set HOME to one, or give state_directory"
+        f"No key was given, and the Engine's default state directory would be made from {made.variable}, which "
+        f"is not an absolute path: set {made.variable} to one, or give state_directory"
     )
     raise KeyFileError(message)
 

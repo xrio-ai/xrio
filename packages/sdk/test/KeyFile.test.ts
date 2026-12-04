@@ -2,6 +2,7 @@
 import { assert, describe, it } from "@effect/vitest"
 import { ConfigProvider, Effect, Redacted, Result } from "effect"
 import { execFileSync } from "node:child_process"
+import { readFileSync } from "node:fs"
 import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -93,6 +94,51 @@ describe("KeyFile.defaultStateDirectory", () => {
     })
     assert.deepStrictEqual(found({ platform: "linux", home: "/home/\uFFFD", env: {} }), {
       refused: notFound("HOME holds U+FFFD, which stands for bytes that could not be read as UTF-8")
+    })
+  })
+})
+
+/** A case of the contract's table of the default state directory, `StateDirectory.cases.json`, as this test reads it. */
+interface StateDirectoryCase {
+  readonly name: string
+  readonly platform: string
+  readonly home: string
+  readonly dataHome: string | null
+  readonly localAppData: string | null
+  readonly path?: string
+}
+
+/** The contract's table, which its own test holds to its shapes, read whole. */
+const stateDirectoryCases: ReadonlyArray<StateDirectoryCase> = JSON.parse(
+  readFileSync(new URL("../../contract/test/StateDirectory.cases.json", import.meta.url), "utf8")
+).cases
+
+describe("KeyFile.defaultStateDirectory, by the contract's table", () => {
+  it("is found from each place's environment where the table makes it, and refused where it refuses", () => {
+    assert.isAbove(stateDirectoryCases.length, 40)
+    for (const each of stateDirectoryCases) {
+      const env = { XDG_DATA_HOME: each.dataHome ?? undefined, LOCALAPPDATA: each.localAppData ?? undefined }
+      const result = KeyFile.defaultStateDirectory({ platform: each.platform, home: each.home, env })
+      if (each.path === undefined) assert.isTrue(Result.isFailure(result), each.name)
+      else assert.deepStrictEqual(result, Result.succeed(each.path), each.name)
+    }
+  })
+
+  it("on Windows, is in LOCALAPPDATA, or in AppData\\Local in the profile's folder, as the Engine's is", () => {
+    const home = "C:\\Users\\u"
+    assert.strictEqual(
+      found({ platform: "win32", home, env: { LOCALAPPDATA: "D:\\Local", XDG_DATA_HOME: "E:\\data" } }),
+      "D:\\Local\\xrio\\State"
+    )
+    assert.strictEqual(
+      found({ platform: "win32", home, env: { LOCALAPPDATA: "D:Local" } }),
+      "C:\\Users\\u\\AppData\\Local\\xrio\\State"
+    )
+    assert.deepStrictEqual(found({ platform: "win32", home: "\\Users\\u", env: {} }), {
+      refused: notFound("USERPROFILE is not an absolute path, and LOCALAPPDATA is unset, empty or relative")
+    })
+    assert.deepStrictEqual(found({ platform: "win32", home, env: { LOCALAPPDATA: "D:\\\uFFFD" } }), {
+      refused: notFound("LOCALAPPDATA holds U+FFFD, which stands for bytes that could not be read as UTF-8")
     })
   })
 })

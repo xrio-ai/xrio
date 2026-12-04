@@ -24,12 +24,14 @@ from hypothesis import given
 from hypothesis import strategies as st
 
 from xrio import AsyncXrio, KeyFileError, Xrio
+from xrio import _key_file as key_file_module
 from xrio._key_file import (
     _KEY,
     _MAX_BYTES,
     DATA_HOME_VARIABLE,
     FILE_NAME,
     KEY_FORM,
+    LOCAL_APP_DATA_VARIABLE,
     STATE_DIRECTORY_VARIABLE,
     RelativeHome,
     StateDirectoryMade,
@@ -162,6 +164,7 @@ def test_the_state_directory_is_the_one_xrio_state_directory_names(
 
 
 @pytest.mark.skipif(sys.platform == "darwin", reason="macOS keeps an application's data in its own folder")
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows keeps an application's data in its own folder")
 def test_the_state_directory_is_in_xdg_data_home_when_it_is_absolute_and_else_in_home(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -180,14 +183,74 @@ def test_the_state_directory_is_in_xdg_data_home_when_it_is_absolute_and_else_in
         assert default_state_directory() == str(tmp_path / "home" / ".local" / "share" / "xrio")
 
 
+HOME_VARIABLE = "USERPROFILE" if sys.platform == "win32" else "HOME"
+"""The variable this system's home folder is read from, as Node reads it."""
+
+
 @pytest.mark.parametrize("home", ["", "relative/home"])
 def test_refuses_a_default_state_directory_made_from_a_relative_home(
     home: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.delenv("XRIO_STATE_DIRECTORY", raising=False)
     monkeypatch.delenv("XDG_DATA_HOME", raising=False)
-    monkeypatch.setenv("HOME", home)
-    with pytest.raises(KeyFileError, match="HOME, which is not an absolute path"):
+    monkeypatch.delenv(LOCAL_APP_DATA_VARIABLE, raising=False)
+    monkeypatch.setenv(HOME_VARIABLE, home)
+    with pytest.raises(KeyFileError, match=f"{HOME_VARIABLE}, which is not an absolute path"):
+        default_state_directory()
+
+
+class _OnWindows:
+    """``sys`` as the client reads it on Windows: so that its reading of Windows' variables runs on any system."""
+
+    platform = "win32"
+
+
+def test_on_windows_the_state_directory_is_in_localappdata_and_else_in_the_profiles_folder(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Windows' own variables alone: neither HOME, which Git's shell sets there and Node does not read, nor
+    # XDG_DATA_HOME is read.
+    monkeypatch.setattr(key_file_module, "sys", _OnWindows)
+    monkeypatch.delenv("XRIO_STATE_DIRECTORY", raising=False)
+    monkeypatch.setenv("HOME", "C:\\Users\\other")
+    monkeypatch.setenv("XDG_DATA_HOME", "D:\\data")
+    monkeypatch.setenv("USERPROFILE", "C:\\Users\\u")
+    monkeypatch.setenv(LOCAL_APP_DATA_VARIABLE, "D:\\Local")
+    assert default_state_directory() == "D:\\Local\\xrio\\State"
+    # Unset, empty, relative or drive-relative, it is not read, so that the folder does not move with the
+    # current drive.
+    for ignored in [None, "", "Local", "D:Local", "\\Local"]:
+        if ignored is None:
+            monkeypatch.delenv(LOCAL_APP_DATA_VARIABLE)
+        else:
+            monkeypatch.setenv(LOCAL_APP_DATA_VARIABLE, ignored)
+        assert default_state_directory() == "C:\\Users\\u\\AppData\\Local\\xrio\\State", ignored
+
+
+@pytest.mark.parametrize("home", ["", "Users\\u", "\\Users\\u", "C:Users\\u"])
+def test_on_windows_refuses_a_default_state_directory_made_from_a_profile_folder_not_fully_qualified(
+    home: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(key_file_module, "sys", _OnWindows)
+    monkeypatch.delenv("XRIO_STATE_DIRECTORY", raising=False)
+    monkeypatch.delenv(LOCAL_APP_DATA_VARIABLE, raising=False)
+    monkeypatch.setenv("HOME", "C:\\Users\\u")
+    monkeypatch.setenv("USERPROFILE", home)
+    with pytest.raises(KeyFileError, match="USERPROFILE, which is not an absolute path"):
+        default_state_directory()
+
+
+def test_on_windows_refuses_a_default_state_directory_with_no_profile_folder(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Node then asks Windows for the profile's folder, which the client does not; Python's own lookup reads
+    # HOMEDRIVE and HOMEPATH, which may name another, so the client refuses rather than read that.
+    monkeypatch.setattr(key_file_module, "sys", _OnWindows)
+    monkeypatch.delenv("XRIO_STATE_DIRECTORY", raising=False)
+    monkeypatch.delenv(LOCAL_APP_DATA_VARIABLE, raising=False)
+    monkeypatch.delenv("USERPROFILE", raising=False)
+    monkeypatch.setenv("HOME", "C:\\Users\\u")
+    monkeypatch.setenv("HOMEDRIVE", "C:")
+    monkeypatch.setenv("HOMEPATH", "\\Users\\u")
+    with pytest.raises(KeyFileError, match="USERPROFILE is unset and the client does not ask Windows"):
         default_state_directory()
 
 
@@ -450,8 +513,8 @@ CASES: list[dict[str, Any]] = json.loads((CONTRACT / "test" / "StateDirectory.ca
 def _refusal(refused: dict[str, Any]) -> RelativeHome | UnreadableFolder:
     """A case's refusal as the client's own, by its tag."""
     if refused["_tag"] == "RelativeHome":
-        assert set(refused) == {"_tag", "insteadOf"}
-        return RelativeHome(refused["insteadOf"])
+        assert set(refused) == {"_tag", "variable", "insteadOf"}
+        return RelativeHome(refused["variable"], refused["insteadOf"])
     assert refused["_tag"] == "UnreadableFolder", refused
     assert set(refused) == {"_tag", "variable", "insteadOf"}
     return UnreadableFolder(refused["variable"], refused["insteadOf"])
@@ -461,8 +524,8 @@ def _refusal(refused: dict[str, Any]) -> RelativeHome | UnreadableFolder:
 def test_the_default_state_directory_is_the_contracts_in_each_of_its_cases(case: dict[str, Any]) -> None:
     # Each case gives a path and the variable it was made from, or a refusal, and nothing else, as the contract's
     # own test holds the table to; so a case of a kind this test does not read fails here rather than passing.
-    place = {"name", "platform", "home", "dataHome"}
-    made = default_state_directory_of(case["platform"], case["home"], case["dataHome"])
+    place = {"name", "platform", "home", "dataHome", "localAppData"}
+    made = default_state_directory_of(case["platform"], case["home"], case["dataHome"], case["localAppData"])
     if "refused" in case:
         assert set(case) == {*place, "refused"}
         assert made == _refusal(case["refused"])
@@ -485,6 +548,7 @@ def test_the_key_files_name_and_its_variables_are_the_contracts() -> None:
     assert int(constants["maxKeyFileBytes"].replace("_", "")) == _MAX_BYTES
     assert json.loads(constants["stateDirectoryVariable"]) == STATE_DIRECTORY_VARIABLE
     assert json.loads(constants["dataHomeVariable"]) == DATA_HOME_VARIABLE
+    assert json.loads(constants["localAppDataVariable"]) == LOCAL_APP_DATA_VARIABLE
 
 
 @pytest.mark.skipif(sys.platform == "darwin", reason="macOS keeps an application's data in its own folder")

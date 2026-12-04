@@ -1,9 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Config, Effect, Option, Result } from "effect"
-import { isAbsolute, sep } from "node:path"
 import {
   dataHomeVariable,
   defaultStateDirectory as defaultStateDirectoryOf,
+  homeVariableOf,
+  isFullyQualifiedOn,
+  joinedAsWrittenOn,
+  localAppDataFolder,
+  localAppDataVariable,
   RelativeHome,
   replacementCharacter,
   replacementMeaning,
@@ -18,8 +22,7 @@ import {
  * after one `base` ends with, as at the root.
  */
 export const joinedAsWritten = (base: string, ...parts: ReadonlyArray<string>): string =>
-  // With no part to join, `base` as it is, so that the root stays `/`.
-  parts.length === 0 ? base : [base.endsWith(sep) ? base.slice(0, -1) : base, ...parts].join(sep)
+  joinedAsWrittenOn(process.platform, base, ...parts)
 
 /**
  * U+FFFD, the character Node puts in place of bytes it cannot read as UTF-8,
@@ -32,26 +35,29 @@ export { replacementCharacter }
 /** Why a path holding U+FFFD is refused, as a clause after it: `which stands for ...`. */
 export const notUtf8 = `which stands for ${replacementMeaning}`
 
-/** Why a folder `xrio` makes from the home folder or an XDG variable cannot be made, as the contract defines it. */
+/** Why a folder `xrio` makes from the home folder, an XDG variable or `LOCALAPPDATA` cannot be made, as the contract defines it. */
 export type { UnusableFolder }
 
 /**
- * `parts` in the home folder, `home`, joined as written; refused when `home`
- * is not an absolute path, as an empty or relative `HOME` is, rather than
- * read from the working directory, and when it holds U+FFFD
- * (`UnreadableFolder`). `variable` is the XDG variable that would have been
- * used instead, if any.
+ * `parts` in the home folder, `home`, on `platform`, joined as written;
+ * refused when `home` is not an absolute path, as an empty or relative one
+ * is, or on Windows one that is not fully qualified (`isFullyQualifiedOn`),
+ * rather than read from the working directory or the current drive, and
+ * when it holds U+FFFD (`UnreadableFolder`), either naming the home's
+ * variable (`homeVariableOf`). `variable` is the variable that would have
+ * been used instead, if any.
  */
 export const inHome = (
+  platform: NodeJS.Platform,
   home: string,
   parts: ReadonlyArray<string>,
   variable: Option.Option<string>
 ): Effect.Effect<string, UnusableFolder> =>
-  !isAbsolute(home)
-    ? Effect.fail(new RelativeHome({ insteadOf: variable }))
+  !isFullyQualifiedOn(platform, home)
+    ? Effect.fail(new RelativeHome({ variable: homeVariableOf(platform), insteadOf: variable }))
     : home.includes(replacementCharacter)
-    ? Effect.fail(new UnreadableFolder({ variable: "HOME", insteadOf: variable }))
-    : Effect.succeed(joinedAsWritten(home, ...parts))
+    ? Effect.fail(new UnreadableFolder({ variable: homeVariableOf(platform), insteadOf: variable }))
+    : Effect.succeed(joinedAsWrittenOn(platform, home, ...parts))
 
 /**
  * The directory the XDG Base Directory Specification's variable
@@ -62,11 +68,15 @@ export const inHome = (
  */
 const xdgFolder = (
   where: { readonly variable: string; readonly fallback: string },
+  platform: NodeJS.Platform,
   home: string
 ): Effect.Effect<string, UnusableFolder | Config.ConfigError> =>
   Effect.gen(function*() {
-    const value = Option.filter(yield* Config.option(Config.String(where.variable)), isAbsolute)
-    if (Option.isNone(value)) return yield* inHome(home, [where.fallback], Option.some(where.variable))
+    const value = Option.filter(
+      yield* Config.option(Config.String(where.variable)),
+      (folder) => isFullyQualifiedOn(platform, folder)
+    )
+    if (Option.isNone(value)) return yield* inHome(platform, home, [where.fallback], Option.some(where.variable))
     // Checked here, where the variable is known, so that the refusal names it.
     if (value.value.includes(replacementCharacter)) {
       return yield* new UnreadableFolder({ variable: where.variable, insteadOf: Option.none() })
@@ -74,35 +84,51 @@ const xdgFolder = (
     return value.value
   })
 
+/** The environment variable `name`, read through the program's `ConfigProvider`, or `undefined` when it is not set. */
+const variable = (name: string) => Effect.map(Config.option(Config.String(name)), Option.getOrUndefined)
+
 /**
- * A per-user folder of the kind each system gives applications, for a user
- * whose home folder is `home`: on macOS, `where.macOS` in `~/Library`; on
- * Linux, and on any other system until it has its own, the directory the XDG
- * Base Directory Specification's variable `where.variable` names, or
- * `where.fallback` in the home folder when it is unset, empty or relative,
- * which the specification says to ignore.
+ * Windows' folder for an application's data kept on this machine alone, as
+ * the contract makes it (`localAppDataFolder` of `xrio-contract`): the one
+ * `LOCALAPPDATA` names when it is fully qualified, or `AppData\Local` in
+ * the home folder.
  */
-const userFolder = (
+const localAppData = (home: string): Effect.Effect<string, UnusableFolder | Config.ConfigError> =>
+  Effect.gen(function*() {
+    const made = localAppDataFolder({ home, localAppData: yield* variable(localAppDataVariable) })
+    return Result.isSuccess(made) ? made.success.path : yield* made.failure
+  })
+
+/**
+ * `xrio`'s own folder for caches, for a user whose home folder is `home`:
+ * `xrio` in `~/Library/Caches` on macOS; `xrio\Cache` in Windows' folder
+ * for data kept on this machine (`localAppData`), beside the default state
+ * directory, `xrio\State`, so that removing the Engine's state keeps it;
+ * on Linux, and on any other system until it has its own, `xrio` in
+ * `XDG_CACHE_HOME`, or in `~/.cache` when that is unset, empty or relative,
+ * which the XDG Base Directory Specification says to ignore. The location
+ * database's default and the browser directory's are in it.
+ */
+const cacheFolder = (
   platform: NodeJS.Platform,
-  home: string,
-  where: { readonly macOS: string; readonly variable: string; readonly fallback: string }
+  home: string
 ): Effect.Effect<string, UnusableFolder | Config.ConfigError> =>
-  platform === "darwin" ? inHome(home, ["Library", where.macOS], Option.none()) : xdgFolder(where, home)
+  platform === "darwin"
+    ? inHome(platform, home, ["Library", "Caches", "xrio"], Option.none())
+    : platform === "win32"
+    ? Effect.map(localAppData(home), (folder) => joinedAsWrittenOn(platform, folder, "xrio", "Cache"))
+    : Effect.map(
+      xdgFolder({ variable: "XDG_CACHE_HOME", fallback: ".cache" }, platform, home),
+      (folder) => joinedAsWrittenOn(platform, folder, "xrio")
+    )
 
 /**
- * The system's folder for an application's caches: `~/Library/Caches` on
- * macOS; on Linux, and on any other system until it has its own,
- * `XDG_CACHE_HOME`, or `~/.cache` when that is unset, empty or relative. The
- * location database's default and the browser directory's are in it.
- */
-const cacheFolder = (platform: NodeJS.Platform, home: string) =>
-  userFolder(platform, home, { macOS: "Caches", variable: "XDG_CACHE_HOME", fallback: ".cache" })
-
-/**
- * Where the location database is by default, in the system's folder for an
- * application's caches, where packages/engine/tools/fetch-location-database.sh
- * saves DB-IP Lite City: `xrio/dbip-city-lite.mmdb` in `~/Library/Caches` on
- * macOS; on Linux, and on any other system until it has its own, in
+ * Where the location database is by default, `dbip-city-lite.mmdb` in
+ * `xrio`'s folder for caches (`cacheFolder`), where
+ * packages/engine/tools/fetch-location-database.sh saves DB-IP Lite City on
+ * macOS and Linux: `xrio/dbip-city-lite.mmdb` in `~/Library/Caches` on
+ * macOS; `xrio\Cache\dbip-city-lite.mmdb` in `LOCALAPPDATA` on Windows;
+ * on Linux, and on any other system until it has its own, in
  * `XDG_CACHE_HOME`, or in `~/.cache` when that is unset, empty or relative.
  * Joined as written (`joinedAsWritten`), as the system reads one file by its
  * path and as the script saves it. Refused when it would be made from a
@@ -113,15 +139,15 @@ export const defaultLocationDatabase = (
   platform: NodeJS.Platform,
   home: string
 ): Effect.Effect<string, UnusableFolder | Config.ConfigError> =>
-  cacheFolder(platform, home).pipe(Effect.map((cache) => joinedAsWritten(cache, "xrio", "dbip-city-lite.mmdb")))
+  cacheFolder(platform, home).pipe(Effect.map((cache) => joinedAsWrittenOn(platform, cache, "dbip-city-lite.mmdb")))
 
 /**
  * Where `xrio browser update` installs builds of Xrio Browser by default,
- * beside the location database in the system's folder for an application's
- * caches, as a download that can be made again is: `xrio/browsers` in
- * `~/Library/Caches` on macOS; on Linux, and on any other system until it
- * has its own, in `XDG_CACHE_HOME`, or in `~/.cache` when that is unset,
- * empty or relative. Nothing keeps a state directory from holding it, as
+ * `browsers` beside the location database in `xrio`'s folder for caches
+ * (`cacheFolder`), as a download that can be made again is: `xrio/browsers`
+ * in `~/Library/Caches` on macOS; `xrio\Cache\browsers` in `LOCALAPPDATA`
+ * on Windows; on Linux, and on any other system until it has its own, in
+ * `XDG_CACHE_HOME`, or in `~/.cache` when that is unset, empty or relative. Nothing keeps a state directory from holding it, as
  * where `XDG_CACHE_HOME` and `XDG_DATA_HOME` are one folder, or where a
  * state directory is named in the folder for caches. Removing the Engine's
  * state deletes `engine.db`, its `-wal` and `-shm` files and `cache`, and
@@ -133,16 +159,18 @@ export const defaultBrowserDirectory = (
   platform: NodeJS.Platform,
   home: string
 ): Effect.Effect<string, UnusableFolder | Config.ConfigError> =>
-  cacheFolder(platform, home).pipe(Effect.map((cache) => joinedAsWritten(cache, "xrio", "browsers")))
+  cacheFolder(platform, home).pipe(Effect.map((cache) => joinedAsWrittenOn(platform, cache, "browsers")))
 
 /**
  * Where the Engine keeps its state by default, in the system's folder for an
  * application's data, as the contract defines it once for the Engine and
  * its clients (`defaultStateDirectory` of `xrio-contract`): `xrio` in
- * `~/Library/Application Support` on macOS; on Linux, and on any other
- * system until it has its own, such as Windows, in `XDG_DATA_HOME`, read
- * here on such a system alone, or in `~/.local/share` when that is unset,
- * empty or relative. Joined as written, as the config file and the location
+ * `~/Library/Application Support` on macOS; `xrio\State` in `LOCALAPPDATA`
+ * on Windows, read here on Windows alone, or in `AppData\Local` in the home
+ * folder when that is unset, empty or not fully qualified; on Linux, and on
+ * any other system until it has its own, in `XDG_DATA_HOME`, read here on
+ * such a system alone, or in `~/.local/share` when that is unset, empty or
+ * relative. Joined as written, as the config file and the location
  * database are, so that a `..` in the variable reaches the Engine, which
  * reads it as the system does, where the path has reached, as it reads one
  * in a state directory a setting names. Refused when it would be made from
@@ -154,10 +182,13 @@ export const defaultStateDirectory: (
   home: string
 ) => Effect.Effect<string, UnusableFolder | Config.ConfigError> = Effect.fn("Folders.defaultStateDirectory")(
   function*(platform: NodeJS.Platform, home: string) {
-    const dataHome = platform === "darwin"
-      ? undefined
-      : Option.getOrUndefined(yield* Config.option(Config.String(dataHomeVariable)))
-    const made = defaultStateDirectoryOf({ platform, home, dataHome })
+    // Each system's own variable alone, so that one it does not read cannot fail the read.
+    const made = defaultStateDirectoryOf({
+      platform,
+      home,
+      dataHome: platform === "darwin" || platform === "win32" ? undefined : yield* variable(dataHomeVariable),
+      localAppData: platform === "win32" ? yield* variable(localAppDataVariable) : undefined
+    })
     return Result.isSuccess(made) ? made.success.path : yield* made.failure
   }
 )
@@ -180,9 +211,9 @@ export const userConfigFiles = (
 ): Effect.Effect<ReadonlyArray<string>, UnusableFolder | Config.ConfigError> =>
   platform === "darwin"
     ? Effect.all([
-      inHome(home, [".config", "xrio", "xrio.yaml"], Option.none()),
-      inHome(home, ["Library", "Preferences", "xrio", "xrio.yaml"], Option.none())
+      inHome(platform, home, [".config", "xrio", "xrio.yaml"], Option.none()),
+      inHome(platform, home, ["Library", "Preferences", "xrio", "xrio.yaml"], Option.none())
     ])
-    : xdgFolder({ variable: "XDG_CONFIG_HOME", fallback: ".config" }, home).pipe(
-      Effect.map((settings) => [joinedAsWritten(settings, "xrio", "xrio.yaml")])
+    : xdgFolder({ variable: "XDG_CONFIG_HOME", fallback: ".config" }, platform, home).pipe(
+      Effect.map((settings) => [joinedAsWrittenOn(platform, settings, "xrio", "xrio.yaml")])
     )

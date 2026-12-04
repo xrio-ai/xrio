@@ -682,7 +682,7 @@ const onAPlatformItRunsOn = Effect.fn("SkillCommand.onAPlatformItRunsOn")(functi
  * U+FFFD, since it would name another folder than the one meant.
  */
 const whereFor = Effect.fn("SkillCommand.whereFor")(function*(tool: SkillTool, project: boolean) {
-  const { workingDirectory, home } = yield* Place
+  const { workingDirectory, home, platform } = yield* Place
   const parts = skillFolders[tool]
   if (project) {
     return workingDirectory.includes(replacementCharacter)
@@ -707,7 +707,7 @@ const whereFor = Effect.fn("SkillCommand.whereFor")(function*(tool: SkillTool, p
       return { base: folder.value, parts: parts.slice(1) } satisfies Where
     }
   }
-  return yield* inHome(home, [], Option.none()).pipe(
+  return yield* inHome(platform, home, [], Option.none()).pipe(
     Effect.mapError((error) =>
       new SkillRefused({ reason: error.advice("give --project to install it in the working directory") })
     ),

@@ -485,8 +485,8 @@ const madeAbsolute = Effect.fn("Settings.madeAbsolute")(function*(path: string, 
           + "for your own home folder"
       })
     }
-    const { home } = yield* Place
-    return yield* inHome(home, path === "~" ? [] : [path.slice(2)], Option.none()).pipe(
+    const { home, platform } = yield* Place
+    return yield* inHome(platform, home, path === "~" ? [] : [path.slice(2)], Option.none()).pipe(
       Effect.mapError((error) => new CheckFailed({ reason: `it starts with ~, and ${error.reason}` }))
     )
   }
@@ -718,7 +718,8 @@ const flaggedSettings = {
       anchor: anchoredPath,
       description: "Where xrio browser update installs builds of Xrio Browser, private to this user; the one it "
         + "installed for this release runs when no setting names a browser: by default xrio/browsers in "
-        + "~/Library/Caches on macOS and in XDG_CACHE_HOME or ~/.cache on Linux"
+        + "~/Library/Caches on macOS, xrio\\Cache\\browsers in LOCALAPPDATA on Windows, and xrio/browsers in "
+        + "XDG_CACHE_HOME or ~/.cache on Linux"
         + relativePathClause
     }
   ),
@@ -733,7 +734,8 @@ const flaggedSettings = {
       anchor: anchoredPath,
       description: "The location database, a MaxMind DB file: by default xrio/dbip-city-lite.mmdb in ~/Library/Caches "
         + "on macOS and in XDG_CACHE_HOME or ~/.cache on Linux, where "
-        + "packages/engine/tools/fetch-location-database.sh saves it"
+        + "packages/engine/tools/fetch-location-database.sh saves it, and xrio\\Cache\\dbip-city-lite.mmdb in "
+        + "LOCALAPPDATA on Windows"
         + relativePathClause
     },
     fromFolders(
@@ -753,7 +755,8 @@ const flaggedSettings = {
       anchor: anchoredPath,
       description:
         "Where the Engine keeps its state, such as Playbooks, cached pages and jobs, private to this user: by "
-        + "default xrio in ~/Library/Application Support on macOS and in XDG_DATA_HOME or ~/.local/share on Linux"
+        + "default xrio in ~/Library/Application Support on macOS, xrio\\State in LOCALAPPDATA on Windows, and xrio "
+        + "in XDG_DATA_HOME or ~/.local/share on Linux"
         + relativePathClause
     },
     fromFolders(
