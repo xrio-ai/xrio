@@ -89,6 +89,68 @@ export interface Libproc {
   readonly processOf: (pid: number) => ProcessIdentity | undefined
 }
 
+/** On Windows, the states of a TCP connection's end, numbered as the SDK's `MIB_TCP_STATE` numbers them. */
+export const WindowsTcpState = {
+  closed: 1,
+  listen: 2,
+  synSent: 3,
+  synReceived: 4,
+  established: 5,
+  /** This end has closed, and waits for the other end to acknowledge it. */
+  finWait1: 6,
+  /** This end has closed, the other end has acknowledged it, and has not yet closed its own. */
+  finWait2: 7,
+  /** The other end has closed the connection, and this one not yet. */
+  closeWait: 8,
+  closing: 9,
+  lastAck: 10,
+  timeWait: 11,
+  deleteTcb: 12
+} as const
+
+/**
+ * On Windows, a TCP connection's end as the system's TCP table lists it: its
+ * two ends, each address written as `canonicalAddress` writes it, its state,
+ * and the process that made the socket.
+ */
+export interface TcpTableRow {
+  readonly local: Endpoint
+  readonly remote: Endpoint
+  /** Its state, as {@link WindowsTcpState} names them. */
+  readonly state: number
+  /**
+   * The id of the process that made the socket, 0 for an end no process
+   * holds, as one in TIME_WAIT. The table goes on naming that process once
+   * it has handed the socket to another and ended, so the id may since name
+   * a process started later.
+   */
+  readonly pid: number
+  /** When the socket was made, as a FILETIME: in 100-nanosecond units since 1601, UTC; 0 for an end no process holds. */
+  readonly made: bigint
+}
+
+/** On Windows, the account a process runs as, and when it started. */
+export interface ProcessAccount {
+  /** The account's security identifier, written as Windows writes it, as `S-1-5-21-...`. */
+  readonly account: string
+  /** When the process started, as a FILETIME. */
+  readonly started: bigint
+}
+
+/** On Windows, the calls of the IP Helper, process and security interfaces that tell who made a TCP socket. */
+export interface WindowsCalls {
+  /** The TCP table's connections, of IPv4 or of IPv6, or undefined when the system does not answer. */
+  readonly connectionsOf: (family: "IPv4" | "IPv6") => ReadonlyArray<TcpTableRow> | undefined
+  /**
+   * The account that the process `pid` runs as, and when it started; or
+   * undefined when no process has that id, or its records are closed to
+   * this process.
+   */
+  readonly accountOf: (pid: number) => ProcessAccount | undefined
+  /** The account this process runs as. */
+  readonly ownAccount: string
+}
+
 /** The calls could not be made ready: the system's library could not be opened. */
 export class SocketCallsUnavailable extends Schema.TaggedError<SocketCallsUnavailable>()("SocketCallsUnavailable", {
   reason: Schema.String
@@ -127,20 +189,70 @@ interface LibprocFunctions {
   readonly proc_pidfdinfo: (pid: number, fd: number, flavor: number, buffer: Buffer, size: number) => number
 }
 
+// What `node:ffi` takes for the Windows functions below, in their C order,
+// by the library that holds them. A handle is a pointer, which it gives and
+// takes as a bigint.
+const ipHelperSignatures = {
+  GetExtendedTcpTable: { arguments: ["buffer", "buffer", "int32", "uint32", "int32", "uint32"], return: "uint32" }
+} as const
+const kernelSignatures = {
+  OpenProcess: { arguments: ["uint32", "int32", "uint32"], return: "pointer" },
+  CloseHandle: { arguments: ["pointer"], return: "int32" },
+  GetCurrentProcess: { arguments: [], return: "pointer" },
+  GetProcessTimes: { arguments: ["pointer", "buffer", "buffer", "buffer", "buffer"], return: "int32" }
+} as const
+const securitySignatures = {
+  OpenProcessToken: { arguments: ["pointer", "uint32", "buffer"], return: "int32" },
+  GetTokenInformation: { arguments: ["pointer", "int32", "buffer", "uint32", "buffer"], return: "int32" }
+} as const
+
+/** The Windows functions, as `node:ffi` calls them by the signatures above. */
+interface IpHelperFunctions {
+  readonly GetExtendedTcpTable: (
+    table: Buffer,
+    size: Buffer,
+    order: number,
+    family: number,
+    tableClass: number,
+    reserved: number
+  ) => number
+}
+interface KernelFunctions {
+  readonly OpenProcess: (access: number, inherit: number, pid: number) => bigint
+  readonly CloseHandle: (handle: bigint) => number
+  readonly GetCurrentProcess: () => bigint
+  readonly GetProcessTimes: (process: bigint, created: Buffer, exited: Buffer, kernel: Buffer, user: Buffer) => number
+}
+interface SecurityFunctions {
+  readonly OpenProcessToken: (process: bigint, access: number, token: Buffer) => number
+  readonly GetTokenInformation: (
+    token: bigint,
+    informationClass: number,
+    information: Buffer,
+    size: number,
+    returned: Buffer
+  ) => number
+}
+
 /**
  * The part of `node:ffi` used here. Node 24, the oldest Node the packages
  * take, has no such module, so its types, which the packages compile
  * against, declare none.
  */
 interface Ffi {
-  readonly dlopen: (
-    path: string,
-    signatures: typeof libprocSignatures
-  ) => { readonly functions: LibprocFunctions }
+  readonly dlopen: {
+    (path: string, signatures: typeof libprocSignatures): { readonly functions: LibprocFunctions }
+    (path: string, signatures: typeof ipHelperSignatures): { readonly functions: IpHelperFunctions }
+    (path: string, signatures: typeof kernelSignatures): { readonly functions: KernelFunctions }
+    (path: string, signatures: typeof securitySignatures): { readonly functions: SecurityFunctions }
+  }
+  /** The address of a buffer's first byte, which does not move while the buffer lives. */
+  readonly getRawPointer: (buffer: Buffer) => bigint
 }
 
 const isFfi = (module: object | undefined): module is Ffi =>
-  module !== undefined && "dlopen" in module && typeof module.dlopen === "function"
+  module !== undefined && "dlopen" in module && typeof module.dlopen === "function" &&
+  "getRawPointer" in module && typeof module.getRawPointer === "function"
 
 /** Whether a warning Node emits is the one it gives, once a process, as `node:ffi` first loads. */
 const isFfiWarning = (warning: string | Error, rest: ReadonlyArray<unknown>) => {
@@ -338,5 +450,175 @@ export const libproc = Effect.fn("SocketCalls.libproc")(function*(path: string =
   }
 
   const calls: Libproc = { processesOf, tcpSocketsOf, processOf }
+  return calls
+})
+
+// From the Windows SDK's `iprtrmib.h`, `tcpmib.h`, `winnt.h` and `winerror.h`.
+const AF_INET = 2
+const AF_INET6 = 23
+const TCP_TABLE_OWNER_MODULE_CONNECTIONS = 7
+const NO_ERROR = 0
+const ERROR_INSUFFICIENT_BUFFER = 122
+const PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+const TOKEN_QUERY = 0x0008
+const TOKEN_USER = 1
+// A table is a count of rows, then the rows, from the eighth byte, since a
+// row holds eight-byte fields. An IPv4 row, a MIB_TCPROW_OWNER_MODULE, holds
+// its state at 0, this end's address at 4 and port at 8,
+// the other end's at 12 and 16, the owning process at 20 and when the socket
+// was made at 24; each address in network order, each port in the first two
+// bytes of an int, in network order. An IPv6 row, a MIB_TCP6ROW_OWNER_MODULE,
+// holds this end's address at 0 and port at 20, the other end's at 24 and
+// 44, its state at 48, the owning process at 52 and when the socket was made
+// at 56. Each row ends with the owning module's information, which is not
+// read.
+const TABLE_ROWS = 8
+const rowLayouts = {
+  IPv4: { size: 160, addressLength: 4, local: [4, 8], remote: [12, 16], state: 0, pid: 20, made: 24 },
+  IPv6: { size: 192, addressLength: 16, local: [0, 20], remote: [24, 44], state: 48, pid: 52, made: 56 }
+} as const
+
+/**
+ * The rows of a TCP table of `family`, as `GetExtendedTcpTable` writes it
+ * with TCP_TABLE_OWNER_MODULE_CONNECTIONS. A table whose count names more
+ * rows than it holds gives the rows it holds.
+ */
+export const parseConnections = (table: Uint8Array, family: "IPv4" | "IPv6"): ReadonlyArray<TcpTableRow> => {
+  if (table.byteLength < TABLE_ROWS) return []
+  const view = viewOf(table)
+  const layout = rowLayouts[family]
+  const count = Math.min(view.getUint32(0, true), Math.floor((table.byteLength - TABLE_ROWS) / layout.size))
+  const endAt = (row: number, [address, port]: readonly [number, number]): Endpoint => ({
+    host: addressOfBytes(table.subarray(row + address, row + address + layout.addressLength)),
+    port: view.getUint16(row + port)
+  })
+  return Array.from({ length: count }, (_, index) => {
+    const row = TABLE_ROWS + index * layout.size
+    return {
+      local: endAt(row, layout.local),
+      remote: endAt(row, layout.remote),
+      state: view.getUint32(row + layout.state, true),
+      pid: view.getUint32(row + layout.pid, true),
+      made: view.getBigUint64(row + layout.made, true)
+    }
+  })
+}
+
+/**
+ * A security identifier's bytes written as Windows writes it, as
+ * `S-1-5-21-...`: its revision, its authority, in hex past 32 bits, and its
+ * parts; undefined for bytes that hold none.
+ */
+export const sidText = (sid: Uint8Array): string | undefined => {
+  const parts = sid[1] ?? 0
+  if (sid[0] !== 1 || parts > 15 || sid.byteLength < 8 + 4 * parts) return undefined
+  const view = viewOf(sid)
+  const authority = (BigInt(view.getUint16(2)) << 32n) | BigInt(view.getUint32(4))
+  return [
+    "S-1",
+    authority < 2n ** 32n ? authority.toString() : `0x${authority.toString(16).toUpperCase().padStart(12, "0")}`,
+    ...Array.from({ length: parts }, (_, index) => view.getUint32(8 + 4 * index, true).toString())
+  ].join("-")
+}
+
+/**
+ * The account a TOKEN_USER record names, as `GetTokenInformation` writes it
+ * at `address`: a pointer to the account's identifier, which it writes in
+ * the same record, after its own fields. Undefined when the pointer leads
+ * outside the record.
+ */
+export const tokenUserAccount = (record: Uint8Array, address: bigint): string | undefined => {
+  if (record.byteLength < 16) return undefined
+  // An address past the record's start, counted as the machine counts them, modulo 2 to the 64.
+  const at = BigInt.asUintN(64, viewOf(record).getBigUint64(0, true) - address)
+  return at < 16n || at >= BigInt(record.byteLength) ? undefined : sidText(record.subarray(Number(at)))
+}
+
+/** The functions `open` opens from the library at `path`. */
+const opened = <A>(path: string, open: () => { readonly functions: A }) =>
+  Effect.try({
+    try: () => open().functions,
+    catch: (cause) => new SocketCallsUnavailable({ reason: `${path} could not be opened: ${String(cause)}` })
+  })
+
+/**
+ * Opens Windows' libraries for the calls of {@link WindowsCalls}: the IP
+ * Helper library at `ipHelperPath`, `iphlpapi.dll` by default, and the
+ * system's own for processes and their accounts. The records they read are
+ * laid out as the Windows SDK declares them, which the tests check on
+ * Windows.
+ */
+export const windows = Effect.fn("SocketCalls.windows")(function*(ipHelperPath: string = "iphlpapi.dll") {
+  const { dlopen, getRawPointer } = yield* ffi
+  const ipHelper = yield* opened(ipHelperPath, () => dlopen(ipHelperPath, ipHelperSignatures))
+  const kernel = yield* opened("kernel32.dll", () => dlopen("kernel32.dll", kernelSignatures))
+  const security = yield* opened("advapi32.dll", () => dlopen("advapi32.dll", securitySignatures))
+  // Buffers reused by every call, a table's grown when it does not fit: the
+  // calls are synchronous, so no two use one at once.
+  const tables = { IPv4: Buffer.alloc(64 * 1024), IPv6: Buffer.alloc(16 * 1024) }
+  const size = Buffer.alloc(4)
+  const handle = Buffer.alloc(8)
+  const returned = Buffer.alloc(4)
+  // A process's four times, each a FILETIME: when it started, when it ended,
+  // and its time in the kernel and in user mode.
+  const times = {
+    started: Buffer.alloc(8),
+    exited: Buffer.alloc(8),
+    inKernel: Buffer.alloc(8),
+    inUser: Buffer.alloc(8)
+  }
+  // A TOKEN_USER: its own 16 bytes, then an identifier of at most 68.
+  const tokenUser = Buffer.alloc(128)
+  const tokenUserAddress = getRawPointer(tokenUser)
+
+  const connectionsOf = (family: "IPv4" | "IPv6"): ReadonlyArray<TcpTableRow> | undefined => {
+    for (;;) {
+      size.writeUInt32LE(tables[family].length, 0)
+      const result = ipHelper.GetExtendedTcpTable(
+        tables[family],
+        size,
+        0,
+        family === "IPv4" ? AF_INET : AF_INET6,
+        TCP_TABLE_OWNER_MODULE_CONNECTIONS,
+        0
+      )
+      if (result === NO_ERROR) return parseConnections(tables[family], family)
+      if (result !== ERROR_INSUFFICIENT_BUFFER) return undefined
+      // Room for the rows made before the next call, too.
+      tables[family] = Buffer.alloc(size.readUInt32LE(0) * 2)
+    }
+  }
+
+  // The account of the process that `processHandle` is a handle to, and when it started.
+  const accountOfHandle = (processHandle: bigint): ProcessAccount | undefined => {
+    if (kernel.GetProcessTimes(processHandle, times.started, times.exited, times.inKernel, times.inUser) === 0) {
+      return undefined
+    }
+    if (security.OpenProcessToken(processHandle, TOKEN_QUERY, handle) === 0) return undefined
+    const token = handle.readBigUInt64LE(0)
+    try {
+      if (security.GetTokenInformation(token, TOKEN_USER, tokenUser, tokenUser.length, returned) === 0) return undefined
+      const account = tokenUserAccount(tokenUser, tokenUserAddress)
+      return account === undefined ? undefined : { account, started: times.started.readBigUInt64LE(0) }
+    } finally {
+      kernel.CloseHandle(token)
+    }
+  }
+
+  const accountOf = (pid: number): ProcessAccount | undefined => {
+    const processHandle = kernel.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid)
+    if (processHandle === 0n) return undefined
+    try {
+      return accountOfHandle(processHandle)
+    } finally {
+      kernel.CloseHandle(processHandle)
+    }
+  }
+
+  const own = accountOfHandle(kernel.GetCurrentProcess())
+  if (own === undefined) {
+    return yield* new SocketCallsUnavailable({ reason: "the account this process runs as could not be read" })
+  }
+  const calls: WindowsCalls = { connectionsOf, accountOf, ownAccount: own.account }
   return calls
 })

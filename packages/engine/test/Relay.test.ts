@@ -16,16 +16,18 @@ import {
   Tracer
 } from "effect"
 import { TestClock } from "effect/testing"
-import { connect } from "node:net"
+import * as diagnosticsChannel from "node:diagnostics_channel"
+import { connect, Server, Socket } from "node:net"
 import { endianness } from "node:os"
 import * as ConnectUdp from "../src/ConnectUdp.ts"
 import * as Guard from "../src/Guard.ts"
 import * as Relay from "../src/Relay.ts"
+import * as SocketCalls from "../src/SocketCalls.ts"
 import * as Telemetry from "../src/Telemetry.ts"
 import * as UrlNaming from "../src/UrlNaming.ts"
 import { isolated } from "./Collector.ts"
 import * as FfiProcess from "./FfiProcess.ts"
-import { canRunAs, connectFromChild } from "./LoopbackClients.ts"
+import { canRunAs, connectFromChild, otherWindowsAccount } from "./LoopbackClients.ts"
 import { listenerInodes, stillListening } from "./ProcessListeners.ts"
 import {
   askForTunnel,
@@ -1315,8 +1317,13 @@ const tracedFor = (
       const { port } = yield* relay.open(direct)
       yield* ask(port)
     }).pipe(Effect.provideService(UrlNaming.Current, naming), Effect.provideService(Tracer.Tracer, tracer))
+    // A span's exit may hold bigints, as the times in the rows of Windows' TCP
+    // table that its read ends with, which JSON writes only as strings.
     return spans.map((span) =>
-      JSON.stringify([span.name, [...span.attributes], span.status._tag === "Ended" ? span.status.exit : "open"])
+      JSON.stringify(
+        [span.name, [...span.attributes], span.status._tag === "Ended" ? span.status.exit : "open"],
+        (_, value: unknown) => typeof value === "bigint" ? value.toString() : value
+      )
     )
   })
 
@@ -1408,19 +1415,52 @@ const withLogs = <A, E, R>(effect: Effect.Effect<A, E, R>, levels: ReadonlyArray
   })
 
 /**
+ * The sockets every server of this process accepts while the scope lasts,
+ * as Node publishes them, by the port they were accepted on: what a test
+ * reads to see how many bytes the Relay read of a connection. Node publishes
+ * a socket after the server's handler has run. A socket the handler closed
+ * has no port of its own left, but its server is still the one that accepted
+ * it, while one the handler kept may have been handed to another server.
+ */
+const acceptedSockets = Effect.acquireRelease(
+  Effect.sync(() => {
+    const accepted: Array<{ readonly port: number | undefined; readonly socket: Socket }> = []
+    const onAccept = (message: unknown) => {
+      if (typeof message !== "object" || message === null || !("socket" in message)) return
+      const socket = message.socket
+      if (!(socket instanceof Socket)) return
+      const server = "server" in socket && socket.server instanceof Server ? socket.server.address() : null
+      const serverPort = server !== null && typeof server === "object" ? server.port : undefined
+      accepted.push({ port: socket.localPort ?? serverPort, socket })
+    }
+    diagnosticsChannel.subscribe("net.server.socket", onAccept)
+    return { accepted, onAccept }
+  }),
+  ({ onAccept }) => Effect.sync(() => diagnosticsChannel.unsubscribe("net.server.socket", onAccept))
+).pipe(
+  Effect.map(({ accepted }) => (port: number) =>
+    accepted.filter((entry) => entry.port === port).map((entry) => entry.socket)
+  )
+)
+
+/**
  * That a Relay built with `options` refuses every connection to a Session's
  * port: a tunnel, a plain-HTTP request and a UDP association each end with
  * the connection closed without an answer, and nothing reaches the Proxy
  * Source. So does a request without a Host header, which Node's HTTP server
- * would answer with a 400 once it read it. Returns the warnings logged: one,
- * for the first, since the Relay warns of refusals at most once a minute.
+ * would answer with a 400 once it read it. The Relay reads no byte of any of
+ * them. Returns the warnings logged: one, for the first, since the Relay
+ * warns of refusals at most once a minute.
  */
 const assertRefused = (options: Relay.RelayOptions) =>
   Effect.gen(function*() {
     const proxy = yield* makeFakeProxy()
     const relay = yield* makeRelay([], {}, options)
+    const acceptedOn = yield* acceptedSockets
+    let relayPort = 0
     const { logged } = yield* withLogs(Effect.gen(function*() {
       const { port } = yield* relay.open(proxySource(proxy.port))
+      relayPort = port
       assert.isTrue(Exit.isFailure(yield* Effect.exit(openTunnel(port, "example.com:443"))))
       assert.deepStrictEqual(yield* getThrough(port, "http://example.com/", ["Host", "example.com"]), {
         _tag: "Closed"
@@ -1431,6 +1471,8 @@ const assertRefused = (options: Relay.RelayOptions) =>
       assert.isTrue(association.closed())
     }))
     assert.strictEqual(proxy.accepted(), 0)
+    // Not a byte of any of its four connections was read.
+    assert.deepStrictEqual(acceptedOn(relayPort).map((socket) => socket.bytesRead), [0, 0, 0, 0])
     assert.strictEqual(logged.length, 1)
     assert.strictEqual(logged[0]?.annotations["refused"], 1)
     return logged
@@ -1477,8 +1519,31 @@ const closedFrom = (port: number, localPort: number) =>
     return Effect.sync(() => socket.destroy())
   })
 
-// Linux and macOS tell the Relay which user a connection is from.
-describe.runIf(process.platform === "linux" || process.platform === "darwin")("Relay users", () => {
+// Options naming another user than the Engine's as the browser's: on Windows
+// the local system account, which runs no test, and elsewhere the next user
+// by number.
+const anotherBrowserUser: Relay.RelayOptions = process.platform === "win32"
+  ? { browserAccount: "S-1-5-18" }
+  : { browserUser: (process.getuid?.() ?? 0) + 1 }
+
+// Linux, macOS and Windows tell the Relay which user a connection is from.
+describe.runIf(["linux", "darwin", "win32"].includes(process.platform))("Relay users", () => {
+  it.live("reads no byte of a connection it refuses, and reads a served one's", () =>
+    Effect.gen(function*() {
+      const proxy = yield* makeFakeProxy()
+      const acceptedOn = yield* acceptedSockets
+      const refused = yield* makeRelay([], {}, anotherBrowserUser)
+      const { port: refusedPort } = yield* refused.open(proxySource(proxy.port))
+      yield* refusedRequest(refusedPort)
+      assert.isNotEmpty(acceptedOn(refusedPort))
+      assert.deepStrictEqual(acceptedOn(refusedPort).map((socket) => socket.bytesRead), [0])
+      // The control: a connection the Relay serves is read.
+      const served = yield* makeRelay()
+      const { port: servedPort } = yield* served.open(proxySource(proxy.port))
+      yield* getThrough(servedPort, "http://example.com/", ["Host", "example.com"])
+      assert.isAbove(acceptedOn(servedPort)[0]?.bytesRead ?? 0, 0)
+    }))
+
   it.live("serves the browser's own user, from an IPv4 or an IPv6 socket", () =>
     Effect.gen(function*() {
       const site = yield* makeEchoServer
@@ -1495,8 +1560,7 @@ describe.runIf(process.platform === "linux" || process.platform === "darwin")("R
   it.effect("warns of another user's refused connections at most once a minute, counting them", () =>
     Effect.gen(function*() {
       const proxy = yield* makeFakeProxy()
-      const user = process.getuid?.() ?? 0
-      const relay = yield* makeRelay([], {}, { browserUser: user + 1 })
+      const relay = yield* makeRelay([], {}, anotherBrowserUser)
       const { logged } = yield* withLogs(Effect.gen(function*() {
         const { port } = yield* relay.open(proxySource(proxy.port))
         for (let connection = 0; connection < 3; connection++) yield* refusedRequest(port)
@@ -1511,8 +1575,7 @@ describe.runIf(process.platform === "linux" || process.platform === "darwin")("R
   it.effect("warns of refused connections again a minute later though the wall clock stepped back meanwhile", () =>
     Effect.gen(function*() {
       const proxy = yield* makeFakeProxy()
-      const user = process.getuid?.() ?? 0
-      const relay = yield* makeRelay([], {}, { browserUser: user + 1 })
+      const relay = yield* makeRelay([], {}, anotherBrowserUser)
       const { logged } = yield* withLogs(Effect.gen(function*() {
         const { port } = yield* relay.open(proxySource(proxy.port))
         yield* refusedRequest(port)
@@ -1651,6 +1714,66 @@ describe.runIf(process.platform === "darwin")("Relay users on macOS", () => {
   )
 })
 
+// Windows' TCP table names the process that made any connection's socket,
+// whose account the Engine can read for most accounts' processes.
+describe.runIf(process.platform === "win32")("Relay users on Windows", () => {
+  it.live("closes another account's connections unread, with no answer, and logs whose they were", () =>
+    Effect.gen(function*() {
+      const { ownAccount } = yield* SocketCalls.windows()
+      for (const entry of yield* assertRefused({ browserAccount: "S-1-5-18" })) {
+        assert.strictEqual(entry.message, "The Relay refused connections from another user")
+        assert.strictEqual(entry.annotations["user"], ownAccount)
+      }
+    }))
+
+  // The account a Windows test job makes to stand in for another user.
+  const other = otherWindowsAccount
+  it.live.runIf(other !== undefined && canRunAs(other))(
+    "closes a connection of another account's process unread, with no answer",
+    () =>
+      Effect.gen(function*() {
+        const { ownAccount } = yield* SocketCalls.windows()
+        const proxy = yield* makeFakeProxy()
+        const relay = yield* makeRelay()
+        const { logged } = yield* withLogs(Effect.gen(function*() {
+          const { port } = yield* relay.open(proxySource(proxy.port))
+          const connection = yield* connectFromChild(port, {
+            user: other ?? "",
+            request: "GET http://example.com/ HTTP/1.1\r\nHost: example.com\r\n\r\n"
+          })
+          assert.strictEqual(yield* connection.closed, 0)
+        }))
+        assert.strictEqual(proxy.accepted(), 0)
+        assert.deepStrictEqual(logged.map((entry) => entry.message), [
+          "The Relay refused connections from another user"
+        ])
+        assert.match(String(logged[0]?.annotations["user"]), /^S-1-5-21-/)
+        assert.notStrictEqual(logged[0]?.annotations["user"], ownAccount)
+      })
+  )
+
+  it.live.runIf(FfiProcess.hasFfi)(
+    "closes a connection unread, with no answer, when the TCP table cannot be read",
+    () =>
+      Effect.gen(function*() {
+        for (const entry of yield* assertRefused({ ipHelper: "C:\\nonexistent\\iphlpapi.dll" })) {
+          assert.strictEqual(entry.message, "The Relay refused connections whose user could not be read")
+          assert.include(String(entry.annotations["reason"]), "C:\\nonexistent\\iphlpapi.dll could not be opened")
+        }
+      })
+  )
+
+  it.live.runIf(!FfiProcess.hasFfi)(
+    "does not start on a Node without node:ffi, and names the Node it needs",
+    () =>
+      Effect.gen(function*() {
+        const error = yield* Effect.flip(Effect.scoped(makeRelay()))
+        assert.strictEqual(error._tag, "NodeWithoutFfi")
+        assert.include(error.message, "On Windows, the Engine needs Node 26.12.1 or later")
+      })
+  )
+})
+
 describe("Relay on a Node without node:ffi", () => {
   // Node 24 has no node:ffi, and no option to turn it off; on a newer Node,
   // a process of its own is started with it off.
@@ -1661,9 +1784,12 @@ describe("Relay on a Node without node:ffi", () => {
         const { printed, exitCode } = yield* FfiProcess.run("relay", ["--no-experimental-ffi"])
         assert.strictEqual(exitCode, 0)
         const ended = Option.getOrUndefined(printed)
-        if (process.platform === "darwin") {
+        if (process.platform === "darwin" || process.platform === "win32") {
           assert.strictEqual(ended?._tag, "NodeWithoutFfi")
-          assert.include(ended?.message ?? "", "On macOS, the Engine needs Node 26.12.1 or later")
+          assert.include(
+            ended?.message ?? "",
+            `On ${process.platform === "darwin" ? "macOS" : "Windows"}, the Engine needs Node 26.12.1 or later`
+          )
         } else {
           // Linux reads a connection's user from files, and other systems check none.
           assert.deepStrictEqual(ended, { _tag: "Done" })
@@ -1676,8 +1802,8 @@ describe("Relay on a Node without node:ffi", () => {
 describe("Relay on Node's node:ffi", () => {
   // Built as an Engine builds it, in a process of its own started with no
   // option; its standard error is read while the Relay is built, which on
-  // macOS loads node:ffi, and on Linux does not. That the system's library
-  // then answers is what the macOS check's own tests show.
+  // macOS and Windows loads node:ffi, and on Linux does not. That the
+  // system's libraries then answer is what each check's own tests show.
   it.effect.runIf(FfiProcess.hasFfi)(
     "starts, and writes no warning that node:ffi is experimental",
     () =>
