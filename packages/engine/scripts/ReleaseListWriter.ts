@@ -155,22 +155,22 @@ const elfMachine = (head: Buffer): number | undefined =>
     : undefined
 
 /**
- * What `archive` gives its download in the list, all read from the one file
- * opened (`bytesOf`): its length and SHA-256; its build's version and
- * identifier, from its `xrio-build.json`; its URL, its file's name in
- * `downloadsAt`; and its executable, which must be one file at its place in
- * the archive that its user may run, built for the archive's platform
- * (`platforms`).
+ * What `archive`, opened as `file`, gives its download in the list, all read
+ * from that file (`bytesOf`), whatever its path names meanwhile: its length
+ * and SHA-256; its build's version and identifier, from its
+ * `xrio-build.json`; its URL, its file's name in `downloadsAt`; and its
+ * executable, which must be one file at its place in the archive that its
+ * user may run, built for the archive's platform (`platforms`).
  */
-const readArchive = Effect.fn("ReleaseListWriter.readArchive")(function*(archive: Archive, downloadsAt: string) {
-  const fileSystem = yield* FileSystem.FileSystem
+export const readOpened = Effect.fn("ReleaseListWriter.readOpened")(function*(
+  file: FileSystem.File,
+  archive: Archive,
+  downloadsAt: string
+) {
   const { path, platform } = archive
   const layout = layoutOf(platform)
   if (layout === undefined) return yield* problem(noArchives(platform))
   const { executable } = layout
-  const file = yield* fileSystem.open(path).pipe(
-    Effect.mapError((error) => problem(`${path} cannot be read: ${error.message}`))
-  )
   const buildFile = yield* tar(file, ["-xO", buildFileName], `${path} holds no ${buildFileName} that can be read`).pipe(
     Effect.flatMap((bytes) => decodeBuildFile(bytes.toString("utf8"))),
     Effect.mapError((error) =>
@@ -208,6 +208,15 @@ const readArchive = Effect.fn("ReleaseListWriter.readArchive")(function*(archive
     build: buildFile.build
   }
   return { platform, version: buildFile.version, download } satisfies ArchiveRead
+})
+
+/** What `archive` gives its download in the list (`readOpened`), opened once. */
+const readArchive = Effect.fn("ReleaseListWriter.readArchive")(function*(archive: Archive, downloadsAt: string) {
+  const fileSystem = yield* FileSystem.FileSystem
+  const file = yield* fileSystem.open(archive.path).pipe(
+    Effect.mapError((error) => problem(`${archive.path} cannot be read: ${error.message}`))
+  )
+  return yield* readOpened(file, archive, downloadsAt)
 }, Effect.scoped)
 
 /**

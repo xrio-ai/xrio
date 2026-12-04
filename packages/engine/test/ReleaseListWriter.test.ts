@@ -6,10 +6,10 @@ import { assert, describe, it, layer } from "@effect/vitest"
 import { Effect, FileSystem, Result, Schema } from "effect"
 import { execFileSync, spawnSync } from "node:child_process"
 import { createHash } from "node:crypto"
-import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs"
+import { mkdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from "node:fs"
 import type { IncomingMessage } from "node:http"
 import { fileURLToPath } from "node:url"
-import { archiveOf, releaseList, type WriteOptions } from "../scripts/ReleaseListWriter.ts"
+import { archiveOf, readOpened, releaseList, type WriteOptions } from "../scripts/ReleaseListWriter.ts"
 import * as ReleaseList from "../src/ReleaseList.ts"
 import { serveReleases } from "./ReleaseServer.ts"
 
@@ -257,6 +257,25 @@ layer(NodeServices.layer, { excludeTestServices: true })("ReleaseListWriter, on 
       const usable = ReleaseList.downloadOf(decodeList(rebuild), listUrl, version, "linux-x64")
       assert.strictEqual(Result.isSuccess(usable) ? usable.success.download.build : usable.failure, rebuilt)
     }))
+
+  it.effect("describes the archive it opened, though another is put at its path while it reads", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const at = yield* folder
+      const path = archiveIn(at, "browser.tar.xz")
+      const opened = readFileSync(path)
+      const file = yield* fileSystem.open(path)
+      // Another build put at the path once the archive is open, as a staging step that replaces it would.
+      renameSync(archiveIn(at, "replacement.tar.xz", { build: rebuilt }), path)
+      const read = yield* readOpened(file, { platform: "linux-x64", path }, "https://releases.example/downloads/")
+      assert.deepStrictEqual(read.download, {
+        url: "https://releases.example/downloads/browser.tar.xz",
+        sha256: sha256(opened),
+        size: opened.length,
+        executable: "chrome",
+        build: first
+      })
+    }).pipe(Effect.scoped))
 
   /** Why `releaseList` refuses a list of the archives `make` makes in a folder, with the other options given. */
   const refusal = (
