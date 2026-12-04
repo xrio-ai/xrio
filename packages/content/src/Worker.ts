@@ -7,6 +7,7 @@ import * as NodeWorkerRunner from "@effect/platform-node/NodeWorkerRunner"
 import { Effect, Layer, Option, Schema } from "effect"
 import { RpcServer } from "effect/rpc"
 import { Worker } from "node:worker_threads"
+import { memoryWatchScript } from "./Files.ts"
 import { type MemoryWatchData, watching } from "./MemoryBudget.ts"
 import { inspectPage, renderPage } from "./Reading.ts"
 import { ContentRpcs } from "./Rpcs.ts"
@@ -18,7 +19,7 @@ import { ContentRpcs } from "./Rpcs.ts"
 const budget = Schema.decodeUnknownOption(Schema.NumberFromString)(process.argv[2])
 if (Option.isSome(budget)) {
   const data: typeof MemoryWatchData.Encoded = { budgetBytes: budget.value }
-  const watch = new Worker(new URL("./MemoryWatch.ts", import.meta.url), { workerData: data })
+  const watch = new Worker(memoryWatchScript, { workerData: data })
   watch.unref()
   watch.once("exit", () => process.exit(1))
   // The watch's port, while it has a listener, also keeps this process up

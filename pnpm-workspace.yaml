@@ -55,6 +55,10 @@ catalog:
   # Mozilla's PDF reader, pdf.js, in JavaScript: a PDF's text, with each run's
   # font and position, its metadata and its structure. Apache-2.0.
   pdfjs-dist: 6.5.438
+  # Bundles the xrio command, with the Engine and every package it needs,
+  # into the one package it is published as, which declares no dependencies
+  # (apps/xrio/scripts/build.ts). The version vitest's Vite already locks.
+  rolldown: 1.2.12
   # Checks that a packed package's manifest, exports and files are as a
   # registry and its installers read them: for the contract and the SDK. Run
   # by infra/packages/check-packed.sh, as attw (above) is.

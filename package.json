@@ -57,6 +57,7 @@
     },
     "ignore": [
       "tests/reference/detectors/**",
+      "infra/packages/command-check.mjs",
       "infra/packages/runtime-check.mjs"
     ],
     "ignoreBinaries": [

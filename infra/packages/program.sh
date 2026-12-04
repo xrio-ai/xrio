@@ -42,20 +42,23 @@ catalog_version() {
   ' "$program_root" "$1"
 }
 
-# The SDK's floor of Node: the oldest release the range `engines` in its package.json names takes, read as npm
-# reads a range, as <major>.<minor>.<patch>.
+# The floor of Node of the package in <package directory>, the SDK unless given: the oldest release the range
+# `engines` in its package.json names takes, read as npm reads a range, as <major>.<minor>.<patch>.
+#
+# usage: node_floor [<package directory>]
 node_floor() {
   # shellcheck disable=SC2016 # the `${...}` is JavaScript's template literal, not the shell's.
   node -e '
     const semver = require(require.resolve("semver", { paths: [process.argv[1]] }))
-    const range = require(process.argv[1] + "/packages/sdk/package.json").engines.node
+    const manifest = require(process.argv[2] + "/package.json")
+    const range = manifest.engines?.node
     const floor = semver.validRange(range) === null ? null : semver.minVersion(range)
     if (floor === null) {
-      console.error(`the SDK names no Node range a release can satisfy: ${range}`)
+      console.error(`${manifest.name} names no Node range a release can satisfy: ${range}`)
       process.exit(1)
     }
     console.log(floor.version)
-  ' "$program_root"
+  ' "$program_root" "${1:-$program_root/packages/sdk}"
 }
 
 # The value at <keys>, a JSON array of keys, of the manifest the packed file
