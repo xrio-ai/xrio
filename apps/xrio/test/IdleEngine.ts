@@ -2,6 +2,7 @@
 // Imported by path: the package index also loads its Redis module, which needs
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
+import { assert } from "@effect/vitest"
 import { Engine } from "@xrio-dev/engine"
 import { maxMindDb, temporaryFile } from "@xrio-dev/engine/test/MaxMindDb"
 import { makeStandInBrowser, type StandInBrowser } from "@xrio-dev/engine/test/StandInBrowser"
@@ -17,7 +18,7 @@ export interface StandInSeen {
 }
 
 /** A record of the idle Engine's stand-in browser for `idleEngineWith`'s `seen`, empty until the Engine starts. */
-export const standInSeen = (): StandInSeen => ({ launches: 0, browserContexts: () => [] })
+const standInSeen = (): StandInSeen => ({ launches: 0, browserContexts: () => [] })
 
 /**
  * A real Engine on a state directory of its own, run on the Session Pool's
@@ -92,3 +93,25 @@ export const idleEngineWith = (
 
 /** The stand-in Engine with every setting at its default but those `idleEngineWith` names. */
 export const idleEngine = idleEngineWith()
+
+/**
+ * The idle Engine with a stand-in Xvfb on its browser's `PATH`, so that a
+ * headed Session would launch a browser of its own, and `launchesNothing`,
+ * which runs a test's block against it and fails the test if the Engine
+ * launched a browser or made a BrowserContext while the block ran: for a
+ * request the Engine refuses before it makes a Session.
+ */
+export const headedToLaunch = () => {
+  const seen = standInSeen()
+  const counts = () => ({ launches: seen.launches, browserContexts: seen.browserContexts().length })
+  return {
+    engine: idleEngineWith({ xvfb: true, seen }),
+    launchesNothing: <A, E, R>(block: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> =>
+      Effect.gen(function*() {
+        const before = counts()
+        const result = yield* block
+        assert.deepStrictEqual(counts(), before)
+        return result
+      })
+  }
+}

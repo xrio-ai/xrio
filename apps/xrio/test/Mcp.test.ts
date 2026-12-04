@@ -22,7 +22,7 @@ import * as Mcp from "../src/Mcp.ts"
 import { cursorOf, maxCursorLength, maxPartLength } from "../src/McpParts.ts"
 import { httpUrlStart, maxJobIdLength } from "../src/McpTools.ts"
 import { webhookSecretUnset } from "../src/Settings.ts"
-import { idleEngine, idleEngineWith, standInSeen } from "./IdleEngine.ts"
+import { headedToLaunch, idleEngine } from "./IdleEngine.ts"
 import { openSession, post, readToEnd, type Send, stateless, textsOf, type ToolResult } from "./McpClient.ts"
 import { decoder, key, otherKey, requestOf, withHandler } from "./RestClient.ts"
 
@@ -930,17 +930,15 @@ describe("The MCP server reading long results", () => {
   })
 })
 
-// A browser with an Xvfb on its `PATH`, so that a headed Session would launch one of its own, which `seen` counts.
-const seenByMcp = standInSeen()
+const headedForMcp = headedToLaunch()
 
-layer(idleEngineWith({ xvfb: true, seen: seenByMcp }))(
+layer(headedForMcp.engine)(
   "The MCP server's fetch tool with a headed browser to launch",
   (it) => {
     it.effect.skipIf(process.platform !== "linux")(
       "refuses macOS on Linux, with why, before a Session is made or a browser launched for it",
       () =>
-        Effect.gen(function*() {
-          const before = [seenByMcp.launches, seenByMcp.browserContexts().length]
+        headedForMcp.launchesNothing(Effect.gen(function*() {
           // Of several, URLs the Guard refuses each on its own page: the request's refusal comes first.
           const answered = yield* inSession((session) =>
             Promise.all(
@@ -958,8 +956,7 @@ layer(idleEngineWith({ xvfb: true, seen: seenByMcp }))(
             assert.strictEqual(errorTypeOf(result), "invalid_request")
             assert.include(textsOf(result)[0], `Cannot present macos: ${macosOnLinux}`)
           }
-          assert.deepStrictEqual([seenByMcp.launches, seenByMcp.browserContexts().length], before)
-        })
+        }))
     )
   }
 )

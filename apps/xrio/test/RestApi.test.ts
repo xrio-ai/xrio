@@ -33,7 +33,7 @@ import {
 } from "xrio-contract"
 import * as Mcp from "../src/Mcp.ts"
 import * as Server from "../src/Server.ts"
-import { idleEngine, idleEngineWith, standInSeen } from "./IdleEngine.ts"
+import { headedToLaunch, idleEngine, idleEngineWith } from "./IdleEngine.ts"
 import { decoder, jsonOf, key, partsOf, requestOf, send, sendAndCut, serverEvents, withHandler } from "./RestClient.ts"
 
 const decodeError = decoder(ErrorBody)
@@ -706,15 +706,13 @@ layer(idleEngine)("The REST API", (it) => {
     }))
 })
 
-// A browser with an Xvfb on its `PATH`, so that a headed Session would launch one of its own, which `seen` counts.
-const seenByRest = standInSeen()
+const headedForRest = headedToLaunch()
 
-layer(idleEngineWith({ xvfb: true, seen: seenByRest }))("The REST API with a headed browser to launch", (it) => {
+layer(headedForRest.engine)("The REST API with a headed browser to launch", (it) => {
   it.effect.skipIf(process.platform !== "linux")(
     "refuses a Fetch of macOS on Linux, with why, before a Session is made or a browser launched for it",
     () =>
-      Effect.gen(function*() {
-        const before = [seenByRest.launches, seenByRest.browserContexts().length]
+      headedForRest.launchesNothing(Effect.gen(function*() {
         // Of several, URLs the Guard refuses each on its own page: the request's refusal comes first.
         for (const mode of ["headed", "auto"]) {
           for (
@@ -731,8 +729,7 @@ layer(idleEngineWith({ xvfb: true, seen: seenByRest }))("The REST API with a hea
             ])
           }
         }
-        assert.deepStrictEqual([seenByRest.launches, seenByRest.browserContexts().length], before)
-      })
+      }))
   )
 })
 

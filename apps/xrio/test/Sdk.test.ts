@@ -73,7 +73,7 @@ import * as Folders from "../src/Folders.ts"
 import * as KeyFile from "../src/KeyFile.ts"
 import * as EngineServer from "../src/Server.ts"
 import * as Settings from "../src/Settings.ts"
-import { idleEngine, idleEngineWith, standInSeen } from "./IdleEngine.ts"
+import { headedToLaunch, idleEngine } from "./IdleEngine.ts"
 import { mappedSite, mappingEngine, refusedSite } from "./MappingEngine.ts"
 import { withoutShellProxies, withProxyEnv } from "./Proxies.ts"
 import { key, listenerPort, listening, otherKey } from "./RestClient.ts"
@@ -1357,18 +1357,16 @@ layer(listening.pipe(Layer.provideMerge(Layer.merge(idleEngine, pagesLoaded))), 
   }
 )
 
-// A browser with an Xvfb on its `PATH`, so that a headed Session would launch one of its own, which `seen` counts.
-const seenBySdk = standInSeen()
+const headedForSdk = headedToLaunch()
 
-layer(listening.pipe(Layer.provideMerge(idleEngineWith({ xvfb: true, seen: seenBySdk }))), {
+layer(listening.pipe(Layer.provideMerge(headedForSdk.engine)), {
   excludeTestServices: true
 })("The SDK's clients of an Engine with a headed browser to launch", (it) => {
   it.effect.skipIf(process.platform !== "linux")(
     "carry why the Engine refuses a Fetch of macOS on Linux, which makes no Session and launches no browser for it",
     () =>
-      Effect.gen(function*() {
+      headedForSdk.launchesNothing(Effect.gen(function*() {
         const url = yield* listenerUrl
-        const before = [seenBySdk.launches, seenBySdk.browserContexts().length]
         const message = `Cannot present macos: ${macosOnLinux}`
         for (const mode of ["headed", "auto"] as const) {
           const asked = { url: "https://example.com/", mode, persona: { os: "macos" } } as const
@@ -1380,8 +1378,7 @@ layer(listening.pipe(Layer.provideMerge(idleEngineWith({ xvfb: true, seen: seenB
             ["invalid_request", 400, message]
           )
         }
-        assert.deepStrictEqual([seenBySdk.launches, seenBySdk.browserContexts().length], before)
-      })
+      }))
   )
 })
 
