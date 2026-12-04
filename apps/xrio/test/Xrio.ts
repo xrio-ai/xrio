@@ -2,6 +2,7 @@
 // Imported by path: the package index also loads its Redis module, which needs
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
+import { trusting } from "@xrio-dev/engine/test/ReleaseSigning"
 import {
   type Cause,
   Clock,
@@ -272,7 +273,9 @@ export const xrio = (args: ReadonlyArray<string>, options: XrioOptions = {}) =>
           : options.engine === undefined
           ? (effect) => effect
           : Effect.provideService(EngineConnection, connectionTo(options.engine)),
-        Effect.provideService(Clock.Clock, Clock.Clock.defaultValue())
+        Effect.provideService(Clock.Clock, Clock.Clock.defaultValue()),
+        // Release lists signed by the tests' own key, as this release's keys sign the lists it reads.
+        trusting()
       )
     )
     let code = -1

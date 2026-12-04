@@ -30,6 +30,7 @@ import * as Storage from "../src/Storage.ts"
 import { maxMindDb, temporaryFile } from "./MaxMindDb.ts"
 import { migrateAsNewer, readAsNewer, refusal } from "./NewerEngine.ts"
 import { type Answer, listOf, serveReleases } from "./ReleaseServer.ts"
+import { signedList, trusting } from "./ReleaseSigning.ts"
 import { makeFakeProxy } from "./Servers.ts"
 import { makeStandInBrowser } from "./StandInBrowser.ts"
 
@@ -41,7 +42,8 @@ const json = { "content-type": "application/json" }
  * security issue, and one for another platform alone; and a security build
  * of 157, which needs another release of xrio.
  */
-const list = JSON.stringify({
+const list = signedList({
+  issuedAt: 1,
   builds: [
     { version: "156.0.8078.80", security: true, downloads: { "linux-x64": {} } },
     { version: "156.0.8078.95", security: true, downloads: { "linux-x64": {} } },
@@ -139,7 +141,7 @@ const checking = (
 ) =>
   Effect.gen(function*() {
     const fiber = yield* Effect.forkScoped(
-      ReleaseCheck.run({ list: urlOf(url) }, browser, platform, report).pipe(Effect.provide(storage))
+      ReleaseCheck.run({ list: urlOf(url) }, browser, platform, report).pipe(trusting(), Effect.provide(storage))
     )
     // Stopped first as the test ends, the test clock moved through the closing grace, as a closing Engine's time passes.
     yield* Effect.addFinalizer(() => stop(fiber))
@@ -232,6 +234,7 @@ const checkingOn = (ours: Layer.Layer<Storage.Storage>, server: { readonly origi
     })
     const fiber = yield* Effect.forkScoped(
       ReleaseCheck.run({ list: urlOf(`${server.origin}/releases.json`) }, running, "linux-x64").pipe(
+        trusting(),
         Effect.provide(ours),
         Effect.provideService(Clock.Clock, reading)
       )
@@ -889,6 +892,7 @@ describe("ReleaseCheck", () => {
       const release = yield* holdConnection(storage)
       const fiber = yield* Effect.forkChild(
         ReleaseCheck.run({ list: urlOf(`${server.origin}/releases.json`) }, running, "linux-x64").pipe(
+          trusting(),
           Effect.provide(storage)
         )
       )
@@ -915,6 +919,7 @@ describe("ReleaseCheck", () => {
             const { server, storage } = yield* setUp(() => "stall")
             const fiber = yield* Effect.forkChild(
               ReleaseCheck.run({ list: urlOf(`${server.origin}/releases.json`) }, running, "linux-x64").pipe(
+                trusting(),
                 Effect.provide(storage),
                 Effect.provideService(Scheduler.MaxOpsBeforeYield, 1)
               )
@@ -957,6 +962,7 @@ describe("ReleaseCheck", () => {
             const { server, storage } = yield* setUp(() => "stall")
             const fiber = yield* Effect.forkChild(
               ReleaseCheck.run({ list: urlOf(`${server.origin}/releases.json`) }, running, "linux-x64").pipe(
+                trusting(),
                 Effect.provide(storage),
                 Effect.provideService(Scheduler.MaxOpsBeforeYield, 1)
               )
@@ -997,6 +1003,7 @@ describe("ReleaseCheck", () => {
                 VALUES (${url}, ${now}, ${now - Duration.toMillis(claimApart)}, ${keptFor(["156.0.8078.90"])})`)
             const fiber = yield* Effect.forkChild(
               ReleaseCheck.run({ list: urlOf(url) }, running, "linux-x64").pipe(
+                trusting(),
                 Effect.provide(storage),
                 Effect.provideService(Scheduler.MaxOpsBeforeYield, 1)
               )
@@ -1039,6 +1046,7 @@ describe("ReleaseCheck", () => {
                 VALUES (${url}, ${now}, ${now - Duration.toMillis(claimApart)}, ${keptFor(["156.0.8078.90"])})`)
             const fiber = yield* Effect.forkChild(
               ReleaseCheck.run({ list: urlOf(url) }, running, "linux-x64").pipe(
+                trusting(),
                 Effect.provide(storage),
                 Effect.provideService(Scheduler.MaxOpsBeforeYield, 1)
               )
@@ -1092,6 +1100,7 @@ describe("ReleaseCheck", () => {
               ))
             const fiber = yield* Effect.forkChild(
               ReleaseCheck.run({ list: urlOf(url) }, running, "linux-x64").pipe(
+                trusting(),
                 Effect.provide(storage),
                 Effect.provideService(Scheduler.MaxOpsBeforeYield, 1)
               )
@@ -1251,7 +1260,8 @@ describe("ReleaseCheck", () => {
     Effect.gen(function*() {
       const download = { url: "b.tar.gz", sha256: "0".repeat(64), size: 1, executable: "chrome", build: "0".repeat(16) }
       // .95 for one processor of a Mac alone, whose download the update can use; .90 for the other, whose it cannot.
-      const byPlatform = JSON.stringify({
+      const byPlatform = signedList({
+        issuedAt: 1,
         builds: [
           { version: "156.0.8078.95", security: true, downloads: { "darwin-arm64": download } },
           { version: "156.0.8078.90", security: true, downloads: { "darwin-x64": {} } }
@@ -1309,7 +1319,8 @@ describe("ReleaseCheck", () => {
   it.effect("tells of a build of its own major version as needing a newer release where this release cannot run it", () => {
     const { layer, logged } = warnings()
     return Effect.gen(function*() {
-      const only = JSON.stringify({
+      const only = signedList({
+        issuedAt: 1,
         builds: [{ version: "156.0.8078.95", security: true, downloads: { "linux-x64": {} } }]
       })
       const { server, storage } = yield* setUp(() => [200, json, only])
@@ -1329,7 +1340,8 @@ describe("ReleaseCheck", () => {
     const { layer, logged } = warnings()
     return Effect.gen(function*() {
       const download = { url: "b.tar.gz", sha256: "0".repeat(64), size: 1, executable: "chrome", build: "0".repeat(16) }
-      const installable = JSON.stringify({
+      const installable = signedList({
+        issuedAt: 1,
         builds: [{ version: "156.0.8078.95", security: true, downloads: { "linux-x64": download } }]
       })
       const { server, storage } = yield* setUp(() => [200, json, installable])
@@ -1346,7 +1358,8 @@ describe("ReleaseCheck", () => {
         const [served, installs] of [
           [list, ""],
           [
-            JSON.stringify({
+            signedList({
+              issuedAt: 1,
               builds: [{ version: "156.0.8078.95", security: true, downloads: { "linux-x64": download } }]
             }),
             ", and xrio browser update installs it"
@@ -1382,7 +1395,8 @@ describe("ReleaseCheck", () => {
 
   it.effect("tells a browser this release is not made for of a newer fix beside the build it is made for, earlier or newer", () =>
     Effect.gen(function*() {
-      const both = JSON.stringify({
+      const both = signedList({
+        issuedAt: 1,
         builds: [
           { version: "156.0.8078.95", security: true, downloads: { "linux-x64": {} } },
           { version: "157.0.8100.30", security: true, downloads: { "linux-x64": {} } }
@@ -1435,7 +1449,8 @@ describe("ReleaseCheck", () => {
       ) {
         const { layer, logged } = warnings()
         yield* Effect.gen(function*() {
-          const refused = JSON.stringify({
+          const refused = signedList({
+            issuedAt: 1,
             builds: [{ version: "156.0.8078.95", security: true, downloads: { "linux-x64": download } }]
           })
           const { server, storage } = yield* setUp(() => [200, json, refused])
@@ -1456,7 +1471,8 @@ describe("ReleaseCheck", () => {
       ) {
         const { layer, logged } = warnings()
         yield* Effect.gen(function*() {
-          const only = JSON.stringify({
+          const only = signedList({
+            issuedAt: 1,
             builds: [{ version: "156.0.8078.95", security: true, downloads: { "linux-x64": {} } }]
           })
           const { server, storage } = yield* setUp(() => [200, json, only])
@@ -1571,7 +1587,7 @@ describe("ReleaseCheck", () => {
       assert.deepStrictEqual(server.received.map(({ line }) => line), ["GET /releases.json HTTP/1.1"])
       assert.strictEqual(proxy.accepted(), 0)
       assert.deepStrictEqual(proxy.received, [])
-    }).pipe(Effect.scoped, Effect.provide(Layer.merge(layer, NodeServices.layer)))
+    }).pipe(Effect.scoped, trusting(), Effect.provide(Layer.merge(layer, NodeServices.layer)))
   }, { timeout: 30_000 })
 
   // On the live clock, with a whole Engine whose check is on.

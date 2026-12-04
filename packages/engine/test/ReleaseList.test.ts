@@ -1,13 +1,19 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
 import { Duration, Effect, Option, Result, Schema, Struct } from "effect"
+import { createHash } from "node:crypto"
+import * as ReleaseKeys from "../src/ReleaseKeys.ts"
 import * as ReleaseList from "../src/ReleaseList.ts"
 import { type Answer, serveReleases } from "./ReleaseServer.ts"
+import { makeTestKey, signedList, testKey, trusting } from "./ReleaseSigning.ts"
 
 const decodeUrl = Schema.decodeUnknownResult(ReleaseList.ReleaseListUrl)
 const urlOf = (url: string) => Schema.decodeUnknownSync(ReleaseList.ReleaseListUrl)(url)
 
-const list = { builds: [{ version: "156.0.8078.95", security: true, downloads: { "linux-x64": {} } }] }
+const list = {
+  issuedAt: 1_764_806_400_000,
+  builds: [{ version: "156.0.8078.95", security: true, downloads: { "linux-x64": {} } }]
+}
 
 /** Why reading the list at `/releases.json` of a server that answers `answer` fails, within `maxWait`. */
 const refusal = (answer: Answer, maxWait: Duration.Input = "5 seconds") =>
@@ -15,7 +21,7 @@ const refusal = (answer: Answer, maxWait: Duration.Input = "5 seconds") =>
     const { origin } = yield* serveReleases(() => answer)
     const error = yield* Effect.flip(ReleaseList.read(urlOf(`${origin}/releases.json`), maxWait))
     return error.reason
-  }).pipe(Effect.scoped)
+  }).pipe(Effect.scoped, trusting())
 
 // Small numbers, so that two versions often share their first numbers.
 const Part = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 3 }))
@@ -33,6 +39,10 @@ const alone = (version: string) => ({ madeFor: version, alone: true })
 
 /** A release made for 156.0.8078.80 that runs any build of its major version, as where Sessions present no Personas. */
 const of156 = { madeFor: "156.0.8078.80", alone: false }
+
+/** Why `served` is no list this release uses, trusting `keys`, the test key by default; none if it is one. */
+const whyRefused = (served: string, keys = [testKey]) =>
+  Option.getOrUndefined(Result.getFailure(ReleaseList.opened(served, keys.map(({ trusted }) => trusted))))
 
 describe("ReleaseList", () => {
   it.each(
@@ -174,7 +184,7 @@ describe("ReleaseList", () => {
       security: true,
       downloads: Object.fromEntries(platforms.map((platform) => [platform, {}]))
     }))
-    const text = JSON.stringify({ builds })
+    const text = JSON.stringify({ issuedAt: 1, builds })
     assert.isBelow(text.length, 1024 * 1024)
     const large = Schema.decodeUnknownSync(Schema.fromJsonString(ReleaseList.ReleaseList))(text)
     // Counts each read of a build from the list, however the pass goes over it.
@@ -185,7 +195,7 @@ describe("ReleaseList", () => {
         return Reflect.get(target, key, receiver)
       }
     })
-    const all = ReleaseList.foundForEach({ builds: counted }, new URL("https://releases.test/list.json"))
+    const all = ReleaseList.foundForEach({ issuedAt: 1, builds: counted }, new URL("https://releases.test/list.json"))
     assert.deepStrictEqual(Object.keys(all).toSorted(), platforms)
     assert.lengthOf(all["platform-0"]?.versions ?? [], 3_000)
     assert.deepStrictEqual(all["platform-9"]?.installable, [])
@@ -218,6 +228,7 @@ describe("ReleaseList", () => {
       downloads: { "linux-x64": { ...download, url } }
     })
     const twice = {
+      issuedAt: 1,
       builds: [
         { version: "156.0.8078.95", security: true, downloads: { "darwin-arm64": download } },
         { version: "156.0.8078.95", security: true, downloads: { "linux-x64": download } },
@@ -276,6 +287,7 @@ describe("ReleaseList", () => {
     const download = { url: "b.tar.gz", sha256: "0".repeat(64), size: 1, executable: "chrome", build: "0".repeat(16) }
     // The first record of .95 for linux-x64 is one the update refuses; the second, one it would take.
     const listed = {
+      issuedAt: 1,
       builds: [
         { version: "156.0.8078.95", security: true, downloads: { "linux-x64": { ...download, url: "ftp://a/b" } } },
         { version: "156.0.8078.95", security: true, downloads: { "linux-x64": download } }
@@ -328,6 +340,7 @@ describe("ReleaseList", () => {
   it("finds the security builds for a platform", () => {
     const { versions } = ReleaseList.foundIn(
       {
+        issuedAt: 1,
         builds: [
           build("156.0.8078.95", true),
           build("156.0.8078.100", true),
@@ -352,9 +365,9 @@ describe("ReleaseList", () => {
 
   it.effect("reads a list, ignoring the fields it does not know and what a download holds", () =>
     Effect.gen(function*() {
-      const { origin } = yield* serveReleases(() => [200, {}, JSON.stringify({ ...list, signedBy: "someone" })])
+      const { origin } = yield* serveReleases(() => [200, {}, signedList({ ...list, signedBy: "someone" })])
       assert.deepStrictEqual(yield* ReleaseList.read(urlOf(`${origin}/releases.json`)), list)
-    }).pipe(Effect.scoped))
+    }).pipe(Effect.scoped, trusting()))
 
   it.effect("refuses a redirect, which could have the request carry back something of the server's own", () =>
     Effect.gen(function*() {
@@ -375,7 +388,7 @@ describe("ReleaseList", () => {
     "gives an answer that began in time as long again to end, and gives up on one that does not end in it",
     () =>
       Effect.gen(function*() {
-        const body = JSON.stringify(list)
+        const body = signedList(list)
         // Begun at 600 ms and ended 600 ms later, past one wait of 1 second in all and within each of the two.
         const { origin } = yield* serveReleases(() => ({ body, beginsAfterMs: 600, endsAfterMs: 600 }))
         assert.deepStrictEqual(yield* ReleaseList.read(urlOf(`${origin}/releases.json`), "1 second"), list)
@@ -390,7 +403,7 @@ describe("ReleaseList", () => {
         }
         // The default: 30 seconds, for each of the two.
         assert.strictEqual(Duration.toMillis(Duration.fromInputUnsafe(ReleaseList.defaultMaxWait)), 30_000)
-      }).pipe(Effect.scoped),
+      }).pipe(Effect.scoped, trusting()),
     { timeout: 15_000 }
   )
 
@@ -464,9 +477,87 @@ describe("ReleaseList", () => {
         "its answer is longer than 1048576 bytes"
       )
       assert.match(
-        yield* refusal([200, {}, JSON.stringify({ builds: [{ version: "156" }] })]),
-        /^its answer is no release list: /
+        yield* refusal([200, {}, signedList({ issuedAt: 1, builds: [{ version: "156" }] })]),
+        /^it is no release list: /
       )
-      assert.match(yield* refusal([200, {}, "<!DOCTYPE html>"]), /^its answer is no release list: /)
+      // Signed, without the time it was issued at, or with one past the latest a Date holds.
+      assert.match(yield* refusal([200, {}, signedList({ builds: [] })]), /^it is no release list: /)
+      assert.match(
+        yield* refusal([200, {}, signedList({ issuedAt: 8_640_000_000_000_001, builds: [] })]),
+        /^it is no release list: /
+      )
+      assert.match(yield* refusal([200, {}, "<!DOCTYPE html>"]), /^it is no signed release list: /)
     }))
+
+  describe("its signature", () => {
+    const other = makeTestKey()
+    const text = JSON.stringify(list)
+
+    it("reads a list signed by a key it trusts, beside one it does not, as while one key replaces another", () => {
+      assert.deepStrictEqual(ReleaseList.opened(signedList(list), [testKey.trusted]), Result.succeed(list))
+      assert.deepStrictEqual(
+        ReleaseList.opened(signedList(list, [other, testKey]), [testKey.trusted]),
+        Result.succeed(list)
+      )
+      assert.isUndefined(whyRefused(signedList(list, [other]), [testKey, other]))
+    })
+
+    it("refuses a list unsigned, signed by another key, or by none this release trusts", () => {
+      assert.strictEqual(whyRefused(ReleaseList.signedText(text, [])), "its signature is refused: it is not signed")
+      assert.strictEqual(
+        whyRefused(signedList(list, [other])),
+        "its signature is refused: it is signed by no key this release of xrio trusts"
+      )
+      assert.strictEqual(
+        whyRefused(signedList(list), []),
+        "its signature is refused: this release of xrio trusts no key to sign it yet"
+      )
+      // A list as written before lists were signed.
+      assert.match(whyRefused(text) ?? "", /^it is no signed release list: /)
+    })
+
+    it("refuses a list changed after it was signed, and a signature another key made under a trusted key's name", () => {
+      // A security build added to a signed list, its signature kept.
+      const changed = JSON.stringify({ ...list, builds: [...list.builds, build("156.0.8078.200", true)] })
+      assert.strictEqual(
+        whyRefused(ReleaseList.signedText(changed, [testKey.sign(text)])),
+        "its signature is refused: its signature does not verify"
+      )
+      const forged = { ...other.sign(text), key: testKey.trusted.id }
+      assert.strictEqual(
+        whyRefused(ReleaseList.signedText(text, [forged])),
+        "its signature is refused: its signature does not verify"
+      )
+    })
+
+    it("refuses more signatures than a list carries, and text whose UTF-8 is another text's", () => {
+      const nine = Array.from({ length: ReleaseKeys.maxSignatures + 1 }, () => testKey.sign(text))
+      assert.match(whyRefused(ReleaseList.signedText(text, nine)) ?? "", /^it is no signed release list: .*at most 8/su)
+      // A lone surrogate, which UTF-8 holds as U+FFFD: the bytes signed would not be the text read.
+      const lone = `${text.slice(0, -1)},"note":"\ud800"}`
+      assert.strictEqual(
+        whyRefused(ReleaseList.signedText(lone, [testKey.sign(lone)])),
+        "its list is not text that UTF-8 can hold"
+      )
+    })
+
+    it("takes a key's 32 bytes in base64, and names it by the first 16 digits of their SHA-256", () => {
+      const raw = Buffer.alloc(32, 7)
+      const key = ReleaseKeys.trustedKey(raw.toString("base64"))
+      assert.strictEqual(
+        Result.getOrThrow(key).id,
+        createHash("sha256").update(raw).digest("hex").slice(0, 16)
+      )
+      for (const malformed of ["", raw.subarray(0, 31).toString("base64"), `${raw.toString("base64")} `]) {
+        assert.isTrue(Result.isFailure(ReleaseKeys.trustedKey(malformed)))
+      }
+    })
+
+    it.effect("is checked against no key in this release, which reads no list until the project's keys are made", () =>
+      Effect.gen(function*() {
+        const { origin } = yield* serveReleases(() => [200, {}, signedList(list)])
+        const error = yield* Effect.flip(ReleaseList.read(urlOf(`${origin}/releases.json`)))
+        assert.strictEqual(error.reason, "its signature is refused: this release of xrio trusts no key to sign it yet")
+      }).pipe(Effect.scoped))
+  })
 })

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Effect } from "effect"
 import { createServer, type IncomingMessage } from "node:http"
+import { signedList } from "./ReleaseSigning.ts"
 
 /** A request the server received: its request line, and its headers in order, as sent. */
 export interface Received {
@@ -137,9 +138,10 @@ export const serveReleases = (answer: (path: string) => Answer) =>
     ({ close }) => Effect.sync(close)
   )
 
-/** A list that names one security build of each of `versions` for `platform`. */
+/** A list, signed by the test key, that names one security build of each of `versions` for `platform`. */
 export const listOf = (versions: ReadonlyArray<string>, platform: string) =>
-  JSON.stringify({
+  signedList({
+    issuedAt: 1,
     builds: versions.map((version) => ({
       version,
       security: true,
