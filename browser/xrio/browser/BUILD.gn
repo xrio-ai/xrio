@@ -16,6 +16,18 @@ source_set("account_list") {
   ]
 }
 
+source_set("component_update_source") {
+  sources = [
+    "component_update_source.cc",
+    "component_update_source.h",
+  ]
+  deps = [
+    "//base",
+    "//components/component_updater",
+    "//url",
+  ]
+}
+
 source_set("field_trial_state") {
   sources = [
     "field_trial_state.cc",
