@@ -18,7 +18,8 @@
 #   watch-listeners.ps1 stop <record>    the sampler stopped, one last sample,
 #                                        and what was seen; fails if a socket
 #                                        off loopback was the job's, or if the
-#                                        sampler had ended before the stop
+#                                        sampler had ended or had not sampled
+#                                        within 15 s before the stop
 #
 # Dot-sourced (". watch-listeners.ps1"), it defines its functions and does
 # nothing else, for test-watch-listeners.ps1.
@@ -50,7 +51,10 @@
 # reading, a second or two, and the stop then fails the job. It stops the
 # process it classified and no other: the one whose id it read, and whose
 # start is the one the process table gave. A socket that opens and closes
-# between two samples is not seen.
+# between two samples is not seen. No test here makes Windows give an id to
+# another process on cue, so that a process stopped is the one classified
+# rests on Windows keeping an id from any new process while a handle to the
+# old one is open, which Stop-IfStarted takes before it reads the start.
 #
 # A sample that cannot read the sockets or the processes ends the sampler, and
 # writes no beat, so that the next check and the stop fail. Tests that a step
@@ -132,22 +136,34 @@ function Test-Job([int]$Id, [int]$Worker, [hashtable]$Processes, [datetime]$Sinc
 }
 
 # Stops process $Id if it is still the process that started at $Started, and
-# says whether it did. The process is opened once, and its start read and its
-# stop made through that handle, so that a process given the id after the
-# first one ended is neither compared nor stopped. A table's start and the
-# system's differ below a millisecond, in how each rounds it.
+# says whether it did.
 function Stop-SameProcess([int]$Id, [datetime]$Started) {
   $process = Get-Process -Id $Id -ErrorAction SilentlyContinue
   if (-not $process) { return $false }
   try {
-    if ([math]::Abs(($process.StartTime - $Started).TotalMilliseconds) -ge 1) { return $false }
-    $process.Kill()
-    $true
-  } catch [InvalidOperationException] {
-    # It ended after it was opened.
-    $false
+    Stop-IfStarted $process $Started
   } finally {
     $process.Dispose()
+  }
+}
+
+# Stops $Process, a process found by its id, if it started at $Started, and
+# says whether it did. Its handle is taken first, which holds the process the
+# id names at that moment: while a handle to it is open, Windows gives its id
+# to no other process. The start is then read and the stop made through that
+# handle, so that a process given the id after the first one ended is neither
+# compared nor stopped; without the handle, each would open the process by its
+# id again. A table's start and the system's differ below a millisecond, in
+# how each rounds it.
+function Stop-IfStarted($Process, [datetime]$Started) {
+  try {
+    $null = $Process.Handle
+    if ([math]::Abs(($Process.StartTime - $Started).TotalMilliseconds) -ge 1) { return $false }
+    $Process.Kill()
+    $true
+  } catch [InvalidOperationException], [ComponentModel.Win32Exception] {
+    # It ended before its handle was taken, or cannot be opened.
+    $false
   }
 }
 
@@ -181,13 +197,32 @@ $sinceFile = "$Record.since"
 $samplerFile = "$Record.sampler"
 $beatFile = "$Record.beat"
 
-# The sampler's process, if it still runs: the process of the id it was
-# started with, whose command line is still the sampler's, so that a process
-# that took a freed id is not taken for it.
+# The sampler's process, if it still runs, as the process table gives it: the
+# process of the id it was started with, whose command line is still the
+# sampler's, so that a process that took a freed id is not taken for it.
 function Get-Sampler {
   $sampler = [int](Get-Content $samplerFile)
   $process = Get-CimInstance Win32_Process -Filter "ProcessId = $sampler"
-  if ($process -and $process.CommandLine -like "*watch-listeners.ps1*sample*$Record*") { $sampler }
+  if ($process -and $process.CommandLine -like "*watch-listeners.ps1*sample*$Record*") { $process }
+}
+
+# The sampler's last beat, as its count and its time, or nothing before its
+# first. The sampler writes the file again each second, which empties it for
+# a moment, so a read that finds no beat is tried again.
+function Get-Beat {
+  foreach ($try in 1..5) {
+    $beat = "$(Get-Content $beatFile -ErrorAction SilentlyContinue)" -split " "
+    if ($beat.Count -eq 2) {
+      return @{ Count = $beat[0]; At = [datetime]::Parse($beat[1], $null, "RoundtripKind") }
+    }
+    Start-Sleep -Milliseconds 100
+  }
+}
+
+# Whether $Beat is within 15 s, a sampler's interval and readings with time
+# to spare on a busy runner.
+function Test-Recent($Beat) {
+  $null -ne $Beat -and ((Get-Date) - $Beat.At).TotalSeconds -le 15
 }
 
 switch ($Command) {
@@ -238,27 +273,27 @@ switch ($Command) {
     }
   }
   "check" {
-    $beat = (Get-Content $beatFile -ErrorAction SilentlyContinue) -split " "
-    $last = if ($beat.Count -eq 2) { [datetime]::Parse($beat[1], $null, "RoundtripKind") }
-    if (-not (Get-Sampler) -or -not $last -or ((Get-Date) - $last).TotalSeconds -gt 15) {
+    $beat = Get-Beat
+    if (-not (Get-Sampler) -or -not (Test-Recent $beat)) {
       "::error::The listener watch: its sampler has ended or stopped sampling, so no tests run unwatched"
       exit 1
     }
-    "The listener watch samples: $($beat[0]) samples, the last at $($beat[1])"
+    "The listener watch samples: $($beat.Count) samples, the last at $($beat.At.ToString('o'))"
   }
   "stop" {
     $failed = @()
     $sampler = Get-Sampler
-    if ($sampler) {
-      Stop-Process -Id $sampler
-    } else {
+    $beat = Get-Beat
+    if (-not $sampler -or -not (Stop-SameProcess $sampler.ProcessId $sampler.CreationDate)) {
       $failed += "the sampler had ended before the stop, so the run was not watched to its end"
+    } elseif (-not (Test-Recent $beat)) {
+      $failed += "the sampler had not sampled within 15 s before the stop, so the run was not watched to its end"
     }
     $baseline = @(Get-Content $baselineFile)
     $worker = [int](Get-Content $workerFile)
     $since = [datetime]::Parse((Get-Content $sinceFile), $null, "RoundtripKind")
     Get-NewSockets $baseline $worker $since -Stop | Add-Content $Record
-    "The sampler's last beat: $(Get-Content $beatFile -ErrorAction SilentlyContinue)"
+    "The sampler's last beat: $(if ($beat) { "$($beat.Count) samples, the last at $($beat.At.ToString('o'))" } else { "none" })"
     $after = @(Get-Sockets)
     "The listeners after, $($after.Count):"
     $after | Sort-Object

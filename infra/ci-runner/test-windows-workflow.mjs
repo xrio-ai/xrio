@@ -14,7 +14,12 @@
 //    only for that label when one is added, while the repository is private;
 //    and none is named as one of the checks main requires, under which its
 //    result would report;
-// 4. every file a step leaves out is a tracked file.
+// 4. every file a step leaves out is a tracked file;
+// 5. every command that runs tests comes right after the listener watch's
+//    check on the record its job's watch started, in a step after the start,
+//    so that no tests start unwatched; the rule is shown failing on copies of
+//    the workflow with a check taken out, moved below its tests, or moved out
+//    of a loop that runs tests more than once.
 import { execFileSync } from "node:child_process"
 import { readFileSync } from "node:fs"
 import { win32 } from "node:path"
@@ -158,8 +163,73 @@ for (const [id, job] of jobs) {
   }
 }
 
+// 5. The listener watch's check before each command that runs tests.
+const runsTests = /(?:vitest|pytest)-except\.mjs/
+const checkLine = /^( *)(pwsh [^\n]*watch-listeners\.ps1 check [^\n]*)\n/m
+const meaningful = (run) =>
+  run.split("\n").map((line) => line.trim()).filter((line) => line !== "" && !line.startsWith("#"))
+const unwatched = (id, job) => {
+  const steps = job.steps ?? []
+  const start = steps.findIndex((step) =>
+    typeof step.run === "string" && step.run.includes("watch-listeners.ps1 start ")
+  )
+  const record = steps[start]?.run.match(/watch-listeners\.ps1 start "\$env:([^"]+)"/)?.[1]
+  if (record === undefined) return [`watch: ${id} starts no listener watch on a record`]
+  // The start runs in PowerShell, the tests in bash, where a backslash in
+  // double quotes is written twice.
+  const check = "pwsh -NoProfile -NonInteractive -File infra/ci-runner/watch-listeners.ps1 check "
+    + `"$${record.replaceAll("\\", "\\\\")}"`
+  const problems = []
+  steps.forEach((step, index) => {
+    if (typeof step.run !== "string") return
+    const lines = meaningful(step.run)
+    lines.forEach((line, at) => {
+      if (!runsTests.test(line)) return
+      if (index < start) problems.push(`watch: ${id}'s step "${step.name}" runs tests before the watch starts`)
+      if (lines[at - 1] !== check) {
+        problems.push(`watch: ${id}'s step "${step.name}" runs tests without the watch's check right before them`)
+      }
+    })
+  })
+  return problems
+}
+for (const [id, job] of jobs) failures.push(...unwatched(id, job))
+// A copy of a job with edit made to each step's commands, and one with the
+// check moved out of the loop over the Pythons to before it.
+const edited = (job, edit) => ({
+  ...job,
+  steps: job.steps.map((step) => (typeof step.run === "string" ? { ...step, run: edit(step.run) } : step))
+})
+const outOfLoop = (run) => {
+  const check = run.match(checkLine)?.[2]
+  return check === undefined
+    ? run
+    : run.replace(checkLine, "").replace(
+      /^( *)(for python)/m,
+      (_, indent, loop) => `${indent}${check}\n${indent}${loop}`
+    )
+}
+{
+  const edits = [
+    ["a check taken out", workflow.jobs?.engine, (run) => run.replace(checkLine, "")],
+    [
+      "a check below its tests",
+      workflow.jobs?.engine,
+      (run) => run.replace(/^( *)(pwsh [^\n]* check [^\n]*)\n( *)(node [^\n]*)$/m, "$3$4\n$1$2")
+    ],
+    ["a check before a loop", workflow.jobs?.others, outOfLoop]
+  ]
+  for (const [name, job, edit] of edits) {
+    const copy = job === undefined ? undefined : edited(job, edit)
+    expect(
+      copy !== undefined && !same(copy, job) && unwatched(name, copy).length > 0,
+      `watch: the rule does not find ${name}`
+    )
+  }
+}
+
 if (failures.length > 0) {
   for (const failure of failures) process.stderr.write(`FAIL: ${failure}\n`)
   process.exit(1)
 }
-process.stdout.write("windows.yml's files to run, versions, conditions and left-out files hold\n")
+process.stdout.write("windows.yml's files to run, versions, conditions, left-out files and watch checks hold\n")

@@ -46,7 +46,9 @@ concurrency:
 # The files each step leaves out fail on Windows today, each for the cause
 # named above it, and come off the list as Windows support for that cause
 # lands. vitest-except.mjs fails a step whose list names a file it would not
-# run.
+# run. Each command that runs tests comes right after the listener watch's
+# check, which fails the step unless the watch still samples, so that no tests
+# start unwatched.
 jobs:
   engine:
     name: Windows, the Engine's tests
@@ -79,7 +81,6 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - name: Test the Engine
         run: |
-          pwsh -NoProfile -NonInteractive -File infra/ci-runner/watch-listeners.ps1 check "$RUNNER_TEMP\\listeners"
           left_out=(
             # The state directory and its database are made private by mode
             # bits, which Windows does not keep, and their checks read them.
@@ -108,6 +109,7 @@ jobs:
             # Archives packed with tar -J, which Windows' tar does not make.
             packages/engine/test/ReleaseListWriter.test.ts
           )
+          pwsh -NoProfile -NonInteractive -File infra/ci-runner/watch-listeners.ps1 check "$RUNNER_TEMP\\listeners"
           node infra/ci-runner/vitest-except.mjs --project unit --project ratios --testTimeout=20000 packages/engine/ --except "${left_out[@]}"
       - name: Stop the listener watch
         if: always()
@@ -147,7 +149,6 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - name: Test the CLI
         run: |
-          pwsh -NoProfile -NonInteractive -File infra/ci-runner/watch-listeners.ps1 check "$RUNNER_TEMP\\listeners"
           left_out=(
             # The Engine's record, its lock, the key file and the browser
             # directory are checked by mode bits, which Windows does not keep:
@@ -188,6 +189,7 @@ jobs:
             apps/xrio/test/EngineCommandsWait.test.ts
             apps/xrio/test/McpCommand.test.ts
           )
+          pwsh -NoProfile -NonInteractive -File infra/ci-runner/watch-listeners.ps1 check "$RUNNER_TEMP\\listeners"
           node infra/ci-runner/vitest-except.mjs --project unit --testTimeout=20000 apps/xrio/ --except "${left_out[@]}"
       - name: Test the contract
         if: ${{ !cancelled() }}
@@ -197,19 +199,18 @@ jobs:
       - name: Test the TypeScript SDK
         if: ${{ !cancelled() }}
         run: |
-          pwsh -NoProfile -NonInteractive -File infra/ci-runner/watch-listeners.ps1 check "$RUNNER_TEMP\\listeners"
           left_out=(
             # The key file is checked by mode bits, which Windows does not
             # keep, and a symbolic link to it is followed.
             packages/sdk/test/KeyFile.test.ts
           )
+          pwsh -NoProfile -NonInteractive -File infra/ci-runner/watch-listeners.ps1 check "$RUNNER_TEMP\\listeners"
           node infra/ci-runner/vitest-except.mjs --project unit --testTimeout=20000 packages/sdk/ --except "${left_out[@]}"
       # The Python SDK's tests that need no Engine: without a browser the
       # others are skipped, which a CI that is not empty would make failures.
       - name: Test the Python SDK on Python 3.10 and 3.15, without an Engine
         if: ${{ !cancelled() }}
         run: |
-          pwsh -NoProfile -NonInteractive -File infra/ci-runner/watch-listeners.ps1 check "$RUNNER_TEMP\\listeners"
           left_out=(
             # A folder named as the key file, which Windows refuses to open
             # rather than open as no regular file.
@@ -219,6 +220,7 @@ jobs:
           )
           status=0
           for python in 3.10 3.15; do
+            pwsh -NoProfile -NonInteractive -File infra/ci-runner/watch-listeners.ps1 check "$RUNNER_TEMP\\listeners"
             CI= node infra/ci-runner/pytest-except.mjs "$python" --except "${left_out[@]}" || status=1
           done
           exit "$status"
