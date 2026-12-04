@@ -1,25 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { existsSync, readdirSync, readFileSync } from "node:fs"
+import { readFileSync } from "node:fs"
+import { join } from "node:path"
 import semver from "semver"
 import { assert, describe, it } from "vitest"
-import { parse } from "yaml"
-
-/** The workspace's root, above this file's folder. */
-const root = new URL("../", import.meta.url)
-
-/** The manifest at `path`, from the workspace's root. */
-const manifest = (path: string): { readonly engines?: { readonly node?: string } } =>
-  JSON.parse(readFileSync(new URL(path, root), "utf8"))
-
-/** The paths of the manifests in the folders in `path`, from the workspace's root, as pnpm finds its packages. */
-const manifestsIn = (path: string): ReadonlyArray<string> =>
-  readdirSync(new URL(`${path}/`, root), { withFileTypes: true })
-    .filter((entry) => entry.isDirectory())
-    .map((entry) => `${path}/${entry.name}/package.json`)
-    .filter((file) => existsSync(new URL(file, root)))
+import { readManifest, root, workspace } from "../infra/packages/Workspace.ts"
 
 /** The Node range the workspace's own manifest declares. */
-const range = manifest("package.json").engines?.node ?? ""
+const range = readManifest(root).engines?.node ?? ""
 
 /**
  * Node's releases whose `JSON.parse`, once it has read an object with a key
@@ -52,16 +39,12 @@ const fixed = ["24.22.1", "24.22.2", "24.22.3", "24.23.0", "26.12.1", "26.13.0",
 
 describe("the Node range the manifests declare", () => {
   it("is one range, written alike in each workspace package that declares one, the published packages and xrio's among them", () => {
-    const workspace: { readonly packages: ReadonlyArray<string> } = parse(
-      readFileSync(new URL("pnpm-workspace.yaml", root), "utf8")
-    )
-    const paths = workspace.packages.flatMap((pattern) =>
-      pattern.endsWith("/*")
-        ? manifestsIn(pattern.slice(0, -2))
-        : [`${pattern}/package.json`]
-    )
-    const declared = ["package.json", ...paths].flatMap((path) => {
-      const node = manifest(path).engines?.node
+    const manifests = [
+      ["package.json", readManifest(root)] as const,
+      ...workspace().map(({ folder, manifest }) => [`${folder}/package.json`, manifest] as const)
+    ]
+    const declared = manifests.flatMap(([path, manifest]) => {
+      const node = manifest.engines?.node
       return node === undefined ? [] : [[path, node] as const]
     })
     assert.includeMembers(
@@ -81,11 +64,11 @@ describe("the Node range the manifests declare", () => {
   })
 
   it("is the range the README's requirements name", () => {
-    assert.include(readFileSync(new URL("README.md", root), "utf8"), `Node \`${range}\`, the range`)
+    assert.include(readFileSync(join(root, "README.md"), "utf8"), `Node \`${range}\`, the range`)
   })
 
   it("takes in the Node of CI's runner image", () => {
-    const image = readFileSync(new URL("infra/ci-runner/Dockerfile", root), "utf8")
+    const image = readFileSync(join(root, "infra", "ci-runner", "Dockerfile"), "utf8")
     const version = /^ARG NODE_VERSION=(\S+)$/m.exec(image)?.[1]
     assert.isDefined(version, "the image's NODE_VERSION")
     assert.isTrue(semver.satisfies(version ?? "", range), `${version} in ${range}`)

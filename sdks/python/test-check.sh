@@ -15,6 +15,9 @@
 #
 # usage: test-check.sh
 set -euo pipefail
+# So that `cd` takes a relative folder from the working directory, and prints
+# nothing of its own, whatever CDPATH the caller's shell set.
+unset CDPATH
 here=$(cd "$(dirname "$0")" && pwd)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -30,7 +33,7 @@ fi
 copy() {
   mkdir "$work/$1"
   cp -R "$here/src" "$here/tests" "$here/pyproject.toml" "$here/uv.lock" "$here/README.md" "$here/LICENSE" \
-    "$here/NOTICE" "$here/check.sh" "$work/$1/"
+    "$here/NOTICE" "$here/check.sh" "$here/check_package.py" "$work/$1/"
 }
 
 # A stand-in for uv, put first on PATH for a case that sets `wheel_edit`: it

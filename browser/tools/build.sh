@@ -20,6 +20,9 @@
 # Native test records cover executables, not locale packs. Use the plain
 # binary names from unit_tests.txt as targets; Session tests need chrome too.
 set -euo pipefail
+# So that `cd` takes a relative folder from the working directory, and prints
+# nothing of its own, whatever CDPATH the caller's shell set.
+unset CDPATH
 # shellcheck source=common.sh
 source "$(dirname "$0")/common.sh"
 
