@@ -4,10 +4,9 @@
  * archives, one per platform, as the packing tool makes them, to the list of
  * the builds before it, as the Engine reads a list (`ReleaseList`).
  */
-import { Effect, Option, PlatformError, Result, Schema, Stream } from "effect"
+import { Effect, FileSystem, Option, PlatformError, Result, Schema, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { createHash } from "node:crypto"
-import { type FileHandle, open } from "node:fs/promises"
 import { basename } from "node:path"
 import * as ReleaseList from "../src/ReleaseList.ts"
 
@@ -86,90 +85,61 @@ interface ArchiveRead {
   readonly download: ReleaseList.Download
 }
 
-/** How many bytes of an archive each read takes. */
-const chunkSize = 1024 * 1024
-
-/** Why `path` cannot be read, from what the system said. */
-const unreadable = (path: string, error: unknown) =>
-  problem(`${path} cannot be read: ${error instanceof Error ? error.message : String(error)}`)
-
 /**
- * An archive opened for reading, until its scope closes: its file, and its
- * state as opened (`stateOf`), against which every read of it is checked
- * once all are done.
+ * An archive as the writer reads it: the file it was given, by which it is
+ * named and downloaded, and the writer's own copy of it, from which every
+ * field of its download is read (`copyArchive`).
  */
-export interface OpenedArchive {
+export interface CopiedArchive {
   readonly path: string
-  readonly handle: FileHandle
-  readonly state: string
+  readonly copy: string
 }
 
 /**
- * What of the file `handle` changes when its bytes do: its length and the
- * time it was last written, to the nanosecond. Not the time its inode last
- * changed, which another file renamed over its path changes too, though its
- * bytes stay as they were.
+ * Copies the archive at `path` into a folder of its own, made in `folder`
+ * for this copy alone and removed with it when the scope closes. Whatever
+ * is done to `path` afterward, the copy's bytes stay those every field is
+ * read from, so that the list never pairs one build's identifier with
+ * another's SHA-256 or length. Where `path` changes during the copy, the
+ * list gives a SHA-256 of no file that is served, which a download is
+ * refused by before it is used.
  */
-const stateOf = (handle: FileHandle, path: string) =>
-  Effect.tryPromise({ try: () => handle.stat({ bigint: true }), catch: (error) => unreadable(path, error) }).pipe(
-    Effect.map((info) => `${info.size} ${info.mtimeNs}`)
-  )
-
-/** Opens the archive at `path` for reading until the scope closes, with its state as opened (`OpenedArchive`). */
-export const openArchive = Effect.fn("ReleaseListWriter.openArchive")(function*(path: string) {
-  const handle = yield* Effect.acquireRelease(
-    Effect.tryPromise({ try: () => open(path, "r"), catch: (error) => unreadable(path, error) }),
-    (opened) => Effect.ignore(Effect.tryPromise(() => opened.close()))
-  )
-  return { path, handle, state: yield* stateOf(handle, path) } satisfies OpenedArchive
+export const copyArchive = Effect.fn("ReleaseListWriter.copyArchive")(function*(path: string, folder: string) {
+  const fileSystem = yield* FileSystem.FileSystem
+  const copy = yield* Effect.gen(function*() {
+    // Made by `mkdtemp`, so that only this user may open it.
+    const own = yield* fileSystem.makeTempDirectoryScoped({ directory: folder, prefix: ".release-list-" })
+    yield* fileSystem.copyFile(path, `${own}/archive`)
+    return `${own}/archive`
+  }).pipe(Effect.mapError((error) => problem(`${path} cannot be copied into ${folder}: ${error.message}`)))
+  return { path, copy } satisfies CopiedArchive
 })
-
-/**
- * `opened`'s bytes from its start, each read at its position: so that every
- * read of an archive is of the one file opened, whatever its path names
- * meanwhile, and each can start again from the start.
- */
-const bytesOf = ({ handle, path }: OpenedArchive) =>
-  Stream.unfold(0, (position) =>
-    Effect.tryPromise({
-      try: async () => {
-        const { buffer, bytesRead } = await handle.read(Buffer.alloc(chunkSize), 0, chunkSize, position)
-        return bytesRead === 0 ? undefined : [buffer.subarray(0, bytesRead), position + bytesRead] as const
-      },
-      catch: (cause) =>
-        PlatformError.systemError({
-          _tag: "Unknown",
-          module: "FileHandle",
-          method: "read",
-          pathOrDescriptor: path,
-          cause
-        })
-    }))
 
 /** All of `stream`'s bytes, joined. */
 const collected = (stream: Stream.Stream<Uint8Array, PlatformError.PlatformError>) =>
   Effect.map(Stream.runCollect(stream), (chunks) => Buffer.concat([...chunks]))
 
 /**
- * Runs `tar` on `opened`, an xz archive given on its standard input, with
- * `args`, with `PATH` alone in its environment, so that no variable of the
- * user's, as `TAR_OPTIONS`, changes what it reads: its standard output, or
- * `refused` and what it said. With `limit`, it gives the first `limit` bytes
+ * Runs `tar` on `archive`'s copy, an xz archive given on its standard
+ * input, with `args`, with `PATH` alone in its environment, so that no
+ * variable of the user's, as `TAR_OPTIONS`, changes what it reads: its
+ * standard output, or `refused` and what it said. With `limit`, it gives the first `limit` bytes
  * of its output, fewer where it writes fewer, as where it fails, and ends it
  * there, unread past them. Each name it is given matches that member alone,
  * not what a folder of that name holds (`--no-recursion`).
  */
 const tar = Effect.fn("ReleaseListWriter.tar")(function*(
-  opened: OpenedArchive,
+  archive: CopiedArchive,
   args: ReadonlyArray<string>,
   refused: string,
   limit?: number
 ) {
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
+  const fileSystem = yield* FileSystem.FileSystem
   const [stdout, stderr, exitCode] = yield* Effect.scoped(Effect.gen(function*() {
     const handle = yield* spawner.spawn(
       ChildProcess.make("tar", ["--xz", "-f", "-", "--no-recursion", ...args], {
-        stdin: bytesOf(opened),
+        stdin: fileSystem.stream(archive.copy),
         env: { PATH: process.env["PATH"] ?? "/usr/bin:/bin" },
         extendEnv: false
       })
@@ -198,25 +168,24 @@ const elfMachine = (head: Buffer): number | undefined =>
     : undefined
 
 /**
- * What `opened`, an archive for `platform`, gives its download in the list,
- * all read from the file opened (`bytesOf`), whatever its path names
- * meanwhile: its length and SHA-256; its build's version and identifier, from
- * its `xrio-build.json`; its URL, its file's name in `downloadsAt`; and its
- * executable, which must be one file at its place in the archive that its
- * user may run, built for the archive's platform (`platforms`). Refused when
- * the file's bytes changed after it was opened (`stateOf`), as where another
- * archive was copied over it, so that every field is of the same bytes.
+ * What `archive`, an archive for `platform`, gives its download in the list:
+ * its URL, its file's name in `downloadsAt`; and, all read from its copy
+ * (`copyArchive`), so that each is of the same bytes, its length and
+ * SHA-256, its build's version and identifier, from its `xrio-build.json`,
+ * and its executable, which must be one file at its place in the archive
+ * that its user may run, built for the archive's platform (`platforms`).
  */
-export const readOpened = Effect.fn("ReleaseListWriter.readOpened")(function*(
-  opened: OpenedArchive,
+export const readCopy = Effect.fn("ReleaseListWriter.readCopy")(function*(
+  archive: CopiedArchive,
   platform: string,
   downloadsAt: string
 ) {
-  const { path } = opened
+  const fileSystem = yield* FileSystem.FileSystem
+  const { path } = archive
   const layout = layoutOf(platform)
   if (layout === undefined) return yield* problem(noArchives(platform))
   const { executable } = layout
-  const buildFile = yield* tar(opened, ["-xO", buildFileName], `${path} holds no ${buildFileName} that can be read`)
+  const buildFile = yield* tar(archive, ["-xO", buildFileName], `${path} holds no ${buildFileName} that can be read`)
     .pipe(
       Effect.flatMap((bytes) => decodeBuildFile(bytes.toString("utf8"))),
       Effect.mapError((error) =>
@@ -226,18 +195,18 @@ export const readOpened = Effect.fn("ReleaseListWriter.readOpened")(function*(
       )
     )
   // One line, as `-rwxr-xr-x 0/0 ... chrome`: a file, its user may run, listed once.
-  const listed = (yield* tar(opened, ["-tv", executable], `${path} holds no ${executable}`)).toString("utf8")
+  const listed = (yield* tar(archive, ["-tv", executable], `${path} holds no ${executable}`)).toString("utf8")
     .trim().split("\n")
   if (listed.length !== 1 || !/^-..x/u.test(listed[0] ?? "")) {
     return yield* problem(`${path} holds ${executable} other than as one file its user may run`)
   }
-  const machine = elfMachine(yield* tar(opened, ["-xO", executable], `${path}'s ${executable} cannot be read`, 20))
+  const machine = elfMachine(yield* tar(archive, ["-xO", executable], `${path}'s ${executable} cannot be read`, 20))
   if (machine !== layout.machine) {
     return yield* problem(`${path}'s ${executable} is not built for ${platform}`)
   }
   const hash = createHash("sha256")
   let size = 0
-  yield* bytesOf(opened).pipe(
+  yield* fileSystem.stream(archive.copy).pipe(
     Stream.runForEach((chunk) =>
       Effect.sync(() => {
         size += chunk.length
@@ -246,9 +215,6 @@ export const readOpened = Effect.fn("ReleaseListWriter.readOpened")(function*(
     ),
     Effect.mapError((error) => problem(`${path} cannot be read: ${error.message}`))
   )
-  if ((yield* stateOf(opened.handle, path)) !== opened.state) {
-    return yield* problem(`${path} changed while it was read: list it again once nothing writes to it`)
-  }
   const download: ReleaseList.Download = {
     url: new URL(encodeURIComponent(basename(path)), downloadsAt).href,
     sha256: hash.digest("hex"),
@@ -259,9 +225,13 @@ export const readOpened = Effect.fn("ReleaseListWriter.readOpened")(function*(
   return { platform, version: buildFile.version, download } satisfies ArchiveRead
 })
 
-/** What `archive` gives its download in the list (`readOpened`), opened once. */
-const readArchive = Effect.fn("ReleaseListWriter.readArchive")(function*(archive: Archive, downloadsAt: string) {
-  return yield* readOpened(yield* openArchive(archive.path), archive.platform, downloadsAt)
+/** What `archive` gives its download in the list (`readCopy`), read from a copy made in `copiesIn` and removed after. */
+const readArchive = Effect.fn("ReleaseListWriter.readArchive")(function*(
+  archive: Archive,
+  downloadsAt: string,
+  copiesIn: string
+) {
+  return yield* readCopy(yield* copyArchive(archive.path, copiesIn), archive.platform, downloadsAt)
 }, Effect.scoped)
 
 /**
@@ -283,39 +253,44 @@ const decodeListed = Schema.decodeUnknownOption(
 )
 
 /**
- * The resource `url`, a download's URL as the earlier list gives it, names:
- * the URL as the URL Standard writes it, which the Engine requests, so with
- * the host's case and a default port written one way, and without a
- * fragment, which no request sends. None for a URL relative to the list,
- * which cannot be resolved without the list's own address.
+ * What the Engine requests for `url`, a download's URL as a list gives it:
+ * its scheme, its host and port, and the target it sends, its path and
+ * query, as the URL Standard writes them. So the host's case, a default
+ * port, an empty query and a fragment, which no request sends, make no
+ * other. None for a URL that is not whole, with its scheme and host written
+ * out: one the Engine reads against the list's own address, which the
+ * writer does not have, as `./a.tar.xz`, or `https:/a.tar.xz` and
+ * `https:a.tar.xz` in a list served over `https`.
  */
-const resourceOf = (url: string): string | undefined => {
+const requestOf = (url: string): string | undefined => {
   const parsed = URL.parse(url)
-  if (parsed === null) return undefined
-  parsed.hash = ""
-  return parsed.href
+  // Whole when an address of its own scheme, the one that can change how it reads, leaves it as it is.
+  if (parsed === null || URL.parse(url, `${parsed.protocol}//base.invalid/folder/`)?.href !== parsed.href) {
+    return undefined
+  }
+  return `${parsed.protocol}//${parsed.host}${parsed.pathname}${parsed.search}`
 }
 
 /**
  * Why `archives` cannot be added to `list`, or none: one of their
- * identifiers is listed already, or one of their URLs names a resource a
- * download listed already names (`resourceOf`), since a URL can serve one
+ * identifiers is listed already, or one of their URLs is requested as a
+ * download listed already is (`requestOf`), since a request can serve one
  * archive, and each archive has an identifier of its own. A list that gives
- * a download a URL relative to it is refused too, as its resource cannot be
- * told: the writer writes each URL whole.
+ * a download a URL that is not whole is refused too, as what it requests
+ * cannot be told: the writer writes each URL whole.
  */
 const listedProblem = (list: ReleaseList.ReleaseList, archives: ReadonlyArray<ArchiveRead>): string | undefined => {
   for (const build of list.builds) {
     for (const download of Object.values(build.downloads)) {
       const listed = Option.getOrUndefined(decodeListed(download))
       if (listed === undefined) continue
-      const resource = listed.url === undefined ? undefined : resourceOf(listed.url)
-      if (listed.url !== undefined && resource === undefined) {
-        return `The earlier list gives ${build.version} a download whose URL is not whole, which this writer cannot `
-          + "compare with these archives' URLs"
+      const request = listed.url === undefined ? undefined : requestOf(listed.url)
+      if (listed.url !== undefined && request === undefined) {
+        return `The earlier list gives ${build.version} a download whose URL is not whole, with its scheme and host `
+          + "written out, which this writer cannot compare with these archives' URLs"
       }
       const same = archives.find(({ download: { build: identifier, url } }) =>
-        listed.build === identifier || resource === url
+        listed.build === identifier || (request !== undefined && request === requestOf(url))
       )
       if (same === undefined) continue
       return listed.build === same.download.build
@@ -388,16 +363,26 @@ export interface WriteOptions {
   readonly security: boolean
   /** The text of the list it is added to, if any. */
   readonly previous?: string | undefined
+  /**
+   * The folder where each archive is copied, one at a time, in a folder of
+   * its own that is removed once it is read (`copyArchive`): with room for
+   * the largest archive.
+   */
+  readonly copiesIn: string
 }
 
 /**
  * The text of the release list `options` give (`withBuild`): each archive
- * read (`readArchive`), and the build they hold added to the earlier list.
+ * read from a copy of it (`readArchive`), and the build they hold added to
+ * the earlier list.
  */
 export const releaseList = Effect.fn("ReleaseListWriter.releaseList")(function*(options: WriteOptions) {
   const atProblem = downloadsAtProblem(options.downloadsAt)
   if (atProblem !== undefined) return yield* problem(`The downloads' folder cannot be used: ${atProblem}`)
-  const archives = yield* Effect.forEach(options.archives, (archive) => readArchive(archive, options.downloadsAt))
+  const archives = yield* Effect.forEach(
+    options.archives,
+    (archive) => readArchive(archive, options.downloadsAt, options.copiesIn)
+  )
   const text = withBuild(options.previous, archives, options.security)
   return Result.isSuccess(text) ? text.success : yield* problem(text.failure)
 })

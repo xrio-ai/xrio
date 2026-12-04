@@ -8,9 +8,18 @@
  *
  * Each archive's download is its file's name in the folder `--downloads-at`
  * names, with its length and SHA-256, and its build's version and identifier
- * from its `xrio-build.json`. The build goes first in the list, before every
- * build of `--previous`, kept as it was. `--out` must not exist. Nothing is
- * downloaded or uploaded.
+ * from its `xrio-build.json`. Each archive is copied first, one at a time,
+ * into a new folder beside `--out` that is removed once the copy is read, so
+ * that every field of its download is of the same bytes: that folder needs
+ * room for the largest archive. The build goes first in the list, before
+ * every build of `--previous`, kept as it was. `--out` must not exist.
+ * Nothing is downloaded or uploaded.
+ *
+ * On Linux, each download's executable is `chrome` at the archive's top. The
+ * AppArmor profile Xrio writes for a host that restricts unprivileged user
+ * namespaces covers a browser there: a `chrome` at the top of a build's own
+ * folder in the browser directory. A Linux build whose executable is
+ * elsewhere is not covered by that profile.
  */
 // Imported by path: the package index also loads its Redis module, which needs
 // the `redis` client we leave out (see pnpm-workspace.yaml).
@@ -18,6 +27,7 @@ import * as NodeRuntime from "@effect/platform-node/NodeRuntime"
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { Console, Effect, FileSystem, Option, Result } from "effect"
 import { Argument, Command, Flag } from "effect/cli"
+import { dirname } from "node:path"
 import { archiveOf, releaseList, ReleaseListProblem } from "./ReleaseListWriter.ts"
 
 const run = Effect.fn("writeReleaseList")(function*(input: {
@@ -45,7 +55,8 @@ const run = Effect.fn("writeReleaseList")(function*(input: {
     archives,
     downloadsAt: input.downloadsAt,
     security: input.security === "yes",
-    previous
+    previous,
+    copiesIn: dirname(input.out)
   })
   // A new file only: a list written before is never replaced.
   yield* fileSystem.writeFileString(input.out, text, { flag: "wx" }).pipe(

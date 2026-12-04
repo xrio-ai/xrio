@@ -6,10 +6,20 @@ import { assert, describe, it, layer } from "@effect/vitest"
 import { Effect, FileSystem, Result, Schema } from "effect"
 import { execFileSync, spawnSync } from "node:child_process"
 import { createHash } from "node:crypto"
-import { mkdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from "node:fs"
+import {
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  statSync,
+  symlinkSync,
+  utimesSync,
+  writeFileSync
+} from "node:fs"
 import type { IncomingMessage } from "node:http"
+import { dirname } from "node:path"
 import { fileURLToPath } from "node:url"
-import { archiveOf, openArchive, readOpened, releaseList, type WriteOptions } from "../scripts/ReleaseListWriter.ts"
+import { archiveOf, copyArchive, readCopy, releaseList, type WriteOptions } from "../scripts/ReleaseListWriter.ts"
 import * as ReleaseList from "../src/ReleaseList.ts"
 import { serveReleases } from "./ReleaseServer.ts"
 
@@ -110,7 +120,8 @@ const linuxList = (path: string, previous?: string): WriteOptions => ({
   archives: [{ platform: "linux-x64", path }],
   downloadsAt: "https://releases.example/downloads/",
   security: true,
-  previous
+  previous,
+  copiesIn: dirname(path)
 })
 
 /** An earlier build whose `signature`, a field the Engine does not read yet, is `signature`. */
@@ -173,7 +184,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("ReleaseListWriter, on 
         const served = archives.find(({ name }) => path === `/downloads/${name}`)
         return served === undefined ? [404, {}, ""] : [200, {}, readFileSync(served.path)]
       })
-      list = yield* releaseList({ archives, downloadsAt: `${origin}/downloads/`, security: true })
+      list = yield* releaseList({ archives, downloadsAt: `${origin}/downloads/`, security: true, copiesIn: at })
       const listUrl = new URL(`${origin}/releases.json`)
       const read = yield* ReleaseList.read(urlOf(listUrl.href))
       for (const { build, name, path, platform } of archives) {
@@ -201,7 +212,8 @@ layer(NodeServices.layer, { excludeTestServices: true })("ReleaseListWriter, on 
 
   it.effect("puts the build first, keeping each earlier build and every field of the list as they were", () =>
     Effect.gen(function*() {
-      const path = archiveIn(yield* folder, "browser.tar.xz")
+      const at = yield* folder
+      const path = archiveIn(at, "browser.tar.xz")
       const earlier = {
         note: "a field this writer does not know",
         builds: [{
@@ -224,7 +236,8 @@ layer(NodeServices.layer, { excludeTestServices: true })("ReleaseListWriter, on 
         archives: [{ platform: "linux-x64", path }],
         downloadsAt: "https://releases.example/156.0.8078.80/",
         security: false,
-        previous: JSON.stringify(earlier)
+        previous: JSON.stringify(earlier),
+        copiesIn: at
       })
       const bytes = readFileSync(path)
       assert.deepStrictEqual(decodeJson(text), {
@@ -258,15 +271,15 @@ layer(NodeServices.layer, { excludeTestServices: true })("ReleaseListWriter, on 
       assert.strictEqual(Result.isSuccess(usable) ? usable.success.download.build : usable.failure, rebuilt)
     }))
 
-  it.effect("describes the archive it opened, though another is renamed onto its path while it reads", () =>
+  it.effect("describes the archive it copied, though another is renamed onto its path after the copy", () =>
     Effect.gen(function*() {
       const at = yield* folder
       const path = archiveIn(at, "browser.tar.xz")
       const bytes = readFileSync(path)
-      const opened = yield* openArchive(path)
-      // Another build put at the path once the archive is open, as a staging step that replaces it would.
+      const copied = yield* copyArchive(path, at)
+      // Another build put at the path once the archive is copied, as a staging step that replaces it would.
       renameSync(archiveIn(at, "replacement.tar.xz", { build: rebuilt }), path)
-      const read = yield* readOpened(opened, "linux-x64", "https://releases.example/downloads/")
+      const read = yield* readCopy(copied, "linux-x64", "https://releases.example/downloads/")
       assert.deepStrictEqual(read.download, {
         url: "https://releases.example/downloads/browser.tar.xz",
         sha256: sha256(bytes),
@@ -276,31 +289,47 @@ layer(NodeServices.layer, { excludeTestServices: true })("ReleaseListWriter, on 
       })
     }).pipe(Effect.scoped))
 
-  it.effect("refuses an archive whose bytes another archive's overwrite after it was opened", () =>
+  it.effect("describes the archive it copied, though another of its length and write time is written over it", () =>
     Effect.gen(function*() {
       const at = yield* folder
       const path = archiveIn(at, "browser.tar.xz")
-      const opened = yield* openArchive(path)
-      // Another build copied over the file itself, as `cp` writes over one: what was read before is of one, the rest
-      // of the other. Of another length, so that the overwrite shows whatever the clock's resolution.
-      const replacement = readFileSync(
-        archiveIn(at, "replacement.tar.xz", { build: rebuilt, version: "156.0.8078.900" })
-      )
-      assert.notStrictEqual(replacement.length, readFileSync(path).length)
+      const bytes = readFileSync(path)
+      const written = statSync(path).mtime
+      const copied = yield* copyArchive(path, at)
+      // Another build written over the file itself, as `cp` writes, with the first's length and write time, so that
+      // nothing of the file tells the two apart.
+      // Of the same name, since an archive's resources hold it: another build alone, an identifier of the same length.
+      const replacement = readFileSync(archiveIn(`${at}/other`, "browser.tar.xz", { build: rebuilt }))
+      assert.strictEqual(replacement.length, bytes.length)
+      assert.notStrictEqual(sha256(replacement), sha256(bytes))
       writeFileSync(path, replacement)
-      const error = yield* Effect.flip(readOpened(opened, "linux-x64", "https://releases.example/downloads/"))
-      assert.include(error.message, `${path} changed while it was read`)
+      utimesSync(path, written, written)
+      const read = yield* readCopy(copied, "linux-x64", "https://releases.example/downloads/")
+      assert.deepStrictEqual(read.download, {
+        url: "https://releases.example/downloads/browser.tar.xz",
+        sha256: sha256(bytes),
+        size: bytes.length,
+        executable: "chrome",
+        build: first
+      })
     }).pipe(Effect.scoped))
 
   /** Why `releaseList` refuses a list of the archives `make` makes in a folder, with the other options given. */
   const refusal = (
     make: (folder: string) => ReadonlyArray<WriteOptions["archives"][number]>,
-    options: Partial<Omit<WriteOptions, "archives">> = {}
+    options: Partial<Omit<WriteOptions, "archives" | "copiesIn">> = {}
   ) =>
     Effect.gen(function*() {
-      const archives = make(yield* folder)
+      const at = yield* folder
+      const archives = make(at)
       const error = yield* Effect.flip(
-        releaseList({ archives, downloadsAt: "https://releases.example/downloads/", security: true, ...options })
+        releaseList({
+          archives,
+          downloadsAt: "https://releases.example/downloads/",
+          security: true,
+          copiesIn: at,
+          ...options
+        })
       )
       return error.message
     })
@@ -436,8 +465,9 @@ layer(NodeServices.layer, { excludeTestServices: true })("ReleaseListWriter, on 
         "The earlier list names https://releases.example/downloads/a.tar.xz already, for 156.0.8078.70"
       ],
       ...[
-        // The same resource, as the Engine requests it: the host's case, a default port and a fragment aside.
+        // The same request, as the Engine sends it: the host's case, a default port, an empty query and a fragment aside.
         "https://RELEASES.example:443/downloads/a.tar.xz",
+        "https://releases.example/downloads/a.tar.xz?",
         "https://releases.example/downloads/a.tar.xz#archive"
       ].map((url) =>
         [
@@ -448,17 +478,20 @@ layer(NodeServices.layer, { excludeTestServices: true })("ReleaseListWriter, on 
           "The earlier list names https://releases.example/downloads/a.tar.xz already, for 156.0.8078.70"
         ] as const
       ),
-      [
-        "a list with a download's URL relative to it",
-        JSON.stringify({
-          builds: [{
-            version: "156.0.8078.70",
-            security: true,
-            downloads: { "linux-x64": { url: "./downloads/a.tar.xz", build: second } }
-          }]
-        }),
-        "The earlier list gives 156.0.8078.70 a download whose URL is not whole"
-      ],
+      ...[
+        "./downloads/a.tar.xz",
+        // Read against the list's address when it is of their scheme: from https://releases.example/, as the archive.
+        "https:/downloads/a.tar.xz",
+        "https:downloads/a.tar.xz"
+      ].map((url) =>
+        [
+          `a list with a download's URL relative to it, ${url}`,
+          JSON.stringify({
+            builds: [{ version: "156.0.8078.70", security: true, downloads: { "linux-x64": { url, build: second } } }]
+          }),
+          "The earlier list gives 156.0.8078.70 a download whose URL is not whole"
+        ] as const
+      ),
       [
         "a list that fits the length the Engine reads until the build is added",
         listOfLength(ReleaseList.maxListBytes),
@@ -526,6 +559,8 @@ layer(NodeServices.layer, { excludeTestServices: true })("ReleaseListWriter, on 
         }
         const written = command("https://releases.example/b/", `linux-x64=${name}`)
         assert.strictEqual(written.status, 0, written.stderr)
+        // The archive's copy, made beside the list, is gone with its folder.
+        assert.sameMembers(readdirSync(at), [name, `${name}.tree`, "releases.json"])
         const list = readFileSync(out, "utf8")
         assert.deepStrictEqual(
           decodeList(list).builds.map((build) => ({ security: build.security, version: build.version })),
