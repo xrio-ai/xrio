@@ -5,12 +5,11 @@
 # location database and its settings, under seccomp.json, beside this script,
 # with no other relaxation, on Docker's bridge network with no port
 # published, with 2 GiB of /dev/shm, where the browser keeps shared memory,
-# since Docker's default of 64 MiB is too small, with /tmp in memory, where
-# the Engine keeps its Sessions' profiles, as the image's users are told to
-# run it (on the container's disk, under a whole run's load, a navigation of
-# the integration project's waited past its test's 10 s in three runs of
-# three), there allowed to run programs, as the tests' stand-in browsers are,
-# with Docker's init as its
+# since Docker's default of 64 MiB is too small, with /tmp in memory, as CI's
+# runners have it, where the tests start dozens of browsers at once (on the
+# container's disk, a navigation of the integration project's waited past its
+# test's 10 s in three whole runs of three), there allowed to run programs, as
+# the tests' stand-in browsers are, with Docker's init as its
 # first process, which reaps what the tests' browsers leave, and with
 # CI=true, as CI's jobs have it: the tests that listen off loopback, safe in
 # a container alone, run only with it there.
