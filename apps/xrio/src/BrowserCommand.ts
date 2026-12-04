@@ -43,10 +43,10 @@ const notDone = (message: string) => stop(message, notInstalled)
  * the list cannot be read or was issued before the newest kept, or the state
  * directory cannot read or keep the lists.
  */
-const readNewerList = <E>(
+const readNewerList = <E, R>(
   address: ReleaseList.ReleaseListUrl,
   stateDirectory: string,
-  fail: (message: string) => Effect.Effect<never, E>
+  fail: (message: string) => Effect.Effect<never, E, R>
 ) =>
   VerifiedLists.readNewer(address).pipe(
     Effect.provide(Storage.layer(stateDirectory)),
