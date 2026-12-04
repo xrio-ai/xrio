@@ -27,7 +27,11 @@ const stop = (message: string, code: number) => Effect.andThen(warn(message), Ef
 /** Says why the update installed nothing, keeping the build `xrio` ran, and exits with `notUpdated`. */
 const failed = (error: { readonly message: string }) => stop(error.message, notUpdated)
 
-/** Says why the install made nothing the default, the browser directory as it was, and exits with `notInstalled`. */
+/**
+ * Says why the install made nothing the default, every build and the default
+ * as they were and nothing of the download left, and exits with
+ * `notInstalled`.
+ */
 const notDone = (message: string) => stop(message, notInstalled)
 
 /**
@@ -220,8 +224,9 @@ const update = Command.make("update", { config: configFlag, settings: settingsFl
  * over the default, and it says so; the default it resolves to is not read,
  * so that one that cannot be run is replaced. A setting that cannot be used,
  * or no list to go by, ends it with code 2 (`usageError`). Where it cannot
- * make the pinned build the default, it ends with `notInstalled`, the browser
- * directory as it was.
+ * make the pinned build the default, it ends with `notInstalled`, every
+ * build and the default as they were, and nothing of the download left; the
+ * browser directory may be left made, or private (`BrowserBuilds.install`).
  */
 const runInstall = Effect.fn("xrio.browser.install")(function*(input: {
   readonly config: Option.Option<string>
@@ -322,11 +327,12 @@ const install = Command.make("install", { config: configFlag, settings: settings
  * browser to, the one an Engine started with them launches: the one a
  * setting names, for one named alone the file `PATH` holds of that name
  * (`browserFileOf`), or else the build `xrio browser install` or `update`
- * made the default for this release (`readSettings`). It reads the settings alone: it starts,
- * looks for and asks no Engine. A command uses a running Engine only where
- * it runs with the same settings, the browser's file among them, so the
- * file is the browser of every Engine these settings use or start; what a
- * running Engine was started with is `xrio status`'s to say. The path is
+ * made the default for this release (`readSettings`). It reads the settings
+ * alone: it starts, looks for and asks no Engine. A command uses a running
+ * Engine only where it runs with the same settings, the browser's file
+ * among them, so the file is the browser of every Engine these settings use
+ * or start; what a running Engine was started with is `xrio status`'s to
+ * say. The path is
  * written as it resolved, with nothing cut from it: it is the command's whole
  * answer, the caller's own setting asked for, and a file's name may hold what
  * reads as a URL's query or user info, as `/opt/chrome:stable?beta/chrome`,

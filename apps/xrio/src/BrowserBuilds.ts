@@ -32,23 +32,27 @@ class BrowserBuildProblem extends Schema.TaggedError<BrowserBuildProblem>()("Bro
 const problem = (message: string) => new BrowserBuildProblem({ message })
 
 /**
+ * Whether `name` may be a build's folder in the browser directory: one part
+ * of a path, held to the rule for each part of an executable's
+ * (`ReleaseList.executableProblem`), so that the default file can name it.
+ */
+const isFolderName = (name: string) => !name.includes("/") && ReleaseList.executableProblem(name) === undefined
+
+/**
  * The build `xrio` runs by default: its version; its build's identifier and
  * its archive's SHA-256, which a default file written before they were
- * recorded lacks; the folder it is in, a name in the browser directory, which is its
- * version unless a build of that version was there already; and its
- * executable, within that folder.
+ * recorded lacks; the folder it is in, a name in the browser directory
+ * (`isFolderName`), which is its version unless a build of that version was
+ * there already; and its executable, within that folder.
  */
 const Current = Schema.Struct({
   version: ReleaseList.BuildVersion,
   build: Schema.optionalKey(ReleaseList.BuildIdentifier),
   sha256: Schema.optionalKey(ReleaseList.Sha256),
-  // One part of a path, held to the rule for each part of an executable's.
   folder: Schema.optionalKey(
     Schema.String.check(
       Schema.makeFilter((name: string) =>
-        name.includes("/") || ReleaseList.executableProblem(name) !== undefined
-          ? "Expected the name of a folder in the browser directory"
-          : undefined
+        isFolderName(name) ? undefined : "Expected the name of a folder in the browser directory"
       )
     )
   ),
@@ -121,8 +125,9 @@ const insideFolder = (path: string, folder: string, missing: string) =>
 
 /**
  * What tells one installed build from another: its version, its build's
- * identifier and its archive's SHA-256, the last two where a default file
- * written before they were recorded leaves them unknown.
+ * identifier and its archive's SHA-256, the last two unknown where a default
+ * file written before they were recorded lacks them, or its folder's record
+ * says another build (`current`).
  */
 export interface Installed {
   readonly version: string
@@ -149,19 +154,31 @@ const isOwnPrivateFolder = Effect.fn("BrowserBuilds.isOwnPrivateFolder")(functio
  * it, where it is a file inside the folder this user may run, as an install
  * checks it, or why not.
  */
-const runnableIn = (folder: string, executable: string) =>
-  insideFolder(joinedAsWritten(folder, executable), folder, "its executable is missing").pipe(
-    Effect.tap((path) => runnableFile(path, "its executable is not a file"))
-  )
+const runnableIn = Effect.fn("BrowserBuilds.runnableIn")(function*(folder: string, executable: string) {
+  const path = yield* insideFolder(joinedAsWritten(folder, executable), folder, "its executable is missing")
+  yield* runnableFile(path, "its executable is not a file")
+  return path
+})
+
+/** The record an install wrote in the build folder `folder` (`recordName`), if it can be read. */
+const readRecord = Effect.fn("BrowserBuilds.readRecord")(function*(folder: string) {
+  const fileSystem = yield* FileSystem.FileSystem
+  const text = yield* Effect.option(fileSystem.readFileString(joinedAsWritten(folder, recordName)))
+  return Option.flatMap(text, decodeRecord)
+})
 
 /**
  * The build installed in `directory` that this release, which runs the
  * builds `runnable` says, runs by default on `platform` (`currentName`),
  * this one by default, if any: what tells it apart (`Installed`), its
  * executable's path, as the system resolves it, and whether its folder is
- * this user's alone (`isOwnPrivateFolder`). None when the folder is missing
- * or names no build for this release. Refused when the folder is not this
- * user's own, or when what it names cannot be used, with what to do.
+ * this user's alone (`isOwnPrivateFolder`). Its build's identifier and its
+ * archive's SHA-256 are known only where its folder's record says the same
+ * build as the default file, so that a default file naming one build and
+ * the folder of another is never taken for either. None when the folder is
+ * missing or names no build for this release. Refused when the folder is
+ * not this user's own, or when what it names cannot be used, with what to
+ * do.
  */
 export const current = Effect.fn("BrowserBuilds.current")(function*(
   directory: string,
@@ -191,7 +208,17 @@ export const current = Effect.fn("BrowserBuilds.current")(function*(
     Effect.mapError((error) => problem(`${file} names a build that cannot be run, as ${error.message}: ${repair}`))
   )
   const alone = yield* isOwnPrivateFolder(build)
-  return Option.some({ version: found.version, build: found.build, sha256: found.sha256, executablePath, alone })
+  const record = yield* readRecord(build)
+  const recorded = Option.isSome(record) && record.value.version === found.version
+    && record.value.build === found.build && record.value.sha256 === found.sha256
+    && record.value.executable === found.executable
+  return Option.some({
+    version: found.version,
+    build: recorded ? found.build : undefined,
+    sha256: recorded ? found.sha256 : undefined,
+    executablePath,
+    alone
+  })
 })
 
 /** The build a release runs by default, as `current` reads it. */
@@ -216,10 +243,8 @@ export interface Found {
  * inside the folder this user may run (`runnableIn`).
  */
 const recordIn = Effect.fn("BrowserBuilds.recordIn")(function*(folder: string) {
-  const fileSystem = yield* FileSystem.FileSystem
   if (!(yield* isOwnPrivateFolder(folder))) return Option.none<Omit<Found, "name">>()
-  const text = yield* Effect.option(fileSystem.readFileString(joinedAsWritten(folder, recordName)))
-  const record = Option.flatMap(text, decodeRecord)
+  const record = yield* readRecord(folder)
   if (Option.isNone(record)) return Option.none<Omit<Found, "name">>()
   const executablePath = yield* Effect.option(runnableIn(folder, record.value.executable))
   return Option.map(executablePath, (path) => ({ record: record.value, executablePath: path }))
@@ -230,13 +255,14 @@ const sameRecord = (a: FolderRecord, b: FolderRecord) =>
   a.version === b.version && a.build === b.build && a.sha256 === b.sha256 && a.executable === b.executable
 
 /**
- * A build installed in a folder of `directory`, under any name, that is this
- * user's alone, whose record `matches` and whose executable can be run
- * (`recordIn`), the first by its folder's name, if any: so that a build installed before, and no longer the
- * default, is made the default again (`select`) without being downloaded.
- * None where the directory is missing; refused where it is not this user's
- * own. A folder with no record, as one installed before records were
- * written, is not found.
+ * A build installed in a folder of `directory`, under a name the default
+ * file can give (`isFolderName`), that is this user's alone, whose record
+ * `matches` and whose executable can be run (`recordIn`), the first by its
+ * folder's name, if any: so that a build installed before, and no longer
+ * the default, is made the default again (`select`) without being
+ * downloaded. None where the directory is missing; refused where it is not
+ * this user's own. A folder with no record, as one installed before records
+ * were written, is not found.
  */
 export const findInstalled = Effect.fn("BrowserBuilds.findInstalled")(function*(
   directory: string,
@@ -248,7 +274,7 @@ export const findInstalled = Effect.fn("BrowserBuilds.findInstalled")(function*(
   // A name with a leading dot is an install's own scratch, or the lock.
   const names = (yield* fileSystem.readDirectory(folder.value).pipe(
     Effect.orElseSucceed((): ReadonlyArray<string> => [])
-  )).filter((name) => !name.startsWith(".")).toSorted((a, b) => a.localeCompare(b, "en"))
+  )).filter((name) => !name.startsWith(".") && isFolderName(name)).toSorted((a, b) => a.localeCompare(b, "en"))
   for (const name of names) {
     const found = yield* recordIn(joinedAsWritten(folder.value, name))
     if (Option.isSome(found) && matches(found.value.record)) return Option.some({ name, ...found.value })
@@ -666,10 +692,30 @@ export interface InstallOptions {
  * private. Gives its resolved path. What opening it made or changed stays,
  * whatever the install does next: an empty folder, or one made private.
  */
-const openForBuilds = (directory: string) =>
-  Storage.openStateDirectory(directory, { refuseShared: true }).pipe(
+const openForBuilds = Effect.fn("BrowserBuilds.openForBuilds")(function*(directory: string) {
+  return yield* Storage.openStateDirectory(directory, { refuseShared: true }).pipe(
     Effect.mapError((error) => problem(`The browser directory ${error.path} cannot hold builds: ${error.reason}`))
   )
+})
+
+/**
+ * The build this release runs by default in `resolved`, read again while an
+ * install holds the lock, where `keeps` keeps it in place of the install's
+ * own build, as another install may have made it current meanwhile: what
+ * `select` and `install` then give. A default that cannot be read is
+ * replaced.
+ */
+const keptDefault = Effect.fn("BrowserBuilds.keptDefault")(function*(
+  resolved: string,
+  runnable: ReleaseList.Runnable,
+  keeps: (installed: Default) => boolean
+) {
+  const now = yield* current(resolved, runnable).pipe(Effect.orElseSucceed(() => Option.none()))
+  return Option.map(
+    Option.filter(now, keeps),
+    (kept) => ({ executablePath: kept.executablePath, current: kept.version, madeCurrentByAnother: true })
+  )
+})
 
 /**
  * Makes the build in the folder `name` of `resolved`, which `record` says,
@@ -740,10 +786,8 @@ export const select = Effect.fn("BrowserBuilds.select")(function*(
     resolved,
     options.lockWait ?? lockWait,
     Effect.gen(function*() {
-      const now = yield* current(resolved, runnable).pipe(Effect.orElseSucceed(() => Option.none()))
-      if (Option.isSome(now) && options.keeps(now.value)) {
-        return { executablePath: now.value.executablePath, current: now.value.version, madeCurrentByAnother: true }
-      }
+      const kept = yield* keptDefault(resolved, runnable, options.keeps)
+      if (Option.isSome(kept)) return kept.value
       const again = yield* recordIn(joinedAsWritten(resolved, found.name))
       if (Option.isNone(again) || !sameRecord(again.value.record, record)) {
         return yield* problem("its folder no longer holds it whole")
@@ -879,12 +923,13 @@ export const install = Effect.fn("BrowserBuilds.install")(function*(
       resolved,
       options.lockWait ?? lockWait,
       Effect.gen(function*() {
-        const now = yield* current(resolved, runnable).pipe(Effect.orElseSucceed(() => Option.none()))
-        const keeps = options.keeps ?? ((installed) => ReleaseList.standsFor(runnable, installed.version, version))
-        if (Option.isSome(now) && keeps(now.value)) {
-          // Another install made a build that stands for this one current meanwhile.
-          return { executablePath: now.value.executablePath, current: now.value.version, madeCurrentByAnother: true }
-        }
+        const kept = yield* keptDefault(
+          resolved,
+          runnable,
+          options.keeps ?? ((installed) => ReleaseList.standsFor(runnable, installed.version, version))
+        )
+        // Another install made a build that stands for this one current meanwhile.
+        if (Option.isSome(kept)) return kept.value
         // A folder of this version already there, as one an Engine may still run, a build a default file names
         // that cannot be run among them, is kept: this build goes to a folder of its own beside it.
         const name = (yield* fileSystem.exists(folderOf(version))) ? besideName(version) : version
