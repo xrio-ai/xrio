@@ -68,8 +68,10 @@ export class KeyFileUnavailable extends Schema.TaggedError<KeyFileUnavailable>()
  * Engine's state directory. `ensure`, for the Engine's start, checks the key
  * file it placed the same way.
  *
- * A key file that other users may read or change, that belongs to another
- * user, or that holds no key, is refused rather than replaced: its key may
+ * A key file that other users may read or change, by its mode or, on
+ * Windows, its access list (`PrivateFile.accessProblem`), that belongs to
+ * another user, where the system gives owners, or that holds no key, is
+ * refused rather than replaced: its key may
  * have been read, and replacing it while another Engine starts could leave
  * that Engine with a key the file no longer holds. So is anything at its
  * place that is not a regular file, such as a directory, a named pipe, a

@@ -146,8 +146,11 @@ export type Found =
  * not that of what a link there names; then the file is opened with no link
  * followed and without waiting, so that a pipe or a device put in its place
  * meanwhile neither holds the open nor is read, and its kind, its
- * permissions and its bytes are read through that one handle. One that is
- * not the entry first read was replaced as it was read. Node's own `open`,
+ * permissions and its bytes are read through that one handle. On Windows,
+ * where its mode says nothing of who may read it, its access list is read
+ * after its bytes, by its path, and the entry is read again after that, so
+ * that the list judged is the one of the file read. One that is not the
+ * entry first read was replaced as it was read. Node's own `open`,
  * since Effect's has no flag for not waiting. A read that is interrupted, as
  * by a caller's timeout, ends at once: it waits neither for an open still
  * under way, whose handle is closed when it comes, nor for the handle's

@@ -231,7 +231,7 @@ const remedy = "remove it with every Engine stopped"
  * the lock's place, or `undefined` when it may: it must be a regular file,
  * not a link, which SQLite would follow, nor a pipe or a device, which an
  * open would wait on; and this user's, and not writable by others
- * (`PrivateFile.ownershipProblem`), since the lock and the record decide
+ * (`PrivateFile.accessProblem`), since the lock and the record decide
  * where the key is sent and which process is signaled.
  */
 const untrusted = (

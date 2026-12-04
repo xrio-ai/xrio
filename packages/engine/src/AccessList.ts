@@ -3,7 +3,7 @@ import { Effect, Option, Schema } from "effect"
 import { execFile } from "node:child_process"
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
-import { basename, dirname, join } from "node:path"
+import { basename, dirname, join, win32 } from "node:path"
 
 /**
  * Windows keeps no mode bits: who may read or change a folder or a file is
@@ -257,12 +257,19 @@ export const keepsOwnerOut = (list: AccessList): boolean =>
   list.entries?.some((entry) => entry.type === "A" && !entry.inheritOnly && identifierOf(entry.trustee) === ownerRights)
     ?? false
 
+/**
+ * The path of `name`, a program of Windows' own, in its system folder: by
+ * name, `PATH` could find another first, as Git for Windows puts its own
+ * `whoami` before Windows'.
+ */
+const systemProgram = (name: string) => win32.join(process.env["SystemRoot"] ?? "C:\\Windows", "System32", name)
+
 /** Runs `icacls` with `args`, giving what it printed where it failed. */
 const icacls = (path: string, args: ReadonlyArray<string>) =>
   Effect.tryPromise({
     try: () =>
       new Promise<void>((resolve, reject) => {
-        execFile("icacls.exe", [...args], { windowsHide: true }, (error, stdout, stderr) => {
+        execFile(systemProgram("icacls.exe"), [...args], { windowsHide: true }, (error, stdout, stderr) => {
           if (error === null) resolve()
           else reject(new Error(`${stdout}${stderr}`.trim() || error.message))
         })
@@ -318,11 +325,16 @@ export const user: Effect.Effect<string, AccessListUnavailable> = Effect.suspend
     ? Effect.tryPromise({
       try: () =>
         new Promise<string>((resolve, reject) => {
-          execFile("whoami.exe", ["/user", "/fo", "csv", "/nh"], { windowsHide: true }, (error, stdout) => {
-            const identifier = /"(S-1-[0-9-]+)"\s*$/u.exec(stdout)?.[1]
-            if (error === null && identifier !== undefined) resolve(identifier)
-            else reject(error ?? new Error("whoami gave no security identifier"))
-          })
+          execFile(
+            systemProgram("whoami.exe"),
+            ["/user", "/fo", "csv", "/nh"],
+            { windowsHide: true },
+            (error, stdout) => {
+              const identifier = /"(S-1-[0-9-]+)"\s*$/u.exec(stdout)?.[1]
+              if (error === null && identifier !== undefined) resolve(identifier)
+              else reject(error ?? new Error("whoami gave no security identifier"))
+            }
+          )
         }),
       catch: (cause) => new AccessListUnavailable({ path: "whoami", reason: reasonOf(cause) })
     }).pipe(Effect.tap((identifier) => Effect.sync(() => (currentUser = identifier))))

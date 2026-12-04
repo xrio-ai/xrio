@@ -1904,7 +1904,15 @@ export const systemPath = Effect.fn("Storage.systemPath")(function*(path: string
  * is refused, since it would lead back to a folder that exists, perhaps
  * another user's, after a folder had been created in it, and the path can be
  * written without it. The folder is then made readable, writable and
- * searchable by this user only.
+ * searchable by this user only (`restrictFolder`): on Windows, by an access
+ * list that gives this user and the system every right, its owner none, and
+ * no one else any, which what the folder holds takes from it.
+ *
+ * On Windows the owner is not read, since no program Windows ships gives it
+ * in less than about a second, so a folder another user made, and what they
+ * put in it before this user named it, is not refused as Linux refuses it.
+ * Once the folder is opened, its owner can no longer read it or change its
+ * list, whoever it is.
  */
 export const openStateDirectory = Effect.fn("Storage.openStateDirectory")(function*(
   directory: string,
