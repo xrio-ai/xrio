@@ -405,9 +405,10 @@ const sessionContext = Effect.fn("PhoneHome.sessionContext")(
  * and one whose page, in a Session on a public host or in the regular profile
  * on a local one, is used as a person would use it, a file downloaded from it
  * among that, and then fails to load a page whose TLS fails and a page whose
- * name does not resolve, may contact no host but the page's. Each browser is launched as the Engine launches it,
- * in a network namespace from `network.sh`, and several witnesses watch it,
- * each of which a control shows can fail:
+ * name does not resolve, may contact no host but the page's. Each browser is
+ * launched as the Engine launches it, in a network namespace from
+ * `network.sh`, and several witnesses watch it, each of which a control shows
+ * can fail:
  *
  * - its NetLog: every destination in the fields that name one, which hold
  *   every connection and datagram of its network service and what asked

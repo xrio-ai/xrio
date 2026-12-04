@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
-import { Browser, type Page } from "@xrio-dev/driver"
-import { Effect, FileSystem } from "effect"
+import { Browser, Page } from "@xrio-dev/driver"
+import { Effect, FileSystem, Schema } from "effect"
 import { createHash, X509Certificate } from "node:crypto"
 import { readFileSync } from "node:fs"
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http"
@@ -33,6 +33,13 @@ const publicKeyHash = createHash("sha256")
  */
 const executable = Buffer.concat([Buffer.from("MZ"), Buffer.alloc(510, 0x41)])
 
+/**
+ * A name for the site that Chromium takes for a site on the internet, under a
+ * domain reserved for documentation: real-time lookups skip local and
+ * private hosts, such as 127.0.0.1.
+ */
+const publicHost = "page.example.com"
+
 /** The path the page itself fetches on a Safe Browsing host, which shows the host reaches the fixture. */
 const controlPath = "/control"
 
@@ -57,10 +64,10 @@ const site = (request: IncomingMessage, response: ServerResponse) => {
 }
 
 /**
- * Serves `site` over HTTP on the loopback, and answers every host in
- * `safeBrowsingHosts` with an empty reply over HTTPS on another port,
- * recording each request. Every other name fails to resolve, so that nothing
- * the browser asks for leaves the machine.
+ * Serves `site` over HTTP on the loopback, at 127.0.0.1 and as `publicHost`,
+ * and answers every host in `safeBrowsingHosts` with an empty reply over HTTPS
+ * on another port, recording each request. Every other name fails to resolve,
+ * so that nothing the browser asks for leaves the machine.
  */
 const serve = Effect.fn("SafeBrowsing.serve")(function*() {
   const received: Array<Received> = []
@@ -73,9 +80,13 @@ const serve = Effect.fn("SafeBrowsing.serve")(function*() {
   })
   const sitePort = yield* listen(createServer(site))
   const safeBrowsingPort = yield* listen(safeBrowsing)
-  const mapped = safeBrowsingHosts.map((host) => `MAP ${host} 127.0.0.1:${safeBrowsingPort}`)
+  const mapped = [
+    `MAP ${publicHost} 127.0.0.1:${sitePort}`,
+    ...safeBrowsingHosts.map((host) => `MAP ${host} 127.0.0.1:${safeBrowsingPort}`)
+  ]
   return {
     url: `http://127.0.0.1:${sitePort}/`,
+    publicUrl: `http://${publicHost}/`,
     switches: [
       `--host-resolver-rules=${[...mapped, "MAP * ~NOTFOUND", "EXCLUDE 127.0.0.1"].join(", ")}`,
       `--ignore-certificate-errors-spki-list=${publicKeyHash}`
@@ -109,6 +120,41 @@ const until = Effect.fn("SafeBrowsing.until")(function*(ready: () => boolean | E
     yield* Effect.sleep("100 millis")
   }
 }, Effect.timeout(browserEventBound))
+
+/**
+ * Clicks `page`'s link to `executable` and waits until the regular profile
+ * has saved it whole in `userDataDir`, where the driver's preferences put its
+ * downloads, then for `afterDownload`.
+ */
+const download = Effect.fn("SafeBrowsing.download")(function*(page: Page.Page, userDataDir: string) {
+  const fileSystem = yield* FileSystem.FileSystem
+  yield* page.send("Runtime.evaluate", { expression: `document.getElementById("get").click()` })
+  const downloaded = `${userDataDir}/Downloads/setup.exe`
+  yield* until(() =>
+    fileSystem.stat(downloaded).pipe(
+      Effect.map((info) => Number(info.size) === executable.length),
+      Effect.orElseSucceed(() => false)
+    )
+  )
+  yield* Effect.sleep(afterDownload)
+})
+
+/** The regular profile's preferences as Chromium keeps them, in a user data directory. */
+const Preferences = Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown))
+
+/**
+ * Turns Enhanced Protection on in the regular profile of `userDataDir`, which
+ * the driver has prepared, as a user does in Chrome's settings.
+ */
+const enhanceProtection = Effect.fn("SafeBrowsing.enhanceProtection")(function*(userDataDir: string) {
+  const fileSystem = yield* FileSystem.FileSystem
+  const path = `${userDataDir}/Default/Preferences`
+  const preferences = yield* Schema.decodeEffect(Preferences)(yield* fileSystem.readFileString(path))
+  yield* fileSystem.writeFileString(
+    path,
+    yield* Schema.encodeEffect(Preferences)({ ...preferences, safebrowsing: { enabled: true, enhanced: true } })
+  )
+})
 
 /** The requests in `received` the browser made itself: all but the page's control fetches. */
 const browserRequests = (received: ReadonlyArray<Received>) =>
@@ -144,17 +190,7 @@ layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTes
       const connection = yield* launch(fixture.switches, userDataDir)
       const page = yield* openRegularPage(connection, fixture.url)
       yield* fetchControl(page, fixture.received, "sb-ssl.google.com")
-      yield* page.send("Runtime.evaluate", { expression: `document.getElementById("get").click()` })
-      // The driver's preferences put the regular profile's downloads in the
-      // user data directory.
-      const downloaded = `${userDataDir}/Downloads/setup.exe`
-      yield* until(() =>
-        fileSystem.stat(downloaded).pipe(
-          Effect.map((info) => Number(info.size) === executable.length),
-          Effect.orElseSucceed(() => false)
-        )
-      )
-      yield* Effect.sleep(afterDownload)
+      yield* download(page, userDataDir)
       yield* closeBrowser(connection)
       assert.deepStrictEqual(browserRequests(fixture.received), [], "Requests to Safe Browsing's servers")
     }))
@@ -185,4 +221,23 @@ layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTes
       }),
     { timeout: 180_000 }
   )
+
+  // Enhanced Protection, a setting of Chrome's that is off by default, has
+  // Safe Browsing look up each page a user opens with Google's servers as it
+  // loads, besides checking downloads and sending reports.
+  it.effect("with Enhanced Protection on, a page's loads and download ask Safe Browsing's servers nothing", () =>
+    Effect.gen(function*() {
+      const fixture = yield* serve()
+      const fileSystem = yield* FileSystem.FileSystem
+      const userDataDir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "xrio-parity-safe-browsing-" })
+      yield* Browser.prepareUserDataDir(userDataDir)
+      yield* enhanceProtection(userDataDir)
+      const connection = yield* launch(fixture.switches, userDataDir)
+      const page = yield* openRegularPage(connection, fixture.publicUrl)
+      yield* Page.navigate(page, `${fixture.publicUrl}again`, { until: "load", maxWait: browserEventBound })
+      yield* fetchControl(page, fixture.received, "safebrowsing.google.com")
+      yield* download(page, userDataDir)
+      yield* closeBrowser(connection)
+      assert.deepStrictEqual(browserRequests(fixture.received), [], "Requests to Safe Browsing's servers")
+    }))
 })

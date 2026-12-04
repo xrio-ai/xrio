@@ -103,7 +103,17 @@ export const launch = Effect.fn("Launch.launch")(function*(
       Effect.tap((created) => Browser.prepareUserDataDir(created))
     ))
   const nativeScreen = extraSwitches.some((argument) => argument.startsWith("--screen-info="))
-  const driverSwitches = Browser.switches(options, userDataDir).filter((argument) =>
+  const allDriverSwitches = Browser.switches(options, userDataDir)
+  // A switch to drop that the driver does not give, misspelled or renamed,
+  // would leave the browser as the Engine starts it, and the regression
+  // would pass without testing anything.
+  const unknown = droppedDriverSwitches.filter((argument) => !allDriverSwitches.includes(argument))
+  if (unknown.length > 0) {
+    return yield* new ParitySetupError({
+      message: `The driver gives none of these switches to leave out: ${unknown.join(" ")}`
+    })
+  }
+  const driverSwitches = allDriverSwitches.filter((argument) =>
     (!nativeScreen || !argument.startsWith("--screen-info=")) && !droppedDriverSwitches.includes(argument)
   )
   const switches = [...extraSwitches, ...Browser.requestSwitches(requestSettings), ...driverSwitches]
