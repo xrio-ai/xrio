@@ -76,28 +76,29 @@ export const scratchName = (what: string) => `.${what}-${randomBytes(6).toString
  * Writes `bytes` to the new file `handle` holds, syncs it to the disk, and
  * closes it. A file that cannot be closed fails it as a write does, since a
  * disk over a network may report a full quota only then, so that the caller
- * goes on as for any failed write. Through Node's own file handle: Effect's
- * file system turns a failed close into a defect, which no caller's handling
- * of failures sees.
+ * goes on as for any failed write; where the write or the sync failed first,
+ * that failure is the one given, as the close's may only follow from it.
+ * Through Node's own file handle: Effect's file system turns a failed close
+ * into a defect, which no caller's handling of failures sees.
  */
-const writeAndClose = async (handle: FileHandle, bytes: Uint8Array) => {
-  try {
-    await handle.writeFile(bytes)
-    await handle.sync()
-  } finally {
-    await handle.close()
-  }
-}
+const writeAndClose = (handle: FileHandle, bytes: Uint8Array): Promise<void> =>
+  handle.writeFile(bytes).then(() => handle.sync()).then(
+    () => handle.close(),
+    (error: unknown) => handle.close().then(() => Promise.reject(error), () => Promise.reject(error))
+  )
 
 /**
  * Writes `bytes` to `file`, a new file only this user can read, synced to the
- * disk and closed before it returns (`writeAndClose`).
+ * disk and closed before it returns (`writeAndClose`). A step a stop does not
+ * cut: a stop waits until the file is made, written and closed, or has
+ * failed, so that a caller that removes its scratch files whatever ends it
+ * finds this one there to remove, never one made after.
  */
 export const writeSynced = Effect.fn("OwnFiles.writeSynced")(function*(file: string, bytes: Uint8Array) {
-  yield* Effect.tryPromise({
+  yield* Effect.uninterruptible(Effect.tryPromise({
     try: async () => writeAndClose(await open(file, "wx", 0o600), bytes),
     catch: (error) => problem(`${file} could not be written: ${reasonOf(error)}`)
-  })
+  }))
 })
 
 /**

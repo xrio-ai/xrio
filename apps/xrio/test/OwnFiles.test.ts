@@ -1,17 +1,21 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
-import { Duration, Effect, FileSystem } from "effect"
+import { Deferred, Duration, Effect, Exit, Fiber, FileSystem } from "effect"
 import { vi } from "vitest"
 import { joinedAsWritten } from "../src/Folders.ts"
 import * as OwnFiles from "../src/OwnFiles.ts"
 
-/** How the system closes the files this file's tests open, as this file makes it. */
-const closing = vi.hoisted(() => ({
-  /** The path whose next close fails, after the file is closed, as a full quota over a network can make it. */
-  failsFor: undefined as string | undefined,
+/** How the system opens, writes and closes the files this file's tests open, as this file makes it. */
+const files = vi.hoisted(() => ({
+  /** The path whose next file fails to close, after it is closed, as a full quota over a network can make it. */
+  closeFailsFor: undefined as string | undefined,
+  /** The path whose next file fails to be written, as a full disk makes it. */
+  writeFailsFor: undefined as string | undefined,
+  /** The path whose next open waits until `released`, having called `reached`. */
+  heldOpen: undefined as { path: string; reached: () => void; released: Promise<void> } | undefined,
   /** How many closes failed so. */
-  failed: 0
+  failedCloses: 0
 }))
 
 vi.mock("node:fs/promises", async (original) => {
@@ -19,15 +23,29 @@ vi.mock("node:fs/promises", async (original) => {
   return {
     ...actual,
     open: async (...args: Parameters<typeof actual.open>) => {
+      const held = files.heldOpen
+      if (held !== undefined && args[0] === held.path) {
+        files.heldOpen = undefined
+        held.reached()
+        await held.released
+      }
       const handle = await actual.open(...args)
-      if (args[0] !== closing.failsFor) return handle
-      closing.failsFor = undefined
-      const close = handle.close.bind(handle)
-      // Node gives each handle its own `close`, so it is replaced on this one alone.
-      handle.close = async () => {
-        await close()
-        closing.failed += 1
-        throw Object.assign(new Error("EIO: i/o error, close"), { code: "EIO" })
+      // Node gives each handle its own methods, so they are replaced on this one alone.
+      if (args[0] === files.writeFailsFor) {
+        files.writeFailsFor = undefined
+        handle.writeFile = () =>
+          Promise.reject(Object.assign(new Error("ENOSPC: no space left on device, write"), {
+            code: "ENOSPC"
+          }))
+      }
+      if (args[0] === files.closeFailsFor) {
+        files.closeFailsFor = undefined
+        const close = handle.close.bind(handle)
+        handle.close = async () => {
+          await close()
+          files.failedCloses += 1
+          throw Object.assign(new Error("EIO: i/o error, close"), { code: "EIO" })
+        }
       }
       return handle
     }
@@ -51,13 +69,44 @@ layer(NodeServices.layer, { excludeTestServices: true })("OwnFiles", (it) => {
     Effect.gen(function*() {
       const fileSystem = yield* FileSystem.FileSystem
       const file = joinedAsWritten(yield* fileSystem.makeTempDirectoryScoped(), OwnFiles.scratchName("record"))
-      closing.failsFor = file
+      files.closeFailsFor = file
       // A failure the caller's handling sees: neither a success nor a defect.
-      const failedBefore = closing.failed
+      const failedBefore = files.failedCloses
       const failure = yield* Effect.flip(OwnFiles.writeSynced(file, new TextEncoder().encode("held\n")))
-      assert.strictEqual(closing.failed, failedBefore + 1)
+      assert.strictEqual(files.failedCloses, failedBefore + 1)
       assert.strictEqual(failure._tag, "OwnFileProblem")
       assert.strictEqual(failure.message, `${file} could not be written: EIO: i/o error, close`)
+    }))
+
+  it.effect("gives the write's failure, not the close's that follows it, where both fail", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const file = joinedAsWritten(yield* fileSystem.makeTempDirectoryScoped(), OwnFiles.scratchName("record"))
+      files.writeFailsFor = file
+      files.closeFailsFor = file
+      const failedBefore = files.failedCloses
+      const failure = yield* Effect.flip(OwnFiles.writeSynced(file, new TextEncoder().encode("held\n")))
+      assert.strictEqual(files.failedCloses, failedBefore + 1)
+      assert.strictEqual(failure.message, `${file} could not be written: ENOSPC: no space left on device, write`)
+    }))
+
+  it.effect("waits, when stopped, until its file is written and closed, so that a removal after it finds the file", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const file = joinedAsWritten(yield* fileSystem.makeTempDirectoryScoped(), OwnFiles.scratchName("record"))
+      const opening = yield* Deferred.make<void>()
+      const { promise: released, resolve: release } = Promise.withResolvers<void>()
+      files.heldOpen = { path: file, reached: () => Deferred.doneUnsafe(opening, Exit.void), released }
+      const writing = yield* Effect.forkChild(OwnFiles.writeSynced(file, new TextEncoder().encode("held\n")))
+      yield* Deferred.await(opening)
+      // Stopped while the system opens its file, as a stop of `xrio browser update` can.
+      const stopped = yield* Deferred.make<void>()
+      yield* Effect.forkChild(Effect.andThen(Fiber.interrupt(writing), Deferred.succeed(stopped, undefined)))
+      yield* Effect.sleep(Duration.millis(50))
+      assert.isFalse(yield* Deferred.isDone(stopped))
+      release()
+      yield* Deferred.await(stopped)
+      assert.strictEqual(yield* fileSystem.readFileString(file), "held\n")
     }))
 
   it.effect("takes no lock whose file cannot be closed: it fails, runs nothing, and leaves no lock behind", () =>
@@ -67,15 +116,15 @@ layer(NodeServices.layer, { excludeTestServices: true })("OwnFiles", (it) => {
       const lock = joinedAsWritten(folder, ".lock")
       const holding = (publish: Effect.Effect<string>) =>
         OwnFiles.whileLocked(folder, ".lock", Duration.seconds(1), "another holder is busy", publish)
-      closing.failsFor = lock
-      const failedBefore = closing.failed
+      files.closeFailsFor = lock
+      const failedBefore = files.failedCloses
       let published = false
       // A failure the install's, the select's and the fetch's handling sees: neither a success nor a defect.
       const failure = yield* Effect.flip(holding(Effect.sync(() => {
         published = true
         return "published"
       })))
-      assert.strictEqual(closing.failed, failedBefore + 1)
+      assert.strictEqual(files.failedCloses, failedBefore + 1)
       assert.strictEqual(failure._tag, "OwnFileProblem")
       assert.strictEqual(failure.message, `${lock} could not be made: EIO: i/o error, close`)
       assert.isFalse(published)
