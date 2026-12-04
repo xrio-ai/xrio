@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { Effect, Option, PlatformError, Schema } from "effect"
+import { Effect, Option, PlatformError, Result, Schema } from "effect"
 import { spawn } from "node:child_process"
 import { readdir } from "node:fs/promises"
 import { win32 } from "node:path"
@@ -7,8 +7,9 @@ import { createInterface } from "node:readline"
 
 /**
  * Windows keeps no mode bits: who may read or change a folder or a file is
- * its access list, which `0700` and `0600` do not touch, and Node reports
- * a file's or a folder's mode there as `0666` whatever its list. This
+ * its access list, which `0700` and `0600` do not touch, and Node reports a
+ * mode there that its list does not decide: on a hosted Windows runner,
+ * `0666` for each regular file and folder, whatever its list. This
  * module reads access lists through `cacls`, sets them through `icacls`,
  * both of which every Windows has, with no file of their own between, as
  * the Security Descriptor Definition Language writes them, and judges them
@@ -293,28 +294,45 @@ export const keepsOwnerOut = (list: AccessList): boolean =>
   list.entries?.some((entry) => entry.type === "A" && !entry.inheritOnly && identifierOf(entry.trustee) === ownerRights)
     ?? false
 
+/** Every right a file or folder has, as `FA` writes them. */
+const allFileRights = 0x001f01ff
+
+/** Whether `entry` gives every right: each a file has, or the generic right that stands for them all. */
+const givesAll = (entry: Entry) => (entry.rights & genericAll) !== 0 || (entry.rights & allFileRights) === allFileRights
+
 /**
  * Why a folder with `list`, private to `user` itself (`problemOf`), would
- * not make what is made in it so, or `undefined` when it would: it passes
- * on no OWNER RIGHTS entry to every file and folder made within it at any
- * depth, so that a file the Engine makes there would leave its owner its
- * rights, and be refused as it is read.
+ * not make what is made in it so, or `undefined` when it would. It must pass
+ * on to every file and folder made within it, at any depth, both a grant of
+ * every right to `user`, so that the Engine can open again what it made
+ * there, and an OWNER RIGHTS entry, so that what it makes there does not
+ * leave its owner its rights and get refused as it is read.
  */
-export const passOnProblem = (list: AccessList): string | undefined =>
-  list.entries?.some((entry) =>
-      entry.type === "A" && entry.passedOnWhole && identifierOf(entry.trustee) === ownerRights
-    )
-    ? undefined
-    : "what is made in it would leave its owner its rights, since it passes on no OWNER RIGHTS entry to all it holds"
+export const passOnProblem = (list: AccessList, user: string): string | undefined => {
+  const passedOn = (list.entries ?? []).filter((entry) => entry.type === "A" && entry.passedOnWhole)
+  if (!passedOn.some((entry) => identifierOf(entry.trustee) === user && givesAll(entry))) {
+    return "this user could not open again what is made in it, since it passes on no grant of every right to this "
+      + "user to all it holds"
+  }
+  if (!passedOn.some((entry) => identifierOf(entry.trustee) === ownerRights)) {
+    return "what is made in it would leave its owner its rights, since it passes on no OWNER RIGHTS entry to all it holds"
+  }
+  return undefined
+}
+
+/** How many of a program's last lines of output `runProgram` keeps for its failure. */
+const keptLines = 20
 
 /** Windows' own folder, where its programs are. */
 const systemRoot = () => process.env["SystemRoot"] ?? "C:\\Windows"
 
 /**
  * Runs `name`, a program of Windows' own, with `args`, giving each line it
- * prints to `line`, which ends the run early by giving `false`; then what
- * it printed as its failure, where it exits with another status than 0
- * and was not ended early. It is run from Windows' system folder, since by
+ * prints to `line`, which ends the run early by giving `false`; then, where
+ * it exits with another status than 0 and was not ended early, what it
+ * printed as its failure: all it wrote to its errors and the last lines of
+ * its output, since a walk of a large folder prints a line for each entry,
+ * and the failure is in the last. It is run from Windows' system folder, since by
  * name `PATH` could find another first, as Git for Windows puts its own
  * `whoami` before Windows'; and with Windows' folder alone as its
  * environment, which holds none of the Engine's settings, such as a
@@ -329,7 +347,8 @@ const runProgram = (path: string, name: string, args: ReadonlyArray<string>, lin
       stdio: ["ignore", "pipe", "pipe"]
     })
     let ended = false
-    let failure = ""
+    const lastLines: Array<string> = []
+    let errors = ""
     const end = (effect: Effect.Effect<void, AccessListUnavailable>) => {
       if (!ended) {
         ended = true
@@ -338,20 +357,24 @@ const runProgram = (path: string, name: string, args: ReadonlyArray<string>, lin
     }
     createInterface({ input: child.stdout, crlfDelay: Number.POSITIVE_INFINITY }).on("line", (text) => {
       if (ended) return
-      if (line(text)) failure = `${failure}${text}\n`
-      else {
+      if (line(text)) {
+        lastLines.push(text)
+        if (lastLines.length > keptLines) lastLines.shift()
+      } else {
         child.kill()
         end(Effect.void)
       }
     })
-    child.stderr.setEncoding("latin1").on("data", (text: string) => (failure = `${failure}${text}`))
+    child.stderr.setEncoding("latin1").on("data", (text: string) => (errors = `${errors}${text}`))
     child.on("error", (cause) => end(Effect.fail(new AccessListUnavailable({ path, reason: cause.message }))))
-    child.on("close", (code) =>
+    child.on("close", (code) => {
+      const failure = `${errors}${lastLines.join("\n")}`.trim()
       end(
         code === 0
           ? Effect.void
-          : Effect.fail(new AccessListUnavailable({ path, reason: failure.trim() || `${name} exited with ${code}` }))
-      ))
+          : Effect.fail(new AccessListUnavailable({ path, reason: failure || `${name} exited with ${code}` }))
+      )
+    })
     return Effect.sync(() => {
       ended = true
       child.kill()
@@ -431,51 +454,122 @@ export const privacyProblem = Effect.fn("AccessList.privacyProblem")(function*(
  */
 const ownProblem = Effect.fn("AccessList.ownProblem")(function*(folder: string) {
   const list = yield* read(folder)
-  return problemOf(list, yield* user) ?? passOnProblem(list)
+  const identifier = yield* user
+  return problemOf(list, identifier) ?? passOnProblem(list, identifier)
 })
 
+/** How many times `problemWithin` walks a folder whose walks stop at an entry within it. */
+const walkTries = 10
+
 /**
- * Why an entry within the folder at `folder`, at any depth, is not private
- * to this account, or `undefined` when none is: the first one found, named
- * by its path. A link or a junction within is refused unread, since a walk
- * of the lists would go through it to entries outside the folder. Each
- * entry's list is read in one run of `cacls <folder>\* /T /S`, which ends at
- * the first entry not private, however many the folder holds, and a line
- * of its output that is not an entry's list is a failure, so that no entry
- * goes unjudged.
+ * The entry within the folder at `folder` at which a walk of `cacls` stopped,
+ * as `line`, the first line it printed that was no entry's list, names it:
+ * `cacls` prints an entry's path with no list after it, writes why to its
+ * errors and ends the walk when it cannot read the entry's list, as when
+ * another process removed or renamed the entry after `cacls` listed it, as a
+ * running Engine does with what it caches. `undefined` when the line is no
+ * path within the folder.
  */
-export const problemWithin = Effect.fn("AccessList.problemWithin")(function*(folder: string) {
+export const stoppedAt = (folder: string, line: string): string | undefined => {
+  const path = line.trim()
+  const relative = win32.relative(folder, path)
+  const [top] = relative.split("\\")
+  return win32.isAbsolute(path) && relative !== "" && top !== ".." && !win32.isAbsolute(relative) ? path : undefined
+}
+
+/** What one walk of `cacls` over a folder gave: the first entry not private, or the entry it stopped at. */
+type Walk =
+  | { readonly _tag: "Judged"; readonly problem: string | undefined }
+  | { readonly _tag: "Stopped"; readonly entry: string; readonly why: string }
+
+/** One walk of the entries within `folder`, as `problemWithin` makes it. */
+const walkWithin = Effect.fn("AccessList.walkWithin")(function*(folder: string, options: JudgeOptions) {
   const entries = yield* Effect.tryPromise({
     try: () => readdir(folder, { recursive: true, withFileTypes: true }),
     catch: (cause) => new AccessListUnavailable({ path: folder, reason: reasonOf(cause) })
   })
   const link = entries.find((entry) => entry.isSymbolicLink())
   if (link !== undefined) {
-    return `${win32.join(link.parentPath, link.name)} within it is a link or a junction, which may lead outside it`
+    const problem = `${
+      win32.join(link.parentPath, link.name)
+    } within it is a link or a junction, which may lead outside it`
+    return { _tag: "Judged", problem } satisfies Walk
   }
-  if (entries.length === 0) return undefined
+  if (entries.length === 0) return { _tag: "Judged", problem: undefined } satisfies Walk
   const identifier = yield* user
   let found: string | undefined
-  let unread: string | undefined
-  yield* runProgram(folder, "cacls.exe", [win32.join(folder, "*"), "/T", "/S"], (text) => {
+  let unparsed: string | undefined
+  const unread: Array<string> = []
+  const ran = yield* Effect.result(runProgram(folder, "cacls.exe", [win32.join(folder, "*"), "/T", "/S"], (text) => {
     if (text.trim() === "") return true
-    const printed = printedList(text)
-    const list = printed === undefined ? undefined : parse(printed.text)
-    if (printed === undefined || list === undefined) {
-      unread = printed?.path ?? text
+    // After a line that is no entry's list, what cacls prints is why it stopped.
+    const printed = unread.length === 0 ? printedList(text) : undefined
+    if (printed === undefined) {
+      if (unread.length < keptLines) unread.push(text.trim())
+      return true
+    }
+    const list = parse(printed.text)
+    if (list === undefined) {
+      unparsed = printed.path
       return false
     }
-    const problem = problemOf(list, identifier)
+    const problem = problemOf(list, identifier, options)
     if (problem !== undefined) found = `${printed.path} within it: ${problem}`
     return found === undefined
-  })
-  if (unread !== undefined) {
+  }))
+  if (unparsed !== undefined) {
     return yield* new AccessListUnavailable({
-      path: unread,
+      path: unparsed,
       reason: "its access list holds an entry xrio does not read"
     })
   }
-  return found
+  if (found !== undefined) return { _tag: "Judged", problem: found } satisfies Walk
+  const failure = Result.isFailure(ran) ? ran.failure.reason : undefined
+  const [first] = unread
+  const entry = first === undefined ? undefined : stoppedAt(folder, first)
+  if (entry !== undefined) {
+    return { _tag: "Stopped", entry, why: [...unread.slice(1), failure ?? ""].join(" ").trim() } satisfies Walk
+  }
+  if (first !== undefined) {
+    return yield* new AccessListUnavailable({
+      path: folder,
+      reason: `reading the access lists within it, cacls printed what is no entry's list: ${
+        JSON.stringify(unread.join(" "))
+      }`
+    })
+  }
+  return Result.isFailure(ran) ? yield* ran.failure : { _tag: "Judged", problem: undefined } satisfies Walk
+})
+
+/**
+ * Why an entry within the folder at `folder`, at any depth, is not private
+ * to this account, as `problemOf` judges it with `options`, or `undefined`
+ * when none is: the first one found, named by its path. Each entry is judged
+ * by its whole list, the grants it takes from above among them. A link or a
+ * junction within is refused unread, since a walk of the lists would go
+ * through it to entries outside the folder. Each entry's list is read in one
+ * run of `cacls <folder>\* /T /S`, which ends at the first entry not
+ * private, however many the folder holds, and a line of its output that is
+ * not an entry's list is a failure, so that no entry goes unjudged. A walk
+ * that stops at an entry within the folder (`stoppedAt`) is made again, up
+ * to ten times in all, since a running Engine may remove or rename what it
+ * holds while a client walks it; then it fails, naming the entry.
+ */
+export const problemWithin = Effect.fn("AccessList.problemWithin")(function*(
+  folder: string,
+  options: JudgeOptions = {}
+) {
+  for (let walk = 1;; walk++) {
+    const walked = yield* walkWithin(folder, options)
+    if (walked._tag === "Judged") return walked.problem
+    if (walk === walkTries) {
+      return yield* new AccessListUnavailable({
+        path: folder,
+        reason: `cacls stopped at ${walked.entry} within it in each of ${walkTries} walks, not reading its access `
+          + `list${walked.why === "" ? "" : `: ${walked.why}`}`
+      })
+    }
+  }
 })
 
 const reasonOf = (cause: unknown) => (cause instanceof Error ? cause.message : String(cause))
@@ -548,35 +642,47 @@ export const makePrivate = Effect.fn("AccessList.makePrivate")(function*(folder:
 })
 
 /**
- * Takes away every entry of the access list of the file at `file` but those
- * its folder passes on to it, as `chmod 0600` does on Linux for a file in a
- * folder `makePrivate` made private.
- */
-export const resetToFolder = Effect.fn("AccessList.resetToFolder")(function*(file: string) {
-  yield* icacls(file, [file, "/reset"])
-})
-
-/**
  * Makes the folder at `folder` private to this account, as `makePrivate`
- * does, unless its own list already is and passes privacy on; then, unless
- * `within` is false, as for a folder only just made in one already
- * private, fails when an entry within it is not private (`problemWithin`),
- * naming it, and leaves it as it is, since its own grants may already have
- * let another account read it. Setting a list passes it on to every entry
- * the folder holds, which takes as long as the folder is large, so a
- * folder already private is left as it is.
+ * does, unless its own list already is and passes privacy on. Unless
+ * `within` is false, as for a folder only just made in one already private,
+ * it fails, naming the entry and changing nothing, when an entry within is
+ * not private (`problemWithin`), since another account may already have read
+ * it:
+ *
+ * - before the folder's list is changed, where it is not private: each entry
+ *   is judged as it stands, grants it takes from above the folder included,
+ *   since `makePrivate` drops those with the folder's, and so the sign that
+ *   another account could read the entry. Its owner is not asked about yet,
+ *   since what the folder then passes on keeps the owner out;
+ * - after, where an entry's own list is all that can still give another
+ *   account a right, or leave its owner its own.
+ *
+ * Setting a list passes it on to every entry the folder holds, which takes
+ * as long as the folder is large, so a folder already private is left as it
+ * is.
  */
 export const ensurePrivate = Effect.fn("AccessList.ensurePrivate")(function*(
   folder: string,
   options: { readonly within?: boolean } = {}
 ) {
+  const judged = options.within !== false
   // A list this module cannot read is replaced as one that is not private.
   const own = yield* Effect.option(ownProblem(folder))
-  if (Option.isNone(own) || own.value !== undefined) yield* makePrivate(folder)
-  const within = options.within === false ? undefined : yield* problemWithin(folder)
-  return within === undefined ? undefined : yield* new AccessListUnavailable({
+  if (Option.isNone(own) || own.value !== undefined) {
+    const before = judged ? yield* problemWithin(folder, { ownerMayChange: true }) : undefined
+    if (before !== undefined) {
+      return yield* new AccessListUnavailable({
+        path: folder,
+        reason: `${before}, so another account may have read or changed it: remove it, and xrio makes the folder `
+          + "private"
+      })
+    }
+    yield* makePrivate(folder)
+  }
+  const after = judged ? yield* problemWithin(folder) : undefined
+  return after === undefined ? undefined : yield* new AccessListUnavailable({
     path: folder,
-    reason: `${within}: give it only what its folder passes on, as icacls /reset does, or remove it`
+    reason: `${after}: give it only what its folder passes on, as icacls /reset does, or remove it`
   })
 })
 

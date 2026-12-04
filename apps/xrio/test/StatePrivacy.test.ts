@@ -5,7 +5,7 @@ import { AccessList, Storage } from "@xrio-dev/engine"
 import { systemPath } from "@xrio-dev/engine/test/Paths"
 import { Effect, FileSystem, Layer, Redacted } from "effect"
 import { execFileSync } from "node:child_process"
-import { chmodSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs"
+import { chmodSync, linkSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs"
 import { join, win32 } from "node:path"
 import * as EngineRecord from "../src/EngineRecord.ts"
 import * as KeyFile from "../src/KeyFile.ts"
@@ -115,6 +115,64 @@ describe("the Engine's private files", () => {
       )
       assert.include(refused.reason, "other users may read")
       assert.isFalse(yield* isPrivate(file))
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect.runIf(onWindows)(
+    "refuses, as an Engine starts, a key file other users could read by a grant from above, and leaves its list",
+    () =>
+      Effect.gen(function*() {
+        const parent = yield* folder
+        const given = join(parent, "state")
+        const directory = yield* Storage.openStateDirectory(given)
+        yield* KeyFile.ensure(directory)
+        const file = join(directory, KeyFile.fileName)
+        // As a copy of the folder, or icacls /reset /T, leaves it: it and the key take what the parent passes on.
+        icacls(parent, "/grant", `*${users}:(OI)(CI)(R)`)
+        icacls(directory, "/reset", "/T")
+        const kept = yield* AccessList.read(file)
+        assert.isFalse(yield* isPrivate(file))
+        const refused = yield* Effect.flip(
+          Effect.flatMap(Storage.openStateDirectory(given), (opened) => KeyFile.ensure(opened))
+        )
+        assert.include(refused.reason, `${file} within it: other users may read it`)
+        assert.include(refused.reason, `${users} (Users)`)
+        assert.deepStrictEqual(yield* AccessList.read(file), kept)
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
+  )
+
+  it.effect.runIf(onWindows)(
+    "leaves the list of a database that is a hard link to a private file outside the state directory",
+    () =>
+      Effect.gen(function*() {
+        const parent = yield* folder
+        const outside = join(parent, "outside.db")
+        writeFileSync(outside, "")
+        const identifier = yield* AccessList.user
+        // Private, by a list of its own that the state directory would not pass on: the administrators may read it.
+        icacls(
+          outside,
+          "/inheritance:r",
+          "/grant:r",
+          `*${identifier}:F`,
+          "*S-1-5-18:F",
+          "*S-1-3-4:(RC)",
+          "*S-1-5-32-544:(R)"
+        )
+        const kept = yield* AccessList.read(outside)
+        assert.isTrue(yield* isPrivate(outside))
+        const directory = yield* Storage.openStateDirectory(join(parent, "state"))
+        linkSync(outside, join(directory, Storage.databaseFile))
+        yield* Layer.build(Storage.layer(directory))
+        assert.deepStrictEqual(yield* AccessList.read(outside), kept)
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
+  )
+
+  it.effect("makes a missing folder to hold builds under a parent that lets other users change what it holds", () =>
+    Effect.gen(function*() {
+      const parent = yield* folder
+      openToChanging(parent)
+      const browsers = yield* Storage.openStateDirectory(join(parent, "browsers"), { refuseShared: true })
+      assert.isTrue(yield* isPrivate(browsers))
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
   it.effect.runIf(onWindows)(

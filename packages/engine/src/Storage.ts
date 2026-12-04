@@ -1752,14 +1752,16 @@ const restrictFolder = (fileSystem: FileSystem.FileSystem, directory: string) =>
     : fileSystem.chmod(directory, privateDirectory)
 
 /**
- * Makes the file `file`, in a private folder, readable and writable by this
- * user only: mode `0600`, or on Windows only what its folder's access list
- * passes on to it (`AccessList.resetToFolder`).
+ * Makes the file `file`, in the state directory as `openStateDirectory`
+ * opened it, readable and writable by this user only: mode `0600`. On
+ * Windows its access list is left as it is: opening the state directory
+ * refused it if its list gave another account a right, and a new file takes
+ * the private list its folder passes on. A list is not reset to the
+ * folder's, since a hard link to the file from outside the folder shares
+ * its list, which the reset would change for that name too.
  */
 const restrictFile = (fileSystem: FileSystem.FileSystem, file: string) =>
-  onWindows
-    ? AccessList.resetToFolder(file).pipe(Effect.mapError(AccessList.asPlatformError("Storage", "restrictFile")))
-    : fileSystem.chmod(file, privateFile)
+  onWindows ? Effect.void : fileSystem.chmod(file, privateFile)
 
 /**
  * Creates `directory`, with its parents, if it is missing, and makes it
@@ -1779,9 +1781,11 @@ export interface StateDirectoryOptions {
   /** The user who must own the state directory: this process's effective user by default. */
   readonly owner?: number | undefined
   /**
-   * Whether a folder that exists is refused when other users may write in
-   * it, before its permissions are changed, so that what it already holds is
-   * never made private, and so trusted, as the browser directory is.
+   * Whether a folder that was there before is refused when other users may
+   * write in it, before its permissions are changed, so that what it already
+   * holds is never made private, and so trusted, as the browser directory
+   * is. A folder `openStateDirectory` makes is not, since it holds nothing
+   * yet.
    */
   readonly refuseShared?: boolean | undefined
 }
@@ -1920,6 +1924,9 @@ export const openStateDirectory = Effect.fn("Storage.openStateDirectory")(functi
 ) {
   const fileSystem = yield* FileSystem.FileSystem
   let resolved = yield* realPathOf(directory)
+  // A folder made here holds nothing of anyone's, and on Windows takes what its parent passes on until its list is
+  // set, so only one that was there before is refused as shared.
+  const existed = resolved !== undefined
   if (resolved === undefined) {
     // Refused for a `..` among the parts `mkdir` would make.
     yield* existingPart(directory)
@@ -1933,7 +1940,7 @@ export const openStateDirectory = Effect.fn("Storage.openStateDirectory")(functi
   }
   const info = yield* checkOwnFolder(resolved, options)
   if (info === undefined) return yield* new StorageUnavailable({ path: resolved, reason: "it was gone once resolved" })
-  if (options.refuseShared === true) yield* refuseShared(resolved, info.mode)
+  if (options.refuseShared === true && existed) yield* refuseShared(resolved, info.mode)
   yield* (onWindows
     ? AccessList.ensurePrivate(resolved).pipe(
       Effect.mapError((error) => new StorageUnavailable({ path: error.path, reason: error.reason }))

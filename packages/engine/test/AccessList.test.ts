@@ -2,7 +2,7 @@
 import { assert, describe, it } from "@effect/vitest"
 import { Arbitrary, Effect, Schema } from "effect"
 import { execFileSync } from "node:child_process"
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join, win32 } from "node:path"
 import * as AccessList from "../src/AccessList.ts"
@@ -314,13 +314,124 @@ describe("AccessList.printedList", () => {
   })
 })
 
+/** Text of `parts`, joined, at least `minimum` of them. */
+const textOf = (parts: ReadonlyArray<string>, minimum: number) =>
+  Arbitrary.schema(Schema.Array(Schema.Literals(parts)).check(Schema.isMinLength(minimum), Schema.isMaxLength(12)))
+    .pipe(
+      Arbitrary.map((chosen) => chosen.join(""))
+    )
+
+/** A path as `cacls` prints one: any name Windows allows, which holds no quote, spaces and drive letters among them. */
+const PrintedPath = textOf(["C:", "D:", "\\", "a", "é", " ", "x y", "(", ")", ";", "'", "."], 1)
+
+/** A list's text: its quotes within, a condition's, and a space before a quote among them. */
+const PrintedText = textOf(["D:", "AI", "(", ")", ";", "A", "FA", "SY", "\"", " \"", "x", " ", "=="], 1)
+
+describe("AccessList.printedList, for every line", () => {
+  it.prop(
+    "gives back the path and the list of any line a path and a non-empty list make, with any blanks after it",
+    [PrintedPath, PrintedText, Arbitrary.schema(Schema.Literals(["", " ", "  ", "\t"]))],
+    ([path, text, blanks]) => {
+      const line = `${path} "${text}"${blanks}`
+      assert.deepStrictEqual(AccessList.printedList(line), { path, text }, line)
+    },
+    { arbitrary: { runs: 1_000 } }
+  )
+
+  it.prop(
+    "gives nothing for a line with no space before a quote",
+    [Schema.String.check(
+      Schema.makeFilter((line: string) => line.includes(" \"") ? "a space before a quote" : undefined)
+    )],
+    ([line]) => assert.isUndefined(AccessList.printedList(line), line),
+    { arbitrary: { runs: 1_000 } }
+  )
+
+  it.prop(
+    "never throws, and gives a path that starts the line and a list found within it",
+    [Schema.String],
+    ([line]) => {
+      const printed = AccessList.printedList(line)
+      assert.isTrue(
+        printed === undefined || (line.startsWith(`${printed.path} "`) && line.includes(printed.text)),
+        line
+      )
+    },
+    { arbitrary: { runs: 1_000 } }
+  )
+})
+
+describe("AccessList.stoppedAt", () => {
+  const folder = "D:\\x\\state"
+
+  it("names the entry within the folder a walk stopped at, as cacls printed it with no list", () => {
+    // As a hosted runner's cacls printed them, for a result removed and a partial one renamed during a walk.
+    assert.strictEqual(
+      AccessList.stoppedAt(folder, "D:\\x\\state\\cache\\k2155.result "),
+      `${folder}\\cache\\k2155.result`
+    )
+    const partial = `${folder}\\cache\\k4656.result.f102d587-f42c-475f-b8ae-bad127a583d1.partial`
+    assert.strictEqual(AccessList.stoppedAt(folder, `${partial} `), partial)
+    assert.strictEqual(AccessList.stoppedAt(folder, "d:\\X\\STATE\\key"), "d:\\X\\STATE\\key")
+  })
+
+  it("names nothing for a line that is no path within the folder", () => {
+    for (
+      const line of [
+        "The system cannot find the file specified.",
+        "",
+        folder,
+        "D:\\x\\statefile",
+        "D:\\x\\state\\..\\other",
+        "D:\\x\\other\\key",
+        "E:\\x\\state\\key",
+        "cache\\key"
+      ]
+    ) {
+      assert.isUndefined(AccessList.stoppedAt(folder, line), line)
+    }
+  })
+
+  it.prop(
+    "names any entry within the folder, and never throws for any line",
+    [textOf(["a", "b c", "é", "k1.result", "(", ";"], 1), Schema.String],
+    ([name, line]) => {
+      assert.strictEqual(AccessList.stoppedAt(folder, `${folder}\\${name}\\${name} `), `${folder}\\${name}\\${name}`)
+      const named = AccessList.stoppedAt(folder, line)
+      assert.isTrue(
+        named === undefined || win32.normalize(named).toLowerCase().startsWith(`${folder.toLowerCase()}\\`),
+        line
+      )
+    },
+    { arbitrary: { runs: 1_000 } }
+  )
+})
+
 describe("AccessList.passOnProblem", () => {
   it("takes a folder for one that makes what it holds private only where OWNER RIGHTS reaches all of it", () => {
-    assert.isUndefined(AccessList.passOnProblem(parsed(AccessList.privateList(user))))
+    assert.isUndefined(AccessList.passOnProblem(parsed(AccessList.privateList(user)), user))
     for (const owner of ["(A;;RC;;;OW)", "(A;OI;RC;;;OW)", "(A;CI;RC;;;OW)", "(A;OICINP;RC;;;OW)"]) {
       const list = parsed(`D:P(A;OICI;FA;;;${user})(A;OICI;FA;;;SY)${owner}`)
-      assert.isDefined(AccessList.passOnProblem(list), owner)
+      assert.include(AccessList.passOnProblem(list, user), "OWNER RIGHTS", owner)
     }
+  })
+
+  it("takes a folder for one whose files this user can open again only where its grant of every right reaches all of it", () => {
+    // Every right on the folder alone, OWNER RIGHTS passed on: a file made there would give this user nothing.
+    for (
+      const own of [
+        "(A;;FA;;;U)",
+        "(A;OI;FA;;;U)",
+        "(A;OICINP;FA;;;U)",
+        "(A;OICI;FR;;;U)",
+        "(A;OICI;FA;;;S-1-5-21-1-2-3-1002)"
+      ]
+    ) {
+      const list = parsed(`D:P${own.replace(";U)", `;${user})`)}(A;;FA;;;SY)(A;OICI;RC;;;OW)`)
+      assert.include(AccessList.passOnProblem(list, user), "could not open again", own)
+    }
+    // Every right written as the generic right, which a file takes as all of its own.
+    assert.isUndefined(AccessList.passOnProblem(parsed(`D:P(A;OICI;GA;;;${user})(A;OICI;RC;;;OW)`), user))
   })
 })
 
@@ -359,7 +470,7 @@ describe.runIf(process.platform === "win32")("AccessList on Windows", () => {
         const refused = yield* Effect.flip(AccessList.ensurePrivate(folder))
         assert.include(refused.reason, `${join(folder, "key")} within it: other users may read it`)
         assert.include(refused.reason, "icacls /reset")
-        yield* AccessList.resetToFolder(join(folder, "key"))
+        icacls(join(folder, "key"), "/reset")
         yield* AccessList.ensurePrivate(folder)
         assert.isUndefined(yield* AccessList.folderProblem(folder))
       })
@@ -442,19 +553,42 @@ describe.runIf(process.platform === "win32")("AccessList on Windows", () => {
       })
     ))
 
-  it.effect("takes a file's own grants away, leaving what its folder passes on", () =>
+  it.effect("makes a folder private again whose grant to this user is not passed on, so that a file made there opens again", () =>
     withFolder((parent) =>
       Effect.gen(function*() {
-        yield* AccessList.makePrivate(parent)
-        const file = join(parent, "engine.db")
-        writeFileSync(file, "")
-        icacls(file, "/grant", "*S-1-5-11:(R)")
-        assert.strictEqual(
-          yield* AccessList.privacyProblem(file),
-          "other users may read it (its access list lets S-1-5-11 (Authenticated Users) read it)"
-        )
-        yield* AccessList.resetToFolder(file)
+        const folder = join(parent, "state")
+        mkdirSync(folder)
+        const identifier = yield* AccessList.user
+        icacls(folder, "/inheritance:r", "/grant:r", `*${identifier}:F`, "*S-1-5-18:F", "*S-1-3-4:(OI)(CI)(RC)")
+        assert.include(yield* AccessList.folderProblem(folder), "could not open again")
+        yield* AccessList.ensurePrivate(folder)
+        assert.isUndefined(yield* AccessList.folderProblem(folder))
+        const file = join(folder, "key")
+        writeFileSync(file, "x")
+        assert.strictEqual(readFileSync(file, "utf8"), "x")
         assert.isUndefined(yield* AccessList.privacyProblem(file))
+      })
+    ))
+
+  it.effect("refuses, changing nothing, a folder not private whose entry another account reads by a grant from above", () =>
+    withFolder((parent) =>
+      Effect.gen(function*() {
+        const folder = join(parent, "state")
+        mkdirSync(folder)
+        yield* AccessList.ensurePrivate(folder)
+        const key = join(folder, "key")
+        writeFileSync(key, "x")
+        // As a copy, or icacls /reset /T, leaves it: the folder and the key take what the parent passes on.
+        icacls(parent, "/grant", "*S-1-5-32-545:(OI)(CI)(R)")
+        icacls(folder, "/reset", "/T")
+        const folderList = yield* AccessList.read(folder)
+        const keyList = yield* AccessList.read(key)
+        assert.include(yield* AccessList.privacyProblem(key), "S-1-5-32-545 (Users)")
+        const refused = yield* Effect.flip(AccessList.ensurePrivate(folder))
+        assert.include(refused.reason, `${key} within it: other users may read it`)
+        assert.include(refused.reason, "another account may have read or changed it")
+        assert.deepStrictEqual(yield* AccessList.read(key), keyList)
+        assert.deepStrictEqual(yield* AccessList.read(folder), folderList)
       })
     ))
 
@@ -466,6 +600,58 @@ describe.runIf(process.platform === "win32")("AccessList on Windows", () => {
         writeFileSync(file, "x")
         icacls(file, "/inheritance:r", "/grant:r", `*${yield* AccessList.user}:F`, "*S-1-5-18:F")
         assert.include(yield* AccessList.privacyProblem(file), "no OWNER RIGHTS entry keeps it out")
+      })
+    ))
+
+  it.effect(
+    "walks again a folder whose walks stop at an entry another process removes or renames meanwhile",
+    () =>
+      withFolder((parent) =>
+        Effect.gen(function*() {
+          yield* AccessList.makePrivate(parent)
+          const cache = join(parent, "cache")
+          mkdirSync(cache)
+          for (let index = 0; index < 2_000; index++) writeFileSync(join(cache, `k${index}.result`), "x")
+          // As a running Engine changes what it caches, faster: a result written under a partial name and renamed over
+          // its file, and another removed. A change that meets cacls's read of the file is let go.
+          let changes = 0
+          const change = () => {
+            const file = join(cache, `k${changes % 2_000}.result`)
+            const partial = `${file}.${changes}.partial`
+            try {
+              writeFileSync(partial, "y")
+              renameSync(partial, file)
+              rmSync(join(cache, `k${(changes * 7 + 1_000) % 2_000}.result`), { force: true })
+            } catch {
+              rmSync(partial, { force: true })
+            }
+            changes++
+          }
+          yield* Effect.forkScoped(
+            Effect.sync(() => Array.from({ length: 4 }, change)).pipe(
+              Effect.andThen(Effect.sleep("15 millis")),
+              Effect.forever
+            )
+          )
+          for (let walk = 0; walk < 20; walk++) assert.isUndefined(yield* AccessList.problemWithin(parent))
+          assert.isAbove(changes, 0)
+        }).pipe(Effect.scoped)
+      ),
+    180_000
+  )
+
+  it.effect("fails, naming the entry, when every walk stops at an entry within whose list cacls cannot read", () =>
+    withFolder((parent) =>
+      Effect.gen(function*() {
+        yield* AccessList.makePrivate(parent)
+        writeFileSync(join(parent, "a"), "x")
+        const hidden = join(parent, "b")
+        writeFileSync(hidden, "x")
+        // Reading its list is denied to this user and to its owner, which may otherwise always read it.
+        icacls(hidden, "/deny", `*${yield* AccessList.user}:(RC)`, "*S-1-3-4:(RC)")
+        const refused = yield* Effect.flip(AccessList.problemWithin(parent))
+        assert.strictEqual(refused.path, parent)
+        assert.include(refused.reason, `cacls stopped at ${hidden} within it in each of 10 walks`)
       })
     ))
 
