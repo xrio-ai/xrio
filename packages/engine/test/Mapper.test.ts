@@ -904,9 +904,31 @@ describe("Mapper", () => {
                 : fetcher.fetchFile(url, options)
             )
         }
-        const response = yield* mapWith(holding, { sources: "sitemaps", limit: 10_000, timeoutMs }).pipe(
-          Effect.provideService(Clock.Clock, clock)
+        // The handler that unlists on a read builds a URL of a key only to match it, so a long URL built once the
+        // time is over is one matched past it.
+        const longUrls = new Set(many)
+        let builtPastTime = 0
+        const Native = globalThis.URL
+        class Counted extends Native {
+          constructor(url: string | URL, base?: string | URL) {
+            super(url, base)
+            if (readings === timeoutMs + 1 && longUrls.has(this.href)) builtPastTime++
+          }
+        }
+        const response = yield* Effect.acquireUseRelease(
+          Effect.sync(() => {
+            globalThis.URL = Counted
+          }),
+          () =>
+            mapWith(holding, { sources: "sitemaps", limit: 10_000, timeoutMs }).pipe(
+              Effect.provideService(Clock.Clock, clock)
+            ),
+          () =>
+            Effect.sync(() => {
+              globalThis.URL = Native
+            })
         )
+        assert.strictEqual(builtPastTime, 0)
         const urls = new Set(response.data.urls.map(({ url }): string => url))
         assert.strictEqual(response.data.ended, "timeout")
         assert.isFalse(urls.has(at("/private")))
