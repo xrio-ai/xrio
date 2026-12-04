@@ -41,8 +41,10 @@ one without them; and settings written again since the build, as
 Of those files, it leaves out what LEFT_OUT names and the setuid sandbox,
 which an archive a user unpacks cannot install with its owner and mode. So
 on a host that restricts unprivileged user namespaces, as Ubuntu 23.10 and
-later do with AppArmor, the archive's browser does not start until the
-host's AppArmor profile allows it. To those files it adds Xrio's own, as
+later do with AppArmor, the archive's browser does not start until an
+AppArmor profile allows it, which `xrio browser apparmor-profile` writes for
+the browser xrio runs, with the two commands an administrator runs to
+install and load it. To those files it adds Xrio's own, as
 XRIO_OWN names them: libffmpeg.so only if gn names it too, and the fonts of
 xrio_fonts exactly as browser/fonts/sources.txt lists them, with their
 checksums, which build.sh holds that folder to. Nothing else of the output
