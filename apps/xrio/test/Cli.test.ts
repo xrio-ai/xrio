@@ -43,6 +43,11 @@ import { pressed, quietTerminal, scriptedTerminal, typed, xrio } from "./Xrio.ts
 // A browser that does not exist: nothing in these tests gets as far as starting one.
 const noBrowser = ["--browser", "/nonexistent/xrio-browser"]
 
+// What `xrio` tells a user with no location database to do, which no cut of the line may take away.
+const locationDatabaseAdvice = "No location database. Save DB-IP Lite City's MaxMind DB file from db-ip.com, "
+  + "unpacked, at its path, or anywhere and name it with --location-database, which takes any MaxMind DB file with "
+  + "city records, one of your own too."
+
 // Whether a headed browser can start here, as the command reads it: anywhere but on Linux without Xvfb.
 const headedStarts = process.platform !== "linux" || await Effect.runPromise(
   Browser.virtualDisplayAvailable(Browser.environmentFrom(process.env)).pipe(Effect.provide(NodeServices.layer))
@@ -2447,7 +2452,7 @@ describe("xrio fetch's messages of what it was given", () => {
       assert.notInclude(ran.stderr, "complete ")
     }))
 
-  it.effect("says how to get a location database even when its path holds a `#`", () =>
+  it.effect("says how to get a location database, and its path whole, when its path holds a `#`", () =>
     Effect.gen(function*() {
       const ran = yield* xrio([
         "fetch",
@@ -2456,19 +2461,71 @@ describe("xrio fetch's messages of what it was given", () => {
         "--location-database",
         "/nonexistent/C#/db.mmdb"
       ])
-      assert.include(ran.stderr, "No location database at /nonexistent/C#/db.mmdb: ")
-      assert.include(ran.stderr, "fetch-location-database.sh downloads one, or name yours with --location-database")
+      assert.include(
+        ran.stderr,
+        `xrio: ${locationDatabaseAdvice} Its path is /nonexistent/C#/db.mmdb, where the system`
+      )
     }))
+
+  it.effect("says how to get a location database when its path holds a `#` after a colon, which cuts the rest", () =>
+    Effect.gen(function*() {
+      for (const path of ["/nonexistent/Geo:2026#1/city.mmdb", "C:\\maps#1\\city.mmdb"]) {
+        const ran = yield* xrio(["fetch", "https://example.com/", ...noBrowser, "--location-database", path])
+        assert.include(ran.stderr, `xrio: ${locationDatabaseAdvice} Its path is `, path)
+      }
+    }))
+
+  it.effect("says how to get a location database when its default path, cut so, cannot be read whole", () =>
+    Effect.gen(function*() {
+      // On Linux, whatever system runs the test, since only there the default path is under XDG_CACHE_HOME.
+      const ran = yield* xrio(["fetch", "https://example.com/", ...noBrowser], {
+        env: { XRIO_LOCATION_DATABASE: undefined, XDG_CACHE_HOME: "/nonexistent/Geo:2026#1" },
+        place: { workingDirectory: "/work/here", platform: "linux", home: "/home/someone" }
+      })
+      // The path is cut before the database's own folder and name, and the advice still needs neither.
+      assert.include(ran.stderr, `xrio: ${locationDatabaseAdvice} Its path is /nonexistent/Geo:2026 [cut`)
+    }))
+
+  it.effect("says in --location-database's help what an installed xrio's user can give it", () =>
+    Effect.gen(function*() {
+      const help = yield* xrio(["fetch", "--help"])
+      assert.include(
+        help.stdout,
+        "--location-database string             The location database, a MaxMind DB file with city records: DB-IP "
+          + "Lite City, from db-ip.com and unpacked, or any other of your own, under its own terms; by default"
+      )
+    }))
+
+  it.effect("takes a MaxMind DB file with city records other than DB-IP's as its location database", () =>
+    Effect.gen(function*() {
+      // As MaxMind's GeoLite2 City writes it: its own type, and a record with a timezone and a radius.
+      const locationDatabase = yield* temporaryFile(maxMindDb([["203.0.113.0/24", {
+        city: { geoname_id: 2643743, names: { en: "London" } },
+        country: { iso_code: "GB", names: { en: "United Kingdom" } },
+        location: { accuracy_radius: 20, latitude: 51.5072, longitude: -0.1276, time_zone: "Europe/London" }
+      }]], { databaseType: "GeoLite2-City" }))
+      const ran = yield* xrio([
+        "fetch",
+        "https://example.com/",
+        "--in-process",
+        ...noBrowser,
+        "--location-database",
+        locationDatabase
+      ])
+      // The Engine opens the database before it starts the browser, which then stops it.
+      assert.notInclude(ran.stderr, "location database")
+      assert.include(ran.stderr, "/nonexistent/xrio-browser")
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
   it.effect("writes a setting's path without a URL's query or user info, on standard error and as JSON", () =>
     Effect.gen(function*() {
       const path = `/nonexistent/${named}`
       const ran = yield* xrio(["fetch", "https://example.com/", ...noBrowser, "--location-database", path])
-      assert.include(ran.stderr, "No location database at /nonexistent/https://shop.example/p")
+      assert.include(ran.stderr, "Its path is /nonexistent/https://shop.example/p")
       const json = yield* xrio(["fetch", "https://example.com/", ...noBrowser, "--location-database", path, "--json"])
       // Each string is cleaned in the JSON, which stays whole.
       const body = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(ErrorBody))(json.stdout.trim())
-      assert.include(body.error.message, "No location database at /nonexistent/https://shop.example/p")
+      assert.include(body.error.message, "Its path is /nonexistent/https://shop.example/p")
       for (const secret of secrets) assert.notInclude(ran.stderr + json.stdout + json.stderr, secret)
     }))
 

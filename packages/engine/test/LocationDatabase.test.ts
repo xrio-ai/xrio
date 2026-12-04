@@ -72,6 +72,25 @@ layer(NodeServices.layer, { excludeTestServices: true })("LocationDatabase", (it
       })
     }))
 
+  it.effect("places an address with a database other than DB-IP's, as MaxMind's GeoLite2 City records it", () =>
+    Effect.gen(function*() {
+      // A user may name such a file of their own: whatever its type, its city records are read.
+      const database = yield* openWith([["203.0.113.0/24", {
+        city: { geoname_id: 2643743, names: { en: "London" } },
+        continent: { code: "EU", geoname_id: 6255148, names: { en: "Europe" } },
+        country: { geoname_id: 2635167, iso_code: "GB", names: { en: "United Kingdom" } },
+        location: { accuracy_radius: 20, latitude: 51.5072, longitude: -0.1276, time_zone: "Europe/London" },
+        postal: { code: "EC1A" },
+        registered_country: { geoname_id: 2635167, iso_code: "GB", names: { en: "United Kingdom" } },
+        subdivisions: [{ geoname_id: 6269131, iso_code: "ENG", names: { en: "England" } }]
+      }]], { databaseType: "GeoLite2-City" })
+      assert.deepStrictEqual(yield* database.lookup("203.0.113.9"), {
+        country: countryCode("GB"),
+        city: "London",
+        timezone: "Europe/London"
+      })
+    }))
+
   it.effect("finds an IPv4 address written in IPv6 form where the address itself is", () =>
     Effect.gen(function*() {
       const database = yield* openWith(entries)

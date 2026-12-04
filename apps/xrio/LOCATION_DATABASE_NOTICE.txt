@@ -1,0 +1,18 @@
+The location database
+
+Xrio finds where an IP address is with a location database. Each release
+of Xrio is tested with DB-IP Lite City, and gives it as a file of its own,
+beside the release's builds of Xrio Browser, unchanged from the file DB-IP
+publishes:
+
+IP Geolocation by DB-IP (https://db-ip.com)
+
+DB-IP Lite City is licensed under the Creative Commons Attribution 4.0
+International License (CC BY 4.0), whose text is at
+https://creativecommons.org/licenses/by/4.0/. Xrio's own licenses do not
+cover it.
+
+Xrio reads any MaxMind DB file with city records, so a user may name
+another with --location-database, XRIO_LOCATION_DATABASE or
+locationDatabase in xrio.yaml. Xrio ships no database of MaxMind's: such a
+file is the user's to obtain, under MaxMind's terms.

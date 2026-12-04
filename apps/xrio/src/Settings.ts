@@ -733,10 +733,10 @@ const flaggedSettings = {
       metavar: "string",
       schema: Path,
       anchor: anchoredPath,
-      description: "The location database, a MaxMind DB file: by default xrio/dbip-city-lite.mmdb in ~/Library/Caches "
-        + "on macOS and in XDG_CACHE_HOME or ~/.cache on Linux, where "
-        + "packages/engine/tools/fetch-location-database.sh saves it, and xrio\\Cache\\dbip-city-lite.mmdb in "
-        + "LOCALAPPDATA, or in AppData\\Local in the profile's folder, on Windows"
+      description: "The location database, a MaxMind DB file with city records: DB-IP Lite City, from db-ip.com and "
+        + "unpacked, or any other of your own, under its own terms; by default xrio/dbip-city-lite.mmdb in "
+        + "~/Library/Caches on macOS and in XDG_CACHE_HOME or ~/.cache on Linux, and xrio\\Cache\\dbip-city-lite.mmdb "
+        + "in LOCALAPPDATA, or in AppData\\Local in the profile's folder, on Windows"
         + relativePathClause
     },
     fromFolders(

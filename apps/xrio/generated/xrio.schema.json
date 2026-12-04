@@ -23,7 +23,7 @@
       "type": "string",
       "minLength": 1,
       "pattern": "^(?:[^\\u0000\\uFFFD\\uD800-\\uDFFF]|[\\uD800-\\uDBFF][\\uDC00-\\uDFFF])+$",
-      "description": "The location database, a MaxMind DB file: by default xrio/dbip-city-lite.mmdb in ~/Library/Caches on macOS and in XDG_CACHE_HOME or ~/.cache on Linux, where packages/engine/tools/fetch-location-database.sh saves it, and xrio\\Cache\\dbip-city-lite.mmdb in LOCALAPPDATA, or in AppData\\Local in the profile's folder, on Windows; a relative path is read from the config file's folder, or for a flag or a variable from the working directory, and in the file a leading ~/ is the home folder"
+      "description": "The location database, a MaxMind DB file with city records: DB-IP Lite City, from db-ip.com and unpacked, or any other of your own, under its own terms; by default xrio/dbip-city-lite.mmdb in ~/Library/Caches on macOS and in XDG_CACHE_HOME or ~/.cache on Linux, and xrio\\Cache\\dbip-city-lite.mmdb in LOCALAPPDATA, or in AppData\\Local in the profile's folder, on Windows; a relative path is read from the config file's folder, or for a flag or a variable from the working directory, and in the file a leading ~/ is the home folder"
     },
     "stateDirectory": {
       "type": "string",

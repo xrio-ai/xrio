@@ -121,13 +121,15 @@ export const startProblem = (
       // host's restriction stops; the browser's own lines are `startOutput`.
       return error.message
     case "LocationDatabaseUnavailable":
-      // The system's reason comes last. The line's first `word:` starts the cut of a URL's secrets in `xrio`'s
-      // output, usually the path's own last part, before the `: ` after it; the reason repeats the path, so a
-      // `#` or a `?` in it then cuts the rest of the line, which loses that reason alone, unless the path holds a
-      // colon before such a `#` or `?`.
-      return `No location database at ${error.path}: `
-        + "packages/engine/tools/fetch-location-database.sh downloads one, or name yours with --location-database. "
-        + `The system said: ${error.reason}`
+      // What a user of the installed command can do, who has no script of the repository's, comes first, and the
+      // path and the system's reason last, with no colon before the path. The line's first `word:` starts the cut
+      // of a URL's secrets in `xrio`'s output, and a `#` or a `?` after it then cuts the rest of the line: so a
+      // path with a `#` loses only the reason, which repeats it, and one with a `word:` before its `#`, as
+      // `C:` or `Geo:2026`, loses its own end and the reason, and never what to do, which needs no path: the
+      // file can be saved anywhere and named.
+      return "No location database. Save DB-IP Lite City's MaxMind DB file from db-ip.com, unpacked, at its "
+        + "path, or anywhere and name it with --location-database, which takes any MaxMind DB file with city "
+        + `records, one of your own too. Its path is ${error.path}, where the system said: ${error.reason}`
     case "InvalidAllowEntry":
       return allowProblem(error.entry, reads.allow)
     case "InvalidWebhookAllowEntry":

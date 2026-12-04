@@ -371,6 +371,14 @@ describe("the JSON Schema of xrio.yaml", () => {
     )
   })
 
+  it("says of locationDatabase what an installed xrio's user can give it, DB-IP's file or one of their own", () => {
+    assert.include(
+      properties["locationDatabase"]?.description,
+      "a MaxMind DB file with city records: DB-IP Lite City, from db-ip.com and unpacked, or any other of your own, "
+        + "under its own terms; by default xrio/dbip-city-lite.mmdb"
+    )
+  })
+
   it("says of proxy, otlpHeaders and webhookSecret that their reference may not name NODE_OPTIONS, which the read refuses", () => {
     for (const key of ["proxy", "otlpHeaders", "webhookSecret"]) {
       assert.include(properties[key]?.description, "not NODE_OPTIONS, which an Engine a client starts is not given")
