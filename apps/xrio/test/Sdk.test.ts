@@ -6,6 +6,7 @@ import { assert, describe, it, layer } from "@effect/vitest"
 import { Batcher, Crawler, JobQueue, Jobs, Playbook, Site, Storage, Telemetry } from "@xrio-dev/engine"
 import { exportedAt, isolated, makeCollector } from "@xrio-dev/engine/test/Collector"
 import { crawlWebhooks } from "@xrio-dev/engine/test/CrawlWebhooks"
+import { macosOnLinux } from "@xrio-dev/engine/test/OsRefusals"
 import { eventually, listen, unusedPort } from "@xrio-dev/engine/test/Servers"
 import {
   Array as Arr,
@@ -72,7 +73,7 @@ import * as Folders from "../src/Folders.ts"
 import * as KeyFile from "../src/KeyFile.ts"
 import * as EngineServer from "../src/Server.ts"
 import * as Settings from "../src/Settings.ts"
-import { idleEngine } from "./IdleEngine.ts"
+import { idleEngine, idleEngineWith, standInSeen } from "./IdleEngine.ts"
 import { mappedSite, mappingEngine, refusedSite } from "./MappingEngine.ts"
 import { withoutShellProxies, withProxyEnv } from "./Proxies.ts"
 import { key, listenerPort, listening, otherKey } from "./RestClient.ts"
@@ -1355,6 +1356,34 @@ layer(listening.pipe(Layer.provideMerge(Layer.merge(idleEngine, pagesLoaded))), 
       }))
   }
 )
+
+// A browser with an Xvfb on its `PATH`, so that a headed Session would launch one of its own, which `seen` counts.
+const seenBySdk = standInSeen()
+
+layer(listening.pipe(Layer.provideMerge(idleEngineWith({ xvfb: true, seen: seenBySdk }))), {
+  excludeTestServices: true
+})("The SDK's clients of an Engine with a headed browser to launch", (it) => {
+  it.effect.skipIf(process.platform !== "linux")(
+    "carry why the Engine refuses a Fetch of macOS on Linux, which makes no Session and launches no browser for it",
+    () =>
+      Effect.gen(function*() {
+        const url = yield* listenerUrl
+        const before = [seenBySdk.launches, seenBySdk.browserContexts().length]
+        const message = `Cannot present macos: ${macosOnLinux}`
+        for (const mode of ["headed", "auto"] as const) {
+          const asked = { url: "https://example.com/", mode, persona: { os: "macos" } } as const
+          const refused = yield* Effect.flip((yield* effectClient({ url, key })).fetch(asked))
+          assert.deepStrictEqual([refused._tag, refused.message], ["InvalidRequest", message])
+          const rejected = yield* rejection(async () => (await createClient({ url, key })).fetch(asked))
+          assert.deepStrictEqual(
+            rejected instanceof XrioApiError ? [rejected.type, rejected.status, rejected.message] : [],
+            ["invalid_request", 400, message]
+          )
+        }
+        assert.deepStrictEqual([seenBySdk.launches, seenBySdk.browserContexts().length], before)
+      })
+  )
+})
 
 describe("The SDK's clients", () => {
   // Through the Engine's own listener on loopback, as a program reaches it, on an Engine that loads no page.

@@ -4,7 +4,7 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it, layer } from "@effect/vitest"
 import { Content } from "@xrio-dev/content"
-import type { Browser, Connection } from "@xrio-dev/driver"
+import { Browser, type Connection } from "@xrio-dev/driver"
 import {
   Cause,
   Clock,
@@ -31,6 +31,7 @@ import * as ReleaseList from "../src/ReleaseList.ts"
 import * as SessionPool from "../src/SessionPool.ts"
 import * as UrlNaming from "../src/UrlNaming.ts"
 import { maxMindDb, temporaryFile } from "./MaxMindDb.ts"
+import { macosOnLinux } from "./OsRefusals.ts"
 import { Refusal } from "./StandIn.ts"
 import {
   type Answer,
@@ -140,9 +141,16 @@ describe("presentation", () => {
   it.effect.each<readonly [string, Parameters<typeof SessionPool.presentation>, string]>([
     [
       "a Persona the library has none of",
-      ["macos", "linux", ["windows"]],
-      "the Persona library has no macOS devices yet"
+      ["windows", "linux", ["linux"]],
+      "the Persona library has no Windows devices yet"
     ],
+    ...([["windows"], ["windows", "macos"], []] as const).map((
+      personas
+    ): readonly [string, Parameters<typeof SessionPool.presentation>, string] => [
+      `macOS on Linux, with a browser presenting Personas of ${personas.join(" and ") || "none"}`,
+      ["macos", "linux", personas],
+      macosOnLinux
+    ]),
     [
       "a Persona in a browser that applies none",
       ["windows", "linux", []],
@@ -168,6 +176,31 @@ describe("presentation", () => {
       // On Linux, Xrio Browser may present it.
       assert.strictEqual(other._tag, machine === "linux" ? "Success" : "Failure")
     }))
+
+  it.effect("refuses macOS on Linux alone with what a request asks, so that elsewhere a browser's own failure stands", () =>
+    Effect.gen(function*() {
+      const refused = yield* Effect.flip(SessionPool.refuseMacosOnLinux("macos", "linux"))
+      assert.deepStrictEqual([refused._tag, refused.os, refused.reason], ["OsUnavailable", "macos", macosOnLinux])
+      const others = [
+        [undefined, "linux"],
+        ["windows", "linux"],
+        ["linux", "linux"],
+        ["windows", "macos"],
+        ["linux", "macos"],
+        ["macos", "windows"],
+        ["linux", "windows"]
+      ] as const
+      for (const [asked, machine] of others) yield* SessionPool.refuseMacosOnLinux(asked, machine)
+    }))
+
+  it.effect.skipIf(process.platform !== "linux")(
+    "refuses macOS on Linux before the browser starts, with why",
+    () =>
+      Effect.gen(function*() {
+        const error = yield* Effect.flip(SessionPool.checkOs("macos"))
+        assert.deepStrictEqual([error._tag, error.os, error.reason], ["OsUnavailable", "macos", macosOnLinux])
+      })
+  )
 })
 
 layer(NodeServices.layer, { excludeTestServices: true })("checkHeaded", (it) => {
@@ -962,5 +995,63 @@ layer(NodeServices.layer, { excludeTestServices: true })(
         assert.include(notSetUp[1]?.cause, browserSaid)
       }).pipe(Effect.scoped, keepingLines(lines))
     })
+  }
+)
+
+layer(NodeServices.layer, { excludeTestServices: true })(
+  "SessionPool.fresh, for an operating system no browser here presents",
+  (it) => {
+    it.effect.skipIf(process.platform !== "linux")(
+      "refuses macOS on Linux, with why, before it launches a browser",
+      () =>
+        Effect.gen(function*() {
+          let launches = 0
+          const { pool } = yield* poolOn(echoing("ip=1.1.1.1"), undefined, {
+            browserLimits: { sessionsPerBrowser: 1 },
+            launchOf: (browser) => (options) =>
+              Effect.andThen(
+                Effect.sync(() => {
+                  launches += 1
+                }),
+                browser.launch(options)
+              )
+          })
+          // Its one Session retires the browser the pool started, so that the next Session would launch another.
+          yield* freshClosed(pool)
+          const error = yield* Effect.flip(pool.fresh({ os: "macos", checkMaxWait }).pipe(Effect.scoped))
+          assert.deepStrictEqual([error._tag, error._tag === "OsUnavailable" ? error.reason : "", launches], [
+            "OsUnavailable",
+            macosOnLinux,
+            1
+          ])
+        }).pipe(Effect.scoped)
+    )
+  }
+)
+
+layer(NodeServices.layer, { excludeTestServices: true })(
+  "SessionPool.fresh, on macOS or Windows, for another system whose headed browser cannot start",
+  (it) => {
+    // On Linux, the case is macOS's, which is refused before any launch.
+    it.effect.skipIf(process.platform === "linux")(
+      "fails with the browser's start, as a launch that fails does",
+      () =>
+        Effect.gen(function*() {
+          const failing = new Browser.BrowserLaunchError({
+            message: "the headed browser did not start",
+            stderr: "",
+            cause: undefined
+          })
+          const { pool } = yield* poolOn(echoing("ip=1.1.1.1"), undefined, {
+            launchOf: (browser) => (options) => options.headless ? browser.launch(options) : Effect.fail(failing)
+          })
+          const other = process.platform === "darwin" ? "windows" : "macos"
+          const error = yield* Effect.flip(pool.fresh({ os: other, headed: true, checkMaxWait }).pipe(Effect.scoped))
+          assert.deepStrictEqual([error._tag, error.message], [
+            "CdpConnectionClosed",
+            "Could not start a browser for the Session: the headed browser did not start"
+          ])
+        }).pipe(Effect.scoped)
+    )
   }
 )

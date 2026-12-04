@@ -40,6 +40,7 @@ import * as Stopwatch from "../src/Stopwatch.ts"
 import { browserDirectory, browsersToCompare, browserWith, headedOutOfSight, isXrioBrowser } from "./Browsers.ts"
 import { pinnedLibrary } from "./Library.ts"
 import { maxMindDb, temporaryFile } from "./MaxMindDb.ts"
+import { macosOnLinux } from "./OsRefusals.ts"
 import { deviceOf, headerOf, identityOf, requestsFor } from "./RequestIdentity.ts"
 import {
   eventually,
@@ -789,13 +790,14 @@ layer(NodeServices.layer, { excludeTestServices: true })("SessionPool with a bro
           (p) => timezoneIn(p, origin)
         )
         assert.notStrictEqual(own, "Europe/Berlin -60")
-        // No library holds macOS devices yet, and Linux is no other machine's own.
+        // No Linux machine presents macOS, and Linux is no other machine's own.
         const unavailable = machine === "linux" ? "macos" : "linux"
         const error = yield* Effect.flip(pool.fresh({ os: unavailable }))
         assert.deepStrictEqual([error._tag, error._tag === "OsUnavailable" ? error.os : ""], [
           "OsUnavailable",
           unavailable
         ])
+        if (machine === "linux") assert.strictEqual(error._tag === "OsUnavailable" ? error.reason : "", macosOnLinux)
       })
   )
 

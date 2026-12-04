@@ -29,6 +29,7 @@ import * as JobQueue from "../src/JobQueue.ts"
 import * as Site from "../src/Site.ts"
 import * as Storage from "../src/Storage.ts"
 import { hidingEvents } from "./HiddenEvents.ts"
+import { macosOnLinux } from "./OsRefusals.ts"
 import { floorFor, setRoom } from "./SmallDisk.ts"
 
 /** A Batcher on a job queue on `storage` that fetches no page, so that each stays queued. */
@@ -143,6 +144,21 @@ describe("Batcher.submit", () => {
       yield* batcher.submit(Schema.decodeUnknownSync(BatchRequest)({ urls: urls(2), httpInAuto: true }))
       assert.strictEqual(yield* jobs, 1)
     }).pipe(Effect.scoped))
+
+  it.effect.skipIf(process.platform !== "linux")(
+    "refuses macOS on Linux, with why, before anything is queued",
+    () =>
+      Effect.gen(function*() {
+        const storage = yield* Storage.layerMemory.pipe(Layer.build, Effect.map(Context.get(Storage.Storage)))
+        const batcher = yield* idleBatcherOn(Layer.succeed(Storage.Storage, storage))
+        const error = yield* Effect.flip(
+          batcher.submit(Schema.decodeUnknownSync(BatchRequest)({ urls: urls(2), persona: { os: "macos" } }))
+        )
+        assert.deepStrictEqual([error._tag, error.message], ["InvalidRequest", `Cannot present macos: ${macosOnLinux}`])
+        const [counted] = yield* storage.sql<{ readonly jobs: number }>`SELECT COUNT(*) AS jobs FROM jobs`
+        assert.strictEqual(counted?.jobs, 0)
+      }).pipe(Effect.scoped)
+  )
 })
 
 describe("Batcher.events", () => {

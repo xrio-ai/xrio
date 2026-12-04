@@ -4,9 +4,20 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { Engine } from "@xrio-dev/engine"
 import { maxMindDb, temporaryFile } from "@xrio-dev/engine/test/MaxMindDb"
-import { makeStandInBrowser } from "@xrio-dev/engine/test/StandInBrowser"
+import { makeStandInBrowser, type StandInBrowser } from "@xrio-dev/engine/test/StandInBrowser"
 import { Effect, FileSystem, Layer, type PlatformError } from "effect"
 import type { EngineServices } from "../src/Server.ts"
+
+/** What a test reads of the idle Engine's stand-in browser, filled in as the Engine starts. */
+export interface StandInSeen {
+  /** How many times the Engine launched a browser: once as it starts, for its headless one. */
+  launches: number
+  /** The BrowserContexts made in it so far, one for each Session and each check of a Session's Exit IP. */
+  browserContexts: StandInBrowser["browserContexts"]
+}
+
+/** A record of the idle Engine's stand-in browser for `idleEngineWith`'s `seen`, empty until the Engine starts. */
+export const standInSeen = (): StandInSeen => ({ launches: 0, browserContexts: () => [] })
 
 /**
  * A real Engine on a state directory of its own, run on the Session Pool's
@@ -20,14 +31,19 @@ import type { EngineServices } from "../src/Server.ts"
  * pinned Mode, the Guard's list of private destinations for pages, its
  * webhooks' settings, as a list of destinations that opens a stand-in
  * receiver, its browser's environment, as a `PATH` with no Xvfb
- * on it, and the product its stand-in browser reports.
+ * on it, or `xvfb`, which puts a stand-in Xvfb on its `PATH`, so that a
+ * headed Session launches a browser of its own, the product its stand-in
+ * browser reports, and `seen`, where the test reads its launches and
+ * BrowserContexts.
  */
 export const idleEngineWith = (
   options: Pick<Engine.EngineOptions, "minFreeBytes" | "playbooks" | "webhooks"> & {
     readonly allow?: ReadonlyArray<string>
     readonly keepEndedForMs?: number
     readonly browserEnvironment?: Readonly<Record<string, string>>
+    readonly xvfb?: boolean
     readonly browserProduct?: string
+    readonly seen?: StandInSeen
   } = {}
 ): Layer.Layer<
   EngineServices | NodeServices.NodeServices,
@@ -38,13 +54,29 @@ export const idleEngineWith = (
     const browser = yield* (options.browserProduct === undefined
       ? makeStandInBrowser()
       : makeStandInBrowser(undefined, { product: options.browserProduct }))
+    const seen = options.seen
+    if (seen !== undefined) seen.browserContexts = browser.browserContexts
+    // A file Xvfb that may run, which is all the check before a headed launch reads; the stand-in starts no display.
+    const xvfbDirectory = options.xvfb === true ? yield* fileSystem.makeTempDirectoryScoped() : undefined
+    if (xvfbDirectory !== undefined) {
+      yield* fileSystem.writeFileString(`${xvfbDirectory}/Xvfb`, "#!/bin/sh\nexit 1\n")
+      yield* fileSystem.chmod(`${xvfbDirectory}/Xvfb`, 0o755)
+    }
     return Engine.layer({
       browser: {
         executablePath: "/nonexistent/stand-in",
         screen: { width: 1920, height: 1080 },
-        environment: options.browserEnvironment ?? {}
+        environment: xvfbDirectory === undefined
+          ? options.browserEnvironment ?? {}
+          : { ...options.browserEnvironment, PATH: xvfbDirectory }
       },
-      launch: browser.launch,
+      launch: seen === undefined ? browser.launch : (launched) =>
+        Effect.andThen(
+          Effect.sync(() => {
+            seen.launches += 1
+          }),
+          browser.launch(launched)
+        ),
       locationDatabase: yield* temporaryFile(maxMindDb([])),
       stateDirectory: yield* fileSystem.makeTempDirectoryScoped(),
       allow: options.allow ?? [],

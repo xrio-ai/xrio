@@ -54,6 +54,7 @@ import {
   captureNote,
   captureOfJudged,
   captureWhileShown,
+  checkPageOptions,
   checkRequest,
   closeBy,
   closeInOrder,
@@ -108,6 +109,7 @@ import * as Politeness from "../src/Politeness.ts"
 import { Site } from "../src/Site.ts"
 import * as Storage from "../src/Storage.ts"
 import * as UrlNaming from "../src/UrlNaming.ts"
+import { macosOnLinux } from "./OsRefusals.ts"
 import { openPlaybooks, unlearned } from "./Playbooks.ts"
 import { hour, withWallTime } from "./WallClock.ts"
 
@@ -1156,6 +1158,27 @@ describe("screenshotRefused", () => {
       "https://a.test/feed went on to another document during each capture of its Screenshot"
     ])
   })
+})
+
+/** A Fetch of one page that asks for `os`. */
+const asking = (os: "windows" | "macos" | "linux") =>
+  Schema.decodeUnknownEffect(FetchRequest)({ url: "https://example.com/", persona: { os } })
+
+describe("checkPageOptions", () => {
+  it.effect.skipIf(process.platform !== "linux")(
+    "refuses macOS on Linux, with why, and no other system",
+    () =>
+      Effect.gen(function*() {
+        const refused = yield* Effect.flip(checkPageOptions(yield* asking("macos")))
+        assert.deepStrictEqual([refused._tag, refused.message], [
+          "InvalidRequest",
+          `Cannot present macos: ${macosOnLinux}`
+        ])
+        // Whether a Session here presents Windows depends on the browser, which the Engine knows once it has started.
+        yield* checkPageOptions(yield* asking("windows"))
+        yield* checkPageOptions(yield* asking("linux"))
+      })
+  )
 })
 
 describe("screenshotTooLong", () => {

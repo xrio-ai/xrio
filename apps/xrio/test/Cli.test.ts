@@ -5,6 +5,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
 import { Browser } from "@xrio-dev/driver"
 import { exportedAt, makeCollector } from "@xrio-dev/engine/test/Collector"
+import { macosOnLinux } from "@xrio-dev/engine/test/OsRefusals"
 import { systemPath } from "@xrio-dev/engine/test/Paths"
 import { unusedPort } from "@xrio-dev/engine/test/Servers"
 import { Effect, FileSystem, Redacted, Schema, Terminal } from "effect"
@@ -14,6 +15,7 @@ import { DatabaseSync } from "node:sqlite"
 import { fileURLToPath } from "node:url"
 import { ErrorBody, makeEngineKey, webhookSecretForm } from "xrio-contract"
 import { givesWizardValue } from "../src/Cli.ts"
+import { EngineConnection } from "../src/EngineConnection.ts"
 import {
   engineNotRunning,
   engineRunning,
@@ -233,6 +235,34 @@ describe("xrio fetch, refusing what it can before the browser starts", () => {
         assert.strictEqual(ran.code, exitCodes.invalid_request, ran.stderr)
         assert.include(ran.stderr, "Xvfb")
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
+  )
+
+  it.effect.skipIf(process.platform !== "linux")(
+    "refuses --os macos on Linux before an Engine or its browser starts, with why, before headed Mode",
+    () =>
+      Effect.gen(function*() {
+        const message = `Cannot present macos: ${macosOnLinux}`
+        // Through the running Engine, as xrio fetch runs by default, whose connection would find or start one; and in
+        // its own process.
+        const noEngine = {
+          connection: EngineConnection.of({ connect: () => Effect.die("no Engine is to be reached") })
+        }
+        for (const options of [noEngine, {}]) {
+          const ran = yield* xrio(["fetch", "https://example.com/", "--os", "macos", ...noBrowser], options)
+          assert.deepStrictEqual([ran.code, ran.stderr.trim()], [
+            exitCodes.invalid_request,
+            `xrio: invalid_request: ${message}`
+          ])
+          // Whether or not a headed browser could start here, macOS is refused first, as the Engine refuses it.
+          const headed = yield* xrio(
+            ["fetch", "https://example.com/", "https://example.org/", "--json", "--mode", "headed", "--os", "macos"],
+            options
+          )
+          assert.strictEqual(headed.code, exitCodes.invalid_request, headed.stderr)
+          const body = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(ErrorBody))(headed.stdout.trim())
+          assert.strictEqual(body.error.message, message)
+        }
+      })
   )
 
   it.effect("names the state directory, before the browser starts, when it cannot keep its state there", () =>
