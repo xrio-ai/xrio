@@ -72,14 +72,27 @@ export const readOwn = Effect.fn("OwnFiles.readOwn")(function*(file: string) {
  */
 export const scratchName = (what: string) => `.${what}-${randomBytes(6).toString("hex")}`
 
-/** Writes `bytes` to `file`, a new file only this user can read, synced to the disk before it returns. */
+/**
+ * Writes `bytes` to `file`, a new file only this user can read, synced to the
+ * disk before it returns. A file that cannot be closed fails it as a write
+ * does, since a disk over a network may report a full quota only then, so
+ * that the caller goes on as for any failed write. Through Node's own file
+ * handle: Effect's file system turns a failed close into a defect, which no
+ * caller's handling of failures sees.
+ */
 export const writeSynced = Effect.fn("OwnFiles.writeSynced")(function*(file: string, bytes: Uint8Array) {
-  const fileSystem = yield* FileSystem.FileSystem
-  yield* Effect.scoped(Effect.gen(function*() {
-    const handle = yield* fileSystem.open(file, { flag: "wx", mode: 0o600 })
-    yield* handle.writeAll(bytes)
-    yield* handle.sync
-  })).pipe(Effect.mapError((error) => problem(`${file} could not be written: ${error.message}`)))
+  yield* Effect.tryPromise({
+    try: async () => {
+      const handle = await open(file, "wx", 0o600)
+      try {
+        await handle.writeFile(bytes)
+        await handle.sync()
+      } finally {
+        await handle.close()
+      }
+    },
+    catch: (error) => problem(`${file} could not be written: ${reasonOf(error)}`)
+  })
 })
 
 /**
