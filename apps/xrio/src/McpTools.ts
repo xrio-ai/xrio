@@ -1,4 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { Batcher, Crawler, Fetcher, Jobs, Mapper, Searcher } from "@xrio-dev/engine"
+import { Context, Effect, Layer, Option, Redacted, Schema } from "effect"
+import { McpSchema, McpServer } from "effect/ai"
 import {
   argumentsJsonSchema,
   type BatchCursor,
@@ -25,10 +28,7 @@ import {
   toErrorBody,
   type WebhookSecret,
   type XrioError
-} from "@xrio/contract"
-import { Batcher, Crawler, Fetcher, Jobs, Mapper, Searcher } from "@xrio/engine"
-import { Context, Effect, Layer, Option, Redacted, Schema } from "effect"
-import { McpSchema, McpServer } from "effect/ai"
+} from "xrio-contract"
 import { declaredMapError } from "./MapErrors.ts"
 import * as Markdown from "./McpMarkdown.ts"
 import {

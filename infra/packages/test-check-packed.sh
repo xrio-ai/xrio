@@ -105,7 +105,7 @@ typecheck_program "$fixture/sound" > "$fixture/sound.log" 2>&1 || {
 
 # An SDK whose `./effect` names the index's types, which publint and attw
 # take, as each file it names exists and resolves: a program that imports
-# `XrioClient` from `@xrio/sdk/effect` compiles against the SDK as packed,
+# `XrioClient` from `xrio-sdk/effect` compiles against the SDK as packed,
 # and not against this one.
 broken="$(repacked "$sdk" effect-types-elsewhere "manifest.exports['./effect'].types = './dist/index.d.ts'")"
 make_program "$fixture/effect-types-elsewhere" "$contract" "$broken" > "$fixture/effect-types-elsewhere.log" 2>&1 || {
@@ -129,8 +129,8 @@ floor="$(node_floor)"
 IFS=. read -r floor_major floor_minor floor_patch <<< "$floor"
 uninstallable=(
   "engines-past-floor|contract|manifest.engines.node = '>=$floor_major.$floor_minor.$((floor_patch + 1))'|EBADENGINE"
-  "contract-elsewhere|sdk|manifest.dependencies['@xrio/contract'] = '99.0.0'|the packed SDK depends on @xrio/contract 99.0.0, not the packed contract's"
-  "contract-missing|sdk|delete manifest.dependencies['@xrio/contract']|the packed SDK depends on @xrio/contract not at all"
+  "contract-elsewhere|sdk|manifest.dependencies['xrio-contract'] = '99.0.0'|the packed SDK depends on xrio-contract 99.0.0, not the packed contract's"
+  "contract-missing|sdk|delete manifest.dependencies['xrio-contract']|the packed SDK depends on xrio-contract not at all"
 )
 declare -A label=([contract]=contract [sdk]=SDK)
 for case in "${uninstallable[@]}"; do

@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it, layer } from "@effect/vitest"
+import { exportedAt, isolated, makeCollector } from "@xrio-dev/engine/test/Collector"
+import { unusedPort } from "@xrio-dev/engine/test/Servers"
+import { Effect, Layer, Schema } from "effect"
+import type { IncomingMessage, ServerResponse } from "node:http"
 import {
   Blocked,
   errorInfo,
@@ -13,11 +17,7 @@ import {
   toErrorBody,
   Unauthorized,
   type XrioError
-} from "@xrio/contract"
-import { exportedAt, isolated, makeCollector } from "@xrio/engine/test/Collector"
-import { unusedPort } from "@xrio/engine/test/Servers"
-import { Effect, Layer, Schema } from "effect"
-import type { IncomingMessage, ServerResponse } from "node:http"
+} from "xrio-contract"
 import { exitCodes, usageError } from "../src/ExitCode.ts"
 import { queryOf } from "../src/SearchCommand.ts"
 import { namings } from "./BackendNames.ts"

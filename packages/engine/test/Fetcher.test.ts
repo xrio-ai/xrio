@@ -1,20 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
-import { Content } from "@xrio/content"
-import {
-  Blocked,
-  FailureMeta,
-  FetchRequest,
-  ForbiddenTarget,
-  HttpUrl,
-  Internal,
-  InvalidRequest,
-  maxPageDepth,
-  NavigationFailed,
-  Timeout,
-  toErrorBody
-} from "@xrio/contract"
+import { Content } from "@xrio-dev/content"
 import {
   CdpConnectionClosed,
   CdpMessageTooLarge,
@@ -23,7 +10,7 @@ import {
   CdpTimeout,
   Page,
   Targets
-} from "@xrio/driver"
+} from "@xrio-dev/driver"
 import {
   Cause,
   Clock,
@@ -46,6 +33,19 @@ import { MaxOpsBeforeYield } from "effect/Scheduler"
 import { TestClock } from "effect/testing"
 import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
+import {
+  Blocked,
+  FailureMeta,
+  FetchRequest,
+  ForbiddenTarget,
+  HttpUrl,
+  Internal,
+  InvalidRequest,
+  maxPageDepth,
+  NavigationFailed,
+  Timeout,
+  toErrorBody
+} from "xrio-contract"
 import {
   attemptEnd,
   autoModesFrom,

@@ -3,6 +3,19 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
+import { Batcher } from "@xrio-dev/engine"
+import { ArticleSite, engineLayer } from "@xrio-dev/engine/test/ArticleSite"
+import { type Export, makeCollector } from "@xrio-dev/engine/test/Collector"
+import { listenerInodes, listeningOf, stillListening } from "@xrio-dev/engine/test/ProcessListeners"
+import { freePort, listen, unusedPort } from "@xrio-dev/engine/test/Servers"
+import { Duration, Effect, Exit, Fiber, FileSystem, Redacted, Schedule, Schema, Stream } from "effect"
+import { ChildProcess, ChildProcessSpawner } from "effect/process"
+import { execFileSync, spawnSync } from "node:child_process"
+import { readFileSync } from "node:fs"
+import { createServer } from "node:http"
+import type { Socket } from "node:net"
+import { delimiter, dirname, join, sep } from "node:path"
+import { DatabaseSync } from "node:sqlite"
 import {
   BatchRequest,
   EngineDescriptionResponse,
@@ -12,20 +25,7 @@ import {
   HttpUrl,
   makeEngineKey,
   maxRequestBodyBytes
-} from "@xrio/contract"
-import { Batcher } from "@xrio/engine"
-import { ArticleSite, engineLayer } from "@xrio/engine/test/ArticleSite"
-import { type Export, makeCollector } from "@xrio/engine/test/Collector"
-import { listenerInodes, listeningOf, stillListening } from "@xrio/engine/test/ProcessListeners"
-import { freePort, listen, unusedPort } from "@xrio/engine/test/Servers"
-import { Duration, Effect, Exit, Fiber, FileSystem, Redacted, Schedule, Schema, Stream } from "effect"
-import { ChildProcess, ChildProcessSpawner } from "effect/process"
-import { execFileSync, spawnSync } from "node:child_process"
-import { readFileSync } from "node:fs"
-import { createServer } from "node:http"
-import type { Socket } from "node:net"
-import { delimiter, dirname, join, sep } from "node:path"
-import { DatabaseSync } from "node:sqlite"
+} from "xrio-contract"
 import * as EngineRecord from "../src/EngineRecord.ts"
 import { engineNotRunning, engineRunning, engineUnavailable } from "../src/ExitCode.ts"
 import * as KeyFile from "../src/KeyFile.ts"

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import type { BlockVerdict, Verdict } from "@xrio/contract"
 import { Effect } from "effect"
 import { createServer, type ServerResponse } from "node:http"
 import type { Socket } from "node:net"
+import type { BlockVerdict, Verdict } from "xrio-contract"
 import { listen } from "./Servers.ts"
 
 /**

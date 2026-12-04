@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import type { Persona } from "@xrio/contract"
+import type { Persona } from "xrio-contract"
 
 /** A Windows device's Persona, for the tests that send one to a stand-in browser, which reads none of it. */
 export const persona: Persona = {

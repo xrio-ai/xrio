@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it, layer } from "@effect/vitest"
-import { BatchCursor, JobId, SearchBackendName } from "@xrio/contract"
-import { Telemetry } from "@xrio/engine"
-import { isolated, makeCollector } from "@xrio/engine/test/Collector"
+import { Telemetry } from "@xrio-dev/engine"
+import { isolated, makeCollector } from "@xrio-dev/engine/test/Collector"
 import { Effect, Layer, Schema } from "effect"
+import { BatchCursor, JobId, SearchBackendName } from "xrio-contract"
 import { cursorOf } from "../src/McpParts.ts"
 import { backendNames } from "./BackendNames.ts"
 import { openSession, readToEnd, textsOf, type ToolResult } from "./McpClient.ts"

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
-import { engineChallengeMs } from "@xrio/contract"
+import { engineChallengeMs } from "xrio-contract"
 import { StopChallenges } from "../src/StopChallenges.ts"
 
 describe("StopChallenges", () => {

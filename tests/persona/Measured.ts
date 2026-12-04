@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import type { Persona } from "@xrio/contract"
+import type { Persona } from "xrio-contract"
 
 /** Where a page's window is, and how large it and the page are. */
 interface Geometry {

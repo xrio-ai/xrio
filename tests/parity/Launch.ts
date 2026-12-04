@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert } from "@effect/vitest"
-import { Browser, Connection, PipeTransport } from "@xrio/driver"
+import { Browser, Connection, PipeTransport } from "@xrio-dev/driver"
 import { Duration, Effect, FileSystem, Schema } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { randomUUID } from "node:crypto"

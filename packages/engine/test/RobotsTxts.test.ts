@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
-import { HttpUrl } from "@xrio/contract"
 import { Arbitrary, Clock, Deferred, Effect, Fiber, Logger, Option, References, Schema, Tracer } from "effect"
 import { setFlagsFromString } from "node:v8"
 import { runInNewContext } from "node:vm"
+import { HttpUrl } from "xrio-contract"
 import { type Fetcher, FileNotRead } from "../src/Fetcher.ts"
 import * as Monotonic from "../src/Monotonic.ts"
 import * as RobotsTxt from "../src/RobotsTxt.ts"

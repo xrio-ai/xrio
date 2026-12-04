@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
-import { type Format, maxPageDepth, maxPageElements, type ResolvedMode } from "@xrio/contract"
 import { Effect } from "effect"
 import { parseHTML } from "linkedom"
 import { vi } from "vitest"
+import { type Format, maxPageDepth, maxPageElements, type ResolvedMode } from "xrio-contract"
 import * as Content from "../src/Content.ts"
 import * as Pages from "./Pages.ts"
 import { spansOf } from "./Spans.ts"

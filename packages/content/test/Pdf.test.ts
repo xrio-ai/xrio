@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, beforeEach, describe, it, layer } from "@effect/vitest"
-import type { Format } from "@xrio/contract"
-import { childrenOf, endsWithin, idleProcess, startOf, stillStarted } from "@xrio/driver/test/Processes"
+import { childrenOf, endsWithin, idleProcess, startOf, stillStarted } from "@xrio-dev/driver/test/Processes"
 import {
   Cause,
   Clock,
@@ -22,6 +21,7 @@ import {
 import { TestClock } from "effect/testing"
 import { execFileSync, spawnSync } from "node:child_process"
 import { fileURLToPath } from "node:url"
+import type { Format } from "xrio-contract"
 import * as Content from "../src/Content.ts"
 import { UnreadableContent } from "../src/Errors.ts"
 import * as Rpcs from "../src/Rpcs.ts"

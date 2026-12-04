@@ -6,9 +6,9 @@
  *
  * @module
  */
-import { EngineDescription, EngineDescriptionResponse, ReleaseCheckState } from "@xrio/contract"
 import { Duration, Effect, Option, Redacted, Schema } from "effect"
 import { request } from "node:http"
+import { EngineDescription, EngineDescriptionResponse, ReleaseCheckState } from "xrio-contract"
 import * as EngineRecord from "./EngineRecord.ts"
 import type { FoundEngine } from "./Finder.ts"
 

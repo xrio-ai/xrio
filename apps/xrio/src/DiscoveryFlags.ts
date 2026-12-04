@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { Redacted } from "effect"
+import { type Command, Flag } from "effect/cli"
 import {
   discoveryFields,
   DiscoveryScope,
   discoveryScopeByDefault,
   maxDiscoveryRuleLength,
   maxDiscoveryRules
-} from "@xrio/contract"
-import { Redacted } from "effect"
-import { type Command, Flag } from "effect/cli"
+} from "xrio-contract"
 import { fieldWhenGiven, withSentence } from "./RequestFlags.ts"
 
 // The flags of a discovery's rules, which `xrio map` and `xrio crawl` take alike, as their requests take the

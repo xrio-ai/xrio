@@ -3,18 +3,17 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
-import { Content } from "@xrio/content"
-import { ErrorBody } from "@xrio/contract"
-import { Guard, LocationDatabase, Relay, SessionPool, Telemetry } from "@xrio/engine"
-import { exportedAt, makeCollector } from "@xrio/engine/test/Collector"
-import { maxMindDb, temporaryFile } from "@xrio/engine/test/MaxMindDb"
+import { Content } from "@xrio-dev/content"
+import { Guard, LocationDatabase, Relay, SessionPool, Telemetry } from "@xrio-dev/engine"
+import { exportedAt, makeCollector } from "@xrio-dev/engine/test/Collector"
+import { maxMindDb, temporaryFile } from "@xrio-dev/engine/test/MaxMindDb"
 import {
   type Answer,
   echoing,
   makeStandInBrowser,
   Refusal,
   type StandInBrowser
-} from "@xrio/engine/test/StandInBrowser"
+} from "@xrio-dev/engine/test/StandInBrowser"
 import {
   Context,
   Deferred,
@@ -30,6 +29,7 @@ import {
 } from "effect"
 import type { Socket as NodeSocket } from "node:net"
 import { Writable } from "node:stream"
+import { ErrorBody } from "xrio-contract"
 import * as CdpEndpoint from "../src/CdpEndpoint.ts"
 import { cdpClient } from "./CdpClient.ts"
 import { type Answer as RawAnswer, answerTo, answerToEnd, connection, connectRequest, exchange } from "./RawHttp.ts"

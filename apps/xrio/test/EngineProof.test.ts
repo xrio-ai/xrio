@@ -3,6 +3,11 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
+import { listen } from "@xrio-dev/engine/test/Servers"
+import { Deferred, Effect, Layer, Redacted, Schema } from "effect"
+import { HttpServer } from "effect/http"
+import { createServer } from "node:http"
+import type { Socket } from "node:net"
 import {
   bearerScheme,
   EngineChallengeResponse,
@@ -10,12 +15,7 @@ import {
   EngineProofResponse,
   EngineStopResponse,
   makeEngineKey
-} from "@xrio/contract"
-import { listen } from "@xrio/engine/test/Servers"
-import { Deferred, Effect, Layer, Redacted, Schema } from "effect"
-import { HttpServer } from "effect/http"
-import { createServer } from "node:http"
-import type { Socket } from "node:net"
+} from "xrio-contract"
 import * as EngineProof from "../src/EngineProof.ts"
 import * as Finder from "../src/Finder.ts"
 import * as Server from "../src/Server.ts"

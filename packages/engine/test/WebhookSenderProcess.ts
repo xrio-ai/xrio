@@ -3,8 +3,8 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime"
 import * as NodeServices from "@effect/platform-node/NodeServices"
-import { CrawlRequest, type FetchRequest, type FetchResponse } from "@xrio/contract"
 import { Console, Effect, Layer, Schema } from "effect"
+import { CrawlRequest, type FetchRequest, type FetchResponse } from "xrio-contract"
 import * as Crawler from "../src/Crawler.ts"
 import type { FetchedFile } from "../src/Fetcher.ts"
 import * as Guard from "../src/Guard.ts"

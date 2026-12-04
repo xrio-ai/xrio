@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
-import { Blocked, HttpUrl, type ResolvedMode, type Verdict } from "@xrio/contract"
 import {
   ConfigProvider,
   Effect,
@@ -17,6 +16,7 @@ import {
 } from "effect"
 import { FetchHttpClient } from "effect/http"
 import { TestClock } from "effect/testing"
+import { Blocked, HttpUrl, type ResolvedMode, type Verdict } from "xrio-contract"
 import * as Site from "../src/Site.ts"
 import * as Telemetry from "../src/Telemetry.ts"
 import {

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
-import type { EngineSettings } from "@xrio/contract"
-import { unusedPort } from "@xrio/engine/test/Servers"
+import { unusedPort } from "@xrio-dev/engine/test/Servers"
 import { Effect } from "effect"
+import type { EngineSettings } from "xrio-contract"
 import type * as EngineAsked from "../src/EngineAsked.ts"
 import { EngineConnection, EngineNotReached, SettingsDiffer, SettingsRefused } from "../src/EngineConnection.ts"
 import { engineUnavailable, exitCodes } from "../src/ExitCode.ts"

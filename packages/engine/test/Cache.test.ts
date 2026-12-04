@@ -3,7 +3,6 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
-import { Blocked, type FetchResponse, type Verdict } from "@xrio/contract"
 import {
   Cause,
   Clock,
@@ -26,6 +25,7 @@ import { TestClock } from "effect/testing"
 import { createHash } from "node:crypto"
 import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
+import { Blocked, type FetchResponse, type Verdict } from "xrio-contract"
 import * as Cache from "../src/Cache.ts"
 import * as Stopwatch from "../src/Stopwatch.ts"
 import * as Storage from "../src/Storage.ts"

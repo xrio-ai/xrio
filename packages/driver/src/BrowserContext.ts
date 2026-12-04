@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import type { Persona } from "@xrio/contract"
 import { Effect } from "effect"
+import type { Persona } from "xrio-contract"
 import { acquireMade, type Connection } from "./Connection.ts"
 import type { Browser } from "./generated/protocol.ts"
 

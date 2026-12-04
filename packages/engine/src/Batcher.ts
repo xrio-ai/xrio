@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { Array as Arr, Context, Effect, Layer, Schema, Stream } from "effect"
+import { randomUUID } from "node:crypto"
 import {
   type Batch,
   type BatchCursor,
@@ -21,9 +23,7 @@ import {
   readBatchCursor,
   toErrorBody,
   toErrorReport
-} from "@xrio/contract"
-import { Array as Arr, Context, Effect, Layer, Schema, Stream } from "effect"
-import { randomUUID } from "node:crypto"
+} from "xrio-contract"
 import { checkPageOptions, Fetcher } from "./Fetcher.ts"
 import * as JobPages from "./JobPages.ts"
 import * as JobQueue from "./JobQueue.ts"

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import type { Persona } from "@xrio/contract"
+import type { Persona } from "xrio-contract"
 
 /** What Chrome of a Persona's operating system reports for it. */
 export interface ExpectedPlatform {

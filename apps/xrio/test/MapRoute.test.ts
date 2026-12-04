@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, layer } from "@effect/vitest"
-import { ErrorBody, MapResponse } from "@xrio/contract"
-import { Telemetry } from "@xrio/engine"
-import { isolated, makeCollector } from "@xrio/engine/test/Collector"
+import { Telemetry } from "@xrio-dev/engine"
+import { isolated, makeCollector } from "@xrio-dev/engine/test/Collector"
 import { Effect, Layer, Schema } from "effect"
+import { ErrorBody, MapResponse } from "xrio-contract"
 import {
   actingSite,
   hangingFilesAsked,

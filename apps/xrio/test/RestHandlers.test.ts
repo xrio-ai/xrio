@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
-import { type BatchEvent, JobServerEvent, NotFound } from "@xrio/contract"
 import { Effect, Result, Schema, Stream } from "effect"
 import { Sse } from "effect/encoding"
+import { type BatchEvent, JobServerEvent, NotFound } from "xrio-contract"
 import { withRequestId } from "../src/RequestIds.ts"
 import {
   answerChunks,

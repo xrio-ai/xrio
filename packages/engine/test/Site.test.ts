@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
-import { HttpUrl } from "@xrio/contract"
 import { Schema } from "effect"
+import { HttpUrl } from "xrio-contract"
 import * as Site from "../src/Site.ts"
 
 const siteOf = (url: string): string => Site.of(HttpUrl.make(url))

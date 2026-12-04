@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, layer } from "@effect/vitest"
-import { FetchRequest, FetchUrlsRequest } from "@xrio/contract"
 import { Clock, Duration, Effect, Exit, Fiber, Logger, Schema } from "effect"
 import { createServer } from "node:http"
+import { FetchRequest, FetchUrlsRequest } from "xrio-contract"
 import * as Fetcher from "../src/Fetcher.ts"
 import { blockPages, makeBlockSite, page } from "./BlockSite.ts"
 import {

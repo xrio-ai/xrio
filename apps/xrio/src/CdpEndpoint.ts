@@ -3,9 +3,8 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer"
 import * as NodeHttpServerRequest from "@effect/platform-node/NodeHttpServerRequest"
-import { Internal, InvalidRequest, NotFound } from "@xrio/contract"
-import { type CdpError, ConfinedClient } from "@xrio/driver"
-import { SessionPool } from "@xrio/engine"
+import { type CdpError, ConfinedClient } from "@xrio-dev/driver"
+import { SessionPool } from "@xrio-dev/engine"
 import {
   Context,
   Deferred,
@@ -27,6 +26,7 @@ import * as Socket from "effect/socket/Socket"
 import { randomUUID } from "node:crypto"
 import type { IncomingHttpHeaders, IncomingMessage } from "node:http"
 import type { Writable } from "node:stream"
+import { Internal, InvalidRequest, NotFound } from "xrio-contract"
 import * as Server from "./Server.ts"
 
 /**

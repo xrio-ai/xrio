@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, layer } from "@effect/vitest"
-import { HttpUrl } from "@xrio/contract"
 import { Effect, Schema } from "effect"
+import { HttpUrl } from "xrio-contract"
 import * as Discovery from "../src/Discovery.ts"
 import * as Fetcher from "../src/Fetcher.ts"
 import * as RobotsTxts from "../src/RobotsTxts.ts"

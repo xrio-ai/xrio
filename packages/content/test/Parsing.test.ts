@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
-import { maxPageDepth, maxPageElements } from "@xrio/contract"
 import { Result, Schema } from "effect"
+import { maxPageDepth, maxPageElements } from "xrio-contract"
 import { PageTooDeep, PageTooManyElements } from "../src/Errors.ts"
 import { parseDocument, parseWithin } from "../src/Parsing.ts"
 import { parsed } from "./Parsed.ts"

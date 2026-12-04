@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
-import { type Format, maxFormatsLength } from "@xrio/contract"
 import { Effect, Schema } from "effect"
+import { type Format, maxFormatsLength } from "xrio-contract"
 import * as Content from "../src/Content.ts"
 import { jsonArrayLength, jsonLength, jsonObjectLength } from "../src/JsonLength.ts"
 

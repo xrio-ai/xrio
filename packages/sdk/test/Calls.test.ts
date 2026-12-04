@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT
 import { assert, describe, it } from "@effect/vitest"
-import * as Contract from "@xrio/contract"
 import { Cause, Effect, Exit, Layer, Stream, Tracer } from "effect"
 import { FetchHttpClient, HttpClient } from "effect/http"
 import { OpenApi } from "effect/http-api"
+import * as Contract from "xrio-contract"
 import { declaredErrors, exportedErrorNames } from "../src/Calls.ts"
 import { createClient } from "../src/Client.ts"
 import { EngineUnreachable, UnexpectedResponse } from "../src/ClientError.ts"

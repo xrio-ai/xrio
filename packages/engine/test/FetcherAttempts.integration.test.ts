@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, layer } from "@effect/vitest"
-import { Browser } from "@xrio/driver"
+import { Browser } from "@xrio-dev/driver"
 import { Clock, Deferred, Duration, Effect, Exit, FileSystem, Layer, Result, Schema } from "effect"
 import { existsSync, readFileSync, writeFileSync } from "node:fs"
 import { createServer } from "node:http"

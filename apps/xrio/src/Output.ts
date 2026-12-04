@@ -1,4 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { CallerText } from "@xrio-dev/driver"
+import { TelemetryExport } from "@xrio-dev/engine"
+import { Context, Effect, FileSystem, Logger, Schema, Stdio, Stream } from "effect"
+import { randomUUID } from "node:crypto"
 import {
   errorInfo,
   type FetchData,
@@ -7,12 +11,8 @@ import {
   toErrorBody,
   urlSecretsLeftOut,
   type XrioError
-} from "@xrio/contract"
-import { CallerText } from "@xrio/driver"
-import { TelemetryExport } from "@xrio/engine"
-import { ReadFetchResponse, ReadFetchUrlsResponse, ReadJobPartResponse } from "@xrio/sdk/effect"
-import { Context, Effect, FileSystem, Logger, Schema, Stdio, Stream } from "effect"
-import { randomUUID } from "node:crypto"
+} from "xrio-contract"
+import { ReadFetchResponse, ReadFetchUrlsResponse, ReadJobPartResponse } from "xrio-sdk/effect"
 import { Exit, exitCodeOf, exitCodes } from "./ExitCode.ts"
 
 /** The schemes a URL parser reads with an authority whatever slashes follow their colon, even none. */

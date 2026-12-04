@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
-import { longestHold } from "@xrio/content/test/Holds"
-import { type FetchData, FetchUrlsRequest } from "@xrio/contract"
+import { longestHold } from "@xrio-dev/content/test/Holds"
 import { Effect, Schema } from "effect"
+import { type FetchData, FetchUrlsRequest } from "xrio-contract"
 import { Fetcher } from "../src/Fetcher.ts"
 import { ArticleSite, engineLayer } from "./ArticleSite.ts"
 import { pageRendersOf } from "./Renders.ts"

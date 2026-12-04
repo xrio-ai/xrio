@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
-import { CountryCode, SearchLanguage } from "@xrio/contract"
 import { Result, Schema } from "effect"
+import { CountryCode, SearchLanguage } from "xrio-contract"
 import { bing } from "../src/search/Bing.ts"
 import { type Answer, bingPage, type Page, wrapped } from "./BingPages.ts"
 import { Destination, writtenDestination } from "./Destinations.ts"

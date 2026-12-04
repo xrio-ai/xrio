@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
-import { BrowserMemory, Connection, Framing } from "@xrio/driver"
+import { BrowserMemory, Connection, Framing } from "@xrio-dev/driver"
 import { Clock, Deferred, Effect, Exit, Fiber, Queue, Schedule, Schema, Stream } from "effect"
 import { TestClock } from "effect/testing"
 import * as BrowserHealth from "../src/BrowserHealth.ts"

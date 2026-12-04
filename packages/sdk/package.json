@@ -1,5 +1,5 @@
 {
-  "name": "@xrio/sdk",
+  "name": "xrio-sdk",
   "version": "0.0.0",
   "private": true,
   "description": "Clients of an Xrio Engine's REST API: one of Promises, and one of Effect",
@@ -17,7 +17,7 @@
     "build": "tsc -p tsconfig.build.json"
   },
   "dependencies": {
-    "@xrio/contract": "workspace:*"
+    "xrio-contract": "workspace:*"
   },
   "devDependencies": {
     "@effect/vitest": "catalog:",

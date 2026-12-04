@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { Content } from "@xrio/content"
-import type { Verdict } from "@xrio/contract"
-import type { Page } from "@xrio/driver"
+import { Content } from "@xrio-dev/content"
+import type { Page } from "@xrio-dev/driver"
+import type { Verdict } from "xrio-contract"
 
 /** How one attempt at a page ended, as far as its Verdict depends on it. */
 export type Attempt =

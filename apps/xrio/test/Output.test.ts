@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
+import { Array as Arr, Effect, Exit, Logger, PlatformError, Schema, Sink, Stdio } from "effect"
 import {
   ActionFailed,
   Blocked,
@@ -12,9 +13,8 @@ import {
   SucceededPage,
   Timeout,
   toErrorBody
-} from "@xrio/contract"
-import { ReadJobPartResponse } from "@xrio/sdk/effect"
-import { Array as Arr, Effect, Exit, Logger, PlatformError, Schema, Sink, Stdio } from "effect"
+} from "xrio-contract"
+import { ReadJobPartResponse } from "xrio-sdk/effect"
 import {
   ArgumentsCut,
   argumentsCut,

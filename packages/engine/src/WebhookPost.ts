@@ -8,10 +8,10 @@
  * Guard's list for pages, so that opening a printer to pages does not open it
  * to every caller who can submit a Crawl.
  */
-import { ForbiddenTarget, type HttpUrl, webhookHeaders } from "@xrio/contract"
 import { Clock, Context, Duration, Effect, Layer, Option, Schema } from "effect"
 import { type ClientRequest, request as httpRequest } from "node:http"
 import { request as httpsRequest, type RequestOptions } from "node:https"
+import { ForbiddenTarget, type HttpUrl, webhookHeaders } from "xrio-contract"
 import * as Guard from "./Guard.ts"
 
 /**

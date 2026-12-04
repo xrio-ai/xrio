@@ -3,8 +3,8 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
-import { decodePersona } from "@xrio/contract"
 import { Effect } from "effect"
+import { decodePersona } from "xrio-contract"
 import { complete } from "../src/PersonaLibrary.ts"
 import { pinnedLibrary as library } from "./Library.ts"
 

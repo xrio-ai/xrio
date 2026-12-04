@@ -1,5 +1,5 @@
 {
-  "name": "@xrio/xrio",
+  "name": "xrio",
   "version": "0.0.0",
   "private": true,
   "description": "The xrio command: `xrio serve`, the Engine with its listener; `xrio fetch`, with the Engine running inside it; and `xrio config`",
@@ -10,19 +10,19 @@
   },
   "dependencies": {
     "@effect/platform-node": "catalog:",
-    "@xrio/contract": "workspace:*",
-    "@xrio/driver": "workspace:*",
-    "@xrio/engine": "workspace:*",
-    "@xrio/sdk": "workspace:*",
+    "@xrio-dev/driver": "workspace:*",
+    "@xrio-dev/engine": "workspace:*",
     "effect": "catalog:",
     "semver": "catalog:",
+    "xrio-contract": "workspace:*",
+    "xrio-sdk": "workspace:*",
     "yaml": "catalog:"
   },
   "devDependencies": {
     "@effect/vitest": "catalog:",
     "@types/node": "catalog:",
     "@types/semver": "catalog:",
-    "@xrio/content": "workspace:*",
+    "@xrio-dev/content": "workspace:*",
     "ajv": "catalog:",
     "vitest": "catalog:"
   },

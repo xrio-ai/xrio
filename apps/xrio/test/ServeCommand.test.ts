@@ -3,11 +3,11 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
-import { engineKeyForm, makeEngineKey } from "@xrio/contract"
-import { systemPath } from "@xrio/engine/test/Paths"
+import { systemPath } from "@xrio-dev/engine/test/Paths"
 import { Effect, FileSystem, Redacted } from "effect"
 import { randomBytes } from "node:crypto"
 import { join } from "node:path"
+import { engineKeyForm, makeEngineKey } from "xrio-contract"
 import * as EngineRecord from "../src/EngineRecord.ts"
 import { engineRunning, engineUnavailable, usageError } from "../src/ExitCode.ts"
 import * as KeyFile from "../src/KeyFile.ts"

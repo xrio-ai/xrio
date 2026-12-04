@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { type Cost, HttpUrl } from "@xrio/contract"
-import { Page } from "@xrio/driver"
+import { Page } from "@xrio-dev/driver"
 import { Clock, type Context, Deferred, Effect, References, Schema } from "effect"
+import { type Cost, HttpUrl } from "xrio-contract"
 import * as Costs from "./Cost.ts"
 import type { FetchedFile, Fetcher } from "./Fetcher.ts"
 import * as Monotonic from "./Monotonic.ts"

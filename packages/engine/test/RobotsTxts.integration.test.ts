@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, layer } from "@effect/vitest"
-import { type Cost, HttpUrl } from "@xrio/contract"
-import { Page } from "@xrio/driver"
+import { Page } from "@xrio-dev/driver"
 import { Context, Effect, Exit, Fiber, Layer, Option, Scheduler, Schema, Tracer } from "effect"
+import { type Cost, HttpUrl } from "xrio-contract"
 import * as Fetcher from "../src/Fetcher.ts"
 import * as RobotsTxt from "../src/RobotsTxt.ts"
 import * as RobotsTxts from "../src/RobotsTxts.ts"

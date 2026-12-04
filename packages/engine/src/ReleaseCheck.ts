@@ -5,7 +5,6 @@
  * the Engine runs, or, for a browser this release of `xrio` is not made for,
  * one that it is.
  */
-import type { ReleaseCheckState } from "@xrio/contract"
 import {
   Clock,
   Context,
@@ -21,6 +20,7 @@ import {
   Schema
 } from "effect"
 import type { SqlError } from "effect/sql/SqlError"
+import type { ReleaseCheckState } from "xrio-contract"
 import * as ReleaseList from "./ReleaseList.ts"
 import { runnableBuilds, SessionPool } from "./SessionPool.ts"
 import { failedLocked, lockWait, reasonOf, retryingOnLock, Storage } from "./Storage.ts"

@@ -1,5 +1,34 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { Content } from "@xrio/content"
+import { Content } from "@xrio-dev/content"
+import {
+  BrowserContext,
+  CallerText,
+  CdpConnectionClosed,
+  type CdpError,
+  CdpTargetGone,
+  Page,
+  type Protocol,
+  Targets
+} from "@xrio-dev/driver"
+import {
+  Array as Arr,
+  Cause,
+  Context,
+  Deferred,
+  Duration,
+  Effect,
+  Exit,
+  Fiber,
+  Layer,
+  Match,
+  Option,
+  Result,
+  Schema,
+  Scope,
+  Stream
+} from "effect"
+import { constants } from "node:buffer"
+import { randomUUID } from "node:crypto"
 import {
   ActionFailed,
   Blocked,
@@ -32,36 +61,7 @@ import {
   Timeout,
   toErrorBody,
   type Verdict as VerdictName
-} from "@xrio/contract"
-import {
-  BrowserContext,
-  CallerText,
-  CdpConnectionClosed,
-  type CdpError,
-  CdpTargetGone,
-  Page,
-  type Protocol,
-  Targets
-} from "@xrio/driver"
-import {
-  Array as Arr,
-  Cause,
-  Context,
-  Deferred,
-  Duration,
-  Effect,
-  Exit,
-  Fiber,
-  Layer,
-  Match,
-  Option,
-  Result,
-  Schema,
-  Scope,
-  Stream
-} from "effect"
-import { constants } from "node:buffer"
-import { randomUUID } from "node:crypto"
+} from "xrio-contract"
 import * as Action from "./Action.ts"
 import { Cache } from "./Cache.ts"
 import * as Cost from "./Cost.ts"

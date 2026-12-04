@@ -22,7 +22,7 @@ export {
   Timeout,
   Unauthorized,
   XrioError
-} from "@xrio/contract"
+} from "xrio-contract"
 export {
   type ClientError,
   EngineUnreachable,

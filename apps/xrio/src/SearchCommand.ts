@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { Effect, Redacted } from "effect"
+import { Argument, Command, Flag } from "effect/cli"
 import {
   decodeSearchRequest,
   maxSearchLimit,
@@ -6,10 +8,8 @@ import {
   SearchBackendName,
   searchLimitByDefault,
   SearchRequest
-} from "@xrio/contract"
-import { ReadSearchResponse } from "@xrio/sdk/effect"
-import { Effect, Redacted } from "effect"
-import { Argument, Command, Flag } from "effect/cli"
+} from "xrio-contract"
+import { ReadSearchResponse } from "xrio-sdk/effect"
 import { printableLine, urlText, writeJsonAnswer, writeOutput } from "./Output.ts"
 import { countryFlag, fieldWhenGiven, timeoutFlag } from "./RequestFlags.ts"
 import { encodedRequest, engineFlags, type Refuse, withClient } from "./ThroughEngine.ts"

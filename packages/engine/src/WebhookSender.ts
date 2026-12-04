@@ -6,6 +6,7 @@
  * and settles it as the receiver answered, so that the outbox tries it again
  * or gives it up.
  */
+import { Clock, Context, Duration, Effect, FiberSet, Layer, Option, Queue, Schema, Semaphore } from "effect"
 import {
   CrawlDelivery,
   type CrawlEvent,
@@ -14,8 +15,7 @@ import {
   maxWebhookDeliveryBytes,
   omittedPageCursor,
   signWebhook
-} from "@xrio/contract"
-import { Clock, Context, Duration, Effect, FiberSet, Layer, Option, Queue, Schema, Semaphore } from "effect"
+} from "xrio-contract"
 import { Crawler } from "./Crawler.ts"
 import { type Delivery, type Outcome, type Settled, WebhookOutbox, type WebhookOutboxFailed } from "./WebhookOutbox.ts"
 import { WebhookPost } from "./WebhookPost.ts"

@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { engineKeyForm } from "@xrio/contract"
-import { Engine, Storage } from "@xrio/engine"
+import { Engine, Storage } from "@xrio-dev/engine"
 import { Config, Deferred, Duration, Effect, Layer, Option, Redacted } from "effect"
 import { Command, Flag } from "effect/cli"
 import { HttpServer } from "effect/http"
 import { NetAddress } from "effect/net"
 import { randomUUID } from "node:crypto"
+import { engineKeyForm } from "xrio-contract"
 import * as CdpEndpoint from "./CdpEndpoint.ts"
 import { configFlag } from "./ConfigFile.ts"
 import * as Lines from "./EngineLines.ts"

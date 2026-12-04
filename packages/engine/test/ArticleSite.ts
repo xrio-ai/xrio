@@ -2,11 +2,11 @@
 // Imported by path: the package index also loads its Redis module, which needs
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
-import { HttpUrl } from "@xrio/contract"
-import { Browser } from "@xrio/driver"
+import { Browser } from "@xrio-dev/driver"
 import { Context, Effect, FileSystem, Layer, Schema } from "effect"
 import { createServer, type ServerResponse } from "node:http"
 import type { Socket } from "node:net"
+import { HttpUrl } from "xrio-contract"
 import * as Engine from "../src/Engine.ts"
 import type { SiteLimitsSettings } from "../src/Politeness.ts"
 import { page as html } from "./BlockSite.ts"

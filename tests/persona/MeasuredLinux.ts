@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert } from "@effect/vitest"
-import type { PersonaLinuxDesktop } from "@xrio/contract"
+import type { PersonaLinuxDesktop } from "xrio-contract"
 
 // What Google Chrome reported on Linux desktops, which a Linux Persona's
 // Session must report too. On two machines:

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import type { Persona, PersonaDisplay, PersonaLinuxDesktop } from "@xrio/contract"
-import { Browser, BrowserContext, Page } from "@xrio/driver"
+import { Browser, BrowserContext, Page } from "@xrio-dev/driver"
 import { type Duration, Effect, Schema } from "effect"
 import { randomUUID } from "node:crypto"
+import type { Persona, PersonaDisplay, PersonaLinuxDesktop } from "xrio-contract"
 import { implemented } from "./implemented.ts"
 import { type MeasuredWindow, measuredWindows } from "./Measured.ts"
 import { laptopPhysicalMemory } from "./MeasuredLinux.ts"

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { ErrorType } from "@xrio/contract"
 import { Runtime, Schema } from "effect"
+import { ErrorType } from "xrio-contract"
 
 /**
  * The code `xrio` exits with for each type of error, so that a

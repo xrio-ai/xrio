@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, layer } from "@effect/vitest"
-import { Browser, BrowserContext, Connection, Page } from "@xrio/driver"
+import { Browser, BrowserContext, Connection, Page } from "@xrio-dev/driver"
 import { Effect, FileSystem, Stream } from "effect"
 import { spawnSync } from "node:child_process"
 import { fileURLToPath } from "node:url"

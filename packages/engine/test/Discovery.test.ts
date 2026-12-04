@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
-import { decodeMapRequest, HttpUrl, MapUrl, maxDiscoveryRuleLength, maxDiscoveryRules } from "@xrio/contract"
 import { Arbitrary, Effect, Schema } from "effect"
 import { vi } from "vitest"
+import { decodeMapRequest, HttpUrl, MapUrl, maxDiscoveryRuleLength, maxDiscoveryRules } from "xrio-contract"
 import * as Discovery from "../src/Discovery.ts"
 import type { FetchedFile, FileOptions, RedirectOptions } from "../src/Fetcher.ts"
 import * as RobotsTxts from "../src/RobotsTxts.ts"

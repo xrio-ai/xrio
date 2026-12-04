@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import type { PersonaFonts, PersonaSpeech } from "@xrio/contract"
+import type { PersonaFonts, PersonaSpeech } from "xrio-contract"
 
 type Pack = PersonaFonts["packs"][number]
 type Voice = PersonaSpeech["voices"][number]

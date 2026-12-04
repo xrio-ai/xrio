@@ -1,5 +1,5 @@
 {
-  "name": "@xrio/content",
+  "name": "@xrio-dev/content",
   "version": "0.0.0",
   "private": true,
   "description": "Turns a page's HTML into the Formats a Fetch returns: Markdown, HTML, text, links and metadata",
@@ -14,19 +14,19 @@
     "@effect/platform-node": "catalog:",
     "@mdream/js": "catalog:",
     "@mozilla/readability": "catalog:",
-    "@xrio/contract": "workspace:*",
     "effect": "catalog:",
     "html-encoding-sniffer": "catalog:",
     "linkedom": "catalog:",
     "parse5": "catalog:",
     "pdfjs-dist": "catalog:",
-    "whatwg-mimetype": "catalog:"
+    "whatwg-mimetype": "catalog:",
+    "xrio-contract": "workspace:*"
   },
   "devDependencies": {
     "@effect/vitest": "catalog:",
     "@types/node": "catalog:",
     "@types/whatwg-mimetype": "catalog:",
-    "@xrio/driver": "workspace:*",
+    "@xrio-dev/driver": "workspace:*",
     "vitest": "catalog:"
   }
 }

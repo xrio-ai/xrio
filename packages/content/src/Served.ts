@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { maxFormatsLength } from "@xrio/contract"
 import htmlEncodingSniffer from "html-encoding-sniffer"
 import { computedMIMEType, MIMEType } from "whatwg-mimetype"
+import { maxFormatsLength } from "xrio-contract"
 
 /** A response header, as received: a name may come more than once. */
 interface Header {

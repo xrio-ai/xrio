@@ -3,12 +3,16 @@
  * The key a client sends a local Engine: the one in the key file that the
  * Engine writes in its state directory when it starts, and keeps from one
  * start to the next. Loaded only by a client given no key, since it reads
- * with Node's modules. The workspace's tests import it as `@xrio/sdk/KeyFile`,
+ * with Node's modules. The workspace's tests import it as `xrio-sdk/KeyFile`,
  * an entry of the package's exports for them alone, which the exports the
  * package is to be published with leave out.
  *
  * @module
  */
+import { Config, Effect, Option, Redacted, Result, Schema } from "effect"
+import { constants } from "node:fs"
+import { open } from "node:fs/promises"
+import { homedir } from "node:os"
 import {
   dataHomeVariable,
   defaultStateDirectory as defaultStateDirectoryOf,
@@ -18,11 +22,7 @@ import {
   maxKeyFileBytes,
   separatorOf,
   stateDirectoryVariable
-} from "@xrio/contract"
-import { Config, Effect, Option, Redacted, Result, Schema } from "effect"
-import { constants } from "node:fs"
-import { open } from "node:fs/promises"
-import { homedir } from "node:os"
+} from "xrio-contract"
 import { InvalidOptions, KeyUnavailable } from "./ClientError.ts"
 
 /** The key file's name in the state directory, as the Engine writes it: the contract's `keyFileName`. */
@@ -104,7 +104,7 @@ const checkedGiven = (directory: string): Result.Result<string, InvalidOptions> 
  * neither a key nor a state directory, found as `xrio serve` finds its own:
  * the one `XRIO_STATE_DIRECTORY` names when it is set and not empty;
  * otherwise the contract's default (`defaultStateDirectory` of
- * `@xrio/contract`): `xrio` in `~/Library/Application Support` on macOS,
+ * `xrio-contract`): `xrio` in `~/Library/Application Support` on macOS,
  * and on any other system in `XDG_DATA_HOME`, or in `~/.local/share` when
  * that is unset, empty or relative. Joined as written, as the Engine joins it, so
  * that a `..` after a symbolic link goes up from where the link leads. It

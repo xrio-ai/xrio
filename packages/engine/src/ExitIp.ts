@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { Content } from "@xrio/content"
-import type { CountryCode } from "@xrio/contract"
-import { type BrowserContext, Page } from "@xrio/driver"
+import { Content } from "@xrio-dev/content"
+import { type BrowserContext, Page } from "@xrio-dev/driver"
 import { type Duration, Effect, Schema } from "effect"
+import type { CountryCode } from "xrio-contract"
 import { canonicalAddress } from "./Address.ts"
 import { countryOf } from "./Country.ts"
 import * as Guard from "./Guard.ts"

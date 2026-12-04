@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { FetchResponse } from "@xrio/contract"
-import { listen } from "@xrio/engine/test/Servers"
+import { listen } from "@xrio-dev/engine/test/Servers"
 import { Effect, Schema } from "effect"
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http"
+import { FetchResponse } from "xrio-contract"
 
 /**
  * A stand-in of an Engine on 127.0.0.1, closed with the scope, that answers

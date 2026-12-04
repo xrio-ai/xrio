@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { settingsDigestLabel, type SettingValue } from "@xrio/contract"
 import { Option, Predicate, Redacted } from "effect"
 import { createHmac } from "node:crypto"
+import { settingsDigestLabel, type SettingValue } from "xrio-contract"
 
 /** A setting's value as JSON can hold it: an `Option` as its value or `null`, and a redacted value as what it holds. */
 const plainValue = (value: unknown): unknown =>

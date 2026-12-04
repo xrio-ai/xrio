@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { Content } from "@xrio/content"
-import type { CountryCode, PersonaId, PersonaOs } from "@xrio/contract"
+import { Content } from "@xrio-dev/content"
 import {
   Browser,
   BrowserContext,
@@ -12,11 +11,12 @@ import {
   Scopes,
   Targets,
   Timezones
-} from "@xrio/driver"
+} from "@xrio-dev/driver"
 import { Context, Duration, Effect, Exit, Fiber, Layer, Option, Schema, Scope, Semaphore } from "effect"
 import { randomBytes } from "node:crypto"
 import { availableParallelism, totalmem } from "node:os"
 import { fileURLToPath } from "node:url"
+import type { CountryCode, PersonaId, PersonaOs } from "xrio-contract"
 import * as BrowserHealth from "./BrowserHealth.ts"
 import { countryCodeOf } from "./Country.ts"
 import * as ExitIp from "./ExitIp.ts"

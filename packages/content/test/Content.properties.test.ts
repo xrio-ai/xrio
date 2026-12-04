@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
-import { ResolvedMode } from "@xrio/contract"
 import { Arbitrary, Effect, Exit, Schema } from "effect"
+import { ResolvedMode } from "xrio-contract"
 import * as Content from "../src/Content.ts"
 
 const allFormats = ["markdown", "html", "rawHtml", "text", "links", "metadata"] as const

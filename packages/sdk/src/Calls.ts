@@ -8,6 +8,25 @@
  * @module
  */
 import {
+  Cause,
+  Channel,
+  Clock,
+  Context,
+  Effect,
+  Exit,
+  Option,
+  Redacted,
+  References,
+  Result,
+  Schema,
+  Scope,
+  Stream,
+  Tracer
+} from "effect"
+import { Sse } from "effect/encoding"
+import { HttpClient, HttpClientError, HttpClientRequest, HttpClientResponse } from "effect/http"
+import { HttpApiClient } from "effect/http-api"
+import {
   type ActionFailed,
   type Blocked,
   decodeBatchRequest,
@@ -34,26 +53,7 @@ import {
   toErrorBody,
   type Unauthorized,
   XrioError
-} from "@xrio/contract"
-import {
-  Cause,
-  Channel,
-  Clock,
-  Context,
-  Effect,
-  Exit,
-  Option,
-  Redacted,
-  References,
-  Result,
-  Schema,
-  Scope,
-  Stream,
-  Tracer
-} from "effect"
-import { Sse } from "effect/encoding"
-import { HttpClient, HttpClientError, HttpClientRequest, HttpClientResponse } from "effect/http"
-import { HttpApiClient } from "effect/http-api"
+} from "xrio-contract"
 import { EngineUnreachable, reportOf, UnexpectedResponse, UnknownError } from "./ClientError.ts"
 import { isEventStream } from "./EventStream.ts"
 import { checked, type Options } from "./Options.ts"

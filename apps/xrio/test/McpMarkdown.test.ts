@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
+import { Schema } from "effect"
 import {
   ActionFailed,
   Batch,
@@ -21,8 +22,7 @@ import {
   timeoutMsLimits,
   toErrorBody,
   urlSecretsLeftOut
-} from "@xrio/contract"
-import { Schema } from "effect"
+} from "xrio-contract"
 import {
   contentEnd,
   failure,

@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
-import { BatchCursor, batchCursor, JobId, readBatchCursor } from "@xrio/contract"
 import { Effect, Schema } from "effect"
 import { Base64Url } from "effect/encoding"
 import { TestClock } from "effect/testing"
 import { constants } from "node:buffer"
+import { BatchCursor, batchCursor, JobId, readBatchCursor } from "xrio-contract"
 import {
   cursorOf,
   heldForMs,

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, it } from "@effect/vitest"
-import { Persona } from "@xrio/contract"
 import { Effect, Schema } from "effect"
 import { readFileSync } from "node:fs"
+import { Persona } from "xrio-contract"
 import { nativePattern } from "../scripts/NativePattern.ts"
 import { generatePersonaNative } from "../scripts/PersonaNativeGeneration.ts"
 

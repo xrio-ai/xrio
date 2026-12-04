@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { timeoutMsLimits } from "@xrio/contract"
 import { Option, Schema } from "effect"
 import { Flag } from "effect/cli"
+import { timeoutMsLimits } from "xrio-contract"
 
 // What the commands that send the Engine a request read from their flags
 // alike, whatever the request: a Fetch's, a Search's, a Map's, a Batch's or a Crawl's.

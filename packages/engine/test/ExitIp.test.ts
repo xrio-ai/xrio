@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
-import { CountryCode } from "@xrio/contract"
 import { Arbitrary, Schema } from "effect"
+import { CountryCode } from "xrio-contract"
 import { parseEcho } from "../src/ExitIp.ts"
 
 const Byte = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 255 }))

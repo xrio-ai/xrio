@@ -1,5 +1,5 @@
 {
-  "name": "@xrio/contract",
+  "name": "xrio-contract",
   "version": "0.0.0",
   "private": true,
   "description": "Operations, request and response schemas, and errors shared by every Xrio interface",

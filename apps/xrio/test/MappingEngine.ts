@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { ActionFailed, Blocked, type FetchRequest, type FetchResponse, type HttpUrl } from "@xrio/contract"
-import { Guard, Mapper } from "@xrio/engine"
+import { Guard, Mapper } from "@xrio-dev/engine"
 import { Effect, Layer } from "effect"
+import { ActionFailed, Blocked, type FetchRequest, type FetchResponse, type HttpUrl } from "xrio-contract"
 import { idleEngine } from "./IdleEngine.ts"
 
 // An Engine whose Maps read Sites a stand-in writes, as their servers would

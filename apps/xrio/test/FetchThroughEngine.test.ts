@@ -3,6 +3,10 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it, layer } from "@effect/vitest"
+import { exportedAt, isolated, makeCollector } from "@xrio-dev/engine/test/Collector"
+import { unusedPort } from "@xrio-dev/engine/test/Servers"
+import { Effect, FileSystem, Layer, Redacted, Schema } from "effect"
+import type { IncomingMessage, ServerResponse } from "node:http"
 import {
   ActionFailed,
   Blocked,
@@ -19,12 +23,8 @@ import {
   toErrorBody,
   Unauthorized,
   type XrioError
-} from "@xrio/contract"
-import { exportedAt, isolated, makeCollector } from "@xrio/engine/test/Collector"
-import { unusedPort } from "@xrio/engine/test/Servers"
-import { ReadErrorBody } from "@xrio/sdk/effect"
-import { Effect, FileSystem, Layer, Redacted, Schema } from "effect"
-import type { IncomingMessage, ServerResponse } from "node:http"
+} from "xrio-contract"
+import { ReadErrorBody } from "xrio-sdk/effect"
 import { engineUnavailable, exitCodes } from "../src/ExitCode.ts"
 import { idleEngine } from "./IdleEngine.ts"
 import { withoutShellProxies } from "./Proxies.ts"

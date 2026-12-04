@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { Format, InvalidRequest, Mode, PersonaOs, type WaitCondition, type XrioError } from "@xrio/contract"
-import { CallerText } from "@xrio/driver"
+import { CallerText } from "@xrio-dev/driver"
 import { Effect, Option, Schema } from "effect"
 import { type Command, Flag } from "effect/cli"
+import { Format, InvalidRequest, Mode, PersonaOs, type WaitCondition, type XrioError } from "xrio-contract"
 import { countryFlag, timeoutFlag, withSentence } from "./RequestFlags.ts"
 
 /**

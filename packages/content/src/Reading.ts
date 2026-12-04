@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { htmlToMarkdown } from "@mdream/js"
-import { FetchData, Format, maxFormatsLength, ResolvedMode } from "@xrio/contract"
 import { Effect, Result, Schema, Struct } from "effect"
+import { FetchData, Format, maxFormatsLength, ResolvedMode } from "xrio-contract"
 import { clean, removeNoscript, removeTitles, unwrapNoscript } from "./Cleaning.ts"
 import { FormatsTooLong, type PageRefused, UnreadableContent } from "./Errors.ts"
 import { jsonArrayLength, jsonLength, jsonObjectLength } from "./JsonLength.ts"

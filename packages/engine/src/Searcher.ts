@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { Content } from "@xrio/content"
+import { Content } from "@xrio-dev/content"
+import { Cause, Context, Effect, Exit, Layer, Option, Result, Schema } from "effect"
+import { randomUUID } from "node:crypto"
 import {
   type Action,
   ActionFailed,
@@ -22,9 +24,7 @@ import {
   SearchResult,
   type Sitelink,
   Timeout
-} from "@xrio/contract"
-import { Cause, Context, Effect, Exit, Layer, Option, Result, Schema } from "effect"
-import { randomUUID } from "node:crypto"
+} from "xrio-contract"
 import * as Cost from "./Cost.ts"
 import { Fetcher, type FetchError } from "./Fetcher.ts"
 import * as Monotonic from "./Monotonic.ts"

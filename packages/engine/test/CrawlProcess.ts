@@ -3,9 +3,9 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime"
 import * as NodeServices from "@effect/platform-node/NodeServices"
-import { CrawlRequest, HttpUrl, JobId } from "@xrio/contract"
-import { Browser } from "@xrio/driver"
+import { Browser } from "@xrio-dev/driver"
 import { Console, Effect, Layer, Schema, Stream } from "effect"
+import { CrawlRequest, HttpUrl, JobId } from "xrio-contract"
 import { Crawler } from "../src/Crawler.ts"
 import * as Engine from "../src/Engine.ts"
 import { maxMindDb, temporaryFile } from "./MaxMindDb.ts"

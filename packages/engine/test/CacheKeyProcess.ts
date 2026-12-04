@@ -2,10 +2,10 @@
 // Imported by path: the package index also loads its Redis module, which needs
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime"
-import { FetchRequest } from "@xrio/contract"
 import { Console, Effect, Schema, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { fileURLToPath } from "node:url"
+import { FetchRequest } from "xrio-contract"
 import * as Cache from "../src/Cache.ts"
 import * as Engine from "../src/Engine.ts"
 

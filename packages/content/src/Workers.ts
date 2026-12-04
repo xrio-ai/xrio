@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as NodeWorker from "@effect/platform-node/NodeWorker"
-import type { ResolvedMode } from "@xrio/contract"
 import {
   Clock,
   type Context,
@@ -17,6 +16,7 @@ import {
 import { RpcClient, RpcClientError } from "effect/rpc"
 import { type ChildProcess, spawn as spawnProcess } from "node:child_process"
 import { fileURLToPath } from "node:url"
+import type { ResolvedMode } from "xrio-contract"
 import { PageTooLarge, type ReadFailure, UnreadableContent, UnreadablePdf } from "./Errors.ts"
 import { budgetPassed } from "./MemoryBudget.ts"
 import type { FormatOptions, RenderedPage, RenderOptions, Source } from "./Reading.ts"

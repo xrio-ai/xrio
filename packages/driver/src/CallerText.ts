@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { urlSecretsLeftOut } from "@xrio/contract"
 import { PlatformError } from "effect"
+import { urlSecretsLeftOut } from "xrio-contract"
 
 /** What a cut text ends with, so that a reader knows it is not whole. */
 const cutMark = ` ${urlSecretsLeftOut}`

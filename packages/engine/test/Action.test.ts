@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
-import { Content } from "@xrio/content"
-import { type Action as ActionRequest } from "@xrio/contract"
-import { Page } from "@xrio/driver"
+import { Content } from "@xrio-dev/content"
+import { Page } from "@xrio-dev/driver"
 import { Clock, Deferred, Effect, Exit, Fiber, Random, Schema, Scope } from "effect"
 import { TestClock } from "effect/testing"
+import { type Action as ActionRequest } from "xrio-contract"
 import * as Action from "../src/Action.ts"
 import * as Monotonic from "../src/Monotonic.ts"
 import { type Emit, makeStandIn, type Received, Refusal } from "./StandIn.ts"

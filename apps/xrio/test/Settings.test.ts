@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
-import { HttpUrl } from "@xrio/contract"
-import { Engine, Relay, ReleaseList, Site, Telemetry } from "@xrio/engine"
+import { Engine, Relay, ReleaseList, Site, Telemetry } from "@xrio-dev/engine"
 import { Ajv2020 } from "ajv/dist/2020.js"
 import { ConfigProvider, Effect, FileSystem, Metric, Option, Redacted, Result, Schema } from "effect"
 import { Command } from "effect/cli"
 import { readFileSync } from "node:fs"
 import { basename, dirname } from "node:path"
+import { HttpUrl } from "xrio-contract"
 import { parse } from "yaml"
 import { Place } from "../src/ConfigFile.ts"
 import {

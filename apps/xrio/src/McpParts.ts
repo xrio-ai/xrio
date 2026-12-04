@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { BatchCursor, InvalidRequest, JobId, NotFound } from "@xrio/contract"
-import type { TelemetryExport } from "@xrio/engine"
+import type { TelemetryExport } from "@xrio-dev/engine"
 import { Clock, Context, Effect, Layer, Result, Schedule, Schema } from "effect"
 import { Base64Url } from "effect/encoding"
 import { constants } from "node:buffer"
 import { randomUUID } from "node:crypto"
+import { BatchCursor, InvalidRequest, JobId, NotFound } from "xrio-contract"
 
 /**
  * The most characters of a result one call of a tool gives, about 20,000 as

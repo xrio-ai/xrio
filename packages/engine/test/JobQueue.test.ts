@@ -3,7 +3,6 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it, layer } from "@effect/vitest"
-import { maxBatchPageRequestBytes, maxBatchPageResultBytes } from "@xrio/contract"
 import {
   Cause,
   Clock,
@@ -33,6 +32,7 @@ import { TestClock } from "effect/testing"
 import { statSync } from "node:fs"
 import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
+import { maxBatchPageRequestBytes, maxBatchPageResultBytes } from "xrio-contract"
 import * as JobQueue from "../src/JobQueue.ts"
 import * as Monotonic from "../src/Monotonic.ts"
 import * as Politeness from "../src/Politeness.ts"

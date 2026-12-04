@@ -3,9 +3,9 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
-import { FetchRequest, HttpUrl, type ResolvedMode, type Verdict } from "@xrio/contract"
-import { Browser } from "@xrio/driver"
+import { Browser } from "@xrio-dev/driver"
 import { Context, Duration, Effect, Fiber, FileSystem, Layer, Schedule, Schema } from "effect"
+import { FetchRequest, HttpUrl, type ResolvedMode, type Verdict } from "xrio-contract"
 import * as Engine from "../src/Engine.ts"
 import * as Fetcher from "../src/Fetcher.ts"
 import type { ProxySource } from "../src/SessionPool.ts"

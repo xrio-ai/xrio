@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
-import { keyFileName } from "@xrio/contract"
 import { Duration, Effect, FileSystem } from "effect"
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
+import { keyFileName } from "xrio-contract"
 import { exitCodes } from "../src/ExitCode.ts"
 import { executablePath, serve } from "./ServeProcess.ts"
 import { standIn } from "./StandInEngine.ts"

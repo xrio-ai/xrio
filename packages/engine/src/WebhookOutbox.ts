@@ -1,4 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { Clock, Context, Duration, Effect, Layer, Option, Redacted, Schema } from "effect"
+import type * as SqlClient from "effect/sql/SqlClient"
+import type { SqlError } from "effect/sql/SqlError"
+import { randomUUID } from "node:crypto"
 import {
   allCrawlWebhookEvents,
   type CrawlWebhook,
@@ -8,11 +12,7 @@ import {
   type JobKind,
   webhookDeliveryId,
   WebhookSecret
-} from "@xrio/contract"
-import { Clock, Context, Duration, Effect, Layer, Option, Redacted, Schema } from "effect"
-import type * as SqlClient from "effect/sql/SqlClient"
-import type { SqlError } from "effect/sql/SqlError"
-import { randomUUID } from "node:crypto"
+} from "xrio-contract"
 import {
   type JobEvent,
   jobEvents,

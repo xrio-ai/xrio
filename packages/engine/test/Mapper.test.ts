@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
+import { Deferred, Effect, Logger, References, Schema, Tracer } from "effect"
+import { gzipSync } from "node:zlib"
+import { vi } from "vitest"
 import {
   Blocked,
   type FetchRequest,
@@ -9,10 +12,7 @@ import {
   MapRequest,
   MapResponse,
   NavigationFailed
-} from "@xrio/contract"
-import { Deferred, Effect, Logger, References, Schema, Tracer } from "effect"
-import { gzipSync } from "node:zlib"
-import { vi } from "vitest"
+} from "xrio-contract"
 import * as Discovery from "../src/Discovery.ts"
 import type {
   FetchedFile,

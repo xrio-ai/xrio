@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { urlSecretsLeftOut } from "@xrio/contract"
-import { CallerText } from "@xrio/driver"
+import { CallerText } from "@xrio-dev/driver"
 import { Layer } from "effect"
 import { HttpBody } from "effect/http"
 import { OtlpSerialization } from "effect/observability"
+import { urlSecretsLeftOut } from "xrio-contract"
 
 // What leaves the Engine with its telemetry. The Engine's own messages name
 // a URL without its query, but not every message is the Engine's: one the

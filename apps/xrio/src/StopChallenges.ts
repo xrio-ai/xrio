@@ -5,8 +5,8 @@
  *
  * @module
  */
-import { engineChallengeMs } from "@xrio/contract"
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto"
+import { engineChallengeMs } from "xrio-contract"
 
 /** A challenge's bytes: when it was given, 8; random, 8; and its MAC, 16. */
 const givenAtBytes = 8

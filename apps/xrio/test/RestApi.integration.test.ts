@@ -1,5 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, layer } from "@effect/vitest"
+import { Fetcher } from "@xrio-dev/engine"
+import { ArticleSite, engineLayer } from "@xrio-dev/engine/test/ArticleSite"
+import { listen } from "@xrio-dev/engine/test/Servers"
+import { timeScale } from "@xrio-dev/engine/test/TimeScale"
+import { Effect, Layer, Schema } from "effect"
+import { OpenApi } from "effect/http-api"
+import { createServer, type Server } from "node:http"
+import type { Socket } from "node:net"
 import {
   BatchResponse,
   ErrorBody,
@@ -11,15 +19,7 @@ import {
   openApiPath,
   RestApi,
   toErrorBody
-} from "@xrio/contract"
-import { Fetcher } from "@xrio/engine"
-import { ArticleSite, engineLayer } from "@xrio/engine/test/ArticleSite"
-import { listen } from "@xrio/engine/test/Servers"
-import { timeScale } from "@xrio/engine/test/TimeScale"
-import { Effect, Layer, Schema } from "effect"
-import { OpenApi } from "effect/http-api"
-import { createServer, type Server } from "node:http"
-import type { Socket } from "node:net"
+} from "xrio-contract"
 import { decoder, jsonOf, listening, openEvents, sendOver, serverEvents } from "./RestClient.ts"
 
 // The browser to test, usually a build of Xrio Browser: the Engine starts it as it starts.

@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { InvalidRequest } from "@xrio/contract"
+import { DateTime, Effect, Option, Schema, Stream } from "effect"
+import { Argument, Command, Flag } from "effect/cli"
+import { InvalidRequest } from "xrio-contract"
 import {
   isBatch,
   isCrawl,
@@ -10,9 +12,7 @@ import {
   type ReadJobPartResponse,
   ReadJobResponse,
   type XrioClient
-} from "@xrio/sdk/effect"
-import { DateTime, Effect, Option, Schema, Stream } from "effect"
-import { Argument, Command, Flag } from "effect/cli"
+} from "xrio-sdk/effect"
 import { jsonText, printableLine, warnWithArgument, writeJobPart, writeJsonAnswer, writeOutput } from "./Output.ts"
 import { engineFlags, type Refuse, withClient } from "./ThroughEngine.ts"
 

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { generatePersonaJsonSchema, UnsupportedPersonaSchema } from "@xrio/contract"
 import { Effect, Schema } from "effect"
 import { createHash } from "node:crypto"
+import { generatePersonaJsonSchema, UnsupportedPersonaSchema } from "xrio-contract"
 import { type NativePattern, nativePattern } from "./NativePattern.ts"
 
 /** Generated AGPL native transport types and codecs, without resource admission. */

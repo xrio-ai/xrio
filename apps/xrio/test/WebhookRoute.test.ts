@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
-import { CrawlDelivery, CrawlResponse, ErrorBody, JobResponse, webhookDeliveryId } from "@xrio/contract"
-import { makeReceiver, signedWell } from "@xrio/engine/test/WebhookReceiver"
+import { makeReceiver, signedWell } from "@xrio-dev/engine/test/WebhookReceiver"
 import { Duration, Effect, Schema } from "effect"
+import { CrawlDelivery, CrawlResponse, ErrorBody, JobResponse, webhookDeliveryId } from "xrio-contract"
 import { idleEngineWith } from "./IdleEngine.ts"
 import { decoder, jsonOf, send } from "./RestClient.ts"
 

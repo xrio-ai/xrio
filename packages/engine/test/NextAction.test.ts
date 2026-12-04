@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
-import { type ResolvedMode, type RetryAction, RetryRules } from "@xrio/contract"
+import { type ResolvedMode, type RetryAction, RetryRules } from "xrio-contract"
 import * as NextAction from "../src/NextAction.ts"
 
 const defaults = new RetryRules({})

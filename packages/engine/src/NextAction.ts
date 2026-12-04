@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import type { ResolvedMode, RetryAction, RetryRules, Verdict } from "@xrio/contract"
+import type { ResolvedMode, RetryAction, RetryRules, Verdict } from "xrio-contract"
 
 /** What decides which actions of the Retry Rules can run after an attempt. */
 export interface Situation {

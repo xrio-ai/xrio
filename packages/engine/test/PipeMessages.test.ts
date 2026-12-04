@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
-import { Framing } from "@xrio/driver"
+import { Framing } from "@xrio-dev/driver"
 import { Effect, Schema, Stream } from "effect"
 import { pipeMessages } from "./PipeMessages.ts"
 

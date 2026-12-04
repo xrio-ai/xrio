@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { stillStarted } from "@xrio/driver/test/Processes"
+import { stillStarted } from "@xrio-dev/driver/test/Processes"
 import { spawnSync } from "node:child_process"
 
 /**

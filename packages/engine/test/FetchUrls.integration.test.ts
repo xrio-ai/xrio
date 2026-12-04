@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, layer } from "@effect/vitest"
-import { FetchUrlsRequest, HttpUrl } from "@xrio/contract"
 import { Clock, Effect, Schema } from "effect"
+import { FetchUrlsRequest, HttpUrl } from "xrio-contract"
 import { Fetcher } from "../src/Fetcher.ts"
 import { ArticleSite, engineLayer, unlimited } from "./ArticleSite.ts"
 import { unusedPort } from "./Servers.ts"

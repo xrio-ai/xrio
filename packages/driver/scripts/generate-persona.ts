@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime"
 import * as NodeServices from "@effect/platform-node/NodeServices"
-import { Persona } from "@xrio/contract"
 import { Console, Effect, FileSystem, Schema } from "effect"
 import { fileURLToPath } from "node:url"
+import { Persona } from "xrio-contract"
 import { generatePersonaNative } from "./PersonaNativeGeneration.ts"
 
 class GeneratedPersonaMismatch

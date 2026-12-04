@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { Content } from "@xrio/content"
+import { Content } from "@xrio-dev/content"
+import { Humanize, Input, IsolatedWorld, Page } from "@xrio-dev/driver"
+import { Duration, Effect, Option, Schema, type Scope } from "effect"
+import { Buffer } from "node:buffer"
 import {
   type Action,
   ActionFailed,
@@ -7,10 +10,7 @@ import {
   maxScriptBytes,
   type PersonaOs,
   type ScriptResult
-} from "@xrio/contract"
-import { Humanize, Input, IsolatedWorld, Page } from "@xrio/driver"
-import { Duration, Effect, Option, Schema, type Scope } from "effect"
-import { Buffer } from "node:buffer"
+} from "xrio-contract"
 import * as HeldRead from "./HeldRead.ts"
 import * as Monotonic from "./Monotonic.ts"
 import * as WaitCondition from "./WaitCondition.ts"

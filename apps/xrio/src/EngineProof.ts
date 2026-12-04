@@ -10,9 +10,9 @@
  *
  * @module
  */
-import { engineProofLabel, engineStopLabel } from "@xrio/contract"
 import { Redacted } from "effect"
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto"
+import { engineProofLabel, engineStopLabel } from "xrio-contract"
 
 /** A new challenge: 32 random bytes, in base64url with no padding. */
 export const newChallenge = (): string => randomBytes(32).toString("base64url")

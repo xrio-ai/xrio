@@ -3,7 +3,6 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
-import type { ReleaseCheckState } from "@xrio/contract"
 import {
   Clock,
   Context,
@@ -20,6 +19,7 @@ import {
 } from "effect"
 import { TestClock } from "effect/testing"
 import { fileURLToPath } from "node:url"
+import type { ReleaseCheckState } from "xrio-contract"
 import * as Engine from "../src/Engine.ts"
 import * as PersonaLibrary from "../src/PersonaLibrary.ts"
 import * as ReleaseCheck from "../src/ReleaseCheck.ts"

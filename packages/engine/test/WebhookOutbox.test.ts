@@ -3,7 +3,6 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
-import { CrawlWebhook, JobId, webhookDeliveryId } from "@xrio/contract"
 import {
   Clock,
   Context,
@@ -22,6 +21,7 @@ import {
 } from "effect"
 import { TestClock } from "effect/testing"
 import { DatabaseSync } from "node:sqlite"
+import { CrawlWebhook, JobId, webhookDeliveryId } from "xrio-contract"
 import * as JobQueue from "../src/JobQueue.ts"
 import { maxSiteBytes } from "../src/Site.ts"
 import * as Storage from "../src/Storage.ts"

@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
-import { HttpUrl, MapUrl, maxDiscoveryUrlLength, maxLastModifiedLength } from "@xrio/contract"
 import { Arbitrary, Effect, Schema } from "effect"
 import { gzipSync } from "node:zlib"
 import { vi } from "vitest"
+import { HttpUrl, MapUrl, maxDiscoveryUrlLength, maxLastModifiedLength } from "xrio-contract"
 import * as Sitemap from "../src/Sitemap.ts"
 
 const base = HttpUrl.make("https://example.com/maps/sitemap.xml")

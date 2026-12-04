@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { defaultCacheRetentionMs } from "@xrio/contract"
-import { Cache, Engine } from "@xrio/engine"
+import { Cache, Engine } from "@xrio-dev/engine"
 import { Effect, Option, Redacted, Struct } from "effect"
 import { Command } from "effect/cli"
+import { defaultCacheRetentionMs } from "xrio-contract"
 import { configFlag, type FileRole, keyText, roleNames } from "./ConfigFile.ts"
 import { Exit, usageError } from "./ExitCode.ts"
 import { jsonLine, settingUrlsCut, valueCut, warn, writeOutput } from "./Output.ts"
