@@ -13,7 +13,10 @@
 //    pull request, and for a pull request only with the label windows, and
 //    only for that label when one is added, while the repository is private;
 //    and none is named as one of the checks main requires, under which its
-//    result would report;
+//    result would report; the concurrency group and its cancelling are the
+//    ones written here, so that a run for another label cancels no run of the
+//    pull request, which is shown failing on a copy that still names the
+//    label but groups such a run with the pull request's;
 // 4. every file a step leaves out is a tracked file;
 // 5. every command that runs tests comes right after the listener watch's
 //    check on the record its job's watch started, in a step after the start,
@@ -135,10 +138,28 @@ expect(
   same(workflow.on?.pull_request?.types, ["opened", "synchronize", "reopened", "ready_for_review", "labeled"]),
   `events: ${JSON.stringify(workflow.on)}`
 )
-expect(
-  oneLine(workflow.concurrency?.group)?.includes("github.event.label.name == 'windows'"),
-  "concurrency: a run for another label shares the pull request's group, and would cancel its run"
-)
+// A pull request's run is in the group of its branch, unless another label
+// started it, when it is in a group of its own; a push's is in its commit's.
+const group = "windows-${{ github.event_name == 'pull_request' "
+  + "&& (github.event.action != 'labeled' || github.event.label.name == 'windows') "
+  + "&& github.ref || github.event_name == 'pull_request' && github.run_id || github.sha }}"
+const concurrency = (workflow) => [
+  ...(oneLine(workflow.concurrency?.group) === group ? [] : [
+    `concurrency: the group is ${JSON.stringify(workflow.concurrency?.group)}`
+  ]),
+  ...(workflow.concurrency?.["cancel-in-progress"] === "${{ github.event_name == 'pull_request' }}" ? [] : [
+    `concurrency: cancel-in-progress is ${JSON.stringify(workflow.concurrency?.["cancel-in-progress"])}`
+  ])
+]
+failures.push(...concurrency(workflow))
+{
+  const loose = "windows-${{ github.event_name == 'pull_request' && github.ref "
+    + "|| github.event.label.name == 'windows' && github.run_id || github.sha }}"
+  expect(
+    concurrency({ ...workflow, concurrency: { ...workflow.concurrency, group: loose } }).length > 0,
+    "concurrency: the rule does not find a group that names the label but holds a run for another label"
+  )
+}
 const jobs = Object.entries(workflow.jobs ?? {})
 expect(jobs.length > 0, "jobs: none")
 for (const [id, job] of jobs) {
