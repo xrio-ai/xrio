@@ -28,14 +28,20 @@ The archive holds the files Chromium's installer installs in Chrome's own
 folder, its binaries and resources, as its InstallerConfig, in SRC's
 chrome/installer/linux/common/installer.py, lists them for this build, with
 their modes, binaries stripped; none of what it adds to a desktop, as icons,
-a wrapper script or a menu entry. A file of OUT goes in only if this build
-makes it: if `gn desc OUT //chrome:chrome runtime_deps` names it among what
-chrome needs to run. So a file an earlier build left in OUT, which the
-installer would find there, stays out, and an output directory with such
-files packs as one without them. Of those, it leaves out
+a wrapper script or a menu entry. A file the installer lists goes in only
+if this build makes it: if `gn desc OUT //chrome:chrome runtime_deps` names
+it among what chrome needs to run, read from the graph gn generated for the
+build, whose args.gn and build.ninja are no newer than the record. So a file
+an earlier build left in OUT, which the installer would find there, stays
+out, and an output directory with such files packs as one without them; and
+a graph generated again since the build, as `build.sh --gen-only` does,
+which may name such a file, is refused. Of those, it leaves out
 the setuid sandbox, which an archive a user unpacks cannot install with its
 owner and mode, and what LEFT_OUT names. To them it adds Xrio's own, as
-XRIO_OWN names them. Nothing else of the output directory goes in. So on a
+XRIO_OWN names them: libffmpeg.so only if gn names it too, and the fonts of
+xrio_fonts exactly as browser/fonts/sources.txt lists them, with their
+checksums, which build.sh holds that folder to. Nothing else of the output
+directory goes in. So on a
 host that restricts unprivileged user namespaces, as Ubuntu 23.10 and later
 do with AppArmor, the archive's browser does not start until the host's
 AppArmor profile allows it.
@@ -189,7 +195,7 @@ def installer_files(installer, out, made):
             raise PackError(f"{out} has no {source}, which Chromium's installer requires")
         if artifact.artifact_type == installer.ArtifactType.DIRECTORY:
             # As the installer sets them: a library executable, any other file
-            # readable. Of what this build made alone.
+            # readable.
             taken = [p for p in sorted(path.rglob("*")) if p.is_file() and p.relative_to(out).as_posix() in made]
             if not taken and not artifact.is_optional:
                 raise PackError(f"{source}, which Chromium's installer requires, holds nothing this build makes")
@@ -204,7 +210,9 @@ def installer_files(installer, out, made):
         elif not artifact.is_optional and not listed_by_folder:
             raise PackError(f"{source}, which Chromium's installer requires, is not a file this build makes")
     if REQUIRED_LOCALE not in files:
-        raise PackError(f"{out} has no {REQUIRED_LOCALE}, which Chromium's installer requires")
+        if not (out / REQUIRED_LOCALE).exists():
+            raise PackError(f"{out} has no {REQUIRED_LOCALE}, which Chromium's installer requires")
+        raise PackError(f"{REQUIRED_LOCALE}, which Chromium's installer requires, is not a file this build makes")
     return files
 
 
@@ -253,8 +261,10 @@ def plan(installer, repo, out, made):
     the installer's, then Xrio's own."""
     files = installer_files(installer, out, made)
     ffmpeg = out / "libffmpeg.so"
-    if not ffmpeg.is_file() or "libffmpeg.so" not in made:
+    if not ffmpeg.is_file():
         raise PackError(f"{out} has no libffmpeg.so, which a component build of FFmpeg needs beside chrome")
+    if "libffmpeg.so" not in made:
+        raise PackError("libffmpeg.so, which a component build of FFmpeg needs beside chrome, is not a file this build makes")
     files["libffmpeg.so"] = File(ffmpeg, EXECUTABLE, strip=True)
     files.update(font_files(out))
     files.update(persona_files(repo))
@@ -300,6 +310,24 @@ def read_record(out):
     if variant != ["release"]:
         raise PackError(f"{path} is of a {' '.join(variant) or 'unnamed'} build, not a release one")
     return Record(inputs[0], chrome[0], text, file_identity(stat))
+
+
+# What gn writes as it generates the build graph `gn desc` reads.
+GRAPH = ("args.gn", "build.ninja")
+
+
+def check_graph(out, record):
+    """Refuses OUT's build graph unless gn generated it for the build RECORD
+    names: no file of GRAPH newer than the record. A graph generated again
+    since, by `build.sh --gen-only` or by hand, may name files that build
+    did not make, which an earlier build left there."""
+    for name in GRAPH:
+        try:
+            generated = os.stat(out / name).st_mtime_ns
+        except FileNotFoundError:
+            raise PackError(f"{out} has no {name}: build chrome with build.sh") from None
+        if generated > record.written:
+            raise PackError(f"{out / name} is newer than the build's record: build again, and pack once it has ended")
 
 
 def inputs_of(repo):
@@ -546,6 +574,7 @@ def pack(src, repo, out, archive):
     inputs = inputs_of(repo)
     if record.inputs != inputs:
         raise PackError(f"{out} holds a build of the inputs {record.inputs}, not {repo}'s {inputs}: build again")
+    check_graph(out, record)
     installer = load_installer(src / "chrome/installer/linux/common/installer.py")
     files = plan(installer, repo, out, runtime_deps(src, out))
     # Beside the archive, which may be large, and gone however packing ends.

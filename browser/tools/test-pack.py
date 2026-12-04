@@ -173,6 +173,7 @@ class Fixture:
         for name, data in {
             "resources.pak": b"resources", "icudtl.dat": b"icu", "locales/en-US.pak": b"en",
             "locales/fr.pak": b"fr", "locales/en-US.pak.info": b"not a pak", "args.gn": b"is_debug = false",
+            "build.ninja": b"rule gn",
             "vk_swiftshader_icd.json": b"{}", "default_apps/external_extensions.json": b"{}",
             "obj/chrome/chrome.ninja": b"rule", "gen/version.h": b"#define VERSION",
         }.items():
@@ -474,8 +475,47 @@ class PackTest(unittest.TestCase):
 
     def test_refuses_a_libffmpeg_this_build_does_not_make(self):
         self.fixture.write_deps([line for line in RUNTIME_DEPS if line != "./libffmpeg.so"])
-        with self.assertRaisesRegex(pack.PackError, "no libffmpeg.so"):
+        with self.assertRaisesRegex(pack.PackError, "libffmpeg.so, which a component build of FFmpeg needs beside chrome, is not a file this build makes"):
             self.fixture.pack()
+
+    def test_refuses_an_english_locale_this_build_does_not_make(self):
+        self.fixture.write_deps([line for line in RUNTIME_DEPS if line != "locales/en-US.pak"])
+        with self.assertRaisesRegex(pack.PackError, "locales/en-US.pak, which Chromium's installer requires, is not a file this build makes"):
+            self.fixture.pack()
+
+    def test_refuses_a_required_folder_that_holds_nothing_this_build_makes(self):
+        installer = self.fixture.installer.read_text()
+        self.fixture.installer.write_text(installer.replace("ArtifactType.DIRECTORY, is_optional=True", "ArtifactType.DIRECTORY"))
+        self.fixture.write_deps([line for line in RUNTIME_DEPS if not line.startswith("default_apps/")])
+        with self.assertRaisesRegex(pack.PackError, "default_apps, which Chromium's installer requires, holds nothing this build makes"):
+            self.fixture.pack()
+
+    def test_refuses_a_graph_generated_again_after_its_build(self):
+        # As `build.sh --gen-only` leaves a folder whose build made no
+        # pseudo-locale packs, run with them on: the graph now names a pack
+        # an earlier build left, and the record is still the build's.
+        Fixture.write(self.fixture.out / "locales/en-XA.pak", b"left by an earlier build")
+        os.utime(self.fixture.out / "locales/en-XA.pak", (1_000_000_000, 1_000_000_000))
+        self.fixture.write_deps(RUNTIME_DEPS + ["locales/en-XA.pak"])
+        for name in ("args.gn", "build.ninja"):
+            with self.subTest(name):
+                graph = self.fixture.out / name
+                generated = graph.stat().st_mtime_ns
+                os.utime(graph, ns=(4_000_000_000 * 10**9, 4_000_000_000 * 10**9))
+                with self.assertRaisesRegex(pack.PackError, f"{name} is newer than the build's record"):
+                    self.fixture.pack(f"{name}.tar.xz")
+                os.utime(graph, ns=(generated, generated))
+
+    def test_refuses_a_folder_gn_has_not_generated(self):
+        for name in ("args.gn", "build.ninja"):
+            with self.subTest(name):
+                graph = self.fixture.out / name
+                data = graph.read_bytes()
+                graph.unlink()
+                with self.assertRaisesRegex(pack.PackError, f"has no {name}"):
+                    self.fixture.pack(f"{name}.tar.xz")
+                Fixture.write(graph, data)
+                self.fixture.record()
 
     def test_refuses_when_gn_cannot_name_chromes_runtime_dependencies(self):
         (self.root / "gn-tools/gn").write_text("#!/bin/sh\necho 'ERROR at //chrome/BUILD.gn' >&2\nexit 1\n")
