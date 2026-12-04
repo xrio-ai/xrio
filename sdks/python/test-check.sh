@@ -68,10 +68,17 @@ case $XRIO_TEST_WHEEL_EDIT in
   source-on-3.15) [[ $pep517 == true && $python == 3.15 ]] || exit 0 ;;
 esac
 wheels=("$out"/*.whl)
-exec python3 -I "$XRIO_TEST_EDIT_WHEEL" "$XRIO_TEST_WHEEL_EDIT" "${wheels[0]}"
+exec python3 -I "$XRIO_TEST_WHEEL_EDITOR" "$XRIO_TEST_WHEEL_EDIT" "${wheels[0]}"
 EOF
 chmod +x "$work/bin/uv"
+# The edited file's line in the wheel's RECORD gets its new hash and size, as
+# a build backend's own RECORD would give them, so that the edited wheel
+# stays one an installer that checks RECORD takes.
 cat > "$work/edit-wheel.py" <<'EOF'
+import base64
+import csv
+import hashlib
+import io
 import os
 import sys
 import zipfile
@@ -79,20 +86,35 @@ import zipfile
 edit, path = sys.argv[1], sys.argv[2]
 with zipfile.ZipFile(path) as wheel:
     entries = [(info, wheel.read(info)) for info in wheel.infolist()]
-changed = False
+edited: dict[str, bytes] = {}
+for info, data in entries:
+    if edit == "release-metadata" and info.filename.endswith(".dist-info/METADATA"):
+        lines = data.decode().splitlines(keepends=True)
+        kept = [line for line in lines if not line.startswith("Requires-Dist: httpx")]
+        if kept != lines:
+            edited[info.filename] = "".join(kept).encode()
+    elif edit == "source-on-3.15" and info.filename == "xrio/__init__.py":
+        edited[info.filename] = data + b"\nimport imghdr\n"
+if not edited:
+    sys.exit(f"{path}: nothing to change for {edit}")
+recorded: set[str] = set()
 with zipfile.ZipFile(f"{path}.new", "w", zipfile.ZIP_DEFLATED) as wheel:
     for info, data in entries:
-        if edit == "release-metadata" and info.filename.endswith(".dist-info/METADATA"):
-            lines = data.decode().splitlines(keepends=True)
-            kept = [line for line in lines if not line.startswith("Requires-Dist: httpx")]
-            changed = changed or kept != lines
-            data = "".join(kept).encode()
-        elif edit == "source-on-3.15" and info.filename == "xrio/__init__.py":
-            data += b"\nimport imghdr\n"
-            changed = True
+        data = edited.get(info.filename, data)
+        if info.filename.endswith(".dist-info/RECORD"):
+            rows = list(csv.reader(io.StringIO(data.decode())))
+            for row in rows:
+                if row and row[0] in edited:
+                    new = edited[row[0]]
+                    digest = base64.urlsafe_b64encode(hashlib.sha256(new).digest()).rstrip(b"=").decode()
+                    row[1:3] = [f"sha256={digest}", str(len(new))]
+                    recorded.add(row[0])
+            text = io.StringIO()
+            csv.writer(text, lineterminator="\n").writerows(rows)
+            data = text.getvalue().encode()
         wheel.writestr(info, data)
-if not changed:
-    sys.exit(f"{path}: nothing to change for {edit}")
+if recorded != edited.keys():
+    sys.exit(f"{path}: RECORD does not list {sorted(edited.keys() - recorded)}")
 os.replace(f"{path}.new", path)
 EOF
 
@@ -123,7 +145,7 @@ refused() {
   output=$(
     cd "$work/$name" \
       && PATH=$path XRIO_TEST_REAL_UV=$real_uv XRIO_TEST_WHEEL_EDIT=$wheel_edit \
-        XRIO_TEST_EDIT_WHEEL="$work/edit-wheel.py" UV_PROJECT_ENVIRONMENT="$work/$name/.venv" bash check.sh 2>&1
+        XRIO_TEST_WHEEL_EDITOR="$work/edit-wheel.py" UV_PROJECT_ENVIRONMENT="$work/$name/.venv" bash check.sh 2>&1
   ) || status=$?
   if ((status == 0)); then
     echo "check.sh passed $name, which it must refuse" >&2
