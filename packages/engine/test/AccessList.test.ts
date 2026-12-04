@@ -592,6 +592,11 @@ describe.runIf(process.platform === "win32")("AccessList on Windows", () => {
         mkdirSync(folder)
         const identifier = yield* AccessList.user
         icacls(folder, "/inheritance:r", "/grant:r", `*${identifier}:F`, "*S-1-5-18:F", "*S-1-3-4:(OI)(CI)(RC)")
+        // Under the user's temporary folder, icacls keeps what the folder took from above as grants of its own, passed
+        // on, this user's among them, as a hosted runner showed: each of this user's is removed, and one given again for
+        // the folder alone.
+        icacls(folder, "/remove:g", `*${identifier}`)
+        icacls(folder, "/grant", `*${identifier}:F`)
         assert.include(yield* AccessList.folderProblem(folder), "could not open again")
         yield* AccessList.ensurePrivate(folder)
         assert.isUndefined(yield* AccessList.folderProblem(folder))

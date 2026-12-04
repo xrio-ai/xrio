@@ -611,13 +611,16 @@ const icacls = (path: string, args: ReadonlyArray<string>) => runProgram(path, "
 
 /**
  * Gives the folder at `folder`, as the system resolves it, `privateList`'s
- * entries in place of whatever it had, as `chmod 0700` makes a folder
- * private on Linux, in steps that each leave it no wider than before: this
- * user's, the system's and the owner's grants are set, which all within it
- * take from it; then what it took from above is dropped; then each grant of
- * its own to another account is removed. An entry within keeps any grant of
- * its own, which `problemWithin` refuses. The folder's own list is then read
- * again, and the call fails unless it is private and passes privacy on.
+ * entries and no grant to anyone else but the administrators, as `chmod
+ * 0700` makes a folder private on Linux, in steps that each leave it no
+ * wider than before: this user's, the system's and the owner's grants are
+ * set, which all within it take from it; then what it took from above is
+ * dropped, or kept as grants of its own, as `icacls` keeps them under a
+ * user's temporary folder on a hosted runner; then each grant of its own to
+ * an account but this user, the system and the administrators is removed.
+ * An entry within keeps any grant of its own, which `problemWithin`
+ * refuses. The folder's own list is then read again, and the call fails
+ * unless it is private and passes privacy on.
  */
 export const makePrivate = Effect.fn("AccessList.makePrivate")(function*(folder: string) {
   const identifier = yield* user
