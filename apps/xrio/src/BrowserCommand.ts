@@ -8,9 +8,10 @@ import { InvalidRequest } from "xrio-contract"
 import * as AppArmorProfile from "./AppArmorProfile.ts"
 import * as BrowserBuilds from "./BrowserBuilds.ts"
 import { configFlag } from "./ConfigFile.ts"
+import { storageLine } from "./EngineLines.ts"
 import { databaseNotFetched, Exit, notInstalled, notUpdated, usageError } from "./ExitCode.ts"
 import * as LocationDatabaseFetch from "./LocationDatabaseFetch.ts"
-import { failWith, jsonLine, printableLine, valueCut, warn, writeOutput, writeOwnOutput } from "./Output.ts"
+import { failWith, jsonLine, printableLine, warn, writeOutput, writeOwnOutput } from "./Output.ts"
 import * as PinnedBuild from "./PinnedBuild.ts"
 import {
   browserDirectoryOf,
@@ -58,12 +59,8 @@ const readNewerList = <E, R>(
       fail(
         error._tag === "ReleaseUnavailable"
           ? `The release list cannot be read: ${error.reason}`
-          : error._tag === "StorageUnavailable"
-          ? `The release lists read before cannot be read at ${valueCut(error.path)}: ${valueCut(error.reason)}; `
-            + "--state-directory names where they are kept"
-          // Its words are in its reason, as `xrio fetch` gives them: its message is empty.
-          : error._tag === "MigrationFailed"
-          ? `The state directory's database cannot be used: ${error.reason}`
+          : error._tag === "StorageUnavailable" || error._tag === "MigrationFailed"
+          ? storageLine(error, "ReadReleaseLists")
           : `The release lists read before cannot be read or kept: ${Storage.reasonOf(error)}`
       )
     )
