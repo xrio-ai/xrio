@@ -321,8 +321,9 @@ export const libproc = Effect.fn("SocketCalls.libproc")(function*(path: string =
     for (let at = 0; at + FDINFO_SIZE <= bytes; at += FDINFO_SIZE) {
       if (descriptors.readUInt32LE(at + 4) !== PROX_FDTYPE_SOCKET) continue
       const fd = descriptors.readInt32LE(at)
-      // A descriptor closed since the list was read gives less, or nothing;
-      // any other socket's record is whole, whatever its kind.
+      // A descriptor closed since the list was read gives less, or nothing.
+      // Any other socket's record is taken to come whole, whatever its kind,
+      // which the macOS case that reads this process's sockets checks.
       const read = functions.proc_pidfdinfo(pid, fd, PROC_PIDFDSOCKETINFO, socket, SOCKET_FDINFO_SIZE)
       if (read < SOCKET_FDINFO_SIZE) whole = false
       const found = parseSocket(socket.subarray(0, Math.max(read, 0)))

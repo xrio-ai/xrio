@@ -140,8 +140,9 @@ describe("ProcessSockets.makeOwners", () => {
     }))
 
   // A connecting client's socket is established, as "SocketCalls.libproc on
-  // macOS" reads one on macOS 27.2.1, or has closed its own end, as it does
-  // once it has shut its end for sending. A connection in TIME-WAIT may be
+  // macOS" reads one on macOS 27.2.1, or has closed its own end, as TCP's
+  // rules have it do once it has shut its end for sending, which was not read
+  // on macOS. A connection in TIME-WAIT may be
   // reopened by a new connection with the same ends (RFC 1122, 4.2.2.13),
   // another user's among them. A socket a process still holds in any other
   // state is a case only a stand-in can give.
@@ -205,10 +206,10 @@ describe("ProcessSockets.makeOwners", () => {
       }
     }))
 
-  // A read of the Engine's process that is not whole, as when a socket
-  // closes between the list of its descriptors and the read of its record,
-  // is a race only a stand-in can give.
-  it.effect("cannot tell a connection's socket when the read of the Engine's own sockets is not whole, and says so", () =>
+  // A read of a process's sockets that is not whole, as when a socket closes
+  // between the list of its descriptors and the read of its record, is a
+  // race only a stand-in can give.
+  it.effect("cannot tell a connection's socket when the read of either process's sockets is not whole, and says so", () =>
     Effect.gen(function*() {
       const { calls } = standIn([[10, [browserEnd(50001)]]], engineEnds, undefined, [process.pid])
       const owners = yield* makeOwners(calls)
@@ -216,9 +217,12 @@ describe("ProcessSockets.makeOwners", () => {
         yield* Effect.flip(owners.ownerOf(client(50001), relay)),
         new OwnerUnknown({ reason: "the Engine's own sockets could not all be read" })
       )
-      // A read of the holder's that is not whole still finds what it read.
+      // The holder's read not whole, the Engine's whole.
       const { calls: holderCut } = standIn([[10, [browserEnd(50001)]]], engineEnds, undefined, [10])
-      assert.strictEqual(yield* (yield* makeOwners(holderCut)).ownerOf(client(50001), relay), user)
+      assert.deepStrictEqual(
+        yield* Effect.flip((yield* makeOwners(holderCut)).ownerOf(client(50001), relay)),
+        new OwnerUnknown({ reason: "the sockets of the process that holds it could not all be read" })
+      )
     }))
 
   // A process ending while its sockets are read is a race only a stand-in

@@ -22,6 +22,13 @@ const isEnd = (local: Endpoint, remote: Endpoint) => {
 /** The states of a connecting client's socket: established, or closed at its end and waiting for the other's. */
 const clientStates: ReadonlySet<number> = new Set([TcpState.established, TcpState.finWait1, TcpState.finWait2])
 
+/**
+ * The states of the Engine's own end of a connection being checked: the
+ * Relay holds it unread and open until the check ends, so it is established,
+ * or waits for its own close once the client has closed.
+ */
+const ownStates: ReadonlySet<number> = new Set([TcpState.established, TcpState.closeWait])
+
 /** The TCP sockets a process held while it was the same process of `user`'s, and whether all were read. */
 type Held = { readonly user: number; readonly sockets: ReadonlyArray<TcpSocket>; readonly whole: boolean } | undefined
 
@@ -144,8 +151,9 @@ const attempt = <A>(call: () => A) =>
  *   end among them: not taken ("matches a socket by both its ends, and never
  *   takes the Engine's own end of the connection for it").
  * - A socket in a state no connecting client's socket is in, as closed after
- *   a reset, which frees its ends, or TIME_WAIT, whose ends TCP lets a new
- *   connection take over: not taken ("never takes a socket in the closed
+ *   a reset, which keeps its ends but leaves its port free, or TIME_WAIT,
+ *   whose ends TCP's rules let a new connection take over in some cases: not
+ *   taken ("never takes a socket in the closed
  *   state, as a reset one is, for a connection with its ends", "takes a
  *   socket for a connection's only in a state a connecting client's socket is
  *   in").
@@ -155,11 +163,11 @@ const attempt = <A>(call: () => A) =>
  *   the Engine's end shows the client closed or stopped sending, which only
  *   the client's end tells apart from another user's half-close ("cannot read
  *   the user of a connection its client closed or shut for sending, and says
- *   so"). A read of a process of `user`'s that is not whole can miss the
- *   socket, which is then refused so; one it found was read whole.
- * - The read of the Engine's own sockets is not whole, so its end of this
- *   connection may be the one missing: {@link OwnerUnknown} ("cannot tell a
- *   connection's socket when the read of the Engine's own sockets is not
+ *   so").
+ * - A read that is not whole, of the Engine's own sockets, so that its end of
+ *   this connection may be the one missing, or of the sockets of the process
+ *   that holds the socket found: {@link OwnerUnknown} ("cannot tell a
+ *   connection's socket when the read of either process's sockets is not
  *   whole, and says so").
  * - The Engine's own end is not listed: {@link OwnerUnknown} ("takes a socket
  *   found only with the Engine's end of its connection listed by a read after
@@ -226,14 +234,15 @@ export const makeOwners = Effect.fn("ProcessSockets.makeOwners")(
       }
       const [ownEnd] = ownEnds
       if (ownEnd?.state === TcpState.closed) return yield* new ConnectionClosed()
-      // The Relay holds its end unread and open until the check ends, so it
-      // is established, or waits for its own close once the client has closed.
-      if (ownEnd !== undefined && ownEnd.state !== TcpState.established && ownEnd.state !== TcpState.closeWait) {
+      if (ownEnd !== undefined && !ownStates.has(ownEnd.state)) {
         return yield* new OwnerUnknown({
           reason: "the Engine's own end of the connection is in a state no connection being checked is in"
         })
       }
       if (holder !== undefined) {
+        if (holder.held?.whole !== true) {
+          return yield* new OwnerUnknown({ reason: "the sockets of the process that holds it could not all be read" })
+        }
         if (ownEnd === undefined) {
           return yield* new OwnerUnknown({ reason: "the Engine's own end of the connection is not listed" })
         }
