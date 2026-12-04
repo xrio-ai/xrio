@@ -20,7 +20,12 @@
 #    before its start is read;
 # 8. a chain of parents breaks at a parent that started after its child, as a
 #    reused id gives, and a process whose chain breaks is the job's only when
-#    it started after the watch and runs a program from the job's folders.
+#    it started after the watch and runs a program from the job's folders;
+# and, of the sampler's beat:
+# 9. a reader of the beat that holds it as Get-Content does, again and again
+#    for some seconds, as checks read it, does not end the sampler;
+# 10. a beat held so that no one may write it for longer than the sampler
+#    tries ends the sampler, and the check and the stop print its error.
 # The start's own failure, when its sampler never samples, has no case here:
 # it needs a sampler that cannot read the sockets from its first sample. Nor
 # has a process given a stopped process's id, which Windows does not do on
@@ -155,6 +160,46 @@ if ($result.Code -eq 0 -or $result.Printed -notmatch "the sampler had not sample
   $failures += "sampler stalled: the stop did not fail saying so:`n$($result.Printed)"
 }
 
+# 9. A reader of the beat, as Get-Content reads it, for 5 s on end: before the
+# beat was shared, the first write that met such a read ended the sampler.
+$result = Invoke-Watched "beat-read" {
+  param($record)
+  $end = (Get-Date).AddSeconds(5)
+  while ((Get-Date) -lt $end) { $null = Get-Content "$record.beat" -ErrorAction SilentlyContinue }
+  $printed = & pwsh -NoProfile -NonInteractive -File $watch check $record
+  if ($LASTEXITCODE -ne 0) { $script:failures += "beat read: the check failed:`n$($printed -join "`n")" }
+}
+if ($result.Code -ne 0) {
+  $failures += "beat read: the stop failed:`n$($result.Printed)"
+}
+
+# 10. A beat held for 3 s so that no one may write it, longer than the sampler
+# tries a write, and then let go.
+$result = Invoke-Watched "beat-held" {
+  param($record)
+  # Taken between two of the sampler's writes, which hold the file for a moment.
+  $held = $null
+  foreach ($try in 1..50) {
+    try {
+      $held = [IO.File]::Open("$record.beat", [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::None)
+      break
+    } catch [IO.IOException] {
+      Start-Sleep -Milliseconds 20
+    }
+  }
+  if (-not $held) { throw "beat held: the beat could not be taken" }
+  try { Start-Sleep -Seconds 3 } finally { $held.Dispose() }
+  Start-Sleep -Seconds 1
+  $printed = (& pwsh -NoProfile -NonInteractive -File $watch check $record) -join "`n"
+  if ($LASTEXITCODE -eq 0 -or $printed -notmatch "The sampler's error output:" -or $printed -notmatch "beat") {
+    $script:failures += "beat held: the check did not fail printing the sampler's error:`n$printed"
+  }
+}
+if ($result.Code -eq 0 -or $result.Printed -notmatch "the sampler had ended before the stop" -or
+  $result.Printed -notmatch "The sampler's error output:") {
+  $failures += "beat held: the stop did not fail printing the sampler's error:`n$($result.Printed)"
+}
+
 # 6. to 8., by the watch's functions, in a scope of their own.
 $functions = & {
   . $watch
@@ -241,7 +286,7 @@ if ($failures.Count -gt 0) {
   foreach ($failure in $failures) { "::error::$failure" }
   exit 1
 }
-"The watch passed a server on 127.0.0.1, stopped and failed on one on 127.0.0.2 with its parent running or ended, failed with its sampler ended or not sampling, threw a failed reading, stopped a process only as itself and through its handle, and read the made-up chains of parents"
+"The watch passed a server on 127.0.0.1, stopped and failed on one on 127.0.0.2 with its parent running or ended, failed with its sampler ended or not sampling, kept sampling while its beat was read and failed printing the sampler's error when its beat could not be written, threw a failed reading, stopped a process only as itself and through its handle, and read the made-up chains of parents"
 # The cases' stops that failed, as they should, leave their exit code in
 # LASTEXITCODE, which the runner's shell would give as the step's.
 exit 0

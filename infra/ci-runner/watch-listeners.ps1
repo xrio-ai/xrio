@@ -59,7 +59,15 @@
 # A sample that cannot read the sockets or the processes ends the sampler, and
 # writes no beat, so that the next check and the stop fail. Tests that a step
 # starts before such a failure run to their end unwatched, and the job then
-# fails; the steps after it run none.
+# fails; the steps after it run none. What the sampler wrote as it ended is
+# kept beside the record, and the check and the stop print it.
+#
+# The beat is a file the sampler writes each second and each check reads. On
+# Windows a write to a file another process holds open for reading fails, as
+# Get-Content and Set-Content open it, so both open it through a handle that
+# lets the other in, and the sampler tries a write again, for up to a second,
+# while some other reader holds it: a beat that cannot be written in that
+# time ends the sampler, as a failed sample does.
 param([string]$Command, [string]$Record)
 $ErrorActionPreference = "Stop"
 
@@ -196,6 +204,53 @@ $workerFile = "$Record.worker"
 $sinceFile = "$Record.since"
 $samplerFile = "$Record.sampler"
 $beatFile = "$Record.beat"
+$samplerErrorFile = "$Record.sampler-errors"
+
+# What the sampler wrote to its error output, as it ended, for a check or a
+# stop that finds it ended or not sampling: nothing when it wrote nothing.
+function Get-SamplerErrors {
+  $errors = "$(Get-Content $samplerErrorFile -Raw -ErrorAction SilentlyContinue)".Trim()
+  if ($errors) { "The sampler's error output:"; $errors }
+}
+
+# Writes $Text as the beat, through a handle that lets a reader in, and tries
+# again for up to a second while another process holds the file in a way
+# that keeps a writer out, as Get-Content does: another failure is thrown.
+function Write-Beat([string]$Text) {
+  $share = [IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete
+  $deadline = (Get-Date).AddSeconds(1)
+  while ($true) {
+    try {
+      $stream = [IO.File]::Open($beatFile, [IO.FileMode]::Create, [IO.FileAccess]::Write, $share)
+      try {
+        $bytes = [Text.Encoding]::UTF8.GetBytes($Text)
+        $stream.Write($bytes, 0, $bytes.Length)
+      } finally {
+        $stream.Dispose()
+      }
+      return
+    } catch [IO.IOException] {
+      if ((Get-Date) -gt $deadline) { throw }
+      Start-Sleep -Milliseconds 20
+    }
+  }
+}
+
+# The beat's text, read through a handle that lets the sampler write it
+# meanwhile, or nothing where there is no beat or it cannot be read now.
+function Read-Beat {
+  $share = [IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete
+  try {
+    $stream = [IO.File]::Open($beatFile, [IO.FileMode]::Open, [IO.FileAccess]::Read, $share)
+  } catch [IO.IOException] {
+    return
+  }
+  try {
+    [IO.StreamReader]::new($stream).ReadToEnd()
+  } finally {
+    $stream.Dispose()
+  }
+}
 
 # The sampler's process, if it still runs, as the process table gives it: the
 # process of the id it was started with, whose command line is still the
@@ -208,10 +263,10 @@ function Get-Sampler {
 
 # The sampler's last beat, as its count and its time, or nothing before its
 # first. The sampler writes the file again each second, which empties it for
-# a moment, so a read that finds no beat is tried again.
+# a moment, so a read that finds no beat is tried again (`Read-Beat`).
 function Get-Beat {
   foreach ($try in 1..5) {
-    $beat = "$(Get-Content $beatFile -ErrorAction SilentlyContinue)" -split " "
+    $beat = "$(Read-Beat)".Trim() -split " "
     if ($beat.Count -eq 2) {
       return @{ Count = $beat[0]; At = [datetime]::Parse($beat[1], $null, "RoundtripKind") }
     }
@@ -243,8 +298,8 @@ switch ($Command) {
     Set-Content $workerFile $worker
     Set-Content $sinceFile $since.ToString("o")
     New-Item -ItemType File -Force $Record | Out-Null
-    Remove-Item $beatFile -ErrorAction SilentlyContinue
-    $sampler = Start-Process pwsh -PassThru -WindowStyle Hidden -ArgumentList @(
+    Remove-Item $beatFile, $samplerErrorFile -ErrorAction SilentlyContinue
+    $sampler = Start-Process pwsh -PassThru -WindowStyle Hidden -RedirectStandardError $samplerErrorFile -ArgumentList @(
       "-NoProfile", "-NonInteractive", "-File", $PSCommandPath, "sample", $Record
     )
     Set-Content $samplerFile $sampler.Id
@@ -253,6 +308,7 @@ switch ($Command) {
     $deadline = (Get-Date).AddSeconds(30)
     while (-not (Test-Path $beatFile)) {
       if ($sampler.HasExited -or (Get-Date) -gt $deadline) {
+        Get-SamplerErrors
         throw "The sampler, process $($sampler.Id), did not sample"
       }
       Start-Sleep -Milliseconds 200
@@ -268,13 +324,14 @@ switch ($Command) {
       # A sample that fails throws before its beat, and ends the sampler.
       Get-NewSockets $baseline $worker $since -Stop | Add-Content $Record
       $beats += 1
-      Set-Content $beatFile "$beats $((Get-Date).ToString('o'))"
+      Write-Beat "$beats $((Get-Date).ToString('o'))"
       Start-Sleep -Seconds 1
     }
   }
   "check" {
     $beat = Get-Beat
     if (-not (Get-Sampler) -or -not (Test-Recent $beat)) {
+      Get-SamplerErrors
       "::error::The listener watch: its sampler has ended or stopped sampling, so no tests run unwatched"
       exit 1
     }
@@ -305,6 +362,7 @@ switch ($Command) {
       $failed += "a process of this job held a socket off loopback, and was stopped: $($jobs -join '; ')"
     }
     if ($failed.Count -gt 0) {
+      Get-SamplerErrors
       foreach ($reason in $failed) { "::error::The listener watch: $reason" }
       exit 1
     }
