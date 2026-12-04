@@ -51,6 +51,9 @@ out=$4
 notes=$5
 notice_name=LOCATION_DATABASE_NOTICE.txt
 notice=$repository/apps/xrio/$notice_name
+# So that `cd` takes a relative folder from the working directory, and prints
+# nothing of its own, whatever CDPATH the caller's shell set.
+unset CDPATH
 here=$(cd "$(dirname "$0")" && pwd)
 
 [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "$version is not a version of four numbers"

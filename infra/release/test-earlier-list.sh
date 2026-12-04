@@ -3,6 +3,9 @@
 # Checks earlier-list.sh against fixtures/curl.sh, a stand-in for curl that
 # answers as GitHub's REST API does. Nothing reaches the network.
 set -euo pipefail
+# So that `cd` takes a relative folder from the working directory, and prints
+# nothing of its own, whatever CDPATH the caller's shell set.
+unset CDPATH
 here=$(cd "$(dirname "$0")" && pwd)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
