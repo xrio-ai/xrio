@@ -1,20 +1,24 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 /**
- * Every source file of the repository's own states its license in an
- * `SPDX-License-Identifier` line in its header, and every patch to the
- * browser in a `License:` trailer. `browser/tools/export.sh` refuses to
- * export a commit without that trailer, but a patch edited by hand, or
- * written by a Chromium roll, reaches the repository without passing it;
- * this test, which `pnpm check` runs on every pull request, holds both.
+ * Every source file of the repository's own starts with an
+ * `SPDX-License-Identifier` line, and every patch to the browser states its
+ * license in a `License:` trailer. `browser/tools/export.sh` refuses to
+ * export a commit without that trailer, but a patch edited by hand reaches
+ * the repository without passing it; this test, which `pnpm check` runs on
+ * every pull request, holds both.
  *
  * Each file Git tracks is either a source file, which needs the line, or
- * another kind the test names, as a document, data or a license text, which
- * does not. A file of a kind the test does not know fails it, so that a new
- * language is sorted when it first comes, not left unchecked.
+ * another kind the test names, which does not. Source is code, configuration
+ * written in a language of its own, and the settings files of Git and the
+ * tools, each of which holds a comment. The other kinds are documents, data
+ * and test fixtures, license texts, binary files, the lists a tool reads line
+ * by line as its entries, and a file a tool reads whole as one value. A file
+ * of a kind the test does not know fails it, so that a new kind is sorted
+ * when it first comes, not left unchecked.
  */
 import { Schema } from "effect"
 import { execFileSync } from "node:child_process"
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { basename, dirname, extname, join } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -24,25 +28,17 @@ import { isCheckout, trackedFiles } from "./TrackedFiles.ts"
 /** The repository's root, above this file's folder. */
 const root = fileURLToPath(new URL("../", import.meta.url))
 
-/** The extensions of source files: each of a language that holds a comment. */
+/** The extensions of source files: code, and configuration in a language of its own. */
 const sourceExtensions: ReadonlySet<string> = new Set([
-  ".c",
   ".cc",
-  ".cjs",
-  ".cpp",
+  ".conf",
   ".css",
-  ".cts",
   ".gn",
-  ".gni",
   ".h",
-  ".htm",
   ".html",
   ".inc",
   ".js",
   ".mjs",
-  ".mm",
-  ".mojom",
-  ".mts",
   ".pdl",
   ".py",
   ".sh",
@@ -52,24 +48,30 @@ const sourceExtensions: ReadonlySet<string> = new Set([
   ".yml"
 ])
 
-/** The names of source files that have no extension of the list above. */
-const sourceNames: ReadonlySet<string> = new Set(["Dockerfile"])
+/** The names of source files with no extension of the list above: Git's and the tools' settings. */
+const sourceNames: ReadonlySet<string> = new Set([
+  ".env.example",
+  ".gitattributes",
+  ".gitignore",
+  ".shellcheckrc",
+  "Dockerfile"
+])
 
 /**
- * The extensions of files that are not source: documents, data, test
- * fixtures and license texts, many in formats that hold no comment. A
- * browser patch, `.patch`, states its license in its own trailer instead.
+ * The extensions of files that are not source: documents (`.md`), data and
+ * test fixtures (`.aff`, `.bdic`, `.db`, `.dic`, `.json`, `.pem`, `.typed`),
+ * license texts (`.license`), and lists a tool reads line by line (`.packages`,
+ * `.txt`), as `browser/fonts/sources.txt`, which the browser's build reads as
+ * one of its inputs. A browser patch, `.patch`, states its license in its own
+ * trailer instead.
  */
 const otherExtensions: ReadonlySet<string> = new Set([
   ".aff",
   ".bdic",
-  ".conf",
   ".db",
   ".dic",
   ".json",
-  ".jsonc",
   ".license",
-  ".lock",
   ".md",
   ".packages",
   ".patch",
@@ -78,23 +80,19 @@ const otherExtensions: ReadonlySet<string> = new Set([
   ".typed"
 ])
 
-/** The names of files that are not source and have no extension of the list above. */
-const otherNames: ReadonlySet<string> = new Set([
-  ".env.example",
-  ".gitattributes",
-  ".gitignore",
-  ".node-version",
-  ".shellcheckrc",
-  "LICENSE",
-  "series"
-])
+/**
+ * The names of files that are not source and have no extension of the list
+ * above: license texts, the browser patches' `series`, which `export.sh`
+ * writes and `import.sh` reads as a list, and `.node-version`, which version
+ * managers read whole as one value.
+ */
+const otherNames: ReadonlySet<string> = new Set([".node-version", "LICENSE", "series"])
 
 /**
- * Source files that need no SPDX line, by their paths from the repository's
- * root: `pnpm-lock.yaml`, which pnpm writes whole and in which it keeps no
- * comment.
+ * Files that need no SPDX line, by their paths from the repository's root:
+ * the lockfiles, which pnpm and uv write whole.
  */
-const generated: ReadonlySet<string> = new Set(["pnpm-lock.yaml"])
+const generatedFiles: ReadonlySet<string> = new Set(["pnpm-lock.yaml", "sdks/python/uv.lock"])
 
 /**
  * The manifest of the detectors the parity harness serves, copied in from
@@ -105,30 +103,28 @@ const detectorManifest = "tests/reference/detectors/manifest.json"
 /** What this test reads of the detectors' manifest: the files it lists. */
 const DetectorManifest = Schema.fromJsonString(Schema.Struct({ files: Schema.Record(Schema.String, Schema.Unknown) }))
 
-/**
- * The copied detectors' files, by their paths from the repository's root:
- * those the manifest lists in a folder whose `LICENSE` it lists too. They
- * keep their projects' text as it was, and that `LICENSE` states their
- * license. A file of ours beside them, as the script that posts a detector's
- * results or the page that loads it, is source as any other.
- */
-const copiedDetectorFiles = (folder: string): ReadonlySet<string> => {
-  const manifestPath = join(folder, detectorManifest)
-  if (!existsSync(manifestPath)) return new Set()
-  const listed = Object.keys(Schema.decodeUnknownSync(DetectorManifest)(readFileSync(manifestPath, "utf8")).files)
-  return new Set(
-    listed
-      .filter((file) => listed.includes(join(dirname(file), "LICENSE")))
-      .map((file) => join(dirname(detectorManifest), file))
-  )
-}
+/** The `LICENSE` beside `file`, in its folder. */
+const licenseOf = (file: string) => join(dirname(file), "LICENSE")
 
 /**
- * The lines of a file's header that may hold its SPDX line: room for a
- * shebang, an XML declaration and a document type before the comment that
- * holds it.
+ * The copied detectors' files, by their paths from the repository's root:
+ * those the manifest lists in a folder whose `LICENSE` it lists too and Git
+ * tracks, `tracked`. They keep their projects' text as it was, and that
+ * `LICENSE` states their license. A file of ours beside them, as the script
+ * that posts a detector's results or the page that loads it, is source as any
+ * other.
  */
-const headerLines = 5
+const copiedDetectorFiles = (folder: string, tracked: ReadonlySet<string>): ReadonlySet<string> => {
+  if (!tracked.has(detectorManifest)) return new Set()
+  const manifestFolder = dirname(detectorManifest)
+  const text = readFileSync(join(folder, detectorManifest), "utf8")
+  const listed = Object.keys(Schema.decodeUnknownSync(DetectorManifest)(text).files)
+  return new Set(
+    listed
+      .filter((file) => listed.includes(licenseOf(file)) && tracked.has(join(manifestFolder, licenseOf(file))))
+      .map((file) => join(manifestFolder, file))
+  )
+}
 
 /**
  * An SPDX license expression: identifiers joined by `AND`, `OR` or `WITH`,
@@ -137,14 +133,81 @@ const headerLines = 5
 const licenseExpression = /^\(*[A-Za-z0-9][A-Za-z0-9.+-]*\)*(?: (?:AND|OR|WITH) \(*[A-Za-z0-9][A-Za-z0-9.+-]*\)*)*$/
 
 /**
- * Whether `line` states a license: the marker, then a license expression,
- * after which only the end of a block comment may come.
+ * A line that may come before a file's SPDX line: an XML declaration, a
+ * document type, or a line that only opens a comment. A shebang may too, as
+ * the first line.
  */
-const statesLicense = (line: string, marker: string): boolean => {
-  const start = line.indexOf(marker)
-  if (start === -1) return false
-  const expression = line.slice(start + marker.length).replace(/\s*(?:\*\/|-->)?\s*$/, "")
-  return licenseExpression.test(expression)
+const preamble = /^(?:<\?xml\b.*\?>|<!doctype\b[^>]*>|\s*(?:\/\*+|<!--))\s*$/i
+
+/**
+ * The SPDX line: the marker and its license expression, after nothing but a
+ * comment's mark, and before nothing but the end of a block comment.
+ */
+const spdxLine = /^\s*(?:(?:\/\/|#|\/\*+|\*|<!--)\s*)?SPDX-License-Identifier: (.*?)\s*(?:\*\/|-->)?\s*$/
+
+/**
+ * Whether the file whose text is `text` starts with its SPDX line: the first
+ * line that is neither a shebang on the first line nor of the `preamble` is
+ * one, with a license expression.
+ */
+const startsWithSpdxLine = (text: string): boolean => {
+  const lines = text.split("\n")
+  const first = lines.findIndex((line, index) => !(index === 0 && line.startsWith("#!")) && !preamble.test(line))
+  const expression = spdxLine.exec(lines[first] ?? "")?.[1]
+  return expression !== undefined && licenseExpression.test(expression)
+}
+
+/**
+ * The commit message of the patch whose text is `text`, as `git log
+ * --format=%B` gives it to `export.sh`: its subject, a blank line, and its
+ * body, which runs from the blank line after the mail's headers to the `---`
+ * line before the patch's summary; a line of the diff below it is no part of
+ * it. A header too long for a line goes on in lines that start with a blank.
+ */
+const commitMessage = (text: string): string | undefined => {
+  const lines = text.split("\n")
+  const headersEnd = lines.indexOf("")
+  const bodyEnd = lines.indexOf("---", headersEnd)
+  if (headersEnd === -1 || bodyEnd === -1) return undefined
+  const subjectStart = lines.findIndex((line, index) => index < headersEnd && line.startsWith("Subject: "))
+  if (subjectStart === -1) return undefined
+  const subjectEnd = lines.findIndex((line, index) => index > subjectStart && !/^[ \t]/.test(line))
+  const subject = lines.slice(subjectStart, subjectEnd).join("").slice("Subject: ".length)
+  return [subject, "", ...lines.slice(headersEnd + 1, bodyEnd)].join("\n")
+}
+
+/**
+ * Whether the patch whose text is `text` has a `License:` trailer with a
+ * license expression, as `git interpret-trailers --parse` reads the trailers
+ * of its commit message, which is how `export.sh` reads them.
+ */
+const hasLicenseTrailer = (text: string): boolean => {
+  const message = commitMessage(text)
+  if (message === undefined) return false
+  const trailers = execFileSync("git", ["interpret-trailers", "--parse"], { input: message, encoding: "utf8" })
+  return trailers.split("\n").some((line) =>
+    line.startsWith("License: ") && licenseExpression.test(line.slice("License: ".length))
+  )
+}
+
+/**
+ * The browser patches among `tracked`, by their paths from the root: each
+ * `.patch` file under `browser/patches/`, and each file a `series` there
+ * names, whatever its name, since `import.sh` applies every file its series
+ * names. A `series` names each by its path from its own folder, one to a line,
+ * and skips blank lines and those that start with `#`, as `import.sh` does.
+ */
+const browserPatches = (folder: string, tracked: ReadonlyArray<string>): ReadonlySet<string> => {
+  const underPatches = tracked.filter((file) => file.startsWith("browser/patches/"))
+  const named = underPatches
+    .filter((file) => basename(file) === "series")
+    .flatMap((series) =>
+      readFileSync(join(folder, series), "utf8")
+        .split("\n")
+        .filter((line) => !/^\s*(?:#|$)/.test(line))
+        .map((line) => join(dirname(series), line))
+    )
+  return new Set([...underPatches.filter((file) => file.endsWith(".patch")), ...named])
 }
 
 /**
@@ -160,46 +223,31 @@ const kindOf = (file: string, text: string): "source" | "other" | "unknown" => {
 }
 
 /**
- * Whether the browser patch whose text is `text` has a `License:` trailer: a
- * line in the last paragraph of its commit message, as `git
- * interpret-trailers` reads trailers and `export.sh` asks for this one. The
- * message runs from the blank line after the mail's headers to the `---`
- * line before the patch's summary; a line of the diff below it never counts.
- */
-const hasLicenseTrailer = (text: string): boolean => {
-  const lines = text.split("\n")
-  const start = lines.indexOf("")
-  const end = lines.indexOf("---", start)
-  if (start === -1 || end === -1) return false
-  const paragraphs = lines
-    .slice(start + 1, end)
-    .join("\n")
-    .split(/\n\s*\n/)
-    .filter((paragraph) => paragraph.trim() !== "")
-  const trailers = paragraphs.at(-1)?.split("\n") ?? []
-  return trailers.some((line) => line.startsWith("License: ") && statesLicense(line, "License: "))
-}
-
-/**
- * What the checkout at `folder` lacks, one line for each file Git tracks
- * there that breaks the rule above, by its path from it, in Git's order.
+ * What the checkout at `folder` lacks, one line for each file that breaks
+ * the rule above, by its path from it: each file Git tracks there, in Git's
+ * order, then each patch a `series` names that Git does not track.
  */
 const licenseLineFaults = (folder: string): Array<string> => {
-  const copied = copiedDetectorFiles(folder)
-  return trackedFiles(folder).flatMap((file) => {
+  const files = trackedFiles(folder)
+  const tracked = new Set(files)
+  const copied = copiedDetectorFiles(folder, tracked)
+  const patches = browserPatches(folder, files)
+  const untrackedPatches = [...patches]
+    .filter((patch) => !tracked.has(patch))
+    .map((patch) => `${patch}: named by its series, but not in the repository`)
+  return files.flatMap((file) => {
     const text = readFileSync(join(folder, file), "latin1")
-    if (file.startsWith("browser/patches/") && file.endsWith(".patch")) {
+    if (patches.has(file)) {
       return hasLicenseTrailer(text) ? [] : [`${file}: no License: trailer in its commit message`]
     }
+    if (generatedFiles.has(file) || copied.has(file)) return []
     const kind = kindOf(file, text)
     if (kind === "unknown") {
       return [`${file}: of a kind this test does not know; add its extension or name to a list`]
     }
-    if (kind === "other" || generated.has(file) || copied.has(file)) return []
-    return text.split("\n", headerLines).some((line) => statesLicense(line, "SPDX-License-Identifier: "))
-      ? []
-      : [`${file}: no SPDX-License-Identifier line in its first ${headerLines} lines`]
-  })
+    if (kind === "other") return []
+    return startsWithSpdxLine(text) ? [] : [`${file}: does not start with an SPDX-License-Identifier line`]
+  }).concat(untrackedPatches)
 }
 
 /** A patch as `export.sh` writes one, with `message` as its commit message's body. */
@@ -208,7 +256,8 @@ const patch = (message: string, diff = " context\n+added\n") =>
     "From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001",
     "From: An Author <author@example.com>",
     "Date: Sat, 7 Nov 2026 10:17:08 +0000",
-    "Subject: Change a file",
+    "Subject: Change a file whose name is long enough that the subject",
+    " goes on in a second line",
     "",
     message,
     "---",
@@ -232,7 +281,7 @@ describe("license lines", () => {
     }
   )
 
-  it("are found in a tracked file's header and a patch's trailers, and nowhere else", () => {
+  it("are found at a tracked file's start and in a patch's trailers, and nowhere else", () => {
     const folder = mkdtempSync(join(tmpdir(), "license-lines-"))
     try {
       const write = (file: string, text: string) => {
@@ -243,44 +292,73 @@ describe("license lines", () => {
       write("src/stated.ts", "// SPDX-License-Identifier: AGPL-3.0-only\nexport const a = 1\n")
       write("src/unstated.ts", "export const a = 1\n")
       write("src/empty.ts", "// SPDX-License-Identifier: \nexport const a = 1\n")
-      write("src/late.py", `${"# A line.\n".repeat(headerLines)}# SPDX-License-Identifier: MIT\n`)
+      write("src/reminder.ts", "// TODO: add SPDX-License-Identifier: AGPL-3.0-only\nexport const a = 1\n")
+      write("src/after-code.ts", "export const a = 1\n\n// SPDX-License-Identifier: MIT\n")
       write("src/comment.css", "/* SPDX-License-Identifier: (MIT OR Apache-2.0) */\n")
+      write("src/block.h", "/*\n * SPDX-License-Identifier: BSD-3-Clause\n */\n")
       write("src/declared.html", "<!doctype html>\n<!-- SPDX-License-Identifier: MIT -->\n")
+      write(
+        "src/fonts.conf",
+        "<?xml version=\"1.0\"?>\n<!DOCTYPE fontconfig>\n<!--\n\tSPDX-License-Identifier: MIT\n-->\n"
+      )
       write("tools/stated", "#!/usr/bin/env bash\n# SPDX-License-Identifier: AGPL-3.0-only\n")
       write("tools/unstated", "#!/usr/bin/env bash\necho\n")
       write("Dockerfile", "FROM scratch\n")
+      write(".gitignore", "node_modules/\n")
+      write(".node-version", "26\n")
       write("notes.md", "No line is needed here.\n")
       write("data.unknown", "A kind the test does not know.\n")
       write("pnpm-lock.yaml", "lockfileVersion: '9.0'\n")
       write(
         detectorManifest,
-        JSON.stringify({ files: { "copied/LICENSE": {}, "copied/lib.js": {}, "unlicensed/lib.js": {} } })
+        JSON.stringify({
+          files: {
+            "copied/LICENSE": {},
+            "copied/lib.js": {},
+            "unlicensed/lib.js": {},
+            "untracked-license/LICENSE": {},
+            "untracked-license/lib.js": {}
+          }
+        })
       )
       write("tests/reference/detectors/copied/LICENSE", "MIT License\n")
       write("tests/reference/detectors/copied/lib.js", "export const copied = 1\n")
       write("tests/reference/detectors/copied/capture.js", "import \"./lib.js\"\n")
       write("tests/reference/detectors/unlicensed/lib.js", "export const copied = 1\n")
+      write("tests/reference/detectors/untracked-license/lib.js", "export const copied = 1\n")
       const trailers = "License: AGPL-3.0-only\nVerified-By: a test"
-      write("browser/patches/0001-Stated.patch", patch(`Why.\n\n${trailers}\n`))
-      write("browser/patches/third_party/angle/0001-Stated.patch", patch("Why.\n\nLicense: BSD-3-Clause\n"))
-      write("browser/patches/0002-Unstated.patch", patch("Why.\n\nVerified-By: a test\n"))
-      write("browser/patches/0003-Not-a-trailer.patch", patch(`${trailers}\n\nWhy, after it.\n`))
-      write("browser/patches/0004-In-the-diff.patch", patch("Why.\n", ` ${trailers}\n+License: MIT\n`))
+      write("browser/patches/Stated.patch", patch(`Why.\n\n${trailers}\n`))
+      write("browser/patches/Unspaced.patch", patch("Why.\n\nLicense:BSD-3-Clause\nVerified-By: a test\n"))
+      write("browser/patches/third_party/angle/Stated.patch", patch("Why.\n\nLicense: BSD-3-Clause\n"))
+      write("browser/patches/Unstated.patch", patch("Why.\n\nVerified-By: a test\n"))
+      write("browser/patches/Not-a-trailer.patch", patch(`${trailers}\n\nWhy, after it.\n`))
+      write("browser/patches/After-prose.patch", patch("Why.\nLicense: BSD-3-Clause\n"))
+      write("browser/patches/In-the-diff.patch", patch("Why.\n", ` ${trailers}\n+License: MIT\n`))
+      write("browser/patches/Listed.txt", patch("Why.\n\nVerified-By: a test\n"))
+      write("browser/patches/Unlisted.txt", "Notes, which no series names.\n")
+      write("browser/patches/series", "# The order.\n\nStated.patch\nListed.txt\nMissing.patch\n")
       // Added whatever ignore files the machine's Git settings name.
       execFileSync("git", ["add", "--force", "."], { cwd: folder })
       write("src/untracked.ts", "export const a = 1\n")
+      write("tests/reference/detectors/untracked-license/LICENSE", "MIT License\n")
       assert.deepStrictEqual(licenseLineFaults(folder).toSorted(), [
-        "Dockerfile: no SPDX-License-Identifier line in its first 5 lines",
-        "browser/patches/0002-Unstated.patch: no License: trailer in its commit message",
-        "browser/patches/0003-Not-a-trailer.patch: no License: trailer in its commit message",
-        "browser/patches/0004-In-the-diff.patch: no License: trailer in its commit message",
+        ".gitignore: does not start with an SPDX-License-Identifier line",
+        "Dockerfile: does not start with an SPDX-License-Identifier line",
+        "browser/patches/After-prose.patch: no License: trailer in its commit message",
+        "browser/patches/In-the-diff.patch: no License: trailer in its commit message",
+        "browser/patches/Listed.txt: no License: trailer in its commit message",
+        "browser/patches/Missing.patch: named by its series, but not in the repository",
+        "browser/patches/Not-a-trailer.patch: no License: trailer in its commit message",
+        "browser/patches/Unstated.patch: no License: trailer in its commit message",
         "data.unknown: of a kind this test does not know; add its extension or name to a list",
-        "src/empty.ts: no SPDX-License-Identifier line in its first 5 lines",
-        "src/late.py: no SPDX-License-Identifier line in its first 5 lines",
-        "src/unstated.ts: no SPDX-License-Identifier line in its first 5 lines",
-        "tests/reference/detectors/copied/capture.js: no SPDX-License-Identifier line in its first 5 lines",
-        "tests/reference/detectors/unlicensed/lib.js: no SPDX-License-Identifier line in its first 5 lines",
-        "tools/unstated: no SPDX-License-Identifier line in its first 5 lines"
+        "src/after-code.ts: does not start with an SPDX-License-Identifier line",
+        "src/empty.ts: does not start with an SPDX-License-Identifier line",
+        "src/reminder.ts: does not start with an SPDX-License-Identifier line",
+        "src/unstated.ts: does not start with an SPDX-License-Identifier line",
+        "tests/reference/detectors/copied/capture.js: does not start with an SPDX-License-Identifier line",
+        "tests/reference/detectors/unlicensed/lib.js: does not start with an SPDX-License-Identifier line",
+        "tests/reference/detectors/untracked-license/lib.js: does not start with an SPDX-License-Identifier line",
+        "tools/unstated: does not start with an SPDX-License-Identifier line"
       ])
     } finally {
       rmSync(folder, { recursive: true, force: true })
