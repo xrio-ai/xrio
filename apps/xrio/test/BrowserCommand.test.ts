@@ -1248,7 +1248,14 @@ describe.runIf(process.platform === "linux")("xrio browser apparmor-profile", ()
       const covered = yield* xrio(args, { connection, env })
       assert.strictEqual(covered.code, 0, covered.stderr)
       assert.notInclude(covered.stdout, "The build xrio runs now")
-      assert.include(covered.stdout, "# A build that xrio browser update installs later from a release list")
+      assert.include(covered.stdout, "xrio browser update cannot install one")
+      // An earlier build left beside it whose browser is not at its top, which an Engine may still run: named.
+      yield* fileSystem.makeDirectory(`${directory}/${older}/bin`, { recursive: true, mode: 0o700 })
+      yield* fileSystem.writeFileString(`${directory}/${older}/bin/chrome`, browserScript(older), { mode: 0o755 })
+      const beside = yield* xrio(args, { connection, env })
+      assert.strictEqual(beside.code, 0, beside.stderr)
+      assert.include(beside.stdout, `# The build in '${directory}/${older}' has no browser at chrome at its top`)
+      assert.notInclude(beside.stdout, `The build in '${directory}/${library}'`)
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
   it.effect("gives two browser directories two profiles, each named in the file the output writes", () =>
@@ -1311,7 +1318,26 @@ describe.runIf(process.platform === "linux")("xrio browser apparmor-profile", ()
       assert.include(missing.stderr, `it goes up from ${scratch}/none, which does not exist`)
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
-  it.effect("refuses a path no profile can name, as an invalid request", () =>
+  it.effect("refuses a link whose target does not exist yet, naming it, in both forms", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const scratch = realpathSync(yield* fileSystem.makeTempDirectoryScoped())
+      // `latest` names a release not unpacked yet: once it is, the browser runs from there, not from `latest`.
+      yield* fileSystem.symlink(`${scratch}/release-2`, `${scratch}/latest`)
+      const named = yield* xrio(["browser", "apparmor-profile", "--browser", `${scratch}/latest/chrome`], {
+        connection
+      })
+      assert.strictEqual(named.code, usageError, named.stderr)
+      assert.include(named.stderr, `${scratch}/latest is a link to ${scratch}/release-2, which does not exist`)
+      const builds = yield* xrio(["browser", "apparmor-profile", "--browser-directory", `${scratch}/latest/browsers`], {
+        connection,
+        env: { XRIO_BROWSER_PATH: undefined }
+      })
+      assert.strictEqual(builds.code, usageError, builds.stderr)
+      assert.include(builds.stderr, `${scratch}/latest is a link to ${scratch}/release-2, which does not exist`)
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("refuses a path holding a control character, for which it writes no profile, as an invalid request", () =>
     Effect.gen(function*() {
       const fileSystem = yield* FileSystem.FileSystem
       const { browser, directory } = yield* setUp

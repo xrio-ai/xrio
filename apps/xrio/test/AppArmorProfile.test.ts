@@ -65,11 +65,11 @@ describe("AppArmorProfile", () => {
     assert.isFalse(covers({ _tag: "File", path: "/opt/x/chrome" }, "/opt/y/chrome"))
   })
 
-  it("names the build xrio runs where the profile does not cover it, with the command for its own, and a later one", () => {
+  it("names each build the profile does not cover, with what to do, and what a later one from another list needs", () => {
     const builds = { _tag: "Builds", directory: "/home/u/browsers" } as const
     const elsewhere = instructions(builds, {
-      version: "156.0.8078.80",
-      executablePath: "/home/u/browsers/156.0.8078.80/bin/it's chrome"
+      installed: { version: "156.0.8078.80", executablePath: "/home/u/browsers/156.0.8078.80/bin/it's chrome" },
+      others: []
     }) ?? ""
     assert.include(
       elsewhere,
@@ -77,13 +77,33 @@ describe("AppArmorProfile", () => {
         + "xrio browser apparmor-profile --browser '/home/u/browsers/156.0.8078.80/bin/it'\\''s chrome' for a profile of its "
         + "own."
     )
-    const covered =
-      instructions(builds, { version: "156.0.8078.80", executablePath: "/home/u/browsers/156.0.8078.80/chrome" }) ?? ""
+    const covered = instructions(builds, {
+      installed: { version: "156.0.8078.80", executablePath: "/home/u/browsers/156.0.8078.80/chrome" },
+      others: [
+        { folder: "/home/u/browsers/155.0.7990.1", hasBrowser: false },
+        { folder: "/home/u/browsers/155.0.7990.2", hasBrowser: true }
+      ]
+    }) ?? ""
     assert.notInclude(covered, "The build xrio runs now")
-    // Of a later build, whatever is installed now; nothing of either for a named browser.
-    for (const text of [elsewhere, covered]) assert.include(text, "A build that xrio browser update installs later")
+    // Every other build with no browser at its top, which an Engine started before an update may still run.
+    assert.include(
+      covered,
+      "# The build in '/home/u/browsers/155.0.7990.1' has no browser at chrome at its top, so this profile does not "
+        + "cover it either: if an Engine still runs it, run xrio browser apparmor-profile with --browser naming its "
+        + "browser, for a profile of its own."
+    )
+    assert.notInclude(covered, "155.0.7990.2")
+    // A later build from a list naming its browser elsewhere, which an update cannot install here, and what to do.
+    for (const text of [elsewhere, covered]) {
+      assert.include(
+        text,
+        "so on a host that restricts user namespaces xrio browser update cannot install one: it starts each build "
+          + "before making it current. For such a build, unpack its archive by hand where only root can write, name "
+          + "its browser with --browser, and run this command again for a profile of that file."
+      )
+    }
     const file = instructions({ _tag: "File", path: "/opt/x/chrome" }) ?? ""
-    assert.notInclude(file, "is not covered")
+    assert.notInclude(file, "not cover")
   })
 
   it("escapes what AppArmor reads as a pattern, a variable or a quote's end, in a file's path and a directory's", () => {
@@ -158,8 +178,10 @@ describe("AppArmorProfile", () => {
       const text of [
         instructions({ _tag: "File", path: "/opt/xrio-browser/chrome" }) ?? "",
         instructions({ _tag: "Builds", directory: "/home/u/.cache/xrio/browsers" }) ?? "",
-        instructions({ _tag: "Builds", directory: "/home/u/b" }, { version: "1.0.0.0", executablePath: "/x/it's" }) ??
-          ""
+        instructions({ _tag: "Builds", directory: "/home/u/b" }, {
+          installed: { version: "1.0.0.0", executablePath: "/x/it's" },
+          others: [{ folder: "/home/u/b/it's", hasBrowser: false }]
+        }) ?? ""
       ]
     ) {
       assert.include(text, "or rename or replace a folder on the way to it, can give them to a program of their own")

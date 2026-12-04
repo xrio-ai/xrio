@@ -1741,7 +1741,7 @@ const existingPart = Effect.fn("Storage.existingPart")(function*(path: string) {
     const from = [reached.endsWith(paths.sep) ? reached.slice(0, -1) : reached, ...missing.slice(0, up)].join(paths.sep)
     return yield* new StorageUnavailable({ path, reason: `it goes up from ${from}, which does not exist` })
   }
-  return { resolved: resolved ?? reached, missing }
+  return { reached, resolved: resolved ?? reached, missing }
 })
 
 /**
@@ -1749,11 +1749,27 @@ const existingPart = Effect.fn("Storage.existingPart")(function*(path: string) {
  * the part that exists with each link followed and each `..` read where the
  * path has reached, as `realpath(3)` reads it, then the parts not made yet,
  * as written, as `mkdir(2)` would make them. A tool that names a file before
- * it is made, as an AppArmor profile names the browser, names it so.
+ * it is made, as an AppArmor profile names the browser, names it so. A link
+ * whose target does not exist is refused, naming its target: `realpath(3)`
+ * finds no entry there, though the link is one, and once its target is made
+ * the path reaches that target, which the path as written does not name.
  */
 export const systemPath = Effect.fn("Storage.systemPath")(function*(path: string) {
   const paths = yield* Path.Path
-  const { resolved, missing } = yield* existingPart(path)
+  const fileSystem = yield* FileSystem.FileSystem
+  const { reached, resolved, missing } = yield* existingPart(path)
+  const [first] = missing
+  if (first !== undefined) {
+    // As written, so that a `..` before it is read as the walk read it.
+    const link = `${reached.endsWith(paths.sep) ? reached : `${reached}${paths.sep}`}${first}`
+    const target = yield* fileSystem.readLink(link).pipe(Effect.option)
+    if (Option.isSome(target)) {
+      return yield* new StorageUnavailable({
+        path,
+        reason: `${link} is a link to ${target.value}, which does not exist`
+      })
+    }
+  }
   return missing.length === 0 ? resolved : paths.join(resolved, ...missing)
 })
 
