@@ -18,7 +18,12 @@
 # of a development dependency, of a file outside it, or in a declaration's
 # import type; by each loader the lint rules refuse, under a comment that
 # turns one of those rules off, or all, too, since the check's copy follows
-# none; and by code oxlint does not lint. Then the SDK, packed as it is,
+# none; and by code oxlint does not lint. Its name is held to
+# `tests/PackageNames.ts`'s list, as names-check.mjs reads it: packed as
+# `xrio-engine`, a name no package is published under, it fails; checked
+# against its folder, given by the link pnpm makes to it in the SDK's
+# node_modules, by a full path or by relative ones with CDPATH set, it
+# passes, and packed as `xrio-sdk`, it fails. Then the SDK, packed as it is,
 # passes the check, and a program's types pass against it, and fail against
 # one whose `./effect` names another entry's types, which publint and attw
 # both take; and a contract that needs a later Node than the SDK's floor,
@@ -126,6 +131,31 @@ fails_check unread-size "$fixture/unread-size.tgz" "the archive's header at byte
 # Its manifest.
 broken_contract not-mit "manifest.license = 'AGPL-3.0-only'" '' 'xrio-contract: its license is AGPL-3.0-only, not MIT'
 broken_contract not-ours "manifest.name = 'xrio-elsewhere'" '' 'xrio-elsewhere: no package of the workspace has this name'
+broken_contract unlisted-name "manifest.name = 'xrio-engine'" '' \
+  'the package is named xrio-engine, which is not a name it may be published under: xrio-dev, xrio-contract, xrio-sdk'
+# Checked against the folder it is packed from: given by the link pnpm makes to it in the SDK's node_modules, the
+# contract passes, and packed under the SDK's name, it fails.
+bash "$here/check-packed.sh" --packed-from "$root/packages/sdk/node_modules/xrio-contract" "$contract" \
+  > "$fixture/linked.log" 2>&1 || {
+  cat "$fixture/linked.log"
+  fail 'the contract, checked against the link to its folder, fails the check'
+}
+echo 'ok: the contract, checked against the link to its folder, passes the check'
+# The same, by paths relative to the repository's root, with CDPATH naming the folder they start in.
+(cd "$root" && CDPATH=. bash infra/packages/check-packed.sh --packed-from packages/sdk/node_modules/xrio-contract \
+  "$contract") > "$fixture/linked-cdpath.log" 2>&1 || {
+  cat "$fixture/linked-cdpath.log"
+  fail 'the contract, checked against the link to its folder by relative paths with CDPATH set, fails the check'
+}
+echo 'ok: the contract, checked against the link to its folder by relative paths with CDPATH set, passes the check'
+misnamed="$(repacked "$contract" misnamed "manifest.name = 'xrio-sdk'")"
+if bash "$here/check-packed.sh" --packed-from "$root/packages/contract" "$misnamed" > "$fixture/misnamed.log" 2>&1; then
+  cat "$fixture/misnamed.log"
+  fail 'the contract packed as xrio-sdk passes the check against its folder'
+fi
+expected='the package of packages/contract is named xrio-sdk, not xrio-contract'
+says misnamed "$fixture/misnamed.log" "$expected" 'the check of the contract against its folder'
+echo "ok: misnamed fails the check against its folder, which says: $expected"
 broken_contract other-version "manifest.peerDependencies = { effect: 'file:../engine' }" '' \
   'xrio-contract: its peerDependencies give effect as "file:../engine", while the workspace installs'
 broken_contract dependency-off-the-list "manifest.dependencies = { '@xrio-dev/engine': '0.0.0' }" '' \

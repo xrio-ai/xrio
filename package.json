@@ -48,7 +48,8 @@
         "entry": [
           "infra/ci-runner/job-limits.mjs",
           "infra/packages/boundary-check.mjs",
-          "infra/packages/command-check.mjs"
+          "infra/packages/command-check.mjs",
+          "infra/packages/names-check.mjs"
         ],
         "ignoreDependencies": [
           "@arethetypeswrong/cli",
