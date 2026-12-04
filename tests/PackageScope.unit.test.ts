@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { execFileSync, spawnSync } from "node:child_process"
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs"
+import { execFileSync } from "node:child_process"
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { assert, describe, it } from "vitest"
+import { isCheckout, trackedFiles } from "./TrackedFiles.ts"
 
 /** The repository's root, above this file's folder. */
 const root = fileURLToPath(new URL("../", import.meta.url))
@@ -16,26 +17,11 @@ const root = fileURLToPath(new URL("../", import.meta.url))
 const oldScope = ["@xrio", ""].join("/")
 
 /**
- * Whether `folder` is the top of a Git checkout. A copy of the repository
- * without Git's data, as a test run on another machine may make, has no list
- * of the files the repository holds.
- */
-const isCheckout = (folder: string): boolean => {
-  const top = spawnSync("git", ["rev-parse", "--show-toplevel"], { cwd: folder, encoding: "utf8" })
-  return top.status === 0 && realpathSync(top.stdout.trim()) === realpathSync(folder)
-}
-
-/**
  * The files Git tracks in the checkout at `folder` that hold the old scope,
- * by their paths from it. Only tracked files: what is installed, built or
- * written by a test while it runs is not what the repository holds. A tracked
- * file deleted from the working tree holds nothing.
+ * by their paths from it.
  */
 const holdingOldScope = (folder: string): Array<string> =>
-  execFileSync("git", ["ls-files", "-z"], { cwd: folder, encoding: "utf8" })
-    .split("\0")
-    .filter((file) => file !== "" && existsSync(join(folder, file)))
-    .filter((file) => readFileSync(join(folder, file), "latin1").includes(oldScope))
+  trackedFiles(folder).filter((file) => readFileSync(join(folder, file), "latin1").includes(oldScope))
 
 describe("the workspace's package names", () => {
   // The npm scope `@xrio` is another's: a name of ours inside it could one day
