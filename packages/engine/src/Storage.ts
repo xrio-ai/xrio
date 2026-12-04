@@ -1957,15 +1957,16 @@ const refuseShared = Effect.fn("Storage.refuseShared")(function*(resolved: strin
 })
 
 /**
- * On Windows, refuses `resolved`, a folder found and not opened, unless it
- * is private as `openStateDirectory` makes it (`AccessList.folderProblem`):
+ * On Windows, refuses `resolved`, a folder found and not opened, when its
+ * access list lets another account read or change it (`AccessList.problemOf`):
  * there no user id says whose it is, and its list is what keeps others from
  * reading it, changing it, or putting a file of theirs in place of one it
- * holds. Elsewhere its owner, checked already, says so.
+ * holds. Its owner is not asked about, as on Windows it is not anywhere
+ * (`openStateDirectory`). Elsewhere its owner, checked already, says so.
  */
 const refuseNotPrivate = Effect.fn("Storage.refuseNotPrivate")(function*(resolved: string) {
   if (!onWindows) return undefined
-  const problem = yield* AccessList.folderProblem(resolved, { within: false }).pipe(
+  const problem = yield* AccessList.privacyProblem(resolved, { ownerMayChange: true }).pipe(
     Effect.mapError((error) => new StorageUnavailable({ path: resolved, reason: error.reason }))
   )
   return problem === undefined ? undefined : yield* new StorageUnavailable({

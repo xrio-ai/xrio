@@ -312,7 +312,8 @@ describe.runIf(process.platform === "win32")("AccessList on Windows", () => {
         icacls(join(folder, "key"), "/grant", "*S-1-5-11:(R)")
         icacls(inner, "/inheritance:r", "/grant:r", "*S-1-1-0:(OI)(CI)(R)", "*S-1-5-18:(OI)(CI)F")
         assert.include(yield* AccessList.privacyProblem(folder), "S-1-5-32-545 (Users)")
-        assert.include(yield* AccessList.folderProblem(folder), "within it")
+        // The folder's own list is named first, before what it holds.
+        assert.include(yield* AccessList.folderProblem(folder), "S-1-5-32-545 (Users)")
         yield* AccessList.makePrivate(folder)
         assert.isUndefined(yield* AccessList.folderProblem(folder))
         for (const entry of [folder, join(folder, "key"), inner, join(inner, "page")]) {
