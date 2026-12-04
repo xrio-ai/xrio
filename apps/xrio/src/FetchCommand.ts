@@ -152,7 +152,8 @@ export const startProblem = (
     // The Fetcher's own refusal of the same setting, which the Engine reads as MiB first.
     case "InvalidMaxBodyBytes":
       return `${describeSource(reads.maxBodyMiB.names, reads.maxBodyMiB.source)} cannot be used: ${error.reason}`
-    // Its path is the state directory or its database; its reason says which failed, SQLite itself included.
+    // A `StorageUnavailable`'s path is the state directory or its database, and its reason says which failed,
+    // SQLite itself included; a `MigrationFailed` has its reason alone.
     case "StorageUnavailable":
     case "MigrationFailed":
       return storageLine(error, "KeepState")

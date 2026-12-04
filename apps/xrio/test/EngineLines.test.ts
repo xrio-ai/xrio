@@ -9,16 +9,20 @@ import * as Finder from "../src/Finder.ts"
 import { failToStart, warn, writeOwnOutput } from "../src/Output.ts"
 
 /**
- * Every line `xrio status`, `xrio stop`, a refused `xrio serve` and
- * `xrio mcp` add or change that writes a path, a reason the system or Storage gives, a
- * configuration key or another caller's value, at least one row each, the table the
- * project asked for: made by a search of this change's diff for every line
- * that puts a value into text and goes to one of the writers, `failToStart`
- * (through `endWith` and the commands' `refuse` and `refused`), `writeOwnOutput`,
- * `warn`, for `xrio mcp`'s line, and a config file's `SettingProblem`. Each row's line is built from values that
- * hold a `#`, a `?` and a URL with a user name and a password, and written by
- * the writer it goes out by: it must keep what the row names, the line's last
- * part among its rows, and hold neither the query nor the password.
+ * Every line `xrio status`, `xrio stop`, a refused `xrio serve`, `xrio mcp`,
+ * and `xrio browser update` and `xrio browser install` on a state directory
+ * that cannot be used, write that holds a path, a reason the system or Storage
+ * gives, a configuration key or another caller's value, at least one row each,
+ * the table the project asked for: made by a search for every line that puts
+ * a value into text and goes to one of the writers, `failToStart` (through
+ * `endWith` and the commands' `refuse` and `refused`), `writeOwnOutput`,
+ * `warn`, for the lines of `xrio mcp` and `xrio browser`, and a config file's
+ * `SettingProblem`. Each row's line is built from values that hold a `#`, a
+ * `?` and a URL with a user name and a password, and written by the writer it
+ * goes out by: it must keep what the row names, the line's last part among
+ * its rows, and hold neither the query nor the password. A migration's
+ * refusal has no row: its reason, Storage's own words and SQLite's, is
+ * written whole (`storageLine`).
  */
 
 /** A state directory whose path holds a URL with a user name and password, a query and a fragment. */
@@ -84,7 +88,7 @@ const onStderr = (line: string) => written(failToStart(line, "r", false, 3)).pip
 /** A line that goes to standard output through `writeOwnOutput`. */
 const onStdout = (line: string) => written(writeOwnOutput(line)).pipe(Effect.map((out) => out.stdout))
 
-/** A line that goes to standard error through `warn`, as `xrio mcp` names an Engine it starts. */
+/** A line that goes to standard error through `warn`, as `xrio mcp` names an Engine it starts and `xrio browser` says why it stopped. */
 const onStderrWarned = (line: string) => written(warn(line)).pipe(Effect.map((out) => out.stderr))
 
 /** A config file's refusal of `text`, as `xrio` writes it, through `failToStart`. */
@@ -314,7 +318,7 @@ const rows: ReadonlyArray<readonly [name: string, written: Effect.Effect<string,
   ["a config file that is no mapping", configRefusal("- 1\n"), "it must be a mapping of settings to their values"]
 ]
 
-describe("the lines of xrio status, xrio stop, a refused xrio serve and xrio mcp", () => {
+describe("the lines of xrio status, xrio stop, a refused xrio serve, xrio mcp and xrio browser", () => {
   for (const [name, line, keeps] of rows) {
     it.effect(`keep what they give and leave out a URL's secrets: ${name}`, () =>
       Effect.gen(function*() {

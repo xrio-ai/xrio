@@ -587,14 +587,13 @@ describe.skipIf(process.platform === "win32")("xrio browser update", () => {
       const { contents, update } = yield* setUp
       const ran = yield* update(list, "--state-directory", stateFile)
       assert.strictEqual(ran.code, notUpdated, ran.stderr)
-      const said = new RegExp(
-        `^xrio: The release lists read before cannot be read at ${stateFile}: (.+); --state-directory names `
-          + "where they are kept\\n$",
-        "u"
-      ).exec(ran.stderr)
-      assert.isNotNull(said, ran.stderr)
+      assert.strictEqual(
+        ran.stderr,
+        `xrio: The release lists read before cannot be read at ${stateFile}: it is not a folder; `
+          + "--state-directory names where they are kept\n"
+      )
       // In the words every command reads for its state directory's refusals.
-      const reason = said?.[1] ?? ""
+      const reason = "it is not a folder"
       const line = storageLine(new Storage.StorageUnavailable({ path: stateFile, reason }), "ReadReleaseLists")
       assert.strictEqual(ran.stderr, `xrio: ${line}\n`)
       assert.deepStrictEqual(asked, [])
