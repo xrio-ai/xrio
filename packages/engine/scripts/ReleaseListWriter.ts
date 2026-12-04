@@ -4,12 +4,11 @@
  * archives, one per platform, as the packing tool makes them, to the list of
  * the builds before it, as the Engine reads a list (`ReleaseList`).
  */
-import { Clock, Effect, FileSystem, Option, PlatformError, Result, Schema, Stream } from "effect"
+import { Clock, Effect, FileSystem, Match, Option, PlatformError, Result, Schema, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
-import { Reader, type Response } from "mmdb-lib"
 import { createHash } from "node:crypto"
 import { basename } from "node:path"
-import { gunzip } from "node:zlib"
+import * as LocationDatabase from "../src/LocationDatabase.ts"
 import * as ReleaseKeys from "../src/ReleaseKeys.ts"
 import * as ReleaseList from "../src/ReleaseList.ts"
 
@@ -253,13 +252,6 @@ const digestOf = Effect.fn("ReleaseListWriter.digestOf")(function*(file: CopiedF
 })
 
 /**
- * The longest a location database may be unpacked, in bytes: DB-IP Lite City
- * of 2026-12 is 125,263,009, and a file that unpacks past 1 GiB, over eight
- * times as much, is not one.
- */
-const maxDatabaseBytes = 1024 * 1024 * 1024
-
-/**
  * The database type DB-IP Lite City's metadata states. A release ships DB-IP's
  * database alone, whose license lets it be passed on with its credit; any
  * other, as MaxMind's, is the user's own to obtain under its own terms. The
@@ -269,38 +261,32 @@ const maxDatabaseBytes = 1024 * 1024 * 1024
 const dbIpCityLite = "DBIP-City-Lite"
 
 /**
- * What the writer reads of a database's metadata, as the MaxMind DB reader
- * gives it, which checks none of it: the database's type, its IP version, 4
- * or 6 as the Engine opens a database, and when it was built, which the
- * reader gives as a date of the metadata's value read as a number, so that a
- * value that is not one, as an empty string, is read as 0.
- */
-const DatabaseMetadata = Schema.Struct({
-  databaseType: Schema.String,
-  ipVersion: Schema.Literals([4, 6]),
-  buildEpoch: Schema.Date
-})
-
-const decodeMetadata = Schema.decodeUnknownEffect(DatabaseMetadata)
-
-/**
  * The earliest build time a listed database may state, in seconds since 1970
  * UTC: 2000-01-01. A time before it names no database a release would ship,
  * as 0, which the reader gives for a value that is no number.
  */
 const earliestBuild = 946_684_800
 
+/** Why the gzip file at `path` holds no location database (`LocationDatabase.unpacked`), in the writer's words. */
+const noDatabase = (path: string, { refusal }: LocationDatabase.LocationDatabaseNotUnpacked): string =>
+  Match.valueTags(refusal, {
+    // gzip checks its own checksum, so a file cut short is refused here.
+    NotGzip: ({ cause }) => `${path} is no gzip file that can be unpacked: ${cause}`,
+    NotMaxMindDb: ({ cause }) => `${path} holds no MaxMind DB file: ${cause}`,
+    NoIpVersion: () => `${path}'s metadata cannot be read: it gives no IP version, 4 or 6`
+  })
+
 /**
  * What the location database at `file`'s copy gives the list
  * (`ReleaseList.LocationDatabaseDownload`): its URL, its file's name in
  * `downloadsAt`; and, all read from the copy, its length and SHA-256, and its
- * build time from its metadata. The file must unpack as gzip into a MaxMind
- * DB file that opens, whose metadata states DB-IP Lite City's type
- * (`dbIpCityLite`) and a build time from 2000 on (`earliestBuild`): so a
- * list names no file cut short, nor another kind of database by mistake. Its
- * records are not read. That the bytes are DB-IP's own is the release's to
- * make sure of, by downloading them from DB-IP with
- * `tools/fetch-location-database.sh --download`.
+ * build time from its metadata. The file must unpack as gzip into a location
+ * database (`LocationDatabase.unpacked`), held to the writer's own bar: its
+ * metadata states DB-IP Lite City's type (`dbIpCityLite`) and a build time
+ * from 2000 on (`earliestBuild`), so that a list names no file cut short,
+ * nor another kind of database by mistake. Its records are not read. That
+ * the bytes are DB-IP's own is the release's to make sure of, by downloading
+ * them from DB-IP with `tools/fetch-location-database.sh --download`.
  */
 export const readLocationDatabase = Effect.fn("ReleaseListWriter.readLocationDatabase")(function*(
   file: CopiedFile,
@@ -311,42 +297,29 @@ export const readLocationDatabase = Effect.fn("ReleaseListWriter.readLocationDat
   const packed = yield* fileSystem.readFile(file.copy).pipe(
     Effect.mapError((error) => problem(`${path} cannot be read: ${error.message}`))
   )
-  // gzip checks its own checksum, so a file cut short is refused here.
-  const bytes = yield* Effect.tryPromise({
-    try: () => gunzipped(packed),
-    catch: (cause) => problem(`${path} is no gzip file that can be unpacked: ${messageOf(cause)}`)
-  })
-  const reader = yield* Effect.try({
-    try: () => new Reader<Response>(bytes),
-    catch: (cause) => problem(`${path} holds no MaxMind DB file: ${messageOf(cause)}`)
-  })
-  const { buildEpoch, databaseType } = yield* decodeMetadata(reader.metadata).pipe(
-    Effect.mapError((error) => problem(`${path}'s metadata cannot be read: ${error.message}`))
+  const { facts } = yield* LocationDatabase.unpacked(packed).pipe(
+    Effect.mapError((error) => problem(noDatabase(path, error)))
   )
+  const { buildEpoch, databaseType } = facts
+  // The writer's bar.
+  if (databaseType === undefined) return yield* problem(`${path}'s metadata cannot be read: it gives no database type`)
   if (databaseType !== dbIpCityLite) {
     return yield* problem(`${path} is a database of type ${databaseType}, not DB-IP Lite City (${dbIpCityLite})`)
   }
-  const seconds = buildEpoch.getTime() / 1000
-  if (!Number.isSafeInteger(seconds)) return yield* problem(`${path}'s metadata gives no build time`)
-  if (seconds < earliestBuild) {
-    return yield* problem(`${path}'s metadata gives a build time before 2000, ${buildEpoch.toISOString()}`)
+  if (buildEpoch === undefined) return yield* problem(`${path}'s metadata gives no build time`)
+  if (buildEpoch < earliestBuild) {
+    return yield* problem(
+      `${path}'s metadata gives a build time before 2000, ${new Date(buildEpoch * 1000).toISOString()}`
+    )
   }
   const { sha256, size } = yield* digestOf(file)
   return {
     url: downloadUrl(path, downloadsAt),
     sha256,
     size,
-    buildEpoch: seconds
+    buildEpoch
   } satisfies ReleaseList.LocationDatabaseDownload
 })
-
-/** `packed` unpacked as gzip, refused past `maxDatabaseBytes`. */
-const gunzipped = (packed: Uint8Array) =>
-  new Promise<Buffer>((resolve, reject) =>
-    gunzip(packed, { maxOutputLength: maxDatabaseBytes }, (error, bytes) => error ? reject(error) : resolve(bytes))
-  )
-
-const messageOf = (cause: unknown) => cause instanceof Error ? cause.message : String(cause)
 
 /** What the location database at `path` gives the list (`readLocationDatabase`), read from a copy made in `copiesIn`. */
 const readDatabase = Effect.fn("ReleaseListWriter.readDatabase")(function*(

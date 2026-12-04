@@ -11,9 +11,7 @@
  */
 import { LocationDatabase, type ReleaseList, Storage } from "@xrio-dev/engine"
 import { Duration, Effect, FileSystem, Option, Result, Schema } from "effect"
-import { randomBytes } from "node:crypto"
 import { basename, dirname } from "node:path"
-import { gunzip } from "node:zlib"
 import { joinedAsWritten } from "./Folders.ts"
 import * as OwnFiles from "./OwnFiles.ts"
 import * as VerifiedDownload from "./VerifiedDownload.ts"
@@ -26,18 +24,8 @@ class LocationDatabaseNotFetched extends Schema.TaggedError<LocationDatabaseNotF
 
 const notFetched = (message: string) => new LocationDatabaseNotFetched({ message })
 
-/**
- * The longest a location database may be unpacked, in bytes: DB-IP Lite City
- * of 2026-12 is 125,263,009, and a file that unpacks past 1 GiB, over eight
- * times as much, is not one. The release's file is verified by its SHA-256
- * before it is unpacked, so this bounds only a list that names another.
- */
-const maxDatabaseBytes = 1024 * 1024 * 1024
-
 /** How long a fetch waits for another to put its database in place before it gives up. */
 const lockWait = Duration.seconds(30)
-
-const messageOf = (cause: unknown) => cause instanceof Error ? cause.message : String(cause)
 
 /**
  * What a fetch records beside the database it put in place, in a file of its
@@ -66,13 +54,13 @@ interface OnDisk {
 
 /**
  * The database at `file` (`OnDisk`), where it is a file no longer than
- * `maxDatabaseBytes` that the Engine opens; none where it is missing or is
- * not, so that it is replaced.
+ * `LocationDatabase.maxBytes` that the Engine opens; none where it is
+ * missing or is not, so that it is replaced.
  */
 const onDisk = Effect.fn("LocationDatabaseFetch.onDisk")(function*(file: string) {
   const fileSystem = yield* FileSystem.FileSystem
   const info = yield* Effect.option(fileSystem.stat(file))
-  if (Option.isNone(info) || info.value.type !== "File" || Number(info.value.size) > maxDatabaseBytes) {
+  if (Option.isNone(info) || info.value.type !== "File" || Number(info.value.size) > LocationDatabase.maxBytes) {
     return Option.none<OnDisk>()
   }
   const bytes = yield* Effect.option(fileSystem.readFile(file))
@@ -111,27 +99,6 @@ const asNew = (found: Option.Option<OnDisk>, buildEpoch: number): Option.Option<
   )
   return Option.map(kept, (it) => it.buildEpoch)
 }
-
-/** `packed` unpacked as gzip, refused past `maxDatabaseBytes`. */
-const gunzipped = Effect.fn("LocationDatabaseFetch.gunzipped")(function*(packed: Uint8Array) {
-  return yield* Effect.tryPromise({
-    try: () =>
-      new Promise<Buffer>((resolve, reject) =>
-        gunzip(packed, { maxOutputLength: maxDatabaseBytes }, (error, bytes) => error ? reject(error) : resolve(bytes))
-      ),
-    catch: (cause) => notFetched(`it is no gzip file that can be unpacked: ${messageOf(cause)}`)
-  })
-})
-
-/** Writes `bytes` to `file`, a new file only this user can read, synced to the disk before it returns. */
-const writeSynced = Effect.fn("LocationDatabaseFetch.writeSynced")(function*(file: string, bytes: Uint8Array) {
-  const fileSystem = yield* FileSystem.FileSystem
-  yield* Effect.scoped(Effect.gen(function*() {
-    const handle = yield* fileSystem.open(file, { flag: "wx", mode: 0o600 })
-    yield* handle.writeAll(bytes)
-    yield* handle.sync
-  }))
-})
 
 /** What `fetchInto` did: the database there was as new as the release's, or it put the release's in place. */
 interface Outcome {
@@ -188,23 +155,34 @@ export const fetchInto = Effect.fn("LocationDatabaseFetch.fetchInto")(function*(
   const before = asNew(yield* onDisk(target), database.buildEpoch)
   if (Option.isSome(before)) return { _tag: "AsNew", buildEpoch: before.value } satisfies Outcome
   // A name of this fetch's own beside the file, which the Engine never reads.
-  const scratch = (what: string) =>
-    joinedAsWritten(folder, `.${basename(file)}-${what}-${randomBytes(6).toString("hex")}`)
+  const scratch = (what: string) => joinedAsWritten(folder, OwnFiles.scratchName(`${basename(file)}-${what}`))
   const packed = scratch("download")
   const unpacked = scratch("unpacked")
   const record = scratch("record")
   return yield* Effect.gen(function*() {
     yield* VerifiedDownload.download(url, listUrl, packed, database)
-    const bytes = yield* gunzipped(yield* VerifiedDownload.readVerified(packed, database))
-    const built = LocationDatabase.builtAt(bytes)
+    // Verified by its SHA-256 before it is unpacked, so the bound on unpacking holds only for a list that names
+    // another file.
+    const { bytes, facts } = yield* LocationDatabase.unpacked(yield* VerifiedDownload.readVerified(packed, database))
+      .pipe(
+        Effect.mapError(({ refusal }) =>
+          notFetched(
+            refusal._tag === "NotGzip"
+              ? `it is no gzip file that can be unpacked: ${refusal.cause}`
+              : `it holds no database the Engine opens: ${LocationDatabase.whyNot(refusal)}`
+          )
+        )
+      )
+    // The fetch's bar: the build time `builtAt` gives a database on disk, which the next fetch compares, and the list's.
+    const built = LocationDatabase.buildTimeOf(facts)
     if (Result.isFailure(built)) return yield* notFetched(`it holds no database the Engine opens: ${built.failure}`)
     if (built.success !== database.buildEpoch) {
       return yield* notFetched(
         `its metadata gives a build time of ${built.success}, where the list gives ${database.buildEpoch}`
       )
     }
-    yield* writeSynced(unpacked, bytes)
-    yield* writeSynced(
+    yield* OwnFiles.writeSynced(unpacked, bytes)
+    yield* OwnFiles.writeSynced(
       record,
       new TextEncoder().encode(`${JSON.stringify({ sha256: VerifiedDownload.sha256Of(bytes) })}\n`)
     )
