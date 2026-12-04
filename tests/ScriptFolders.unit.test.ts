@@ -12,6 +12,20 @@
  * so does a caller that names one. Whether a variable holds a full path
  * cannot be read from the script's text, so only a literal full path is
  * taken as one.
+ *
+ * The check reads each script's text by pattern; it runs nothing and does
+ * not parse the shell. It holds the forms the repository's scripts use and
+ * those its cases below name. Where the text cannot tell whether a `cd`
+ * needs the unset, it asks for the line, which costs one line that changes
+ * nothing a script needs: so it asks for one where a variable holds a full
+ * path, where a function's `cd` stands above a top-level unset that runs
+ * before the function is called, and where double-quoted text reads like a
+ * `cd`. An unset counts only where it surely runs before the `cd`: at
+ * column 0 of the script's top level, or at the first level of the body of
+ * the function the `cd` is in; one inside `( ... )` or a branch does not. A
+ * shape no script here writes, such as a subshell or a branch whose body is
+ * not indented, can still hide a `cd` from it, and is for a script's
+ * reviewer to see.
  */
 import { execFileSync } from "node:child_process"
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs"
@@ -27,11 +41,12 @@ const root = fileURLToPath(new URL("../", import.meta.url))
 /**
  * A `cd` or `pushd` where a command starts, after any options it is given,
  * with its folder: the word after them. A command starts a line, or follows
- * `;`, `&`, `|`, `(`, `{`, `!` or a keyword that a command follows, so that
- * the word `cd` in a sentence is no command.
+ * `;`, `&`, `|`, `(`, `{`, `!`, the `)` that ends a `case` arm's pattern, or
+ * a keyword that a command follows, so that the word `cd` in a sentence is
+ * no command.
  */
 const change =
-  /(?:^|[;&|(!{]|\b(?:then|do|else|if|elif|while|until|time)\b)\s*(?:cd|pushd)\s+(?:-\S+\s+)*(?<folder>[^\s;&|)]+)/gu
+  /(?:^|[;&|(!{)]|\b(?:then|do|else|if|elif|while|until|time)\b)\s*(?:cd|pushd)\s+(?:-\S+\s+)*(?<folder>[^\s;&|)]+)/gu
 
 /**
  * `line` with each single-quoted string read as one word, which the shell
@@ -52,6 +67,9 @@ const changesToRelative = (line: string): boolean =>
 
 /** A line that unsets CDPATH, as a command of its own. */
 const unset = /^\s*unset\s+CDPATH\s*$/u
+
+/** The count of blanks a line starts with. */
+const indentOf = (line: string): number => line.length - line.trimStart().length
 
 /** A line that opens a function's body, which a line that starts with `}` closes. */
 const opensFunction = /^\s*(?:function\s+[\w-]+(?:\s*\(\))?|[\w-]+\s*\(\))\s*\{\s*$/u
@@ -89,9 +107,14 @@ const isScript = (file: string, textOf: () => string): boolean =>
  * The shell scripts the checkout at `folder` tracks with a line that changes
  * to a folder not given as a full path (`changesToRelative`) and that no
  * line before it unsets CDPATH for, each with the first such line's number.
- * An unset counts at the script's top level, which runs before what follows
- * it there, or in the body of the function the line is in; one in another
- * function's body may never run.
+ * An unset counts at column 0 of the script's top level, which runs before
+ * what follows it there, or at the first level of the body of the function
+ * the line is in, the indent of that body's first line. One indented at the
+ * top level, or deeper in a function's body, is inside `( ... )` or a branch,
+ * and may not run in the shell that runs the `cd`; one in another function's
+ * body may never run. Which function runs when is not read, so a function's
+ * `cd` above a top-level unset is taken to come first, though the function
+ * may only be called after the unset.
  */
 const changesWithoutUnset = (folder: string): ReadonlyArray<string> =>
   trackedFiles(folder).flatMap((file) => {
@@ -99,10 +122,16 @@ const changesWithoutUnset = (folder: string): ReadonlyArray<string> =>
     if (!isScript(file, textOf)) return []
     const lines = textOf().split("\n")
     const scopes = functionOf(lines)
+    /** The indent of the first line of the body of the function opened on the line `opening`. */
+    const firstLevel = (opening: number) =>
+      indentOf(lines.find((line, index) => index > opening && scopes[index] === opening && line.trim() !== "") ?? "")
     const unsetBefore = (index: number) =>
-      lines.slice(0, index).some((line, before) =>
-        unset.test(line) && (scopes[before] === -1 || scopes[before] === scopes[index])
-      )
+      lines.slice(0, index).some((line, before) => {
+        const scope = scopes[before] ?? -1
+        if (!unset.test(line)) return false
+        if (scope === -1) return indentOf(line) === 0
+        return scope === scopes[index] && indentOf(line) === firstLevel(scope)
+      })
     const first = lines.findIndex((line, index) => changesToRelative(line) && !unsetBefore(index))
     return first === -1 ? [] : [`${file}:${first + 1}`]
   })
@@ -142,8 +171,27 @@ describe("a shell script that changes to a folder with cd", () => {
       "unset-then-a-function.sh": script(...unsetLines, "enter() {", "  cd \"$1\"", "}"),
       // Unset in the function that changes folder, before its cd.
       "unset-in-its-function.sh": script("enter() {", "  unset CDPATH", "  cd \"$1\"", "}"),
-      // Unset after a function that changes folder: the function's cd comes first.
+      // Unset after a function that changes folder. Defining the function runs nothing, so the unset may
+      // run first; which runs first cannot be read from the text, so the function's cd is taken to.
       "unset-after-a-function.sh": script("enter() {", "  cd \"$1\"", "}", "unset CDPATH"),
+      // Unset in a subshell or a skipped branch, which leaves CDPATH set in the shell that runs the cd.
+      "unset-in-a-subshell.sh": script("(", "  unset CDPATH", ")", "here=$(cd \"$(dirname \"$0\")\" && pwd)"),
+      "unset-in-a-branch.sh": script(
+        "if [[ -n ${quiet:-} ]]; then",
+        "  unset CDPATH",
+        "fi",
+        "here=$(cd \"$(dirname \"$0\")\" && pwd)"
+      ),
+      "unset-in-a-branch-of-its-function.sh": script(
+        "enter() {",
+        "  if [[ -n ${quiet:-} ]]; then",
+        "    unset CDPATH",
+        "  fi",
+        "  cd \"$1\"",
+        "}"
+      ),
+      // In a case arm written on one line.
+      "case-arm.sh": script("case \"$1\" in", "  local) cd \"$checkout\" ;;", "esac"),
       // A shell script by its first line, without a name that says so.
       "tools/run": script("here=$(cd \"$(dirname \"$0\")\" && pwd)"),
       "unset-first.sh": script(...unsetLines, "here=$(cd \"$(dirname \"$0\")\" && pwd)"),
@@ -165,6 +213,7 @@ describe("a shell script that changes to a folder with cd", () => {
     }
     assert.deepStrictEqual(withCheckout(tracked, {}, changesWithoutUnset).toSorted(), [
       "argument.sh:3",
+      "case-arm.sh:4",
       "conditioned.sh:3",
       "in-a-subshell.sh:4",
       "optioned.sh:3",
@@ -176,8 +225,11 @@ describe("a shell script that changes to a folder with cd", () => {
       "two-step.sh:4",
       "unset-after-a-function.sh:4",
       "unset-after.sh:3",
+      "unset-in-a-branch-of-its-function.sh:7",
+      "unset-in-a-branch.sh:6",
       "unset-in-a-comment.sh:4",
-      "unset-in-a-function.sh:6"
+      "unset-in-a-function.sh:6",
+      "unset-in-a-subshell.sh:6"
     ])
   })
 

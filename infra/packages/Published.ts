@@ -4,10 +4,10 @@
  * registry it goes to, the name it is published under there, as the names
  * were reserved on npm and PyPI on 2026-12-03, and the license it is under,
  * one of Xrio's own two, `ownLicenses`; and the reader of a Python project's
- * manifest, `pyproject.toml`. The
- * command's package is `xrio-dev`, since npm refused the name `xrio`; the
- * command it installs is `xrio` all the same. `xrio-engine` and `xrio-cli`
- * are reserved too, and no package of v0.1.0 is published under them.
+ * manifest, `pyproject.toml`. The command's package is `xrio-dev`, since npm
+ * refused the name `xrio`; the command it installs is `xrio` all the same.
+ * `xrio-engine` and `xrio-cli` are reserved too, and no package of v0.1.0 is
+ * published under them.
  *
  * Read by `tests/PackageNames.unit.test.ts`, which holds the workspace's
  * manifests and the Python SDK's to this list, by
