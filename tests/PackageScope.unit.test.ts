@@ -41,9 +41,14 @@ describe("the workspace's package names", () => {
   // The npm scope `@xrio` is another's: a name of ours inside it could one day
   // resolve to a package of theirs. The packages that are published take
   // unscoped names, and those that are not, the scope `@xrio-dev`.
-  it.skipIf(!isCheckout(root))("leave the scope @xrio nowhere in the repository", () => {
-    assert.deepStrictEqual(holdingOldScope(root), [])
-  })
+  // Skipped only outside CI, where a copy may lack Git's data: in CI, a Git
+  // that cannot read the checkout fails the case rather than skipping it.
+  it.skipIf(!isCheckout(root) && process.env["GITHUB_ACTIONS"] !== "true")(
+    "leave the scope @xrio nowhere in the repository",
+    () => {
+      assert.deepStrictEqual(holdingOldScope(root), [])
+    }
+  )
 
   it("are found in any tracked file, one in a nested build folder's name included, and not in an untracked one", () => {
     const folder = mkdtempSync(join(tmpdir(), "package-scope-"))
@@ -55,7 +60,9 @@ describe("the workspace's package names", () => {
       execFileSync("git", ["init", "-q"], { cwd: folder })
       write("packages/sdk/test/fixtures/dist/consumer.mjs", `import { createClient } from "${oldScope}sdk"\n`)
       write("package.json", `{ "name": "xrio-sdk" }\n`)
-      execFileSync("git", ["add", "."], { cwd: folder })
+      // Added whatever ignore files the machine's Git settings name, as a
+      // global one listing `dist/` would keep the fixture out.
+      execFileSync("git", ["add", "--force", "."], { cwd: folder })
       write("untracked.mjs", `import "${oldScope}engine"\n`)
       assert.deepStrictEqual(holdingOldScope(folder), ["packages/sdk/test/fixtures/dist/consumer.mjs"])
     } finally {
