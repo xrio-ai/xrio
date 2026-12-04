@@ -1,0 +1,225 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+/**
+ * The small files `xrio` keeps for itself beside what it installs, a build
+ * of Xrio Browser or the location database: read so that nothing another
+ * account could put in their place holds up a command (`readOwn`), and the
+ * lock that lets one command at a time put something in place
+ * (`whileLocked`).
+ */
+import { Clock, Duration, Effect, FileSystem, Option, Schema } from "effect"
+import { randomBytes } from "node:crypto"
+import { constants } from "node:fs"
+import { open } from "node:fs/promises"
+import { joinedAsWritten } from "./Folders.ts"
+
+/** One of these files cannot be read or made, or a lock cannot be had, and why. */
+class OwnFileProblem extends Schema.TaggedError<OwnFileProblem>()("OwnFileProblem", { message: Schema.String }) {}
+
+const problem = (message: string) => new OwnFileProblem({ message })
+
+/** The most `readOwn` reads of a file: each one `xrio` writes beside what it installs is a few hundred bytes. */
+const ownFileLimit = 64 * 1024
+
+/** The error code Node gives a failed call, if any, such as `ENOENT`. */
+const codeOf = (error: unknown) =>
+  error instanceof Error && "code" in error && typeof error.code === "string" ? error.code : undefined
+
+/** Why a call failed, in words. */
+const reasonOf = (error: unknown) => error instanceof Error ? error.message : String(error)
+
+/**
+ * The text of `file`, one of the small files `xrio` writes beside what it
+ * installs (a default file, a build's record, a lock), or none where there
+ * is none. It is opened without waiting and not through a link, and
+ * read only once the open file shows it is a regular one of
+ * `ownFileLimit` bytes at most, so that a named pipe, a device, a link or a
+ * long file in its place, as another account could make in a folder open to
+ * it, or its user by mistake, holds up no command: it is refused, with why.
+ * Every read of such a file goes through it.
+ */
+export const readOwn = Effect.fn("OwnFiles.readOwn")(function*(file: string) {
+  // Undefined where the system has no such flag, as on Windows, which has neither.
+  const flags = constants.O_RDONLY | (constants.O_NONBLOCK ?? 0) | (constants.O_NOFOLLOW ?? 0)
+  const opened = yield* Effect.tryPromise({
+    try: () =>
+      open(file, flags).then(
+        Option.some,
+        (error: unknown) => codeOf(error) === "ENOENT" ? Option.none() : Promise.reject(error)
+      ),
+    catch: (error) => problem(codeOf(error) === "ELOOP" ? "it is a link" : reasonOf(error))
+  })
+  if (Option.isNone(opened)) return Option.none<string>()
+  const handle = opened.value
+  return yield* Effect.gen(function*() {
+    const info = yield* Effect.tryPromise({ try: () => handle.stat(), catch: (error) => problem(reasonOf(error)) })
+    if (!info.isFile()) return yield* problem("it is not a regular file")
+    // One byte past the limit, so that a file grown since its size was read is refused too.
+    const buffer = Buffer.alloc(ownFileLimit + 1)
+    const { bytesRead } = yield* Effect.tryPromise({
+      try: () => handle.read(buffer, 0, buffer.length, 0),
+      catch: (error) => problem(reasonOf(error))
+    })
+    if (info.size > ownFileLimit || bytesRead > ownFileLimit) {
+      return yield* problem(`it is longer than ${ownFileLimit} bytes`)
+    }
+    return Option.some(buffer.subarray(0, bytesRead).toString("utf8"))
+  }).pipe(Effect.ensuring(Effect.ignore(Effect.tryPromise(() => handle.close()))))
+})
+
+/**
+ * Where a process id in a lock can be looked for (`isRunning`): on Linux,
+ * this kernel's boot, as `/proc/sys/kernel/random/boot_id` gives it, and
+ * this process's PID namespace, as `/proc/self/ns/pid` names it. Two
+ * machines never share a boot's id, nor two containers whose processes
+ * cannot see each other a namespace, whatever their hosts' names, which two
+ * machines may share. None where that cannot be told, as off Linux: a lock
+ * is then never taken over, and the user is told what to remove.
+ */
+export const lockPlace: Effect.Effect<Option.Option<string>, never, FileSystem.FileSystem> = Effect.gen(function*() {
+  const fileSystem = yield* FileSystem.FileSystem
+  if (process.platform !== "linux") return Option.none()
+  const boot = yield* fileSystem.readFileString("/proc/sys/kernel/random/boot_id").pipe(Effect.option)
+  const namespace = yield* fileSystem.readLink("/proc/self/ns/pid").pipe(Effect.option)
+  return Option.isSome(boot) && boot.value.trim() !== "" && Option.isSome(namespace) && namespace.value !== ""
+    ? Option.some(`${boot.value.trim()} ${namespace.value}`)
+    : Option.none()
+}).pipe(Effect.withSpan("OwnFiles.lockPlace"))
+
+/** Whether the process `pid` runs, as far as this user can tell. */
+const isRunning = (pid: number) => {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (error) {
+    return error instanceof Error && "code" in error && error.code === "EPERM"
+  }
+}
+
+/**
+ * Makes `file` holding `text` where no file is, or gives false where one
+ * is: the step each lock is taken by. A file it made whose text could not
+ * all be written, as on a full disk, it removes before it fails, since only
+ * a file that holds its marker whole is one its holder lets go of.
+ */
+const made = Effect.fn("OwnFiles.made")(function*(file: string, text: string) {
+  const fileSystem = yield* FileSystem.FileSystem
+  return yield* Effect.scoped(Effect.gen(function*() {
+    const handle = yield* fileSystem.open(file, { flag: "wx", mode: 0o600 })
+    // Made by this holder, so removed where its marker is not all written. Synced before the scope closes the
+    // file, which it does with no typed failure, so that a write the disk refuses only later, as on a full quota
+    // over a network, fails here, while the file can still be removed.
+    yield* Effect.andThen(handle.writeAll(new TextEncoder().encode(text)), handle.sync).pipe(
+      Effect.onError(() => Effect.ignore(fileSystem.remove(file, { force: true })))
+    )
+    return true
+  })).pipe(
+    Effect.catchTag("PlatformError", (error) =>
+      error.reason._tag === "AlreadyExists"
+        ? Effect.succeed(false)
+        : Effect.fail(problem(`${file} could not be made: ${error.message}`)))
+  )
+})
+
+/**
+ * Runs `publish` while this holder alone holds the lock `name` in
+ * `directory`: a file made only where none is, that holds this holder's own
+ * marker, the process's id, where it can be looked for (`lockPlace`) and a
+ * token of its own, so that two holders in one process never take each
+ * other's lock for theirs. Another holder's lock is waited for, for `wait`
+ * at most, on Effect's `Clock`, and then refused, saying `busy`, what the
+ * other holder is doing, and which files to remove if none is. One written
+ * where this holder's process ids are looked for, whose process id names no
+ * process, is taken over; never one written under another boot or PID
+ * namespace, as by another machine or in a container with a PID namespace
+ * of its own, nor any where that cannot be told; and only while this holder
+ * holds `<name>.takeover`, made the same way, and only if the lock still
+ * holds what it held: so two holders that find one ended lock cannot both
+ * take it over, as one could otherwise remove the lock the other had just
+ * taken. A takeover file left by a holder that was killed is waited out like
+ * a lock, with the advice to remove it.
+ *
+ * Each lock file's making, and the whole of a takeover, are steps a stop
+ * does not cut in two, so that what a stop leaves is a file this holder
+ * holds or none. Whatever ends it, a stop among them, this holder then tries
+ * to remove each of the two files that holds its marker, so that a holder
+ * stopped while it waits, takes a lock over, or publishes leaves no file of
+ * its own to block the next, as far as the system lets it: a removal the
+ * system refuses leaves the file. A lock left so blocks the next holder
+ * until it is taken over or the user removes it, and a takeover file blocks
+ * a takeover until the user removes it. Anything `publish` must undo, it
+ * tries to undo before then, as far as the system lets it.
+ */
+export const whileLocked = <A, E, R>(
+  directory: string,
+  name: string,
+  wait: Duration.Duration,
+  busy: string,
+  publish: Effect.Effect<A, E, R>
+) =>
+  Effect.gen(function*() {
+    const fileSystem = yield* FileSystem.FileSystem
+    const lock = joinedAsWritten(directory, name)
+    const takeover = joinedAsWritten(directory, `${name}.takeover`)
+    // The process's id first, which tells whether its holder still runs, and where it can be looked for, since
+    // only there can that be told: a browser directory may be shared with another machine, or with a container
+    // of a PID namespace of its own.
+    const place = yield* lockPlace
+    const mine = `${process.pid}\n${Option.getOrElse(place, () => "")}\n${randomBytes(8).toString("hex")}\n`
+    const holderOf = (file: string) =>
+      readOwn(file).pipe(
+        Effect.map(Option.map((text) => {
+          const [pid = "", by = ""] = text.split("\n")
+          return { text, pid: Number.parseInt(pid, 10), lookedUpHere: Option.isSome(place) && by === place.value }
+        })),
+        Effect.map(Option.getOrUndefined),
+        Effect.orElseSucceed(() => undefined)
+      )
+    /**
+     * Takes over `held`, an ended holder's lock, as one step a stop does not
+     * cut, or gives false where another holder takes it over. A lock that
+     * cannot be removed ends this holder's wait, rather than being tried at
+     * once again past it.
+     */
+    const takeOver = Effect.fn("OwnFiles.takeOver")(function*(held: string) {
+      if (!(yield* made(takeover, mine))) return false
+      // Read again while no other holder can take the lock over.
+      const removed = (yield* holderOf(lock))?.text === held
+        ? yield* Effect.exit(fileSystem.remove(lock, { force: true }))
+        : undefined
+      yield* fileSystem.remove(takeover, { force: true }).pipe(Effect.ignore)
+      if (removed !== undefined && removed._tag === "Failure") {
+        return yield* problem(`${lock}, an ended holder's lock, cannot be removed: remove it`)
+      }
+      return true
+    }, Effect.uninterruptible)
+    // Each file this holder made, by what it holds, whatever ends it.
+    const letGo = Effect.forEach(
+      [takeover, lock],
+      (file) =>
+        readOwn(file).pipe(
+          Effect.flatMap((held) => Option.isSome(held) && held.value === mine ? fileSystem.remove(file) : Effect.void),
+          Effect.ignore
+        ),
+      { discard: true }
+    )
+    return yield* Effect.ensuring(
+      Effect.gen(function*() {
+        const deadline = (yield* Clock.currentTimeMillis) + Duration.toMillis(wait)
+        while (!(yield* Effect.uninterruptible(made(lock, mine)))) {
+          const holder = yield* holderOf(lock)
+          if (
+            holder !== undefined && holder.lookedUpHere && Number.isSafeInteger(holder.pid) && !isRunning(holder.pid) &&
+            (yield* takeOver(holder.text))
+          ) {
+            continue
+          }
+          if ((yield* Clock.currentTimeMillis) >= deadline) {
+            return yield* problem(`${busy} in ${directory}: wait for it, or remove ${lock} and ${takeover} if none is`)
+          }
+          yield* Effect.sleep(Duration.millis(100))
+        }
+        return yield* publish
+      }),
+      letGo
+    )
+  }).pipe(Effect.withSpan("OwnFiles.whileLocked"))

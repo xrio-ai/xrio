@@ -712,13 +712,13 @@ const hopProblem = (next: URL, previous: URL): string | undefined =>
 const maxRedirects = 5
 
 /**
- * Asks for a build's archive at `url`, which the list at `from` named,
- * following up to `maxRedirects` redirects: the response of 200 it ends at,
- * open until the scope closes. Each hop, the first among them, is held to
- * `hopProblem` against the URL before it. Each redirect's request is closed
- * before the next is sent. The wait for each answer is bounded by `maxWait`.
- * What the archive holds is the caller's to verify, against the list's
- * SHA-256.
+ * Asks for a download at `url`, a build's archive or its location database,
+ * which the list at `from` named, following up to `maxRedirects` redirects:
+ * the response of 200 it ends at, open until the scope closes. Each hop, the
+ * first among them, is held to `hopProblem` against the URL before it. Each
+ * redirect's request is closed before the next is sent. The wait for each
+ * answer is bounded by `maxWait`. What the download holds is the caller's to
+ * verify, against the list's SHA-256.
  */
 export const openDownload = Effect.fn("ReleaseList.openDownload")(function*(
   url: URL,

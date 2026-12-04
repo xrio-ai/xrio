@@ -9,13 +9,14 @@
  * it is used, unpacked, and put in place by a rename, so that an Engine
  * starting meanwhile reads the old file or the new one whole.
  */
-import { LocationDatabase, type ReleaseList } from "@xrio-dev/engine"
-import { type Duration, Effect, FileSystem, Option, Result, Schema } from "effect"
-import { randomBytes } from "node:crypto"
+import { LocationDatabase, type ReleaseList, Storage } from "@xrio-dev/engine"
+import { Duration, Effect, FileSystem, Option, Result, Schema } from "effect"
+import { createHash, randomBytes } from "node:crypto"
 import { basename, dirname } from "node:path"
 import { gunzip } from "node:zlib"
-import * as BrowserBuilds from "./BrowserBuilds.ts"
 import { joinedAsWritten } from "./Folders.ts"
+import * as OwnFiles from "./OwnFiles.ts"
+import * as VerifiedDownload from "./VerifiedDownload.ts"
 
 /** The location database could not be fetched or put in place, and why. */
 class LocationDatabaseNotFetched extends Schema.TaggedError<LocationDatabaseNotFetched>()(
@@ -33,32 +34,79 @@ const notFetched = (message: string) => new LocationDatabaseNotFetched({ message
  */
 const maxDatabaseBytes = 1024 * 1024 * 1024
 
+/** How long a fetch waits for another to put its database in place before it gives up. */
+const lockWait = Duration.seconds(30)
+
 const messageOf = (cause: unknown) => cause instanceof Error ? cause.message : String(cause)
 
+const sha256Of = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex")
+
 /**
- * When the database at `file` was built (`LocationDatabase.builtAt`), where
- * it is a file no longer than `maxDatabaseBytes` that the Engine opens; none
- * where it is missing or is not, so that it is replaced.
+ * What a fetch records beside the database it put in place, in a file of its
+ * own (`recordOf`): the SHA-256 of the file as it wrote it, so that a later
+ * fetch tells that file, whole, from one of the same build time cut short or
+ * changed since, which its metadata alone may not show.
  */
-const builtOnDisk = Effect.fn("LocationDatabaseFetch.builtOnDisk")(function*(file: string) {
+const Record = Schema.Struct({ sha256: Schema.String })
+
+const decodeRecord = Schema.decodeUnknownOption(Schema.fromJsonString(Record))
+
+/** The file beside `file` that records what a fetch put there (`Record`). */
+const recordOf = (file: string) => joinedAsWritten(dirname(file), `.${basename(file)}.json`)
+
+/** The database at a file, as a fetch judges it: when it was built, and whether it is the one a fetch put there. */
+interface OnDisk {
+  /** When it was built, in whole seconds since 1970 UTC (`LocationDatabase.builtAt`). */
+  readonly buildEpoch: number
+  /** Whether it is, whole, the file a fetch put there, as its record says (`Record`). */
+  readonly recorded: boolean
+}
+
+/**
+ * The database at `file` (`OnDisk`), where it is a file no longer than
+ * `maxDatabaseBytes` that the Engine opens; none where it is missing or is
+ * not, so that it is replaced.
+ */
+const onDisk = Effect.fn("LocationDatabaseFetch.onDisk")(function*(file: string) {
   const fileSystem = yield* FileSystem.FileSystem
   const info = yield* Effect.option(fileSystem.stat(file))
   if (Option.isNone(info) || info.value.type !== "File" || Number(info.value.size) > maxDatabaseBytes) {
-    return Option.none<number>()
+    return Option.none<OnDisk>()
   }
   const bytes = yield* Effect.option(fileSystem.readFile(file))
-  return Option.flatMap(bytes, (read) => Result.getSuccess(LocationDatabase.builtAt(read)))
+  if (Option.isNone(bytes)) return Option.none<OnDisk>()
+  const built = LocationDatabase.builtAt(bytes.value)
+  if (Result.isFailure(built)) return Option.none<OnDisk>()
+  const record = yield* OwnFiles.readOwn(recordOf(file)).pipe(Effect.orElseSucceed(() => Option.none<string>()))
+  const recorded = Option.flatMap(record, decodeRecord)
+  return Option.some<OnDisk>({
+    buildEpoch: built.success,
+    recorded: Option.isSome(recorded) && recorded.value.sha256 === sha256Of(bytes.value)
+  })
 })
 
+/**
+ * The build time of the database `found` at the file, where it is as new as
+ * the release's, built at `buildEpoch`: built later, or at the same time and,
+ * whole, the file a fetch put there, so that one cut short or changed is
+ * replaced. None where it is not.
+ */
+const asNew = (found: Option.Option<OnDisk>, buildEpoch: number): Option.Option<number> =>
+  Option.map(
+    Option.filter(found, (it) => it.buildEpoch > buildEpoch || (it.buildEpoch === buildEpoch && it.recorded)),
+    (it) => it.buildEpoch
+  )
+
 /** `packed` unpacked as gzip, refused past `maxDatabaseBytes`. */
-const gunzipped = (packed: Uint8Array) =>
-  Effect.tryPromise({
+const gunzipped = Effect.fn("LocationDatabaseFetch.gunzipped")(function*(packed: Uint8Array) {
+  return yield* Effect.tryPromise({
     try: () =>
       new Promise<Buffer>((resolve, reject) =>
         gunzip(packed, { maxOutputLength: maxDatabaseBytes }, (error, bytes) => error ? reject(error) : resolve(bytes))
       ),
     catch: (cause) => notFetched(`it is no gzip file that can be unpacked: ${messageOf(cause)}`)
   })
+})
 
 /** Writes `bytes` to `file`, a new file only this user can read, synced to the disk before it returns. */
 const writeSynced = Effect.fn("LocationDatabaseFetch.writeSynced")(function*(file: string, bytes: Uint8Array) {
@@ -71,56 +119,60 @@ const writeSynced = Effect.fn("LocationDatabaseFetch.writeSynced")(function*(fil
 })
 
 /** What `fetchInto` did: the database there was as new as the release's, or it put the release's in place. */
-interface Fetched {
-  readonly _tag: "AsNew" | "Fetched"
+interface Outcome {
+  readonly _tag: "AsNew" | "Installed"
   /** When the database now at the file was built, in whole seconds since 1970 UTC. */
   readonly buildEpoch: number
 }
 
-/** How a fetch is held to time. */
-export interface FetchOptions {
-  /** How long the download may send nothing before it is given up: 60 seconds by default. */
-  readonly quietLimit?: Duration.Duration | undefined
-}
-
 /**
  * Puts `usable`, the location database the list at `listUrl` gives a build,
- * at `file`, unless the database there was built as late or later, as its
- * metadata says (`builtOnDisk`): one missing, or that does not open as the
- * Engine opens one, is replaced, so that a file cut short is never kept.
- * The download goes into a new file only this user can read, in `file`'s
- * folder, made with any folder above it that is missing, and is verified
- * against the list's length and SHA-256 (`BrowserBuilds.download`). Then it
- * must unpack as gzip, open as the Engine opens a database, and state the
- * build time the list gives, so that the next fetch, which compares that
- * time, does not download it again. Only then is it renamed over `file`.
- * Whatever fails, or stops it, what it made is removed, and `file` is as it
- * was. Two fetches at once each rename a verified file over it.
+ * at `file`, unless the database there is as new (`asNew`): one missing,
+ * older, cut short, or that the Engine does not open is replaced.
+ *
+ * `file`'s folder is opened as the state directory is
+ * (`Storage.openStateDirectory`): made, with any folder above it that is
+ * missing, refused when it is another user's, and made private, so that no
+ * other account can change a file there while this fetch works on it. A
+ * folder of this user's that others could write in, as one made under a
+ * umask of 002, is made private rather than refused, since that is the
+ * system's default for many users. The download goes into a new file only this user
+ * can read, there, and is verified against the list's length and SHA-256
+ * (`VerifiedDownload.download`); the bytes then unpacked are read once and
+ * verified again (`VerifiedDownload.readVerified`). They must unpack as
+ * gzip, open as the Engine opens a database, and state the build time the
+ * list gives, so that the next fetch, which compares that time, does not
+ * download it again.
+ *
+ * Then, while this fetch alone holds the folder's lock for the file
+ * (`OwnFiles.whileLocked`), the database there is judged again, as another
+ * fetch may have put a newer one in place meanwhile, which is kept; or else
+ * the unpacked file is renamed over `file`, and its record put beside it
+ * (`Record`). Whatever fails, or stops it, what it made is removed, and
+ * `file` is as it was.
  */
 export const fetchInto = Effect.fn("LocationDatabaseFetch.fetchInto")(function*(
   file: string,
   usable: ReleaseList.UsableDatabase,
-  listUrl: URL,
-  options: FetchOptions = {}
+  listUrl: URL
 ) {
   const fileSystem = yield* FileSystem.FileSystem
   const { database, url } = usable
-  const onDisk = yield* builtOnDisk(file)
-  if (Option.isSome(onDisk) && onDisk.value >= database.buildEpoch) {
-    return { _tag: "AsNew", buildEpoch: onDisk.value } satisfies Fetched
-  }
-  const folder = dirname(file)
+  const folder = yield* Storage.openStateDirectory(dirname(file)).pipe(
+    Effect.mapError((error) => notFetched(`its folder ${error.path} cannot hold it: ${error.reason}`))
+  )
+  const target = joinedAsWritten(folder, basename(file))
+  const before = asNew(yield* onDisk(target), database.buildEpoch)
+  if (Option.isSome(before)) return { _tag: "AsNew", buildEpoch: before.value } satisfies Outcome
   // A name of this fetch's own beside the file, which the Engine never reads.
   const scratch = (what: string) =>
     joinedAsWritten(folder, `.${basename(file)}-${what}-${randomBytes(6).toString("hex")}`)
   const packed = scratch("download")
   const unpacked = scratch("unpacked")
+  const record = scratch("record")
   return yield* Effect.gen(function*() {
-    yield* fileSystem.makeDirectory(folder, { recursive: true })
-    yield* BrowserBuilds.download(url, listUrl, packed, database, options.quietLimit).pipe(
-      Effect.mapError((error) => notFetched(error.message))
-    )
-    const bytes = yield* gunzipped(yield* fileSystem.readFile(packed))
+    yield* VerifiedDownload.download(url, listUrl, packed, database)
+    const bytes = yield* gunzipped(yield* VerifiedDownload.readVerified(packed, database))
     const built = LocationDatabase.builtAt(bytes)
     if (Result.isFailure(built)) return yield* notFetched(`it holds no database the Engine opens: ${built.failure}`)
     if (built.success !== database.buildEpoch) {
@@ -129,12 +181,27 @@ export const fetchInto = Effect.fn("LocationDatabaseFetch.fetchInto")(function*(
       )
     }
     yield* writeSynced(unpacked, bytes)
-    yield* fileSystem.rename(unpacked, file)
-    return { _tag: "Fetched", buildEpoch: database.buildEpoch } satisfies Fetched
+    yield* writeSynced(record, new TextEncoder().encode(`${JSON.stringify({ sha256: sha256Of(bytes) })}\n`))
+    return yield* OwnFiles.whileLocked(
+      folder,
+      `.${basename(file)}.lock`,
+      lockWait,
+      "another xrio browser update is putting a location database",
+      Effect.gen(function*() {
+        const now = asNew(yield* onDisk(target), database.buildEpoch)
+        if (Option.isSome(now)) return { _tag: "AsNew", buildEpoch: now.value } satisfies Outcome
+        // The database, then its record: a stop between them leaves a record of another file, which a later fetch
+        // reads as no record, and replaces the database.
+        yield* Effect.uninterruptible(
+          Effect.andThen(fileSystem.rename(unpacked, target), fileSystem.rename(record, recordOf(target)))
+        )
+        return { _tag: "Installed", buildEpoch: database.buildEpoch } satisfies Outcome
+      })
+    )
   }).pipe(
-    Effect.catchTag("PlatformError", (error) => Effect.fail(notFetched(error.message))),
+    Effect.mapError((error) => error._tag === "LocationDatabaseNotFetched" ? error : notFetched(error.message)),
     Effect.ensuring(
-      Effect.all([packed, unpacked].map((path) => Effect.ignore(fileSystem.remove(path, { force: true }))), {
+      Effect.all([packed, unpacked, record].map((path) => Effect.ignore(fileSystem.remove(path, { force: true }))), {
         discard: true
       })
     )

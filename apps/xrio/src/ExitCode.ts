@@ -60,13 +60,14 @@ export const notUpdated = 1
 export const notInstalled = 1
 
 /**
- * `xrio browser update` did what it said of the browser, and then did not
- * fetch the location database its release gives, where no setting names
- * one: the release list gives the build none, or one that cannot be read,
- * or the database could not be downloaded, verified or put in place. The
- * database xrio read before, if any, is kept. It is 1, so that a script
- * that tests for the update's failure sees no difference, but its own
- * constant, since the browser's outcome stands.
+ * `xrio browser update` said what it did of the browser, or why it
+ * installed nothing, and then did not fetch the location database its
+ * release gives, where no setting names one: the release list gives the
+ * build none, or one that cannot be read, or the database could not be
+ * downloaded, verified or put in place. The database xrio read before, if
+ * any, is kept. It is 1, so that a script that tests for the update's
+ * failure sees no difference, but its own constant, since what it said of
+ * the browser stands, a build installed among it.
  */
 export const databaseNotFetched = 1
 

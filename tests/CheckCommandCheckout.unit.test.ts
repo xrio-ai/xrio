@@ -43,7 +43,7 @@ describe("test-check-command.sh outside a Git checkout", () => {
     }
   })
 
-  it("runs in CI, where a copy that cannot be checked fails it", () => {
+  it("does not skip in CI, outside a checkout", () => {
     const root = realpathSync(mkdtempSync(join(tmpdir(), "copy-")))
     try {
       const ran = run(copiedInto(root), "true")
