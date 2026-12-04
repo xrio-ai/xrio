@@ -257,7 +257,8 @@ const dbIpCityLite = "DBIP-City-Lite"
  * What the writer reads of a database's metadata, as the MaxMind DB reader
  * gives it, which checks none of it: the database's type, its IP version, 4
  * or 6 as the Engine opens a database, and when it was built, which the
- * reader gives as a date, an invalid one where the metadata gives no number.
+ * reader gives as a date of the metadata's value read as a number, so that a
+ * value that is not one, as an empty string, is read as 0.
  */
 const DatabaseMetadata = Schema.Struct({
   databaseType: Schema.String,
@@ -268,14 +269,22 @@ const DatabaseMetadata = Schema.Struct({
 const decodeMetadata = Schema.decodeUnknownEffect(DatabaseMetadata)
 
 /**
+ * The earliest build time a listed database may state, in seconds since 1970
+ * UTC: 2000-01-01. A time before it names no database a release would ship,
+ * as 0, which the reader gives for a value that is no number.
+ */
+const earliestBuild = 946_684_800
+
+/**
  * What the location database at `file`'s copy gives the list
  * (`ReleaseList.LocationDatabaseDownload`): its URL, its file's name in
  * `downloadsAt`; and, all read from the copy, its length and SHA-256, and its
  * build time from its metadata. The file must unpack as gzip into a MaxMind
- * DB file the Engine opens, whose metadata states DB-IP Lite City's type
- * (`dbIpCityLite`): so a list never names a file that `xrio` could not use,
- * nor another kind of database by mistake. That the bytes are DB-IP's own is
- * the release's to make sure of, by downloading them from DB-IP with
+ * DB file that opens, whose metadata states DB-IP Lite City's type
+ * (`dbIpCityLite`) and a build time from 2000 on (`earliestBuild`): so a
+ * list names no file cut short, nor another kind of database by mistake. Its
+ * records are not read. That the bytes are DB-IP's own is the release's to
+ * make sure of, by downloading them from DB-IP with
  * `tools/fetch-location-database.sh --download`.
  */
 export const readLocationDatabase = Effect.fn("ReleaseListWriter.readLocationDatabase")(function*(
@@ -303,7 +312,10 @@ export const readLocationDatabase = Effect.fn("ReleaseListWriter.readLocationDat
     return yield* problem(`${path} is a database of type ${databaseType}, not DB-IP Lite City (${dbIpCityLite})`)
   }
   const seconds = buildEpoch.getTime() / 1000
-  if (!Number.isSafeInteger(seconds) || seconds < 0) return yield* problem(`${path}'s metadata gives no build time`)
+  if (!Number.isSafeInteger(seconds)) return yield* problem(`${path}'s metadata gives no build time`)
+  if (seconds < earliestBuild) {
+    return yield* problem(`${path}'s metadata gives a build time before 2000, ${buildEpoch.toISOString()}`)
+  }
   const { sha256, size } = yield* digestOf(file)
   return {
     url: downloadUrl(path, downloadsAt),

@@ -73,8 +73,8 @@ if "${run[@]}" bash "$here/fetch-location-database.sh" --download >"$work/stdout
 fi
 grep -q -- "--download needs a file" "$work/stderr" || fail "--download without a file: $(<"$work/stderr")"
 
-# Refused before anything is downloaded: --download as the database's own file, however written, or as a folder.
-# A CDPATH the caller sets reaches the script.
+# Refused before anything is downloaded: --download as the database's own file, by its path or through a link, or as a
+# folder. A CDPATH the caller sets reaches the script.
 refused() {
   local why=$1
   shift
@@ -87,17 +87,25 @@ refused() {
   [[ ! -e $work/served ]] || fail "$*: the database was downloaded"
 }
 refused "names the database's own file" --download "$home/db.mmdb" "$home/db.mmdb"
-refused "names the database's own file" --download "$home/release/../db.mmdb" "$home/db.mmdb"
 ln -s "$home" "$work/home-link"
 refused "names the database's own file" --download "$work/home-link/db.mmdb" "$home/db.mmdb"
 refused "names a folder" --download "$home/release" "$home/db.mmdb"
-# On a first fetch, with neither file there yet: through a link followed by `..`, which the system resolves after
-# the link; relative paths with CDPATH set, which a `cd` would search; and a file inside the database's own path.
-mkdir -p "$home/release/deeper"
-ln -s "$home/release/deeper" "$work/deep-link"
-refused "names the database's own file" --download "$work/deep-link/../../fresh.mmdb" "$home/fresh.mmdb"
+# On a first fetch, with neither file there yet: through a link; relative paths with CDPATH set, which a `cd` would
+# search; and a file inside the database's own path.
+ln -s "$home/release" "$work/release-link"
+refused "names the database's own file" --download "$work/release-link/fresh.mmdb" "$home/release/fresh.mmdb"
 (cd "$home" && CDPATH=$home refused "names the database's own file" --download release/fresh.mmdb "$home/release/fresh.mmdb")
 (cd "$home" && refused "inside the database's own path" --download fresh.mmdb/original.mmdb.gz fresh.mmdb)
-[[ ! -e $home/fresh.mmdb && ! -e $home/release/fresh.mmdb ]] || fail "a refused run made a file or a folder"
 refused "is a folder" "$home/release"
+[[ ! -e $home/fresh.mmdb && ! -e $home/release/fresh.mmdb ]] || fail "a refused run made a file or a folder"
+# A `.` or `..` folder in either path, in an empty folder: through `staging` once made, the first would keep both
+# files at db.mmdb, and the second make db.mmdb a folder.
+empty=$(mktemp -d "$work/empty.XXXXXX")
+dots="holds a . or .. folder: write the path without one"
+(cd "$empty" && refused "$dots" --download staging/../db.mmdb db.mmdb)
+(cd "$empty" && refused "$dots" --download staging/../db.mmdb/original.mmdb.gz db.mmdb)
+(cd "$empty" && refused "$dots" --download kept.mmdb.gz staging/../db.mmdb)
+(cd "$empty" && refused "$dots" --download ./kept.mmdb.gz db.mmdb)
+(cd "$empty" && refused "$dots" staging/.)
+[[ -z $(ls -A "$empty") ]] || fail "a refused run made a file or a folder: $(ls -A "$empty")"
 echo "fetch-location-database.sh saves where the xrio command looks, and keeps the download where asked."

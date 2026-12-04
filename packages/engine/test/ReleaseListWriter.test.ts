@@ -662,7 +662,23 @@ layer(NodeServices.layer, { excludeTestServices: true })("ReleaseListWriter, on 
       ],
       ["a database of no IP version", databaseBytes({ ipVersion: 5 }), "'s metadata cannot be read"],
       ["a database whose metadata names no type", databaseBytes({ databaseType: null }), "'s metadata cannot be read"],
-      ["a database whose type is a number", databaseBytes({ databaseType: 7 }), "'s metadata cannot be read"]
+      ["a database whose type is a number", databaseBytes({ databaseType: 7 }), "'s metadata cannot be read"],
+      [
+        "built in 1970",
+        databaseBytes({ buildEpoch: 0 }),
+        "'s metadata gives a build time before 2000, 1970-01-01T00:00:00.000Z"
+      ],
+      [
+        "built in the last second before 2000",
+        databaseBytes({ buildEpoch: 946_684_799 }),
+        "'s metadata gives a build time before 2000, 1999-12-31T23:59:59.000Z"
+      ],
+      // The reader reads it as a number, 0.
+      [
+        "a database whose build time is an empty string",
+        databaseBytes({ buildEpoch: "" }),
+        "'s metadata gives a build time before 2000, 1970-01-01T00:00:00.000Z"
+      ]
     ] as const
   )("refuses a location database that is %s", ([, bytes, why]) =>
     Effect.gen(function*() {
@@ -681,6 +697,14 @@ layer(NodeServices.layer, { excludeTestServices: true })("ReleaseListWriter, on 
       const read = yield* readLocationDatabase(copied, "https://releases.example/downloads/")
       assert.strictEqual(read.url, `https://releases.example/downloads/${databaseName}`)
       assert.strictEqual(read.buildEpoch, 1_764_547_200)
+    }).pipe(Effect.scoped))
+
+  it.effect("takes a location database built in the first second of 2000", () =>
+    Effect.gen(function*() {
+      const at = yield* folder
+      const copied = yield* copyFile(databaseIn(at, databaseName, databaseBytes({ buildEpoch: 946_684_800 })), at)
+      const read = yield* readLocationDatabase(copied, "https://releases.example/downloads/")
+      assert.strictEqual(read.buildEpoch, 946_684_800)
     }).pipe(Effect.scoped))
 
   it.effect("describes the location database it copied, though another is renamed onto its path after the copy", () =>

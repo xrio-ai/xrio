@@ -28,8 +28,11 @@ export interface WriteOptions {
    * a number in its place, or none with `null`, as a malformed file has it.
    */
   readonly databaseType?: string | number | null
-  /** When the metadata says the database was built, in seconds since 1970 UTC: `buildEpoch` if not given. */
-  readonly buildEpoch?: number
+  /**
+   * When the metadata says the database was built, in seconds since 1970 UTC:
+   * `buildEpoch` if not given; a string in its place, as a malformed file has it.
+   */
+  readonly buildEpoch?: number | string
 }
 
 /** When a test's database was built, as its metadata says, unless its options say otherwise: 2025-10-04 UTC. */

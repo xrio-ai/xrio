@@ -20,6 +20,8 @@
 # can be checked against DB-IP's own (scripts/write-release-list.ts). It must
 # name a file other than the database, and no folder.
 #
+# Neither path may hold a `.` or `..` folder: both are taken as written.
+#
 # DB-IP publishes the database each month at https://db-ip.com under the
 # Creative Commons Attribution 4.0 International License.
 set -euo pipefail
@@ -46,13 +48,18 @@ if [[ ${1:-} == --download ]]; then
 fi
 (($# <= 1)) || die "usage: fetch-location-database.sh [--download <file.mmdb.gz>] [file]"
 file=${1:-$cache/xrio/dbip-city-lite.mmdb}
-directory=$(dirname "$file")
-mkdir -p "$directory"
+# After a folder that does not exist yet, a `..` names a file only once `mkdir -p` has made that folder, so the checks
+# below could not tell which file such a path names before it is made.
+for path in "$file" ${download:+"$download"}; do
+  if [[ /$path/ == */./* || /$path/ == */../* ]]; then
+    die "$path holds a . or .. folder: write the path without one"
+  fi
+done
 [[ ! -d $file ]] || die "$file is a folder: name the database's file"
 
 # The absolute path `$1` names: the folders of it that exist with their links
-# resolved, as the system follows them, and the rest as written, since no
-# link is there to follow.
+# resolved, as the system follows them, and the rest as written, which holds
+# no `.` or `..` and no link to follow.
 resolved() {
   local head=$1 tail='' folder
   until [[ -d $(dirname -- "$head") ]]; do
@@ -74,6 +81,8 @@ if [[ -n $download ]]; then
   fi
   [[ $kept_at != "$file_at"/* ]] || die "--download names a file inside the database's own path: name another"
 fi
+directory=$(dirname "$file")
+mkdir -p "$directory"
 
 # Downloaded next to the file, so that moving it into place is atomic.
 partial=$(mktemp "$directory/.dbip-city-lite.XXXXXX")
