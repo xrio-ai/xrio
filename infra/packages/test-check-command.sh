@@ -75,7 +75,7 @@ done
 floor="$(node_floor "$root/apps/xrio")"
 for name in xrio xrio-dev; do
   named="$(repacked "$command" "named-$name" "manifest.name = '$name'")"
-  [[ $name == xrio ]] || named="named-$name.tgz"
+  [[ $name == xrio ]] || named="${named##*/}"
   if (cd "$fixture" && XRIO_BROWSER_PATH="$fixture/no-browser" bash "$here/check-command.sh" --installed "$named" \
     "node@runtime:$floor") > "$fixture/named-$name.log" 2>&1; then
     cat "$fixture/named-$name.log"
