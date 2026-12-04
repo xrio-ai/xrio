@@ -30,17 +30,22 @@ const icacls = (...args: Array<string>) =>
     stdio: "ignore"
   })
 
-/** Lets every user of the machine read `path`, and what a folder there holds. */
-const openToReading = (path: string) => {
-  if (onWindows) icacls(path, "/grant", `*${users}:(OI)(CI)(R)`)
-  else chmodSync(path, statSync(path).isDirectory() ? 0o755 : 0o644)
+/**
+ * Gives every user of the machine `rights` on `path`, and on what a folder
+ * there holds: by a mode, or on Windows by a grant to Users, whose flags for
+ * what a folder passes on `icacls` takes for a folder alone.
+ */
+const openTo = (path: string, rights: "R" | "M") => {
+  const isFolder = statSync(path).isDirectory()
+  if (onWindows) icacls(path, "/grant", `*${users}:${isFolder ? "(OI)(CI)" : ""}(${rights})`)
+  else chmodSync(path, (isFolder ? 0o111 : 0) | (rights === "R" ? 0o644 : 0o666))
 }
 
+/** Lets every user of the machine read `path`, and what a folder there holds. */
+const openToReading = (path: string) => openTo(path, "R")
+
 /** Lets every user of the machine change `path`, and what a folder there holds. */
-const openToChanging = (path: string) => {
-  if (onWindows) icacls(path, "/grant", `*${users}:(OI)(CI)(M)`)
-  else chmodSync(path, statSync(path).isDirectory() ? 0o777 : 0o666)
-}
+const openToChanging = (path: string) => openTo(path, "M")
 
 /** Whether only this user may read or change `path`: by its mode, or on Windows its access list. */
 const isPrivate = (path: string) =>
@@ -89,6 +94,7 @@ describe("the Engine's private files", () => {
       const file = join(directory, KeyFile.fileName)
       const kept = readFileSync(file, "utf8")
       openToReading(file)
+      assert.isFalse(yield* isPrivate(file))
       const refused = yield* Effect.flip(KeyFile.read(directory))
       assert.strictEqual(refused.path, file)
       assert.include(refused.reason, "other users may read")
@@ -104,6 +110,7 @@ describe("the Engine's private files", () => {
       const file = join(directory, EngineRecord.recordFileName)
       yield* fileSystem.writeFileString(file, JSON.stringify({ pid: 4242, url: "http://127.0.0.1:43517" }))
       openToChanging(file)
+      assert.isFalse(yield* isPrivate(file))
       const refused = yield* Effect.flip(EngineRecord.look(directory))
       assert.strictEqual(refused.path, file)
       assert.include(refused.reason, "others may change it")
