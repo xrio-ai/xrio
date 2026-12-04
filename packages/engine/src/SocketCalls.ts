@@ -1,0 +1,186 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import { Effect, Schema } from "effect"
+import { addressOfBytes, type Endpoint } from "./Address.ts"
+
+// The calls into the operating system that tell which processes hold a
+// machine's TCP sockets, where no file lists them as Linux's `/proc` does.
+// They are made through Node's own foreign function interface, `node:ffi`,
+// which Node 26.1 added, so nothing compiled ships with the Engine. Every
+// call is synchronous: it holds the event loop while it runs.
+
+/**
+ * A TCP socket as a process holds it: its two ends, each address written as
+ * `canonicalAddress` writes it, and its state.
+ */
+export interface TcpSocket {
+  readonly local: Endpoint
+  readonly remote: Endpoint
+  /** The state of the socket's end, numbered as BSD numbers them, as {@link TcpState} names them. */
+  readonly state: number
+}
+
+/** The states of a TCP socket's end that the Relay tells apart, numbered as BSD's `netinet/tcp_fsm.h` numbers them. */
+export const TcpState = {
+  /** Closed: for a connection's end, the other end reset it. */
+  closed: 0,
+  established: 4,
+  /** The other end has closed the connection, and this one not yet. */
+  closeWait: 5
+} as const
+
+/** On macOS, the calls of `libproc`, the system's interface to its processes, that list a user's sockets. */
+export interface Libproc {
+  /**
+   * The ids of the processes the system lists as `user`'s, or undefined when
+   * the system does not answer.
+   */
+  readonly processesOf: (user: number) => ReadonlyArray<number> | undefined
+  /**
+   * The TCP sockets on IPv4 or IPv6 that the process `pid` holds, or
+   * undefined when the system does not answer for it: when it has ended, or
+   * when it is another user's, since the system answers only for the
+   * caller's own user's processes, unless the caller is the superuser.
+   */
+  readonly tcpSocketsOf: (pid: number) => ReadonlyArray<TcpSocket> | undefined
+}
+
+/** The calls could not be made ready: this Node has no `node:ffi`, or the system's library could not be opened. */
+export class SocketCallsUnavailable extends Schema.TaggedError<SocketCallsUnavailable>()("SocketCallsUnavailable", {
+  reason: Schema.String
+}) {}
+
+// What `node:ffi` takes for the libproc functions below, in their C order.
+const libprocSignatures = {
+  proc_listpids: { arguments: ["uint32", "uint32", "buffer", "int32"], return: "int32" },
+  proc_pidinfo: { arguments: ["int32", "int32", "uint64", "buffer", "int32"], return: "int32" },
+  proc_pidfdinfo: { arguments: ["int32", "int32", "int32", "buffer", "int32"], return: "int32" }
+} as const
+
+/** The libproc functions, as `node:ffi` calls them by {@link libprocSignatures}. */
+interface LibprocFunctions {
+  readonly proc_listpids: (type: number, typeInformation: number, buffer: Buffer, size: number) => number
+  readonly proc_pidinfo: (pid: number, flavor: number, argument: bigint, buffer: Buffer, size: number) => number
+  readonly proc_pidfdinfo: (pid: number, fd: number, flavor: number, buffer: Buffer, size: number) => number
+}
+
+/**
+ * The part of `node:ffi` used here. Node 24, the oldest Node the packages
+ * take, has no such module, so its types, which the packages compile
+ * against, declare none.
+ */
+interface Ffi {
+  readonly dlopen: (
+    path: string,
+    signatures: typeof libprocSignatures
+  ) => { readonly functions: LibprocFunctions }
+}
+
+const isFfi = (module: object | undefined): module is Ffi =>
+  module !== undefined && "dlopen" in module && typeof module.dlopen === "function"
+
+const messageOf = (cause: unknown) => cause instanceof Error ? cause.message : String(cause)
+
+/** `node:ffi`, where this Node has it. */
+const ffi = Effect.suspend(() => {
+  const module = process.getBuiltinModule("node:ffi")
+  return isFfi(module)
+    ? Effect.succeed(module)
+    : Effect.fail(
+      new SocketCallsUnavailable({ reason: `Node ${process.version} has no node:ffi, which Node 26.1 added` })
+    )
+})
+
+// From xnu's `bsd/sys/proc_info.h` and `libproc.h`.
+const PROC_UID_ONLY = 4
+const PROC_PIDLISTFDS = 1
+const PROC_PIDFDSOCKETINFO = 3
+const PROX_FDTYPE_SOCKET = 2
+const SOCKINFO_TCP = 2
+const INI_IPV4 = 0x1
+const INI_IPV6 = 0x2
+// A `proc_fdinfo` is a descriptor's number, then its kind.
+const FDINFO_SIZE = 8
+// A `socket_fdinfo` starts with a `proc_fileinfo` of 24 bytes, then its
+// `socket_info`, in which the kind of socket is at 232 and its protocol's
+// record at 240. For TCP that record is a `tcp_sockinfo`: an `in_sockinfo`,
+// with the other end's port at 0 and this end's at 4, each in the first two
+// bytes of an int in network order, the address family flags at 24, and the
+// other end's address at 32 and this end's at 48, each sixteen bytes, an IPv4
+// address in the last four; then, at 80, the end's state.
+const SOCKET_FDINFO_SIZE = 792
+const SOCKET_KIND = 24 + 232
+const PROTOCOL = 24 + 240
+const REMOTE_PORT = PROTOCOL
+const LOCAL_PORT = PROTOCOL + 4
+const ADDRESS_FAMILIES = PROTOCOL + 24
+const REMOTE_ADDRESS = PROTOCOL + 32
+const LOCAL_ADDRESS = PROTOCOL + 48
+const TCP_STATE = PROTOCOL + 80
+
+/**
+ * Opens libproc at `path`, `/usr/lib/libproc.dylib` by default, for the
+ * calls of {@link Libproc}. The records it reads are laid out as xnu
+ * declares them, which the tests check on macOS.
+ */
+export const libproc = Effect.fn("SocketCalls.libproc")(function*(path: string = "/usr/lib/libproc.dylib") {
+  const { dlopen } = yield* ffi
+  const { functions } = yield* Effect.try({
+    try: () => dlopen(path, libprocSignatures),
+    catch: (cause) => new SocketCallsUnavailable({ reason: `${path} could not be opened: ${messageOf(cause)}` })
+  })
+  // Buffers reused by every call, grown when a list fills one: the calls are
+  // synchronous, so no two use one at once.
+  let processes = Buffer.alloc(4 * 4096)
+  let descriptors = Buffer.alloc(FDINFO_SIZE * 1024)
+  const socket = Buffer.alloc(SOCKET_FDINFO_SIZE)
+
+  const processesOf = (user: number): ReadonlyArray<number> | undefined => {
+    // A list that fills the buffer may have been cut short.
+    for (;;) {
+      const bytes = functions.proc_listpids(PROC_UID_ONLY, user, processes, processes.length)
+      if (bytes < 0) return undefined
+      if (bytes < processes.length) {
+        const pids: Array<number> = []
+        for (let at = 0; at + 4 <= bytes; at += 4) {
+          const pid = processes.readInt32LE(at)
+          if (pid > 0) pids.push(pid)
+        }
+        return pids
+      }
+      processes = Buffer.alloc(processes.length * 2)
+    }
+  }
+
+  // An end's address: sixteen bytes for IPv6, of which IPv4 takes the last four.
+  const addressAt = (at: number, families: number) =>
+    addressOfBytes((families & INI_IPV4) !== 0 ? socket.subarray(at + 12, at + 16) : socket.subarray(at, at + 16))
+
+  const tcpSocketsOf = (pid: number): ReadonlyArray<TcpSocket> | undefined => {
+    let bytes: number
+    for (;;) {
+      bytes = functions.proc_pidinfo(pid, PROC_PIDLISTFDS, 0n, descriptors, descriptors.length)
+      if (bytes <= 0) return undefined
+      if (bytes < descriptors.length) break
+      descriptors = Buffer.alloc(descriptors.length * 2)
+    }
+    const sockets: Array<TcpSocket> = []
+    for (let at = 0; at + FDINFO_SIZE <= bytes; at += FDINFO_SIZE) {
+      if (descriptors.readUInt32LE(at + 4) !== PROX_FDTYPE_SOCKET) continue
+      const fd = descriptors.readInt32LE(at)
+      // A descriptor closed since the list was read gives less, or nothing.
+      const read = functions.proc_pidfdinfo(pid, fd, PROC_PIDFDSOCKETINFO, socket, SOCKET_FDINFO_SIZE)
+      if (read < SOCKET_FDINFO_SIZE || socket.readInt32LE(SOCKET_KIND) !== SOCKINFO_TCP) continue
+      const families = socket.readUInt8(ADDRESS_FAMILIES)
+      if ((families & (INI_IPV4 | INI_IPV6)) === 0) continue
+      sockets.push({
+        local: { host: addressAt(LOCAL_ADDRESS, families), port: socket.readUInt16BE(LOCAL_PORT) },
+        remote: { host: addressAt(REMOTE_ADDRESS, families), port: socket.readUInt16BE(REMOTE_PORT) },
+        state: socket.readInt32LE(TCP_STATE)
+      })
+    }
+    return sockets
+  }
+
+  const calls: Libproc = { processesOf, tcpSocketsOf }
+  return calls
+})

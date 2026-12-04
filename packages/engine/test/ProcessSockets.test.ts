@@ -1,0 +1,223 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import { assert, describe, it } from "@effect/vitest"
+import { Effect } from "effect"
+import * as ProcessSockets from "../src/ProcessSockets.ts"
+import * as SocketCalls from "../src/SocketCalls.ts"
+import { type Libproc, SocketCallsUnavailable, type TcpSocket, TcpState } from "../src/SocketCalls.ts"
+import { OwnerUnknown } from "../src/SocketTable.ts"
+import { canRunAs, connectFromChild, connectFromHere, holdingServer } from "./LoopbackClients.ts"
+
+const user = 501
+const relay = { host: "127.0.0.1", port: 36803 }
+const client = (port: number) => ({ host: "127.0.0.1", port })
+
+/** The browser's end of a connection to the Relay from `port`. */
+const browserEnd = (port: number): TcpSocket => ({
+  local: client(port),
+  remote: relay,
+  state: TcpState.established
+})
+
+/** The Engine's own end of a connection from `port`, in `state`. */
+const engineEnd = (port: number, state: number): TcpSocket => ({ local: relay, remote: client(port), state })
+
+/**
+ * Calls that list `processes` as the user's, in that order, each holding its
+ * sockets, or refused when they are undefined, and this process holding
+ * `own`; with the processes whose sockets were read, in order, and how many
+ * times the user's processes were listed.
+ */
+const standIn = (
+  processes: ReadonlyArray<readonly [number, ReadonlyArray<TcpSocket> | undefined]>,
+  own: ReadonlyArray<TcpSocket> = []
+) => {
+  const read: Array<number> = []
+  let listed = 0
+  const calls: Libproc = {
+    processesOf: (listedUser) => {
+      listed += 1
+      return listedUser === user ? processes.map(([pid]) => pid) : []
+    },
+    tcpSocketsOf: (pid) => {
+      if (pid === process.pid) return own
+      read.push(pid)
+      return processes.find(([listedPid]) => listedPid === pid)?.[1]
+    }
+  }
+  return { calls, read, listed: () => listed }
+}
+
+const makeOwners = (calls: Libproc) => ProcessSockets.makeOwners(user, Effect.succeed(calls))
+
+describe("ProcessSockets.makeOwners", () => {
+  it.effect("finds the user of a socket one of its processes holds, an IPv4 end asked for in IPv6 form too", () =>
+    Effect.gen(function*() {
+      const { calls } = standIn([[10, []], [11, [browserEnd(50001), browserEnd(50002)]]])
+      const owners = yield* makeOwners(calls)
+      assert.strictEqual(yield* owners.ownerOf(client(50001), relay), user)
+      assert.strictEqual(yield* owners.ownerOf({ host: "::ffff:127.0.0.1", port: 50002 }, relay), user)
+    }))
+
+  it.effect("passes over a process the system does not answer for", () =>
+    Effect.gen(function*() {
+      const { calls, read } = standIn([[10, undefined], [11, [browserEnd(50001)]]])
+      const owners = yield* makeOwners(calls)
+      assert.strictEqual(yield* owners.ownerOf(client(50001), relay), user)
+      assert.deepStrictEqual(read, [10, 11])
+    }))
+
+  it.effect("matches a socket by both its ends, and never takes the Engine's own end of the connection for it", () =>
+    Effect.gen(function*() {
+      const { calls } = standIn([[10, [
+        browserEnd(50002),
+        { ...browserEnd(50001), remote: { host: "127.0.0.1", port: relay.port + 1 } },
+        { ...browserEnd(50001), local: { host: "127.0.0.2", port: 50001 } },
+        engineEnd(50001, TcpState.established)
+      ]]])
+      const owners = yield* makeOwners(calls)
+      const error = yield* Effect.flip(owners.ownerOf(client(50001), relay))
+      assert.deepStrictEqual(error._tag, "OwnerUnknown")
+    }))
+
+  it.effect("cannot read the user of a socket no process of the user holds, and says so", () =>
+    Effect.gen(function*() {
+      const { calls } = standIn([[10, [browserEnd(50002)]]], [engineEnd(50001, TcpState.established)])
+      const owners = yield* makeOwners(calls)
+      const error = yield* Effect.flip(owners.ownerOf(client(50001), relay))
+      assert.deepStrictEqual(error, new OwnerUnknown({ reason: `no process of user ${user} holds it` }))
+    }))
+
+  it.effect("says a connection was closed when no process holds its socket and the Engine's end shows it closed", () =>
+    Effect.gen(function*() {
+      for (const state of [TcpState.closeWait, TcpState.closed]) {
+        const { calls } = standIn([[10, []]], [engineEnd(50001, state)])
+        const owners = yield* makeOwners(calls)
+        const error = yield* Effect.flip(owners.ownerOf(client(50001), relay))
+        assert.strictEqual(error._tag, "ConnectionClosed", `state ${state}`)
+      }
+    }))
+
+  it.effect("reads first the process that held the last socket found", () =>
+    Effect.gen(function*() {
+      const { calls, read } = standIn([[10, []], [11, []], [12, [browserEnd(50001), browserEnd(50002)]]])
+      const owners = yield* makeOwners(calls)
+      yield* owners.ownerOf(client(50001), relay)
+      assert.deepStrictEqual(read, [10, 11, 12])
+      read.length = 0
+      yield* owners.ownerOf(client(50002), relay)
+      assert.deepStrictEqual(read, [12])
+    }))
+
+  it.effect("searches once for every lookup waiting, reading each process once however many it serves", () =>
+    Effect.gen(function*() {
+      const processes = [10, 11, 12, 13]
+      const { calls, read, listed } = standIn(processes.map((pid) => [pid, []]))
+      const owners = yield* makeOwners(calls)
+      // Ten connections no process of the user holds, as another user's.
+      const lookups = Array.from(
+        { length: 10 },
+        (_, index) => Effect.flip(owners.ownerOf(client(50001 + index), relay))
+      )
+      const errors = yield* Effect.all(lookups, { concurrency: "unbounded" })
+      assert.isTrue(errors.every((error) => error._tag === "OwnerUnknown"))
+      // The first lookup's search, and one for every lookup that asked while it was under way.
+      assert.strictEqual(listed(), 2)
+      assert.deepStrictEqual(read, [...processes, ...processes])
+    }))
+
+  it.effect("cannot read a user when the calls cannot be made ready, and says why", () =>
+    Effect.gen(function*() {
+      const owners = yield* ProcessSockets.makeOwners(
+        user,
+        Effect.fail(new SocketCallsUnavailable({ reason: "Node v24.22.1 has no node:ffi" }))
+      )
+      const error = yield* Effect.flip(owners.ownerOf(client(50001), relay))
+      assert.deepStrictEqual(
+        error,
+        new OwnerUnknown({ reason: "the system's process records cannot be read: Node v24.22.1 has no node:ffi" })
+      )
+    }))
+
+  it.effect("cannot read a user when the system does not list its processes, or a call fails", () =>
+    Effect.gen(function*() {
+      const unlisted = yield* makeOwners({ processesOf: () => undefined, tcpSocketsOf: () => [] })
+      assert.deepStrictEqual(
+        yield* Effect.flip(unlisted.ownerOf(client(50001), relay)),
+        new OwnerUnknown({ reason: `the system did not list the processes of user ${user}` })
+      )
+      const failing = yield* makeOwners({
+        processesOf: () => [10],
+        tcpSocketsOf: () => {
+          throw new RangeError("out of range")
+        }
+      })
+      assert.deepStrictEqual(
+        yield* Effect.flip(failing.ownerOf(client(50001), relay)),
+        new OwnerUnknown({ reason: "the system's process records could not be read: out of range" })
+      )
+    }))
+})
+
+// The system's own answers, which only macOS gives.
+describe.runIf(process.platform === "darwin")("ProcessSockets.makeOwners on macOS", () => {
+  const ownUser = process.getuid?.() ?? -1
+  const owners = ProcessSockets.makeOwners(ownUser, SocketCalls.libproc())
+
+  it.live("finds the user of a connection from this process, and from a process it started", () =>
+    Effect.gen(function*() {
+      const server = yield* holdingServer
+      const relayEnd = { host: "127.0.0.1", port: server.port }
+      const found = yield* owners
+      const here = yield* connectFromHere(server.port)
+      yield* server.acceptedFrom(here.localPort ?? 0)
+      assert.strictEqual(yield* found.ownerOf(client(here.localPort ?? 0), relayEnd), ownUser)
+      const child = yield* connectFromChild(server.port)
+      yield* server.acceptedFrom(child.port)
+      assert.strictEqual(yield* found.ownerOf(client(child.port), relayEnd), ownUser)
+    }))
+
+  it.live.runIf(process.platform === "darwin" && canRunAs("nobody"))(
+    "cannot read the user of a connection from another user's process",
+    () =>
+      Effect.gen(function*() {
+        const server = yield* holdingServer
+        const other = yield* connectFromChild(server.port, { user: "nobody" })
+        yield* server.acceptedFrom(other.port)
+        const error = yield* Effect.flip(
+          (yield* owners).ownerOf(client(other.port), { host: "127.0.0.1", port: server.port })
+        )
+        assert.deepStrictEqual(error, new OwnerUnknown({ reason: `no process of user ${ownUser} holds it` }))
+      })
+  )
+
+  it.live("says a connection was closed at the client's end before its lookup", () =>
+    Effect.gen(function*() {
+      const server = yield* holdingServer
+      const found = yield* owners
+      const here = yield* connectFromHere(server.port)
+      const port = here.localPort ?? 0
+      const accepted = yield* server.acceptedFrom(port)
+      here.destroy()
+      // Read until the client's close arrives, which leaves the server's end
+      // open, as the Relay's is while it checks.
+      yield* Effect.callback<void>((resume) => {
+        accepted.once("end", () => resume(Effect.void))
+        accepted.resume()
+      })
+      const error = yield* Effect.flip(found.ownerOf(client(port), { host: "127.0.0.1", port: server.port }))
+      assert.strictEqual(error._tag, "ConnectionClosed")
+    }))
+})
+
+describe("ProcessSockets.makeOwners with libproc unavailable", () => {
+  it.effect("cannot read a user when libproc cannot be opened, and says why", () =>
+    Effect.gen(function*() {
+      const owners = yield* ProcessSockets.makeOwners(user, SocketCalls.libproc("/nonexistent/libproc.dylib"))
+      const error = yield* Effect.flip(owners.ownerOf(client(50001), relay))
+      assert.strictEqual(error._tag, "OwnerUnknown")
+      assert.include(
+        error._tag === "OwnerUnknown" ? error.reason : "",
+        "the system's process records cannot be read: /nonexistent/libproc.dylib could not be opened: "
+      )
+    }))
+})

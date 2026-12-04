@@ -29,6 +29,8 @@ import * as ConnectUdp from "./ConnectUdp.ts"
 import * as DnsOverHttps from "./DnsOverHttps.ts"
 import { checkedLookup, ForbiddenDestination, Guard, resolveChecked, systemResolve, unbracket } from "./Guard.ts"
 import * as Monotonic from "./Monotonic.ts"
+import * as ProcessSockets from "./ProcessSockets.ts"
+import * as SocketCalls from "./SocketCalls.ts"
 import * as SocketTable from "./SocketTable.ts"
 import * as Socks5 from "./Socks5.ts"
 import * as Telemetry from "./Telemetry.ts"
@@ -119,9 +121,9 @@ export interface RelayOptions {
    */
   readonly udpAddresses?: UdpAssociation.LocalAddresses
   /**
-   * On Linux, the operating-system user, by its number, whose connections
-   * alone a Session's port accepts: the user the browser runs as. Defaults
-   * to the Engine's own, which the browser it starts runs as.
+   * On Linux and macOS, the operating-system user, by its number, whose
+   * connections alone a Session's port accepts: the user the browser runs
+   * as. Defaults to the Engine's own, which the browser it starts runs as.
    */
   readonly browserUser?: number
   /**
@@ -129,6 +131,12 @@ export interface RelayOptions {
    * users, `/proc/net` by default. A test names one of its own.
    */
   readonly socketTables?: string
+  /**
+   * On macOS, the library that lists processes and the sockets they hold,
+   * `/usr/lib/libproc.dylib` by default. A test names one that cannot be
+   * opened.
+   */
+  readonly libproc?: string
 }
 
 /**
@@ -582,11 +590,13 @@ export const make = Effect.fn("Relay.make")(function*(options: RelayOptions = {}
   const nameResolver = options.nameResolver === undefined
     ? undefined
     : DnsOverHttps.nameResolverAt(options.nameResolver, options.nameResolverCertificates)
-  // Only Linux tells who holds a connection's socket.
+  const browserUser = options.browserUser ?? process.getuid?.()
+  // Who holds a connection's socket, which Linux and macOS tell.
   const owners: SocketTable.Owners | undefined = process.platform === "linux"
     ? yield* SocketTable.makeOwners(options.socketTables)
+    : process.platform === "darwin" && browserUser !== undefined
+    ? yield* ProcessSockets.makeOwners(browserUser, SocketCalls.libproc(options.libproc))
     : undefined
-  const browserUser = options.browserUser ?? process.getuid?.()
 
   // Logs a refused connection, at most once a refusal log interval for
   // each `kind`, with how many connections of that kind were refused since
@@ -621,8 +631,9 @@ export const make = Effect.fn("Relay.make")(function*(options: RelayOptions = {}
   )
 
   // Whether a Session's port admits the connection from `client` to `server`,
-  // its own end: whether it is the browser's own user's, which only Linux
-  // tells, by its socket tables. A connection whose user cannot be read is not.
+  // its own end: whether it is the browser's own user's, which Linux tells by
+  // its socket tables and macOS by the sockets the user's processes hold. A
+  // connection whose user cannot be read is not.
   const admits = owners === undefined ? undefined : Effect.fn("Relay.admits")(
     function*(client: Endpoint, server: Endpoint) {
       const user = yield* owners.ownerOf(client, server)
@@ -1265,9 +1276,9 @@ export const make = Effect.fn("Relay.make")(function*(options: RelayOptions = {}
     // unread, with no answer, so that nothing another process sends is read.
     // Node applies its limits on the time a request's head and body may take
     // to arrive only to connections an HTTP server accepts itself, so these
-    // have none, and a long upload is not cut short. On Linux they are the
-    // browser's own; elsewhere they are any local process's, which could
-    // already use the Session's Route. Node's HTTP server also turns Nagle's
+    // have none, and a long upload is not cut short. On Linux and macOS they
+    // are the browser's own; elsewhere they are any local process's, which
+    // could already use the Session's Route. Node's HTTP server also turns Nagle's
     // algorithm off on the connections it accepts, as Chrome does on its own
     // connections to a site, so it is turned off here. With it on, a small
     // write sent while an earlier one is still unacknowledged, such as an

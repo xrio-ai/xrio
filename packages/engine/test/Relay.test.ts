@@ -23,6 +23,7 @@ import * as Relay from "../src/Relay.ts"
 import * as Telemetry from "../src/Telemetry.ts"
 import * as UrlNaming from "../src/UrlNaming.ts"
 import { isolated } from "./Collector.ts"
+import { canRunAs, connectFromChild } from "./LoopbackClients.ts"
 import { listenerInodes, stillListening } from "./ProcessListeners.ts"
 import {
   askForTunnel,
@@ -1474,8 +1475,8 @@ const closedFrom = (port: number, localPort: number) =>
     return Effect.sync(() => socket.destroy())
   })
 
-// Only Linux tells the Relay which user a connection is from.
-describe.runIf(process.platform === "linux")("Relay users", () => {
+// Linux and macOS tell the Relay which user a connection is from.
+describe.runIf(process.platform === "linux" || process.platform === "darwin")("Relay users", () => {
   it.live("serves the browser's own user, from an IPv4 or an IPv6 socket", () =>
     Effect.gen(function*() {
       const site = yield* makeEchoServer
@@ -1489,6 +1490,40 @@ describe.runIf(process.platform === "linux")("Relay users", () => {
       }
     }))
 
+  it.effect("warns of another user's refused connections at most once a minute, counting them", () =>
+    Effect.gen(function*() {
+      const proxy = yield* makeFakeProxy()
+      const user = process.getuid?.() ?? 0
+      const relay = yield* makeRelay([], {}, { browserUser: user + 1 })
+      const { logged } = yield* withLogs(Effect.gen(function*() {
+        const { port } = yield* relay.open(proxySource(proxy.port))
+        for (let connection = 0; connection < 3; connection++) yield* refusedRequest(port)
+        yield* TestClock.adjust("59 seconds")
+        yield* refusedRequest(port)
+        yield* TestClock.adjust("1 second")
+        yield* refusedRequest(port)
+      }))
+      assert.deepStrictEqual(logged.map((entry) => entry.annotations["refused"]), [1, 4])
+    }))
+
+  it.effect("warns of refused connections again a minute later though the wall clock stepped back meanwhile", () =>
+    Effect.gen(function*() {
+      const proxy = yield* makeFakeProxy()
+      const user = process.getuid?.() ?? 0
+      const relay = yield* makeRelay([], {}, { browserUser: user + 1 })
+      const { logged } = yield* withLogs(Effect.gen(function*() {
+        const { port } = yield* relay.open(proxySource(proxy.port))
+        yield* refusedRequest(port)
+        yield* stepWallClockBack
+        yield* TestClock.adjust("1 minute")
+        yield* refusedRequest(port)
+      }))
+      assert.deepStrictEqual(logged.map((entry) => entry.annotations["refused"]), [1, 1])
+    }))
+})
+
+// Linux's tables name the user of any connection's socket.
+describe.runIf(process.platform === "linux")("Relay users on Linux", () => {
   it.live("closes another user's connections unread, with no answer, and logs whose they were", () =>
     Effect.gen(function*() {
       const user = process.getuid?.() ?? 0
@@ -1555,36 +1590,49 @@ describe.runIf(process.platform === "linux")("Relay users", () => {
       ])
       assert.strictEqual(proxy.accepted(), 0)
     }))
+})
 
-  it.effect("warns of another user's refused connections at most once a minute, counting them", () =>
+// macOS names only the sockets that the browser's user's processes hold.
+describe.runIf(process.platform === "darwin")("Relay users on macOS", () => {
+  it.live("closes a connection no process of the browser's user holds unread, with no answer, and logs why", () =>
     Effect.gen(function*() {
-      const proxy = yield* makeFakeProxy()
-      const user = process.getuid?.() ?? 0
-      const relay = yield* makeRelay([], {}, { browserUser: user + 1 })
-      const { logged } = yield* withLogs(Effect.gen(function*() {
-        const { port } = yield* relay.open(proxySource(proxy.port))
-        for (let connection = 0; connection < 3; connection++) yield* refusedRequest(port)
-        yield* TestClock.adjust("59 seconds")
-        yield* refusedRequest(port)
-        yield* TestClock.adjust("1 second")
-        yield* refusedRequest(port)
-      }))
-      assert.deepStrictEqual(logged.map((entry) => entry.annotations["refused"]), [1, 4])
+      const user = (process.getuid?.() ?? 0) + 1
+      for (const entry of yield* assertRefused({ browserUser: user })) {
+        assert.strictEqual(entry.message, "The Relay refused connections whose user could not be read")
+        assert.strictEqual(entry.annotations["reason"], `no process of user ${user} holds it`)
+      }
     }))
 
-  it.effect("warns of refused connections again a minute later though the wall clock stepped back meanwhile", () =>
+  it.live.runIf(process.platform === "darwin" && canRunAs("nobody"))(
+    "closes another user's connection unread, with no answer",
+    () =>
+      Effect.gen(function*() {
+        const proxy = yield* makeFakeProxy()
+        const relay = yield* makeRelay()
+        const { logged } = yield* withLogs(Effect.gen(function*() {
+          const { port } = yield* relay.open(proxySource(proxy.port))
+          const other = yield* connectFromChild(port, {
+            user: "nobody",
+            request: "GET http://example.com/ HTTP/1.1\r\nHost: example.com\r\n\r\n"
+          })
+          assert.strictEqual(yield* other.closed, 0)
+        }))
+        assert.strictEqual(proxy.accepted(), 0)
+        assert.deepStrictEqual(logged.map((entry) => [entry.message, entry.annotations["reason"]]), [
+          [
+            "The Relay refused connections whose user could not be read",
+            `no process of user ${process.getuid?.()} holds it`
+          ]
+        ])
+      })
+  )
+
+  it.live("closes a connection unread, with no answer, when the system's process records cannot be read", () =>
     Effect.gen(function*() {
-      const proxy = yield* makeFakeProxy()
-      const user = process.getuid?.() ?? 0
-      const relay = yield* makeRelay([], {}, { browserUser: user + 1 })
-      const { logged } = yield* withLogs(Effect.gen(function*() {
-        const { port } = yield* relay.open(proxySource(proxy.port))
-        yield* refusedRequest(port)
-        yield* stepWallClockBack
-        yield* TestClock.adjust("1 minute")
-        yield* refusedRequest(port)
-      }))
-      assert.deepStrictEqual(logged.map((entry) => entry.annotations["refused"]), [1, 1])
+      for (const entry of yield* assertRefused({ libproc: "/nonexistent/libproc.dylib" })) {
+        assert.strictEqual(entry.message, "The Relay refused connections whose user could not be read")
+        assert.include(String(entry.annotations["reason"]), "/nonexistent/libproc.dylib could not be opened")
+      }
     }))
 })
 

@@ -132,25 +132,30 @@ export class OwnerUnknown extends Schema.TaggedError<OwnerUnknown>()("OwnerUnkno
 export class ConnectionClosed extends Schema.TaggedError<ConnectionClosed>()("ConnectionClosed", {}) {}
 
 /**
- * `table`, read for many callers at once: each read serves every caller
- * waiting when it starts. A caller that asks while a read is under way waits
- * for the next, since a read that started before it asked may not list a
- * socket connected since. So the reads follow the time one read takes, not
- * how many callers ask. The fiber that reads runs in `own`, the context the
+ * What `read` reads of the machine's sockets, read for many callers at once:
+ * each read serves every caller waiting when it starts. A caller that asks
+ * while a read is under way waits for the next, since a read that started
+ * before it asked may not list a socket connected since. So the reads follow
+ * the time one read takes, not how many callers ask. Each read has a span of
+ * its own, named `name`. The fiber that reads runs in `own`, the context the
  * reads were made in, not that of the caller that started it: it serves
  * every caller after that one, whose tracing and log annotations are its own.
  */
-const sharedRead = <E>(table: Effect.Effect<string, E>, own: Context.Context<never>): Effect.Effect<string, E> => {
+export const sharedRead = <A, E>(
+  read: Effect.Effect<A, E>,
+  name: string,
+  own: Context.Context<never>
+): Effect.Effect<A, E> => {
   // A span of its own for each read, so that a trace counts the reads and
   // shows none under a lookup that did not ask for it, since one fiber reads
   // for every batch in turn; a lookup that waits marks its own span.
-  const read = Effect.withSpan(table, "SocketTable.read", { root: true })
+  const traced = Effect.withSpan(read, name, { root: true })
   // The callers waiting for the next read, while one is under way.
-  let waiting: Deferred.Deferred<string, E> | undefined
+  let waiting: Deferred.Deferred<A, E> | undefined
   let reading = false
   // Reads for `batch`, then for the callers that asked meanwhile, if any.
-  const readFor = (batch: Deferred.Deferred<string, E>): Effect.Effect<void> =>
-    read.pipe(
+  const readFor = (batch: Deferred.Deferred<A, E>): Effect.Effect<void> =>
+    traced.pipe(
       Effect.exit,
       Effect.flatMap((exit) => Deferred.done(batch, exit)),
       Effect.andThen(Effect.suspend(() => {
@@ -161,7 +166,7 @@ const sharedRead = <E>(table: Effect.Effect<string, E>, own: Context.Context<nev
       }))
     )
   return Effect.suspend(() => {
-    const batch = waiting ?? Deferred.makeUnsafe<string, E>()
+    const batch = waiting ?? Deferred.makeUnsafe<A, E>()
     if (reading) {
       waiting = batch
       return Effect.andThen(Effect.annotateCurrentSpan("socketTable.waitedForRead", true), Deferred.await(batch))
@@ -179,12 +184,9 @@ const sharedRead = <E>(table: Effect.Effect<string, E>, own: Context.Context<nev
 export interface Owners {
   /**
    * The user, by its number, whose process holds the socket at `client`'s
-   * end of a TCP connection to `server`. A socket of either family connected
-   * to an IPv4 address is listed in `tcp` or in `tcp6`, so `tcp` is read
-   * first, and `tcp6` when `tcp` does not list it. Fails with
-   * {@link OwnerUnknown} when a table cannot be read or neither lists the
-   * socket, and with {@link ConnectionClosed} when no process holds it any
-   * more.
+   * end of a TCP connection to `server`. Fails with {@link OwnerUnknown} when
+   * that user cannot be read, and with {@link ConnectionClosed} when the
+   * connection was closed at `client`'s end before it could be.
    */
   readonly ownerOf: (client: Endpoint, server: Endpoint) => Effect.Effect<number, OwnerUnknown | ConnectionClosed>
 }
@@ -197,7 +199,12 @@ export interface Owners {
  * waits in TIME_WAIT; a connection on the loopback has both its ends in the
  * namespace, so each one closed leaves one. The table therefore grows with
  * the rate of connections, and reading it takes most of a lookup, so each
- * table is read once for every lookup waiting when the read starts.
+ * table is read once for every lookup waiting when the read starts. A socket
+ * of either family connected to an IPv4 address is listed in `tcp` or in
+ * `tcp6`, so `tcp` is read first, and `tcp6` when `tcp` does not list it. A
+ * lookup fails with {@link OwnerUnknown} when a table cannot be read or
+ * neither lists the socket, and with {@link ConnectionClosed} when it is
+ * listed with no process holding it.
  */
 export const makeOwners = Effect.fn("SocketTable.makeOwners")(function*(directory: string = "/proc/net") {
   const fileSystem = yield* FileSystem.FileSystem
@@ -209,6 +216,7 @@ export const makeOwners = Effect.fn("SocketTable.makeOwners")(function*(director
           new OwnerUnknown({ reason: `${directory}/${name} could not be read: ${error.message}` })
         )
       ),
+      "SocketTable.read",
       own
     )
   )
