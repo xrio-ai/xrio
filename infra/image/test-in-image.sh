@@ -5,8 +5,10 @@
 # location database and its settings, under seccomp.json, beside this script,
 # with no other relaxation, on Docker's bridge network with no port
 # published, with 2 GiB of /dev/shm, where the browser keeps shared memory,
-# since Docker's default of 64 MiB is too small, and with Docker's init as its
-# first process, which reaps what the tests' browsers leave.
+# since Docker's default of 64 MiB is too small, with Docker's init as its
+# first process, which reaps what the tests' browsers leave, and with
+# CI=true, as CI's jobs have it: the tests that listen off loopback, safe in
+# a container alone, run only with it there.
 #
 #   test-in-image.sh <image> <command> [<argument>...]
 #
@@ -43,5 +45,5 @@ remove_container() {
 }
 trap remove_container EXIT
 container="$(docker create --init --name "xrio-image-test-$$" --security-opt "seccomp=$here/seccomp.json" \
-  --shm-size 2g --entrypoint "$1" "$check" "${@:2}")"
+  --shm-size 2g --env CI=true --entrypoint "$1" "$check" "${@:2}")"
 docker start --attach "$container"
