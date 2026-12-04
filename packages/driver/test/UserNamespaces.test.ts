@@ -39,6 +39,8 @@ describe("UserNamespaces.restrictedByAppArmor", () => {
       assert.isFalse(yield* restricted({ ...restrictedHost, "sys/kernel/unprivileged_userns_clone": "0\n" }))
       // There, but hidden, as a service's sandbox can hide it while it holds 0: unlike a kernel without it.
       assert.isFalse(yield* restricted({ ...restrictedHost, "sys/kernel/unprivileged_userns_clone": unreadable }))
+      // There, but read empty, as a read-only bind of /dev/null over it reads while the setting under it may be 0.
+      assert.isFalse(yield* restricted({ ...restrictedHost, "sys/kernel/unprivileged_userns_clone": "" }))
     }))
 
   it.effect("does not hold for a process AppArmor confines, as in a container, or whose label cannot be read", () =>

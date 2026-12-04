@@ -106,7 +106,7 @@ describe("AppArmorProfile", () => {
     assert.notInclude(file, "cover")
   })
 
-  it("says what shows that a browser that still fails with the profile loaded has met the limit on user namespaces", () => {
+  it("says what shows that a browser that still fails with the profile loaded has met the limit on user namespaces, and that a chroot gives none", () => {
     for (
       const attachment of [
         { _tag: "File", path: "/opt/x/chrome" },
@@ -115,9 +115,10 @@ describe("AppArmorProfile", () => {
     ) {
       assert.include(
         instructions(attachment) ?? "",
-        "# If the browser still fails to start with this profile loaded, the user who runs it may have as many user "
-          + "namespaces as user.max_user_namespaces allows, which no profile raises: unshare --user true, run as that "
-          + "user, then fails with No space left on device.\n# An administrator installs the profile as "
+        "# If the browser still fails to start with this profile loaded, the user who runs it may already have created "
+          + "as many user namespaces as user.max_user_namespaces allows, which no profile raises: unshare --user true, "
+          + "run as that user, then fails with No space left on device. A browser started inside a chroot cannot have "
+          + "user namespaces either, with this profile or without it.\n# An administrator installs the profile as "
       )
     }
   })
